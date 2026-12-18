@@ -1,4 +1,6 @@
-use super::{Amount, Capture, Connections, Group, Inherit, Patch, Pin, Rows, Site, Source, State, Transfer};
+use super::{
+    Amount, Capture, Connections, Group, Inherit, Kind, Patch, Pin, Pose, Rows, Site, Source, State, Transfer,
+};
 use crate::follow::selected_rows;
 use glam::Vec3;
 use kata_kernel::{field::referenced, surface};
@@ -39,6 +41,7 @@ struct Shares {
     id: String,
     weight: Option<Value>,
     morphs: Option<Value>,
+    kind: Option<Kind>,
 }
 
 impl Shares {
@@ -47,11 +50,20 @@ impl Shares {
         if let Some(weight) = self.weight {
             group.weight = Some(Amount::parse(&weight, ids)?).filter(|w| *w != Amount::One(1.));
         }
+        if let Some(kind) = self.kind {
+            group.kind = kind;
+        }
         if let Some(morphs) = self.morphs {
             group.morphs = match morphs {
                 Value::Bool(false) => None,
                 value => Some(Inherit::parse(&value, ids)?),
             };
+        }
+        if group.kind == Kind::Slide && group.morphs.is_some() {
+            return Err(format!(
+                "connection {} slides, and a sliding point does not inherit its support's morphs: set morphs to false, or use kind stick or pivot",
+                group.id
+            ));
         }
         Ok(())
     }
@@ -70,6 +82,7 @@ struct Target {
     keep_offset: bool,
     weight: Option<Value>,
     morphs: Option<Value>,
+    kind: Option<Kind>,
 }
 
 impl Target {
@@ -124,7 +137,12 @@ impl Connections {
         if !self.groups[i].point_ids.iter().any(|key| free.contains(key)) {
             return Ok(false);
         }
-        self.stop(i, State::Detached, &|_| unreachable!("detaching never reads a support"))?;
+        self.stop(
+            i,
+            State::Detached,
+            &|_| unreachable!("detaching never reads a support"),
+            None,
+        )?;
         self.offsets.clear();
         Ok(true)
     }
@@ -146,7 +164,7 @@ impl Connections {
             return Err("omit unused connection fields instead of supplying null".into());
         }
         let edit = Change::deserialize(change).map_err(|_| {
-            "unknown or conflicting connection fields. Supply id and one of split, paused, restore, support, weight, morphs or detach. Use detach alone to disconnect all"
+            "unknown or conflicting connection fields. Supply id and one of split, paused, restore, support, weight, morphs, kind or detach. Use detach alone to disconnect all"
         })?;
         let retain = match &edit {
             Change::Detach { .. } => true,
@@ -161,7 +179,7 @@ impl Connections {
                     return Err(format!("{id} is detached. Restore or reconnect it first"));
                 }
                 if paused {
-                    self.stop(i, State::Paused, &resolve)
+                    self.stop(i, State::Paused, &resolve, Some((output, lookup)))
                 } else {
                     for id in &self.groups[i].point_ids {
                         self.sites.get_mut(id).expect("captured site").held = None;
@@ -173,21 +191,26 @@ impl Connections {
             Change::Detach { id, detach: true } => {
                 if let Some(id) = id {
                     let i = self.group(&id)?;
-                    self.stop(i, State::Detached, &resolve)?;
+                    self.stop(i, State::Detached, &resolve, None)?;
                 } else {
                     for i in 0..self.groups.len() {
-                        self.stop(i, State::Detached, &resolve)?;
+                        self.stop(i, State::Detached, &resolve, None)?;
                     }
                 }
                 Ok(())
             }
             Change::Restore { id, restore: true } => self.restore(&id),
             Change::Tune(shares) => {
-                if shares.weight.is_none() && shares.morphs.is_none() {
-                    return Err("give weight or morphs to change how much a connection follows".into());
+                if shares.weight.is_none() && shares.morphs.is_none() && shares.kind.is_none() {
+                    return Err("give weight, morphs or kind to change how a connection follows".into());
                 }
                 let i = self.group(&shares.id)?;
-                shares.apply(&mut self.groups[i])
+                let starts = shares.kind == Some(Kind::Slide) && self.groups[i].kind != Kind::Slide;
+                shares.apply(&mut self.groups[i])?;
+                if starts {
+                    self.land_where_they_are(i, (input, output), lookup, &resolve)?;
+                }
+                Ok(())
             }
             Change::Detach { .. } | Change::Restore { .. } => Err("use detach: true or restore: true".into()),
             Change::Bind(target) => {
@@ -201,10 +224,12 @@ impl Connections {
         Ok(retain)
     }
 
-    pub fn pause_support(&mut self, name: &str, mesh: &Mesh) -> Result<(), String> {
+    /// Pauses every active connection on the named support. A sliding point stays where `current`
+    /// (the driven part as it stands, with its rows) has it.
+    pub fn pause_support(&mut self, name: &str, mesh: &Mesh, current: Option<(&Mesh, &Rows)>) -> Result<(), String> {
         for i in 0..self.groups.len() {
             if self.groups[i].support == name && self.groups[i].state == State::Active {
-                self.stop(i, State::Paused, &|_| Ok(mesh))?;
+                self.stop(i, State::Paused, &|_| Ok(mesh), current)?;
             }
         }
         Ok(())
@@ -249,6 +274,7 @@ impl Connections {
         i: usize,
         state: State,
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
+        current: Option<(&Mesh, &Rows)>,
     ) -> Result<(), String> {
         let group = &mut self.groups[i];
         if state == State::Detached {
@@ -269,7 +295,13 @@ impl Connections {
             let keys = support.point_keys();
             for key in &group.point_ids {
                 let site = self.sites.get_mut(key).expect("captured site");
-                site.held = Some(site.capture.pose(support, &keys)?);
+                let at = current
+                    .filter(|_| group.kind == Kind::Slide)
+                    .and_then(|(mesh, rows)| Some(mesh.positions[*rows.get(key)?.first()?]));
+                site.held = Some(match at {
+                    Some(point) => Pose::Point(point),
+                    None => site.capture.pose(support, &keys)?,
+                });
             }
         }
         group.state = state;
@@ -299,6 +331,9 @@ impl Connections {
         group.support.clone_from(support);
         group.source = Source::Template;
         group.state = State::Active;
+        group.weight = None;
+        group.morphs = None;
+        group.kind = Kind::Stick;
         if self
             .groups
             .iter()
@@ -356,7 +391,7 @@ impl Connections {
         if let Some(i) = index
             && self.groups[i].point_ids.iter().any(|p| !selected.contains(p))
         {
-            self.stop(i, State::Detached, &|_| Ok(support))?;
+            self.stop(i, State::Detached, &|_| Ok(support), None)?;
         }
         if matches!(self.transfer, Transfer::Similarity) {
             let new: Vec<_> = patch
@@ -411,11 +446,11 @@ impl Connections {
         let shares = Shares {
             weight: target.weight,
             morphs: target.morphs,
+            kind: target.kind,
             ..Shares::default()
         };
         self.carry(index, &mut group, shares)?;
-        self.replace(index, group, &selected);
-        Ok(())
+        self.install(index, group, &selected, (input, lookup))
     }
 
     /// A rebind of the same points, in any order, keeps how the connection followed unless the change says otherwise.
@@ -426,8 +461,76 @@ impl Connections {
         {
             group.weight.clone_from(&old.weight);
             group.morphs.clone_from(&old.morphs);
+            group.kind = old.kind;
         }
         shares.apply(group)
+    }
+
+    fn install(
+        &mut self,
+        index: Option<usize>,
+        group: Group,
+        selected: &HashSet<u64>,
+        (input, lookup): (&Mesh, &Rows),
+    ) -> Result<(), String> {
+        let slides = group.kind == Kind::Slide;
+        let name = group.id.clone();
+        self.replace(index, group, selected);
+        if slides {
+            let i = self.group(&name)?;
+            self.land_captured(i, input, lookup);
+        }
+        Ok(())
+    }
+
+    /// A connection bound to slide starts from its capture.
+    fn land_captured(&mut self, i: usize, input: &Mesh, lookup: &Rows) {
+        for &id in &self.groups[i].point_ids {
+            let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
+                continue;
+            };
+            let base = Vec3::from(input.positions[row]) + self.baseline(id);
+            if let Some(Site {
+                capture: Capture::Sample(sample),
+                ..
+            }) = self.sites.get_mut(&id)
+            {
+                let point = base + Vec3::from(sample.shift.unwrap_or_default());
+                let rest = sample.rest;
+                crate::slide::record(sample, rest, point, (base, base));
+            }
+        }
+    }
+
+    /// A connection switched to slide starts from where its points are now on the support as it
+    /// stands. Its free position is where the part's other connections put it now, as replay
+    /// will compute it, so only later moves of the support count toward its share.
+    fn land_where_they_are<'a>(
+        &mut self,
+        i: usize,
+        (input, output): (&Mesh, &Mesh),
+        lookup: &Rows,
+        resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
+    ) -> Result<(), String> {
+        let support = resolve(&self.groups[i].support)?;
+        let free = self.free_placement(input, lookup, resolve)?;
+        let keys = support.point_keys();
+        for id in self.groups[i].point_ids.clone() {
+            let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
+                continue;
+            };
+            let base = Vec3::from(free.positions[row]);
+            let input = Vec3::from(input.positions[row]) + self.baseline(id);
+            if let Some(Site {
+                capture: Capture::Sample(sample),
+                ..
+            }) = self.sites.get_mut(&id)
+            {
+                let now = sample.position(support, &keys)?;
+                crate::slide::record(sample, now, output.positions[row].into(), (base, input));
+            }
+        }
+        Ok(())
     }
 
     fn replace(&mut self, index: Option<usize>, group: Group, selected: &HashSet<u64>) {

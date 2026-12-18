@@ -67,7 +67,10 @@ pub const EDIT: OpSpec = op(
              weight (0 to 1, one number or one per point) follows that share of the support's motion. \
              morphs: true, a list of support morph names, or names with weights rebuilds those support morphs on \
              the driven part and binds them to the support's expressions; false stops. {id, weight, morphs} changes \
-             either on an existing connection. {id, meet: {a, b, at, gap_m, fade_m, morph}} makes two lines of \
+             either on an existing connection. kind: stick (default) follows the support's triangles; pivot keeps \
+             the points on their place on the support without its turning; slide keeps their distance from the \
+             support surface and lets them move along it, walking across neighbouring triangles. {id, kind} \
+             changes it. {id, meet: {a, b, at, gap_m, fade_m, morph}} makes two lines of \
              stable IDs on this part meet at fraction at (default 0.5) between a and b, pairing points by arc-length \
              fraction, leaving gap_m along a to b and fading over fade_m of surface. It recomputes on every replay \
              from the part as its connections leave it, in the rest shape or in the named morph. \
@@ -159,8 +162,13 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
                 [removed.clone()],
                 &mut Replayed::default(),
             )?;
+            let current = &tree.parts[path];
             saved
-                .pause_support(removed.as_str(), &view.parts[removed])
+                .pause_support(
+                    removed.as_str(),
+                    &view.parts[removed],
+                    Some((current, &rows_by_id(current))),
+                )
                 .map_err(input)?;
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
             store(Arc::make_mut(&mut steps[index]), &saved);
@@ -428,12 +436,14 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     };
     let added = expressions::reconcile(&mut value);
     let before = expressions::conflicts(tree);
-    let new: Vec<String> = expressions::conflicts(&value)
-        .difference(&before)
-        .map(ToString::to_string)
-        .collect();
+    let after = expressions::conflicts(&value);
+    let new: Vec<String> = after.difference(&before).map(ToString::to_string).collect();
     if !new.is_empty() {
         return Err(input(new.join("; ")));
+    }
+    if preview {
+        // The applied edit lists the clashes still present when it returns; a preview says the same.
+        receipt.warnings.extend(after.iter().map(ToString::to_string));
     }
     if !added.is_empty() {
         receipt.extras.insert("expressions".into(), json!(added));

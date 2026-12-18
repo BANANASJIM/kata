@@ -5,11 +5,12 @@ mod change;
 mod contour;
 mod field;
 mod follow;
+mod kinds;
 pub mod meet;
 mod pin;
 mod replay;
-pub use replay::End;
 mod shells;
+mod slide;
 
 pub use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
@@ -17,7 +18,9 @@ pub use contour::Contour;
 pub use field::Field;
 pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};
 use kata_model::{Anchor, Mesh};
+pub use kinds::{End, Kind, Rigid, Stop, fit};
 pub use pin::{Pin, Placement};
+pub use replay::{EARLIER_STEPS, rewrite_cancelled};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use shells::{components, labels};
@@ -44,6 +47,8 @@ enum Capture {
 enum Pose {
     Pin(Placement),
     Triangle([[f32; 3]; 3]),
+    /// Where a sliding point was when its connection paused: it stays there.
+    Point([f32; 3]),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,6 +86,8 @@ struct Group {
     weight: Option<Amount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     morphs: Option<Inherit>,
+    #[serde(default, skip_serializing_if = "Kind::is_stick")]
+    kind: Kind,
 }
 
 impl Group {
@@ -93,6 +100,7 @@ impl Group {
             state: State::Active,
             weight: None,
             morphs: None,
+            kind: Kind::Stick,
         }
     }
 
@@ -362,6 +370,9 @@ impl Connections {
                 }
                 if let Some(morphs) = &g.morphs {
                     row["morphs"] = json!(morphs);
+                }
+                if !g.kind.is_stick() {
+                    row["kind"] = json!(g.kind);
                 }
                 Some((row, ids))
             })

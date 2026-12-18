@@ -6,9 +6,9 @@ use crate::recipe::{
 };
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Error, Mode, Out, Receipt, input, part, typed};
-use glam::{DMat3, DVec3};
-use kata_connections::End;
-use kata_kernel::field::{displace_mesh, polar_rotation};
+use glam::DVec3;
+use kata_connections::{Connections, End, Kind};
+use kata_kernel::field::displace_mesh;
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ pub const SPEC: OpSpec = op(
     &[
         CHARACTER,
         param("parts","Distinct driven part paths.").of(Ty::List(&Ty::Str)),
-        param("mode","soft uses the binding field, rigid fits one rotation and translation, translate only shifts. Patches have equal weight.").of(Ty::Choice(&["soft","rigid","translate"])),
+        param("mode","soft uses the binding field, rigid fits one rotation and translation, translate only shifts. Patches have equal weight. Pivot connections are met exactly and the rotation turns about them; slide connections count only along their support normals.").of(Ty::Choice(&["soft","rigid","translate"])),
         param("primary","Fit only this connection id. Split a connection to prioritize one end.").of(Ty::Str).keyword().optional(),
         super::PREVIEW,
     ], &["<parts>/recipe","<parts>/positions","<dependent layers>/*"],
@@ -130,20 +130,32 @@ pub(super) fn coverage(source: &Mesh, target: &Mesh, ids: &BTreeSet<u64>) -> End
         .collect();
     End {
         name: super::COVER.into(),
+        kind: Kind::Stick,
+        support: String::new(),
         ids: rows.iter().map(|&i| keys[i]).collect(),
         pairs: rows.iter().map(|&i| (point(source, i), point(target, i))).collect(),
     }
 }
 
-fn ends(tree: &PartTree, path: &SemanticPath, target: &Mesh, step: &Step, rule: &Replay) -> Result<Vec<End>, Error> {
+fn ends(
+    tree: &PartTree,
+    path: &SemanticPath,
+    target: &Mesh,
+    step: &Step,
+    rule: &Replay,
+) -> Result<(Connections, Vec<End>), Error> {
     let source = &tree.parts[path];
     let Some(adapter) = rule.connections else {
-        return Ok(vec![coverage(source, target, &super::cover::ids(step))]);
+        return Ok((
+            Connections::default(),
+            vec![coverage(source, target, &super::cover::ids(step))],
+        ));
     };
     let saved = (adapter.load)(&step.stash).map_err(input)?;
-    saved
+    let ends = saved
         .rigid_ends(source, &edit::rows_by_id(source), |s| super::support(tree, path, s))
-        .map_err(input)
+        .map_err(input)?;
+    Ok((saved, ends))
 }
 
 pub fn constrain(
@@ -162,52 +174,71 @@ pub fn constrain(
     if policy.mode == Response::Soft {
         return Ok(());
     }
-    let mut ends = ends(tree, path, &ran.mesh, step, rule)?;
+    let (saved, mut ends) = ends(tree, path, &ran.mesh, step, rule)?;
     ends.extend(extra);
     ends.retain(|e| !e.pairs.is_empty());
-    let mut samples = Vec::new();
-    for end in &ends {
-        if policy.primary.as_ref().is_some_and(|p| *p != end.name) {
-            continue;
-        }
-        let n = f64::from(u32::try_from(end.pairs.len()).map_err(input)?);
-        samples.extend(end.pairs.iter().map(|&(a, b)| (a, b, 1. / n)));
-    }
-    if samples.is_empty() {
+    let chosen: Vec<&End> = ends
+        .iter()
+        .filter(|end| policy.primary.as_ref().is_none_or(|p| *p == end.name))
+        .collect();
+    if chosen.is_empty() {
         if let Some(primary) = policy.primary {
             ran.mesh = source.clone();
             ran.notes["warnings"] = json!([format!("Primary {primary} unavailable. Holding placement.")]);
         }
         return Ok(());
     }
-    let weight: f64 = samples.iter().map(|p| p.2).sum();
-    let a = samples.iter().map(|&(x, _, w)| x * w).sum::<DVec3>() / weight;
-    let shift = samples.iter().map(|&(x, y, w)| (y - x) * w).sum::<DVec3>() / weight;
-    let rotation = if policy.mode == Response::Translate
-        || samples.iter().all(|&(x, y, _)| y - x == samples[0].1 - samples[0].0)
-    {
-        DMat3::IDENTITY
-    } else {
-        let mut covariance = DMat3::ZERO;
-        for (x, y, w) in samples {
-            let u = x - a;
-            let v = (y - a - shift) * w;
-            covariance += DMat3::from_cols(v * u.x, v * u.y, v * u.z);
-        }
-        polar_rotation(covariance)
-    };
-    let delta = |x: DVec3| shift + (rotation - DMat3::IDENTITY) * (x - a);
+    let resolve = |s: &str| super::support(tree, path, s);
+    let all: Vec<&End> = ends.iter().collect();
+    let rigid = saved
+        .fit_rigid(&chosen, policy.mode == Response::Translate, resolve)
+        .map_err(input)?;
+    let misses = saved
+        .misses(&all, |end, k| end.pairs[k].0 + rigid.delta(end.pairs[k].0), resolve)
+        .map_err(input)?;
+    let delta = |x: DVec3| rigid.delta(x);
     let inherited = inherited(source, &ran.mesh);
     ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
     add_morphs(&mut ran.mesh, inherited);
-    let mut placed = json!({});
-    for end in &ends {
-        placed[&end.name] = json!(
-            end.pairs
-                .iter()
-                .map(|&(x, y)| (x + delta(x)).distance(y))
-                .fold(0., f64::max)
+    moved(source, &ran.mesh, &mut ran.notes);
+    saved
+        .report_landings(
+            &all,
+            |end, k| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
+            resolve,
+            &mut ran.notes,
+        )
+        .map_err(input)?;
+    // What the slides removed: against where the other connections alone would put the part,
+    // keeping the chosen primary; when the primary is a slide, all the other connections.
+    let mut others: Vec<&End> = chosen.iter().copied().filter(|e| e.kind != Kind::Slide).collect();
+    if others.is_empty() {
+        others = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
+    }
+    let alone = saved
+        .fit_rigid(&others, policy.mode == Response::Translate, resolve)
+        .map_err(input)?;
+    saved
+        .report_cancellations(
+            &all,
+            (
+                |end: &End, k: usize| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
+                |end: &End, k: usize| end.pairs[k].0 + alone.delta(end.pairs[k].0),
+            ),
+            resolve,
+            &mut ran.notes,
+        )
+        .map_err(input)?;
+    ran.notes["rigid_fit"] = json!({"stop": rigid.stop.name(), "rounds": rigid.rounds});
+    if !rigid.settled {
+        push_warning(
+            &mut ran.notes,
+            &format!("the sliding points did not settle in {} rounds", rigid.rounds),
         );
+    }
+    let mut placed = json!({});
+    for (end, miss) in ends.iter().zip(misses) {
+        placed[&end.name] = json!(miss);
     }
     ran.notes["placed_miss_m"] = placed;
     Ok(())
@@ -232,11 +263,19 @@ pub fn measure(
     if policy.mode == Response::Soft || ran.notes.get("placed_miss_m").is_none() {
         return Ok(());
     }
-    let mut ends = ends(tree, path, target, step, rule)?;
+    let (saved, mut ends) = ends(tree, path, target, step, rule)?;
     ends.extend(extra);
     ends.retain(|e| !e.pairs.is_empty());
     let rows = edit::rows_by_id(&ran.mesh);
-    let at = |id: u64| rows.get(&id).and_then(|r| r.first()).map(|&i| point(&ran.mesh, i));
+    let at = |end: &End, k: usize| {
+        rows.get(&end.ids[k])
+            .and_then(|r| r.first())
+            .map_or(end.pairs[k].0, |&i| point(&ran.mesh, i))
+    };
+    let all: Vec<&End> = ends.iter().collect();
+    let misses = saved
+        .misses(&all, at, |s| super::support(tree, path, s))
+        .map_err(input)?;
     let mut readings: crate::receipt::Readings = if let Some(value) = ran.notes.get("readings") {
         typed("binding readings", value)?
     } else {
@@ -244,13 +283,7 @@ pub fn measure(
     };
     let mut errors = json!({});
     let mut warnings = Vec::new();
-    for end in ends {
-        let miss = end
-            .ids
-            .iter()
-            .zip(&end.pairs)
-            .filter_map(|(&id, &(_, y))| Some(at(id)?.distance(y)))
-            .fold(0., f64::max);
+    for (end, miss) in ends.iter().zip(misses) {
         // Triangle projection and fitting both round coordinates to f32.
         let size = end
             .pairs
@@ -324,5 +357,33 @@ fn add_morphs(mesh: &mut Mesh, extra: Deltas) {
             Some(k) => mesh.morphs[k].1 = morph,
             None => mesh.morphs.push((name, morph)),
         }
+    }
+}
+
+fn push_warning(notes: &mut Value, message: &str) {
+    if !notes.is_object() {
+        *notes = json!({});
+    }
+    let list = notes
+        .as_object_mut()
+        .expect("notes")
+        .entry("warnings")
+        .or_insert_with(|| json!([]));
+    list.as_array_mut().expect("warnings").push(json!(message));
+}
+
+// The rigid placement replaces the follow's mesh, so its movement counts are measured again.
+fn moved(source: &Mesh, out: &Mesh, notes: &mut Value) {
+    let (mut count, mut peak) = (0, 0_f32);
+    for (a, b) in source.positions.iter().zip(out.positions.iter()) {
+        let d = glam::Vec3::from(*a).distance(glam::Vec3::from(*b));
+        if d > 0. {
+            count += 1;
+            peak = peak.max(d);
+        }
+    }
+    if notes.is_object() {
+        notes["moved"] = json!(count);
+        notes["peak_move_m"] = json!(peak);
     }
 }
