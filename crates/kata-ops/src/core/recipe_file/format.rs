@@ -107,9 +107,12 @@ fn kept_mesh(mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<String, Error> 
 }
 
 fn step_value(step: &Step, skeleton: Option<&Skeleton>, packed_at: usize) -> Result<Value, Error> {
-    let mut value = serde_json::to_value(step.file(None)).map_err(input)?;
+    let mut value = serde_json::to_value(step.file(None, None)).map_err(input)?;
     if let Some(output) = &step.output {
         value["output"] = json!(kept_mesh(output, skeleton)?);
+    }
+    if let Some(sample) = &step.sample {
+        value["sample"] = json!(kept_mesh(sample, skeleton)?);
     }
     if let Some(stash) = value.get_mut("stash") {
         *stash = pack::pack(stash, packed_at);
@@ -117,26 +120,31 @@ fn step_value(step: &Step, skeleton: Option<&Skeleton>, packed_at: usize) -> Res
     Ok(value)
 }
 
-fn step_of(mut value: Value) -> Result<Step, Error> {
-    let output = match value.as_object_mut().and_then(|map| map.shift_remove("output")) {
+fn kept_of(value: &mut Value, key: &str) -> Result<Option<Arc<Mesh>>, Error> {
+    match value.as_object_mut().and_then(|map| map.shift_remove(key)) {
         Some(Value::String(text)) => {
-            let bytes = base64::decode(text).map_err(|e| input(format!("a kept output in the recipe file: {e}")))?;
+            let bytes = base64::decode(text).map_err(|e| input(format!("a kept {key} in the recipe file: {e}")))?;
             let (tree, _) = gltf::read(&bytes, None)?;
             let mesh = tree
                 .parts
                 .into_values()
                 .next()
-                .ok_or_else(|| input("a kept output holds no mesh"))?;
-            Some(Arc::new(mesh))
+                .ok_or_else(|| input(format!("a kept {key} holds no mesh")))?;
+            Ok(Some(Arc::new(mesh)))
         }
-        None => None,
-        Some(_) => return Err(input("a kept output in the recipe file must be base64 GLB")),
-    };
+        None => Ok(None),
+        Some(_) => Err(input(format!("a kept {key} in the recipe file must be base64 GLB"))),
+    }
+}
+
+fn step_of(mut value: Value) -> Result<Step, Error> {
+    let output = kept_of(&mut value, "output")?;
+    let sample = kept_of(&mut value, "sample")?;
     if let Some(stash) = value.get_mut("stash") {
         *stash = pack::unpack(stash.take())?;
     }
     let file: StepFile = crate::typed("recipe file step", &value)?;
-    Ok(Step::from_file(file, output))
+    Ok(Step::from_file(file, output, sample))
 }
 
 /// The file for this recipe. `kept` names, per step, why it keeps data.

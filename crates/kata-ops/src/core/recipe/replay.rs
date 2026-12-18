@@ -44,8 +44,9 @@ impl From<Mesh> for Ran {
     }
 }
 
-/// Synchronize tree state such as skeletons and bindings with replayed geometry.
-pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<Option<String>, Error>;
+/// Synchronize tree state such as skeletons and bindings with replayed geometry. The last argument is what the
+/// step handed on before this run, when it keeps its output.
+pub type Apply = fn(&mut PartTree, &SemanticPath, &Step, Option<&Mesh>) -> Result<Option<String>, Error>;
 /// Check a revision before merge patch removes explicit nulls.
 pub type ValidatePatch = fn(&Value) -> Result<(), Error>;
 /// Refresh the input snapshot after a previous instance updated the tree during this replay.
@@ -733,9 +734,6 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     Ok(tree.parts[path].clone())
 }
 
-/// On a caller's step whose output is its last good sample, not the part it hands on.
-pub const KEPT_SAMPLE: &str = "kept_sample";
-
 pub const KEPT: &str = "kept but not replayable. Unfreezing cannot regenerate this output. Restore the recipe before this step and reapply the local edit with Part.replace";
 
 /// The step hands on the output it keeps rather than running.
@@ -823,19 +821,18 @@ fn record_inputs(view: &PartTree, path: &SemanticPath, index: usize, step: &mut 
     Ok(())
 }
 
-/// A step that keeps its output stores what it made, unless it is a caller's step that kept its last sample.
+/// A step that keeps its output stores what it handed on. A caller's step that could not take its sample onto the
+/// part it found keeps that sample apart, to take once it fits again.
 fn keep_output(step: &mut Step, mesh: &Mesh, keeps: bool) {
-    if step.output.is_some() && !keeps {
-        step.output = Some(Arc::new(mesh.bare()));
-    }
-    if step.op == super::FREEFORM
-        && let Some(stash) = step.stash.as_object_mut()
-    {
-        if keeps {
-            stash.insert(KEPT_SAMPLE.into(), json!(true));
-        } else {
-            stash.shift_remove(KEPT_SAMPLE);
+    if step.op == super::FREEFORM {
+        if !keeps {
+            step.sample = None;
+        } else if step.sample.is_none() {
+            step.sample.clone_from(&step.output);
         }
+    }
+    if step.output.is_some() {
+        step.output = Some(Arc::new(mesh.bare()));
     }
 }
 
@@ -855,13 +852,14 @@ fn run(
         check_freeze(step)?;
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
+        let earlier = step.output.clone();
         let mut step = step.as_ref().clone();
         edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
         // A caller's step that could not take its sample hands on what it found and keeps the sample.
-        let mut keeps = false;
+        let mut keeps = None;
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
                 if replay.is_none() && step.op != edit::BASE {
@@ -908,7 +906,7 @@ fn run(
                 }
                 .map_err(|error| at_step(&name, error))?;
                 record_inputs(&view, path, index, &mut step, &ran)?;
-                keeps = ran.notes["kept"] == true;
+                keeps = Some(ran.notes["kept"] == true);
                 let mut mesh = report.record(&name, &mut step, ran);
                 let done = complete(&state, &mut mesh, &step, replay).map_err(|e| input(format!("{name}: {e}")))?;
                 report.completed(&name, done);
@@ -918,13 +916,15 @@ fn run(
                 return Err(input(format!("{name} cannot run again. {}", reason(&step))));
             }
         };
-        keep_output(&mut step, &mesh, keeps);
+        if let Some(keeps) = keeps {
+            keep_output(&mut step, &mesh, keeps);
+        }
         let step = Arc::new(step);
         mesh.recipe = state.recipe.iter().cloned().chain([step.clone()]).collect();
         tree.parts.insert(path.clone(), mesh);
         if !passes(&step)
             && let Some(apply) = replay.and_then(|r| r.apply)
-            && let Some(reason) = apply(&mut tree, path, &step)?
+            && let Some(reason) = apply(&mut tree, path, &step, earlier.as_deref())?
         {
             report.notes.entry(name).or_insert_with(|| json!({}))["blocked"] = json!(reason);
         }

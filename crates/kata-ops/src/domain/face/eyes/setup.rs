@@ -47,7 +47,12 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
-fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
+fn sync(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    _: Option<&kata_model::Mesh>,
+) -> Result<Option<String>, Error> {
     let data = data()?;
     let d = data.resolve(Some(&step.params["design"]))?;
     let own = surfaces::gather(tree, path.as_str(), &d, &data)?;

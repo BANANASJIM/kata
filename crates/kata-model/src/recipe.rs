@@ -26,6 +26,9 @@ pub struct Step {
     pub stash: Value,
     /// The part as this step left it, kept when the step cannot run again or is frozen.
     pub output: Option<Arc<Mesh>>,
+    /// For a caller's step whose last sample no longer fits the part it finds, so that it hands that part on:
+    /// the sample, to take again once it fits.
+    pub sample: Option<Arc<Mesh>>,
     pub freeze: Freeze,
     /// For a binding: what it saw when it was made, where later revisions changed it.
     /// `params` holds its own parameters then, `earlier` the parameters of revised steps it read, by `path:step`.
@@ -49,8 +52,19 @@ impl PartialEq for Step {
                     &other.reads,
                     &other.stash,
                 )
-            && (self.output.as_deref(), &self.freeze, &self.bound, &self.inputs)
-                == (other.output.as_deref(), &other.freeze, &other.bound, &other.inputs)
+            && (
+                self.output.as_deref(),
+                self.sample.as_deref(),
+                &self.freeze,
+                &self.bound,
+                &self.inputs,
+            ) == (
+                other.output.as_deref(),
+                other.sample.as_deref(),
+                &other.freeze,
+                &other.bound,
+                &other.inputs,
+            )
     }
 }
 
@@ -130,6 +144,8 @@ pub struct StepFile {
     pub stash: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<usize>,
     #[serde(default, skip_serializing_if = "Freeze::is_off")]
     pub freeze: Freeze,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -162,6 +178,7 @@ impl Step {
             reads: Vec::new(),
             stash: Value::Null,
             output: None,
+            sample: None,
             freeze: Freeze::default(),
             bound: Value::Null,
             inputs: Value::Null,
@@ -176,7 +193,7 @@ impl Step {
     }
 
     #[must_use]
-    pub fn file(&self, output: Option<usize>) -> StepFile {
+    pub fn file(&self, output: Option<usize>, sample: Option<usize>) -> StepFile {
         StepFile {
             departed: self.departed.clone(),
             order: self.order,
@@ -187,6 +204,7 @@ impl Step {
             reads: self.reads.clone(),
             stash: self.stash.clone(),
             output,
+            sample,
             freeze: self.freeze.clone(),
             bound: self.bound.clone(),
             inputs: self.inputs.clone(),
@@ -194,7 +212,7 @@ impl Step {
     }
 
     #[must_use]
-    pub fn from_file(file: StepFile, output: Option<Arc<Mesh>>) -> Self {
+    pub fn from_file(file: StepFile, output: Option<Arc<Mesh>>, sample: Option<Arc<Mesh>>) -> Self {
         Self {
             departed: file.departed,
             order: file.order,
@@ -205,6 +223,7 @@ impl Step {
             reads: file.reads,
             stash: file.stash,
             output,
+            sample,
             freeze: file.freeze,
             bound: file.bound,
             inputs: file.inputs,
@@ -237,16 +256,19 @@ pub fn describe(steps: &[Arc<Step>]) -> Value {
     steps
         .iter()
         .map(|step| {
-            let mut file = serde_json::to_value(step.file(None)).expect("steps serialize");
+            let mut file = serde_json::to_value(step.file(None, None)).expect("steps serialize");
             if step.output.is_some() {
                 file["output"] = Value::Bool(true);
+            }
+            if step.sample.is_some() {
+                file["sample"] = Value::Bool(true);
             }
             file
         })
         .collect()
 }
 
-/// Steps from the JSON `describe` gives; an `output` flag cannot carry its mesh and is dropped.
+/// Steps from the JSON `describe` gives; an `output` or `sample` flag cannot carry its mesh and is dropped.
 pub fn parse(value: &Value) -> Result<Recipe, serde_json::Error> {
     if value.is_null() {
         return Ok(Vec::new());
@@ -254,12 +276,14 @@ pub fn parse(value: &Value) -> Result<Recipe, serde_json::Error> {
     Vec::<Value>::deserialize(value)?
         .into_iter()
         .map(|mut item| {
-            if let Value::Object(map) = &mut item
-                && map.get("output").is_some_and(Value::is_boolean)
-            {
-                map.remove("output");
+            if let Value::Object(map) = &mut item {
+                for key in ["output", "sample"] {
+                    if map.get(key).is_some_and(Value::is_boolean) {
+                        map.remove(key);
+                    }
+                }
             }
-            Ok(Arc::new(Step::from_file(StepFile::deserialize(item)?, None)))
+            Ok(Arc::new(Step::from_file(StepFile::deserialize(item)?, None, None)))
         })
         .collect()
 }

@@ -1193,7 +1193,10 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     let mut part_nodes = BTreeMap::new();
     let mut kept = Vec::new();
     for (path, mesh) in &tree.parts {
-        let outputs = mesh.recipe.iter().any(|step| step.output.is_some());
+        let outputs = mesh
+            .recipe
+            .iter()
+            .any(|step| step.output.is_some() || step.sample.is_some());
         if outputs {
             out.shared = Some(HashMap::new());
         }
@@ -1347,7 +1350,12 @@ impl Stored<'_> {
                 .iter()
                 .map(|step| {
                     let output = step.output.map(|mesh| self.output(mesh, path, report)).transpose()?;
-                    Ok(Arc::new(Step::from_file(step.clone(), output.map(Arc::new))))
+                    let sample = step.sample.map(|mesh| self.output(mesh, path, report)).transpose()?;
+                    Ok(Arc::new(Step::from_file(
+                        step.clone(),
+                        output.map(Arc::new),
+                        sample.map(Arc::new),
+                    )))
                 })
                 .collect::<Result<_, Error>>()?,
             (None, Some(source)) => recipe::flatten(source),
@@ -1450,7 +1458,11 @@ fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out, keep: &mut Keep<
         Some(
             mesh.recipe
                 .iter()
-                .map(|step| Ok(step.file(step.output.as_deref().map(|kept| keep(out, kept)).transpose()?)))
+                .map(|step| {
+                    let output = step.output.as_deref().map(|kept| keep(out, kept)).transpose()?;
+                    let sample = step.sample.as_deref().map(|kept| keep(out, kept)).transpose()?;
+                    Ok(step.file(output, sample))
+                })
                 .collect::<Result<_, Error>>()?,
         )
     };

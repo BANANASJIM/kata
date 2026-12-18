@@ -57,7 +57,7 @@ pub(super) fn prepare(
         {
             kept.push(Arc::new(s));
         } else {
-            suspended.push(s.file(None));
+            suspended.push(s.file(None, None));
         }
     }
     step.stash["suspended"] = json!(suspended);

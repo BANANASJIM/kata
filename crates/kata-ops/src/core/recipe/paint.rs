@@ -1,6 +1,6 @@
 //! Planar paint can live on a feature step or a bound layer.
 use kata_face::paint::{self, Paint};
-use kata_model::{Material, PartTree, SemanticPath, Step, TextureRef, registry};
+use kata_model::{Material, Mesh, PartTree, SemanticPath, Step, TextureRef, registry};
 
 use crate::{Error, Receipt, input, part, typed, with_material};
 
@@ -65,7 +65,12 @@ pub fn bake(
     Ok(())
 }
 
-pub fn replay(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
+pub fn replay(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    _: Option<&Mesh>,
+) -> Result<Option<String>, Error> {
     let paint: Option<Paint> = typed("paint", &step.params["paint"])?;
     let Some(name) = step.params["paint_slot"]
         .as_str()

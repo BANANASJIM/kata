@@ -603,7 +603,12 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     Ok(ran)
 }
 
-fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
+fn sync_layer(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    _: Option<&Mesh>,
+) -> Result<Option<String>, Error> {
     let data = data()?;
     let face = parse(step.params["face"].as_str().unwrap_or(&data.face))?;
     binding::layer(tree, path, &face);

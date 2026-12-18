@@ -59,7 +59,7 @@ pub fn reason(step: &Step) -> String {
 // A step's input survives only in memory. A checkpoint must also work after saving.
 pub fn restart(steps: &[Arc<Step>], in_memory: bool) -> Result<usize, String> {
     for (i, step) in steps.iter().enumerate().rev() {
-        if step.output.is_some() && step.stash[super::KEPT_SAMPLE] != true {
+        if step.output.is_some() {
             return Ok(i);
         }
         let Some(rule) = available(step) else {

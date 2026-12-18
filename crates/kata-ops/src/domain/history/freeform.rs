@@ -186,8 +186,16 @@ impl Source {
         .map_err(|error| format!("{name} version {version} failed: {error}"))
     }
 
+    /// Whether this step writes the skin, so that a joint may set it.
+    fn owns_skin(&self) -> bool {
+        let columns = self.columns();
+        columns.is_empty() || ["joints", "weights"].iter().all(|c| columns.iter().any(|w| w == c))
+    }
+
+    /// The joint for this sample: none if it carries weights, which take precedence, or if the step does not
+    /// write the skin; else the one given, or the one recorded.
     fn select_joint(&mut self, mesh: &Mesh, joint: Option<&str>, previous: Option<&Step>) {
-        self.joint = if mesh.weights.is_some() {
+        self.joint = if mesh.weights.is_some() || !self.owns_skin() {
             None
         } else {
             joint
@@ -218,9 +226,11 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     source.check(tree, path, false)?;
     let index = tree.parts.get(path).map_or(0, |mesh| mesh.recipe.len());
     let found = (index > 0).then(|| &tree.parts[path]);
+    // The last sample: kept apart while it did not fit, else what the step handed on.
     let stored = step
-        .output
+        .sample
         .as_deref()
+        .or(step.output.as_deref())
         .ok_or_else(|| input(format!("{path}: missing freeform sample")))?;
     // A part that changed its topology under a step owning some columns keeps what it found.
     let (mut mesh, mut why) = match source.merge(found, stored) {
@@ -241,27 +251,48 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
         Value::Null
     };
     let mut notes = Value::Null;
+    let mut params = None;
+    let mut fresh = false;
     if !changed.is_null() || why.is_some() {
-        let accepted = |made: Mesh| -> Result<Mesh, String> {
+        // Weights the code returns take precedence over the joint, as weights handed in do.
+        let accepted = |made: Mesh| -> Result<(Mesh, bool), String> {
+            let weighted = made.weights.is_some() && source.owns_skin();
             let mut made = source.merge(found, &made)?;
-            source.bind(tree, &mut made).map_err(|e| e.to_string())?;
+            if !weighted {
+                source.bind(tree, &mut made).map_err(|e| e.to_string())?;
+            }
             check_sample(path, &made)
                 .and_then(|()| crate::validate::check_part(tree, path, &made))
                 .map_err(|e| format!("the result cannot go in the character: {e}"))?;
-            Ok(made)
+            Ok((made, weighted))
         };
         match source.rerun(tree, found).and_then(accepted) {
-            Ok(made) => {
+            Ok((made, weighted)) => {
                 mesh = made;
                 why = None;
                 kept = false;
+                fresh = true;
                 notes = json!({"ran": {"name": source.name, "version": source.version}});
+                if weighted && source.joint.is_some() {
+                    let mut without = step.params.clone();
+                    without["joint"] = Value::Null;
+                    params = Some(without);
+                }
             }
-            Err(error) => why = why.or(Some(error)),
+            // This run's failure comes first; the last sample may not fit either.
+            Err(error) => {
+                why = Some(match why {
+                    Some(old) => format!("{error}. The last sample does not fit either: {old}"),
+                    None => error,
+                });
+            }
         }
     }
-    source.bind(tree, &mut mesh)?;
+    if !fresh {
+        source.bind(tree, &mut mesh)?;
+    }
     let mut ran = Ran::from(mesh);
+    ran.params = params;
     if let Some(why) = why
         && let Some(mut job) = crate::recipe::pending::request(path, index, step)
     {
@@ -321,51 +352,56 @@ pub const REPLAY: Replay = Replay {
         })
 };
 
-/// After a replay, the part's morphs keep their expressions: one that is gone loses its bindings, and one
-/// without any binding binds to the like-named expression. Custom bindings stay.
+/// A replayed step's morphs keep their expressions. Only what this run changed counts: a morph it no longer hands
+/// on loses its bindings, and one it newly hands on binds to the like-named expression unless something binds
+/// it already. Custom bindings and explicit unbinds of morphs it still hands on stay as they are.
 #[expect(clippy::unnecessary_wraps, reason = "the signature of a replay's apply hook")]
-fn bind_morphs(tree: &mut PartTree, path: &SemanticPath, _: &Step) -> Result<Option<String>, Error> {
-    let morphs: Vec<String> = tree.parts[path].morphs.iter().map(|(name, _)| name.clone()).collect();
-    let expressions = &mut tree.mapping.expressions;
-    expressions.retain(|_, binds| {
-        let empty = binds.is_empty();
-        binds.retain(|b| b.part != *path || morphs.contains(&b.morph));
-        empty || !binds.is_empty()
-    });
-    for name in morphs {
-        if !expressions
-            .values()
-            .flatten()
-            .any(|b| b.part == *path && b.morph == name)
-        {
-            expressions.entry(name.clone()).or_default().push(MorphBind {
-                part: path.clone(),
-                morph: name,
-                weight: 1.0,
-            });
-        }
+fn bind_morphs(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    earlier: Option<&Mesh>,
+) -> Result<Option<String>, Error> {
+    if let (Some(was), Some(now)) = (earlier, step.output.as_deref()) {
+        rebind(tree, path, &morphs(was), &morphs(now));
     }
     Ok(None)
 }
 
-fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
-    let morphs = &tree.parts[path].morphs;
+fn morphs(mesh: &Mesh) -> Vec<String> {
+    mesh.morphs.iter().map(|(name, _)| name.clone()).collect()
+}
+
+/// Brings the bindings of the morphs of `path` from `was` to `now`: removed ones unbind, new unbound ones bind to
+/// the like-named expression. Running it again changes nothing.
+fn rebind(tree: &mut PartTree, path: &SemanticPath, was: &[String], now: &[String]) {
     let expressions = &mut tree.mapping.expressions;
     expressions.retain(|_, binds| {
         let empty = binds.is_empty();
-        binds.retain(|b| b.part != *path || morphs.iter().any(|(name, _)| name == &b.morph));
+        binds.retain(|b| b.part != *path || now.contains(&b.morph) || !was.contains(&b.morph));
         empty || !binds.is_empty()
     });
-    for (name, _) in morphs {
-        if prior.is_some_and(|old| old.morphs.iter().any(|(key, _)| key == name)) {
-            continue;
+    for name in now {
+        let bound = expressions
+            .values()
+            .flatten()
+            .any(|b| b.part == *path && b.morph == *name);
+        if !was.contains(name) && !bound {
+            expressions.entry(name.clone()).or_default().push(MorphBind {
+                part: path.clone(),
+                morph: name.clone(),
+                weight: 1.0,
+            });
         }
-        expressions.entry(name.clone()).or_default().push(MorphBind {
-            part: path.clone(),
-            morph: name.clone(),
-            weight: 1.0,
-        });
     }
+}
+
+/// After installing a sample, the part's morphs as it is now against the part before: what the edit removed
+/// unbinds, what it added binds once.
+fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
+    let now = morphs(&tree.parts[path]);
+    let was = prior.map_or_default(morphs);
+    rebind(tree, path, &was, &now);
 }
 
 fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
@@ -446,9 +482,10 @@ fn inputs(tree: &PartTree, rest: bool) -> Result<(PartTree, replay::timeline::St
     )
 }
 
-// A generator refresh samples the current inputs: readers follow by placement.
+// A generator refresh samples the current inputs: readers follow by placement, from the first step.
 fn followers(tree: &PartTree, value: PartTree, path: &SemanticPath, report: &mut Replayed) -> Result<PartTree, Error> {
-    replay::timeline::Placements::default().advance(tree, value, BTreeSet::from([path.clone()]), report)
+    let changed = BTreeMap::from([(path.clone(), 0)]);
+    replay::timeline::Placements::default().advance_from(tree, value, changed, report, None)
 }
 
 /// The step for this sample at position `index` of `path`, with what it was computed from.
@@ -528,9 +565,7 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let sample = args.part("part")?;
     check_sample(path, sample)?;
     let joint = args.str_opt("joint")?;
-    let columns = source.columns();
-    if joint.is_some() && !(columns.is_empty() || ["joints", "weights"].iter().all(|c| columns.iter().any(|w| w == c)))
-    {
+    if joint.is_some() && !source.owns_skin() {
         return Err(input(format!(
             "{path}:{name}: joint sets the skin, which this step does not write. Add joints and weights to source.writes, or omit joint"
         )));
@@ -606,7 +641,8 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut step = new_step(tree, &path, 0, &source, sample, unverified)?;
     let mut report = Replayed::default();
     let refreshing = !replace && prior.is_some();
-    let current = refreshing && !source.reads.is_empty();
+    // Ordered edits later in the timeline keep their placement; without any, readers run in segment order.
+    let current = refreshing && !source.reads.is_empty() && replay::timeline::first(tree).is_some();
     let rest = ids.is_some() || (refreshing && source.reads.is_empty());
     let (mut work, stages) = inputs(tree, rest)?;
     let unmapped = replace && ids.is_none();

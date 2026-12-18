@@ -394,12 +394,12 @@ impl Placements {
     pub fn advance_group(
         &mut self,
         before: &PartTree,
-        mut tree: PartTree,
+        tree: PartTree,
         roots: BTreeSet<SemanticPath>,
         report: &mut Replayed,
         group: Option<&super::Members>,
     ) -> Result<PartTree, Error> {
-        let mut previous = std::mem::take(&mut self.0);
+        // Each root gained steps after those it had.
         let changed = roots
             .into_iter()
             .map(|root| {
@@ -407,6 +407,19 @@ impl Placements {
                 (root, from)
             })
             .collect();
+        self.advance_from(before, tree, changed, report, group)
+    }
+
+    /// As `advance_group`, with the first step of each root that changed.
+    pub fn advance_from(
+        &mut self,
+        before: &PartTree,
+        mut tree: PartTree,
+        changed: supports::Changed,
+        report: &mut Replayed,
+        group: Option<&super::Members>,
+    ) -> Result<PartTree, Error> {
+        let mut previous = std::mem::take(&mut self.0);
         for (path, index) in supports::motion(&tree, changed, group)? {
             let mesh = &before.parts[&path];
             let index = if crate::core::connections::is_link(&mesh.recipe[index]) {
@@ -450,8 +463,19 @@ impl Placements {
             }
             self.0.insert(key, b.bare());
             let mut moved = carry(mesh, &a, b)?.unwrap_or_else(|| tree.parts[&path].clone());
+            adopt(&mut moved, &a, b);
             let ran = &b.recipe[b.recipe.len() - prefix.len()..][..head.len()];
             keep_requests(&mut moved, index, ran);
+            // The later steps found the placement as it is now, moved and with what the placement newly made.
+            for step in &mut moved.recipe[index + head.len()..] {
+                if let Some(found) = step.before.clone() {
+                    let mut now = carry(&found, &a, b)?.unwrap_or_else(|| found.as_ref().clone());
+                    adopt(&mut now, &a, b);
+                    if now != *found {
+                        Arc::make_mut(step).before = Some(Arc::new(now));
+                    }
+                }
+            }
             tree.parts.insert(path, moved);
         }
         Ok(tree)
@@ -459,13 +483,38 @@ impl Placements {
 }
 
 /// Steps a placement ran again keep what they asked of the caller, such as a pending sample, and a built-in
-/// step keeps what it read when it ran, though only the motion of their result is carried.
+/// step keeps what it read when it ran, though only the motion of their result is carried. A caller's step that
+/// Kata ran again keeps the new sample, what it was computed from, and what it found.
 fn keep_requests(mesh: &mut Mesh, index: usize, ran: &[Arc<Step>]) {
-    for (step, again) in mesh.recipe[index..].iter_mut().zip(ran) {
-        if step.op != crate::recipe::FREEFORM && step.inputs != again.inputs {
+    for (i, (step, again)) in mesh.recipe[index..].iter_mut().zip(ran).enumerate() {
+        if step.op == crate::recipe::FREEFORM {
+            let kept = (
+                &step.params,
+                step.output.as_deref(),
+                step.sample.as_deref(),
+                &step.inputs,
+            );
+            if kept
+                != (
+                    &again.params,
+                    again.output.as_deref(),
+                    again.sample.as_deref(),
+                    &again.inputs,
+                )
+            {
+                let step = Arc::make_mut(step);
+                step.params.clone_from(&again.params);
+                step.output.clone_from(&again.output);
+                step.sample.clone_from(&again.sample);
+                step.inputs.clone_from(&again.inputs);
+                if index + i > 0 {
+                    step.before.clone_from(&again.before);
+                }
+            }
+        } else if step.inputs != again.inputs {
             Arc::make_mut(step).inputs.clone_from(&again.inputs);
         }
-        for key in ["pending", "changed"] {
+        for key in ["pending", "changed", "why"] {
             if step.stash.get(key) != again.stash.get(key) {
                 let stash = &mut Arc::make_mut(step).stash;
                 match again.stash.get(key) {
@@ -479,6 +528,22 @@ fn keep_requests(mesh: &mut Mesh, index: usize, ran: &[Arc<Step>]) {
             }
         }
     }
+}
+
+/// The columns other than positions that the placement changed from `from` to `to`, where `mesh` still holds
+/// them as `from` did: later steps left them alone.
+fn adopt(mesh: &mut Mesh, from: &Mesh, to: &Mesh) {
+    if mesh.point_keys() != to.point_keys() || mesh.indices != to.indices {
+        return;
+    }
+    macro_rules! take {
+        ($($column:ident),*) => {$(
+            if from.$column != to.$column && mesh.$column == from.$column {
+                mesh.$column.clone_from(&to.$column);
+            }
+        )*};
+    }
+    take!(normals, uvs, joints, weights, attributes, morphs, regions, landmarks);
 }
 
 /// The two placements describe a change of frame. Carry the visible
