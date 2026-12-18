@@ -180,11 +180,14 @@ replay = trial.receipt["replay"]
 print(replay["rebuilt"], replay["notes"][f"{path}:{step}"]["peak_move_m"], trial.receipt["warnings"])
 wider = kata.revise(body, path, step, change)
 mesh = wider.part(path)
-print(kata.intersecting_faces(mesh.positions, mesh.indices, touch=0)["crossing"])
+positions = kata.evaluate(wider)
+print(kata.intersecting_faces(positions[path], mesh.indices, touch=0)["crossing"])
 reset = kata.revise(wider, path, step, {key: {"width_scale": None}})
 ```
 
-`width_scale` and `depth_scale` are positive multipliers at the middle. `guide_m` offsets it by XYZ metres. Set a control to `None` to restore its default (1, 1 and zero displacement respectively). For a preset with custom values, keep the original character or reapply its saved parameters. Check crossings against neighboring parts separately by passing their positions and indices as the third and fourth arguments to `intersecting_faces`.
+`width_scale` and `depth_scale` are positive multipliers at the middle. `guide_m` offsets it by XYZ metres. Set a control to `None` to restore its default (1, 1 and zero displacement respectively). For a preset with custom values, keep the original character or reapply its saved parameters.
+
+For a live pose, use `kata.evaluate` once on the posed character. Pass `positions[neighbor]` and `wider.part(neighbor).indices` as the third and fourth arguments to `intersecting_faces` to check a neighbor. For a subdivided view, replace each selected part on a temporary character with its `subd_evaluate` surface before calling `evaluate`. Use the indices from that same surface.
 
 **Shape a particular stretch.** Both controls accept `sections` on an existing rest mesh.
 For example, widen a region closer to its first end, twist it slightly about the long axis and
