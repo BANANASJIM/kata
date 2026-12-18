@@ -916,6 +916,14 @@ fn retain_skin(prior: &Mesh, mesh: &mut Mesh) -> bool {
     true
 }
 
+fn painted(mesh: &Mesh, steps: &[Arc<Step>]) -> bool {
+    steps.iter().any(|step| {
+        step.params["paint_slot"]
+            .as_str()
+            .is_some_and(|slot| Some(slot) == mesh.material.as_deref())
+    })
+}
+
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
 pub(crate) fn rebuild(
@@ -946,12 +954,7 @@ pub(crate) fn rebuild(
                         .any(|(key, value)| value.get(field) != new.params[key].get(field))
                 })
         };
-        let painted = steps.iter().any(|step| {
-            step.params["paint_slot"]
-                .as_str()
-                .is_some_and(|slot| Some(slot) == prior.material.as_deref())
-        });
-        if !changed("material") && !changed("materials") && (!painted || mesh.material.is_none()) {
+        if !changed("material") && !changed("materials") && (!painted(prior, steps) || mesh.material.is_none()) {
             mesh.material.clone_from(&prior.material);
         }
         if !changed("layer") {

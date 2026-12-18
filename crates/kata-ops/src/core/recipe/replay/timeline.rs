@@ -220,6 +220,12 @@ impl Stages {
             if until == cut && !started.contains(&path) && cut < mesh.recipe.len() && rewound.insert(path.clone()) {
                 let mut prior = rewind(&base, &path, cut, report)?;
                 super::retain_skin(mesh, &mut prior);
+                // A checkpoint predates appearance overrides made outside the recipe.
+                if !super::painted(mesh, &mesh.recipe[cut..]) {
+                    prior.material.clone_from(&mesh.material);
+                }
+                prior.layer = mesh.layer;
+                prior.smooth_grazing = mesh.smooth_grazing;
                 base.parts.insert(path.clone(), prior);
                 changed.insert(path);
             }

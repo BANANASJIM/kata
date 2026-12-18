@@ -252,6 +252,20 @@ def test_hair_edit_does_not_cache_the_offset_twice(tmp_path: Path) -> None:
     np.testing.assert_array_equal(styled.part("bangs").positions[22], hand.part("bangs").positions[22])
 
 
+def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
+    moved = kata.sculpt(head, FACE, "place", brush={"grab": [0, 0.1, 0]}, selection={})
+    painted = moved.with_material("skin", {"doubleSided": True})
+    part = painted.part(FACE).replace(material="skin", layer=3, smooth_grazing=True)
+    ch = painted.with_part(FACE, part)
+    for source in (ch, reload(ch, tmp_path)):
+        revised = kata.revise(source, FACE, "head_surface#0", {"design": {"controls": {"scale": 1.04}}})
+        face = revised.part(FACE)
+        assert (face.material, face.layer, face.smooth_grazing) == ("skin", 3, True)
+        assert f"{FACE}/material" not in revised.receipt.diff.removed
+        assert not np.array_equal(face.positions, part.positions)
+
+
 def test_appearance_overrides_leave_the_recipe_and_explicit_generator_edits_live(tmp_path: Path) -> None:
     base = kata.hair_layout(kata.Character(), "bangs", pair()).with_material("ink", {"doubleSided": True})
     part = base.part("bangs")
