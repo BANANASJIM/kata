@@ -67,7 +67,7 @@ def test_a_slide_stays_on_its_side_of_a_near_fold_and_reports_the_rival() -> Non
     np.testing.assert_allclose(moved.part("end").positions[:, 2], 0.001, atol=1e-6)
     notes = moved.receipt["replay"]["notes"]["end:edit_connection#1"]
     assert notes["slide_rivals"]
-    assert any("captured side" in w for w in moved.receipt.warnings)
+    assert any("nearer surface" in w for w in moved.receipt.warnings)
 
 
 def test_binding_or_pausing_a_slide_does_not_move_it() -> None:
@@ -107,3 +107,48 @@ def test_slide_follows_the_surface_but_not_along_it() -> None:
         carried.part("end").positions, c.part("end").positions + np.array([0.01, 0, 0]), atol=1e-6
     )
     assert "kind" not in kata.connections(stuck.value, "end")["connections"][0]
+
+
+def follow(c: kata.Character, policy: str) -> kata.Character:
+    return kata.set_follow(c, ["end"], policy).value
+
+
+def lift(c: kata.Character, move: list[float]) -> kata.Character:
+    return kata.deform(c, field(["base"], move=move)).value
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_slide_does_not_cross_a_shared_fold_edge(policy: str) -> None:
+    crease = pair(strip([(0, 0), (0.04, 0), (0, -0.01)], 0.005), 0.02, -0.001)
+    c = follow(connect(crease, "slide", None, "joint"), policy)
+    moved = lift(c, [0, 0, 0.003])
+    np.testing.assert_allclose(moved.part("end").positions[:, 2], c.part("end").positions[:, 2] + 0.003, atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid"])
+def test_a_slide_crosses_a_fan_of_faces_like_a_single_face(policy: str) -> None:
+    angles = np.arange(8) * np.pi / 4 - np.pi / 8
+    rim = [[0.05 * np.cos(t), 0.05 * np.sin(t), 0] for t in angles]
+    octagon = kata.Part(np.array([[0, 0, 0], *rim]), [[0, i + 1, (i + 1) % 8 + 1] for i in range(8)])
+    c = follow(connect(pair(octagon, 0.012, 0.003), "slide", [0], "joint"), policy)
+    moved = lift(c, [0.025, 0, 0])
+    np.testing.assert_allclose(moved.part("end").positions[0], c.part("end").positions[0], atol=1e-6)
+
+
+def test_switching_to_slide_keeps_where_the_point_is() -> None:
+    flat = pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003)
+    raised = lift(connect(flat, "stick", [0], "joint"), [0, 0, 0.01])
+    switched = kata.edit_connection(raised, "end", {"id": "joint", "kind": "slide"}).value
+    np.testing.assert_allclose(switched.part("end").positions, raised.part("end").positions, atol=1e-7)
+    again = kata.edit_connection(switched, "end", {"id": "joint", "kind": "slide"}).value
+    np.testing.assert_allclose(again.part("end").positions, raised.part("end").positions, atol=1e-7)
+    np.testing.assert_allclose(lift(again, [0, 0, 0.002]).part("end").positions[0, 2], 0.015, atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_slide_follows_its_share(policy: str) -> None:
+    flat = pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003)
+    ids = flat.part("end").point_ids[[0]].tolist()
+    change = {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide", "weight": 0.25}
+    c = follow(kata.edit_connection(flat, "end", change).value, policy)
+    np.testing.assert_allclose(lift(c, [0, 0, 0.01]).part("end").positions[0, 2], 0.003 + 0.0025, atol=1e-6)

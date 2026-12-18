@@ -199,11 +199,11 @@ impl Connections {
                     return Err("give weight, morphs or kind to change how a connection follows".into());
                 }
                 let i = self.group(&shares.id)?;
-                let slides = shares.kind == Some(Kind::Slide);
+                let starts = shares.kind == Some(Kind::Slide) && self.groups[i].kind != Kind::Slide;
                 shares.apply(&mut self.groups[i])?;
-                if slides {
+                if starts {
                     let support = resolve(&self.groups[i].support)?;
-                    self.land_slides(i, input, lookup, support);
+                    self.land_where_they_are(i, output, lookup, support)?;
                 }
                 Ok(())
             }
@@ -445,7 +445,7 @@ impl Connections {
             ..Shares::default()
         };
         self.carry(index, &mut group, shares)?;
-        self.install(index, group, &selected, (input, lookup, support))
+        self.install(index, group, &selected, (input, lookup))
     }
 
     /// A rebind of the same points, in any order, keeps how the connection followed unless the change says otherwise.
@@ -466,20 +466,20 @@ impl Connections {
         index: Option<usize>,
         group: Group,
         selected: &HashSet<u64>,
-        (input, lookup, support): (&Mesh, &Rows, &Mesh),
+        (input, lookup): (&Mesh, &Rows),
     ) -> Result<(), String> {
         let slides = group.kind == Kind::Slide;
         let name = group.id.clone();
         self.replace(index, group, selected);
         if slides {
             let i = self.group(&name)?;
-            self.land_slides(i, input, lookup, support);
+            self.land_captured(i, input, lookup);
         }
         Ok(())
     }
 
-    /// Records where each point of a sliding connection lands now, so starting to slide does not move it.
-    fn land_slides(&mut self, i: usize, input: &Mesh, lookup: &Rows, support: &Mesh) {
+    /// A connection bound to slide starts from its capture.
+    fn land_captured(&mut self, i: usize, input: &Mesh, lookup: &Rows) {
         for &id in &self.groups[i].point_ids {
             let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
                 continue;
@@ -490,10 +490,30 @@ impl Connections {
                 ..
             }) = self.sites.get_mut(&id)
             {
-                let captured = base + Vec3::from(sample.shift.unwrap_or_default());
-                crate::slide::record(support, sample, captured);
+                let point = base + Vec3::from(sample.shift.unwrap_or_default());
+                let rest = sample.rest;
+                crate::slide::record(sample, rest, point);
             }
         }
+    }
+
+    /// A connection switched to slide starts from where its points are now on the support as it stands.
+    fn land_where_they_are(&mut self, i: usize, output: &Mesh, lookup: &Rows, support: &Mesh) -> Result<(), String> {
+        let keys = support.point_keys();
+        for &id in &self.groups[i].point_ids {
+            let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
+                continue;
+            };
+            if let Some(Site {
+                capture: Capture::Sample(sample),
+                ..
+            }) = self.sites.get_mut(&id)
+            {
+                let now = sample.position(support, &keys)?;
+                crate::slide::record(sample, now, output.positions[row].into());
+            }
+        }
+        Ok(())
     }
 
     fn replace(&mut self, index: Option<usize>, group: Group, selected: &HashSet<u64>) {
