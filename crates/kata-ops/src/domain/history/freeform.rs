@@ -30,6 +30,7 @@ pub const SPEC: OpSpec = op(
         Give stable point and face IDs when resampling, or use sheets. With writes, only those columns are taken.").of(Ty::Value("Part")),
         param("source","{name: algorithm key, version: integer or string, reads: [other part paths, or {part, step} for the output of one step of it], \
         params: JSON object, writes: columns this step owns}. Give name and version together; the version is how Kata finds the code to run again. \
+        In place of name, asset names an algorithm asset of the local index: Kata pins its content hash, and without version takes its latest version. \
         writes lists positions, normals, uvs, joints, weights, attributes, morphs, regions or landmarks; omit it for the whole part. \
         A first step owns the whole part. A read of one step does not follow that part's later steps, so the part may read this one after it. \
         Omit source to reuse the recorded one, or for a part handed in by hand. revise the freeform step to change these inputs. \
@@ -64,8 +65,14 @@ const COLUMNS: &[&str] = &[
 struct Source {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    /// An algorithm asset in the local index, in place of a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     version: Value,
+    /// The asset's content hash, which Kata records when the step is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
     #[serde(default)]
     reads: Vec<Read>,
     #[serde(default)]
@@ -79,11 +86,13 @@ impl Source {
     /// With `steps`, also that each step read exists. A rebuild can reach a kept sample before a step it
     /// read, which a later stage installs; the sample does not read it again.
     fn check(&self, tree: &PartTree, path: &SemanticPath, steps: bool) -> Result<(), Error> {
+        let named = self.name.is_some() || self.asset.is_some();
         if self.name.as_ref().is_some_and(|s| s.trim().is_empty())
-            || (self.name.is_none() && (!self.reads.is_empty() || !self.params.is_empty()))
+            || (self.name.is_some() && self.asset.is_some())
+            || (!named && (!self.reads.is_empty() || !self.params.is_empty()))
         {
             return Err(input(
-                "give source.name and source.version to identify the algorithm for these reads and params",
+                "give source.name and source.version, or source.asset, to identify the algorithm for these reads and params",
             ));
         }
         if self.name.is_some() && algorithms::version_key(&self.version).is_none() {
@@ -116,6 +125,28 @@ impl Source {
             }
         }
         Ok(())
+    }
+
+    /// A declared asset at the version the index has, the latest one when none is given, with its hash pinned.
+    fn resolve(&mut self) -> Result<Option<Value>, Error> {
+        let Some(id) = &self.asset else {
+            return Ok(None);
+        };
+        let wanted = match &self.version {
+            Value::Null => None,
+            v => Some(v.as_u64().and_then(|v| u32::try_from(v).ok()).ok_or_else(|| {
+                input(format!(
+                    "source.version of algorithm asset {id} is a whole number, the index version"
+                ))
+            })?),
+        };
+        let located = crate::core::resources::algorithm::locate(id, wanted)?;
+        self.version = json!(located.version);
+        self.sha256 = Some(located.sha256.clone());
+        Ok(Some(json!({
+            "asset": id, "version": located.version, "sha256": located.sha256, "license": located.license,
+            "requires": located.requires,
+        })))
     }
 
     /// The columns this step owns; empty for the whole part.
@@ -160,16 +191,9 @@ impl Source {
     /// The algorithm's result on the inputs as the tree holds them, when this session registered its code;
     /// else why Kata cannot run it.
     fn rerun(&self, tree: &PartTree, found: Option<&Mesh>) -> Result<Mesh, String> {
-        let Some(name) = &self.name else {
-            return Err(algorithms::HAND.into());
-        };
+        let run = algorithms::code(&json!(self))?;
+        let name = self.name.as_ref().or(self.asset.as_ref()).cloned().unwrap_or_default();
         let version = algorithms::version_text(&self.version);
-        let run = algorithms::find(name, &self.version).ok_or_else(|| {
-            format!(
-                "no algorithm {name} version {version} is registered in this session. Register it with \
-                 register_algorithm, or return the new Part with freeform"
-            )
-        })?;
         let mut reads = Vec::new();
         for read in &self.reads {
             let mesh = crate::recipe::inputs::read_output(tree, read)
@@ -287,7 +311,7 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
                 why = None;
                 kept = false;
                 fresh = true;
-                notes = json!({"ran": {"name": source.name, "version": source.version}});
+                notes = json!({"ran": {"name": source.name, "asset": source.asset, "version": source.version}});
                 if weighted && source.joint.is_some() {
                     let mut without = step.params.clone();
                     without["joint"] = Value::Null;
@@ -469,23 +493,25 @@ fn new_step(
     Ok(step)
 }
 
-/// The source this call gives, checked, or else the one `previous` recorded; and whether it was inherited.
+/// The source this call gives, checked and with a named asset resolved, or else the one `previous` recorded;
+/// with the asset as the receipt states it and whether the source was inherited.
 fn given_source(
     args: &Args<'_>,
     tree: &PartTree,
     path: &SemanticPath,
     previous: Option<&Step>,
-) -> Result<(Source, bool), Error> {
+) -> Result<(Source, Option<Value>, bool), Error> {
     let declared = args.json_opt::<Value>("source")?;
     let inherited = declared.is_none();
-    let source: Source = declared
+    let mut source: Source = declared
         .or_else(|| previous.map(|s| s.params.clone()))
         .as_ref()
         .map(|v| typed("source", v))
         .transpose()?
         .unwrap_or_default();
     source.check(tree, path, true)?;
-    Ok((source, inherited))
+    let asset = if inherited { None } else { source.resolve()? };
+    Ok((source, asset, inherited))
 }
 
 /// Adds the step `name` after the part's last step, or updates the step of that name past the first, then
@@ -517,7 +543,7 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
             "replace and mapping apply to the first step. Omit step, or omit them",
         ));
     }
-    let (mut source, inherited) = given_source(args, tree, path, previous)?;
+    let (mut source, asset, inherited) = given_source(args, tree, path, previous)?;
     let sample = args.part("part")?;
     check_sample(path, sample)?;
     let joint = args.str_opt("joint")?;
@@ -553,6 +579,9 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let value = insert_part(tree.clone(), path.clone(), mesh)?;
     let value = replay::run_from(value, path, at, &tail, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    if let Some(asset) = asset {
+        receipt = receipt.with("algorithm", asset);
+    }
     report.annotate(&mut receipt);
     note_boundary(&value, path, at, &mut receipt);
     if answering && unchanged {
@@ -575,7 +604,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let replace: bool = args.json("replace")?;
     let ids: Option<Vec<u64>> = args.json_opt("mapping")?;
     let previous = previous_source(&path, prior, replace, ids.is_some())?;
-    let (mut source, inherited) = given_source(args, tree, &path, previous)?;
+    let (mut source, asset, inherited) = given_source(args, tree, &path, previous)?;
     let sample = args.part("part")?;
     check_sample(&path, sample)?;
     let mut mesh = sample.bare();
@@ -623,6 +652,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     };
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    if let Some(asset) = asset {
+        receipt = receipt.with("algorithm", asset);
+    }
     report.annotate(&mut receipt);
     if refreshed {
         receipt.warnings.push(format!(

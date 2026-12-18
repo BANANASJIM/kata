@@ -1,5 +1,7 @@
+pub mod algorithm;
 pub mod asset;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kata_model::{JSON_TY, OpSpec, Param, Ty};
@@ -76,6 +78,16 @@ pub struct Entry {
     axes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     numbering: Option<String>,
+    /// For an algorithm: the Python packages it needs, by name, at the version given.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requires: BTreeMap<String, String>,
+}
+
+impl Entry {
+    #[must_use]
+    pub fn license(&self) -> Option<&str> {
+        self.license.as_deref()
+    }
 }
 
 /// The index file and its entries, from `index` or the file `KATA_LOCAL_INDEX` names.

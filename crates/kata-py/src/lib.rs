@@ -1612,6 +1612,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     module.add("KataError", kata_error)?;
     module.setattr("_call", wrap_pyfunction!(call, module)?)?;
+    kata_ops::recipe::algorithms::set_loader(std::sync::Arc::new(load_algorithm));
     functions(module)
 }
 
@@ -1635,20 +1636,62 @@ fn register_algorithm(name: &str, version: &Bound<'_, PyAny>, run: &Bound<'_, Py
         ));
     }
     let version: serde_json::Value = from_python(version, "version")?;
-    let run = run.clone().unbind();
-    let call = move |input: kata_ops::recipe::algorithms::Input<'_>| -> Result<Mesh, String> {
-        Python::attach(|py| {
-            let part = input.part.map(|mesh| Bound::new(py, Part(mesh.clone()))).transpose()?;
-            let reads = PyDict::new(py);
-            for (key, mesh) in input.reads {
-                reads.set_item(key, Bound::new(py, Part(mesh))?)?;
-            }
-            let params = to_python(py, input.params)?;
-            let made = run.bind(py).call1((part, reads, params))?;
-            Ok::<_, PyErr>(made.cast::<Part>().map_err(PyErr::from)?.get().0.clone())
-        })
-        .map_err(|error| error.to_string())
-    };
-    kata_ops::recipe::algorithms::register(name, &version, std::sync::Arc::new(call))
+    kata_ops::recipe::algorithms::register(name, &version, algorithm(run.clone().unbind()))
         .map_err(|e| error(kata_ops::input(e)))
+}
+
+/// A Python function `run(part, reads, params) -> Part` as an algorithm Kata can run.
+fn algorithm(run: Py<PyAny>) -> kata_ops::recipe::algorithms::Algorithm {
+    std::sync::Arc::new(
+        move |input: kata_ops::recipe::algorithms::Input<'_>| -> Result<Mesh, String> {
+            Python::attach(|py| {
+                let part = input.part.map(|mesh| Bound::new(py, Part(mesh.clone()))).transpose()?;
+                let reads = PyDict::new(py);
+                for (key, mesh) in input.reads {
+                    reads.set_item(key, Bound::new(py, Part(mesh))?)?;
+                }
+                let params = to_python(py, input.params)?;
+                let made = run.bind(py).call1((part, reads, params))?;
+                Ok::<_, PyErr>(made.cast::<Part>().map_err(PyErr::from)?.get().0.clone())
+            })
+            .map_err(|error| error.to_string())
+        },
+    )
+}
+
+/// Loads an algorithm asset file whose hash Kata checked: the packages it requires at their versions, then its
+/// `run` function.
+fn load_algorithm(
+    file: &std::path::Path,
+    sha256: &str,
+    requires: &std::collections::BTreeMap<String, String>,
+) -> Result<kata_ops::recipe::algorithms::Algorithm, String> {
+    Python::attach(|py| {
+        let metadata = py.import("importlib.metadata")?;
+        for (package, wanted) in requires {
+            let have = match metadata.call_method1("version", (package,)) {
+                Ok(have) => have.extract::<String>()?,
+                Err(_) => {
+                    return Ok(Err(format!(
+                        "needs Python package {package} {wanted}; it is not installed"
+                    )));
+                }
+            };
+            if have != *wanted {
+                return Ok(Err(format!(
+                    "needs Python package {package} {wanted}; {have} is installed"
+                )));
+            }
+        }
+        let util = py.import("importlib.util")?;
+        let module_name = format!("kata_algorithm_{}", &sha256[..16.min(sha256.len())]);
+        let spec = util.call_method1("spec_from_file_location", (module_name, file))?;
+        let module = util.call_method1("module_from_spec", (&spec,))?;
+        spec.getattr("loader")?.call_method1("exec_module", (&module,))?;
+        let Ok(run) = module.getattr("run") else {
+            return Ok(Err(format!("{} defines no run(part, reads, params)", file.display())));
+        };
+        Ok::<_, PyErr>(Ok(algorithm(run.unbind())))
+    })
+    .unwrap_or_else(|error: PyErr| Err(error.to_string()))
 }
