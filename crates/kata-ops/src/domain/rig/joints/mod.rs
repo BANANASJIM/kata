@@ -139,5 +139,10 @@ pub fn pose(args: &Args<'_>) -> Result<Out, Error> {
         receipt.next = receipt.repeat.clone();
         receipt.repeat["args"]["dry_run"] = dry;
     }
-    Ok(Out::edit(receipt.into_edit(if preview { tree.clone() } else { value })))
+    let value = if preview {
+        crate::recipe::pending::previewed(&value, tree)?
+    } else {
+        value
+    };
+    Ok(Out::edit(receipt.into_edit(value)))
 }

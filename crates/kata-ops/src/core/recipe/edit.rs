@@ -290,6 +290,36 @@ pub(crate) fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
     steps.push(Arc::new(step));
 }
 
+/// A result handed in through `with_part` that #74 records as a freeform step: its columns, if it is one.
+fn handed_columns(step: &Step) -> Option<&Value> {
+    (step.op == super::FREEFORM
+        && step.params["name"].is_null()
+        && step.params["asset"].is_null()
+        && step.stash["handed"].is_array())
+    .then(|| &step.stash["handed"])
+}
+
+/// Turns each result handed in through `with_part` into main's frozen agent step.
+///
+/// The agent step holds the same output, as main records it, so a part that takes part in a built-in
+/// connection keeps main's behaviour.
+pub fn as_main_agent(recipe: &mut [Arc<Step>]) {
+    for i in 0..recipe.len() {
+        let Some(columns) = handed_columns(&recipe[i]).cloned() else {
+            continue;
+        };
+        let old = recipe[i].clone();
+        let id = fresh_id(&recipe[..i], super::AGENT);
+        recipe[i] = Arc::new(Step {
+            id: Some(id),
+            output: old.output.clone(),
+            before: old.before.clone(),
+            freeze: Freeze::Whole(true),
+            ..Step::new(super::AGENT, json!({"changed": columns}))
+        });
+    }
+}
+
 #[must_use]
 pub fn kept_reason(step: &Step) -> String {
     step.params.get("changed").map_or_else(

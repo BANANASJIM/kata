@@ -319,7 +319,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         receipt.preview = Value::Null;
         receipt.next = receipt.repeat.clone();
         receipt.next["args"]["dry_run"] = json!(false);
-        return Ok(Out::edit(receipt.into_edit(tree.clone())));
+        return Ok(Out::edit(
+            receipt.into_edit(crate::recipe::pending::previewed(&value, tree)?),
+        ));
     }
     Ok(Out::edit(receipt.into_edit(value)))
 }

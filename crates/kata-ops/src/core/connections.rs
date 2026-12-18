@@ -465,5 +465,10 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
         receipt.next = receipt.repeat.clone();
         receipt.next["args"]["dry_run"] = json!(false);
     }
-    Ok(Out::edit(receipt.into_edit(if preview { tree.clone() } else { value })))
+    let value = if preview {
+        crate::recipe::pending::previewed(&value, tree)?
+    } else {
+        value
+    };
+    Ok(Out::edit(receipt.into_edit(value)))
 }

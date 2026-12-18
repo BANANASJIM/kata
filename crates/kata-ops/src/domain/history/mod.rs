@@ -257,7 +257,12 @@ pub fn revise_edit(
     if !receipt.warnings.is_empty() {
         inspect(&mut receipt, path);
     }
-    Ok(receipt.into_edit(if exact_preview { tree.clone() } else { value }))
+    let value = if exact_preview {
+        crate::recipe::pending::previewed(&value, tree)?
+    } else {
+        value
+    };
+    Ok(receipt.into_edit(value))
 }
 
 fn run_recipe(args: &Args<'_>) -> Result<Out, Error> {

@@ -123,15 +123,15 @@ pub fn names(step: &Step) -> bool {
     step.op == FREEFORM && (step.params["name"].is_string() || step.params["asset"].is_string())
 }
 
-/// Whether a caller's step is of the kinds Kata added beside main's generators: a named or later step (`step=`,
-/// or any freeform step after the first) or an asset step. Main's generator, the unnamed first step that makes
+/// Whether a step is of a kind main's recipes do not have: a freeform step given with `step=`, any freeform step
+/// after the part's first, named or not, or an asset step. Main's generator, the unnamed first step that makes
 /// the part, keeps main's rules with connections.
 fn added(index: usize, step: &Step) -> bool {
-    names(step) && (index > 0 || step.id.is_some() || step.params["asset"].is_string())
+    step.op == FREEFORM && (index > 0 || step.id.is_some() || step.params["asset"].is_string())
 }
 
-/// The first caller's step of `mesh` of the added kinds.
-fn caller_step(mesh: &kata_model::Mesh) -> Option<String> {
+/// The first step of `mesh` of the added kinds.
+fn added_step(mesh: &kata_model::Mesh) -> Option<String> {
     mesh.recipe
         .iter()
         .enumerate()
@@ -139,30 +139,68 @@ fn caller_step(mesh: &kata_model::Mesh) -> Option<String> {
         .map(|(i, s)| s.name(i))
 }
 
-/// The parts of `tree` that hold a caller's step and take part in a built-in connection, with that step.
-fn mixed(tree: &PartTree) -> BTreeMap<SemanticPath, String> {
+/// The one check every entry runs on the character it would return: an op's result, an exact preview, a part
+/// put in with `with_part`, a loaded file. On a part that takes part in a built-in connection, cover, layer
+/// binding, layout or grouped edit, as follower or as support, a result `with_part` handed in becomes main's
+/// frozen agent step, as main records it; any other step of the added kinds is refused, since Kata cannot replay
+/// it together with the link.
+pub fn admit(tree: &mut PartTree) -> Result<(), crate::Error> {
     let linked = linked(tree);
-    tree.parts
+    for path in &linked {
+        if let Some(mesh) = tree.parts.get_mut(path) {
+            super::edit::as_main_agent(&mut mesh.recipe);
+        }
+    }
+    let mixed = linked
         .iter()
-        .filter(|(path, _)| linked.contains(*path))
-        .filter_map(|(path, mesh)| Some((path.clone(), caller_step(mesh)?)))
-        .collect()
-}
-
-/// Refuses an edit that puts a caller's step of the added kinds (`added`) and a built-in connection, cover,
-/// layer binding or layout on the same part, as follower or as support. A part that held both before the edit
-/// stays as it was. Main's generator, the unnamed first step, keeps main's rules.
-pub fn refuse_mixed(given: Option<&PartTree>, result: &PartTree) -> Result<(), crate::Error> {
-    let before = given.map_or_else(BTreeMap::new, mixed);
-    if let Some((path, step)) = mixed(result).into_iter().find(|(path, _)| !before.contains_key(path)) {
+        .find_map(|path| Some((path, added_step(tree.parts.get(path)?)?)));
+    if let Some((path, step)) = mixed {
         return Err(crate::input(format!(
-            "{path}: algorithm steps and built-in connections on the same part are not supported yet: {path}:{step} \
-             is a named or later algorithm step, and {path} takes part in a connection, cover, layer binding or \
-             layout. Hand the result in without source.name or source.asset, or keep the algorithm on a part \
-             without connections"
+            "{path}: steps after the first and built-in connections on the same part are not supported yet: \
+             {path}:{step} is a freeform step given with step=, a freeform step after the part's first, or an \
+             asset step, and {path} takes part in a connection, cover, layer binding or layout. Take {path} out \
+             of them first (edit_connection with detach, or the part without layer_bind), or make the result in \
+             the part's first step: freeform without step="
         )));
     }
     Ok(())
+}
+
+/// Generators an earlier Kata recorded (freeform before `FREEFORM_VERSION`, with a source name), by step name, with what a load says of
+/// each: Kata keeps their result and never updates it, whichever way the file is read.
+#[must_use]
+pub fn retired(tree: &PartTree) -> Vec<(String, String)> {
+    let mut said = Vec::new();
+    for (path, mesh) in &tree.parts {
+        for (i, step) in mesh.recipe.iter().enumerate() {
+            if step.op != FREEFORM || step.version >= super::FREEFORM_VERSION || !step.params["name"].is_string() {
+                continue;
+            }
+            let name = format!("{path}:{}", step.name(i));
+            let waiting = if step.stash["pending"] == true {
+                " It was waiting for a new result when the file was saved."
+            } else {
+                ""
+            };
+            said.push((
+                name.clone(),
+                format!(
+                    "{name}: an earlier Kata recorded this freeform step (version {}). Its result is kept and no \
+                     longer updates when what it reads changes.{waiting} Call freeform again with source.name and \
+                     source.version to make it update",
+                    step.version
+                ),
+            ));
+        }
+    }
+    said
+}
+
+/// The character an exact preview returns, `given`, once the result it computed passes `admit`: a preview
+/// succeeds only where the real op would.
+pub fn previewed(proposed: &PartTree, given: &PartTree) -> Result<PartTree, crate::Error> {
+    admit(&mut proposed.clone())?;
+    Ok(given.clone())
 }
 
 /// Whether `part` takes part in a built-in connection in the character the op was given.

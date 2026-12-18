@@ -145,7 +145,7 @@ pub fn deform_with_preview(tree: &PartTree, request: &Request, set: &ControlSet,
     let preview = crate::core::connections::preview(&dry)?;
     let mut edit = deform(tree, request, set)?;
     if preview {
-        edit.value = tree.clone();
+        edit.value = crate::recipe::pending::previewed(&edit.value, tree)?;
         edit.receipt.mode = crate::Mode::Exact;
         edit.receipt.preview = Value::Null;
         edit.receipt.next = edit.receipt.repeat.clone();

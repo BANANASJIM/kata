@@ -524,7 +524,6 @@ def test_a_binding_whose_morph_is_gone_goes(tmp_path: Path) -> None:
             }
         }
     )
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3], "morphs": True}).value
     out = kata.freeform(ch, "b", plate(20), step="strip", source={"writes": ["morphs"]}).value
     assert "wave" not in out.part("b").morphs
     assert binds_of(out, "b") == []
@@ -610,59 +609,176 @@ def test_a_layer_along_landmark_curves_follows_the_driver_landmarks() -> None:
     assert rows(out.part("b").positions) == rows(fresh.part("b").positions)
 
 
-MIXED = "algorithm steps and built-in connections on the same part are not supported yet"
+MIXED = "steps after the first and built-in connections on the same part are not supported yet"
 
 
 def linked_pair(kind: str = "edit") -> kata.Character:
     ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    return link_to(ch, kind)
+
+
+def link_to(ch: kata.Character, kind: str, follower: str = "b", support: str = "a") -> kata.Character:
     if kind == "edit":
-        return kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    return kata.layer_bind(ch, "b", {"driver": "a"}).value
+        return kata.edit_connection(ch, follower, {"support": support, "id": "link", "point_ids": [1, 2, 3]}).value
+    if kind == "cover":
+        return kata.body_cover(ch, follower, {"supports": [support], "reach_m": 0.03}).value
+    return kata.layer_bind(ch, follower, {"driver": support}).value
 
 
-@pytest.mark.parametrize("kind", ["edit", "layer"])
+def source_of(kind: str, tag: str) -> dict[str, Any] | None:
+    """A step main does not have: an algorithm, a result handed in with the columns it writes, or one without source."""
+    if kind == "named":
+        return {"name": tag, "version": 1, "writes": ["uvs"]}
+    return {"writes": ["uvs"]} if kind == "writes" else None
+
+
+SOURCES = ["named", "writes", "none"]
+
+
+@pytest.mark.parametrize("given", SOURCES)
+@pytest.mark.parametrize("kind", ["edit", "cover", "layer"])
 @pytest.mark.parametrize("side", ["follower", "support"])
-@pytest.mark.parametrize("reads", [False, True])
-def test_a_caller_step_on_a_connected_part_is_refused(kind: str, side: str, reads: bool) -> None:  # noqa: FBT001
-    ch = kata.freeform(linked_pair(kind), "other", plate(5)).value
+def test_a_later_step_on_a_connected_part_is_refused(given: str, kind: str, side: str) -> None:
+    ch = linked_pair(kind)
     path = "b" if side == "follower" else "a"
-    source: dict[str, Any] = {"name": f"mixed-{kind}-{side}-{reads}", "version": 1, "writes": ["uvs"]}
-    if reads:
-        source["reads"] = ["other"]
+    with pytest.raises(kata.KataError, match=MIXED) as refused:
+        kata.freeform(
+            ch,
+            path,
+            ch.part(path).replace(uvs=[[0.01, 0.2]] * 3),
+            step="paint",
+            source=source_of(given, f"mixed-{kind}-{side}"),
+        )
+    assert "without source.name" not in str(refused.value)
+    assert "freeform without step=" in str(refused.value)
+
+
+def test_a_named_step_reading_another_part_on_a_connected_part_is_refused() -> None:
+    ch = kata.freeform(linked_pair(), "other", plate(5)).value
+    source = {"name": "mixed-reads", "version": 1, "reads": ["other"], "writes": ["uvs"]}
     with pytest.raises(kata.KataError, match=MIXED):
-        kata.freeform(ch, path, ch.part(path).replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source)
+        kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source)
 
 
-@pytest.mark.parametrize(("kind", "side"), [("edit", "follower"), ("edit", "support"), ("layer", "support")])
-def test_connecting_a_part_with_a_caller_step_is_refused(kind: str, side: str) -> None:
+def with_later_step(path: str, given: str) -> kata.Character:
     ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    path = "b" if side == "follower" else "a"
-    source = {"name": f"before-link-{kind}-{side}", "version": 1, "writes": ["uvs"]}
-    ch = kata.freeform(ch, path, ch.part(path).replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
+    part = ch.part(path).replace(uvs=[[0.01, 0.2]] * 3)
+    return kata.freeform(ch, path, part, step="paint", source=source_of(given, f"before-{path}-{given}")).value
 
-    def connect() -> object:
-        if kind == "edit":
-            return kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]})
-        return kata.layer_bind(ch, "b", {"driver": "a"})
 
+@pytest.mark.parametrize("given", SOURCES)
+@pytest.mark.parametrize(
+    ("kind", "side"),
+    [("edit", "follower"), ("edit", "support"), ("cover", "follower"), ("cover", "support"), ("layer", "support")],
+)
+def test_connecting_a_part_with_a_later_step_is_refused(given: str, kind: str, side: str) -> None:
+    ch = with_later_step("b" if side == "follower" else "a", given)
     with pytest.raises(kata.KataError, match=MIXED):
-        connect()
+        link_to(ch, kind)
 
 
-def test_binding_a_part_as_a_layer_replaces_its_caller_step() -> None:
-    """layer_bind gives the follower a recipe of its own, as on main, so no caller step stays beside it."""
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    source = {"name": "before-layer", "version": 1, "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
-    out = kata.layer_bind(ch, "b", {"driver": "a"}).value
+@pytest.mark.parametrize("given", SOURCES)
+def test_an_exact_preview_is_refused_where_the_op_is(given: str) -> None:
+    ch = with_later_step("a", given)
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}, dry_run="exact")
+
+
+def test_an_exact_preview_of_a_grouped_move_is_refused_where_the_op_is() -> None:
+    ch = with_later_step("b", "named")
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.deform(ch, GROUP, dry_run="exact")
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.deform(ch, GROUP)
+
+
+def test_moving_a_connection_onto_a_part_with_a_later_step_is_refused_in_preview_too() -> None:
+    ch = kata.freeform(linked_pair(), "c", plate(30)).value
+    ch = kata.freeform(ch, "c", plate(30, uvs=[[0.1, 0.2]] * 3), step="ink", source={"writes": ["uvs"]}).value
+    change = {"support": "c", "id": "link", "point_ids": [1, 2, 3]}
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.edit_connection(ch, "b", change, dry_run="exact")
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.edit_connection(ch, "b", change)
+
+
+@pytest.mark.parametrize("kind", ["edit", "cover", "layer"])
+@pytest.mark.parametrize("direction", ["follower in", "support in"])
+def test_a_part_put_in_from_another_character_cannot_mix_the_two(kind: str, direction: str) -> None:
+    if direction == "follower in":
+        stepped = with_later_step("a", "named")
+        linked = linked_pair(kind)
+        with pytest.raises(kata.KataError, match=MIXED):
+            stepped.without_part("b").with_part("b", linked.part("b"))
+    else:
+        linked = linked_pair(kind)
+        stepped = with_later_step("a", "writes")
+        with pytest.raises(kata.KataError, match=MIXED):
+            linked.with_part("a", stepped.part("a"))
+
+
+def test_binding_a_part_as_a_layer_replaces_its_later_step() -> None:
+    """layer_bind gives the follower a recipe of its own, as on main, so no later step stays beside it."""
+    out = kata.layer_bind(with_later_step("b", "named"), "b", {"driver": "a"}).value
     assert [step["op"] for step in out.part("b").recipe] == ["layer_bind"]
 
 
-def test_a_result_handed_in_on_a_connected_part_still_works(tmp_path: Path) -> None:
+def test_with_part_on_a_connected_part_records_mains_frozen_step() -> None:
+    """A result put in with with_part on a connected part is kept as main keeps it: a frozen agent step."""
     ch = linked_pair()
-    out = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source={"writes": ["uvs"]})
-    assert out.part("b").uvs is not None
-    checked(out.value, tmp_path)
+    p = ch.part("b")
+    grown = p.replace(
+        positions=np.vstack([p.positions, [[0.1, 0.1, 0.02]]]), indices=[[0, 1, 2], [1, 3, 2]], point_ids=[1, 2, 3, 4]
+    )
+    out = ch.with_part("b", grown)
+    ops = [step["op"] for step in kata.recipe(out, "b")["steps"]]
+    assert ops[-1].startswith("agent"), ops
+    assert not any(op.startswith("freeform") for op in ops[1:]), ops
+    assert len(out.part("b").positions) == 4
+
+
+def spliced(tmp_path: Path, *, cache: bool) -> Path:
+    """A recipe file whose follower comes from another file, so its support holds a later step: only a file
+    edited by hand, or written before this check, holds that."""
+    stepped = with_later_step("a", "named")
+    linked = linked_pair()
+    stepped.save(tmp_path / "stepped.json")
+    linked.save(tmp_path / "linked.json")
+    file = json.loads((tmp_path / "stepped.json").read_text())
+    file["parts"]["b"] = json.loads((tmp_path / "linked.json").read_text())["parts"]["b"]
+    if not cache:
+        file.pop("cache", None)
+    (tmp_path / "stepped.json").write_text(json.dumps(file))
+    return tmp_path / "stepped.json"
+
+
+@pytest.mark.parametrize("cache", [True, False])
+def test_a_recipe_file_that_mixes_the_two_is_refused(tmp_path: Path, *, cache: bool) -> None:
+    with pytest.raises(kata.KataError, match=MIXED) as refused:
+        kata.load(spliced(tmp_path, cache=cache))
+    assert "Only builds before this check" in str(refused.value)
+
+
+@pytest.mark.parametrize(("suffix", "waiting"), [("glb", False), ("glb", True), ("json", False)])
+def test_an_earlier_freeform_step_says_its_result_no_longer_updates(
+    tmp_path: Path, suffix: str, *, waiting: bool
+) -> None:
+    ch = kata.freeform(kata.Character(), "a", plate(10)).value
+    ch = kata.freeform(
+        ch, "b", plate(20), source={"name": f"retired-{suffix}-{waiting}", "version": 1, "reads": ["a"]}
+    ).value
+    if waiting:
+        ch = lift(ch, "a", 5)
+    file = tmp_path / f"old.{suffix}"
+    ch.save(file)
+    file.write_bytes(file.read_bytes().replace(b'"op":"freeform","version":2', b'"op":"freeform","version":1'))
+    if suffix == "json":
+        file.with_suffix(".cache.glb").unlink(missing_ok=True)
+    _, report = kata.load(file)
+    said = [w for w in report.warnings if w.startswith("b:freeform#0:")]
+    assert len(said) == 1, report.warnings
+    assert "no longer updates" in said[0]
+    assert ("waiting for a new result" in said[0]) == waiting
 
 
 def test_a_caller_step_reading_a_connected_part_waits() -> None:

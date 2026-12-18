@@ -280,8 +280,27 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
     } else {
         bytes = std::fs::read(file).map_err(io)?;
     }
+    let mut loaded = read_file(file, &bytes, options)?;
+    crate::recipe::pending::admit(&mut loaded.0).map_err(|error| {
+        input(format!(
+            "{}: {error}. Only builds before this check wrote such a file; open it with the build that wrote it \
+             and take the part out of its connections or remove the step, then save it again",
+            file.display()
+        ))
+    })?;
+    let retired = crate::recipe::pending::retired(&loaded.0);
+    loaded.1.warnings.retain(|warning| {
+        !retired
+            .iter()
+            .any(|(name, _)| warning.starts_with(&format!("{name}: freeform is kept but not replayable")))
+    });
+    loaded.1.warnings.extend(retired.into_iter().map(|(_, said)| said));
+    Ok(loaded)
+}
+
+fn read_file(file: &Path, bytes: &[u8], options: ImportOptions) -> Result<(PartTree, Report), Error> {
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
-        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes)
         && super::recipe_file::is_recipe_file(&value)
     {
         let mut loaded = super::recipe_file::load(&value, file)?;
@@ -296,7 +315,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         );
         return Ok(loaded);
     }
-    let mut loaded = import::read(&bytes, file.parent(), options)?;
+    let mut loaded = import::read(bytes, file.parent(), options)?;
     loaded
         .0
         .skeleton
@@ -351,7 +370,14 @@ pub(super) fn missing_part(tree: &PartTree, path: &str) -> Error {
     Error::unknown("unknown_part", path, known, tree.missing_part(path)).suggest("character.parts()")
 }
 
-pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
+/// The character with `mesh` at `path`, which then passes the same check as an op's result.
+pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
+    let mut result = put_part(tree, path, mesh)?;
+    crate::recipe::pending::admit(&mut result)?;
+    Ok(result)
+}
+
+fn put_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
     let path = parse(path)?;
     let old = tree.parts.get(&path);
     if old.is_none() && mesh.recipe.iter().any(|s| members::grouped(s)) {
