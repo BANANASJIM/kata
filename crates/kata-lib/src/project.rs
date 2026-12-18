@@ -31,32 +31,7 @@ impl Projector {
     }
 
     pub fn new(mesh: &Mesh, region: Option<&str>) -> Result<Self, String> {
-        let faces = region
-            .map(|name| {
-                mesh.regions
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| format!("no region {name}; regions: {:?}", mesh.regions.keys()))
-            })
-            .transpose()?;
-        let indices = match &faces {
-            None => mesh.indices.to_vec(),
-            Some(ids) => ids
-                .iter()
-                .map(|&id| {
-                    mesh.indices
-                        .get(id as usize)
-                        .copied()
-                        .ok_or_else(|| format!("no face {id}; valid faces are 0..{}", mesh.indices.len()))
-                })
-                .collect::<Result<_, _>>()?,
-        };
-        if let Some(index) = indices.iter().flatten().find(|&&i| i as usize >= mesh.positions.len()) {
-            return Err(format!(
-                "no vertex {index}; valid vertices are 0..{}",
-                mesh.positions.len()
-            ));
-        }
+        let (indices, faces) = selection(mesh, region)?;
         let mut surface = crate::intersect::triangles(&mesh.positions, indices)?;
         let closed = surface
             .set_flags(TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::HALF_EDGE_TOPOLOGY)
@@ -107,6 +82,40 @@ impl Projector {
         let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| glam::Vec3::from_array(p.to_array()));
         (hit, (b - a).cross(c - a).try_normalize())
     }
+}
+
+/// Triangles, and the original face of each when a region picks them.
+pub type Selection = (Vec<[u32; 3]>, Option<Column<u32>>);
+
+/// The triangles of a region (all faces without one), and the original face of each when a region picks them.
+pub fn selection(mesh: &Mesh, region: Option<&str>) -> Result<Selection, String> {
+    let faces = region
+        .map(|name| {
+            mesh.regions
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("no region {name}; regions: {:?}", mesh.regions.keys()))
+        })
+        .transpose()?;
+    let indices = match &faces {
+        None => mesh.indices.to_vec(),
+        Some(ids) => ids
+            .iter()
+            .map(|&id| {
+                mesh.indices
+                    .get(id as usize)
+                    .copied()
+                    .ok_or_else(|| format!("no face {id}; valid faces are 0..{}", mesh.indices.len()))
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    if let Some(index) = indices.iter().flatten().find(|&&i| i as usize >= mesh.positions.len()) {
+        return Err(format!(
+            "no vertex {index}; valid vertices are 0..{}",
+            mesh.positions.len()
+        ));
+    }
+    Ok((indices, faces))
 }
 
 /// Closest point on a single face, including its boundary.

@@ -4,17 +4,7 @@ import numpy as np
 import pytest
 
 import kata
-
-
-def strips() -> kata.Character:
-    positions: list[list[int]] = []
-    triangles = []
-    for z, (left, right) in enumerate([(0, 2), (1, 3), (5, 7), (3, 4)]):
-        i = len(positions)
-        positions.extend([[left, -1, z], [right, -1, z], [right, 1, z], [left, 1, z]])
-        triangles.extend([[i, i + 1, i + 2], [i, i + 2, i + 3]])
-    part = kata.Part(positions, triangles, regions={"outer": [5, 4]}, face_ids=np.arange(8) + 10)
-    return kata.Character().with_part("skin", part)
+from tests.helpers import strips
 
 
 def test_nearest_ray_uses_both_sides_and_preserves_misses() -> None:

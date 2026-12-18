@@ -94,6 +94,7 @@ __all__ = [
     "pose",
     "preview",
     "prune_joints",
+    "ray_hits",
     "recipe",
     "rename_joints",
     "render",
@@ -633,6 +634,15 @@ def intersecting_faces(
     *,
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
+def ray_hits(
+    character: Character | ArrayLike,
+    path: str | ArrayLike,
+    origins: ArrayLike,
+    directions: ArrayLike,
+    region: str | None = None,
+    *,
+    all_hits: bool = False,
+) -> dict[str, NDArray[Any]]: ...
 def joint_frames(
     character: Character,
     joints: Mapping[str, Mapping[str, Any]] | None = None,
