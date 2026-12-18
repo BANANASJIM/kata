@@ -272,3 +272,12 @@ def test_a_preset_or_a_whole_design_takes_the_rig_off_its_support_parts() -> Non
         kata.eye_rig(c, design={"support": BALLS, "anatomy": start["anatomy"]})
     with pytest.raises(ValueError, match="joint"):
         kata.eye_rig(c, design={"support": {**BALLS, "pivot": "joints"}})
+
+
+def test_a_drawn_opening_reshapes_the_rim_over_support_parts() -> None:
+    c, _, _ = balls()
+    trace = kata.eye_fit([(20, 50), (75, 25), (120, 45)], [(20, 50), (40, 65), (75, 75), (120, 45)])["trace"]
+    plain = kata.eye_rig(c, design={"support": BALLS})
+    drawn = kata.eye_rig(c, design={"support": BALLS, "contour": trace["contour"]})
+    assert not np.allclose(plain.part(FACE).positions, drawn.part(FACE).positions)
+    np.testing.assert_array_equal(plain.part(FACE).positions, c.part(FACE).positions)

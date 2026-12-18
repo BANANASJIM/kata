@@ -140,3 +140,25 @@ def test_fit_names_the_mismatched_corner_in_input_pixels() -> None:
     kata.eye_fit(upper, lower, prior=START)
     with pytest.raises(ValueError, match="inner corner"):
         kata.eye_fit(upper, [(1, 0), *lower[1:]], prior=START)
+
+
+def test_a_trace_measures_the_eye_without_a_construction() -> None:
+    rim = {"upper": [40, 32, 60], "lower": [40, 41, 48, 60]}
+    profile = {"width_px": 200, "rim_px": rim, "socket_px": 2}
+    iris, pupil, glints = (50, 30, 100, 80), (70, 45, 80, 60), [(60, 40, 64, 44)]
+    fit = kata.eye_fit(UPPER, LOWER, profile=profile, iris=iris, pupil=pupil, glints=glints)
+    assert {"design", "observed", "inherited"}.isdisjoint(fit)
+    trace = fit["trace"]
+    np.testing.assert_allclose(trace["contour"]["upper"], (np.asarray(UPPER) - [70, 50]) / [100, -100])
+    assert trace["contour"]["recess"] == {"upper": [0, -0.04, 0.1], "lower": [0, 0.005, 0.04, 0.1]}
+    assert trace["depth"] == {"socket": 0.01, "corner": None}
+    np.testing.assert_allclose(trace["iris"]["center"], [0.05, -0.05])
+    np.testing.assert_allclose(trace["iris"]["size"], [0.5, 0.5])
+    np.testing.assert_allclose(trace["pupil"]["center"], [0.05, -0.025])
+    np.testing.assert_allclose(trace["glints"][0]["center"], [-0.08, 0.08])
+    np.testing.assert_allclose(trace["glints"][0]["size"], [0.04, 0.04])
+    assert "iris_center_px" not in fit["frame"]
+    filled = kata.eye_fit(UPPER, LOWER, profile=profile, prior=START, iris=iris, pupil=pupil, glints=glints)
+    assert filled["trace"] == trace
+    assert filled["design"]["contour"] == trace["contour"]
+    assert [filled["design"]["iris_out"], filled["design"]["iris_up"]] == trace["pupil"]["center"]
