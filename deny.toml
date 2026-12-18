@@ -1,0 +1,28 @@
+# Kata is GPL-3.0-or-later; every allowed license is compatible with it.
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[advisories]
+unmaintained = "workspace"
+yanked = "deny"
+
+# Duplicate versions come from upstream crates; report them without failing.
+[bans]
+multiple-versions = "warn"
+
+# Stark and its C++ dependencies are git submodules, not Cargo sources.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

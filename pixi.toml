@@ -24,6 +24,7 @@ markdownlint-cli2 = "==0.24.2"
 actionlint = "==1.7.12"
 biome = "==2.6.9"
 clang-format = "==23.1.7"
+cargo-deny = "==0.22.3"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"
@@ -46,6 +47,7 @@ lint-json = """git ls-files -z '*.json' ':!board/kata_board/web/vendor' | xargs 
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 lint-board = "biome ci"
 fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h"
+deny = "cargo deny --locked check --hide-inclusion-graph"
 check-static = { depends-on = [
     "fmt-rs",
     "clippy",
@@ -56,6 +58,7 @@ check-static = { depends-on = [
     "lint-extra",
     "lint-board",
     "fmt-cpp",
+    "deny",
 ] }
 check = { depends-on = ["check-static", "test-rs", "test", "style"] }
 style = "python tools/dev/style/report.py"
