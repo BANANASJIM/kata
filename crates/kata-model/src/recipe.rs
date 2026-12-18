@@ -27,6 +27,9 @@ pub struct Step {
     /// The part as this step left it, kept when the step cannot run again or is frozen.
     pub output: Option<Arc<Mesh>>,
     pub freeze: Freeze,
+    /// For a binding: what it saw when it was made, where later revisions changed it.
+    /// `params` holds its own parameters then, `earlier` the parameters of revised steps it read, by `path:step`.
+    pub bound: Value,
     /// The part as this step found it, kept in memory only.
     pub before: Option<Arc<Mesh>>,
 }
@@ -44,7 +47,8 @@ impl PartialEq for Step {
                     &other.reads,
                     &other.stash,
                 )
-            && (self.output.as_deref(), &self.freeze) == (other.output.as_deref(), &other.freeze)
+            && (self.output.as_deref(), &self.freeze, &self.bound)
+                == (other.output.as_deref(), &other.freeze, &other.bound)
     }
 }
 
@@ -100,6 +104,8 @@ pub struct StepFile {
     pub output: Option<usize>,
     #[serde(default, skip_serializing_if = "Freeze::is_off")]
     pub freeze: Freeze,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub bound: Value,
 }
 
 const fn first() -> u32 {
@@ -127,6 +133,7 @@ impl Step {
             stash: Value::Null,
             output: None,
             freeze: Freeze::default(),
+            bound: Value::Null,
             before: None,
         }
     }
@@ -150,6 +157,7 @@ impl Step {
             stash: self.stash.clone(),
             output,
             freeze: self.freeze.clone(),
+            bound: self.bound.clone(),
         }
     }
 
@@ -166,6 +174,7 @@ impl Step {
             stash: file.stash,
             output,
             freeze: file.freeze,
+            bound: file.bound,
             before: None,
         }
     }

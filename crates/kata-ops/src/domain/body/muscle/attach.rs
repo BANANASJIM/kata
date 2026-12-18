@@ -51,7 +51,7 @@ pub const ATTACH: OpSpec = op(
 
 pub const ATTACH_REPLAY: Replay = Replay {
     connections: Some(super::ADAPTER),
-    ..Replay::new(ATTACH.name, rebuild).reads(|step| {
+    ..Replay::new(ATTACH.name, rebuild).binds(bind).reads(|step| {
         if step.stash.is_object() {
             return connections::reads(step);
         }
@@ -114,6 +114,16 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
+/// Each patch captures its support triangles on the muscle and supports as the tree holds them.
+fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+    let mesh = &tree.parts[path];
+    let settings: Settings = typed("settings", &step.params["settings"])?;
+    let links = settings
+        .bind(mesh, &supports(tree, path, &settings)?, &rows_by_id(mesh))
+        .map_err(input)?;
+    Ok(json!(links))
+}
+
 pub fn run_attach(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
@@ -128,11 +138,7 @@ pub fn run_attach(args: &Args<'_>) -> Result<Out, Error> {
         )));
     }
     let raw: Value = args.json("settings")?;
-    let settings: Settings = typed("settings", &raw)?;
-    let links = settings
-        .bind(mesh, &supports(tree, &key, &settings)?, &rows_by_id(mesh))
-        .map_err(input)?;
     let mut step = Step::new(ATTACH.name, json!({"settings":raw}));
-    step.stash = json!(links);
+    step.stash = bind(tree, &key, &step)?;
     append_reported(tree, &key, ATTACH.name, step, "attachment")
 }

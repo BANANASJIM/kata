@@ -1,11 +1,12 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
 pub(crate) mod articulation;
+pub(crate) mod bound;
 mod generator;
 pub(crate) mod members;
 pub(crate) mod shared;
 mod status;
 mod supports;
-pub(crate) use supports::{ordered, schedule};
+pub(crate) use supports::{Changed, ordered, schedule, whole_parts};
 pub(crate) mod timeline;
 pub(crate) use generator::hold as generator_hold;
 pub use generator::{live, local_edits, reapply};
@@ -53,6 +54,8 @@ pub type Recapture = fn(&PartTree) -> Value;
 pub type Run = fn(&PartTree, &SemanticPath, &Step) -> Result<Ran, Error>;
 /// The other parts a step reads, from its parameters.
 pub type Reads = fn(&Step) -> Vec<SemanticPath>;
+/// The capture a binding step keeps, from the tree as the step finds it and the parameters it was bound with.
+pub type Bind = fn(&PartTree, &SemanticPath, &Step) -> Result<Value, Error>;
 /// The part as a step found it, from what the step left.
 pub type Undo = fn(&Mesh, &Step) -> Result<Mesh, Error>;
 
@@ -109,6 +112,8 @@ pub struct Replay {
     pub validate_patch: Option<ValidatePatch>,
     pub row_ids: RowIds,
     pub recapture: Option<Recapture>,
+    /// Rebuilds the capture of a binding step that a recipe file stores without it.
+    pub bind: Option<Bind>,
     pub parameters: Option<Parameters>,
     pub charts: Option<stations::Charts>,
     pub describe: Option<Describe>,
@@ -162,6 +167,7 @@ impl Replay {
             validate_patch: None,
             row_ids: RowIds::Part,
             recapture: None,
+            bind: None,
             parameters: None,
             charts: None,
             describe: None,
@@ -222,6 +228,14 @@ impl Replay {
     pub const fn recapture(self, recapture: Recapture) -> Self {
         Self {
             recapture: Some(recapture),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn binds(self, bind: Bind) -> Self {
+        Self {
+            bind: Some(bind),
             ..self
         }
     }
@@ -339,9 +353,9 @@ pub fn named(step: &Step, pointer: &str) -> Vec<SemanticPath> {
         .collect()
 }
 
-/// The parts a step read: those it names, and those its op reads from its parameters.
+/// The parts a step read as they are: those it names, and those its op reads from its parameters.
 #[must_use]
-pub fn reads(step: &Step) -> Vec<SemanticPath> {
+pub fn whole(step: &Step) -> Vec<SemanticPath> {
     let mut reads = step.reads.clone();
     let Some(replay) = available(step) else {
         return reads;
@@ -356,6 +370,30 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
     reads
 }
 
+/// Every part a step read, as it is or through one of its steps.
+#[must_use]
+pub fn reads(step: &Step) -> Vec<SemanticPath> {
+    let mut reads = whole(step);
+    for (part, _) in pinned(step) {
+        if !reads.contains(&part) {
+            reads.push(part);
+        }
+    }
+    reads
+}
+
+/// The reads a step declares of one step of another part, as `{part, step}` in its `reads` parameter.
+/// Such a read waits for that step only, not for the part's later steps.
+#[must_use]
+pub fn pinned(step: &Step) -> Vec<(SemanticPath, String)> {
+    step.params["reads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|read| Some((parse(read["part"].as_str()?).ok()?, read["step"].as_str()?.to_owned())))
+        .collect()
+}
+
 /// What a replay did, part by part.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
@@ -367,6 +405,9 @@ pub struct Replayed {
     pub losses: Vec<String>,
     #[serde(skip)]
     pub constraints: BTreeMap<String, Value>,
+    /// When present, the capture each binding step would make on its inputs as they stand, by `path:step`.
+    #[serde(skip)]
+    pub captures: Option<BTreeMap<String, Value>>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
     /// Steps that passed their kept output on instead, because they are frozen or cannot run.
@@ -678,6 +719,34 @@ fn complete(
     Ok((turned, seam))
 }
 
+/// A binding's capture on the part and its supports as the tree holds them, with the parameters it was bound with.
+fn capture(tree: &PartTree, path: &SemanticPath, step: &Step, bind: Bind) -> Result<Value, Error> {
+    let mut made = step.clone();
+    if let Some(params) = step.bound.get("params") {
+        made.params = params.clone();
+    }
+    bind(tree, path, &made)
+}
+
+/// Fills a binding's missing capture. With `report.captures`, records the capture it would make now.
+fn bind_step(
+    tree: &PartTree,
+    path: &SemanticPath,
+    step: &mut Step,
+    bind: Bind,
+    name: &str,
+    report: &mut Replayed,
+) -> Result<(), Error> {
+    if step.stash.is_null() {
+        step.stash = capture(tree, path, step, bind).map_err(|error| at_step(name, error))?;
+    } else if let Some(captures) = &mut report.captures
+        && let Ok(made) = capture(tree, path, step, bind)
+    {
+        captures.insert(name.to_owned(), made);
+    }
+    Ok(())
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
@@ -708,6 +777,9 @@ fn run(
                 output.as_ref().clone()
             }
             (_, Some(replay)) => {
+                if let Some(bind) = replay.bind {
+                    bind_step(&tree, path, &mut step, bind, &name, report)?;
+                }
                 // The first snapshot restores state that mesh rewind does not cover.
                 if let Some(capture) = replay.recapture
                     && !step.stash.is_null()
@@ -873,23 +945,24 @@ pub fn replay(
         return timeline::rebind(tree, path, index, steps, report);
     }
     let work = rebuild(tree, path, index, steps, report)?;
-    downstream(work, BTreeSet::from([path.clone()]), report)
+    propagate(work, Changed::from([(path.clone(), index)]), report, None)
 }
 
 /// Replays every part that reads a changed part, drivers first, from the first step that reads one.
 pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
-    propagate(tree, changed, report, None)
+    propagate(tree, whole_parts(changed), report, None)
 }
 
 pub(crate) fn propagate(
     mut tree: PartTree,
-    changed: BTreeSet<SemanticPath>,
+    changed: Changed,
     report: &mut Replayed,
     members: Option<&Members>,
 ) -> Result<PartTree, Error> {
-    for (next, index) in schedule(&tree, changed, members)? {
-        let steps = tree.parts[&next].recipe[index..].to_vec();
-        tree = rebuild(&tree, &next, index, &steps, report)?;
+    let original = tree.clone();
+    for (next, from, until) in supports::steps(&tree, changed, members)? {
+        let steps = original.parts[&next].recipe[from..until].to_vec();
+        tree = rebuild(&tree, &next, from, &steps, report)?;
     }
     Ok(tree)
 }
@@ -934,9 +1007,18 @@ pub fn revise(
     changes: &Value,
     freeze: Option<Freeze>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
-    let (mut value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
+    let key = parse(path)?;
+    let index = find(part(tree, path)?, path, name)?;
+    let prior = &tree.parts[&key].recipe[index];
+    let mut params = prior.params.clone();
+    merge(&mut params, changes);
+    let marked = if params == prior.params {
+        std::borrow::Cow::Borrowed(tree)
+    } else {
+        std::borrow::Cow::Owned(bound::remember(tree, &key, index))
+    };
+    let (mut value, mut report, prior) = revise_steps(&marked, path, name, changes, freeze)?;
     if changes["samples"].is_array() {
-        let key = parse(path)?;
         let index = find(&value.parts[&key], path, name)?;
         super::samples::refresh(&mut value, &key, index);
     }
@@ -1009,7 +1091,7 @@ fn revise_steps(
         let to = crate::typed("layout positions", &group.notes["joints_m"])?;
         articulation::layout::carry(&mut work, &from, &to, prior);
     }
-    let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
+    let value = propagate(work, Changed::from([(key, index)]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }
 

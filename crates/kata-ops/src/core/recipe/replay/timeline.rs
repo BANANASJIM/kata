@@ -1,6 +1,6 @@
 //! Order direct writes across parts. All selections at one time read the same
 //! input. Other parts follow that change once before the next edit begins.
-use super::{Replayed, articulation, extend, members, ordered, rebuild, rewind, supports};
+use super::{Replayed, articulation, extend, members, rebuild, rewind, supports};
 use crate::{Error, recipe::edit::Release, typed};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use std::{
@@ -150,13 +150,13 @@ fn prepare_inputs(before: &PartTree, tree: &mut PartTree, parts: &mut Parts) -> 
 
 impl Stages {
     pub fn take(tree: &PartTree, start: u64) -> Result<(PartTree, Self), Error> {
-        Self::split(tree, start, &BTreeSet::new(), &mut Replayed::scratch())
+        Self::split(tree, start, &BTreeSet::new(), false, &mut Replayed::scratch())
     }
     /// Editing a layer may need to run older steps to recover its input
     /// after loading. Their warnings belong in the receipt.
     pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
         let mut earlier = Replayed::scratch();
-        let result = Self::split(tree, start, &BTreeSet::new(), &mut earlier)?;
+        let result = Self::split(tree, start, &BTreeSet::new(), false, &mut earlier)?;
         report.absorb(earlier);
         Ok(result)
     }
@@ -165,17 +165,21 @@ impl Stages {
         tree: &PartTree,
         start: u64,
         recapture: &BTreeSet<SemanticPath>,
+        whole: bool,
         report: &mut Replayed,
     ) -> Result<(PartTree, Self), Error> {
         let mut base = tree.clone();
         let mut stages = Self::default();
         let mut changed = BTreeSet::new();
 
-        for path in ordered(tree, tree.parts.keys().cloned().collect())? {
-            let mesh = &tree.parts[&path];
-            let cut = cut(mesh, start);
+        let cuts: BTreeMap<_, _> = tree
+            .parts
+            .iter()
+            .map(|(path, mesh)| (path.clone(), cut(mesh, start)))
+            .collect();
+        for (path, mesh) in &tree.parts {
             let mut key = start;
-            for (index, s) in mesh.recipe.iter().enumerate().skip(cut) {
+            for (index, s) in mesh.recipe.iter().enumerate().skip(cuts[path]) {
                 if let Some(id) = order(s) {
                     key = id;
                 }
@@ -189,20 +193,36 @@ impl Stages {
                     .or_default()
                     .push(kept);
             }
-            let from = mesh.recipe[..cut].iter().position(|s| {
+        }
+        let mut started = BTreeSet::new();
+        let mut rewound = BTreeSet::new();
+        for (path, from, until) in supports::segments(tree, &tree.parts.keys().cloned().collect())? {
+            let mesh = &tree.parts[&path];
+            let cut = cuts[&path];
+            let until = until.min(cut);
+            let reads = |s: &Arc<Step>| {
                 (recapture.contains(&path) && crate::core::connections::is_link(s))
-                    || (s.op != crate::recipe::FREEFORM && supports::inputs(s).iter().any(|p| changed.contains(p)))
-            });
-            if let Some(from) = from {
-                base = rebuild(&base, &path, from, &mesh.recipe[from..cut], report)?;
-            } else if cut < mesh.recipe.len() {
+                    || (s.op != crate::recipe::FREEFORM && supports::all_inputs(s).iter().any(|p| changed.contains(p)))
+            };
+            let begin = if whole || started.contains(&path) {
+                Some(from)
+            } else {
+                mesh.recipe[from..until.max(from)]
+                    .iter()
+                    .position(reads)
+                    .map(|i| from + i)
+            };
+            if let Some(begin) = begin.filter(|&begin| begin < until) {
+                base = rebuild(&base, &path, begin, &mesh.recipe[begin..until], report)?;
+                started.insert(path.clone());
+                changed.insert(path.clone());
+            }
+            if until == cut && !started.contains(&path) && cut < mesh.recipe.len() && rewound.insert(path.clone()) {
                 let mut prior = rewind(&base, &path, cut, report)?;
                 super::retain_skin(mesh, &mut prior);
                 base.parts.insert(path.clone(), prior);
-            } else {
-                continue;
+                changed.insert(path);
             }
-            changed.insert(path);
         }
         stages.changes = articulation::history::rewind(
             &mut base,
@@ -355,7 +375,14 @@ impl Placements {
         group: Option<&super::Members>,
     ) -> Result<PartTree, Error> {
         let mut previous = std::mem::take(&mut self.0);
-        for (path, index) in supports::motion(&tree, roots, group)? {
+        let changed = roots
+            .into_iter()
+            .map(|root| {
+                let from = before.parts.get(&root).map_or(0, |mesh| mesh.recipe.len());
+                (root, from)
+            })
+            .collect();
+        for (path, index) in supports::motion(&tree, changed, group)? {
             let mesh = &before.parts[&path];
             let index = if crate::core::connections::is_link(&mesh.recipe[index]) {
                 crate::core::connections::origin(&mesh.recipe, index)
@@ -397,11 +424,32 @@ impl Placements {
                 continue;
             }
             self.0.insert(key, b.bare());
-            if let Some(moved) = carry(mesh, &a, b)? {
-                tree.parts.insert(path, moved);
-            }
+            let mut moved = carry(mesh, &a, b)?.unwrap_or_else(|| tree.parts[&path].clone());
+            let ran = &b.recipe[b.recipe.len() - prefix.len()..][..head.len()];
+            keep_requests(&mut moved, index, ran);
+            tree.parts.insert(path, moved);
         }
         Ok(tree)
+    }
+}
+
+/// Steps a placement ran again keep what they asked of the caller, such as a pending sample, though only
+/// the motion of their result is carried.
+fn keep_requests(mesh: &mut Mesh, index: usize, ran: &[Arc<Step>]) {
+    for (step, again) in mesh.recipe[index..].iter_mut().zip(ran) {
+        for key in ["pending", "changed"] {
+            if step.stash.get(key) != again.stash.get(key) {
+                let stash = &mut Arc::make_mut(step).stash;
+                match again.stash.get(key) {
+                    Some(value) => stash[key] = value.clone(),
+                    None => {
+                        if let Some(map) = stash.as_object_mut() {
+                            map.remove(key);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -493,7 +541,14 @@ pub fn hold(rest: &Mesh, current: &mut Mesh, at: Option<u64>) {
 /// initial bindings there, then replay every subsequent edit in order.
 pub fn bindings(tree: &PartTree, affected: &BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
     let start = first(tree).unwrap_or_else(|| next(tree));
-    let (base, stages) = Stages::split(tree, start, affected, report)?;
+    let (base, stages) = Stages::split(tree, start, affected, false, report)?;
+    stages.replay(base, report)
+}
+
+/// Every part from its first step, in the order continuous editing installed them. The tree's geometry is not read.
+pub fn from_empty(tree: &PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
+    let start = first(tree).unwrap_or_else(|| next(tree));
+    let (base, stages) = Stages::split(tree, start, &BTreeSet::new(), true, report)?;
     stages.replay(base, report)
 }
 
@@ -542,7 +597,7 @@ pub fn rebind(
             })
             .map(|(p, _)| p.clone())
             .collect();
-        let readers = supports::motion(&work, waiting.clone(), None)?;
+        let readers = supports::motion(&work, supports::whole_parts(waiting.clone()), None)?;
         waiting.extend(readers.into_iter().map(|(p, _)| p));
         for (p, mesh) in &mut work.parts {
             if !waiting.contains(p) {

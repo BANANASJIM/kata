@@ -69,7 +69,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut work = tree.clone();
     let at = replay::timeline::next(tree);
     let mut report = Replayed::default();
-    for path in replay::ordered(tree, paths.clone())? {
+    for path in replay::ordered(tree, &paths)? {
         let mesh = part(&work, path.as_str())?;
         if let Some(id) = &policy.primary {
             let Some((_, step, adapter)) = binding(mesh) else {

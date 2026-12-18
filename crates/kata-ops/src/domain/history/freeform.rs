@@ -24,7 +24,8 @@ pub const SPEC: OpSpec = op(
         CHARACTER, PATH,
         param("part","Bind mesh, including any UVs, material, weights and morphs. Only charts from sheets carry over from its recipe. \
         Give stable point and face IDs when resampling, or use sheets.").of(Ty::Value("Part")),
-        param("source","{name: your algorithm key, reads: [other part paths], params: JSON object}. \
+        param("source","{name: your algorithm key, reads: [other part paths, or {part, step} for the output of one step of it], params: JSON object}. \
+        A read of one step does not follow that part's later steps, so the part may read this one after it. \
         Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
         Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
         To drive this part with edit_connection, supply a sample independent of its support and leave reads empty. \
@@ -37,19 +38,37 @@ pub const SPEC: OpSpec = op(
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
 .examples(&["made = kata.freeform(character, 'accessory.head', part, joint='head', source={'name':'band','reads':['head.face'],'params':{'width':0.02}})"]);
 
+/// A part the algorithm read: as it is, or as one of its steps left it.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Read {
+    Part(SemanticPath),
+    Step { part: SemanticPath, step: String },
+}
+
+impl Read {
+    const fn part(&self) -> &SemanticPath {
+        match self {
+            Self::Part(part) | Self::Step { part, .. } => part,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Source {
     name: Option<String>,
     #[serde(default)]
-    reads: Vec<SemanticPath>,
+    reads: Vec<Read>,
     #[serde(default)]
     params: Map<String, Value>,
     joint: Option<String>,
 }
 
 impl Source {
-    fn check(&self, tree: &PartTree, path: &SemanticPath) -> Result<(), Error> {
+    /// With `steps`, also that each step read exists. A rebuild can reach a kept sample before a step it
+    /// read, which a later stage installs; the sample does not read it again.
+    fn check(&self, tree: &PartTree, path: &SemanticPath, steps: bool) -> Result<(), Error> {
         if self.name.as_ref().is_some_and(|s| s.trim().is_empty())
             || (self.name.is_none() && (!self.reads.is_empty() || !self.params.is_empty()))
         {
@@ -58,12 +77,17 @@ impl Source {
             ));
         }
         for read in &self.reads {
-            if read == path {
+            if read.part() == path {
                 return Err(input(format!(
                     "{path}: dependency cycle, a generator cannot read itself"
                 )));
             }
-            part(tree, read.as_str())?;
+            let mesh = part(tree, read.part().as_str())?;
+            if let Read::Step { part, step } = read
+                && steps
+            {
+                replay::find(mesh, part.as_str(), step)?;
+            }
         }
         Ok(())
     }
@@ -97,7 +121,7 @@ impl Source {
 
 fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let source: Source = typed("source", &step.params)?;
-    source.check(tree, path)?;
+    source.check(tree, path, false)?;
     let mut mesh = step
         .output
         .as_deref()
@@ -143,9 +167,16 @@ pub const REPLAY: Replay = Replay {
         grids,
     }),
     describe: Some(describe),
-    ..Replay::new(SPEC.name, replay_sample)
-        .start()
-        .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default())
+    ..Replay::new(SPEC.name, replay_sample).start().reads(|step| {
+        let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
+        reads
+            .into_iter()
+            .filter_map(|read| match read {
+                Read::Part(part) => Some(part),
+                Read::Step { .. } => None,
+            })
+            .collect()
+    })
 };
 
 fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
@@ -223,7 +254,7 @@ fn refresh(
     let inputs: BTreeSet<_> = source
         .reads
         .iter()
-        .flat_map(|p| &tree.parts[p].recipe)
+        .flat_map(|read| &tree.parts[read.part()].recipe)
         .filter_map(|s| s.stash["transform"].as_u64())
         .collect();
     let absorbed = |s: &Step| s.stash["transform"].as_u64().is_some_and(|id| inputs.contains(&id));
@@ -278,7 +309,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         .map(|v| typed("source", v))
         .transpose()?
         .unwrap_or_default();
-    source.check(tree, &path)?;
+    source.check(tree, &path, true)?;
     let sample = args.part("part")?;
     check_sample(&path, sample)?;
     let mut mesh = sample.bare();

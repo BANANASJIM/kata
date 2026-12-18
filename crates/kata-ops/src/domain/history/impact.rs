@@ -350,7 +350,7 @@ pub(super) fn preview(
     if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
         impact.visit(&mut draft, &key, index, stride)?;
     }
-    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]), group.as_ref())?;
+    let downstream = replay::schedule(&draft, replay::Changed::from([(key.clone(), index)]), group.as_ref())?;
     for (reader, first) in downstream {
         if reads.contains(&reader) {
             impact

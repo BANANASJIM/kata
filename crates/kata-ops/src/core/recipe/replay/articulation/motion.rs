@@ -58,7 +58,7 @@ pub fn install(
             paths.insert(typed("morph part", &bind["part"])?);
         }
     }
-    let driver = ordered(tree, tree.parts.keys().cloned().collect())?
+    let driver = ordered(tree, &tree.parts.keys().cloned().collect())?
         .into_iter()
         .find(|path| paths.contains(path))
         .expect("rig edit anchor");

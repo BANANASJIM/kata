@@ -43,6 +43,7 @@ pub const SPEC: OpSpec = op(
 .errors(&["invalid_input", "unknown_part", "unknown_name"]);
 
 pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
+    .binds(bind)
     .unmeasured(|tree, path, step| solve(tree, path, step, false))
     .reads(|step| {
         step.params["settings"]["supports"]
@@ -143,6 +144,30 @@ fn solve(tree: &PartTree, path: &SemanticPath, step: &Step, measure: bool) -> Re
     })
 }
 
+/// Each selected skin point captures its nearest support triangle on the skin and supports as the tree holds them.
+fn bind(tree: &PartTree, key: &SemanticPath, step: &Step) -> Result<Value, Error> {
+    let mesh = &tree.parts[key];
+    let settings: Settings = typed("settings", &step.params["settings"])?;
+    let mut binding = settings.bind(mesh, &supports(tree, key, &settings)?).map_err(input)?;
+    let index = crate::core::connections::origin(&mesh.recipe, mesh.recipe.len());
+    if index < mesh.recipe.len() {
+        use crate::recipe::replay::{Replayed, rewind};
+        let mut report = Replayed::default();
+        let start = rewind(tree, key, index, &mut report)?;
+        let placed = rewind(tree, key, index + 1, &mut report)?;
+        binding.origin = Some(
+            start
+                .point_keys()
+                .iter()
+                .zip(start.positions.iter().zip(placed.positions.iter()))
+                .filter(|(_, (a, b))| glam::Vec3::from(**a) != glam::Vec3::from(**b))
+                .map(|(&id, (&a, &b))| (id, (glam::Vec3::from(b) - glam::Vec3::from(a)).to_array()))
+                .collect(),
+        );
+    }
+    Ok(json!(binding))
+}
+
 pub fn run_cover(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
@@ -155,25 +180,7 @@ pub fn run_cover(args: &Args<'_>) -> Result<Out, Error> {
         )));
     }
     let raw: Value = args.json("settings")?;
-    let settings: Settings = typed("settings", &raw)?;
-    let mut binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
-    let index = crate::core::connections::origin(&mesh.recipe, mesh.recipe.len());
-    if index < mesh.recipe.len() {
-        use crate::recipe::replay::{Replayed, rewind};
-        let mut report = Replayed::default();
-        let start = rewind(tree, &key, index, &mut report)?;
-        let placed = rewind(tree, &key, index + 1, &mut report)?;
-        binding.origin = Some(
-            start
-                .point_keys()
-                .iter()
-                .zip(start.positions.iter().zip(placed.positions.iter()))
-                .filter(|(_, (a, b))| glam::Vec3::from(**a) != glam::Vec3::from(**b))
-                .map(|(&id, (&a, &b))| (id, (glam::Vec3::from(b) - glam::Vec3::from(a)).to_array()))
-                .collect(),
-        );
-    }
     let mut step = Step::new(SPEC.name, json!({"settings":raw}));
-    step.stash = json!(binding);
+    step.stash = bind(tree, &key, &step)?;
     crate::recipe::append_reported(tree, &key, SPEC.name, step, "cover")
 }

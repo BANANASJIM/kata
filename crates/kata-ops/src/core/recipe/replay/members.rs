@@ -206,7 +206,7 @@ fn change(
             continue;
         }
         let new = if removed == driver {
-            let order = ordered(tree, tree.parts.keys().cloned().collect())?;
+            let order = ordered(tree, &tree.parts.keys().cloned().collect())?;
             order
                 .into_iter()
                 .find(|p| remaining.contains(p))

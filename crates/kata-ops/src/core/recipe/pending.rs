@@ -70,7 +70,7 @@ pub fn requests(tree: &PartTree, paths: &[&SemanticPath]) -> Vec<Value> {
             }
         }
     }
-    replay::ordered(tree, selected)
+    replay::ordered(tree, &selected)
         .unwrap_or_else(|_| paths.iter().copied().cloned().collect())
         .into_iter()
         .filter(|p| paths.contains(&p))
@@ -85,7 +85,7 @@ pub fn invalidate(tree: &mut PartTree, input: SemanticPath) -> Result<(), crate:
         .values()
         .any(|m| m.recipe.first().is_some_and(|s| s.op == FREEFORM))
     {
-        for (path, index) in replay::schedule(tree, BTreeSet::from([input]), None)? {
+        for (path, index) in replay::schedule(tree, replay::whole_parts([input]), None)? {
             mark(tree, &path, index);
         }
     }
