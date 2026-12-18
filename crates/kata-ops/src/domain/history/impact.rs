@@ -191,6 +191,17 @@ impl Impact {
         if let Some(from) = crate::recipe::pending::moves(tree, path, start, &changed) {
             self.moved.insert(path.clone(), from);
         }
+        // A caller's step later in this part finds what the replayed steps before it make.
+        for index in start + 1..tree.parts[path].recipe.len() {
+            if crate::recipe::pending::asks(&tree.parts[path].recipe[index]) {
+                crate::recipe::pending::check(
+                    tree,
+                    path,
+                    index,
+                    &crate::recipe::stale::Stale::new(self.moved.clone()),
+                )?;
+            }
+        }
         Ok(())
     }
 

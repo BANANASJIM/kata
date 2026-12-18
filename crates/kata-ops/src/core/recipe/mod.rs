@@ -1,4 +1,5 @@
 //! A part's recipe: the steps that made it, how ops record them, and how derived parts replay from them.
+pub mod algorithms;
 pub mod edit;
 pub mod expression;
 pub mod fields;
@@ -33,6 +34,8 @@ pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const SHEETS: &str = "sheets";
 pub const FREEFORM: &str = "freeform";
+/// The replay version of freeform steps. Steps recorded at an earlier one hand on their sample.
+pub const FREEFORM_VERSION: u32 = 2;
 pub const AGENT: &str = "agent";
 
 /// Steps the recipe itself records.

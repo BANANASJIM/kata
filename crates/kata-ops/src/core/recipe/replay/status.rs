@@ -65,7 +65,7 @@ pub fn restart(steps: &[Arc<Step>], in_memory: bool) -> Result<usize, String> {
         let Some(rule) = available(step) else {
             return Err(format!("{} cannot run again. {}", step.name(i), reason(step)));
         };
-        if rule.start || (in_memory && step.before.is_some()) {
+        if rule.makes(step) || (in_memory && step.before.is_some()) {
             return Ok(i);
         }
     }
@@ -84,7 +84,7 @@ pub fn origin(mesh: &Mesh, index: usize) -> Result<Origin<'_>, String> {
         return Ok(Origin::Input(before));
     }
     match available(step) {
-        Some(rule) if rule.start => return Ok(Origin::Input(mesh)),
+        Some(rule) if rule.makes(step) => return Ok(Origin::Input(mesh)),
         None if !passes(step) => return Err(format!("{} cannot run again. {}", step.name(index), reason(step))),
         // A numbered retained write has an earlier checkpoint. Using its
         // visible result as the input would repeat the support motion.

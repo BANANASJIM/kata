@@ -1,10 +1,13 @@
-from collections.abc import ItemsView, Iterator, KeysView, Mapping, Sequence, ValuesView
+from collections.abc import Callable, ItemsView, Iterator, KeysView, Mapping, Sequence, ValuesView
 from os import PathLike
 from typing import Any, Literal, Self, final, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from typing_extensions import disjoint_base
+
+# What register_algorithm takes: run(part, reads, params) -> Part.
+type _Algorithm = Callable[[Part | None, Mapping[str, Part], Mapping[str, Any]], Part]
 
 __all__ = [
     "Camera",
@@ -88,6 +91,7 @@ __all__ = [
     "prune_joints",
     "ray_hits",
     "recipe",
+    "register_algorithm",
     "rename_joints",
     "render",
     "reroute",
@@ -117,6 +121,7 @@ __all__ = [
     "soft_select",
     "soft_solve",
     "spec",
+    "stage",
     "structure_align",
     "subd_adapt",
     "subd_cage",
@@ -457,6 +462,7 @@ def note(
     ask: bool = False,
     done: bool = False,
 ) -> None: ...
+def register_algorithm(name: str, version: int | str, run: _Algorithm) -> None: ...
 def set_follow(
     character: Character, parts: Sequence[str], mode: str, *, primary: str | None = None, dry_run: bool | str = False
 ) -> Edit: ...
@@ -602,10 +608,12 @@ def freeform(
     part: Part,
     *,
     source: Mapping[str, Any] | None = None,
+    step: str | None = None,
     replace: bool = False,
     mapping: Sequence[int] | None = None,
     joint: str | None = None,
 ) -> Edit: ...
+def stage(character: Character, path: str, step: str, *, when: str = "before") -> Part: ...
 def recipe(character: Character, path: str | None = None) -> dict[str, Any]: ...
 def revise(
     character: Character,

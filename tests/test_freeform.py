@@ -8,7 +8,7 @@ from tests.synthetic import head_design
 
 PATH = "accessory.head"
 DRIVER = "head.face"
-SOURCE = {"name": "fold", "params": {"n": 2}, "reads": [DRIVER]}
+SOURCE = {"name": "fold", "version": 1, "params": {"n": 2}, "reads": [DRIVER]}
 
 
 def fold(n: int, rise: float = 0.0) -> kata.Part:
@@ -52,7 +52,15 @@ def test_replay_after_reload_and_resampling(tmp_path: Path) -> None:
     np.testing.assert_array_equal(plan.part(PATH).positions, points)
     waiting = kata.revise(edited, PATH, "freeform#0", patch)
     changed = {"algorithm": True, "reads": []}
-    assert waiting.receipt["requests"] == [{**SOURCE, "path": PATH, "params": {"n": 4}, "changed": changed}]
+    (job,) = waiting.receipt["requests"]
+    assert {key: job[key] for key in ("name", "version", "reads", "path", "step", "params", "changed")} == {
+        **SOURCE,
+        "path": PATH,
+        "step": "freeform#0",
+        "params": {"n": 4},
+        "changed": changed,
+    }
+    assert "registered" in job["why"]
     waiting.value.save(tmp_path / "part.glb")
     loaded, _ = kata.load(tmp_path / "part.glb")
     assert kata.recipe(loaded, PATH)["steps"][0]["pending"]

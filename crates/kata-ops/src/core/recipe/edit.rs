@@ -340,11 +340,7 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let layer = points.then(|| layer_stash(&before, mesh, &steps)).flatten();
     checkpoint(&mut steps, &before);
     let step = layer.map_or_else(
-        || Step {
-            output: Some(Arc::new(mesh.bare())),
-            freeze: Freeze::Whole(true),
-            ..Step::new(super::AGENT, json!({"changed": changed}))
-        },
+        || super::inputs::handed(&before, mesh, changed),
         |stash| Step {
             stash,
             ..Step::new(EDIT, json!({"normals": if recompute { "recompute" } else { "kept" }}))

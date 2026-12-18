@@ -1,6 +1,7 @@
 //! Reading a part's recipe, and revising, freezing and replaying its steps.
 mod freeform;
 mod impact;
+mod stage;
 
 use kata_model::{EDIT_TY, Freeze, JSON_TY, Mesh, OpSpec, PartTree, Step, Ty};
 use serde_json::{Map, Value, json};
@@ -294,6 +295,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[freeform::REPLAY],
     ops: &[
         crate::Op::new(freeform::SPEC, freeform::run),
+        crate::Op::new(stage::SPEC, stage::run),
         crate::Op::new(RECIPE, run_recipe),
         crate::Op::new(REVISE, run_revise),
     ],

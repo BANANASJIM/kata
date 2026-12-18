@@ -8,21 +8,31 @@ use serde_json::{Value, json};
 use super::{FREEFORM, replay};
 use crate::core::diff::part_signature;
 
-pub fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
-    let p = &step.params;
-    (step.op == FREEFORM && p["name"].is_string()).then(|| {
+/// What Kata asks the caller for step `index` of `path`: the step, its algorithm and inputs, what changed and,
+/// when Kata could not run the algorithm itself, why.
+pub fn request(path: &SemanticPath, index: usize, step: &Step) -> Option<Value> {
+    asks(step).then(|| {
+        let p = &step.params;
         let (params, reads) = super::inputs::effective(step);
-        let mut job = json!({"path":path,"name":p["name"],"reads":reads,"params":params});
-        if step.stash["changed"].is_object() {
-            job["changed"] = step.stash["changed"].clone();
+        let mut job = json!({"path": path, "step": step.name(index), "reads": reads, "params": params});
+        for key in ["name", "asset", "version", "writes"] {
+            if !p[key].is_null() {
+                job[key] = p[key].clone();
+            }
+        }
+        for key in ["changed", "why"] {
+            if !step.stash[key].is_null() {
+                job[key] = step.stash[key].clone();
+            }
         }
         job
     })
 }
 
-/// A caller's step that Kata can ask to recompute: named and not frozen.
+/// A caller's step Kata decides on: a current freeform step that is not frozen. One without a name or asset
+/// holds a result handed in by hand.
 pub fn asks(step: &Step) -> bool {
-    step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off()
+    step.op == FREEFORM && step.freeze.is_off() && replay::available(step).is_some()
 }
 
 /// Records what differs for a caller's step, from `inputs::changed`: waiting when anything does, else current.
@@ -31,6 +41,7 @@ pub fn settle(step: &mut Step, changed: &Value) {
         if let Some(stash) = step.stash.as_object_mut() {
             stash.shift_remove("pending");
             stash.shift_remove("changed");
+            stash.shift_remove("why");
         }
     } else {
         step.stash["pending"] = json!(true);
@@ -42,10 +53,11 @@ pub fn waiting(step: &Step) -> bool {
     step.op == FREEFORM && step.stash["pending"] == true && step.freeze.is_off()
 }
 
+/// The parts with a step that waits for the caller.
 pub fn paths(tree: &PartTree) -> Vec<&SemanticPath> {
     tree.parts
         .iter()
-        .filter_map(|(path, mesh)| mesh.recipe.first().is_some_and(|step| waiting(step)).then_some(path))
+        .filter_map(|(path, mesh)| mesh.recipe.iter().any(|step| waiting(step)).then_some(path))
         .collect()
 }
 
@@ -93,7 +105,13 @@ pub fn requests(tree: &PartTree, paths: &[&SemanticPath]) -> Vec<Value> {
         .unwrap_or_else(|_| paths.iter().copied().cloned().collect())
         .into_iter()
         .filter(|p| paths.contains(&p))
-        .filter_map(|p| request(&p, tree.parts[&p].recipe.first()?))
+        .flat_map(|p| {
+            let steps = &tree.parts[&p].recipe;
+            let waits = steps.iter().enumerate().filter(|(_, step)| waiting(step));
+            waits
+                .filter_map(|(index, step)| request(&p, index, step))
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -104,11 +122,12 @@ pub fn check(
     index: usize,
     stale: &super::stale::Stale,
 ) -> Result<(), crate::Error> {
-    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], stale, true)?;
-    settle(
-        Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]),
-        &changed,
-    );
+    let changed = super::inputs::changed(tree, path, index, &tree.parts[path].recipe[index], stale, true)?;
+    let step = Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]);
+    settle(step, &changed);
+    if waiting(step) && step.stash["why"].is_null() {
+        step.stash["why"] = json!(super::algorithms::why_waiting(step));
+    }
     Ok(())
 }
 
@@ -120,9 +139,10 @@ pub fn settle_note(tree: &PartTree, key: &str, note: &mut Value) -> Option<bool>
     let (path, name) = key.rsplit_once(':')?;
     let path = crate::parse(path).ok()?;
     let mesh = tree.parts.get(&path)?;
-    let step = &mesh.recipe[replay::find(mesh, path.as_str(), name).ok()?];
+    let index = replay::find(mesh, path.as_str(), name).ok()?;
+    let step = &mesh.recipe[index];
     let still = waiting(step);
-    if let Some(job) = request(&path, step).filter(|_| still) {
+    if let Some(job) = request(&path, index, step).filter(|_| still) {
         note["request"] = job;
     } else if let Some(map) = note.as_object_mut() {
         map.shift_remove("request");

@@ -135,6 +135,8 @@ pub struct Replay {
     pub geometry_reads: bool,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
+    /// For an op whose steps make the part only in some cases: whether this one does.
+    pub starts: Option<fn(&Step) -> bool>,
     pub undo: Option<Undo>,
     pub reads: Option<Reads>,
     /// JSON pointer to the surface this step attaches its output to, or clears when absent.
@@ -183,6 +185,7 @@ impl Replay {
             connections: None,
             geometry_reads: false,
             start: false,
+            starts: None,
             undo: None,
             reads: None,
             surface: None,
@@ -283,6 +286,20 @@ impl Replay {
     #[must_use]
     pub const fn start(self) -> Self {
         Self { start: true, ..self }
+    }
+
+    #[must_use]
+    pub const fn starts_when(self, starts: fn(&Step) -> bool) -> Self {
+        Self {
+            starts: Some(starts),
+            ..self
+        }
+    }
+
+    /// Whether this step makes the part whatever it found.
+    #[must_use]
+    pub fn makes(&self, step: &Step) -> bool {
+        self.start || self.starts.is_some_and(|starts| starts(step))
     }
 
     #[must_use]
@@ -445,6 +462,9 @@ impl Replayed {
             .get("request")
             .map_or(Value::Null, |request| request["changed"].clone());
         super::pending::settle(step, &changed);
+        if let Some(why) = ran.notes.get("request").and_then(|request| request.get("why")) {
+            step.stash["why"] = why.clone();
+        }
         if changed.is_null() {
             // An earlier pass of this replay may have asked before the step's inputs were final.
             self.kept.retain(|kept| kept != name);
@@ -788,6 +808,18 @@ fn bind_step(
     Ok(())
 }
 
+/// What a step that just ran read: a built-in step's reads, or everything a caller's algorithm that Kata ran
+/// itself was computed from.
+fn record_inputs(view: &PartTree, path: &SemanticPath, index: usize, step: &mut Step, ran: &Ran) -> Result<(), Error> {
+    if step.op != super::FREEFORM && !reads(step).is_empty() {
+        step.inputs = super::pending::read_signatures(view, step);
+    }
+    if ran.notes.get("ran").is_some() {
+        step.inputs = super::inputs::signatures(view, path, index, step)?;
+    }
+    Ok(())
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
@@ -854,9 +886,7 @@ fn run(
                     Err(input(format!("{} takes no keep request", step.op)))
                 }
                 .map_err(|error| at_step(&name, error))?;
-                if step.op != super::FREEFORM && !reads(&step).is_empty() {
-                    step.inputs = super::pending::read_signatures(&view, &step);
-                }
+                record_inputs(&view, path, index, &mut step, &ran)?;
                 let mut mesh = report.record(&name, &mut step, ran);
                 let done = complete(&state, &mut mesh, &step, replay).map_err(|e| input(format!("{name}: {e}")))?;
                 report.completed(&name, done);

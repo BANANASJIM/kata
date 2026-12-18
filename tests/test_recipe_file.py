@@ -188,16 +188,16 @@ def test_reading_one_step_lets_a_fit_and_its_binding_follow_each_other(
         installed(raw, register(tmp_path, monkeypatch, raw)), displacements={"skin": [[0, 0, 0.001]] * 3}
     )
     muscle = kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[20, 21, 22])
-    whole = {"name": "fit", "reads": ["skin"]}
+    whole = {"name": "fit", "version": 1, "reads": ["skin"]}
     with pytest.raises(kata.KataError, match="cycle"):
         cover(kata.freeform(fitting.value, "muscle", muscle, source=whole).value, 0.0)
-    fit = {"name": "fit", "reads": [{"part": "skin", "step": "deform#1"}]}
+    fit = {"name": "fit", "version": 1, "reads": [{"part": "skin", "step": "deform#1"}]}
     made = kata.freeform(fitting.value, "muscle", muscle, source=fit).value
     bound = kata.body_cover(made, "skin", {"supports": ["muscle"], "reach_m": 0.03})
     assert bound.receipt["requests"] == []
     assert "muscle:freeform#0" not in bound.receipt["replay"]["rebuilt"]
     assert bound.part("skin").positions[:, 2] * 1000 == pytest.approx([11] * 3)
-    mixed = {"name": "fit", "reads": ["skin", {"part": "skin", "step": "deform#1"}]}
+    mixed = {"name": "fit", "version": 1, "reads": ["skin", {"part": "skin", "step": "deform#1"}]}
     with pytest.raises(kata.KataError, match="cycle"):
         cover(kata.freeform(fitting.value, "muscle", muscle, source=mixed).value, 0.0)
     bound.save(tmp_path / "body.json")
@@ -316,7 +316,9 @@ def test_replace_installs_a_first_step_on_a_part_without_steps(tmp_path: Path, m
 
 def lift(ch: kata.Character, path: str, mm: float, reads: list[Any]) -> kata.Character:
     part = kata.Part(TRIANGLE + np.array([0, 0, mm / 1000]), [[0, 1, 2]], point_ids=[1, 2, 3])
-    return kata.freeform(ch, path, part, source={"name": "lift", "params": {"mm": mm}, "reads": reads}).value
+    return kata.freeform(
+        ch, path, part, source={"name": "lift", "version": 1, "params": {"mm": mm}, "reads": reads}
+    ).value
 
 
 def test_a_read_of_one_step_runs_after_that_step_whatever_the_names() -> None:
@@ -438,7 +440,9 @@ def test_replace_leaves_binding_parameters_alone(tmp_path: Path, monkeypatch: py
         tmp_path, monkeypatch, raw.with_part("muscle", kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[1, 2, 3]))
     )
     muscle = kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[1, 2, 3])
-    ch = kata.freeform(installed(raw, asset), "muscle", muscle, source={"name": "fit", "params": {"p": 1}}).value
+    ch = kata.freeform(
+        installed(raw, asset), "muscle", muscle, source={"name": "fit", "version": 1, "params": {"p": 1}}
+    ).value
     bound = cover(ch, 0.004)
     revised = kata.revise(bound, "muscle", "freeform#0", {"params": {"p": 2}}).value
     revised = kata.freeform(revised, "muscle", muscle).value
@@ -455,7 +459,7 @@ def test_a_misnamed_read_in_a_back_read_chain_is_named(tmp_path: Path, monkeypat
         installed(raw, register(tmp_path, monkeypatch, raw)), displacements={"skin": [[0, 0, 0.001]] * 3}
     )
     muscle = kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[20, 21, 22])
-    fit = {"name": "fit", "reads": [{"part": "skin", "step": "deform#1"}]}
+    fit = {"name": "fit", "version": 1, "reads": [{"part": "skin", "step": "deform#1"}]}
     bound = cover(kata.freeform(fitting.value, "muscle", muscle, source=fit).value, 0.0)
     file = tmp_path / "chain.json"
     bound.save(file)

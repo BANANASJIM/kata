@@ -71,21 +71,19 @@ def test_local_fields_and_hand_offsets_survive_native_revise(tmp_path: Path) -> 
     np.testing.assert_array_equal(again.part("sheet").attributes["tone"], mask)
 
 
-def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: Path) -> None:
+def test_a_snapshot_over_a_generator_asks_for_a_new_result_when_the_generator_changes(tmp_path: Path) -> None:
     base = sheet()
     p = base.part("sheet")
     snapshot = base.with_part("sheet", p.replace(normals=[[1, 0, 0]] * 9))
     loaded = reload(snapshot, tmp_path)
-    unfrozen = kata.revise(loaded, "sheet", "agent#1", freeze=False)
-    assert "kept but not replayable" in unfrozen.receipt.warnings[0]
-    modes: list[tuple[bool | str, str]] = [(True, "impact"), ("exact", "replay"), (False, "replay")]
-    for mode, key in modes:
-        e = kata.revise(unfrozen, "sheet", LOFT, {"patch": {"rows": [0, 2]}}, dry_run=mode)
-        assert e.receipt[key]["masked"] == {"sheet:agent#1": ["sheet:" + LOFT]}
-        assert any(
-            "agent#1" in w and "kept but not replayable" in w and "Part.replace" in w and "normals" in w
-            for w in e.receipt.warnings
-        )
+    handed = kata.recipe(loaded, "sheet")["steps"][-1]
+    assert handed["op"].startswith("freeform@")
+    modes: list[bool | str] = [True, "exact", False]
+    for mode in modes:
+        e = kata.revise(loaded, "sheet", LOFT, {"patch": {"rows": [0, 2]}}, dry_run=mode)
+        (job,) = e.receipt["requests"]
+        assert (job["step"], job["changed"]["input"]) == (handed["step"], True), mode
+        assert "by hand" in job["why"], mode
 
 
 @pytest.mark.parametrize(

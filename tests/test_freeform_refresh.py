@@ -13,7 +13,7 @@ PART = "accessory.head"
 CHILD = "accessory.ear"
 OTHER = "hair.front"
 STEP = "freeform#0"
-SOURCE = {"name": "tile", "reads": [BASE], "params": {"n": 2}}
+SOURCE = {"name": "tile", "version": 1, "reads": [BASE], "params": {"n": 2}}
 
 
 def tile(n: int = 2, z: float = 0.0) -> kata.Part:

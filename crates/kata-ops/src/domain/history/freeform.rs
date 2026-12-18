@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::core::connections;
+use crate::recipe::algorithms;
 use crate::recipe::picked::Picked;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::recipe::stations::{self, Charts};
@@ -17,35 +18,60 @@ use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, typed};
 
 pub const SPEC: OpSpec = op(
     crate::recipe::FREEFORM,
-    "Install a caller-built Part or refresh the same generator, replaying subsequent steps and dependents. \
-     New morphs bind to like-named expressions. Refresh keeps custom bindings. Supply fresh samples before local edits. Inspect requests \
-     in the receipt in order and return each result with freeform on the latest candidate. No code is stored or run.",
+    "Install a caller-built Part as a step of a part, or refresh one, replaying subsequent steps and dependents. \
+     Without step it makes the part, its first step. With step it adds that step after the part's last one, or updates \
+     the step of that name, which may be anywhere in the part; the step then takes the part as the steps before it left it. \
+     New morphs bind to like-named expressions. Refresh keeps custom bindings. When inputs change, Kata runs the \
+     algorithm again itself if this session registered that name and version (register_algorithm); otherwise \
+     requests in the receipt say why, in order. Return each result with freeform on the latest candidate.",
     &[
         CHARACTER, PATH,
         param("part","Bind mesh, including any UVs, material, weights and morphs. Only charts from sheets carry over from its recipe. \
-        Give stable point and face IDs when resampling, or use sheets.").of(Ty::Value("Part")),
-        param("source","{name: your algorithm key, reads: [other part paths, or {part, step} for the output of one step of it], params: JSON object}. \
-        A read of one step does not follow that part's later steps, so the part may read this one after it. \
-        Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
-        Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
+        Give stable point and face IDs when resampling, or use sheets. With writes, only those columns are taken.").of(Ty::Value("Part")),
+        param("source","{name: algorithm key, version: integer or string, reads: [other part paths, or {part, step} for the output of one step of it], \
+        params: JSON object, writes: columns this step owns}. Give name and version together; the version is how Kata finds the code to run again. \
+        writes lists positions, normals, uvs, joints, weights, attributes, morphs, regions or landmarks; omit it for the whole part. \
+        A first step owns the whole part. A read of one step does not follow that part's later steps, so the part may read this one after it. \
+        Omit source to reuse the recorded one, or for a part handed in by hand. revise the freeform step to change these inputs. \
+        Returning a sample for a pending step answers its current request, even if the geometry is unchanged. \
         To drive this part with edit_connection, supply a sample independent of its support and leave reads empty. \
         To drive it through reads, detach its surface connections first. The new sample replaces the detached placement.").of(Ty::Object("Source")).keyword().optional(),
-        param("replace","Replace an existing source with a new rest sample. Supply mapping to retain connections and hand edits. Without it, pause downstream supports and list suspended local steps. Keep the original character to recover.").of(Ty::Bool).keyword().or("False"),
+        param("step","Name of the step to add or update. Omit for the first step that makes the part.").of(Ty::Str).keyword().optional(),
+        param("replace","Replace an existing source with a new rest sample. Supply mapping to retain connections and hand edits. Without it, pause downstream supports and list suspended local steps. Keep the original character to recover. First step only.").of(Ty::Bool).keyword().or("False"),
         param("mapping","One old point ID per new vertex. Requires the same oriented triangles in face order. Explicit correspondence, even when IDs are implicit.").of(Ty::List(&Ty::Int)).unit("point ID").keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
-.examples(&["made = kata.freeform(character, 'accessory.head', part, joint='head', source={'name':'band','reads':['head.face'],'params':{'width':0.02}})"]);
+.examples(&["made = kata.freeform(character, 'accessory.head', part, joint='head', source={'name':'band','version':1,'reads':['head.face'],'params':{'width':0.02}})"]);
+
+const VERSION: u32 = crate::recipe::FREEFORM_VERSION;
+/// The columns a step can own.
+const COLUMNS: &[&str] = &[
+    "positions",
+    "normals",
+    "uvs",
+    "joints",
+    "weights",
+    "attributes",
+    "morphs",
+    "regions",
+    "landmarks",
+];
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Source {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    version: Value,
     #[serde(default)]
     reads: Vec<Read>,
     #[serde(default)]
     params: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writes: Option<Vec<String>>,
     joint: Option<String>,
 }
 
@@ -57,8 +83,19 @@ impl Source {
             || (self.name.is_none() && (!self.reads.is_empty() || !self.params.is_empty()))
         {
             return Err(input(
-                "give source.name to identify the algorithm for these reads and params",
+                "give source.name and source.version to identify the algorithm for these reads and params",
             ));
+        }
+        if self.name.is_some() && algorithms::version_key(&self.version).is_none() {
+            return Err(input(
+                "give source.version, an integer or a string, with source.name: it is how Kata finds the code to run again",
+            ));
+        }
+        if let Some(column) = self.columns().iter().find(|c| !COLUMNS.contains(&c.as_str())) {
+            return Err(input(format!(
+                "source.writes: no column {column}; columns: {}",
+                COLUMNS.join(", ")
+            )));
         }
         for read in &self.reads {
             if read.part() == path {
@@ -74,6 +111,74 @@ impl Source {
             }
         }
         Ok(())
+    }
+
+    /// The columns this step owns; empty for the whole part.
+    fn columns(&self) -> &[String] {
+        self.writes.as_deref().filter(|w| *w != ["*"]).unwrap_or_default()
+    }
+
+    /// The part this step makes: the part it found with the owned columns of `made`, or `made` when it owns the
+    /// whole part.
+    fn merge(&self, found: Option<&Mesh>, made: &Mesh) -> Result<Mesh, String> {
+        let (Some(found), false) = (found, self.columns().is_empty()) else {
+            return Ok(made.bare());
+        };
+        if found.positions.len() != made.positions.len() || found.indices != made.indices {
+            return Err(format!(
+                "the result has {} points and {} triangles but the part this step finds has {} and {}. A step that \
+                 writes only some columns keeps the topology",
+                made.positions.len(),
+                made.indices.len(),
+                found.positions.len(),
+                found.indices.len()
+            ));
+        }
+        let mut mesh = found.bare();
+        for column in self.columns() {
+            match column.as_str() {
+                "positions" => mesh.positions.clone_from(&made.positions),
+                "normals" => mesh.normals.clone_from(&made.normals),
+                "uvs" => mesh.uvs.clone_from(&made.uvs),
+                "joints" => mesh.joints.clone_from(&made.joints),
+                "weights" => mesh.weights.clone_from(&made.weights),
+                "attributes" => mesh.attributes.clone_from(&made.attributes),
+                "morphs" => mesh.morphs.clone_from(&made.morphs),
+                "regions" => mesh.regions.clone_from(&made.regions),
+                "landmarks" => mesh.landmarks.clone_from(&made.landmarks),
+                _ => unreachable!("checked columns"),
+            }
+        }
+        Ok(mesh)
+    }
+
+    /// The algorithm's result on the inputs as the tree holds them, when this session registered its code;
+    /// else why Kata cannot run it.
+    fn rerun(&self, tree: &PartTree, found: Option<&Mesh>) -> Result<Mesh, String> {
+        let Some(name) = &self.name else {
+            return Err(algorithms::HAND.into());
+        };
+        let version = algorithms::version_key(&self.version).unwrap_or_default();
+        let run = algorithms::find(name, &self.version).ok_or_else(|| {
+            format!(
+                "no algorithm {name} version {version} is registered in this session. Register it with \
+                 register_algorithm, or return the new Part with freeform"
+            )
+        })?;
+        let mut reads = Vec::new();
+        for read in &self.reads {
+            let mesh = crate::recipe::inputs::read_output(tree, read)
+                .ok_or_else(|| format!("{} cannot give read {}", read.part(), read.key()))?
+                .map_err(|e| e.to_string())?;
+            reads.push((read.key(), mesh));
+        }
+        let params = Value::Object(self.params.clone());
+        run(algorithms::Input {
+            part: found,
+            reads,
+            params: &params,
+        })
+        .map_err(|error| format!("{name} version {version} failed: {error}"))
     }
 
     fn select_joint(&mut self, mesh: &Mesh, joint: Option<&str>, previous: Option<&Step>) {
@@ -106,22 +211,50 @@ impl Source {
 fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let source: Source = typed("source", &step.params)?;
     source.check(tree, path, false)?;
-    let mut mesh = step
+    let index = tree.parts.get(path).map_or(0, |mesh| mesh.recipe.len());
+    let found = (index > 0).then(|| &tree.parts[path]);
+    let stored = step
         .output
         .as_deref()
-        .ok_or_else(|| input(format!("{path}: missing freeform sample")))?
-        .clone();
-    source.bind(tree, &mut mesh)?;
-    let mut ran = Ran::from(mesh);
-    if let Some(mut job) = crate::recipe::pending::request(path, step) {
-        let changed =
-            crate::recipe::inputs::changed(tree, step, &crate::recipe::stale::Stale::new(BTreeMap::new()), false)?;
-        if !changed.is_null() {
-            job["changed"] = changed;
-            ran.notes =
-                json!({"request":job,"blocked":"waiting for the caller's sample. Return the new Part with freeform"});
+        .ok_or_else(|| input(format!("{path}: missing freeform sample")))?;
+    // A part that changed its topology under a step owning some columns keeps what it found.
+    let (mut mesh, mut why) = match source.merge(found, stored) {
+        Ok(mesh) => (mesh, None),
+        Err(why) => (found.expect("a step that owns columns finds a part").bare(), Some(why)),
+    };
+    let changed = if crate::recipe::pending::asks(step) {
+        crate::recipe::inputs::changed(
+            tree,
+            path,
+            index,
+            step,
+            &crate::recipe::stale::Stale::new(BTreeMap::new()),
+            false,
+        )?
+    } else {
+        Value::Null
+    };
+    let mut notes = Value::Null;
+    if !changed.is_null() || why.is_some() {
+        match source.rerun(tree, found).and_then(|made| source.merge(found, &made)) {
+            Ok(made) => {
+                mesh = made;
+                why = None;
+                notes = json!({"ran": {"name": source.name, "version": source.version}});
+            }
+            Err(error) => why = why.or(Some(error)),
         }
     }
+    source.bind(tree, &mut mesh)?;
+    let mut ran = Ran::from(mesh);
+    if let Some(why) = why
+        && let Some(mut job) = crate::recipe::pending::request(path, index, step)
+    {
+        job["changed"] = changed;
+        job["why"] = json!(why);
+        notes = json!({"request": job, "blocked": format!("waiting for the caller: {why}")});
+    }
+    ran.notes = notes;
     Ok(ran)
 }
 
@@ -156,16 +289,23 @@ pub const REPLAY: Replay = Replay {
         grids,
     }),
     describe: Some(describe),
-    ..Replay::new(SPEC.name, replay_sample).start().reads(|step| {
-        let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
-        reads
-            .into_iter()
-            .filter_map(|read| match read {
-                Read::Part(part) => Some(part),
-                Read::Step { .. } => None,
-            })
-            .collect()
-    })
+    version: VERSION,
+    ..Replay::new(SPEC.name, replay_sample)
+        .starts_when(|step| {
+            step.params["writes"]
+                .as_array()
+                .is_none_or(|w| w.iter().any(|c| c == "*"))
+        })
+        .reads(|step| {
+            let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
+            reads
+                .into_iter()
+                .filter_map(|read| match read {
+                    Read::Part(part) => Some(part),
+                    Read::Step { .. } => None,
+                })
+                .collect()
+        })
 };
 
 fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
@@ -284,28 +424,109 @@ fn followers(
 }
 
 /// The step for this sample, with what it was computed from.
-fn new_step(tree: &PartTree, source: &Source, sample: &Mesh, unverified: bool) -> Result<Step, Error> {
+/// The step for this sample at position `index` of `path`, with what it was computed from.
+fn new_step(
+    tree: &PartTree,
+    path: &SemanticPath,
+    index: usize,
+    source: &Source,
+    sample: &Mesh,
+    unverified: bool,
+) -> Result<Step, Error> {
     let mut step = Step::new(SPEC.name, json!(source));
+    step.version = VERSION;
     if let Some(info) = sample.params(crate::recipe::SHEETS) {
         step.stash = info.clone();
     }
     if unverified {
         step.stash["params_unverified"] = json!(true);
     }
-    if source.name.is_some() {
-        step.inputs = crate::recipe::inputs::signatures(tree, &step)?;
-        // A read that still waits for its own sample will change once answered, as a replay would say.
-        let changed =
-            crate::recipe::inputs::changed(tree, &step, &crate::recipe::stale::Stale::new(BTreeMap::new()), true)?;
-        crate::recipe::pending::settle(&mut step, &changed);
-    }
+    step.inputs = crate::recipe::inputs::signatures(tree, path, index, &step)?;
+    // A read that still waits for its own sample will change once answered, as a replay would say.
+    let stale = crate::recipe::stale::Stale::new(BTreeMap::new());
+    let changed = crate::recipe::inputs::changed(tree, path, index, &step, &stale, true)?;
+    crate::recipe::pending::settle(&mut step, &changed);
     Ok(step)
+}
+
+/// Adds the step `name` after the part's last step, or updates the step of that name past the first, then
+/// replays the steps after it and the parts that read this one.
+fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) -> Result<Out, Error> {
+    let prior = tree.parts.get(path).ok_or_else(|| {
+        input(format!(
+            "{path}: freeform with step adds to an existing part. Omit step to make the part first"
+        ))
+    })?;
+    let existing = replay::find(prior, path.as_str(), name).ok();
+    let index = existing.unwrap_or(prior.recipe.len());
+    let previous = existing.map(|i| prior.recipe[i].as_ref());
+    if let Some(step) = previous {
+        if step.op != SPEC.name {
+            return Err(input(format!(
+                "{path}:{name} is a {} step. Give the freeform step a new name",
+                step.op
+            )));
+        }
+        if !step.freeze.is_off() {
+            return Err(input(format!(
+                "{path}:{name}: unfreeze it with revise(..., freeze=False) before replacing its sample"
+            )));
+        }
+    }
+    if args.json::<bool>("replace")? || args.json_opt::<Vec<u64>>("mapping")?.is_some() {
+        return Err(input(
+            "replace and mapping apply to the first step. Omit step, or omit them",
+        ));
+    }
+    let declared = args.json_opt::<Value>("source")?;
+    let source: Source = declared
+        .clone()
+        .or_else(|| previous.map(|s| s.params.clone()))
+        .as_ref()
+        .map(|v| typed("source", v))
+        .transpose()?
+        .unwrap_or_default();
+    source.check(tree, path, true)?;
+    let sample = args.part("part")?;
+    check_sample(path, sample)?;
+    let found = replay::rewind(tree, path, index, &mut Replayed::scratch())?;
+    let mut mesh = source
+        .merge(Some(&found), sample)
+        .map_err(|why| input(format!("{path}:{name}: {why}")))?;
+    let mut step = new_step(tree, path, index, &source, sample, false)?;
+    step.id = Some(name.to_owned());
+    step.output = Some(Arc::new(mesh.bare()));
+    let answering = declared.is_none() && previous.is_some_and(crate::recipe::pending::waiting);
+    let unchanged = previous.is_some_and(|prev| prev.output.as_deref() == Some(&mesh.bare()));
+    let mut report = Replayed::default();
+    report.rebuilt.push(format!("{path}:{name}"));
+    mesh.recipe = found.recipe.iter().cloned().chain([Arc::new(step)]).collect();
+    mesh.material.clone_from(&prior.material);
+    mesh.layer = prior.layer;
+    mesh.smooth_grazing = prior.smooth_grazing;
+    let tail = prior.recipe[index + usize::from(existing.is_some())..].to_vec();
+    let value = insert_part(tree.clone(), path.clone(), mesh)?;
+    let value = replay::extend(value, path, &tail, &mut report)?;
+    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    report.annotate(&mut receipt);
+    if answering && unchanged {
+        receipt.warnings.push(format!(
+            "{path}:{name}: accepted an unchanged sample. Check that it was computed from the current inputs"
+        ));
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
 }
 
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
     let prior = tree.parts.get(&path);
+    if let Some(name) = args.str_opt("step")?
+        && prior.is_none_or(|mesh| replay::find(mesh, path.as_str(), name).ok() != Some(0))
+    {
+        return install(args, tree, &path, name);
+    }
     let replace: bool = args.json("replace")?;
     let ids: Option<Vec<u64>> = args.json_opt("mapping")?;
     let previous = previous_source(&path, prior, replace, ids.is_some())?;
@@ -336,7 +557,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let unverified = prior_source.is_some_and(|prev| {
         !answering && !source.params.is_empty() && (!unchanged || prev.stash["params_unverified"] == true)
     });
-    let mut step = new_step(tree, &source, sample, unverified)?;
+    let mut step = new_step(tree, &path, 0, &source, sample, unverified)?;
     let mut report = Replayed::default();
     let refreshing = !replace && prior.is_some();
     let current = refreshing && !source.reads.is_empty();

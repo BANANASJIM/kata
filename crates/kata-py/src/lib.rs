@@ -1617,5 +1617,33 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(note, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
+    module.add_function(wrap_pyfunction!(register_algorithm, module)?)?;
     Ok(())
+}
+
+/// Register a Python function as an algorithm Kata can run again; see `kata.spec("register_algorithm")`.
+#[pyfunction]
+#[pyo3(signature = (name, version, run))]
+fn register_algorithm(name: &str, version: &Bound<'_, PyAny>, run: &Bound<'_, PyAny>) -> PyResult<()> {
+    if !run.is_callable() {
+        return Err(PyTypeError::new_err(
+            "run must be callable: run(part, reads, params) -> Part",
+        ));
+    }
+    let version: serde_json::Value = from_python(version, "version")?;
+    let run = run.clone().unbind();
+    let call = move |input: kata_ops::recipe::algorithms::Input<'_>| -> Result<Mesh, String> {
+        Python::attach(|py| {
+            let part = input.part.map(|mesh| Bound::new(py, Part(mesh.clone()))).transpose()?;
+            let reads = PyDict::new(py);
+            for (key, mesh) in input.reads {
+                reads.set_item(key, Bound::new(py, Part(mesh))?)?;
+            }
+            let params = to_python(py, input.params)?;
+            let made = run.bind(py).call1((part, reads, params))?;
+            Ok::<_, PyErr>(made.cast::<Part>().map_err(PyErr::from)?.get().0.clone())
+        })
+        .map_err(|error| error.to_string())
+    };
+    kata_ops::recipe::algorithms::register(name, &version, std::sync::Arc::new(call)).map_err(PyValueError::new_err)
 }

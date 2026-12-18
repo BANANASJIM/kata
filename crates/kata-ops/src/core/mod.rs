@@ -55,6 +55,7 @@ pub const CORE: Domain = Domain {
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::contract(note::NOTE),
+        Op::contract(crate::recipe::algorithms::SPEC),
         Op::contract(PARTS),
         Op::contract(PART),
         Op::new(connections::follow::SPEC, connections::follow::run),

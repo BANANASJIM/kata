@@ -18,7 +18,7 @@ def band(ch: kata.Character, height: float, reads: list[Any] | None = None) -> k
     """The caller's algorithm: a band `height` above the cap as the read step left it."""
     cap = ch.part(CAP).positions
     sample = kata.Part(cap + np.array([0, 0, height]), [[0, 1, 2]], point_ids=[30, 31, 32])
-    source = {"name": "band", "reads": reads or [CAP], "params": {"height": height}}
+    source = {"name": "band", "version": 1, "reads": reads or [CAP], "params": {"height": height}}
     return kata.freeform(ch, BAND, sample, source=source).value
 
 
@@ -97,7 +97,9 @@ def test_new_asset_data_asks_for_the_sample_after_loading(tmp_path: Path, monkey
 def lift(ch: kata.Character, path: str, mm: float, reads: list[Any], params: dict[str, Any]) -> kata.Character:
     """A caller's part `mm` millimetres up, from the algorithm `lift`."""
     sample = kata.Part(np.array([[0, 0, mm], [10, 0, mm], [0, 10, mm]]) / 1000, [[0, 1, 2]])
-    return kata.freeform(ch, path, sample, source={"name": "lift", "reads": reads, "params": params}).value
+    return kata.freeform(
+        ch, path, sample, source={"name": "lift", "version": 1, "reads": reads, "params": params}
+    ).value
 
 
 def changes(ch: kata.Character) -> list[tuple[str, dict[str, Any]]]:
