@@ -88,8 +88,16 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
         )
 
 
-def test_eye_pivots_rebuild_exactly_from_a_recipe(tmp_path: Path) -> None:
-    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {}}))
+@pytest.mark.parametrize(("height", "angle"), [(None, 0.0), (0.02, 0.0), (1.5, 0.0), (1.5, 0.1), (1.5, 0.73)])
+def test_eye_pivots_rebuild_exactly_from_a_recipe(tmp_path: Path, height: float | None, angle: float) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {}})).value
+    if height is not None:
+        world = np.eye(4)
+        world[1, 3] = height
+        world[1:3, 1:3] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        rotation = [np.sin(angle / 2), 0, 0, np.cos(angle / 2)]
+        rig = kata.Skeleton(["head"], [-1], [[0, height, 0]], [rotation], [[1, 1, 1]], [np.linalg.inv(world)])
+        head = head.with_skeleton(rig)
     eyes = kata.eye_layers(head, groups=["socket", "optics"], design=eye_design())
     file = tmp_path / "eyes.json"
     eyes.save(file)
@@ -265,9 +273,12 @@ def test_hair_edit_does_not_cache_the_offset_twice(tmp_path: Path) -> None:
     np.testing.assert_array_equal(styled.part("bangs").positions[22], hand.part("bangs").positions[22])
 
 
-def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path) -> None:
+@pytest.mark.parametrize("paint", [False, True])
+def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path, *, paint: bool) -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design())
     moved = kata.sculpt(head, FACE, "place", brush={"grab": [0, 0.1, 0]}, selection={})
+    if paint:
+        moved = kata.feature_recipe(moved, {"paint": {FACE: {"size": [16, 16], "base": [20, 30, 40, 255]}}})
     painted = moved.with_material("skin", {"doubleSided": True})
     part = painted.part(FACE).replace(material="skin", layer=3, smooth_grazing=True)
     ch = painted.with_part(FACE, part)

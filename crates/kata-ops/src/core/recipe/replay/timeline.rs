@@ -13,6 +13,7 @@ type Parts = BTreeMap<SemanticPath, Vec<Arc<Step>>>;
 pub struct Stages {
     steps: BTreeMap<u64, Parts>,
     changes: articulation::history::Changes,
+    paint_overrides: BTreeMap<SemanticPath, Option<String>>,
 }
 
 pub(super) fn order(step: &Step) -> Option<u64> {
@@ -178,6 +179,10 @@ impl Stages {
             .map(|(path, mesh)| (path.clone(), cut(mesh, start)))
             .collect();
         for (path, mesh) in &tree.parts {
+            let later = &mesh.recipe[cuts[path]..];
+            if later.iter().any(|s| s.params["paint_slot"].is_string()) && !super::painted(mesh, later) {
+                stages.paint_overrides.insert(path.clone(), mesh.material.clone());
+            }
             let mut key = start;
             for (index, s) in mesh.recipe.iter().enumerate().skip(cuts[path]) {
                 if let Some(id) = order(s) {
@@ -308,6 +313,10 @@ impl Stages {
                     tree = placements.advance(&before, tree, BTreeSet::from([path]), report)?;
                 }
             }
+        }
+        // Paint must refresh its image even when a later material override hides it.
+        for (path, material) in self.paint_overrides {
+            tree.parts.get_mut(&path).expect("replayed part").material = material;
         }
         Ok(tree)
     }
