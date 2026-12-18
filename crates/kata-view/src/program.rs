@@ -745,3 +745,20 @@ fn calls(block: &Block, stack: &mut Vec<Handle<Function>>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DEBUG, Program, builtins, geometry_module, validate};
+
+    #[test]
+    fn builtin_programs_and_the_geometry_pass_are_valid_wgsl() {
+        for (manifest, source) in builtins() {
+            Program::load(&manifest, source).expect("built-in program loads");
+        }
+        for key in DEBUG {
+            Program::builtin(&format!("debug.{key}")).expect("debug program loads");
+        }
+        let module = naga::front::wgsl::parse_str(&geometry_module()).expect("geometry pass parses");
+        validate(&module).expect("geometry pass validates");
+    }
+}

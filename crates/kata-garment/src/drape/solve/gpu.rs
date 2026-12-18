@@ -28,6 +28,18 @@ struct Context {
     adapter: wgpu::AdapterInfo,
 }
 
+fn source() -> String {
+    [
+        &prelude(),
+        include_str!("state.wgsl"),
+        include_str!("geometry.wgsl"),
+        include_str!("contact.wgsl"),
+        include_str!("vbd.wgsl"),
+        include_str!("motion.wgsl"),
+    ]
+    .concat()
+}
+
 fn init() -> Result<Context, String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -42,18 +54,7 @@ fn init() -> Result<Context, String> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cloth VBD"),
-        source: wgpu::ShaderSource::Wgsl(
-            [
-                &prelude(),
-                include_str!("state.wgsl"),
-                include_str!("geometry.wgsl"),
-                include_str!("contact.wgsl"),
-                include_str!("vbd.wgsl"),
-                include_str!("motion.wgsl"),
-            ]
-            .concat()
-            .into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(source().into()),
     });
     // Only bind storage actually used by each entry point (WebGPU limit 8).
     let entries: &[(&str, &'static [usize])] = &[
@@ -563,5 +564,13 @@ impl Scene<'_> {
         encoder.copy_buffer_to_buffer(&buffers[3], stride, &read, 0, 32);
         ctx.queue.submit([encoder.finish()]);
         ctx.read(&read, n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        kata_kernel::gpu::validate(&super::source()).expect("WGSL validates");
     }
 }

@@ -63,20 +63,35 @@ pub struct Dispatch {
     grid: [u32; 2],
 }
 
+/// Parse and validate WGSL with naga, without a device.
+pub fn validate(source: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::default(),
+    )
+    .validate(&module)
+    .map_err(|e| e.emit_to_string(source))?;
+    Ok(())
+}
+
+/// A program's full WGSL: the shared helpers in `gpu.wgsl`, then `source`.
+#[must_use]
+pub fn wgsl(source: &[&str]) -> String {
+    format!(
+        "const LANES = {LANES}u;\n{}\n{}",
+        include_str!("gpu.wgsl"),
+        source.join("\n")
+    )
+}
+
 impl Program {
-    pub fn new(source: &[&str], names: &[&'static str]) -> Result<Self, String> {
+    pub fn new(source: &str, names: &[&'static str]) -> Result<Self, String> {
         let context = context()?;
         let device = &context.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: names.first().copied(),
-            source: wgpu::ShaderSource::Wgsl(
-                format!(
-                    "const LANES = {LANES}u;\n{}\n{}",
-                    include_str!("gpu.wgsl"),
-                    source.join("\n")
-                )
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let kernels = names
             .iter()

@@ -30,18 +30,17 @@ pub const SPEC: OpSpec = op(
 .returns(JSON_TY)
 .errors(&["invalid_input", "unknown_part"]);
 
+fn source() -> String {
+    gpu::wgsl(&[kata_kernel::fit::SURFACE_GRADIENT, include_str!("report.wgsl")])
+}
+
 pub(super) fn measure(x: &[[f32; 3]], y: &[[f32; 3]], rows: &[[u32; 4]]) -> Result<Vec<[f32; 4]>, String> {
     static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     let program = PROGRAM
-        .get_or_init(|| {
-            Program::new(
-                &[kata_kernel::fit::SURFACE_GRADIENT, include_str!("report.wgsl")],
-                &["measure"],
-            )
-        })
+        .get_or_init(|| Program::new(&source(), &["measure"]))
         .as_ref()
         .map_err(Clone::clone)?;
     let ctx = gpu::context()?;
@@ -109,4 +108,12 @@ pub fn run_report(args: &Args<'_>) -> Result<Out, Error> {
         &json!({"vertices":vertices, "point_ids":ids, "error_m":errors, "p95_m":interpolated_percentile(&errors,95.),
         "faces":faces,"gradient":gradient,"stretch":stretches, "normal_deg":angles,"bends":bends,"gpu":name}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        kata_kernel::gpu::validate(&super::source()).expect("WGSL validates");
+    }
 }

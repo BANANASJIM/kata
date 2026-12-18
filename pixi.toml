@@ -48,6 +48,7 @@ lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-acti
 lint-board = "biome ci"
 fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h"
 deny = "cargo deny --locked check --hide-inclusion-graph"
+test-wgsl = "cargo test --workspace --locked --lib wgsl"
 check-static = { depends-on = [
     "fmt-rs",
     "clippy",
@@ -59,6 +60,7 @@ check-static = { depends-on = [
     "lint-board",
     "fmt-cpp",
     "deny",
+    "test-wgsl",
 ] }
 check = { depends-on = ["check-static", "test-rs", "test", "style"] }
 style = "python tools/dev/style/report.py"

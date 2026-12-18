@@ -16,17 +16,21 @@ fn program() -> Result<&'static Program, String> {
     CACHE
         .get_or_init(|| {
             Program::new(
-                &[
-                    include_str!("state.wgsl"),
-                    super::SURFACE_GRADIENT,
-                    include_str!("strain.wgsl"),
-                    include_str!("simplex.wgsl"),
-                ],
+                &source(),
                 &["metric", "form", "search", "residual", "adapt", "movement"],
             )
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+fn source() -> String {
+    gpu::wgsl(&[
+        include_str!("state.wgsl"),
+        super::SURFACE_GRADIENT,
+        include_str!("strain.wgsl"),
+        include_str!("simplex.wgsl"),
+    ])
 }
 
 fn config(data: &Training<'_>, points: usize, spec: Option<&Strain>) -> [u32; 12] {
@@ -201,5 +205,13 @@ impl Scene {
 
     pub fn read<T: bytemuck::Pod>(&self, id: usize) -> Result<Vec<T>, String> {
         gpu::context()?.read(&self.buffers[id])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        crate::gpu::validate(&super::source()).expect("WGSL validates");
     }
 }
