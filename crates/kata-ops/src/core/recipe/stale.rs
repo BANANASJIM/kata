@@ -63,7 +63,7 @@ impl Stale {
                 return true;
             };
             self.through(tree, read, mesh.recipe.len())
-                || Some(crate::recipe::pending::followed_signature(step, mesh).as_str()) != signature.as_str()
+                || !crate::recipe::pending::read_unchanged(step, mesh, signature)
         })
     }
 }

@@ -262,7 +262,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         mesh.morphs.push((morph, morph_target(&mesh, offsets)));
     }
     mesh.validate().map_err(input)?;
-    stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
+    stamp_layer(&mut mesh, tree.parts.get(path), path, &layer, tree.skeleton.as_ref());
     tree.parts.insert(path.clone(), mesh);
     Ok(())
 }
@@ -279,49 +279,104 @@ fn sewn(mesh: &Mesh) -> Option<(&Step, &'static Replay, Seams)> {
 /// Where a layer binding keeps the columns it carries from the part it replaces.
 const CARRIED: &str = "carried";
 
-/// The columns a binding carries from `old`: a reference to the asset it came from, read again on rebuild, or
-/// else the columns themselves.
-fn carried_of(old: &Mesh) -> Value {
-    if let Some(first) = old
+/// One carried column of `mesh` as the step keeps it.
+fn column_value(mesh: &Mesh, name: &str) -> Value {
+    match name {
+        "uvs" => json!(mesh.uvs.as_ref().map(|uvs| uvs.to_vec())),
+        "attributes" => json!(mesh.attributes),
+        "regions" => json!(
+            mesh.regions
+                .iter()
+                .map(|(n, rows)| (n.clone(), rows.to_vec()))
+                .collect::<BTreeMap<_, _>>()
+        ),
+        "landmarks" => json!(mesh.landmarks),
+        "joints" => json!(mesh.joints.as_ref().map(|rows| rows.iter().collect::<Vec<_>>())),
+        "weights" => json!(mesh.weights.as_ref().map(|rows| rows.iter().collect::<Vec<_>>())),
+        _ => unreachable!("a carried column"),
+    }
+}
+
+/// The columns a binding carries from `old`, the part it replaces: UVs, attributes, regions and landmarks, and
+/// its skin when it keeps its own. Where `old` came from an asset, the step refers to the asset and keeps only
+/// the columns the caller changed or removed since; the others are read from the asset again on rebuild.
+fn carried_of(old: &Mesh, layer: &Layer, skeleton: Option<&kata_model::Skeleton>) -> Value {
+    let mut names = vec!["uvs", "attributes", "regions", "landmarks"];
+    if layer.keep_skin {
+        names.extend(["joints", "weights"]);
+    }
+    let asset = old
         .recipe
         .first()
         .filter(|s| s.op == crate::core::resources::asset::SPEC.name)
-    {
-        return json!({"asset": first.params});
+        .and_then(|first| {
+            let source = crate::core::resources::asset::fetched(&first.params, skeleton).ok()?;
+            Some((first.params.clone(), source))
+        });
+    let mut carried = serde_json::Map::new();
+    if let Some((params, _)) = &asset {
+        carried.insert("asset".into(), params.clone());
     }
-    json!({
-        "uvs": old.uvs.as_ref().map(|uvs| uvs.to_vec()),
-        "attributes": old.attributes,
-        "regions": old.regions.iter().map(|(name, rows)| (name.clone(), rows.to_vec())).collect::<BTreeMap<_, _>>(),
-        "landmarks": old.landmarks,
-    })
+    for name in names {
+        let value = column_value(old, name);
+        if asset
+            .as_ref()
+            .is_none_or(|(_, source)| column_value(source, name) != value)
+        {
+            carried.insert(name.into(), value);
+        }
+    }
+    Value::Object(carried)
 }
 
-/// Puts the carried columns on `mesh`, where they fit its points.
-fn carry(tree: &PartTree, mesh: &mut Mesh, carried: &Value) -> Result<(), Error> {
-    let source = if let Some(asset) = carried.get("asset") {
-        crate::core::resources::asset::fetched(asset, tree.skeleton.as_ref())?
-    } else {
-        let uvs: Option<Vec<[f32; 2]>> = crate::typed("carried uvs", &carried["uvs"])?;
-        let regions: BTreeMap<String, Vec<u32>> = crate::typed("carried regions", &carried["regions"])?;
-        Mesh {
-            uvs: uvs.map(Into::into),
-            attributes: crate::typed("carried attributes", &carried["attributes"])?,
-            regions: regions.into_iter().map(|(name, rows)| (name, rows.into())).collect(),
-            landmarks: crate::typed("carried landmarks", &carried["landmarks"])?,
-            ..Mesh::default()
-        }
+/// Puts the carried columns on `mesh`, where they fit its points: those the step keeps, and the others from the
+/// asset it refers to.
+fn carry(tree: &PartTree, mesh: &mut Mesh, carried: &Value, keep_skin: bool) -> Result<(), Error> {
+    let source = carried
+        .get("asset")
+        .map(|asset| crate::core::resources::asset::fetched(asset, tree.skeleton.as_ref()))
+        .transpose()?;
+    let pick = |name: &str| -> Option<Value> {
+        carried
+            .get(name)
+            .cloned()
+            .or_else(|| source.as_ref().map(|s| column_value(s, name)))
     };
-    if source.uvs.as_ref().is_none_or(|uvs| uvs.len() == mesh.positions.len()) {
-        mesh.uvs = source.uvs;
+    let fits = |rows: usize| rows == mesh.positions.len();
+    if let Some(value) = pick("uvs") {
+        let uvs: Option<Vec<[f32; 2]>> = crate::typed("carried uvs", &value)?;
+        if uvs.as_ref().is_none_or(|uvs| fits(uvs.len())) {
+            mesh.uvs = uvs.map(Into::into);
+        }
     }
-    mesh.attributes = source.attributes;
-    mesh.regions = source.regions;
-    mesh.landmarks = source.landmarks;
+    if let Some(value) = pick("attributes") {
+        mesh.attributes = crate::typed("carried attributes", &value)?;
+    }
+    if let Some(value) = pick("regions") {
+        let regions: BTreeMap<String, Vec<u32>> = crate::typed("carried regions", &value)?;
+        mesh.regions = regions.into_iter().map(|(name, rows)| (name, rows.into())).collect();
+    }
+    if let Some(value) = pick("landmarks") {
+        mesh.landmarks = crate::typed("carried landmarks", &value)?;
+    }
+    if keep_skin && (carried.get("joints").is_some() || source.is_some()) {
+        let joints: Option<Vec<[u16; 4]>> = crate::typed("carried joints", &pick("joints").unwrap_or_default())?;
+        let weights: Option<Vec<[f32; 4]>> = crate::typed("carried weights", &pick("weights").unwrap_or_default())?;
+        if joints.as_ref().is_none_or(|rows| fits(rows.len())) && weights.as_ref().is_none_or(|rows| fits(rows.len())) {
+            mesh.joints = joints.map(Into::into);
+            mesh.weights = weights.map(Into::into);
+        }
+    }
     Ok(())
 }
 
-fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
+fn stamp_layer(
+    mesh: &mut Mesh,
+    old: Option<&Mesh>,
+    path: &SemanticPath,
+    layer: &Layer,
+    skeleton: Option<&kata_model::Skeleton>,
+) {
     let design = layer
         .rows
         .is_empty()
@@ -348,7 +403,7 @@ fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: 
         .and_then(Mesh::top)
         .filter(|s| s.op == super::LAYER_BIND)
         .and_then(|s| s.stash.get(CARRIED).cloned())
-        .or_else(|| old.map(carried_of));
+        .or_else(|| old.map(|old| carried_of(old, layer, skeleton)));
     if let Some(carried) = carried {
         step.stash = json!({CARRIED: carried});
     }
@@ -424,7 +479,13 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     if !value.parts.contains_key(&key) && layer.rows.is_empty() {
         return Err(input(format!("give rows to generate {path}")));
     }
-    stamp_layer(&mut placeholder, tree.parts.get(&key), &key, &layer);
+    stamp_layer(
+        &mut placeholder,
+        tree.parts.get(&key),
+        &key,
+        &layer,
+        tree.skeleton.as_ref(),
+    );
     value.parts.insert(key.clone(), placeholder);
     // Install direct bindings once. Refreshing the geometry must respect
     // edited weights, empty mixes and expressions removed by the author.
@@ -470,7 +531,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     // later steps wrote.
     if let (Some(carried), Some(current)) = (step.stash.get(CARRIED), tree.parts.get(path)) {
         let mut base = current.clone();
-        carry(tree, &mut base, carried)?;
+        carry(tree, &mut base, carried, layer.keep_skin)?;
         work.parts.insert(path.clone(), base);
     }
     bake(&mut work, path, layer)?;

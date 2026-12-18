@@ -1,6 +1,7 @@
 """Standing checks for caller steps: after Kata reruns them, a no-op revise of any step changes nothing, and
 reopening the saved character in a fresh process without the code, with or without the cache, gives it back."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -906,3 +907,99 @@ def test_a_column_step_on_a_support_asks_nothing_of_a_follower_whose_input_is_un
     assert waits(out) == []
     assert rows(out.part("b").positions) == rows(ch.part("b").positions)
     checked(out, tmp_path, recipe=kind == "edit")
+
+
+def decorated(value: int) -> kata.Part:
+    tag = f"mark{value}"
+    return plate(
+        20,
+        uvs=[[value / 1000, 0.2]] * 3,
+        attributes={"shade": [[float(value)]] * 3},
+        regions={tag: [0]},
+        landmarks={tag: (0, (0.25, 0.25, 0.5))},
+    )
+
+
+def foil_index(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    file = folder / "foil.glb"
+    kata.Character().with_part("sheet", decorated(10)).save(file)
+    row = {"id": "foil", "name": "foil", "kind": "asset", "license": "test", "version": 1, "path": file.name}
+    row["sha256"] = hashlib.sha256(file.read_bytes()).hexdigest()
+    (folder / "index.json").write_text(json.dumps({"resources": [row]}))
+    monkeypatch.setenv("KATA_LOCAL_INDEX", str(folder / "index.json"))
+    return file
+
+
+def shade(part: kata.Part) -> float:
+    return float(part.attributes["shade"][0][0])
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_layer_binding_refers_to_the_asset_its_part_came_from(
+    edited: bool,  # noqa: FBT001
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "assets"
+    folder.mkdir()
+    file = foil_index(folder, monkeypatch)
+    ch = kata.freeform(kata.Character(), "a", plate(10)).value
+    ch = kata.asset(ch, "b", "foil", 1, source_path="sheet").value
+    if edited:
+        p = decorated(15)
+        ch = ch.with_part("b", ch.part("b").replace(uvs=p.uvs, attributes=p.attributes, regions=p.regions))
+    ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
+    carried = ch.part("b").recipe[0]["stash"]["carried"]
+    assert carried["asset"]["asset_id"] == "foil"
+    # Only the columns changed since the asset are kept in the step; the rest are read from the asset again.
+    assert sorted(set(carried) - {"asset"}) == (["attributes", "regions", "uvs"] if edited else [])
+    value = 15 if edited else 10
+    out = kata.revise(ch, "a", "freeform#0").value
+    assert (shade(out.part("b")), sorted(out.part("b").regions)) == (value, [f"mark{value}"])
+    checked(out, tmp_path, recipe=False)
+    kata.Character().with_part("sheet", decorated(30)).save(file)
+    with pytest.raises(kata.KataError, match="foil"):
+        kata.revise(out, "a", "freeform#0")
+
+
+def test_a_layer_binding_that_keeps_its_skin_keeps_its_input(tmp_path: Path) -> None:
+    ch = kata.freeform(rig(), "a", plate(10), joint="tip").value
+    ch = kata.freeform(ch, "b", plate(20), joint="base").value
+    ch = kata.layer_bind(ch, "b", {"driver": "a", "keep_skin": True}).value
+    flipped = ch.part("b").replace(joints=[[1, 0, 0, 0]] * 3, weights=[[1, 0, 0, 0]] * 3)
+    ch = kata.freeform(
+        ch, "b", flipped, step="flip", source={"name": "flip", "version": 1, "writes": ["joints", "weights"]}
+    ).value
+    shown = (joint(kata.stage(ch, "b", "flip")), joint(ch.part("b")))
+    assert shown == (0, 1)
+    out = kata.revise(ch, "a", "freeform#0").value
+    assert (joint(kata.stage(out, "b", "flip")), joint(out.part("b"))) == shown
+    assert waits(out) == []
+    checked(out, tmp_path, recipe=False)
+
+
+def test_a_layer_along_landmark_curves_follows_the_driver_landmarks() -> None:
+    marks = {"line.00": (0, (1.0, 0.0, 0.0)), "line.01": (0, (0.0, 1.0, 0.0)), "line.02": (0, (0.0, 0.0, 1.0))}
+    ch = kata.freeform(kata.Character(), "a", plate(10, landmarks=marks)).value
+    rows_of = [{"curve": "line", "offsets": [[0.0, i * 0.002, 0.001]], "v": i} for i in (0, 1)]
+    ch = kata.layer_bind(ch, "b", {"driver": "a", "rows": rows_of}).value
+    moved = {**marks, "line.00": (0, (0.75, 0.25, 0.0))}
+    out = kata.freeform(ch, "a", plate(10, landmarks=moved)).value
+    fresh = kata.layer_bind(out, "b", {"driver": "a", "rows": rows_of}).value
+    assert rows(out.part("b").positions) == rows(fresh.part("b").positions)
+
+
+def test_a_column_step_on_one_of_two_supports_leaves_the_follower_in_place(tmp_path: Path) -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "d", plate(10)).value
+    ch = kata.freeform(ch, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"id": "left", "support": "a", "point_ids": [1, 2]}).value
+    ch = kata.edit_connection(ch, "b", {"id": "right", "support": "d", "point_ids": [3]}).value
+    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
+    turn = np.array([[0, 0, 0], [-0.1, 0.1, 0], [-0.1, -0.1, 0]])
+    ch = kata.deform(ch, displacements={"a": turn, "d": turn}).value
+    before = rows(ch.part("b").positions)
+    ink = {"name": "one-support-ink", "version": 1, "writes": ["uvs"]}
+    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.02, 0.0]] * 3), step="ink", source=ink).value
+    assert rows(out.part("b").positions) == before
+    assert waits(out) == []
+    checked(out, tmp_path)

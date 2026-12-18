@@ -324,7 +324,20 @@ pub fn read_signatures(tree: &PartTree, step: &Step) -> Value {
             ))
         })
         .collect();
-    json!({"reads": reads})
+    json!({"reads": reads, FOLLOWED: true})
+}
+
+/// Marks a record of reads made with `followed_signature`. A record without it, from an earlier file, holds
+/// whole-part signatures.
+const FOLLOWED: &str = "followed";
+
+/// Whether a built-in step's recorded signature of `read` still matches it. A record from an earlier file holds
+/// the whole part's signature, which still counts when the whole part is unchanged.
+#[must_use]
+pub fn read_unchanged(step: &Step, mesh: &kata_model::Mesh, recorded: &Value) -> bool {
+    let now = followed_signature(step, mesh);
+    recorded.as_str() == Some(now.as_str())
+        || (step.inputs[FOLLOWED] != true && recorded.as_str() == Some(part_signature(mesh).as_str()))
 }
 
 /// Whether some part of `value` asks to inherit morphs: a `morphs` entry that is not false or null.
@@ -343,12 +356,13 @@ fn asks_morphs(value: &Value) -> bool {
 /// it inherits and, unless it keeps its own, the driver's skin. Any other step takes the whole part.
 #[must_use]
 pub fn followed_signature(step: &Step, mesh: &kata_model::Mesh) -> String {
-    let (morphs, skin) = if crate::core::connections::is_link(step) {
-        (asks_morphs(&step.params), false)
+    let (morphs, skin, landmarks) = if crate::core::connections::is_link(step) {
+        (asks_morphs(&step.params), false, false)
     } else if step.op == super::LAYER_BIND {
+        // A layer generated along landmark curves follows the driver's landmarks too.
         let layer = &step.params["layer"];
         let morphs = layer["morphs"].as_array().is_none_or(|names| !names.is_empty());
-        (morphs, layer["keep_skin"] != true)
+        (morphs, layer["keep_skin"] != true, true)
     } else {
         return part_signature(mesh);
     };
@@ -358,6 +372,7 @@ pub fn followed_signature(step: &Step, mesh: &kata_model::Mesh) -> String {
             "positions" | "indices" | "polygon_sizes" | "point_ids" | "face_ids" | "normals"
         ) || (morphs && name.starts_with("morphs."))
             || (skin && matches!(name, "joints" | "weights"))
+            || (landmarks && name.starts_with("landmarks."))
     })
 }
 
@@ -389,6 +404,12 @@ impl Drop for CallerEdit {
     }
 }
 
+/// Whether a caller's step is being installed or answered on this thread.
+#[must_use]
+pub fn caller_editing() -> bool {
+    CALLER_EDIT.with(std::cell::Cell::get) > 0
+}
+
 /// During a caller's edit, a connection or layer binding whose recorded reads still match what it follows: an
 /// edit that left those columns as they were, such as a step writing only UVs, does not move it.
 #[must_use]
@@ -407,7 +428,7 @@ pub fn follows_unchanged(tree: &PartTree, step: &Step) -> bool {
             tree.parts
                 .get(read)
                 .zip(was.get(read.as_str()))
-                .is_some_and(|(mesh, signature)| signature.as_str() == Some(followed_signature(step, mesh).as_str()))
+                .is_some_and(|(mesh, signature)| read_unchanged(step, mesh, signature))
         })
 }
 
