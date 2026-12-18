@@ -15,7 +15,7 @@ use crate::recipe::{
     replay::{self, Ran, Replay, Replayed},
 };
 use crate::spec::{CHARACTER, op};
-use crate::{Args, Error, Out, Receipt, parse, part};
+use crate::{Args, Error, Out, Receipt, input, parse, part};
 
 pub(in crate::domain::face) const RIG: OpSpec = op(
     "eye_rig",
@@ -139,6 +139,13 @@ pub(super) fn install(
                     changes["design"]["brow"] = step.params["design"]["brow"].clone();
                 }
             }
+            // Naming one construction leaves the other. A null removes the field from the step.
+            let design = &mut changes["design"];
+            if design.get("anatomy").is_some() && design.get("support").is_none() {
+                design["support"] = Value::Null;
+            } else if design.get("support").is_some_and(Value::is_object) && design.get("anatomy").is_none() {
+                design["anatomy"] = Value::Null;
+            }
             let (work, changes, _) = replay::revise(tree, face, &step.name(i), &changes, None)?;
             return Ok((work, changes));
         }
@@ -147,7 +154,16 @@ pub(super) fn install(
     let key = parse(face)?;
     let mut work = tree.clone();
     edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
-    let initial = data.construct(design)?;
+    let initial = data.construct(design).map_err(|error| {
+        if mesh.recipe.iter().any(|step| step.op == RIG.name) {
+            input(
+                "the eye rig on this face was recorded by an earlier eye_rig and no longer runs. Pass a complete \
+                 design, such as kata.eye_presets()['eyes/start']['design'], to install a new one",
+            )
+        } else {
+            error
+        }
+    })?;
     binding::face(&mut work, &key, data, &mut report);
     if initial.lid_poses.is_some() {
         binding::poses(&mut work, &key, true, data, &mut report);

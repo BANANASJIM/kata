@@ -235,17 +235,29 @@ pub(super) struct Anatomy {
     pub pivot: Option<[f64; 3]>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Keep {
     Joint,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(super) enum Pivot {
     At([f64; 3]),
     Keep(Keep),
+}
+
+impl<'de> Deserialize<'de> for Pivot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if value == "joint" {
+            return Ok(Self::Keep(Keep::Joint));
+        }
+        serde_json::from_value(value)
+            .map(Self::At)
+            .map_err(|_| serde::de::Error::custom("support.pivot is [out, up, forward] in opening widths or \"joint\""))
+    }
 }
 
 /// Parts the caller brings for the lids to close over, instead of a generated white.
@@ -292,7 +304,7 @@ pub(super) struct Design {
     pub lid_poses: Option<LidPoses>,
     pub brow: Option<Brow>,
     pub anatomy: Option<Anatomy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub support: Option<Surfaces>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
@@ -384,7 +396,8 @@ impl Data {
         if let Some(own) = &design.support {
             if design.anatomy.is_some() {
                 return Err(input(
-                    "support brings the surfaces the lids close over. Set anatomy to null with it",
+                    "give anatomy for a generated white or support for parts of your own, not both. \
+                     Pass support=None to leave the support parts, or anatomy=None to keep them",
                 ));
             }
             if own.parts.is_empty() {

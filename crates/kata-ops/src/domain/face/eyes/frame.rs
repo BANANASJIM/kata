@@ -154,6 +154,29 @@ fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
     skin_hit(skin, p).map_or(f64::NEG_INFINITY, |(z, _, _)| z)
 }
 
+/// How far a point stands out of the skin along the view axis: in front of all of it, or in front of the
+/// nearest skin behind it where that faces forward, so a fold of skin further forward does not hide it.
+pub(super) fn standing_out(skin: &[[DVec3; 3]], q: DVec3) -> Option<f64> {
+    let mut nearest: Option<(f64, bool)> = None;
+    let mut covered = false;
+    for [a, b, c] in skin {
+        let (e, f) = (*b - *a, *c - *a);
+        let det = e.x * f.y - e.y * f.x;
+        let (dx, dy) = (q.x - a.x, q.y - a.y);
+        let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
+        if u >= 0. && v >= 0. && u + v <= 1. {
+            let z = a.z + u * e.z + v * f.z;
+            covered |= z >= q.z;
+            if z < q.z && nearest.is_none_or(|(depth, _)| z > depth) {
+                nearest = Some((z, det > 0.));
+            }
+        }
+    }
+    nearest
+        .filter(|&(_, forward)| forward || !covered)
+        .map(|(z, _)| q.z - z)
+}
+
 /// Frontmost depth, triangle and barycentric coordinates in the eye projection.
 pub(super) fn skin_hit(skin: &[[DVec3; 3]], p: DVec2) -> Option<(f64, usize, DVec3)> {
     let mut top = None;

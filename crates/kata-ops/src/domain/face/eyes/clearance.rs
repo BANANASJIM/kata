@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{
     FitReport, clearance_mm,
-    frame::{Eye, skin_hit},
+    frame::{Eye, skin_hit, standing_out},
     gaze,
     motion::falloff,
     patch::disk_points,
@@ -124,8 +124,8 @@ impl Eye<'_> {
                 let point = |i: usize| shapes.iter().fold(rest(i), |p, (m, w)| p + *w * shift(m, i));
                 let skin: Vec<_> = faces.iter().map(|tri| tri.map(point)).collect();
                 for &(q, yaw) in &points {
-                    if let Some((z, _, _)) = skin_hit(&skin, q.truncate()) {
-                        shut.record(q.z - z, pitch, yaw, weight);
+                    if let Some(depth) = standing_out(&skin, q) {
+                        shut.record(depth, pitch, yaw, weight);
                     }
                 }
             }

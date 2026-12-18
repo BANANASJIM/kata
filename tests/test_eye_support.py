@@ -82,15 +82,15 @@ def bound(c: kata.Character, path: str, side: str) -> kata.Character:
     return c.with_part(path, part.replace(joints=[[joint, 0, 0, 0]] * count, weights=[[1.0, 0, 0, 0]] * count))
 
 
-def balls() -> tuple[kata.Character, dict[str, np.ndarray], float]:
-    """Whole eyeballs behind each opening, as many games build them."""
+def balls(forward: float = 0.0) -> tuple[kata.Character, dict[str, np.ndarray], float]:
+    """Whole eyeballs behind each opening, as many games build them, optionally moved forward by opening widths."""
     c = head()
     rim = rims(c)
     width = np.ptp(rim["L"][:, 0])
     radius = 0.55 * width
     centers = {}
     for side, _ in SIDES:
-        centers[side] = behind(rim[side], radius, 0.02 * width)
+        centers[side] = behind(rim[side], radius, 0.02 * width) + np.array([0, 0, forward * width])
         points, faces = sphere(centers[side], radius)
         part = kata.Part(
             points,
@@ -122,8 +122,8 @@ CARDS = {"parts": ["wall.L", "wall.R", "card.L", "card.R"], "pivot": [0, 0, -0.7
 POSES = eye_design()["lid_poses"]
 
 
-def rigged_balls() -> tuple[kata.Character, dict[str, np.ndarray], float]:
-    c, centers, radius = balls()
+def rigged_balls(forward: float = 0.0) -> tuple[kata.Character, dict[str, np.ndarray], float]:
+    c, centers, radius = balls(forward)
     c = kata.eye_rig(c, design={"support": BALLS, "lid_poses": POSES}).value
     for side, _ in SIDES:
         c = bound(c, f"ball.{side}", side)
@@ -236,3 +236,35 @@ def test_presets_are_data_the_caller_passes() -> None:
     assert start.receipt["resolved"]["design"]["anatomy"] == presets["eyes/start"]["design"]["anatomy"]
     moving = kata.eye_layers(head(), design=presets["eyes/moving"]["design"])
     assert "retract.L" in moving.part("eye.sclera").morphs
+
+
+@pytest.mark.parametrize("forward", [0.05, 0.08])
+def test_parts_that_show_through_the_closed_lids_are_reported(forward: float) -> None:
+    c, _, _ = rigged_balls(forward)
+    assert crossings(c, ["ball.L", "ball.R"], blink=1.0) > 0
+    warnings = kata.eye_rig(c, design={}).receipt["warnings"]
+    for side, _ in SIDES:
+        assert any(f"eye.{side}" in w and "protrude" in w and "eye.blink" in w and "mm" in w for w in warnings)
+
+
+def test_a_preset_or_a_whole_design_takes_the_rig_off_its_support_parts() -> None:
+    c, _, _ = rigged_balls()
+    moving = kata.eye_rig(c, design=kata.eye_presets()["eyes/moving"]["design"])
+    assert moving.receipt["design"]["support"] is None
+    assert moving.receipt["design"]["anatomy"] is None
+    start = kata.eye_presets()["eyes/start"]["design"]
+    fixed = kata.eye_rig(c, design=start)
+    assert fixed.receipt["design"]["support"] is None
+    assert fixed.receipt["design"]["anatomy"] == start["anatomy"]
+    fit = kata.eye_fit(
+        [(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior=kata.eye_presets()["eyes/moving"]["design"]
+    )["design"]
+    assert kata.eye_rig(c, design=fit).receipt["design"]["support"] is None
+    back = kata.eye_rig(fixed.value, design={"support": BALLS})
+    assert back.receipt["design"]["support"]["parts"] == BALLS["parts"]
+    assert back.receipt["design"]["anatomy"] is None
+    assert "eye.sclera" not in back.parts()
+    with pytest.raises(ValueError, match="support=None"):
+        kata.eye_rig(c, design={"support": BALLS, "anatomy": start["anatomy"]})
+    with pytest.raises(ValueError, match="joint"):
+        kata.eye_rig(c, design={"support": {**BALLS, "pivot": "joints"}})

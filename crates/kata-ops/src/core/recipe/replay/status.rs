@@ -35,8 +35,14 @@ pub fn reason(step: &Step) -> String {
         return edit::kept_reason(step);
     }
     let next = if of(&step.op).is_some_and(|replay| step.version < replay.oldest) {
-        "An earlier version of this op recorded it, and the current one reads different parameters. \
-         Later edits can use the saved output. To change it, call the op again."
+        if step.output.is_some() {
+            "An earlier version of this op recorded it, and the current one reads different parameters. \
+             Later edits can use the saved output. To change it, call the op again."
+        } else {
+            "An earlier version of this op recorded it, and the current one reads different parameters. \
+             The file lacks its output, so this part cannot be revised at or before this step. To change it, \
+             call the op again."
+        }
     } else if step.op == AGENT || crate::lookup(&step.op).is_ok() {
         "Rebuild the part from the original inputs and reapply this step."
     } else if step.output.is_some() {
