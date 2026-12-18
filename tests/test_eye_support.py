@@ -118,7 +118,7 @@ def cards() -> tuple[kata.Character, float]:
 
 
 BALLS = {"parts": ["ball.L", "ball.R"]}
-CARDS = {"parts": ["wall.L", "wall.R", "card.L", "card.R"], "pivot": [0, 0, -0.7]}
+CARDS = {"parts": ["wall.L", "wall.R", "card.L", "card.R"], "pivot": [0, 0, -1.2]}
 POSES = eye_design()["lid_poses"]
 
 
@@ -179,7 +179,11 @@ def test_a_card_eye_turns_about_the_given_pivot_and_keeps_joints_it_is_told_to(t
         assert crossings(c, parts, **gaze) == 0, gaze
     names = joints(c)
     pivot = kata.world_matrices(c)[names.index("eye.L"), :3, 3]
-    deeper = kata.eye_rig(c, design={"support": {**CARDS, "pivot": [0, 0, -0.9]}}).value
+    up, down = (kata.evaluate(kata.pose(c, kata.eye_gaze(c, pitch=p)))["card.L"][0] for p in (15, -15))
+    assert up[1] - down[1] == pytest.approx(
+        2 * np.sin(np.radians(15)) * (c.part("card.L").positions[0, 2] - pivot[2]), rel=0.05
+    )
+    deeper = kata.eye_rig(c, design={"support": {**CARDS, "pivot": [0, 0, -1.4]}}).value
     moved = kata.world_matrices(deeper)[names.index("eye.L"), :3, 3] - pivot
     np.testing.assert_allclose(moved, [0, 0, -0.2 * width], atol=0.01 * width)
     kept = kata.eye_rig(c, design={"support": {**CARDS, "pivot": "joint"}}).value
