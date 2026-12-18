@@ -18,6 +18,10 @@ struct Context {
     adapter: wgpu::AdapterInfo,
 }
 
+fn source() -> String {
+    [super::TRIANGLE_WGSL, include_str!("nearest.wgsl")].concat()
+}
+
 fn init() -> Result<Context, String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -32,7 +36,7 @@ fn init() -> Result<Context, String> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("region projection"),
-        source: wgpu::ShaderSource::Wgsl([super::TRIANGLE_WGSL, include_str!("nearest.wgsl")].concat().into()),
+        source: wgpu::ShaderSource::Wgsl(source().into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
@@ -213,5 +217,16 @@ impl Batch {
                 Ok(([x, y, z], *n, i))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        let module = naga::front::wgsl::parse_str(&super::source()).expect("WGSL parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("WGSL validates");
     }
 }

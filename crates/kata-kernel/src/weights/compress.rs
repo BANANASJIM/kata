@@ -51,14 +51,13 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
 fn program() -> Result<&'static Program, String> {
     static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
     CACHE
-        .get_or_init(|| {
-            Program::new(
-                &[crate::lbs::INFLUENCE, include_str!("compress.wgsl")],
-                &["compress", "loss"],
-            )
-        })
+        .get_or_init(|| Program::new(&source(), &["compress", "loss"]))
         .as_ref()
         .map_err(Clone::clone)
+}
+
+fn source() -> String {
+    gpu::wgsl(&[crate::lbs::INFLUENCE, include_str!("compress.wgsl")])
 }
 
 pub fn discarded(source: &Mesh, fitted: &Mesh) -> Result<Vec<f32>, String> {
@@ -76,4 +75,12 @@ pub fn discarded(source: &Mesh, fitted: &Mesh) -> Result<Vec<f32>, String> {
         1,
     );
     ctx.read(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        crate::gpu::validate(&super::source()).expect("WGSL validates");
+    }
 }

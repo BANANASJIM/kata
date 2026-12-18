@@ -46,15 +46,14 @@ pub fn apply(skeleton: &Skeleton, frames: &mut [(usize, Quat)], spec: &Glide) ->
     Ok(())
 }
 
+fn source() -> String {
+    gpu::wgsl(&[kata_lib::project::TRIANGLE_WGSL, include_str!("glide.wgsl")])
+}
+
 fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
     static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
     let program = PROGRAM
-        .get_or_init(|| {
-            Program::new(
-                &[kata_lib::project::TRIANGLE_WGSL, include_str!("glide.wgsl")],
-                &["scan", "step_rotations", "bind_clearance", "project"],
-            )
-        })
+        .get_or_init(|| Program::new(&source(), &["scan", "step_rotations", "bind_clearance", "project"]))
         .as_ref()
         .map_err(Clone::clone)?;
     let ctx = gpu::context()?;
@@ -101,4 +100,12 @@ fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
         return Err("glide contact cannot move along the normal by rotating either link".into());
     }
     Ok([result[0], result[1]].map(Quat::from_array))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        kata_kernel::gpu::validate(&super::source()).expect("WGSL validates");
+    }
 }

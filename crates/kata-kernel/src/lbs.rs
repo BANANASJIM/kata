@@ -14,18 +14,17 @@ pub fn entries(j: &kata_model::SkinRows<u16>, v: &kata_model::SkinRows<f32>) -> 
 fn program() -> Result<&'static Program, String> {
     static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
     CACHE
-        .get_or_init(|| {
-            Program::new(
-                &[
-                    INFLUENCE,
-                    &format!("const EPSILON = {}f;", f32::EPSILON),
-                    include_str!("lbs.wgsl"),
-                ],
-                &["skin", "pull", "morph"],
-            )
-        })
+        .get_or_init(|| Program::new(&source(), &["skin", "pull", "morph"]))
         .as_ref()
         .map_err(Clone::clone)
+}
+
+fn source() -> String {
+    gpu::wgsl(&[
+        INFLUENCE,
+        &format!("const EPSILON = {}f;", f32::EPSILON),
+        include_str!("lbs.wgsl"),
+    ])
 }
 
 fn transform(
@@ -110,4 +109,12 @@ pub fn morph<'a>(
         .into_iter()
         .map(|[x, y, z, _]| [x, y, z])
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wgsl_is_valid() {
+        crate::gpu::validate(&super::source()).expect("WGSL validates");
+    }
 }
