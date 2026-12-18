@@ -2,6 +2,7 @@
 pub mod edit;
 pub mod expression;
 pub mod fields;
+pub(crate) mod inputs;
 pub mod layer;
 pub mod paint;
 pub(crate) mod pending;
@@ -10,6 +11,7 @@ pub mod replay;
 pub(crate) mod samples;
 pub mod sculpt;
 mod seat;
+pub(crate) mod stale;
 pub mod stations;
 
 use std::sync::Arc;

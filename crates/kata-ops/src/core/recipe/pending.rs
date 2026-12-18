@@ -1,16 +1,41 @@
 //! Pending samples belong to the character. A receipt must also include work left by earlier calls.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kata_model::{PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 
 use super::{FREEFORM, replay};
+use crate::core::diff::part_signature;
 
 pub fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
     let p = &step.params;
-    (step.op == FREEFORM && p["name"].is_string())
-        .then(|| json!({"path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]}))
+    (step.op == FREEFORM && p["name"].is_string()).then(|| {
+        let (params, reads) = super::inputs::effective(step);
+        let mut job = json!({"path":path,"name":p["name"],"reads":reads,"params":params});
+        if step.stash["changed"].is_object() {
+            job["changed"] = step.stash["changed"].clone();
+        }
+        job
+    })
+}
+
+/// A caller's step that Kata can ask to recompute: named and not frozen.
+pub fn asks(step: &Step) -> bool {
+    step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off()
+}
+
+/// Records what differs for a caller's step, from `inputs::changed`: waiting when anything does, else current.
+pub fn settle(step: &mut Step, changed: &Value) {
+    if changed.is_null() {
+        if let Some(stash) = step.stash.as_object_mut() {
+            stash.shift_remove("pending");
+            stash.shift_remove("changed");
+        }
+    } else {
+        step.stash["pending"] = json!(true);
+        step.stash["changed"] = changed.clone();
+    }
 }
 
 pub fn waiting(step: &Step) -> bool {
@@ -52,13 +77,7 @@ pub fn report(tree: &PartTree, report: &mut Value) {
     }
 }
 
-pub fn mark(tree: &mut PartTree, path: &SemanticPath, index: usize) {
-    let step = &mut tree.parts.get_mut(path).expect("reader").recipe[index];
-    if step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off() {
-        Arc::make_mut(step).stash["pending"] = json!(true);
-    }
-}
-
+/// Marks a caller's sample as waiting, without replaying, because these parts or its own parameters change.
 pub fn requests(tree: &PartTree, paths: &[&SemanticPath]) -> Vec<Value> {
     // Include intermediate built-in readers when ordering the pending sources.
     let mut selected: BTreeSet<_> = paths.iter().copied().cloned().collect();
@@ -78,16 +97,132 @@ pub fn requests(tree: &PartTree, paths: &[&SemanticPath]) -> Vec<Value> {
         .collect()
 }
 
-/// A low-level replacement does not run recipes. Invalidate external readers, including indirect ones.
-pub fn invalidate(tree: &mut PartTree, input: SemanticPath) -> Result<(), crate::Error> {
-    if tree
+/// Decides a caller's step at `index` of `path` by the rule a replay uses.
+pub fn check(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    index: usize,
+    stale: &super::stale::Stale,
+) -> Result<(), crate::Error> {
+    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], stale, true)?;
+    settle(
+        Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]),
+        &changed,
+    );
+    Ok(())
+}
+
+/// Brings a replay note on the step named `key` (`path:step`) in line with the finished character: a waiting
+/// caller's step carries its final request, a current one drops the request and the block. Gives whether the
+/// step still waits, or None when the note is not a caller's request.
+pub fn settle_note(tree: &PartTree, key: &str, note: &mut Value) -> Option<bool> {
+    note.get("request")?;
+    let (path, name) = key.rsplit_once(':')?;
+    let path = crate::parse(path).ok()?;
+    let mesh = tree.parts.get(&path)?;
+    let step = &mesh.recipe[replay::find(mesh, path.as_str(), name).ok()?];
+    let still = waiting(step);
+    if let Some(job) = request(&path, step).filter(|_| still) {
+        note["request"] = job;
+    } else if let Some(map) = note.as_object_mut() {
+        map.shift_remove("request");
+        map.shift_remove("blocked");
+    }
+    Some(still)
+}
+
+/// Whether the character has caller's steps that Kata may ask to recompute.
+fn has_callers(tree: &PartTree) -> bool {
+    tree.parts.values().any(|m| m.recipe.iter().any(|s| s.op == FREEFORM))
+}
+
+/// A built-in step that reads other parts, whose `inputs` keep what it read when it last ran.
+fn follows(step: &Step) -> bool {
+    step.op != FREEFORM && !replay::reads(step).is_empty()
+}
+
+/// What a built-in step reads as the tree holds it now: `{reads: {part: signature}}`.
+pub fn read_signatures(tree: &PartTree, step: &Step) -> Value {
+    let reads: serde_json::Map<String, Value> = replay::reads(step)
+        .into_iter()
+        .filter_map(|read| Some((read.to_string(), json!(part_signature(tree.parts.get(&read)?)))))
+        .collect();
+    json!({"reads": reads})
+}
+
+/// Records what each built-in step that has no record yet reads as the tree holds it now. The op that made
+/// the step has just run it on these inputs.
+pub fn stamp(tree: &mut PartTree) {
+    let stamps: Vec<(SemanticPath, usize, Value)> = tree
         .parts
-        .values()
-        .any(|m| m.recipe.first().is_some_and(|s| s.op == FREEFORM))
-    {
-        for (path, index) in replay::schedule(tree, replay::whole_parts([input]), None)? {
-            mark(tree, &path, index);
+        .iter()
+        .flat_map(|(path, mesh)| {
+            mesh.recipe
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.inputs.is_null() && follows(step))
+                .map(|(index, step)| (path.clone(), index, read_signatures(tree, step)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (path, index, signatures) in stamps {
+        Arc::make_mut(&mut tree.parts.get_mut(&path).expect("part").recipe[index]).inputs = signatures;
+    }
+}
+
+/// Decides every caller's step on the finished character, each after the parts it reads. A replay decides on
+/// the character as it stands midway; this is the decision that holds.
+pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
+    if !has_callers(tree) {
+        return Ok(());
+    }
+    let stale = super::stale::Stale::new(BTreeMap::new());
+    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())? {
+        for index in 0..tree.parts[&path].recipe.len() {
+            if asks(&tree.parts[&path].recipe[index]) {
+                check(tree, &path, index, &stale)?;
+            }
         }
     }
     Ok(())
+}
+
+/// Warnings for caller's steps whose reads the character cannot give: a part it does not have, or a step of a
+/// part that the part does not have.
+pub fn dangling(tree: &PartTree) -> Vec<String> {
+    let mut said = Vec::new();
+    for (path, mesh) in &tree.parts {
+        for (index, step) in mesh.recipe.iter().enumerate().filter(|(_, s)| waiting(s)) {
+            for (part, name) in super::inputs::missing(tree, step) {
+                let at = step.name(index);
+                said.push(name.map_or_else(
+                    || {
+                        format!(
+                            "{path}:{at} reads {part}, which the character does not have. Put {part} back with \
+                             with_part, or point the read at another part with revise"
+                        )
+                    },
+                    |name| crate::core::recipe_file::check::missing_read(path, &at, part.as_str(), &name),
+                ));
+            }
+        }
+    }
+    said
+}
+
+/// The step from which a part that reads changed parts at `index` changes its own output, if it does.
+/// A caller's sample or a step that hands on a fixed output stops the change; a later step reading a changed
+/// part restarts it.
+pub fn moves(tree: &PartTree, path: &SemanticPath, index: usize, changed: &BTreeSet<SemanticPath>) -> Option<usize> {
+    let steps = &tree.parts[path].recipe;
+    if !asks(&steps[index]) && !replay::passes(&steps[index]) {
+        return Some(index);
+    }
+    (index + 1..steps.len()).find(|&i| replay::reads(&steps[i]).iter().any(|read| changed.contains(read)))
+}
+
+/// A low-level replacement does not run recipes, so the built-in steps that follow the replaced part keep what
+/// they last ran on and count as out of date. Decide every caller's step.
+pub fn invalidate(tree: &mut PartTree) -> Result<(), crate::Error> {
+    recheck(tree)
 }

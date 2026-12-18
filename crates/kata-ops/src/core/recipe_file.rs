@@ -1,6 +1,6 @@
 //! A recipe file stores a character as its recipe: the steps from assets, with the parameters and bindings,
 //! without the geometry they compute. A cache beside it holds that geometry. The recipe wins.
-mod check;
+pub mod check;
 mod format;
 mod pack;
 
@@ -43,6 +43,9 @@ fn built(file: File) -> Result<(PartTree, Report), Error> {
         None => error,
     })?;
     report.warnings.extend(dangling);
+    let mut tree = tree;
+    crate::recipe::pending::recheck(&mut tree)?;
+    replayed.settle(&tree);
     for (step, notes) in &replayed.notes {
         if let Some(reason) = notes["blocked"].as_str() {
             report.warnings.push(format!("{step}: {reason}"));

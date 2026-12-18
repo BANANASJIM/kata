@@ -1,7 +1,7 @@
 mod scope;
 mod summary;
 
-use kata_model::{Diff, PartTree};
+use kata_model::{Diff, PartTree, SemanticPath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -150,16 +150,44 @@ impl Receipt {
         if !rest.is_empty() {
             receipt.extras.insert("rest_shape".into(), Value::Object(rest));
         }
+        receipt.pending(after, after);
+        receipt
+    }
+
+    /// States the samples that wait for the caller in `after`, in place of what `before` said.
+    pub fn pending(&mut self, before: &PartTree, after: &PartTree) {
+        let mut said = crate::recipe::pending::warnings(&crate::recipe::pending::paths(before));
+        said.extend(crate::recipe::pending::dangling(before));
+        self.warnings.retain(|warning| !said.contains(warning));
+        self.extras.shift_remove("pending");
+        let listed = self.extras.shift_remove("requests").is_some();
+        if let Some(Value::Object(notes)) = self.extras.get_mut("replay").and_then(|replay| replay.get_mut("notes")) {
+            let mut current = Vec::new();
+            for (key, note) in notes.iter_mut() {
+                if crate::recipe::pending::settle_note(after, key, note) == Some(false) {
+                    current.push(key.clone());
+                }
+            }
+            for key in current {
+                if notes[&key].as_object().is_some_and(serde_json::Map::is_empty) {
+                    notes.shift_remove(&key);
+                }
+                self.scope.blocked.remove(&key);
+                self.scope.kept.retain(|kept| *kept != key);
+            }
+        }
         let pending = crate::recipe::pending::paths(after);
         if !pending.is_empty() {
-            receipt.warnings.extend(crate::recipe::pending::warnings(&pending));
-            receipt.extras.insert("pending".into(), json!(pending));
-            receipt.extras.insert(
+            self.warnings.extend(crate::recipe::pending::warnings(&pending));
+            self.warnings.extend(crate::recipe::pending::dangling(after));
+            self.extras.insert("pending".into(), json!(pending));
+        }
+        if listed || !pending.is_empty() {
+            self.extras.insert(
                 "requests".into(),
                 json!(crate::recipe::pending::requests(after, &pending)),
             );
         }
-        receipt
     }
 
     pub fn refresh(&mut self, before: &PartTree, after: &PartTree) {
@@ -185,8 +213,15 @@ impl Receipt {
     #[must_use]
     pub fn replay_notes(&self, mut notes: Value) -> Value {
         if !self.readings.is_empty() {
+            // Samples pending midway through a replay are not the final state, which the outer receipt reports.
+            let pending: Vec<SemanticPath> = self
+                .extras
+                .get("pending")
+                .and_then(|paths| serde_json::from_value(paths.clone()).ok())
+                .unwrap_or_default();
+            let midway = crate::recipe::pending::warnings(&pending.iter().collect::<Vec<_>>());
             notes["readings"] = json!(self.readings);
-            notes["warnings"] = json!(self.warnings);
+            notes["warnings"] = json!(self.warnings.iter().filter(|w| !midway.contains(w)).collect::<Vec<_>>());
         }
         notes
     }

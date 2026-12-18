@@ -28,6 +28,12 @@ struct Impact {
     recheck: Vec<String>,
     patches: BTreeMap<String, Value>,
     coarse: BTreeMap<String, Value>,
+    /// The revision changes something, so the caller's samples it reaches may be out of date.
+    #[serde(skip)]
+    changes: bool,
+    /// Parts whose output the revision changes, from which step on. A caller's sample keeps its output.
+    #[serde(skip)]
+    moved: BTreeMap<SemanticPath, usize>,
 }
 
 #[derive(Default)]
@@ -176,6 +182,18 @@ impl Impact {
         !kept && available
     }
 
+    /// Decides a caller's step with the rule a replay uses, counting parts this revision moves as changed.
+    fn settle(&mut self, tree: &mut PartTree, path: &SemanticPath, start: usize) -> Result<(), Error> {
+        if crate::recipe::pending::asks(&tree.parts[path].recipe[start]) {
+            crate::recipe::pending::check(tree, path, start, &crate::recipe::stale::Stale::new(self.moved.clone()))?;
+        }
+        let changed = self.moved.keys().cloned().collect();
+        if let Some(from) = crate::recipe::pending::moves(tree, path, start, &changed) {
+            self.moved.insert(path.clone(), from);
+        }
+        Ok(())
+    }
+
     fn visit(
         &mut self,
         tree: &mut PartTree,
@@ -192,7 +210,9 @@ impl Impact {
             );
             return Ok(());
         }
-        crate::recipe::pending::mark(tree, path, start);
+        if self.changes {
+            self.settle(tree, path, start)?;
+        }
         let mesh = &tree.parts[path];
         if let Err(reason) = replay::origin(mesh, start) {
             self.block(&format!("{path}:{}", mesh.recipe[start].name(start)), reason);
@@ -332,7 +352,10 @@ pub(super) fn preview(
     let repeat = super::revision(path, name, changes, freeze.as_ref(), mode);
     let proposed = replay::prepare(old, changes, freeze).map_err(|e| input(format!("{path}:{name}: {e}")))?;
     let reads = replay::reads(&proposed);
-    let mut impact = Impact::default();
+    let mut impact = Impact {
+        changes: old.params != proposed.params || old.freeze != proposed.freeze,
+        ..Impact::default()
+    };
     if old.op == edit::BASE && old.params != proposed.params {
         impact.block(
             &format!("{path}:{name}"),
