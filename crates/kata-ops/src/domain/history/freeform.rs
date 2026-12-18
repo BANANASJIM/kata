@@ -607,12 +607,15 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
     let value = insert_part(work, path.clone(), mesh)?;
-    // The rest of the part and its readers run in segment order.
+    // The rest of the part and its readers run in segment order; a reader of what the timed edits finish runs
+    // when they are re-applied.
+    report.held = stages.held(tree);
     let value = if current {
         replay::follow(tree, value, &path, &tail, &mut report)?
     } else {
         replay::run_from(value, &path, 0, &tail, &mut report)?
     };
+    report.held.clear();
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);

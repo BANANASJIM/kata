@@ -332,3 +332,169 @@ def test_a_morph_unbound_on_the_support_stays_unbound_on_the_connected_part(tmp_
     posed = kata.pose(out, {"name": "pose", "expressions": {"wave": 1}}).value
     assert (height(posed.part("a")), height(posed.part("b"))) == (10, 20)
     checked(out, tmp_path)
+
+
+def rig() -> kata.Character:
+    return kata.append_chains(kata.Character(), None, [[("base", [0, 0, 0]), ("tip", [0, 0.1, 0])]])
+
+
+def joint(part: kata.Part) -> int | None:
+    return None if part.joints is None else int(part.joints[0, 0])
+
+
+@pytest.mark.parametrize("via", ["deform", "hand", "noop"])
+def test_skin_a_later_step_writes_stays_out_of_earlier_steps(via: str, tmp_path: Path) -> None:
+    tag = f"later-skin-{via}-"
+    seen: list[tuple[float, int | None]] = []
+
+    def observe(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        first = reads["b:freeform#0"]
+        seen.append((height(first), joint(first)))
+        return plate(height(first) + (10 if joint(first) is not None else 0))
+
+    ch = kata.freeform(rig(), "outer", plate(10)).value
+    ch = kata.freeform(ch, "a", plate(10), source={"name": tag + "copy", "version": 1, "reads": ["outer"]}).value
+    ch = kata.freeform(ch, "b", plate(20), source={"name": tag + "twice", "version": 1, "reads": ["a"]}).value
+    bind = {"name": tag + "bind", "version": 1, "writes": ["joints", "weights"]}
+    ch = kata.freeform(ch, "b", plate(20), step="bind", joint="tip", source=bind).value
+    ch = kata.freeform(
+        ch, "c", plate(20), source={"name": tag + "observe", "version": 1, "reads": [first_of("b")]}
+    ).value
+    assert joint(kata.stage(ch, "b", "freeform#0", when="after")) is None
+    if via == "hand":
+        ch = kata.freeform(ch, "outer", plate(15)).value
+    else:
+        kata.register_algorithm(tag + "copy", 1, lambda _p, reads, _v: plate(height(reads["outer"])))
+    kata.register_algorithm(tag + "twice", 1, lambda _p, reads, _v: plate(2 * height(reads["a"])))
+    kata.register_algorithm(tag + "bind", 1, lambda part, _r, _v: part or plate(0))
+    kata.register_algorithm(tag + "observe", 1, observe)
+    if via == "hand":
+        out = kata.freeform(ch, "a", plate(15)).value
+    elif via == "noop":
+        out = kata.revise(ch, "outer", "freeform#0").value
+    else:
+        out = lift(ch, "outer", 5)
+    mm = 20 if via == "noop" else 30
+    assert joint(kata.stage(out, "b", "freeform#0", when="after")) is None
+    assert (height(out.part("c")), joint(out.part("b")), kata.recipe(out)["requests"]) == (mm, 1, [])
+    assert all(j is None for _, j in seen)
+    checked(out, tmp_path)
+
+
+@pytest.mark.parametrize("change", ["replace", "noop"])
+def test_a_whole_part_reader_waits_for_the_later_timed_edits(change: str, tmp_path: Path) -> None:
+    tag = f"timed-{change}-"
+    seen: list[float] = []
+
+    def watch(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(reads["a"]))
+        if seen[-1] > 16 or seen[-1] == 10:
+            message = "out of range"
+            raise RuntimeError(message)
+        return plate(seen[-1] + 1)
+
+    kata.register_algorithm(tag + "make", 1, lambda _p, _r, params: plate(params["mm"]))
+    kata.register_algorithm(tag + "watch", 1, watch)
+    made = kata.freeform(
+        kata.Character(), "a", plate(10), source={"name": tag + "make", "version": 1, "params": {"mm": 10}}
+    )
+    ch = lift(made.value, "a", 3)
+    ch = kata.freeform(ch, "b", plate(14), source={"name": tag + "watch", "version": 1, "reads": ["a"]}).value
+    if change == "replace":
+        out = kata.revise(ch, "a", "freeform#0", {"params": {"mm": 15}}).value
+        expected = ([18], 18, 14, [("b", "freeform#0")])
+    else:
+        out = kata.revise(ch, "a", "freeform#0").value
+        expected = ([], 13, 14, [])
+    jobs = [(job["path"], job["step"]) for job in kata.recipe(out)["requests"]]
+    assert (seen, height(out.part("a")), height(out.part("b")), jobs) == expected
+    seen.clear()
+    checked(out, tmp_path)
+    # A waiting step whose code is registered tries again on each replay, on the finished part only.
+    assert set(seen) <= {18}
+
+
+def test_a_read_of_a_connection_step_follows_the_connection(tmp_path: Path) -> None:
+    seen: list[float] = []
+
+    def twice(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(reads["b:edit_connection#1"]))
+        return plate(2 * seen[-1])
+
+    kata.register_algorithm("read-link", 1, twice)
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    ch = lift(ch, "b", 3)
+    source = {"name": "read-link", "version": 1, "reads": [{"part": "b", "step": "edit_connection#1"}]}
+    ch = kata.freeform(ch, "c", plate(40), source=source).value
+    out = lift(ch, "a", 5)
+    linked = kata.stage(out, "b", "edit_connection#1", when="after")
+    assert (seen, height(linked), height(out.part("b")), height(out.part("c"))) == ([25], 25, 28, 50)
+    assert kata.recipe(out)["requests"] == []
+    checked(out, tmp_path)
+
+
+def binds_of(ch: kata.Character, path: str) -> list[tuple[str, str, float]]:
+    return sorted(
+        (expression, bind["morph"], bind["weight"])
+        for expression, binds in ch.mapping.get("expressions", {}).items()
+        for bind in binds
+        if bind["part"] == path
+    )
+
+
+@pytest.mark.parametrize("own", ["custom", "unbound"])
+def test_inheriting_a_morph_of_the_same_name_keeps_the_part_s_own_binding(own: str, tmp_path: Path) -> None:
+    ch = kata.freeform(kata.Character(), "a", wave(10)).value
+    ch = kata.freeform(ch, "b", wave(20)).value
+    local = [{"part": "b", "morph": "wave", "weight": 0.5}] if own == "custom" else []
+    mapping = {"wave": [{"part": "a", "morph": "wave", "weight": 1.0}]}
+    ch = ch.with_mapping({"expressions": {**mapping, **({"local": local} if local else {})}})
+    mine = binds_of(ch, "b")
+    on = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3], "morphs": True}).value
+    assert set(mine) <= set(binds_of(on, "b"))
+    off = kata.edit_connection(on, "b", {"id": "link", "morphs": False}).value
+    assert binds_of(off, "b") == mine
+    checked(off, tmp_path)
+
+
+def test_a_reader_of_an_intermediate_step_changes_nothing_upstream() -> None:
+    tag = "reader-neutral-"
+    kata.register_algorithm(tag + "twice", 1, lambda _p, reads, _v: plate(2 * height(reads["a"])))
+    kata.register_algorithm(tag + "bind", 1, lambda part, _r, _v: part or plate(0))
+    kata.register_algorithm(tag + "observe", 1, lambda _p, reads, _v: plate(height(reads["b:freeform#0"])))
+
+    def build(observed: bool) -> dict[str, Any]:  # noqa: FBT001
+        ch = kata.freeform(rig(), "a", plate(10)).value
+        ch = kata.freeform(ch, "b", plate(20), source={"name": tag + "twice", "version": 1, "reads": ["a"]}).value
+        bind = {"name": tag + "bind", "version": 1, "writes": ["joints", "weights"]}
+        ch = kata.freeform(ch, "b", plate(20), step="bind", joint="tip", source=bind).value
+        if observed:
+            source = {"name": tag + "observe", "version": 1, "reads": [first_of("b")]}
+            ch = kata.freeform(ch, "c", plate(20), source=source).value
+        moved = lift(ch, "a", 5)
+        found: dict[str, Any] = snapshot(moved)["parts"]["b"]
+        return found
+
+    assert build(observed=True) == build(observed=False)
+
+
+@pytest.mark.parametrize("read", ["whole", "last"])
+def test_reading_a_part_whole_or_its_last_step_is_the_same(read: str) -> None:
+    tag = f"same-read-{read}-"
+    seen: list[float] = []
+
+    def watch(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(next(iter(reads.values()))))
+        return plate(seen[-1] + 1)
+
+    kata.register_algorithm(tag + "make", 1, lambda _p, _r, params: plate(params["mm"]))
+    kata.register_algorithm(tag + "watch", 1, watch)
+    made = kata.freeform(
+        kata.Character(), "a", plate(10), source={"name": tag + "make", "version": 1, "params": {"mm": 10}}
+    )
+    ch = lift(made.value, "a", 3)
+    reads = ["a"] if read == "whole" else [{"part": "a", "step": "deform#1"}]
+    ch = kata.freeform(ch, "b", plate(14), source={"name": tag + "watch", "version": 1, "reads": reads}).value
+    out = kata.revise(ch, "a", "freeform#0", {"params": {"mm": 15}}).value
+    assert (seen, height(out.part("b"))) == ([18], 19)

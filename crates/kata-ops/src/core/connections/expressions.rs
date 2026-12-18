@@ -26,13 +26,12 @@ pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
     added
 }
 
-/// The morphs of `path` a caller's step may own: those not inherited through a connection, whose binds the
-/// connection keeps.
-fn own_morphs(tree: &PartTree, path: &SemanticPath) -> Vec<String> {
+/// The morph names of `path`, and those of them a connection inherits.
+fn morph_names(tree: &PartTree, path: &SemanticPath) -> (BTreeSet<String>, BTreeSet<String>) {
     let Some(mesh) = tree.parts.get(path) else {
-        return Vec::new();
+        return Default::default();
     };
-    let inherited: BTreeSet<String> = binding(mesh)
+    let inherited = binding(mesh)
         .filter(|(_, step, _)| step.op == EDIT.name)
         .and_then(|(_, step, _)| resolved(step).ok().flatten())
         .and_then(|saved| saved.inherited(|s| support(tree, path, s)).ok())
@@ -40,18 +39,14 @@ fn own_morphs(tree: &PartTree, path: &SemanticPath) -> Vec<String> {
         .flatten()
         .map(|(_, morph)| morph)
         .collect();
-    mesh.morphs
-        .iter()
-        .map(|(name, _)| name.clone())
-        .filter(|name| !inherited.contains(name))
-        .collect()
+    (mesh.morphs.iter().map(|(name, _)| name.clone()).collect(), inherited)
 }
 
-/// After an op, the expressions of each part with a caller's step follow its morphs from the character the op
-/// was given to the one it returns: a morph that is gone loses its bindings, and a new one that nothing binds
-/// binds to the like-named expression. Morphs a connection inherits keep the connection's binds. Custom bindings
-/// and explicit unbinds of morphs still there stay, and running it again changes nothing. Returns whether the
-/// mapping changed.
+/// After an op, the expressions of each part with a caller's step follow its own morphs from the character the
+/// op was given to the one it returns: a morph that is gone loses its bindings, and a new one that nothing binds
+/// binds to the like-named expression. A name that comes or goes through a connection is the connection's to
+/// bind, so turning inheritance on or off leaves a morph of the same name, its custom bindings and explicit
+/// unbinds as they were. Running it again changes nothing. Returns whether the mapping changed.
 pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
     let paths: Vec<SemanticPath> = after
         .parts
@@ -61,23 +56,22 @@ pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
         .collect();
     let was_mapping = after.mapping.expressions.clone();
     for path in paths {
-        let now = own_morphs(after, &path);
-        let was = own_morphs(before, &path);
-        if now == was {
-            continue;
-        }
+        let (now, inherited_now) = morph_names(after, &path);
+        let (was, inherited_was) = morph_names(before, &path);
+        let gone: BTreeSet<&String> = was.difference(&now).filter(|m| !inherited_was.contains(*m)).collect();
+        let new: Vec<&String> = now.difference(&was).filter(|m| !inherited_now.contains(*m)).collect();
         let expressions = &mut after.mapping.expressions;
         expressions.retain(|_, binds| {
             let empty = binds.is_empty();
-            binds.retain(|b| b.part != path || now.contains(&b.morph) || !was.contains(&b.morph));
+            binds.retain(|b| b.part != path || !gone.contains(&b.morph));
             empty || !binds.is_empty()
         });
-        for name in &now {
+        for name in new {
             let bound = expressions
                 .values()
                 .flatten()
                 .any(|b| b.part == path && b.morph == *name);
-            if !was.contains(name) && !bound {
+            if !bound {
                 expressions.entry(name.clone()).or_default().push(MorphBind {
                     part: path.clone(),
                     morph: name.clone(),
