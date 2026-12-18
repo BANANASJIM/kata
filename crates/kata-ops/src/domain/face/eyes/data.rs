@@ -444,15 +444,8 @@ impl Data {
         if design.toe_out.abs() >= 90. {
             return Err(input("toe_out must be between -90 and 90 degrees"));
         }
-        if design.ball_flatten > 1.
-            || design.iris_recess < 0.
-            || design.glint_lift < 0.
-            || design.lid_follow.upper < 0.
-            || design.lid_follow.lower < 0.
-        {
-            return Err(input(
-                "use ball_flatten in (0,1] and nonnegative iris_recess, glint_lift and lid_follow",
-            ));
+        if design.ball_flatten > 1. {
+            return Err(input("use ball_flatten in (0,1]"));
         }
         let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
             !matches!(

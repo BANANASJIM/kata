@@ -221,8 +221,6 @@ def test_invalid_optical_frame_names_the_dimension() -> None:
         ("toe_out", 90),
         ("ball_depth", 0.01),
         ("ball_flatten", 1.01),
-        ("iris_recess", -0.1),
-        ("lid_follow", {"lower": -1.0}),
     ]:
         with pytest.raises(ValueError, match=name):
             kata.eye_rig(head, design={"anatomy": None, name: invalid})
