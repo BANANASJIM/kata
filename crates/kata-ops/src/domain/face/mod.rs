@@ -141,7 +141,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         },
         crate::Data {
             name: "head_presets",
-            summary: "Head presets by name. Pass design to head_surface and each desired mouth entry to layer_bind. \
+            summary: "Head presets by name. Each has an integer version for its content and a design.version for the \
+                      head construction. Pass design to head_surface and each desired mouth entry to layer_bind. \
                       Set driver to your head path if it differs from head.face",
             read: head::presets,
         },
