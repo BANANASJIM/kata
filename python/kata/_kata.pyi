@@ -22,6 +22,7 @@ __all__ = [
     "anatomy",
     "annotate",
     "append_chains",
+    "asset",
     "bake_rest_pose",
     "body_cover",
     "body_proportion",
@@ -436,6 +437,15 @@ def _call(name: str, args: Mapping[str, Any], /) -> Any: ...  # noqa: ANN401
 
 def spec(name: str | None = None) -> dict[str, Any]: ...
 def resources(kind: str | None = None, *, index: str | PathLike[str] | None = None) -> dict[str, Any]: ...
+def asset(
+    character: Character,
+    path: str,
+    asset_id: str,
+    version: int,
+    *,
+    source_path: str | None = None,
+    replace: bool = False,
+) -> Edit: ...
 def data(name: str | None = None) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(

@@ -21,13 +21,14 @@ macro_rules! formats {
     };
 }
 
-const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading").of(Ty::File);
+const FILE: Param = param("file", "GLB file, or a .json recipe file").of(Ty::File);
 const SOURCE: Param = param(
     "file",
     concat!(
         "a ",
         formats!(),
-        " file (PMX 2.0/2.1), told apart by its content; - is stdin"
+        " file (PMX 2.0/2.1), or a recipe file, told apart by its content; - is stdin. A recipe file opens from its \
+         cache when the cache matches the recipe, else rebuilds from the assets in KATA_LOCAL_INDEX"
     ),
 )
 .of(Ty::File);
@@ -73,7 +74,9 @@ pub const LOAD: OpSpec = op(
 
 pub const SAVE: OpSpec = op(
     "save",
-    "Write GLB with Kata extras; loading it back gives the same values bit for bit",
+    "Write GLB with Kata extras; loading it back gives the same values bit for bit. A .json file is a recipe file: \
+     the recipe from assets without computed geometry, checked to rebuild the character exactly, with a cache \
+     beside it (name.cache.glb). Parts must start from kata.asset or freeform",
     &[FILE],
     &[],
 )
@@ -276,6 +279,12 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
     } else {
         bytes = std::fs::read(file).map_err(io)?;
     }
+    if bytes.first() == Some(&b'{')
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && super::recipe_file::is_recipe_file(&value)
+    {
+        return super::recipe_file::load(&value, file);
+    }
     let mut loaded = import::read(&bytes, file.parent(), options)?;
     loaded
         .0
@@ -303,6 +312,9 @@ pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
 }
 
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
+    if file.extension().is_some_and(|ext| ext == "json") {
+        return super::recipe_file::save(tree, file);
+    }
     std::fs::write(file, glb(tree)?).map_err(|source| Error::Io {
         file: file.display().to_string(),
         source,

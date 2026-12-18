@@ -126,7 +126,7 @@ const ADAPTER: connections::Adapter = connections::Adapter {
 
 pub const REPLAY: Replay = Replay {
     connections: Some(ADAPTER),
-    ..Replay::new(SPEC.name, rebuild).reads(|step| {
+    ..Replay::new(SPEC.name, rebuild).binds(bind).reads(|step| {
         if step.stash.is_object() {
             return connections::reads(step);
         }
@@ -191,6 +191,21 @@ fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     Ok(mesh)
 }
 
+/// Both ends capture their bone triangles on the muscle and bones as the tree holds them.
+fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+    let mesh = &tree.parts[path];
+    let shape: Shape = typed("shape", &step.params["shape"])?;
+    let rows = rows_by_id(mesh);
+    let mut bindings = Vec::new();
+    for region in [&shape.origin, &shape.insertion] {
+        if parse(&region.bone)? == *path {
+            return Err(input("a muscle cannot attach to itself"));
+        }
+        bindings.push(Binding::capture(mesh, part(tree, &region.bone)?, region, &rows).map_err(input)?);
+    }
+    Ok(json!(bindings))
+}
+
 pub fn run_profile(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
@@ -220,16 +235,7 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
         ));
     }
     let raw: Value = args.json("shape")?;
-    let shape: Shape = typed("shape", &raw)?;
-    let mut bindings = Vec::new();
-    let rows = rows_by_id(mesh);
-    for region in [&shape.origin, &shape.insertion] {
-        if parse(&region.bone)? == key {
-            return Err(input("a muscle cannot attach to itself"));
-        }
-        bindings.push(Binding::capture(mesh, part(tree, &region.bone)?, region, &rows).map_err(input)?);
-    }
     let mut step = Step::new(SPEC.name, json!({"shape":raw}));
-    step.stash = json!(bindings);
+    step.stash = bind(tree, &key, &step)?;
     crate::recipe::append_reported(tree, &key, SPEC.name, step, "muscle")
 }

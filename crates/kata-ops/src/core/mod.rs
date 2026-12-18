@@ -16,6 +16,7 @@ pub mod patch;
 pub mod pose;
 pub mod receipt;
 pub mod recipe;
+pub mod recipe_file;
 pub mod render;
 pub mod reshape;
 pub mod resources;
@@ -41,6 +42,7 @@ pub const CORE: Domain = Domain {
     replays: &[
         connections::REPLAY,
         connections::follow::REPLAY,
+        resources::asset::REPLAY,
         motion::replay(motion::LIVE),
         motion::replay(motion::REPLACE),
         motion::replay(motion::BAKE),
@@ -48,6 +50,7 @@ pub const CORE: Domain = Domain {
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
+        Op::new(resources::asset::SPEC, resources::asset::run_asset),
         Op::new(data::DATA, data::run),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),

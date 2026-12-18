@@ -1,3 +1,5 @@
+pub mod asset;
+
 use std::path::{Path, PathBuf};
 
 use kata_model::{JSON_TY, OpSpec, Param, Ty};
@@ -19,7 +21,8 @@ const KIND: Param = param(
 const INDEX: Param = param(
     "index",
     "JSON index file of local resources: {resources: [{name, kind, path, description, provenance}]}, paths \
-     relative to the file; None reads the file named by the KATA_LOCAL_INDEX environment variable",
+     relative to the file. An asset entry adds id, version, sha256 (of the file) and license. None reads the \
+     file named by the KATA_LOCAL_INDEX environment variable",
 )
 .of(Ty::File)
 .keyword()
@@ -28,7 +31,7 @@ const INDEX: Param = param(
 pub const RESOURCES: OpSpec = op(
     "resources",
     "List the local resources an agent can use by path, from a local index file: component libraries, \
-     bases, reference characters, recipes. Each has a name, kind, absolute path, short description, \
+     bases, reference characters, recipes, assets. Each has a name, kind, absolute path, short description, \
      provenance (like local research only) and whether the path exists. Returns {index, kinds, resources}",
     &[KIND, INDEX],
     &[],
@@ -39,28 +42,32 @@ pub const RESOURCES: OpSpec = op(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Index {
-    resources: Vec<Entry>,
+pub struct Index {
+    pub resources: Vec<Entry>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    name: String,
-    kind: String,
-    path: String,
+pub struct Entry {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
     #[serde(default)]
     description: String,
     #[serde(default)]
     provenance: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    license: Option<String>,
 }
 
-/// The resources of the index file, or of the file `KATA_LOCAL_INDEX` names, optionally of one kind.
-///
-/// # Errors
-/// `invalid_input` when no index is named or the index is malformed, `io` when it cannot be read,
-/// `unknown_name` for a kind the index lacks.
-pub fn resources(kind: Option<&str>, index: Option<&Path>) -> Result<Value, Error> {
+/// The index file and its entries, from `index` or the file `KATA_LOCAL_INDEX` names.
+pub fn read(index: Option<&Path>) -> Result<(PathBuf, Index), Error> {
     let file = match index {
         Some(file) => file.to_owned(),
         None => std::env::var_os(INDEX_ENV).map(PathBuf::from).ok_or_else(|| {
@@ -73,7 +80,17 @@ pub fn resources(kind: Option<&str>, index: Option<&Path>) -> Result<Value, Erro
         file: file.display().to_string(),
         source,
     })?;
-    let parsed: Index = serde_json::from_str(&text).map_err(|e| input(format!("{}: {e}", file.display())))?;
+    let parsed = serde_json::from_str(&text).map_err(|e| input(format!("{}: {e}", file.display())))?;
+    Ok((file, parsed))
+}
+
+/// The resources of the index file, or of the file `KATA_LOCAL_INDEX` names, optionally of one kind.
+///
+/// # Errors
+/// `invalid_input` when no index is named or the index is malformed, `io` when it cannot be read,
+/// `unknown_name` for a kind the index lacks.
+pub fn resources(kind: Option<&str>, index: Option<&Path>) -> Result<Value, Error> {
+    let (file, parsed) = read(index)?;
     let root = file.parent().unwrap_or_else(|| Path::new("."));
     let mut kinds: Vec<&str> = parsed.resources.iter().map(|entry| entry.kind.as_str()).collect();
     kinds.sort_unstable();

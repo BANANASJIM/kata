@@ -84,6 +84,21 @@ fn plan(
     Ok(order)
 }
 
+/// The parts a step waits for. A read of one step of a part waits for what that step and those before it read.
+fn waits(tree: &PartTree, step: &Step) -> Vec<SemanticPath> {
+    let pinned = super::pinned(step);
+    let mut waits: Vec<_> = inputs(step)
+        .into_iter()
+        .filter(|read| !pinned.iter().any(|(part, _)| part == read))
+        .collect();
+    for (part, name) in pinned {
+        let Some(mesh) = tree.parts.get(&part) else { continue };
+        let end = super::find(mesh, part.as_str(), &name).map_or(mesh.recipe.len(), |i| i + 1);
+        waits.extend(mesh.recipe[..end].iter().flat_map(|s| inputs(s)));
+    }
+    waits
+}
+
 pub fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
     let mut order = Vec::new();
     while !pending.is_empty() {
@@ -96,7 +111,7 @@ pub fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<V
                     // The layout settings are available before any geometry
                     // is read, even if their owner follows another member.
                     .filter(|step| !super::members::is_layout(step))
-                    .flat_map(|step| inputs(step))
+                    .flat_map(|step| waits(tree, step))
                     .all(|read| !pending.contains(&read) || read == **path)
             })
             .cloned()

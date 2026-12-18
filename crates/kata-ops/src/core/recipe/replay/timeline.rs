@@ -150,13 +150,13 @@ fn prepare_inputs(before: &PartTree, tree: &mut PartTree, parts: &mut Parts) -> 
 
 impl Stages {
     pub fn take(tree: &PartTree, start: u64) -> Result<(PartTree, Self), Error> {
-        Self::split(tree, start, &BTreeSet::new(), &mut Replayed::scratch())
+        Self::split(tree, start, &BTreeSet::new(), false, &mut Replayed::scratch())
     }
     /// Editing a layer may need to run older steps to recover its input
     /// after loading. Their warnings belong in the receipt.
     pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
         let mut earlier = Replayed::scratch();
-        let result = Self::split(tree, start, &BTreeSet::new(), &mut earlier)?;
+        let result = Self::split(tree, start, &BTreeSet::new(), false, &mut earlier)?;
         report.absorb(earlier);
         Ok(result)
     }
@@ -165,6 +165,7 @@ impl Stages {
         tree: &PartTree,
         start: u64,
         recapture: &BTreeSet<SemanticPath>,
+        whole: bool,
         report: &mut Replayed,
     ) -> Result<(PartTree, Self), Error> {
         let mut base = tree.clone();
@@ -189,10 +190,14 @@ impl Stages {
                     .or_default()
                     .push(kept);
             }
-            let from = mesh.recipe[..cut].iter().position(|s| {
-                (recapture.contains(&path) && crate::core::connections::is_link(s))
-                    || (s.op != crate::recipe::FREEFORM && supports::inputs(s).iter().any(|p| changed.contains(p)))
-            });
+            let from = if whole {
+                (cut > 0).then_some(0)
+            } else {
+                mesh.recipe[..cut].iter().position(|s| {
+                    (recapture.contains(&path) && crate::core::connections::is_link(s))
+                        || (s.op != crate::recipe::FREEFORM && supports::inputs(s).iter().any(|p| changed.contains(p)))
+                })
+            };
             if let Some(from) = from {
                 base = rebuild(&base, &path, from, &mesh.recipe[from..cut], report)?;
             } else if cut < mesh.recipe.len() {
@@ -493,7 +498,14 @@ pub fn hold(rest: &Mesh, current: &mut Mesh, at: Option<u64>) {
 /// initial bindings there, then replay every subsequent edit in order.
 pub fn bindings(tree: &PartTree, affected: &BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
     let start = first(tree).unwrap_or_else(|| next(tree));
-    let (base, stages) = Stages::split(tree, start, affected, report)?;
+    let (base, stages) = Stages::split(tree, start, affected, false, report)?;
+    stages.replay(base, report)
+}
+
+/// Every part from its first step, in the order continuous editing installed them. The tree's geometry is not read.
+pub fn from_empty(tree: &PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
+    let start = first(tree).unwrap_or_else(|| next(tree));
+    let (base, stages) = Stages::split(tree, start, &BTreeSet::new(), true, report)?;
     stages.replay(base, report)
 }
 

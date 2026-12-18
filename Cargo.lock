@@ -854,7 +854,9 @@ dependencies = [
 name = "kata-ops"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "bytemuck",
+ "flate2",
  "glam 0.33.12",
  "image",
  "kata-anatomy",
@@ -872,6 +874,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2",
  "tempfile",
  "thiserror",
 ]
