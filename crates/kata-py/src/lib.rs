@@ -1579,7 +1579,11 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
     let recorded = (takes_character || makes_character)
         .then(|| record::began(name, converted.entries()))
         .flatten();
-    let out = py.detach(|| op.call(&converted).and_then(kata_ops::Out::finished));
+    let given = converted.entries().iter().find_map(|(name, arg)| match arg {
+        kata_ops::Arg::Character(tree) if *name == "character" => Some(*tree),
+        _ => None,
+    });
+    let out = py.detach(|| op.call(&converted).and_then(|out| out.finished(given)));
     if let Some(recorded) = recorded {
         recorded.ended(record::outcome(&out));
     }

@@ -3,7 +3,7 @@
 //! morphs a support gained, drops them when a connection stops inheriting, pauses or detaches, and
 //! never touches binds the author made.
 use super::{EDIT, binding, resolved, store, support};
-use kata_model::{MorphBind, PartTree, SemanticPath};
+use kata_model::{Mesh, MorphBind, PartTree, SemanticPath};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -24,6 +24,51 @@ pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
     added.sort();
     added.dedup();
     added
+}
+
+fn morphs(mesh: &Mesh) -> Vec<String> {
+    mesh.morphs.iter().map(|(name, _)| name.clone()).collect()
+}
+
+/// After an op, the expressions of each part with a caller's step follow its morphs from the character the op
+/// was given to the one it returns: a morph that is gone loses its bindings, and a new one that nothing binds
+/// binds to the like-named expression. Custom bindings and explicit unbinds of morphs still there stay, and
+/// running it again changes nothing. Returns whether the mapping changed.
+pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
+    let paths: Vec<SemanticPath> = after
+        .parts
+        .iter()
+        .filter(|(_, mesh)| mesh.recipe.iter().any(|s| s.op == crate::recipe::FREEFORM))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let was_mapping = after.mapping.expressions.clone();
+    for path in paths {
+        let now = morphs(&after.parts[&path]);
+        let was = before.parts.get(&path).map_or_default(morphs);
+        if now == was {
+            continue;
+        }
+        let expressions = &mut after.mapping.expressions;
+        expressions.retain(|_, binds| {
+            let empty = binds.is_empty();
+            binds.retain(|b| b.part != path || now.contains(&b.morph) || !was.contains(&b.morph));
+            empty || !binds.is_empty()
+        });
+        for name in &now {
+            let bound = expressions
+                .values()
+                .flatten()
+                .any(|b| b.part == path && b.morph == *name);
+            if !was.contains(name) && !bound {
+                expressions.entry(name.clone()).or_default().push(MorphBind {
+                    part: path.clone(),
+                    morph: name.clone(),
+                    weight: 1.0,
+                });
+            }
+        }
+    }
+    after.mapping.expressions != was_mapping
 }
 
 /// Every part that inherits one morph name from two supports that different expressions play.

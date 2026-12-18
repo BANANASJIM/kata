@@ -377,16 +377,33 @@ impl Out {
     }
 
     /// The result as the caller receives it: a new character whose new built-in steps record what they read, with
-    /// each caller's sample decided on the finished character. A plan only estimates and an exact preview decides on the character it computed, so both are
-    /// left as they are.
-    pub fn finished(self) -> Result<Self, Error> {
+    /// each caller's sample decided on the finished character, and whose caller-made parts keep their expression
+    /// bindings in step with their morphs since `given`, the character the op was given. A plan only estimates,
+    /// so it is left as it is; an exact preview decides on the character it computed.
+    pub fn finished(self, given: Option<&PartTree>) -> Result<Self, Error> {
         let Self::Edit(mut edit) = self else {
             return Ok(self);
         };
-        if matches!(
-            edit.receipt.mode,
-            crate::Mode::Plan | crate::Mode::Coarse | crate::Mode::Exact
-        ) {
+        if matches!(edit.receipt.mode, crate::Mode::Plan | crate::Mode::Coarse) {
+            return Ok(Self::Edit(edit));
+        }
+        // A caller-made part's new morph may be one that parts connected to it inherit.
+        if let Some(given) = given
+            && crate::core::connections::expressions::follow_morphs(given, &mut edit.value)
+        {
+            let added = crate::core::connections::expressions::reconcile(&mut edit.value);
+            if !added.is_empty() {
+                let listed = edit
+                    .receipt
+                    .extras
+                    .entry("expressions")
+                    .or_insert_with(|| serde_json::json!([]));
+                if let Some(list) = listed.as_array_mut() {
+                    list.extend(added.into_iter().map(serde_json::Value::from));
+                }
+            }
+        }
+        if edit.receipt.mode == crate::Mode::Exact {
             return Ok(Self::Edit(edit));
         }
         let before = edit.value.clone();

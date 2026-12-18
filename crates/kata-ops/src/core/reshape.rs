@@ -377,16 +377,23 @@ pub fn joints(tree: &PartTree, edited: &PartTree, tolerance: f32) -> Map<String,
 fn unclosed(tree: &PartTree, edited: &PartTree, gap: f32) -> Vec<Value> {
     let mut found = Vec::new();
     for (path, mesh) in &edited.parts {
-        let before = &tree.parts[path];
+        let Some(before) = tree.parts.get(path) else { continue };
         if mesh.positions == before.positions && mesh.morphs == before.morphs {
+            continue;
+        }
+        // Contacts name points and faces: compare a morph only where both sides have it and the same topology.
+        if mesh.positions.len() != before.positions.len() || mesh.indices != before.indices {
             continue;
         }
         let twins = position_remap(&before.positions);
         for (index, (name, _)) in mesh.morphs.iter().enumerate() {
-            let contacts = surface::contacts(before, index, gap, &twins);
+            let Some(was) = before.morphs.iter().position(|(key, _)| key == name) else {
+                continue;
+            };
+            let contacts = surface::contacts(before, was, gap, &twins);
             let openings: Vec<f32> = contacts
                 .iter()
-                .map(|contact| (surface::gap(before, index, contact), surface::gap(mesh, index, contact)))
+                .map(|contact| (surface::gap(before, was, contact), surface::gap(mesh, index, contact)))
                 .filter(|&(was, now)| now - was > gap)
                 .map(|(_, now)| now)
                 .collect();

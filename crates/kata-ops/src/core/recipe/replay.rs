@@ -1119,6 +1119,40 @@ pub(crate) fn run_from(
     )
 }
 
+/// After the first step of `path` changed on the current inputs, runs `steps`, which follow it, a segment at a
+/// time. After each segment, the parts that read what ran follow: a built-in follower by its placement, a part
+/// with a caller's step by running again. `tree` is the character before the change.
+pub(crate) fn follow(
+    tree: &PartTree,
+    mut value: PartTree,
+    path: &SemanticPath,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let mut placements = timeline::Placements::default();
+    let mut before = std::borrow::Cow::Borrowed(tree);
+    let mut from = 0;
+    let mut rest = steps;
+    loop {
+        let have = value.parts[path].recipe.len();
+        let mut full = value.clone();
+        full.parts
+            .get_mut(path)
+            .expect("the part runs")
+            .recipe
+            .extend(rest.iter().cloned());
+        let end = supports::segment_end(&full, path, from).max(have);
+        value = extend(value, path, &rest[..end - have], report)?;
+        value = placements.advance_from(&before, value, Changed::from([(path.clone(), from)]), report, None)?;
+        rest = &rest[end - have..];
+        if rest.is_empty() {
+            return Ok(value);
+        }
+        before = std::borrow::Cow::Owned(value.clone());
+        from = end;
+    }
+}
+
 /// Frozen steps hide what came before them from what comes after.
 fn masked(mesh: &Mesh, path: &SemanticPath, report: &mut Replayed) {
     let steps = &mesh.recipe;

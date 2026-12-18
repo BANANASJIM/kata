@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kata_lib::panels::{Layout, station::Grid};
-use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, Read, SemanticPath, Step, Ty};
+use kata_model::{EDIT_TY, Field, Mesh, OpSpec, PartTree, Read, SemanticPath, Step, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -186,16 +186,16 @@ impl Source {
         .map_err(|error| format!("{name} version {version} failed: {error}"))
     }
 
-    /// Whether this step writes the skin, so that a joint may set it.
-    fn owns_skin(&self) -> bool {
+    /// Whether this step writes the skin, so that a joint may set it. A first step owns the whole part.
+    fn owns_skin(&self, first: bool) -> bool {
         let columns = self.columns();
-        columns.is_empty() || ["joints", "weights"].iter().all(|c| columns.iter().any(|w| w == c))
+        first || columns.is_empty() || ["joints", "weights"].iter().all(|c| columns.iter().any(|w| w == c))
     }
 
     /// The joint for this sample: none if it carries weights, which take precedence, or if the step does not
     /// write the skin; else the one given, or the one recorded.
-    fn select_joint(&mut self, mesh: &Mesh, joint: Option<&str>, previous: Option<&Step>) {
-        self.joint = if mesh.weights.is_some() || !self.owns_skin() {
+    fn select_joint(&mut self, mesh: &Mesh, joint: Option<&str>, previous: Option<&Step>, first: bool) {
+        self.joint = if mesh.weights.is_some() || !self.owns_skin(first) {
             None
         } else {
             joint
@@ -222,7 +222,7 @@ impl Source {
 }
 
 fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    let source: Source = typed("source", &step.params)?;
+    let mut source: Source = typed("source", &step.params)?;
     source.check(tree, path, false)?;
     let index = tree.parts.get(path).map_or(0, |mesh| mesh.recipe.len());
     let found = (index > 0).then(|| &tree.parts[path]);
@@ -238,6 +238,15 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
         Err(why) => (found.expect("a step that owns columns finds a part").bare(), Some(why)),
     };
     let mut kept = why.is_some();
+    // A joint sets the skin only for a step that writes it, also after a revise of writes.
+    let mut params = if source.joint.is_some() && !source.owns_skin(index == 0) {
+        source.joint = None;
+        let mut without = step.params.clone();
+        without["joint"] = Value::Null;
+        Some(without)
+    } else {
+        None
+    };
     let changed = if crate::recipe::pending::asks(step) {
         crate::recipe::inputs::changed(
             tree,
@@ -251,12 +260,11 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
         Value::Null
     };
     let mut notes = Value::Null;
-    let mut params = None;
     let mut fresh = false;
     if !changed.is_null() || why.is_some() {
         // Weights the code returns take precedence over the joint, as weights handed in do.
         let accepted = |made: Mesh| -> Result<(Mesh, bool), String> {
-            let weighted = made.weights.is_some() && source.owns_skin();
+            let weighted = made.weights.is_some() && source.owns_skin(index == 0);
             let mut made = source.merge(found, &made)?;
             if !weighted {
                 source.bind(tree, &mut made).map_err(|e| e.to_string())?;
@@ -339,7 +347,6 @@ pub const REPLAY: Replay = Replay {
     ..Replay::new(SPEC.name, replay_sample)
         // A first step makes the part; any later one finds the part the steps before it made.
         .starts_when(|_, index| index == 0)
-        .apply(bind_morphs)
         .reads(|step| {
             let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
             reads
@@ -351,58 +358,6 @@ pub const REPLAY: Replay = Replay {
                 .collect()
         })
 };
-
-/// A replayed step's morphs keep their expressions. Only what this run changed counts: a morph it no longer hands
-/// on loses its bindings, and one it newly hands on binds to the like-named expression unless something binds
-/// it already. Custom bindings and explicit unbinds of morphs it still hands on stay as they are.
-#[expect(clippy::unnecessary_wraps, reason = "the signature of a replay's apply hook")]
-fn bind_morphs(
-    tree: &mut PartTree,
-    path: &SemanticPath,
-    step: &Step,
-    earlier: Option<&Mesh>,
-) -> Result<Option<String>, Error> {
-    if let (Some(was), Some(now)) = (earlier, step.output.as_deref()) {
-        rebind(tree, path, &morphs(was), &morphs(now));
-    }
-    Ok(None)
-}
-
-fn morphs(mesh: &Mesh) -> Vec<String> {
-    mesh.morphs.iter().map(|(name, _)| name.clone()).collect()
-}
-
-/// Brings the bindings of the morphs of `path` from `was` to `now`: removed ones unbind, new unbound ones bind to
-/// the like-named expression. Running it again changes nothing.
-fn rebind(tree: &mut PartTree, path: &SemanticPath, was: &[String], now: &[String]) {
-    let expressions = &mut tree.mapping.expressions;
-    expressions.retain(|_, binds| {
-        let empty = binds.is_empty();
-        binds.retain(|b| b.part != *path || now.contains(&b.morph) || !was.contains(&b.morph));
-        empty || !binds.is_empty()
-    });
-    for name in now {
-        let bound = expressions
-            .values()
-            .flatten()
-            .any(|b| b.part == *path && b.morph == *name);
-        if !was.contains(name) && !bound {
-            expressions.entry(name.clone()).or_default().push(MorphBind {
-                part: path.clone(),
-                morph: name.clone(),
-                weight: 1.0,
-            });
-        }
-    }
-}
-
-/// After installing a sample, the part's morphs as it is now against the part before: what the edit removed
-/// unbinds, what it added binds once.
-fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
-    let now = morphs(&tree.parts[path]);
-    let was = prior.map_or_default(morphs);
-    rebind(tree, path, &was, &now);
-}
 
 fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     for (name, field) in mesh.fields() {
@@ -482,12 +437,6 @@ fn inputs(tree: &PartTree, rest: bool) -> Result<(PartTree, replay::timeline::St
     )
 }
 
-// A generator refresh samples the current inputs: readers follow by placement, from the first step.
-fn followers(tree: &PartTree, value: PartTree, path: &SemanticPath, report: &mut Replayed) -> Result<PartTree, Error> {
-    let changed = BTreeMap::from([(path.clone(), 0)]);
-    replay::timeline::Placements::default().advance_from(tree, value, changed, report, None)
-}
-
 /// The step for this sample at position `index` of `path`, with what it was computed from.
 fn new_step(
     tree: &PartTree,
@@ -565,12 +514,12 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let sample = args.part("part")?;
     check_sample(path, sample)?;
     let joint = args.str_opt("joint")?;
-    if joint.is_some() && !source.owns_skin() {
+    if joint.is_some() && !source.owns_skin(false) {
         return Err(input(format!(
             "{path}:{name}: joint sets the skin, which this step does not write. Add joints and weights to source.writes, or omit joint"
         )));
     }
-    source.select_joint(sample, joint, previous);
+    source.select_joint(sample, joint, previous, false);
     let found = replay::rewind(tree, path, index, &mut Replayed::scratch())?;
     let mut mesh = source
         .merge(Some(&found), sample)
@@ -595,8 +544,7 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let tail = prior.recipe[index + usize::from(existing.is_some())..].to_vec();
     let at = mesh.recipe.len() - 1;
     let value = insert_part(tree.clone(), path.clone(), mesh)?;
-    let mut value = replay::run_from(value, path, at, &tail, &mut report)?;
-    expressions(&mut value, path, Some(prior));
+    let value = replay::run_from(value, path, at, &tail, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     if answering && unchanged {
@@ -625,7 +573,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut mesh = sample.bare();
     let joint = args.str_opt("joint")?;
     let supplied_skin = mesh.weights.is_some() && joint.is_some();
-    source.select_joint(&mesh, joint, previous);
+    source.select_joint(&mesh, joint, previous, true);
     source.bind(tree, &mut mesh)?;
     if let Some(old) = prior {
         mesh.material = mesh.material.or_else(|| old.material.clone());
@@ -641,8 +589,8 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut step = new_step(tree, &path, 0, &source, sample, unverified)?;
     let mut report = Replayed::default();
     let refreshing = !replace && prior.is_some();
-    // Ordered edits later in the timeline keep their placement; without any, readers run in segment order.
-    let current = refreshing && !source.reads.is_empty() && replay::timeline::first(tree).is_some();
+    // A sample from the current inputs: readers follow it, built-in followers by placement.
+    let current = refreshing && !source.reads.is_empty();
     let rest = ids.is_some() || (refreshing && source.reads.is_empty());
     let (mut work, stages) = inputs(tree, rest)?;
     let unmapped = replace && ids.is_none();
@@ -659,17 +607,11 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
     let value = insert_part(work, path.clone(), mesh)?;
-    // A refresh from current inputs follows by placement; otherwise readers run in segment order.
-    let mut value = if current {
-        replay::extend(value, &path, &tail, &mut report)?
+    // The rest of the part and its readers run in segment order.
+    let value = if current {
+        replay::follow(tree, value, &path, &tail, &mut report)?
     } else {
         replay::run_from(value, &path, 0, &tail, &mut report)?
-    };
-    expressions(&mut value, &path, prior);
-    let value = if current {
-        followers(tree, value, &path, &mut report)?
-    } else {
-        value
     };
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
