@@ -209,27 +209,6 @@ pub fn constrain(
             &mut ran.notes,
         )
         .map_err(input)?;
-    // How far the slides hold their points off where the other connections alone would put the
-    // part, keeping the chosen primary; when the primary is a slide, all the other connections.
-    let mut others: Vec<&End> = chosen.iter().copied().filter(|e| e.kind != Kind::Slide).collect();
-    if others.is_empty() {
-        others = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
-    }
-    let alone = saved
-        .fit_rigid(&others, policy.mode == Response::Translate, resolve)
-        .map_err(input)?;
-    // Only the slides the fit used hold anything; the others' misses are reported above.
-    saved
-        .report_cancellations(
-            &chosen,
-            (
-                |end: &End, k: usize| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
-                |end: &End, k: usize| end.pairs[k].0 + alone.delta(end.pairs[k].0),
-            ),
-            resolve,
-            &mut ran.notes,
-        )
-        .map_err(input)?;
     ran.notes["rigid_fit"] = json!({"stop": rigid.stop.name(), "rounds": rigid.rounds});
     if !rigid.settled {
         push_warning(
@@ -243,6 +222,39 @@ pub fn constrain(
     }
     ran.notes["placed_miss_m"] = placed;
     Ok(())
+}
+
+/// Of a part's sliding connections, those a placement under its follow uses: all of them, or
+/// under a rigid or translating follow with a primary, only the primary.
+pub fn used_slides(part: &Mesh, slides: Vec<String>) -> Result<Vec<String>, Error> {
+    let Some(settings) = part.step(SPEC.name) else {
+        return Ok(slides);
+    };
+    let policy: Policy = typed("follow", &settings.params)?;
+    Ok(match (&policy.mode, &policy.primary) {
+        (Response::Soft, _) | (_, None) => slides,
+        (_, Some(primary)) => slides.into_iter().filter(|id| id == primary).collect(),
+    })
+}
+
+/// The tree with the part's follow fitting all its connections, when its primary is `id`, for
+/// placing the part without that connection; None when it is not the primary.
+pub fn without_primary(tree: &PartTree, path: &SemanticPath, id: &str) -> Result<Option<PartTree>, Error> {
+    let part = &tree.parts[path];
+    let Some(index) = part.recipe.iter().rposition(|s| s.op == SPEC.name) else {
+        return Ok(None);
+    };
+    let policy: Policy = typed("follow", &part.recipe[index].params)?;
+    if policy.primary.as_deref() != Some(id) {
+        return Ok(None);
+    }
+    let mut copy = tree.clone();
+    let recipe = &mut copy.parts.get_mut(path).expect("part").recipe;
+    Arc::make_mut(&mut recipe[index]).params = json!(Policy {
+        primary: None,
+        ..policy
+    });
+    Ok(Some(copy))
 }
 
 /// Measures how far the part as it finally stands, after its meets, misses each connection's

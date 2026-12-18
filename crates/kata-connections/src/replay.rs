@@ -16,7 +16,6 @@ struct Slid {
     folds: Vec<Value>,
     beyond: Vec<Value>,
     untraced: std::collections::BTreeMap<String, String>,
-    cancelled: std::collections::BTreeMap<String, Cancelled>,
 }
 
 /// How far a sliding connection holds its points, along its support's normal, from where the
@@ -419,44 +418,75 @@ impl Connections {
         Ok(())
     }
 
-    /// Reports, in `notes`, how far each sliding connection the rigid fit used holds its points,
-    /// along its support's normal, from where the part's other connections and earlier steps
-    /// alone would put them now (`without`, under the same follow), with the fit's result in
-    /// `place`; replacing what an earlier placement reported. Measured at the current state each
-    /// time, nothing is stored.
-    pub fn report_cancellations<'a>(
+    /// The active sliding connections, by ID.
+    #[must_use]
+    pub fn slide_connections(&self) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active && g.kind == Kind::Slide)
+            .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// The same connections without one of them: it no longer drives its points, which the
+    /// others and earlier steps place as if it had never been bound. Nothing else changes.
+    pub fn without(&self, id: &str) -> Result<Self, String> {
+        let mut copy = Self::load(&serde_json::to_value(self).map_err(|e| e.to_string())?)?;
+        for g in copy.groups.iter_mut().filter(|g| g.id == id) {
+            g.state = State::Detached;
+        }
+        Ok(copy)
+    }
+
+    /// How far sliding connection `id` holds its points, along its support's normal, from where
+    /// the same part without it puts them (`unslid`): its row for `slide_cancelled`, or None when
+    /// no point is held off. `actual` is the part as placed, `source` its input.
+    pub fn held<'a>(
         &self,
-        ends: &[&End],
-        (place, without): (impl Fn(&End, usize) -> glam::DVec3, impl Fn(&End, usize) -> glam::DVec3),
+        id: &str,
+        (source, actual, unslid): (&Mesh, &Mesh, &Mesh),
+        lookup: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-        notes: &mut Value,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Value>, String> {
+        let Some(group) = self.groups.iter().find(|g| g.id == id) else {
+            return Ok(None);
+        };
+        let other = actual.point_keys();
+        let place: HashMap<u64, usize> = other.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let free_keys = unslid.point_keys();
+        let free: HashMap<u64, usize> = free_keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
         let mut surfaces = Surfaces::default();
-        let mut cancelled = std::collections::BTreeMap::<String, Cancelled>::new();
-        for end in ends.iter().filter(|e| e.kind == Kind::Slide) {
-            for (k, &id) in end.ids.iter().enumerate() {
-                let Capture::Sample(sample) = &self.sites[&id].capture else {
-                    continue;
-                };
-                let start = end.pairs[k].0.as_vec3() + self.baseline(id);
-                let moved = place(end, k);
-                let Ok(landing) = surfaces.settle(resolve(&end.support)?, sample, start, moved) else {
-                    continue;
-                };
-                let gap = (without(end, k) - moved).dot(landing.normal).abs();
-                if gap > CANCELLED_M {
-                    cancelled
-                        .entry(end.name.clone())
-                        .or_insert_with(|| Cancelled {
-                            support: end.support.clone(),
-                            ..Cancelled::default()
-                        })
-                        .hold(id, landing.normal, gap);
-                }
+        let mut row = Cancelled {
+            support: group.support.clone(),
+            ..Cancelled::default()
+        };
+        for &point in &group.point_ids {
+            let (Some(&a), Some(&b), Some(&r)) = (
+                place.get(&point),
+                free.get(&point),
+                lookup.get(&point).and_then(|r| r.first()),
+            ) else {
+                continue;
+            };
+            let Capture::Sample(sample) = &self.sites[&point].capture else {
+                continue;
+            };
+            let start = Vec3::from(source.positions[r]) + self.baseline(point);
+            let at = Vec3::from(actual.positions[a]).as_dvec3();
+            let Ok(landing) = surfaces.settle(resolve(&group.support)?, sample, start, at) else {
+                continue;
+            };
+            let gap = (Vec3::from(unslid.positions[b]).as_dvec3() - at)
+                .dot(landing.normal)
+                .abs();
+            if gap > CANCELLED_M {
+                row.hold(point, landing.normal, gap);
             }
         }
-        report_cancelled(notes, cancelled);
-        Ok(())
+        Ok((row.count > 0).then(|| {
+            json!({"connection": id, "support": row.support, "count": row.count, "point_ids": row.point_ids,
+                "normals": row.normals, "max_m": row.max_m})
+        }))
     }
 
     // Each sliding point lands from where the rest of its part places it, then pins there:
@@ -473,7 +503,7 @@ impl Connections {
         }
         let free = motion.clone().finish(mesh, json!({}), Contour::default())?.0;
         let mut surfaces = Surfaces::default();
-        for (id, sample, (group, name), share) in slides {
+        for (id, sample, (_, name), share) in slides {
             let row = lookup[&id][0];
             let start = Vec3::from(base.positions[row]);
             let here = Vec3::from(free.positions[row]);
@@ -487,19 +517,6 @@ impl Connections {
                 }
             };
             report.add(id, &landing);
-            let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
-            // How far it is held off where the other connections and earlier steps alone put it.
-            let gap = (here.as_dvec3() - target).dot(landing.normal).abs();
-            if gap > CANCELLED_M {
-                report
-                    .cancelled
-                    .entry(group.to_owned())
-                    .or_insert_with(|| Cancelled {
-                        support: name.to_owned(),
-                        ..Cancelled::default()
-                    })
-                    .hold(id, landing.normal, gap);
-            }
             let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
             motion.add_fixed(id, target.as_vec3() - start)?;
         }
@@ -694,20 +711,6 @@ fn with_morph(mesh: &Mesh, name: &str) -> Mesh {
     morphed
 }
 
-// A sliding connection keeps its points' distance to its support, so it may hold them off where
-// the part's other drivers would put them along the support's normal; say how far, now.
-fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<String, Cancelled>) {
-    let rows: Vec<Value> = cancelled
-        .into_iter()
-        .map(|(id, c)| {
-            json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids,
-                "normals": c.normals, "max_m": c.max_m})
-        })
-        .collect();
-    notes["slide_cancelled"] = json!(rows);
-    rewrite_cancelled(notes);
-}
-
 /// Writes the warnings for the rows in `slide_cancelled` again, replacing the ones there.
 ///
 /// Drops the rows and warnings when no point is held off. A row's `earlier_drivers`, when a
@@ -768,9 +771,7 @@ fn report_slides(notes: &mut Value, slid: Slid) {
         folds,
         beyond,
         untraced,
-        cancelled,
     } = slid;
-    report_cancelled(notes, cancelled);
     if let Some(map) = notes.as_object_mut() {
         for key in SLIDE_KEYS {
             map.remove(key);

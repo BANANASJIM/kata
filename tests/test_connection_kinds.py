@@ -1,5 +1,6 @@
 import itertools
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -556,3 +557,115 @@ def test_what_a_slide_holds_off_does_not_depend_on_earlier_edits(
         return raise_part(c, "pin", -0.01).value
 
     check_held(raise_part(make(slide=True), "pin", 0.001), raise_part(make(slide=False), "pin", 0.001), [0])
+
+
+def all_rows(edit: kata.Edit) -> dict[str, dict[str, Any]]:
+    notes = edit.receipt["replay"]["notes"]
+    return {r["connection"]: r for v in notes.values() if isinstance(v, dict) for r in v.get("slide_cancelled", [])}
+
+
+def check_row(edit: kata.Edit, without: kata.Edit, tag: str, rows: list[int]) -> None:
+    gap = np.abs(edit.part("end").positions[rows, 2] - without.part("end").positions[rows, 2]).max()
+    row = all_rows(edit).get(tag)
+    if gap < 1e-6:
+        assert row is None
+    else:
+        assert row is not None
+        np.testing.assert_allclose(row["max_m"], gap, atol=1e-6)
+
+
+def follow_with(c: kata.Character, policy: str, primary: str | None) -> kata.Character:
+    return kata.set_follow(c, ["end"], policy, **({"primary": primary} if primary else {})).value
+
+
+@pytest.mark.parametrize(
+    ("policy", "primary"), [("soft", None), ("translate", None), ("translate", "A"), ("rigid", None), ("rigid", "B")]
+)
+@pytest.mark.parametrize("shift", [(0.01, 0, 0), (0.01, 0.01, 0), (0.01, -0.01, 0)])
+@pytest.mark.parametrize("stick", [False, True])
+def test_each_of_several_slides_is_compared_without_only_itself(
+    policy: str, primary: str | None, shift: tuple[float, float, float], *, stick: bool
+) -> None:
+    def make(skip: str | None) -> kata.Edit:
+        c = plates("pin", "fixed")
+        if stick:
+            c = link(c, "goal", 2, "fixed")
+        for tag, row, support in [("A", 0, "base"), ("B", 1, "pin")]:
+            if tag != skip:
+                c = link(c, tag, row, support, "slide")
+        c = follow_with(c, policy, primary if primary != skip else None)
+        moves = {n: [[0, 0, z]] * 4 for n, z in zip(["base", "pin", "fixed"], shift, strict=True) if z}
+        return kata.deform(c, displacements=moves)
+
+    actual = make(None)
+    for tag, row in [("A", 0), ("B", 1)]:
+        if policy != "soft" and primary not in {None, tag}:
+            assert tag not in all_rows(actual)
+            continue
+        check_row(actual, make(tag), tag, [row])
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+@pytest.mark.parametrize("change", ["detach", "paused"])
+def test_a_slide_beside_an_unavailable_primary_holds_nothing_off(policy: str, change: str) -> None:
+    def make(*, slide: bool) -> kata.Edit:
+        c = link(plates("pin", "stand"), "spare", 2, "stand")
+        if slide:
+            c = link(c, "A", 0, "base", "slide")
+        c = kata.set_follow(link(c, "goal", 1, "pin"), ["end"], policy, primary="goal").value
+        c = kata.edit_connection(c, "end", {"id": "goal", change: True}).value
+        return kata.deform(c, field(["base"], move=[0, 0, 0.01]))
+
+    check_row(make(slide=True), make(slide=False), "A", [0])
+
+
+@pytest.mark.parametrize(
+    ("policy", "primary"), [("soft", None), ("translate", None), ("translate", "A"), ("rigid", None)]
+)
+@pytest.mark.parametrize("order", ["cover", "link"])
+@pytest.mark.parametrize("lifts", [(0.01, 0.01), (0.01, 0), (0, 0.01)])
+@pytest.mark.parametrize("every", [False, True])
+def test_a_slide_over_a_cover_is_compared_with_the_cover_taking_its_points_back(
+    policy: str, primary: str | None, order: str, lifts: tuple[float, float], *, every: bool
+) -> None:
+    cover_z, slide_z = lifts
+
+    def make(*, slide: bool) -> kata.Edit:
+        c = plates("pin")
+
+        def cover(c: kata.Character) -> kata.Character:
+            return kata.body_cover(c, "end", {"supports": ["pin"], "reach_m": 0.03}).value
+
+        if order == "cover":
+            c = cover(c)
+        if slide:
+            ids = c.part("end").point_ids.tolist()
+            change = {"id": "A", "point_ids": ids if every else ids[:1], "support": "base", "kind": "slide"}
+            c = kata.edit_connection(c, "end", change).value
+        if order == "link":
+            c = cover(c)
+        if policy != "soft":
+            c = follow_with(c, policy, primary if slide else None)
+        moves = {n: [[0, 0, z]] * 4 for n, z in [("base", slide_z), ("pin", cover_z)] if z}
+        return kata.deform(c, displacements=moves)
+
+    check_row(make(slide=True), make(slide=False), "A", [0, 1, 2] if every else [0])
+
+
+@pytest.mark.parametrize(("policy", "primary"), [("soft", None), ("rigid", None), ("rigid", "A"), ("translate", None)])
+@pytest.mark.parametrize("meet", [False, True])
+def test_a_slide_is_compared_after_the_meets_of_its_step(policy: str, primary: str | None, *, meet: bool) -> None:
+    def make(*, slide: bool) -> kata.Edit:
+        quad = kata.Part(np.array([[20, -3, 3], [19, -3, 3], [20, 3, 3], [19, 3, 3]]) * 0.001, [[0, 2, 1], [2, 3, 1]])
+        c = plates("pin").with_part("end", quad)
+        ids = c.part("end").point_ids.tolist()
+        c = kata.edit_connection(c, "end", {"id": "stick", "point_ids": ids[2:], "support": "pin"}).value
+        if slide:
+            change = {"id": "A", "point_ids": ids[:2], "support": "base", "kind": "slide"}
+            c = kata.edit_connection(c, "end", change).value
+        if meet:
+            c = kata.edit_connection(c, "end", {"id": "fold", "meet": {"a": ids[:2], "b": ids[2:]}}).value
+        c = follow_with(c, policy, primary if slide else None)
+        return kata.deform(c, field(["base"], move=[0, 0, 0.01]))
+
+    check_row(make(slide=True), make(slide=False), "A", [0, 1])

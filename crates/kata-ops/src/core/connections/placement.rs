@@ -1,6 +1,7 @@
 //! Attachments and coverage are two proposals for the same placement. Both
 //! solvers must start at the same input, including on a partial selection.
 use super::{COVER, cover, follow, is_link};
+use crate::recipe::edit;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::{Error, input};
 use kata_model::{PartTree, SemanticPath, Step};
@@ -63,8 +64,83 @@ pub fn run_link(
     report: &mut Replayed,
 ) -> Result<Ran, Error> {
     let mut ran = place_link(tree, path, step, rule, context, report)?;
-    super::drivers::name_earlier_steps(&tree.parts[path], path, &mut ran.notes, report);
+    held(tree, path, (step, rule), context, report, &mut ran)?;
     Ok(ran)
+}
+
+/// Writes `slide_cancelled` for the part's explicit link: for each sliding connection the
+/// placement uses, how far it holds its points, along the support normal, from where the same
+/// part without it is placed now (the same steps, other connections, cover and meets; a fit
+/// without a primary when it was the primary). Measured by placing that part, nothing stored.
+fn held(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (step, rule): (&Step, &Replay),
+    context: &[Arc<Step>],
+    report: &mut Replayed,
+    ran: &mut Ran,
+) -> Result<(), Error> {
+    let mesh = &tree.parts[path];
+    let i = mesh.recipe.len();
+    if mesh.recipe.iter().any(|s| is_link(s) && !replay::passes(s)) {
+        return Ok(());
+    }
+    // The explicit link is this step, or, when this step is the cover, the link after it.
+    let (at, link) = if step.op == COVER {
+        let Some((j, peer)) = context
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .find(|(_, s)| is_link(s) && s.op != COVER)
+        else {
+            return Ok(());
+        };
+        (j, peer.as_ref())
+    } else {
+        (i, step)
+    };
+    let Some(adapter) = replay::available(link).and_then(|r| r.connections) else {
+        return Ok(());
+    };
+    let saved = (adapter.load)(&link.stash).map_err(input)?;
+    let slides = follow::used_slides(mesh, saved.slide_connections())?;
+    let lookup = edit::rows_by_id(mesh);
+    let resolve = |s: &str| super::support(tree, path, s);
+    let mut rows = Vec::new();
+    for id in slides {
+        let mut twin = link.clone();
+        super::store(&mut twin, &saved.without(&id).map_err(input)?);
+        let twin = Arc::new(twin);
+        let mut steps = context.to_vec();
+        steps[at] = twin.clone();
+        let refit = follow::without_primary(tree, path, &id)?;
+        let view = refit.as_ref().unwrap_or(tree);
+        let mut scratch = report.clone();
+        let this = if step.op == COVER { step } else { twin.as_ref() };
+        let unslid = place_link(view, path, this, rule, &steps, &mut scratch)?;
+        if let Some(row) = saved
+            .held(&id, (mesh, &ran.mesh, &unslid.mesh), &lookup, resolve)
+            .map_err(input)?
+        {
+            rows.push(row);
+        }
+    }
+    let write = |notes: &mut serde_json::Value, report: &Replayed| {
+        if !notes.is_object() {
+            *notes = json!({});
+        }
+        notes["slide_cancelled"] = json!(rows);
+        super::drivers::name_earlier_steps(mesh, path, notes, report);
+    };
+    if step.op == COVER {
+        let name = format!("{path}:{}", link.name(at));
+        let mut notes = report.notes.remove(&name).unwrap_or_else(|| json!({}));
+        write(&mut notes, report);
+        report.notes.insert(name, notes);
+    } else {
+        write(&mut ran.notes, report);
+    }
+    Ok(())
 }
 
 fn place_link(
