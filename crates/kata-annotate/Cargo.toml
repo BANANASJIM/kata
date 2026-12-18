@@ -1,6 +1,6 @@
 [package]
 name = "kata-annotate"
-description = "Kata L2: describe a loaded character in the Kata standard: joints, parts, regions, landmarks, expressions and rest pose"
+description = "Kata L3: describe a loaded character in the Kata standard: joints, parts, regions, landmarks, expressions and rest pose"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

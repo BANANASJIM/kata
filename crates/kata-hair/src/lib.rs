@@ -1,3 +1,4 @@
+//! Hair ribbons from guides and rail sheets, with shared skinning chains.
 pub mod sheet;
 
 use std::collections::BTreeMap;

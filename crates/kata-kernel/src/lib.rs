@@ -1,3 +1,4 @@
+//! Pure algorithms shared across domains: posing, skin weight fitting, fields, curves, least squares, resampling. No domain rules.
 pub mod corrective;
 pub mod curves;
 pub mod driver;

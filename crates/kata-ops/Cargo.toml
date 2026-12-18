@@ -1,6 +1,6 @@
 [package]
 name = "kata-ops"
-description = "Kata L3: the operations every front end shares, with their specs and receipts"
+description = "Kata L4: every op's contract and handler, one directory per domain, with the shared receipt and recipe machinery"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -4,7 +4,7 @@ Run from the repository root with a local [Z-Anatomy](https://github.com/Z-Anato
 
 ```sh
 blender -b --factory-startup --disable-autoexec "$ZBLEND" --python-exit-code 1 \
-  --python tools/blender/import_anatomy.py -- out/atlas
+  --python tools/data/blender/import_anatomy.py -- out/atlas
 ```
 
 The [profile](atlas.json) selects four source collections and declares the expected trunk and limb objects by segment. The importer checks exact names and skeletal membership before writing. An incompatible scene needs its own reviewed profile. No target character or previously aligned mesh is used.

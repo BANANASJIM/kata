@@ -1,6 +1,6 @@
 [package]
 name = "kata-record"
-description = "Kata L2: records calls, models and notes as files a viewer can follow"
+description = "Kata L3: records calls, models and notes as files a viewer can follow"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

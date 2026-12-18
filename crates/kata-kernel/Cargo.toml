@@ -1,6 +1,6 @@
 [package]
 name = "kata-kernel"
-description = "Kata L1: pure algorithms shared across domains, starting with LBS and morph posing"
+description = "Kata L1: pure algorithms shared across domains: LBS and morph posing, GPU skin weight fitting, fields, curves, least squares and resampling"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,3 +1,4 @@
+//! Character data, vocabulary, the attribute standard and op contracts. No algorithms, no other Kata crate.
 mod attribute;
 mod contract;
 pub mod driver;

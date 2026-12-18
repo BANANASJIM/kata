@@ -7,7 +7,7 @@ from pathlib import Path
 import kata
 from kata._contract import Schema, annotation, ops
 
-STUB = Path(__file__).parent.parent / "python" / "kata" / "_kata.pyi"
+STUB = Path(__file__).parents[2] / "python" / "kata" / "_kata.pyi"
 MARK = "# Generated from kata.spec() by `pixi run stubs`; edit the contract, not below.\n"
 
 

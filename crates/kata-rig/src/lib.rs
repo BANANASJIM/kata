@@ -1,3 +1,4 @@
+//! Skeleton edits that keep every part's skin in step, joint coupling and sliding clearance fits.
 pub mod coupling;
 mod glide;
 use std::collections::{BTreeMap, BTreeSet};

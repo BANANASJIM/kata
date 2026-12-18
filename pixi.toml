@@ -34,7 +34,7 @@ fmt-check = "ruff format --check ."
 lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"] }
-stubs = { cmd = "python tools/stubs.py", depends-on = ["develop"] }
+stubs = { cmd = "python tools/dev/stubs.py", depends-on = ["develop"] }
 test = { cmd = "pytest -q", depends-on = ["develop", "vrm-validator"] }
 lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn" } }
 lint-spelling = "typos"
@@ -44,7 +44,7 @@ lint-json = """git ls-files -z '*.json' ':!board/kata_board/web/vendor' | xargs 
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 check-static = { depends-on = ["fmt-rs", "clippy", "fmt-check", "lint", "types", "stubtest", "lint-extra"] }
 check = { depends-on = ["check-static", "test-rs", "test", "style"] }
-style = "python tools/style/report.py"
+style = "python tools/dev/style/report.py"
 wheel = "maturin build --release --locked --out dist"
 
 [target.linux-64.dependencies]

@@ -1,6 +1,6 @@
 [package]
 name = "kata-hair"
-description = "Kata L2: guide-driven ribbons and shared skinning chains"
+description = "Kata L3: hair ribbons from guides and rail sheets, with shared skinning chains"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

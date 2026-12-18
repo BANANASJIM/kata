@@ -1,3 +1,4 @@
+//! Python bindings. The Python side generates one function per op contract; no domain rules here.
 mod receipt;
 mod record;
 use receipt::Receipt;

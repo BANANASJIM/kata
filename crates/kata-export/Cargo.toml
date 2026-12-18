@@ -1,6 +1,6 @@
 [package]
 name = "kata-export"
-description = "Kata L2: lossy export of a character to a target format, with a loss manifest"
+description = "Kata L3: lossy export of a character to a target format, with a loss manifest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

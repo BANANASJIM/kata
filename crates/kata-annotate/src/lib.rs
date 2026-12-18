@@ -1,3 +1,4 @@
+//! Describe a loaded character in the Kata standard: joints, parts, regions, landmarks, expressions and rest pose.
 mod expressions;
 mod joints;
 mod landmarks;

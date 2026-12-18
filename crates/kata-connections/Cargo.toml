@@ -1,6 +1,6 @@
 [package]
 name = "kata-connections"
-description = "Kata: editable connections between mesh patches and support surfaces"
+description = "Kata L2: editable connections between mesh patches and support surfaces, shared by the domain crates"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
