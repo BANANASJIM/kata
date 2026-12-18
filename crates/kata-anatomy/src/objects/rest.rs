@@ -67,11 +67,11 @@ fn points(rows: &[f32]) -> Vec<DVec3> {
         .collect()
 }
 
-// Rotation of each material point's ring of edges from the rest shape to the pose. Rows split at a
-// seam share one rotation, so the two sides of the seam move alike.
+// Rotation of each material point's ring of edges from the rest shape to the pose. Rows that are copies
+// of one material point, as at a seam, turn alike; separate pieces that touch keep their own turns.
 fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
     let posed: Vec<_> = mesh.positions.iter().map(|p| Vec3::from(*p).as_dvec3()).collect();
-    let twins = seam_copies(mesh, rest);
+    let twins = material_points(mesh, rest);
     let mut sums = vec![DMat3::ZERO; posed.len()];
     for face in mesh.indices.iter() {
         for k in 0..3 {
@@ -95,39 +95,51 @@ fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
         .collect()
 }
 
-// One representative row per material point. Seam copies agree in both coordinate sets and in any
-// stable ID, and lie on an edge that is also split there. Points that only touch at a corner stay apart.
-fn seam_copies(mesh: &Mesh, rest: &[DVec3]) -> Vec<u32> {
+// One representative row per material point. Stable point IDs name the points when the part has them.
+// Without them, rows welded at one position in both coordinate sets are one point only within a single
+// fan of faces joined across edges that exactly two faces share. Points of separate pieces touching at a
+// point, along an edge or over a face sit in different fans and stay apart.
+fn material_points(mesh: &Mesh, rest: &[DVec3]) -> Vec<u32> {
     let rows = u32::try_from(rest.len()).expect("rows fit u32");
+    if let Some(ids) = &mesh.point_ids {
+        let mut first = HashMap::new();
+        return (0..rows)
+            .zip(ids.iter())
+            .map(|(row, &id)| *first.entry(id).or_insert(row))
+            .collect();
+    }
     let mut first = HashMap::new();
     let welded: Vec<u32> = (0..rows)
         .map(|row| {
             let r = row as usize;
-            let id = mesh.point_ids.as_ref().map(|ids| ids[r]);
             let key = (
                 mesh.positions[r].map(f32::to_bits),
                 rest[r].to_array().map(f64::to_bits),
-                id,
             );
             *first.entry(key).or_insert(row)
         })
         .collect();
-    let mut edges = HashMap::<[u32; 2], [u32; 2]>::new();
-    let mut copies: Vec<u32> = (0..rows).collect();
+    let mut faces = HashMap::<[u32; 2], usize>::new();
+    let mut corners = HashMap::<[u32; 2], Vec<u32>>::new();
     for face in mesh.indices.iter() {
         for k in 0..3 {
-            let (mut a, mut b) = (face[k], face[(k + 1) % 3]);
-            if welded[a as usize] > welded[b as usize] {
-                (a, b) = (b, a);
-            }
-            let seen = *edges.entry([welded[a as usize], welded[b as usize]]).or_insert([a, b]);
-            for (x, y) in [(seen[0], a), (seen[1], b)] {
-                let (x, y) = (root(&mut copies, x), root(&mut copies, y));
-                copies[x as usize] = y;
+            let (a, b) = (welded[face[k] as usize], welded[face[(k + 1) % 3] as usize]);
+            *faces.entry([a.min(b), a.max(b)]).or_default() += 1;
+            for (at, row, other) in [(a, face[k], b), (b, face[(k + 1) % 3], a)] {
+                corners.entry([at, other]).or_default().push(row);
             }
         }
     }
-    (0..rows).map(|row| root(&mut copies, row)).collect()
+    let mut points: Vec<u32> = (0..rows).collect();
+    for ([at, other], rows) in &corners {
+        if faces[&[(*at).min(*other), (*at).max(*other)]] == 2 {
+            for pair in rows.windows(2) {
+                let (x, y) = (root(&mut points, pair[0]), root(&mut points, pair[1]));
+                points[x as usize] = y;
+            }
+        }
+    }
+    (0..rows).map(|row| root(&mut points, row)).collect()
 }
 
 /// Size of the shape a solve starts from: the rest shape of a soft part, else its positions.
@@ -318,19 +330,22 @@ mod tests {
 
     #[test]
     fn rows_split_at_a_seam_turn_alike() {
-        let mut split = tetra();
-        let mut positions = split.positions.to_vec();
-        positions.push(positions[3]);
-        split.positions = positions.into();
-        split.indices = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 4]].into();
-        let mut rest = rest_rows(&tetra()).expect("rest").to_vec();
-        rest.extend_from_slice(&[0., 0., 1.]);
-        split.attributes.insert(REST.into(), Attribute::floats(3, rest));
-        let posed = moved(&split, |p| Vec3::new(0.3f32.mul_add(p.z, p.x), p.y, p.z));
-        let mut edited = moved(&posed, |p| p + Vec3::X * 0.02);
-        assert!(reshape_rest(&posed, &mut edited));
-        let rows = rest_rows(&edited).expect("rest");
-        assert_eq!(rows[9..12], rows[12..15]);
+        for ids in [true, false] {
+            let mut split = tetra();
+            let mut positions = split.positions.to_vec();
+            positions.push(positions[3]);
+            split.positions = positions.into();
+            split.indices = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 4]].into();
+            let mut rest = rest_rows(&tetra()).expect("rest").to_vec();
+            rest.extend_from_slice(&[0., 0., 1.]);
+            split.attributes.insert(REST.into(), Attribute::floats(3, rest));
+            split.point_ids = ids.then(|| [1, 2, 3, 4, 4].into());
+            let posed = moved(&split, |p| Vec3::new(0.3f32.mul_add(p.z, p.x), p.y, p.z));
+            let mut edited = moved(&posed, |p| p + Vec3::X * 0.02);
+            assert!(reshape_rest(&posed, &mut edited));
+            let rows = rest_rows(&edited).expect("rest");
+            assert_eq!(rows[9..12], rows[12..15], "ids={ids}");
+        }
     }
 
     fn pair(gap: f32, inner_outward: bool) -> Mesh {
@@ -367,40 +382,85 @@ mod tests {
         }
     }
 
-    #[test]
-    fn distinct_points_that_touch_in_the_pose_turn_apart() {
-        let quarter = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let rest = pair(1., true);
-        let posed = moved(&rest, |p| if p.x < -0.5 { quarter * (p + Vec3::X) } else { p });
-        let mut edited = moved(&posed, |p| p + Vec3::Y * 0.1);
-        assert!(reshape_rest(&posed, &mut edited));
-        let rows = rest_rows(&edited).expect("rest").as_chunks::<3>().0.to_vec();
-        for (row, (now, was)) in rows
+    // Two pieces of one part touching at a point, an edge or a face in both shapes, the second moved
+    // in the pose by a turn or shear that keeps the contact in place.
+    fn touching(contact: &str, ids: bool) -> Mesh {
+        type Map = fn(Vec3) -> Vec3;
+        let (place, pose): (Map, Map) = match contact {
+            "point" => (|p| p * -0.5, |p| glam::Quat::from_rotation_z(1.) * p),
+            "edge" => (
+                |p| glam::Quat::from_rotation_x(std::f32::consts::PI) * p,
+                |p| glam::Quat::from_rotation_x(1.) * p,
+            ),
+            _ => (
+                |p| p * Vec3::new(1., 1., -1.),
+                |p| Vec3::new(0.5f32.mul_add(p.z, p.x), p.y, p.z),
+            ),
+        };
+        let one = tetra();
+        let other: Vec<[f32; 3]> = one.positions.iter().map(|&p| place(p.into()).to_array()).collect();
+        let mut positions = one.positions.to_vec();
+        positions.extend(&other);
+        let indices: Vec<[u32; 3]> = one
+            .indices
             .iter()
-            .zip(rest_rows(&rest).expect("rest").as_chunks::<3>().0)
-            .enumerate()
-        {
-            let shift = Vec3::from(*now) - Vec3::from(*was);
-            let expected = if row < 4 { Vec3::Y * 0.1 } else { Vec3::X * 0.1 };
-            assert!(shift.abs_diff_eq(expected, 1e-5), "row {row}: {shift}");
+            .copied()
+            .chain(one.indices.iter().map(|f| f.map(|v| v + 4)))
+            .collect();
+        let mut rest = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            point_ids: ids.then(|| [0, 1, 2, 3, 10, 11, 12, 13].into()),
+            ..Mesh::default()
+        };
+        let rows = rest.positions.as_flattened().to_vec();
+        rest.attributes.insert(REST.into(), Attribute::floats(3, rows));
+        Mesh {
+            positions: rest
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(row, &p)| if row < 4 { p } else { pose(p.into()).to_array() })
+                .collect(),
+            ..rest
         }
     }
 
+    // Rows 0..4 and 4..8 as their own parts.
+    fn piece(mesh: &Mesh, second: bool) -> Mesh {
+        let rows = if second { 4..8 } else { 0..4 };
+        let mut part = Mesh {
+            positions: mesh.positions[rows.clone()].to_vec().into(),
+            indices: tetra().indices,
+            ..Mesh::default()
+        };
+        let rest = &rest_rows(mesh).expect("rest")[3 * rows.start..3 * rows.end];
+        part.attributes.insert(REST.into(), Attribute::floats(3, rest.to_vec()));
+        part
+    }
+
     #[test]
-    fn corners_that_touch_in_both_shapes_turn_apart() {
-        let turn = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_3);
-        let rest = pair(0., true);
-        let posed = moved(&rest, |p| if p.min_element() < 0. { turn * p } else { p });
-        let mut edited = moved(&posed, |p| p + Vec3::Y * 0.1);
-        assert!(reshape_rest(&posed, &mut edited));
-        let now = rest_rows(&edited).expect("rest").as_chunks::<3>().0.to_vec();
-        let was = rest_rows(&rest).expect("rest").as_chunks::<3>().0.to_vec();
-        let shift = |row: usize| Vec3::from(now[row]) - Vec3::from(was[row]);
-        assert!(shift(0).abs_diff_eq(Vec3::Y * 0.1, 1e-5), "{}", shift(0));
-        assert!(
-            shift(4).abs_diff_eq(turn.inverse() * Vec3::Y * 0.1, 1e-5),
-            "{}",
-            shift(4)
-        );
+    fn touching_pieces_turn_as_if_apart() {
+        for contact in ["point", "edge", "face"] {
+            for ids in [false, true] {
+                let posed = touching(contact, ids);
+                let edit = |m: &Mesh| moved(m, |p| p + Vec3::Y * 0.1);
+                let mut whole = edit(&posed);
+                assert!(reshape_rest(&posed, &mut whole));
+                for second in [false, true] {
+                    let alone = piece(&posed, second);
+                    let mut apart = edit(&alone);
+                    reshape_rest(&alone, &mut apart);
+                    let got = piece(&whole, second);
+                    for (a, b) in rest_rows(&got)
+                        .expect("rest")
+                        .iter()
+                        .zip(rest_rows(&apart).expect("rest"))
+                    {
+                        assert!((a - b).abs() < 1e-6, "{contact} ids={ids} second={second}: {a} vs {b}");
+                    }
+                }
+            }
+        }
     }
 }
