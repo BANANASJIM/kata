@@ -51,6 +51,7 @@ pub const ATTACH: OpSpec = op(
 
 pub const ATTACH_REPLAY: Replay = Replay {
     connections: Some(super::ADAPTER),
+    takes: Some(&["settings"]),
     ..Replay::new(ATTACH.name, rebuild).binds(bind).reads(|step| {
         if step.stash.is_object() {
             return connections::reads(step);

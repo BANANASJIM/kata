@@ -117,6 +117,7 @@ const ADAPTER: connections::Adapter = connections::Adapter {
 
 pub const REPLAY: Replay = Replay {
     connections: Some(ADAPTER),
+    takes: Some(&["shape"]),
     ..Replay::new(SPEC.name, rebuild).binds(bind).reads(|step| {
         if step.stash.is_object() {
             return connections::reads(step);

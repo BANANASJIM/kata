@@ -189,7 +189,13 @@ impl Capture {
 
 impl Connections {
     pub fn load(stash: &Value) -> Result<Self, String> {
-        Self::deserialize(stash).map_err(|e| e.to_string())
+        let state = Self::deserialize(stash).map_err(|e| e.to_string())?;
+        for group in &state.groups {
+            if group.state != State::Detached && group.point_ids.iter().any(|id| !state.sites.contains_key(id)) {
+                return Err(format!("missing capture for connection {}", group.id));
+            }
+        }
+        Ok(state)
     }
 
     #[must_use]
@@ -215,12 +221,23 @@ impl Connections {
             ..Self::default()
         };
         for (id, patch, pins) in groups {
+            if pins.iter().map(|p| p.id).ne(patch.point_ids.iter().copied()) {
+                return Err("inconsistent point IDs in captured patch".into());
+            }
             state.add(id, patch, pins.into_iter().map(Capture::Pin))?;
         }
         Ok(state)
     }
 
-    fn add(&mut self, id: String, patch: Patch, captures: impl Iterator<Item = Capture>) -> Result<(), String> {
+    fn add(
+        &mut self,
+        id: String,
+        patch: Patch,
+        captures: impl ExactSizeIterator<Item = Capture>,
+    ) -> Result<(), String> {
+        if patch.point_ids.is_empty() || captures.len() != patch.point_ids.len() {
+            return Err("incomplete connection binding".into());
+        }
         for (&key, capture) in patch.point_ids.iter().zip(captures) {
             if self.sites.insert(key, Site::new(capture)).is_some() {
                 return Err(format!("repeated point ID {key}"));

@@ -37,7 +37,7 @@ pub fn selected_rows(used: &[bool], lookup: &Rows, point_ids: &[u64]) -> Result<
 }
 
 pub fn bind_patches(patches: &[Patch], mesh: &Mesh, supports: &[&Mesh], lookup: &Rows) -> Result<Vec<Link>, String> {
-    if patches.is_empty() {
+    if patches.is_empty() || patches.len() != supports.len() {
         return Err("supply one or more attachment patches".into());
     }
     let used = referenced(mesh);
@@ -70,10 +70,16 @@ pub fn follow_patches(
     lookup: &Rows,
     fixed: &[u64],
 ) -> Result<(Mesh, Value), String> {
+    if links.len() != supports.len() || links.is_empty() {
+        return Err("provide a support for each captured patch".into());
+    }
     let mut motion = Motion::new(mesh, lookup, fixed)?;
     let mut patches = Vec::new();
     for (link, support) in links.iter().zip(supports) {
         let patch = &link.patch;
+        if link.samples.len() != patch.point_ids.len() {
+            return Err("incomplete patch binding".into());
+        }
         motion
             .add(link, support)
             .map_err(|e| format!("{}: {e}", patch.support))?;

@@ -128,7 +128,7 @@ def test_defaults_and_recipe_diagnostics() -> None:
     with pytest.raises(kata.KataError, match="width_scale"):
         kata.muscle_shape(scene(), "muscle", {**shape(), "widht_scale": 1.1})
     step = kata.recipe(ch, "muscle")["steps"][-1]["step"]
-    with pytest.raises(kata.KataError, match="under shape"):
+    with pytest.raises(kata.KataError, match="give changes under shape$"):
         kata.revise(ch, "muscle", step, {"width_scale": 1.1})
 
 
