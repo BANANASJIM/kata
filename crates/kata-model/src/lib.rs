@@ -31,7 +31,7 @@ pub use material::{
 };
 pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SHOWN, SemanticPath, closest, glob, within};
-pub use recipe::{Freeze, Read, Recipe, Source, Step, StepFile};
+pub use recipe::{Freeze, Read, Recipe, Step, StepFile};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
 pub use stats::{interpolated_percentile, nearest_rank_quantile};
 pub use toon::{
@@ -264,9 +264,6 @@ pub struct KataExtras {
     pub layer: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth_grazing: Option<bool>,
-    /// The recipe of files saved before the step list. Read only.
-    #[serde(default, skip_serializing)]
-    pub source: Option<Source>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Vec<StepFile>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

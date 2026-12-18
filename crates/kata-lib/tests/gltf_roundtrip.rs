@@ -479,25 +479,21 @@ fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
 }
 
 #[test]
-fn recipes_save_as_a_step_list_and_nested_sources_of_old_files_read_as_steps() {
+fn recipes_save_as_a_step_list() {
     let mut tree = skinned_character();
     let face = path("head.face");
     tree.parts.get_mut(&face).expect("face").recipe = vec![
         Step::new("agent", json!({})).into(),
         Step::new("sculpt", json!({"layers": []})).into(),
     ];
-    let mut built = gltf::build(&tree).expect("build");
+    let built = gltf::build(&tree).expect("build");
     let node = built.root["nodes"]
-        .as_array_mut()
+        .as_array()
         .expect("nodes")
-        .iter_mut()
+        .iter()
         .find(|node| node["extras"]["kata"]["path"] == "head.face")
         .expect("face node");
-    let kata = &mut node["extras"]["kata"];
-    assert!(kata.get("source").is_none());
-    assert_eq!(kata["recipe"].as_array().map(Vec::len), Some(2));
-    kata.as_object_mut().expect("extras").remove("recipe");
-    kata["source"] = json!({"op": "sculpt", "params": {"layers": [], "on": {"op": "agent", "params": {}}}});
+    assert_eq!(node["extras"]["kata"]["recipe"].as_array().map(Vec::len), Some(2));
     let (back, _) = gltf::read(&built.to_glb().expect("GLB"), None).expect("read");
     assert_eq!(back.parts[&face].recipe, tree.parts[&face].recipe);
 }

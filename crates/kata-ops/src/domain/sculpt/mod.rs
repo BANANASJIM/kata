@@ -95,19 +95,6 @@ fn input_for_layer(
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
-    if let Some(old) = mesh.recipe.iter().find(|s| {
-        s.op == crate::recipe::SCULPT
-            && !crate::recipe::sculpt::current(s)
-            && s.params["layers"]
-                .as_array()
-                .is_some_and(|ls| ls.iter().any(|l| l["name"] == name))
-    }) {
-        return Err(input(format!(
-            "{path}: layer {name} belongs to a sculpt stack recorded by version {} and kept as output. \
-             It cannot be revised. Add a layer under another name",
-            old.version
-        )));
-    }
     let mut replayed = Replayed::default();
     let (earlier, stages) = input_for_layer(tree, mesh, name, &mut replayed)?;
     let new_stack = !bound(mesh)

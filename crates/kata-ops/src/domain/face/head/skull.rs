@@ -21,11 +21,8 @@ pub(super) struct Skull {
     pub lid: Vec<String>,
 }
 
-pub(super) fn specification(version: Option<&str>) -> Result<Value, Error> {
+pub(super) fn specification() -> Result<Value, Error> {
     let mut spec = bundled::<Value>("head", super::design::DATA)?;
-    if version == spec["version"].as_str() {
-        return Ok(spec);
-    }
     let mut body = bundled::<Value>("skull", DATA)?;
     spec["form"]
         .as_object_mut()

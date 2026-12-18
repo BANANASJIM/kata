@@ -108,10 +108,8 @@ impl Net {
         }
         net.cap(layout, &top);
         net.fair_cap(layout);
-        if let Some(skull) = &head.skull {
-            for uv in &mut net.uv {
-                skull.temple(c, uv);
-            }
+        for uv in &mut net.uv {
+            head.skull.temple(c, uv);
         }
         if let Some(window) = mount {
             net.mount(&grid, &u, &layout.v, window);
@@ -169,10 +167,8 @@ impl Net {
         let curve = &head.curves[key];
         let rim = |phase| {
             let mut p = outline(c, key, curve, phase);
-            if key == "eye"
-                && let Some(skull) = &head.skull
-            {
-                p += skull.lid_shift(c, phase);
+            if key == "eye" {
+                p += head.skull.lid_shift(c, phase);
             }
             p
         };

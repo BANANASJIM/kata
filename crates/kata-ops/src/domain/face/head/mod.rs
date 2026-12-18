@@ -58,12 +58,12 @@ pub(super) const SHAPE: OpSpec = op(
 ]);
 
 pub(super) fn spec() -> Result<Out, Error> {
-    let mut spec = skull::specification(None)?;
+    let mut spec = skull::specification()?;
     let head: Head = serde_json::from_value(spec.clone()).expect("bundled head");
     spec["ears"] = pinna::specification()?;
     spec["controls"] = json!(head.defaults());
     for (name, shape) in &head.volumes {
-        spec["relief"][name] = json!({"point":shape,"mirror":head.skull.is_some()});
+        spec["relief"][name] = json!({"point":shape,"mirror":true});
     }
     Ok(Out::json(&spec))
 }
@@ -79,11 +79,8 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
         .json_opt("design")?
         .filter(|d: &Design| d.version.is_some())
         .ok_or_else(|| input(NEEDS_DESIGN).suggest("kata.data('head_presets')['heads/start']['design']"))?;
-    let head: Head = serde_json::from_value(skull::specification(design.version.as_deref())?).expect("bundled head");
+    let head: Head = serde_json::from_value(skull::specification()?).expect("bundled head");
     let mut ears = design.ears.take();
-    if ears.is_some() && head.skull.is_none() {
-        return Err(input("ears require a whole-head design"));
-    }
     let profile = ears.as_mut().map(pinna::Ears::resolve).transpose()?;
     let pinnae = profile.as_ref().zip(ears.as_ref());
     let (controls, overlap) = head.resolve(design)?;
@@ -137,7 +134,7 @@ pub(super) fn parameters(
     regions: &[&str],
 ) -> Result<Vec<recipe::replay::Parameter>, Error> {
     let design = &step.params["design"];
-    let head: Head = crate::typed("head", &skull::specification(design["version"].as_str())?)?;
+    let head: Head = crate::typed("head", &skull::specification()?)?;
     let mut params = Vec::new();
     for &region in regions {
         let name = region.split('.').next().expect("region");

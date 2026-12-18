@@ -16,7 +16,7 @@ pub(super) type Controls = BTreeMap<String, f64>;
 #[derive(Deserialize)]
 pub(super) struct Head {
     pub version: String,
-    pub skull: Option<super::skull::Skull>,
+    pub skull: super::skull::Skull,
     pub form: Controls,
     pub volumes: BTreeMap<String, [f64; 4]>,
     pub layout: Layout,
@@ -104,10 +104,8 @@ impl Curve {
 impl Head {
     pub fn defaults(&self) -> Controls {
         let mut values = self.form.clone();
-        if let Some(skull) = &self.skull {
-            values.extend(skull.lid_controls());
-            values.extend(skull.shifts.keys().map(|key| (key.clone(), 0.)));
-        }
+        values.extend(self.skull.lid_controls());
+        values.extend(self.skull.shifts.keys().map(|key| (key.clone(), 0.)));
         values.extend(self.volumes.keys().map(|name| (name.clone(), 0.)));
         for (name, grid) in &self.fields {
             values.extend(grid.names(name).map(|key| (key, 0.)));

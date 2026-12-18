@@ -15,7 +15,7 @@ use crate::recipe::{
     replay::{self, Ran, Replay, Replayed},
 };
 use crate::spec::{CHARACTER, op};
-use crate::{Args, Error, Out, Receipt, input, parse, part};
+use crate::{Args, Error, Out, Receipt, parse, part};
 
 pub(in crate::domain::face) const RIG: OpSpec = op(
     "eye_rig",
@@ -153,16 +153,7 @@ pub(super) fn install(
     let key = parse(face)?;
     let mut work = tree.clone();
     edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
-    let initial = data.construct(design).map_err(|error| {
-        if mesh.recipe.iter().any(|step| step.op == RIG.name) {
-            input(
-                "the eye rig on this face was recorded by an earlier eye_rig and no longer runs. Pass a complete \
-                 design, such as kata.data('eye_presets')['eyes/start']['design'], to install a new one",
-            )
-        } else {
-            error
-        }
-    })?;
+    let initial = data.construct(design)?;
     binding::face(&mut work, &key, data, &mut report);
     if initial.lid_poses.is_some() {
         binding::poses(&mut work, &key, true, data, &mut report);

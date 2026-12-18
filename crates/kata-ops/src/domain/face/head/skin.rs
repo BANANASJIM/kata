@@ -53,30 +53,28 @@ fn profile(head: &Head, c: &Controls, volumes: &[([f64; 4], f64)], uv: DVec2, of
         r = relief::point(p, [x, y, w, h], false).mul_add(gain, r);
     }
     for &(shape, gain) in volumes {
-        r = gain.mul_add(relief::point(p, shape, head.skull.is_some()), r);
+        r = gain.mul_add(relief::point(p, shape, true), r);
     }
     r += offset;
     let (mut origin, mut dir) = ray(&head.layout, uv, c["skull.height"]);
-    let mut clipped = false;
-    if let Some(skull) = &head.skull {
-        let (level, tilt) = skull.frame(head, p, &weights);
-        if uv.y <= head.layout.dome[0] {
-            origin.y = level;
-            dir.y = 0.;
-            origin += dir * base;
-            let (vertical, radial) = tilt.sin_cos();
-            dir = dir * radial + DVec3::Y * vertical;
-            origin -= dir * base;
-        }
-        for (key, &[x, y, w, h, dy, dz]) in &skull.shifts {
-            if c[key] != 0. {
-                origin += DVec3::new(0., dy, dz) * (c[key] * relief::point(p, [x, y, w, h], true));
-            }
-        }
-        let min = skull.floor(level, uv.x / head.layout.arc);
-        clipped = r < min;
-        r = r.max(min);
+    let skull = &head.skull;
+    let (level, tilt) = skull.frame(head, p, &weights);
+    if uv.y <= head.layout.dome[0] {
+        origin.y = level;
+        dir.y = 0.;
+        origin += dir * base;
+        let (vertical, radial) = tilt.sin_cos();
+        dir = dir * radial + DVec3::Y * vertical;
+        origin -= dir * base;
     }
+    for (key, &[x, y, w, h, dy, dz]) in &skull.shifts {
+        if c[key] != 0. {
+            origin += DVec3::new(0., dy, dz) * (c[key] * relief::point(p, [x, y, w, h], true));
+        }
+    }
+    let min = skull.floor(level, uv.x / head.layout.arc);
+    let clipped = r < min;
+    r = r.max(min);
     (origin + dir * r, dir, clipped)
 }
 

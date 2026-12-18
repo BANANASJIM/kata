@@ -1,5 +1,4 @@
 //! The character value: its parts, skeleton, mapping, materials, images and relations, and its files.
-use std::io::Read;
 use std::path::Path;
 
 use kata_lib::gltf;
@@ -27,7 +26,7 @@ const SOURCE: Param = param(
     concat!(
         "a ",
         formats!(),
-        " file (PMX 2.0/2.1), or a recipe file, told apart by its content; - is stdin. A recipe file opens from its \
+        " file (PMX 2.0/2.1), or a recipe file, told apart by its content. A recipe file opens from its \
          cache when the cache matches the recipe, else rebuilds from the assets in KATA_LOCAL_INDEX"
     ),
 )
@@ -274,12 +273,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         file: file.display().to_string(),
         source,
     };
-    let mut bytes = Vec::new();
-    if file == Path::new("-") {
-        std::io::stdin().read_to_end(&mut bytes).map_err(io)?;
-    } else {
-        bytes = std::fs::read(file).map_err(io)?;
-    }
+    let bytes = std::fs::read(file).map_err(io)?;
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && super::recipe_file::is_recipe_file(&value)
