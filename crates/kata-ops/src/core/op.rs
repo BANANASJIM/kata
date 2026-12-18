@@ -102,6 +102,7 @@ pub enum Arg<'a> {
     F64(Array<f64>),
     U32(Array<u32>),
     U16(Array<u16>),
+    U8(Array<u8>),
     Bools(Array<bool>),
     List(Vec<Self>),
     Map(Vec<(String, Self)>),
@@ -139,6 +140,7 @@ impl Arg<'_> {
             Self::F64(array) => nested(&array.values, &array.shape),
             Self::U32(array) => nested(&array.values, &array.shape),
             Self::U16(array) => nested(&array.values, &array.shape),
+            Self::U8(array) => nested(&array.values, &array.shape),
             Self::Bools(array) => nested(&array.values, &array.shape),
             Self::List(items) => format!(
                 "[{}]",
@@ -331,6 +333,7 @@ pub enum Out {
     F32(Array<f32>),
     U32(Array<u32>),
     U16(Array<u16>),
+    U8(Array<u8>),
     Tuple(Vec<Self>),
     List(Vec<Self>),
     Map(Vec<(String, Self)>),

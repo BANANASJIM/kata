@@ -109,3 +109,12 @@ def test_a_picture_takes_an_agents_program_as_render_does(head: kata.Character, 
     assert draw(head, mine) == draw(head, "flat") != draw(head, "hybrid")
     with pytest.raises(kata.KataError, match="missing field `source`"):
         draw(head, {"manifest": mine["manifest"]})
+
+
+@pytest.mark.parametrize(
+    ("views", "message"),
+    [({"views": [[0, -91]]}, "between -90 and 90"), ({"steps": 0}, "at least one yaw step")],
+)
+def test_review_rings_say_what_is_wrong(head: kata.Character, views: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        kata.review(head, head, plan={"views": views, "size": SIZE})

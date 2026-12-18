@@ -1,73 +1,15 @@
 mod address;
 mod camera;
 pub mod pick;
+mod picture;
+mod sheet;
 mod study;
-pub mod video;
+mod video;
 
-use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
+use kata_model::{JSON_TY, OpSpec, Ty};
 
 use crate::Error;
-use crate::spec::{CAMERA_TY, CHARACTER, MAPPING, RECIPE, op, param};
-
-const VIDEO_CHARACTER: Param = CHARACTER
-    .with_help(
-        "a character, or a list of cells (Python: each a Character, a (label, Character) or (label, \
-         Character, camera) tuple, or {label, character, camera, recipe}; CLI: FILE plus --variants, a list of \
-         {label, file, camera, recipe}); a cell is labeled by its label or its index and may carry its own camera and \
-         recipe, like a front, side and back view of one character in one synchronized grid",
-    )
-    .of(Ty::Union(&[
-        CHARACTER_TY,
-        Ty::List(&Ty::Union(&[
-            CHARACTER_TY,
-            Ty::Tuple(&[Ty::Str, CHARACTER_TY]),
-            Ty::Tuple(&[Ty::Str, CHARACTER_TY, CAMERA_TY]),
-            Ty::Object("Cell"),
-        ])),
-    ]))
-    .unit("degrees");
-const VIDEO_FPS: Param = param("fps", "frames per second; None keeps the bundled one")
-    .of(Ty::Int)
-    .unit("frames per second")
-    .optional()
-    .keyword();
-const VIDEO_SIZE: Param = param(
-    "size",
-    "[width, height] of one cell, in pixels; the canvas of an mp4 must come out even; None keeps the \
-                 bundled size",
-)
-.of(Ty::Tuple(&[Ty::Int, Ty::Int]))
-.unit("px")
-.optional()
-.keyword();
-const VIDEO_BACKEND: Param = param(
-    "backend",
-    "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
-)
-.of(Ty::Choice(&["auto", "cpu"]))
-.optional()
-.keyword();
-const VIDEO_MAPPING: Param = MAPPING.optional().keyword();
-const VIDEO_CHANNEL: Param = param("channel", "color, depth, normal or id, drawn as video; None is color")
-    .of(Ty::Choice(&["color", "depth", "normal", "id"]))
-    .optional()
-    .keyword();
-const VIDEO_LABEL: Param = param(
-    "label",
-    "draw the frame index and value, and the variant label on each cell of a grid; None keeps the \
-                 bundled one",
-)
-.of(Ty::Bool)
-.optional()
-.keyword();
-const VIDEO_COLUMNS: Param = param(
-    "columns",
-    "cells per row; None is the square root of the cell count, rounded up",
-)
-.of(Ty::Int)
-.unit("cells")
-.optional()
-.keyword();
+use crate::spec::{CAMERA_TY, CHARACTER, MAPPING, op, param};
 
 pub const RENDER: OpSpec = op(
     "render",
@@ -174,101 +116,6 @@ pub const RENDER: OpSpec = op(
      image.camera.replace(crop=[0.3, 0.4, 0.3, 0.3]))",
 ]);
 
-pub const REVIEW_HEAD: OpSpec = op(
-    "review_head",
-    "Render synchronized head orbits with Kata shading, each cell framed on its own head by anatomy. \
-     +Z front, +Y up. Each frame gives yaw, pitch, camera vectors and visible pixels by part in cell order \
-     (zero counts omitted). Use index / fps to seek. A single view can be saved as PNG.",
-    &[
-        VIDEO_CHARACTER,
-        param("out", "MP4 file to write, or a .png for a one-frame sequence").of(Ty::File),
-        param(
-            "orbit",
-            "steps per full yaw ring (72), pitches in degrees ([0,30,60,90,-30,-60,-90]). \
-               Each pole holds half a second. Optional views [[yaw,pitch],...] replace all rings.",
-        )
-        .of(Ty::Object("Orbit"))
-        .optional()
-        .keyword(),
-        param(
-            "camera",
-            "a camera to turn about its look_at instead, like one from frame",
-        )
-        .of(CAMERA_TY)
-        .unit("degrees")
-        .optional()
-        .keyword(),
-        RECIPE,
-        VIDEO_FPS,
-        VIDEO_SIZE,
-        VIDEO_BACKEND,
-        VIDEO_MAPPING,
-        VIDEO_CHANNEL,
-        VIDEO_LABEL,
-        VIDEO_COLUMNS,
-    ],
-    &[],
-)
-.returns(Ty::Object("VideoSummary"))
-.errors(&["invalid_input", "bundled_data", "render", "io"])
-.examples(&["kata.review_head(character, 'head.mp4')"]);
-
-pub const RENDER_VIDEO: OpSpec = op(
-    "render_video",
-    "Render a sequence of frames of one or more characters into an H.264 MP4 (yuv420p) for an agent that can \
-     watch video; a .png out takes a one-frame sequence and writes the comparison sheet. Several characters are \
-     laid out as a grid of cells, every cell drawn from the same camera and the same sequence frame, labeled \
-     with its variant. The camera is held still across the whole sequence; [yaw, pitch] frames every pose of \
-     every cell at once. Deterministic per backend: the same input \
-     gives the same bytes. The summary lists the resolved sequence, per cell its placement, camera and recipe, per \
-     frame its label, values and hold, the encoder with the ffmpeg and x264 build, defaults used, adapter used, \
-     and what the renderer ignored",
-    &[
-        VIDEO_CHARACTER,
-        param(
-            "sequence",
-            "one of {head: orbit} (see review_head); {turntable: {frames, degrees, start, pose}} (frame i at start + degrees * i / frames about \
-             +Y, positive counter-clockwise seen from above); {poses: {set: POSE SET, between, hold}} (each \
-             pose, held hold seconds, with between interpolated frames toward the next, each turn along its \
-             shortest arc, so 350 to 10 degrees is 20 degrees); {sweep: {expression: NAME | morph: {part, \
-             morph}, from, to, frames}} (weights from to, ends included); {frames: [{label, pose, camera, hold}]} (hold in seconds, default bundled, so a sampler at 1 frame a second sees every one); \
-             {still: {pose, hold}}; absent fields take the bundled values, which the summary lists; a JSON file \
-             in the CLI",
-        )
-        .of(Ty::Object("Sequence")),
-        param("out", "MP4 file to write, or a .png for a one-frame sequence").of(Ty::File),
-        param(
-            "camera",
-            "as for render; a turntable turns it about its look_at; None is the bundled side",
-        )
-        .of(CAMERA_TY)
-        .unit("degrees")
-        .optional()
-        .keyword(),
-        RECIPE,
-        VIDEO_FPS,
-        VIDEO_SIZE,
-        VIDEO_BACKEND,
-        VIDEO_MAPPING,
-        VIDEO_CHANNEL,
-        VIDEO_LABEL,
-        VIDEO_COLUMNS,
-    ],
-    &[],
-)
-.returns(Ty::Object("VideoSummary"))
-.errors(&["invalid_input", "bundled_data", "render", "io"]);
-
-pub const DEFAULT_VIDEO: OpSpec = op(
-    "default_video",
-    "The bundled values render_video uses where the sequence or arguments give none: fps, cell size, camera, \
-     hold, turntable, sweep, label overlay, id palette and encoder settings",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
-
 pub const DEFAULT_RECIPE: OpSpec = op(
     "default_recipe",
     "What render uses unless told: recipe, how a character is drawn, and options (size, backend, shading, lighting, \
@@ -320,7 +167,7 @@ fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
-    summary: "place cameras, render images and videos through them, and read renders back",
+    summary: "place cameras, render through them, read renders back, and lay pictures into sheets and videos",
     replays: &[],
     ops: &[
         crate::Op::new(camera::CAMERA, camera::run_camera),
@@ -333,9 +180,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(pick::EXPLAIN, run_explain),
         crate::Op::new(pick::PREVIEW, run_preview),
         crate::Op::contract(RENDER),
-        crate::Op::contract(REVIEW_HEAD),
-        crate::Op::contract(RENDER_VIDEO),
-        crate::Op::new(DEFAULT_VIDEO, |_| Ok(crate::Out::Json(video::VIDEO.to_owned()))),
+        crate::Op::new(sheet::SHEET, sheet::run_sheet),
+        crate::Op::new(video::VIDEO, video::run_video),
         crate::Op::new(DEFAULT_RECIPE, |_| Ok(crate::Out::json(&crate::render::defaults()?))),
     ],
 };

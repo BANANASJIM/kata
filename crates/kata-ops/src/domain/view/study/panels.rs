@@ -64,7 +64,7 @@ pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result
     let needs = |key: &str| panels.iter().any(|p| p == key);
     let draw = Panels {
         study,
-        palette: super::super::video::palette()?,
+        palette: super::super::picture::bundled()?.palette,
         reference: needs("error").then(|| surface::reference(study)).transpose()?,
     };
     let mut receipt = study.receipt();

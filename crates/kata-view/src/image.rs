@@ -192,6 +192,7 @@ fn quantize(value: f32) -> u16 {
     }
 }
 
+#[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8

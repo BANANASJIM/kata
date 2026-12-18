@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 import kata
@@ -234,3 +235,46 @@ def test_flat_render_preserves_a_gltf_texture_without_a_base_factor(tmp_path: Pa
     pbr = character.materials["paint"]["pbrMetallicRoughness"]
     pbr["baseColorFactor"] = [0.25, 1, 1, 1]
     assert red(character.with_material("paint", {"pbrMetallicRoughness": pbr})) == 0.25
+
+
+@pytest.mark.parametrize("authored", [False, True])
+def test_a_smooth_grazing_part_keeps_its_shading_side_under_any_name(*, authored: bool) -> None:
+    # The whole plane faces +X and +Z. The vertex normals stay on that
+    # side while crossing the view tangent between left and right.
+    part = kata.Part(
+        positions=[[-1, -1, 1], [1, -1, -1], [-1, 1, 1], [1, 1, -1]],
+        indices=[[0, 1, 2], [2, 1, 3]],
+        normals=[[0.8, 0, 0.6], [0.8, 0, -0.6]] * 2,
+    )
+    if authored:
+        # Rotate just the shading field around Z. Picking must keep the original normals.
+        art = [[0.64, 0.48, 0.6], [0.64, 0.48, -0.6]] * 2
+        part = part.replace(attributes={"_KATA_SHADING_NORMAL": art})
+    ch = kata.Character().with_part("panel", part.replace(smooth_grazing=True))
+    shader = kata.load_shading(
+        {
+            "abi": "kata.shading/1",
+            "name": "probe",
+            "source": "probe.wgsl",
+            "passes": [{"id": "skin", "entry": "shade"}],
+        },
+        """fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
+            return ShadeResult(s.normal * 0.5 + vec3<f32>(0.5), 1.0);
+        }""",
+    )
+    for sign in (1, -1):
+        render = kata.render(ch, [0, 0] if sign > 0 else [180, 0], size=(32, 32), shading=shader)
+        mask = render.channels["id"][..., 0] >= 0
+        normals = render.channels["normal"][mask]
+        assert normals[:, 2].min() < 0 < normals[:, 2].max()
+        surface = render.channels["linear"][mask, :3] * 2 - 1
+        np.testing.assert_allclose(normals[:, 1], 0, atol=1e-6)
+        tangent = np.array([0.8, 0.6] if authored else [1, 0])
+        np.testing.assert_allclose(sign * surface[:, :2], normals[:, :1] * tangent, atol=0.002)
+        np.testing.assert_allclose(sign * surface[:, 2], np.abs(normals[:, 2]), atol=0.002)
+    face, panel, smoothed = (
+        kata.render(character, [0, 0], size=(32, 32), shading=shader).channels["linear"]
+        for character in (*(kata.Character().with_part(path, part) for path in ("head.face", "panel")), ch)
+    )
+    np.testing.assert_array_equal(face, panel)
+    assert np.any(face != smoothed)
