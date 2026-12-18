@@ -193,10 +193,8 @@ def test_solver_names_bad_setting(key: str, bad: object) -> None:
         kata.soft_solve(specimen(), solve_settings() | {key: bad})
 
 
-def lift_sample() -> tuple[kata.Character, dict[str, Any], dict[str, Any]]:
-    moved = kata.joint_pose(
-        supported(), transforms={"carriage": {"move": [0, 0, 0.01]}}, objects={"carriage": ["support"]}
-    )
+def lift_sample(bind: kata.Character) -> tuple[kata.Character, dict[str, Any], dict[str, Any]]:
+    moved = kata.joint_pose(bind, transforms={"carriage": {"move": [0, 0, 0.01]}}, objects={"carriage": ["support"]})
     settings = solve_settings()
     settings["bodies"]["film"] = {"guide_n_m": 30}
     pad = settings["bodies"]["pad"]
@@ -213,7 +211,7 @@ def lift_sample() -> tuple[kata.Character, dict[str, Any], dict[str, Any]]:
 
 
 def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path) -> None:
-    baked, settings, sample = lift_sample()
+    baked, settings, sample = lift_sample(supported())
     file = tmp_path / "sampled.kata"
     baked.save(file)
     saved = kata.load(file)[0]
@@ -250,8 +248,26 @@ def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path
     )
 
 
+def test_resubmitting_identical_samples_acknowledges_only_that_step() -> None:
+    far = kata.Part([[5, 5, 5], [6, 5, 5], [5, 6, 5]], [[0, 1, 2]])
+    baked, settings, sample = lift_sample(supported().with_part("far", far))
+    edited = baked.with_part("far", far.replace(positions=far.positions + 0.1))
+    target = kata.soft_solve(edited, settings)["bodies"]["film"]["positions_m"]
+    np.testing.assert_array_equal(target, sample["positions"])
+    fit, correct = kata.recipe(edited, "film")["steps"][-2:]
+    assert len(kata.recipe(edited)["stale_samples"]) == 2
+
+    refit = kata.revise(edited, "film", fit["step"], {"samples": fit["params"]["samples"]})
+    assert list(refit.receipt["stale_samples"]) == ["film:" + correct["step"]]
+    refreshed = kata.revise(refit, "film", correct["step"], {"samples": correct["params"]["samples"]})
+    assert "stale_samples" not in refreshed.receipt
+    assert "stale_samples" not in kata.recipe(refreshed)
+    assert "stale_samples" not in kata.revise(refreshed, "film", fit["step"], {"limit": 1}).receipt
+    assert len(kata.recipe(refreshed.value.with_part("far", far))["stale_samples"]) == 2
+
+
 def test_bind_edit_leaves_frozen_matrices_stale() -> None:
-    baked, _, _ = lift_sample()
+    baked, _, _ = lift_sample(supported())
     rig = baked.skeleton
     assert rig is not None
     translation = rig.translations.copy()

@@ -531,7 +531,7 @@ for step in (fit_step, corrective_step):
 print(kata.recipe(character).get("stale_samples", {}))
 ```
 
-The check compares the skeleton, stored surfaces, point order, elastic columns, attachments and static joint edits to their state at sampling. Plain arrays carry no source list, so a change to any existing potential collider can trigger a warning. The caller owns changes to external inputs such as solve settings, interior nodes and samples computed on a different character. An explicit replacement with changed samples records a new baseline for that step. Changing a fit option alone retains the warning.
+The check compares the skeleton, stored surfaces, point order, elastic columns, attachments and static joint edits to their state at sampling. Plain arrays carry no source list, so a change to any existing potential collider can trigger a warning. The caller owns changes to external inputs such as solve settings, interior nodes and samples computed on a different character. Explicitly replacing the samples records a new baseline for that step, even when the values are identical. Changing a fit option alone retains the warning.
 
 ## A head from sections
 

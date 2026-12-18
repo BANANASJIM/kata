@@ -855,7 +855,7 @@ pub fn revise(
     freeze: Option<Freeze>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
     let (mut value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
-    if changes["samples"].is_array() && changes["samples"] != prior["samples"] {
+    if changes["samples"].is_array() {
         let key = parse(path)?;
         let index = find(&value.parts[&key], path, name)?;
         super::samples::refresh(&mut value, &key, index);
