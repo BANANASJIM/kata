@@ -109,6 +109,38 @@ def test_eye_pivots_rebuild_exactly_from_a_recipe(tmp_path: Path, height: float 
     np.testing.assert_array_equal(rebuilt.skeleton.scales, eyes.skeleton.scales)
 
 
+@pytest.mark.parametrize("mouth", ["none", "first", "last"])
+def test_full_eye_layers_keep_expression_order_in_a_cold_recipe(tmp_path: Path, mouth: str) -> None:
+    start = kata.data("head_presets")["heads/start"]
+
+    def add_mouth(ch: kata.Character) -> kata.Character:
+        for path, layer in start["mouth"].items():
+            ch = kata.layer_bind(ch, path, layer).value
+        return ch
+
+    ch = kata.head_surface(kata.Character(), FACE, design=start["design"]).value
+    if mouth == "first":
+        ch = add_mouth(ch)
+    ch = kata.eye_layers(ch, design=eye_design()).value
+    if mouth == "last":
+        ch = add_mouth(ch)
+    file = tmp_path / "layers.json"
+    ch.save(file)
+    file.with_suffix(".cache.glb").unlink()
+    rebuilt, _ = kata.load(file)
+    assert rebuilt.mapping == ch.mapping
+
+
+def test_eye_layer_weight_changes_still_fail_the_rebuild_check(tmp_path: Path) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
+    eyes = kata.eye_layers(head, design=eye_design())
+    mapping = eyes.mapping
+    lid = next(b for b in mapping["expressions"]["eye.blink"] if b["part"] == "eye.lid")
+    lid["weight"] = 0.37
+    with pytest.raises(kata.KataError, match="character's mapping"):
+        eyes.with_mapping(mapping).save(tmp_path / "changed.json")
+
+
 def test_eye_paint_reprojects_on_revised_head(tmp_path: Path) -> None:
     head = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design())
     paint = {"paint": {"eye.iris": {"size": [16, 16], "base": [12, 56, 78, 255]}}}

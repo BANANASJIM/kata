@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_model::{Mesh, PartTree, SemanticPath, Step};
+use kata_model::{Mesh, MorphBind, PartTree, SemanticPath, Step};
 use serde_json::Value;
 
 use crate::recipe::replay::{self, Replayed, available, bound, passes, timeline};
@@ -127,7 +127,24 @@ fn regenerated(tree: &PartTree) -> Result<BTreeSet<(SemanticPath, usize)>, Error
 
 /// The character computed from its recipe alone.
 pub fn rebuild(tree: &PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
-    timeline::from_empty(&bound::restore(tree)?, report)
+    let mut made = timeline::from_empty(&bound::restore(tree)?, report)?;
+    // Independent layers can rebuild in path order. Recover the author's interleaving
+    // only if every part regenerated exactly its own ordered sequence of targets.
+    for (name, binds) in &mut made.mapping.expressions {
+        if let Some(saved) = tree.mapping.expressions.get(name)
+            && binds != saved
+            && by_part(binds) == by_part(saved)
+        {
+            binds.clone_from(saved);
+        }
+    }
+    Ok(made)
+}
+
+fn by_part(binds: &[MorphBind]) -> Vec<&MorphBind> {
+    let mut ordered: Vec<_> = binds.iter().collect();
+    ordered.sort_by(|a, b| a.part.cmp(&b.part));
+    ordered
 }
 
 fn peak(a: &Mesh, b: &Mesh) -> String {
