@@ -80,11 +80,8 @@ impl Error {
         message: String,
     ) -> Self {
         let known: Vec<String> = known.into_iter().map(|name| name.as_ref().to_owned()).collect();
-        let suggestion = known
-            .iter()
-            .filter(|_| !name.is_empty())
-            .find(|candidate| candidate.contains(name) || name.contains(candidate.as_str()))
-            .map(|close| format!("did you mean {close}?"));
+        let suggestion =
+            kata_model::closest(name, known.iter().map(String::as_str)).map(|close| format!("did you mean {close}?"));
         Self::Problem(Box::new(Problem {
             code,
             message,
