@@ -159,6 +159,10 @@ pub struct Connections {
     /// The expression binds Kata added for inherited morphs, as (expression, morph). Others are the author's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     generated: Vec<(String, String)>,
+    /// Sliding points whose reference the last change made or replaced, for the caller to add
+    /// what a rigid fit needs to it. Not saved.
+    #[serde(skip)]
+    fresh: std::collections::BTreeSet<u64>,
 }
 
 impl Site {

@@ -534,21 +534,27 @@ def test_a_slide_left_out_of_the_fit_removes_nothing(policy: str) -> None:
     assert all(row["connection"] != "passenger" for row in rows)
 
 
+@pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize(
     ("primary", "own", "both", "removed"),
     [("joint", 0, 0.004, 0.004), (None, 0, 0.004, 0.004 / 3), ("joint", 0.01, 0, 0.0)],
 )
 def test_a_switch_beside_offset_supports_reports_what_the_fit_removed(
-    primary: str | None, own: float, both: float, removed: float
+    primary: str | None, own: float, both: float, removed: float, *, late: bool
 ) -> None:
     # Three points on three plates; the other two plates are 3 mm apart when the first link switches.
     c = flat_pair().with_part("left", strip([(-0.1, 0), (0.1, 0)])).with_part("right", strip([(-0.1, 0), (0.1, 0)]))
     ids = c.part("end").point_ids
     for i, (name, plate) in enumerate([("joint", "base"), ("one", "left"), ("two", "right")]):
         c = kata.edit_connection(c, "end", {"id": name, "support": plate, "point_ids": ids[[i]].tolist()}).value
-    c = kata.set_follow(c, ["end"], "translate", **({"primary": primary} if primary else {})).value
+    follow_mode = {"primary": primary} if primary else {}
+    if not late:
+        c = kata.set_follow(c, ["end"], "translate", **follow_mode).value
     c = kata.deform(kata.deform(c, field(["left"], move=[0, 0, 0.003])), field(["right"], move=[0, 0, -0.003])).value
     c = kata.edit_connection(c, "end", {"id": "joint", "kind": "slide"}).value
+    if late:
+        # The follow is set only after the switch; main reports these amounts in both orders.
+        c = kata.set_follow(c, ["end"], "translate", **follow_mode).value
     if own:
         c = kata.deform(c, field(["base"], move=[0, 0, own]))
     else:
@@ -578,3 +584,18 @@ def test_asking_for_slide_again_keeps_the_reference_and_a_rebind_makes_a_new_one
     moved = kata.deform(c, field(["pin"], move=[0, 0, 0.001]))
     [row] = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
     np.testing.assert_allclose(row["max_m"], since, atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+@pytest.mark.parametrize("again", [{"id": "goal", "weight": 1.0}, {"id": "joint", "kind": "slide"}])
+def test_an_edit_that_makes_no_new_slide_reference_keeps_the_record(policy: str, again: dict[str, object]) -> None:
+    # Bound to slide first and the follow set after: main reports 11 mm after either edit.
+    c = connect(two_plates(), "slide", [0], "joint")
+    ids = c.part("end").point_ids
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids[[1]].tolist()}).value
+    c = kata.set_follow(c, ["end"], policy, primary="joint").value
+    c = kata.deform(c, field(["pin"], move=[0, 0, 0.01])).value
+    c = kata.edit_connection(c, "end", again).value
+    moved = kata.deform(c, field(["pin"], move=[0, 0, 0.001]))
+    [row] = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    np.testing.assert_allclose(row["max_m"], 0.011, atol=1e-6)

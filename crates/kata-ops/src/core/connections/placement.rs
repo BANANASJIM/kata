@@ -63,7 +63,7 @@ pub fn run_link(
     report: &mut Replayed,
 ) -> Result<Ran, Error> {
     let mut ran = place_link(tree, path, step, rule, context, report)?;
-    super::drivers::name_earlier_steps(&tree.parts[path], path, &mut ran.notes, &report.rebuilt);
+    super::drivers::name_earlier_steps(&tree.parts[path], path, &mut ran.notes, report);
     Ok(ran)
 }
 

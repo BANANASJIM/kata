@@ -410,6 +410,9 @@ pub struct Replayed {
     /// When present, the capture each binding step would make on its inputs as they stand, by `path:step`.
     #[serde(skip)]
     pub captures: Option<BTreeMap<String, Value>>,
+    /// The step whose parameters a revision changed, as `path:step`; replays may start earlier.
+    #[serde(skip)]
+    pub revised: Option<String>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
     /// Steps that passed their kept output on instead, because they are frozen or cannot run.
@@ -1088,6 +1091,7 @@ fn revise_steps(
     }
     let mut report = Replayed {
         measurements: crate::core::connections::Measurements::Later(BTreeMap::new()),
+        revised: (step.params != prior.params).then(|| format!("{key}:{name}")),
         ..Replayed::default()
     };
     if !step.freeze.is_off() && step.output.is_none() {

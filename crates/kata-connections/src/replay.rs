@@ -24,6 +24,8 @@ struct Slid {
 #[derive(Default)]
 struct Cancelled {
     support: String,
+    /// No record under this follow to measure the other connections' motion from.
+    unknown: bool,
     point_ids: Vec<u64>,
     normals: Vec<[f64; 3]>,
     count: usize,
@@ -414,11 +416,16 @@ impl Connections {
     /// Reports, in `notes`, the motion along their supports' normals that sliding points lost in
     /// a rigid fit: between where the fit put them (`place`) and where the part's other
     /// connections alone would have (`without`), replacing what an earlier placement reported.
+    ///
+    /// `fit` names the follow (mode and primary) the fit ran under, or is None when no other
+    /// connection takes part, so they give nothing. Where a point has no record of where the other
+    /// connections alone put it under that follow, how much was removed is unknown, and the row
+    /// says so instead of giving an amount.
     pub fn report_cancellations<'a>(
         &self,
         ends: &[&End],
         (place, without): (impl Fn(&End, usize) -> glam::DVec3, impl Fn(&End, usize) -> glam::DVec3),
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+        (fit, resolve): (Option<&str>, impl Fn(&str) -> Result<&'a Mesh, String>),
         notes: &mut Value,
     ) -> Result<(), String> {
         let mut surfaces = Surfaces::default();
@@ -439,10 +446,14 @@ impl Connections {
                 // Both since the reference: a switch to slide records where the other connections
                 // had put the point, so their motion back from there counts too.
                 let unslid = without(end, k) + self.baseline(id).as_dvec3();
-                let (earlier, from_free) = crate::slide::free_motion(sample, start, unslid.as_vec3());
-                let others = crate::slide::unslid_motion(sample, start, unslid).unwrap_or(from_free);
-                let given = along(earlier) + along(others);
-                let removed = along(without(end, k) - moved).min(given);
+                let (earlier, _) = crate::slide::free_motion(sample, start, start);
+                let others = fit.map_or(Some(glam::DVec3::ZERO), |fit| {
+                    crate::slide::unslid_motion(sample, start, unslid, fit)
+                });
+                let apart = along(without(end, k) - moved);
+                let (removed, known) = others.map_or((apart, None), |others| {
+                    (apart.min(along(earlier) + along(others)), Some(others))
+                });
                 if removed <= CANCELLED_M {
                     continue;
                 }
@@ -453,9 +464,14 @@ impl Connections {
                 entry.count += 1;
                 entry.point_ids.push(id);
                 entry.normals.push(landing.normal.to_array());
-                entry.max_m = entry.max_m.max(removed);
                 entry.earlier |= along(earlier) > CANCELLED_M;
-                entry.others |= along(others) > CANCELLED_M;
+                match known {
+                    Some(others) => {
+                        entry.max_m = entry.max_m.max(removed);
+                        entry.others |= along(others) > CANCELLED_M;
+                    }
+                    None => entry.unknown = true,
+                }
             }
         }
         report_cancelled(notes, cancelled);
@@ -583,25 +599,26 @@ impl Connections {
             .collect())
     }
 
-    /// Sliding points of active connections whose reference has no record of where a rigid fit's
-    /// other connections alone put them: references made by the change just applied.
+    /// Sliding points of active connections.
     #[must_use]
-    pub fn unrecorded_slides(&self) -> std::collections::HashSet<u64> {
+    pub fn slide_points(&self) -> std::collections::BTreeSet<u64> {
         self.groups
             .iter()
             .filter(|g| g.state == State::Active && g.kind == Kind::Slide)
             .flat_map(|g| g.point_ids.iter().copied())
-            .filter(|id| {
-                matches!(&self.sites.get(id).map(|s| &s.capture), Some(Capture::Sample(sample))
-                    if sample.landed.is_some_and(|r| r.unslid.is_none()))
-            })
             .collect()
+    }
+
+    /// Sliding points whose reference the last change made or replaced (a bind, a rebind or a
+    /// switch to slide; not a repeat), emptied as they are read.
+    pub fn take_fresh(&mut self) -> std::collections::BTreeSet<u64> {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Records, for sliding points just bound or switched, where a rigid fit's other connections
     /// alone put them (`places`, as the fit's sources moved), so their cancelled motion is
     /// measured from there.
-    pub fn record_unslid(&mut self, places: &[(u64, glam::DVec3)]) {
+    pub fn record_unslid(&mut self, places: &[(u64, glam::DVec3)], fit: &str) {
         for &(id, place) in places {
             let at = place + self.baseline(id).as_dvec3();
             if let Some(crate::Site {
@@ -609,7 +626,7 @@ impl Connections {
                 ..
             }) = self.sites.get_mut(&id)
             {
-                crate::slide::record_unslid(sample, at);
+                crate::slide::record_unslid(sample, at, fit);
             }
         }
     }
@@ -740,8 +757,13 @@ pub const EARLIER_STEPS: &str = "earlier steps of the part";
 fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<String, Cancelled>) {
     let rows: Vec<Value> = cancelled
         .into_iter()
-        .filter(|(_, c)| c.earlier || c.others)
+        .filter(|(_, c)| c.unknown || c.earlier || c.others)
         .map(|(id, c)| {
+            if c.unknown {
+                return json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids,
+                    "normals": c.normals, "max_m": null,
+                    "unknown": "no record of where the other connections alone put these points under this follow (mode and primary); bind, switch or set the follow again to make one"});
+            }
             json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids, "normals": c.normals,
                 "max_m": c.max_m, "from_earlier_steps": c.earlier, "from_other_connections": c.others})
         })
@@ -778,6 +800,19 @@ pub fn rewrite_cancelled(notes: &mut Value) {
 }
 
 fn cancelled_warning(row: &Value) -> String {
+    if row["max_m"].is_null() {
+        let count = row["count"].as_u64().unwrap_or(0);
+        let points = if count == 1 {
+            "1 point".to_owned()
+        } else {
+            format!("{count} points")
+        };
+        let support = row["support"].as_str().unwrap_or_default();
+        return format!(
+            "connection {} slides on {support}, so it keeps the distance of {points} to {support} and may remove motion other drivers give them along its normal; how much is not known. See slide_cancelled.",
+            row["connection"].as_str().unwrap_or_default()
+        );
+    }
     let listed = |key: &str| -> Vec<&str> {
         row[key]
             .as_array()

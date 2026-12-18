@@ -42,6 +42,13 @@ struct Policy {
     primary: Option<String>,
 }
 
+impl Policy {
+    /// The follow a rigid fit runs under, as a record compares it: mode and primary.
+    fn fit(&self) -> String {
+        format!("{}:{}", json!(self.mode), self.primary.as_deref().unwrap_or_default())
+    }
+}
+
 pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild);
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
@@ -95,6 +102,13 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
                     Arc::make_mut(later).id = Some(name);
                 }
                 steps.insert(0, step);
+            }
+            // The link's place in the recipe as it stands, before the follow step goes in.
+            let inserted = usize::from(steps[0].op == SPEC.name && mesh.recipe[index].op != SPEC.name);
+            for (j, later) in steps.iter_mut().enumerate().skip(1) {
+                if is_link(later) {
+                    record_follow(tree, &path, (index + j - inserted, &policy), Arc::make_mut(later))?;
+                }
             }
             let recipe = &mut work.parts.get_mut(&path).expect("part").recipe;
             recipe.truncate(index);
@@ -226,7 +240,7 @@ pub fn constrain(
                 |end: &End, k: usize| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
                 |end: &End, k: usize| end.pairs[k].0 + alone.delta(end.pairs[k].0),
             ),
-            resolve,
+            ((!others.is_empty()).then(|| policy.fit()).as_deref(), resolve),
             &mut ran.notes,
         )
         .map_err(input)?;
@@ -245,26 +259,35 @@ pub fn constrain(
     Ok(())
 }
 
-/// For sliding points whose reference was just made (bound, rebound or switched to slide) under
-/// a rigid or translating follow (the latest `set_follow` on `part`), records where the part's
-/// other connections alone put them now, with the same primary rule as the fit, so receipts
-/// measure their later motion from there. A reference kept from before keeps its record.
-/// `source` is the part's input; `tree` holds its supports.
+/// For sliding points whose reference the change just applied made (bound, rebound or switched
+/// to slide) under a rigid or translating follow (the latest `set_follow` on `part`), records
+/// where the part's other connections alone put them now. `source` is the part's input; `tree`
+/// holds its supports.
 pub fn record_unslid(
     tree: &PartTree,
     path: &SemanticPath,
     (part, source): (&Mesh, &Mesh),
     saved: &mut Connections,
 ) -> Result<(), Error> {
-    let fresh = saved.unrecorded_slides();
-    if fresh.is_empty() {
-        return Ok(());
-    }
+    let fresh = saved.take_fresh();
     let Some(settings) = part.step(SPEC.name) else {
         return Ok(());
     };
     let policy: Policy = typed("follow", &settings.params)?;
-    if policy.mode == Response::Soft {
+    unslid(tree, path, (&policy, source), saved, &fresh)
+}
+
+/// Records, for `points` that slide, where the part's other connections alone put them under
+/// `policy` (with the fit's primary rule), so receipts measure those connections' later motion
+/// from there. Nothing under a soft follow.
+fn unslid(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (policy, source): (&Policy, &Mesh),
+    saved: &mut Connections,
+    points: &BTreeSet<u64>,
+) -> Result<(), Error> {
+    if policy.mode == Response::Soft || points.is_empty() {
         return Ok(());
     }
     let resolve = |s: &str| super::support(tree, path, s);
@@ -286,10 +309,38 @@ pub fn record_unslid(
         .iter()
         .filter(|end| end.kind == Kind::Slide)
         .flat_map(|end| end.ids.iter().zip(&end.pairs))
-        .filter(|(point, _)| fresh.contains(point))
+        .filter(|(point, _)| points.contains(point))
         .map(|(&point, &(x, _))| (point, x + alone.delta(x)))
         .collect();
-    saved.record_unslid(&places);
+    saved.record_unslid(&places, &policy.fit());
+    Ok(())
+}
+
+/// When a follow is set, the sliding points of the part's connection step (at `index` in the
+/// part's recipe) get a new record of where the other connections alone put them under it.
+fn record_follow(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (index, policy): (usize, &Policy),
+    step: &mut Step,
+) -> Result<(), Error> {
+    if policy.mode == Response::Soft || step.op != super::EDIT.name || step.stash.is_null() {
+        return Ok(());
+    }
+    let mut seen = Replayed::default();
+    let source = replay::rewind(tree, path, index, &mut seen)?;
+    let view = crate::recipe::replay::shared::inputs(
+        tree,
+        path,
+        &tree.parts[path].recipe,
+        index,
+        replay::reads(step),
+        &mut seen,
+    )?;
+    let mut saved = Connections::load(&step.stash).map_err(input)?;
+    let points = saved.slide_points();
+    unslid(&view, path, (policy, &source), &mut saved, &points)?;
+    super::store(step, &saved);
     Ok(())
 }
 

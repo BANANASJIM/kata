@@ -2,6 +2,7 @@
 //! query: a bound layer, anchors recorded on an attached surface, rigid attachments to a joint,
 //! and the joint poses that move it directly. A layer and a connection or cover on one part both
 //! move its points and the motions add; Kata keeps that and says so.
+use crate::recipe::replay::Replayed;
 use crate::recipe::{JOINT_POSE, LAYER_BIND};
 use kata_connections::rewrite_cancelled;
 use kata_model::{Mesh, PartTree, SemanticPath};
@@ -197,16 +198,14 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
 }
 
 /// A slide's warning that it removes motion along its support's normal names the part's earlier
-/// steps only generically. Here a row that has motion from earlier steps names the steps that
-/// ran again in this replay (`rebuilt`, as `path:step`) and move that row's sliding points
-/// (`point_ids`) along the support's normal there (`normals`) are its `earlier_candidates`. Steps
-/// keep no history of what they did when the slide's reference was taken, so the size of their
-/// motion names nothing. The one step known to have changed is the earliest that ran again (the
-/// later ones ran only because it did): when it is also a candidate it is named, in
-/// `earlier_steps` and as described in `earlier_drivers` (a layer by its driver). Otherwise (a
-/// step undone to zero, say) the warning keeps the generic wording.
-/// The warnings are written again from the rows.
-pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, rebuilt: &[String]) {
+/// steps only generically. Here the earlier steps of the part that ran again in this replay and
+/// move a row's sliding points (`point_ids`) along the support's normal there (`normals`) are its
+/// `earlier_candidates`. Steps keep no record of what they did when the slide's reference was
+/// taken, so the size of their motion names nothing. A candidate is named, in `earlier_steps` and
+/// as described in `earlier_drivers`, only when its change is known: the step this replay's
+/// revision changed, or a layer that ran again with no revision elsewhere than in its driver.
+/// Otherwise the warning keeps the generic wording. The warnings are written again from the rows.
+pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, report: &Replayed) {
     let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
         return;
     };
@@ -226,16 +225,12 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
                 ))
             })
             .collect();
-        // The earliest step of the part that ran again is the one whose own input or settings
-        // changed; the later ones ran only because it did.
-        let first = recipe
-            .iter()
-            .enumerate()
-            .position(|(i, step)| rebuilt.contains(&format!("{path}:{}", step.name(i))));
+        let rebuilt = &report.rebuilt;
         let (mut candidates, mut steps, mut drivers) = (Vec::new(), Vec::new(), Vec::new());
         for (i, step) in recipe.iter().enumerate() {
             let name = step.name(i);
-            if !rebuilt.contains(&format!("{path}:{name}")) {
+            let key = format!("{path}:{name}");
+            if !rebuilt.contains(&key) {
                 continue;
             }
             // What the step does to the points along the normal: its input against the next
@@ -250,11 +245,20 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
                 continue;
             }
             candidates.push(name.clone());
-            if first == Some(i) {
-                drivers.push(match step.params["layer"]["driver"].as_str() {
-                    Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
-                    _ => name.clone(),
+            let layer = step.params["layer"]["driver"]
+                .as_str()
+                .filter(|_| step.op == LAYER_BIND);
+            // Known to have changed: the revised step, or a layer that ran again when no step of
+            // another part than its driver was revised (its driver moved).
+            let changed = report.revised.as_deref() == Some(key.as_str())
+                || layer.is_some_and(|driver| {
+                    report
+                        .revised
+                        .as_deref()
+                        .is_none_or(|r| r.starts_with(&format!("{driver}:")))
                 });
+            if changed {
+                drivers.push(layer.map_or_else(|| name.clone(), |driver| format!("layer_bind from {driver} ({name})")));
                 steps.push(name);
             }
         }
