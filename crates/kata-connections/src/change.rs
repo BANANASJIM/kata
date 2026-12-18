@@ -497,7 +497,7 @@ impl Connections {
             {
                 let point = base + Vec3::from(sample.shift.unwrap_or_default());
                 let rest = sample.rest;
-                crate::slide::record(sample, rest, point, base);
+                crate::slide::record(sample, rest, point, (base, base));
             }
         }
     }
@@ -520,13 +520,14 @@ impl Connections {
                 continue;
             };
             let base = Vec3::from(free.positions[row]);
+            let input = Vec3::from(input.positions[row]) + self.baseline(id);
             if let Some(Site {
                 capture: Capture::Sample(sample),
                 ..
             }) = self.sites.get_mut(&id)
             {
                 let now = sample.position(support, &keys)?;
-                crate::slide::record(sample, now, output.positions[row].into(), base);
+                crate::slide::record(sample, now, output.positions[row].into(), (base, input));
             }
         }
         Ok(())

@@ -13,7 +13,8 @@ use std::collections::HashMap;
 
 /// Where a sliding point sat relative to its support when it started sliding: the face and
 /// weights of its foot, the foot's position and the face normal then, its offset from the foot,
-/// and the free position it had, from which later free motion is measured.
+/// the free position it had (where its part's other connections put it), from which later free
+/// motion is measured, and its part's input then, from which earlier steps' motion is measured.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Reference {
     pub face: u32,
@@ -22,12 +23,18 @@ pub struct Reference {
     pub normal: [f64; 3],
     pub offset: [f64; 3],
     pub base: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<[f64; 3]>,
 }
 
 impl Reference {
     /// The point where it sat, plus the free motion since.
     fn placed(&self, free: DVec3) -> DVec3 {
         DVec3::from(self.foot) + DVec3::from(self.offset) + free - DVec3::from(self.base)
+    }
+
+    fn input(&self) -> DVec3 {
+        DVec3::from(self.input.unwrap_or(self.base))
     }
 }
 
@@ -237,32 +244,31 @@ impl<'a> Surface<'a> {
         Ok(self.landing(r, free, walk))
     }
 
-    /// Where a point at `now` sits over the support: from its landing the foot walks on along the
-    /// surface until the point is straight over it (less its offset), so its gap is measured to
-    /// the face actually under it. Past an edge the foot stays in the last face's plane.
+    /// Where a point at `now` sits over the support, for a rigid fit and its checks. From its
+    /// landing the foot walks on along the surface until the point is straight over it (less its
+    /// offset), then the nearest point of the surface around there, on the same side, is taken:
+    /// inside a face it is the foot and the face's normal is the gap's direction; on an inner
+    /// edge or corner (a convex crest) the foot is there and the gap is measured straight from
+    /// it. Nearest at the support's boundary, the foot stays in the last face's plane, beyond.
     fn settle(&self, r: &Reference, now: DVec3) -> Result<Landing, String> {
         let mut landing = self.land(r, now)?;
         let tiny = 1e-9 * self.size(r.face).max(1.);
         for _ in 0..SETTLE_ROUNDS {
-            let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
-            let wanted = now - off - landing.foot;
-            let step = wanted - landing.normal * wanted.dot(landing.normal);
+            let step = Self::lateral(r, &landing, now);
             if step.length() <= tiny {
                 break;
             }
-            let bary = self.weights(landing.face, landing.foot);
             let walk = if landing.beyond {
                 let foot = landing.foot + step;
                 let w = self.weights(landing.face, foot);
-                let back = w.iter().all(|&x| x >= -1e-9);
                 Walk {
                     face: landing.face,
                     foot,
                     fold: None,
-                    beyond: !back,
+                    beyond: !w.iter().all(|&x| x >= -1e-9),
                 }
             } else {
-                self.walk(landing.face, bary, step, tiny)?
+                self.walk(landing.face, self.weights(landing.face, landing.foot), step, tiny)?
             };
             let fold = landing.fold.or(walk.fold);
             landing = self.landing(r, now, walk);
@@ -271,7 +277,95 @@ impl<'a> Surface<'a> {
                 break;
             }
         }
-        Ok(landing)
+        Ok(self.nearest(r, now, landing, tiny))
+    }
+
+    // How far the foot is from straight under the point (less its offset), along the surface.
+    fn lateral(r: &Reference, landing: &Landing, now: DVec3) -> DVec3 {
+        let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
+        let wanted = now - off - landing.foot;
+        wanted - landing.normal * wanted.dot(landing.normal)
+    }
+
+    // The nearest point of the surface to the point (less the along-surface part of its offset),
+    // searched from the landing face through faces joined corner to corner that face the same way.
+    fn nearest(&self, r: &Reference, now: DVec3, landing: Landing, tiny: f64) -> Landing {
+        let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
+        let q = now - (off - landing.normal * off.dot(landing.normal));
+        let side = landing.normal;
+        let start = landing.face;
+        let closest = |f: u32| closest_on_triangle(q, self.corners(f));
+        let mut best = (start, closest(start));
+        let mut seen = std::collections::HashSet::from([start]);
+        let mut queue = std::collections::VecDeque::from([start]);
+        while let Some(f) = queue.pop_front() {
+            for &v in &self.welded[f as usize] {
+                for &g in &self.around[v as usize] {
+                    if !seen.insert(g) || self.normal_like(g, r.face).dot(side) <= 0. {
+                        continue;
+                    }
+                    let found = closest(g);
+                    if found.0.distance(q) <= best.1.0.distance(q) + self.size(g) {
+                        queue.push_back(g);
+                    }
+                    if found.0.distance(q) < best.1.0.distance(q) - tiny {
+                        best = (g, found);
+                    }
+                }
+            }
+        }
+        let (face, (foot, feature)) = best;
+        let corners = self.welded[face as usize];
+        let outer = match feature {
+            Feature::Face => false,
+            Feature::Edge(i, j) => self.shared(corners[i], corners[j]) < 2,
+            Feature::Corner(i) => self.on_boundary(corners[i]),
+        };
+        if outer {
+            if landing.beyond {
+                return landing;
+            }
+            // Past the edge: in the plane of the nearest face, off the surface.
+            let n = self.normal_like(face, r.face);
+            let walk = Walk {
+                face,
+                foot: q - n * (q - self.corners(face)[0]).dot(n),
+                fold: landing.fold,
+                beyond: true,
+            };
+            return self.landing(r, now, walk);
+        }
+        let walk = Walk {
+            face,
+            foot,
+            fold: landing.fold,
+            beyond: false,
+        };
+        let mut settled = self.landing(r, now, walk);
+        if feature != Feature::Face {
+            let away = q - foot;
+            if away.length() > tiny {
+                let n = away.normalize() * away.dot(settled.normal).signum();
+                let turn = DQuat::from_rotation_arc(DVec3::from(r.normal), n);
+                settled.normal = n;
+                settled.target = foot + turn * DVec3::from(r.offset);
+            }
+        }
+        settled
+    }
+
+    // How many faces share the edge between two welded corners.
+    fn shared(&self, a: u32, b: u32) -> usize {
+        self.around[a as usize]
+            .iter()
+            .filter(|&&f| self.welded[f as usize].contains(&b))
+            .count()
+    }
+
+    fn on_boundary(&self, v: u32) -> bool {
+        self.around[v as usize]
+            .iter()
+            .any(|&f| self.welded[f as usize].iter().any(|&w| w != v && self.shared(v, w) < 2))
     }
 
     fn landing(&self, r: &Reference, free: DVec3, walk: Walk) -> Landing {
@@ -297,6 +391,48 @@ struct Walk {
     foot: DVec3,
     fold: Option<(u32, u32)>,
     beyond: bool,
+}
+
+/// Which part of a triangle a nearest point lies on: inside, on the edge between two corners, or
+/// at a corner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Feature {
+    Face,
+    Edge(usize, usize),
+    Corner(usize),
+}
+
+/// The nearest point of a triangle to `p` (Ericson, Real-Time Collision Detection 5.1.5).
+fn closest_on_triangle(p: DVec3, [a, b, c]: [DVec3; 3]) -> (DVec3, Feature) {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0. && d2 <= 0. {
+        return (a, Feature::Corner(0));
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0. && d4 <= d3 {
+        return (b, Feature::Corner(1));
+    }
+    let vc = d1.mul_add(d4, -(d3 * d2));
+    if vc <= 0. && d1 >= 0. && d3 <= 0. {
+        return (a + ab * (d1 / (d1 - d3)), Feature::Edge(0, 1));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0. && d5 <= d6 {
+        return (c, Feature::Corner(2));
+    }
+    let vb = d5.mul_add(d2, -(d1 * d6));
+    if vb <= 0. && d2 >= 0. && d6 <= 0. {
+        return (a + ac * (d2 / (d2 - d6)), Feature::Edge(0, 2));
+    }
+    let va = d3.mul_add(d6, -(d5 * d4));
+    if va <= 0. && (d4 - d3) >= 0. && (d5 - d6) >= 0. {
+        return (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))), Feature::Edge(1, 2));
+    }
+    let denom = 1. / (va + vb + vc);
+    (a + ab * (vb * denom) + ac * (vc * denom), Feature::Face)
 }
 
 /// Rounds a settling foot may take to come under its point.
@@ -380,11 +516,21 @@ impl<'a> Surfaces<'a> {
 fn reference(sample: &Sample, start: Vec3) -> Reference {
     sample.landed.unwrap_or_else(|| {
         let captured = start + Vec3::from(sample.shift.unwrap_or_default());
-        capture_reference(sample, sample.rest, captured.as_dvec3(), start.as_dvec3())
+        capture_reference(
+            sample,
+            sample.rest,
+            captured.as_dvec3(),
+            (start.as_dvec3(), start.as_dvec3()),
+        )
     })
 }
 
-fn capture_reference(sample: &Sample, triangle: [[f32; 3]; 3], point: DVec3, base: DVec3) -> Reference {
+fn capture_reference(
+    sample: &Sample,
+    triangle: [[f32; 3]; 3],
+    point: DVec3,
+    (base, input): (DVec3, DVec3),
+) -> Reference {
     let [a, b, c] = triangle.map(|p| Vec3::from(p).as_dvec3());
     let bary = sample.anchor.barycentric.map(f64::from);
     let foot = a * bary[0] + b * bary[1] + c * bary[2];
@@ -395,13 +541,20 @@ fn capture_reference(sample: &Sample, triangle: [[f32; 3]; 3], point: DVec3, bas
         normal: (b - a).cross(c - a).normalize_or_zero().to_array(),
         offset: (point - foot).to_array(),
         base: base.to_array(),
+        input: (input != base).then_some(input.to_array()),
     }
 }
 
 /// Records how a point sits on its support's captured triangle `now` when its connection starts
-/// sliding: at `point`, with `base` its position before its part followed anything.
-pub fn record(sample: &mut Sample, now: [[f32; 3]; 3], point: Vec3, base: Vec3) {
-    sample.landed = Some(capture_reference(sample, now, point.as_dvec3(), base.as_dvec3()));
+/// sliding: at `point`, with `free` where its part's other connections put it and `input` where
+/// its part's earlier steps put it.
+pub fn record(sample: &mut Sample, now: [[f32; 3]; 3], point: Vec3, (free, input): (Vec3, Vec3)) {
+    sample.landed = Some(capture_reference(
+        sample,
+        now,
+        point.as_dvec3(),
+        (free.as_dvec3(), input.as_dvec3()),
+    ));
 }
 
 /// Where a rigid fit should put a sliding point it tries at `now`: the same along the surface,
@@ -421,21 +574,30 @@ pub fn gap(sample: &Sample, start: Vec3) -> f64 {
     DVec3::from(r.offset).dot(DVec3::from(r.normal))
 }
 
-/// The free position a sliding point had at its reference.
+/// Where a sliding point starts a rigid fit: its free position at the reference, moved by what
+/// its part's earlier steps have done since. The rigid fit decides what other connections do.
 #[must_use]
 pub fn reference_free(sample: &Sample, start: Vec3) -> Vec3 {
-    DVec3::from(reference(sample, start).base).as_vec3()
+    let r = reference(sample, start);
+    (DVec3::from(r.base) + start.as_dvec3() - r.input()).as_vec3()
+}
+
+/// Where a sliding point sits with none of its support's motion: its reference place moved by
+/// what its part's earlier steps have done since.
+#[must_use]
+pub fn rest_place(sample: &Sample, start: Vec3) -> DVec3 {
+    let r = reference(sample, start);
+    DVec3::from(r.foot) + DVec3::from(r.offset) + start.as_dvec3() - r.input()
 }
 
 /// A sliding point's free motion since its reference, split into what earlier steps of its part
-/// moved its start and what the part's other connections add now.
+/// moved its start and what the part's other connections add, each since the reference.
 #[must_use]
 pub fn free_motion(sample: &Sample, start: Vec3, free: Vec3) -> (DVec3, DVec3) {
     let r = reference(sample, start);
-    (
-        start.as_dvec3() - DVec3::from(r.base),
-        free.as_dvec3() - start.as_dvec3(),
-    )
+    let earlier = start.as_dvec3() - r.input();
+    let others = (free.as_dvec3() - start.as_dvec3()) - (DVec3::from(r.base) - r.input());
+    (earlier, others)
 }
 
 /// Where a sliding point is with only its free motion, as when its support cannot be traced.

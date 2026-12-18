@@ -209,6 +209,22 @@ pub fn constrain(
             &mut ran.notes,
         )
         .map_err(input)?;
+    // What the slides removed: against where the other connections alone would put the part.
+    let others: Vec<&End> = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
+    let alone = saved
+        .fit_rigid(&others, policy.mode == Response::Translate, resolve)
+        .map_err(input)?;
+    saved
+        .report_cancellations(
+            &all,
+            (
+                |end: &End, k: usize| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
+                |end: &End, k: usize| end.pairs[k].0 + alone.delta(end.pairs[k].0),
+            ),
+            resolve,
+            &mut ran.notes,
+        )
+        .map_err(input)?;
     ran.notes["rigid_fit"] = json!({"stop": rigid.stop.name(), "rounds": rigid.rounds});
     if !rigid.settled {
         push_warning(

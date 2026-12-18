@@ -323,7 +323,7 @@ impl Connections {
             .iter()
             .find(|g| g.id == end.name)
             .map_or(1., |g| f64::from(g.rest_share(id)));
-        let rest = landing.placed - now + start.as_dvec3();
+        let rest = crate::slide::rest_place(sample, start);
         Ok(crate::slide::rigid_goal(
             &landing,
             now,
@@ -406,6 +406,48 @@ impl Connections {
             }
         }
         report_slides(notes, report);
+        Ok(())
+    }
+
+    /// Reports, in `notes`, the motion along their supports' normals that sliding points lost in
+    /// a rigid fit: between where the fit put them (`place`) and where the part's other
+    /// connections alone would have (`without`), replacing what an earlier placement reported.
+    pub fn report_cancellations<'a>(
+        &self,
+        ends: &[&End],
+        (place, without): (impl Fn(&End, usize) -> glam::DVec3, impl Fn(&End, usize) -> glam::DVec3),
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+        notes: &mut Value,
+    ) -> Result<(), String> {
+        let mut surfaces = Surfaces::default();
+        let mut cancelled = std::collections::BTreeMap::<String, Cancelled>::new();
+        for end in ends.iter().filter(|e| e.kind == Kind::Slide) {
+            for (k, &id) in end.ids.iter().enumerate() {
+                let Capture::Sample(sample) = &self.sites[&id].capture else {
+                    continue;
+                };
+                let start = end.pairs[k].0.as_vec3() + self.baseline(id);
+                let moved = place(end, k);
+                let Ok(landing) = surfaces.settle(resolve(&end.support)?, sample, start, moved) else {
+                    continue;
+                };
+                let along = |d: glam::DVec3| d.dot(landing.normal).abs();
+                let removed = along(without(end, k) - moved);
+                if removed <= CANCELLED_M {
+                    continue;
+                }
+                let (earlier, _) = crate::slide::free_motion(sample, start, start);
+                let entry = cancelled.entry(end.name.clone()).or_insert_with(|| Cancelled {
+                    support: end.support.clone(),
+                    ..Cancelled::default()
+                });
+                entry.count += 1;
+                entry.max_m = entry.max_m.max(removed);
+                entry.earlier |= along(earlier) > CANCELLED_M;
+                entry.others |= along(without(end, k) - end.pairs[k].0) > CANCELLED_M;
+            }
+        }
+        report_cancelled(notes, cancelled);
         Ok(())
     }
 
@@ -611,37 +653,78 @@ pub const EARLIER_STEPS: &str = "earlier steps of the part";
 // A sliding connection keeps its points' distance to its support, so it removes the motion other
 // drivers give them along the support's normal; say so, naming both.
 fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<String, Cancelled>) {
-    if cancelled.is_empty() {
+    let rows: Vec<Value> = cancelled
+        .into_iter()
+        .map(|(id, c)| {
+            json!({"connection": id, "support": c.support, "count": c.count, "max_m": c.max_m,
+                "from_earlier_steps": c.earlier, "from_other_connections": c.others})
+        })
+        .collect();
+    notes["slide_cancelled"] = json!(rows);
+    rewrite_cancelled(notes);
+}
+
+/// Writes the warnings for the rows in `slide_cancelled` again, replacing the ones there.
+///
+/// Drops the rows and warnings when nothing was removed. A row's `earlier_drivers` (or else its
+/// `earlier_steps`), when a caller has filled it with the steps that moved the points, names them.
+pub fn rewrite_cancelled(notes: &mut Value) {
+    let rows = notes
+        .get("slide_cancelled")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(map) = notes.as_object_mut() {
+        map.remove("slide_cancelled");
+        if let Some(list) = map.get_mut("warnings").and_then(Value::as_array_mut) {
+            list.retain(|w| w.as_str().is_none_or(|w| !w.contains("See slide_cancelled.")));
+        }
+    }
+    if rows.is_empty() {
         return;
     }
-    let mut rows = Vec::new();
-    for (id, c) in cancelled {
-        let source = match (c.earlier, c.others) {
-            (true, true) => &format!("{EARLIER_STEPS} and its other connections"),
-            (true, false) => EARLIER_STEPS,
-            _ => "the part's other connections",
-        };
-        let points = if c.count == 1 {
-            "1 point"
-        } else {
-            &format!("{} points", c.count)
-        };
-        let message = format!(
-            "connection {id} slides on {}, so it keeps the distance of {points} to {} and removes up to {:.3} mm of the motion {source} give them along its normal. See slide_cancelled.",
-            c.support,
-            c.support,
-            c.max_m * 1000.
-        );
-        if notes.get("warnings").and_then(Value::as_array).is_none() {
-            notes["warnings"] = json!([]);
-        }
-        notes["warnings"].as_array_mut().expect("warnings").push(json!(message));
-        rows.push(
-            json!({"connection": id, "support": c.support, "count": c.count, "max_m": c.max_m,
-            "from_earlier_steps": c.earlier, "from_other_connections": c.others}),
-        );
+    if notes.get("warnings").and_then(Value::as_array).is_none() {
+        notes["warnings"] = json!([]);
     }
+    let warnings: Vec<Value> = rows.iter().map(|row| json!(cancelled_warning(row))).collect();
+    notes["warnings"].as_array_mut().expect("warnings").extend(warnings);
     notes["slide_cancelled"] = json!(rows);
+}
+
+fn cancelled_warning(row: &Value) -> String {
+    let listed = |key: &str| -> Vec<&str> {
+        row[key]
+            .as_array()
+            .map_or_else(Vec::new, |steps| steps.iter().filter_map(Value::as_str).collect())
+    };
+    let described = listed("earlier_drivers");
+    let named = if described.is_empty() {
+        listed("earlier_steps")
+    } else {
+        described
+    };
+    let earlier = if named.is_empty() {
+        EARLIER_STEPS.to_owned()
+    } else {
+        format!("{EARLIER_STEPS} ({})", named.join(", "))
+    };
+    let source = match (row["from_earlier_steps"] == true, row["from_other_connections"] == true) {
+        (true, true) => format!("{earlier} and its other connections"),
+        (true, false) => earlier,
+        _ => "the part's other connections".to_owned(),
+    };
+    let count = row["count"].as_u64().unwrap_or(0);
+    let points = if count == 1 {
+        "1 point".to_owned()
+    } else {
+        format!("{count} points")
+    };
+    let support = row["support"].as_str().unwrap_or_default();
+    format!(
+        "connection {} slides on {support}, so it keeps the distance of {points} to {support} and removes up to {:.3} mm of the motion {source} give them along its normal. See slide_cancelled.",
+        row["connection"].as_str().unwrap_or_default(),
+        row["max_m"].as_f64().unwrap_or(0.) * 1000.
+    )
 }
 
 // The keys and warnings a landing report writes, so a later report replaces them.

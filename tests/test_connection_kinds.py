@@ -345,3 +345,88 @@ def test_a_slide_says_when_it_removes_another_drivers_motion() -> None:
     assert any("connection joint slides on base" in w for w in lifted.receipt.warnings)
     along = kata.deform(c, field(["tip"], move=[0.01, 0, 0]))
     assert "slide_cancelled" not in along.receipt["replay"]["notes"]["end:edit_connection#1"]
+
+
+def crest(policy: str, primary: str | None) -> tuple[kata.Character, kata.Edit]:
+    # A support bending down over a convex crest at x = 40 mm; a stick on a plane steers the part.
+    mm = 0.001
+    bend = kata.Part(
+        np.array([[x, y, z] for x, z in [(0, 0), (40, 0), (70, -40)] for y in (-50, 50)]) * mm,
+        [[0, 2, 3], [0, 3, 1], [2, 4, 5], [2, 5, 3]],
+    )
+    tip = kata.Part(np.array([[20, -3, 10], [22, 0, 10], [20, 3, 10]]) * mm, [[0, 1, 2]])
+    c = kata.Character().with_part("base", bend).with_part("end", tip)
+    c = c.with_part("pin", strip([(0, 0), (0.1, 0)], 0.05))
+    c = connect(c, "slide", [0], "joint")
+    ids = c.part("end").point_ids[[1]].tolist()
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids}).value
+    c = kata.set_follow(c, ["end"], policy, **({"primary": primary} if primary else {})).value
+    return c, kata.deform(c, field(["pin"], move=[0.022, 0, 0.004]))
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+@pytest.mark.parametrize("primary", [None, "goal"])
+def test_a_rigid_slide_over_a_convex_crest_is_measured_from_the_crest(policy: str, primary: str | None) -> None:
+    _, moved = crest(policy, primary)
+    x, _, z = moved.part("end").positions[0] * 1000
+    # Past the crest the nearest support point is the crest itself when both feet are off their faces.
+    on_top = np.hypot(x - min(x, 40), z) if x <= 40 or 3 * (x - 40) >= 4 * z else np.hypot(x - 40, z)
+    off_slope = abs(4 * (x - 40) + 3 * z) / 5 if 3 * (x - 40) >= 4 * z else on_top
+    distance = min(on_top, off_slope)
+    notes = moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+    assert not notes.get("slide_beyond")
+    # The goals cannot both be met; whatever the fit gives up, the miss says.
+    assert abs(distance - 10) <= notes["miss_m"]["joint"] * 1000 + 0.001
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+@pytest.mark.parametrize(("share", "move"), [(1.0, [0.01, 0, 0]), (0.0, [0.007, 0.01, 0]), (0.25, [0.007, 0.01, 0])])
+def test_a_slide_keeps_a_layers_motion_along_its_support(policy: str, share: float, move: list[float]) -> None:
+    c = kata.layer_bind(assembly(), "end", {"driver": "tip"}).value
+    ids = c.part("end").point_ids.tolist()
+    change = {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide", "weight": share}
+    c = follow(kata.edit_connection(c, "end", change).value, policy)
+    moved = kata.deform(c, field(["tip"], move=move))
+    wanted = np.array(move) * [1, 1 - share, 1]
+    # A plate the size of the support stays on it only along x; it is wide enough here.
+    np.testing.assert_allclose(
+        moved.part("end").positions - c.part("end").positions, np.tile(wanted, (4, 1)), atol=1e-6
+    )
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+@pytest.mark.parametrize(("primary", "removed"), [("goal", 0.0), ("joint", 0.01), (None, None)])
+def test_a_rigid_fit_reports_only_the_motion_its_slide_removed(
+    policy: str, primary: str | None, removed: float | None
+) -> None:
+    c = flat_pair().with_part("pin", strip([(-0.1, 0), (0.1, 0)]))
+    c = connect(c, "slide", [0], "joint")
+    ids = c.part("end").point_ids[[1]].tolist()
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids}).value
+    c = kata.set_follow(c, ["end"], policy, **({"primary": primary} if primary else {})).value
+    moved = kata.deform(c, field(["pin"], move=[0, 0, 0.01]))
+    lifted = moved.part("end").positions[0, 2] - c.part("end").positions[0, 2]
+    rows = moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_cancelled", [])
+    expected = 0.01 - lifted if removed is None else removed
+    if expected < 1e-6:
+        assert not rows
+        assert not any("slide_cancelled" in w for w in moved.receipt.warnings)
+    else:
+        [row] = rows
+        np.testing.assert_allclose(row["max_m"], expected, atol=1e-7)
+        assert row["from_other_connections"]
+        assert not row["from_earlier_steps"]
+
+
+def test_after_a_switch_another_connections_motion_is_not_called_an_earlier_step() -> None:
+    c = flat_pair().with_part("pin", strip([(-0.1, 0), (0.1, 0)]))
+    c = connect(connect(c, "stick", [0], "joint"), "stick", [1], "goal")
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin"}).value
+    raised = kata.deform(kata.deform(c, field(["base"], move=[0, 0, 0.01])), field(["pin"], move=[0, 0, 0.01]))
+    switched = kata.edit_connection(raised, "end", {"id": "joint", "kind": "slide"}).value
+    np.testing.assert_allclose(switched.part("end").positions, raised.part("end").positions, atol=1e-6)
+    moved = kata.deform(switched, field(["pin"], move=[0, 0, 0.006]))
+    [row] = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    np.testing.assert_allclose(row["max_m"], 0.006, atol=1e-7)
+    assert row["from_other_connections"]
+    assert not row["from_earlier_steps"]
