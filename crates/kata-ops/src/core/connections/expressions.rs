@@ -28,14 +28,43 @@ pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
 
 /// Every part that inherits one morph name from two supports that different expressions play.
 /// The two would merge into one morph on that part and play together.
-pub fn conflicts(tree: &PartTree) -> Vec<String> {
-    tree.parts.keys().filter_map(|path| conflict(tree, path)).collect()
+pub fn conflicts(tree: &PartTree) -> BTreeSet<Clash> {
+    tree.parts.keys().flat_map(|path| clashes(tree, path)).collect()
 }
 
-fn conflict(tree: &PartTree, path: &SemanticPath) -> Option<String> {
-    let (_, step, _) = binding(tree.parts.get(path)?)?;
-    let saved = resolved(step).ok()??;
-    let inherited = saved.inherited(|s| support(tree, path, s)).ok()?;
+/// One clash: the driven part, the morph name and the two supports, in order.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Clash {
+    pub path: SemanticPath,
+    pub morph: String,
+    pub supports: (String, String),
+}
+
+impl std::fmt::Display for Clash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            path,
+            morph,
+            supports: (a, b),
+        } = self;
+        write!(
+            f,
+            "{path} would inherit morph {morph} from both {a} and {b}, which different expressions play. \
+             Inherit it from one support, or rename one of the morphs"
+        )
+    }
+}
+
+fn clashes(tree: &PartTree, path: &SemanticPath) -> Vec<Clash> {
+    let Some((_, step, _)) = tree.parts.get(path).and_then(binding) else {
+        return Vec::new();
+    };
+    let Ok(Some(saved)) = resolved(step) else {
+        return Vec::new();
+    };
+    let Ok(inherited) = saved.inherited(|s| support(tree, path, s)) else {
+        return Vec::new();
+    };
     let plays = |owner: &str, morph: &str| -> BTreeSet<(String, String)> {
         tree.mapping
             .expressions
@@ -48,17 +77,24 @@ fn conflict(tree: &PartTree, path: &SemanticPath) -> Option<String> {
             })
             .collect()
     };
+    let mut found = Vec::new();
     for (i, (owner, morph)) in inherited.iter().enumerate() {
         for (other, same) in &inherited[i + 1..] {
             if same == morph && other != owner && plays(owner, morph) != plays(other, morph) {
-                return Some(format!(
-                    "{path} would inherit morph {morph} from both {owner} and {other}, which different expressions play. \
-                     Inherit it from one support, or rename one of the morphs"
-                ));
+                let supports = if owner < other {
+                    (owner.clone(), other.clone())
+                } else {
+                    (other.clone(), owner.clone())
+                };
+                found.push(Clash {
+                    path: path.clone(),
+                    morph: morph.clone(),
+                    supports,
+                });
             }
         }
     }
-    None
+    found
 }
 
 fn pass(tree: &mut PartTree) -> Vec<String> {

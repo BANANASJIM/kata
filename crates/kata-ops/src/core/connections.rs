@@ -428,8 +428,12 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     };
     let added = expressions::reconcile(&mut value);
     let before = expressions::conflicts(tree);
-    if let Some(conflict) = expressions::conflicts(&value).into_iter().find(|c| !before.contains(c)) {
-        return Err(input(conflict));
+    let new: Vec<String> = expressions::conflicts(&value)
+        .difference(&before)
+        .map(ToString::to_string)
+        .collect();
+    if !new.is_empty() {
+        return Err(input(new.join("; ")));
     }
     if !added.is_empty() {
         receipt.extras.insert("expressions".into(), json!(added));

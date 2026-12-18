@@ -322,3 +322,30 @@ def test_a_line_a_later_meet_collapses_is_reported_not_remeasured() -> None:
     report = note(n, "zip:edit_connection#1", "h")
     assert report["final"]["point_ids"] == [c, d]
     assert any("cannot be measured again" in w for w in n.receipt.warnings)
+
+
+def clashing(*, both: bool) -> kata.Character:
+    """end follows base and tip; tip gains wave and smile upstream, which base plays differently."""
+
+    def source(names: list[str], y: float, dy: float) -> kata.Part:
+        return plate(y=y).replace(morphs={n: kata.Morph(np.tile([0, dy, 0], (4, 1))) for n in names})
+
+    names = ["wave", "smile"]
+    c = kata.freeform(kata.Character(), "tip", plate(y=0.01)).value
+    c = c.with_part("base", source(names, 0, 0.01)).with_part("end", plate(y=0.005))
+    c = c.with_mapping({"expressions": {f"play{n}": [{"part": "base", "morph": n, "weight": 1.0}] for n in names}})
+    ids = c.part("end").point_ids.tolist()
+    inherit: bool | list[str] = True if both else ["wave"]
+    c = kata.edit_connection(c, "end", {"id": "base", "support": "base", "point_ids": ids[:2], "morphs": inherit}).value
+    c = kata.edit_connection(c, "end", {"id": "tip", "support": "tip", "point_ids": ids[2:], "morphs": True}).value
+    gained = kata.freeform(c, "tip", source(names, 0.01, 0.02))
+    assert any("inherit morph wave" in w for w in gained.receipt.warnings)
+    return gained.value
+
+
+def test_a_second_clash_is_refused_and_old_ones_can_be_removed_one_at_a_time() -> None:
+    with pytest.raises(kata.KataError, match="smile"):
+        kata.edit_connection(clashing(both=False), "end", {"id": "base", "morphs": True})
+    fixed = kata.edit_connection(clashing(both=True), "end", {"id": "tip", "morphs": ["smile"]})
+    assert any("inherit morph smile" in w for w in fixed.receipt.warnings)
+    assert not any("inherit morph wave" in w for w in fixed.receipt.warnings)

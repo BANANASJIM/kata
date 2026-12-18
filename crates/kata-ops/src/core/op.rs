@@ -367,9 +367,11 @@ impl Out {
                     .extras
                     .insert("expressions".into(), serde_json::json!(added));
             }
-            edit.receipt
-                .warnings
-                .extend(crate::core::connections::expressions::conflicts(&edit.value));
+            edit.receipt.warnings.extend(
+                crate::core::connections::expressions::conflicts(&edit.value)
+                    .iter()
+                    .map(ToString::to_string),
+            );
         }
         Self::Edit(Box::new(edit))
     }
