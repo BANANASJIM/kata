@@ -938,7 +938,61 @@ def test_linking_refuses_a_hand_in_that_keeps_a_sample(how: str) -> None:
             return kata.deform(narrowed, GROUP)
         return link_to(narrowed, "edit" if how == "link" else "cover")
 
-    with pytest.raises(kata.KataError, match="waits, keeps a sample of its own or was revised"):
+    with pytest.raises(
+        kata.KataError,
+        match=r"waits, keeps a sample of its own or was revised.*only answers the request.*restore the input",
+    ):
         connect()
     restored = kata.revise(narrowed, "a", step, {"writes": None}).value
     assert len(restored.part("a").positions) == 4
+
+
+def read_by_name() -> kata.Character:
+    """A with a with_part hand-in, and a reader of that step by name; nothing linked yet."""
+    ch = grown(kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value, "a")
+    named = kata.recipe(ch, "a")["steps"][-1]["step"]
+    source = {"name": "reader-again", "version": 1, "reads": [{"part": "a", "step": named}]}
+    return kata.freeform(ch, "other", plate(30), source=source).value
+
+
+def answered_and_saved(ch: kata.Character, tmp_path: Path) -> None:
+    answered = kata.freeform(ch, "other", plate(31)).value
+    answered.save(tmp_path / "answered.json")
+    assert height(kata.load(tmp_path / "answered.json")[0].part("other")) == 31
+
+
+def test_a_with_part_hand_in_is_named_as_main_names_it() -> None:
+    steps = kata.recipe(read_by_name(), "a")["steps"]
+    assert steps[-1]["step"] == "agent#1"
+
+
+@pytest.mark.parametrize("kind", ["edit", "cover"])
+@pytest.mark.parametrize("how", ["with_part", "with_skeleton a", "with_skeleton a and reader"])
+def test_putting_the_same_parts_back_twice_keeps_the_name_read(kind: str, how: str, tmp_path: Path) -> None:
+    source = read_by_name()
+    linked = link_to(source, kind)
+    again = linked
+    for _ in range(2):
+        if how == "with_part":
+            again = again.with_part("a", source.part("a"))
+        elif how == "with_skeleton a":
+            again = again.with_skeleton(None, parts={"a": source.part("a")})
+        else:
+            again = again.with_skeleton(None, parts={"a": source.part("a"), "other": source.part("other")})
+        assert kata.recipe(again, "a")["steps"][-1]["step"] == "agent#1"
+        answered_and_saved(again, tmp_path)
+
+
+@pytest.mark.parametrize("target", ["linked", "plain a", "empty"])
+def test_a_batch_with_its_reader_keeps_the_name_read(target: str, tmp_path: Path) -> None:
+    source = link_to(read_by_name(), "edit")
+    if target == "linked":
+        base = linked_pair()
+    elif target == "plain a":
+        base = kata.freeform(kata.Character(), "a", plate(10)).value
+    else:
+        base = kata.Character()
+    batch = {path: source.part(path) for path in ("a", "b", "other")}
+    moved = base.with_skeleton(None, parts=batch)
+    assert kata.recipe(moved, "a")["steps"][-1]["step"] == "agent#1"
+    answered_and_saved(moved, tmp_path)

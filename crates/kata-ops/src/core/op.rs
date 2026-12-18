@@ -70,7 +70,7 @@ impl Op {
         let _scope = given.map(crate::recipe::pending::Scope::enter);
         let mut out = run(args).map_err(|error| error.suggest(format!("kata.spec({:?})", self.spec.name)))?;
         if let Out::Edit(edit) = &mut out {
-            crate::recipe::pending::admit(&mut edit.value, given)?;
+            crate::recipe::pending::admit(&mut edit.value)?;
         }
         Ok(out)
     }

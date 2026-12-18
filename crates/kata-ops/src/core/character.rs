@@ -281,7 +281,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         bytes = std::fs::read(file).map_err(io)?;
     }
     let mut loaded = read_file(file, &bytes, options)?;
-    crate::recipe::pending::admit(&mut loaded.0, None).map_err(|error| {
+    crate::recipe::pending::admit(&mut loaded.0).map_err(|error| {
         input(format!(
             "{}: {error}. Only builds before this check wrote such a file; open it with the build that wrote it \
              and take the part out of its connections or remove the step, then save it again",
@@ -344,7 +344,7 @@ pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
 
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
     // Kata writes no file it would refuse to open.
-    crate::recipe::pending::admit(&mut tree.clone(), Some(tree))?;
+    crate::recipe::pending::admit(&mut tree.clone())?;
     if file.extension().is_some_and(|ext| ext == "json") {
         return super::recipe_file::save(tree, file);
     }
@@ -375,14 +375,14 @@ pub(super) fn missing_part(tree: &PartTree, path: &str) -> Error {
 /// The character with `mesh` at `path`, which then passes the same check as an op's result.
 pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
     let mut result = put_part(tree, path, mesh)?;
-    admitted(tree, &mut result)?;
+    admitted(&mut result)?;
     Ok(result)
 }
 
-/// `result`, made from `given`, after the entry check: requests are worked out again on what it returns.
-fn admitted(given: &PartTree, result: &mut PartTree) -> Result<(), Error> {
+/// `result` after the entry check: requests are worked out again on what it returns.
+fn admitted(result: &mut PartTree) -> Result<(), Error> {
     let before = result.parts.clone();
-    crate::recipe::pending::admit(result, Some(given))?;
+    crate::recipe::pending::admit(result)?;
     if result.parts != before {
         crate::recipe::pending::invalidate(result)?;
     }
@@ -518,7 +518,7 @@ pub fn with_skeleton(
     }
     if replacing {
         crate::recipe::pending::invalidate(&mut tree)?;
-        admitted(original, &mut tree)?;
+        admitted(&mut tree)?;
     }
     Ok(tree)
 }

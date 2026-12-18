@@ -283,9 +283,15 @@ pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
     }
 }
 
-/// A removed step can leave the next numeric name in use.
+/// A removed step can leave the next numeric name in use. A result handed in through `with_part` is named as
+/// main names it (`agent#N`), so it keeps that name when a link turns it into main's frozen agent step.
 pub(crate) fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
-    step.id = Some(fresh_id(steps, &step.op));
+    let op = if handed_columns(&step).is_some() {
+        super::AGENT
+    } else {
+        step.op.as_str()
+    };
+    step.id = Some(fresh_id(steps, op));
     step.before = Some(Arc::new(before));
     steps.push(Arc::new(step));
 }
@@ -309,12 +315,12 @@ fn clean(step: &Step) -> bool {
         && step.output.is_some()
 }
 
-/// Turns each result handed in through `with_part` into main's frozen agent step holding the same output.
+/// Turns each result handed in through `with_part` into main's frozen agent step holding the same output, under
+/// the same name, so whatever reads it by name still finds it.
 ///
-/// A step that `existed` (another step may read it by name) keeps its name; a new one is named as main names
-/// it. A hand-in that waits, keeps a sample or was revised is not converted: the name of the first is returned,
+/// A hand-in that waits, keeps a sample or was revised is not converted: the name of the first is returned,
 /// and nothing changes, so the caller can refuse rather than lose it.
-pub fn as_main_agent(recipe: &mut [Arc<Step>], existed: impl Fn(usize, &Step) -> bool) -> Result<(), String> {
+pub fn as_main_agent(recipe: &mut [Arc<Step>]) -> Result<(), String> {
     if let Some((i, step)) = recipe
         .iter()
         .enumerate()
@@ -322,18 +328,13 @@ pub fn as_main_agent(recipe: &mut [Arc<Step>], existed: impl Fn(usize, &Step) ->
     {
         return Err(step.name(i));
     }
-    for i in 0..recipe.len() {
-        let Some(columns) = handed_columns(&recipe[i]).cloned() else {
+    for step in recipe.iter_mut() {
+        let Some(columns) = handed_columns(step).cloned() else {
             continue;
         };
-        let old = recipe[i].clone();
-        let id = if existed(i, &old) {
-            old.id.clone()
-        } else {
-            Some(fresh_id(&recipe[..i], super::AGENT))
-        };
-        recipe[i] = Arc::new(Step {
-            id,
+        let old = step.clone();
+        *step = Arc::new(Step {
+            id: old.id.clone(),
             output: old.output.clone(),
             before: old.before.clone(),
             freeze: Freeze::Whole(true),
