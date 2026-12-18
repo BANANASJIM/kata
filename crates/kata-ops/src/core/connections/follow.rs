@@ -201,6 +201,15 @@ pub fn constrain(
     ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
     add_morphs(&mut ran.mesh, inherited);
     moved(source, &ran.mesh, &mut ran.notes);
+    saved
+        .report_landings(
+            &all,
+            |end, k| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
+            resolve,
+            &mut ran.notes,
+        )
+        .map_err(input)?;
+    ran.notes["rigid_fit"] = json!({"stop": rigid.stop.name(), "rounds": rigid.rounds});
     if !rigid.settled {
         push_warning(
             &mut ran.notes,

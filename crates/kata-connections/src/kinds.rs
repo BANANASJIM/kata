@@ -42,9 +42,35 @@ pub struct Rigid {
     pub center: DVec3,
     pub shift: DVec3,
     pub rotation: DMat3,
-    /// Rounds the sliding targets took to settle, and whether they did.
+    /// Rounds the sliding targets took to settle, whether they did, and why the fit stopped.
     pub rounds: usize,
     pub settled: bool,
+    pub stop: Stop,
+}
+
+/// Why a rigid fit stopped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// The pivots fix the motion, or nothing else asks for any.
+    Pinned,
+    /// No sliding points, so one placement is exact.
+    Placed,
+    /// The sliding points' targets stopped moving.
+    Settled,
+    /// The rounds ran out with the targets still moving.
+    RoundLimit,
+}
+
+impl Stop {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Placed => "placed",
+            Self::Settled => "settled",
+            Self::RoundLimit => "round_limit",
+        }
+    }
 }
 
 impl Rigid {
@@ -140,7 +166,8 @@ fn pins(ends: &[&End], pivots: &Weighted) -> Pins {
 ///
 /// Pivot points are met first: one pivot place fixes the centre, pivots along a line fix all but the turn about it,
 /// and three or more off a line fix the motion. The other connections decide what is left.
-/// Sliding points count where they land on their support, found again each round.
+/// Sliding points count where they land on their support, found again each round from where
+/// the last round put them; the first round puts them where their ends' targets say.
 pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
     let pivots = weighted(ends, &[Kind::Pivot]);
     let others = weighted(ends, &[Kind::Stick, Kind::Slide]);
@@ -152,6 +179,7 @@ pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
             rotation: DMat3::IDENTITY,
             rounds: 0,
             settled: true,
+            stop: Stop::Pinned,
         },
         Pins::Point(center, shift) | Pins::Line { center, shift, .. } | Pins::Full(_, center, shift) => {
             let rotation = match fixed {
@@ -164,6 +192,7 @@ pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
                 rotation,
                 rounds: 0,
                 settled: true,
+                stop: Stop::Pinned,
             }
         }
     };
@@ -177,7 +206,8 @@ pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
             .iter()
             .map(|&(i, k, _)| {
                 let (x, y) = ends[i].pairs[k];
-                if ends[i].kind == Kind::Slide {
+                // The first round starts the sliding points where they land unmoved.
+                if ends[i].kind == Kind::Slide && round > 1 {
                     land(ends[i], k, x + rigid.delta(x))
                 } else {
                     y
@@ -188,6 +218,7 @@ pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
         if let Some(old) = &previous {
             let change = old.iter().zip(&targets).map(|(a, b)| a.distance(*b)).fold(0., f64::max);
             if change <= SETTLED_M {
+                rigid.stop = Stop::Settled;
                 break;
             }
         }
@@ -195,11 +226,13 @@ pub fn fit(ends: &[&End], translate: bool, land: &mut Land<'_>) -> Rigid {
         let weights: Vec<f64> = others.iter().map(|s| s.2).collect();
         place(&fixed, &mut rigid, (&sources, &targets, &weights), translate);
         if !slides {
+            rigid.stop = Stop::Placed;
             break;
         }
+        rigid.stop = Stop::RoundLimit;
         previous = Some(targets);
     }
-    rigid.settled = !slides || rigid.rounds < SLIDE_ROUNDS;
+    rigid.settled = rigid.stop != Stop::RoundLimit;
     rigid
 }
 

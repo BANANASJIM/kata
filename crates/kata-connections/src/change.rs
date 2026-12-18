@@ -203,7 +203,7 @@ impl Connections {
                 shares.apply(&mut self.groups[i])?;
                 if starts {
                     let support = resolve(&self.groups[i].support)?;
-                    self.land_where_they_are(i, output, lookup, support)?;
+                    self.land_where_they_are(i, (input, output), lookup, support)?;
                 }
                 Ok(())
             }
@@ -492,25 +492,34 @@ impl Connections {
             {
                 let point = base + Vec3::from(sample.shift.unwrap_or_default());
                 let rest = sample.rest;
-                crate::slide::record(sample, rest, point);
+                crate::slide::record(sample, rest, point, base);
             }
         }
     }
 
     /// A connection switched to slide starts from where its points are now on the support as it stands.
-    fn land_where_they_are(&mut self, i: usize, output: &Mesh, lookup: &Rows, support: &Mesh) -> Result<(), String> {
+    /// Its free motion is measured from the part's input plus baseline, so only later moves of
+    /// the support count toward its share.
+    fn land_where_they_are(
+        &mut self,
+        i: usize,
+        (input, output): (&Mesh, &Mesh),
+        lookup: &Rows,
+        support: &Mesh,
+    ) -> Result<(), String> {
         let keys = support.point_keys();
-        for &id in &self.groups[i].point_ids {
+        for id in self.groups[i].point_ids.clone() {
             let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
                 continue;
             };
+            let base = Vec3::from(input.positions[row]) + self.baseline(id);
             if let Some(Site {
                 capture: Capture::Sample(sample),
                 ..
             }) = self.sites.get_mut(&id)
             {
                 let now = sample.position(support, &keys)?;
-                crate::slide::record(sample, now, output.positions[row].into());
+                crate::slide::record(sample, now, output.positions[row].into(), base);
             }
         }
         Ok(())

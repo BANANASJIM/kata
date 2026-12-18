@@ -443,13 +443,16 @@ fn a_rigid_fit_meets_pivots_exactly_and_turns_about_them() {
     let turned = crate::fit(&[&pivot, &arm], false, &mut fixed);
     assert!(turned.delta(glam::DVec3::ZERO).distance(glam::DVec3::X) < 1e-12);
     assert!((glam::DVec3::X + turned.delta(glam::DVec3::X)).distance(glam::DVec3::new(1., 1., 0.)) < 1e-9);
-    let along = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|x| (x, [x[0] + 5., x[1], x[2] + 0.2]));
+    // Sliding points start at their ends' targets, then land on the plane z = 0.2, keeping their
+    // place along it.
+    let along = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|x| (x, [x[0] + 5., x[1], x[2] + 0.1]));
     let slide = end(Slide, &along);
     let mut plane = |_: &crate::End, _: usize, now: glam::DVec3| glam::DVec3::new(now.x, now.y, 0.2);
     let slid = crate::fit(&[&slide], false, &mut plane);
     assert!(slid.settled);
+    assert_eq!(slid.stop, crate::Stop::Settled);
     for (x, _) in along {
-        assert!(slid.delta(x.into()).distance(glam::DVec3::new(0., 0., 0.2)) < 1e-9);
+        assert!(slid.delta(x.into()).distance(glam::DVec3::new(5., 0., 0.2)) < 1e-9);
     }
 }
 

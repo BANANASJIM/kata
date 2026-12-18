@@ -161,3 +161,85 @@ def test_a_slide_stays_put_when_its_support_moves_in_plane_even_past_its_edge() 
     beyond = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_beyond"]
     ids = c.part("end").point_ids
     assert sorted(beyond) == sorted(ids[c.part("end").positions[:, 0] < -0.03].tolist())
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_slide_along_an_edge_passes_through_an_inner_vertex(policy: str) -> None:
+    corners = [[0, 0, 0], [0.0625, 0, 0], [0, 0.0625, 0], [-0.0625, 0, 0], [0, -0.0625, 0]]
+    diamond = kata.Part(np.array(corners), [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]])
+    tip = kata.Part(np.array([[0.015625, 0, 0], [0.019, -0.004, 0], [0.019, 0.004, 0]]), [[0, 1, 2]])
+    c = follow(
+        connect(kata.Character().with_part("base", diamond).with_part("end", tip), "slide", [0], "joint"), policy
+    )
+    moved = lift(c, [0.03125, 0, 0])
+    np.testing.assert_allclose(moved.part("end").positions[0], c.part("end").positions[0], atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+@pytest.mark.parametrize(("share", "move"), [(1.0, [0.015, 0, 0]), (0.25, [0, 0, 0.01])])
+def test_switching_to_slide_after_a_follow_keeps_the_point_and_its_share(
+    policy: str, share: float, move: list[float]
+) -> None:
+    flat = pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003)
+    ids = flat.part("end").point_ids[[0]].tolist()
+    change = {"id": "joint", "support": "base", "point_ids": ids, "weight": share}
+    followed = lift(follow(kata.edit_connection(flat, "end", change).value, policy), move)
+    switched = kata.edit_connection(followed, "end", {"id": "joint", "kind": "slide"}).value
+    np.testing.assert_allclose(switched.part("end").positions, followed.part("end").positions, atol=1e-6)
+    later = lift(switched, [0, 0, 0.002]).part("end").positions[0]
+    np.testing.assert_allclose(later, followed.part("end").positions[0] + [0, 0, share * 0.002], atol=1e-6)
+
+
+def test_binding_a_slide_far_from_the_origin_does_not_move_it() -> None:
+    bend = strip([(0, 0), (0.05, 0), (0.06, -0.05)])
+    bend = bend.replace(positions=bend.positions + np.array([0, 1.2, 0]))
+    tip = kata.Part(np.array([[0.055, 1.192, 0.003], [0.057, 1.2, 0.003], [0.055, 1.208, 0.003]]), [[0, 1, 2]])
+    c = kata.Character().with_part("base", bend).with_part("end", tip)
+    bound = connect(c, "slide", [0], "joint")
+    np.testing.assert_allclose(bound.part("end").positions, c.part("end").positions, atol=1e-9)
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_a_rigid_fit_meets_a_slide_and_a_stick_that_agree(policy: str) -> None:
+    # Moving the part by (30, 0, 10) mm puts the sliding point on the slope z = x - 40 mm and the
+    # stuck point on its moved support; along the slope it is free.
+    ramp = strip([(0, 0), (0.04, 0), (0.08, 0.04), (0.12, 0.04)])
+    pin = strip([(-0.1, 0), (0.1, 0)])
+    c = pair(ramp).with_part("pin", pin)
+    c = connect(c, "slide", [0], "joint")
+    ids = c.part("end").point_ids[[1]].tolist()
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids}).value
+    c = follow(c, policy)
+    moved = kata.deform(c, field(["pin"], move=[0.03, 0, 0.01]))
+    x, _, z = moved.part("end").positions[0]
+    assert abs(x - 0.04 - z) < 1e-6
+    np.testing.assert_allclose(moved.part("end").positions[1] - c.part("end").positions[1], [0.03, 0, 0.01], atol=1e-6)
+    notes = moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+    assert max(notes["miss_m"].values()) < 1e-6
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_fold_is_reported_only_where_the_point_ends_on_it(policy: str) -> None:
+    c = follow(connect(pair(strip([(0, 0), (0.04, 0), (0.02, -0.02)]), 0.02, 0), "slide", [0], "joint"), policy)
+    moved = kata.deform(c, field(["base"], move=[-0.03, 0, 0]))
+    x, _, z = moved.part("end").positions[0]
+    notes = moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+    assert bool(notes.get("slide_folds")) == bool(z < -1e-6 and abs(z - x + 0.01) < 1e-6)
+
+
+def test_a_rigid_fit_reports_why_it_stopped() -> None:
+    c = follow(connect(pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003), "slide", [0], "joint"), "rigid")
+    moved = kata.deform(c, field(["base"], move=[0, 0, 0.01]))
+    stop = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["rigid_fit"]
+    assert stop["stop"] == "settled"
+    assert stop["rounds"] >= 2
+
+
+def test_a_slide_on_a_support_that_is_not_manifold_holds_and_says_why() -> None:
+    # Three faces share the edge along y.
+    points = [[0, -0.01, 0], [0, 0.01, 0], [0.05, 0, 0], [-0.05, 0, 0], [0, 0, 0.05]]
+    fin = kata.Part(np.array(points), [[0, 1, 2], [1, 0, 3], [0, 1, 4]])
+    c = connect(pair(fin, 0.02, 0.002), "slide", [0], "joint")
+    moved = kata.deform(c, field(["base"], move=[0.01, 0, 0]))
+    np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions, atol=1e-7)
+    assert any("base cannot be traced" in w for w in moved.receipt.warnings)

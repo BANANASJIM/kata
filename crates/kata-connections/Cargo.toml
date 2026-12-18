@@ -13,6 +13,7 @@ categories.workspace = true
 kata-model.workspace = true
 kata-kernel.workspace = true
 kata-lib.workspace = true
+kata-geodesic.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true

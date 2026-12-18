@@ -8,8 +8,31 @@ use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// Sliding points with a nearer face elsewhere, that walked over a fold, and past the support's edge.
-type Slid = (Vec<Value>, Vec<Value>, Vec<Value>);
+/// Sliding points with a nearer face elsewhere, that walked over a fold, and past the support's
+/// edge; and supports that could not be traced, with the reason.
+#[derive(Default)]
+struct Slid {
+    rivals: Vec<Value>,
+    folds: Vec<Value>,
+    beyond: Vec<Value>,
+    untraced: std::collections::BTreeMap<String, String>,
+}
+
+impl Slid {
+    fn add(&mut self, id: u64, landing: &crate::slide::Landing) {
+        if let Some((face, distance)) = landing.rival {
+            self.rivals.push(json!({"point_id": id, "face": landing.face,
+                "rival_face": face, "rival_distance_m": distance}));
+        }
+        if let Some((from, to)) = landing.fold {
+            self.folds
+                .push(json!({"point_id": id, "from_face": from, "to_face": to}));
+        }
+        if landing.beyond {
+            self.beyond.push(json!(id));
+        }
+    }
+}
 
 impl Connections {
     pub fn rigid_ends<'a>(
@@ -18,9 +41,11 @@ impl Connections {
         rows: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<Vec<End>, String> {
-        let poses = self.poses(resolve, Channel::Rest)?;
+        let poses = self.poses(&resolve, Channel::Rest)?;
+        let mut surfaces = Surfaces::default();
         let mut result = Vec::new();
         for g in self.groups.iter().filter(|g| g.state != State::Detached) {
+            let slides = g.state == State::Active && g.kind == Kind::Slide;
             let mut pairs = Vec::new();
             for &id in &g.point_ids {
                 let &i = rows
@@ -53,6 +78,17 @@ impl Connections {
                     _ => return Err(format!("wrong pose for {id}")),
                 };
                 let share = f64::from(g.rest_share(id));
+                if slides && let Capture::Sample(sample) = &self.sites[&id].capture {
+                    // Where it lands with nothing else moving its part: a rigid fit starts there,
+                    // so along the surface, where nothing else decides, it keeps its place.
+                    let at = point.as_vec3();
+                    let landed = surfaces.land(resolve(&g.support)?, sample, at, at).map_or_else(
+                        |_| crate::slide::placed(sample, at, at),
+                        |landing| landing.placed.lerp(landing.target, share),
+                    );
+                    pairs.push((start, landed));
+                    continue;
+                }
                 pairs.push((start, start.lerp(goal, share)));
             }
             let kind = if g.state == State::Active { g.kind } else { Kind::Stick };
@@ -220,16 +256,17 @@ impl Connections {
             }
         }
         let slid = slides.len();
-        let (rivals, folds, beyond) = Self::land_all(&mut motion, slides, (mesh, base, lookup), &resolve)?;
+        let slid_report = Self::land_all(&mut motion, slides, (mesh, base, lookup), &resolve)?;
         let mut notes = json!({"bound":bound, "fixed":fixed,"patches":patches});
         if slid > 0 {
             notes["slid"] = json!(slid);
         }
-        report_slides(&mut notes, (rivals, folds, beyond));
+        report_slides(&mut notes, slid_report);
         motion.finish(mesh, notes, contour)
     }
 
-    // Where a sliding point should be when a trial places it at `now`.
+    // Where a rigid fit should put a sliding point it tries at `now`: free along the surface, at
+    // the normal distance its follow share asks for. An untraceable support leaves it free.
     fn slide_goal<'a>(
         &self,
         surfaces: &mut Surfaces<'a>,
@@ -242,18 +279,23 @@ impl Connections {
         let Capture::Sample(sample) = &self.sites[&id].capture else {
             return Ok(end.pairs[k].1);
         };
-        let start = end.pairs[k].0;
-        let captured = start.as_vec3() + self.baseline(id) + Vec3::from(sample.shift.unwrap_or_default());
-        let target = surfaces
-            .target(resolve(&end.support)?, sample, captured, now.as_vec3())
-            .0
-            .as_dvec3();
+        let start = end.pairs[k].0.as_vec3() + self.baseline(id);
+        let Ok(landing) = surfaces.land(resolve(&end.support)?, sample, start, now.as_vec3()) else {
+            return Ok(now);
+        };
         let share = self
             .groups
             .iter()
             .find(|g| g.id == end.name)
             .map_or(1., |g| f64::from(g.rest_share(id)));
-        Ok(start.lerp(target, share))
+        let rest = landing.placed - now + start.as_dvec3();
+        Ok(crate::slide::rigid_goal(
+            &landing,
+            now,
+            rest,
+            share,
+            crate::slide::gap(sample, start),
+        ))
     }
 
     /// One rigid motion for the part from its connections' ends; sliding points land again on
@@ -278,7 +320,7 @@ impl Connections {
     }
 
     /// Each end's largest miss with its points where `place` puts them: a sliding point against
-    /// where it lands from there, so leaving the surface or running off its edge shows.
+    /// its normal distance from where it lands from there, since it is free along the surface.
     pub fn misses<'a>(
         &self,
         ends: &[&End],
@@ -301,39 +343,70 @@ impl Connections {
             .collect()
     }
 
-    // Each sliding point lands from where the rest of its part places it, then pins there.
+    /// Reports, in `notes`, how the sliding points land from where `place` finally puts them,
+    /// replacing what an earlier placement reported: folds, rivals, points past an edge and
+    /// supports that cannot be traced.
+    pub fn report_landings<'a>(
+        &self,
+        ends: &[&End],
+        place: impl Fn(&End, usize) -> glam::DVec3,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+        notes: &mut Value,
+    ) -> Result<(), String> {
+        let mut surfaces = Surfaces::default();
+        let mut report = Slid::default();
+        for end in ends.iter().filter(|e| e.kind == Kind::Slide) {
+            for (k, &id) in end.ids.iter().enumerate() {
+                let Capture::Sample(sample) = &self.sites[&id].capture else {
+                    continue;
+                };
+                let start = end.pairs[k].0.as_vec3() + self.baseline(id);
+                let moved = place(end, k).as_vec3();
+                match surfaces.land(resolve(&end.support)?, sample, start, moved) {
+                    Ok(landing) => report.add(id, &landing),
+                    Err(reason) => {
+                        report.untraced.insert(end.support.clone(), reason);
+                    }
+                }
+            }
+        }
+        report_slides(notes, report);
+        Ok(())
+    }
+
+    // Each sliding point lands from where the rest of its part places it, then pins there:
+    // its free motion in full and its support's motion at its share.
     fn land_all<'a>(
         motion: &mut Motion<'_>,
         slides: Vec<(u64, &crate::anchors::Sample, Option<&str>, f32)>,
         (mesh, base, lookup): (&Mesh, &Mesh, &Rows),
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<Slid, String> {
-        let (mut rivals, mut folds, mut beyond) = (Vec::new(), Vec::new(), Vec::new());
+        let mut report = Slid::default();
         if slides.is_empty() {
-            return Ok((rivals, folds, beyond));
+            return Ok(report);
         }
         let free = motion.clone().finish(mesh, json!({}), Contour::default())?.0;
         let mut surfaces = Surfaces::default();
         for (id, sample, support, share) in slides {
             let row = lookup[&id][0];
             let start = Vec3::from(base.positions[row]);
-            let captured = start + Vec3::from(sample.shift.unwrap_or_default());
-            let support = resolve(support.expect("an active connection"))?;
-            let (target, landing) = surfaces.target(support, sample, captured, free.positions[row].into());
-            if let Some((face, distance)) = landing.rival {
-                rivals.push(json!({"point_id": id, "face": landing.face,
-                    "distance_m": landing.foot.distance(free.positions[row].into()),
-                    "rival_face": face, "rival_distance_m": distance}));
-            }
-            if let Some((from, to)) = landing.fold {
-                folds.push(json!({"point_id": id, "from_face": from, "to_face": to}));
-            }
-            if landing.beyond {
-                beyond.push(json!(id));
-            }
-            motion.add_fixed(id, (target - start) * share)?;
+            let here = Vec3::from(free.positions[row]);
+            let name = support.expect("an active connection");
+            let landing = match surfaces.land(resolve(name)?, sample, start, here) {
+                Ok(landing) => landing,
+                Err(reason) => {
+                    report.untraced.insert(name.to_owned(), reason);
+                    let placed = crate::slide::placed(sample, start, here);
+                    motion.add_fixed(id, placed.as_vec3() - start)?;
+                    continue;
+                }
+            };
+            report.add(id, &landing);
+            let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
+            motion.add_fixed(id, target.as_vec3() - start)?;
         }
-        Ok((rivals, folds, beyond))
+        Ok(report)
     }
 
     // The static motion at its rest share, plus, in a morph channel, how far the morph moves the
@@ -482,8 +555,35 @@ fn with_morph(mesh: &Mesh, name: &str) -> Mesh {
     morphed
 }
 
-fn report_slides(notes: &mut Value, (rivals, folds, beyond): Slid) {
+// The keys and warnings a landing report writes, so a later report replaces them.
+const SLIDE_KEYS: [&str; 3] = ["slide_folds", "slide_beyond", "slide_rivals"];
+const UNTRACED: &str = "cannot be traced (";
+
+fn report_slides(notes: &mut Value, slid: Slid) {
+    let Slid {
+        rivals,
+        folds,
+        beyond,
+        untraced,
+    } = slid;
+    if let Some(map) = notes.as_object_mut() {
+        for key in SLIDE_KEYS {
+            map.remove(key);
+        }
+        if let Some(list) = map.get_mut("warnings").and_then(Value::as_array_mut) {
+            list.retain(|w| {
+                w.as_str().is_none_or(|w| {
+                    !w.contains(UNTRACED) && !SLIDE_KEYS.iter().any(|k| w.contains(&format!("See {k}.")))
+                })
+            });
+        }
+    }
     let mut warnings = Vec::new();
+    for (support, reason) in &untraced {
+        warnings.push(format!(
+            "{support} {UNTRACED}{reason}), so its sliding points hold where the rest of their part puts them"
+        ));
+    }
     if !folds.is_empty() {
         warnings.push(format!(
             "{} sliding points walked over a fold of their support. See slide_folds.",
@@ -505,7 +605,19 @@ fn report_slides(notes: &mut Value, (rivals, folds, beyond): Slid) {
         ));
         notes["slide_rivals"] = json!(rivals);
     }
-    if !warnings.is_empty() {
-        notes["warnings"] = json!(warnings);
+    if warnings.is_empty() {
+        if notes
+            .get("warnings")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            notes.as_object_mut().map(|m| m.remove("warnings"));
+        }
+        return;
     }
+    if notes.get("warnings").and_then(Value::as_array).is_none() {
+        notes["warnings"] = json!([]);
+    }
+    let list = notes["warnings"].as_array_mut().expect("warnings");
+    list.extend(warnings.into_iter().map(Value::from));
 }
