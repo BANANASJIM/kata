@@ -1,7 +1,7 @@
 // The one 3D view: shows a version, keeps the camera, and colours what a person asked to see.
 import * as THREE from "three";
-import { OrbitControls } from "./vendor/three/controls/OrbitControls.js";
-import { GLTFLoader } from "./vendor/three/loaders/GLTFLoader.js";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const KEPT = 6;
 const FLASH_MS = 1600;
