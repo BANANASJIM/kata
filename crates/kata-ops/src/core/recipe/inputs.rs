@@ -1,13 +1,13 @@
 //! What an output computed outside Kata was made from. A step keeps a signature of its algorithm
 //! and of each read, so a replay, a rebuild from the recipe alone, a low-level replacement and a
 //! preview can all tell whether that output still holds, by the same rule.
-use std::collections::BTreeMap;
 
 use kata_model::{PartTree, Read, SemanticPath, Step};
 use serde_json::{Map, Value, json};
 
 use super::pending::waiting;
 use super::replay::{Replayed, find, rewind};
+use super::stale::Stale;
 use crate::core::diff::{part_signature, value_signature};
 use crate::{Error, part};
 
@@ -63,16 +63,10 @@ pub fn signatures(tree: &PartTree, step: &Step) -> Result<Value, Error> {
 }
 
 /// What differs for a caller's step: `{algorithm, reads}`, or null when its output still holds. A read differs
-/// when its data changed, a step it sees still waits for the caller, or the part does not have the step it
-/// names. `moved` names parts whose output this edit changes from a step on, for a preview that does not
-/// recompute them. Midway through a replay (`complete` false) a read part may not have reached the step yet,
-/// so the step keeps its state until the character is complete.
-pub fn changed(
-    tree: &PartTree,
-    step: &Step,
-    moved: &BTreeMap<SemanticPath, usize>,
-    complete: bool,
-) -> Result<Value, Error> {
+/// when its data changed, `stale` finds the output it reads out of date, a step it sees still waits for the
+/// caller, or the character lacks the part or step it names. Midway through a replay (`complete` false) a read
+/// part may not have reached the step yet, so the step keeps its state until the character is complete.
+pub fn changed(tree: &PartTree, step: &Step, stale: &Stale, complete: bool) -> Result<Value, Error> {
     let (algorithm, reads) = source(step);
     let algorithm = step.inputs[ALGORITHM] != json!(value_signature(&algorithm));
     let mut differ = Vec::new();
@@ -89,7 +83,7 @@ pub fn changed(
             continue;
         };
         let steps = &tree.parts[read.part()].recipe[..end];
-        let differs = moved.get(read.part()).is_some_and(|&from| from < end)
+        let differs = stale.through(tree, read.part(), end)
             || steps.iter().any(|s| waiting(s))
             || step.inputs[READS][read.key()] != json!(read_signature(tree, read, end)?);
         if differs {
@@ -101,11 +95,6 @@ pub fn changed(
     } else {
         Value::Null
     })
-}
-
-/// The parts a caller's step reads.
-pub fn read_parts(step: &Step) -> Vec<SemanticPath> {
-    source(step).1.iter().map(|read| read.part().clone()).collect()
 }
 
 /// The reads the character cannot give: a part it does not have, as `(part, None)`, or a step the part does not

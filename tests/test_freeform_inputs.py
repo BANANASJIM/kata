@@ -303,3 +303,34 @@ def test_a_frozen_follower_hands_on_its_output(tmp_path: Path, monkeypatch: pyte
     assert requests(frozen) == []
     thawed = kata.revise(frozen, "accessory.pad", step, freeze=False).value
     assert changes(thawed) == [(BAND, {"algorithm": False, "reads": ["accessory.pad"]})]
+
+
+def test_a_reader_of_an_early_step_leaves_later_readers_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pad = padded(tmp_path, monkeypatch)
+    strip = kata.freeform(
+        pad, BAND, kata.Part(ABOVE + np.array([0, 0, 0.009]), [[0, 1, 2]], point_ids=[40, 41, 42])
+    ).value
+    linked = kata.edit_connection(strip, BAND, {"id": "strip", "support": "accessory.pad", "point_ids": [40, 41, 42]})
+    trim = lift(linked.value, "accessory.trim", 22, [BAND], {"mm": 3})
+    cap = trim.part(CAP)
+    moved = trim.with_part(CAP, cap.replace(positions=cap.positions + 0.005))
+    waiting = [("accessory.trim", {"algorithm": False, "reads": [BAND]})]
+    assert changes(moved) == waiting
+    early = lift(moved, "accessory.button", 21, [{"part": BAND, "step": "freeform#0"}], {"mm": 2})
+    assert changes(early) == waiting
+
+
+@pytest.mark.parametrize("read", ["whole", "edit"])
+def test_a_later_fixed_output_ends_the_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str) -> None:
+    pad = padded(tmp_path, monkeypatch)
+    edited = pad.with_part("accessory.pad", pad.part("accessory.pad").replace(positions=ABOVE + 0.008))
+    edit = kata.recipe(edited, "accessory.pad")["steps"][-1]["step"]
+    locked = kata.revise(edited, "accessory.pad", edit, freeze=True).value
+    target = "accessory.pad" if read == "whole" else {"part": "accessory.pad", "step": edit}
+    made = band(locked, 0.001, reads=[target])
+    cap = made.part(CAP)
+    assert requests(made.with_part(CAP, cap.replace(positions=cap.positions + 0.005))) == []
+    both = kata.deform(pad, displacements={CAP: [[0, 0, 0.005]] * 3, "accessory.pad": [[0, 0, 0.005]] * 3}).value
+    assert requests(band(both, 0.001, reads=["accessory.pad"])) == []

@@ -102,9 +102,9 @@ pub fn check(
     tree: &mut PartTree,
     path: &SemanticPath,
     index: usize,
-    moved: &BTreeMap<SemanticPath, usize>,
+    stale: &super::stale::Stale,
 ) -> Result<(), crate::Error> {
-    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], moved, true)?;
+    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], stale, true)?;
     settle(
         Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]),
         &changed,
@@ -176,63 +176,15 @@ pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
     if !has_callers(tree) {
         return Ok(());
     }
-    let moved = held(tree)?;
+    let stale = super::stale::Stale::new(BTreeMap::new());
     for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())? {
         for index in 0..tree.parts[&path].recipe.len() {
             if asks(&tree.parts[&path].recipe[index]) {
-                check(tree, &path, index, &moved)?;
+                check(tree, &path, index, &stale)?;
             }
         }
     }
     Ok(())
-}
-
-/// The parts that caller's steps depend on whose output is out of date, from which step on: a built-in step
-/// that reads a part now different from what it last ran on, or out of date itself. A read without a record
-/// counts as current. A step that hands on a
-/// fixed output, such as a frozen one, stops this. Only parts that caller's steps read, directly or not, are
-/// looked at.
-pub fn held(tree: &PartTree) -> Result<BTreeMap<SemanticPath, usize>, crate::Error> {
-    let mut upstream: BTreeSet<SemanticPath> = BTreeSet::new();
-    let mut todo: Vec<SemanticPath> = tree
-        .parts
-        .values()
-        .flat_map(|mesh| mesh.recipe.iter().filter(|s| asks(s)))
-        .flat_map(|step| super::inputs::read_parts(step))
-        .collect();
-    while let Some(path) = todo.pop() {
-        if let Some(mesh) = tree.parts.get(&path)
-            && upstream.insert(path)
-        {
-            todo.extend(mesh.recipe.iter().flat_map(|s| replay::reads(s)));
-        }
-    }
-    let mut moved = BTreeMap::new();
-    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())?
-        .into_iter()
-        .filter(|path| upstream.contains(path))
-    {
-        for (index, step) in tree.parts[&path].recipe.iter().enumerate() {
-            if asks(step) || replay::passes(step) {
-                continue;
-            }
-            let Some(was) = step.inputs["reads"].as_object() else {
-                continue;
-            };
-            // Only what the step reads now counts: a paused or detached connection reads nothing.
-            let stale = replay::reads(step).iter().any(|read| {
-                was.get(read.as_str()).is_some_and(|signature| {
-                    moved.contains_key(read)
-                        || tree.parts.get(read).map(part_signature).as_deref() != signature.as_str()
-                })
-            });
-            if stale {
-                moved.insert(path.clone(), index);
-                break;
-            }
-        }
-    }
-    Ok(moved)
 }
 
 /// Warnings for caller's steps whose reads the character cannot give: a part it does not have, or a step of a

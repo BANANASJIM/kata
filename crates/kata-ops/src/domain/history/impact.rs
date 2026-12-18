@@ -185,7 +185,7 @@ impl Impact {
     /// Decides a caller's step with the rule a replay uses, counting parts this revision moves as changed.
     fn settle(&mut self, tree: &mut PartTree, path: &SemanticPath, start: usize) -> Result<(), Error> {
         if crate::recipe::pending::asks(&tree.parts[path].recipe[start]) {
-            crate::recipe::pending::check(tree, path, start, &self.moved)?;
+            crate::recipe::pending::check(tree, path, start, &crate::recipe::stale::Stale::new(self.moved.clone()))?;
         }
         let changed = self.moved.keys().cloned().collect();
         if let Some(from) = crate::recipe::pending::moves(tree, path, start, &changed) {
@@ -369,7 +369,6 @@ pub(super) fn preview(
             .extend(warnings.iter().filter_map(Value::as_str).map(str::to_owned));
     }
     let mut draft = tree.clone();
-    impact.moved = crate::recipe::pending::held(&draft)?;
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
     if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
         impact.visit(&mut draft, &key, index, stride)?;
