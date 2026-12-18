@@ -9,7 +9,7 @@ pub const SPEC: OpSpec = op(
     "ray_hits",
     "Where each ray (origin, direction) meets the triangles of a part, from either side, at distances >= 0. One row \
      per hit: ray (index into origins), original face, barycentric, point, distance along the unit direction, and the \
-     face's unit normal by winding. Rows go by ray, then nearest first; equal distances keep face order. A ray \
+     face's unit normal by winding. Rows go by ray, then nearest first; equal distances follow the region list (face order without a region). A ray \
      through a shared edge or vertex hits every face there. A ray that misses has no row. Faces in the ray's line \
      and faces without area are never hit. By default each ray keeps only its nearest hit. Python also accepts \
      (positions, faces, origins, directions) arrays, e.g. posed positions from evaluate.",
