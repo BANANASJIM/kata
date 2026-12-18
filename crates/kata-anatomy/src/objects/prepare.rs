@@ -17,21 +17,7 @@ pub(super) fn body(
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
-    if body.guide_n_m.is_nan() || body.guide_n_m < 0. {
-        return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
-    }
-    if rigid && body.guide_n_m > 0. {
-        return Err("guide_n_m requires a soft object".into());
-    }
-    if rigid && !body.loads_n.is_empty() {
-        return Err("loads_n requires a soft object".into());
-    }
-    if touches && (body.thickness_m.is_nan() || body.thickness_m <= 0.) {
-        return Err(format!(
-            "a body in contacts needs a positive thickness_m, got {}",
-            body.thickness_m
-        ));
-    }
+    forces(body, rigid, touches)?;
     let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     if positions.is_empty() || mesh.indices.is_empty() {
         return Err("supply a triangle surface".into());
@@ -55,6 +41,7 @@ pub(super) fn body(
     for id in &body.fixed {
         fixed[index(id)?] = true;
     }
+    bending(mesh, body.bending_nm, kind, fixed.iter().all(|f| *f))?;
     let mut loads = vec![];
     for (id, load) in &body.loads_n {
         loads.push((u32_index(index(id)?), *load));
@@ -93,6 +80,7 @@ pub(super) fn body(
             surface_points: u32_index(surface),
             thickness_m: body.thickness_m,
             moduli,
+            bending_nm: body.bending_nm,
             tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
             shape: cells.iter().map(Cell::row_major).collect(),
             volume: cells.iter().map(|c| c.volume).collect(),
@@ -116,6 +104,92 @@ pub(super) fn body(
         rest_digest: material::rest_digest(mesh),
     };
     Ok((object, solver, note))
+}
+
+/// The guide, loads and contact thickness a body asks for, against its material.
+fn forces(body: &Body, rigid: bool, touches: bool) -> Result<(), String> {
+    if body.guide_n_m.is_nan() || body.guide_n_m < 0. {
+        return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
+    }
+    if rigid && body.guide_n_m > 0. {
+        return Err("guide_n_m requires a soft object".into());
+    }
+    if rigid && !body.loads_n.is_empty() {
+        return Err("loads_n requires a soft object".into());
+    }
+    if touches && (body.thickness_m.is_nan() || body.thickness_m <= 0.) {
+        return Err(format!(
+            "a body in contacts needs a positive thickness_m, got {}",
+            body.thickness_m
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the bending stiffness, and the hinges unless every point is pinned, where bending does nothing.
+fn bending(mesh: &Mesh, bending_nm: f64, kind: Kind, pinned: bool) -> Result<(), String> {
+    if bending_nm.is_nan() || bending_nm < 0. {
+        return Err(format!("bending_nm must be nonnegative, got {bending_nm}"));
+    }
+    if bending_nm == 0. {
+        return Ok(());
+    }
+    if kind != Kind::Membrane {
+        return Err("bending_nm requires a membrane".into());
+    }
+    if pinned { Ok(()) } else { hinges(mesh) }
+}
+
+/// Refuses a surface whose edges Stark's discrete-shell bending cannot hinge, naming the edges and any points with
+/// three faces inside the surface, which cause it.
+fn hinges(mesh: &Mesh) -> Result<(), String> {
+    let faults = kata_lib::topology::hinge_faults(&mesh.indices);
+    let Some(first) = faults.first() else {
+        return Ok(());
+    };
+    let ids = mesh.point_keys();
+    let id = |i: &u32| ids[*i as usize];
+    let caps: BTreeSet<u32> = kata_lib::topology::caps(&mesh.indices).into_iter().collect();
+    let (by_caps, other): (Vec<_>, Vec<_>) = faults.iter().partition(|f| f.shared.iter().any(|i| caps.contains(i)));
+    let mut causes = vec![];
+    if !by_caps.is_empty() {
+        let named: Vec<u64> = by_caps
+            .iter()
+            .flat_map(|f| f.shared.iter().filter(|i| caps.contains(i)).map(id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        causes.push(format!(
+            "Points inside the surface with three faces (a triangle split at a middle point) cause this: point IDs \
+             {named:?}; flip_caps flips one edge of each"
+        ));
+    }
+    if other.iter().any(|f| f.faces == 1) {
+        causes.push(
+            "Boundary edges whose ends share another point, as around a hole of three edges or beside a split \
+             triangle: fill the hole, or split those edges"
+                .into(),
+        );
+    }
+    if other.iter().any(|f| f.faces > 2) {
+        causes.push("Edges with more than two faces: make the surface manifold".into());
+    }
+    if other.iter().any(|f| f.faces == 2) {
+        causes.push(
+            "Inside edges whose ends share a point that is not a corner of their faces: flip or split edges there"
+                .into(),
+        );
+    }
+    let (a, b) = first.edge;
+    Err(format!(
+        "bending_nm: {} edges have ends that share more points than the far corners of their faces, so Stark's \
+         bending cannot hinge them; for example the edge between point IDs {} and {} shares {:?}. {}",
+        faults.len(),
+        id(&a),
+        id(&b),
+        first.shared.iter().map(id).collect::<Vec<_>>(),
+        causes.join(". ")
+    ))
 }
 
 /// A fully fixed part as Stark sees it: seam copies (coincident at the target) merged, faces without area and the
@@ -155,6 +229,7 @@ fn pinned_body(
         surface_points: n,
         thickness_m: body.thickness_m,
         moduli: [0., 0.],
+        bending_nm: 0.,
         tets: vec![],
         shape: vec![],
         volume: vec![],

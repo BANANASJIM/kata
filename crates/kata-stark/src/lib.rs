@@ -33,6 +33,7 @@ pub struct Body {
     /// Distance this body keeps from others; a pair keeps the sum. Zero outside contact.
     pub thickness_m: f64,
     pub moduli: [f64; 2],
+    pub bending_nm: f64,
     pub tets: Vec<[u32; 4]>,
     /// Per tet, row-major: the inverse of the rest edge matrix times the inverse active stretch.
     pub shape: Vec<[f64; 9]>,

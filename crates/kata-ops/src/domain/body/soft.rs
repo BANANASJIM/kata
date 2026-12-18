@@ -82,7 +82,9 @@ pub const SOLVE: OpSpec = op(
         CHARACTER,
         param(
             "settings",
-            "{bodies: {path: {optional attachments: true pins active attachment points at their posed coordinates, fixed: extra point IDs, guide_n_m: spring to posed points, loads_n: \
+            "{bodies: {path: {optional attachments: true pins active attachment points at their posed coordinates, fixed: extra point IDs, guide_n_m: spring to posed points, \
+             bending_nm: membranes only, Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles, default 0 (off), \
+             refused on a part with caps (see flip_caps), loads_n: \
              point ID to force XYZ, thickness_m: contact cushion (a pair's is the sum; force can press below it, see distances), required in contacts, \
              volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
              stretch: active length ratio, optional interior: [[rest XYZ,current XYZ],...] after surface rows}}}, \

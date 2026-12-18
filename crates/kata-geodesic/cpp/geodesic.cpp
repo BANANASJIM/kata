@@ -2,10 +2,10 @@
 #include "geometrycentral/surface/manifold_surface_mesh.h"
 #include "geometrycentral/surface/trace_geodesic.h"
 #include "geometrycentral/surface/vertex_position_geometry.h"
+#include "shim.h"
 
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <vector>
@@ -30,13 +30,6 @@ struct KataTrace {
     int32_t has_exit;
     double exit[3];
 };
-
-static void copy_error(const char* text, char* error, size_t length) {
-    if (length == 0)
-        return;
-    std::strncpy(error, text, length - 1);
-    error[length - 1] = '\0';
-}
 
 extern "C" {
 

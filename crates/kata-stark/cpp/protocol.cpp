@@ -64,6 +64,7 @@ Body body(std::FILE* in) {
     b.thickness = take<double>(in);
     b.mu = take<double>(in);
     b.kappa = take<double>(in);
+    b.bending = take<double>(in);
     b.tets = cells<4>(in);
     b.shape = floats(in, 9 * b.tets.size());
     b.volume = floats(in, b.tets.size());

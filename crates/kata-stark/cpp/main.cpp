@@ -48,6 +48,11 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
         } else if (body.kind == kata::Kind::Membrane) {
             deformables.lumped_inertia->add(set, body.triangles, inertia);
             energies.add_membrane(set, body.triangles, body.mu, body.kappa);
+            if (body.bending > 0.0) {
+                stark::EnergyDiscreteShells::Params shells;
+                shells.stiffness = body.bending;
+                deformables.discrete_shells->add(set, body.triangles, shells);
+            }
         }
 
         // Pins start where the points start and are pulled to their targets.
