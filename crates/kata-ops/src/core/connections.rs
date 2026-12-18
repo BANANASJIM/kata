@@ -11,6 +11,7 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+pub mod drivers;
 pub mod expressions;
 mod frozen;
 mod placement;
@@ -415,6 +416,7 @@ fn finish(
         .with("now", &step.params["connections"])
         .with("detached", saved.detached());
     report.annotate(&mut receipt);
+    receipt.warnings.extend(drivers::stacked(&value, path, None));
     Ok((value, receipt))
 }
 

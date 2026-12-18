@@ -132,6 +132,15 @@ impl Group {
     }
 }
 
+/// What one active connection moves: its id and support, the points that follow it at rest,
+/// and per inherited support morph the points that inherit it.
+pub struct Contribution {
+    pub id: String,
+    pub support: String,
+    pub rest: Vec<u64>,
+    pub morphs: Vec<(String, Vec<u64>)>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Connections {
     transfer: Transfer,

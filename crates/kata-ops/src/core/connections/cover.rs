@@ -139,6 +139,21 @@ pub fn hold(
     Ok(())
 }
 
+/// The cover sites that move the part, by support: only active supports that are present, and
+/// neither fixed sites nor sites an explicit connection takes over.
+pub fn moving(tree: &PartTree, mesh: &Mesh, step: &Step) -> Result<BTreeMap<String, BTreeSet<u64>>, Error> {
+    let flags = Flags::new(mesh, step)?;
+    let mut by_support: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    for (name, id, _) in sites(step) {
+        let active =
+            step.stash["held"].get(name).is_none() && crate::parse(name).is_ok_and(|p| tree.parts.contains_key(&p));
+        if active && !flags.fixed.contains(&id) && !flags.suppressed.contains(&id) {
+            by_support.entry(name.to_owned()).or_default().insert(id);
+        }
+    }
+    Ok(by_support)
+}
+
 pub fn ids(step: &Step) -> BTreeSet<u64> {
     sites(step).map(|(_, id, _)| id).collect()
 }
