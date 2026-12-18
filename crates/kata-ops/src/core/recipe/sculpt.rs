@@ -23,7 +23,7 @@ fn rest(before: &Mesh, after: &Mesh) -> Rest {
         .zip(after.fields())
         .filter_map(|((key, old), (_, new))| {
             let (a, b) = match (old, new) {
-                (Field::Points(a), Field::Points(b)) => (&a[..], &b[..]),
+                (Field::Points(a), Field::Points(b)) => (a, b),
                 (Field::Attribute(a), Field::Attribute(b)) => (points(a)?, points(b)?),
                 _ => return None,
             };
