@@ -6,7 +6,7 @@ import pytest
 from examples import eyes
 
 import kata
-from tests.synthetic import face
+from tests.synthetic import eye_design, face
 
 FACE = "head.face"
 ANATOMY = {
@@ -24,27 +24,27 @@ ANATOMY = {
 def test_new_eyes_share_the_example_geometry_and_keep_unpainted_layers() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = kata.head_surface(kata.Character(), FACE)
-    plain = kata.eye_layers(head)
+    plain = kata.eye_layers(head, design=eye_design())
     example = eyes.build(style)
-    rig = kata.eye_rig(head)
+    rig = kata.eye_rig(head, design=eye_design())
     for name in (FACE, "eye.sclera", "eye.lid", "eye.iris", "eye.pupil", "eye.cornea"):
         np.testing.assert_array_equal(plain.part(name).positions, example.part(name).positions)
     assert {"eye.highlight", "eye.lid_shadow"}.issubset(plain.parts())
     for name in ("eyes.lashes", "eyes.line"):
         np.testing.assert_allclose(plain.materials[name]["toon"]["channels"]["shade"]["baseTint"], style["ink_shade"])
     assert rig.receipt["design"] == plain.receipt["resolved"]["design"]
-    shape = {key: value for key, value in style["design"].items() if key not in {"glints", "lid_shadow"}}
-    assert json.loads(Path("assets/eyes.json").read_text())["starting"] == shape
-    fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)])
-    assert fit["design"]["anatomy"] == style["design"]["anatomy"]
+    assert set(style["design"]) == {"glints", "lid_shadow"}
+    fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior=eye_design())
+    assert fit["design"]["anatomy"] == eye_design()["anatomy"]
     patch = {"anatomy": {"iris_flatten": 0.5}}
     changed = kata.eye_rig(plain, design=patch)
-    fresh = kata.eye_layers(head, design=patch)
+    fresh = kata.eye_layers(head, design=eye_design(patch))
     np.testing.assert_array_equal(changed.part("eye.iris").positions, fresh.part("eye.iris").positions)
 
 
-def test_legacy_fit_keeps_the_moving_white_when_passed_back_as_a_design(tmp_path: Path) -> None:
-    fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior={"anatomy": None})
+def test_a_fit_on_the_moving_white_preset_keeps_it_through_saving(tmp_path: Path) -> None:
+    moving = kata.eye_presets()["eyes/moving"]["design"]
+    fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior=moving)
     design = fit["design"]
     assert design["anatomy"] is None
     head = kata.head_surface(kata.Character(), FACE)
@@ -59,28 +59,20 @@ def test_legacy_fit_keeps_the_moving_white_when_passed_back_as_a_design(tmp_path
         np.testing.assert_array_equal(revised.part(name).positions, direct.part(name).positions)
 
 
-def test_fit_from_before_corner_controls_keeps_its_moving_white() -> None:
-    upper, lower = [(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)]
-    design = kata.eye_fit(upper, lower, prior={"anatomy": None})["design"]
-    old = {k: v for k, v in design.items() if k not in {"anatomy", "blink_corners", "lower_blink_arc"}}
-    assert kata.eye_fit(upper, lower, prior=old)["design"] == design
-    head = kata.head_surface(kata.Character(), FACE)
-    assert kata.eye_rig(head, design=old).receipt["design"] == design
-    assert kata.eye_rig(kata.eye_rig(head), design=old).receipt["design"] == design
-    assert "retract.L" in kata.eye_layers(head, design=old).part("eye.sclera").morphs
-
-
 @pytest.mark.parametrize("fixed", [True, False])
 def test_replaced_face_keeps_the_layer_construction_on_replay(tmp_path: Path, *, fixed: bool) -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    original = kata.eye_layers(head, design={} if fixed else {"anatomy": None})
+    original = kata.eye_layers(head, design=eye_design() if fixed else {"anatomy": None})
     detached = kata.head_surface(original, FACE)
     path = tmp_path / "replaced.glb"
     detached.save(path)
     loaded, _ = kata.load(path)
     edited = kata.revise(loaded, FACE, "head_surface#0", {"design": {"controls": {"eye.width": 44}}})
-    rebuilt = kata.eye_layers(loaded)
-    for model in (edited, rebuilt, kata.eye_rig(loaded, design={"iris_width": 0.5})):
+    with pytest.raises(ValueError, match="eye_presets"):
+        kata.eye_layers(loaded)
+    design = original.receipt["resolved"]["design"]
+    rebuilt = kata.eye_layers(loaded, design=design)
+    for model in (edited, rebuilt, kata.eye_rig(loaded, design={**design, "iris_width": 0.5})):
         assert model.receipt["orphans"] == 0
         assert ("retract.L" in model.part("eye.sclera").morphs) != fixed
         np.testing.assert_array_equal(model.part("eye.sclera").indices, original.part("eye.sclera").indices)
@@ -90,7 +82,7 @@ def test_replaced_face_keeps_the_layer_construction_on_replay(tmp_path: Path, *,
 
 def test_lid_material_tracks_construction_and_respects_paint() -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    fixed = kata.eye_layers(head)
+    fixed = kata.eye_layers(head, design=eye_design())
     moving = kata.eye_rig(fixed, design={"anatomy": None})
     pink = kata.eye_layers(head, design={"anatomy": None}).materials["eyes.lid"]
     assert moving.materials["eyes.lid"] == pink != fixed.materials["eyes.lid"]
@@ -105,8 +97,8 @@ def test_lid_material_tracks_construction_and_respects_paint() -> None:
 def test_iris_behind_the_white_is_reported_on_build_and_replay() -> None:
     head = kata.head_surface(kata.Character(), FACE)
     patch = {"iris_recess": 0.03}
-    deep = kata.eye_layers(head, design=patch)
-    plain = kata.eye_layers(head)
+    deep = kata.eye_layers(head, design=eye_design(patch))
+    plain = kata.eye_layers(head, design=eye_design())
     for model in (deep, kata.eye_rig(plain, design=patch), kata.eye_layers(plain, groups=["optics"], design=patch)):
         assert any("pupil" in w and "sclera_depth" in w for w in model.receipt["warnings"])
     assert not kata.eye_rig(deep, design={"sclera_depth": 0.12}).receipt["warnings"]
@@ -117,7 +109,7 @@ def test_iris_behind_the_white_is_reported_on_build_and_replay() -> None:
 
 def test_iris_sides_turn_back_without_bending_the_pupil_or_shifting_the_gaze() -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    curved = kata.eye_layers(head)
+    curved = kata.eye_layers(head, design=eye_design())
     flat = kata.eye_rig(curved, design={"anatomy": {"iris_side_wrap": [0, 0]}})
     for name in ("eye.pupil", "eye.sclera", "eye.lid"):
         np.testing.assert_array_equal(curved.part(name).positions, flat.part(name).positions)
@@ -278,7 +270,7 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
     if concentric:
         # Replay the original example without either of the new anatomy fields.
         previous = json.loads(Path("assets/eyes.json").read_text())["design"]
-        style["design"] = previous | style["design"]
+        style["design"] = previous | eyes.design(style)
         style["design"].update(
             iris_width=0.63,
             iris_height=0.674,
@@ -339,6 +331,7 @@ def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(con
         [(20, 50), (40, 65), (75, 75), (120, 45)],
         iris=(42, 28, 98, 90),
         profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}},
+        prior=eye_design(),
     )
     head = kata.head_surface(kata.Character(), FACE)
     built = kata.eye_layers(head, design=fit["design"])
@@ -370,7 +363,7 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radi
         [(20, 50), (40, 65), (75, 75), (120, 45)],
         iris=(42, 28, 98, 90),
         profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}},
-        prior=style["design"],
+        prior=eyes.design(style),
     )["design"]
     head = kata.head_surface(kata.Character(), FACE)
     design["anatomy"]["lid_radius"] = radius
@@ -518,7 +511,7 @@ def test_corner_projection_and_each_lid_path_are_independent() -> None:
     tips = [0, 2 * mid]
     np.testing.assert_array_equal(before[:, :, :2], after[:, :, :2])
     np.testing.assert_allclose(
-        (after - before)[:, tips, 2] / width[:, None], style["design"]["anatomy"]["corner_forward"], atol=1e-6
+        (after - before)[:, tips, 2] / width[:, None], eyes.design(style)["anatomy"]["corner_forward"], atol=1e-6
     )
     # The closest sampled station can be just off the exact mid-width.
     iris_shift = (head.part("eye.iris").positions - plain.part("eye.iris").positions).reshape(2, -1, 3)
@@ -529,10 +522,10 @@ def test_corner_projection_and_each_lid_path_are_independent() -> None:
         for b in (0.5, 1)
     ]
     delta = (closed - after)[:, :, 1] / width[:, None]
-    np.testing.assert_allclose(delta[:, tips], [style["design"]["blink_corners"]] * 2, atol=1e-6)
+    np.testing.assert_allclose(delta[:, tips], [eyes.design(style)["blink_corners"]] * 2, atol=1e-6)
     arc = (half - (after + closed) * 0.5)[:, :, 1] / width[:, None]
     for i, key in ((mid, "blink_arc"), (-mid, "lower_blink_arc")):
-        np.testing.assert_allclose(arc[:, i], style["design"][key], atol=1e-6)
+        np.testing.assert_allclose(arc[:, i], eyes.design(style)[key], atol=1e-6)
 
 
 @pytest.mark.parametrize("disk", [False, True])
@@ -561,7 +554,7 @@ def test_switching_support_parks_white_edits_until_the_original_mesh_returns(tmp
 
 
 def test_group_edits_do_not_pin_the_shared_design(tmp_path: Path) -> None:
-    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    design = eyes.design(json.loads(Path(eyes.__file__).with_suffix(".json").read_text()))
     base = kata.eye_layers(kata.head_surface(kata.Character(), FACE), groups=["socket", "optics"], design=design)
     again = kata.eye_layers(base, groups=["socket", "optics"], design=design)
     patch = {"anatomy": {"lid_radius": 1.0, "corner_forward": 0.1}, "iris_width": 0.4}
@@ -599,7 +592,7 @@ def test_rig_changes_on_a_single_layer_name_the_shared_op() -> None:
 
 
 def test_skin_setback_reports_the_extra_shift_per_eye_on_build_and_replay() -> None:
-    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    design = eyes.design(json.loads(Path(eyes.__file__).with_suffix(".json").read_text()))
     head = kata.head_surface(kata.Character(), FACE)
     plain = kata.eye_layers(head, groups=["socket", "optics"], design=design)
     assert not plain.receipt["warnings"]
@@ -625,7 +618,7 @@ def test_skin_setback_reports_the_extra_shift_per_eye_on_build_and_replay() -> N
 
 
 def test_local_white_reports_missing_clearance_without_moving_the_shared_eye() -> None:
-    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    design = eyes.design(json.loads(Path(eyes.__file__).with_suffix(".json").read_text()))
     head = kata.head_surface(kata.Character(), FACE)
     base = kata.eye_layers(head, groups=["socket", "optics"], design=design)
     shallow = {"sclera_depth": 0.0}

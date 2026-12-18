@@ -3,8 +3,9 @@ use crate::{Error, input};
 use glam::{DVec2, DVec3};
 
 use super::{
-    data::{Anatomy, Data, Design},
-    frame::Eye,
+    data::{Anatomy, Data, Design, Pivot},
+    frame::{Eye, skin_hit},
+    math::lstsq,
     opening::Opening,
     patch::{Follow, Patch, disk, disk_points},
 };
@@ -37,15 +38,89 @@ impl Cap {
         }
     }
 
-    fn rise(self, a: DVec3, b: DVec3, t: f64) -> f64 {
-        let z = |p: DVec3| self.front(p.truncate(), 0.);
-        z(a.lerp(b, t)) - ((1. - t) * z(a) + t * z(b))
-    }
-
     fn front(self, xy: DVec2, depth: f64) -> f64 {
         let z2 = (self.radius - depth).powi(2) - xy.distance_squared(self.center.truncate());
         self.center.z + z2.max(0.).sqrt()
     }
+}
+
+/// A smooth surface over the eye's own parts, seen from the front.
+#[derive(Clone, Copy)]
+enum Field {
+    /// z = c0 + c1 x + c2 y + c3 x² + c4 xy + c5 y².
+    Quadric([f64; 6]),
+    /// The front of a sphere, level at its equator beyond the silhouette.
+    Sphere { center: DVec3, radius: f64 },
+}
+
+fn terms(xy: DVec2) -> [f64; 6] {
+    [1., xy.x, xy.y, xy.x * xy.x, xy.x * xy.y, xy.y * xy.y]
+}
+
+/// The sphere that best fits these points: its center and radius.
+fn ball(samples: &[DVec3]) -> (DVec3, f64) {
+    let rows: Vec<_> = samples.iter().map(|p| vec![2. * p.x, 2. * p.y, 2. * p.z, 1.]).collect();
+    let y: Vec<_> = samples.iter().map(|p| p.length_squared()).collect();
+    let s = lstsq(&rows, &y);
+    let center = DVec3::new(s[0], s[1], s[2]);
+    (center, (s[3] + center.length_squared()).sqrt())
+}
+
+impl Field {
+    fn front(self, xy: DVec2) -> f64 {
+        match self {
+            Self::Quadric(c) => terms(xy).iter().zip(c).map(|(t, c)| t * c).sum(),
+            Self::Sphere { center, radius } => {
+                center.z
+                    + (radius * radius - xy.distance_squared(center.truncate()))
+                        .max(0.)
+                        .sqrt()
+            }
+        }
+    }
+
+    fn forward(self, dz: f64) -> Self {
+        match self {
+            Self::Quadric(mut c) => {
+                c[0] += dz;
+                Self::Quadric(c)
+            }
+            Self::Sphere { center, radius } => Self::Sphere {
+                center: center + DVec3::Z * dz,
+                radius,
+            },
+        }
+    }
+
+    fn largest(self, samples: &[DVec3], residual: impl Fn(f64) -> f64) -> f64 {
+        samples
+            .iter()
+            .map(|p| residual(p.z - self.front(p.truncate())))
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// Whichever of a quadric and a sphere fits the points closer, moved forward until no point is
+    /// in front of it, and how far it then stands ahead of the points at most.
+    fn fit(samples: &[DVec3]) -> (Self, f64) {
+        let rows: Vec<_> = samples.iter().map(|p| terms(p.truncate()).to_vec()).collect();
+        let z: Vec<_> = samples.iter().map(|p| p.z).collect();
+        let c = lstsq(&rows, &z);
+        let quadric = Self::Quadric(std::array::from_fn(|i| c[i]));
+        let (center, radius) = ball(samples);
+        let field = [quadric, Self::Sphere { center, radius }]
+            .into_iter()
+            .filter(|f| f.largest(samples, f64::abs).is_finite())
+            .min_by(|a, b| a.largest(samples, f64::abs).total_cmp(&b.largest(samples, f64::abs)))
+            .expect("the quadric fits");
+        let field = field.forward(field.largest(samples, |r| r));
+        (field, field.largest(samples, |r| -r))
+    }
+}
+
+/// The caller's own parts near one eye, in its frame.
+pub(super) struct Own {
+    pub triangles: Vec<[DVec3; 3]>,
+    pub joint: Option<DVec3>,
 }
 
 fn white_axes(t: &Data, d: &Design) -> DVec2 {
@@ -85,6 +160,7 @@ impl Eye<'_> {
                 .iter()
                 .map(|p| (p.truncate() * d.sclera_flare).extend(p.z - d.sclera_depth))
                 .collect(),
+            Shape::Field(_) => unreachable!("own surfaces get no generated socket"),
         }
     }
 
@@ -151,7 +227,25 @@ impl Eye<'_> {
 #[derive(Clone, Copy)]
 enum Shape {
     Cap(Cap),
+    Field(Field),
     Globe { radius: f64, flatten: f64 },
+}
+
+impl Shape {
+    /// The surface the lids slide over, when it is not the turning globe.
+    fn front(self, xy: DVec2) -> Option<f64> {
+        match self {
+            Self::Cap(cap) => Some(cap.front(xy, 0.)),
+            Self::Field(field) => Some(field.front(xy)),
+            Self::Globe { .. } => None,
+        }
+    }
+
+    /// How far the surface rises above the chord from a to b at t.
+    fn rise(self, a: DVec3, b: DVec3, t: f64) -> Option<f64> {
+        let z = |p: DVec3| self.front(p.truncate());
+        Some(z(a.lerp(b, t))? - ((1. - t) * z(a)? + t * z(b)?))
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +258,8 @@ pub(super) struct Clearance {
 #[derive(Clone, Copy)]
 pub(super) struct Support {
     shape: Shape,
+    /// How far the smooth field stands ahead of the caller's parts at most, in opening widths.
+    pub deviation: f64,
     pub pivot: DVec3,
     pub at: DVec2,
     pub bowl: f64,
@@ -180,19 +276,30 @@ fn sag(radius: f64, flatten: f64, offset: DVec2) -> f64 {
 }
 
 impl Support {
-    pub fn fit(rim: &[DVec3], o: &Opening, d: &Design, offset: f64, slope: DVec2) -> Self {
+    pub fn fit(
+        rim: &[DVec3],
+        o: &Opening,
+        d: &Design,
+        t: &Data,
+        (offset, slope): (f64, DVec2),
+        own: Option<&Own>,
+    ) -> Result<Self, Error> {
         let at = DVec2::new(d.iris_out, d.iris_up);
+        if let Some(own) = own {
+            return Self::own(rim, o, d, t, offset, own);
+        }
         if let Some(a) = &d.anatomy {
             let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a, d.traced_depth());
             cap.center.z -= rim.iter().map(|p| cap.front(p.truncate(), 0.) - p.z).fold(0., f64::max);
-            return Self {
+            return Ok(Self {
                 shape: Shape::Cap(cap),
+                deviation: 0.,
                 pivot: a.pivot.map_or(cap.center, |p| DVec3::from(p) + DVec3::Z * offset),
                 at,
                 bowl: 0.,
                 tilt: a.iris_slope.into(),
                 iris_z: -d.iris_depth,
-            };
+            });
         }
         let distance = d.ball_depth * o.spacing / o.width;
         let radius = distance - d.iris_depth;
@@ -201,14 +308,70 @@ impl Support {
         let plane = offset + at.dot(slope);
         let z = plane - distance;
         let pole = plane - d.iris_depth - (bowl + d.iris_recess + d.concavity);
-        Self {
+        Ok(Self {
             shape: Shape::Globe { radius, flatten },
+            deviation: 0.,
             pivot: DVec3::new(at.x - (pole - z) * d.toe_out.to_radians().tan(), at.y, z),
             at,
             bowl,
             tilt: slope * d.iris_wrap,
             iris_z: plane - d.iris_depth,
+        })
+    }
+
+    // Sample the frontmost of the caller's parts over the opening and fit a
+    // smooth field, so the lids glide over that shape and extend past its edge.
+    fn own(rim: &[DVec3], o: &Opening, d: &Design, t: &Data, offset: f64, own: &Own) -> Result<Self, Error> {
+        let e = &t.envelope;
+        let low = rim.iter().fold(DVec2::INFINITY, |a, p| a.min(p.truncate())) - DVec2::splat(e.margin);
+        let high = rim.iter().fold(DVec2::NEG_INFINITY, |a, p| a.max(p.truncate())) + DVec2::splat(e.margin);
+        let steps = (e.grid - 1) as f64;
+        let samples: Vec<DVec3> = (0..e.grid * e.grid)
+            .filter_map(|k| {
+                let f = DVec2::new((k % e.grid) as f64, (k / e.grid) as f64) / steps;
+                let xy = low + (high - low) * f;
+                skin_hit(&own.triangles, xy).map(|(z, _, _)| xy.extend(z))
+            })
+            .collect();
+        if samples.len() < e.min_samples {
+            return Err(input(format!(
+                "support parts cover {} of {} sample points over eye.{}. Name parts that lie behind the opening",
+                samples.len(),
+                e.grid * e.grid,
+                o.side
+            )));
         }
+        let (field, deviation) = Field::fit(&samples);
+        let pivot = match d.support.as_ref().and_then(|s| s.pivot) {
+            Some(Pivot::At(p)) => DVec3::from(p) + DVec3::Z * offset,
+            Some(Pivot::Keep(_)) => own.joint.expect("validated eye joints"),
+            None => {
+                let (center, radius) = ball(&samples);
+                if !(radius <= e.max_radius && center.z < field.front(center.truncate())) {
+                    return Err(input(format!(
+                        "the support of eye.{} is too flat to place a pivot. Give support.pivot [out, up, forward] \
+                         in opening widths or \"joint\" to keep mapped eye joints",
+                        o.side
+                    )));
+                }
+                center
+            }
+        };
+        Ok(Self {
+            shape: Shape::Field(field),
+            deviation,
+            pivot,
+            at: DVec2::new(d.iris_out, d.iris_up),
+            bowl: 0.,
+            tilt: DVec2::ZERO,
+            iris_z: 0.,
+        })
+    }
+
+    /// The point of the caller's surface straight ahead of the pivot.
+    pub fn ahead(&self) -> Option<DVec3> {
+        let Shape::Field(field) = self.shape else { return None };
+        Some(self.pivot.truncate().extend(field.front(self.pivot.truncate())))
     }
 
     // The artwork can swing beyond the white. Sample its unwrapped outer
@@ -334,6 +497,14 @@ impl Support {
                 "anatomy.pivot must be behind the iris"
             }
             Shape::Globe { .. } => "ball_depth must place the pivot behind the iris and lids",
+            Shape::Field(field) => {
+                let ahead = self.pivot.is_finite() && field.front(self.pivot.truncate()) > self.pivot.z;
+                return if ahead {
+                    Ok(())
+                } else {
+                    Err(input("support.pivot must be behind the support surface"))
+                };
+            }
         };
         let pole = self.surface(DVec2::ZERO).z - (self.bowl + d.iris_recess + d.concavity);
         if !pole.is_finite() || pole <= self.pivot.z || (self.moving_white() && rim.iter().any(|p| p.z <= self.pivot.z))
@@ -380,6 +551,7 @@ impl Support {
                 }
             }
             Shape::Globe { radius, flatten } => self.iris_z + tilt - sag(radius, flatten, offset),
+            Shape::Field(field) => field.front(xy),
         };
         xy.extend(z)
     }
@@ -401,6 +573,8 @@ impl Support {
                     p.z = cap.front(p.truncate(), 0.) + forward * (2. * x - 1.).powi(2);
                 }
             }
+            // The caller's face keeps its own rest depth.
+            Shape::Field(_) => return Ok(()),
             Shape::Globe { radius, flatten } => {
                 let height = |p: DVec3| sag(radius, flatten, p.truncate() - self.at);
                 let slope = height(b) - height(a) - depth;
@@ -433,7 +607,7 @@ impl Support {
 
     pub const fn flatten(&self) -> Option<f64> {
         match self.shape {
-            Shape::Cap(_) => None,
+            Shape::Cap(_) | Shape::Field(_) => None,
             Shape::Globe { flatten, .. } => Some(flatten),
         }
     }
@@ -446,54 +620,62 @@ impl Support {
     pub fn close(&self, top: DVec3, bottom: DVec3, t: f64) -> DVec3 {
         let mut close = top.lerp(bottom, t);
         match self.shape {
-            Shape::Cap(cap) => close.z += cap.rise(top, bottom, t),
             Shape::Globe { flatten, .. } => close.z = top.z + self.sweep(top, close.y, flatten),
+            shape => close.z += shape.rise(top, bottom, t).expect("lid surface"),
         }
         close
     }
 
     pub fn raised(&self, bottom: DVec3, seam: DVec3, dy: f64) -> DVec3 {
         let mut raised = seam + self.lift(seam, dy);
-        if let Shape::Cap(cap) = self.shape {
-            // A linear morph cuts inside the curved support. Keep the rising
-            // lower lid on its arc halfway through, with one common endpoint.
-            raised.z += 2. * cap.rise(bottom, raised, 0.5);
+        // A linear morph cuts inside the curved support. Keep the rising
+        // lower lid on its arc halfway through, with one common endpoint.
+        if let Some(rise) = self.shape.rise(bottom, raised, 0.5) {
+            raised.z += 2. * rise;
         }
         raised
     }
 
     pub fn lift(&self, p: DVec3, dy: f64) -> DVec3 {
         let mut delta = DVec3::Y * dy;
-        if let Shape::Cap(cap) = self.shape {
-            delta.z = cap.front((p + delta).truncate(), 0.) - cap.front(p.truncate(), 0.);
+        if let (Some(to), Some(from)) = (self.shape.front((p + delta).truncate()), self.shape.front(p.truncate())) {
+            delta.z = to - from;
         }
         delta
     }
 
     pub fn arc(&self, p: DVec3, close: DVec3, dy: f64) -> DVec3 {
         let mut delta = self.lift(p.lerp(close, 0.5), dy);
-        if let Shape::Cap(cap) = self.shape {
-            delta.z += cap.rise(p, close, 0.5);
+        if let Some(rise) = self.shape.rise(p, close, 0.5) {
+            delta.z += rise;
         }
         delta
     }
 
-    pub fn look(&self, p: DVec3, angle: f64) -> DVec3 {
-        let center = match self.shape {
+    /// The center the lids turn about when following the gaze.
+    const fn hinge(&self) -> DVec3 {
+        match self.shape {
             Shape::Cap(cap) => cap.center,
-            Shape::Globe { .. } => self.pivot,
-        };
+            Shape::Field(_) | Shape::Globe { .. } => self.pivot,
+        }
+    }
+
+    pub fn look(&self, p: DVec3, angle: f64) -> DVec3 {
+        let center = self.hinge();
         let dy = (p.z - center.z) * angle.sin() + (p.y - center.y) * (angle.cos() - 1.);
         match self.shape {
-            Shape::Cap(_) => self.lift(p, dy),
             Shape::Globe { flatten, .. } => DVec3::new(0., dy, self.sweep(p, p.y + dy, flatten)),
+            Shape::Cap(_) | Shape::Field(_) => self.lift(p, dy),
         }
     }
 
     pub fn pitch(&self, p: DVec3) -> f64 {
         match self.shape {
-            Shape::Cap(cap) => (p.y - cap.center.y).atan2(p.z - cap.center.z),
             Shape::Globe { flatten, .. } => ((p.y - self.pivot.y) * flatten.powi(2)).atan2(p.z - self.pivot.z),
+            Shape::Cap(_) | Shape::Field(_) => {
+                let center = self.hinge();
+                (p.y - center.y).atan2(p.z - center.z)
+            }
         }
     }
 }

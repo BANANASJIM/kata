@@ -158,9 +158,15 @@ def draw_ink(head: kata.Character, style: Style) -> kata.Character:
     return head
 
 
+def design(style: Style) -> dict[str, Any]:
+    """The preset's design with this example's own changes."""
+    design: dict[str, Any] = kata.eye_presets()[style["preset"]]["design"] | style["design"]
+    return design
+
+
 def build(style: Style) -> kata.Character:
     base = kata.head_surface(kata.Character(), "head.face")
-    head: kata.Character = kata.eye_layers(base, groups=["socket", "optics", "brows"], design=style["design"])
+    head: kata.Character = kata.eye_layers(base, groups=["socket", "optics", "brows"], design=design(style))
     head = head.with_material("skin", {"pbrMetallicRoughness": {"baseColorFactor": style["skin"], "metallicFactor": 0}})
     head = head.with_part("head.face", head.part("head.face").replace(material="skin"))
     for name, tint in style["tints"].items():

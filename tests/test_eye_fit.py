@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import face
+from tests.synthetic import eye_design, face
+
+START = eye_design()
 
 UPPER = [(20, 50), (75, 25), (120, 45)]
 LOWER = [(20, 50), (40, 65), (75, 75), (120, 45)]
@@ -18,7 +20,7 @@ def test_fit_uses_pupil_center_and_keeps_glints_in_screen_axes(sign: int, side: 
         iris=(70, 20, 130, 80),
         pupil=(center - 6, 39, center + 6, 57),
         glints=[(center - 18, 44, center - 12, 48)],
-        prior={"socket_depth": 0.015},
+        prior=eye_design({"socket_depth": 0.015}),
     )
     assert fit["frame"]["side"] == side
     assert fit["frame"]["center_source"] == "pupil"
@@ -43,6 +45,7 @@ def test_profile_uses_distinct_socket_and_corner_scales_and_fits_unequal_lids() 
         LOWER,
         profile={"width_px": 200, "socket_px": -2, "spacing_px": 400, "corner_px": 52},
         glints=[],
+        prior=START,
     )
     design = fit["design"]
     assert design["socket_depth"] == -0.01
@@ -63,7 +66,9 @@ def test_profile_uses_distinct_socket_and_corner_scales_and_fits_unequal_lids() 
 
 def test_incomplete_observations_keep_prior() -> None:
     prior = {"iris_out": 0.05, "iris_up": -0.125, "iris_width": 0.5, "corner_recess": 0.1}
-    fit = kata.eye_fit(UPPER, LOWER, prior=prior, glints=[(60, 50, 65, 55)], profile={"width_px": 50, "socket_px": 1})
+    fit = kata.eye_fit(
+        UPPER, LOWER, prior=eye_design(prior), glints=[(60, 50, 65, 55)], profile={"width_px": 50, "socket_px": 1}
+    )
     assert fit["frame"]["center_source"] == "prior"
     assert fit["frame"]["iris_center_px"] == [75, 62.5]
     assert fit["design"]["glints"][0]["x"] == -0.5
@@ -75,29 +80,29 @@ def test_incomplete_observations_keep_prior() -> None:
 
 def test_invalid_front_or_profile_observations() -> None:
     with pytest.raises(ValueError, match="interior"):
-        kata.eye_fit(UPPER[:2], LOWER)
+        kata.eye_fit(UPPER[:2], LOWER, prior=START)
     with pytest.raises(ValueError, match="corners"):
-        kata.eye_fit(UPPER, LOWER[::-1])
+        kata.eye_fit(UPPER, LOWER[::-1], prior=START)
     with pytest.raises(ValueError, match="above"):
-        kata.eye_fit(LOWER, UPPER)
+        kata.eye_fit(LOWER, UPPER, prior=START)
     with pytest.raises(ValueError, match="distinct"):
-        kata.eye_fit([UPPER[0], *UPPER], LOWER)
+        kata.eye_fit([UPPER[0], *UPPER], LOWER, prior=START)
     with pytest.raises(ValueError, match="nonempty"):
-        kata.eye_fit(UPPER, LOWER, iris=(50, 60, 70, 50))
+        kata.eye_fit(UPPER, LOWER, iris=(50, 60, 70, 50), prior=START)
     with pytest.raises(ValueError, match="calibration"):
-        kata.eye_fit(UPPER, LOWER, profile={"corner_px": 4})
+        kata.eye_fit(UPPER, LOWER, profile={"corner_px": 4}, prior=START)
     with pytest.raises(ValueError, match="calibration"):
-        kata.eye_fit(UPPER, LOWER, profile={"width_px": 0, "socket_px": 4})
+        kata.eye_fit(UPPER, LOWER, profile={"width_px": 0, "socket_px": 4}, prior=START)
 
 
 def test_profile_pairs_points_without_shifting_the_front_trace() -> None:
     rim = {"upper": [40, 32, 60], "lower": [40, 41, 48, 60]}
-    fit = kata.eye_fit(UPPER, LOWER, profile={"width_px": 200, "rim_px": rim, "socket_px": 2})
+    fit = kata.eye_fit(UPPER, LOWER, profile={"width_px": 200, "rim_px": rim, "socket_px": 2}, prior=START)
     design = fit["design"]
     assert design["contour"]["recess"] == {"upper": [0, -0.04, 0.1], "lower": [0, 0.005, 0.04, 0.1]}
     assert design["socket_depth"] == 0.01
     fitted = kata.eye_layers(face(), design=design)
-    flat = kata.eye_layers(face(), design={**design, "contour": {**design["contour"], "recess": None}})
+    flat = kata.eye_layers(face(), design=eye_design({**design, "contour": {**design["contour"], "recess": None}}))
     np.testing.assert_allclose(
         fitted.part("head.face").positions[:, :2], flat.part("head.face").positions[:, :2], atol=1e-7
     )
@@ -116,22 +121,22 @@ def test_profile_pairs_points_without_shifting_the_front_trace() -> None:
 def test_profile_requires_a_calibrated_pair_and_shared_corners() -> None:
     rim = {"upper": [2, 4, 6], "lower": [2, 3, 4, 6]}
     with pytest.raises(ValueError, match="width_px"):
-        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim})
+        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim}, prior=START)
     with pytest.raises(ValueError, match="replaces"):
-        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim, "corner_px": 4, "width_px": 100})
+        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim, "corner_px": 4, "width_px": 100}, prior=START)
     for lower in ([2, 5, 6], [2, 3, 4, 7], [0, 3, 4, 6]):
         with pytest.raises(ValueError, match=r"per front point|corner"):
-            kata.eye_fit(UPPER, LOWER, profile={"rim_px": {**rim, "lower": lower}, "width_px": 100})
+            kata.eye_fit(UPPER, LOWER, profile={"rim_px": {**rim, "lower": lower}, "width_px": 100}, prior=START)
 
 
 def test_fit_names_the_mismatched_corner_in_input_pixels() -> None:
     upper = [(0, 0), (500, -250), (1000, -21.999999999999996)]
     lower = [(0, 0), (500, 120), (1000, -22.000000000000007)]
     with pytest.raises(ValueError, match="outer corner") as error:
-        kata.eye_fit(upper, lower)
+        kata.eye_fit(upper, lower, prior=START)
     assert "-21.999999999999996" in str(error.value)
     assert "-22.000000000000007" in str(error.value)
     lower[-1] = upper[-1]
-    kata.eye_fit(upper, lower)
+    kata.eye_fit(upper, lower, prior=START)
     with pytest.raises(ValueError, match="inner corner"):
-        kata.eye_fit(upper, [(1, 0), *lower[1:]])
+        kata.eye_fit(upper, [(1, 0), *lower[1:]], prior=START)

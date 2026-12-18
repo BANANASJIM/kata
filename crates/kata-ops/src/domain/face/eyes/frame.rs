@@ -2,9 +2,11 @@ use glam::{DVec2, DVec3};
 
 use super::data::{Data, Design};
 use super::math::lstsq;
-use super::opening::Opening;
+use super::opening::{Opening, SIDES};
 use super::patch::{Follow, Patch, strip};
-use super::support::{Clearance, Support};
+use super::support::{Clearance, Own, Support};
+use super::surfaces::Surfaces;
+use crate::Error;
 
 /// One eye in an outward, up, forward frame, in opening widths about the opening's box center.
 pub(super) struct Eye<'a> {
@@ -15,6 +17,8 @@ pub(super) struct Eye<'a> {
     pub scale: DVec3,
     pub xyz: Vec<DVec3>,
     skin: Vec<[DVec3; 3]>,
+    /// The caller's own vertices near this eye, and whether this eye's joint turns each.
+    pub own: Vec<(DVec3, bool)>,
     pub slope: DVec2,
     pub support: Support,
     pub clearance: Clearance,
@@ -36,7 +40,8 @@ impl<'a> Eye<'a> {
         o: &'a Opening,
         d: &'a Design,
         t: &'a Data,
-    ) -> Self {
+        surfaces: Option<&Surfaces>,
+    ) -> Result<Self, Error> {
         let ring: Vec<DVec3> = o.ring().iter().map(|&v| positions[v]).collect();
         let low = ring.iter().fold(DVec3::INFINITY, |a, &p| a.min(p));
         let high = ring.iter().fold(DVec3::NEG_INFINITY, |a, &p| a.max(p));
@@ -45,7 +50,25 @@ impl<'a> Eye<'a> {
         let xyz: Vec<DVec3> = positions.iter().map(|&p| (p - center) / scale).collect();
         let local_rim: Vec<_> = ring.iter().map(|&p| (p - center) / scale).collect();
         let (offset, slope) = surface_plane(&local_rim);
-        let mut support = Support::fit(&local_rim, o, d, offset, slope);
+        let near = |p: DVec3| p.truncate().abs().max_element() < t.envelope.reach;
+        let index = SIDES.iter().position(|(side, _)| *side == o.side).expect("a side");
+        let own = surfaces.map(|s| Own {
+            triangles: s
+                .triangles
+                .iter()
+                .map(|tri| tri.map(|p| (p - center) / scale))
+                .filter(|tri| tri.iter().any(|&p| near(p)))
+                .collect(),
+            joint: s.joints[index].map(|p| (p - center) / scale),
+        });
+        let mut support = Support::fit(&local_rim, o, d, t, (offset, slope), own.as_ref())?;
+        let own = surfaces.map_or_else(Vec::new, |s| {
+            s.points
+                .iter()
+                .map(|&(p, turns)| ((p - center) / scale, turns == Some(index)))
+                .filter(|&(p, _)| near(p))
+                .collect()
+        });
         let mut skin = Vec::new();
         let mut clearance = Clearance::default();
         if let Some((mesh, rig)) = face {
@@ -67,7 +90,7 @@ impl<'a> Eye<'a> {
                 clearance = support.cover(t, rig, d, height, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
             }
         }
-        Self {
+        Ok(Self {
             o,
             d,
             t,
@@ -75,10 +98,11 @@ impl<'a> Eye<'a> {
             scale,
             xyz,
             skin,
+            own,
             slope,
             support,
             clearance,
-        }
+        })
     }
 
     pub fn rim(&self) -> Vec<DVec3> {

@@ -28,6 +28,7 @@ mod patch;
 mod rim;
 mod setup;
 mod support;
+mod surfaces;
 pub(super) use fit::{FIT, run_fit};
 pub(super) use gaze::{GAZE, run_gaze};
 pub(super) use setup::{RIG, RIG_REPLAY, run_rig};
@@ -53,8 +54,11 @@ const FACE: kata_model::Param = param("face", "The head face part. None uses the
     .keyword();
 const DESIGN: kata_model::Param = param(
     "design",
-    "New eyes inherit the example geometry. Use anatomy: null for the moving white. \
-    Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
+    "A new eye names its construction: pass a preset's design from eye_presets(), anatomy for a generated \
+    white (null for the moving white), or support {parts, pivot} for parts of your own that the lids close over. \
+    support.pivot is [out, up, forward] in opening widths about the opening center on the rim plane, \"joint\" \
+    to keep the mapped eye joints, or omitted for the center of the sphere that best fits the support. Support parts turn with \
+    an eye where they are skinned to its joint. An installed rig takes sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
     blink_corners gives full closure shifts [inner, outer] along Y. blink_arc and lower_blink_arc \
     give upper and lower mid-blink shifts along Y. lid_poses shapes wide, squint, angry and sad \
@@ -71,7 +75,6 @@ const DESIGN: kata_model::Param = param(
     forward] about the opening center on the fitted rim plane defaults to the center of curvature.",
 )
 .of(Ty::Object("EyeDesign"))
-.defaults(design_defaults)
 .optional()
 .keyword();
 
@@ -123,20 +126,35 @@ pub(super) const SPEC: OpSpec = op(
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
-.examples(&["edit = kata.eye_layers(character, groups=['optics'], design={'iris_width': 0.6})"]);
+.examples(&[
+    "start = kata.eye_presets()['eyes/start']['design']\nedit = kata.eye_layers(character, design=start)",
+    "edit = kata.eye_layers(character, groups=['optics'], design={'iris_width': 0.6})",
+]);
 
-fn design_defaults() -> Value {
-    json!(data().expect("bundled eyes").start(None).expect("starting eye"))
+pub(super) const PRESETS: OpSpec = op(
+    "eye_presets",
+    "The bundled eye presets by name, each {description, design}. A preset is data: pass its design, \
+     edited or whole, to eye_rig, eye_layers or eye_fit",
+    &[],
+    &[],
+)
+.returns(kata_model::JSON_TY)
+.errors(&["bundled_data"])
+.examples(&["design = kata.eye_presets()['eyes/start']['design']"]);
+
+pub(super) fn run_presets(_: &Args<'_>) -> Result<Out, Error> {
+    Ok(Out::json(&json!(data::presets()?)))
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Request {
     path: Option<String>,
-    fixed_white: bool,
     prefix: Option<String>,
     face: Option<String>,
     design: Option<Value>,
+    /// The shared design the layer was built on, to reinstall when its face has lost the rig.
+    rig: Option<Value>,
     groups: Option<Vec<String>>,
     materials: BTreeMap<String, String>,
 }
@@ -154,10 +172,10 @@ impl Request {
     fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
             path: None,
-            fixed_white: false,
             prefix: args.str_opt("prefix")?.map(str::to_owned),
             face: args.str_opt("face")?.map(str::to_owned),
             design: args.json_opt("design")?,
+            rig: None,
             groups: args.json_opt("groups")?,
             materials: args.json_opt("materials")?.unwrap_or_default(),
         })
@@ -236,6 +254,14 @@ impl FitReport {
             self.warnings.push(format!(
                 "eye.{side} white and optics moved back {distance} mm for {reason}. Check the depth in profile."
             ));
+        }
+    }
+
+    fn deviation(&mut self, eye: &frame::Eye<'_>) {
+        if eye.support.ahead().is_some() {
+            let mm = eye.support.deviation * eye.o.width * f64::from(kata_model::MM_PER_M);
+            self.readings
+                .effect(&format!("eye.{} support surface deviation", eye.o.side), 0, mm, "mm");
         }
     }
 
@@ -335,13 +361,26 @@ impl FitReport {
     }
 }
 
+/// Only a generated construction has optics and a socket to build.
+fn generated(shared: &data::Design, groups: &BTreeSet<String>) -> Result<(), Error> {
+    if shared.support.is_some()
+        && let Some(group) = ["optics", "socket"].into_iter().find(|g| groups.contains(*g))
+    {
+        return Err(input(format!(
+            "{group} builds a generated white and optics, but this rig closes over its support parts. \
+             Choose groups from ink and brows"
+        )));
+    }
+    Ok(())
+}
+
 fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed, FitReport), Error> {
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
     let (mut groups, mut roles) = selected(tree, data, request)?;
     let brow = request.layer_path(data, "brow")?;
     let existing_brow = tree.parts.get(&brow).and_then(|mesh| mesh.params(SPEC.name)).is_some();
-    let prior = crate::part(tree, face_path)?.params(RIG.name);
+    let prior = setup::rig(crate::part(tree, face_path)?);
     // The rig replays an existing brow with its local design and edit layers.
     if existing_brow && prior.is_some() && request.groups.is_none() && !request.materials.contains_key("brow") {
         groups.remove("brows");
@@ -355,30 +394,29 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
             binding::clear(&mut work, &path);
         }
     }
-    let local = prior.is_some() && request.groups.is_some();
-    let fixed = if request.path.is_some() {
-        request.fixed_white
-    } else {
-        setup::starts_fixed(tree, face_path)
-    };
-    let dimensions = request.design.as_ref().filter(|_| !local);
-    let (rigged, mut report) = setup::install(&work, face_path, dimensions, data, fixed)?;
+    let reinstall = request.rig.as_ref().filter(|_| prior.is_none());
+    let local = (prior.is_some() || reinstall.is_some()) && request.groups.is_some();
+    let dimensions = reinstall.or_else(|| request.design.as_ref().filter(|_| !local));
+    let (rigged, mut report) = setup::install(&work, face_path, dimensions, data)?;
     let original = tree;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
-    let rig = &face.params(RIG.name).expect("installed")["design"];
+    let rig = &setup::rig(face).expect("installed").1.params["design"];
     let shared = data.resolve(Some(rig))?;
-    let (mut design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
-    let keep_brow = existing_brow && dimensions.is_none_or(|d| d.get("brow").is_none() && !Data::recorded(d));
-    if groups.contains("brows") && design.brow.is_none() && (request.groups.is_some() || keep_brow) {
-        design.brow = data.start(None)?.brow;
+    let (design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
+    if request.groups.as_ref().is_some_and(|g| g.iter().any(|g| g == "brows")) && design.brow.is_none() {
+        return Err(input(
+            "brows need design.brow with height, width, thickness, arch and tilt. The eyes/start preset has one",
+        ));
     }
+    generated(&shared, &groups)?;
+    let own = surfaces::gather(tree, face_path, &shared, data)?;
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
-    let frames: Vec<_> = openings
+    let frames = openings
         .iter()
-        .map(|o| frame::Eye::new(&positions, Some((face, &shared)), o, &design, data))
-        .collect();
+        .map(|o| frame::Eye::new(&positions, Some((face, &shared)), o, &design, data, own.as_ref()))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut fit = FitReport::default();
     for eye in &frames {
         eye.support.check(&eye.rim(), &design)?;
@@ -404,17 +442,19 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         let path = request.layer_path(data, role)?;
         let mut params = resolved.clone();
         params["design"] = overrides.clone();
+        params["rig"] = json!(shared);
         params["path"] = json!(path);
-        params["fixed_white"] = json!(shared.anatomy.is_some());
+        params["fixed_white"] = json!(shared.anatomy.is_some() || shared.support.is_some());
         if role == "lid" {
             rim::identify(&mut mesh, face, &openings);
         }
         stamp(&mut mesh, SPEC.name, params);
+        std::sync::Arc::make_mut(mesh.recipe.last_mut().expect("stamped")).version = REPLAY.version;
         let source = request.materials.get(role);
         let keep_lid = role == "lid"
             && source.is_none()
             && tree.materials.contains_key(&name)
-            && prior.is_some_and(|p| p["design"]["anatomy"].is_object() == shared.anatomy.is_some());
+            && prior.is_some_and(|(_, p)| p.params["design"]["anatomy"].is_object() == shared.anatomy.is_some());
         if !keep_lid {
             let mat = material::material(tree, data, role, source, shared.anatomy.is_some(), design.lash_reveal)?;
             work = with_material(&work, &name, mat)?;
@@ -482,15 +522,13 @@ fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Val
             "anatomy.corner_forward",
             "anatomy.lid_pitch",
         ];
-        let defaults = json!(data.start(None).expect("starting eye"));
-        let full = Data::recorded(given);
+        // A complete design states every field; only a sparse change asks for one the trace overrides.
+        let sparse = !Data::recorded(given);
         let ignored: Vec<_> = fields
             .into_iter()
             .filter(|field| {
                 let pointer = format!("/{}", field.replace('.', "/"));
-                given
-                    .pointer(&pointer)
-                    .is_some_and(|value| value.is_number() && (!full || defaults.pointer(&pointer) != Some(value)))
+                sparse && given.pointer(&pointer).is_some_and(Value::is_number)
             })
             .collect();
         if !ignored.is_empty() {
@@ -499,16 +537,6 @@ fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Val
                 .push(format!("The traced depth profile overrides {}", ignored.join(", ")));
         }
         receipt.extras.insert("traced_depth_overrides".into(), json!(fields));
-    }
-    if given.get("lid_poses").is_none() && Data::recorded(given) {
-        receipt.warnings.push(
-            "This earlier complete design omits lid_poses. Supply lid_poses to include the extra lid movements.".into(),
-        );
-    }
-    if given.get("anatomy").is_none() && Data::recorded(given) {
-        receipt
-            .warnings
-            .push("This earlier complete design uses a moving white. Supply anatomy to fit a fixed white.".into());
     }
     if resolved["anatomy"].is_object() {
         for key in ["ball_depth", "ball_flatten", "iris_wrap", "sclera_bulge", "toe_out"] {
@@ -568,9 +596,9 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     request.groups = Some(vec![group.clone()]);
     request.materials.retain(|role, _| data.groups[group].contains(role));
     if let Some(patch) = &mut request.design
-        && let Some(rig) = crate::part(tree, request.face.as_deref().unwrap_or(&data.face))?.params(RIG.name)
+        && let Some((_, rig)) = setup::rig(crate::part(tree, request.face.as_deref().unwrap_or(&data.face))?)
     {
-        local::replay(patch, &rig["design"]);
+        local::replay(patch, &rig.params["design"]);
     }
     let (edited, _, _, fit) = generate(tree, &request, &data)?;
     let mesh: Mesh = edited
@@ -594,6 +622,8 @@ fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<O
 }
 
 pub(super) const REPLAY: Replay = Replay {
+    version: 2,
+    oldest: 2,
     row_ids: replay::RowIds::Topology,
     validate_patch: Some(|patch| local::validate(&patch["design"])),
     ..Replay::new(SPEC.name, replay_layer)

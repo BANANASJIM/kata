@@ -2,7 +2,7 @@ use kata_model::{ChannelValue, Material, PartTree, Pbr, SemanticPath, registry};
 use serde_json::{Value, json};
 
 use super::{Data, SPEC};
-use crate::{Error, input, parse};
+use crate::{Error, input};
 
 pub(super) fn material(
     tree: &PartTree,
@@ -82,17 +82,6 @@ pub(super) fn sync_lid(tree: &mut PartTree, data: &Data, face: &SemanticPath, fi
     };
     if layer["materials"].get("lid").is_some() || layer["fixed_white"] == fixed {
         return Ok(());
-    }
-    if layer.get("fixed_white").is_none() && fixed {
-        // Older fixed whites also shipped with a pink wall.
-        let white = parse(&format!("{}.sclera", layer["prefix"].as_str().unwrap_or(&data.prefix)))?;
-        if tree
-            .parts
-            .get(&white)
-            .is_none_or(|m| !m.morphs.iter().any(|(n, _)| n == "retract.L"))
-        {
-            return Ok(());
-        }
     }
     let stock = |fixed| material(tree, data, "lid", None, fixed, 0.).map(|m| m.with_core(&registry().core));
     if tree.materials.get("eyes.lid") == Some(&stock(!fixed)?) {

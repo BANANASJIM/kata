@@ -8,7 +8,7 @@ import pytest
 import kata
 from tests.conftest import sample
 from tests.helpers import fit, window
-from tests.synthetic import face
+from tests.synthetic import eye_design, face
 from tests.test_garment import gathered
 from tests.test_hair import pair
 from tests.test_pick import patch
@@ -274,7 +274,7 @@ def test_garment_and_sheet_sources() -> None:
 
 
 def test_eye_layers_and_local_controls() -> None:
-    ch = kata.eye_layers(face()).value
+    ch = kata.eye_layers(face(), design=eye_design()).value
     r = kata.render(ch, fit(ch, [0, 0], "eye.iris", aspect=2), recipe={"only": ["eye.iris"]}, size=(200, 100))
     groups = kata.explain(r, behind=0)["groups"]
     assert [g["sample"]["regions"] for g in groups] == [["eye.L.iris"], ["eye.R.iris"]]

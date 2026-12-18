@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import eye_design
 from tests.test_eye_layers import FACE
 from tests.test_garment import gathered, panel
 from tests.test_hair import pair
@@ -88,7 +89,7 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
 
 
 def test_eye_paint_reprojects_on_revised_head(tmp_path: Path) -> None:
-    head = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
+    head = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design())
     paint = {"paint": {"eye.iris": {"size": [16, 16], "base": [12, 56, 78, 255]}}}
     painted = reload(kata.feature_recipe(head, paint), tmp_path)
     change = {"design": {"controls": {"eye.width": 43}}}

@@ -35,11 +35,11 @@ impl Crossing {
         }
     }
 
-    fn warn(&self, report: &mut FitReport, side: &str, pose: &str) {
+    fn warn(&self, report: &mut FitReport, side: &str, pose: &str, depth: &str) {
         if self.depth > 0. {
             let mm = clearance_mm(self.depth * f64::from(kata_model::MM_PER_M));
             report.warnings.push(format!(
-                "eye.{side} optics protrude {mm} mm through the skin at {pose} ({:.0}%, yaw {}, pitch {}). Check the opening, pivot and iris depth.",
+                "eye.{side} optics protrude {mm} mm through the skin at {pose} ({:.0}%, yaw {}, pitch {}). Check the opening, pivot and {depth}.",
                 self.weight * 100., self.yaw, self.pitch
             ));
         }
@@ -47,30 +47,90 @@ impl Crossing {
 }
 
 impl Eye<'_> {
+    /// World points that stay with the head, and offsets from the pivot of those that turn with the eye.
+    fn probes(&self, pivot: DVec3) -> (Vec<DVec3>, Vec<DVec3>) {
+        let world = |p: DVec3| self.center + self.scale * p;
+        if self.support.ahead().is_some() {
+            let (turning, fixed): (Vec<_>, Vec<_>) = self.own.iter().partition(|(_, turns)| *turns);
+            return (
+                fixed.into_iter().map(|(p, _)| world(p)).collect(),
+                turning.into_iter().map(|(p, _)| world(p) - pivot).collect(),
+            );
+        }
+        let disk = disk_points(self.t.disk.iris[0], self.t.motion.clearance_steps)
+            .map(|p| world(self.cornea(p)) - pivot)
+            .collect();
+        let white = self.sclera().xyz;
+        let stride = self.t.socket.rows.div_ceil(self.t.motion.clearance_steps);
+        let fixed = white[1..]
+            .rchunks_exact(self.t.disk.iris[0])
+            .step_by(stride)
+            .flatten()
+            .chain(&white[..1])
+            .map(|&p| world(p))
+            .collect();
+        (fixed, disk)
+    }
+
     fn gazes(&self) -> [(f64, Vec<(DVec3, f64)>); 3] {
         let pivot = self.world_pivot();
         let forward = (self.pole() - pivot).normalize();
-        let disk: Vec<_> = disk_points(self.t.disk.iris[0], self.t.motion.clearance_steps)
-            .map(|p| self.center + self.scale * self.cornea(p) - pivot)
-            .collect();
-        let white = self.sclera().xyz;
-        let rings = self.t.socket.rows;
-        let stride = rings.div_ceil(self.t.motion.clearance_steps);
+        let (fixed, turning) = self.probes(pivot);
         let angles = [-self.t.motion.pitch, 0., self.t.motion.pitch];
         angles.map(|pitch| {
-            let mut points: Vec<_> = white[1..]
-                .rchunks_exact(self.t.disk.iris[0])
-                .step_by(stride)
-                .flatten()
-                .chain(&white[..1])
-                .map(|&p| (self.center + self.scale * p, 0.))
-                .collect();
+            let mut points: Vec<_> = fixed.iter().map(|&p| (p, 0.)).collect();
             for yaw in angles {
                 let turn = gaze::turn(forward, yaw, pitch);
-                points.extend(disk.iter().map(|&v| (pivot + turn * v, yaw)));
+                points.extend(turning.iter().map(|&v| (pivot + turn * v, yaw)));
             }
             (pitch, points)
         })
+    }
+
+    fn depth_hint(&self) -> &'static str {
+        if self.support.ahead().is_some() {
+            "the depth of the support parts"
+        } else {
+            "iris depth"
+        }
+    }
+
+    /// Warn where the caller's parts show through the lids as they close, the gaze following as in `eye_gaze`.
+    pub fn check_closure(&self, mesh: &Mesh, influence: &[f64], report: &mut FitReport) {
+        let faces: Vec<_> = mesh
+            .indices
+            .iter()
+            .map(|tri| tri.map(|v| v as usize))
+            .filter(|tri| tri.iter().any(|&i| influence[i] > 0.))
+            .collect();
+        let rest = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
+        let motion = |key: &str| mesh.morphs.iter().find(|(n, _)| n == key).map(|(_, m)| m);
+        let steps = self.t.motion.clearance_steps;
+        let mut shut = Crossing::default();
+        for (pitch, points) in self.gazes() {
+            let follow: &[&str] = if pitch > 0. {
+                &["eye.look_up", "eye.lower_lift"]
+            } else if pitch < 0. {
+                &["eye.look_down"]
+            } else {
+                &[]
+            };
+            for step in 1..=steps {
+                let weight = step as f64 / steps as f64;
+                let mix = [("eye.blink", weight), ("eye.blink_arc", 4. * weight * (1. - weight))]
+                    .into_iter()
+                    .chain(follow.iter().map(|&name| (name, 1. - weight)));
+                let shapes: Vec<_> = mix.filter_map(|(name, w)| Some((motion(name)?, w))).collect();
+                let point = |i: usize| shapes.iter().fold(rest(i), |p, (m, w)| p + *w * shift(m, i));
+                let skin: Vec<_> = faces.iter().map(|tri| tri.map(point)).collect();
+                for &(q, yaw) in &points {
+                    if let Some((z, _, _)) = skin_hit(&skin, q.truncate()) {
+                        shut.record(q.z - z, pitch, yaw, weight);
+                    }
+                }
+            }
+        }
+        shut.warn(report, self.o.side, "eye.blink", self.depth_hint());
     }
 
     pub fn clear_raised_lids(&self, mesh: &mut Mesh, influence: &[f64], authored: &[&str], report: &mut FitReport) {
@@ -107,7 +167,8 @@ impl Eye<'_> {
                 .collect();
             (pitch, skin, samples)
         });
-        open.warn(report, self.o.side, "open");
+        let depth = self.depth_hint();
+        open.warn(report, self.o.side, "open", depth);
         for pose in ["eye.smile", "eye.wink"] {
             let name = format!("{pose}.{}", self.o.side);
             if authored.contains(&name.as_str()) {
@@ -161,7 +222,7 @@ impl Eye<'_> {
                 let change = bary.dot(DVec3::from(faces[face].map(|i| lift[i])));
                 residual.record(depth - weight * change, pitch, yaw, weight);
             }
-            residual.warn(report, self.o.side, pose);
+            residual.warn(report, self.o.side, pose, depth);
         }
     }
 

@@ -8,7 +8,8 @@ use super::{
 
 impl Eye<'_> {
     pub fn pole(&self) -> DVec3 {
-        self.center + self.scale * self.iris(DVec2::ZERO)
+        let front = self.support.ahead().unwrap_or_else(|| self.iris(DVec2::ZERO));
+        self.center + self.scale * front
     }
 
     pub fn world_pivot(&self) -> DVec3 {

@@ -11,7 +11,7 @@ import pytest
 
 import kata
 from tests.helpers import REST, VRM_FILES, crossings, drifts
-from tests.synthetic import face
+from tests.synthetic import eye_design, face
 
 RIG: dict[str, Any] = kata.face_rig()
 SET: dict[str, Any] = kata.deform_controls()
@@ -189,7 +189,7 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 
 def test_a_blink_is_measured_before_brows_are_built() -> None:
     base = kata.head_surface(kata.Character(), RIG["part"])
-    eyes = kata.eye_layers(base, groups=["socket", "optics", "ink"])
+    eyes = kata.eye_layers(base, groups=["socket", "optics", "ink"], design=eye_design())
     report = kata.face_measure(eyes)
     assert report["missing_features"] == ["brow.L", "brow.R"]
     assert report["missing_parts"] == ["brow"]
@@ -198,7 +198,7 @@ def test_a_blink_is_measured_before_brows_are_built() -> None:
     assert opening["eye.blink"] < opening["neutral"]
     with pytest.raises(kata.KataError, match="brow"):
         kata.face_measure(eyes, rig=RIG)
-    for complete in (kata.eye_layers(base), kata.eye_layers(eyes, groups=["brows"])):
+    for complete in (kata.eye_layers(base, design=eye_design()), kata.eye_layers(eyes, groups=["brows"])):
         measured = kata.face_measure(complete, rig=RIG)
         assert measured["missing_features"] == []
         assert measured["missing_parts"] == []

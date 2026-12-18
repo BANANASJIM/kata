@@ -15,6 +15,7 @@ const SHARED: &[&str] = &[
     "corner_recess",
     "socket_depth",
     "lid_overhang",
+    "support",
 ];
 
 fn shared(field: &str) -> Error {

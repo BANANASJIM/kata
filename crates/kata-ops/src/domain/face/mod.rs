@@ -137,6 +137,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(head::SPEC, head::run_spec),
         crate::Op::new(head::SHAPE, head::run_surface),
         crate::Op::new(eyes::FIT, eyes::run_fit),
+        crate::Op::new(eyes::PRESETS, eyes::run_presets),
         crate::Op::new(eyes::RIG, eyes::run_rig),
         crate::Op::new(eyes::GAZE, eyes::run_gaze),
         crate::Op::new(eyes::SPEC, eyes::run),
