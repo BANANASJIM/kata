@@ -15,6 +15,9 @@ pub struct Sample {
     pub distance: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shift: Option<[f32; 3]>,
+    /// For a sliding point, where it landed on its support when it started sliding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<crate::slide::Reference>,
 }
 
 type Triangle = [u64; 3];
@@ -84,6 +87,7 @@ impl Patch {
                     rest: triangle(support, anchor),
                     distance: foot.distance(p.into()),
                     shift: None,
+                    landed: None,
                 })
             })
             .collect()

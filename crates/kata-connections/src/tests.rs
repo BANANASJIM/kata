@@ -415,3 +415,138 @@ fn a_lost_or_collapsed_line_stops_instead_of_snapping() {
     let collapsed = meet(&a, &b, 0.5, 0., 0.).solve(&mesh, &rows(&mesh), &flat);
     assert!(matches!(collapsed, Err(l) if l.reason.contains("collapsed")));
 }
+
+fn end(kind: crate::Kind, pairs: &[([f64; 3], [f64; 3])]) -> crate::End {
+    crate::End {
+        name: "end".into(),
+        kind,
+        support: "base".into(),
+        ids: (0..pairs.len() as u64).collect(),
+        pairs: pairs
+            .iter()
+            .map(|&(x, y)| (glam::DVec3::from(x), glam::DVec3::from(y)))
+            .collect(),
+    }
+}
+
+fn fixed(end: &crate::End, k: usize, _: glam::DVec3) -> glam::DVec3 {
+    end.pairs[k].1
+}
+
+#[test]
+fn a_rigid_fit_meets_pivots_exactly_and_turns_about_them() {
+    use crate::Kind::{Pivot, Slide, Stick};
+    let pivot = end(Pivot, &[([0., 0., 0.], [1., 0., 0.])]);
+    let lone = crate::fit(&[&pivot], false, &mut fixed);
+    assert!(lone.delta(glam::DVec3::new(5., 2., 1.)).distance(glam::DVec3::X) < 1e-12);
+    let arm = end(Stick, &[([1., 0., 0.], [1., 1., 0.])]);
+    let turned = crate::fit(&[&pivot, &arm], false, &mut fixed);
+    assert!(turned.delta(glam::DVec3::ZERO).distance(glam::DVec3::X) < 1e-12);
+    assert!((glam::DVec3::X + turned.delta(glam::DVec3::X)).distance(glam::DVec3::new(1., 1., 0.)) < 1e-9);
+    let along = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].map(|x| (x, [x[0] + 5., x[1], x[2] + 0.2]));
+    let slide = end(Slide, &along);
+    let mut plane = |_: &crate::End, _: usize, now: glam::DVec3| glam::DVec3::new(now.x, now.y, 0.2);
+    let slid = crate::fit(&[&slide], false, &mut plane);
+    assert!(slid.settled);
+    for (x, _) in along {
+        assert!(slid.delta(x.into()).distance(glam::DVec3::new(0., 0., 0.2)) < 1e-9);
+    }
+}
+
+#[test]
+fn two_pivots_meet_both_and_the_rest_turns_about_their_line() {
+    use crate::Kind::{Pivot, Stick};
+    let turn = glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let moved = |p: [f64; 3]| (turn * glam::DVec3::from(p)).to_array();
+    let a = end(Pivot, &[([1., 0., 0.], moved([1., 0., 0.]))]);
+    let b = end(Pivot, &[([-1., 0., 0.], moved([-1., 0., 0.]))]);
+    let both = crate::fit(&[&a, &b], false, &mut fixed);
+    for p in [[1., 0., 0.], [-1., 0., 0.]] {
+        assert!((glam::DVec3::from(p) + both.delta(p.into())).distance(moved(p).into()) < 1e-9);
+    }
+    let aim = end(Stick, &[([0., 0., 1.], moved([0., 0., 1.]))]);
+    let aimed = crate::fit(&[&a, &b, &aim], false, &mut fixed);
+    assert!((glam::DVec3::Z + aimed.delta(glam::DVec3::Z)).distance(moved([0., 0., 1.]).into()) < 1e-9);
+}
+
+/// A strip at z = 0 folded back under itself to z = -1, joined at x = 6.
+fn hairpin(top: f32, shift: f32) -> Mesh {
+    let mut positions = Vec::new();
+    for z in [top, -1.] {
+        for x in 0..7_u8 {
+            for y in [0., 1.] {
+                positions.push([f32::from(x) + shift, y, z]);
+            }
+        }
+    }
+    let mut indices = Vec::new();
+    for layer in [0_u32, 14] {
+        for x in 0..6 {
+            let p = layer + 2 * x;
+            indices.push([p, p + 2, p + 3]);
+            indices.push([p, p + 3, p + 1]);
+        }
+    }
+    indices.push([12, 26, 27]);
+    indices.push([12, 27, 13]);
+    let ids: Vec<u64> = (0..28).map(|i| 1000 + i).collect();
+    Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(ids.into()),
+        ..Mesh::default()
+    }
+}
+
+fn under() -> Mesh {
+    Mesh {
+        positions: [[0.5, 0.2, -0.4], [1.5, 0.2, -0.4], [1.0, 0.8, -0.4]].into(),
+        indices: [[0, 1, 2]].into(),
+        point_ids: Some([10, 20, 30].into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn a_sliding_point_keeps_its_distance_moves_along_freely_and_stays_on_its_side_of_a_fold() -> Result<(), String> {
+    let input = under();
+    let rest = hairpin(0., 0.);
+    let mut saved = Connections::default();
+    let change = json!({"id":"s","support":"pin","point_ids":[10,20,30],"kind":"slide"});
+    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    let lookup = rows(&input);
+    let along = hairpin(0., 0.5);
+    let (stayed, notes) = saved.follow(&input, &lookup, |_| Ok(&along))?;
+    assert_eq!(notes["slid"], 3);
+    for (a, b) in stayed.positions.iter().zip(input.positions.iter()) {
+        assert!(Vec3::from(*a).distance(Vec3::from(*b)) < 1e-5, "{a:?} {b:?}");
+    }
+    let raised = hairpin(0.5, 0.);
+    let (lifted, _) = saved.follow(&input, &lookup, |_| Ok(&raised))?;
+    for p in lifted.positions.iter() {
+        assert!((p[2] - 0.1).abs() < 1e-5, "{p:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pivot_follows_its_place_but_not_the_support_turning() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let rest = tile(1., 0.);
+    let tilted = Mesh {
+        positions: [[-1., 0., 0.], [1., 0., 0.], [0., 0., 1.]].into(),
+        ..tile(1., 0.)
+    };
+    let mut saved = Connections::default();
+    let change = json!({"id":"p","support":"base","point_ids":[10,20,30],"kind":"pivot"});
+    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    let (moved, _) = saved.follow(&input, &rows(&input), |_| Ok(&tilted))?;
+    for (a, b) in moved
+        .positions
+        .iter()
+        .zip([[-0.5, 0., 0.25], [0.5, 0., 0.25], [0., 0., 1.25]])
+    {
+        assert!(Vec3::from(*a).distance(Vec3::from(b)) < 1e-6, "{a:?} {b:?}");
+    }
+    Ok(())
+}

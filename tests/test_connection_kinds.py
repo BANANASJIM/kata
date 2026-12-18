@@ -1,0 +1,109 @@
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import kata
+from tests.test_connections import reopen
+from tests.test_muscle_shape import scene, shape
+from tests.test_object_follow import assembly, field
+
+
+def connect(c: kata.Character, kind: str, rows: list[int] | None = None, name: str = "base") -> kata.Character:
+    ids = c.part("end").point_ids
+    chosen = (ids if rows is None else ids[rows]).tolist()
+    return kata.edit_connection(c, "end", {"id": name, "support": "base", "point_ids": chosen, "kind": kind}).value
+
+
+def turn(c: kata.Character) -> kata.Character:
+    return kata.deform(c, field(["base"], turn={"axis": [0, 1, 0], "degrees": 90})).value
+
+
+def test_one_pivot_place_keeps_the_orientation_and_two_turn_the_part(tmp_path: Path) -> None:
+    c = reopen(kata.set_follow(connect(assembly(), "pivot", [0]), ["end"], "rigid").value, tmp_path)
+    [row] = kata.connections(c, "end")["connections"]
+    assert row["kind"] == "pivot"
+    start = c.part("end").positions
+    turned = turn(c).part("end").positions
+    np.testing.assert_allclose(turned - turned[0], start - start[0], atol=1e-7)
+    moved = kata.deform(c, field(["base"], move=[0.01, 0.02, 0]))
+    np.testing.assert_allclose(moved.part("end").positions, start + np.array([0.01, 0.02, 0]), atol=1e-7)
+    two = kata.set_follow(connect(connect(assembly(), "pivot", [0], "a"), "pivot", [2], "b"), ["end"], "rigid").value
+    both = turn(two)
+    wanted = both.part("base").positions + np.array([0, 0.005, 0])
+    np.testing.assert_allclose(both.part("end").positions[[0, 2]], wanted[[0, 2]], atol=1e-6)
+
+
+def strip(cross: list[tuple[float, float]], half: float = 0.01) -> kata.Part:
+    """A strip across y in [-half, half] through the given (x, z) points."""
+    points = [[x, y, z] for x, z in cross for y in (-half, half)]
+    faces = []
+    for i in range(0, len(points) - 2, 2):
+        faces += [[i, i + 2, i + 3], [i, i + 3, i + 1]]
+    return kata.Part(np.array(points), faces)
+
+
+def pair(surface: kata.Part, x: float = 0.02, z: float = 0) -> kata.Character:
+    tip = kata.Part(np.array([[x, -0.003, z], [x + 0.002, 0, z], [x, 0.003, z]]), [[0, 1, 2]])
+    return kata.Character().with_part("base", surface).with_part("end", tip)
+
+
+def test_a_rigid_slide_lands_on_the_surface_it_now_meets() -> None:
+    ramp = pair(strip([(0, 0), (0.04, 0), (0.08, 0.04), (0.12, 0.04)]))
+    c = kata.set_follow(connect(ramp, "slide", [0], "joint"), ["end"], "rigid").value
+    moved = kata.deform(c, field(["base"], move=[-0.04, 0, 0]))
+    x, _, z = moved.part("end").positions[0]
+    assert abs(x - z) / np.sqrt(2) < 1e-6
+    assert moved.receipt["replay"]["notes"]["end:edit_connection#1"]["miss_m"]["joint"] < 1e-6
+
+
+def test_a_slide_stays_on_its_side_of_a_near_fold_and_reports_the_rival() -> None:
+    xs = np.arange(5) * 0.01
+    fold = strip([(u, 0) for u in xs] + [(u, -0.01) for u in xs[::-1]], 0.005)
+    c = connect(pair(fold, 0.011, -0.004), "slide", None, "joint")
+    up = np.zeros_like(c.part("base").positions)
+    up[:10, 2] = 0.005
+    moved = kata.deform(c, displacements={"base": up})
+    np.testing.assert_allclose(moved.part("end").positions[:, 2], 0.001, atol=1e-6)
+    notes = moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+    assert notes["slide_rivals"]
+    assert any("captured side" in w for w in moved.receipt.warnings)
+
+
+def test_binding_or_pausing_a_slide_does_not_move_it() -> None:
+    corner = pair(strip([(-0.05, 0), (0, 0), (0, -0.05)]), 0.005, 0.005)
+    bound = connect(corner, "slide", [0], "joint")
+    np.testing.assert_allclose(bound.part("end").positions, corner.part("end").positions, atol=1e-9)
+    flat = connect(pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003), "slide", None, "joint")
+    base = flat.part("base")
+    slid = kata.freeform(
+        flat,
+        "base",
+        base.replace(positions=base.positions + np.array([0.02, 0, 0])),
+        replace=True,
+        mapping=base.point_ids.tolist(),
+    ).value
+    np.testing.assert_allclose(slid.part("end").positions, flat.part("end").positions, atol=1e-7)
+    paused = kata.edit_connection(slid, "end", {"id": "joint", "paused": True}).value
+    np.testing.assert_allclose(paused.part("end").positions, slid.part("end").positions, atol=1e-7)
+
+
+def test_muscle_bindings_refuse_a_kind() -> None:
+    c = kata.muscle_shape(scene(), "muscle", shape()).value
+    with pytest.raises(kata.KataError, match="does not take"):
+        kata.edit_connection(c, "muscle", {"id": "origin", "kind": "slide"})
+
+
+def test_slide_follows_the_surface_but_not_along_it() -> None:
+    wide = kata.Part(np.array([[-0.1, 0, -0.1], [-0.1, 0, 0.1], [0.1, 0, 0.1], [0.1, 0, -0.1]]), [[0, 1, 2], [0, 2, 3]])
+    c = connect(assembly().with_part("base", wide), "slide")
+    along = kata.deform(c, field(["base"], move=[0.01, 0, 0.01]))
+    np.testing.assert_allclose(along.part("end").positions, c.part("end").positions, atol=1e-6)
+    away = kata.deform(c, field(["base"], move=[0, 0.003, 0]))
+    np.testing.assert_allclose(away.part("end").positions, c.part("end").positions + np.array([0, 0.003, 0]), atol=1e-6)
+    stuck = kata.edit_connection(c, "end", {"id": "base", "kind": "stick"})
+    carried = kata.deform(stuck.value, field(["base"], move=[0.01, 0, 0]))
+    np.testing.assert_allclose(
+        carried.part("end").positions, c.part("end").positions + np.array([0.01, 0, 0]), atol=1e-6
+    )
+    assert "kind" not in kata.connections(stuck.value, "end")["connections"][0]

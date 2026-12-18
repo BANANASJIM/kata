@@ -95,6 +95,7 @@ pub fn follow_patches(
         Contour::default(),
     )
 }
+#[derive(Clone)]
 pub struct Motion<'a> {
     mesh: &'a Mesh,
     lookup: &'a Rows,
@@ -176,6 +177,19 @@ impl<'a> Motion<'a> {
                 others.push(shell);
             }
         }
+        Ok(())
+    }
+
+    /// Pins a point to an exact displacement, as a sliding point once it has landed on its support.
+    pub(super) fn add_fixed(&mut self, id: u64, delta: Vec3) -> Result<(), String> {
+        let missing = || format!("missing or unused attached point ID {id}");
+        let i = self.twins[self.lookup.get(&id).ok_or_else(missing)?[0]] as usize;
+        let shell = self.shell_of[i].ok_or_else(missing)?;
+        if self.pinned[i].replace((delta.as_dvec3(), DMat3::ZERO)).is_some() {
+            return Err(format!("repeated or overlapping point ID {id}"));
+        }
+        self.samples[shell].push((Vec3::from(self.mesh.positions[i]), delta));
+        self.active[shell] = true;
         Ok(())
     }
 
