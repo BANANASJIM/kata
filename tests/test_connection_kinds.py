@@ -559,3 +559,22 @@ def test_a_switch_beside_offset_supports_reports_what_the_fit_removed(
     else:
         [row] = rows
         np.testing.assert_allclose(row["max_m"], removed, atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+@pytest.mark.parametrize(("again", "since"), [({"kind": "slide"}, 0.011), ({"support": "base"}, 0.001)])
+def test_asking_for_slide_again_keeps_the_reference_and_a_rebind_makes_a_new_one(
+    policy: str, again: dict[str, str], since: float
+) -> None:
+    c = connect(connect(two_plates(), "stick", [0], "joint"), "stick", [1], "goal")
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin"}).value
+    c = kata.set_follow(c, ["end"], policy, primary="joint").value
+    c = kata.edit_connection(c, "end", {"id": "joint", "kind": "slide"}).value
+    c = kata.deform(c, field(["pin"], move=[0, 0, 0.01])).value
+    change = {"id": "joint", **again}
+    if "support" in again:
+        change["point_ids"] = c.part("end").point_ids[[0]].tolist()
+    c = kata.edit_connection(c, "end", change).value
+    moved = kata.deform(c, field(["pin"], move=[0, 0, 0.001]))
+    [row] = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    np.testing.assert_allclose(row["max_m"], since, atol=1e-6)

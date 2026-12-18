@@ -200,10 +200,12 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
 /// steps only generically. Here a row that has motion from earlier steps names the steps that
 /// ran again in this replay (`rebuilt`, as `path:step`) and move that row's sliding points
 /// (`point_ids`) along the support's normal there (`normals`) are its `earlier_candidates`. Steps
-/// keep no history of what they did when the slide's reference was taken, so a candidate is
-/// named, in `earlier_steps` and as described in `earlier_drivers` (a layer by its driver), only
-/// when it alone moves the points along the normal by at least what was removed. Otherwise the
-/// warning keeps the generic wording. The warnings are written again from the rows.
+/// keep no history of what they did when the slide's reference was taken, so the size of their
+/// motion names nothing. The one step known to have changed is the earliest that ran again (the
+/// later ones ran only because it did): when it is also a candidate it is named, in
+/// `earlier_steps` and as described in `earlier_drivers` (a layer by its driver). Otherwise (a
+/// step undone to zero, say) the warning keeps the generic wording.
+/// The warnings are written again from the rows.
 pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, rebuilt: &[String]) {
     let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
         return;
@@ -224,7 +226,12 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
                 ))
             })
             .collect();
-        let removed = row["max_m"].as_f64().unwrap_or(0.);
+        // The earliest step of the part that ran again is the one whose own input or settings
+        // changed; the later ones ran only because it did.
+        let first = recipe
+            .iter()
+            .enumerate()
+            .position(|(i, step)| rebuilt.contains(&format!("{path}:{}", step.name(i))));
         let (mut candidates, mut steps, mut drivers) = (Vec::new(), Vec::new(), Vec::new());
         for (i, step) in recipe.iter().enumerate() {
             let name = step.name(i);
@@ -234,21 +241,16 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
             // What the step does to the points along the normal: its input against the next
             // step's input (the part as it stands, for the last).
             let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
-            let Some(along) = step
+            let along = step
                 .before
                 .as_deref()
                 .zip(after)
-                .map(|(a, b)| along_normal(a, b, &normals))
-            else {
-                continue;
-            };
+                .map_or(0., |(a, b)| along_normal(a, b, &normals));
             if along <= 1e-6 {
                 continue;
             }
             candidates.push(name.clone());
-            // Named only when it alone gives at least what was removed; otherwise it may be
-            // what removed motion came from, but that cannot be told.
-            if along + 1e-9 >= removed {
+            if first == Some(i) {
                 drivers.push(match step.params["layer"]["driver"].as_str() {
                     Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
                     _ => name.clone(),

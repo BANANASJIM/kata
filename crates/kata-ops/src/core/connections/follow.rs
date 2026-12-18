@@ -245,17 +245,21 @@ pub fn constrain(
     Ok(())
 }
 
-/// For a connection just bound or switched to slide under a rigid or translating follow (the
-/// latest `set_follow` on `part`), records where the part's other connections alone put its
-/// points now, with the same primary rule as the fit, so receipts measure their later motion
-/// from there. `source` is the part's input; `tree` holds its supports.
+/// For sliding points whose reference was just made (bound, rebound or switched to slide) under
+/// a rigid or translating follow (the latest `set_follow` on `part`), records where the part's
+/// other connections alone put them now, with the same primary rule as the fit, so receipts
+/// measure their later motion from there. A reference kept from before keeps its record.
+/// `source` is the part's input; `tree` holds its supports.
 pub fn record_unslid(
     tree: &PartTree,
     path: &SemanticPath,
     (part, source): (&Mesh, &Mesh),
     saved: &mut Connections,
-    id: &str,
 ) -> Result<(), Error> {
+    let fresh = saved.unrecorded_slides();
+    if fresh.is_empty() {
+        return Ok(());
+    }
     let Some(settings) = part.step(SPEC.name) else {
         return Ok(());
     };
@@ -280,8 +284,9 @@ pub fn record_unslid(
         .map_err(input)?;
     let places: Vec<(u64, DVec3)> = ends
         .iter()
-        .filter(|end| end.name == id && end.kind == Kind::Slide)
+        .filter(|end| end.kind == Kind::Slide)
         .flat_map(|end| end.ids.iter().zip(&end.pairs))
+        .filter(|(point, _)| fresh.contains(point))
         .map(|(&point, &(x, _))| (point, x + alone.delta(x)))
         .collect();
     saved.record_unslid(&places);

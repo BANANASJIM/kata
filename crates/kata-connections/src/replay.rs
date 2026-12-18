@@ -583,6 +583,21 @@ impl Connections {
             .collect())
     }
 
+    /// Sliding points of active connections whose reference has no record of where a rigid fit's
+    /// other connections alone put them: references made by the change just applied.
+    #[must_use]
+    pub fn unrecorded_slides(&self) -> std::collections::HashSet<u64> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active && g.kind == Kind::Slide)
+            .flat_map(|g| g.point_ids.iter().copied())
+            .filter(|id| {
+                matches!(&self.sites.get(id).map(|s| &s.capture), Some(Capture::Sample(sample))
+                    if sample.landed.is_some_and(|r| r.unslid.is_none()))
+            })
+            .collect()
+    }
+
     /// Records, for sliding points just bound or switched, where a rigid fit's other connections
     /// alone put them (`places`, as the fit's sources moved), so their cancelled motion is
     /// measured from there.
