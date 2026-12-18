@@ -209,8 +209,12 @@ pub fn constrain(
             &mut ran.notes,
         )
         .map_err(input)?;
-    // What the slides removed: against where the other connections alone would put the part.
-    let others: Vec<&End> = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
+    // What the slides removed: against where the other connections alone would put the part,
+    // keeping the chosen primary; when the primary is a slide, all the other connections.
+    let mut others: Vec<&End> = chosen.iter().copied().filter(|e| e.kind != Kind::Slide).collect();
+    if others.is_empty() {
+        others = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
+    }
     let alone = saved
         .fit_rigid(&others, policy.mode == Response::Translate, resolve)
         .map_err(input)?;

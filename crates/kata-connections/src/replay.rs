@@ -24,6 +24,7 @@ struct Slid {
 #[derive(Default)]
 struct Cancelled {
     support: String,
+    point_ids: Vec<u64>,
     count: usize,
     max_m: f64,
     earlier: bool,
@@ -432,19 +433,24 @@ impl Connections {
                     continue;
                 };
                 let along = |d: glam::DVec3| d.dot(landing.normal).abs();
-                let removed = along(without(end, k) - moved);
+                // Only normal motion that earlier steps or the other connections gave counts; the
+                // support's own motion is the slide's to follow.
+                let (earlier, _) = crate::slide::free_motion(sample, start, start);
+                let others = without(end, k) - end.pairs[k].0;
+                let given = along(earlier) + along(others);
+                let removed = along(without(end, k) - moved).min(given);
                 if removed <= CANCELLED_M {
                     continue;
                 }
-                let (earlier, _) = crate::slide::free_motion(sample, start, start);
                 let entry = cancelled.entry(end.name.clone()).or_insert_with(|| Cancelled {
                     support: end.support.clone(),
                     ..Cancelled::default()
                 });
                 entry.count += 1;
+                entry.point_ids.push(id);
                 entry.max_m = entry.max_m.max(removed);
                 entry.earlier |= along(earlier) > CANCELLED_M;
-                entry.others |= along(without(end, k) - end.pairs[k].0) > CANCELLED_M;
+                entry.others |= along(others) > CANCELLED_M;
             }
         }
         report_cancelled(notes, cancelled);
@@ -489,6 +495,7 @@ impl Connections {
                     ..Cancelled::default()
                 });
                 entry.count += 1;
+                entry.point_ids.push(id);
                 entry.max_m = entry.max_m.max(removed);
                 entry.earlier |= along(earlier) > CANCELLED_M;
                 entry.others |= along(others) > CANCELLED_M;
@@ -655,9 +662,10 @@ pub const EARLIER_STEPS: &str = "earlier steps of the part";
 fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<String, Cancelled>) {
     let rows: Vec<Value> = cancelled
         .into_iter()
+        .filter(|(_, c)| c.earlier || c.others)
         .map(|(id, c)| {
-            json!({"connection": id, "support": c.support, "count": c.count, "max_m": c.max_m,
-                "from_earlier_steps": c.earlier, "from_other_connections": c.others})
+            json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids,
+                "max_m": c.max_m, "from_earlier_steps": c.earlier, "from_other_connections": c.others})
         })
         .collect();
     notes["slide_cancelled"] = json!(rows);

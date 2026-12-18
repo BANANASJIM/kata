@@ -246,10 +246,11 @@ impl<'a> Surface<'a> {
 
     /// Where a point at `now` sits over the support, for a rigid fit and its checks. From its
     /// landing the foot walks on along the surface until the point is straight over it (less its
-    /// offset), then the nearest point of the surface around there, on the same side, is taken:
-    /// inside a face it is the foot and the face's normal is the gap's direction; on an inner
-    /// edge or corner (a convex crest) the foot is there and the gap is measured straight from
-    /// it. Nearest at the support's boundary, the foot stays in the last face's plane, beyond.
+    /// offset), then takes the nearest surface point, staying in its face while that face has it
+    /// and crossing only the edge or corner the nearest point lies on. Inside a face the face's
+    /// normal is the gap's direction; on an inner edge or corner (a convex crest) the gap is
+    /// measured straight from there. Nearest at the support's boundary, the foot stays in the
+    /// last face's plane, beyond, unless the point is straight over the edge itself.
     fn settle(&self, r: &Reference, now: DVec3) -> Result<Landing, String> {
         let mut landing = self.land(r, now)?;
         let tiny = 1e-9 * self.size(r.face).max(1.);
@@ -288,34 +289,44 @@ impl<'a> Surface<'a> {
     }
 
     // The nearest point of the surface to the point (less the along-surface part of its offset),
-    // searched from the landing face through faces joined corner to corner that face the same way.
+    // found from the landing face along the surface: across an edge or corner only where the
+    // nearest point lies on it, so it never jumps to a sheet the path did not reach.
     fn nearest(&self, r: &Reference, now: DVec3, landing: Landing, tiny: f64) -> Landing {
         let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
         let q = now - (off - landing.normal * off.dot(landing.normal));
         let side = landing.normal;
-        let start = landing.face;
         let closest = |f: u32| closest_on_triangle(q, self.corners(f));
-        let mut best = (start, closest(start));
-        let mut seen = std::collections::HashSet::from([start]);
-        let mut queue = std::collections::VecDeque::from([start]);
-        while let Some(f) = queue.pop_front() {
-            for &v in &self.welded[f as usize] {
-                for &g in &self.around[v as usize] {
-                    if !seen.insert(g) || self.normal_like(g, r.face).dot(side) <= 0. {
-                        continue;
-                    }
-                    let found = closest(g);
-                    if found.0.distance(q) <= best.1.0.distance(q) + self.size(g) {
-                        queue.push_back(g);
-                    }
-                    if found.0.distance(q) < best.1.0.distance(q) - tiny {
-                        best = (g, found);
-                    }
-                }
-            }
+        // Stay in the landing face while it has the nearest point; move only across the edge or
+        // corner that nearest point lies on, to a face facing the same way that is nearer.
+        let mut face = landing.face;
+        let mut found = closest(face);
+        let mut seen = std::collections::HashSet::from([face]);
+        while found.1 != Feature::Face {
+            let corners = self.welded[face as usize];
+            let (around, also) = match found.1 {
+                Feature::Edge(i, j) => (corners[i], Some(corners[j])),
+                Feature::Corner(i) => (corners[i], None),
+                Feature::Face => unreachable!("the loop stops inside a face"),
+            };
+            let next = self.around[around as usize]
+                .iter()
+                .copied()
+                .filter(|&g| g != face && also.is_none_or(|b| self.welded[g as usize].contains(&b)))
+                .filter(|&g| !seen.contains(&g) && self.normal_like(g, r.face).dot(side) > 0.)
+                .map(|g| (g, closest(g)))
+                .filter(|(_, c)| c.1 == Feature::Face || c.0.distance(q) < found.0.distance(q) - tiny)
+                .min_by(|a, b| a.1.0.distance(q).total_cmp(&b.1.0.distance(q)));
+            let Some((g, c)) = next else { break };
+            seen.insert(g);
+            (face, found) = (g, c);
         }
-        let (face, (foot, feature)) = best;
+        let (foot, mut feature) = found;
         let corners = self.welded[face as usize];
+        let n_face = self.normal_like(face, r.face);
+        // Straight over an edge or corner of the face: on the surface, measured along its normal.
+        if feature != Feature::Face && (q - n_face * (q - foot).dot(n_face) - foot).length() <= tiny {
+            feature = Feature::Face;
+        }
         let outer = match feature {
             Feature::Face => false,
             Feature::Edge(i, j) => self.shared(corners[i], corners[j]) < 2,
@@ -326,10 +337,9 @@ impl<'a> Surface<'a> {
                 return landing;
             }
             // Past the edge: in the plane of the nearest face, off the surface.
-            let n = self.normal_like(face, r.face);
             let walk = Walk {
                 face,
-                foot: q - n * (q - self.corners(face)[0]).dot(n),
+                foot: q - n_face * (q - self.corners(face)[0]).dot(n_face),
                 fold: landing.fold,
                 beyond: true,
             };

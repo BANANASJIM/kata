@@ -1,3 +1,4 @@
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -430,3 +431,71 @@ def test_after_a_switch_another_connections_motion_is_not_called_an_earlier_step
     np.testing.assert_allclose(row["max_m"], 0.006, atol=1e-7)
     assert row["from_other_connections"]
     assert not row["from_earlier_steps"]
+
+
+def fork(*, bridge: bool, cuts: int) -> kata.Part:
+    """A U-shaped plate in mm: a right arm at z = 0, a left arm at z = 9, joined only far away."""
+    points: list[tuple[float, float, float]] = []
+    faces: list[list[int]] = []
+
+    def at(p: tuple[float, float, float]) -> int:
+        if p not in points:
+            points.append(p)
+        return points.index(p)
+
+    def quad(x: tuple[float, float], y: tuple[float, float], z: tuple[float, float]) -> None:
+        a, b, c, d = (at(p) for p in [(x[0], y[0], z[0]), (x[1], y[0], z[1]), (x[1], y[1], z[1]), (x[0], y[1], z[0])])
+        faces.extend([[a, b, c], [a, c, d]])
+
+    rows = [*np.linspace(-20, 15, cuts + 1), 20.0]
+    for ya, yb in itertools.pairwise(rows):
+        for xa, xb, z in [(0.0, 40.0, 0.0), (-40.0, -3.0, 9.0)]:
+            xs = np.linspace(xa, xb, cuts + 1)
+            for left, right in itertools.pairwise(xs):
+                quad((float(left), float(right)), (float(ya), float(yb)), (z, z))
+    if bridge:
+        quad((-3.0, 0.0), (15.0, 20.0), (9.0, 0.0))
+    return kata.Part(np.array(points) * 0.001, faces)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+@pytest.mark.parametrize(("bridge", "cuts"), [(True, 1), (True, 10), (False, 1)])
+def test_a_slide_stays_on_its_arm_of_a_u_shaped_support(policy: str, *, bridge: bool, cuts: int) -> None:
+    tip = kata.Part(np.array([[20, -3, 10], [22, 0, 10], [20, 3, 10]]) * 0.001, [[0, 1, 2]])
+    c = kata.Character().with_part("base", fork(bridge=bridge, cuts=cuts)).with_part("end", tip)
+    c = follow(connect(c, "slide", [0], "joint"), policy)
+    moved = kata.deform(c, field(["base"], move=[0.014, 0, 0]))
+    np.testing.assert_allclose(moved.part("end").positions[0, 2], 0.01, atol=1e-7)
+    assert not moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_beyond")
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+@pytest.mark.parametrize("share", [1.0, 0.25])
+def test_a_slide_alone_removes_nothing(policy: str, share: float) -> None:
+    ids = flat_pair().part("end").point_ids[[0]].tolist()
+    change = {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide", "weight": share}
+    c = follow(kata.edit_connection(flat_pair(), "end", change).value, policy)
+    moved = kata.deform(c, field(["base"], move=[0, 0, 0.01]))
+    assert "slide_cancelled" not in moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+    assert not any("slide_cancelled" in w for w in moved.receipt.warnings)
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_with_a_primary_an_unused_slide_removes_nothing(policy: str) -> None:
+    c = flat_pair().with_part("up", strip([(-0.1, 0), (0.1, 0)])).with_part("idle", strip([(-0.1, 0), (0.1, 0)]))
+    c = connect(c, "slide", [0], "joint")
+    ids = c.part("end").point_ids
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "up", "point_ids": ids[[1]].tolist()}).value
+    c = kata.edit_connection(c, "end", {"id": "other", "support": "idle", "point_ids": ids[[2]].tolist()}).value
+    c = kata.set_follow(c, ["end"], policy, primary="goal").value
+    moved = kata.deform(c, field(["up"], move=[0, 0, 0.01]))
+    assert "slide_cancelled" not in moved.receipt["replay"]["notes"]["end:edit_connection#1"]
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_slide_exactly_on_the_outer_edge_is_not_beyond_it(policy: str) -> None:
+    c = follow(
+        connect(pair(strip([(0, 0), (0.03125, 0)], 0.015625), 0.03125, 0.00390625), "slide", [0], "joint"), policy
+    )
+    moved = kata.deform(c, field(["base"], move=[0, 0, 0.00390625]))
+    assert not moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_beyond")
