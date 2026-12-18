@@ -901,6 +901,7 @@ dependencies = [
  "kata-export",
  "kata-face",
  "kata-garment",
+ "kata-geodesic",
  "kata-gpu",
  "kata-hair",
  "kata-kernel",

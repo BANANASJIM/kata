@@ -1,9 +1,17 @@
-//! Straightest paths on a triangle mesh, from geometry-central's `traceGeodesic` (vendored in
-//! `third_party`, built by `build.rs`). geometry-central needs a manifold mesh; anything else is
-//! refused with its reason.
-#![allow(unsafe_code)] // The FFI boundary to the C++ shim; every call is wrapped below.
+//! geometry-central (vendored in `third_party`, built by `build.rs`) for Kata: straightest paths on a
+//! triangle mesh from `traceGeodesic`, and edge flips that open caps ([`flip_caps`]). geometry-central
+//! needs a manifold mesh; anything else is refused with its reason.
+#![allow(unsafe_code)] // The FFI boundary to the C++ shims; every call is wrapped below.
+
+mod flip;
+pub use flip::{Cap, Flipped, flip_caps};
 
 use std::ffi::{CStr, c_char};
+
+pub(crate) fn message(error: &[c_char]) -> String {
+    // SAFETY: the shims write a zero-terminated message into the buffer.
+    unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned()
+}
 use std::ptr::NonNull;
 
 #[repr(C)]
@@ -79,10 +87,7 @@ impl Surface {
                 error.len(),
             )
         };
-        NonNull::new(raw).map(Self).ok_or_else(|| {
-            // SAFETY: the shim wrote a zero-terminated message into the buffer.
-            unsafe { CStr::from_ptr(error.as_ptr()) }.to_string_lossy().into_owned()
-        })
+        NonNull::new(raw).map(Self).ok_or_else(|| message(&error))
     }
 
     /// Walks a barycentric displacement (summing to zero) from `bary` in `face`.

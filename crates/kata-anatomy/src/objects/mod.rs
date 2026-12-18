@@ -94,6 +94,9 @@ pub struct Body {
     loads_n: BTreeMap<u64, [f64; 3]>,
     #[serde(default)]
     thickness_m: f64,
+    /// Membranes only: Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles.
+    #[serde(default)]
+    bending_nm: f64,
     volume: Option<Volume>,
 }
 

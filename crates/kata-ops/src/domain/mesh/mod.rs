@@ -1,3 +1,4 @@
+mod caps;
 mod rays;
 mod sheets;
 use kata_model::{FACES_TY, JSON_TY, OpSpec, POINTS_TY, Ty};
@@ -150,12 +151,13 @@ pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Opt
 }
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "mesh",
-    summary: "geometry on raw arrays: normals, welds, boundaries, crossings and ray hits",
+    summary: "geometry on raw arrays: normals, welds, cap flips, boundaries, crossings and ray hits",
     replays: &[],
     ops: &[
         crate::Op::new(sheets::SPEC, sheets::run),
         crate::Op::new(VERTEX_NORMALS, run_vertex_normals),
         crate::Op::new(WELD, run_weld),
+        crate::Op::new(caps::SPEC, caps::run),
         crate::Op::new(BOUNDARY_LOOPS, run_boundary_loops),
         crate::Op::new(INTERSECTING_FACES, run_intersecting_faces),
         crate::Op::new(rays::SPEC, rays::run),

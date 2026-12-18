@@ -23,6 +23,7 @@ glam.workspace = true
 kata-kernel.workspace = true
 kata-gpu.workspace = true
 kata-connections.workspace = true
+kata-geodesic.workspace = true
 kata-view.workspace = true
 kata-rig.workspace = true
 base64.workspace = true

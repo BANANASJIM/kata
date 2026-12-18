@@ -21,6 +21,7 @@ struct Body {
     double thickness = 0.0;                    // contact thickness; 0 when the body is in no contact pair
     double mu = 0.0;                           // solid: shear modulus (Pa); membrane: in-plane shear modulus (N/m)
     double kappa = 0.0;                        // solid: bulk modulus (Pa); membrane: in-plane area modulus (N/m)
+    double bending = 0.0;                      // membrane: discrete-shell bending stiffness (N m)
     std::vector<std::array<int, 4>> tets;
     std::vector<double> shape;  // per tet: row-major 3x3, rest edges inverse times the inverse active stretch
     std::vector<double> volume; // per tet: rest volume

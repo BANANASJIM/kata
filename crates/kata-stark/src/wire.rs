@@ -68,6 +68,7 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
         w.f64(b.thickness_m);
         w.f64(b.moduli[0]);
         w.f64(b.moduli[1]);
+        w.f64(b.bending_nm);
         w.indices(&b.tets);
         for v in b.shape.iter().flatten().chain(&b.volume) {
             w.f64(*v);
@@ -203,6 +204,7 @@ mod tests {
             surface_points: 1,
             thickness_m: 0.,
             moduli: [1., 1.],
+            bending_nm: 0.,
             tets: vec![],
             shape: vec![],
             volume: vec![],
