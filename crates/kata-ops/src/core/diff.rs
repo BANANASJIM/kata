@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bytemuck::Pod;
 use kata_model::{CHARACTER_TY, Diff, Field, Mesh, OpSpec, PartTree, Ty, Values};
@@ -11,9 +12,10 @@ use crate::{Args, Error, Out};
 /// A fingerprint of every field of the character: FNV-1a over the names and bytes, as 16 hex digits.
 #[must_use]
 pub fn fingerprint(tree: &PartTree) -> String {
+    let fields = fields(tree);
+    let data: Vec<_> = fields.iter().map(|(key, entry)| (key, entry.bytes())).collect();
     digest(
-        fields(tree)
-            .iter()
+        data.iter()
             .flat_map(|(key, value)| [key.as_bytes(), &[0], value.as_ref(), &[0]])
             .flatten()
             .copied(),
@@ -84,7 +86,7 @@ pub fn diff(old: &PartTree, new: &PartTree) -> Diff {
         created: new.keys().filter(|field| !old.contains_key(*field)).cloned().collect(),
         changed: new
             .iter()
-            .filter(|(field, value)| old.get(*field).is_some_and(|was| was != *value))
+            .filter(|(field, entry)| old.get(*field).is_some_and(|was| !was.same(entry)))
             .map(|(field, _)| field.clone())
             .collect(),
         removed: old.keys().filter(|field| !new.contains_key(*field)).cloned().collect(),
@@ -142,26 +144,80 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
     }
 }
 
-fn leaves(key: &str, value: &Value, fields: &mut BTreeMap<String, Cow<'_, [u8]>>) {
+/// A field's data, turned into bytes only when the two sides do not share it.
+enum Entry<'a> {
+    Field(Field<'a>),
+    Bytes(Cow<'a, [u8]>),
+}
+
+impl Entry<'_> {
+    fn bytes(&self) -> Cow<'_, [u8]> {
+        match self {
+            Self::Field(field) => field_bytes(field),
+            Self::Bytes(bytes) => Cow::Borrowed(bytes),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Field(a), Self::Field(b)) if shared(a, b) => true,
+            (Self::Bytes(a), Self::Bytes(b)) if std::ptr::eq(a.as_ref(), b.as_ref()) => true,
+            _ => self.bytes() == other.bytes(),
+        }
+    }
+}
+
+/// Columns are immutable shared arrays, so two fields holding the same one are equal without reading it.
+fn shared(a: &Field<'_>, b: &Field<'_>) -> bool {
+    fn one<T>(a: &[T], b: &[T]) -> bool {
+        std::ptr::eq(a, b)
+    }
+    match (a, b) {
+        (Field::Points(a), Field::Points(b)) => one(a, b),
+        (Field::Uvs(a), Field::Uvs(b)) => one(a, b),
+        (Field::Indices(a), Field::Indices(b)) => one(a, b),
+        (Field::Faces(a), Field::Faces(b)) | (Field::Sizes(a), Field::Sizes(b)) => one(a, b),
+        (Field::PointIds(a), Field::PointIds(b)) | (Field::FaceIds(a), Field::FaceIds(b)) => one(a, b),
+        (Field::Joints(a), Field::Joints(b)) => a.width == b.width && one(&a.values, &b.values),
+        (Field::Weights(a), Field::Weights(b)) => a.width == b.width && one(&a.values, &b.values),
+        (Field::Attribute(a), Field::Attribute(b)) => {
+            let values = match (&a.values, &b.values) {
+                (Values::F32(x), Values::F32(y)) => one(x, y),
+                (Values::I32(x), Values::I32(y)) => one(x, y),
+                _ => false,
+            };
+            let edges = match (&a.edges, &b.edges) {
+                (Some(x), Some(y)) => one(x, y),
+                (None, None) => true,
+                _ => false,
+            };
+            values && edges && a.width == b.width && a.level == b.level && a.carry == b.carry
+        }
+        (Field::Recipe(a), Field::Recipe(b)) => a.len() == b.len() && a.iter().zip(*b).all(|(x, y)| Arc::ptr_eq(x, y)),
+        _ => false,
+    }
+}
+
+fn leaves(key: &str, value: &Value, fields: &mut BTreeMap<String, Entry<'_>>) {
     match value {
         Value::Object(map) => map
             .iter()
             .for_each(|(field, item)| leaves(&format!("{key}.{field}"), item, fields)),
         leaf => {
-            fields.insert(key.to_owned(), Cow::Owned(leaf.to_string().into_bytes()));
+            fields.insert(key.to_owned(), Entry::Bytes(Cow::Owned(leaf.to_string().into_bytes())));
         }
     }
 }
 
-fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
+fn fields(tree: &PartTree) -> BTreeMap<String, Entry<'_>> {
     let mut fields = BTreeMap::new();
     for (path, mesh) in &tree.parts {
         for (name, field) in mesh.fields() {
-            fields.insert(format!("{path}/{name}"), field_bytes(&field));
+            fields.insert(format!("{path}/{name}"), Entry::Field(field));
         }
     }
     for (name, material) in &tree.materials {
-        fields.insert(format!("materials/{name}"), Cow::Borrowed(&[]));
+        fields.insert(format!("materials/{name}"), Entry::Bytes(Cow::Borrowed(&[])));
         if let Value::Object(map) = material.to_json() {
             for (field, value) in &map {
                 leaves(&format!("materials/{name}/{field}"), value, &mut fields);
@@ -169,15 +225,18 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         }
     }
     for (name, image) in &tree.images {
-        fields.insert(format!("images/{name}/data"), Cow::Borrowed(&image.data));
+        fields.insert(format!("images/{name}/data"), Entry::Bytes(Cow::Borrowed(&image.data)));
         fields.insert(
             format!("images/{name}/mime_type"),
-            Cow::Borrowed(image.mime_type.as_bytes()),
+            Entry::Bytes(Cow::Borrowed(image.mime_type.as_bytes())),
         );
     }
     if let serde_json::Value::Object(relations) = serde_json::to_value(&tree.relations).expect("relations serialize") {
         for (field, value) in relations {
-            fields.insert(format!("relations/{field}"), Cow::Owned(value.to_string().into_bytes()));
+            fields.insert(
+                format!("relations/{field}"),
+                Entry::Bytes(Cow::Owned(value.to_string().into_bytes())),
+            );
         }
     }
     if let Value::Object(mapping) = serde_json::to_value(&tree.mapping).expect("mappings serialize") {
@@ -185,13 +244,16 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
             for (name, value) in entries.as_object().into_iter().flatten() {
                 fields.insert(
                     format!("mapping/{section}.{name}"),
-                    Cow::Owned(value.to_string().into_bytes()),
+                    Entry::Bytes(Cow::Owned(value.to_string().into_bytes())),
                 );
             }
         }
     }
     if let Some(version) = tree.standard {
-        fields.insert("standard".into(), Cow::Owned(version.to_le_bytes().to_vec()));
+        fields.insert(
+            "standard".into(),
+            Entry::Bytes(Cow::Owned(version.to_le_bytes().to_vec())),
+        );
     }
     if let Some(skeleton) = &tree.skeleton {
         let names = skeleton
@@ -199,14 +261,20 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
             .iter()
             .flat_map(|name| name.as_str().bytes().chain([0]))
             .collect();
-        fields.insert("skeleton/names".into(), Cow::Owned(names));
-        fields.insert("skeleton/parents".into(), bytes(&skeleton.parents));
-        fields.insert("skeleton/translations".into(), bytes(&skeleton.translations));
-        fields.insert("skeleton/rotations".into(), bytes(&skeleton.rotations));
-        fields.insert("skeleton/scales".into(), bytes(&skeleton.scales));
-        fields.insert("skeleton/inverse_binds".into(), bytes(&skeleton.inverse_binds));
+        fields.insert("skeleton/names".into(), Entry::Bytes(Cow::Owned(names)));
+        fields.insert("skeleton/parents".into(), Entry::Bytes(bytes(&skeleton.parents)));
+        fields.insert(
+            "skeleton/translations".into(),
+            Entry::Bytes(bytes(&skeleton.translations)),
+        );
+        fields.insert("skeleton/rotations".into(), Entry::Bytes(bytes(&skeleton.rotations)));
+        fields.insert("skeleton/scales".into(), Entry::Bytes(bytes(&skeleton.scales)));
+        fields.insert(
+            "skeleton/inverse_binds".into(),
+            Entry::Bytes(bytes(&skeleton.inverse_binds)),
+        );
         if let Some(reference) = &skeleton.bind_reference {
-            fields.insert("skeleton/bind_reference".into(), bytes(reference));
+            fields.insert("skeleton/bind_reference".into(), Entry::Bytes(bytes(reference)));
         }
     }
     fields
