@@ -409,7 +409,13 @@ impl Replayed {
         self.report_constraints(receipt);
         receipt.extras.insert("constraints".into(), json!(self.constraints));
         receipt.extras.insert("orphans".into(), json!(orphans));
-        receipt.extras.insert("replay".into(), json!(self));
+        let mut replay = json!(self);
+        if let Some(stale) = receipt.extras.get("stale_samples").and_then(Value::as_object) {
+            for (name, details) in stale {
+                replay["notes"][name]["stale_samples"] = details.clone();
+            }
+        }
+        receipt.extras.insert("replay".into(), replay);
     }
 
     fn report_steps(&self, receipt: &mut crate::Receipt) {
@@ -848,7 +854,12 @@ pub fn revise(
     changes: &Value,
     freeze: Option<Freeze>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
-    let (value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
+    let (mut value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
+    if changes["samples"].is_array() {
+        let key = parse(path)?;
+        let index = find(&value.parts[&key], path, name)?;
+        super::samples::refresh(&mut value, &key, index);
+    }
     crate::core::connections::measure(&mut report)?;
     Ok((value, report, prior))
 }

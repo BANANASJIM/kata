@@ -122,7 +122,9 @@ __all__ = [
     "skin_fit",
     "skin_paint",
     "skin_report",
+    "soft_body",
     "soft_select",
+    "soft_solve",
     "sources",
     "spec",
     "strip",
@@ -486,6 +488,8 @@ def anatomy(
     hints: Mapping[str, Any] | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
+def soft_body(character: Character, path: str, material: Mapping[str, Any], *, reset: bool = False) -> Edit: ...
+def soft_solve(character: Character, settings: Mapping[str, Any]) -> dict[str, Any]: ...
 def structure_align(
     character: Character, layout: Mapping[str, Any], joints: Mapping[str, Sequence[float]], skin: str
 ) -> Edit: ...

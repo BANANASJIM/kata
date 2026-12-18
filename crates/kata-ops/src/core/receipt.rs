@@ -136,6 +136,16 @@ impl Receipt {
     pub fn new(op: &'static str, before: &PartTree, after: &PartTree) -> Self {
         let mut receipt = Self { op, ..Self::default() };
         receipt.refresh(before, after);
+        let stale = crate::recipe::samples::stale(after);
+        for (name, details) in &stale {
+            receipt.warnings.push(format!(
+                "{name}: stale samples after changes to {}. Recompute target positions and any explicit matrices, then revise samples.",
+                details["changed"]
+            ));
+        }
+        if !stale.is_empty() {
+            receipt.extras.insert("stale_samples".into(), Value::Object(stale));
+        }
         let pending = crate::recipe::pending::paths(after);
         if !pending.is_empty() {
             receipt.warnings.extend(crate::recipe::pending::warnings(&pending));

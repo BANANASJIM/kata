@@ -12,6 +12,7 @@ keywords = ["3d", "gltf", "character", "rigging", "agent"]
 categories = ["graphics", "game-development"]
 
 [workspace.dependencies]
+lbfgs = "0.3.0"
 half = "2.7.1"
 kata-model = { path = "crates/kata-model" }
 kata-lib = { path = "crates/kata-lib" }

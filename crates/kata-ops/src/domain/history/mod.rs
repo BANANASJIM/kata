@@ -17,7 +17,7 @@ pub const RECIPE: OpSpec = op(
     "The steps that made the character's parts. With path, {steps, read_by}: one row per step of that part (step \
      name, op@version, its full parameters, the other parts it reads, freeze, kept, replayable, blocked with recovery instructions when unavailable and a \
      summary of the arrays it keeps, like an edit layer's points, and pending for freeform samples) and the parts whose steps read it. Without path, \
-     {parts: each part's steps in brief, reads: [reader, read] pairs, pending: paths awaiting samples, requests: all outstanding jobs in dependency order}. revise changes a step and replays what follows",
+     {parts: each part's steps in brief, reads: [reader, read] pairs, pending: paths awaiting samples, requests: all outstanding jobs in dependency order}. revise changes a step and replays what follows. stale_samples lists frozen targets whose inputs changed.",
     &[CHARACTER, PATH.optional()],
     &[],
 )
@@ -107,6 +107,13 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
 }
 
 pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
+    let stale = crate::recipe::samples::stale(tree);
+    let annotate = |mut report: Value| {
+        if !stale.is_empty() {
+            report["stale_samples"] = Value::Object(stale);
+        }
+        report
+    };
     if let Some(path) = path {
         let key = parse(path)?;
         let readers: Vec<_> = tree
@@ -115,7 +122,7 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
             .filter(|(_, mesh)| mesh.recipe.iter().any(|step| replay::reads(step).contains(&key)))
             .map(|(reader, _)| reader)
             .collect();
-        return Ok(json!({"steps": rows(part(tree, path)?), "read_by": readers}));
+        return Ok(annotate(json!({"steps": rows(part(tree, path)?), "read_by": readers})));
     }
     let mut parts = Map::new();
     let mut reads = Vec::new();
@@ -146,7 +153,7 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
     let pending = crate::recipe::pending::paths(tree);
     report["pending"] = json!(pending);
     report["requests"] = json!(crate::recipe::pending::requests(tree, &pending));
-    Ok(report)
+    Ok(annotate(report))
 }
 
 fn revision(path: &str, step: &str, changes: &Value, freeze: Option<&Freeze>, dry_run: impl serde::Serialize) -> Value {

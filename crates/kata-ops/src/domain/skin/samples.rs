@@ -5,11 +5,14 @@ use kata_kernel::fit::{Training, strain::Strain};
 use kata_model::{EDIT_TY, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty, element_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SAMPLES: Param = param(
     "samples",
-    "List of {pose,positions} with post-skin XYZ rows in mesh order. Use a unique pose.name per corrective.",
+    "List of {pose,positions} with post-skin XYZ rows in mesh order. Use a unique pose.name per corrective. \
+     To bake a solved joint state, give only pose.name and add matrices from joint_frames.solution, \
+     mapping every skeleton joint to its row-major bind-to-posed affine transform in metres. Positions and supplied matrices are \
+     fixed snapshots. Replace samples after changing their inputs. See frozen_samples and stale_samples.",
 )
 .of(Ty::List(&Ty::Object("SkinSample")))
 .unit("m");
@@ -78,7 +81,44 @@ struct Sample {
     pose: Pose,
     positions: Vec<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    matrices: Option<BTreeMap<String, [[f32; 4]; 4]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     importance: Option<Vec<f32>>,
+}
+
+impl Sample {
+    fn state(&self, tree: &PartTree) -> Result<(Vec<glam::Mat4>, Option<PartTree>), Error> {
+        let Some(map) = &self.matrices else {
+            let posed = crate::pose(tree, &self.pose, None)?;
+            return Ok((kata_kernel::skinning(&posed), Some(posed)));
+        };
+        if !self.pose.bones.is_empty()
+            || !self.pose.joints.is_empty()
+            || !self.pose.morphs.is_empty()
+            || !self.pose.expressions.is_empty()
+        {
+            return Err(input("use only pose.name with resolved matrices"));
+        }
+        let rig = tree
+            .skeleton
+            .as_ref()
+            .ok_or_else(|| input("matrices need a skeleton"))?;
+        let matrices = rig
+            .names
+            .iter()
+            .map(|name| {
+                let rows = map
+                    .get(name)
+                    .ok_or_else(|| input(format!("missing matrix for {name}")))?;
+                let m = kata_kernel::matrix(rows);
+                if !m.is_finite() || !m.row(3).abs_diff_eq(glam::Vec4::W, f32::EPSILON) {
+                    return Err(input(format!("expected an affine matrix for {name}")));
+                }
+                Ok(m)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((matrices, None))
+    }
 }
 
 fn samples(args: &Args<'_>, mesh: &Mesh) -> Result<Vec<Sample>, Error> {
@@ -99,17 +139,24 @@ pub(super) fn finish(
 ) -> Result<Out, Error> {
     recipe::edit::checkpoint(&mut mesh.recipe, part(tree, path)?);
     recipe::append(&mut mesh, op, params);
+    let mut frozen = None;
     if op == FIT.name || op == CORRECT.name {
         let layout = element_id(&mesh.point_keys());
         let step = mesh.recipe.last_mut().expect("appended step");
-        std::sync::Arc::make_mut(step).stash = json!(layout);
+        frozen = Some(recipe::samples::frozen(step));
+        std::sync::Arc::make_mut(step).stash = json!({"layout":layout, "sample_inputs":recipe::samples::inputs(tree)});
     }
     let value = insert_part(tree.clone(), parse(path)?, mesh)?;
-    Ok(Out::edit(notes(Receipt::new(op, tree, &value)).into_edit(value)))
+    let mut receipt = notes(Receipt::new(op, tree, &value));
+    if let Some(inputs) = frozen {
+        receipt = receipt.with("frozen_samples", inputs);
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
 }
 
 pub(super) fn replay(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<recipe::replay::Ran, Error> {
-    if step.stash.as_u64() != Some(element_id(&part(tree, path.as_str())?.point_keys())) {
+    let layout = step.stash.get("layout").unwrap_or(&step.stash);
+    if layout.as_u64() != Some(element_id(&part(tree, path.as_str())?.point_keys())) {
         return Err(input("point order changed since sampling, supply new solve samples"));
     }
     recipe::replay::call(tree, path, step)
@@ -177,7 +224,7 @@ fn solve(
         .transpose()?;
     let matrices: Vec<_> = samples
         .iter()
-        .map(|s| crate::pose(tree, &s.pose, None).map(|t| kata_kernel::skinning(&t)))
+        .map(|s| s.state(tree).map(|(m, _)| m))
         .collect::<Result<_, _>>()?;
     let seed = settings
         .strain
@@ -216,6 +263,7 @@ pub(super) fn refit(
         let frame = crate::pose(tree, pose, None)?;
         samples.push(Sample {
             pose: pose.clone(),
+            matrices: None,
             positions: kata_kernel::skin_points(source, &kata_kernel::skinning(&frame)).to_vec(),
             importance: None,
         });
@@ -269,8 +317,9 @@ pub fn run_correctives(args: &Args<'_>) -> Result<Out, Error> {
         if name.is_empty() || mesh.morphs.iter().any(|(key, _)| key == name) {
             return Err(input(format!("give each corrective a new, nonempty name: {name}")));
         }
-        let posed = crate::pose(tree, &sample.pose, None)?;
-        let shift = kata_kernel::corrective::residual(&posed, &posed.parts[&id], &sample.positions, mask.as_deref())
+        let (matrices, posed) = sample.state(tree)?;
+        let input_mesh = &posed.as_ref().unwrap_or(tree).parts[&id];
+        let shift = kata_kernel::corrective::residual(&matrices, input_mesh, &sample.positions, mask.as_deref())
             .map_err(input)?;
         mesh.morphs
             .push((name.clone(), kata_kernel::field::morph_target(&mesh, shift.to_vec())));

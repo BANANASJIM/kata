@@ -10,7 +10,7 @@ pub fn unskin(tree: &PartTree, mesh: &Mesh, delta: &[Vec3]) -> Result<Column<[f3
 }
 
 pub fn residual(
-    tree: &PartTree,
+    matrices: &[glam::Mat4],
     mesh: &Mesh,
     positions: &[[f32; 3]],
     mask: Option<&[f32]>,
@@ -20,5 +20,5 @@ pub fn residual(
         .enumerate()
         .map(|(i, &[x, y, z])| [x, y, z, mask.map_or(1., |m| m[i])])
         .collect();
-    super::lbs::pull(mesh, &super::skinning(tree), &goals, false)
+    super::lbs::pull(mesh, matrices, &goals, false)
 }

@@ -466,6 +466,73 @@ To restore an original part, keep `saved = ch.part(path)` before removal and use
 
 [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
+### Independent soft parts
+
+Use `soft_body` on a part before posing it. A solid stores its two elastic moduli in pascals. A membrane stores its edge tension and area modulus in N/m. Both store unloaded positions in metres. The following example uses the [two-part test fixture](tests/test_soft_objects.py).
+
+```python
+from tests.test_soft_objects import specimen, solve_settings
+
+body = kata.soft_body(specimen(), "pad", {"kind": "solid", "mu_pa": 800, "kappa_pa": 2400})
+body = kata.soft_body(body, "film", {"kind": "membrane", "tension_n_m": 2, "area_n_m": 5})
+request = solve_settings()
+request["bodies"]["film"]["guide_n_m"] = 30
+result = kata.soft_solve(body, request)
+print(result["progress"], result["geometry"])
+points = result["bodies"]["film"]["positions_m"]
+```
+
+Read `part.attributes["soft_rest_m"]` separately from `part.positions`. The per-part column is `soft_moduli_pa` (mu, kappa) or `soft_moduli_n_m` (tension, area). Change stiffness by calling the edit again, or revise its recipe. Set `reset=True` to accept the current positions as a new rest shape. Setting `kind="rigid"` clears the elastic columns. A part without them stays fixed. Check `receipt["rest"]` for `captured`, `kept`, `reset`, `removed` or `absent`. Rebuild interior reference nodes after changing the rest surface, including when switching back from rigid.
+
+`soft_solve` is a CPU equilibrium query. The starting pose comes from stored point positions. Apply a static edit such as `joint_pose` first. Live pose overrides affect `evaluate` only. Give each solid positive tetrahedral cells whose outer faces match its triangles. Indices address the part rows followed by optional interior nodes, each a pair of rest and posed XYZ coordinates. Use welded simulation surfaces. A fiber direction in rest space and a positive `stretch` change the natural length while preserving reference volume. A ratio below one contracts. Use `fixed` point IDs to hold attachments at the posed locations, `loads_n` for point forces and `guide_n_m` for springs to the pose. Supply constraints to remove unwanted rigid motion. Each output body reports `fixed_ids` for the union of requested pins and `attachment_ids` for those selected through active connections. Rigid surfaces stay fixed independently of pins.
+
+A contact samples one part's vertices against another's current triangles. The normal force acts on both. The nearest location can slide. For thin features, add the reverse sample direction where appropriate. Check orientation, especially for an open surface where `inside=True` means the back of its nearest face. Contact stiffness is per sampled point. The elastic solver checks positive volumes along steps. It does not provide continuous collision detection. Inspect the final residual, minimum gaps, shortfalls, volume ratios and triangle crossing pairs independently. Audits cover each selected surface and the declared pairs. A surface wholly inside another can violate the requested side without a crossing.
+
+Keep the request with the returned positions for each pose. Use the positions as baking targets or a starting state for the next equilibrium. See the tests for shared pressure, tangential sliding, activation and residual contact.
+
+### From a moving support to a baked surface
+
+Start from a neutral character. Capture material with `soft_body`, then use `edit_connection` or `muscle_shape` for the points held by each support. Use `joint_pose` to move the rigid parts. Leave attached parts out of the direct selection so their active connections can follow. Use `attachments=True` in a solve body to hold those points at their new positions during equilibrium. A sliding contact belongs in `contacts`. The following [small fixture](tests/test_soft_objects.py) has a rigid support, a solid pad and a weighted membrane.
+
+```python
+from tests.test_soft_objects import supported, solve_settings
+
+bind = supported()
+motion = {"carriage": {"move": [0, 0, 0.01]}}
+posed = kata.joint_pose(bind, transforms=motion, objects={"carriage": ["support"]})
+settings = solve_settings()
+settings["bodies"]["pad"].pop("fixed")
+settings["bodies"]["pad"]["attachments"] = True
+settings["bodies"]["film"]["guide_n_m"] = 30
+answer = kata.soft_solve(posed, settings)
+print(answer["progress"], answer["geometry"])
+sample = {
+    "pose": {"name": "lift"},
+    "matrices": posed.receipt["solution"]["matrices"],
+    "positions": answer["bodies"]["film"]["positions_m"],
+}
+fit = kata.skin_fit(bind, "film", [sample], ["base", "carriage"], 0)
+baked = kata.skin_correctives(fit, "film", [sample])
+```
+
+Inspect the solve before using a sample. Check the actual posed attachment coordinates and connection status. Keep the undeformed volume mesh, interior positions and settings with the part and pose that produced them. Large changes can require smaller steps or a better initial volume. A solve can cover just a subset of parts. Keep point order when copying the output or applying separate edits to the target.
+
+With `matrices`, supply only a pose name. Use the actual row-major transform from bind to this pose for every skeleton joint, including helpers and translation in metres. For successive relative edits, compose their transforms first. Driver interpolation and export remain separate choices.
+
+#### When sampled inputs change
+
+Both bake receipts list the poses with fixed target positions and explicit joint matrices under `frozen_samples`. Replaying a bake uses the saved samples. Explicit matrices remain fixed even when a joint's bind changes. A pose supplied through joint turns instead resolves those turns again.
+
+After an edit, inspect `receipt.get("stale_samples", {})` or `kata.recipe(character).get("stale_samples", {})`. Each entry names the affected step, changed fields and poses to check. An exact `revise` preview or revision also lists them under `replay.notes`. The check survives a native save. Recompute the affected poses and equilibria with the original simulation settings, update the targets and matrices, then replace the full sample list on each affected step in bake order.
+
+```python
+for step in (fit_step, corrective_step):
+    character = kata.revise(character, "film", step, {"samples": fresh_samples}).value
+print(kata.recipe(character).get("stale_samples", {}))
+```
+
+The check compares the skeleton, stored surfaces, point order, elastic columns, attachments and static joint edits to their state at sampling. Plain arrays carry no source list, so a change to any existing potential collider can trigger a warning. The caller owns changes to external inputs such as solve settings, interior nodes and samples computed on a different character. Explicitly replacing the samples records a new baseline for that step, even when the values are identical. Changing a fit option alone retains the warning.
+
 ## A head from sections
 
 Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Ear patches are optional. Eyeballs, brows and a rig are separate work.
