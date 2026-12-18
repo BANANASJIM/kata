@@ -225,8 +225,11 @@ mod tests {
     #[test]
     fn wgsl_is_valid() {
         let module = naga::front::wgsl::parse_str(&super::source()).expect("WGSL parses");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .expect("WGSL validates");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::default(),
+        )
+        .validate(&module)
+        .expect("WGSL validates");
     }
 }
