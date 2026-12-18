@@ -94,7 +94,7 @@ fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, stash: &Value) ->
         mesh,
         &palette,
         &kata_kernel::normal_matrices(&palette),
-    ))
+    )?)
 }
 
 pub(super) fn object<'a>(owner: &'a Step, path: &SemanticPath) -> Result<Option<&'a str>, Error> {

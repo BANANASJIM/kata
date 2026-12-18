@@ -65,11 +65,31 @@ pub const ERRORS: &[(&str, &str)] = &[
         "solver_failed",
         "the soft-body solver stopped; the message carries its last output",
     ),
+    ("render", "rendering failed: the render pipeline or image encoding"),
     (
-        "render",
-        "rendering failed: no usable Vulkan adapter, or image encoding",
+        "gpu",
+        "the GPU work behind the call could not run: Kata needs a hardware Vulkan GPU; the message says what failed",
     ),
 ];
+
+impl From<kata_gpu::Error> for Error {
+    fn from(error: kata_gpu::Error) -> Self {
+        Self::Problem(Box::new(Problem {
+            code: "gpu",
+            message: error.0,
+            ..Problem::default()
+        }))
+    }
+}
+
+impl From<kata_kernel::PoseError> for Error {
+    fn from(error: kata_kernel::PoseError) -> Self {
+        match error {
+            kata_kernel::PoseError::Gpu(error) => error.into(),
+            other => Self::Input(other.to_string()),
+        }
+    }
+}
 
 impl Error {
     /// A name that is not there, with the names that are.
@@ -143,9 +163,8 @@ impl From<import::Error> for Error {
 impl From<kata_view::Error> for Error {
     fn from(error: kata_view::Error) -> Self {
         match error {
-            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) | kata_view::Error::Pipeline(_) => {
-                Self::Render(error.to_string())
-            }
+            kata_view::Error::Gpu(message) => kata_gpu::Error(message).into(),
+            kata_view::Error::Png(_) | kata_view::Error::Pipeline(_) => Self::Render(error.to_string()),
             kata_view::Error::Shading { ref name, ref known } => {
                 Self::unknown("unknown_name", name, known.split(", "), error.to_string())
             }
@@ -159,6 +178,7 @@ impl From<kata_export::Error> for Error {
         match error {
             kata_export::Error::Input(message) => Self::Input(message),
             kata_export::Error::Gltf(error) => Self::Gltf(error),
+            kata_export::Error::Gpu(error) => error.into(),
         }
     }
 }

@@ -281,8 +281,8 @@ fn a_backward_rig_turns_with_its_unskinned_parts() {
     for (was, now) in hat.positions.iter().zip(moved.iter()) {
         assert!((was[0] + now[0]).abs() < 1e-6 && (was[2] + now[2]).abs() < 1e-6 && (was[1] - now[1]).abs() < 1e-6);
     }
-    let before = evaluate(&tree);
-    let after = evaluate(&turned);
+    let before = evaluate(&tree).expect("GPU");
+    let after = evaluate(&turned).expect("GPU");
     for (was, now) in before[&path("Body")].iter().zip(after[&path("body.skin")].iter()) {
         assert!((was[0] + now[0]).abs() < 1e-5 && (was[2] + now[2]).abs() < 1e-5);
     }

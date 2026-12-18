@@ -26,8 +26,8 @@ impl Default for Registration {
 }
 
 impl Registration {
-    pub fn positions(self, tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
-        let mut positions = kata_kernel::evaluate(tree);
+    pub fn positions(self, tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3]>>, Error> {
+        let mut positions = kata_kernel::evaluate(tree)?;
         if self != Self::default() {
             for rows in positions.values_mut() {
                 for p in std::sync::Arc::make_mut(rows) {
@@ -35,7 +35,7 @@ impl Registration {
                 }
             }
         }
-        positions
+        Ok(positions)
     }
 }
 
@@ -110,13 +110,13 @@ pub fn render(
     let tree = posed.as_ref().unwrap_or(tree);
     let selected = overrides.selection(tree);
     let tree = selected.as_ref().unwrap_or(tree);
-    let positions = overrides.registration.positions(tree);
+    let positions = overrides.registration.positions(tree)?;
     let camera = match view {
         View::Camera(camera) => *camera,
         side @ View::Side(_) => side.round(&Subject::whole(points(&positions, |_| true))?, options.size)?,
     };
-    let mut normals = kata_kernel::evaluate_normals(tree);
-    let shaded = shade_directions(tree);
+    let mut normals = kata_kernel::evaluate_normals(tree)?;
+    let shaded = shade_directions(tree)?;
     let tree = shaded.as_ref().unwrap_or(tree);
     let geometry = positions
         .into_iter()
@@ -130,21 +130,24 @@ pub fn render(
     let mut render = kata_view::render(tree, &geometry, &camera, &recipe, &options, &frames)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
-    (render.pending, render.warnings) = status;
+    let (pending, mut warnings) = status;
+    warnings.append(&mut render.warnings);
+    (render.pending, render.warnings) = (pending, warnings);
     Ok(render)
 }
 
-fn shade_directions(tree: &PartTree) -> Option<PartTree> {
+fn shade_directions(tree: &PartTree) -> Result<Option<PartTree>, Error> {
     let custom = tree.parts.values().any(|m| {
         [HAIR_HIGHLIGHT, OUTLINE_NORMAL, SHADING_NORMAL]
             .iter()
             .any(|n| m.attributes.contains_key(*n))
     });
-    custom.then(|| {
-        let mut shaded = tree.clone();
-        kata_kernel::skin_directions(&mut shaded, &[OUTLINE_NORMAL, SHADING_NORMAL], &[HAIR_HIGHLIGHT]);
-        shaded
-    })
+    if !custom {
+        return Ok(None);
+    }
+    let mut shaded = tree.clone();
+    kata_kernel::skin_directions(&mut shaded, &[OUTLINE_NORMAL, SHADING_NORMAL], &[HAIR_HIGHLIGHT])?;
+    Ok(Some(shaded))
 }
 
 /// The posed world axes of each frame's joint: its rest model axes carried by the joint's skinning.

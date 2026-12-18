@@ -154,7 +154,7 @@ pub fn prepare(tree: &mut PartTree, root: &mut Step) -> Result<(), Error> {
             };
             tree.skeleton = if root.op == BAKE {
                 palette(root, &turned);
-                kata_kernel::bake(&turned).skeleton
+                kata_kernel::bake(&turned)?.skeleton
             } else {
                 turned.skeleton
             };
@@ -170,11 +170,11 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
     }
     let owner = members::owner(tree, step)?;
     let pose: Pose = typed("pose", &owner.params["pose"])?;
-    let mut mesh = kata_kernel::morphed(path, &tree.parts[path], &pose.morphs);
+    let mut mesh = kata_kernel::morphed(path, &tree.parts[path], &pose.morphs)?;
     if step.op == BAKE && mesh.joints.is_some() {
         let rows: Vec<[[f32; 4]; 4]> = typed("bake matrices", &owner.stash["bake"])?;
         let palette: Vec<_> = rows.iter().map(matrix).collect();
-        mesh = bake_mesh(&mesh, &palette, &normal_matrices(&palette));
+        mesh = bake_mesh(&mesh, &palette, &normal_matrices(&palette))?;
     }
     Ok(mesh.into())
 }

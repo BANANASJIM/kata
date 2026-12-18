@@ -175,7 +175,7 @@ fn cameras(tree: &PartTree, request: &Request, bundle: &Bundle) -> Result<Vec<Vi
         return Ok(views.to_vec());
     }
     let sides: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
-    let head = || Subject::bone(tree, &kata_kernel::evaluate(tree), &bundle.bone);
+    let head = || Subject::bone(tree, &kata_kernel::evaluate(tree)?, &bundle.bone);
     let cameras = view::cameras(&sides, head, request.size.unwrap_or(bundle.size))?;
     Ok(cameras.into_iter().map(View::Camera).collect())
 }

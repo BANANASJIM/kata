@@ -15,13 +15,16 @@ struct Iris {
     high: DVec3,
 }
 
-fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Option<Iris> {
-    tree.parts.iter().find_map(|(path, mesh)| {
+fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Result<Option<Iris>, Error> {
+    for (path, mesh) in &tree.parts {
         let region = mesh.regions.get(key.as_str());
         if region.is_none() && path != key {
-            return None;
+            continue;
         }
-        let points = skin.map_or_else(|| mesh.positions.clone(), |s| kata_kernel::skin_points(mesh, s));
+        let points = match skin {
+            Some(skin) => kata_kernel::skin_points(mesh, skin)?,
+            None => mesh.positions.clone(),
+        };
         let [low, high] = region
             .map_or_else(
                 || bounds(points.iter().copied()),
@@ -29,14 +32,15 @@ fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Option<Ir
             )
             .map(|p| DVec3::from(p.map(f64::from)));
         if low.y >= high.y || low.x >= high.x {
-            return None;
+            continue;
         }
         let center = mesh
             .landmarks
             .get(&format!("{key}.center"))
             .map_or_else(|| (low + high) / 2., |&mark| point(mesh, &points, mark).as_dvec3());
-        Some(Iris { center, low, high })
-    })
+        return Ok(Some(Iris { center, low, high }));
+    }
+    Ok(None)
 }
 
 fn upper_gap(upper: &[DVec3], iris: &Iris) -> Option<f64> {
@@ -99,7 +103,7 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
     for (o, width) in pair.iter().zip(&mut projected) {
         let name = format!("eye.{}", o.side);
         let key = rig.features.get(&name).and_then(|f| f.iris.as_ref());
-        let disk = key.and_then(|k| iris(tree, k, None));
+        let disk = key.map(|k| iris(tree, k, None)).transpose()?.flatten();
         let pivot = joint(tree, &format!("{}{}", data.joints.moving, o.side))
             .ok()
             .map(|index| matrix(&world[usize::from(index)]).w_axis.truncate().as_dvec3());
@@ -117,13 +121,19 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
 
 fn travel(report: &mut Value, tree: &PartTree, rig: &Rig, pair: &[Opening], data: &super::Data) -> Result<(), Error> {
     let neutral = kata_kernel::skinning(tree);
-    let sources: Vec<_> = pair
-        .iter()
-        .filter_map(|o| {
-            let key = rig.features.get(&format!("eye.{}", o.side))?.iris.as_ref()?;
-            Some((o, key, iris(tree, key, Some(&neutral))?.center))
-        })
-        .collect();
+    let mut sources = Vec::new();
+    for o in pair {
+        let Some(key) = rig
+            .features
+            .get(&format!("eye.{}", o.side))
+            .and_then(|f| f.iris.as_ref())
+        else {
+            continue;
+        };
+        if let Some(disk) = iris(tree, key, Some(&neutral))? {
+            sources.push((o, key, disk.center));
+        }
+    }
     if sources.is_empty() {
         return Ok(());
     }
@@ -137,9 +147,11 @@ fn travel(report: &mut Value, tree: &PartTree, rig: &Rig, pair: &[Opening], data
         let pose = super::gaze::gaze(tree, data, turn, 0., None, DVec3::Z)?;
         let posed = crate::pose(tree, &pose, None)?;
         let skin = kata_kernel::skinning(&posed);
-        let face = (name == "down").then(|| kata_kernel::skin_points(&posed.parts[&rig.part], &skin));
+        let face = (name == "down")
+            .then(|| kata_kernel::skin_points(&posed.parts[&rig.part], &skin))
+            .transpose()?;
         for &(o, key, center) in &sources {
-            let Some(disk) = iris(&posed, key, Some(&skin)) else {
+            let Some(disk) = iris(&posed, key, Some(&skin))? else {
                 continue;
             };
             let values = &mut report["eyes"][o.side];

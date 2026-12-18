@@ -216,7 +216,7 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
     let mut before = Vec::new();
     let mut after = Vec::new();
     let mut views = Vec::new();
-    let posed = (mode == "flow").then(|| crate::evaluate(tree));
+    let posed = (mode == "flow").then(|| crate::evaluate(tree)).transpose()?;
     let features = |render: &Render| {
         request
             .features
@@ -239,7 +239,7 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
     let bundled: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
     // The reference can be a bare head without the edited part or a rig.
     let subject = || {
-        let positions = kata_kernel::evaluate(tree);
+        let positions = kata_kernel::evaluate(tree)?;
         Subject::part(&named(tree, &positions, path)?, points(&positions, |_| true))
     };
     let size = request.size.unwrap_or(bundle.size);

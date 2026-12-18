@@ -55,7 +55,7 @@ pub const MEASURE: OpSpec = crate::spec::op(
 
 fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> {
     let posed = crate::pose(tree, pose, None)?;
-    kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)).map_err(input)
+    kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)?).map_err(input)
 }
 
 pub fn measure(

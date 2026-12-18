@@ -12,16 +12,12 @@ pub(super) struct Scene {
 }
 
 fn program() -> Result<&'static Program, String> {
-    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            Program::new(
-                &source(),
-                &["metric", "form", "search", "residual", "adapt", "movement"],
-            )
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    static CACHE: OnceLock<Program> = OnceLock::new();
+    Program::shared(
+        &CACHE,
+        source,
+        &["metric", "form", "search", "residual", "adapt", "movement"],
+    )
 }
 
 fn source() -> String {

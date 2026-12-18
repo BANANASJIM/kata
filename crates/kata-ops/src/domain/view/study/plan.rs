@@ -98,7 +98,7 @@ fn subject(raw: &serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) ->
     let mut held = Vec::new();
     for (role, tree) in inputs {
         let transform: Registration = typed("registration", &raw["registration"][role.name()])?;
-        held.extend(points(&transform.positions(tree), |path| {
+        held.extend(points(&transform.positions(tree)?, |path| {
             parts.iter().any(|p| kata_view::selects(p, path))
         }));
     }

@@ -23,6 +23,8 @@ pub enum Error {
     Input(String),
     #[error("{0}")]
     Data(String),
+    #[error("{0}")]
+    Gpu(#[from] kata_gpu::Error),
 }
 
 fn candidates() -> Vec<&'static SourceMap> {
@@ -104,7 +106,7 @@ pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(Part
     let authored = rebound(&tree.mapping.expressions, &renamed);
     let (expressions, expression_items) = expressions::infer(&work, &authored, &matcher, standard);
     let (mut work, rest_report) = if rest {
-        pose::rest(&work, &bones, standard)
+        pose::rest(&work, &bones, standard)?
     } else {
         let skipped = Rest {
             name: standard.rest.name.clone(),

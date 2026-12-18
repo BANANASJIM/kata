@@ -226,7 +226,10 @@ pub(super) fn run_camera(args: &Args<'_>) -> Result<Out, Error> {
 
 pub(super) fn run_frame(args: &Args<'_>) -> Result<Out, Error> {
     let trees = args.characters("character")?;
-    let posed: Vec<_> = trees.iter().map(|tree| crate::evaluate(tree)).collect();
+    let posed = trees
+        .iter()
+        .map(|tree| crate::evaluate(tree))
+        .collect::<Result<Vec<_>, _>>()?;
     let around = || posed.iter().flat_map(|positions| points(positions, |_| true)).collect();
     let mapping = args.json_opt("mapping")?;
     let at = (args.json_opt::<[f64; 3]>("at")?, args.json_opt::<f64>("radius")?);

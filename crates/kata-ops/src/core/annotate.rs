@@ -56,6 +56,7 @@ fn annotated(tree: &PartTree, source: Option<&str>, rest: bool) -> Result<(PartT
     kata_annotate::annotate(tree, source, rest).map_err(|error| match error {
         kata_annotate::Error::Input(message) => Error::Input(message).suggest("kata.data('sources')"),
         kata_annotate::Error::Data(message) => Error::Input(message),
+        kata_annotate::Error::Gpu(error) => error.into(),
     })
 }
 pub fn annotate(tree: &PartTree, source: Option<&str>, rest: bool) -> Result<Edit, Error> {

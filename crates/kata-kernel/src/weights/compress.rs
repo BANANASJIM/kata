@@ -49,11 +49,8 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
 }
 
 fn program() -> Result<&'static Program, String> {
-    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| Program::new(&source(), &["compress", "loss"]))
-        .as_ref()
-        .map_err(Clone::clone)
+    static CACHE: OnceLock<Program> = OnceLock::new();
+    Program::shared(&CACHE, source, &["compress", "loss"])
 }
 
 fn source() -> String {

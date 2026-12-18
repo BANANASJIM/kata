@@ -141,7 +141,7 @@ impl Training<'_> {
         Ok(Fit {
             mesh,
             errors,
-            device: ctx.name.clone(),
+            device: ctx.name.to_owned(),
             sweeps,
             movement,
         })

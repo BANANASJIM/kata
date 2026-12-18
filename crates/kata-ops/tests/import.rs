@@ -77,8 +77,8 @@ fn assert_round_trips_and_poses(tree: &PartTree, part: &SemanticPath, head: &str
     let bytes = gltf::write(tree).expect("write");
     let (again, _) = gltf::read(&bytes, None).expect("read");
     assert_eq!(kata_ops::diff(tree, &again), kata_model::Diff::default());
-    let rest = kata_ops::evaluate(tree);
-    let posed = kata_ops::evaluate(&kata_ops::pose(tree, &turned_head(head), None).expect("pose"));
+    let rest = kata_ops::evaluate(tree).expect("GPU");
+    let posed = kata_ops::evaluate(&kata_ops::pose(tree, &turned_head(head), None).expect("pose")).expect("GPU");
     let weights = tree.parts[part].weights.as_ref().expect("weights");
     let joints = tree.parts[part].joints.as_ref().expect("joints");
     let head_slot = tree
@@ -889,7 +889,7 @@ mod fbx {
                 );
                 assert_identity(&multiply(&worlds[joint], &skeleton.inverse_binds[joint]));
             }
-            let rest = kata_ops::evaluate(&tree);
+            let rest = kata_ops::evaluate(&tree).expect("GPU");
             let part = |name: &str| -> SemanticPath { path(name) };
             assert_close(&rest[&part("Body")], &expected(&BODY, DMat4::IDENTITY), "body");
             assert_close(&rest[&part("Hat")], &expected(&HAT, DMat4::IDENTITY), "hat");

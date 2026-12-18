@@ -10,50 +10,24 @@ pub fn index(n: usize) -> u32 {
     u32::try_from(n).expect("index in a GPU storage buffer")
 }
 
+#[derive(Clone, Copy)]
 pub struct Context {
-    pub name: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub name: &'static str,
+    device: &'static wgpu::Device,
+    queue: &'static wgpu::Queue,
 }
 
-fn init() -> Result<Context, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-        return Err("Vulkan skinning requires a hardware GPU".into());
-    }
-    let limits = adapter.limits();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits {
-            max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
-            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
-            max_buffer_size: limits.max_buffer_size,
-            ..Default::default()
-        },
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
+pub fn context() -> Result<Context, String> {
+    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
     Ok(Context {
-        name: adapter.get_info().name,
-        device,
-        queue,
+        name: &gpu.adapter.name,
+        device: &gpu.device,
+        queue: &gpu.queue,
     })
 }
 
-pub fn context() -> Result<&'static Context, String> {
-    static GPU: OnceLock<Result<Context, String>> = OnceLock::new();
-    GPU.get_or_init(init).as_ref().map_err(Clone::clone)
-}
-
 pub struct Program {
-    context: &'static Context,
+    context: Context,
     kernels: BTreeMap<&'static str, wgpu::ComputePipeline>,
 }
 
@@ -86,6 +60,15 @@ pub fn wgsl(source: &[&str]) -> String {
 }
 
 impl Program {
+    /// The program kept in `cache`, compiled on first success.
+    pub fn shared(
+        cache: &'static OnceLock<Self>,
+        source: impl FnOnce() -> String,
+        names: &[&'static str],
+    ) -> Result<&'static Self, String> {
+        kata_gpu::kept(cache, || Self::new(&source(), names))
+    }
+
     pub fn new(source: &str, names: &[&'static str]) -> Result<Self, String> {
         let context = context()?;
         let device = &context.device;

@@ -15,12 +15,12 @@ pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<S
     let clouds: Vec<(Role, Vec<[f32; 3]>)> = inputs
         .iter()
         .map(|(role, tree)| {
-            let positions = plan.registration[role].positions(tree);
+            let positions = plan.registration[role].positions(tree)?;
             let selected = positions.iter().filter(|(path, _)| plan.includes(path));
             let points = selected.flat_map(|(_, rows)| rows.iter().copied());
-            (*role, points.collect())
+            Ok((*role, points.collect()))
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     let (reference, others) = clouds.split_first().expect("a study has a reference");
     let mut worst: Vec<Option<(usize, f64)>> = vec![None; others.len()];
     for view in 0..plan.views.len() {

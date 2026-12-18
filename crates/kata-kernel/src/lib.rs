@@ -19,6 +19,7 @@ pub mod surface;
 pub mod weights;
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
 use kata_model::{Attribute, Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
@@ -61,6 +62,8 @@ pub enum PoseError {
         "pose {pose} turns joints {joints:?} about a zero or non-finite axis or by non-finite degrees; give an axis like [1, 0, 0]"
     )]
     Turn { pose: String, joints: Vec<String> },
+    #[error("{0}")]
+    Gpu(#[from] kata_gpu::Error),
 }
 
 pub fn resolve(pose: &Pose, mapping: Option<&Mapping>) -> Result<Pose, PoseError> {
@@ -107,8 +110,8 @@ pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<P
         parts: tree
             .parts
             .iter()
-            .map(|(path, mesh)| (path.clone(), morphed(path, mesh, &pose.morphs)))
-            .collect(),
+            .map(|(path, mesh)| Ok((path.clone(), morphed(path, mesh, &pose.morphs)?)))
+            .collect::<Result<_, kata_gpu::Error>>()?,
         skeleton,
         ..tree.clone()
     })
@@ -177,23 +180,21 @@ fn rotation(turn: &Turn) -> Option<Quat> {
         .then(|| Quat::from_axis_angle(axis, turn.degrees.to_radians()))
 }
 
-#[must_use]
-pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
+pub fn evaluate(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3]>>, kata_gpu::Error> {
     let skinning = skinning(tree);
     tree.parts
         .iter()
-        .map(|(path, mesh)| (path.clone(), skin_points(mesh, &skinning)))
+        .map(|(path, mesh)| Ok((path.clone(), skin_points(mesh, &skinning)?)))
         .collect()
 }
 
-#[must_use]
-pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
+pub fn evaluate_normals(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3]>>, kata_gpu::Error> {
     let skinning = skinning(tree);
     tree.parts
         .iter()
         .filter_map(|(path, mesh)| {
             let normals = mesh.normals.as_ref()?;
-            Some((path.clone(), skinned(mesh, normals, &normal_matrices(&skinning), 0.)))
+            Some(skinned(mesh, normals, &normal_matrices(&skinning), 0.).map(|skinned| (path.clone(), skinned)))
         })
         .collect()
 }
@@ -354,15 +355,14 @@ pub struct Rested {
 
 /// Aims the skeleton and bakes the result into the meshes. Unskinned parts rigidly attached to a moved joint move
 /// with it; the other unskinned parts are listed in `left`.
-#[must_use]
-pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f32) -> Rested {
+pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f32) -> Result<Rested, kata_gpu::Error> {
     let Some(skeleton) = &tree.skeleton else {
-        return Rested {
+        return Ok(Rested {
             tree: tree.clone(),
             results: Vec::new(),
             carried: Vec::new(),
             left: Vec::new(),
-        };
+        });
     };
     let (aimed, results) = aim(skeleton, targets, tolerance);
     let mut rested = Rested {
@@ -372,14 +372,14 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
         left: Vec::new(),
     };
     if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
-        return rested;
+        return Ok(rested);
     }
     let before = worlds(skeleton);
     let after = worlds(&aimed);
     rested.tree = bake(&PartTree {
         skeleton: Some(aimed),
         ..tree.clone()
-    });
+    })?;
     for (path, mesh) in tree.parts.iter().filter(|(_, mesh)| mesh.joints.is_none()) {
         let joint = tree
             .relations
@@ -410,38 +410,38 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
         rested.tree.parts.insert(path.clone(), moved);
         rested.carried.push(path.clone());
     }
-    rested
+    Ok(rested)
 }
 
-fn transformed(
+fn transformed<E>(
     mesh: &Mesh,
     positions: Column<[f32; 3]>,
-    vector: impl Fn(&[[f32; 3]]) -> Column<[f32; 3]>,
-    normal: impl Fn(&[[f32; 3]]) -> Column<[f32; 3]>,
-) -> Mesh {
-    let unit = |values: &[[f32; 3]]| {
-        normal(values)
+    vector: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
+    normal: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
+) -> Result<Mesh, E> {
+    let unit = |values: &[[f32; 3]]| -> Result<Column<[f32; 3]>, E> {
+        Ok(normal(values)?
             .iter()
             .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
-            .collect()
+            .collect())
     };
     let morphs = mesh
         .morphs
         .iter()
         .map(|(name, morph)| {
             let morph = Morph {
-                positions: vector(&morph.positions),
-                normals: morph.normals.as_deref().map(&normal),
+                positions: vector(&morph.positions)?,
+                normals: morph.normals.as_deref().map(&normal).transpose()?,
             };
-            (name.clone(), morph)
+            Ok((name.clone(), morph))
         })
-        .collect();
-    Mesh {
+        .collect::<Result<_, E>>()?;
+    Ok(Mesh {
         positions,
-        normals: mesh.normals.as_deref().map(unit),
+        normals: mesh.normals.as_deref().map(unit).transpose()?,
         morphs,
         ..mesh.clone()
-    }
+    })
 }
 
 #[must_use]
@@ -457,21 +457,20 @@ pub fn affine_mesh(mesh: &Mesh, motion: Mat4) -> Mesh {
         .iter()
         .map(|&p| motion.transform_point3(p.into()).to_array())
         .collect();
-    transformed(mesh, positions, |v| map(linear, v), |v| map(inverse, v))
+    transformed(mesh, positions, |v| Ok(map(linear, v)), |v| Ok(map(inverse, v)))
+        .unwrap_or_else(|never: Infallible| match never {})
 }
 
-#[must_use]
-pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Mesh {
+pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
     transformed(
         mesh,
-        skin_points(mesh, skinning),
+        skin_points(mesh, skinning)?,
         |values| skinned(mesh, values, skinning, 0.),
         |values| skinned(mesh, values, turning, 0.),
     )
 }
 
-#[must_use]
-pub fn bake(tree: &PartTree) -> PartTree {
+pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {
     let skinning = skinning(tree);
     let turning = normal_matrices(&skinning);
     let parts = tree
@@ -479,13 +478,12 @@ pub fn bake(tree: &PartTree) -> PartTree {
         .iter()
         .map(|(path, mesh)| {
             if mesh.joints.is_none() || mesh.weights.is_none() {
-                return (path.clone(), mesh.clone());
+                return Ok((path.clone(), mesh.clone()));
             }
-            let baked = bake_mesh(mesh, &skinning, &turning);
-            (path.clone(), baked)
+            Ok((path.clone(), bake_mesh(mesh, &skinning, &turning)?))
         })
-        .collect();
-    PartTree {
+        .collect::<Result<_, kata_gpu::Error>>()?;
+    Ok(PartTree {
         parts,
         skeleton: tree.skeleton.as_ref().map(|skeleton| Skeleton {
             bind_reference: None,
@@ -500,11 +498,10 @@ pub fn bake(tree: &PartTree) -> PartTree {
             ..skeleton.clone()
         }),
         ..tree.clone()
-    }
+    })
 }
 
-#[must_use]
-pub fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
+pub fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Result<Mesh, kata_gpu::Error> {
     let active: Vec<_> = binds
         .iter()
         .filter(|bind| bind.part == *path)
@@ -514,37 +511,37 @@ pub fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
         })
         .collect();
     if active.is_empty() {
-        return mesh.clone();
+        return Ok(mesh.clone());
     }
-    let blend = |base: &[[f32; 3]], delta: fn(&kata_model::Morph) -> Option<&Column<[f32; 3]>>| -> Column<[f32; 3]> {
+    let blend = |base: &[[f32; 3]], delta: fn(&kata_model::Morph) -> Option<&Column<[f32; 3]>>| {
         lbs::morph(
             base,
             active
                 .iter()
                 .filter_map(|(weight, morph)| Some((*weight, delta(morph)?))),
         )
-        .expect("GPU morph blending")
+        .map_err(kata_gpu::Error)
     };
-    Mesh {
-        positions: blend(&mesh.positions, |morph| Some(&morph.positions)),
+    Ok(Mesh {
+        positions: blend(&mesh.positions, |morph| Some(&morph.positions))?,
         normals: mesh
             .normals
             .as_ref()
-            .map(|normals| blend(normals, |morph| morph.normals.as_ref())),
+            .map(|normals| blend(normals, |morph| morph.normals.as_ref()))
+            .transpose()?,
         ..mesh.clone()
-    }
+    })
 }
 
-#[must_use]
-pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Column<[f32; 3]> {
+pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Result<Column<[f32; 3]>, kata_gpu::Error> {
     skinned(mesh, &mesh.positions, matrices, 1.)
 }
 
 /// Carry extra bind-space directions through the same skin as the mesh, leaving scalar and UV data alone.
-pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str]) {
+pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str]) -> Result<(), kata_gpu::Error> {
     let matrices = skinning(tree);
     if matrices.is_empty() {
-        return;
+        return Ok(());
     }
     let inverse = normal_matrices(&matrices);
     for mesh in tree.parts.values_mut() {
@@ -558,8 +555,9 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
                 continue;
             };
             let transforms = if normals.contains(name) { &inverse } else { &matrices };
-            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, 0.);
+            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, 0.)?;
             mesh.attributes.get_mut(*name).expect("direction").values = Values::F32(values.as_flattened().into());
         }
     }
+    Ok(())
 }

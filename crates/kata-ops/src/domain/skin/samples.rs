@@ -264,7 +264,7 @@ pub(super) fn refit(
         samples.push(Sample {
             pose: pose.clone(),
             matrices: None,
-            positions: kata_kernel::skin_points(source, &kata_kernel::skinning(&frame)).to_vec(),
+            positions: kata_kernel::skin_points(source, &kata_kernel::skinning(&frame))?.to_vec(),
             importance: None,
         });
     }

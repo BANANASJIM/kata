@@ -42,10 +42,10 @@ fn measure(tree: &PartTree, id: &SemanticPath, mesh: &Mesh, ids: &[u64], poses: 
         let mut frame = crate::pose(tree, pose, None)?;
         let matrices = skinning(&frame);
         let sample = frame.parts.get_mut(id).expect("posed part");
-        let before = skin_points(sample, &matrices);
+        let before = skin_points(sample, &matrices)?;
         sample.joints.clone_from(&mesh.joints);
         sample.weights.clone_from(&mesh.weights);
-        let after = skin_points(sample, &matrices);
+        let after = skin_points(sample, &matrices)?;
         let values = super::report::measure(&before, &after, &points).map_err(input)?;
         let distances: Vec<_> = values.iter().map(|row| f64::from(row[0])).collect();
         let (worst, max) = distances

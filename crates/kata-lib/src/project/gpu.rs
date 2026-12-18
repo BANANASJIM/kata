@@ -23,17 +23,8 @@ fn source() -> String {
 }
 
 fn init() -> Result<Context, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
+    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
+    let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("region projection"),
         source: wgpu::ShaderSource::Wgsl(source().into()),
@@ -53,7 +44,7 @@ fn init() -> Result<Context, String> {
         device,
         queue,
         pipeline,
-        adapter: adapter.get_info(),
+        adapter: gpu.adapter.clone(),
     })
 }
 
@@ -114,12 +105,9 @@ impl Context {
 }
 
 impl Batch {
-    pub(crate) fn new(mesh: &Mesh, targets: &[Projector], auto: bool) -> Result<Self, String> {
-        static CTX: OnceLock<Result<Context, String>> = OnceLock::new();
-        let ctx = CTX.get_or_init(init).as_ref().map_err(Clone::clone)?;
-        if auto && ctx.adapter.device_type == wgpu::DeviceType::Cpu {
-            return Err("software adapter".into());
-        }
+    pub(crate) fn new(mesh: &Mesh, targets: &[Projector]) -> Result<Self, String> {
+        static CTX: OnceLock<Context> = OnceLock::new();
+        let ctx = kata_gpu::kept(&CTX, init)?;
         let tris: Vec<_> = mesh
             .indices
             .iter()

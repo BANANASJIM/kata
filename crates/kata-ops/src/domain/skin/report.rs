@@ -35,14 +35,11 @@ fn source() -> String {
 }
 
 pub(super) fn measure(x: &[[f32; 3]], y: &[[f32; 3]], rows: &[[u32; 4]]) -> Result<Vec<[f32; 4]>, String> {
-    static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
+    static PROGRAM: OnceLock<Program> = OnceLock::new();
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let program = PROGRAM
-        .get_or_init(|| Program::new(&source(), &["measure"]))
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let program = Program::shared(&PROGRAM, source, &["measure"])?;
     let ctx = gpu::context()?;
     let positions: Vec<_> = x
         .iter()

@@ -612,8 +612,8 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
     let batch = match settings.backend {
         Backend::Cpu => None,
         Backend::Auto if final_grid.probes.len() < AUTO_GPU_PROBES => None,
-        Backend::Auto => Batch::new(target, &goal.targets, true).ok(),
-        Backend::Gpu => Some(Batch::new(target, &goal.targets, false)?),
+        Backend::Auto => Batch::new(target, &goal.targets).ok(),
+        Backend::Gpu => Some(Batch::new(target, &goal.targets)?),
     };
     for stage in &settings.stages {
         let grid;
