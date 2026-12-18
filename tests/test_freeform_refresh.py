@@ -36,7 +36,7 @@ def test_answers_include_all_outstanding_work(which: int) -> None:
     a = kata.freeform(pair(), CHILD, tile(), source={**SOURCE, "reads": [PART]})
     b = kata.freeform(a, OTHER, tile(), source=SOURCE)
     c = kata.deform(b, displacements={BASE: [[0, 0, 0.02]] * 6})
-    for _ in range(6):
+    for turn in range(6):
         jobs = c.receipt["requests"]
         if not jobs:
             break
@@ -44,9 +44,13 @@ def test_answers_include_all_outstanding_work(which: int) -> None:
         assert set(paths) == {p for p in (PART, CHILD, OTHER) if kata.recipe(c, p)["steps"][0]["pending"]}
         if PART in paths and CHILD in paths:
             assert paths.index(PART) < paths.index(CHILD)
-        j = jobs[which]
+        # Answer out of order once. A reader answered before its input stays waiting for it.
+        j = jobs[which if turn == 0 else 0]
         z = float(c.part(j["reads"][0]).positions[0, 2]) + 0.01
+        early = j["path"] == CHILD and PART in paths
         c = kata.freeform(c, j["path"], tile(z=z))
+        if early:
+            assert kata.recipe(c, CHILD)["steps"][0]["changed"] == {"algorithm": False, "reads": [PART]}
     assert not any(kata.recipe(c, p)["steps"][0]["pending"] for p in (PART, CHILD, OTHER))
     np.testing.assert_allclose(c.part(CHILD).positions[:, 2], 0.04)
     assert not c.receipt["requests"]
@@ -120,11 +124,10 @@ def test_unchanged_answer_finishes_current_job(tmp_path: Path, patch: dict[str, 
     b.value.save(tmp_path / "pending.glb")
     saved, _ = kata.load(tmp_path / "pending.glb")
     c = kata.freeform(saved, PART, tile(z=0.01))
-    assert [job["path"] for job in c.receipt["requests"]] == [CHILD]
     assert kata.recipe(c, PART)["steps"][0]["params"]["params"] == {"n": 2, **patch}
-    answered = kata.freeform(c, CHILD, tile())
-    assert not answered.receipt["requests"]
-    assert not kata.recipe(answered)["pending"]
+    # The answer left PART as it was, so CHILD's input never changed.
+    assert not c.receipt["requests"]
+    assert not kata.recipe(c)["pending"]
 
 
 def test_unchanged_answer_and_undeclared_change_warn() -> None:
@@ -194,8 +197,9 @@ def test_new_stroke_does_not_overwrite_a_missing_offset() -> None:
 def test_preview_keeps_existing_requests_in_dependency_order() -> None:
     together = kata.freeform(pair(), OTHER, tile(), source=SOURCE)
     waiting = kata.revise(together, OTHER, STEP, {"params": {"n": 4}})
-    planned = kata.revise(waiting, PART, STEP, dry_run=True)
-    exact = kata.revise(waiting, PART, STEP, dry_run="exact")
+    planned = kata.revise(waiting, PART, STEP, {"params": {"n": 3}}, dry_run=True)
+    exact = kata.revise(waiting, PART, STEP, {"params": {"n": 3}}, dry_run="exact")
+    assert not kata.revise(waiting, PART, STEP, dry_run=True).receipt["requests"][:-1]
     assert planned.receipt["requests"] == exact.receipt["requests"]
     assert [r["path"] for r in planned.receipt["requests"]] == [PART, OTHER]
 

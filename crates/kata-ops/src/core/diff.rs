@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bytemuck::Pod;
-use kata_model::{CHARACTER_TY, Diff, Field, OpSpec, PartTree, Ty, Values};
+use kata_model::{CHARACTER_TY, Diff, Field, Mesh, OpSpec, PartTree, Ty, Values};
 use serde_json::Value;
 
 use crate::spec::{op, param};
@@ -31,6 +31,52 @@ pub(super) fn field_signature(field: &Field<'_>) -> String {
     digest(field_bytes(field).iter().copied())
 }
 
+/// A signature of a part's data that an algorithm can read: every column, not its recipe or display settings.
+#[must_use]
+pub fn part_signature(mesh: &Mesh) -> String {
+    let fields = mesh.fields();
+    digest(
+        fields
+            .iter()
+            .filter(|(_, field)| {
+                !matches!(
+                    field,
+                    Field::Recipe(_) | Field::Material(_) | Field::Layer(_) | Field::Flag(_)
+                )
+            })
+            .flat_map(|(name, field)| {
+                let data = field_bytes(field);
+                [
+                    sized(name.len(), name.as_bytes()).into_owned(),
+                    sized(data.len(), &data).into_owned(),
+                ]
+            })
+            .flatten(),
+    )
+}
+
+/// A signature of a JSON value with object keys in sorted order and arrays in their own order.
+#[must_use]
+pub fn value_signature(value: &Value) -> String {
+    digest(canonical(value).to_string().into_bytes().into_iter())
+}
+
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<_> = map.keys().collect();
+            keys.sort();
+            Value::Object(
+                keys.into_iter()
+                    .map(|key| (key.clone(), canonical(&map[key])))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        leaf => leaf.clone(),
+    }
+}
+
 #[must_use]
 pub fn diff(old: &PartTree, new: &PartTree) -> Diff {
     let (old, new) = (fields(old), fields(new));
@@ -45,6 +91,13 @@ pub fn diff(old: &PartTree, new: &PartTree) -> Diff {
     }
 }
 
+/// Bytes led by a count, so neighbouring columns cannot run into each other.
+fn sized(count: usize, bytes: &[u8]) -> Cow<'static, [u8]> {
+    let mut out = (count as u64).to_le_bytes().to_vec();
+    out.extend_from_slice(bytes);
+    Cow::Owned(out)
+}
+
 fn bytes<T: Pod>(column: &[T]) -> Cow<'_, [u8]> {
     Cow::Borrowed(bytemuck::cast_slice(column))
 }
@@ -54,16 +107,18 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
         Field::Points(rows) => bytes(rows),
         Field::Uvs(rows) => bytes(rows),
         Field::Indices(rows) => bytes(rows),
-        Field::Joints(rows) => bytes(&rows.values),
-        Field::Weights(rows) => bytes(&rows.values),
+        Field::Joints(rows) => sized(rows.width, bytemuck::cast_slice(&rows.values)),
+        Field::Weights(rows) => sized(rows.width, bytemuck::cast_slice(&rows.values)),
         Field::Attribute(attribute) => {
             let mut bits = format!("{:?} {:?} {} ", attribute.level, attribute.carry, attribute.width).into_bytes();
-            match &attribute.values {
-                Values::F32(values) => bits.extend_from_slice(bytemuck::cast_slice(values)),
-                Values::I32(values) => bits.extend_from_slice(bytemuck::cast_slice(values)),
-            }
+            let (kind, values): (&[u8], &[u8]) = match &attribute.values {
+                Values::F32(values) => (b"f32", bytemuck::cast_slice(values)),
+                Values::I32(values) => (b"i32", bytemuck::cast_slice(values)),
+            };
+            bits.extend_from_slice(kind);
+            bits.extend_from_slice(&sized(values.len(), values));
             if let Some(edges) = &attribute.edges {
-                bits.extend_from_slice(bytemuck::cast_slice(edges));
+                bits.extend_from_slice(&sized(edges.len(), bytemuck::cast_slice(edges)));
             }
             Cow::Owned(bits)
         }

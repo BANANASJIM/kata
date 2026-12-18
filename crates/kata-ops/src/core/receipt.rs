@@ -1,7 +1,7 @@
 mod scope;
 mod summary;
 
-use kata_model::{Diff, PartTree};
+use kata_model::{Diff, PartTree, SemanticPath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -185,8 +185,15 @@ impl Receipt {
     #[must_use]
     pub fn replay_notes(&self, mut notes: Value) -> Value {
         if !self.readings.is_empty() {
+            // Samples pending midway through a replay are not the final state, which the outer receipt reports.
+            let pending: Vec<SemanticPath> = self
+                .extras
+                .get("pending")
+                .and_then(|paths| serde_json::from_value(paths.clone()).ok())
+                .unwrap_or_default();
+            let midway = crate::recipe::pending::warnings(&pending.iter().collect::<Vec<_>>());
             notes["readings"] = json!(self.readings);
-            notes["warnings"] = json!(self.warnings);
+            notes["warnings"] = json!(self.warnings.iter().filter(|w| !midway.contains(w)).collect::<Vec<_>>());
         }
         notes
     }

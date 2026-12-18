@@ -17,7 +17,7 @@ pub use timeline::append_step;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_model::{Anchor, Freeze, Mesh, PartTree, SemanticPath, Step, Ty};
+use kata_model::{Anchor, Freeze, Mesh, PartTree, Read, SemanticPath, Step, Ty};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -383,14 +383,16 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 }
 
 /// The reads a step declares of one step of another part, as `{part, step}` in its `reads` parameter.
-/// Such a read waits for that step only, not for the part's later steps.
+/// Any op may declare them. Such a read waits for that step only, not for the part's later steps.
 #[must_use]
 pub fn pinned(step: &Step) -> Vec<(SemanticPath, String)> {
-    step.params["reads"]
-        .as_array()
+    let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
+    reads
         .into_iter()
-        .flatten()
-        .filter_map(|read| Some((parse(read["part"].as_str()?).ok()?, read["step"].as_str()?.to_owned())))
+        .filter_map(|read| match read {
+            Read::Step { part, step } => Some((part, step)),
+            Read::Part(_) => None,
+        })
         .collect()
 }
 
@@ -431,11 +433,24 @@ impl Replayed {
         if let Some(params) = ran.params {
             step.params = params;
         }
-        if ran.notes.get("request").is_some() {
-            step.stash["pending"] = json!(true);
-            self.kept.push(name.to_owned());
-        } else {
+        let changed = ran
+            .notes
+            .get("request")
+            .map_or(Value::Null, |request| request["changed"].clone());
+        super::pending::settle(step, &changed);
+        if changed.is_null() {
+            // An earlier pass of this replay may have asked before the step's inputs were final.
+            self.kept.retain(|kept| kept != name);
+            if let Some(Value::Object(notes)) = self.notes.get_mut(name) {
+                notes.shift_remove("request");
+                notes.shift_remove("blocked");
+                if notes.is_empty() {
+                    self.notes.remove(name);
+                }
+            }
             self.rebuilt.push(name.to_owned());
+        } else {
+            self.kept.push(name.to_owned());
         }
         if !ran.notes.is_null() {
             self.notes.insert(name.to_owned(), ran.notes);

@@ -30,6 +30,8 @@ pub struct Step {
     /// For a binding: what it saw when it was made, where later revisions changed it.
     /// `params` holds its own parameters then, `earlier` the parameters of revised steps it read, by `path:step`.
     pub bound: Value,
+    /// For a step whose output came from outside Kata: a signature of each input it was computed from, by name.
+    pub inputs: Value,
     /// The part as this step found it, kept in memory only.
     pub before: Option<Arc<Mesh>>,
 }
@@ -47,8 +49,8 @@ impl PartialEq for Step {
                     &other.reads,
                     &other.stash,
                 )
-            && (self.output.as_deref(), &self.freeze, &self.bound)
-                == (other.output.as_deref(), &other.freeze, &other.bound)
+            && (self.output.as_deref(), &self.freeze, &self.bound, &self.inputs)
+                == (other.output.as_deref(), &other.freeze, &other.bound, &other.inputs)
     }
 }
 
@@ -71,6 +73,32 @@ impl Freeze {
     #[must_use]
     pub const fn is_off(&self) -> bool {
         matches!(self, Self::Whole(false))
+    }
+}
+
+/// What a step read: a part as it is, or the output of one of its steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Read {
+    Part(SemanticPath),
+    Step { part: SemanticPath, step: String },
+}
+
+impl Read {
+    #[must_use]
+    pub const fn part(&self) -> &SemanticPath {
+        match self {
+            Self::Part(part) | Self::Step { part, .. } => part,
+        }
+    }
+
+    /// The name a step's `inputs` keeps this read under.
+    #[must_use]
+    pub fn key(&self) -> String {
+        match self {
+            Self::Part(part) => part.to_string(),
+            Self::Step { part, step } => format!("{part}:{step}"),
+        }
     }
 }
 
@@ -106,6 +134,8 @@ pub struct StepFile {
     pub freeze: Freeze,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub bound: Value,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub inputs: Value,
 }
 
 const fn first() -> u32 {
@@ -134,6 +164,7 @@ impl Step {
             output: None,
             freeze: Freeze::default(),
             bound: Value::Null,
+            inputs: Value::Null,
             before: None,
         }
     }
@@ -158,6 +189,7 @@ impl Step {
             output,
             freeze: self.freeze.clone(),
             bound: self.bound.clone(),
+            inputs: self.inputs.clone(),
         }
     }
 
@@ -175,6 +207,7 @@ impl Step {
             output,
             freeze: file.freeze,
             bound: file.bound,
+            inputs: file.inputs,
             before: None,
         }
     }

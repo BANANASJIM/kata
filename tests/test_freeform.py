@@ -51,7 +51,8 @@ def test_replay_after_reload_and_resampling(tmp_path: Path) -> None:
     assert plan.receipt["requests"][0]["params"] == {"n": 4}
     np.testing.assert_array_equal(plan.part(PATH).positions, points)
     waiting = kata.revise(edited, PATH, "freeform#0", patch)
-    assert waiting.receipt["requests"] == [{**SOURCE, "path": PATH, "params": {"n": 4}}]
+    changed = {"algorithm": True, "reads": []}
+    assert waiting.receipt["requests"] == [{**SOURCE, "path": PATH, "params": {"n": 4}, "changed": changed}]
     waiting.value.save(tmp_path / "part.glb")
     loaded, _ = kata.load(tmp_path / "part.glb")
     assert kata.recipe(loaded, PATH)["steps"][0]["pending"]

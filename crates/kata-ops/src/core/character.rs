@@ -284,7 +284,10 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && super::recipe_file::is_recipe_file(&value)
     {
-        return super::recipe_file::load(&value, file);
+        let mut loaded = super::recipe_file::load(&value, file)?;
+        let pending = crate::recipe::pending::paths(&loaded.0);
+        loaded.1.warnings.extend(crate::recipe::pending::warnings(&pending));
+        return Ok(loaded);
     }
     let mut loaded = import::read(&bytes, file.parent(), options)?;
     loaded

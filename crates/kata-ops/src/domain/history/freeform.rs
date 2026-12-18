@@ -1,10 +1,10 @@
 //! The caller owns the algorithm. A recipe stores its inputs and the last sample, before any local edits.
 mod replace;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kata_lib::panels::{Layout, station::Grid};
-use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, SemanticPath, Step, Ty};
+use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, Read, SemanticPath, Step, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -37,22 +37,6 @@ pub const SPEC: OpSpec = op(
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
 .examples(&["made = kata.freeform(character, 'accessory.head', part, joint='head', source={'name':'band','reads':['head.face'],'params':{'width':0.02}})"]);
-
-/// A part the algorithm read: as it is, or as one of its steps left it.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Read {
-    Part(SemanticPath),
-    Step { part: SemanticPath, step: String },
-}
-
-impl Read {
-    const fn part(&self) -> &SemanticPath {
-        match self {
-            Self::Part(part) | Self::Step { part, .. } => part,
-        }
-    }
-}
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -129,9 +113,13 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
         .clone();
     source.bind(tree, &mut mesh)?;
     let mut ran = Ran::from(mesh);
-    if let Some(job) = crate::recipe::pending::request(path, step) {
-        ran.notes =
-            json!({"request":job,"blocked":"waiting for the caller's sample. Return the new Part with freeform"});
+    if let Some(mut job) = crate::recipe::pending::request(path, step) {
+        let changed = crate::recipe::inputs::changed(tree, step, &BTreeMap::new())?;
+        if !changed.is_null() {
+            job["changed"] = changed;
+            ran.notes =
+                json!({"request":job,"blocked":"waiting for the caller's sample. Return the new Part with freeform"});
+        }
     }
     Ok(ran)
 }
@@ -294,6 +282,24 @@ fn followers(
     }
 }
 
+/// The step for this sample, with what it was computed from.
+fn new_step(tree: &PartTree, source: &Source, sample: &Mesh, unverified: bool) -> Result<Step, Error> {
+    let mut step = Step::new(SPEC.name, json!(source));
+    if let Some(info) = sample.params(crate::recipe::SHEETS) {
+        step.stash = info.clone();
+    }
+    if unverified {
+        step.stash["params_unverified"] = json!(true);
+    }
+    if source.name.is_some() {
+        step.inputs = crate::recipe::inputs::signatures(tree, &step)?;
+        // A read that still waits for its own sample will change once answered, as a replay would say.
+        let changed = crate::recipe::inputs::changed(tree, &step, &BTreeMap::new())?;
+        crate::recipe::pending::settle(&mut step, &changed);
+    }
+    Ok(step)
+}
+
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
@@ -328,13 +334,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let unverified = prior_source.is_some_and(|prev| {
         !answering && !source.params.is_empty() && (!unchanged || prev.stash["params_unverified"] == true)
     });
-    let mut step = Step::new(SPEC.name, json!(source));
-    if let Some(info) = sample.params(crate::recipe::SHEETS) {
-        step.stash = info.clone();
-    }
-    if unverified {
-        step.stash["params_unverified"] = json!(true);
-    }
+    let mut step = new_step(tree, &source, sample, unverified)?;
     let mut report = Replayed::default();
     let refreshing = !replace && prior.is_some();
     let current = refreshing && !source.reads.is_empty();

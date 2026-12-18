@@ -2,6 +2,7 @@
 pub mod edit;
 pub mod expression;
 pub mod fields;
+pub(crate) mod inputs;
 pub mod layer;
 pub mod paint;
 pub(crate) mod pending;

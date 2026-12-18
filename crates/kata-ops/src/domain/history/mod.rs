@@ -16,8 +16,8 @@ pub const RECIPE: OpSpec = op(
     "recipe",
     "The steps that made the character's parts. With path, {steps, read_by}: one row per step of that part (step \
      name, op@version, its full parameters, the other parts it reads, freeze, kept, replayable, blocked with recovery instructions when unavailable and a \
-     summary of the arrays it keeps, like an edit layer's points, and pending for freeform samples) and the parts whose steps read it. Without path, \
-     {parts: each part's steps in brief, reads: [reader, read] pairs, pending: paths awaiting samples, requests: all outstanding jobs in dependency order}. revise changes a step and replays what follows. stale_samples lists frozen targets whose inputs changed.",
+     summary of the arrays it keeps, like an edit layer's points, and pending (with changed when true) for freeform samples) and the parts whose steps read it. Without path, \
+     {parts: each part's steps in brief, reads: [reader, read] pairs, pending: paths awaiting samples, requests: all outstanding jobs in dependency order, each with changed: {algorithm: whether its name, params or reads changed, reads: the read parts or part:step whose data changed or still wait for a sample}}. revise changes a step and replays what follows. stale_samples lists frozen targets whose inputs changed.",
     &[CHARACTER, PATH.optional()],
     &[],
 )
@@ -92,6 +92,9 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
             let mut row = replay::lineage(mesh, index);
             if step.op == freeform::SPEC.name {
                 row["pending"] = json!(crate::recipe::pending::waiting(step));
+                if crate::recipe::pending::waiting(step) {
+                    row["changed"] = step.stash["changed"].clone();
+                }
                 if step.stash["params_unverified"] == true {
                     row["params_unverified"] = json!(true);
                 }
