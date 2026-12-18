@@ -57,6 +57,7 @@ __all__ = [
     "eye_fit",
     "eye_gaze",
     "eye_layers",
+    "eye_presets",
     "eye_rig",
     "face_measure",
     "face_rig",
@@ -537,8 +538,9 @@ def eye_fit(
     pupil: Sequence[float] | None = None,
     glints: Sequence[Sequence[float]] | None = None,
     profile: Mapping[str, Any] | None = None,
-    prior: Mapping[str, Any] | None = None,
+    prior: Mapping[str, Any],
 ) -> dict[str, Any]: ...
+def eye_presets() -> dict[str, Any]: ...
 def eye_rig(character: Character, *, face: str | None = None, design: Mapping[str, Any] | None = None) -> Edit: ...
 def eye_gaze(
     character: Character,

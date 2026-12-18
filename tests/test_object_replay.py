@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import face
+from tests.synthetic import eye_design, face
 from tests.test_body_proportion import layout
 from tests.test_connections import reopen
 from tests.test_freeform_refresh import SOURCE
@@ -146,7 +146,7 @@ def test_copied_members_and_replaced_driver() -> None:
 
 @pytest.mark.parametrize("control", [False, True])
 def test_generated_layers_refill_after_reload(tmp_path: Path, *, control: bool) -> None:
-    start = kata.eye_layers(face()).value
+    start = kata.eye_layers(face(), design=eye_design()).value
     scaled = kata.deform(start, {**field(list(start.parts()), scale=[0.05] * 3), "rigid": []})
     q = scaled.receipt["selection"]
     edited = kata.deform(scaled, controls={"eye_size": 0.1}).value if control else scaled.value

@@ -2,6 +2,7 @@ use super::{
     data::{Data, Design},
     frame::Eye,
     opening::Opening,
+    surfaces::Surfaces,
 };
 use crate::Error;
 use glam::DVec3;
@@ -148,12 +149,13 @@ pub(super) fn fit(
     d: &Design,
     data: &Data,
     drivers: &BTreeMap<String, String>,
+    surfaces: Option<&Surfaces>,
 ) -> Result<super::FitReport, Error> {
     let rest: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let mut positions = rest.clone();
     let mut fields = Vec::new();
     for o in openings {
-        let eye = Eye::new(&rest, None, o, d, data);
+        let eye = Eye::new(&rest, None, o, d, data, surfaces)?;
         let field = eye.field();
         if !drivers.contains_key(o.side) {
             let mut delta = vec![DVec3::ZERO; rest.len()];
@@ -176,7 +178,7 @@ pub(super) fn fit(
     let openings = super::opening::openings(mesh)?;
     let mut pitch = Vec::new();
     for (o, field) in openings.iter().zip(&fields) {
-        let eye = Eye::new(&positions, None, o, d, data);
+        let eye = Eye::new(&positions, None, o, d, data, surfaces)?;
         eye.support.check(&eye.rim(), d)?;
         for id in o.ring() {
             pinned[id] = true;
@@ -203,9 +205,10 @@ pub(super) fn fit(
     let mut report = super::FitReport::default();
     let mut frames = Vec::new();
     for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
-        let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
+        let eye = Eye::new(&positions, Some((mesh, d)), o, d, data, surfaces)?;
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
+        report.deviation(&eye);
         report.iris(&eye);
         for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
             let mut delta = vec![DVec3::ZERO; rest.len()];
@@ -229,13 +232,16 @@ pub(super) fn fit(
     for (name, delta) in morphs {
         install(mesh, name, delta);
     }
-    if d.lid_poses.is_some() && d.anatomy.is_some() {
-        for (eye, field) in frames.iter().zip(&fields) {
-            let mut influence = vec![0.; positions.len()];
-            for row in field {
-                influence[row.vertex] = row.weight;
-            }
+    for (eye, field) in frames.iter().zip(&fields) {
+        let mut influence = vec![0.; positions.len()];
+        for row in field {
+            influence[row.vertex] = row.weight;
+        }
+        if d.lid_poses.is_some() && (d.anatomy.is_some() || d.support.is_some()) {
             eye.clear_raised_lids(mesh, &influence, &authored, &mut report);
+        }
+        if d.support.is_some() {
+            eye.check_closure(mesh, &influence, &mut report);
         }
     }
     Ok(report)

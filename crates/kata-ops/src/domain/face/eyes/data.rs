@@ -6,9 +6,34 @@ use serde_json::Value;
 use crate::{Error, bundled, input};
 
 const DATA: &str = include_str!("../../../../../../assets/eyes.json");
+const PRESETS: &[(&str, &str)] = &[
+    (
+        "eyes/start",
+        include_str!("../../../../../../assets/presets/eyes/start.json"),
+    ),
+    (
+        "eyes/moving",
+        include_str!("../../../../../../assets/presets/eyes/moving.json"),
+    ),
+];
 
 pub(super) fn data() -> Result<Data, Error> {
     bundled("bundled eyes", DATA)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preset {
+    pub description: String,
+    pub design: Value,
+}
+
+/// The bundled eye presets by name. Each is data a caller passes as a design.
+pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
+    PRESETS
+        .iter()
+        .map(|&(name, text)| Ok((name, bundled("bundled eye preset", text)?)))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -19,8 +44,8 @@ pub(super) struct Data {
     pub groups: BTreeMap<String, Vec<String>>,
     pub moving: Vec<String>,
     pub joints: Joints,
+    pub envelope: EnvelopeSampling,
     pub design: Value,
-    pub starting: Value,
     pub positive: Vec<String>,
     pub motion: Motion,
     pub disk: Disk,
@@ -39,6 +64,17 @@ pub(super) struct Data {
 pub(super) struct Joints {
     pub fixed: String,
     pub moving: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EnvelopeSampling {
+    pub grid: usize,
+    pub margin: f64,
+    pub reach: f64,
+    pub min_samples: usize,
+    pub max_radius: f64,
+    pub turning_weight: f32,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +235,40 @@ pub(super) struct Anatomy {
     pub pivot: Option<[f64; 3]>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Keep {
+    Joint,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(super) enum Pivot {
+    At([f64; 3]),
+    Keep(Keep),
+}
+
+impl<'de> Deserialize<'de> for Pivot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if value == "joint" {
+            return Ok(Self::Keep(Keep::Joint));
+        }
+        serde_json::from_value(value)
+            .map(Self::At)
+            .map_err(|_| serde::de::Error::custom("support.pivot is [out, up, forward] in opening widths or \"joint\""))
+    }
+}
+
+/// Parts the caller brings for the lids to close over, instead of a generated white.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Surfaces {
+    pub parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<Pivot>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Brow {
@@ -234,6 +304,8 @@ pub(super) struct Design {
     pub lid_poses: Option<LidPoses>,
     pub brow: Option<Brow>,
     pub anatomy: Option<Anatomy>,
+    #[serde(default)]
+    pub support: Option<Surfaces>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
     pub corner_recess: f64,
@@ -287,23 +359,22 @@ impl Design {
 }
 
 impl Data {
-    /// Old `eye_fit` results predate the explicit moving-white marker and
-    /// the lower arc and corner controls. Keep the recorded dimensions intact.
+    /// A complete design replaces the rig's design rather than patching it.
     pub fn recorded(value: &Value) -> bool {
         Design::deserialize(value).is_ok()
     }
 
-    pub fn start(&self, given: Option<&Value>) -> Result<Design, Error> {
-        if let Some(patch) = given
-            && (patch.get("anatomy").is_some_and(Value::is_null) || Self::recorded(patch))
-        {
-            return self.resolve(given);
+    /// A new eye names its construction: a generated white through `anatomy`
+    /// (null for the moving white) or the caller's own parts through `support`.
+    pub fn construct(&self, given: Option<&Value>) -> Result<Design, Error> {
+        let named = given.is_some_and(|d| d.get("anatomy").is_some() || d.get("support").is_some_and(Value::is_object));
+        if !named {
+            return Err(input(
+                "a new eye needs a design that names its construction. Pass a preset's design, such as \
+                 kata.eye_presets()['eyes/start']['design'], or support={'parts': [...]} for parts of your own",
+            ));
         }
-        let mut shape = self.starting.clone();
-        if let Some(patch) = given {
-            crate::recipe::replay::merge(&mut shape, patch);
-        }
-        self.resolve(Some(&shape))
+        self.resolve(given)
     }
 
     /// Resolve recorded dimensions without adding new shape controls.
@@ -322,6 +393,24 @@ impl Data {
             ));
         }
         let design: Design = crate::from_json("design", &merged.to_string())?;
+        if let Some(own) = &design.support {
+            if design.anatomy.is_some() {
+                return Err(input(
+                    "give anatomy for a generated white or support for parts of your own, not both. \
+                     Pass support=None to leave the support parts, or anatomy=None to keep them",
+                ));
+            }
+            if own.parts.is_empty() {
+                return Err(input(
+                    "support.parts names at least one part for the lids to close over",
+                ));
+            }
+            if let Some(Pivot::At(p)) = own.pivot
+                && !p.iter().all(|x| x.is_finite())
+            {
+                return Err(input("support.pivot needs finite [out, up, forward] in opening widths"));
+            }
+        }
         if let Some(b) = &design.brow
             && (b.width <= 0. || b.thickness <= 0.)
         {
@@ -368,7 +457,7 @@ impl Data {
         let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "glints" | "contour" | "lid_follow" | "anatomy" | "blink_corners" | "brow" | "lid_poses"
+                "glints" | "contour" | "lid_follow" | "anatomy" | "support" | "blink_corners" | "brow" | "lid_poses"
             )
         });
         for (name, value) in numbers {

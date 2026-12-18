@@ -100,6 +100,8 @@ pub enum RowIds {
 pub struct Replay {
     pub op: &'static str,
     pub version: u32,
+    /// The earliest recorded version this op still runs. Older steps keep their saved output.
+    pub oldest: u32,
     pub run: Run,
     /// Compute geometry while postponing expensive measurements.
     pub(crate) unmeasured: Option<Run>,
@@ -142,6 +144,7 @@ impl Replay {
         Self {
             op,
             version: 1,
+            oldest: 1,
             run,
             unmeasured: None,
             apply: None,

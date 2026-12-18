@@ -1,21 +1,21 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step};
+use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 
 use super::{
     binding,
-    data::{Data, data},
+    data::{Data, Keep, Pivot, data},
     frame::Eye,
-    gaze, motion, opening, rim,
+    gaze, motion, opening, rim, surfaces,
 };
 use crate::recipe::{
     edit,
     replay::{self, Ran, Replay, Replayed},
 };
 use crate::spec::{CHARACTER, op};
-use crate::{Args, Error, Out, Receipt, parse, part};
+use crate::{Args, Error, Out, Receipt, input, parse, part};
 
 pub(in crate::domain::face) const RIG: OpSpec = op(
     "eye_rig",
@@ -33,10 +33,11 @@ pub(in crate::domain::face) const RIG: OpSpec = op(
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let data = data()?;
     let d = data.resolve(Some(&step.params["design"]))?;
+    let own = surfaces::gather(tree, path.as_str(), &d, &data)?;
     let mut mesh = tree.parts[path].clone();
     let openings = opening::openings(&mesh)?;
     let drivers = rim::drivers(&mesh, &openings)?;
-    let report = motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
+    let report = motion::fit(&mut mesh, &openings, &d, &data, &drivers, own.as_ref())?;
     let mut notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
     report.annotate(&mut notes);
     Ok(Ran {
@@ -49,15 +50,24 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
     let data = data()?;
     let d = data.resolve(Some(&step.params["design"]))?;
+    let own = surfaces::gather(tree, path.as_str(), &d, &data)?;
     let mesh = &tree.parts[path];
     let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(mesh)?;
-    let frames = std::array::from_fn(|i| {
-        let eye = Eye::new(&positions, Some((mesh, &d)), &openings[i], &d, &data);
-        (eye.world_pivot(), eye.pole())
-    });
+    // Mapped joints the caller keeps are already where its parts turn.
+    let keep = d
+        .support
+        .as_ref()
+        .is_some_and(|s| s.pivot == Some(Pivot::Keep(Keep::Joint)));
+    let mut frames = [(DVec3::ZERO, DVec3::ZERO); 2];
+    for (frame, o) in frames.iter_mut().zip(&openings) {
+        let eye = Eye::new(&positions, Some((mesh, &d)), o, &d, &data, own.as_ref())?;
+        *frame = (eye.world_pivot(), eye.pole());
+    }
     super::material::sync_lid(tree, &data, path, d.anatomy.is_some())?;
-    gaze::pivots(tree, &data, frames)?;
+    if !keep {
+        gaze::pivots(tree, &data, frames)?;
+    }
     let head = super::joint(tree, &data.joints.fixed)?;
     let face = tree.parts.get_mut(path).expect("fitted face");
     if face.joints.is_none() {
@@ -84,20 +94,32 @@ fn after_revision(tree: &mut PartTree, path: &SemanticPath, prior: &Step, change
     }
 }
 
+/// The parts a rig's lids close over, so editing them refits the lids.
+fn supports(step: &Step) -> Vec<SemanticPath> {
+    step.params["design"]["support"]["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str().and_then(|path| parse(path).ok()))
+        .collect()
+}
+
 pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay {
-    version: 2,
+    version: 3,
+    oldest: 3,
     after_revision: Some(after_revision),
+    reads: Some(supports),
     ..Replay::new(RIG.name, rebuild).apply(sync)
 };
 
-/// Replacing the head can discard the rig while leaving its readers intact.
-/// Layers from before the change of defaults have no construction marker.
-pub(super) fn starts_fixed(tree: &PartTree, face: &str) -> bool {
-    tree.parts
-        .values()
-        .filter_map(|mesh| mesh.params(super::SPEC.name))
-        .find(|p| p["face"] == face)
-        .is_none_or(|p| p["fixed_white"] == true)
+/// The face's latest rig step that still runs, with its index.
+pub(super) fn rig(face: &Mesh) -> Option<(usize, &Step)> {
+    face.recipe
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, step)| step.op == RIG.name && replay::available(step).is_some())
+        .map(|(i, step)| (i, step.as_ref()))
 }
 
 pub(super) fn install(
@@ -105,11 +127,10 @@ pub(super) fn install(
     face: &str,
     design: Option<&Value>,
     data: &Data,
-    fixed: bool,
 ) -> Result<(PartTree, Replayed), Error> {
     let mesh = part(tree, face)?;
     let mut report = Replayed::default();
-    if let Some((i, step)) = mesh.recipe.iter().enumerate().find(|(_, step)| step.op == RIG.name) {
+    if let Some((i, step)) = rig(mesh) {
         if let Some(patch) = design {
             let mut changes = json!({"design":patch});
             if Data::recorded(patch) {
@@ -117,6 +138,13 @@ pub(super) fn install(
                 if patch.get("brow").is_none() {
                     changes["design"]["brow"] = step.params["design"]["brow"].clone();
                 }
+            }
+            // Naming one construction leaves the other. A null removes the field from the step.
+            let design = &mut changes["design"];
+            if design.get("anatomy").is_some() && design.get("support").is_none() {
+                design["support"] = Value::Null;
+            } else if design.get("support").is_some_and(Value::is_object) && design.get("anatomy").is_none() {
+                design["anatomy"] = Value::Null;
             }
             let (work, changes, _) = replay::revise(tree, face, &step.name(i), &changes, None)?;
             return Ok((work, changes));
@@ -126,11 +154,16 @@ pub(super) fn install(
     let key = parse(face)?;
     let mut work = tree.clone();
     edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
-    let initial = if fixed {
-        data.start(design)?
-    } else {
-        data.resolve(design)?
-    };
+    let initial = data.construct(design).map_err(|error| {
+        if mesh.recipe.iter().any(|step| step.op == RIG.name) {
+            input(
+                "the eye rig on this face was recorded by an earlier eye_rig and no longer runs. Pass a complete \
+                 design, such as kata.eye_presets()['eyes/start']['design'], to install a new one",
+            )
+        } else {
+            error
+        }
+    })?;
     binding::face(&mut work, &key, data, &mut report);
     if initial.lid_poses.is_some() {
         binding::poses(&mut work, &key, true, data, &mut report);
@@ -147,10 +180,10 @@ pub(in crate::domain::face) fn run_rig(args: &Args<'_>) -> Result<Out, Error> {
     let data = data()?;
     let face = args.str_opt("face")?.unwrap_or(&data.face);
     let design = args.json_opt("design")?;
-    let (work, report) = install(tree, face, design.as_ref(), &data, starts_fixed(tree, face))?;
+    let (work, report) = install(tree, face, design.as_ref(), &data)?;
     let mesh = part(&work, face)?;
     let pair = opening::openings(mesh)?;
-    let resolved = &mesh.params(RIG.name).expect("installed")["design"];
+    let resolved = &rig(mesh).expect("installed").1.params["design"];
     let mut receipt = Receipt::new(RIG.name, tree, &work)
         .with("curves", rim::describe(mesh, &pair))
         .with("bound_rims", rim::drivers(mesh, &pair)?)

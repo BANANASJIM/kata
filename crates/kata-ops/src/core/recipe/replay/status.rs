@@ -12,7 +12,7 @@ pub fn available(step: &Step) -> Option<&'static Replay> {
     if step.op == DEFORM && (step.version == 1 || step.stash.get("blocked").is_some()) {
         return None;
     }
-    of(&step.op)
+    of(&step.op).filter(|replay| step.version >= replay.oldest)
 }
 
 pub const fn retention(step: &Step) -> &'static str {
@@ -34,7 +34,16 @@ pub fn reason(step: &Step) -> String {
     if step.op == AGENT && step.output.is_some() {
         return edit::kept_reason(step);
     }
-    let next = if step.op == AGENT || crate::lookup(&step.op).is_ok() {
+    let next = if of(&step.op).is_some_and(|replay| step.version < replay.oldest) {
+        if step.output.is_some() {
+            "An earlier version of this op recorded it, and the current one reads different parameters. \
+             Later edits can use the saved output. To change it, call the op again."
+        } else {
+            "An earlier version of this op recorded it, and the current one reads different parameters. \
+             The file lacks its output, so this part cannot be revised at or before this step. To change it, \
+             call the op again."
+        }
+    } else if step.op == AGENT || crate::lookup(&step.op).is_ok() {
         "Rebuild the part from the original inputs and reapply this step."
     } else if step.output.is_some() {
         "Kata has no function of that name. Later edits can use the saved output."

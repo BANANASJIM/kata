@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::{Anchor, Mesh, Morph, PartTree, SemanticPath, Skeleton};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Request, data, generate};
 use crate::recipe::replay::{self, Replayed};
@@ -117,8 +117,23 @@ fn moving_white() -> PartTree {
     generate(&head(), &request, &data().expect("design")).expect("layers").0
 }
 
+fn start() -> Value {
+    super::data::presets()
+        .expect("presets")
+        .remove("eyes/start")
+        .expect("start eye")
+        .design
+}
+
+fn started() -> Request {
+    Request {
+        design: Some(start()),
+        ..Request::default()
+    }
+}
+
 fn made() -> PartTree {
-    generate(&head(), &Request::default(), &data().expect("design"))
+    generate(&head(), &started(), &data().expect("design"))
         .expect("layers")
         .0
 }
@@ -224,9 +239,13 @@ fn bad_requests_name_the_problem() {
             .expect_err("an error")
             .to_string()
     };
-    let design = |design| Request {
-        design: Some(design),
-        ..Request::default()
+    let design = |patch: Value| {
+        let mut design = start();
+        crate::recipe::replay::merge(&mut design, &patch);
+        Request {
+            design: Some(design),
+            ..Request::default()
+        }
     };
     assert!(ask(design(json!({"iris_width": 0}))).contains("iris_width"));
     assert!(ask(design(json!({"iris_hue": 1}))).contains("iris_hue"));
@@ -239,7 +258,7 @@ fn bad_requests_name_the_problem() {
     let mut tree = head();
     let face = tree.parts.get_mut(&path("head.face")).expect("face");
     face.landmarks.remove("eye.R.outer");
-    let error = generate(&tree, &Request::default(), &data().expect("design"))
+    let error = generate(&tree, &started(), &data().expect("design"))
         .expect_err("an error")
         .to_string();
     assert!(error.contains("eye.R.outer"));
@@ -327,7 +346,7 @@ fn upper_lashes_roll_with_the_lid_without_losing_thickness() {
 fn the_raised_liner_reaches_back_to_the_skin() {
     let tree = made();
     let data = super::data::data().expect("eyes");
-    let d = data.start(None).expect("default design");
+    let d = data.construct(Some(&start())).expect("start design");
     let lashes = mesh(&tree, "lashes");
     let columns = data.ribbon.samples;
     let rows = data.ribbon.rows.len();
@@ -361,7 +380,6 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":{"lid_radius":1.2,"iris_slope":[0,0]}})),
         &data().expect("design"),
-        false,
     )
     .expect("switch");
     assert_eq!(report.orphans(), 1);
@@ -370,9 +388,20 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":null})),
         &data().expect("design"),
-        false,
     )
     .expect("switch back");
     assert_eq!(report.orphans(), 0);
     assert_eq!(mesh(&back, "sclera").positions, mesh(&saved, "sclera").positions);
+}
+
+#[test]
+fn eye_steps_from_an_earlier_op_version_stop_replaying_and_say_why() {
+    let tree = made();
+    for (part, op) in [("head.face", super::RIG.name), ("eye.iris", super::SPEC.name)] {
+        let mut step = tree.parts[&path(part)].step(op).expect("a step").clone();
+        assert!(replay::available(&step).is_some());
+        step.version -= 1;
+        assert!(replay::available(&step).is_none());
+        assert!(replay::reason(&step).contains("earlier version"), "{op}");
+    }
 }

@@ -6,11 +6,12 @@ import pytest
 from examples import eyes
 
 import kata
+from tests.synthetic import eye_design
 
 
 def test_eye_shade_is_explicit_for_new_optics_only() -> None:
     head = kata.head_surface(kata.Character(), "head.face")
-    built = kata.eye_layers(head)
+    built = kata.eye_layers(head, design=eye_design())
     example = eyes.build(json.loads(Path(eyes.__file__).with_suffix(".json").read_text()))
     neutral = json.loads(Path("assets/eyes.json").read_text())["optic_shade"]
     for c in (built, example):
@@ -23,14 +24,14 @@ def test_eye_shade_is_explicit_for_new_optics_only() -> None:
     assert kata.eye_layers(original).materials["eyes.iris"] == old
     authored = built.materials["eyes.iris"]
     authored["toon"]["channels"]["shade"]["baseTint"] = [0.5, 0.75, 1.0]
-    painted = kata.eye_layers(head.with_material("paint", authored), materials={"iris": "paint"})
+    painted = kata.eye_layers(head.with_material("paint", authored), materials={"iris": "paint"}, design=eye_design())
     assert painted.materials["eyes.iris"] == authored
 
 
 @pytest.mark.parametrize("moving", [False, True])
 def test_face_measure_reads_iris_travel_from_the_posed_landmarks(*, moving: bool) -> None:
     head = kata.head_surface(kata.Character(), "head.face")
-    built = kata.eye_layers(head, design={"anatomy": None} if moving else {})
+    built = kata.eye_layers(head, design={"anatomy": None} if moving else eye_design())
     assert "iris_travel" not in kata.face_measure(head)["eyes"]["L"]
     report = kata.face_measure(built)["eyes"]
     iris = built.part("eye.iris")
@@ -58,9 +59,9 @@ def test_face_measure_reads_iris_travel_from_the_posed_landmarks(*, moving: bool
 )
 def test_clear_iris_can_enter_the_white_when_the_pivot_moves_forward(patch: dict[str, object]) -> None:
     head = kata.head_surface(kata.Character(), "head.face")
-    base = kata.eye_layers(head)
+    base = kata.eye_layers(head, design=eye_design())
     short = kata.eye_rig(base, design=patch)
-    for model in (short, kata.eye_layers(head, design=patch)):
+    for model in (short, kata.eye_layers(head, design=eye_design(patch))):
         warnings = [w for w in model.receipt["warnings"] if "iris" in w and "anatomy.pivot" in w]
         assert len(warnings) == 2
     assert not any("anatomy.pivot" in w for w in base.receipt["warnings"])

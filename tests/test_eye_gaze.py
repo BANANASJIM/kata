@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import face, skeleton
+from tests.synthetic import eye_design, face, skeleton
 
 
 @pytest.mark.parametrize("head_only", [False, True])
@@ -66,7 +66,7 @@ def test_mapped_eye_pivots_preserve_skin_and_child_frames_under_a_turned_head() 
 
 
 def test_partial_blink_has_an_arc_and_scales_lid_follow() -> None:
-    built = kata.eye_layers(face())
+    built = kata.eye_layers(face(), design=eye_design())
     up = kata.eye_gaze(built, pitch=10, blink=0.25)["expressions"]
     assert up == pytest.approx({"eye.blink": 0.25, "eye.blink_arc": 0.75, "eye.look_up": 0.5, "eye.lower_lift": 0.5})
     assert kata.eye_gaze(built, pitch=-15)["expressions"] == pytest.approx({"eye.look_down": 1.0})
@@ -74,7 +74,7 @@ def test_partial_blink_has_an_arc_and_scales_lid_follow() -> None:
 
 
 def test_gaze_rejects_ambiguous_inputs() -> None:
-    built = kata.eye_layers(face())
+    built = kata.eye_layers(face(), design=eye_design())
     with pytest.raises(ValueError, match="forward_axis"):
         kata.eye_gaze(built, forward_axis=[0, 0, 0])
     with pytest.raises(ValueError, match="blink"):
@@ -136,7 +136,7 @@ def test_target_uses_each_eyes_own_azimuth() -> None:
 
 
 def test_local_sight_axis_on_eye_joints_with_z_pointing_down() -> None:
-    base = kata.eye_layers(face()).value
+    base = kata.eye_layers(face(), design=eye_design()).value
     rig = base.skeleton
     assert rig is not None
     rotations = rig.rotations.copy()

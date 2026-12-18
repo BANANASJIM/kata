@@ -46,18 +46,20 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
         .unit("px")
         .optional()
         .keyword(),
-        param("prior", "Sparse overrides for unobserved eye parameters.")
-            .of(Ty::Object("EyeDesign"))
-            .defaults(super::design_defaults)
-            .optional()
-            .keyword(),
+        param(
+            "prior",
+            "The design that supplies what the drawing does not show, such as a preset's design from eye_presets().",
+        )
+        .of(Ty::Object("EyeDesign"))
+        .keyword(),
     ],
     &[],
 )
 .returns(JSON_TY)
 .errors(&["invalid_input", "bundled_data"])
 .examples(&[
-    "fit = kata.eye_fit(upper, lower, iris=iris_box)\nedit = kata.eye_layers(character, design=fit['design'])",
+    "start = kata.eye_presets()['eyes/start']['design']\nfit = kata.eye_fit(upper, lower, iris=iris_box, prior=start)\n\
+     edit = kata.eye_layers(character, design=fit['design'])",
 ]);
 
 impl Contour {
@@ -218,7 +220,7 @@ pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     })?;
     let t = json!({"upper": chord(&contour.upper)?, "lower": chord(&contour.lower)?});
     let data = data()?;
-    let prior = data.start(args.json_opt::<Value>("prior")?.as_ref())?;
+    let prior = data.construct(Some(&args.json::<Value>("prior")?))?;
     let mut patch = json!({"contour": contour});
     if let Some(profile) = args.json_opt::<Profile>("profile")? {
         profile.apply(&mut patch)?;

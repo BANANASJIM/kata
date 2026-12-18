@@ -1,6 +1,7 @@
 """Small generated characters for testing algorithms without a bundled base."""
 
 import math
+from typing import Any
 
 import numpy as np
 
@@ -317,3 +318,16 @@ def figure() -> kata.Character:
     )
     character = kata.Character().with_skeleton(skeleton(joints)).with_part("body.skin", body)
     return character.with_mapping({"bones": {name: name for name in joints}, "expressions": {}})
+
+
+def eye_design(patch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The bundled start eye's design with a sparse patch merged into it."""
+
+    def merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+        out = dict(base)
+        for key, value in extra.items():
+            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+        return out
+
+    start: dict[str, Any] = kata.eye_presets()["eyes/start"]["design"]
+    return merge(start, patch or {})
