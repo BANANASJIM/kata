@@ -30,6 +30,20 @@ fn source(step: &Step) -> (Value, Vec<Read>) {
     (algorithm, serde_json::from_value(reads).unwrap_or_default())
 }
 
+/// Whether the output these steps make waits for a caller's sample: walking back from the last, a waiting
+/// step reaches it unless a step that hands on a fixed output comes first.
+fn awaits(steps: &[std::sync::Arc<Step>]) -> bool {
+    for step in steps.iter().rev() {
+        if waiting(step) {
+            return true;
+        }
+        if super::replay::passes(step) {
+            return false;
+        }
+    }
+    false
+}
+
 /// How many steps of the read part a read sees: up to the named step, or all of them. None while the
 /// character does not have the part, or the part does not have that step.
 fn seen(tree: &PartTree, read: &Read) -> Option<usize> {
@@ -84,7 +98,7 @@ pub fn changed(tree: &PartTree, step: &Step, stale: &Stale, complete: bool) -> R
         };
         let steps = &tree.parts[read.part()].recipe[..end];
         let differs = stale.through(tree, read.part(), end)
-            || steps.iter().any(|s| waiting(s))
+            || awaits(steps)
             || step.inputs[READS][read.key()] != json!(read_signature(tree, read, end)?);
         if differs {
             differ.push(read.key());

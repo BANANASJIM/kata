@@ -334,3 +334,13 @@ def test_a_later_fixed_output_ends_the_change(tmp_path: Path, monkeypatch: pytes
     assert requests(made.with_part(CAP, cap.replace(positions=cap.positions + 0.005))) == []
     both = kata.deform(pad, displacements={CAP: [[0, 0, 0.005]] * 3, "accessory.pad": [[0, 0, 0.005]] * 3}).value
     assert requests(band(both, 0.001, reads=["accessory.pad"])) == []
+
+
+def test_a_waiting_sample_behind_a_fixed_output_does_not_reach_its_readers() -> None:
+    cap = lift(kata.Character(), CAP, 10, [], {"mm": 10})
+    edited = cap.with_part(CAP, cap.part(CAP).replace(positions=cap.part(CAP).positions + 0.002))
+    edit = kata.recipe(edited, CAP)["steps"][-1]["step"]
+    locked = kata.revise(edited, CAP, edit, freeze=True).value
+    made = band(locked, 0.003)
+    taller = kata.revise(made, CAP, "freeform#0", {"params": {"mm": 15}}).value
+    assert changes(taller) == [(CAP, {"algorithm": True, "reads": []})]
