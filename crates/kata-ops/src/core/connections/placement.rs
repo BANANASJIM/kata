@@ -62,6 +62,19 @@ pub fn run_link(
     context: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<Ran, Error> {
+    let mut ran = place_link(tree, path, step, rule, context, report)?;
+    super::drivers::name_earlier_steps(&tree.parts[path], path, &mut ran.notes, &report.rebuilt);
+    Ok(ran)
+}
+
+fn place_link(
+    tree: &PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    rule: &Replay,
+    context: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<Ran, Error> {
     let mesh = &tree.parts[path];
     let i = mesh.recipe.len();
     let quick = !matches!(report.measurements, Measurements::Now);

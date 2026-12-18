@@ -3,6 +3,7 @@
 //! and the joint poses that move it directly. A layer and a connection or cover on one part both
 //! move its points and the motions add; Kata keeps that and says so.
 use crate::recipe::{JOINT_POSE, LAYER_BIND};
+use kata_connections::rewrite_cancelled;
 use kata_model::{Mesh, PartTree, SemanticPath};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -193,4 +194,66 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
         }
     }
     warnings
+}
+
+/// A slide's warning that it removes motion along its support's normal names the part's earlier
+/// steps only generically. Here the earlier steps of the part that ran again in this replay
+/// (`rebuilt`, as `path:step`) and moved that row's sliding points (`point_ids`) are named in each
+/// row that has motion from earlier steps: `earlier_steps` by step, `earlier_drivers` as described
+/// (a layer by its driver).
+/// With none, the generic wording stays. The warnings are written again from the rows.
+pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, rebuilt: &[String]) {
+    let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // While replaying, the part's recipe holds only the steps before the connection step.
+    let bound = super::binding(mesh).map_or(mesh.recipe.len(), |(i, _, _)| i);
+    let recipe = &mesh.recipe[..bound];
+    for row in rows.iter_mut().filter(|r| r["from_earlier_steps"] == true) {
+        let ids: BTreeSet<u64> = row["point_ids"]
+            .as_array()
+            .map_or_else(BTreeSet::new, |ids| ids.iter().filter_map(Value::as_u64).collect());
+        let (mut steps, mut drivers) = (Vec::new(), Vec::new());
+        for (i, step) in recipe.iter().enumerate() {
+            let name = step.name(i);
+            // Its input against the next step's input (the part as it stands, for the last).
+            let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
+            if !rebuilt.contains(&format!("{path}:{name}"))
+                || !step
+                    .before
+                    .as_deref()
+                    .zip(after)
+                    .is_some_and(|(a, b)| moves(a, b, &ids))
+            {
+                continue;
+            }
+            drivers.push(match step.params["layer"]["driver"].as_str() {
+                Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
+                _ => name.clone(),
+            });
+            steps.push(name);
+        }
+        if !steps.is_empty() {
+            row["earlier_steps"] = json!(steps);
+            row["earlier_drivers"] = json!(drivers);
+        }
+    }
+    rewrite_cancelled(notes);
+}
+
+// Whether any of the points moved between two states of a part.
+fn moves(before: &Mesh, after: &Mesh, ids: &BTreeSet<u64>) -> bool {
+    let at = |mesh: &Mesh| -> std::collections::BTreeMap<u64, [f32; 3]> {
+        mesh.point_keys()
+            .iter()
+            .zip(mesh.positions.iter())
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(&id, &p)| (id, p))
+            .collect()
+    };
+    let (a, b) = (at(before), at(after));
+    ids.iter().any(|id| match (a.get(id), b.get(id)) {
+        (Some(p), Some(q)) => glam::Vec3::from(*p).distance(glam::Vec3::from(*q)) > 1e-9,
+        _ => true,
+    })
 }

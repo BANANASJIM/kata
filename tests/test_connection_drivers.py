@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import kata
 from tests.test_object_follow import assembly, field, link
@@ -135,3 +136,48 @@ def test_a_slide_with_a_layer_does_not_add_and_a_pivot_does() -> None:
         assert twice(edit.receipt.warnings) == (kind == "pivot")
         moved = kata.deform(edit.value, field(["base"], move=[0, 0.01, 0]))
         np.testing.assert_allclose(moved.part("end").positions[:, 1], c.part("end").positions[:, 1] + rise, atol=1e-6)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid"])
+def test_a_slide_that_removes_a_layers_motion_names_the_layer(policy: str) -> None:
+    c = kata.layer_bind(assembly(), "end", {"driver": "tip"}).value
+    ids = c.part("end").point_ids.tolist()
+    c = kata.edit_connection(c, "end", {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide"}).value
+    c = kata.set_follow(c, ["end"], policy).value
+    lifted = kata.deform(c, field(["tip"], move=[0, 0.01, 0]))
+    np.testing.assert_allclose(lifted.part("end").positions, c.part("end").positions, atol=1e-6)
+    [row] = lifted.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    assert row["earlier_steps"] == ["layer_bind#0"]
+    assert any(
+        "joint slides on base" in w and "layer_bind from tip (layer_bind#0)" in w for w in lifted.receipt.warnings
+    )
+
+
+def test_a_slide_names_only_the_earlier_steps_that_moved_its_points() -> None:
+    c = kata.layer_bind(assembly(), "end", {"driver": "tip"}).value
+    c = kata.deform(c, field(["end"], move=[0, 0.002, 0])).value
+    ids = c.part("end").point_ids.tolist()
+    c = kata.edit_connection(c, "end", {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide"}).value
+    step = next(s["step"] for s in kata.recipe(c, "end")["steps"] if s["step"].startswith("deform"))
+    revised = kata.revise(c, "end", step, {"field": field(["end"], move=[0, 0.012, 0])})
+    [row] = revised.receipt["replay"]["notes"]["end:edit_connection#2"]["slide_cancelled"]
+    assert row["earlier_steps"] == [step]
+    assert not any("layer_bind from tip" in w for w in revised.receipt.warnings)
+
+
+def test_a_slide_names_only_the_steps_that_moved_its_own_points() -> None:
+    c = assembly()
+
+    def lift(first: float, second: float) -> dict[str, list[list[float]]]:
+        return {"end": [[0, first, 0], [0, second, 0], [0, 0, 0], [0, 0, 0]]}
+
+    c = kata.deform(c, displacements=lift(0.002, 0)).value
+    c = kata.deform(c, displacements=lift(0, 0.003)).value
+    ids = c.part("end").point_ids[:1].tolist()
+    c = kata.edit_connection(c, "end", {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide"}).value
+    steps = [s["step"] for s in kata.recipe(c, "end")["steps"]]
+    first = next(s for s in steps if s.startswith("deform"))
+    revised = kata.revise(c, "end", first, {"displacements": lift(0.012, 0)})
+    notes = revised.receipt["replay"]["notes"]
+    [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
+    assert row["earlier_steps"] == [first]
