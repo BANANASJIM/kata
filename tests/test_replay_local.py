@@ -88,6 +88,19 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
         )
 
 
+def test_eye_pivots_rebuild_exactly_from_a_recipe(tmp_path: Path) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {}}))
+    eyes = kata.eye_layers(head, groups=["socket", "optics"], design=eye_design())
+    file = tmp_path / "eyes.json"
+    eyes.save(file)
+    file.with_suffix(".cache.glb").unlink()
+    rebuilt, _ = kata.load(file)
+    assert rebuilt.skeleton is not None
+    assert eyes.skeleton is not None
+    np.testing.assert_array_equal(rebuilt.skeleton.inverse_binds, eyes.skeleton.inverse_binds)
+    np.testing.assert_array_equal(rebuilt.skeleton.scales, eyes.skeleton.scales)
+
+
 def test_eye_paint_reprojects_on_revised_head(tmp_path: Path) -> None:
     head = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design())
     paint = {"paint": {"eye.iris": {"size": [16, 16], "base": [12, 56, 78, 255]}}}

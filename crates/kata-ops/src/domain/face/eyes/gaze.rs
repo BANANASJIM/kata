@@ -113,7 +113,13 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 
             .collect()
     });
     for (index, (center, pole)) in ids.into_iter().zip(frames) {
-        let scale = world[index].to_scale_rotation_translation().0;
+        // Decomposing a rounded rotation feeds a small scale error back into each replay.
+        let parent = usize::try_from(rig.parents[index]).ok();
+        let scale = if parent.is_none_or(|p| world[p] == DMat4::IDENTITY) {
+            DVec3::from(rig.scales[index].map(f64::from))
+        } else {
+            world[index].to_scale_rotation_translation().0
+        };
         let rotation = DQuat::from_rotation_arc(DVec3::Z, (pole - center).normalize());
         world[index] = DMat4::from_scale_rotation_translation(scale, rotation, center);
         let bind = world[index].inverse() * DMat4::from_cols_array_2d(&reference[index]);
