@@ -25,6 +25,8 @@ pub struct Body {
     pub kind: Kind,
     pub rest: Vec<[f64; 3]>,
     pub start: Vec<[f64; 3]>,
+    /// Where fixed points are pulled and guide springs pull, per point.
+    pub target: Vec<[f64; 3]>,
     /// Surface triangles over the first `surface_points` points.
     pub triangles: Vec<[u32; 3]>,
     pub surface_points: u32,

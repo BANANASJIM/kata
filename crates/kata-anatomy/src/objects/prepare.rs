@@ -1,5 +1,5 @@
 use super::{
-    Body, Material, Object, material,
+    Body, Material, Object, Start, material,
     volume::{Cell, boundary},
     weld,
 };
@@ -13,6 +13,7 @@ pub(super) fn body(
     mesh: &Mesh,
     body: &Body,
     touches: bool,
+    given: Option<&Start>,
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
@@ -36,14 +37,21 @@ pub(super) fn body(
         return Err("supply a triangle surface".into());
     }
     let surface = positions.len();
-    let mut start = positions.clone();
-    let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut start)?;
+    let mut target = positions.clone();
+    let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut target)?;
+    let start = given.map_or_else(|| Ok(target.clone()), |g| g.positions(surface, target.len()))?;
+    if let Some(tri) = mesh.indices.iter().find(|t| {
+        let [a, b, c] = t.map(|i| start[i as usize]);
+        kind == Kind::Membrane && (b - a).cross(c - a).length() == 0.
+    }) {
+        return Err(format!("degenerate membrane triangle {tri:?} at the start"));
+    }
     let ids: BTreeMap<_, _> = mesh.point_keys().iter().copied().zip(0..surface).collect();
     if !rigid && ids.len() != surface {
         return Err("weld seam copies to a single simulation point per point ID".into());
     }
     let index = |id: &u64| ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"));
-    let mut fixed = vec![rigid; start.len()];
+    let mut fixed = vec![rigid; target.len()];
     for id in &body.fixed {
         fixed[index(id)?] = true;
     }
@@ -67,7 +75,7 @@ pub(super) fn body(
     let mut faces = mesh.indices.to_vec();
     let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
     let (solver, note) = if fixed.iter().all(|f| *f) {
-        let (pinned, note, welded) = pinned_body(mesh, &start[..surface], body, touches)?;
+        let (pinned, note, welded) = pinned_body(mesh, (&start[..surface], &target[..surface]), body, touches)?;
         solver_points = (0..start.len())
             .map(|i| welded.renumber.get(i).copied().flatten().map(|k| k as usize))
             .collect();
@@ -80,6 +88,7 @@ pub(super) fn body(
             kind,
             rest: to_array(&rest),
             start: to_array(&start),
+            target: to_array(&target),
             triangles,
             surface_points: u32_index(surface),
             thickness_m: body.thickness_m,
@@ -97,21 +106,23 @@ pub(super) fn body(
         mesh: mesh.clone(),
         surface,
         start,
+        target,
         fixed,
         cells,
         solver_points,
         solver_start,
         faces,
         face_ids,
+        rest_digest: material::rest_digest(mesh),
     };
     Ok((object, solver, note))
 }
 
-/// A fully fixed part as Stark sees it: seam copies merged, faces without area and the points only they use left
-/// out, every point pinned.
+/// A fully fixed part as Stark sees it: seam copies (coincident at the target) merged, faces without area and the
+/// points only they use left out, every point pinned.
 fn pinned_body(
     mesh: &Mesh,
-    surface: &[DVec3],
+    (start, surface): (&[DVec3], &[DVec3]),
     body: &Body,
     touches: bool,
 ) -> Result<(kata_stark::Body, Option<String>, weld::Welded), String> {
@@ -129,10 +140,17 @@ fn pinned_body(
     let note = (merged > 0 || dropped > 0)
         .then(|| format!("{merged} points merged or left out and {dropped} faces without area left out for contact"));
     let points: Vec<[f64; 3]> = welded.points.iter().map(DVec3::to_array).collect();
+    let mut from = vec![[0.; 3]; welded.points.len()];
+    for (i, k) in welded.renumber.iter().enumerate().rev() {
+        if let Some(k) = k {
+            from[*k as usize] = start[i].to_array();
+        }
+    }
     let pinned = kata_stark::Body {
         kind: Kind::Pinned,
         rest: points.clone(),
-        start: points,
+        start: from,
+        target: points,
         triangles: welded.faces.clone(),
         surface_points: n,
         thickness_m: body.thickness_m,
@@ -149,13 +167,13 @@ fn pinned_body(
 
 type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);
 
-/// The solver's kind, rest positions, cells and moduli; solids append their interior nodes to `start`.
+/// The solver's kind, rest positions, cells and moduli; solids append their interior nodes to `target`.
 fn model(
     mesh: &Mesh,
     mat: Material,
     body: &Body,
     positions: Vec<DVec3>,
-    start: &mut Vec<DVec3>,
+    target: &mut Vec<DVec3>,
 ) -> Result<Model, String> {
     Ok(match (mat, &body.volume) {
         (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.]),
@@ -163,7 +181,7 @@ fn model(
             let mut rest = material::rest(mesh)?;
             for &[r, p] in &volume.interior {
                 rest.push(DVec3::from(r));
-                start.push(DVec3::from(p));
+                target.push(DVec3::from(p));
             }
             let cells = volume.build(&rest)?;
             check_surface(mesh, &cells)?;
@@ -176,7 +194,7 @@ fn model(
                     let [a, b, c] = tri.map(|i| x[i as usize]);
                     (b - a).cross(c - a).length()
                 };
-                if area(&rest) == 0. || area(start) == 0. {
+                if area(&rest) == 0. || area(target) == 0. {
                     return Err(format!("degenerate membrane triangle {tri:?}"));
                 }
             }

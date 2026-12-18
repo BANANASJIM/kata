@@ -84,13 +84,19 @@ pub(super) fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<
         .ok_or_else(|| "cannot measure the distance between these parts".into())
 }
 
-/// How far fixed points ended from where they were held.
-pub(super) fn fixed_drift(objects: &[Object], x: &[Vec<DVec3>]) -> f64 {
+/// For each body with fixed points: how far the farthest one ended from its target, and its point ID.
+pub(super) fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<(f64, u64)>> {
     objects
         .iter()
         .zip(x)
-        .flat_map(|(o, x)| (0..x.len()).filter(|&i| o.fixed[i]).map(|i| x[i].distance(o.start[i])))
-        .fold(0., f64::max)
+        .map(|(o, x)| {
+            let keys = o.mesh.point_keys();
+            (0..o.surface)
+                .filter(|&i| o.fixed[i])
+                .map(|i| (x[i].distance(o.target[i]), keys[i]))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+        })
+        .collect()
 }
 
 pub(super) fn body(object: &Object, x: &[DVec3]) -> Value {
@@ -112,5 +118,6 @@ pub(super) fn body(object: &Object, x: &[DVec3]) -> Value {
         "interior_m": xyz(&x[object.surface..]),
         "volume_ratio": ratio,
         "peak_m": peak,
+        "rest_digest": object.rest_digest,
     })
 }

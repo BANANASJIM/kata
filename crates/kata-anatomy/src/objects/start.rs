@@ -35,6 +35,7 @@ pub(super) fn check(
             &inverted[..inverted.len().min(LISTED)]
         )));
     }
+    pinned_flips(names, objects)?;
     let touching = |i: usize| pairs.iter().flatten().any(|&p| p as usize == i);
     for (i, (name, object)) in names.iter().zip(objects).enumerate() {
         if object.pinned() || !touching(i) {
@@ -89,6 +90,35 @@ pub(super) fn check(
                     names[a], names[b]
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Cells with all four corners fixed that are inverted at their targets: no solve can reach that.
+fn pinned_flips(names: &[&String], objects: &[Object]) -> Result<(), Error> {
+    for (name, object) in names.iter().zip(objects) {
+        let flipped: Vec<usize> = audit::inverted_cells(object, &object.target)
+            .into_iter()
+            .filter(|&c| object.cells[c].ids.iter().all(|&i| object.fixed[i]))
+            .collect();
+        if let Some(&first) = flipped.first() {
+            let keys = object.mesh.point_keys();
+            let corners: Vec<String> = object.cells[first]
+                .ids
+                .iter()
+                .map(|&i| {
+                    keys.get(i)
+                        .map_or_else(|| format!("interior {}", i - object.surface), u64::to_string)
+                })
+                .collect();
+            return Err(Error::Input(format!(
+                "{name}: {} cells have all four corners fixed and are inverted at their targets (first {:?}, corners {}); \
+                 no solve can reach that: release a corner",
+                flipped.len(),
+                &flipped[..flipped.len().min(LISTED)],
+                corners.join(", ")
+            )));
         }
     }
     Ok(())

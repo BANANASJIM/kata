@@ -67,12 +67,16 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
 pub const SOLVE: OpSpec = op(
     "soft_solve",
     "Balance independent posed parts in quasi-static equilibrium with Stark: Newton's method and frictionless \
-     contact; steps that could carry a listed pair through each other are cut back. Uses stored rest coordinates and material and starts from stored \
-     positions, not live pose overrides; the start must have no crossings or touching in listed pairs. Pure query. Returns \
-     bodies with positions_m, interior_m, volume_ratio, peak_m, fixed_ids and attachment_ids; progress with \
-     converged (residual within tolerance_n at the returned positions), residual_n, newton_steps, retries, seconds \
-     and fixed_drift_m; geometry with crossing pairs, \
-     inverted_cells and distances between paired parts; solver with the Stark commit; warnings. Stark compiles its \
+     contact; steps that could carry a listed pair through each other are cut back. Uses stored rest coordinates and \
+     material. Starts from settings.start (the bodies a previous solve returned) or else the stored positions, and \
+     pulls fixed points, attachments and rigid parts from there to their stored (posed) positions; live pose \
+     overrides are not read. The start must have no crossings or touching in listed pairs. Pure query: a failed \
+     solve leaves the start for a smaller step. Returns bodies with positions_m, interior_m, volume_ratio, peak_m, \
+     rest_digest, fixed_ids and attachment_ids; progress with converged (residual within tolerance_n at the returned \
+     positions), residual_n, newton_steps, retries, seconds, start (stored or given) and reached (per part, the \
+     largest distance of a fixed point from its target and that point ID); geometry with crossing pairs, \
+     inverted_cells and distances between paired parts; solver with the Stark commit, adapter version and thread count; \
+     warnings. Stark compiles its \
      energies with a C++ compiler on first use.",
     &[
         CHARACTER,
@@ -83,7 +87,9 @@ pub const SOLVE: OpSpec = op(
              volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
              stretch: active length ratio, optional interior: [[rest XYZ,current XYZ],...] after surface rows}}}, \
              contacts: [[path, path], ...] pairs that collide, a part paired with itself for self contact, iterations: Newton limit, \
-             tolerance_n: largest point force at convergence}. Unmarked parts stay rigid.",
+             tolerance_n: largest point force at convergence, optional start: a previous result's bodies, every listed part \
+             with the same points, optional threads: Stark threads, default 1 (reproducible; more run faster but differ by \
+             round-off between runs)}. Unmarked parts stay rigid.",
         )
         .of(Ty::Object("SoftSolve"))
         .unit("m, N"),

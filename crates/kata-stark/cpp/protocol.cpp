@@ -62,6 +62,7 @@ namespace kata
 			const uint32_t n = count(in);
 			b.rest = points(in, n);
 			b.start = points(in, n);
+			b.target = points(in, n);
 			b.triangles = cells<3>(in);
 			b.surface_points = (int)count(in);
 			b.thickness = take<double>(in);
@@ -88,7 +89,7 @@ namespace kata
 	Request read_request(std::FILE* in)
 	{
 		if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
-			throw std::runtime_error("request is not a kata-stark version 2 request");
+			throw std::runtime_error("request is not a kata-stark version 3 request");
 		}
 		Request r;
 		r.tolerance_n = take<double>(in);

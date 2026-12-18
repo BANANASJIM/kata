@@ -17,6 +17,7 @@ namespace kata
 		Kind kind = Kind::Pinned;
 		std::vector<Eigen::Vector3d> rest;
 		std::vector<Eigen::Vector3d> start;
+		std::vector<Eigen::Vector3d> target;  // where fixed points are pulled and guide springs pull
 		std::vector<std::array<int, 3>> triangles;  // surface, local point indices
 		int surface_points = 0;  // surface points come first
 		double thickness = 0.0;  // contact thickness; 0 when the body is in no contact pair
@@ -58,7 +59,7 @@ namespace kata
 	};
 
 	constexpr uint32_t MAGIC = 0x4B53544B;
-	constexpr uint32_t VERSION = 2;
+	constexpr uint32_t VERSION = 3;
 
 	Request read_request(std::FILE* in);
 	void write_reply(std::FILE* out, const Reply& reply);

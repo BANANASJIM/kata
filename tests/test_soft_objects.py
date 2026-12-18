@@ -92,7 +92,7 @@ def test_pressure_is_shared_and_skin_slides() -> None:
     assert 0.1 < pressed < FILM_Z - 0.001
     assert rigid["geometry"]["distances"][0]["minimum_m"] > 0.001
     held = np.asarray(rigid["bodies"]["film"]["positions_m"]) - body.part("film").positions
-    assert np.abs(held).max() <= rigid["progress"]["fixed_drift_m"] <= 1.0e-6
+    assert np.abs(held).max() <= rigid["progress"]["reached"]["film"]["max_m"] <= 1.0e-6
     flexible = kata.soft_body(body, "film", SHEET).value
     settings["bodies"]["film"] |= {"guide_n_m": 30.0}
     shared = kata.soft_solve(flexible, settings)
@@ -596,4 +596,4 @@ def test_points_of_dropped_faces_take_no_part_in_contact(middle: list[float]) ->
     )
     gaps = [r["geometry"]["distances"][0]["minimum_m"] for r in (clean, mixed)]
     assert gaps[1] == pytest.approx(gaps[0], abs=1.0e-9)
-    assert mixed["solver"]["adapter"] == 2
+    assert mixed["solver"]["adapter"] == 3

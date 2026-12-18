@@ -2,7 +2,7 @@
   "near_m": 1e-5,
   "min_gap_m": 1e-7,
   "stark": {
-    "threads": 4,
+    "threads": 1,
     "attempts": 30,
     "halvings": 30,
     "timeout_s": 1800,
