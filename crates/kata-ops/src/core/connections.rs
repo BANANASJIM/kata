@@ -118,7 +118,7 @@ pub fn binding(mesh: &Mesh) -> Option<(usize, &Step, Adapter)> {
         .find_map(|(index, step)| Some((index, step.as_ref(), replay::available(step)?.connections?)))
 }
 
-fn store(step: &mut Step, saved: &Connections) {
+pub fn store(step: &mut Step, saved: &Connections) {
     step.params["connections"] = Value::Array(saved.list(false));
     if let Some(params) = step.params.as_object_mut() {
         if saved.meets().is_empty() {

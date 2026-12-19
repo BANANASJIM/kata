@@ -89,7 +89,7 @@ def test_partial_seam_split_tip_skin_and_custom_uv() -> None:
         {"edge": "right", "panel": "a", "range": [0, 1]},
         {"edge": "left", "panel": "b", "range": [0, 1]},
     ]
-    pattern.update(thickness=0, hair=True, blend={"target": "spine", "amount": [0] * 6 + [1] * 6})
+    pattern.update(thickness=0, flow_attribute="_HAIR_FLOW", blend={"target": "spine", "amount": [0] * 6 + [1] * 6})
     pattern["panels"]["a"]["uvs"] = [[v, u] for v in [0, 0.2, 1] for u in [0, 1]]
     edit = kata.surface_panels(sample(), "hair", pattern)
     hair = edit.part("hair")

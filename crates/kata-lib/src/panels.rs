@@ -7,7 +7,7 @@ use crate::project::Projector;
 use crate::strip::{Profile, Strip};
 use crate::topology::{average_by_leader, edge_key};
 use glam::{Vec2, Vec3};
-use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath};
+use kata_model::{Attribute, Column, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 pub use sheets::{BuiltSheets, Sheet, build_sheets};
 use std::collections::BTreeMap;
@@ -273,7 +273,7 @@ pub fn sheets(
     seams: &[[Boundary; 2]],
     surface: Option<&Projector>,
     thickness: f32,
-    hair: bool,
+    flow_attribute: Option<&str>,
 ) -> Result<(Mesh, Layout), String> {
     if panels.is_empty() {
         return Err("give at least one named panel".into());
@@ -301,7 +301,7 @@ pub fn sheets(
             return Err(format!("{name}: no nondegenerate faces"));
         }
         regions.insert(name.to_string(), face_range(start, strip.indices.len())?);
-        if hair {
+        if flow_attribute.is_some() {
             for (_, a, b) in c.along() {
                 flow.extend(
                     (Vec2::from(strip.uvs[b]) - Vec2::from(strip.uvs[a]))
@@ -321,8 +321,8 @@ pub fn sheets(
             normals[c.start..c.start + rows.len()].copy_from_slice(rows);
         }
     }
-    if hair {
-        mesh.attributes.insert(HAIR_FLOW.into(), Attribute::floats(2, flow));
+    if let Some(name) = flow_attribute {
+        mesh.attributes.insert(name.into(), Attribute::floats(2, flow));
     }
     Ok((mesh, layout))
 }

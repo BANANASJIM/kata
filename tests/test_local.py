@@ -1,12 +1,13 @@
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from kata import legacy as kata
-from tests.helpers import VRM_FILES, gltf_json, validate
+from tests.helpers import VRM_FILES, gltf_json, local_data, validate
 
 
 @pytest.mark.local_resource
@@ -48,35 +49,36 @@ def test_local_vrm_loads_round_trips_and_exports(file: Path, tmp_path: Path) -> 
     print(file.stem, len(report.defaults), "defaults", len(report.losses), "losses")  # noqa: T201
 
 
-ANIME_REFS = Path(os.environ["KATA_ANIME_REFS"]) if "KATA_ANIME_REFS" in os.environ else None
+def indexed_references() -> list[dict[str, Any]]:
+    """Reference characters listed in the KATA_LOCAL_INDEX file, with optional test metadata."""
+    if "KATA_LOCAL_INDEX" not in os.environ:
+        return []
+    listed = kata.resources()["resources"]
+    overrides = local_data("local-references") or {}
+    items = []
+    for entry in listed:
+        if entry["kind"] != "reference_character" or not entry["exists"]:
+            continue
+        meta = overrides.get(entry["name"], {})
+        items.append({**entry, "human_scale": meta.get("human_scale", True)})
+    return items
 
 
-def character_files(root: Path) -> dict[str, Path]:
-    """The largest PMX under each top-level folder: the character, not its weapons and props."""
-    largest: dict[str, Path] = {}
-    for file in root.rglob("*.pmx"):
-        folder = file.relative_to(root).parts[0]
-        if folder not in largest or file.stat().st_size > largest[folder].stat().st_size:
-            largest[folder] = file
-    return dict(sorted(largest.items()))
-
-
-PMX_GAMES = ("genshin", "hsr", "wuwa")
-PMX_FILES = (
-    {f"{game}/{folder}": file for game in PMX_GAMES for folder, file in character_files(ANIME_REFS / game).items()}
-    if ANIME_REFS
-    else {}
-)
-NOT_HUMAN_SCALE = {
-    "genshin/鳍游龙",
-    "hsr/星穹铁道—昔涟5",
-    "hsr/星穹铁道—白厄3",
-    "hsr/星穹铁道—银狼LV.999",
-    "wuwa/鸣潮_BOSS_无冠者(190cm)",
-}
-ARM_PAIRS = [("左腕", "右腕"), ("Character1_LeftArm", "Character1_RightArm")]
-FBX_FILES = sorted(ANIME_REFS.rglob("*.fbx")) if ANIME_REFS else []
+REFERENCES = indexed_references()
 HUMAN_HEIGHT = (1.0, 2.5)
+
+
+def arm_indices(character: kata.Character) -> list[tuple[int, int]]:
+    assert character.skeleton is not None
+    names = list(character.skeleton.names)
+    bones = character.mapping.get("bones", {})
+    if "upper_arm.L" in bones and "upper_arm.R" in bones:
+        return [(names.index(bones["upper_arm.L"]), names.index(bones["upper_arm.R"]))]
+    annotated = kata.annotate(character, rest=False).value
+    bones = annotated.mapping.get("bones", {})
+    if "upper_arm.L" in bones and "upper_arm.R" in bones:
+        return [(names.index(bones["upper_arm.L"]), names.index(bones["upper_arm.R"]))]
+    return []
 
 
 def check_imported_character(file: Path, tmp_path: Path, *, character_expected: bool, human_scale: bool = True) -> None:
@@ -90,11 +92,8 @@ def check_imported_character(file: Path, tmp_path: Path, *, character_expected: 
         heights = np.concatenate([part.positions[:, 1] for part in parts])
         if human_scale:
             assert HUMAN_HEIGHT[0] < heights.max() - heights.min() < HUMAN_HEIGHT[1]
-        names = list(skeleton.names)
         worlds = kata.world_matrices(character)
-        arms = [
-            (names.index(left), names.index(right)) for left, right in ARM_PAIRS if left in names and right in names
-        ]
+        arms = arm_indices(character)
         assert arms or not (character_expected and human_scale), (
             "no left and right arm joints to check the side against"
         )
@@ -119,14 +118,12 @@ def check_imported_character(file: Path, tmp_path: Path, *, character_expected: 
 
 
 @pytest.mark.local_resource
-@pytest.mark.parametrize("name", list(PMX_FILES))
-def test_local_pmx_loads_poses_and_round_trips(name: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("entry", REFERENCES, ids=[entry["name"] for entry in REFERENCES])
+def test_local_reference_loads_poses_and_round_trips(entry: dict[str, Any], tmp_path: Path) -> None:
+    file = Path(entry["path"])
     check_imported_character(
-        PMX_FILES[name], tmp_path, character_expected=True, human_scale=name not in NOT_HUMAN_SCALE
+        file,
+        tmp_path,
+        character_expected=file.suffix.lower() == ".pmx",
+        human_scale=bool(entry["human_scale"]),
     )
-
-
-@pytest.mark.local_resource
-@pytest.mark.parametrize("file", FBX_FILES, ids=[file.stem for file in FBX_FILES])
-def test_local_fbx_loads_poses_and_round_trips(file: Path, tmp_path: Path) -> None:
-    check_imported_character(file, tmp_path, character_expected=False)

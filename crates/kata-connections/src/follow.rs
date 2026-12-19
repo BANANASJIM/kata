@@ -1,7 +1,7 @@
 //! Follow independent support patches, grouped by connected shell.
 use crate::{Contour, Field, Rows, anchors::Sample, components, labels};
 use glam::{DMat3, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, radial_kernel, referenced, spread};
+use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, radial_kernel, referenced};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,38 +63,6 @@ pub fn bind_patches(patches: &[Patch], mesh: &Mesh, supports: &[&Mesh], lookup: 
         .collect()
 }
 
-pub fn follow_patches(
-    mesh: &Mesh,
-    supports: &[&Mesh],
-    links: &[Link],
-    lookup: &Rows,
-    fixed: &[u64],
-) -> Result<(Mesh, Value), String> {
-    if links.len() != supports.len() || links.is_empty() {
-        return Err("provide a support for each captured patch".into());
-    }
-    let mut motion = Motion::new(mesh, lookup, fixed)?;
-    let mut patches = Vec::new();
-    for (link, support) in links.iter().zip(supports) {
-        let patch = &link.patch;
-        if link.samples.len() != patch.point_ids.len() {
-            return Err("incomplete patch binding".into());
-        }
-        motion
-            .add(link, support)
-            .map_err(|e| format!("{}: {e}", patch.support))?;
-        patches.push(json!({
-            "support":patch.support, "count":patch.point_ids.len(), "explicit":patch.bary.is_some(),
-            "offset_m": spread(link.samples.iter().map(Sample::distance).collect())
-        }));
-    }
-    let bound = links.iter().map(|link| link.patch.point_ids.len()).sum::<usize>();
-    motion.finish(
-        mesh,
-        json!({"bound":bound,"fixed":fixed,"patches":patches}),
-        Contour::default(),
-    )
-}
 #[derive(Clone)]
 pub struct Motion<'a> {
     mesh: &'a Mesh,
@@ -138,16 +106,6 @@ impl<'a> Motion<'a> {
             pinned,
             twins,
         })
-    }
-
-    fn add(&mut self, link: &Link, support: &Mesh) -> Result<(), String> {
-        let keys = support.point_keys();
-        let mut shared = HashMap::<u32, Vec<usize>>::new();
-        for (&id, sample) in link.patch.point_ids.iter().zip(&link.samples) {
-            let corners = sample.shifts(sample.position(support, &keys)?);
-            self.add_sample(id, sample, corners, true, &mut shared)?;
-        }
-        Ok(())
     }
 
     pub(super) fn add_sample(

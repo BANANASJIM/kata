@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use kata_face::threshold;
 use kata_model::{Attribute, ChannelValue, EDIT_TY, Image, OpSpec, Param, PartTree, Sampler, TextureRef, Ty, Wrap};
-use kata_view::{ABI, ABI_SOURCE, LIGHTS, Program, threshold};
+use kata_view::{ABI, ABI_SOURCE, LIGHTS, Program};
 use serde_json::{Map, Value, json};
 
 use crate::spec::{CHARACTER, PATH, op, param};
@@ -173,7 +174,7 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
     let mut mesh = part(tree, path)?.clone();
     let options = settings(threshold::FACE, overrides)?;
     let face: threshold::Face = crate::typed("settings", &options)?;
-    let threshold::Chart { uv, png, conflicts } = face.chart(&mesh, &tree.images)?;
+    let threshold::Chart { uv, png, conflicts } = face.chart(&mesh, &tree.images).map_err(input)?;
     let image_key = format!("{path}.threshold");
     let material_key = format!("{path}.face");
     let mut material = mesh

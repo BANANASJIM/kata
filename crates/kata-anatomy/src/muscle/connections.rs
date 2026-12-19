@@ -1,18 +1,15 @@
 //! Legacy endpoints define the taper. Connection groups can change independently.
 use super::{Binding, REBIND, Shape, check_rest, follow::Settings};
-use kata_connections::{Connections, Contour, Patch, Resolve, Rows};
+use kata_connections::{Connections, Contour, Link, Patch, Resolve, Rows};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn load(stash: &Value) -> Result<Connections, String> {
-    if stash.is_object() {
-        return Connections::load(stash);
-    }
-    if stash[0].get("region").is_none() {
-        return Connections::from_links(Vec::deserialize(stash).map_err(|e| e.to_string())?);
-    }
-    let ends = <[Binding; 2]>::deserialize(stash).map_err(|e| e.to_string())?;
+    Connections::load(stash)
+}
+
+pub fn from_bindings(ends: [Binding; 2]) -> Result<Connections, String> {
     Connections::from_pins(["origin", "insertion"].into_iter().zip(ends).map(|(name, binding)| {
         let patch = Patch {
             support: binding.region.bone,
@@ -22,6 +19,10 @@ pub fn load(stash: &Value) -> Result<Connections, String> {
         };
         (name.to_string(), patch, binding.pins)
     }))
+}
+
+pub fn from_links(links: Vec<Link>) -> Result<Connections, String> {
+    Connections::from_links(links)
 }
 
 pub fn release(

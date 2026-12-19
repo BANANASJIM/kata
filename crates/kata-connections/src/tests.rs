@@ -553,3 +553,29 @@ fn a_pivot_follows_its_place_but_not_the_support_turning() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+fn rebinding_explicit_template_to_nearest_clears_explicit_flag() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let rest = tile(1., 0.);
+    let lookup = rows(&input);
+    let patch = Patch {
+        support: "base".into(),
+        point_ids: vec![10],
+        support_ids: Some(vec![[10, 20, 30]]),
+        bary: Some(vec![[0.5, 0.25, 0.25]]),
+    };
+    let mut saved = Connections::from_links(bind_patches(&[patch], &input, &[&rest], &lookup)?)?;
+    let (_, before) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
+    assert_eq!(before["patches"][0]["explicit"], true);
+    edit(
+        &mut saved,
+        &input,
+        &input,
+        &json!({"id":"patch0","support":"base","point_ids":[10]}),
+        |_| Ok(&rest),
+    )?;
+    let (_, after) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
+    assert_eq!(after["patches"][0]["explicit"], false);
+    Ok(())
+}
