@@ -1,7 +1,7 @@
 """Bringing an asset into a character."""
 
-from kata.algorithm import register
-from kata.value import Data, Geometry, Image, Skeleton
+from kata.core.algorithm import register
+from kata.core.value import Data, Geometry, Image, Skeleton
 
 
 @register(id="load")

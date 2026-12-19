@@ -6,10 +6,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Data, Geometry, Skeleton
 
 type Settings = Mapping[str, Any]
 
@@ -65,6 +65,7 @@ def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> 
     Each control supplies a pair of coordinates. Its coupling defines the bind pair, two
     grids and a chain of joint names, axes and angle triples in degrees, first axis varying
     fastest. The result holds joint turns and any driven morph weights.
+    Each driven morph identifies its geometry with `part`, as expected by `pose_skin`.
 
     >>> from kata.algorithms.rig import append_chains
     >>> rig_pose(append_chains(chains=[[("a", [0, 0, 0])]]), couplings={}, controls={}).value["name"]
@@ -185,7 +186,7 @@ def retarget(
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> g = g.replace(point={"skin_joint": [[0]] * 3, "skin_weight": [[1.0]] * 3}, whole={"joints": ["a"]})
     >>> retarget(g, s, s).whole["joints"]
@@ -242,7 +243,7 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> pose_rigid(g, s, joint="a").point["position"].shape
     (3, 3)

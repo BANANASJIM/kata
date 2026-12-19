@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import standard
-from kata.value import Geometry, Skeleton
+from kata.core import standard
+from kata.core.value import Geometry, Skeleton
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -199,6 +199,40 @@ def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
     count = len(rig["names"])
     joint = {name: rig[field] for name, field in JOINT_FIELDS.items()}
     return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})
+
+
+def rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
+    table: dict[int, list[int]] = {}
+    for row, pid in enumerate(ids):
+        table.setdefault(int(pid), []).append(row)
+    return table
+
+
+def remap_skin_joints(
+    joints: NDArray[np.uint16],
+    weights: NDArray[np.float32],
+    local_names: tuple[str, ...],
+    names: tuple[str, ...],
+    subject: str,
+) -> NDArray[np.uint16]:
+    weighted = weights > 0
+    invalid = (joints >= len(local_names)) & weighted
+    if invalid.any():
+        bad = np.unique(joints[invalid]).tolist()
+        message = f"{subject} has weighted skin_joint indices {bad} out of range for {len(local_names)} joints"
+        raise ValueError(message)
+    if local_names == names:
+        return joints
+    index = {name: i for i, name in enumerate(names)}
+    remapped = np.zeros_like(joints)
+    for local_i, name in enumerate(local_names):
+        mask = joints == local_i
+        if name in index:
+            remapped[mask] = index[name]
+        elif weighted[mask].any():
+            message = f"{subject} skin joint {name!r} is not in skeleton"
+            raise ValueError(message)
+    return remapped
 
 
 def appended_skeleton(skeleton: Skeleton | None, rig: Mapping[str, Any]) -> Skeleton:

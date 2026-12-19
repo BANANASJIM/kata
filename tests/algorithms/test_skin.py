@@ -5,7 +5,7 @@ import pytest
 
 import kata
 from kata.algorithms import rig, simulate, skin, source
-from kata.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton
 from tests.core import toy
 
 

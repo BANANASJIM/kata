@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from kata import packing
-from kata.algorithm import register
+from kata.core import packing
+from kata.core.algorithm import register
+from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Geometry, Skeleton
 
 
 @register(id="structure_align")
@@ -14,7 +14,7 @@ def structure_align(
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Fit segment bones under closed skin and carry their muscles to target joints in metres.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> skin = Geometry.polygons([[0,0,0],[4,0,0],[0,4,0],[0,0,4]], [0,2,1,0,1,3,0,3,2,1,2,3])
     >>> points = {"a":[1,1,1],"b":[1,2,1]}
     >>> segment = dict(name="bar",axis=["a","b"],side=[1,0,0],kind="rigid",parts=["bone"])
@@ -39,7 +39,7 @@ def body_proportion(
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
     """Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> bone = Geometry.polygons([[0,0,0],[0,1,0],[1,0,0]], [0,1,2])
     >>> segment = dict(name="bar",axis=["a","b"],side=[1,0,0],kind="long",parts=["bone"])
     >>> layout = dict(landmarks={"a":[0,0,0],"b":[0,1,0]}, segments=[segment], ends=.2)
@@ -66,7 +66,7 @@ def muscle_profile(geometry: Geometry, *, profile: Any) -> tuple[Geometry, dict[
     Set width_scale, depth_scale, guide_m or sections to edit the belly. Ends stay in place.
     A posed edit turns displacement back into the stored rest frame.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> strip = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,2,0],[1,2,0]],
     ...                           [[0,1,3,2],[2,3,5,4]], 4)
     >>> controls = dict(long_axis=[0,1,0], width_axis=[1,0,0], fixed=[], width_scale=2)
@@ -87,7 +87,7 @@ def muscle_shape(
     Supply width_axis and optional width_scale, depth_scale, guide_m and sections in shape.
     Both ends stay still. Use bind and follow separately to attach them to supports.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> strip = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,2,0],[1,2,0]],
     ...                           [[0,1,3,2],[2,3,5,4]], 4, point_ids=[1,2,3,4,5,6])
     >>> shaped, report = muscle_shape(strip, origin_ids=[1,2], insertion_ids=[5,6],

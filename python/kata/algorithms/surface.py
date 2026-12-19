@@ -6,10 +6,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Geometry, Skeleton
 
 
 @query(id="curve_fit")
@@ -328,25 +328,7 @@ def _remap_body_skin(body: Geometry, names: tuple[str, ...]) -> dict[str, Any]:
     if packed["joints"] is None or packed["weights"] is None:
         return packed
     local_names = tuple(body.whole.get("joints", ()))
-    old_joints = np.asarray(packed["joints"], dtype=np.uint16)
-    weights = np.asarray(packed["weights"], dtype=np.float32)
-    if ((old_joints >= len(local_names)) & (weights > 0.0)).any():
-        message = f"skin_joint index out of range for body joints ({len(local_names)})"
-        raise ValueError(message)
-    if local_names == names:
-        return packed
-    index = {name: i for i, name in enumerate(names)}
-    remapped = np.zeros_like(old_joints)
-    for local_i, name in enumerate(local_names):
-        mask = old_joints == local_i
-        if not mask.any():
-            continue
-        if name not in index:
-            if (weights[mask] > 0.0).any():
-                message = f"body skin joint {name!r} is not in skeleton"
-                raise ValueError(message)
-            continue
-        remapped[mask] = index[name]
+    remapped = packing.remap_skin_joints(packed["joints"], packed["weights"], local_names, names, "body")
     return packed | {"joints": remapped}
 
 

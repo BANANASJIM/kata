@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from kata import algorithm, packing
 from kata.algorithms import anatomy, face
-from kata.value import Data, Geometry
+from kata.core import algorithm, packing
+from kata.core.value import Data, Geometry
 
 STANDARD = json.loads((Path(__file__).parents[2] / "assets/standard.json").read_text())["anatomy"]
 

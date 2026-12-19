@@ -12,7 +12,7 @@ from tests.core import toy
 AGENT = '''
 import numpy as np
 
-from kata.value import Geometry
+from kata.core.value import Geometry
 
 
 def trim(geometry: Geometry, other: Geometry, *, amount: float) -> Geometry:
@@ -239,7 +239,7 @@ def test_optional_value_inputs_and_reads_validation(character: kata.Character, t
     import importlib.util  # noqa: PLC0415
 
     code = """
-from kata.value import Geometry
+from kata.core.value import Geometry
 
 
 def blend(geometry: Geometry, guide: Geometry | None = None, *, weight: float = 0.5) -> Geometry:
@@ -295,7 +295,7 @@ def test_two_libraries_isolate_algorithms_with_same_id_and_version(tmp_path: Pat
         file = root / f"{mod_name}.py"
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(
-            f"from kata.value import Geometry\n"
+            f"from kata.core.value import Geometry\n"
             f"def bump(geometry: Geometry) -> Geometry:\n"
             f"    return geometry.replace(point={{'position': geometry.point['position'] + [{delta}, 0, 0]}})\n"
         )
@@ -346,10 +346,12 @@ def test_immutability_of_store_arrays_and_frozen_plain_values(character: kata.Ch
     with pytest.raises(TypeError):
         geom.whole["meta"]["tags"] = []
     assert isinstance(geom.whole["meta"]["tags"], tuple)
-    packed_meta, _ = kata.value.pack(data)
+    packed_meta, _ = kata.core.value.pack(data)
     assert packed_meta["value"] == nested
-    assert kata.value.digest(data) == kata.value.digest(kata.Data(nested))
-    assert kata.value.digest(geom) == kata.value.digest(toy.points(0, 1).replace(whole={"meta": {"tags": ["x", "y"]}}))
+    assert kata.core.value.digest(data) == kata.core.value.digest(kata.Data(nested))
+    assert kata.core.value.digest(geom) == kata.core.value.digest(
+        toy.points(0, 1).replace(whole={"meta": {"tags": ["x", "y"]}})
+    )
 
 
 def test_nested_asset_parameters_in_apply_and_revise(tmp_path: Path) -> None:
@@ -361,7 +363,7 @@ def test_nested_asset_parameters_in_apply_and_revise(tmp_path: Path) -> None:
     file = tmp_path / "pick_first.py"
     file.write_text(
         "from typing import Any\n"
-        "from kata.value import Geometry\n"
+        "from kata.core.value import Geometry\n"
         "def pick_first(*, bundle: Any) -> Geometry:\n"
         "    return bundle['items'][0]\n"
     )
@@ -447,7 +449,7 @@ def test_submit_inside_use_and_output_freeze_at_and_spec_contracts(character: ka
 def test_receipt_difference_handles_zero_d_arrays_and_nans() -> None:
     import numpy as np  # noqa: PLC0415
 
-    from kata import receipt  # noqa: PLC0415
+    from kata.core import receipt  # noqa: PLC0415
 
     # 0-D arrays equal, changed, and shape mismatch.
     a0 = kata.Data(arrays={"s": np.array(1.0, dtype=np.float32)})

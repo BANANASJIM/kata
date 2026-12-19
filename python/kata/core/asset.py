@@ -9,8 +9,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from kata import value
-from kata.error import Refused
+from kata.core import value
+from kata.core.error import Refused
 
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})

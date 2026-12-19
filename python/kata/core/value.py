@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import standard
+from kata.core import standard
 
 if TYPE_CHECKING:
     from pathlib import Path

@@ -95,7 +95,7 @@ def test_listener_failure_isolated(tmp_path: Path) -> None:
         """
 def broken(kind, payload):
     raise RuntimeError("listener")
-unsubscribe = kata.events.subscribe(broken)
+unsubscribe = kata.core.events.subscribe(broken)
 c = c.freeze("load")
 try:
     c.apply(shape.transform, "body/mesh", matrix=[])
@@ -178,7 +178,7 @@ def test_concurrent_calls_and_repeat_subscription(tmp_path: Path) -> None:
         """
 from concurrent.futures import ThreadPoolExecutor
 seen = []
-unsubscribe = kata.events.subscribe(lambda kind, payload: seen.append(kind))
+unsubscribe = kata.core.events.subscribe(lambda kind, payload: seen.append(kind))
 unsubscribe()
 unsubscribe()
 def work(i):

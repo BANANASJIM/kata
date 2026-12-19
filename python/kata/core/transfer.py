@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata import standard
-from kata.value import Geometry
+from kata.core import standard
+from kata.core.value import Geometry
 
 type Array = NDArray[Any]
 type Sources = tuple[Array, Array, Array]

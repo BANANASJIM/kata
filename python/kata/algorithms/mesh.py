@@ -7,10 +7,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry
 from kata.kernels import native
-from kata.value import Geometry
 
 TRIANGLE = 3
 
@@ -54,7 +54,7 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
     `edge["point"]`, when present, is remapped to the welded point rows.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
     ...     [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 1, 0], [1, 0, 0]],
     ...     [0, 1, 2, 4, 5, 3],
@@ -99,7 +99,7 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     geometry and a report with `caps` (initial cap point IDs), `flips` (`[{cap, removed, added, faces}]`),
     `kept` (remaining cap point IDs), `finished`, `faces` (changed face indices) and `hinge_faults`.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> pts = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2 / 3, 1 / 3, 0]]
     >>> g = Geometry.polygons(pts, [0, 1, 4, 1, 2, 4, 2, 0, 4, 0, 2, 3])
     >>> opened, report = flip_caps(g)

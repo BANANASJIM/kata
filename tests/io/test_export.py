@@ -14,11 +14,11 @@ import pytest
 
 import kata
 from kata.algorithms import shading, source
+from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.kernels import materialx, native
-from kata.value import Data, Geometry, Image, Skeleton
 
 if TYPE_CHECKING:
-    from kata.value import Value
+    from kata.core.value import Value
 
 TOOLS = Path(__file__).parents[2] / "tools"
 VRM1_PROFILE = Path(__file__).parents[2] / "crates" / "kata-export" / "profiles" / "vrm1.json"

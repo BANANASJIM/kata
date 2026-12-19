@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from kata.algorithms import body
-from kata.value import Geometry, Skeleton
+from kata.core.value import Geometry, Skeleton
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray

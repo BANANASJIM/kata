@@ -5,10 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry
 from kata.kernels import native
-from kata.value import Data, Geometry
 
 
 @register(id="garment_assemble")

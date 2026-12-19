@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata import _kata
+from kata.kernels.native.conversion import Mesh, _mesh, _optional_skeleton, _part, _rig, _skeleton
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from numpy.typing import ArrayLike, NDArray
+
+
+def world_matrices(rig: Mapping[str, Any]) -> NDArray[np.float32]:
+    return np.asarray(_kata.kernel_world(_optional_skeleton(rig)), np.float32).reshape(-1, 4, 4)
+
+
+def joint_frames(
+    rig: Mapping[str, Any] | None,
+    joints: Mapping[str, Any] | None,
+    transforms: Mapping[str, Any],
+    targets: Sequence[Any],
+) -> dict[str, Any]:
+    return _kata.kernel_frames(_optional_skeleton(rig), joints, transforms, targets)
+
+
+def coupling(rig: Mapping[str, Any], rules: Mapping[str, Any], controls: Mapping[str, Any]) -> dict[str, Any]:
+    return _kata.kernel_coupling(_optional_skeleton(rig), rules, controls)
+
+
+def append_chains(rig: Mapping[str, Any] | None, parent: int | None, chains: Sequence[Any]) -> dict[str, Any]:
+    return _rig(_kata.kernel_chains(_optional_skeleton(rig), parent, chains))
+
+
+def prune(rig: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
+    return _rig(_kata.kernel_prune(_optional_skeleton(rig), keep))
+
+
+def refit(rig: Mapping[str, Any], shifts: ArrayLike) -> dict[str, Any]:
+    return _rig(_kata.kernel_refit(_optional_skeleton(rig), np.asarray(shifts, dtype=np.float32).tolist()))
+
+
+def retarget(
+    point: Mapping[str, Any],
+    source: Mapping[str, Any],
+    target: Mapping[str, Any],
+    names: Sequence[str],
+    joints: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    indices, weights = _kata.kernel_retarget(
+        _optional_skeleton(source), _optional_skeleton(target), names, joints, point["skin_joint"], point["skin_weight"]
+    )
+    return {"skin_joint": indices, "skin_weight": weights}
+
+
+def pose_skeleton(  # noqa: PLR0913
+    rig: Mapping[str, Any],
+    turns: Mapping[str, Any],
+    transforms: Mapping[str, Any] | None,
+    targets: Sequence[Any] | None,
+    drivers: Mapping[str, Any],
+    *,
+    bake: bool,
+) -> dict[str, Any]:
+    return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake))
+
+
+def measure_rest(mesh: Mesh) -> dict[str, Any]:
+    return _kata.kernel_measure_rest(_part(mesh))
+
+
+def structure_align(
+    skin: Mesh, layout: Mapping[str, Any], joints: Mapping[str, Any], meshes: Mapping[str, Mesh]
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    moved, report = _kata.kernel_structure_align(_part(skin), layout, joints, {k: _part(v) for k, v in meshes.items()})
+    return {k: _mesh(v) for k, v in moved.items()}, report
+
+
+def body_proportion(
+    layout: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    meshes: Mapping[str, Mesh],
+    skeleton: Mapping[str, Any] | None,
+) -> tuple[dict[str, Mesh], dict[str, Any], dict[str, Any]]:
+    moved, rig, report = _kata.kernel_body_proportion(
+        layout, controls, {k: _part(v) for k, v in meshes.items()}, None if skeleton is None else _skeleton(skeleton)
+    )
+    joint = {} if rig is None else {"translation": rig.translations, "inverse_bind": rig.inverse_binds}
+    return {k: _mesh(v) for k, v in moved.items()}, joint, report
+
+
+def expression_bind(
+    mesh: Mesh, iterations: int, controls: Mapping[str, Any]
+) -> tuple[dict[str, NDArray[np.float32]], dict[str, float]]:
+    return _kata.kernel_expression_bind(_part(mesh), iterations, controls)
+
+
+def reversals(mesh: Mesh, positions: ArrayLike) -> list[tuple[int, float]]:
+    return _kata.kernel_reversals(_part(mesh), _part({**mesh, "positions": positions}))
+
+
+def pose_skin(mesh: Mesh, matrices: ArrayLike, morphs: Mapping[str, float], *, bake: bool) -> dict[str, Any]:
+    return _mesh(_kata.kernel_pose_skin(_part(mesh), matrices, dict(morphs), bake))
+
+
+def closest_points(mesh: Mesh, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]:
+    return _kata.kernel_closest_points(_part(mesh), points, faces)
+
+
+def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]:
+    return _kata.kernel_transfer_weights(_part(mesh), points, faces, limit)
+
+
+def skin_compress(mesh: Mesh, limit: int) -> dict[str, Any]:
+    return _kata.kernel_skin_compress(_part(mesh), limit)
+
+
+def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_skin_fit(_part(mesh), frames, settings)
+    return _mesh(part), report
+
+
+def skin_correctives(
+    mesh: Mesh, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+) -> NDArray[np.float32]:
+    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask)
+
+
+def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]:
+    return _kata.kernel_skin_report(_part(mesh), positions, reference, faces)
+
+
+def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
+    return _mesh(part), report
+
+
+def muscle_shape(mesh: Mesh, shape: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_shape(_part(mesh), shape)
+    return _mesh(part), report

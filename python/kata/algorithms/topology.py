@@ -6,10 +6,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing, transfer
-from kata.algorithm import query, register
+from kata.core import packing, transfer
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry
 from kata.kernels import native
-from kata.value import Geometry
 
 type Edge = tuple[int, int]
 type Vector = Sequence[float]

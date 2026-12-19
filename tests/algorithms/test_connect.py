@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from kata.algorithms import connect
-from kata.value import Geometry
+from kata.core.value import Geometry
 
 
 def test_follow_inherits_support_morphs_across_uv_seam() -> None:

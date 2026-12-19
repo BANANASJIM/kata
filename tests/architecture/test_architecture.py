@@ -1,6 +1,7 @@
 """The decoupling rules of the core, held by reading its source."""
 
 import ast
+from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
 
@@ -10,55 +11,63 @@ import kata
 
 ROOT = Path(kata.__file__).parent
 ALLOWED = {
-    "events": set(),
-    "record": {"events", "value", "packing", "kernels"},
-    "error": set(),
-    "standard": set(),
-    "value": {"standard"},
-    "packing": {"value", "standard"},
-    "transfer": {"standard", "value"},
-    "store": {"value"},
-    "asset": {"value", "error"},
-    "algorithm": {"value", "asset"},
-    "recipe": {"error"},
-    "evaluate": {"recipe", "algorithm", "asset", "store", "value", "error"},
-    "receipt": {"value"},
-    "character": {
-        "events",
-        "standard",
-        "value",
-        "store",
-        "asset",
-        "algorithm",
-        "recipe",
-        "evaluate",
-        "receipt",
-        "error",
+    "core.events": set(),
+    "record": {"core.events", "core.value", "core.packing", "kernels"},
+    "core.error": set(),
+    "core.standard": set(),
+    "core.value": {"core.standard"},
+    "core.packing": {"core.value", "core.standard"},
+    "core.transfer": {"core.standard", "core.value"},
+    "core.store": {"core.value"},
+    "core.asset": {"core.value", "core.error"},
+    "core.algorithm": {"core.value", "core.asset"},
+    "core.recipe": {"core.error"},
+    "core.evaluate": {"core.recipe", "core.algorithm", "core.asset", "core.store", "core.value", "core.error"},
+    "core.receipt": {"core.value"},
+    "core.character": {
+        "core.events",
+        "core.standard",
+        "core.value",
+        "core.store",
+        "core.asset",
+        "core.algorithm",
+        "core.recipe",
+        "core.evaluate",
+        "core.receipt",
+        "core.error",
     },
-    "io": {"events", "value", "packing", "recipe", "store", "kernels"},
-    "view": {"events", "value", "packing", "kernels"},
-    "algorithms": {"algorithm", "value", "packing", "kernels", "transfer"},
+    "io": {"core.events", "core.value", "core.packing", "core.recipe", "core.store", "kernels"},
+    "view": {"core.events", "core.value", "core.packing", "kernels"},
+    "algorithms": {"core.algorithm", "core.value", "core.packing", "kernels", "core.transfer"},
     "kernels": {"_kata"},
 }
-ORCHESTRATION = ["events", "recipe", "evaluate", "receipt", "character", "store"]
+ORCHESTRATION = ["core.events", "core.recipe", "core.evaluate", "core.receipt", "core.character", "core.store"]
 DOMAIN_WORDS = ["bone", "muscle", "skin", "eye", "hair", "cloth", "garment", "face", "head", "body", "joint"]
 
 
 def _files(component: str) -> list[Path]:
-    single = ROOT / f"{component}.py"
-    return [single] if single.exists() else sorted((ROOT / component).rglob("*.py"))
+    path = ROOT.joinpath(*component.split("."))
+    single = path.with_suffix(".py")
+    return [single] if single.exists() else sorted(path.rglob("*.py"))
 
 
 def _imports(file: Path) -> set[str]:
     """The kata components a file imports."""
+    package = ".".join(file.parent.relative_to(ROOT.parent).parts)
     found = set()
     for node in ast.walk(ast.parse(file.read_text())):
         names = []
-        if isinstance(node, ast.ImportFrom) and node.module:
-            names = [node.module] if node.module != "kata" else [f"kata.{alias.name}" for alias in node.names]
+        if isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            names = [module]
+            if module in {"kata", "kata.core"}:
+                names = [f"{module}.{alias.name}" for alias in node.names]
         elif isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
-        found |= {name.split(".")[1] for name in names if name.startswith("kata.")}
+        for name in names:
+            if name.startswith("kata."):
+                parts = name.split(".")
+                found.add(".".join(parts[1:3]) if parts[1] == "core" else parts[1])
     return found
 
 
@@ -70,7 +79,13 @@ def test_a_component_imports_only_what_it_may(component: str) -> None:
 
 def test_every_component_is_listed() -> None:
     present = {path.stem for path in ROOT.iterdir() if path.suffix == ".py" or path.is_dir()}
-    assert present - {"__init__", "__pycache__"} == set(ALLOWED)
+    core = {
+        f"core.{path.stem}"
+        for path in (ROOT / "core").iterdir()
+        if (path.suffix == ".py" or path.is_dir()) and path.stem not in {"__init__", "__pycache__"}
+    }
+    assert (present - {"__init__", "__pycache__", "core"}) | core == set(ALLOWED)
+    assert not _imports(ROOT / "core" / "__init__.py")
 
 
 @pytest.mark.parametrize("component", ORCHESTRATION)
@@ -135,8 +150,8 @@ def test_python_bindings_do_not_depend_on_kata_ops() -> None:
 
 
 def test_only_materialx_kernel_imports_materialx() -> None:
-    adapter = ROOT / "kernels" / "materialx.py"
-    assert adapter.exists()
+    adapter = ROOT / "kernels" / "materialx"
+    assert adapter.is_dir()
     for file in sorted(ROOT.rglob("*.py")):
         modules: set[str] = set()
         for node in ast.walk(ast.parse(file.read_text())):
@@ -145,5 +160,5 @@ def test_only_materialx_kernel_imports_materialx() -> None:
             elif isinstance(node, ast.Import):
                 modules |= {alias.name.split(".")[0] for alias in node.names}
         assert "materialxgltf" not in modules, file
-        if file != adapter:
+        if adapter not in file.parents:
             assert "MaterialX" not in modules, file

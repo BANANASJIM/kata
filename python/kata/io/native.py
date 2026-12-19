@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import value
-from kata.recipe import Recipe
-from kata.store import Entry, Store
+from kata.core import value
+from kata.core.recipe import Recipe
+from kata.core.store import Entry, Store
 
 if TYPE_CHECKING:
     from pathlib import Path

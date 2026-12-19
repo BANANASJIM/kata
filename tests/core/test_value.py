@@ -3,9 +3,10 @@
 import numpy as np
 import pytest
 
-from kata import _kata, packing, standard, value
-from kata.kernels import native
-from kata.value import Geometry, Skeleton
+from kata import _kata
+from kata.core import packing, standard, value
+from kata.core.value import Geometry, Skeleton
+from kata.kernels.native import conversion
 
 
 def _rich_geometry() -> Geometry:
@@ -101,7 +102,7 @@ def test_standard_attribute_lookup() -> None:
 
 def test_geometry_round_trips_all_attributes_across_native_part() -> None:
     original = _rich_geometry()
-    part = native._part(packing.from_geometry(original))  # noqa: SLF001
+    part = conversion._part(packing.from_geometry(original))  # noqa: SLF001
     # Points 1 and 2 split at the seam, so 6 points become 8 native vertices.
     assert len(part.positions) == 8
     assert part.attribute_specs["region/front"]["type"] == "i32"
@@ -110,7 +111,7 @@ def test_geometry_round_trips_all_attributes_across_native_part() -> None:
     assert part.attribute_specs["crease"]["carry"] == "edge_split"
     assert part.attribute_specs["rest"]["carry"] == "linear"
 
-    rebuilt = packing.to_geometry(native._mesh(part), original.whole)  # noqa: SLF001
+    rebuilt = packing.to_geometry(conversion._mesh(part), original.whole)  # noqa: SLF001
     for element in standard.ELEMENTS:
         before, after = getattr(original, element), getattr(rebuilt, element)
         assert after.keys() == before.keys()
@@ -126,7 +127,7 @@ def test_triangle_part_without_polygon_sizes_converts_to_geometry() -> None:
     indices = np.array([[0, 1, 2]], dtype=np.uint32)
     part = _kata.Part(positions, indices)
     assert part.polygon_sizes is None
-    geometry = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    geometry = packing.to_geometry(conversion._mesh(part))  # noqa: SLF001
     assert np.array_equal(geometry.face["size"], np.array([3], dtype=np.uint32))
     assert np.array_equal(geometry.corner["point"], np.array([0, 1, 2], dtype=np.uint32))
     assert np.array_equal(geometry.point["position"], positions)
@@ -140,13 +141,13 @@ def test_empty_geometry_packs_and_unpacks() -> None:
     )
     packed = packing.from_geometry(empty)
     assert packed["indices"].dtype == np.uint32
-    rebuilt = packing.to_geometry(native._mesh(native._part(packed)))  # noqa: SLF001
+    rebuilt = packing.to_geometry(conversion._mesh(conversion._part(packed)))  # noqa: SLF001
     assert len(rebuilt.point["id"]) == 0
     assert rebuilt.corner["uv"].shape == (0, 2)
 
 
 def test_edge_attributes_with_different_edge_sets_and_orders_unify() -> None:
-    part = native._part(  # noqa: SLF001
+    part = conversion._part(  # noqa: SLF001
         {
             "positions": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
             "indices": np.array([[0, 1, 2]], dtype=np.uint32),
@@ -168,7 +169,7 @@ def test_edge_attributes_with_different_edge_sets_and_orders_unify() -> None:
             },
         }
     )
-    geometry = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    geometry = packing.to_geometry(conversion._mesh(part))  # noqa: SLF001
     edge_ids = [tuple(int(x) for x in pair) for pair in geometry.point["id"][geometry.edge["point"]]]
     by_edge = {
         pair: (float(c), bool(s))
@@ -204,7 +205,7 @@ def test_triangle_faces_maps_each_fanned_triangle_to_its_polygon_row() -> None:
 
 
 def test_part_level_attributes_are_skipped_by_to_geometry() -> None:
-    part = native._part(  # noqa: SLF001
+    part = conversion._part(  # noqa: SLF001
         {
             "positions": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
             "indices": np.array([[0, 1, 2]], dtype=np.uint32),
@@ -212,7 +213,7 @@ def test_part_level_attributes_are_skipped_by_to_geometry() -> None:
             "attributes": {"soft_moduli_n_m": {"values": [[20.0, 40.0]], "level": "part"}},
         }
     )
-    geometry = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    geometry = packing.to_geometry(conversion._mesh(part))  # noqa: SLF001
     for element in standard.ELEMENTS:
         assert "soft_moduli_n_m" not in getattr(geometry, element)
 
@@ -234,13 +235,13 @@ def test_skeleton_round_trips_across_native_skeleton() -> None:
             "inverse_bind": binds,
         },
     )
-    native_rig = native._skeleton(packing.from_skeleton(skeleton))  # noqa: SLF001
-    rebuilt = packing.to_skeleton(native._rig(native_rig))  # noqa: SLF001
+    native_rig = conversion._skeleton(packing.from_skeleton(skeleton))  # noqa: SLF001
+    rebuilt = packing.to_skeleton(conversion._rig(native_rig))  # noqa: SLF001
     assert rebuilt.names == skeleton.names
     for name in ("parent", "translation", "rotation", "scale", "inverse_bind"):
         assert rebuilt.joint[name].dtype == skeleton.joint[name].dtype
         assert np.array_equal(rebuilt.joint[name], skeleton.joint[name]), name
     assert np.array_equal(rebuilt.joint["inherit_scale"], np.ones(4, dtype=bool))
     assert np.array_equal(rebuilt.joint["follow"], np.full(4, -1, dtype=np.int32))
-    again = packing.to_skeleton(native._rig(native._skeleton(packing.from_skeleton(rebuilt))))  # noqa: SLF001
+    again = packing.to_skeleton(conversion._rig(conversion._skeleton(packing.from_skeleton(rebuilt))))  # noqa: SLF001
     assert value.digest(again) == value.digest(rebuilt)

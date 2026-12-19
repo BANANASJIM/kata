@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kata import value
+from kata.core import value
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from kata.asset import Asset, Library
+    from kata.core.asset import Asset, Library
 
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}

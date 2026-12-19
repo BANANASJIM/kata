@@ -1,0 +1,48 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from kata.io.export.common import _build_report, _manifest_entry, _material_name
+from kata.io.export.geometry import _select_material_slots
+from kata.io.export.pbr import _validate_material_data
+from kata.kernels import materialx
+
+if TYPE_CHECKING:
+    from kata.core.value import Value
+
+
+def export_mtlx(
+    values: Mapping[str, Value],
+    *,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Export structured materials to standard zero-config `open_pbr_surface` `.mtlx` XML documents."""
+    manifest: list[dict[str, Any]] = []
+    selected, skipped = _select_material_slots(values)
+    files = dict(image_files or {})
+    documents: dict[str, str] = {}
+    for mat_slot in selected:
+        structured = _validate_material_data(mat_slot, values[mat_slot])
+        name = _material_name(mat_slot)
+        subject = f"material {name}"
+        documents[name] = materialx.to_mtlx(name, structured, image_files=files)
+        for section_name in ("kata_toon", "draw"):
+            section = structured[section_name]
+            for key in sorted(section):
+                _manifest_entry(
+                    manifest, "dropped", subject, f"{section_name}.{key} omitted from standard open_pbr_surface .mtlx"
+                )
+        for key, val in sorted(structured["open_pbr"].items()):
+            if isinstance(val, Mapping) and "image" in val:
+                for field in sorted(set(val.get("sampler", {})) - set(materialx.SAMPLER_INPUTS)):
+                    _manifest_entry(manifest, "dropped", subject, f"open_pbr.{key}.sampler.{field} omitted from .mtlx")
+                img_slot = str(val["image"])
+                if img_slot not in files:
+                    _manifest_entry(
+                        manifest,
+                        "defaulted",
+                        subject,
+                        f"open_pbr.{key}.image {img_slot!r} not in image_files; wrote slot path verbatim",
+                    )
+    return documents, _build_report(manifest, skipped)

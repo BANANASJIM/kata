@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from kata import packing
 from kata.algorithms import shape, simulate
-from kata.value import Geometry
+from kata.core import packing
+from kata.core.value import Geometry
 
 
 @pytest.mark.solver

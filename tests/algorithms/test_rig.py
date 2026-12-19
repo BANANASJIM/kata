@@ -5,7 +5,7 @@ import pytest
 
 import kata
 from kata.algorithms import rig
-from kata.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton
 
 CHAIN = [("root", [0, 0, 0]), ("mid", [1, 0, 0]), ("tip", [2, 0, 0])]
 TURN = {"root": {"axis": [0, 0, 1], "degrees": 90}}
