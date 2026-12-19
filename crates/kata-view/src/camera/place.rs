@@ -2,9 +2,13 @@
 use glam::dcamera::rh::proj::directx;
 use glam::dcamera::rh::view::look_to_mat4;
 use glam::{DMat4, DQuat, DVec3};
+use serde_json::Value;
 
 use super::{Camera, SINGULAR, bad, positive};
 use crate::Error;
+
+/// Room left round what a side frames, as a fraction of its size.
+pub const FRAME_MARGIN: f64 = 0.05;
 
 /// Vertical angle of a camera given neither an angle nor a height, in degrees.
 pub(super) const FOV: f64 = 30.;
@@ -151,5 +155,47 @@ impl Camera {
             },
         );
         Self::looking(center + toward * distance, center, up, lens, aspect)
+    }
+
+    /// Frame `points` from a side as an upright cylinder with `margin` fraction of room around it.
+    pub fn frame_points(points: &[[f32; 3]], side: [DVec3; 2], aspect: f64, margin: f64) -> Result<Self, Error> {
+        let mut iter = points.iter().map(|point| DVec3::from(point.map(f64::from)));
+        let Some(first) = iter.next() else {
+            return bad("there is no geometry to frame");
+        };
+        let (low, high) = iter.fold((first, first), |(lo, hi), point| (lo.min(point), hi.max(point)));
+        let center = (low + high) * 0.5;
+        let scale = 1. + margin;
+        let radius = points
+            .iter()
+            .map(|point| (DVec3::from(point.map(f64::from)) - center).with_y(0.).length())
+            .fold(0., f64::max)
+            * scale;
+        let half = (high.y - low.y) * 0.5 * scale;
+        let back = points
+            .iter()
+            .map(|point| (DVec3::from(point.map(f64::from)) - center).dot(side[0]))
+            .fold(0., f64::max)
+            * scale;
+        Self::around(center, Hold::Upright { radius, half }, side, None, aspect, back)
+    }
+
+    /// A camera from JSON: `null` frames from the front, an array frames from `[yaw, pitch]` or a vector,
+    /// and an object sets camera fields directly.
+    pub fn from_value(given: &Value, points: &[[f32; 3]], size: [u32; 2]) -> Result<Self, Error> {
+        if size.contains(&0) {
+            return Err(Error::Size(size));
+        }
+        let aspect = f64::from(size[0]) / f64::from(size[1]);
+        match given {
+            Value::Null => Self::frame_points(points, [DVec3::Z, DVec3::Y], aspect, FRAME_MARGIN),
+            Value::Array(_) => {
+                let angles: Vec<f64> =
+                    serde_json::from_value(given.clone()).map_err(|error| Error::Camera(format!("camera: {error}")))?;
+                Self::frame_points(points, aim(&angles)?, aspect, FRAME_MARGIN)
+            }
+            Value::Object(_) => Self::read(given),
+            _ => bad("camera: give [yaw, pitch] in degrees, a direction vector, or camera fields"),
+        }
     }
 }

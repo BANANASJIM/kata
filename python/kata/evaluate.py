@@ -19,7 +19,7 @@ from kata.error import Failed, Refused
 from kata.store import Entry
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Collection, Generator, Mapping
 
     from kata.asset import Library
     from kata.store import Store
@@ -37,12 +37,6 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
             message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
             raise Refused(message)
         shared = library.get(item.recipe, item.version).content
-        entries = _changed([recipe.entry(data) for data in shared["entries"]], item)
-        for name, parameter in shared.get("parameters", {}).items():
-            for target, field in parameter["targets"]:
-                index = next(i for i, inner in enumerate(entries) if inner.id == target)
-                merged = entries[index].parameters | {field: item.parameters.get(name, parameter["default"])}
-                entries[index] = replace(entries[index], parameters=merged)
         outer = shared.get("outer", {})
 
         def slot(path: str, item: recipe.Use = item, outer: Mapping[str, Any] = outer) -> str:
@@ -54,7 +48,6 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 raise Refused(message)
             return str(target)
 
-        inner = recipe.Recipe(shared["standard"], tuple(entries))
         steps += [
             replace(
                 step,
@@ -64,9 +57,37 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
                 live={name: slot(path) for name, path in step.live.items()},
             )
-            for step in expand(inner, library, (*trail, (item.recipe, item.version)))
+            for step in inside(shared, library, item, (*trail, (item.recipe, item.version)))
         ]
     return tuple(steps)
+
+
+def inside(
+    shared: Mapping[str, Any],
+    library: Library,
+    use: recipe.Use | None = None,
+    trail: tuple[tuple[str, int], ...] = (),
+) -> tuple[recipe.Step, ...]:
+    """The steps of a shared recipe as a use changes and sets them, before their slots and ids get the use's.
+
+    Refused when a parameter names a step the shared recipe lacks, or a step reads a slot that neither an earlier
+    step inside nor a declared outer slot gives.
+    """
+    entries = [recipe.entry(data) for data in shared["entries"]]
+    entries = _changed(entries, use) if use else entries
+    ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
+    for name, parameter in shared.get("parameters", {}).items():
+        for target, field in parameter["targets"]:
+            if target not in ids:
+                message = f"parameter {name!r} sets {field!r} of step {target!r}, which the shared recipe lacks"
+                raise Refused(message)
+            index = ids.index(target)
+            given = {field: chosen.get(name, parameter["default"])}
+            entries[index] = replace(entries[index], parameters=entries[index].parameters | given)
+    steps = expand(recipe.Recipe(shared["standard"], tuple(entries)), library, trail)
+    if bad := unreadable(steps, shared.get("outer", {})):
+        raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
+    return steps
 
 
 def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
@@ -92,6 +113,31 @@ def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]
     return entries
 
 
+def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) -> list[str]:
+    """Every read that cannot hold together: at a step that is not before the reader, or of a slot no step writes
+    before the point it reads. Slots in `present` count as written before the first step.
+    """
+    index = {step.id: number for number, step in enumerate(steps)}
+    first = dict.fromkeys(present, -1)
+    for number, step in enumerate(steps):
+        for slot in step.writes.values():
+            first.setdefault(slot, number)
+    found = []
+    for number, step in enumerate(steps):
+        reads = [(name, slot, number - 1) for name, slot in (step.previous | step.live).items()]
+        for name, (slot, at) in step.at.items():
+            if at is not None and index.get(at, number) >= number:
+                found.append(f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it")
+            else:
+                reads.append((name, slot, number - 1 if at is None else index[at]))
+        found += [
+            f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
+            for name, slot, cut in reads
+            if first.get(slot, number) > cut
+        ]
+    return found
+
+
 class Read(NamedTuple):
     """Where a read lands: the fingerprint of the value, and the step, horizon and output that give it."""
 
@@ -103,8 +149,10 @@ class Read(NamedTuple):
 
 @dataclass(frozen=True)
 class Mark:
+    """A step's fingerprint, what it reads, and why it is passed over (empty when it is not)."""
+
     fingerprint: str
-    pending: bool
+    pending: str
     reads: Mapping[str, Read]
 
 
@@ -122,6 +170,8 @@ class Evaluation:
         for index, step in enumerate(steps):
             for slot in step.writes.values():
                 self.writers.setdefault(slot, []).append(index)
+        if bad := unreadable(steps):
+            raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
         self.executed: dict[str, Any] = {}
         self._marks: dict[Any, Any] = {}
         self._entries: dict[Any, Any] = {}
@@ -178,24 +228,18 @@ class Evaluation:
     def _step(self, index: int, horizon: int) -> Generator[Any, Read | None, Mark]:
         step = self.steps[index]
         if step.freeze:
-            return Mark(step.freeze, pending=False, reads={})
+            return Mark(step.freeze, pending="", reads={})
         wanted = {name: (slot, index - 1, horizon) for name, slot in step.previous.items()}
         for name, (slot, at) in step.at.items():
-            if at is not None and at not in self.index:
-                message = f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe"
-                raise Refused(message)
             cut = index - 1 if at is None else self.index[at]
             wanted[name] = (slot, cut, cut)
         wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
         reads: dict[str, Read] = {}
-        blocked = False
+        empty = []
         for name, (slot, cut, seen) in wanted.items():
-            if self._writer(slot, cut) is None:
-                message = f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
-                raise Refused(message)
             read = yield ("slot", slot, cut, seen)
             if read is None:
-                blocked = True
+                empty.append(slot)
             else:
                 reads[name] = read
         found = self.algorithms[index]
@@ -208,7 +252,21 @@ class Evaluation:
             {name: read[0] for name, read in reads.items()},
         ]
         fingerprint = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
-        return Mark(fingerprint, blocked or (found is None and self.store.entry(fingerprint) is None), reads)
+        return Mark(fingerprint, self._pending(index, fingerprint, empty), reads)
+
+    def _pending(self, index: int, fingerprint: str, empty: list[str]) -> str:
+        """Why a step cannot run and the store has no result for it, or "" when it can give a value."""
+        if empty:
+            return f"it reads {empty}, left empty by an earlier pending step"
+        if self.store.entry(fingerprint) is not None:
+            return ""
+        step, supply = self.steps[index], "or hand back this step's result with submit"
+        if self.algorithms[index] is None:
+            return f"its algorithm {step.algorithm} version {step.version} has no code here; publish it {supply}"
+        if missing := self.library.missing(step.parameters):
+            named = ", ".join(f"asset {id} version {version}" for id, version in missing)
+            return f"the Library lacks {named}; add a folder that holds it to the Library {supply}"
+        return ""
 
     def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
         step = self.steps[index]
@@ -218,7 +276,7 @@ class Evaluation:
             return entry
         found = self.algorithms[index]
         if step.freeze or found is None or mark.pending:
-            reason = "its frozen value is not in the store" if step.freeze else "its algorithm has no code here"
+            reason = "its frozen value is not in the store" if step.freeze else mark.pending
             message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
             raise Refused(message)
         arguments = self.store.resolve(self.library.resolve(step.parameters))
@@ -271,14 +329,15 @@ class Evaluation:
         ids = [self.steps[index].id for index, mark in self._reached() if self.store.entry(mark.fingerprint) is None]
         return list(dict.fromkeys(ids))
 
-    def pending(self) -> list[str]:
-        """The steps passed over because their algorithm's code is not here and the store has no result for them."""
+    def pending(self) -> dict[str, str]:
+        """The steps passed over, each with why: code or an asset is missing and the store has no result for it."""
         for slot in self.writers:
             self._final(slot)
-        found = [
-            self.steps[index].id for (kind, index, *_), mark in self._marks.items() if kind == "step" and mark.pending
-        ]
-        return list(dict.fromkeys(found))
+        return {
+            self.steps[index].id: mark.pending
+            for (kind, index, *_), mark in self._marks.items()
+            if kind == "step" and mark.pending
+        }
 
     def fingerprint(self, id: str) -> str:
         """The fingerprint of a step with live reads seeing the whole recipe."""
@@ -289,9 +348,13 @@ class Evaluation:
         """What a step gives with live reads seeing the whole recipe, running whatever that needs."""
         return self._drive(self._entries, self._run, (self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
 
-    def value(self, slot: str) -> Value | None:
-        """The value in a slot after every step, running whatever that needs; None for a slot nothing has filled."""
-        read = self._final(slot)
+    def value(self, slot: str, cut: int | None = None) -> Value | None:
+        """The value in a slot after its steps up to `cut` (every step when None), live reads seeing the whole recipe.
+
+        None for a slot nothing has filled by that point.
+        """
+        last = len(self.steps) - 1
+        read: Read | None = self._drive(self._marks, self._visit, ("slot", slot, last if cut is None else cut, last))
         if read is None:
             return None
         entry: Entry = self._drive(self._entries, self._run, (read.step, read.horizon))

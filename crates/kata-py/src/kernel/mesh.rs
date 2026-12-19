@@ -12,8 +12,8 @@ use pyo3::types::PyDict;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::{array, column, from_python, owned, to_python};
-use super::{input, vectors};
+use super::super::{array, column, owned, to_python};
+use super::{from_python, input, vectors};
 
 const THRESHOLDS: &str = include_str!("../../../../assets/intersection.json");
 

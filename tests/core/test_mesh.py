@@ -8,6 +8,7 @@ import pytest
 from numpy.typing import ArrayLike
 
 import kata
+from kata import packing
 from kata.algorithms import mesh
 from kata.kernels import native
 
@@ -80,7 +81,7 @@ def test_weld_merges_equal_positions_keeps_corner_uvs_and_reports_point_diffs(tm
         edge={"point": np.array([[0, 1], [4, 5]], dtype=np.uint32)},
     )
     welded, report = mesh.weld(g)
-    assert welded.triangles().tolist() == [[0, 1, 2], [2, 1, 3]]
+    assert packing.triangles(welded).tolist() == [[0, 1, 2], [2, 1, 3]]
     assert welded.point["id"].tolist() == [10, 11, 12, 13]
     np.testing.assert_array_equal(welded.corner["uv"], uv)
     assert welded.edge["point"].tolist() == [[0, 1], [2, 1]]
@@ -126,7 +127,7 @@ def test_flip_caps_opens_split_triangles_and_rejects_concave_and_non_triangles(t
     np.testing.assert_array_equal(opened.point["position"], g.point["position"])
     np.testing.assert_array_equal(opened.face["id"], g.face["id"])
     unchanged = np.setdiff1d(np.arange(len(faces)), report["faces"])
-    np.testing.assert_array_equal(opened.triangles()[unchanged], g.triangles()[unchanged])
+    np.testing.assert_array_equal(packing.triangles(opened)[unchanged], packing.triangles(g)[unchanged])
 
     # Corner attributes on flipped faces follow their corner points; untouched faces stay as they were.
     per_point_uv = np.stack([g.point["position"][:, 0] * 10, g.point["position"][:, 1] * 10], axis=1).astype(np.float32)
@@ -149,7 +150,7 @@ def test_flip_caps_opens_split_triangles_and_rejects_concave_and_non_triangles(t
         False,
         3,
     )
-    np.testing.assert_array_equal(kept.triangles(), concave.triangles())
+    np.testing.assert_array_equal(packing.triangles(kept), packing.triangles(concave))
 
     # When `rest` is present, flip_caps judges on `rest` (convex here) rather than `position` (concave).
     convex_rest = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.3, 0], [0.5, -0.5, 0]], dtype=np.float32)
@@ -166,7 +167,7 @@ def test_flip_caps_opens_split_triangles_and_rejects_concave_and_non_triangles(t
     assert twice_report["caps"] == [90010]
     assert (twice_report["kept"], twice_report["finished"], twice_report["hinge_faults"]) == ([], True, 0)
     assert [f["cap"] for f in twice_report["flips"]] == [90010, 10010]
-    assert len(twice.triangles()) == len(tri)
+    assert len(packing.triangles(twice)) == len(tri)
 
     # Non-triangle geometry is refused.
     quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -190,7 +191,7 @@ def test_sheets_builds_aligned_attributes_and_charts_and_runs_as_step(tmp_path: 
             "b": {"rows": rows, "flip": True},
         }
     )
-    assert g.triangles().shape == (2, 3)
+    assert packing.triangles(g).shape == (2, 3)
     assert set(report["charts"]) == {"a", "b"}
     assert g.face["region/a"].tolist() == [True, False]
     assert g.face["region/b"].tolist() == [False, True]
@@ -245,7 +246,7 @@ def test_intersecting_faces_checks_self_and_pair_and_separates_touching() -> Non
     assert mesh.intersecting_faces(a, b, touch=0.01)["crossing"].tolist() == [[0, 0]]
 
     with pytest.raises(ValueError, match="together"):
-        native.intersecting_faces(a.point["position"], a.triangles(), b.point["position"])
+        native.intersecting_faces(a.point["position"], packing.triangles(a), b.point["position"])
     with pytest.raises(ValueError, match="a_faces reference vertex 9"):
         native.intersecting_faces(a.point["position"], [[0, 1, 9]])
 
@@ -266,7 +267,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     pair_o, pair_d = [[6, 0, 3], [1, 0, 3]], [[0, 0, -1]] * 2
     by_region = mesh.ray_hits(g, pair_o, pair_d, region="outer", all_hits=True)
     assert by_region["face"].tolist() == [4, 5]
-    ordered = native.ray_hits(g.point["position"], g.triangles(), pair_o, pair_d, subset=[5, 4], all_hits=True)
+    ordered = native.ray_hits(g.point["position"], packing.triangles(g), pair_o, pair_d, subset=[5, 4], all_hits=True)
     assert ordered["face"].tolist() == [5, 4]
     assert ordered["distance"].tolist() == [1, 1]
 

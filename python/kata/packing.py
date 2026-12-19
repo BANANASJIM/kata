@@ -1,0 +1,172 @@
+"""Geometry and Skeleton as the plain arrays numeric kernels take, and back.
+
+A kernel mesh has one row per point and distinct corner values: where the corners of a point differ (a UV seam, a
+hard normal) the point becomes several rows sharing its stable ID. Columns the kernel has a field for go there;
+`morph/<name>` goes to `morphs`; every other column goes to `attributes` with its element as level and its
+transfer rule as carry. The whole stays with the caller: native regions and landmarks are not filled.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata import standard
+from kata.value import Geometry, Skeleton
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from numpy.typing import NDArray
+
+FIELDS = {
+    ("point", "id"): "point_ids",
+    ("point", "position"): "positions",
+    ("point", "skin_joint"): "joints",
+    ("point", "skin_weight"): "weights",
+    ("corner", "normal"): "normals",
+    ("corner", "uv"): "uvs",
+    ("face", "id"): "face_ids",
+    ("face", "size"): "polygon_sizes",
+}
+JOINT_FIELDS = {
+    "parent": "parents",
+    "translation": "translations",
+    "rotation": "rotations",
+    "scale": "scales",
+    "inverse_bind": "inverse_binds",
+}
+MORPH = "morph/"
+EDGE_PAIR = np.dtype([("a", np.uint64), ("b", np.uint64)])
+
+
+def _fan(corners: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
+    """Each polygon of `sizes` consecutive corners as triangles fanned from its first corner."""
+    count = sizes.astype(np.int64) - 2
+    first = np.repeat(np.cumsum(sizes, dtype=np.int64) - sizes, count)
+    step = np.arange(len(first)) - np.repeat(np.cumsum(count) - count, count)
+    return np.stack([corners[first], corners[first + step + 1], corners[first + step + 2]], axis=1)
+
+
+def _unfan(triangles: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
+    """The corners `_fan` made the triangles from."""
+    count = sizes.astype(np.int64) - 2
+    keep = np.ones(triangles.shape, dtype=bool)
+    keep[:, :2] = False
+    keep[np.cumsum(count) - count, :2] = True
+    return triangles[keep]
+
+
+def triangles(geometry: Geometry) -> NDArray[Any]:
+    """Point rows of each triangle, polygons fanned from their first corner, in the order kernels number them."""
+    return _fan(geometry.corner["point"], geometry.face["size"])
+
+
+def _bytes(array: NDArray[Any]) -> NDArray[np.uint8]:
+    width = int(np.prod(array.shape[1:], dtype=int)) * array.dtype.itemsize
+    return np.ascontiguousarray(array).view(np.uint8).reshape(len(array), width)
+
+
+def _first(ids: NDArray[Any]) -> NDArray[Any]:
+    """Row index of the first occurrence of each unique stable ID, in first-seen order."""
+    return np.sort(np.unique(ids, return_index=True)[1])
+
+
+def _rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[Any]:
+    """The row in `ids` of each wanted ID."""
+    order = np.argsort(ids)
+    return order[np.searchsorted(ids, wanted, sorter=order)]
+
+
+def _edge_keys(edges: NDArray[Any]) -> NDArray[Any]:
+    return np.ascontiguousarray(edges, dtype=np.uint64).view(EDGE_PAIR).ravel()
+
+
+def from_geometry(geometry: Geometry) -> dict[str, Any]:
+    """The kernel mesh of a geometry: the fields `kata._kata.Part` takes, as arrays and plain data."""
+    used = geometry.corner["point"]
+    unused = np.setdiff1d(np.arange(len(geometry.point["id"])), used)
+    point = np.concatenate([used, unused])
+    corner = {
+        name: np.concatenate([array, np.zeros((len(unused), *array.shape[1:]), array.dtype)])
+        for name, array in geometry.corner.items()
+        if name != "point"
+    }
+    key = np.concatenate([_bytes(point.astype(">u4")), *map(_bytes, corner.values())], axis=1)
+    _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    rows: dict[str, Any] = {"point": point[first], "corner": first, "face": slice(None), "edge": slice(None)}
+    mesh: dict[str, Any] = {
+        "indices": _fan(inverse[: len(used)].astype(np.uint32), geometry.face["size"]),
+        "morphs": {},
+        "attributes": {},
+    }
+    for element in standard.ELEMENTS:
+        source = corner if element == "corner" else getattr(geometry, element)
+        for name, array in source.items():
+            values = array[rows[element]]
+            if (element, name) in FIELDS:
+                mesh[FIELDS[element, name]] = values
+            elif element == "point" and name.startswith(MORPH):
+                mesh["morphs"][name.removeprefix(MORPH)] = values
+            elif (element, name) != ("edge", "point"):
+                spec = {"values": values, "level": element}
+                carry = standard.attribute(standard.GEOMETRY[element], name).get("transfer")
+                spec |= {"carry": carry} if carry else {}
+                if element == "edge":
+                    spec["edges"] = np.sort(geometry.point["id"][geometry.edge["point"]], axis=1)
+                mesh["attributes"][name] = spec
+    return mesh
+
+
+def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
+    """The geometry of a kernel mesh, its rows merged back into points by stable ID, with `whole` as given."""
+    ids = mesh["point_ids"]
+    first = _first(ids)
+    sizes = mesh.get("polygon_sizes")
+    if sizes is None:
+        sizes = np.full(len(mesh["indices"]), 3, dtype=np.uint32)
+    corner = _unfan(mesh["indices"], sizes)
+    rows: dict[str, Any] = {"point": first, "corner": corner, "face": slice(None), "edge": slice(None)}
+    columns: dict[str, dict[str, Any]] = {element: {} for element in standard.ELEMENTS}
+    columns["corner"]["point"] = _rows(ids[first], ids[corner])
+    columns["face"]["size"] = sizes
+    for (element, name), field in FIELDS.items():
+        if field != "polygon_sizes" and mesh.get(field) is not None:
+            columns[element][name] = mesh[field][rows[element]]
+    for name, delta in mesh.get("morphs", {}).items():
+        columns["point"][MORPH + name] = delta[first]
+    edges: dict[str, Mapping[str, Any]] = {}
+    for name, spec in mesh.get("attributes", {}).items():
+        level = spec["level"]
+        if level == "part":
+            continue
+        if level == "edge":
+            edges[name] = spec
+            continue
+        values = spec["values"][rows[level]]
+        columns[level][name] = values[:, 0] if values.shape[1:] == (1,) else values
+    if edges:
+        all_edges = np.concatenate([spec["edges"] for spec in edges.values()])
+        unique_edges = all_edges[_first(_edge_keys(all_edges))]
+        columns["edge"]["point"] = _rows(ids[first], unique_edges)
+        keys = _edge_keys(unique_edges)
+        for name, spec in edges.items():
+            values = spec["values"]
+            values = values[:, 0] if values.shape[1:] == (1,) else values
+            out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
+            out[_rows(keys, _edge_keys(spec["edges"]))] = values
+            columns["edge"][name] = out
+    return Geometry(**columns, whole=whole or {})
+
+
+def from_skeleton(skeleton: Skeleton) -> dict[str, Any]:
+    """The kernel skeleton: the fields `kata._kata.Skeleton` takes. It does not carry `inherit_scale` or `follow`."""
+    return {"names": list(skeleton.names)} | {field: skeleton.joint[name] for name, field in JOINT_FIELDS.items()}
+
+
+def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
+    """The skeleton of a kernel skeleton: every joint inherits scale and follows no other joint."""
+    count = len(rig["names"])
+    joint = {name: rig[field] for name, field in JOINT_FIELDS.items()}
+    return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})

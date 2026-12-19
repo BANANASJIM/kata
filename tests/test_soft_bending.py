@@ -3,7 +3,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata import Geometry
+from kata import Geometry, packing
 from kata import legacy as kata
 from kata.algorithms import mesh
 
@@ -81,7 +81,7 @@ def test_bending_refuses_caps_until_flip_caps_opens_them() -> None:
         press(film(part), bending_nm=1e-4)
     geometry = Geometry.polygons(part.positions, part.indices, 3, point_ids=part.point_ids, face_ids=part.face_ids)
     flipped, report = mesh.flip_caps(geometry)
-    opened = part.replace(indices=flipped.triangles())
+    opened = part.replace(indices=packing.triangles(flipped))
     assert report["caps"] == [SPLIT_ID]
     assert report["kept"] == []
     assert report["finished"]

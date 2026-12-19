@@ -4,21 +4,53 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from kata import _kata
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    import numpy as np
     from numpy.typing import ArrayLike, NDArray
 
 type Mesh = Mapping[str, Any]
 CHANNELS = ("color", "depth", "normal", "position")
+MESH = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs", "joints", "weights")
+SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_binds")
+
+
+def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    values = np.asarray(spec["values"])
+    return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
 
 
 def _part(mesh: Mesh) -> Any:
-    """The native mesh of positions, triangles, and the optional polygon sizes and stable IDs."""
-    return _kata.Part(**mesh)
+    """The native mesh of a dict of its fields; morphs are displacement arrays by name."""
+    morphs = {name: _kata.Morph(delta) for name, delta in mesh.get("morphs", {}).items()}
+    attributes = {name: _attribute(spec) for name, spec in mesh.get("attributes", {}).items()}
+    return _kata.Part(**{**mesh, "morphs": morphs, "attributes": attributes})
+
+
+def _mesh(part: Any) -> dict[str, Any]:
+    """The fields of a native mesh as a dict that `_part` takes back."""
+    specs = part.attribute_specs
+    return {name: getattr(part, name) for name in MESH} | {
+        "morphs": {name: morph.positions for name, morph in part.morphs.items()},
+        "attributes": {
+            name: {"values": values} | {key: specs[name][key] for key in ("level", "carry", "edges")}
+            for name, values in part.attributes.items()
+        },
+    }
+
+
+def _skeleton(rig: Mapping[str, Any]) -> Any:
+    """The native skeleton of a dict of its fields."""
+    return _kata.Skeleton(**rig)
+
+
+def _rig(skeleton: Any) -> dict[str, Any]:
+    """The fields of a native skeleton as a dict that `_skeleton` takes back."""
+    return {name: getattr(skeleton, name) for name in SKELETON}
 
 
 def vertex_normals(positions: ArrayLike, triangles: ArrayLike) -> NDArray[np.float32]:
@@ -78,12 +110,12 @@ def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, 
 
 def connect_follow(
     driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any]
-) -> tuple[NDArray[Any], dict[str, Any]]:
-    """Where the points of `driven` go, now that the supports are where they are."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`driven` where the supports now carry it, with the morphs it inherits from them."""
     part, report = _kata.kernel_connect_follow(
         _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding
     )
-    return part.positions, report
+    return _mesh(part), report
 
 
 def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:
@@ -91,14 +123,20 @@ def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:
     return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()})
 
 
-def render(meshes: Mapping[str, Mesh], camera: Any = None, size: tuple[int, int] | None = None) -> dict[str, Any]:
-    """Draw meshes from a camera.
-
-    Gives the channels `color`, `depth`, `normal`, `position` and `id` (row of `names`, triangle) as arrays, the
-    camera as plain data, and the color picture as PNG bytes.
-    """
-    names = list(meshes)
-    parts = {f"p{index:04}": _part(meshes[name]) for index, name in enumerate(names)}
-    drawn = _kata.kernel_render(parts, camera, size=size, channels=[*CHANNELS, "id"])
-    channels = {name: getattr(drawn, name) for name in (*CHANNELS, "id")}
-    return {"names": names, "camera": drawn.camera.to_dict(), "png": drawn.png("color"), **channels}
+def render(
+    scene: Mapping[str, Any],
+    camera: Any = None,
+    *,
+    look: Mapping[str, Any] | None = None,
+    size: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Draw a plain scene (`meshes`, optional `materials` and `images`) straight through `kata-view`."""
+    meshes = {name: dict(mesh) for name, mesh in scene["meshes"].items()}
+    return _kata.kernel_render(
+        meshes,
+        camera,
+        look=look,
+        materials=scene.get("materials") or None,
+        images=scene.get("images") or None,
+        size=size,
+    )

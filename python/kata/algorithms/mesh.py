@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from kata import packing
 from kata.algorithm import register
 from kata.kernels import native
 from kata.value import Geometry
@@ -79,7 +80,7 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     if "point" in geometry.edge:
         changes["edge"] = {"point": remap[geometry.edge["point"]]}
     out = geometry.replace(**changes)
-    tri = out.triangles()
+    tri = packing.triangles(out)
     degenerate = int(((tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])).sum())
     report = {
         "vertices": [len(first), int(kept.sum())],
@@ -109,7 +110,7 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
         message = "flip_caps needs a triangle geometry"
         raise ValueError(message)
     judged = geometry.point.get("rest", geometry.point["position"])
-    triangles, raw = native.flip_caps(judged, geometry.triangles())
+    triangles, raw = native.flip_caps(judged, packing.triangles(geometry))
     ids = geometry.point["id"]
     report = {
         "caps": [int(ids[row]) for row in raw["caps"]],
@@ -169,12 +170,12 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
 
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
     """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams."""
-    return native.vertex_normals(geometry.point["position"], geometry.triangles())
+    return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
 
 
 def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint32]]:
     """Closed loops of single-face edges after merging equal positions, so UV seams are not boundaries."""
-    return native.boundary_loops(geometry.point["position"], geometry.triangles())
+    return native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
 
 
 def intersecting_faces(
@@ -182,12 +183,13 @@ def intersecting_faces(
 ) -> dict[str, NDArray[np.uint32]]:
     """Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`.
 
-    Returned indices refer to rows of `a.triangles()` (and `b.triangles()` when given), not polygon `face` rows.
+    Returned indices refer to rows of `packing.triangles(a)` (and `packing.triangles(b)` when given), not polygon
+    `face` rows.
     """
     if b is None:
-        return native.intersecting_faces(a.point["position"], a.triangles(), touch=touch)
+        return native.intersecting_faces(a.point["position"], packing.triangles(a), touch=touch)
     return native.intersecting_faces(
-        a.point["position"], a.triangles(), b.point["position"], b.triangles(), touch=touch
+        a.point["position"], packing.triangles(a), b.point["position"], packing.triangles(b), touch=touch
     )
 
 
@@ -199,9 +201,9 @@ def ray_hits(
     region: str | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Intersections of rays `(origins, directions)` with `geometry.triangles()` (or one `face["region/<name>"]`).
+    """Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`).
 
-    Returned `face` indices refer to rows of `geometry.triangles()`, not polygon `face` rows.
+    Returned `face` indices refer to rows of `packing.triangles(geometry)`, not polygon `face` rows.
     """
     subset = None
     if region is not None:
@@ -213,7 +215,7 @@ def ray_hits(
         subset = np.flatnonzero(np.repeat(geometry.face[key], geometry.face["size"] - 2)).astype(np.uint32)
     return native.ray_hits(
         geometry.point["position"],
-        geometry.triangles(),
+        packing.triangles(geometry),
         origins,
         directions,
         subset=subset,
