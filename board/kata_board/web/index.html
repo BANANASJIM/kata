@@ -1,34 +1,34 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kata 看板</title>
+<title>Kata Board</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">{ "imports": { "three": "./node_modules/three/build/three.module.js", "three/addons/": "./node_modules/three/examples/jsm/" } }</script>
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<nav id="tasks" aria-label="任务"></nav>
+<nav id="tasks" aria-label="Tasks"></nav>
 <main>
-  <canvas id="view" aria-label="模型的 3D 预览"></canvas>
+  <canvas id="view" aria-label="3D preview of the model"></canvas>
   <p id="status" role="status"></p>
   <div id="tools" hidden>
     <!-- biome-ignore lint/a11y/useSemanticElements: a fieldset brings its own border, padding and minimum width -->
-    <div id="layers" role="group" aria-label="图层"></div>
-    <label id="through"><input type="checkbox">透视<input type="range" min="0.05" max="0.6" step="0.01" value="0.45" aria-label="透视程度" disabled></label>
-    <label id="cut"><input type="checkbox">剖开<input type="range" min="0" max="1" step="0.005" value="0.5" aria-label="剖切位置" disabled></label>
-    <button id="before" type="button">按住看上一步</button>
-    <button id="frame" type="button">重新取景</button>
+    <div id="layers" role="group" aria-label="Layers"></div>
+    <label id="through"><input type="checkbox">X-ray<input type="range" min="0.05" max="0.6" step="0.01" value="0.45" aria-label="X-ray opacity" disabled></label>
+    <label id="cut"><input type="checkbox">Cut<input type="range" min="0" max="1" step="0.005" value="0.5" aria-label="Cut position" disabled></label>
+    <button id="before" type="button">Hold for previous step</button>
+    <button id="frame" type="button">Reframe</button>
   </div>
 </main>
-<aside id="now" aria-label="这一步"></aside>
+<aside id="now" aria-label="Current step"></aside>
 <footer>
-  <button id="play" type="button">播放</button>
+  <button id="play" type="button">Play</button>
   <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: the timeline scrolls sideways, so keyboard users need to focus it -->
-  <ol id="steps" tabindex="0" aria-label="时间线"></ol>
-  <button id="live" type="button">最新</button>
+  <ol id="steps" tabindex="0" aria-label="Timeline"></ol>
+  <button id="live" type="button">Live</button>
 </footer>
 <dialog id="picture"><img alt=""></dialog>
 </body>

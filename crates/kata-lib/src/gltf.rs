@@ -19,7 +19,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, registry,
+    Skeleton, SkinRows, Step, StoredAttribute, TextureRef, ValueType, Values, Wrap, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1096,7 +1096,7 @@ struct LibraryJson {
     index: BTreeMap<(String, Option<Sampler>), usize>,
 }
 
-fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
+fn library_json(tree: &PartTree, extra_textures: &[&TextureRef], out: &mut Out) -> Result<LibraryJson, Error> {
     let images: BTreeMap<&str, usize> = tree
         .images
         .keys()
@@ -1107,6 +1107,7 @@ fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
         .materials
         .values()
         .flat_map(Material::textures)
+        .chain(extra_textures.iter().copied())
         .map(|texture| (texture.image.as_str(), texture.sampler))
         .collect();
     let textures: TextureIndex = used
@@ -1127,7 +1128,11 @@ fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
     }
     let mut texture_json = Vec::new();
     for (image, sampler) in textures.keys() {
-        let mut texture = json!({"source": images[image]});
+        let source = images.get(image).ok_or_else(|| {
+            let known: Vec<_> = images.keys().collect();
+            Error::Unsupported(format!("texture uses image {image:?}; images: {known:?}"))
+        })?;
+        let mut texture = json!({"source": source});
         if let Some(sampler) = sampler {
             texture["sampler"] = json!(samplers.iter().position(|known| known == sampler));
         }
@@ -1145,17 +1150,27 @@ fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
     })
 }
 
-fn used_extensions(tree: &PartTree) -> BTreeSet<String> {
+fn used_extensions(tree: &PartTree, extra_textures: &[&TextureRef]) -> BTreeSet<String> {
     tree.materials
         .values()
         .flat_map(|material| {
             let own = material.toon.is_some().then(|| TOON.to_owned());
             own.into_iter().chain(extension_names(material))
         })
+        .chain(
+            extra_textures
+                .iter()
+                .filter_map(|texture| texture.extensions.as_ref()?.as_object())
+                .flat_map(|extensions| extensions.keys().cloned()),
+        )
         .collect()
 }
 
 pub fn build(tree: &PartTree) -> Result<Built, Error> {
+    build_with_textures(tree, &[])
+}
+
+pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> Result<Built, Error> {
     let mut out = Out::default();
     let mut nodes = Vec::new();
     let mut scene = Vec::new();
@@ -1215,7 +1230,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         nodes.push(node);
     }
     meshes.extend(kept);
-    let library = library_json(tree, &mut out)?;
+    let library = library_json(tree, extra_textures, &mut out)?;
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
         "scene": 0,
@@ -1242,7 +1257,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     if !out.bin.is_empty() {
         root["buffers"] = json!([{"byteLength": out.bin.len()}]);
     }
-    let used = used_extensions(tree);
+    let used = used_extensions(tree, extra_textures);
     if !used.is_empty() {
         root["extensionsUsed"] = json!(used);
     }

@@ -8,7 +8,7 @@ description = "Agent-native toolkit for 3D anime-style humanoid characters"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-dependencies = ["numpy>=2"]
+dependencies = ["numpy>=2", "MaterialX>=1.39.5"]
 dynamic = ["version"]
 
 [tool.maturin]
@@ -26,8 +26,13 @@ extend-exclude = ["third_party"]
 select = ["ALL"]
 ignore = ["D", "CPY", "ERA", "TD", "FIX", "COM812", "ISC001"]
 
+[tool.ruff.lint.flake8-builtins]
+ignorelist = ["id", "license", "open"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004"]
+"tests/io/__init__.py" = ["A005"]
+"python/kata/**" = ["ANN401"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -35,9 +40,18 @@ strict = true
 files = ["python", "tests", "board/kata_board"]
 mypy_path = "python:board"
 
+[[tool.mypy.overrides]]
+module = ["MaterialX", "MaterialX.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["board"]
-addopts = "-m 'not local_resource'"
+addopts = "--strict-markers -m 'not local_resource'"
 timeout = 300
-markers = ["local_resource: needs a local file named by an environment variable; excluded from the default run"]
+markers = [
+    "gpu: needs a GPU or Vulkan software renderer",
+    "solver: runs the Stark C++ solver subprocess",
+    "external: needs an external tool such as vrm-validator or ffmpeg",
+    "local_resource: needs a local file named by an environment variable; excluded from the default run",
+]

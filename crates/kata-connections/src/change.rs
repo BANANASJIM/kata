@@ -552,3 +552,23 @@ fn same_points(a: &[u64], b: &[u64]) -> bool {
     let set: HashSet<_> = a.iter().collect();
     a.len() == b.len() && b.iter().all(|id| set.contains(id))
 }
+
+impl Connections {
+    pub(super) fn capture<'a>(
+        mesh: &Mesh,
+        rows: &Rows,
+        targets: Vec<Value>,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    ) -> Result<Self, String> {
+        let mut links = Self::default();
+        for value in targets {
+            let target = Target::deserialize(value).map_err(|e| e.to_string())?;
+            if links.groups.iter().any(|g| g.id == target.id) {
+                return Err(format!("duplicate connection {}", target.id));
+            }
+            let support = resolve(&target.support)?;
+            links.bind(target, mesh, mesh, rows, (support, None))?;
+        }
+        Ok(links)
+    }
+}

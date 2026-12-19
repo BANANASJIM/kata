@@ -3,7 +3,7 @@ use crate::{COMMIT, Config, Error, Kind, Reply, Request};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 struct Writer(Vec<u8>);
 
@@ -83,8 +83,44 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
             w.u32(*i);
             w.points(&[*f]);
         }
+        w.len(b.tri_rest.len());
+        for t in &b.tri_rest {
+            for v in t.dm_inv {
+                w.f64(v);
+            }
+            w.f64(t.area);
+        }
+        w.len(b.segments.len());
+        for s in &b.segments {
+            w.u32(s.a);
+            w.u32(s.b);
+            w.f64(s.rest_m);
+            w.f64(s.stiffness_n_m);
+            w.u8(s.tension_only.into());
+        }
+        w.len(b.hinges.len());
+        for h in &b.hinges {
+            for i in h.verts {
+                w.u32(i);
+            }
+            w.f64(h.rest_angle);
+            w.f64(h.edge_over_height);
+            w.f64(h.stiffness);
+        }
     }
     w.indices(&request.pairs);
+    w.len(request.seams.len());
+    for s in &request.seams {
+        w.u32(s.body_a);
+        w.u32(s.body_b);
+        w.indices(&s.pairs);
+        w.f64(s.stiffness);
+        w.f64(s.tolerance);
+    }
+    w.len(request.pair_friction.len());
+    for &mu in &request.pair_friction {
+        w.f64(mu);
+    }
     w.0
 }
 
@@ -197,6 +233,9 @@ mod tests {
     fn a_non_finite_reply_is_a_failure() {
         let body = Body {
             kind: Kind::Membrane,
+            tri_rest: vec![],
+            segments: vec![],
+            hinges: vec![],
             rest: vec![[0.; 3]],
             start: vec![[0.; 3]],
             target: vec![[0.; 3]],
@@ -217,6 +256,8 @@ mod tests {
             iterations: 1,
             bodies: vec![body],
             pairs: vec![],
+            pair_friction: vec![],
+            seams: vec![],
         };
         assert!(decode(&reply(true, 1.), &request).is_ok());
         assert!(matches!(decode(&reply(false, 1.), &request), Err(Error::Failed(_))));

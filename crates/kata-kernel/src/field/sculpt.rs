@@ -1,11 +1,11 @@
-//! Freeze a field's support at material vertices. Reapply the brush to the current surface.
-use glam::Vec3;
-use kata_model::{Anchor, Mesh, PartTree, SemanticPath, area_sums_f64};
+//! Soft selection weights and sculpt brush displacements on a single mesh.
+use glam::{Mat3, Vec3};
+use kata_model::{Anchor, Mesh, area_sums_f64, mean};
 use serde::{Deserialize, Serialize};
 
-use super::{FieldError, Term, Tools, geodesic, mean, mirror, referenced, smootherstep};
+use super::{Axes, FieldError, Term, Tools, geodesic, mirror, referenced, smootherstep};
 use crate::curves::Graph;
-use crate::spec::{self, Extent, Frame, Point, TermSpec, point, round};
+use crate::spec::{self, point, round};
 
 const fn falloff() -> [f32; 2] {
     [0., 1.]
@@ -15,18 +15,17 @@ const fn surface() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
-    pub at: Option<Point>,
+    pub at: Option<[f32; 3]>,
     pub anchor: Option<Anchor>,
-    pub region: Option<String>,
     pub faces: Option<Vec<u32>>,
-    pub extent: Option<Extent>,
+    pub extent: Option<f32>,
     #[serde(default = "round")]
     pub shape: [f32; 3],
     #[serde(default)]
-    pub frame: Frame,
+    pub axes: Option<[[f32; 3]; 3]>,
     #[serde(default = "falloff")]
     pub falloff: [f32; 2],
     #[serde(default = "surface")]
@@ -35,43 +34,17 @@ pub struct Selection {
     pub mirror: bool,
 }
 
-/// (vertex, weight, mirrored share of the motion).
-pub type Mask = Vec<(usize, f32, f32)>;
-
 impl Selection {
-    pub fn select(&self, tree: &PartTree, path: &SemanticPath, tools: Tools) -> Result<Mask, FieldError> {
-        let mesh = tree
-            .parts
-            .get(path)
-            .ok_or_else(|| FieldError(format!("no part {path}")))?;
+    /// Per-vertex `(weights, mirror_share)` in `[0, 1]`. Unused vertices receive zero.
+    pub fn select(&self, mesh: &Mesh, tools: Tools) -> Result<(Vec<f32>, Vec<f32>), FieldError> {
         let twins = &(tools.remap)(&mesh.positions);
         let used = referenced(mesh);
-        let (weights, reflected) = match (&self.at, self.anchor, &self.region, &self.faces) {
-            (None, None, region, faces) if region.is_none() || faces.is_none() => {
-                let faces = if let Some(name) = region {
-                    Some(
-                        mesh.regions
-                            .get(name)
-                            .ok_or_else(|| {
-                                FieldError(format!(
-                                    "no region {name} on {path}; regions: {:?}",
-                                    mesh.regions.keys()
-                                ))
-                            })?
-                            .as_ref(),
-                    )
-                } else {
-                    faces.as_deref()
-                };
-                (self.patch(mesh, faces, twins)?, None)
-            }
-            (at, anchor, None, None) if at.is_some() != anchor.is_some() => {
-                let (term, seed) = self.term(tree, path)?;
-                let seeds = seed.as_ref().map(std::slice::from_ref).or_else(|| {
-                    let (part, region) = term.seeds.as_ref()?;
-                    (part == path).then(|| mesh.regions[region].as_ref())
-                });
-                let weights = |term: &Term, faces: Option<&[u32]>| {
+        let (weights, reflected) = match (self.at, self.anchor, self.faces.as_deref()) {
+            (None, None, faces) => (self.patch(mesh, faces, twins)?, None),
+            (at, anchor, None) if at.is_some() != anchor.is_some() => {
+                let (term, seed) = self.term(mesh)?;
+                let seeds = seed.as_ref().map(std::slice::from_ref);
+                let evaluate = |term: &Term, faces: Option<&[u32]>| {
                     let detours = self
                         .geodesic
                         .then(|| geodesic::detours(mesh, twins, term.origin, faces));
@@ -95,74 +68,73 @@ impl Selection {
                     } else {
                         None
                     };
-                    Some(weights(&other, face.as_ref().map(std::slice::from_ref)))
+                    Some(evaluate(&other, face.as_ref().map(std::slice::from_ref)))
                 } else {
                     None
                 };
-                (weights(&term, seeds), reflected)
+                (evaluate(&term, seeds), reflected)
             }
-            _ => return Err(FieldError("select by one of at, anchor, region or faces".into())),
+            _ => return Err(FieldError("select by one of at, anchor or faces".into())),
         };
-        Ok(weights
-            .into_iter()
-            .enumerate()
-            .filter_map(|(v, w)| {
-                let other = reflected.as_ref().map_or(0., |r| r[v]);
-                (used[v] && w + other > 0.).then(|| (v, w.max(other), other / (w + other)))
-            })
-            .collect())
+        let mut out_weights = vec![0.0_f32; mesh.positions.len()];
+        let mut out_share = vec![0.0_f32; mesh.positions.len()];
+        for (v, w) in weights.into_iter().enumerate() {
+            let other = reflected.as_ref().map_or(0.0, |r| r[v]);
+            if used[v] && w + other > 0.0 {
+                out_weights[v] = w.max(other);
+                out_share[v] = other / (w + other);
+            }
+        }
+        Ok((out_weights, out_share))
     }
 
-    fn term(&self, tree: &PartTree, path: &SemanticPath) -> Result<(Term, Option<u32>), FieldError> {
-        let mesh = &tree.parts[path];
-        let (center, seed) = if let Some(anchor) = self.anchor {
+    fn term(&self, mesh: &Mesh) -> Result<(Term, Option<u32>), FieldError> {
+        let (origin, seed) = if let Some(anchor) = self.anchor {
             let w = Vec3::from(anchor.barycentric);
             if anchor.face as usize >= mesh.indices.len()
                 || !w.is_finite()
-                || (w.element_sum() - 1.).abs() > spec::MIX_SUM
+                || (w.element_sum() - 1.0).abs() > spec::MIX_SUM
             {
-                return Err(FieldError(format!(
-                    "give a face on {path} and barycentric weights summing to one"
-                )));
+                return Err(FieldError(
+                    "give a valid face index and barycentric weights summing to one".into(),
+                ));
             }
-            (
-                Point::Point(point(mesh, &mesh.positions, anchor).to_array()),
-                Some(anchor.face),
-            )
+            (point(mesh, &mesh.positions, anchor), Some(anchor.face))
         } else {
-            let at = self.at.as_ref().expect("point or anchor");
-            let seed = match at {
-                Point::Landmark(part, name) if part == path => mesh.landmarks.get(name).map(|a| a.face),
-                _ => None,
-            };
-            (at.clone(), seed)
+            let at = Vec3::from(self.at.expect("at or anchor"));
+            if !at.is_finite() {
+                return Err(FieldError("selection center must be finite".into()));
+            }
+            (at, None)
         };
-        let spec = TermSpec {
-            at: center,
-            extent: self
-                .extent
-                .clone()
-                .ok_or_else(|| FieldError("give extent around at or anchor".into()))?,
-            shape: self.shape,
-            frame: self.frame.clone(),
+        let extent = self
+            .extent
+            .ok_or_else(|| FieldError("give extent around at or anchor".into()))?;
+        if !extent.is_finite() || extent <= 0.0 {
+            return Err(FieldError("extent must be finite and positive".into()));
+        }
+        let axes = self.axes.map_or(Axes::WORLD, |rows| Axes(rows.map(Vec3::from)));
+        let term = Term {
+            group: 0,
+            axes,
+            space: axes,
+            origin,
+            reach: Vec3::from(self.shape) * extent,
             falloff: self.falloff,
-            space: None,
-            pivot: [0.; 3],
-            shift: [0.; 3],
-            scale: [0.; 3],
-            turn: None,
+            pivot: origin,
+            shift: Vec3::ZERO,
+            scale: Vec3::ONE,
+            turn: Mat3::IDENTITY,
             parts: None,
-            geodesic: vec![],
+            geodesic: Vec::new(),
             seeds: None,
-            mirror: self.mirror,
-            group: None,
         };
-        let term = spec::term(tree, &tree.mapping.bones, &spec, 0)?;
+        term.validate()?;
         Ok((term, seed))
     }
 
     fn patch(&self, mesh: &Mesh, faces: Option<&[u32]>, twins: &[u32]) -> Result<Vec<f32>, FieldError> {
-        if self.mirror || self.frame != Frame::World || Vec3::from(self.shape) != Vec3::ONE {
+        if self.mirror || self.axes.is_some() || Vec3::from(self.shape) != Vec3::ONE {
             return Err(FieldError("give at or anchor for a mirrored or oriented field".into()));
         }
         if faces.is_some_and(|fs| fs.iter().any(|&f| f as usize >= mesh.indices.len())) {
@@ -172,24 +144,22 @@ impl Selection {
             || mesh.indices.as_flattened().iter().copied().collect(),
             |fs| mesh.face_vertices(fs),
         );
-        let mut weights = vec![0.; twins.len()];
-        if let Some(extent) = self.extent.as_ref() {
+        let mut weights = vec![0.0_f32; twins.len()];
+        if let Some(radius) = self.extent {
             let [low, high] = self.falloff;
-            let Extent::Meters(radius) = *extent else {
-                return Err(FieldError("give a patch extent in meters".into()));
-            };
-            if !(radius > 0. && radius.is_finite() && low >= 0. && high > low && high.is_finite() && self.geodesic) {
+            if !(radius > 0.0 && radius.is_finite() && low >= 0.0 && high > low && high.is_finite() && self.geodesic) {
                 return Err(FieldError(
                     "feather a patch with positive extent, geodesic and ordered falloff".into(),
                 ));
             }
-            let distances = geodesic::distances(mesh, twins, seeds.into_iter().map(|v| (v as usize, 0.)));
+            let distances = geodesic::distances(mesh, twins, seeds.into_iter().map(|v| (v as usize, 0.0)));
             for &v in twins {
-                weights[v as usize] = (1. - smootherstep(self.falloff, distances[v as usize] / radius)).clamp(0., 1.);
+                weights[v as usize] =
+                    (1.0 - smootherstep(self.falloff, distances[v as usize] / radius)).clamp(0.0, 1.0);
             }
         } else {
             for v in seeds {
-                weights[twins[v as usize] as usize] = 1.;
+                weights[twins[v as usize] as usize] = 1.0;
             }
         }
         Ok(twins.iter().map(|&v| weights[v as usize]).collect())
@@ -209,27 +179,6 @@ pub enum Brush {
         normal: Option<[f32; 3]>,
         through: Option<[f32; 3]>,
     },
-    Pin,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Layer {
-    pub name: String,
-    pub brush: Brush,
-    pub selection: Selection,
-    pub scale: f32,
-    pub enabled: bool,
-    pub mask: Mask,
-}
-
-impl Layer {
-    pub fn protect(&self, free: &mut [f32]) {
-        if self.enabled && matches!(self.brush, Brush::Pin) {
-            for &(v, w, _) in &self.mask {
-                free[v] *= 1. - (w * self.scale).clamp(0., 1.);
-            }
-        }
-    }
 }
 
 fn normals(points: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Vec<Vec3> {
@@ -240,84 +189,109 @@ fn normals(points: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Vec<Vec3> 
         .collect()
 }
 
-/// Compute in stack order. Only the combined displacement needs morph and normal transport.
-pub fn offsets(mesh: &Mesh, twins: &[u32], layers: &[Layer]) -> Result<Vec<[f32; 3]>, FieldError> {
-    let mut points = mesh.positions.to_vec();
-    let mut free = vec![1.; points.len()];
-    let faces: Vec<_> = mesh.indices.iter().map(|f| f.map(|v| twins[v as usize])).collect();
-    for layer in layers
+fn active_mask(weights: &[f32], mirror_share: &[f32], n: usize) -> Result<Vec<(usize, f32, f32)>, FieldError> {
+    if weights.len() != n || mirror_share.len() != n {
+        return Err(FieldError(format!(
+            "weights ({}) and mirror_share ({}) must match vertex count ({n})",
+            weights.len(),
+            mirror_share.len()
+        )));
+    }
+    weights
         .iter()
-        .filter(|l| l.enabled && l.scale != 0. && !l.mask.is_empty())
-    {
-        let mask = &layer.mask;
-        let weight = |v: usize, w: f32| w * free[v];
-        let mut shift = vec![Vec3::ZERO; points.len()];
-        match layer.brush {
-            Brush::Pin => {
-                layer.protect(&mut free);
-                continue;
+        .zip(mirror_share)
+        .enumerate()
+        .filter_map(|(v, (&w, &share))| {
+            if !w.is_finite() || w < 0.0 || !share.is_finite() || share < 0.0 {
+                Some(Err(FieldError(
+                    "weights and mirror_share must be finite and non-negative".into(),
+                )))
+            } else if w > 0.0 {
+                Some(Ok((v, w, share)))
+            } else {
+                None
             }
-            Brush::Grab(delta) => {
-                let delta = Vec3::from(delta);
-                for &(v, w, share) in mask {
-                    shift[v] = delta.lerp(mirror(delta), share) * weight(v, w);
-                }
+        })
+        .collect()
+}
+
+/// Per-vertex displacement for one sculpt brush over weighted vertices.
+pub fn brush_offsets(
+    mesh: &Mesh,
+    twins: &[u32],
+    weights: &[f32],
+    mirror_share: &[f32],
+    brush: &Brush,
+    scale: f32,
+) -> Result<Vec<[f32; 3]>, FieldError> {
+    let n = mesh.positions.len();
+    if !scale.is_finite() {
+        return Err(FieldError("give a finite sculpt scale".into()));
+    }
+    let mask = active_mask(weights, mirror_share, n)?;
+    if scale == 0.0 || mask.is_empty() {
+        return Ok(vec![[0.0; 3]; n]);
+    }
+    let points = &mesh.positions;
+    let faces: Vec<_> = mesh.indices.iter().map(|f| f.map(|v| twins[v as usize])).collect();
+    let mut shift = vec![Vec3::ZERO; n];
+    match *brush {
+        Brush::Grab(delta) => {
+            let delta = Vec3::from(delta);
+            if !delta.is_finite() {
+                return Err(FieldError("grab delta must be finite".into()));
             }
-            Brush::Inflate(distance) => {
-                let directions = normals(&points, &faces, twins);
-                for &(v, w, _) in mask {
-                    shift[v] = directions[v] * (weight(v, w) * distance);
-                }
+            for &(v, w, share) in &mask {
+                shift[v] = delta.lerp(mirror(delta), share) * w;
             }
-            Brush::Flatten { normal, through } => {
-                let directions = normals(&points, &faces, twins);
-                let sum = mask.iter().map(|&(v, w, _)| weight(v, w)).sum::<f32>();
-                if sum == 0. {
-                    continue;
-                }
-                let average = |get: &dyn Fn(usize) -> Vec3| {
-                    mask.iter().map(|&(v, w, _)| get(v) * weight(v, w)).sum::<Vec3>() / sum
-                };
+        }
+        Brush::Inflate(distance) => {
+            if !distance.is_finite() {
+                return Err(FieldError("inflate distance must be finite".into()));
+            }
+            let directions = normals(points, &faces, twins);
+            for &(v, w, _) in &mask {
+                shift[v] = directions[v] * (w * distance);
+            }
+        }
+        Brush::Flatten { normal, through } => {
+            let directions = normals(points, &faces, twins);
+            let sum: f32 = mask.iter().map(|&(_, w, _)| w).sum();
+            if sum > 0.0 {
+                let average =
+                    |get: &dyn Fn(usize) -> Vec3| mask.iter().map(|&(v, w, _)| get(v) * w).sum::<Vec3>() / sum;
                 let center = through.map_or_else(|| average(&|v| points[v].into()), Vec3::from);
                 let axis = normal
                     .map_or_else(|| average(&|v| directions[v]), Vec3::from)
                     .try_normalize()
                     .ok_or_else(|| FieldError("give a nonzero flatten normal; the patch has no mean normal".into()))?;
-                for &(v, w, _) in mask {
-                    shift[v] = axis * ((center - Vec3::from(points[v])).dot(axis) * weight(v, w));
-                }
-            }
-            Brush::Smooth { iterations, strength } => {
-                let graph = Graph::from_faces(points.len(), &faces);
-                let mut smooth = points.clone();
-                for _ in 0..iterations {
-                    let directions = normals(&smooth, &faces, twins);
-                    for &(v, w, _) in mask {
-                        let neighbors = &graph.0[twins[v] as usize];
-                        if !neighbors.is_empty() {
-                            let delta = mean(neighbors.iter().map(|&j| Vec3::from(smooth[j]) - Vec3::from(smooth[v])));
-                            let n = directions[v];
-                            shift[v] += n * (delta.dot(n) * strength * weight(v, w));
-                        }
-                    }
-                    for &(v, _, _) in mask {
-                        smooth[v] = (Vec3::from(points[v]) + shift[v]).to_array();
-                        smooth[twins[v] as usize] = smooth[v];
-                    }
+                for &(v, w, _) in &mask {
+                    shift[v] = axis * ((center - Vec3::from(points[v])).dot(axis) * w);
                 }
             }
         }
-        for &(v, _, _) in mask {
-            points[v] = (Vec3::from(points[v]) + shift[v] * layer.scale).to_array();
-        }
-        // An unreferenced row can be the representative of a welded seam.
-        for &(v, _, _) in mask {
-            points[twins[v] as usize] = points[v];
+        Brush::Smooth { iterations, strength } => {
+            if !strength.is_finite() {
+                return Err(FieldError("smooth strength must be finite".into()));
+            }
+            let graph = Graph::from_faces(n, &faces);
+            let mut smooth = points.to_vec();
+            for _ in 0..iterations {
+                let directions = normals(&smooth, &faces, twins);
+                for &(v, w, _) in &mask {
+                    let neighbors = &graph.0[twins[v] as usize];
+                    if !neighbors.is_empty() {
+                        let delta = mean(neighbors.iter().map(|&j| Vec3::from(smooth[j]) - Vec3::from(smooth[v])));
+                        let n = directions[v];
+                        shift[v] += n * (delta.dot(n) * strength * w);
+                    }
+                }
+                for &(v, _, _) in &mask {
+                    smooth[v] = (Vec3::from(points[v]) + shift[v]).to_array();
+                    smooth[twins[v] as usize] = smooth[v];
+                }
+            }
         }
     }
-    Ok(points
-        .into_iter()
-        .zip(mesh.positions.iter())
-        .map(|(p, &base)| (Vec3::from(p) - Vec3::from(base)).to_array())
-        .collect())
+    Ok(shift.into_iter().map(|d| (d * scale).to_array()).collect())
 }

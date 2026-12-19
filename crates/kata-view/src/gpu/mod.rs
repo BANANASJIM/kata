@@ -8,9 +8,10 @@ mod shadows;
 mod textures;
 mod uniforms;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
-use kata_model::{Material, PartTree};
+use kata_model::Material;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use context::{Context, with_context};
@@ -32,6 +33,7 @@ use crate::{Camera, Error};
 
 pub use context::Adapter;
 pub use readback::Drawn;
+pub use textures::TextureData;
 
 const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -52,15 +54,22 @@ pub struct View<'a> {
     pub msaa: bool,
 }
 
-pub fn draw(tree: &PartTree, scene: &Scene, view: &View, options: &Options) -> Result<Drawn, Error> {
+pub fn draw(
+    materials: &BTreeMap<String, Material>,
+    images: &BTreeMap<String, TextureData>,
+    scene: &Scene,
+    view: &View,
+    options: &Options,
+) -> Result<Drawn, Error> {
     with_context(options.backend, |context| {
-        draw_with(context, tree, scene, view, options)
+        draw_with(context, materials, images, scene, view, options)
     })
 }
 
 fn draw_with(
     context: &Context,
-    tree: &PartTree,
+    materials: &BTreeMap<String, Material>,
+    images: &BTreeMap<String, TextureData>,
     scene: &Scene,
     view: &View,
     options: &Options,
@@ -72,11 +81,19 @@ fn draw_with(
     let materials: Vec<Option<&Material>> = scene
         .shown
         .iter()
-        .map(|part| part.mesh.material.as_ref().and_then(|name| tree.materials.get(name)))
+        .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
-    let commands = schedule(scene, camera, &materials, program);
-    let format = if program.manifest.raw { SURFACE } else { LINEAR };
+    let clay = program.manifest.name == "clay";
+    let surface = clay.then(|| vec![None; materials.len()]);
+    let appearance = surface.as_ref().unwrap_or(&materials);
+    let commands = schedule(scene, camera, appearance, program);
+    let blend = commands.iter().any(|d| matches!(d.mode, Mode::Layer { .. }));
+    let format = if program.manifest.raw && !blend {
+        SURFACE
+    } else {
+        LINEAR
+    };
     let samples = if view.msaa { 4 } else { 1 };
     let pipelines = pipelines(device, &layouts, program, &active, &commands, format, samples)?;
     let camera_group = camera_group(
@@ -86,10 +103,15 @@ fn draw_with(
         crown(scene, &materials, view.head),
         view.matrix,
     );
-    let views = load_images(context, tree, scene, &materials, program, options, &active)?;
+    let views = load_images(context, images, scene, &materials, program, options, &active)?;
     let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
-    let parts = smooth.zip(materials.iter().copied());
-    let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
+    let bind = |values: &[Option<&Material>]| {
+        let parts = smooth.clone().zip(values.iter().copied());
+        material_groups(context, &layouts, &views, parts, view, options, &active)
+    };
+    let clay_groups = surface.as_deref().map(bind);
+    let groups = bind(&materials);
+    let appearance_groups = clay_groups.as_ref().unwrap_or(&groups);
     let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
@@ -107,19 +129,7 @@ fn draw_with(
         .background
         .map(|channel| f64::from(crate::image::decode(channel)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let id_clear = wgpu::Color {
-        r: f64::from(u32::MAX),
-        g: f64::from(u32::MAX),
-        b: 0.0,
-        a: 0.0,
-    };
-    let geometry: Vec<_> = (0..materials.len())
-        .map(|part| Draw {
-            part,
-            mode: Mode::Geometry,
-            reference: 0,
-        })
-        .collect();
+    let (geometry, id_clear) = measurement_pass(materials.len());
     let passes = [
         (
             geometry,
@@ -134,19 +144,20 @@ fn draw_with(
         indices: &indices,
         draws: &draws,
         camera: &camera_group,
-        groups: &groups,
+        groups: appearance_groups,
         pipelines: &pipelines,
     };
     let maps = layouts
         .shadows
         .as_ref()
-        .map(|layout| shadows::Maps::new(device, layout, view, scene, &materials))
+        .map(|layout| shadows::Maps::new(device, layout, view, scene, appearance))
         .transpose()?;
     if let Some(maps) = &maps {
         maps.draw(device, &layouts.camera, view, &mut encoder, &scene_buffers);
         scene_buffers.shadows = Some(&maps.group);
     }
     for (steps, targets, depth) in passes {
+        scene_buffers.groups = if depth == STENCIL { appearance_groups } else { &groups };
         let multisample = depth == STENCIL && view.msaa;
         let target = |format| attachment_view(device, size, format, if multisample { samples } else { 1 });
         let aa = multisample.then(|| target(format));
@@ -179,11 +190,19 @@ fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, 
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut draws = Vec::new();
+    let mut offsets = Vec::new();
     for part in &scene.shown {
-        let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
+        if part.original == offsets.len() {
+            offsets.push(i32::try_from(vertices.len()).expect("vertices fit"));
+            vertices::append(&mut vertices, part, hull);
+        }
+        let base_vertex = offsets[part.original];
         let first = u32::try_from(indices.len()).expect("indices fit");
-        vertices::append(&mut vertices, part, hull);
-        indices.extend(part.mesh.indices.as_flattened());
+        if part.triangles.is_empty() {
+            indices.extend(part.mesh.indices.as_flattened());
+        } else {
+            indices.extend(part.triangles.iter().flat_map(|&i| part.mesh.indices[i]));
+        }
         draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
     }
     let buffer = |contents: &[u8], usage| {
@@ -198,4 +217,21 @@ fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, 
         buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
         draws,
     )
+}
+
+fn measurement_pass(count: usize) -> (Vec<Draw>, wgpu::Color) {
+    let id_clear = wgpu::Color {
+        r: f64::from(u32::MAX),
+        g: f64::from(u32::MAX),
+        b: 0.0,
+        a: 0.0,
+    };
+    let geometry: Vec<_> = (0..count)
+        .map(|part| Draw {
+            part,
+            mode: Mode::Geometry,
+            reference: 0,
+        })
+        .collect();
+    (geometry, id_clear)
 }

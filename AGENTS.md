@@ -2,7 +2,7 @@
 
 **The goal is a character that looks good.** Judge the finished model by what you see. Every tool, method and measurement serves that goal.
 
-Kata is an agent-native toolkit for game-quality anime characters. Its user is an agent. Start with `README.md`; `kata.spec()` and `kata.data()` give the API and the bundled data. Design docs live in a separate private docs repo.
+Kata is an agent-native toolkit for game-quality anime characters. Its user is an agent. Start with `README.md`; `kata.spec()` lists step algorithms and queries. Design docs live in a separate private docs repo.
 
 ## Start from intent
 
@@ -30,15 +30,24 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Single responsibility**: one job per file and per function. Split a file when it grows several jobs.
 - **No hardcoding**: thresholds, sizes, colors, paths, prompts and defaults come from one source (`assets/*.json`, config or data). Shared CPU/GPU constants are defined once.
 - **DRY**: reuse the existing helper. If two copies exist, merge them into one home.
-- **Don't reinvent**: use mature libraries, datasets and existing ops first. GPU work goes through mature libraries such as wgpu; don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
+- **Don't reinvent**: use mature libraries, datasets and existing algorithms first. GPU work goes through mature libraries such as wgpu; don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
 - **No character-specific code in the library.** Per-character scripts and data belong in the local data directory, never in this repo. Game assets and anything derived from them are never committed.
 
-## Layout and layering
+## Python core (`python/kata/core/`)
 
-- Dependencies point down only: `kata-model`/`kata-gpu` → `kata-kernel`/`kata-lib`/`kata-view`/`kata-stark`/`kata-geodesic` → domain crates → `kata-ops` → `kata-py`.
-- **An op lives in its domain**: `crates/kata-ops/src/domain/<name>/`, as a `run_*` handler beside the domain's `DOMAIN` list (`crate::Op::new(SPEC, run_x)`). `core/` holds only what several domains share.
-- **A domain never references another domain.** Move shared pieces down into `core/` or a lower crate.
-- **Python functions are generated from op contracts.** Don't hand-write kata-py wrappers. Don't build a parallel Python API outside the contract. Before adding a capability, ask whether an agent can do it well with a script and ordinary libraries. If so, leave it to the agent. Otherwise a reusable capability becomes an op. Design defaults become data or examples.
+Kata uses one data model of values, assets, algorithms and steps. A character is a recipe of steps over slots. Use `At` and `Live` to express dependencies. The evaluator reuses cached results by fingerprint.
+
+- **Orchestration is Python.** Rust and C++ do numeric work only, reached through `kata/kernels/`.
+- **Orchestration knows no algorithm.** `recipe`, `evaluate`, `receipt`, `character` and `store` name no algorithm and no body part or domain.
+- **An algorithm knows only values and parameters.** Write one function in `kata/algorithms/<theme>.py`. Use `@register` for steps and `@query` for read-only functions. Give each a runnable docstring example. Use the allowed value, packing, transfer and kernel helpers. Never import another algorithm file. Compose steps in Python or a shared recipe.
+- **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per module or package in `kata/kernels/`.
+- **A component imports only what `tests/architecture/test_architecture.py` allows.** Adding a component means adding it there.
+- Use `kata/io/` for storage formats and export, `kata/view.py` for pictures and `kata/record.py` for the event subscriber. The separate `board/` package reads the files described in `protocol/README.md`.
+
+## Rust layers
+
+- `python/kata/kernels/native/` calls the `kernel_*` bindings in `crates/kata-py/src/kernel/`. Keep the extension limited to those functions and the native `Part`, `Morph` and `Skeleton` containers.
+- Crates depend only on lower layers. From lowest to highest, the layers are model and GPU, numerical and rendering libraries, connections, domain crates and recording, then Python bindings. Keep `tests/architecture/test_crate_layers.py` in sync with the workspace.
 - Geometry data follows the attribute model in `assets/standard.json` (`attributes`: level and carry rule per column). Elements keep stable IDs across edits.
 
 ## Checks
@@ -48,8 +57,8 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Documentation-only changes are the one exception.** A change that touches only documentation text needs no `pixi run check`, only `pixi run lint-extra`, and the PR says so. Code, comments in code, config, stubs, schemas and tests still need it.
 - **Land changes through a pull request.** `main` is protected and refuses direct pushes, admins included. Work on a branch in its own worktree, sync with `origin/main` and run the full `pixi run check` on that exact commit. Open a PR filled from `.github/pull_request_template.md` (with a Mermaid diagram, before/after comparison and screenshots when applicable, what changed, how it was checked and what was not).
 - **Merge a PR only after the user has agreed to that merge.** You may then merge it yourself. One approval covers that PR only.
-- The local `pixi run check` is the gate. CI runs the no-GPU checks (`pixi run check-static`) once enabled on GitHub.
+- The local `pixi run check` is the gate. CI runs the no-GPU checks (`pixi run check-static` and `pixi run test-fast`) once enabled on GitHub.
 - Install the pre-commit hook once, from the main clone: `pixi run prek install`. It runs the fast format and lint checks on the files being committed; `pixi run check` stays the gate.
-- Regenerate stubs with `pixi run stubs`, then `pixi run ruff check --fix python/kata/_kata.pyi`.
+- Update `python/kata/_kata.pyi` with native signature changes and verify it with `pixi run stubtest`.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp` (create both directories first). `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT): some tests make them.
 - Never use `pkill -f`. Stop only processes you started, by PID.

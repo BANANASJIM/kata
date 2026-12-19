@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from kata.core.value import Data
+from kata.io.export.common import (
+    _ALPHA_MODE_FROM_INT,
+    _ALPHA_MODE_GLTF,
+    _EPS,
+    _GLTF_EXTENSION_DEFAULTS,
+    _GLTF_UNSUPPORTED_DRAW,
+    _MATERIAL_SECTIONS,
+    _RGB_CHANNELS,
+    _TWO_STOPS,
+    _VRM_UNSUPPORTED_DRAW,
+    _is_number,
+    _manifest_entry,
+)
+from kata.io.export.textures import _ImageRegistry, _make_tex_ref, _pack_base_with_alpha, _pack_metallic_roughness
+from kata.kernels import materialx
+
+if TYPE_CHECKING:
+    from kata.core.value import Value
+
+
+def _validate_material_data(slot: str, held: Value | None) -> dict[str, Any]:
+    if not isinstance(held, Data) or not isinstance(held.value, Mapping):
+        message = f"material slot {slot!r} must be a Data mapping, got {type(held).__name__}"
+        raise TypeError(message)
+    unknown = sorted(set(held.value) - _MATERIAL_SECTIONS)
+    if unknown:
+        message = f"material {slot!r} has unknown top-level keys {unknown}; expected {sorted(_MATERIAL_SECTIONS)}"
+        raise ValueError(message)
+    return {
+        "open_pbr": dict(held.value.get("open_pbr") or {}),
+        "kata_toon": dict(held.value.get("kata_toon") or {}),
+        "draw": dict(held.value.get("draw") or {}),
+    }
+
+
+def _color3(value: Any, default: list[float]) -> list[float]:
+    if isinstance(value, (list, tuple)) and len(value) >= _RGB_CHANNELS:
+        return [float(value[0]), float(value[1]), float(value[2])]
+    if _is_number(value):
+        s = float(value)
+        return [s, s, s]
+    return list(default)
+
+
+def _equal_default(given: Any, default: Any) -> bool:
+    if isinstance(default, list):
+        if not isinstance(given, (list, tuple)) or len(given) != len(default):
+            return False
+        return all(abs(float(a) - float(b)) <= _EPS for a, b in zip(given, default, strict=True))
+    return _is_number(given) and abs(float(given) - float(default)) <= _EPS
+
+
+def _record_non_core_gltf_losses(
+    gltf_pbr: Mapping[str, Any],
+    subject: str,
+    manifest: list[dict[str, Any]],
+) -> None:
+    for key, default in _GLTF_EXTENSION_DEFAULTS.items():
+        if key not in gltf_pbr:
+            continue
+        val = gltf_pbr[key]
+        if isinstance(val, Mapping) or not _equal_default(val, default):
+            _manifest_entry(manifest, "dropped", subject, f"gltf_pbr.{key} unsupported in core glTF 2.0 material")
+    for geom_key in ("clearcoat_normal", "tangent"):
+        if geom_key in gltf_pbr:
+            _manifest_entry(manifest, "dropped", subject, f"gltf_pbr.{geom_key} unsupported in core glTF 2.0 material")
+
+
+def _apply_emissive(
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    images: _ImageRegistry,
+    subject: str,
+    manifest: list[dict[str, Any]],
+) -> None:
+    emissive = gltf_pbr.get("emissive")
+    raw_strength = gltf_pbr.get("emissive_strength", 1.0)
+    if isinstance(raw_strength, Mapping):
+        _manifest_entry(manifest, "dropped", subject, "textured emissive_strength unsupported in core glTF 2.0")
+        strength = 1.0
+    else:
+        strength = float(raw_strength)
+    if isinstance(emissive, Mapping):
+        mat["emissiveTexture"] = _make_tex_ref(emissive, images, "srgb", subject, manifest)
+        base = _color3(emissive.get("factor"), [1.0, 1.0, 1.0])
+    elif emissive is not None:
+        base = _color3(emissive, [0.0, 0.0, 0.0])
+    else:
+        return
+    scaled = [c * strength for c in base]
+    if any(c > 1.0 + _EPS for c in scaled):
+        _manifest_entry(
+            manifest,
+            "converted",
+            subject,
+            "emissiveFactor clamped to [0, 1] (KHR_materials_emissive_strength not written)",
+        )
+    clamped = [min(max(c, 0.0), 1.0) for c in scaled]
+    if "emissiveTexture" in mat or any(c > _EPS for c in clamped):
+        mat["emissiveFactor"] = clamped
+
+
+def _clamp_unit(value: float, field: str, subject: str, manifest: list[dict[str, Any]]) -> float:
+    clamped = min(max(value, 0.0), 1.0)
+    if abs(clamped - value) > _EPS:
+        _manifest_entry(manifest, "converted", subject, f"{field} {value} clamped to [0, 1] -> {clamped}")
+    return clamped
+
+
+def _clamp_unit_vec(values: list[float], field: str, subject: str, manifest: list[dict[str, Any]]) -> list[float]:
+    clamped = [min(max(v, 0.0), 1.0) for v in values]
+    if any(abs(c - v) > _EPS for c, v in zip(clamped, values, strict=True)):
+        _manifest_entry(manifest, "converted", subject, f"{field} {values} clamped to [0, 1] -> {clamped}")
+    return clamped
+
+
+def _apply_normal_and_occlusion(
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    images: _ImageRegistry,
+    subject: str,
+    manifest: list[dict[str, Any]],
+) -> None:
+    normal = gltf_pbr.get("normal")
+    if isinstance(normal, Mapping) and "image" in normal:
+        ref = _make_tex_ref(normal, images, "linear", subject, manifest)
+        scale = normal.get("scale")
+        if _is_number(scale):
+            ref["scale"] = float(scale)
+        elif isinstance(scale, (list, tuple)) and len(scale) == _TWO_STOPS:
+            sx, sy = float(scale[0]), float(scale[1])
+            avg = (sx + sy) * 0.5
+            ref["scale"] = avg
+            if abs(sx - sy) > _EPS:
+                _manifest_entry(manifest, "converted", subject, f"anisotropic normal scale [{sx}, {sy}] -> {avg}")
+        mat["normalTexture"] = ref
+    occlusion = gltf_pbr.get("occlusion")
+    if isinstance(occlusion, Mapping) and "image" in occlusion:
+        comp = occlusion.get("component")
+        if comp not in (None, "r", "x"):
+            _manifest_entry(
+                manifest, "suspect", subject, f"occlusion texture reads component {comp!r}; glTF reads red channel"
+            )
+        ref = _make_tex_ref(occlusion, images, "linear", subject, manifest)
+        if "factor" in occlusion and _is_number(occlusion["factor"]):
+            ref["strength"] = _clamp_unit(float(occlusion["factor"]), "occlusionTexture.strength", subject, manifest)
+        mat["occlusionTexture"] = ref
+    elif occlusion is not None and _is_number(occlusion) and abs(float(occlusion) - 1.0) > _EPS:
+        _manifest_entry(manifest, "dropped", subject, "scalar occlusion unsupported without occlusionTexture")
+
+
+def _apply_alpha_draw(
+    draw: Mapping[str, Any],
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    subject: str,
+    manifest: list[dict[str, Any]],
+) -> None:
+    mode = draw.get("alpha_mode")
+    if mode is None and "alpha_mode" in gltf_pbr:
+        raw_mode = gltf_pbr["alpha_mode"]
+        mode = _ALPHA_MODE_FROM_INT.get(int(raw_mode), "opaque") if _is_number(raw_mode) else str(raw_mode)
+    if mode is not None:
+        if mode not in _ALPHA_MODE_GLTF:
+            message = f"{subject}: invalid draw.alpha_mode {mode!r}"
+            raise ValueError(message)
+        mat["alphaMode"] = _ALPHA_MODE_GLTF[mode]
+    cutoff = draw.get("alpha_cutoff", gltf_pbr.get("alpha_cutoff") if mode == "mask" else None)
+    if cutoff is None:
+        return
+    if mat.get("alphaMode") == "MASK":
+        val_c = float(cutoff)
+        if val_c < 0.0:
+            _manifest_entry(manifest, "converted", subject, f"alphaCutoff {val_c} clamped to >= 0.0 -> 0.0")
+            val_c = 0.0
+        mat["alphaCutoff"] = val_c
+    elif "alpha_cutoff" in draw:
+        _manifest_entry(manifest, "dropped", subject, "draw.alpha_cutoff ignored unless draw.alpha_mode is 'mask'")
+
+
+def _apply_draw_core(  # noqa: PLR0913
+    draw: Mapping[str, Any],
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    subject: str,
+    *,
+    for_vrm: bool,
+    manifest: list[dict[str, Any]],
+) -> None:
+    _apply_alpha_draw(draw, gltf_pbr, mat, subject, manifest)
+    if "double_sided" in draw:
+        mat["doubleSided"] = bool(draw["double_sided"])
+    unsupported = _VRM_UNSUPPORTED_DRAW if for_vrm else _GLTF_UNSUPPORTED_DRAW
+    for key in unsupported:
+        if key in draw:
+            target = "VRM 1.0" if for_vrm else "plain glTF"
+            _manifest_entry(manifest, "dropped", subject, f"draw.{key} unsupported in {target}")
+
+
+def _translate_pbr_material(
+    mat_name: str,
+    material: Mapping[str, Any],
+    images: _ImageRegistry,
+    manifest: list[dict[str, Any]],
+    *,
+    for_vrm: bool,
+) -> tuple[dict[str, Any], bool, bool]:
+    subject = f"material {mat_name}"
+    tx_input = {**material, "kata_toon": {}} if for_vrm else material
+    gltf_pbr, mx_losses = materialx.translate_to_gltf_pbr(tx_input, name=mat_name)
+    for loss in mx_losses:
+        kind = "suspect" if loss.get("input") == "translation" else "dropped"
+        _manifest_entry(manifest, kind, subject, str(loss["reason"]))
+
+    pbr: dict[str, Any] = {}
+    base = gltf_pbr.get("base_color")
+    alpha = gltf_pbr.get("alpha", 1.0)
+    base_binding = base if isinstance(base, Mapping) and "image" in base else None
+    alpha_binding = alpha if isinstance(alpha, Mapping) and "image" in alpha else None
+    base_rgb = (
+        _color3(base_binding.get("factor"), [1.0, 1.0, 1.0])
+        if base_binding is not None
+        else _color3(base, [1.0, 1.0, 1.0])
+    )
+    alpha_val = (
+        float(alpha_binding["factor"])
+        if alpha_binding is not None and _is_number(alpha_binding.get("factor"))
+        else (1.0 if alpha_binding is not None else float(alpha))
+    )
+    pbr["baseColorFactor"] = _clamp_unit_vec([*base_rgb, alpha_val], "baseColorFactor", subject, manifest)
+    if alpha_binding is not None:
+        pbr["baseColorTexture"] = _pack_base_with_alpha(mat_name, base_binding, alpha_binding, images)
+    elif base_binding is not None:
+        pbr["baseColorTexture"] = _make_tex_ref(base_binding, images, "srgb", subject, manifest)
+
+    rough = gltf_pbr.get("roughness")
+    metal = gltf_pbr.get("metallic")
+    rough_binding = rough if isinstance(rough, Mapping) and "image" in rough else None
+    metal_binding = metal if isinstance(metal, Mapping) and "image" in metal else None
+    raw_rough = (
+        float(rough_binding.get("factor", 1.0))
+        if rough_binding is not None
+        else (1.0 if rough is None else float(rough))
+    )
+    raw_metal = (
+        float(metal_binding.get("factor", 1.0))
+        if metal_binding is not None
+        else (0.0 if metal is None else float(metal))
+    )
+    pbr["roughnessFactor"] = _clamp_unit(raw_rough, "roughnessFactor", subject, manifest)
+    pbr["metallicFactor"] = _clamp_unit(raw_metal, "metallicFactor", subject, manifest)
+    mr_tex = _pack_metallic_roughness(mat_name, rough_binding, metal_binding, images, manifest)
+    if mr_tex is not None:
+        pbr["metallicRoughnessTexture"] = mr_tex
+
+    mat: dict[str, Any] = {"pbrMetallicRoughness": pbr}
+    _apply_normal_and_occlusion(gltf_pbr, mat, images, subject, manifest)
+    _apply_emissive(gltf_pbr, mat, images, subject, manifest)
+    _record_non_core_gltf_losses(gltf_pbr, subject, manifest)
+    _apply_draw_core(material.get("draw") or {}, gltf_pbr, mat, subject, for_vrm=for_vrm, manifest=manifest)
+    return mat, rough_binding is not None, metal_binding is not None

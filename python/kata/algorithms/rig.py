@@ -1,0 +1,269 @@
+"""Skeleton construction, binding and posing."""
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
+from kata.kernels import native
+
+type Settings = Mapping[str, Any]
+
+
+def _columns(skeleton: Skeleton) -> Settings:
+    return packing.from_skeleton(skeleton) if skeleton.names else {"names": []}
+
+
+def _updated(s: Skeleton, rig: Settings) -> Skeleton:
+    return Skeleton(s.names, dict(s.joint) | {key: rig[field] for key, field in packing.JOINT_FIELDS.items()})
+
+
+@query(id="world_matrices")
+def world_matrices(skeleton: Skeleton) -> NDArray[np.float32]:
+    """Return model matrices in joint order.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> world_matrices(append_chains(chains=[[("a", [0, 0, 0])]])).shape
+    (1, 4, 4)
+    """
+    return native.world_matrices(_columns(skeleton))
+
+
+@query(id="joint_frames")
+def joint_frames(
+    skeleton: Skeleton | None = None,
+    *,
+    joints: Settings | None = None,
+    transforms: Settings | None = None,
+    targets: Sequence[Settings] | None = None,
+) -> dict[str, Any]:
+    """Solve transforms and reach targets from a skeleton or explicit joint frames.
+
+    Each frame has a pivot and optional parent and axes. The solution includes model-space
+    matrices, positions in metres and the residual distance to each reach target.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> joint_frames(append_chains(chains=[[("a", [0, 0, 0])]]))["joints"]["a"]["pivot"]
+    [0.0, 0.0, 0.0]
+    """
+    if (skeleton is None) == (joints is None):
+        message = "Give a skeleton or explicit joints"
+        raise ValueError(message)
+    return native.joint_frames(
+        None if skeleton is None else _columns(skeleton), joints, transforms or {}, targets or ()
+    )
+
+
+@register(id="rig_pose")
+def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> Data:
+    """Sample two-axis coupling grids and apply their glide constraints.
+
+    Each control supplies a pair of coordinates. Its coupling defines the bind pair, two
+    grids and a chain of joint names, axes and angle triples in degrees, first axis varying
+    fastest. The result holds joint turns and any driven morph weights.
+    Each driven morph identifies its geometry with `part`, as expected by `pose_skin`.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> rig_pose(append_chains(chains=[[("a", [0, 0, 0])]]), couplings={}, controls={}).value["name"]
+    ''
+    """
+    return Data(native.coupling(_columns(skeleton), couplings, controls))
+
+
+@register(id="append_chains")
+def append_chains(
+    skeleton: Skeleton | None = None,
+    *,
+    parent: str | None = None,
+    chains: Sequence[Sequence[tuple[str, Sequence[float]]]],
+) -> Skeleton:
+    """Append chains of named model-space pivots under a common parent.
+
+    >>> append_chains(chains=[[("root", [0, 0, 0])]]).names
+    ('root',)
+    """
+    names = () if skeleton is None else skeleton.names
+    index = None if parent is None else names.index(parent)
+    return packing.appended_skeleton(
+        skeleton, native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains)
+    )
+
+
+def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
+    if "point" in spec:
+        return np.asarray(spec["point"], float)
+    if "joint" in spec:
+        return np.asarray(pivots[spec["joint"]], float)
+    if "mix" in spec:
+        points, weights = zip(*spec["mix"], strict=True)
+        if not np.isclose(sum(weights), 1):
+            message = "Anchor weights must sum to one"
+            raise ValueError(message)
+        return np.asarray(weights, float) @ np.stack([_anchor(point, refs, pivots) for point in points])
+    if "center" in spec or "region" in spec:
+        ref, region = spec["region"] if "region" in spec else (spec["center"], None)
+        g = refs[ref]
+        triangles = packing.triangles(g)
+        if region is not None:
+            triangles = triangles[g.face[f"region/{region}"][packing.triangle_faces(g)].astype(bool)]
+        if not len(triangles):
+            message = "An anchor center needs faces"
+            raise ValueError(message)
+        return np.asarray(g.point["position"][np.unique(triangles)], float).mean(axis=0)
+    ref, key = spec["landmark"]
+    g = refs[ref]
+    mark = g.whole["landmarks"][key]
+    faces = g.face["id"][packing.triangle_faces(g)]
+    row = np.flatnonzero(faces == mark["face"])[mark["triangle"]]
+    corners = np.asarray(g.point["position"][packing.triangles(g)[row]], float)
+    return np.asarray(mark["barycentric"], float) @ corners
+
+
+@register(id="rig_refit")
+def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Skeleton:
+    """Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
+    >>> rig_refit(s, anchors={"a": {"point": [1, 0, 0]}}).joint["translation"].tolist()
+    [[1.0, 0.0, 0.0]]
+    """
+    rest = world_matrices(skeleton)[:, :3, 3]
+    pivots = dict(zip(skeleton.names, rest, strict=True))
+    shifts = np.zeros_like(rest)
+    for name, spec in anchors.items():
+        i = skeleton.names.index(name)
+        shifts[i] = _anchor(spec, refs, pivots) - rest[i]
+    return _updated(skeleton, native.refit(_columns(skeleton), shifts))
+
+
+@register(id="prune_joints")
+def prune_joints(skeleton: Skeleton, *, keep: Sequence[str]) -> Skeleton:
+    """Keep named joints in hierarchy order while preserving model-space frames.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> prune_joints(append_chains(chains=[[("a", [0, 0, 0])]]), keep=[]).names
+    ()
+    """
+    out = packing.to_skeleton(native.prune(_columns(skeleton), keep))
+    rows = [skeleton.names.index(name) for name in out.names]
+    joint = dict(out.joint)
+    if "inherit_scale" in skeleton.joint:
+        joint["inherit_scale"] = skeleton.joint["inherit_scale"][rows]
+    if "follow" in skeleton.joint:
+        indices = {old: new for new, old in enumerate(rows)}
+        joint["follow"] = [indices.get(i, -1) for i in skeleton.joint["follow"][rows]]
+    return Skeleton(out.names, joint)
+
+
+@register(id="rename_joints")
+def rename_joints(skeleton: Skeleton, *, names: Mapping[str, str]) -> Skeleton:
+    """Rename joints without changing the rows.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> rename_joints(append_chains(chains=[[("a", [0, 0, 0])]]), names={"a": "b"}).names
+    ('b',)
+    """
+    renamed = tuple(names.get(n, n) for n in skeleton.names)
+    if names.keys() - set(skeleton.names) or len(set(renamed)) != len(renamed):
+        message = "Unknown joint or duplicate joint name"
+        raise ValueError(message)
+    return Skeleton(renamed, skeleton.joint)
+
+
+@register(id="retarget")
+def retarget(
+    geometry: Geometry, source: Skeleton, target: Skeleton, *, joints: Mapping[str, str] | None = None
+) -> Geometry:
+    """Merge weights onto the nearest mapped ancestor and replace the skin palette.
+
+    Omit joints to match names. An explicit mapping lists all retained source joints
+    and their target names. A weighted joint needs a match or a mapped ancestor.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> g = g.replace(point={"skin_joint": [[0]] * 3, "skin_weight": [[1.0]] * 3}, whole={"joints": ["a"]})
+    >>> retarget(g, s, s).whole["joints"]
+    ('a',)
+    """
+    skin = native.retarget(
+        geometry.point,
+        _columns(source),
+        _columns(target),
+        geometry.whole["joints"],
+        joints,
+    )
+    return geometry.replace(point=skin, whole={"joints": target.names})
+
+
+@register(id="pose_skeleton")
+def pose_skeleton(  # noqa: PLR0913
+    skeleton: Skeleton,
+    *,
+    pose: Data | None = None,
+    turns: Settings | None = None,
+    transforms: Settings | None = None,
+    targets: Sequence[Settings] | None = None,
+    drivers: Settings | None = None,
+    bake: bool = False,
+) -> Skeleton:
+    """Apply a resolved pose, axis-angle turns or a transform and target solve. Bake resets the bind.
+
+    Turns use model axes and degrees. Transforms can move and rotate named joints. Scale is unsupported.
+    A reach target names the middle and end joints and supplies an at point and pole.
+    Drivers apply local rest-relative turns after the solve.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
+    >>> pose_skeleton(s, turns={}, bake=True).names
+    ('a',)
+    """
+    if sum((pose is not None, turns is not None, transforms is not None or targets is not None)) > 1:
+        message = "Choose one of pose, turns or transforms and targets"
+        raise ValueError(message)
+    if transforms and any("scale" in transform for transform in transforms.values()):
+        message = "pose_skeleton does not support scale transforms"
+        raise ValueError(message)
+    resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
+    return _updated(
+        skeleton,
+        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, drivers or {}, bake=bake),
+    )
+
+
+@register(id="pose_rigid", live=("skeleton",))
+def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skeleton | None = None) -> Geometry:
+    """Move a rigid geometry from a rest frame or the joint's bind frame.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> pose_rigid(g, s, joint="a").point["position"].shape
+    (3, 3)
+    """
+    i = skeleton.names.index(joint)
+    inverse = (
+        skeleton.joint["inverse_bind"][i]
+        if rest is None
+        else np.linalg.inv(world_matrices(rest)[rest.names.index(joint)])
+    )
+    m = world_matrices(skeleton)[i] @ inverse
+    linear = m[:3, :3]
+    point = {key: delta @ linear.T for key, delta in geometry.point.items() if key.startswith(packing.MORPH)}
+    point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]
+    corner: dict[str, Any] = {}
+    if "normal" in geometry.corner or "outline_normal" in geometry.point:
+        normal_matrix = np.linalg.inv(linear).T
+        for columns, updates, key in ((geometry.corner, corner, "normal"), (geometry.point, point, "outline_normal")):
+            if key in columns:
+                rows = columns[key] @ normal_matrix.T
+                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
+    return geometry.replace(point=point, corner=corner)

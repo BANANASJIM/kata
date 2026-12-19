@@ -359,7 +359,7 @@ impl Style {
             panels.insert(id.clone(), chart);
         }
         // Rails are already identical along every shared interval. Keep split UVs.
-        let (mut mesh, charts) = sheets(&panels, &[], None, 0., true)?;
+        let (mut mesh, charts) = sheets(&panels, &[], None, 0., Some(kata_model::HAIR_FLOW))?;
         let inner = wall::append(&mut mesh, &charts, &self.locks, self.columns)?;
         let grids: Vec<_> = self.grids().collect();
         station::identify(&mut mesh, grids.iter().flat_map(Grid::samples).map(|p| p.id()));

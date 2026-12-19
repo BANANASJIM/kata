@@ -28,6 +28,9 @@ cargo-deny = "==0.22.3"
 pytest-timeout = "==2.4.0"
 prek = "==0.6.1"
 
+[pypi-dependencies]
+MaterialX = "==1.39.6"
+
 [tasks]
 fmt-rs = "cargo fmt --all --check"
 clippy = "cargo clippy --workspace --all-targets --locked -- -D warnings"
@@ -39,9 +42,12 @@ watch = { cmd = "python -m kata_board", env = { PYTHONPATH = "board" }, depends-
 fmt-check = "ruff format --check ."
 lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
-stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"] }
-stubs = { cmd = "python tools/dev/stubs.py", depends-on = ["develop"] }
+stubtest = { cmd = "python tools/dev/stubtest.py kata._kata", depends-on = ["develop"] }
 test = { cmd = "pytest -q", depends-on = ["develop", "vrm-validator"] }
+test-fast = { cmd = "pytest -q tests -m 'not gpu and not solver and not external and not local_resource'", depends-on = [
+    "develop",
+] }
+test-core = { cmd = "pytest -q tests -m 'not local_resource'", depends-on = ["develop"] }
 lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn" } }
 lint-spelling = "typos"
 lint-md = "markdownlint-cli2 '**/*.md'"

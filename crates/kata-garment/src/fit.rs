@@ -47,10 +47,6 @@ impl<'a> Collider<'a> {
         Ok(Self { rule, mesh, projector })
     }
 
-    pub(crate) const fn closed(&self) -> bool {
-        self.projector.is_closed()
-    }
-
     fn sample(&self, p: Vec3) -> Option<Sample> {
         let (hit, normal) = self.projector.oriented(p.to_array());
         if self.rule.reach.is_some_and(|r| hit.distance > r) {
@@ -74,8 +70,12 @@ impl<'a> Collider<'a> {
     }
 
     pub(crate) fn shift(&self, p: Vec3) -> Vec3 {
+        self.shift_to(p, self.rule.clearance)
+    }
+
+    pub(crate) fn shift_to(&self, p: Vec3, clearance: f32) -> Vec3 {
         if let Some((gap, Some(axis))) = self.sample(p).and_then(|s| s.directed) {
-            axis * (self.rule.clearance - gap).max(0.0)
+            axis * (clearance - gap).max(0.0)
         } else {
             Vec3::ZERO
         }
@@ -130,6 +130,65 @@ impl<'a> Collider<'a> {
                     vertex,
                     face,
                     other_face: hit.face,
+                    gap_m: d,
+                    point: p.to_array(),
+                });
+            }
+        }
+        report
+    }
+
+    fn inspect_report(
+        &self,
+        target: &kata_lib::intersect::Surface,
+        mesh: &Mesh,
+        point_ids: &[u64],
+        mesh_face_id: impl Fn(usize) -> u64,
+    ) -> ContactReport {
+        let selection = self.rule.region.as_ref().map(|r| &self.mesh.regions[r]);
+        let other_face_ids = self.mesh.face_keys();
+        let other_tri_to_poly = self.mesh.triangle_polygons();
+        let other_face_id = |tri: usize| other_face_ids[other_tri_to_poly[tri] as usize];
+        let other = surface(&self.mesh.positions, &self.faces()).expect("projector has triangles");
+        let hits = intersecting_faces(target, &other, 0.0).crossing;
+        let mut report = ContactReport {
+            part: self.rule.part.clone(),
+            crossings: hits.len(),
+            first: hits.first().map(|&[a, b]| {
+                let orig_b = selection.map_or(b, |ids| ids[b as usize]);
+                [mesh_face_id(a as usize), other_face_id(orig_b as usize)]
+            }),
+            tested: 0,
+            unknown: 0,
+            excluded: 0,
+            below: 0,
+            worst: None,
+        };
+        let vertices = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| (Some(point_ids[i]), None, Vec3::from(p)));
+        let centers = mesh.indices.iter().enumerate().map(|(i, &face)| {
+            let [a, b, c] = face.map(|j| Vec3::from(mesh.positions[j as usize]));
+            (None, Some(mesh_face_id(i)), (a + b + c) / 3.0)
+        });
+        for (point_id, face_id, p) in vertices.chain(centers) {
+            let Some(hit) = self.sample(p) else {
+                report.excluded += 1;
+                continue;
+            };
+            let Some((d, _)) = hit.directed else {
+                report.unknown += 1;
+                continue;
+            };
+            report.tested += 1;
+            report.below += usize::from(d < self.rule.clearance);
+            if report.worst.as_ref().is_none_or(|w| d < w.gap_m) {
+                report.worst = Some(ContactLocation {
+                    point_id,
+                    face_id,
+                    other_face_id: other_face_id(hit.face as usize),
                     gap_m: d,
                     point: p.to_array(),
                 });
@@ -223,6 +282,81 @@ pub fn review(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result<Review
         self_crossings: hits.len(),
         first_self: hits.first().copied(),
         contacts: colliders.iter().map(|c| c.inspect(&target, mesh)).collect(),
+    })
+}
+
+#[derive(Serialize)]
+pub struct ContactLocation {
+    pub point_id: Option<u64>,
+    pub face_id: Option<u64>,
+    pub other_face_id: u64,
+    pub gap_m: f32,
+    pub point: [f32; 3],
+}
+
+#[derive(Serialize)]
+pub struct ContactReport {
+    pub part: SemanticPath,
+    pub tested: usize,
+    pub unknown: usize,
+    pub excluded: usize,
+    pub below: usize,
+    pub worst: Option<ContactLocation>,
+    pub crossings: usize,
+    pub first: Option<[u64; 2]>,
+}
+
+#[derive(Serialize)]
+pub struct StrainReport {
+    pub p95: Option<f64>,
+    pub max: Option<f64>,
+    pub face_id: Option<u64>,
+    pub degenerate: usize,
+}
+
+#[derive(Serialize)]
+pub struct ReviewReport {
+    pub strain: StrainReport,
+    pub self_crossings: usize,
+    pub first_self: Option<[u64; 2]>,
+    pub contacts: Vec<ContactReport>,
+    pub unresolved: bool,
+}
+
+pub fn review_report(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result<ReviewReport, String> {
+    if rest.positions.len() != mesh.positions.len() || rest.indices != mesh.indices {
+        return Err("rest and geometry must have matching topology".into());
+    }
+    let target = surface(&mesh.positions, &mesh.indices).ok_or("need a part with triangles")?;
+    let point_ids = mesh.point_keys();
+    let face_ids = mesh.face_keys();
+    let tri_to_poly = mesh.triangle_polygons();
+    let mesh_face_id = |tri: usize| face_ids[tri_to_poly[tri] as usize];
+    let hits = self_intersecting_faces(&target, 0.0).crossing;
+    let raw_strain = strain(&rest.positions, mesh, 0..rest.indices.len());
+    let strain_report = StrainReport {
+        p95: raw_strain.p95,
+        max: raw_strain.max,
+        face_id: raw_strain.face.map(mesh_face_id),
+        degenerate: raw_strain.degenerate,
+    };
+    let contacts: Vec<_> = colliders
+        .iter()
+        .map(|c| c.inspect_report(&target, mesh, &point_ids, mesh_face_id))
+        .collect();
+    let unresolved = strain_report.degenerate > 0
+        || !hits.is_empty()
+        || contacts
+            .iter()
+            .any(|g| g.crossings + g.below + g.unknown > 0 || g.tested == 0);
+    Ok(ReviewReport {
+        strain: strain_report,
+        self_crossings: hits.len(),
+        first_self: hits
+            .first()
+            .map(|&[a, b]| [mesh_face_id(a as usize), mesh_face_id(b as usize)]),
+        contacts,
+        unresolved,
     })
 }
 

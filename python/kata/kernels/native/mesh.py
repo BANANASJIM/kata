@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from kata import _kata
+from kata.kernels.native.conversion import Mesh, _mesh, _part
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import numpy as np
+    from numpy.typing import ArrayLike, NDArray
+
+
+def vertex_normals(positions: ArrayLike, triangles: ArrayLike) -> NDArray[np.float32]:
+    """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams."""
+    return _kata.kernel_vertex_normals(positions, triangles)
+
+
+def position_remap(positions: ArrayLike) -> NDArray[np.uint32]:
+    """Index of the first vertex with the same position as each vertex."""
+    return _kata.kernel_position_remap(positions)
+
+
+def flip_caps(positions: ArrayLike, triangles: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]:
+    """Open three-face interior caps by edge flips; returns updated triangles and raw flip report."""
+    return _kata.kernel_flip_caps(positions, triangles)
+
+
+def boundary_loops(positions: ArrayLike, triangles: ArrayLike) -> list[NDArray[np.uint32]]:
+    """Closed loops of single-face edges after merging equal positions."""
+    return _kata.kernel_boundary_loops(positions, triangles)
+
+
+def intersecting_faces(
+    a_positions: ArrayLike,
+    a_triangles: ArrayLike,
+    b_positions: ArrayLike | None = None,
+    b_triangles: ArrayLike | None = None,
+    *,
+    touch: float | None = None,
+) -> dict[str, NDArray[np.uint32]]:
+    """Pairs of crossing and touching triangles within one mesh or between two meshes."""
+    return _kata.kernel_intersecting_faces(a_positions, a_triangles, b_positions, b_triangles, touch=touch)
+
+
+def ray_hits(  # noqa: PLR0913
+    positions: ArrayLike,
+    triangles: ArrayLike,
+    origins: ArrayLike,
+    directions: ArrayLike,
+    *,
+    subset: ArrayLike | None = None,
+    all_hits: bool = False,
+) -> dict[str, NDArray[Any]]:
+    """Intersections of rays with triangles (or a selected subset of face indices)."""
+    return _kata.kernel_ray_hits(positions, triangles, origins, directions, subset=subset, all_hits=all_hits)
+
+
+def sheets(grids: Mapping[str, Any]) -> dict[str, Any]:
+    """Triangulate named sample grids into raw arrays, morph deltas, regions and chart metadata."""
+    return _kata.kernel_sheets(grids)
+
+
+def soft_select(mesh: Mesh, selection: Mapping[str, Any]) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Per-vertex `(weights, mirror_share)` in `[0, 1]` for a single-mesh sculpt selection."""
+    return _kata.kernel_soft_select(_part(mesh), selection)
+
+
+def sculpt_brush(
+    mesh: Mesh,
+    weights: ArrayLike,
+    mirror_share: ArrayLike,
+    brush: Mapping[str, Any],
+    scale: float = 1.0,
+) -> NDArray[np.float32]:
+    """Per-vertex displacement of one sculpt brush over weighted vertices."""
+    return _kata.kernel_sculpt_brush(_part(mesh), weights, mirror_share, brush, scale)
+
+
+def displace_mesh(
+    mesh: Mesh, deltas: ArrayLike, *, transport: str = "surface"
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply vertex displacements, transport normals and morphs, and move a soft rest shape when present."""
+    part, report = _kata.kernel_displace_mesh(_part(mesh), deltas, transport=transport)
+    return _mesh(part), report
+
+
+def folds(
+    before: Mesh,
+    after: Mesh,
+    *,
+    min_area_ratio: float | None = None,
+    squashed: float | None = None,
+) -> dict[str, Any]:
+    """Inverted and collapsed triangles between two same-topology meshes across rest and each morph."""
+    return _kata.kernel_folds(_part(before), _part(after), min_area_ratio=min_area_ratio, squashed=squashed)

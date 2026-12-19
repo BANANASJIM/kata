@@ -23,7 +23,7 @@ pub(super) struct Sharpness {
     points: BTreeMap<usize, f64>,
 }
 
-fn check(value: f64) -> Result<(), String> {
+pub(crate) fn check(value: f64) -> Result<(), String> {
     if !(0.0..=f64::from(POLICY.max_sharpness)).contains(&value) {
         return Err(format!("sharpness must be in 0..={}", POLICY.max_sharpness));
     }

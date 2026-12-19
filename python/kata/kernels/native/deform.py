@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from kata import _kata
+from kata.kernels.native.conversion import Mesh, _mesh, _part, _rig, _skeleton
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    import numpy as np
+    from numpy.typing import ArrayLike, NDArray
+
+
+def deform_apply(
+    mesh: Mesh,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply resolved field terms to a kernel mesh, returning the updated mesh and report."""
+    part, report = _kata.kernel_deform_apply(_part(mesh), terms, rigid_faces=rigid_faces, folds=folds, gap=gap)
+    return _mesh(part), report
+
+
+def deform_residual(  # noqa: PLR0913
+    current: Mesh,
+    before: Mesh,
+    now: Mesh,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply only the field residual that support following did not already give."""
+    part, report = _kata.kernel_deform_residual(
+        _part(current), _part(before), _part(now), terms, rigid_faces=rigid_faces, folds=folds, gap=gap
+    )
+    return _mesh(part), report
+
+
+def deform_displace(
+    mesh: Mesh,
+    displacements: ArrayLike,
+    *,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply per-vertex displacements to a kernel mesh with surface or vertex morph transport."""
+    part, report = _kata.kernel_deform_displace(_part(mesh), displacements, transport=transport, folds=folds, gap=gap)
+    return _mesh(part), report
+
+
+def deform_points(
+    points: ArrayLike,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    mesh: Mesh | None = None,
+    rigid_faces: ArrayLike | None = None,
+) -> NDArray[np.float32]:
+    """Evaluate where free or mesh-bound points move under resolved field terms."""
+    return _kata.kernel_deform_points(
+        points, terms, mesh=None if mesh is None else _part(mesh), rigid_faces=rigid_faces
+    )
+
+
+def deform_skeleton(
+    rig: Mapping[str, Any],
+    pairs: Sequence[tuple[Mesh, Mesh]],
+    *,
+    joints: Sequence[str] | None = None,
+    tolerance: float = 1e-5,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Move skeleton joints to follow skinned mesh changes and update inverse bind matrices."""
+    moved, report = _kata.kernel_deform_skeleton(
+        _skeleton(rig), [(_part(a), _part(b)) for a, b in pairs], joints=joints, tolerance=tolerance
+    )
+    return _rig(moved), report
+
+
+def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
+    return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)
+
+
+def connect_follow(
+    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any], cover: Mapping[str, Any] | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`driven` where the supports now carry it, with the morphs it inherits from them."""
+    part, report = _kata.kernel_connect_follow(
+        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding, cover
+    )
+    return _mesh(part), report
+
+
+def soft_material(material: Mapping[str, Any]) -> None:
+    _kata.kernel_soft_material(material)
+
+
+def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:
+    """Quasi-static equilibrium of soft and pinned bodies in contact, by Stark."""
+    return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()})

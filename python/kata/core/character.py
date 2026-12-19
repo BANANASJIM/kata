@@ -1,0 +1,367 @@
+"""The character an agent holds: a recipe, a store and a Library. Every change gives a new character."""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from functools import cached_property
+from typing import TYPE_CHECKING, Any
+
+from kata.core import asset, evaluate, events, standard, value
+from kata.core import receipt as receipts
+from kata.core.error import Refused
+from kata.core.recipe import Recipe, Step, Use
+from kata.core.store import Entry, Store
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from kata.core.algorithm import Algorithm
+
+
+@dataclass(frozen=True)
+class At:
+    """Read a slot as it was after a step; with no step, as it was just before the reading step."""
+
+    slot: str
+    step: str | None = None
+
+
+@dataclass(frozen=True)
+class Live:
+    """Read a slot as it is now: the reading step runs again whenever the slot changes."""
+
+    slot: str
+
+
+def _record_input(
+    found: Algorithm,
+    fields: dict[str, dict[str, Any]],
+    name: str,
+    given: Any,
+    *,
+    default_live: bool,
+) -> None:
+    if given is None:
+        if not found.allows_none(name):
+            message = f"input {name!r} of {found.id!r} is required and cannot be None"
+            raise Refused(message)
+        parameter = inspect.signature(found.function).parameters.get(name)
+        if parameter is None or parameter.default is not None:
+            fields["parameters"][name] = None
+        return
+    if isinstance(given, Live):
+        fields["live"][name] = given.slot
+        return
+    if isinstance(given, At):
+        fields["at"][name] = (given.slot, given.step)
+        return
+    if isinstance(given, str):
+        if default_live:
+            fields["live"][name] = given
+        else:
+            fields["at"][name] = (given, None)
+        return
+    message = f"input {name!r} of {found.id!r} takes a slot path, At, Live or Asset, not {type(given).__name__}"
+    raise Refused(message)
+
+
+@dataclass(frozen=True, eq=False)
+class Character:
+    """Never changes. `receipt` reports the change that made it; an earlier character is still whole, so undo is
+    keeping the old one and a branch is two variables.
+    """
+
+    library: asset.Library
+    recipe: Recipe = field(default_factory=lambda: Recipe(standard.VERSION))
+    store: Store = field(default_factory=Store)
+    receipt: receipts.Receipt = field(default_factory=receipts.Receipt)
+    upto: str | None = None
+
+    @cached_property
+    def steps(self) -> tuple[Step, ...]:
+        """The recipe with every use expanded."""
+        steps = evaluate.expand(self.recipe, self.library)
+        if self.upto is None:
+            return steps
+        return steps[: next(index for index, step in enumerate(steps) if step.id == self.upto) + 1]
+
+    @cached_property
+    def _evaluation(self) -> evaluate.Evaluation:
+        return evaluate.Evaluation(self.steps, self.library, self.store)
+
+    @cached_property
+    def values(self) -> Mapping[str, value.Value]:
+        """Every slot and its value."""
+        return self._evaluation.values()
+
+    def __getitem__(self, slot: str) -> value.Value:
+        return self.values[slot]
+
+    @property
+    def pending(self) -> list[str]:
+        return list(self._evaluation.pending())
+
+    def at(self, step: str) -> Character:
+        """The character as it was after a step: what running the recipe only that far gives."""
+        if not any(item.id == step for item in self.steps):
+            message = f"no step {step!r} in the recipe; steps are {[item.id for item in self.steps]}"
+            raise Refused(message)
+        return replace(self, upto=step, receipt=receipts.Receipt())
+
+    def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
+        """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
+        if not events.has_listeners():
+            return self._evaluate(changed)
+        token = object()
+        events.emit("change.started", {"token": token, "op": op, "args": summary, "before": self})
+        try:
+            result = self._evaluate(changed)
+        except BaseException as error:
+            events.emit("change.ended", {"token": token, "error": error})
+            raise
+        events.emit("change.ended", {"token": token, "after": result})
+        return result
+
+    def _evaluate(self, changed: Recipe) -> Character:
+        made = replace(self, recipe=changed, upto=None)
+        after, evaluation = made.values, made._evaluation  # noqa: SLF001
+        ran = evaluation.executed
+        reports = {step: report for step, report in ran.items() if report is not None}
+        report = receipts.compare(
+            self.values, after, recomputed=tuple(ran), pending=evaluation.pending(), reports=reports
+        )
+        return replace(made, receipt=report)
+
+    def plan(self, changed: Recipe) -> list[str]:
+        """The steps another recipe would run, by fingerprint alone."""
+        return replace(self, recipe=changed, upto=None)._evaluation.plan()  # noqa: SLF001
+
+    def _id(self, wanted: str) -> str:
+        taken = {item.id for item in self.recipe.entries}
+        names = (wanted, *(f"{wanted}.{count}" for count in range(2, len(taken) + 3)))
+        return next(name for name in names if name not in taken)
+
+    def _parameter(self, given: Any) -> Any:
+        if isinstance(given, asset.Asset):
+            return given.ref
+        if isinstance(given, Mapping):
+            return {key: self._parameter(item) for key, item in given.items()}
+        if isinstance(given, (list, tuple)):
+            return [self._parameter(item) for item in given]
+        return self.store.intern(given)
+
+    def _reads(self, found: Algorithm, writes: Mapping[str, str], arguments: Mapping[str, Any]) -> dict[str, Any]:
+        """The fields of a step that say what it reads, from arguments given by parameter name."""
+        fields: dict[str, dict[str, Any]] = {"parameters": {}, "previous": {}, "at": {}, "live": {}}
+        parameters = inspect.signature(found.function).parameters
+        for name, given in arguments.items():
+            taken = found.takes(name)
+            if isinstance(given, asset.Asset) or taken is None:
+                fields["parameters"][name] = self._parameter(given)
+            else:
+                _record_input(found, fields, name, given, default_live=taken[1])
+        written = {slot for step in self.steps for slot in step.writes.values()}
+        required = [
+            name
+            for name in found.inputs
+            if parameters[name].kind is not parameters[name].VAR_KEYWORD
+            and parameters[name].default is inspect.Parameter.empty
+        ]
+        omitted = [name for name in required if name not in arguments]
+        if len(writes) == 1 and len(omitted) > 1:
+            message = f"{found.id!r} has several required inputs left out ({omitted}); name each one explicitly"
+            raise Refused(message)
+        for name in omitted:
+            slot = next(iter(writes.values())) if len(writes) == 1 else writes.get(name)
+            if slot is None:
+                message = f"{found.id!r} requires input {name!r}; pass it explicitly"
+                raise Refused(message)
+            if slot not in written:
+                message = (
+                    f"{found.id!r} requires input {name!r}; "
+                    f"pass it explicitly or write slot {slot!r} in an earlier step"
+                )
+                raise Refused(message)
+            fields["previous"][name] = slot
+        return fields
+
+    def step(
+        self,
+        found: Algorithm,
+        writes: str | Mapping[str, str],
+        *,
+        id: str | None = None,
+        note: Any = None,
+        **arguments: Any,
+    ) -> Step:
+        """A step that calls an algorithm, not yet in the recipe.
+
+        `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
+        name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
+        algorithm says so and otherwise as the slot is just before the step. A required data input left out reads
+        the written slot as it was before the step; an optional one keeps its default. Every other argument is a
+        parameter.
+        """
+        writes = {"value": writes} if isinstance(writes, str) else dict(writes)
+        return Step(
+            self._id(id or found.id),
+            found.id,
+            found.version,
+            found.sha256,
+            writes,
+            note=note,
+            **self._reads(found, writes, arguments),
+        )
+
+    def apply(
+        self,
+        found: Algorithm,
+        writes: str | Mapping[str, str],
+        *,
+        id: str | None = None,
+        note: Any = None,
+        **arguments: Any,
+    ) -> Character:
+        """Append a step; see `step` for the arguments."""
+        return self.changed(
+            self.recipe.append(self.step(found, writes, id=id, note=note, **arguments)),
+            op="apply",
+            algorithm=found.id,
+            writes=writes,
+        )
+
+    def use(
+        self,
+        shared: asset.Asset,
+        *,
+        id: str | None = None,
+        prefix: str = "",
+        outer: Mapping[str, str] | None = None,
+        **parameters: Any,
+    ) -> Character:
+        """Append a use of a shared recipe."""
+        if shared.form != "recipe":
+            message = f"asset {shared.id} version {shared.version} has form {shared.form!r}, not 'recipe'"
+            raise Refused(message)
+        item = Use(
+            self._id(id or shared.id),
+            shared.id,
+            shared.version,
+            shared.sha256,
+            self._parameter(parameters),
+            prefix,
+            dict(outer or {}),
+        )
+        return self.changed(self.recipe.append(item), op="use", id=item.id)
+
+    def share(
+        self,
+        id: str,
+        recipe: Recipe | None = None,
+        *,
+        outer: Mapping[str, Mapping[str, Any]] | None = None,
+        parameters: Mapping[str, Mapping[str, Any]] | None = None,
+        **about: Any,
+    ) -> asset.Asset:
+        """Store a recipe, this character's unless another is given, in the Library as a shared recipe.
+
+        `outer` declares the slots it reads or writes outside itself, each {"default": path, "doc": text} with
+        both optional; `parameters` declares its parameters, each {"default": value, "targets": [[step id,
+        parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
+        each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
+        """
+        content = (self.recipe if recipe is None else recipe).to_json() | {
+            "outer": outer or {},
+            "parameters": parameters or {},
+        }
+        evaluate.inside(content, self.library)
+        return self.library.add(id, content, kind="recipe", **about)
+
+    def revise(self, id: str, **parameters: Any) -> Character:
+        """Change parameters of a step or a use."""
+        merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}
+        return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
+
+    def remove(self, id: str) -> Character:
+        return self.changed(self.recipe.remove(id), op="remove", id=id)
+
+    def move(self, id: str, *, before: str | None = None) -> Character:
+        return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
+
+    def freeze(self, id: str) -> Character:
+        """Keep the value a step has now: steps before it can change without it running again."""
+        entry = self.recipe.get(id)
+        if not isinstance(entry, Step):
+            message = f"{id!r} is a use; only a step can be frozen"
+            raise Refused(message)
+        fingerprint = self._evaluation.fingerprint(id)
+        self.store.kept[fingerprint] = self._evaluation.entry(id)
+        return self.changed(self.recipe.revise(id, freeze=fingerprint), op="freeze", id=id)
+
+    def unfreeze(self, id: str) -> Character:
+        entry = self.recipe.get(id)
+        if not isinstance(entry, Step):
+            message = f"{id!r} is a use; only a step can be unfrozen"
+            raise Refused(message)
+        return self.changed(self.recipe.revise(id, freeze=None), op="unfreeze", id=id)
+
+    def submit(self, id: str, outputs: value.Value | dict[str, value.Value]) -> Character:
+        """Hand back the result of a pending step; it stands for the step while its fingerprint stays the same."""
+        if any(isinstance(item, Use) and item.id == id for item in self.recipe.entries):
+            message = f"{id!r} is a use; hand back results for the steps inside it"
+            raise Refused(message)
+        step = next((item for item in self.steps if item.id == id), None)
+        if step is None:
+            message = f"no step {id!r} in the recipe; steps are {[item.id for item in self.steps]}"
+            raise Refused(message)
+        given = evaluate.check_outputs(step, outputs, source="submit received")
+        self.store.kept[self._evaluation.fingerprint(id)] = Entry(given)
+        return self.changed(self.recipe, op="submit", id=id)
+
+    def writers(self, slot: str) -> list[str]:
+        """The steps that write a slot, in order."""
+        return [step.id for step in self.steps if slot in step.writes.values()]
+
+    def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
+        """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
+        held = self.values.get(slot)
+        if not isinstance(held, value.Geometry):
+            kind = type(held).__name__ if held is not None else "nothing"
+            message = f"slot {slot!r} holds {kind}, not a Geometry; trace only follows Geometry points"
+            raise Refused(message)
+        wanted = tuple({int(item) for item in point_ids})
+        if not wanted:
+            return []
+        found: list[str] = []
+        before: value.Value | None = None
+        for index in self._evaluation.writers.get(slot, ()):
+            after = self._evaluation.value(slot, index)
+            if before is not after and value.points_differ(before, after, wanted):
+                found.append(self.steps[index].id)
+            before = after
+        return found
+
+    @property
+    def parts(self) -> dict[str, list[dict[str, Any]]]:
+        """Each slot that holds a Geometry, and the assets its steps name."""
+        return {
+            slot: [ref for step in self.steps if slot in step.writes.values() for ref in asset.refs(step.parameters)]
+            for slot, held in self.values.items()
+            if isinstance(held, value.Geometry)
+        }
+
+    @property
+    def connections(self) -> list[dict[str, Any]]:
+        """Each step that reads another slot live: its id, what it writes, and what it reads."""
+        return [
+            {"step": step.id, "writes": sorted(step.writes.values()), "live": dict(step.live), "at": dict(step.at)}
+            for step in self.steps
+            if step.live
+        ]
+
+    def attributes(self, slot: str) -> dict[str, dict[str, Any]]:
+        """The attributes of a slot's value: element, type and rows of each."""
+        _, arrays = value.pack(self[slot])
+        return {name: {"type": str(array.dtype), "shape": list(array.shape)} for name, array in arrays.items()}

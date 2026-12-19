@@ -1,6 +1,11 @@
 //! Sew in material space, relax a single skin, then derive a regular editable part.
-mod contact;
+mod anchors;
+mod cloth;
+pub use cloth::{Moduli, Sheet};
+mod edit;
 mod fabric;
+mod geometry;
+
 mod guide;
 mod machine;
 mod metric;
@@ -9,11 +14,13 @@ mod report;
 mod route;
 mod solve;
 mod stage;
+pub use edit::{align, apply_folds, shell};
+pub use geometry::{measure, seam_anchors};
 pub use stage::Built;
 
 pub use guide::{Fold, Local, Offsets, Region};
 pub use report::Measures;
-pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
+pub use solve::{Cloth, Fit, Fitted};
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
@@ -37,7 +44,7 @@ type Edge = [usize; 2];
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     pub panels: Named<Cut>,
-    #[serde(default = "fabric::presets")]
+    #[serde(default)]
     fabrics: BTreeMap<String, fabric::Fabric>,
     #[serde(default)]
     pub interfaces: Named<Interface>,
@@ -54,11 +61,8 @@ pub struct Draft {
     pub contacts: Vec<Contact>,
     #[serde(default)]
     pub thickness: f32,
-    pub body: Option<Id>,
     pub region: Option<String>,
-    pub layer: Option<i32>,
     pub blend: Option<Blend>,
-    pub material: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -448,13 +452,19 @@ impl Draft {
     }
 
     pub fn assemble(&self) -> Result<Assembly, String> {
+        self.compile(true, !self.sew.as_ref().is_some_and(|s| s.preview))
+    }
+
+    fn compile(&self, physical: bool, weld: bool) -> Result<Assembly, String> {
         let sizes = self.sizes()?;
         let mut strip = Strip::default();
         let mut layout = Layout::new();
         let mut rest = Vec::new();
         let mut faces = Named::new();
         for (id, cut) in &self.panels {
-            cut.material(self).map_err(|e| format!("{id}: {e}"))?;
+            if physical {
+                cut.material(self).map_err(|e| format!("{id}: {e}"))?;
+            }
             let start = strip.indices.len();
             layout.insert(
                 id.clone(),
@@ -489,7 +499,12 @@ impl Draft {
         for (id, cut) in &self.panels {
             if let Some(fold) = &cut.pleat {
                 let built = fold
-                    .form(&layout[id], &mut strip, &mut rest, cut.material(self)?.thickness)
+                    .form(
+                        &layout[id],
+                        &mut strip,
+                        &mut rest,
+                        if physical { cut.material(self)?.thickness } else { 0. },
+                    )
                     .map_err(|e| format!("panel {id}: {e}"))?;
                 construction.insert(id.clone(), built);
             }
@@ -507,13 +522,13 @@ impl Draft {
             leader: vec![],
         };
         a.sew(self)?;
-        a.leader = if self.sew.as_ref().is_some_and(|s| s.preview) {
-            (0..a.rest.len()).collect()
-        } else {
+        a.leader = if weld {
             leaders(
                 a.rest.len(),
                 self.seams.values().flat_map(|[left, right]| a.pairs(left, right)),
             )
+        } else {
+            (0..a.rest.len()).collect()
         };
         a.pinned = vec![false; a.rest.len()];
         for id in &self.pins {
@@ -554,7 +569,7 @@ impl Draft {
         })
     }
 
-    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
+    fn sheet(&self, a: &Assembly, xyz: &[Vec3]) -> Result<Mesh, String> {
         if self.panels.is_empty() {
             return Err("give at least one named panel".into());
         }
@@ -583,18 +598,22 @@ impl Draft {
                 kata_lib::panels::face_range(start, strip.indices.len())?,
             );
         }
+        kata_lib::panels::finish(strip, regions, self.thickness)
+    }
+
+    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
+        let mut mesh = self.sheet(a, xyz)?;
         if body.is_none() && self.region.is_some() {
             return Err("a region needs a body".into());
         }
         let surface = body
             .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
             .transpose()?;
-        let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
+
         station::identify(&mut mesh, self.samples(a));
-        mesh.layer = self.layer;
-        mesh.material.clone_from(&self.material);
         let count = xyz.len();
-        crate::bind(
+        crate::bind_skin(
+            crate::Binding::Attached,
             &mut mesh,
             body.zip(surface.as_ref()),
             names,
@@ -621,59 +640,5 @@ impl Assembly {
         (c.start..c.start + c.rows * c.columns)
             .min_by(|&i, &j| d(i).total_cmp(&d(j)))
             .expect("chart")
-    }
-
-    /// Parameterize by flat arc length so a decoration stays on the same
-    /// material point through relaxation, pose changes and resampling.
-    pub fn anchors(&self, draft: &Draft, mesh: &Mesh, id: &Id, at: &[f32]) -> Result<Vec<kata_model::Anchor>, String> {
-        let side = draft.seams.get(id).map_or(id, |pair| &pair[0]);
-        let edges = self
-            .edges
-            .get(side)
-            .ok_or_else(|| format!("no seam or interface {id}"))?;
-        let distance = arc(&self.rest, edges);
-        let ends = &distance[1..];
-        let length = distance[edges.len()];
-        let mut faces = BTreeMap::new();
-        for (index, &corners) in (0_u32..).zip(mesh.indices.iter()) {
-            for [p, q] in [[0, 1], [1, 2], [2, 0]] {
-                let (a, b) = (corners[p] as usize, corners[q] as usize);
-                faces.entry(edge_key(a, b)).or_insert(index);
-            }
-        }
-        at.iter()
-            .map(|&t| {
-                if !(0.0..=1.).contains(&t) {
-                    return Err(format!("{id}: at must be in [0,1]"));
-                }
-                let dist = t * length;
-                let k = ends.partition_point(|&v| v < dist).min(edges.len() - 1);
-                let [i, j] = edges[k];
-                let face = *faces
-                    .get(&edge_key(i, j))
-                    .ok_or_else(|| format!("{id}: missing boundary segment {k}"))?;
-                let start = distance[k];
-                if ends[k] <= start {
-                    return Err(format!("{id}: zero material edge at {k}"));
-                }
-                let f = if (t - start / length).abs() <= f32::EPSILON {
-                    0.
-                } else if (t - ends[k] / length).abs() <= f32::EPSILON {
-                    1.
-                } else {
-                    (dist - start) / (ends[k] - start)
-                };
-                let barycentric = mesh.indices[face as usize].map(|v| {
-                    if v as usize == i {
-                        1. - f
-                    } else if v as usize == j {
-                        f
-                    } else {
-                        0.
-                    }
-                });
-                Ok(kata_model::Anchor { face, barycentric })
-            })
-            .collect()
     }
 }

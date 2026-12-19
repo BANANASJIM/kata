@@ -1,6 +1,5 @@
-//! Character data, vocabulary, the attribute standard and op contracts. No algorithms, no other Kata crate.
+//! Character data, vocabulary and the attribute standard. No algorithms, no other Kata crate.
 mod attribute;
-mod contract;
 pub mod driver;
 mod ids;
 mod material;
@@ -22,9 +21,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use attribute::{Attribute, Carry, Level, Spec, Values};
-pub use contract::{
-    CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
-};
 pub use ids::element_id;
 pub use material::{
     AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
@@ -183,6 +179,7 @@ pub const HAIR_FLOW: &str = "_HAIR_FLOW";
 pub const HAIR_HIGHLIGHT: &str = "_HAIR_HIGHLIGHT";
 pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
 pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
+pub const OUTLINE_Z: &str = "_KATA_OUTLINE_Z";
 pub const SHADING_NORMAL: &str = "_KATA_SHADING_NORMAL";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,4 +378,11 @@ impl Mesh {
     pub fn face_vertices(&self, faces: &[u32]) -> BTreeSet<u32> {
         faces.iter().flat_map(|&face| self.indices[face as usize]).collect()
     }
+}
+
+#[must_use]
+pub fn mean(points: impl ExactSizeIterator<Item = glam::Vec3>) -> glam::Vec3 {
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f32;
+    points.sum::<glam::Vec3>() / count
 }

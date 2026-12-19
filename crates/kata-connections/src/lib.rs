@@ -1,22 +1,26 @@
 //! Editable connections between named patches of a mesh and other surfaces.
 mod amount;
 mod anchors;
+mod attachment;
 mod change;
 mod contour;
 mod field;
 mod follow;
 mod kinds;
+pub mod layer;
 pub mod meet;
 mod pin;
+pub mod placement;
 mod replay;
 mod shells;
 mod slide;
 
 pub use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
+pub use attachment::Attachment;
 pub use contour::Contour;
 pub use field::Field;
-pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};
+pub use follow::{Link, Patch, bind_patches, selected_rows};
 use kata_model::{Anchor, Mesh};
 pub use kinds::{End, Kind, Rigid, Stop, fit};
 pub use pin::{Pin, Placement};
@@ -240,7 +244,7 @@ impl Connections {
         }
         for (&key, capture) in patch.point_ids.iter().zip(captures) {
             if self.sites.insert(key, Site::new(capture)).is_some() {
-                return Err(format!("repeated point ID {key}"));
+                return Err(format!("repeated or overlapping point ID {key}"));
             }
         }
         self.groups.push(Group::new(

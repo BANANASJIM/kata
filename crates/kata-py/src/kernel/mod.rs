@@ -1,0 +1,202 @@
+#![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod anatomy;
+mod body;
+mod connect;
+mod deform;
+mod export;
+mod expression;
+mod face;
+mod garment;
+mod hair;
+mod import;
+mod layer;
+mod mesh;
+mod record;
+mod render;
+mod rest;
+mod rig;
+mod sculpt;
+mod skin;
+mod surface;
+mod topology;
+
+use std::collections::BTreeMap;
+
+use kata_model::Mesh;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use super::{Part, owned, to_python};
+
+type Parts = BTreeMap<String, Geometry>;
+
+struct Geometry(Mesh);
+
+impl FromPyObject<'_, '_> for Geometry {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        let part = obj.cast::<Part>()?.get();
+        Ok(Self(part.0.clone()))
+    }
+}
+
+pub fn input(message: impl ToString) -> PyErr {
+    PyValueError::new_err(message.to_string())
+}
+
+#[pyfunction]
+fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if value.is_instance(&mapping)? {
+        return py.import("builtins")?.getattr("dict")?.call1((value,));
+    }
+    value.call_method0("tolist")
+}
+
+fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
+    let py = value.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
+    kwargs.set_item("allow_nan", false)?;
+    py.import("json")?
+        .call_method("dumps", (value,), Some(&kwargs))
+        .map_err(|cause| PyValueError::new_err(format!("{what}: {cause}")))?
+        .extract()
+}
+
+pub fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
+    let text = dumps(value, what)?;
+    let mut de = serde_json::Deserializer::from_str(&text);
+    serde_path_to_error::deserialize(&mut de).map_err(|err| {
+        let path = err.path().to_string();
+        let location = if path == "." {
+            what.to_owned()
+        } else {
+            format!("{what}.{path}")
+        };
+        PyValueError::new_err(format!("{location}: {}", err.into_inner()))
+    })
+}
+
+fn from_python_opt<T: serde::de::DeserializeOwned>(
+    value: Option<&Bound<'_, PyAny>>,
+    what: &str,
+) -> PyResult<Option<T>> {
+    value.filter(|v| !v.is_none()).map(|v| from_python(v, what)).transpose()
+}
+
+use kata_kernel::fit::rows_by_id as lookup;
+
+fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyAny>> {
+    owned(py, values.as_flattened(), &[values.len(), 3])
+}
+
+macro_rules! attach {
+    ($module:expr, $( $path:ident :: $name:ident ),+ $(,)?) => {{
+        $( $module.add_function(wrap_pyfunction!($path::$name, $module)?)?; )+
+    }};
+}
+
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    attach!(
+        module,
+        record::kernel_record_active,
+        record::kernel_record_began,
+        record::kernel_record_ended,
+        record::kernel_record_note,
+        anatomy::kernel_anatomy_extract,
+        anatomy::kernel_annotate,
+        face::kernel_head_spec,
+        face::kernel_head_surface,
+        face::kernel_eye_rig,
+        face::kernel_eye_layers,
+        face::kernel_face_measure,
+        hair::kernel_hair_cards,
+        hair::kernel_hair_style_resolve,
+        hair::kernel_hair_style_edit,
+        hair::kernel_hair_sheet_build,
+        layer::kernel_layer_strip,
+        layer::kernel_layer_transfer,
+        layer::kernel_layer_seat,
+        expression::kernel_reversals,
+        expression::kernel_expression_bind,
+        connect::kernel_connect_bind,
+        connect::kernel_connect_follow,
+        body::kernel_measure_rest,
+        body::kernel_muscle_shape,
+        body::kernel_muscle_profile,
+        body::kernel_structure_align,
+        body::kernel_body_proportion,
+        body::kernel_soft_material,
+        body::kernel_soft_solve,
+        render::kernel_render,
+        import::kernel_import,
+        export::kernel_export_glb,
+        export::kernel_export_vrm,
+        mesh::kernel_vertex_normals,
+        mesh::kernel_position_remap,
+        mesh::kernel_flip_caps,
+        mesh::kernel_boundary_loops,
+        mesh::kernel_intersecting_faces,
+        mesh::kernel_ray_hits,
+        mesh::kernel_sheets,
+        garment::kernel_garment_assemble,
+        garment::kernel_garment_prepare,
+        garment::kernel_garment_align,
+        garment::kernel_garment_fold,
+        garment::kernel_garment_shell,
+        garment::kernel_garment_measure,
+        garment::kernel_garment_seam_anchors,
+        sculpt::kernel_soft_select,
+        sculpt::kernel_sculpt_brush,
+        sculpt::kernel_displace_mesh,
+        sculpt::kernel_folds,
+        deform::kernel_deform_apply,
+        deform::kernel_deform_residual,
+        deform::kernel_deform_displace,
+        deform::kernel_deform_points,
+        deform::kernel_deform_skeleton,
+        rig::kernel_world,
+        rig::kernel_frames,
+        rig::kernel_coupling,
+        rig::kernel_chains,
+        rig::kernel_prune,
+        rig::kernel_refit,
+        rig::kernel_retarget,
+        rig::kernel_pose,
+        skin::kernel_pose_skin,
+        skin::kernel_closest_points,
+        skin::kernel_transfer_weights,
+        skin::kernel_skin_compress,
+        skin::kernel_skin_fit,
+        skin::kernel_skin_correctives,
+        skin::kernel_skin_report,
+        surface::kernel_curve_fit,
+        surface::kernel_curve_sample,
+        surface::kernel_surface_basis,
+        surface::kernel_surface_relief,
+        surface::kernel_surface_section,
+        surface::kernel_subd_cage,
+        surface::kernel_surface_loft_grid,
+        surface::kernel_surface_patch,
+        surface::kernel_subd_evaluate,
+        surface::kernel_subd_fit,
+        surface::kernel_subd_measure,
+        surface::kernel_subd_fair,
+        surface::kernel_surface_panels,
+        surface::kernel_surface_offset,
+        surface::kernel_surface_shell,
+        surface::kernel_surface_clearance,
+        surface::kernel_surface_settle,
+        surface::kernel_surface_contact_review,
+        topology::kernel_topology_edit,
+        topology::kernel_cage_topology,
+        topology::kernel_validate_cage,
+        topology::kernel_curve_bind_refine,
+        topology::kernel_curve_bind_fit,
+    );
+    Ok(())
+}

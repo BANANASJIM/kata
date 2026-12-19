@@ -1,9 +1,0 @@
-{
-  "silk":     {"warp": 140, "weft":  85, "shear": 22, "bend": [0.12, 0.08], "density": 0.085, "friction": 0.22, "thickness": 0.00018},
-  "cotton":   {"warp": 210, "weft": 155, "shear": 52, "bend": [0.48, 0.32], "density": 0.180, "friction": 0.46, "thickness": 0.00042},
-  "denim":    {"warp": 510, "weft": 320, "shear": 96, "bend": [2.40, 1.40], "density": 0.395, "friction": 0.61, "thickness": 0.00095},
-  "leather":  {"warp": 640, "weft": 540, "shear": 165,"bend": [5.00, 4.20], "density": 0.620, "friction": 0.58, "thickness": 0.00130},
-  "chiffon":  {"warp":  72, "weft":  46, "shear": 11, "bend": [0.04, 0.02], "density": 0.040, "friction": 0.30, "thickness": 0.00012},
-  "organza":  {"warp": 165, "weft": 132, "shear": 39, "bend": [0.82, 0.60], "density": 0.065, "friction": 0.33, "thickness": 0.00020},
-  "lace":     {"warp":  98, "weft":  58, "shear": 15, "bend": [0.17, 0.12], "density": 0.105, "friction": 0.55, "thickness": 0.00055}
-}

@@ -11,7 +11,28 @@
 namespace kata {
 enum class Kind : uint8_t { Pinned = 0, Solid = 1, Membrane = 2 };
 
+struct TriRest {
+    std::array<double, 4> dm_inv;
+    double area;
+};
+struct Segment {
+    int a, b;
+    double rest_m, stiffness_n_m;
+    uint8_t tension_only;
+};
+struct Hinge {
+    std::array<int, 4> verts;
+    double rest_angle, edge_over_height, stiffness;
+};
+struct SeamGroup {
+    int body_a, body_b;
+    std::vector<std::array<int, 2>> pairs;
+    double stiffness, tolerance;
+};
 struct Body {
+    std::vector<TriRest> tri_rest;
+    std::vector<Segment> segments;
+    std::vector<Hinge> hinges;
     Kind kind = Kind::Pinned;
     std::vector<Eigen::Vector3d> rest;
     std::vector<Eigen::Vector3d> start;
@@ -31,6 +52,8 @@ struct Body {
 };
 
 struct Request {
+    std::vector<SeamGroup> seams;
+    std::vector<double> pair_friction;
     double tolerance_n = 0.0;
     int iterations = 0;
     int threads = 0;
@@ -56,7 +79,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 3;
+constexpr uint32_t VERSION = 4;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);

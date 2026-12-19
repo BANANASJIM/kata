@@ -10,8 +10,8 @@ use wgpu::{BlendFactor, BlendState, CompareFunction, StencilFaceState, StencilOp
 pub enum Mode {
     Geometry,
     Shadow,
-    Solid,
-    Layer { blend: u32, write: bool },
+    Solid { write: bool, cull: bool },
+    Layer { cull: bool, blend: u32, write: bool },
     Hull,
     Cornea,
     Reveal,
@@ -31,7 +31,11 @@ impl Mode {
     pub const fn writes(self) -> bool {
         matches!(
             self,
-            Self::Geometry | Self::Shadow | Self::Solid | Self::Hull | Self::Layer { write: true, .. }
+            Self::Geometry
+                | Self::Shadow
+                | Self::Solid { write: true, .. }
+                | Self::Hull
+                | Self::Layer { write: true, .. }
         )
     }
     pub const fn depth(self) -> CompareFunction {
@@ -61,7 +65,7 @@ impl Mode {
     pub const fn blend(self) -> Option<BlendState> {
         let mut state = BlendState::ALPHA_BLENDING;
         match self {
-            Self::Geometry | Self::Shadow | Self::Solid => return None,
+            Self::Geometry | Self::Shadow | Self::Solid { .. } => return None,
             Self::Layer { blend: 1, .. } => state.color.src_factor = BlendFactor::Dst,
             Self::Layer { blend: 2, .. } | Self::Cornea => state.color.dst_factor = BlendFactor::One,
             _ => {}
@@ -128,13 +132,21 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
         } else {
             0
         };
-        let mode = if blended(part) && !program.manifest.raw {
+
+        let cull = materials[part].is_some_and(|m| m.double_sided == Some(false));
+        let write = t
+            .and_then(|t| t.channels.get("order.z_write"))
+            .and_then(|c| c.value.as_ref())
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| !blended(part));
+        let mode = if blended(part) {
             Mode::Layer {
                 blend: choice(t, "eye.blend"),
-                write: value(t, "order.z_write") == true,
+                write,
+                cull,
             }
         } else {
-            Mode::Solid
+            Mode::Solid { write, cull }
         };
         draws.push(Draw { part, mode, reference });
         if program.pass("hull").is_some()
@@ -164,7 +176,7 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
             });
         }
     }
-    let split = draws.partition_point(|d| d.mode == Mode::Solid);
+    let split = draws.partition_point(|d| matches!(d.mode, Mode::Solid { .. }));
     draws.splice(split..split, hull);
     draws.extend(overlays);
     draws

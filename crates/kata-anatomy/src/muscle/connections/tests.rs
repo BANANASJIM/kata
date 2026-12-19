@@ -51,8 +51,10 @@ fn release_keeps_the_rotated_offset_and_allows_the_other_end_to_move() -> Result
     ];
     let mut turned = lower;
     turned.positions = [[-1., 1., -0.1], [1., 1., -0.1], [0., -1., -0.1]].into();
-    let (before, _) = shape.edit(&mesh, [&turned, &upper], &bindings, &rows)?;
-    let mut links = super::load(&json!(bindings))?;
+    let mut links = super::from_bindings(bindings)?;
+    let (before, _) = super::shape(&links, &shape, &mesh, &rows, |name| {
+        Ok(if name == "a" { &turned } else { &upper })
+    })?;
     assert!(links.change(
         &json!({"id":"origin","detach":true}),
         &mesh,
@@ -96,9 +98,9 @@ fn paused_sheet_uses_the_last_strained_triangle_without_reading_it() -> Result<(
     let links = settings.bind(&mesh, &[&plate(0.)], &rows)?;
     let mut strained = plate(0.);
     strained.positions = [[-1.4, 0., -1.], [1., 0.2, -1.], [0., 0., 1.]].into();
-    let (before, _) = settings.edit(&mesh, &[&strained], &links, &rows)?;
+    let mut state = super::from_links(links)?;
+    let (before, _) = super::attach(&state, &settings, &mesh, &rows, |_| Ok(&strained))?;
     assert_ne!(before.positions, mesh.positions);
-    let mut state = super::load(&json!(links))?;
     state.change(
         &json!({"id":"patch0","paused":true}),
         &mesh,

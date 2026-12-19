@@ -133,7 +133,7 @@ impl<'a> Metrics<'a> {
                 };
                 for s in &track.stitches {
                     let chord = self.distance(s.ends);
-                    let extension = |ratio: f32| s.fed_m.mul_add(-ratio, chord).max(0.);
+                    let extension = |ratio: f32| (chord / (s.fed_m * ratio) - 1.).max(0.);
                     let band = machine
                         .elastic
                         .as_ref()

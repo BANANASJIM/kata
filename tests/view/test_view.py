@@ -1,0 +1,616 @@
+"""Value-based rendering: materials, textures, shaders, lights, outlines, cameras and picking."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import shading, source
+from tests.core import toy
+
+pytestmark = pytest.mark.gpu
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _quad(
+    offset: tuple[float, float] = (0.0, 0.0),
+    *,
+    material: str | None = None,
+    with_uv: bool = False,
+    ids: tuple[int, int] = (10, 100),
+) -> kata.Geometry:
+    x_offset, z_offset = offset
+    point_base, face_base = ids
+    positions = np.array(
+        [
+            [x_offset - 0.5, -0.5, z_offset],
+            [x_offset + 0.5, -0.5, z_offset],
+            [x_offset + 0.5, 0.5, z_offset],
+            [x_offset - 0.5, 0.5, z_offset],
+        ],
+        dtype=np.float32,
+    )
+    geom = kata.Geometry.polygons(
+        positions,
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=np.arange(point_base, point_base + 4, dtype=np.uint64),
+        face_ids=np.array([face_base], dtype=np.uint64),
+    )
+    if with_uv:
+        uv = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)
+        geom = geom.replace(corner={"uv": uv})
+    if material is not None:
+        geom = geom.replace(face={"material": [0]}, whole={"materials": [material]})
+    return geom
+
+
+def _box(center: tuple[float, float, float] = (0.0, 0.0, 0.0), half: float = 0.4) -> kata.Geometry:
+    cx, cy, cz = center
+    positions = np.array(
+        [
+            [cx - half, cy - half, cz - half],
+            [cx + half, cy - half, cz - half],
+            [cx + half, cy + half, cz - half],
+            [cx - half, cy + half, cz - half],
+            [cx - half, cy - half, cz + half],
+            [cx + half, cy - half, cz + half],
+            [cx + half, cy + half, cz + half],
+            [cx - half, cy + half, cz + half],
+        ],
+        dtype=np.float32,
+    )
+    quads = [
+        [4, 5, 6, 7],
+        [1, 0, 3, 2],
+        [0, 4, 7, 3],
+        [5, 1, 2, 6],
+        [3, 7, 6, 2],
+        [0, 1, 5, 4],
+    ]
+    return kata.Geometry.polygons(positions, quads, 4)
+
+
+def test_materials_and_textures_from_values_and_look() -> None:
+    quad = _quad(material="material/swatch", with_uv=True)
+    red_mat = kata.Data({"open_pbr": {"base_color": [1.0, 0.0, 0.0]}})
+    values: dict[str, kata.Geometry | kata.Data | kata.Image] = {
+        "body/panel": quad,
+        "material/swatch": red_mat,
+    }
+    pic_red = kata.render(values, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    center = pic_red.images["color"].pixels[16, 16]
+    assert center[0] > 240
+    assert center[1] < 15
+    assert center[2] < 15
+
+    # Override material via look["materials"] and attach an Image texture from values.
+    green_tex = kata.Image(np.full((8, 8, 3), [0, 255, 0], dtype=np.uint8), "srgb")
+    textured_mat = {
+        "open_pbr": {
+            "base_color": {"image": "image/albedo"},
+        }
+    }
+    pic_tex = kata.render(
+        {**values, "image/albedo": green_tex},
+        pic_red.camera,
+        look={"shader": "flat", "materials": {"material/swatch": textured_mat}},
+        size=(32, 32),
+    )
+    tex_center = pic_tex.images["color"].pixels[16, 16]
+    assert tex_center[1] > 240
+    assert tex_center[0] < 15
+
+    # Override image via look["images"] and round-trip Picture.look.
+    blue_tex = kata.Image(np.full((8, 8, 4), [0, 0, 255, 255], dtype=np.uint8), "srgb")
+    pic_blue = kata.render(
+        {"body/panel": quad},
+        pic_red.camera,
+        look={
+            "shader": "flat",
+            "materials": {"material/swatch": textured_mat},
+            "images": {"image/albedo": blue_tex},
+        },
+        size=(32, 32),
+    )
+    blue_center = pic_blue.images["color"].pixels[16, 16]
+    assert blue_center[2] > 240
+    assert blue_center[0] < 15
+
+    pic_again = kata.render({"body/panel": quad}, pic_blue.camera, look=pic_blue.look, size=(32, 32))
+    assert np.array_equal(pic_again.images["color"].pixels, pic_blue.images["color"].pixels)
+
+
+def test_measurements_stay_identical_across_shaders_lighting_outline_and_present() -> None:
+    box = _box()
+    mat = {
+        "open_pbr": {"base_color": [0.9, 0.3, 0.2]},
+        "kata_toon": {"outline": {"mode": "hull", "width": 0.02, "unit": "screen_ratio"}},
+    }
+    values = {"prop/box": shading.assign_material(box, material="material/m")[0], "material/m": kata.Data(mat)}
+    cam = {"position": [0.0, 0.0, 2.5], "look_at": [0.0, 0.0, 0.0], "fov": 35.0}
+
+    base = kata.render(values, cam, look={"shader": "clay"}, size=(48, 48))
+    custom_shader = {
+        "manifest": {
+            "abi": "kata.shading/1",
+            "name": "custom_tint",
+            "source": "custom.wgsl",
+            "passes": [{"id": "surface", "entry": "shade"}],
+        },
+        "source": (
+            "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {\n"
+            "    return ShadeResult(vec3<f32>(0.1, 0.8, 0.9), 1.0);\n"
+            "}"
+        ),
+    }
+    custom_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.8, 0.4, 0.5], "color": [1.0, 0.9, 0.8], "intensity": 1.2}],
+        "ambient": {"color": [0.2, 0.2, 0.2], "intensity": 0.5},
+        "time": 0.0,
+        "seed": 0,
+    }
+    outlined = kata.render(
+        values,
+        base.camera,
+        look={
+            "shader": "hybrid",
+            "lighting": custom_lighting,
+            "outline": {"unit": "screen_ratio", "scale": 1.5},
+            "present": {"exposure": 0.5, "tint": [1.0, 0.9, 0.8]},
+        },
+        size=(48, 48),
+    )
+    tinted = kata.render(values, base.camera, look={"shader": custom_shader}, size=(48, 48))
+
+    assert "present" in outlined.images
+    assert "present" not in base.images
+    assert not np.array_equal(outlined.images["present"].pixels, outlined.images["color"].pixels)
+    assert not np.array_equal(base.images["color"].pixels, tinted.images["color"].pixels)
+    assert isinstance(outlined.report, kata.Data)
+    assert set(outlined.report.value) == {"warnings", "defaults", "losses", "missing"}
+
+    for channel in ("id", "depth", "normal", "position"):
+        assert np.array_equal(base.images[channel].pixels, outlined.images[channel].pixels, equal_nan=True), channel
+        assert np.array_equal(base.images[channel].pixels, tinted.images[channel].pixels, equal_nan=True), channel
+
+
+def test_only_hide_assign_and_pick_trace_back_to_steps(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    left = lib.add("left", _quad((-0.8, 0.0), ids=(10, 101)), kind="geometry", **toy.ABOUT)
+    right = lib.add("right", _quad((0.8, 0.0), ids=(20, 202)), kind="geometry", **toy.ABOUT)
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "group/left", id="load_left", value=left)
+        .apply(source.load, "group/right", id="load_right", value=right)
+    )
+
+    pic = kata.render(
+        c.values,
+        [0, 0],
+        look={
+            "only": ["group/right"],
+            "shader": "flat",
+            "assign": {"group/right": "material/accent"},
+            "materials": {"material/accent": {"open_pbr": {"base_color": [0.2, 0.4, 0.9]}}},
+        },
+        size=(48, 48),
+    )
+    assert list(pic.shown) == ["group/right"]
+    hit = pic.pick(24, 24)
+    assert hit is not None
+    assert hit["slot"] == "group/right"
+    assert hit["face"] == 202
+    assert set(hit["points"]).issubset({20, 21, 22, 23})
+    assert c.writers(hit["slot"]) == ["load_right"]
+
+    hidden = kata.render(c.values, [0, 0], look={"hide": ["group/right"]}, size=(48, 48))
+    assert list(hidden.shown) == ["group/left"]
+    hit_left = hidden.pick(24, 24)
+    assert hit_left is not None
+    assert hit_left["slot"] == "group/left"
+    assert hit_left["face"] == 101
+
+    out_png = tmp_path / "shot.png"
+    pic.save(out_png)
+    assert out_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_camera_formats_and_unknown_look_key_rejected() -> None:
+    box = _box()
+    values = {"prop/box": box}
+
+    front = kata.render(values, size=(32, 32))
+    assert set(front.camera.value) == {"view", "projection", "aspect", "look_at"}
+
+    orbited = kata.render(values, {**front.camera.value, "orbit": [30.0, 10.0]}, size=(32, 32))
+    assert not np.array_equal(front.images["id"].pixels, orbited.images["id"].pixels)
+
+    same = kata.render(values, orbited.camera, size=(32, 32))
+    assert np.array_equal(same.images["color"].pixels, orbited.images["color"].pixels)
+
+    with pytest.raises(ValueError, match="shading"):
+        kata.render(values, look={"shading": "flat"}, size=(32, 32))
+
+
+def test_texture_colorspaces_dtypes_validation_and_image_prefix() -> None:
+    quad = _quad(material="material/swatch", with_uv=True)
+    textured_mat = kata.Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/albedo"},
+            }
+        }
+    )
+    base_values: dict[str, kata.Geometry | kata.Data | kata.Image] = {
+        "body/panel": quad,
+        "material/swatch": textured_mat,
+    }
+
+    # Linear float32 0.5 into sRGB baseColorTexture encodes to ~188 in sRGB display, not 128.
+    linear_half = kata.Image(np.full((8, 8, 3), 0.5, dtype=np.float32), "linear")
+    pic_linear = kata.render(
+        {**base_values, "image/albedo": linear_half},
+        [0, 0],
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert abs(int(pic_linear.images["color"].pixels[16, 16, 0]) - 188) <= 2
+
+    # Round-trip look with explicit linear float32 image preserves its colorspace.
+    pic_look = kata.render(
+        base_values,
+        pic_linear.camera,
+        look={"shader": "flat", "images": {"image/albedo": linear_half}},
+        size=(32, 32),
+    )
+    pic_roundtrip = kata.render(base_values, pic_look.camera, look=pic_look.look, size=(32, 32))
+    assert np.array_equal(pic_roundtrip.images["color"].pixels, pic_linear.images["color"].pixels)
+
+    # uint16 texture works cleanly.
+    u16_tex = kata.Image(np.full((8, 8, 3), 65535, dtype=np.uint16), "linear")
+    pic_u16 = kata.render(
+        {**base_values, "image/albedo": u16_tex},
+        pic_linear.camera,
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert pic_u16.images["color"].pixels[16, 16, 0] > 250
+
+    # Non-`image/` Image slots are not collected as textures and do not overwrite `image/<name>`.
+    red_tex = kata.Image(np.full((8, 8, 3), [255, 0, 0], dtype=np.uint8), "srgb")
+    decoy = kata.Image(np.full((8, 8, 3), [0, 0, 255], dtype=np.uint8), "srgb")
+    pic_prefix = kata.render(
+        {**base_values, "image/albedo": red_tex, "albedo": decoy},
+        pic_linear.camera,
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert pic_prefix.images["color"].pixels[16, 16, 0] > 240
+    assert pic_prefix.images["color"].pixels[16, 16, 2] < 15
+
+    missing = kata.render({**base_values, "albedo": decoy}, pic_linear.camera, look={"shader": "flat"}, size=(32, 32))
+    assert missing.report.value["missing"] == ("image/albedo",)
+
+    # Non-finite float texture and invalid channel count are rejected.
+    nan_tex = kata.Image(np.full((4, 4, 3), np.nan, dtype=np.float32), "linear")
+    with pytest.raises(ValueError, match="non-finite"):
+        kata.render({**base_values, "image/albedo": nan_tex}, pic_linear.camera, look={"shader": "flat"}, size=(16, 16))
+
+    bad_channels = kata.Image(np.zeros((4, 4, 2), dtype=np.uint8), "srgb")
+    with pytest.raises(ValueError, match="shape"):
+        kata.render(
+            {**base_values, "image/albedo": bad_channels},
+            pic_linear.camera,
+            look={"shader": "flat"},
+            size=(16, 16),
+        )
+
+
+def test_present_bloom_and_assign_validation() -> None:
+    box = _box()
+    values = {"prop/box": box}
+    pic = kata.render(
+        values,
+        [20, 10],
+        look={
+            "present": {
+                "exposure": 0.25,
+                "bloom": {"threshold": 0.2, "sigma": 2.0, "strength": 0.5, "redistribute": True},
+            }
+        },
+        size=(32, 32),
+    )
+    assert "present" in pic.images
+    assert pic.png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert not np.array_equal(pic.images["present"].pixels, pic.images["color"].pixels)
+
+    with pytest.raises(ValueError, match=r"look\.assign.*missing/slot"):
+        kata.render(values, look={"assign": {"missing/slot": "m"}}, size=(16, 16))
+
+
+def test_material_batches_preserve_polygon_picks_and_measurements() -> None:
+    panel = kata.Geometry.polygons(
+        [[-1, -1, 0], [0, -1, 0], [1, -1, 0], [-1, 1, 0], [0, 1, 0], [1, 1, 0]],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        face_ids=np.array([12, 34], dtype=np.uint64),
+    )
+    painted = panel.replace(face={"material": [0, 1]}, whole={"materials": ["material/z", "material/a"]})
+    base = kata.render({"panel": panel}, [0, 0], size=(64, 64))
+    pic = kata.render(
+        {
+            "panel": painted,
+            "material/z": kata.Data({"open_pbr": {"base_color": [1, 0, 0]}}),
+            "material/a": kata.Data({"open_pbr": {"base_color": [0, 1, 0]}}),
+        },
+        base.camera,
+        look={"shader": "flat"},
+        size=(64, 64),
+    )
+    for channel in ("id", "position", "depth", "normal"):
+        np.testing.assert_equal(pic.images[channel].pixels, base.images[channel].pixels)
+    for x in (20, 44):
+        hit = pic.pick(x, 32)
+        assert hit
+        assert hit == base.pick(x, 32)
+        assert pic.images["color"].pixels[32, x, int(hit["face"] == 34)] > 240
+
+
+def test_missing_slots_and_unsupported_inputs() -> None:
+    panel = _quad(material="material/m", with_uv=True)
+    missing = kata.render({"panel": panel}, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    assert missing.report.value["missing"] == ("material/m",)
+    mat = kata.Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/color"},
+                "geometry_normal": {"image": "image/n"},
+                "coat_weight": 0.7,
+            },
+            "draw": {"stencil": 1},
+        }
+    )
+    result = kata.render({"panel": panel, "material/m": mat}, missing.camera, look={"shader": "flat"}, size=(32, 32))
+    assert result.report.value["missing"] == ("image/color", "image/n")
+    assert any("coat_weight" in loss for loss in result.report.value["losses"])
+    for pic in (missing, result):
+        np.testing.assert_array_equal(pic.images["color"].pixels[16, 16, :3], [255, 0, 255])
+
+
+def test_appearance_revision_only_redraws(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("panel", _quad(material="material/m"), kind="geometry", **toy.ABOUT)
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "panel", id="load", value=asset)
+        .apply(shading.material_set, "material/m", id="paint", open_pbr={"base_color": [1, 0, 0]})
+    )
+    updated = c.revise("paint", open_pbr={"base_color": [0, 1, 0]})
+    assert updated.receipt.recomputed == ("paint",)
+    assert updated["panel"] is c["panel"]
+    before, after = [kata.render(item.values, [0, 0], look={"shader": "flat"}, size=(32, 32)) for item in (c, updated)]
+    assert not np.array_equal(before.images["color"].pixels, after.images["color"].pixels)
+
+
+def test_standard_outline_attributes_control_hull() -> None:
+    box = shading.outline_normals(shading.assign_material(_box(), material="material/m")[0])
+    material = kata.Data({"kata_toon": {"outline": {"mode": "hull", "width": 0.04, "unit": "screen_ratio"}}})
+
+    def picture(mesh: kata.Geometry) -> kata.Picture:
+        return kata.render({"box": mesh, "material/m": material}, [0, 0], look={"shader": "hybrid"}, size=(96, 96))
+
+    full = picture(box)
+    for field in ("outline_normal", "outline_width"):
+        zeros = np.zeros((8, 3) if field == "outline_normal" else (8,), dtype=np.float32)
+        off = picture(box.replace(point={field: zeros}))
+        assert not np.array_equal(full.images["color"].pixels, off.images["color"].pixels)
+        np.testing.assert_equal(full.images["id"].pixels, off.images["id"].pixels)
+
+
+def test_draw_culls_back_faces_and_masks_alpha_except_in_clay() -> None:
+    panel = _quad(material="material/m")
+
+    def picture(shader: str, *, double: bool, cutoff: float) -> kata.Picture:
+        mat = kata.Data(
+            {
+                "open_pbr": {"base_color": [1, 0, 0], "geometry_opacity": 0.5},
+                "draw": {"double_sided": double, "alpha_mode": "mask", "alpha_cutoff": cutoff},
+            }
+        )
+        return kata.render({"panel": panel, "material/m": mat}, [180, 0], look={"shader": shader}, size=(32, 32))
+
+    visible = picture("flat", double=True, cutoff=0.4)
+    culled = picture("flat", double=False, cutoff=0.4)
+    _same_measurements(visible, culled)
+    masked = picture("flat", double=True, cutoff=0.6)
+    np.testing.assert_equal(masked.images["id"].pixels, picture("clay", double=True, cutoff=0.6).images["id"].pixels)
+    assert visible.images["color"].pixels[16, 16, 0] > 240
+    assert not np.array_equal(visible.images["color"].pixels, culled.images["color"].pixels)
+    np.testing.assert_equal(masked.images["color"].pixels, culled.images["color"].pixels)
+    np.testing.assert_equal(
+        picture("clay", double=False, cutoff=0.6).images["color"].pixels,
+        picture("clay", double=True, cutoff=0.4).images["color"].pixels,
+    )
+
+
+def test_packed_texture_size_mismatch_reports_scalar_fallback() -> None:
+    mat = kata.Data({"open_pbr": {"base_metalness": {"image": "image/m"}, "specular_roughness": {"image": "image/r"}}})
+    panel = _quad(material="material/m", with_uv=True)
+
+    def picture(width: int) -> kata.Picture:
+        return kata.render(
+            {
+                "panel": panel,
+                "material/m": mat,
+                "image/m": kata.Image(np.zeros((4, width), dtype=np.uint8), "linear"),
+                "image/r": kata.Image(np.ones((4, 4), dtype=np.float32), "linear"),
+            },
+            [0, 0],
+            look={"shader": "pbr"},
+            size=(32, 32),
+        )
+
+    assert any("texture sizes" in loss for loss in picture(2).report.value["losses"])
+    assert not any("texture sizes" in loss for loss in picture(4).report.value["losses"])
+
+
+def test_unassigned_faces_stay_grey_and_old_inputs_are_rejected() -> None:
+    panel = _quad().replace(face={"material": [0]}, whole={"materials": [""]})
+    plain = kata.render({"panel": panel}, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    assert not plain.report.value["missing"]
+    rgb = plain.images["color"].pixels[16, 16, :3]
+    assert max(rgb) == min(rgb)
+    with pytest.raises(ValueError, match="material/"):
+        kata.render({"panel": _quad(material="bare")}, [0, 0])
+    with pytest.raises(ValueError, match="image/"):
+        kata.render(
+            {
+                "panel": _quad(material="material/m"),
+                "material/m": kata.Data({"open_pbr": {"base_color": {"image": "bare"}}}),
+            },
+            [0, 0],
+        )
+    with pytest.raises(ValueError, match="unknown field"):
+        kata.render(
+            {"panel": _quad(material="material/m"), "material/m": kata.Data({"pbrMetallicRoughness": {}})}, [0, 0]
+        )
+
+
+def _same_measurements(first: kata.Picture, *others: kata.Picture) -> None:
+    for other in others:
+        for key in ("id", "depth"):
+            np.testing.assert_equal(first.images[key].pixels, other.images[key].pixels)
+
+
+def _center(pic: kata.Picture) -> np.ndarray:
+    pixels = pic.images["color"].pixels
+    return pixels[len(pixels) // 2, len(pixels) // 2, :3]
+
+
+def _key(intensity: float) -> dict[str, object]:
+    return {
+        "lights": [{"frame": "camera", "direction": [1, 0, 1], "color": [1, 1, 1], "intensity": intensity}],
+        "ambient": {"color": [1, 1, 1], "intensity": 0},
+        "time": 0,
+        "seed": 0,
+    }
+
+
+def test_emission_requires_luminance_and_opaque_opacity_is_reported() -> None:
+    def picture(**fields: object) -> kata.Picture:
+        mat = kata.Data({"open_pbr": {"base_color": [0.1, 0.1, 0.1], **fields}})
+        return kata.render(
+            {"panel": _quad(material="material/m"), "material/m": mat}, [0, 0], look={"shader": "pbr"}, size=(32, 32)
+        )
+
+    plain = picture()
+    tint = picture(emission_color=[1, 0, 0])
+    glowing = picture(emission_color=[1, 0, 0], emission_luminance=0.5)
+    np.testing.assert_equal(plain.images["color"].pixels, tint.images["color"].pixels)
+    assert _center(glowing)[0] > _center(tint)[0]
+    assert not any("emission_luminance" in loss for loss in glowing.report.value["losses"])
+    assert any("geometry_opacity" in loss for loss in picture(geometry_opacity=0.3).report.value["losses"])
+
+
+def test_blend_queue_and_depth_write_change_only_color() -> None:
+    def material(rgb: list[int], queue: int, *, write: bool) -> kata.Data:
+        return kata.Data(
+            {
+                "open_pbr": {"base_color": rgb, "geometry_opacity": 0.6},
+                "draw": {"alpha_mode": "blend", "render_queue": queue, "depth_write": write},
+            }
+        )
+
+    def picture(red_queue: int, *, write: bool = False) -> kata.Picture:
+        return kata.render(
+            {
+                "front": _quad((0, 0.1), material="material/red"),
+                "back": _quad(material="material/blue"),
+                "material/red": material([1, 0, 0], red_queue, write=write),
+                "material/blue": material([0, 0, 1], 0, write=False),
+            },
+            [0, 0],
+            look={"shader": "flat"},
+            size=(32, 32),
+        )
+
+    red_last = picture(1)
+    blue_last = picture(-1)
+    blocked = picture(-1, write=True)
+    _same_measurements(red_last, blue_last, blocked)
+    assert _center(red_last)[0] > _center(red_last)[2] > 0
+    assert _center(blue_last)[2] > _center(blue_last)[0] > 0
+    assert _center(blocked)[2] < _center(blue_last)[2]
+
+
+def test_hybrid_shadow_needs_both_caster_and_receiver() -> None:
+    panel = _quad(material="material/panel")
+    cover = _quad(material="material/cover")
+    cover = cover.replace(
+        point={"position": cover.point["position"] * 0.23 + np.array([0.25, 0, 0.25], dtype=np.float32)}
+    )
+
+    def picture(*, cast: bool = True, receive: bool = True) -> kata.Picture:
+        return kata.render(
+            {
+                "panel": panel,
+                "cover": cover,
+                "material/panel": kata.Data(
+                    {"draw": {"receive_shadow": receive}, "kata_toon": {"shade_color": [0.1, 0.1, 0.1]}}
+                ),
+                "material/cover": kata.Data({"draw": {"cast_shadow": cast}}),
+            },
+            [0, 0],
+            look={"shader": "hybrid", "lighting": _key(1), "shadows": {"resolution": 256}},
+            size=(96, 96),
+        )
+
+    shadow = picture()
+    no_cast = picture(cast=False)
+    no_receive = picture(receive=False)
+    _same_measurements(shadow, no_cast, no_receive)
+    assert _center(shadow)[1] < _center(no_cast)[1]
+    np.testing.assert_equal(_center(no_cast), _center(no_receive))
+
+
+def test_toon_controls_and_shader_switches_preserve_measurements() -> None:
+    def picture(shader: str = "toon", **updates: object) -> kata.Picture:
+        mat = kata.Data(
+            {
+                "open_pbr": {"base_color": [0.7, 0.5, 0.2]},
+                "kata_toon": {"shade_color": [0.1, 0.2, 0.3], "shading_shift": 0.0, "shading_toony": 0.4, **updates},
+            }
+        )
+        return kata.render(
+            {"panel": _quad(material="material/m"), "material/m": mat},
+            [0, 0],
+            look={"shader": shader, "lighting": _key(0.4)},
+            size=(32, 32),
+        )
+
+    toon = picture()
+    flat = picture("flat")
+    pbr = picture("pbr")
+    shifted = picture(shading_shift=-0.4)
+    sharp = picture(shading_toony=0.95)
+    red = picture(shade_color=[1, 0, 0])
+    _same_measurements(toon, flat, pbr, shifted, sharp, red)
+    assert len({tuple(_center(pic)) for pic in (toon, flat, pbr)}) == 3
+    assert _center(shifted)[0] < _center(toon)[0] < _center(sharp)[0]
+    assert _center(red)[0] > _center(toon)[0]
+    np.testing.assert_equal(flat.images["color"].pixels, picture("flat", shading_shift=-0.4).images["color"].pixels)
+
+
+def test_edge_only_geometry_does_not_affect_framing() -> None:
+    line = kata.Geometry.polygons([[100, 0, 0], [100, 1, 0]], []).replace(
+        edge={"point": [[0, 1]]}, whole={"deliver": False}
+    )
+    picture = kata.render({"panel": _quad(), "line": line}, size=(32, 32))
+    assert set(picture.shown) == {"panel"}
+    assert picture.pick(16, 16) is not None

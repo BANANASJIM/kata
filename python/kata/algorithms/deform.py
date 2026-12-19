@@ -1,0 +1,658 @@
+"""Deforming geometries and skeletons with smooth fields and per-vertex displacements."""
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
+from kata.kernels import native
+
+IDENTITY_MAT = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+MIX_SUM_TOL = 1e-4
+UNIT_EPS = 1e-12
+
+
+def _within(path: str, prefix: str) -> bool:
+    return path == prefix or path.startswith((f"{prefix}.", f"{prefix}/"))
+
+
+def _quat_matrix(q: NDArray[np.float64]) -> NDArray[np.float64]:
+    norm = float(np.linalg.norm(q))
+    if norm <= UNIT_EPS:
+        return np.eye(3, dtype=np.float64)
+    x, y, z, w = q / norm
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _world_matrices(skeleton: Skeleton) -> NDArray[np.float64]:
+    parents = skeleton.joint["parent"]
+    translations = skeleton.joint["translation"].astype(np.float64)
+    rotations = skeleton.joint["rotation"].astype(np.float64)
+    scales = skeleton.joint["scale"].astype(np.float64)
+    done: list[NDArray[np.float64] | None] = [None] * len(skeleton.names)
+
+    def resolve(index: int) -> NDArray[np.float64]:
+        cached = done[index]
+        if cached is not None:
+            return cached
+        local = np.eye(4, dtype=np.float64)
+        local[:3, :3] = _quat_matrix(rotations[index]) * scales[index][None, :]
+        local[:3, 3] = translations[index]
+        parent = int(parents[index])
+        world = local if parent < 0 else resolve(parent) @ local
+        done[index] = world
+        return world
+
+    return np.stack([resolve(i) for i in range(len(skeleton.names))], axis=0)
+
+
+def _rotation_cols(turn: Mapping[str, Any] | None) -> list[list[float]]:
+    if turn is None:
+        return IDENTITY_MAT
+    axis = np.asarray(turn["axis"], dtype=np.float64)
+    norm = float(np.linalg.norm(axis))
+    if not np.isfinite(axis).all() or norm <= UNIT_EPS:
+        message = "a turn needs a nonzero finite axis, like [0, 0, 1]"
+        raise ValueError(message)
+    degrees = float(turn["degrees"])
+    if not math.isfinite(degrees):
+        message = "turn degrees must be finite"
+        raise ValueError(message)
+    ax, ay, az = axis / norm
+    rad = math.radians(degrees)
+    c, s = math.cos(rad), math.sin(rad)
+    t = 1.0 - c
+    mat = np.array(
+        [
+            [t * ax * ax + c, t * ax * ay - s * az, t * ax * az + s * ay],
+            [t * ax * ay + s * az, t * ay * ay + c, t * ay * az - s * ax],
+            [t * ax * az - s * ay, t * ay * az + s * ax, t * az * az + c],
+        ],
+        dtype=np.float64,
+    )
+    # Rust glam::Mat3::from_cols_array_2d expects column vectors.
+    return [[float(v) for v in col] for col in mat.T]
+
+
+def _geometry_ref(refs: Mapping[str, Geometry | Skeleton], name: str) -> Geometry:
+    if name not in refs:
+        known = sorted(key for key, item in refs.items() if isinstance(item, Geometry))
+        message = f"no geometry reference {name!r}; given: {known}"
+        raise ValueError(message)
+    found = refs[name]
+    if not isinstance(found, Geometry):
+        message = f"reference {name!r} must be a Geometry, got {type(found).__name__}"
+        raise TypeError(message)
+    return found
+
+
+def _skeleton_ref(refs: Mapping[str, Geometry | Skeleton]) -> Skeleton:
+    if isinstance(refs.get("skeleton"), Skeleton):
+        return refs["skeleton"]  # type: ignore[return-value]
+    found = [item for item in refs.values() if isinstance(item, Skeleton)]
+    if len(found) == 1:
+        return found[0]
+    message = "joint references need a Skeleton passed in refs"
+    raise ValueError(message)
+
+
+def _region_triangles(geometry: Geometry, region: str) -> NDArray[np.uint32]:
+    key = f"region/{region}"
+    if key not in geometry.face:
+        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
+        message = f"no region {region!r}; regions: {known}"
+        raise ValueError(message)
+    return np.flatnonzero(geometry.face[key][packing.triangle_faces(geometry)]).astype(np.uint32)
+
+
+def _landmark_points(geometry: Geometry, name: str) -> list[NDArray[np.float64]]:
+    marks: Mapping[str, Any] = geometry.whole.get("landmarks", {})
+    if name in marks:
+        anchors = [marks[name]]
+    else:
+        prefix = f"{name}."
+        anchors = [anchor for key, anchor in marks.items() if key.startswith(prefix) and "." not in key[len(prefix) :]]
+    if not anchors:
+        message = f"no landmark {name!r}; give a landmark name or the prefix of numbered ones"
+        raise ValueError(message)
+    positions = geometry.point["position"].astype(np.float64)
+    tris = packing.triangles(geometry)
+    return [
+        np.asarray(row["barycentric"], dtype=np.float64) @ positions[tris[row["face"]]]
+        for row in packing.anchor_rows(geometry, anchors)
+    ]
+
+
+def _joint_world(
+    name: str,
+    refs: Mapping[str, Geometry | Skeleton],
+    bones: Mapping[str, str],
+    cache: list[NDArray[np.float64] | None],
+) -> NDArray[np.float64]:
+    skeleton = _skeleton_ref(refs)
+    target = bones.get(name, name)
+    if target not in skeleton.names:
+        message = f"no joint {target!r}; joints: {list(skeleton.names)}"
+        raise ValueError(message)
+    worlds = cache[0]
+    if worlds is None:
+        worlds = _world_matrices(skeleton)
+        cache[0] = worlds
+    return np.asarray(worlds[skeleton.names.index(target)], dtype=np.float64)
+
+
+def _locate(
+    spec: Mapping[str, Any],
+    refs: Mapping[str, Geometry | Skeleton],
+    bones: Mapping[str, str],
+    cache: list[NDArray[np.float64] | None],
+) -> NDArray[np.float64]:
+    if "point" in spec:
+        return np.asarray(spec["point"], dtype=np.float64)
+    if "center" in spec:
+        geom = _geometry_ref(refs, spec["center"])
+        used = np.unique(packing.triangles(geom).ravel())
+        if len(used) == 0:
+            message = f"geometry {spec['center']!r} has no vertices"
+            raise ValueError(message)
+        return np.asarray(geom.point["position"][used].astype(np.float64).mean(axis=0))
+    if "region" in spec:
+        ref_name, region = spec["region"]
+        geom = _geometry_ref(refs, ref_name)
+        tris = packing.triangles(geom)[_region_triangles(geom, region)]
+        used = np.unique(tris.ravel())
+        if len(used) == 0:
+            message = f"region {region!r} on {ref_name!r} has no vertices"
+            raise ValueError(message)
+        return np.asarray(geom.point["position"][used].astype(np.float64).mean(axis=0))
+    if "landmark" in spec:
+        ref_name, name = spec["landmark"]
+        return np.asarray(np.mean(_landmark_points(_geometry_ref(refs, ref_name), name), axis=0))
+    if "joint" in spec:
+        return np.asarray(_joint_world(spec["joint"], refs, bones, cache)[:3, 3])
+    if "mix" in spec:
+        items = spec["mix"]
+        total = sum(float(weight) for _, weight in items)
+        if abs(total - 1.0) > MIX_SUM_TOL:
+            message = "a mix needs weights that sum to 1"
+            raise ValueError(message)
+        return sum(
+            (_locate(point, refs, bones, cache) * float(weight) for point, weight in items),
+            np.zeros(3, dtype=np.float64),
+        )
+    message = f"unknown point spec: {sorted(spec)}"
+    raise ValueError(message)
+
+
+def _axes(
+    spec: Any,
+    refs: Mapping[str, Geometry | Skeleton],
+    bones: Mapping[str, str],
+    cache: list[NDArray[np.float64] | None],
+) -> NDArray[np.float64]:
+    if spec is None or spec == "world":
+        return np.eye(3, dtype=np.float64)
+    if "joint" in spec:
+        linear = _joint_world(spec["joint"], refs, bones, cache)[:3, :3]
+        cols = [linear[:, i] / float(np.linalg.norm(linear[:, i])) for i in range(3)]
+        return np.stack(cols, axis=0)
+    if "along" in spec:
+        along = spec["along"]
+        lateral = _locate(along["to"], refs, bones, cache) - _locate(along["from"], refs, bones, cache)
+        up = np.asarray(along.get("up", [0.0, 1.0, 0.0]), dtype=np.float64)
+        if float(np.linalg.norm(np.cross(lateral, up))) <= UNIT_EPS:
+            message = "an along frame runs parallel to its up; give an up across it, like [0, 0, 1]"
+            raise ValueError(message)
+        lateral = lateral / float(np.linalg.norm(lateral))
+        up = up - lateral * float(np.dot(up, lateral))
+        up = up / float(np.linalg.norm(up))
+        return np.stack([lateral, up, np.cross(lateral, up)], axis=0)
+    if "axes" in spec:
+        return np.asarray(spec["axes"], dtype=np.float64)
+    message = f"unknown frame spec: {spec!r}"
+    raise ValueError(message)
+
+
+def _scale_term(term: Mapping[str, Any], value: float) -> dict[str, Any]:
+    scaled = dict(term)
+    if "move" in scaled:
+        scaled["move"] = [float(v) * value for v in scaled["move"]]
+    if "scale" in scaled:
+        scaled["scale"] = [float(v) * value for v in scaled["scale"]]
+    if scaled.get("turn") is not None:
+        turn = dict(scaled["turn"])
+        turn["degrees"] = float(turn["degrees"]) * value
+        scaled["turn"] = turn
+    return scaled
+
+
+def _expand_controls(
+    controls: Mapping[str, float], control_set: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], list[str] | None, list[str], list[str]]:
+    known: Mapping[str, Any] = control_set["controls"]
+    extra_terms: list[dict[str, Any]] = []
+    joints: list[str] | None = []
+    changes: list[str] = []
+    hints: list[str] = []
+    for name, raw_value in controls.items():
+        if name not in known:
+            message = f"no control {name!r}; controls: {', '.join(sorted(known))}"
+            raise ValueError(message)
+        control = known[name]
+        value = float(raw_value)
+        low, high = control["range"]
+        if not (low <= value <= high):
+            hints.append(f"{name}={value} is outside the typical range {low}..{high} {control['unit']}")
+        if value == 0.0:
+            continue
+        for term in control["terms"]:
+            item = _scale_term(term, value)
+            item.setdefault("group", name)
+            extra_terms.append(item)
+        changes.extend(control.get("changes", ()))
+        more = control.get("joints")
+        if joints is not None and more is not None:
+            joints.extend(more)
+        else:
+            joints = None
+    return extra_terms, joints, changes, hints
+
+
+def _resolve_term(
+    spec: Mapping[str, Any],
+    group: int,
+    refs: Mapping[str, Geometry | Skeleton],
+    bones: Mapping[str, str],
+    cache: list[NDArray[np.float64] | None],
+) -> dict[str, Any]:
+    origin = _locate(spec["at"], refs, bones, cache)
+    axes = _axes(spec.get("frame"), refs, bones, cache)
+    space = axes if spec.get("space") is None else _axes(spec["space"], refs, bones, cache)
+    raw_extent = spec["extent"]
+    if isinstance(raw_extent, (int, float)):
+        extent = float(raw_extent)
+    else:
+        a, b = raw_extent
+        extent = float(np.linalg.norm(_locate(b, refs, bones, cache) - _locate(a, refs, bones, cache)))
+    if not math.isfinite(extent) or extent <= 0.0:
+        message = "extent must be finite and positive"
+        raise ValueError(message)
+    shape = np.asarray(spec.get("shape", [1.0, 1.0, 1.0]), dtype=np.float64)
+    pivot_local = np.asarray(spec.get("pivot", [0.0, 0.0, 0.0]), dtype=np.float64)
+    pivot = origin + pivot_local @ space
+    shift = [float(v) for v in spec.get("move", [0.0, 0.0, 0.0])]
+    scale = [float(v) + 1.0 for v in spec.get("scale", [0.0, 0.0, 0.0])]
+    seeds = spec.get("seeds")
+    if seeds is None and isinstance(spec["at"], Mapping) and "region" in spec["at"]:
+        seeds = list(spec["at"]["region"])
+    resolved: dict[str, Any] = {
+        "group": group,
+        "origin": [float(v) for v in origin],
+        "axes": [[float(v) for v in row] for row in axes],
+        "space": [[float(v) for v in row] for row in space],
+        "reach": [float(v) for v in shape * extent],
+        "falloff": [float(v) for v in spec["falloff"]],
+        "pivot": [float(v) for v in pivot],
+        "shift": shift,
+        "scale": scale,
+        "turn": _rotation_cols(spec.get("turn")),
+        "mirror": bool(spec.get("mirror", False)),
+    }
+    if spec.get("parts") is not None:
+        resolved["parts"] = list(spec["parts"])
+    if spec.get("geodesic"):
+        resolved["geodesic"] = list(spec["geodesic"]) if isinstance(spec["geodesic"], (list, tuple)) else True
+    if seeds is not None:
+        resolved["seeds"] = list(seeds) if isinstance(seeds, (list, tuple)) else str(seeds)
+    return resolved
+
+
+def _resolve_terms(
+    all_terms: Sequence[Mapping[str, Any]],
+    refs: Mapping[str, Geometry | Skeleton],
+    bones: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    cache: list[NDArray[np.float64] | None] = [None]
+    groups: dict[str, int] = {}
+    resolved = []
+    for index, item in enumerate(all_terms):
+        name = item.get("group")
+        group = len(all_terms) + index if name is None else groups.setdefault(str(name), len(groups))
+        resolved.append(_resolve_term(item, group, refs, bones, cache))
+    return resolved
+
+
+@register(id="deform_field")
+def deform_field(  # noqa: PLR0913
+    *,
+    terms: Sequence[Mapping[str, Any]] = (),
+    controls: Mapping[str, float] | None = None,
+    control_set: Mapping[str, Any] | None = None,
+    bones: Mapping[str, str] | None = None,
+    parts: Sequence[str] | None = None,
+    joints: Sequence[str] | None = None,
+    **refs: Geometry | Skeleton,
+) -> tuple[Data, dict[str, Any]]:
+    """Resolve field terms and optional controls into a world-coordinate field Data.
+
+    Pass any referenced geometries or skeletons as keyword inputs (`At` the pre-deform step when sharing
+    one field across connected parts) so every part sees the same anchors and revising this single step
+    recomputes them together. `controls` requires an explicit `control_set`.
+
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.5, 1.0], "move": [1, 0, 0]}
+    >>> f, _ = deform_field(terms=[term])
+    >>> f.value["terms"][0]["shift"]
+    (1.0, 0.0, 0.0)
+    """
+    all_terms = [dict(t) for t in terms]
+    allowed_joints = None if joints is None else list(joints)
+    changes: list[str] = []
+    hints: list[str] = []
+    if controls is not None:
+        if control_set is None:
+            message = "controls requires an explicit control_set"
+            raise ValueError(message)
+        more_terms, more_joints, more_changes, hints = _expand_controls(controls, control_set)
+        all_terms.extend(more_terms)
+        changes.extend(more_changes)
+        allowed_joints = more_joints if allowed_joints is None else allowed_joints
+    bone_map = dict(bones or {})
+    payload: dict[str, Any] = {"terms": _resolve_terms(all_terms, refs, bone_map)}
+    if parts is not None:
+        payload["parts"] = list(parts)
+    if allowed_joints is not None:
+        payload["joints"] = [bone_map.get(name, name) for name in allowed_joints]
+    if changes:
+        payload["changes"] = changes
+    if control_set is not None:
+        payload |= {key: control_set[key] for key in ("folds", "gap", "tolerance") if key in control_set}
+    report: dict[str, Any] = {"hints": hints} | ({"warnings": list(hints)} if hints else {})
+    return Data(payload), report
+
+
+def _term_for_mesh(
+    term: Mapping[str, Any],
+    geometry: Geometry | None,
+    *,
+    geodesic: bool,
+    seeds: str | None,
+    part: str | None,
+) -> dict[str, Any] | None:
+    if part is not None and term.get("parts") is not None and not any(_within(part, p) for p in term["parts"]):
+        return None
+    raw_geo = term.get("geodesic", False)
+    use_geo = geodesic or (
+        raw_geo is True
+        or (part is not None and isinstance(raw_geo, (list, tuple)) and any(_within(part, p) for p in raw_geo))
+    )
+    seed_region = seeds
+    if seed_region is None and "seeds" in term:
+        raw_seed = term["seeds"]
+        if isinstance(raw_seed, (list, tuple)) and len(raw_seed) == 2:  # noqa: PLR2004
+            if part is None or raw_seed[0] == part:
+                seed_region = str(raw_seed[1])
+        elif isinstance(raw_seed, str):
+            seed_region = raw_seed
+    seed_faces = None
+    if use_geo and seed_region is not None and geometry is not None:
+        seed_faces = _region_triangles(geometry, seed_region).tolist()
+    return {
+        "group": term["group"],
+        "origin": term["origin"],
+        "axes": term["axes"],
+        "space": term["space"],
+        "reach": term["reach"],
+        "falloff": term["falloff"],
+        "pivot": term["pivot"],
+        "shift": term["shift"],
+        "scale": term["scale"],
+        "turn": term["turn"],
+        "mirror": bool(term.get("mirror", False)),
+        "geodesic": bool(use_geo),
+        "seeds": seed_faces,
+    }
+
+
+def _mesh_terms(
+    geometry: Geometry | None,
+    field: Data,
+    *,
+    geodesic: bool,
+    seeds: str | None,
+    part: str | None,
+) -> list[dict[str, Any]]:
+    payload = field.value
+    if part is not None and payload.get("parts") is not None and not any(_within(part, p) for p in payload["parts"]):
+        return []
+    prepared = []
+    for term in payload.get("terms", ()):
+        entry = _term_for_mesh(term, geometry, geodesic=geodesic, seeds=seeds, part=part)
+        if entry is not None:
+            prepared.append(entry)
+    return prepared
+
+
+def _rigid_faces(geometry: Geometry, *, rigid: bool, rigid_region: str | None) -> NDArray[np.uint32] | None:
+    if rigid_region is not None:
+        faces = _region_triangles(geometry, rigid_region)
+        if len(faces) == 0:
+            message = f"rigid region {rigid_region!r} has no faces"
+            raise ValueError(message)
+        return faces
+    if rigid:
+        return np.empty(0, dtype=np.uint32)
+    return None
+
+
+def _folds_dict(folds: Mapping[str, float] | None, field: Data | None = None) -> dict[str, float] | None:
+    chosen = folds if folds is not None else (None if field is None else field.value.get("folds"))
+    return None if chosen is None else dict(chosen)
+
+
+@register(id="deform")
+def deform(  # noqa: PLR0913
+    geometry: Geometry,
+    field: Data,
+    *,
+    geodesic: bool = False,
+    seeds: str | None = None,
+    rigid: bool = False,
+    rigid_region: str | None = None,
+    part: str | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape.
+
+    >>> from kata.algorithms.deform import deform_field
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 0.5]}
+    >>> f, _ = deform_field(terms=[term])
+    >>> out, _ = deform(g, f)
+    >>> out.point["position"][0].tolist()
+    [0.0, 0.0, 0.5]
+    """
+    terms = _mesh_terms(geometry, field, geodesic=geodesic, seeds=seeds, part=part)
+    faces = _rigid_faces(geometry, rigid=rigid, rigid_region=rigid_region)
+    moved, report = native.deform_apply(
+        packing.from_geometry(geometry),
+        terms,
+        rigid_faces=faces,
+        folds=_folds_dict(folds, field),
+        gap=gap if gap is not None else field.value.get("gap"),
+    )
+    return packing.to_geometry(moved, geometry.whole), report
+
+
+@register(id="deform_residual")
+def deform_residual(  # noqa: PLR0913
+    geometry: Geometry,
+    before: Geometry,
+    now: Geometry,
+    field: Data,
+    *,
+    geodesic: bool = False,
+    seeds: str | None = None,
+    rigid: bool = False,
+    rigid_region: str | None = None,
+    part: str | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Add only the deformation that following supports did not already give a driven geometry.
+
+    `before` is this slot before the support deform (`At`), `now` is this slot right after the support
+    deform (`At`), and `geometry` is its current value (`previous`). Later support rotations turn the
+    residual with the local surface frame.
+
+    >>> from kata.algorithms.deform import deform_field
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 1.0]}
+    >>> f, _ = deform_field(terms=[term])
+    >>> followed = g.replace(point={"position": g.point["position"] + [0, 0, 0.4]})
+    >>> out, _ = deform_residual(followed, g, followed, f)
+    >>> out.point["position"][0].tolist()
+    [0.0, 0.0, 1.0]
+    """
+    terms = _mesh_terms(before, field, geodesic=geodesic, seeds=seeds, part=part)
+    faces = _rigid_faces(before, rigid=rigid, rigid_region=rigid_region)
+    moved, report = native.deform_residual(
+        packing.from_geometry(geometry),
+        packing.from_geometry(before),
+        packing.from_geometry(now),
+        terms,
+        rigid_faces=faces,
+        folds=_folds_dict(folds, field),
+        gap=gap if gap is not None else field.value.get("gap"),
+    )
+    return packing.to_geometry(moved, geometry.whole), report
+
+
+@register(id="displace")
+def displace(
+    geometry: Geometry,
+    *,
+    delta: ArrayLike,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Apply per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
+
+    `transport` is `surface` (morph targets interpolate shifts at their closest rest point) or `vertex`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> out, _ = displace(g, delta=[[0, 0, 0.2], [0, 0, 0.2], [0, 0, 0.2]])
+    >>> round(float(out.point["position"][1, 2]), 4)
+    0.2
+    """
+    shifts = np.asarray(delta, dtype=np.float32)
+    point_count = len(geometry.point["position"])
+    if shifts.shape != (point_count, 3):
+        message = f"delta needs shape ({point_count}, 3); got {shifts.shape}"
+        raise ValueError(message)
+    mesh = packing.from_geometry(geometry)
+    point_ids = geometry.point["id"]
+    order = np.argsort(point_ids)
+    rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+    moved, report = native.deform_displace(mesh, shifts[rows], transport=transport, folds=_folds_dict(folds), gap=gap)
+    return packing.to_geometry(moved, geometry.whole), report
+
+
+def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton) -> dict[str, Any]:
+    mesh = packing.from_geometry(geometry)
+    if "joints" not in mesh or "joints" not in geometry.whole:
+        return mesh
+    joints = packing.remap_skin_joints(
+        mesh["joints"], mesh["weights"], tuple(geometry.whole["joints"]), skeleton.names, "geometry"
+    )
+    return mesh | {"joints": joints}
+
+
+@register(id="deform_skeleton")
+def deform_skeleton(
+    skeleton: Skeleton,
+    before: Geometry,
+    after: Geometry,
+    *,
+    joints: Sequence[str] | None = None,
+    tolerance: float = 1e-5,
+) -> tuple[Skeleton, dict[str, Any]]:
+    """Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Geometry, Skeleton
+    >>> s = Skeleton(
+    ...     ["root"],
+    ...     {
+    ...         "parent": np.array([-1], np.int32),
+    ...         "translation": np.array([[0, 0, 0]], np.float32),
+    ...         "rotation": np.array([[0, 0, 0, 1]], np.float32),
+    ...         "scale": np.array([[1, 1, 1]], np.float32),
+    ...         "inverse_bind": np.eye(4, dtype=np.float32)[None],
+    ...     },
+    ... )
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+    ...     point={"skin_joint": np.zeros((3, 1), np.uint16), "skin_weight": np.ones((3, 1), np.float32)},
+    ...     whole={"joints": ["root"]},
+    ... )
+    >>> moved_g = g.replace(point={"position": g.point["position"] + [0, 0.25, 0]})
+    >>> out, report = deform_skeleton(s, g, moved_g)
+    >>> out.joint["translation"][0].tolist()
+    [0.0, 0.25, 0.0]
+    """
+    rig, report = native.deform_skeleton(
+        packing.from_skeleton(skeleton),
+        [(_remap_skin_joints(before, skeleton), packing.from_geometry(after))],
+        joints=joints,
+        tolerance=tolerance,
+    )
+    updated = dict(skeleton.joint) | {"translation": rig["translations"], "inverse_bind": rig["inverse_binds"]}
+    return Skeleton(skeleton.names, updated), report
+
+
+@query(id="displace_points")
+def displace_points(  # noqa: PLR0913
+    points: ArrayLike,
+    field: Data,
+    geometry: Geometry | None = None,
+    *,
+    geodesic: bool = False,
+    seeds: str | None = None,
+    rigid: bool = False,
+    rigid_region: str | None = None,
+    part: str | None = None,
+) -> NDArray[np.float32]:
+    """Read-only query: where `points` `(N, 3)` would move under a resolved `field`.
+
+    With `geometry`, geodesic detours and rigid fitting apply as in `deform`, so passing
+    `geometry.point["position"]` matches `deform(geometry, field, ...)` bit for bit.
+    """
+    terms = _mesh_terms(geometry, field, geodesic=geodesic, seeds=seeds, part=part)
+    if geometry is None:
+        return native.deform_points(points, terms)
+    mesh = packing.from_geometry(geometry)
+    faces = _rigid_faces(geometry, rigid=rigid, rigid_region=rigid_region)
+    pts = np.asarray(points, dtype=np.float32)
+    if pts.shape == geometry.point["position"].shape and np.array_equal(pts, geometry.point["position"]):
+        moved_rows = native.deform_points(mesh["positions"], terms, mesh=mesh, rigid_faces=faces)
+        mesh_ids = mesh["point_ids"]
+        order = np.argsort(mesh_ids, kind="stable")
+        first_rows = order[np.searchsorted(mesh_ids, geometry.point["id"], sorter=order)]
+        return np.asarray(moved_rows[first_rows], dtype=np.float32)
+    return native.deform_points(pts, terms, mesh=mesh, rigid_faces=faces)

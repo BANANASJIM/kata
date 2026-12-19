@@ -24,7 +24,8 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
     auto& deformables = *sim.deformables;
     auto& contact = *sim.interactions->contact;
     stark::EnergyFrictionalContact::GlobalParams global;
-    global.friction_enabled = false;
+    global.friction_enabled =
+        std::any_of(r.pair_friction.begin(), r.pair_friction.end(), [](double mu) { return mu > 0.; });
     contact.set_global_params(global);
 
     std::vector<int> surface_of(r.bodies.size(), -1);
@@ -47,8 +48,8 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
             energies.add_solid(set, body.tets, body.shape, body.volume, body.mu, body.kappa);
         } else if (body.kind == kata::Kind::Membrane) {
             deformables.lumped_inertia->add(set, body.triangles, inertia);
-            energies.add_membrane(set, body.triangles, body.mu, body.kappa);
-            if (body.bending > 0.0) {
+            energies.add_membrane(set, body);
+            if (body.hinges.empty() && body.bending > 0.0) {
                 stark::EnergyDiscreteShells::Params shells;
                 shells.stiffness = body.bending;
                 deformables.discrete_shells->add(set, body.triangles, shells);
@@ -102,6 +103,22 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
         out.sets.push_back(set);
     }
 
+    for (const auto& seam : r.seams) {
+        stark::EnergyAttachments::Params params;
+        params.stiffness = seam.stiffness;
+        params.tolerance = seam.tolerance;
+        std::vector<int> a, b;
+        for (auto [i, j] : seam.pairs) {
+            a.push_back(i);
+            b.push_back(j);
+        }
+        sim.interactions->attachments->add(out.sets[seam.body_a], out.sets[seam.body_b], a, b, params);
+    }
+    for (size_t i = 0; i < r.pair_friction.size(); ++i) {
+        auto [a, b] = r.pairs[i];
+        if (r.pair_friction[i] > 0.)
+            contact.set_friction(surfaces[surface_of[a]].second, surfaces[surface_of[b]].second, r.pair_friction[i]);
+    }
     // Only the declared pairs collide; a pair of a body with itself turns on its self contact.
     std::vector<std::array<int, 2>> declared;
     for (const auto& [a, b] : r.pairs) {

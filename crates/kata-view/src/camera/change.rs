@@ -91,7 +91,7 @@ impl Camera {
         let placed = given.view.is_some() || given.matrix.is_some();
         let shaped = given.projection.is_some() || given.matrix.is_some();
         if base.is_none() && !placed && !fields.contains_key("position") {
-            return bad("give position, view or matrix; kata.frame places a camera round a character for you");
+            return bad("give position, view or matrix, or pass [yaw, pitch] to frame the model");
         }
         if given.clip.is_some() && !shaped {
             return bad("clip tells the depth range of a projection or matrix given with it");

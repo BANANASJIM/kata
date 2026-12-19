@@ -1,6 +1,6 @@
 use super::{
-    Capture, Channel, Connections, Contour, End, Group, Kind, Placement, Pose, Rows, State, Transfer, components,
-    follow::Motion, labels, slide::Surfaces,
+    Capture, Channel, Connections, Contour, End, Group, Kind, Placement, Pose, Rows, Source, State, Transfer,
+    components, follow::Motion, labels, slide::Surfaces,
 };
 use glam::Vec3;
 use kata_kernel::field::{displace_mesh, morph_target, spread};
@@ -269,10 +269,20 @@ impl Connections {
                 if group.state == State::Active {
                     bound += group.point_ids.len();
                 }
-                patches.push(
-                    json!({"id":group.id, "support":group.support,"count":group.point_ids.len(),
-                    "paused":group.state == State::Paused, "offset_m": spread(offsets)}),
-                );
+                let explicit = group.source == Source::Explicit
+                    || (group.source == Source::Template
+                        && self
+                            .template
+                            .iter()
+                            .any(|p| p.bary.is_some() && p.support == group.support && p.point_ids == group.point_ids));
+                patches.push(json!({
+                    "id": group.id,
+                    "support": group.support,
+                    "count": group.point_ids.len(),
+                    "explicit": explicit,
+                    "paused": group.state == State::Paused,
+                    "offset_m": spread(offsets),
+                }));
             }
         }
         // Preserve the original fit order and sharing across split patches.
@@ -711,20 +721,40 @@ impl Connections {
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         out: &mut Mesh,
     ) -> Result<Vec<String>, String> {
+        self.inherit_from(input, lookup, &[], resolve, out, None)
+    }
+
+    pub(super) fn inherit_from<'a>(
+        &self,
+        input: &Mesh,
+        lookup: &Rows,
+        fixed: &[u64],
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
+        out: &mut Mesh,
+        rest: Option<&Mesh>,
+    ) -> Result<Vec<String>, String> {
         let mut names: Vec<String> = Vec::new();
         for (_, name) in self.inherited(resolve)? {
             if !names.contains(&name) {
                 names.push(name);
             }
         }
+        let base = rest.map_or(&out.positions, |m| &m.positions);
         for name in &names {
-            let (moved, _) =
-                self.follow_in(input, lookup, &[], resolve, self.contour(), Channel::Morph(name), false)?;
+            let (moved, _) = self.follow_in(
+                input,
+                lookup,
+                fixed,
+                resolve,
+                self.contour(),
+                Channel::Morph(name),
+                false,
+            )?;
             let kept = out.morphs.iter().position(|(n, _)| n == name);
             let deltas = (0..out.positions.len())
                 .map(|i| {
                     let carried = kept.map_or(Vec3::ZERO, |k| out.morphs[k].1.positions[i].into());
-                    (carried + Vec3::from(moved.positions[i]) - Vec3::from(out.positions[i])).to_array()
+                    (carried + Vec3::from(moved.positions[i]) - Vec3::from(base[i])).to_array()
                 })
                 .collect();
             let morph = morph_target(out, deltas);

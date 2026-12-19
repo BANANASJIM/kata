@@ -12,6 +12,7 @@ pub mod joints;
 mod lbs;
 use lbs::skinned;
 pub mod least_squares;
+pub mod report;
 pub mod resample;
 pub mod skeleton;
 pub mod spec;
@@ -173,7 +174,8 @@ pub fn posed_skeleton(tree: &PartTree, pose: &Pose) -> Result<Option<Skeleton>, 
     Ok(skeleton)
 }
 
-fn rotation(turn: &Turn) -> Option<Quat> {
+#[must_use]
+pub fn rotation(turn: &Turn) -> Option<Quat> {
     let axis = Vec3::from(turn.axis).try_normalize()?;
     turn.degrees
         .is_finite()
@@ -279,7 +281,8 @@ fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {
         .collect()
 }
 
-fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
+#[must_use]
+pub fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
     let worlds = worlds(skeleton);
     let rotations = skeleton
         .names
@@ -413,18 +416,19 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
     Ok(rested)
 }
 
+fn unit_normals(values: &[[f32; 3]]) -> Column<[f32; 3]> {
+    values
+        .iter()
+        .map(|&v| Vec3::from(v).normalize_or_zero().to_array())
+        .collect()
+}
+
 fn transformed<E>(
     mesh: &Mesh,
     positions: Column<[f32; 3]>,
     vector: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
     normal: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
 ) -> Result<Mesh, E> {
-    let unit = |values: &[[f32; 3]]| -> Result<Column<[f32; 3]>, E> {
-        Ok(normal(values)?
-            .iter()
-            .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
-            .collect())
-    };
     let morphs = mesh
         .morphs
         .iter()
@@ -438,7 +442,11 @@ fn transformed<E>(
         .collect::<Result<_, E>>()?;
     Ok(Mesh {
         positions,
-        normals: mesh.normals.as_deref().map(unit).transpose()?,
+        normals: mesh
+            .normals
+            .as_deref()
+            .map(|v| normal(v).map(|n| unit_normals(&n)))
+            .transpose()?,
         morphs,
         ..mesh.clone()
     })
@@ -510,6 +518,17 @@ pub fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Result<
             Some((bind.weight, morph))
         })
         .collect();
+    blend_mesh(mesh, &active)
+}
+pub fn morph_positions(mesh: &Mesh, weights: &BTreeMap<String, f32>) -> Result<Mesh, kata_gpu::Error> {
+    let active: Vec<_> = mesh
+        .morphs
+        .iter()
+        .filter_map(|(name, m)| Some((*weights.get(name)?, m)))
+        .collect();
+    blend_mesh(mesh, &active)
+}
+fn blend_mesh(mesh: &Mesh, active: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
     if active.is_empty() {
         return Ok(mesh.clone());
     }
@@ -560,4 +579,26 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
         }
     }
     Ok(())
+}
+
+pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {
+    let turning = normal_matrices(matrices);
+    let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.).map(|n| unit_normals(&n));
+    let mut out = if bake {
+        bake_mesh(mesh, matrices, &turning)?
+    } else {
+        Mesh {
+            positions: skin_points(mesh, matrices)?,
+            normals: mesh.normals.as_deref().map(normal).transpose()?,
+            ..mesh.clone()
+        }
+    };
+    if let Some(attr) = out.attributes.get_mut("outline_normal")
+        && attr.width == 3
+        && let Some(data) = attr.as_floats()
+    {
+        let values = normal(data.as_chunks::<3>().0)?;
+        attr.values = Values::F32(values.as_flattened().into());
+    }
+    Ok(out)
 }

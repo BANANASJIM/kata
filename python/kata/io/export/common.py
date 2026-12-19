@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, TypeGuard
+
+_PART_PREFIX = "part/"
+_MATERIAL_PREFIX = "material/"
+_IMAGE_PREFIX = "image/"
+_MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
+_GLTF_UNSUPPORTED_DRAW = ("render_queue", "depth_write", "stencil", "cast_shadow", "receive_shadow")
+_VRM_UNSUPPORTED_DRAW = ("stencil", "cast_shadow", "receive_shadow")
+_COMPONENT_INDEX = {"r": 0, "g": 1, "b": 2, "a": 3, "x": 0, "y": 1, "z": 2, "w": 3}
+_ADDRESS_MODE = {"periodic": "repeat", "clamp": "clamp_to_edge", "mirror": "mirrored_repeat"}
+_ALPHA_MODE_GLTF = {"opaque": "OPAQUE", "mask": "MASK", "blend": "BLEND"}
+_ALPHA_MODE_FROM_INT = {0: "opaque", 1: "mask", 2: "blend"}
+_GLTF_EXTENSION_DEFAULTS: dict[str, Any] = {
+    "transmission": 0.0,
+    "ior": 1.5,
+    "specular": 1.0,
+    "specular_color": [1.0, 1.0, 1.0],
+    "clearcoat": 0.0,
+    "clearcoat_roughness": 0.0,
+    "sheen_color": [0.0, 0.0, 0.0],
+    "sheen_roughness": 0.0,
+    "iridescence": 0.0,
+    "iridescence_ior": 1.3,
+    "iridescence_thickness": 100.0,
+    "thickness": 0.0,
+    "attenuation_color": [1.0, 1.0, 1.0],
+    "anisotropy_strength": 0.0,
+    "anisotropy_rotation": 0.0,
+    "dispersion": 0.0,
+}
+_VRM1_MTOON_RANGES: dict[str, tuple[float | None, float | None]] = {
+    "renderQueueOffsetNumber": (-9, 9),
+    "shadeColorFactor": (0.0, 1.0),
+    "shadingToonyFactor": (0.0, 1.0),
+    "giEqualizationFactor": (0.0, 1.0),
+    "matcapFactor": (0.0, 1.0),
+    "parametricRimColorFactor": (0.0, 1.0),
+    "rimLightingMixFactor": (0.0, 1.0),
+    "parametricRimFresnelPowerFactor": (0.0, None),
+    "outlineWidthFactor": (0.0, None),
+    "outlineColorFactor": (0.0, 1.0),
+    "outlineLightingMixFactor": (0.0, 1.0),
+}
+_TRI_CORNERS = 3
+_RGB_CHANNELS = 3
+_RGBA_CHANNELS = 4
+_IMAGE_2D_NDIM = 2
+_IMAGE_3D_NDIM = 3
+_TWO_STOPS = 2
+_MAX_SPAN_NL = 2.0
+_MM_PER_M = 1000.0
+_MAX_U8 = 255.0
+_MAX_U16 = 65535.0
+_SRGB_THRESHOLD = 0.04045
+_LINEAR_THRESHOLD = 0.0031308
+_EPS = 1e-6
+
+
+def _is_number(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _thaw(item: Any) -> Any:
+    if isinstance(item, Mapping):
+        return {key: _thaw(val) for key, val in item.items()}
+    if isinstance(item, (list, tuple)):
+        return [_thaw(val) for val in item]
+    return item
+
+
+def _manifest_entry(
+    manifest: list[dict[str, Any]],
+    kind: str,
+    subject: str,
+    note: str,
+    **extra: Any,
+) -> None:
+    manifest.append({"kind": kind, "subject": subject, "note": note, **extra})
+
+
+def _build_report(
+    manifest: list[dict[str, Any]],
+    skipped: list[str],
+) -> dict[str, Any]:
+    losses: list[str] = []
+    defaults: list[str] = []
+    warnings: list[str] = []
+    for item in manifest:
+        line = f"{item['subject']}: {item['note']}"
+        kind = item["kind"]
+        if kind == "dropped":
+            losses.append(line)
+        elif kind == "converted":
+            warnings.append(f"converted {line}")
+        elif kind == "defaulted":
+            defaults.append(line)
+        elif kind == "suspect":
+            warnings.append(line)
+    return {
+        "losses": losses,
+        "defaults": defaults,
+        "warnings": warnings,
+        "skipped": list(skipped),
+        "manifest": manifest,
+    }
+
+
+def _valid_semantic_path(text: str) -> bool:
+    segments = text.split(".")
+    return bool(text) and all(seg and all(ch.isalnum() or ch == "_" for ch in seg) for seg in segments)
+
+
+def _normalize_path(slot: str) -> str:
+    raw = slot.removeprefix(_PART_PREFIX)
+    normalized = raw.replace("/", ".")
+    if not _valid_semantic_path(normalized):
+        message = f"slot {slot!r} does not normalize to a valid SemanticPath ({normalized!r})"
+        raise ValueError(message)
+    return normalized
+
+
+def _try_normalize_path(slot: str) -> str | None:
+    normalized = slot.removeprefix(_PART_PREFIX).replace("/", ".")
+    return normalized if _valid_semantic_path(normalized) else None
+
+
+def _sanitize_segment(name: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name)
+    parts = [piece for piece in cleaned.split("_") if piece]
+    return "_".join(parts) or "mat"
+
+
+def _canonical_material_slot(ref: str) -> str:
+    return ref if ref.startswith(_MATERIAL_PREFIX) else f"{_MATERIAL_PREFIX}{ref}"
+
+
+def _material_name(slot: str) -> str:
+    return slot.removeprefix(_MATERIAL_PREFIX)

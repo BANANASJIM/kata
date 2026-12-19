@@ -30,6 +30,20 @@ pub enum Local {
 }
 
 impl Fold {
+    pub(super) fn validate(&self, name: &Id) -> Result<(), String> {
+        if self.line.len() < 2
+            || self.width <= 0.0
+            || !(0.0..=0.5).contains(&self.taper)
+            || self.skew.abs() >= 1.0
+            || self.line.windows(2).any(|p| Vec2::from(p[0]) == Vec2::from(p[1]))
+        {
+            return Err(format!(
+                "fold {name}: give distinct consecutive UV points, positive width, taper 0..0.5, |skew| < 1"
+            ));
+        }
+        Ok(())
+    }
+
     /// Influence at a material coordinate, with the same skew and taper as the solver.
     #[must_use]
     pub fn weight(&self, uv: [f32; 2]) -> f32 {
@@ -82,16 +96,7 @@ impl Assembly {
     pub(super) fn guides(&self, draft: &Draft) -> Result<Vec<Guide>, String> {
         let mut guides = vec![Guide::default(); self.rest.len()];
         for (name, fold) in &draft.folds {
-            if fold.line.len() < 2
-                || fold.width <= 0.0
-                || !(0.0..=0.5).contains(&fold.taper)
-                || fold.skew.abs() >= 1.0
-                || fold.line.windows(2).any(|p| Vec2::from(p[0]) == Vec2::from(p[1]))
-            {
-                return Err(format!(
-                    "fold {name}: give distinct consecutive UV points, positive width, taper 0..0.5, |skew| < 1"
-                ));
-            }
+            fold.validate(name)?;
             let c = self
                 .layout
                 .get(&fold.panel)

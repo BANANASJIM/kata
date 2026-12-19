@@ -27,9 +27,9 @@ pub struct Region {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Shape {
-    pub origin: Region,
-    pub insertion: Region,
+pub struct TwoEnds<T> {
+    pub origin: T,
+    pub insertion: T,
     width_axis: [f64; 3],
     #[serde(default = "unit_scale")]
     width_scale: f64,
@@ -104,44 +104,51 @@ struct Taper {
     local: Vec<DVec3>,
 }
 
+pub type Shape = TwoEnds<Region>;
+
 impl Shape {
     #[must_use]
     pub fn defaults() -> Value {
         json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default(),"sections":Sections::default()})
     }
+}
 
-    pub fn edit(
-        &self,
-        mesh: &Mesh,
-        bones: [&Mesh; 2],
-        bindings: &[Binding; 2],
-        lookup: &HashMap<u64, Vec<usize>>,
-    ) -> Result<(Mesh, Value), String> {
-        let mut placements = HashMap::new();
-        bindings[0].placements(&self.origin, bones[0], &mut placements)?;
-        bindings[1].placements(&self.insertion, bones[1], &mut placements)?;
-        self.deform(mesh, lookup, placements, Contour::default())
+impl TwoEnds<Vec<u64>> {
+    pub fn edit(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Mesh, Value), String> {
+        for (name, ids) in [("origin", &self.origin), ("insertion", &self.insertion)] {
+            if ids.is_empty() {
+                return Err(format!("{name}_ids must not be empty"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            if let Some(id) = ids.iter().find(|&&id| !seen.insert(id)) {
+                return Err(format!("duplicate point ID {id} in {name}_ids"));
+            }
+        }
+        let taper = self.taper(mesh, lookup, [&self.origin, &self.insertion])?;
+        for (&point, shift) in mesh.positions.iter().zip(&taper.local) {
+            if !(Vec3::from(point) + shift.as_vec3()).is_finite() {
+                return Err("non-finite muscle displacement. Reduce the scales or guide_m".into());
+            }
+        }
+        let out = displace_mesh(mesh, &|i, _| taper.local[i].as_vec3()).unwrap_or_else(|| mesh.clone());
+        Ok((
+            out,
+            json!({"width_axis":taper.across.to_array(), "depth_axis":taper.normal.to_array(),
+            "peak_move_m":taper.local.iter().map(|d|d.length()).fold(0_f64,f64::max)}),
+        ))
     }
+}
 
-    fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<Taper, String> {
+impl<T> TwoEnds<T> {
+    fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>, ids: [&[u64]; 2]) -> Result<Taper, String> {
         let width = self.width_scale;
         let depth = self.depth_scale;
         self.sections.check()?;
         check_rest(mesh, width, depth)?;
         let twins = position_remap(&mesh.positions);
-        let rows = |region: &Region| {
-            region
-                .point_ids
-                .iter()
-                .map(|id| {
-                    lookup
-                        .get(id)
-                        .map(|r| r[0])
-                        .ok_or_else(|| format!("missing attached muscle point {id}"))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
-        let ends = [rows(&self.origin)?, rows(&self.insertion)?];
+        let used = kata_kernel::field::referenced(mesh);
+        let [origin, insertion] = ids.map(|points| kata_connections::selected_rows(&used, lookup, points));
+        let ends = [origin?, insertion?];
         let ts = stations(mesh, &twins, [&ends[0], &ends[1]])?;
         let points: Vec<_> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
         let [a, b] = ends.each_ref().map(|rows| {
@@ -177,7 +184,9 @@ impl Shape {
             local,
         })
     }
+}
 
+impl Shape {
     fn deform(
         &self,
         mesh: &Mesh,
@@ -191,7 +200,7 @@ impl Shape {
             across,
             normal,
             mut local,
-        } = self.taper(mesh, lookup)?;
+        } = self.taper(mesh, lookup, [&self.origin.point_ids, &self.insertion.point_ids])?;
         let mut pins = vec![None; mesh.positions.len()];
         let a = self.origin.follow(&mut placements, mesh, lookup, &mut pins)?;
         let b = self.insertion.follow(&mut placements, mesh, lookup, &mut pins)?;

@@ -1,0 +1,381 @@
+"""Body layouts operate on named values."""
+
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+
+from kata.algorithms import body
+from kata.core.value import Geometry, Skeleton
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+POINTS = {"root": [0, 0, 0], "tip": [0, 1, 0]}
+LAYOUT = {
+    "landmarks": POINTS,
+    "segments": [{"name": "bar", "axis": ["root", "tip"], "kind": "long", "side": [1, 0, 0], "parts": ["bone"]}],
+    "ends": 0.2,
+}
+BONE = Geometry.polygons([[0, 0, 0], [0, 1, 0], [1, 0, 0]], [0, 1, 2])
+
+
+def test_proportion_moves_named_joint_and_mesh() -> None:
+    rig = Skeleton(
+        ("tip",),
+        {
+            "parent": [-1],
+            "translation": [[0, 1, 0]],
+            "rotation": [[0, 0, 0, 1]],
+            "scale": [[1, 1, 1]],
+            "inverse_bind": np.eye(4)[None],
+        },
+    )
+    result, _ = body.body_proportion(layout=LAYOUT, controls={"length_scale": {"bar": 2}}, bone=BONE, skeleton=rig)
+    bone = result["bone"]
+    moved = result["skeleton"]
+    assert isinstance(bone, Geometry)
+    assert isinstance(moved, Skeleton)
+    np.testing.assert_allclose(moved.joint["translation"][0], [0, 2, 0])
+    np.testing.assert_allclose(bone.point["position"][1], [0, 2, 0])
+
+
+def test_alignment_fits_bone_inside_closed_skin() -> None:
+    layout = LAYOUT | {
+        "rules": {k: {"joint": k} for k in POINTS},
+        "body": {"from": ["bar"], "passes": 2},
+        "muscles": {},
+        "falloff_m": 0.04,
+        "touch_m": 0.001,
+        "limit_m": 0.03,
+        "joint_m": 0.25,
+        "fit": {
+            "rigid": [],
+            "chains": [],
+            "clearance_m": {},
+            "target_m": 0.02,
+            "turn_deg": 10,
+            "hinge_m": 0.001,
+            "stride": 1,
+            "rounds": 2,
+            "iterations": 40,
+        },
+    }
+    with pytest.raises(ValueError, match="closed"):
+        body.structure_align(BONE, layout=layout, joints=POINTS, bone=BONE)
+    skin = Geometry.polygons(
+        [[-1, -1, -1], [8, -1, -1], [-1, 8, -1], [-1, -1, 8]], [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    )
+    moved, report = body.structure_align(skin, layout=layout, joints=POINTS | {"tip": [0, 2, 0]}, bone=BONE)
+    np.testing.assert_allclose(moved["bone"].point["position"][1], [0, 2, 0])
+    assert report["bones"]["bone"]["outside"] == 0
+
+
+def test_proportion_requires_all_segment_parts() -> None:
+    with pytest.raises(ValueError, match="missing part bone"):
+        body.body_proportion(layout=LAYOUT, controls={})
+
+
+def box(lo: list[float], hi: list[float], n: int = 6) -> Geometry:
+    """A closed, outward-wound box surface with n divisions per edge."""
+    points: list[NDArray[np.float64]] = []
+    faces: list[NDArray[np.int64]] = []
+    grid = np.linspace(0.0, 1.0, n + 1)
+    u, v = np.meshgrid(grid, grid, indexing="ij")
+    k = n + 1
+    quads = np.array(
+        [[i * k + j, (i + 1) * k + j, (i + 1) * k + j + 1, i * k + j + 1] for i in range(n) for j in range(n)]
+    )
+    for axis in range(3):
+        a, b = (axis + 1) % 3, (axis + 2) % 3
+        for side in (0.0, 1.0):
+            p = np.zeros((u.size, 3))
+            p[:, axis], p[:, a], p[:, b] = side, u.ravel(), v.ravel()
+            tri = quads[:, [[0, 1, 2], [0, 2, 3]]].reshape(-1, 3)
+            faces.append((tri if side else tri[:, ::-1]) + sum(len(x) for x in points))
+            points.append(p)
+    span = np.asarray(hi) - np.asarray(lo)
+    return Geometry.polygons((np.asarray(lo) + np.concatenate(points) * span).astype(np.float32), np.concatenate(faces))
+
+
+PARTS = {
+    "bone_upper": box([-0.05, 0.6, -0.05], [0.05, 1.0, 0.05]),
+    "bone_lower": box([-0.05, 0.0, -0.05], [0.05, 0.4, 0.05]),
+    "muscle_front.belly": box([0.05, 0.1, -0.02], [0.08, 0.9, 0.02], n=16),
+}
+SKIN = box([-0.5, -1.2, -0.5], [0.5, 1.5, 0.5])
+FIT = {
+    "target_m": 0.02,
+    "turn_deg": 10.0,
+    "hinge_m": 5e-4,
+    "stride": 1,
+    "rounds": 2,
+    "iterations": 40,
+}
+SOURCE = {"hip": [0.0, 1.0, 0.0], "knee": [0.0, 0.5, 0.0], "ankle": [0.0, 0.0, 0.0]}
+JOINTS = {"hip": [0.0, 1.0, 0.0], "knee": [0.0, 0.25, 0.0], "ankle": [0.0, -0.5, 0.0]}
+MUSCLE = "muscle_front.belly"
+
+
+def layout(segments: tuple[str, ...] = ("thigh", "shin"), **muscle: Any) -> dict[str, Any]:  # noqa: ANN401
+    leg = {"side": [0.0, 0.0, 1.0], "kind": "long"}
+    return {
+        "landmarks": SOURCE,
+        "rules": {k: {"joint": k} for k in SOURCE},
+        "segments": [
+            {"name": "thigh", "axis": ["hip", "knee"], "parts": ["bone_upper"], **leg},
+            {"name": "shin", "axis": ["knee", "ankle"], "parts": ["bone_lower"], **leg},
+        ],
+        "body": {"from": ["thigh"], "passes": 2},
+        "ends": 0.2,
+        "muscles": {MUSCLE: {"segments": list(segments), **muscle}},
+        "falloff_m": 0.04,
+        "touch_m": 0.001,
+        "limit_m": 0.03,
+        "fit": {"rigid": [], "chains": [], "clearance_m": {}, **FIT},
+        "joint_m": 0.25,
+    }
+
+
+def test_long_bones_reach_the_joints_with_unscaled_ends() -> None:
+    moved, report = body.structure_align(SKIN, layout=layout(), joints=JOINTS, **PARTS)
+    assert np.isclose(report["body_size"], 1.5)
+    shin = report["segments"]["shin"]
+    assert np.isclose(shin["joint_to_joint"], 1.5)
+    assert np.isclose(shin["shaft"], (0.75 - 2 * 0.1 * 1.5) / (0.5 - 2 * 0.1))
+    lower = moved["bone_lower"].point["position"]
+    np.testing.assert_allclose(lower[:, 1].min(), -0.5, atol=1e-6)
+    np.testing.assert_allclose(np.ptp(lower[:, 0]), 0.1 * 1.5, atol=1e-6)
+    assert sorted(report["ends"][MUSCLE]) == ["bone_lower", "bone_upper"]
+
+
+def test_a_long_bone_too_short_for_its_ends_is_invalid() -> None:
+    with pytest.raises(ValueError, match="long bone shin"):
+        body.structure_align(SKIN, layout=layout(), joints={**JOINTS, "ankle": [0.0, 0.15, 0.0]}, **PARTS)
+
+
+def test_sliding_an_attachment_moves_the_muscle_and_keeps_it_on_the_bone() -> None:
+    slide = layout(moves={"bone_upper": {"slide_m": 0.05}})
+    still = body.structure_align(SKIN, layout=layout(), joints=JOINTS, **PARTS)[0][MUSCLE].point["position"]
+    moved, report = body.structure_align(SKIN, layout=slide, joints=JOINTS, **PARTS)
+    assert (moved[MUSCLE].point["position"][:, 1] != still[:, 1]).any()
+    assert report["clamped"] == {MUSCLE: {"bone_upper": {"requested_m": 0.05, "applied_m": 0.03}}}
+
+
+def test_moves_address_an_end_by_bone_whatever_the_segment_order() -> None:
+    moves = {"bone_upper": {"slide_m": 0.02}}
+    ahead = body.structure_align(SKIN, layout=layout(moves=moves), joints=JOINTS, **PARTS)[0][MUSCLE].point["position"]
+    behind = body.structure_align(SKIN, layout=layout(("shin", "thigh"), moves=moves), joints=JOINTS, **PARTS)[0][
+        MUSCLE
+    ].point["position"]
+    np.testing.assert_allclose(ahead, behind, atol=1e-6)
+
+
+def test_moves_must_name_an_end() -> None:
+    lone = layout(("thigh",), moves={"bone_lower": {"slide_m": 0.01}})
+    with pytest.raises(ValueError, match="moves name bone_lower"):
+        body.structure_align(SKIN, layout=lone, joints=JOINTS, **PARTS)
+
+
+def test_bones_out_of_the_skin_are_reported() -> None:
+    skin = box([-0.5, -0.2, -0.5], [0.5, 1.5, 0.5])
+    _, report = body.structure_align(skin, layout=layout(), joints=JOINTS, **PARTS)
+    bones = report["bones"]
+    assert bones["bone_upper"]["outside"] == 0
+    assert bones["bone_upper"]["clearance_m"] > 0
+    assert bones["bone_lower"]["outside"] > 0
+    np.testing.assert_allclose(bones["bone_lower"]["clearance_m"], -0.3, atol=1e-6)
+
+
+def test_joints_report_the_gap_between_bones_of_different_segments() -> None:
+    joint = body.structure_align(SKIN, layout=layout(), joints=JOINTS, **PARTS)[1]["joints"]["bone_upper|bone_lower"]
+    np.testing.assert_allclose(joint["gap_m"], [0.2, 0.3], atol=1e-6)
+    np.testing.assert_allclose(joint["scale"], [1.5, 1.5])
+
+
+def test_a_chain_keeps_its_first_joint_and_moves_the_rest_inside_the_skin() -> None:
+    skin = box([-0.3, -0.8, -0.15], [0.3, 1.3, 0.15])
+    forward = {**JOINTS, "knee": [0.0, 0.25, 0.15]}
+    before = body.structure_align(skin, layout=layout(), joints=forward, **PARTS)[1]["bones"]
+    assert before["bone_upper"]["outside"] > 0
+    spec = layout()
+    spec["fit"] |= {"chains": [["thigh", "shin"]], "clearance_m": {"thigh": 0.01, "shin": 0.01}}
+    extras = body.structure_align(skin, layout=spec, joints=forward, **PARTS)[1]
+    assert extras["offsets_m"]["hip"] == 0
+    assert extras["offsets_m"]["knee"] > 0.05
+    for bone in extras["bones"].values():
+        assert bone["outside"] == 0
+        assert bone["clearance_m"] > 0.005
+
+
+def test_a_rigid_segment_wider_than_the_skin_shrinks_uniformly_inside_it() -> None:
+    hips = {"hip_r": [-0.1, 1.0, 0.0], "hip_l": [0.1, 1.0, 0.0]}
+    parts = {"bone_pelvis": box([-0.15, 0.9, -0.05], [0.15, 1.1, 0.05])}
+    skin = box([-0.12, 0.5, -0.2], [0.12, 1.5, 0.2])
+    pelvis = {"name": "pelvis", "axis": ["hip_r", "hip_l"], "side": [0.0, 1.0, 0.0], "kind": "rigid"}
+    spec = {
+        **layout(),
+        "landmarks": hips,
+        "rules": {k: {"joint": k} for k in hips},
+        "segments": [{**pelvis, "parts": ["bone_pelvis"]}],
+        "body": {"from": ["pelvis"], "passes": 2},
+        "muscles": {},
+        "fit": {"rigid": ["pelvis"], "chains": [], "clearance_m": {"pelvis": 0.01}, **FIT},
+    }
+    moved, report = body.structure_align(skin, layout=spec, joints=hips, **parts)
+    placed = moved["bone_pelvis"].point["position"]
+    scale = np.ptp(placed, axis=0) / [0.3, 0.2, 0.1]
+    np.testing.assert_allclose(scale, scale[0], rtol=1e-3)
+    assert np.abs(placed[:, 0]).max() < 0.1105
+    assert report["bones"]["bone_pelvis"]["outside"] == 0
+    assert report["offsets_m"]["hip_l"] > 0.005
+
+
+def test_belly_scale_needs_two_attachment_bones() -> None:
+    with pytest.raises(ValueError, match="belly_scale needs two attachment bones"):
+        body.structure_align(SKIN, layout=layout(("thigh",), belly_scale=0.8), joints=JOINTS, **PARTS)
+
+
+def test_belly_scale_keeps_the_attachments_and_the_length() -> None:
+    named = layout(attachment_bones=["bone_lower", "bone_upper"])
+    moved, report = body.structure_align(
+        SKIN, layout=layout(attachment_bones=["bone_lower", "bone_upper"], belly_scale=0.7), joints=JOINTS, **PARTS
+    )
+    assert sorted(report["ends"][MUSCLE]) == ["bone_lower", "bone_upper"]
+    source = PARTS[MUSCLE].point["position"]
+    baseline = body.structure_align(SKIN, layout=named, joints=JOINTS, **PARTS)[0][MUSCLE].point["position"]
+    shaped = moved[MUSCLE].point["position"]
+    contact = (source[:, 0] < 0.051) & (np.abs(source[:, 1] - 0.5) >= 0.11)
+    np.testing.assert_allclose(shaped[contact], baseline[contact], atol=1e-6)
+    middle = np.isclose(source[:, 1], 0.5)
+    np.testing.assert_allclose(shaped[middle, 2], 0.7 * baseline[middle, 2], atol=1e-6)
+    np.testing.assert_allclose(shaped[:, 1], baseline[:, 1], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("muscle", "message"),
+    [
+        ({"attachment_bones": ["bone_upper", "bone_missing"]}, "bone_missing is not a bone"),
+        ({"attachment_bones": ["bone_upper", "bone_upper"]}, "names bone_upper twice"),
+        ({"belly_scale": 0.0}, "belly_scale 0"),
+    ],
+)
+def test_attachment_parameters_reject_invalid_values(muscle: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        body.structure_align(SKIN, layout=layout(**muscle), joints=JOINTS, **PARTS)
+
+
+def test_belly_scale_follows_the_attachment_line_across_a_wide_belly() -> None:
+    parts = {
+        **PARTS,
+        "bone_side": box([0.8, 0.46, 0.05], [0.9, 0.54, 0.08]),
+        MUSCLE: box([-0.8, 0.1, 0.05], [0.8, 0.9, 0.08], n=16),
+    }
+    spec = layout(attachment_bones=["bone_upper", "bone_lower"], belly_scale=0.5)
+    spec["segments"][0]["parts"].append("bone_side")
+    source = parts[MUSCLE].point["position"]
+    shaped = body.structure_align(SKIN, layout=spec, joints=SOURCE, **parts)[0][MUSCLE].point["position"]
+    middle = np.isclose(source[:, 1], 0.5)
+    np.testing.assert_allclose(shaped[middle, 1], 0.5, atol=1e-6)
+    free = middle & (source[:, 0] < 0.0)
+    np.testing.assert_allclose(shaped[free, 0], 0.5 * source[free, 0], atol=1e-6)
+    third = middle & np.isclose(source[:, 0], 0.8)
+    assert third.any()
+    np.testing.assert_allclose(shaped[third], source[third], atol=1e-6)
+
+
+STRIP = Geometry.polygons(
+    [[x, y, 0] for y in (0, 1, 2) for x in (-1, 1)],
+    [[0, 1, 3, 2], [2, 3, 5, 4]],
+    4,
+    point_ids=[10, 11, 12, 13, 14, 15],
+)
+
+
+@pytest.mark.parametrize("posed", [False, True])
+def test_profile_updates_rest_in_its_own_frame(*, posed: bool) -> None:
+    rest = STRIP.point["position"]
+    rotation = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]]) if posed else np.eye(3)
+    mesh = STRIP.replace(point={"position": rest @ rotation, "rest": rest})
+    shaped, report = body.muscle_profile(
+        mesh,
+        profile={
+            "long_axis": rotation[1].tolist(),
+            "width_axis": rotation[0].tolist(),
+            "fixed": [],
+            "width_scale": 2,
+        },
+    )
+    expected = rest.copy()
+    expected[2:4, 0] *= 2
+    np.testing.assert_allclose(shaped.point["position"], expected @ rotation, atol=1e-6)
+    np.testing.assert_allclose(shaped.point["rest"], expected, atol=1e-6)
+    assert report.get("rest_turned_from_pose", False) is posed
+
+
+def test_two_end_taper_uses_distance_along_bent_strip() -> None:
+    rest = STRIP.point["position"].copy()
+    rest[4:, 1:] = [1, 3]
+    mesh = STRIP.replace(point={"position": rest, "rest": rest})
+    shaped, _ = body.muscle_shape(
+        mesh, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "guide_m": [1, 0, 0]}
+    )
+    expected = rest.copy()
+    expected[2:4, 0] += 0.75
+    np.testing.assert_allclose(shaped.point["position"], expected)
+    np.testing.assert_allclose(shaped.point["rest"], expected)
+
+
+@pytest.mark.parametrize(
+    ("origin", "insertion", "message"),
+    [
+        ([], [14, 15], "origin_ids must not be empty"),
+        ([10, 11], [], "insertion_ids must not be empty"),
+        ([10, 11, 10], [14, 15], "duplicate point ID 10 in origin_ids"),
+        ([10, 11], [14, 15, 14], "duplicate point ID 14 in insertion_ids"),
+    ],
+)
+def test_shape_requires_distinct_points_at_each_end(origin: list[int], insertion: list[int], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        body.muscle_shape(STRIP, origin_ids=origin, insertion_ids=insertion, shape={"width_axis": [1, 0, 0]})
+
+
+@pytest.mark.parametrize("key", ["origin", "insertion"])
+def test_shape_rejects_nested_endpoints(key: str) -> None:
+    with pytest.raises(ValueError, match="outside shape"):
+        body.muscle_shape(
+            STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], key: [12]}
+        )
+
+
+def test_shape_rejects_overflow_in_mesh_coordinates() -> None:
+    with pytest.raises(ValueError, match="non-finite muscle displacement"):
+        body.muscle_shape(
+            STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "guide_m": [1e40, 0, 0]}
+        )
+
+
+def test_posed_shape_turns_displacement_back_into_rest_frame() -> None:
+    rest = STRIP.point["position"]
+    posed = rest @ np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
+    mesh = STRIP.replace(point={"position": posed, "rest": rest})
+    shaped, report = body.muscle_shape(
+        mesh, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [0, 1, 0], "guide_m": [0, 0.5, 0]}
+    )
+    assert report["rest_turned_from_pose"] is True
+    np.testing.assert_allclose(shaped.point["position"][2:4], posed[2:4] + np.array([0, 0.5, 0]))
+    np.testing.assert_allclose(shaped.point["rest"][2:4], rest[2:4] + np.array([0.5, 0, 0]))
+
+
+def test_shape_welds_uv_seam_and_updates_rest() -> None:
+    uv = [[0, 0], [1, 0], [1, 0.4], [0, 0.4], [0, 0.6], [1, 0.6], [1, 1], [0, 1]]
+    mesh = STRIP.replace(point={"rest": STRIP.point["position"]}, corner={"uv": uv})
+    shaped, _ = body.muscle_shape(
+        mesh, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "width_scale": 2}
+    )
+    expected = STRIP.point["position"].copy()
+    expected[2:4, 0] *= 2
+    np.testing.assert_allclose(shaped.point["position"], expected)
+    np.testing.assert_allclose(shaped.point["rest"], expected)
+    np.testing.assert_array_equal(shaped.corner["point"], mesh.corner["point"])
+    np.testing.assert_array_equal(shaped.corner["uv"], mesh.corner["uv"])

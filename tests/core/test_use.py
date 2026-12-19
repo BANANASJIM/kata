@@ -1,0 +1,154 @@
+"""Shared recipes: a use expands into steps, with local slots prefixed and outer slots pointed outside."""
+
+from pathlib import Path
+
+import pytest
+
+import kata
+from kata.algorithms.source import load
+from tests.core import toy
+
+OUTER = {"host": {"doc": "the geometry the rider sits on"}}
+PARAMETERS = {"lift": {"default": 0, "targets": [["lift", "delta"]], "doc": "how far the rider starts along X"}}
+
+
+def _shared(lib: kata.Library) -> kata.Asset:
+    """A pair: a base loaded into a local slot, a rider bound to and following an outer slot."""
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
+    c = c.apply(load, "rider", id="rider", value=base).apply(toy.shift, "rider", id="lift", delta=0)
+    c = c.apply(toy.bind, "bind", id="bind", driven="rider", support="host")
+    c = c.apply(toy.follow, "rider", id="follow", binding=kata.At("bind", "bind"), support="host")
+    return c.share("pair", c.recipe.remove("host"), outer=OUTER, parameters=PARAMETERS, **toy.ABOUT)
+
+
+def toy_host(lib: kata.Library) -> kata.Asset:
+    return lib.add("host", toy.points(0, 10), kind="geometry", **toy.ABOUT)
+
+
+@pytest.fixture
+def lib(tmp_path: Path) -> kata.Library:
+    return toy.library(tmp_path)
+
+
+def test_two_uses_of_one_recipe_keep_their_own_slots_and_share_an_outer_one(lib: kata.Library) -> None:
+    shared = _shared(lib)
+    c = kata.Character(lib).apply(load, "body", id="body", value=lib.get("host"))
+    c = c.use(shared, id="left", prefix="L", outer={"host": "body"}).use(
+        shared, id="right", prefix="R", outer={"host": "body"}, lift=2
+    )
+    assert [step.id for step in c.steps][1:5] == ["left/rider", "left/lift", "left/bind", "left/follow"]
+    assert (toy.xs(c["L/rider"]), toy.xs(c["R/rider"])) == ([1, 11], [3, 13])
+
+    longer = c.apply(toy.scale, "body", id="longer", factor=2)
+    assert (toy.xs(longer["L/rider"]), toy.xs(longer["R/rider"])) == ([1, 21], [3, 23])
+    assert longer.receipt.recomputed == ("longer", "left/follow", "right/follow")
+
+    edited = longer.apply(toy.shift, "L/rider", id="edit", delta=0.5)
+    assert toy.xs(edited["L/rider"]) == [1.5, 21.5]
+    held = longer.apply(toy.shift, "L/rider", id="edit", delta=0.5, geometry=kata.At("L/rider", "left/follow"))
+    assert toy.xs(held["L/rider"]) == [1.5, 11.5]
+
+
+def test_revising_a_use_changes_its_parameters(lib: kata.Library) -> None:
+    c = kata.Character(lib).apply(load, "body", id="body", value=toy_host(lib))
+    c = c.use(_shared(lib), id="left", outer={"host": "body"})
+    assert toy.xs(c.revise("left", lift=5)["rider"]) == [6, 16]
+
+
+def test_an_outer_slot_left_unpointed_is_refused(lib: kata.Library) -> None:
+    with pytest.raises(kata.Refused, match="outer slot 'host'"):
+        kata.Character(lib).use(_shared(lib), id="left")
+
+
+def test_a_change_to_a_step_the_shared_recipe_lacks_is_refused(lib: kata.Library) -> None:
+    c = kata.Character(lib).apply(load, "body", id="body", value=toy_host(lib))
+    used = c.use(_shared(lib), id="left", outer={"host": "body"})
+    wider = lib.add("base", toy.points(2, 12), kind="geometry", **toy.ABOUT)
+    changed = used.recipe.revise("left", changes=({"revise": "rider", "parameters": {"value": wider.ref}},))
+    assert toy.xs(used.changed(changed)["rider"]) == [2, 12]
+    with pytest.raises(kata.Refused, match="changes step 'gone'"):
+        used.changed(used.recipe.revise("left", changes=({"remove": "gone"},)))
+
+
+def test_a_shared_recipe_tells_its_parameters_and_outer_slots(lib: kata.Library) -> None:
+    told = kata.spec(_shared(lib))
+    assert told["outer"] == OUTER
+    assert told["parameters"]["lift"]["doc"] == "how far the rider starts along X"
+    with pytest.raises(kata.Refused, match="not a recipe or algorithm asset"):
+        kata.spec(lib.get("base"))
+
+
+def test_sharing_a_recipe_that_reads_an_undeclared_outside_slot_is_refused_naming_every_read(
+    lib: kata.Library,
+) -> None:
+    c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
+    c = c.apply(load, "rider", id="rider", value=lib.get("host"))
+    c = c.apply(toy.bind, "bind", id="bind", driven="rider", support="host")
+    c = c.apply(toy.follow, "rider", id="follow", binding="bind", support="host")
+    with pytest.raises(kata.Refused) as refused:
+        c.share("loose", c.recipe.remove("host"), **toy.ABOUT)
+    assert "'bind' reads slot 'host' as 'support'" in str(refused.value)
+    assert "'follow' reads slot 'host' as 'support'" in str(refused.value)
+    with pytest.raises(kata.Refused, match="sets 'delta' of step 'gone'"):
+        c.share("loose", parameters={"lift": {"default": 0, "targets": [["gone", "delta"]]}}, **toy.ABOUT)
+    assert lib.versions("loose") == []
+
+
+def test_a_shared_recipe_checks_nested_uses_and_honors_default_outer_paths(lib: kata.Library) -> None:
+    inner = _shared(lib)
+    host = lib.get("host")
+    outer_char = kata.Character(lib).apply(load, "body", id="body", value=host)
+    outer_char = outer_char.use(inner, id="inner", prefix="part", outer={"host": "body"})
+    wrapped = outer_char.share(
+        "wrapped",
+        outer_char.recipe.remove("body"),
+        outer={"body": {"default": "body", "doc": "default host slot"}},
+        **toy.ABOUT,
+    )
+    used = kata.Character(lib).apply(load, "body", id="body", value=host).use(wrapped, id="top")
+    assert toy.xs(used["part/rider"]) == [1, 11]
+
+    whole = kata.Character(lib).apply(load, "only", id="only", value=host)
+    assert whole.share("self-contained", **toy.ABOUT).version == 1
+
+
+def test_a_shared_recipe_added_without_its_check_is_refused_when_used(lib: kata.Library) -> None:
+    content = {**_shared(lib).content, "outer": {}}
+    raw = lib.add("raw", content, kind="recipe", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
+    with pytest.raises(kata.Refused, match="shared recipe does not hold together"):
+        c.use(raw, id="left")
+
+
+def test_use_refuses_unknown_outer_unknown_parameter_non_recipe_and_sha_mismatch(lib: kata.Library) -> None:
+    shared = _shared(lib)
+    host = lib.get("host")
+    c = kata.Character(lib).apply(load, "body", id="body", value=host)
+
+    with pytest.raises(kata.Refused, match="unknown outer"):
+        c.use(shared, id="bad_outer", outer={"host": "body", "typo": "body"})
+    with pytest.raises(kata.Refused, match="unknown parameter"):
+        c.use(shared, id="bad_param", outer={"host": "body"}, liftt=1)
+    with pytest.raises(kata.Refused, match="not 'recipe'"):
+        c.use(host, id="not_recipe")
+
+    used = c.use(shared, id="ok", outer={"host": "body"})
+    tampered = used.recipe.revise("ok", sha256="0" * 64)
+    with pytest.raises(kata.Refused, match="sha256"):
+        _ = kata.Character(lib, tampered).values
+
+
+def test_use_supports_asset_parameters_recursively(lib: kata.Library) -> None:
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    replacement = lib.add("alt", toy.points(4, 14), kind="geometry", **toy.ABOUT)
+    inner = kata.Character(lib).apply(load, "part", id="load", value=base)
+    shared = inner.share(
+        "loader",
+        parameters={"mesh": {"default": base.ref, "targets": [["load", "value"]], "doc": "mesh asset"}},
+        **toy.ABOUT,
+    )
+    used = kata.Character(lib).use(shared, id="u", mesh=replacement)
+    assert toy.xs(used["part"]) == [4, 14]
+    revised = used.revise("u", mesh=base)
+    assert toy.xs(revised["part"]) == [1, 11]

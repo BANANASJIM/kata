@@ -44,19 +44,37 @@ impl Basis {
     pub fn info(&self, derivatives: bool) -> Value {
         let mut info = json!({"level":self.level,"parents":self.parents,"controls":self.controls,"columns":self.columns,"samples":self.samples});
         if derivatives {
-            let mut offsets = vec![0];
-            let mut indices = Vec::new();
-            let mut weights = Vec::new();
-            for &sample in &self.samples {
-                for &(col, w) in &self.rows[sample] {
-                    indices.push(col);
-                    weights.push(w);
-                }
-                offsets.push(indices.len());
-            }
-            info["jacobian"] = json!({"offsets":offsets,"indices":indices,"weights":weights});
+            info["jacobian"] = self.jacobian(self.samples.iter().copied());
         }
         info
+    }
+
+    /// One row per geometric point, in first occurrence order on both meshes.
+    #[must_use]
+    pub fn point_info(&self, cage: &Mesh, derivatives: bool) -> Value {
+        let points = cage.point_keys();
+        let faces = cage.face_keys();
+        let controls: Vec<_> = self.controls.iter().map(|&i| points[i]).collect();
+        let parents: Vec<_> = self.parents.iter().map(|&i| faces[i]).collect();
+        let mut info = json!({"level":self.level,"parents":parents,"controls":controls});
+        if derivatives {
+            info["jacobian"] = self.jacobian(0..self.rows.len());
+        }
+        info
+    }
+
+    fn jacobian(&self, samples: impl Iterator<Item = usize>) -> Value {
+        let mut offsets = vec![0];
+        let mut indices = Vec::new();
+        let mut weights = Vec::new();
+        for sample in samples {
+            for &(col, w) in &self.rows[sample] {
+                indices.push(col);
+                weights.push(w);
+            }
+            offsets.push(indices.len());
+        }
+        json!({"offsets":offsets,"indices":indices,"weights":weights})
     }
 
     /// Combine corner rows before mapping seam copies to their shared control.

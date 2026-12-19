@@ -1,6 +1,6 @@
 [package]
 name = "kata-garment"
-description = "Kata L3: garment panels sewn and draped by a GPU vertex block descent cloth solver, and fitted shells with contact against frozen surfaces"
+description = "Kata L3: garment panels sewn and draped by Stark, and fitted shells with contact against frozen surfaces"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,11 +12,8 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 glam.workspace = true
-bytemuck.workspace = true
-pollster.workspace = true
+kata-stark.workspace = true
 serde_json.workspace = true
-wgpu.workspace = true
-kata-gpu.workspace = true
 serde.workspace = true
 kata-kernel.workspace = true
 kata-lib.workspace = true

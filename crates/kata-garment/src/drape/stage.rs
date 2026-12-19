@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 pub struct Built {
     pub mesh: Mesh,
-    pub last_step_m: f32,
+    pub peak_m: f32,
     pub backend: String,
     pub active: Vec<bool>,
     pub offsets: Offsets,
@@ -133,7 +133,7 @@ impl Assembly {
             self.displace(&mut xyz, fields, |g| g.post);
             Ok((xyz, residual, before_weld, sewing_backend))
         };
-        let (mut xyz, (last_step_m, backend), before_weld, sewing_backend) = solve(&guides)?;
+        let (mut xyz, (peak_m, backend), before_weld, sewing_backend) = solve(&guides)?;
         let mut offsets = Offsets::new();
         if let Some((mesh, old)) = baseline {
             // Keep the difference between the existing drape and the old guides solved under this boundary.
@@ -154,7 +154,7 @@ impl Assembly {
         let mesh = draft.render(self, &xyz, body, names)?;
         Ok(Built {
             mesh,
-            last_step_m,
+            peak_m,
             backend,
             active: boundary.active,
             offsets,

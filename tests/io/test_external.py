@@ -1,0 +1,606 @@
+"""Reading external 3D files (glTF/GLB, VRM, FBX, PMX) into Kata values and loading them via a Library."""
+
+from __future__ import annotations
+
+import json
+import struct
+import zlib
+from base64 import b64encode
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms.shading import material_set
+from kata.algorithms.source import load
+from kata.core import packing
+from kata.core.value import Data, Geometry, Image, Skeleton
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _png_rgba(r: int, g: int, b: int, a: int = 255) -> bytes:
+    """A valid 1x1 RGBA PNG."""
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    raw = bytes([0, r, g, b, a])
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def _gltf_buffer(chunks: list[bytes]) -> tuple[str, list[dict[str, int]]]:
+    blob = bytearray()
+    views: list[dict[str, int]] = []
+    for raw in chunks:
+        pad = (-len(blob)) % 4
+        blob.extend(b"\x00" * pad)
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(raw)})
+        blob.extend(raw)
+    return f"data:application/octet-stream;base64,{b64encode(bytes(blob)).decode()}", views
+
+
+def _skinned_gltf(
+    *,
+    vrm: bool = False,
+    legacy_extras: bool = False,
+) -> dict[str, Any]:
+    positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
+    normals = np.array([[0, 0, 1], [0, 0, 1], [0, 0, 1]], dtype="<f4")
+    uvs = np.array([[0, 0], [1, 0], [0, 1]], dtype="<f4")
+    indices = np.array([0, 1, 2], dtype="<u4")
+    joints = np.array([[0, 1, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]], dtype="<u2")
+    weights = np.array([[0.7, 0.3, 0, 0], [1, 0, 0, 0], [0.5, 0.5, 0, 0]], dtype="<f4")
+    morph_pos = np.array([[0, 0.1, 0], [0, 0.2, 0], [0, 0, 0]], dtype="<f4")
+    morph_nrm = np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype="<f4")
+    ibms = np.stack([np.eye(4, dtype="<f4"), np.eye(4, dtype="<f4")])
+    part_attr = np.array([2.0, 5.0], dtype="<f4")
+    uri, views = _gltf_buffer(
+        [
+            positions.tobytes(),
+            normals.tobytes(),
+            uvs.tobytes(),
+            indices.tobytes(),
+            joints.tobytes(),
+            weights.tobytes(),
+            morph_pos.tobytes(),
+            morph_nrm.tobytes(),
+            ibms.tobytes(),
+            part_attr.tobytes(),
+        ]
+    )
+    albedo = _png_rgba(200, 120, 80, 255)
+    normal_map = _png_rgba(128, 128, 255, 255)
+    material: dict[str, Any] = {
+        "name": "skin",
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [1, 1, 1, 1],
+            "baseColorTexture": {"index": 0},
+        },
+        "normalTexture": {"index": 1},
+    }
+    if vrm:
+        material["extensions"] = {
+            "VRMC_materials_mtoon": {
+                "specVersion": "1.0",
+                "shadeColorFactor": [0.8, 0.7, 0.7],
+            }
+        }
+    root_node: dict[str, Any] = {"name": "hips", "children": [1], "translation": [0, 1, 0]}
+    child_node: dict[str, Any] = {"name": "spine", "translation": [0, 0.2, 0]}
+    if vrm:
+        child_node["extensions"] = {
+            "VRMC_node_constraint": {
+                "specVersion": "1.0",
+                "constraint": {"rotation": {"source": 0, "weight": 0.5}},
+            }
+        }
+    mesh_node: dict[str, Any] = {"name": "body", "mesh": 0, "skin": 0}
+    if legacy_extras:
+        mesh_node["extras"] = {
+            "kata": {
+                "schema": 2,
+                "path": "body",
+                "layer": 1,
+                "smooth_grazing": True,
+                "regions": {"front": [0]},
+                "landmarks": {"tip": {"face": 0, "barycentric": [1.0, 0.0, 0.0]}},
+                "attributes": {
+                    "soft_moduli": {
+                        "level": "part",
+                        "carry": "linear",
+                        "stored": {"type": "f32", "width": 2, "values": 9},
+                    }
+                },
+                "recipe": [{"op": "freeform", "params": {"name": "hand"}}],
+            }
+        }
+    doc: dict[str, Any] = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5125, "count": 3, "type": "SCALAR"},
+            {"bufferView": 4, "componentType": 5123, "count": 3, "type": "VEC4"},
+            {"bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC4"},
+            {
+                "bufferView": 6,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0, 0, 0],
+                "max": [0, 0.2, 0],
+            },
+            {"bufferView": 7, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 8, "componentType": 5126, "count": 2, "type": "MAT4"},
+        ],
+        "images": [
+            {"name": "albedo", "uri": f"data:image/png;base64,{b64encode(albedo).decode()}"},
+            {"name": "normal", "uri": f"data:image/png;base64,{b64encode(normal_map).decode()}"},
+        ],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [material],
+        "meshes": [
+            {
+                "name": "body",
+                "extras": {"targetNames": ["smile"]},
+                "primitives": [
+                    {
+                        "attributes": {
+                            "POSITION": 0,
+                            "NORMAL": 1,
+                            "TEXCOORD_0": 2,
+                            "JOINTS_0": 4,
+                            "WEIGHTS_0": 5,
+                        },
+                        "indices": 3,
+                        "material": 0,
+                        "targets": [{"POSITION": 6, "NORMAL": 7}],
+                    }
+                ],
+            }
+        ],
+        "skins": [{"joints": [0, 1], "inverseBindMatrices": 8}],
+        "nodes": [root_node, child_node, mesh_node],
+        "scenes": [{"nodes": [0, 2]}],
+        "scene": 0,
+        "cameras": [{"type": "perspective", "perspective": {"yfov": 0.7, "znear": 0.01}}],
+    }
+    if vrm:
+        doc["extensionsUsed"] = ["VRMC_vrm", "VRMC_materials_mtoon", "VRMC_node_constraint"]
+        doc["extensions"] = {
+            "VRMC_vrm": {
+                "specVersion": "1.0",
+                "meta": {"name": "test"},
+                "humanoid": {"humanBones": {"hips": {"node": 0}, "spine": {"node": 1}}},
+                "expressions": {
+                    "preset": {
+                        "happy": {"morphTargetBinds": [{"node": 2, "index": 0, "weight": 1.0}]},
+                    }
+                },
+            }
+        }
+    if legacy_extras:
+        eye4 = np.eye(4).tolist()
+        doc["extras"] = {
+            "kata": {
+                "schema": 2,
+                "standard": 1,
+                "bind_reference": [eye4, eye4],
+                "relations": {"attachments": [{"part": "body", "surface": "body"}]},
+            }
+        }
+    return doc
+
+
+def _pmx_bytes() -> bytes:
+    def text(value: str) -> bytes:
+        raw = value.encode()
+        return struct.pack("<i", len(raw)) + raw
+
+    out = b"PMX " + struct.pack("<f", 2.0) + bytes([8, 1, 0, 1, 1, 1, 1, 1, 1])
+    out += b"".join(text(name) for name in ["m", "", "", ""])
+    vertices = [(0, 0, 0), (1, 0, 0), (0, 10, 0)]
+    out += struct.pack("<i", len(vertices))
+    for vertex in vertices:
+        out += struct.pack("<3f3f2f", *vertex, 0, 0, -1, 0, 0) + bytes([0, 0]) + struct.pack("<f", 1)
+    out += struct.pack("<i", 3) + bytes([0, 1, 2]) + struct.pack("<i", 0)
+    out += (
+        struct.pack("<i", 1) + text("skin") + text("") + struct.pack("<4f", 1, 1, 1, 1) + struct.pack("<7f", *[0] * 7)
+    )
+    out += bytes([0]) + struct.pack("<5f", *[0] * 5) + struct.pack("<bb", -1, -1) + bytes([0, 1, 0]) + text("")
+    out += struct.pack("<i", 3)
+    out += struct.pack("<i", 1) + text("root") + text("") + struct.pack("<3f", 0, 0, 0) + struct.pack("<b", -1)
+    out += struct.pack("<i", 0) + struct.pack("<H", 0) + struct.pack("<3f", 0, 1, 0)
+    return out + struct.pack("<iiii", 0, 0, 0, 0)
+
+
+def _ascii_fbx() -> str:
+    return """\
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 100, "Geometry::tri", "Mesh" {
+        Vertices: *9 { a: 0,0,0, 1,0,0, 0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+        GeometryVersion: 124
+    }
+    Model: 200, "Model::tri", "Mesh" {
+        Version: 232
+        Properties70: {}
+    }
+    NodeAttribute: 300, "NodeAttribute::cam", "Camera" {}
+    Model: 301, "Model::cam", "Camera" {
+        Version: 232
+        Properties70: {}
+    }
+}
+Connections: {
+    C: "OO", 100, 200
+    C: "OO", 200, 0
+    C: "OO", 300, 301
+    C: "OO", 301, 0
+}
+"""
+
+
+def test_read_gltf_values_and_colorspaces(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    file.write_text(json.dumps(_skinned_gltf()))
+    values, report = kata.io.external.read(file)
+
+    assert set(values) == {"part/body", "skeleton", "material/skin", "image/albedo", "image/normal"}
+    assert set(report) == {"losses", "defaults", "warnings"}
+    assert any("cameras" in note for note in report["losses"])
+    assert any("morph normal deltas" in note for note in report["losses"])
+
+    part = values["part/body"]
+    assert isinstance(part, Geometry)
+    assert part.point["position"].shape == (3, 3)
+    assert part.corner["normal"].shape == (3, 3)
+    assert part.corner["uv"].shape == (3, 2)
+    assert "morph/smile" in part.point
+    assert part.point["skin_joint"].shape == (3, 4)
+    assert part.point["skin_weight"].shape == (3, 4)
+    assert list(part.whole["joints"]) == ["hips", "spine"]
+    assert list(part.whole["materials"]) == ["material/skin"]
+    np.testing.assert_array_equal(part.face["material"], [0])
+
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    assert skeleton.names == ("hips", "spine")
+    np.testing.assert_array_equal(skeleton.joint["parent"], [-1, 0])
+    np.testing.assert_allclose(skeleton.joint["translation"], [[0.0, 1.0, 0.0], [0.0, 0.2, 0.0]])
+    np.testing.assert_array_equal(skeleton.joint["inherit_scale"], [True, True])
+    np.testing.assert_array_equal(skeleton.joint["follow"], [-1, -1])
+
+    material = values["material/skin"]
+    assert isinstance(material, Data)
+    assert material.value["open_pbr"]["base_color"] == {"image": "image/albedo"}
+    assert material.value["open_pbr"]["geometry_normal"] == {"image": "image/normal"}
+
+    albedo, normal_map = values["image/albedo"], values["image/normal"]
+    assert isinstance(albedo, Image)
+    assert isinstance(normal_map, Image)
+    assert (albedo.colorspace, normal_map.colorspace) == ("srgb", "linear")
+    assert albedo.pixels.shape == (1, 1, 4)
+    assert albedo.pixels.dtype == np.uint8
+    np.testing.assert_array_equal(albedo.pixels[0, 0], [200, 120, 80, 255])
+    np.testing.assert_array_equal(normal_map.pixels[0, 0], [128, 128, 255, 255])
+
+
+def test_imported_values_enter_character_via_library_load(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    file.write_text(json.dumps(_skinned_gltf()))
+    values, _ = kata.io.external.read(file)
+    part, skeleton = values["part/body"], values["skeleton"]
+    assert isinstance(part, Geometry)
+    assert isinstance(skeleton, Skeleton)
+
+    lib = kata.Library(tmp_path / "lib")
+    stored_part = lib.add("external/body", part, kind="geometry", source=str(file), author="test", license="MIT")
+    stored_skel = lib.add(
+        "external/skeleton", skeleton, kind="skeleton", source=str(file), author="test", license="MIT"
+    )
+    character = kata.Character(lib).apply(load, "body", value=stored_part).apply(load, "skeleton", value=stored_skel)
+
+    loaded = character["body"]
+    assert isinstance(loaded, Geometry)
+    np.testing.assert_array_equal(loaded.point["position"], part.point["position"])
+    np.testing.assert_array_equal(loaded.point["morph/smile"], part.point["morph/smile"])
+    assert list(loaded.whole["materials"]) == ["material/skin"]
+    repacked = packing.to_geometry(packing.from_geometry(loaded), loaded.whole)
+    np.testing.assert_array_equal(repacked.face["material"], loaded.face["material"])
+
+
+def test_read_vrm_keeps_mapping_and_drivers(tmp_path: Path) -> None:
+    file = tmp_path / "avatar.vrm"
+    file.write_text(json.dumps(_skinned_gltf(vrm=True)))
+    values, report = kata.io.external.read(file)
+
+    assert "mapping" in values
+    assert "drivers" in values
+    mapping = values["mapping"]
+    drivers = values["drivers"]
+    assert isinstance(mapping, Data)
+    assert isinstance(drivers, Data)
+    assert mapping.value["bones"] == {"pelvis": "hips", "spine": "spine"}
+    assert mapping.value["expressions"] == {"happy": ({"part": "body", "morph": "smile", "weight": 1.0},)}
+    assert drivers.value == {"spine": {"source": "hips", "weight": 0.5}}
+    material = values["material/skin"]
+    assert isinstance(material, Data)
+    assert "kata_toon" in material.value
+    assert material.value["kata_toon"]["shade_color"] == pytest.approx((0.8, 0.7, 0.7))
+    assert any("VRMC_vrm meta" in note for note in report["losses"])
+
+
+def test_read_legacy_kata_glb_reports_dropped_extras(tmp_path: Path) -> None:
+    file = tmp_path / "legacy.gltf"
+    file.write_text(json.dumps(_skinned_gltf(legacy_extras=True)))
+    values, report = kata.io.external.read(file)
+
+    assert "part/body" in values
+    losses = "\n".join(report["losses"])
+    for expected in (
+        "legacy recipe",
+        "legacy regions",
+        "legacy landmarks",
+        "legacy layer",
+        "legacy smooth_grazing",
+        "legacy part-level attributes (soft_moduli)",
+        "legacy bind_reference",
+        "legacy attachments",
+        "legacy standard",
+    ):
+        assert expected in losses
+
+
+def test_read_fbx(tmp_path: Path) -> None:
+    file = tmp_path / "tri.fbx"
+    file.write_text(_ascii_fbx())
+    values, report = kata.io.external.read(file)
+
+    assert set(values) == {"part/tri"}
+    tri = values["part/tri"]
+    assert isinstance(tri, Geometry)
+    assert tri.point["position"].shape == (3, 3)
+    assert tri.face["size"].tolist() == [3]
+    assert any("FBX" in note for note in report["defaults"])
+    assert any("cameras" in note for note in report["losses"])
+
+
+def test_read_pmx_and_scale_option(tmp_path: Path) -> None:
+    file = tmp_path / "model.pmx"
+    file.write_bytes(_pmx_bytes())
+    values, report = kata.io.external.read(file)
+    assert set(values) == {"part/skin", "skeleton", "material/skin"}
+    part = values["part/skin"]
+    assert isinstance(part, Geometry)
+    assert float(part.point["position"][:, 1].max()) == pytest.approx(0.8)
+    assert any("1 MMD unit = 0.08 m" in note for note in report["defaults"])
+
+    scaled, report = kata.io.external.read(file, mmd_unit_meters=0.1)
+    scaled_part = scaled["part/skin"]
+    assert isinstance(scaled_part, Geometry)
+    assert float(scaled_part.point["position"][:, 1].max()) == pytest.approx(1.0)
+    assert any("1 MMD unit = 0.1 m" in note for note in report["defaults"])
+
+
+def test_read_errors_on_missing_or_unrecognized_file(tmp_path: Path) -> None:
+    with pytest.raises(OSError, match=r"missing\.glb"):
+        kata.io.external.read(tmp_path / "missing.glb")
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"not a 3d file")
+    with pytest.raises(ValueError, match="unrecognized file"):
+        kata.io.external.read(bad)
+
+
+def test_read_corrupt_image_names_the_image(tmp_path: Path) -> None:
+    corrupt_png = b"\x89PNG\r\n\x1a\ncorrupt"
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "broken", "uri": f"data:image/png;base64,{b64encode(corrupt_png).decode()}"}],
+    }
+    file = tmp_path / "broken.gltf"
+    file.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match='image "broken"'):
+        kata.io.external.read(file)
+
+
+def test_read_dual_colorspace_image_warns_and_defaults_to_srgb(tmp_path: Path) -> None:
+    png = _png_rgba(128, 128, 255, 255)
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "shared", "uri": f"data:image/png;base64,{b64encode(png).decode()}"}],
+        "textures": [{"source": 0}],
+        "materials": [
+            {
+                "name": "m",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                "normalTexture": {"index": 0},
+            }
+        ],
+    }
+    file = tmp_path / "dual.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+    shared = values["image/shared"]
+    assert isinstance(shared, Image)
+    assert shared.colorspace == "srgb"
+    assert any("both sRGB and linear" in note for note in report["warnings"])
+
+
+def test_read_polygon_and_empty_face_meshes(tmp_path: Path) -> None:
+    positions = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype="<f4")
+    quad_indices = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
+    short_indices = np.array([0, 1], dtype="<u4")
+    uri, views = _gltf_buffer([positions.tobytes(), quad_indices.tobytes(), short_indices.tobytes()])
+    doc = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5125, "count": 6, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5125, "count": 2, "type": "SCALAR"},
+        ],
+        "materials": [{"name": "mat"}],
+        "meshes": [
+            {"name": "quad", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]},
+            {"name": "empty", "primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
+        ],
+        "nodes": [
+            {"name": "quad", "mesh": 0, "extras": {"kata": {"schema": 2, "path": "quad", "polygon_sizes": [4]}}},
+            {"name": "empty", "mesh": 1},
+        ],
+        "scenes": [{"nodes": [0, 1]}],
+        "scene": 0,
+    }
+    file = tmp_path / "poly.gltf"
+    file.write_text(json.dumps(doc))
+    values, _ = kata.io.external.read(file)
+
+    quad = values["part/quad"]
+    assert isinstance(quad, Geometry)
+    assert quad.face["size"].tolist() == [4]
+    assert quad.corner["point"].tolist() == [0, 1, 2, 3]
+    assert quad.face["material"].tolist() == [0]
+
+    empty = values["part/empty"]
+    assert isinstance(empty, Geometry)
+    assert empty.point["position"].shape == (4, 3)
+    assert len(empty.face["size"]) == 0
+    assert len(empty.corner["point"]) == 0
+    assert len(empty.face["material"]) == 0
+
+
+def test_imported_gltf_feeds_shading_and_export_pipelines(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    file.write_text(json.dumps(_skinned_gltf()))
+    values, _ = kata.io.external.read(file)
+
+    skin_mat = values["material/skin"]
+    assert isinstance(skin_mat, Data)
+    edited = material_set(skin_mat, open_pbr={"specular_roughness": 0.4})
+    assert edited.value["open_pbr"]["base_color"] == {"image": "image/albedo"}
+    assert edited.value["open_pbr"]["specular_roughness"] == 0.4
+
+    updated = {**values, "material/skin": edited}
+    glb_bytes, glb_report = kata.export_glb(updated)
+    assert glb_bytes[:4] == b"glTF"
+    assert isinstance(glb_report, dict)
+
+    mtlx_docs, mtlx_report = kata.export_mtlx(updated)
+    assert "skin" in mtlx_docs
+    assert "open_pbr_surface" in mtlx_docs["skin"]
+    assert isinstance(mtlx_report, dict)
+
+
+@pytest.mark.gpu
+def test_imported_gltf_renders_directly(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    doc = _skinned_gltf()
+    doc["samplers"] = [{"wrapS": 33071}]
+    doc["textures"][0]["sampler"] = 0
+    file.write_text(json.dumps(doc))
+    values, _ = kata.io.external.read(file)
+    picture = kata.render(values, size=(64, 64))
+    assert picture.images["color"].pixels.shape == (64, 64, 4)
+    assert not picture.report.value.get("missing")
+
+
+def test_imported_gltf_translates_pbr_alpha_and_emissive_and_reports_losses(tmp_path: Path) -> None:
+    png = _png_rgba(128, 200, 64, 255)
+    uri = f"data:image/png;base64,{b64encode(png).decode()}"
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "mr", "uri": uri}, {"name": "occ", "uri": uri}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [
+            {
+                "name": "metal",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.5, 0.4, 0.3, 0.8],
+                    "metallicRoughnessTexture": {"index": 0},
+                    "roughnessFactor": 0.7,
+                },
+                "occlusionTexture": {"index": 1},
+                "emissiveFactor": [0.5, 0.25, 0.0],
+                "alphaMode": "BLEND",
+                "doubleSided": True,
+            }
+        ],
+    }
+    file = tmp_path / "pbr.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+
+    mat = values["material/metal"]
+    assert isinstance(mat, Data)
+    open_pbr = mat.value["open_pbr"]
+    assert open_pbr["base_color"] == pytest.approx([0.5, 0.4, 0.3])
+    assert open_pbr["geometry_opacity"] == pytest.approx(0.8)
+    assert open_pbr["specular_roughness"] == {"image": "image/mr", "component": "g"}
+    assert open_pbr["base_metalness"] == {"image": "image/mr", "component": "b"}
+    assert open_pbr["emission_luminance"] == pytest.approx(0.5)
+    assert open_pbr["emission_color"] == pytest.approx([1.0, 0.5, 0.0])
+    assert mat.value["draw"] == {"alpha_mode": "blend", "double_sided": True}
+    assert any("occlusionTexture" in item for item in report["losses"])
+    assert any("roughnessFactor" in item for item in report["losses"])
+
+
+def test_vrm_texture_channels_keep_sampler_and_scalar_width(tmp_path: Path) -> None:
+    doc = _skinned_gltf(vrm=True)
+    doc["samplers"] = [{"wrapS": 33071, "wrapT": 33648, "magFilter": 9728}]
+    doc["textures"][0]["sampler"] = 0
+    doc["materials"][0]["extensions"]["VRMC_materials_mtoon"].update(
+        shadingShiftTexture={"index": 0, "scale": 0.4},
+        outlineWidthMode="worldCoordinates",
+        outlineWidthFactor=0.003,
+        outlineWidthMultiplyTexture={"index": 0},
+    )
+    file = tmp_path / "textured.vrm"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+    material = values["material/skin"]
+    assert isinstance(material, Data)
+    toon = material.value["kata_toon"]
+    sampler = {"wrapS": "clamp_to_edge", "wrapT": "mirrored_repeat", "magFilter": "nearest"}
+    binding = {"image": "image/albedo", "sampler": sampler}
+    assert material.value["open_pbr"]["base_color"] == binding
+    assert toon["shading_shift"] == {**binding, "scale": pytest.approx(0.4)}
+    assert toon["outline"]["width"] == pytest.approx(3.0)
+    assert toon["outline"]["width_texture"] == {**binding, "component": "g"}
+    assert not any("sampler" in loss or "shadow_bias" in loss for loss in report["losses"])
+    mapped, _ = kata.map_for_export(values, "vrm1")
+    preview = mapped["material/skin"]
+    assert isinstance(preview, Data)
+    assert preview.value["open_pbr"]["base_color"]["sampler"] == sampler
+    preview_toon = preview.value["kata_toon"]
+    assert preview_toon["shading_shift"]["sampler"] == sampler
+    assert preview_toon["outline"]["width_texture"]["sampler"] == sampler
+    glb, _ = kata.export_glb(values)
+    saved = tmp_path / "roundtrip.glb"
+    saved.write_bytes(glb)
+    restored, _ = kata.io.external.read(saved)
+    skin = restored["material/skin"]
+    assert isinstance(skin, Data)
+    assert skin.value["open_pbr"]["base_color"]["sampler"] == sampler
+    _, mtlx_report = kata.export_mtlx(values)
+    assert any("base_color.sampler.wrapS" in loss for loss in mtlx_report["losses"])

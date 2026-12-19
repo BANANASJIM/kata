@@ -1,6 +1,6 @@
 [package]
 name = "kata-py"
-description = "Kata L5: Python bindings"
+description = "Kata L4: Python bindings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,11 +16,24 @@ test = false
 doctest = false
 
 [dependencies]
+glam.workspace = true
+kata-anatomy.workspace = true
+kata-face.workspace = true
+kata-annotate.workspace = true
+kata-connections.workspace = true
+kata-export.workspace = true
+kata-garment.workspace = true
+kata-geodesic.workspace = true
+kata-hair.workspace = true
+kata-kernel.workspace = true
+kata-lib.workspace = true
 kata-model.workspace = true
-kata-ops.workspace = true
 kata-record.workspace = true
+kata-rig.workspace = true
+kata-view.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 numpy.workspace = true
 pyo3.workspace = true
 
