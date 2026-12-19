@@ -42,9 +42,9 @@ def _quad(
     )
     if with_uv:
         uv = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)
-        geom = geom.replace(point={"uv": uv})
+        geom = geom.replace(corner={"uv": uv})
     if material is not None:
-        geom = geom.replace(whole={"material": material})
+        geom = geom.replace(face={"material": [0]}, whole={"materials": [material]})
     return geom
 
 

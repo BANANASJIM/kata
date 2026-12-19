@@ -93,10 +93,24 @@ def test_a_read_of_a_slot_nothing_writes_is_refused(character: kata.Character) -
         character.apply(toy.bind, "bind/x", driven="M", support="nowhere")
 
 
-def test_removing_a_step_another_reads_by_id_is_refused(character: kata.Character) -> None:
-    with pytest.raises(kata.Refused, match="'follow' reads 'bind/c1' at step 'bind'"):
-        character.remove("bind")
+def test_removing_a_step_others_read_by_id_is_refused_naming_every_reader(character: kata.Character) -> None:
+    again = character.apply(toy.follow, "M", id="again", binding=kata.At("bind/c1", "bind"), support="B")
+    with pytest.raises(kata.Refused) as refused:
+        again.remove("bind")
+    assert "'follow' reads 'bind/c1' at step 'bind'" in str(refused.value)
+    assert "'again' reads 'bind/c1' at step 'bind'" in str(refused.value)
     assert toy.xs(character.remove("thin")["M"]) == [1, 11]
+
+
+def test_a_read_at_a_later_step_is_refused_and_any_step_still_reads_as_a_whole_recipe(
+    character: kata.Character,
+) -> None:
+    early = character.recipe.move("follow", before="bind")
+    with pytest.raises(
+        kata.Refused, match="'follow' reads 'bind/c1' at step 'bind', which is not in the recipe before"
+    ):
+        character.changed(early)
+    assert [toy.xs(character.at(step)["M"]) for step in ("muscle", "bind", "follow")] == [[1, 11]] * 3
 
 
 def test_a_value_of_the_wrong_kind_is_refused(character: kata.Character) -> None:
@@ -159,7 +173,7 @@ def test_an_agent_algorithm_is_a_middle_step_like_any_other(character: kata.Char
 
 def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: kata.Character, tmp_path: Path) -> None:
     made, _ = _with_agent_step(character, tmp_path)
-    shutil.rmtree(made.library.root / "agent")
+    shutil.rmtree(made.library.roots[0] / "agent")
     del kata.algorithm.TABLE["agent/trim", 1]
 
     cached = kata.Character(made.library, made.recipe, made.store)
@@ -178,3 +192,43 @@ def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: ka
     assert back.pending == []
     assert toy.xs(back["M"]) == [1.7, 31.7]
     assert back.receipt.recomputed == ("after",)
+
+
+def test_a_missing_asset_uses_the_store_or_passes_its_step_over(character: kata.Character) -> None:
+    character.library.add("muscle", toy.points(5, 15), kind="geometry", **toy.ABOUT)
+    shutil.rmtree(character.library.roots[0] / "muscle" / "1")
+
+    cached = kata.Character(character.library, character.recipe, character.store)
+    assert toy.xs(cached["M"]) == [0.8, 10.8]
+    assert cached.pending == []
+
+    bare = kata.Character(character.library).changed(character.recipe)
+    assert bare.pending == ["muscle", "bind", "follow", "thin"]
+    assert "M" not in bare.values
+    assert any("muscle: pending" in w and "asset muscle version 1" in w for w in bare.receipt.warnings)
+    assert any("bind: pending" in w and "left empty" in w for w in bare.receipt.warnings)
+
+
+def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kata.Character, tmp_path: Path) -> None:
+    import numpy as np  # noqa: PLC0415
+
+    later = character.apply(toy.scale, "B", id="longer", factor=2)
+    later = later.apply(toy.shift, "M", id="tip", delta=np.array([0.0, 0.5]))
+    later = later.apply(toy.shift, "M", id="noop", delta=0.0)
+    assert later.trace("M", [0]) == ["muscle", "thin"]
+    assert later.trace("M", [1]) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", [0, 1]) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", []) == []
+    assert later.at("thin").trace("M", [1]) == ["muscle", "thin"]
+
+    made, _ = _with_agent_step(character, tmp_path)
+    shutil.rmtree(made.library.roots[0] / "agent")
+    del kata.algorithm.TABLE["agent/trim", 1]
+    skipped = kata.Character(made.library, made.recipe, made.store).revise("longer", factor=3)
+    assert skipped.pending == ["trim"]
+    assert "trim" not in skipped.trace("M", [0, 1])
+
+    with pytest.raises(kata.Refused, match="holds Data, not a Geometry"):
+        later.trace("bind/c1", [0])
+    with pytest.raises(kata.Refused, match="holds nothing, not a Geometry"):
+        later.trace("missing", [0])

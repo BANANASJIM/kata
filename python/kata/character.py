@@ -14,7 +14,7 @@ from kata.recipe import Recipe, Step, Use
 from kata.store import Entry, Store
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from kata.algorithm import Algorithm
 
@@ -68,7 +68,7 @@ class Character:
 
     @property
     def pending(self) -> list[str]:
-        return self._evaluation.pending()
+        return list(self._evaluation.pending())
 
     def at(self, step: str) -> Character:
         """The character as it was after a step: what running the recipe only that far gives."""
@@ -77,11 +77,11 @@ class Character:
     def changed(self, changed: Recipe) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
         made = replace(self, recipe=changed, upto=None)
-        after = made.values
-        ran = made._evaluation.executed  # noqa: SLF001
+        after, evaluation = made.values, made._evaluation  # noqa: SLF001
+        ran = evaluation.executed
         reports = {step: report for step, report in ran.items() if report is not None}
         report = receipts.compare(
-            self.values, after, recomputed=tuple(ran), pending=tuple(made.pending), reports=reports
+            self.values, after, recomputed=tuple(ran), pending=evaluation.pending(), reports=reports
         )
         return replace(made, receipt=report)
 
@@ -177,6 +177,29 @@ class Character:
         )
         return self.changed(self.recipe.append(item))
 
+    def share(
+        self,
+        id: str,
+        recipe: Recipe | None = None,
+        *,
+        outer: Mapping[str, Mapping[str, Any]] | None = None,
+        parameters: Mapping[str, Mapping[str, Any]] | None = None,
+        **about: Any,
+    ) -> asset.Asset:
+        """Store a recipe, this character's unless another is given, in the Library as a shared recipe.
+
+        `outer` declares the slots it reads or writes outside itself, each {"default": path, "doc": text} with
+        both optional; `parameters` declares its parameters, each {"default": value, "targets": [[step id,
+        parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
+        each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
+        """
+        content = (self.recipe if recipe is None else recipe).to_json() | {
+            "outer": outer or {},
+            "parameters": parameters or {},
+        }
+        evaluate.inside(content, self.library)
+        return self.library.add(id, content, kind="recipe", **about)
+
     def revise(self, id: str, **parameters: Any) -> Character:
         """Change parameters of a step or a use."""
         merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}
@@ -210,6 +233,25 @@ class Character:
     def writers(self, slot: str) -> list[str]:
         """The steps that write a slot, in order."""
         return [step.id for step in self.steps if slot in step.writes.values()]
+
+    def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
+        """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
+        held = self.values.get(slot)
+        if not isinstance(held, value.Geometry):
+            kind = type(held).__name__ if held is not None else "nothing"
+            message = f"slot {slot!r} holds {kind}, not a Geometry; trace only follows Geometry points"
+            raise Refused(message)
+        wanted = tuple({int(item) for item in point_ids})
+        if not wanted:
+            return []
+        found: list[str] = []
+        before: value.Value | None = None
+        for index in self._evaluation.writers.get(slot, ()):
+            after = self._evaluation.value(slot, index)
+            if before is not after and value.points_differ(before, after, wanted):
+                found.append(self.steps[index].id)
+            before = after
+        return found
 
     @property
     def parts(self) -> dict[str, list[dict[str, Any]]]:

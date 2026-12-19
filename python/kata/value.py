@@ -21,10 +21,10 @@ if TYPE_CHECKING:
 type Arrays = Mapping[str, Any]
 
 
-def _frozen(arrays: Mapping[str, Any], registered: Mapping[str, Mapping[str, Any]] = MappingProxyType({})) -> Arrays:
+def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None = None) -> Arrays:
     out = {}
     for name, given in arrays.items():
-        array = np.asarray(given, dtype=registered.get(name, {}).get("type"))
+        array = np.asarray(given, dtype=standard.attribute(table or {}, name).get("type"))
         if array.flags.writeable:
             array = array.copy()
             array.flags.writeable = False
@@ -52,7 +52,7 @@ class Geometry:
 
     def __post_init__(self) -> None:
         for element in standard.ELEMENTS:
-            object.__setattr__(self, element, _frozen(getattr(self, element), standard.ATTRIBUTES[element]))
+            object.__setattr__(self, element, _frozen(getattr(self, element), standard.GEOMETRY[element]))
         object.__setattr__(self, "whole", MappingProxyType(dict(self.whole)))
 
     @classmethod
@@ -84,24 +84,6 @@ class Geometry:
             **{name: getattr(self, name) for name in (*standard.ELEMENTS, "whole") if name not in changes},
         )
 
-    def triangles(self) -> NDArray[np.uint32]:
-        """Point rows of each triangle, polygons fanned from their first corner."""
-        size, point = self.face["size"].astype(np.int64), self.corner["point"]
-        count = size - 2
-        first = np.repeat(np.cumsum(size) - size, count)
-        step = np.arange(len(first)) - np.repeat(np.cumsum(count) - count, count)
-        return np.stack([point[first], point[first + step + 1], point[first + step + 2]], axis=1)
-
-    def mesh(self) -> dict[str, NDArray[Any]]:
-        """The arrays a numeric kernel takes: positions, fanned triangles, polygon sizes and stable IDs."""
-        return {
-            "positions": self.point["position"],
-            "indices": self.triangles(),
-            "polygon_sizes": self.face["size"],
-            "point_ids": self.point["id"],
-            "face_ids": self.face["id"],
-        }
-
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
         arrays = {
             f"{element}/{name}": array
@@ -121,14 +103,18 @@ class Geometry:
 
 @dataclass(frozen=True, eq=False)
 class Skeleton:
-    """A table of joints: names, and a column per property (parent, rest translation and rotation, ...)."""
+    """A table of joints: names, and a column per property, as the standard's `joint` table lists them.
+
+    `parent` and `follow` are rows of other joints, -1 for none; `translation`, `rotation` (quaternion) and `scale`
+    are the rest pose relative to the parent.
+    """
 
     names: tuple[str, ...] = ()
     joint: Arrays = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "names", tuple(self.names))
-        object.__setattr__(self, "joint", _frozen(self.joint))
+        object.__setattr__(self, "joint", _frozen(self.joint, standard.JOINT))
 
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
         return {"names": list(self.names)}, dict(self.joint)
@@ -224,3 +210,27 @@ def load(file: Path) -> tuple[dict[str, Value], Any]:
             if column:
                 arrays[name][column] = archive[key]
     return {name: unpack(meta, arrays[name]) for name, meta in header["values"].items()}, header["extra"]
+
+
+def _point_rows(held: Value | None, wanted: tuple[int, ...]) -> dict[int, int]:
+    if not isinstance(held, Geometry) or "id" not in held.point:
+        return {}
+    ids = held.point["id"]
+    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted))}
+
+
+def points_differ(before: Value | None, after: Value | None, wanted: tuple[int, ...]) -> bool:
+    """Whether any of `wanted` point IDs was created, removed or changed in any point attribute."""
+    old, new = _point_rows(before, wanted), _point_rows(after, wanted)
+    if old.keys() != new.keys():
+        return True
+    if not new or not isinstance(before, Geometry) or not isinstance(after, Geometry):
+        return False
+    if before.point.keys() != after.point.keys():
+        return True
+    old_rows, new_rows = [old[pid] for pid in new], [new[pid] for pid in new]
+    return any(
+        not (old_rows == new_rows and before.point[name] is after.point[name])
+        and not np.array_equal(before.point[name][old_rows], after.point[name][new_rows])
+        for name in before.point
+    )

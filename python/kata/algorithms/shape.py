@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 
+from kata import packing
 from kata.algorithm import register
 from kata.kernels import native
 from kata.value import Data, Geometry
@@ -47,7 +48,7 @@ def offset(geometry: Geometry, *, ids: Any, delta: Any, frame: str = "surface") 
     rows, found = _rows(geometry, ids)
     delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)[found]
     if frame == "surface":
-        normal = native.normals(geometry.point["position"], geometry.triangles())[rows].astype(np.float64)
+        normal = native.normals(geometry.point["position"], packing.triangles(geometry))[rows].astype(np.float64)
         axis = np.eye(3)[np.abs(normal).argmin(axis=1)]
         u = np.cross(axis, normal)
         u /= np.linalg.norm(u, axis=1, keepdims=True)

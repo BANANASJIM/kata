@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata import packing
 from kata.kernels import native
 from kata.value import Data, Geometry, Image
 
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-_SKIP_POINT_ATTRS = frozenset({"id", "position", "rest", "normal", "uv"})
+_MESH_FIELDS = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs")
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
 
 
@@ -48,25 +49,36 @@ class Picture:
         return {
             "slot": slot,
             "face": int(geometry.face["id"][face]),
-            "points": [int(point) for point in geometry.point["id"][geometry.triangles()[triangle]]],
+            "points": [int(point) for point in geometry.point["id"][packing.triangles(geometry)[triangle]]],
             "position": self.images["position"].pixels[y, x].tolist(),
         }
 
 
+def _material_name(geometry: Geometry) -> str | None:
+    if "material" in geometry.whole:
+        return str(geometry.whole["material"])
+    names = geometry.whole.get("materials")
+    if names and "material" in geometry.face and len(geometry.face["material"]) > 0:
+        unique = np.unique(geometry.face["material"])
+        if len(unique) == 1:
+            return str(names[int(unique[0])])
+    return None
+
+
 def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
-    mesh: dict[str, Any] = dict(geometry.mesh())
-    if "normal" in geometry.point:
-        mesh["normals"] = geometry.point["normal"]
-    if "uv" in geometry.point:
-        mesh["uvs"] = geometry.point["uv"]
+    packed = packing.from_geometry(geometry)
+    mesh: dict[str, Any] = {key: packed[key] for key in _MESH_FIELDS if key in packed}
     attributes = {
-        name: column
-        for name, column in geometry.point.items()
-        if name not in _SKIP_POINT_ATTRS and column.dtype.kind == "f" and column.ndim in (1, 2)
+        name: spec["values"]
+        for name, spec in packed["attributes"].items()
+        if name != "rest"
+        and spec["level"] in ("point", "corner")
+        and spec["values"].dtype.kind == "f"
+        and spec["values"].ndim in (1, 2)
     }
     if attributes:
         mesh["attributes"] = attributes
-    material = assign.get(slot, geometry.whole.get("material"))
+    material = assign.get(slot, _material_name(geometry))
     if material is not None:
         mesh["material"] = material
     if "smooth_grazing" in geometry.whole:

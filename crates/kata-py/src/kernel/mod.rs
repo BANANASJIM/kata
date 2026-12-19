@@ -112,6 +112,7 @@ fn kernel_normals<'py>(py: Python<'py>, mesh: &Part) -> PyResult<Bound<'py, PyAn
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     module.setattr(
         "kernel_connect_bind",
         wrap_pyfunction!(connect::kernel_connect_bind, module)?,

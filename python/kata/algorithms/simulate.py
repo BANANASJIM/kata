@@ -4,6 +4,7 @@ from typing import Any
 
 import numpy as np
 
+from kata import packing
 from kata.algorithm import register
 from kata.kernels import native
 from kata.value import Data, Geometry
@@ -23,13 +24,15 @@ def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometr
 
 
 def _body(geometry: Geometry) -> dict[str, Any]:
-    mesh: dict[str, Any] = dict(geometry.mesh())
+    # Stark rejects seam copies; drop corner attributes so packing keeps one row per point.
+    unsplit = geometry.replace(corner={name: None for name in geometry.corner if name != "point"})
+    body = packing.from_geometry(unsplit)
     soft = geometry.whole.get("soft", {"kind": "rigid"})
     if soft["kind"] != "rigid":
         name, first, second = MODULI[soft["kind"]]
         moduli = {"values": [[soft[first], soft[second]]], "level": "part"}
-        mesh["attributes"] = {"soft_rest_m": geometry.point["rest"], name: moduli}
-    return mesh
+        body["attributes"] |= {"soft_rest_m": body["attributes"].pop("rest"), name: moduli}
+    return body
 
 
 @register(id="soft_solve")
@@ -51,13 +54,11 @@ def soft_solve(
     one back to a geometry. The report tells whether the solve converged.
     """
     settings = {"bodies": bodies, "contacts": list(contacts), "iterations": iterations, "tolerance_n": tolerance_n}
-    solved = native.soft_solve(
-        settings | ({} if threads is None else {"threads": threads}),
-        {name: _body(part) for name, part in parts.items()},
-    )
+    meshes = {name: _body(part) for name, part in parts.items()}
+    solved = native.soft_solve(settings | ({} if threads is None else {"threads": threads}), meshes)
     rested = {
         name: Data(
-            arrays={"id": parts[name].point["id"], "position": np.asarray(body["positions_m"], dtype=np.float32)}
+            arrays={"id": meshes[name]["point_ids"], "position": np.asarray(body["positions_m"], dtype=np.float32)}
         )
         for name, body in solved["bodies"].items()
     }
