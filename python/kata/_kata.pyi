@@ -72,6 +72,13 @@ __all__ = [
     "joint_frames",
     "joint_pose",
     "joint_trace",
+    "kernel_bind",
+    "kernel_connect_bind",
+    "kernel_connect_follow",
+    "kernel_follow",
+    "kernel_normals",
+    "kernel_render",
+    "kernel_soft_solve",
     "layer_bind",
     "load",
     "load_shading",
@@ -432,6 +439,28 @@ class Edit(Character):
     def __getitem__(self, index: Literal[1, -1], /) -> Receipt: ...
     def __iter__(self) -> Iterator[Any]: ...
 
+def kernel_connect_bind(driven: Part, supports: Mapping[str, Part], spec: Mapping[str, Any]) -> dict[str, Any]: ...
+def kernel_connect_follow(
+    driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any]
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_bind(
+    driven: Part, supports: Sequence[Part], patches: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]: ...
+def kernel_follow(
+    driven: Part, supports: Sequence[Part], links: Sequence[Mapping[str, Any]], fixed: Sequence[int] = ...
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
+def kernel_normals(mesh: Part) -> NDArray[np.float32]: ...
+def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
+def kernel_render(
+    meshes: Mapping[str, Part],
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    *,
+    size: Sequence[int] | None = None,
+    channels: Sequence[str] | None = None,
+    recipe: Mapping[str, Any] | None = None,
+    lighting: str | Mapping[str, Any] | None = None,
+    shading: str | Mapping[str, Any] | None = None,
+) -> Render: ...
 def _call(name: str, args: Mapping[str, Any], /) -> Any: ...
 
 # Generated from kata.spec() by `pixi run stubs`; edit the contract, not below.

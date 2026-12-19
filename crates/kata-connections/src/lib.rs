@@ -8,6 +8,7 @@ mod follow;
 mod kinds;
 pub mod meet;
 mod pin;
+pub mod placement;
 mod replay;
 mod shells;
 mod slide;
