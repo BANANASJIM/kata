@@ -57,3 +57,44 @@ def body_proportion(
     if skeleton is not None:
         result["skeleton"] = Skeleton(skeleton.names, {**skeleton.joint, **joint})
     return result, report
+
+
+@register(id="muscle_profile")
+def muscle_profile(geometry: Geometry, *, profile: Any) -> tuple[Geometry, dict[str, Any]]:
+    """Shape each shell along long_axis with transverse width_axis and fixed point IDs.
+
+    Set width_scale, depth_scale, guide_m or sections to edit the belly. Ends stay in place.
+    A posed edit turns displacement back into the stored rest frame.
+
+    >>> from kata.value import Geometry
+    >>> strip = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,2,0],[1,2,0]],
+    ...                           [[0,1,3,2],[2,3,5,4]], 4)
+    >>> controls = dict(long_axis=[0,1,0], width_axis=[1,0,0], fixed=[], width_scale=2)
+    >>> shaped, report = muscle_profile(strip, profile=controls)
+    >>> report["moved"]
+    2
+    """
+    moved, report = native.muscle_profile(packing.from_geometry(geometry), profile)
+    return packing.to_geometry(moved, geometry.whole), report
+
+
+@register(id="muscle_shape")
+def muscle_shape(
+    geometry: Geometry, *, origin_ids: Any, insertion_ids: Any, shape: Any
+) -> tuple[Geometry, dict[str, Any]]:
+    """Taper a muscle between two patches of stable point IDs by relative surface distance.
+
+    Supply width_axis and optional width_scale, depth_scale, guide_m and sections in shape.
+    Both ends stay still. Use bind and follow separately to attach them to supports.
+
+    >>> from kata.value import Geometry
+    >>> strip = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,2,0],[1,2,0]],
+    ...                           [[0,1,3,2],[2,3,5,4]], 4, point_ids=[1,2,3,4,5,6])
+    >>> shaped, report = muscle_shape(strip, origin_ids=[1,2], insertion_ids=[5,6],
+    ...                               shape=dict(width_axis=[1,0,0], guide_m=[0,0,1]))
+    >>> float(shaped.point["position"][2,2])
+    1.0
+    """
+    controls = {**shape, "origin": origin_ids, "insertion": insertion_ids}
+    moved, report = native.muscle_shape(packing.from_geometry(geometry), controls)
+    return packing.to_geometry(moved, geometry.whole), report

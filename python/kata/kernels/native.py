@@ -215,11 +215,11 @@ def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, 
 
 
 def connect_follow(
-    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any]
+    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any], cover: Mapping[str, Any] | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """`driven` where the supports now carry it, with the morphs it inherits from them."""
     part, report = _kata.kernel_connect_follow(
-        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding
+        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding, cover
     )
     return _mesh(part), report
 
@@ -374,3 +374,13 @@ def layer_transfer(
     mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
 ) -> dict[str, Any]:
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
+
+
+def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
+    return _mesh(part), report
+
+
+def muscle_shape(mesh: Mesh, shape: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_shape(_part(mesh), shape)
+    return _mesh(part), report

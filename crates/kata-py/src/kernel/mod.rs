@@ -7,6 +7,7 @@ mod import;
 mod layer;
 mod mesh;
 mod render;
+mod rest;
 mod rig;
 mod sculpt;
 
@@ -112,6 +113,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         connect::kernel_connect_bind,
         connect::kernel_connect_follow,
         body::kernel_measure_rest,
+        body::kernel_muscle_shape,
+        body::kernel_muscle_profile,
         body::kernel_structure_align,
         body::kernel_body_proportion,
         body::kernel_soft_material,

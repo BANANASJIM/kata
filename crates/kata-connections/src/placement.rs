@@ -25,6 +25,8 @@ pub struct Policy {
     primary: Option<String>,
     #[serde(default)]
     meets: Vec<Meet>,
+    #[serde(default)]
+    fixed: Vec<u64>,
 }
 
 impl Policy {
@@ -82,7 +84,7 @@ impl Policy {
             let mut out = if active.is_empty() {
                 mesh.clone()
             } else {
-                let (mut moved, notes) = links.follow(mesh, rows, resolve)?;
+                let (mut moved, notes) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
                 report["attachment"] = notes;
                 report["morphs"] = json!(links.inherit_morphs(mesh, rows, resolve, &mut moved)?);
                 moved
@@ -134,7 +136,7 @@ impl Policy {
             let mut fitted =
                 displace_mesh(mesh, &|_, p| fit.delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| mesh.clone());
             if links.groups.iter().any(|g| g.morphs.is_some()) {
-                let (rest, _) = links.follow(mesh, rows, resolve)?;
+                let (rest, _) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
                 report["morphs"] = json!(links.inherit_from(mesh, rows, resolve, &mut fitted, Some(&rest))?);
             }
             fitted
