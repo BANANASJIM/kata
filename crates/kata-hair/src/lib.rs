@@ -171,7 +171,7 @@ impl Cards {
 fn bind<'a>(
     skeleton: &mut Skeleton,
     head: u16,
-    path: &SemanticPath,
+    path: &(impl std::fmt::Display + ?Sized),
     chains: &'a BTreeMap<SemanticPath, Chain>,
     curves: &BTreeMap<&SemanticPath, Curve>,
 ) -> Result<BTreeMap<&'a SemanticPath, Column<u16>>, String> {
@@ -211,7 +211,7 @@ fn bind<'a>(
 }
 
 pub fn cards(
-    path: &SemanticPath,
+    path: &(impl std::fmt::Display + ?Sized),
     group: &Group,
     skeleton: Option<&Skeleton>,
     surface: Option<&Mesh>,

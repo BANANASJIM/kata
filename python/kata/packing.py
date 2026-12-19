@@ -118,7 +118,16 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
                 mesh[FIELDS[element, name]] = values
             elif element == "point" and name.startswith(MORPH):
                 mesh["morphs"][name.removeprefix(MORPH)] = values
-            elif (element, name) != ("edge", "point"):
+            elif (element, name) == ("edge", "point"):
+                # Without faces or edge attributes the native mesh would lose the curves.
+                if not len(used):
+                    mesh["attributes"][name] = {
+                        "values": values.astype(np.int32),
+                        "level": element,
+                        "carry": "derive",
+                        "edges": geometry.point["id"][values],
+                    }
+            else:
                 spec = {"values": values, "level": element}
                 carry = standard.attribute(standard.GEOMETRY[element], name).get("transfer")
                 spec |= {"carry": carry} if carry else {}
@@ -130,14 +139,19 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
 
 def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any]) -> dict[str, Any]:
     canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
-    all_edges = np.concatenate(list(canonical.values()))
-    unique_edges = all_edges[_first(_edge_keys(all_edges))]
-    columns: dict[str, Any] = {"point": _rows(point_ids, unique_edges)}
-    keys = _edge_keys(unique_edges)
+    if "point" in edges:
+        pairs = edges["point"]["edges"]
+    else:
+        all_edges = np.concatenate(list(canonical.values()))
+        pairs = all_edges[_first(_edge_keys(all_edges))]
+    columns: dict[str, Any] = {"point": _rows(point_ids, pairs)}
+    keys = _edge_keys(np.sort(pairs, axis=1))
     for name, spec in edges.items():
+        if name == "point":
+            continue
         values = spec["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
-        out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
+        out = np.zeros((len(pairs), *values.shape[1:]), dtype=values.dtype)
         out[_rows(keys, _edge_keys(canonical[name]))] = values
         columns[name] = out
     return columns
@@ -185,6 +199,16 @@ def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
     count = len(rig["names"])
     joint = {name: rig[field] for name, field in JOINT_FIELDS.items()}
     return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})
+
+
+def appended_skeleton(skeleton: Skeleton | None, rig: Mapping[str, Any]) -> Skeleton:
+    """Keep existing joint settings when a kernel appends chains."""
+    out = to_skeleton(rig)
+    joint = dict(out.joint)
+    for key in ("inherit_scale", "follow"):
+        if skeleton and key in skeleton.joint:
+            joint[key] = np.concatenate((skeleton.joint[key], joint[key][len(skeleton.names) :]))
+    return Skeleton(out.names, joint)
 
 
 def triangle_starts(geometry: Geometry) -> NDArray[np.int64]:

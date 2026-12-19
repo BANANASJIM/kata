@@ -5,6 +5,7 @@ mod connect;
 mod deform;
 mod expression;
 mod face;
+mod hair;
 mod import;
 mod layer;
 mod mesh;
@@ -115,6 +116,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         face::kernel_eye_rig,
         face::kernel_eye_layers,
         face::kernel_face_measure,
+        hair::kernel_hair_cards,
+        hair::kernel_hair_style_resolve,
+        hair::kernel_hair_style_edit,
+        hair::kernel_hair_sheet_build,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,

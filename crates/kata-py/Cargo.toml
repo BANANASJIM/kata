@@ -22,6 +22,7 @@ kata-face.workspace = true
 kata-annotate.workspace = true
 kata-connections.workspace = true
 kata-geodesic.workspace = true
+kata-hair.workspace = true
 kata-kernel.workspace = true
 kata-lib.workspace = true
 kata-model.workspace = true
