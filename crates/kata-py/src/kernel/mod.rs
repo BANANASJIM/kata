@@ -9,6 +9,7 @@ mod mesh;
 mod render;
 mod rig;
 mod sculpt;
+mod surface;
 mod topology;
 
 use std::collections::BTreeMap;
@@ -143,6 +144,18 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        surface::kernel_curve_fit,
+        surface::kernel_curve_sample,
+        surface::kernel_surface_basis,
+        surface::kernel_surface_relief,
+        surface::kernel_surface_section,
+        surface::kernel_subd_cage,
+        surface::kernel_surface_loft_grid,
+        surface::kernel_surface_patch,
+        surface::kernel_subd_evaluate,
+        surface::kernel_subd_fit,
+        surface::kernel_subd_measure,
+        surface::kernel_subd_fair,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
         topology::kernel_validate_cage,

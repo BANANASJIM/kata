@@ -13,6 +13,7 @@ from kata.algorithms import (
     shape,
     simulate,
     source,
+    surface,
     topology,
 )
 
@@ -29,5 +30,6 @@ __all__ = [
     "shape",
     "simulate",
     "source",
+    "surface",
     "topology",
 ]
