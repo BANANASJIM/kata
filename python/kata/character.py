@@ -118,7 +118,7 @@ class Character:
         events.emit("change.started", {"token": token, "op": op, "args": summary, "before": self})
         try:
             result = self._evaluate(changed)
-        except Exception as error:
+        except BaseException as error:
             events.emit("change.ended", {"token": token, "error": error})
             raise
         events.emit("change.ended", {"token": token, "after": result})

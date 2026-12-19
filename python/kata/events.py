@@ -12,7 +12,8 @@ def subscribe(listener: Listener) -> Callable[[], None]:
     _listeners.append(listener)
 
     def unsubscribe() -> None:
-        _listeners.remove(listener)
+        with suppress(ValueError):
+            _listeners.remove(listener)
 
     return unsubscribe
 

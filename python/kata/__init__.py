@@ -125,7 +125,7 @@ def save(character: Character, folder: str | Path) -> None:
     """Write a character in the native format: its recipe and its store."""
     native.write(Path(folder), character.recipe, character.store)
     if events.has_listeners():
-        events.emit("native.saved", {"folder": Path(folder).name, "values": character.values})
+        events.emit("native.saved", {"folder": Path(folder).name, "character": character})
 
 
 def open(folder: str | Path, library: Library) -> Character:
@@ -133,5 +133,5 @@ def open(folder: str | Path, library: Library) -> Character:
     recipe, store = native.read(Path(folder))
     character = Character(library, recipe, store)
     if events.has_listeners():
-        events.emit("native.opened", {"folder": Path(folder).name, "values": character.values})
+        events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character

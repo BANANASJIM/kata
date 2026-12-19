@@ -116,3 +116,98 @@ def test_render(tmp_path: Path) -> None:
     image = events["op.ended"][-1]["image"]
     (file,) = tmp_path.glob(f"record/v1/*/images/{image}")
     assert file.read_bytes() == (tmp_path / "expected.png").read_bytes()
+
+
+def test_distinct_paths_and_non_mesh_slots(tmp_path: Path) -> None:
+    events = session(
+        tmp_path,
+        """
+for slot in ("body.mesh", "/left-hand/side view", "---"):
+    c = c.apply(source.load, slot, value=ref)
+points = kata.Geometry.polygons([[0, 0, 0]], [])
+broken = g.replace(corner={"point": [0, 1, 9]})
+for name, value in (("points", points), ("broken", broken)):
+    asset = lib.add(name, value, kind="geometry", source="test", author="test", license="MIT")
+    c = c.apply(source.load, name, value=asset)
+kata.note("complete")
+""",
+    )
+    assert len(events["op.ended"]) == 6
+    version = events["note"][0]["model"]
+    (file,) = tmp_path.glob(f"record/v1/*/models/{version}.gltf")
+    nodes = json.loads(file.read_text())["nodes"]
+    paths = {node["extras"]["kata"]["path"] for node in nodes if "mesh" in node}
+    assert paths == {"body.mesh", "body.mesh_2", "left_hand.side_view", "part"}
+
+
+def test_lazy_values_fail_inside_listener(tmp_path: Path) -> None:
+    events = session(
+        tmp_path,
+        """
+from unittest.mock import patch, PropertyMock
+with patch.object(kata.Character, "values", new_callable=PropertyMock, side_effect=ValueError("unavailable")):
+    kata.save(c, "model")
+    opened = kata.open("model", lib)
+assert "body/mesh" in opened.values
+""",
+    )
+    assert [item["op"] for item in events["op.started"]] == ["apply", "save", "open"]
+    assert len(events["op.ended"]) == 3
+
+
+def test_interrupt_closes_call(tmp_path: Path) -> None:
+    events = session(
+        tmp_path,
+        """
+from unittest.mock import patch
+with patch.object(kata.Character, "_evaluate", side_effect=KeyboardInterrupt("stop")):
+    try:
+        c.changed(c.recipe)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError
+""",
+    )
+    assert events["op.ended"][-1]["error"] == "stop"
+
+
+def test_concurrent_calls_and_repeat_subscription(tmp_path: Path) -> None:
+    events = session(
+        tmp_path,
+        """
+from concurrent.futures import ThreadPoolExecutor
+seen = []
+unsubscribe = kata.events.subscribe(lambda kind, payload: seen.append(kind))
+unsubscribe()
+unsubscribe()
+def work(i):
+    kata.record.install()
+    kata.save(c, f"model{i}")
+    c.changed(c.recipe)
+with ThreadPoolExecutor(max_workers=4) as pool:
+    list(pool.map(work, range(16)))
+assert not seen
+""",
+    )
+    starts = events["op.started"]
+    ends = events["op.ended"]
+    assert len(starts) == len(ends) == 33
+    assert {item["call"] for item in starts} == {item["call"] for item in ends}
+
+
+def test_image_errors_name_file(tmp_path: Path) -> None:
+    session(
+        tmp_path,
+        """
+image = Path("broken.png")
+for expected in (OSError, ValueError):
+    try:
+        kata.note("image", images=[image])
+    except expected as error:
+        assert image.name in str(error)
+    else:
+        raise AssertionError
+    image.write_bytes(b"invalid")
+""",
+    )

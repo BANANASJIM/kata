@@ -580,7 +580,9 @@ def kernel_record_ended(
     png: bytes | None,
     error: str | None,
 ) -> None: ...
-def kernel_record_note(text: str, *, detail: str | None, images: list[str], ask: bool, done: bool) -> None: ...
+def kernel_record_note(
+    text: str, *, detail: str | None, images: Sequence[str | PathLike[str]], ask: bool, done: bool
+) -> None: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],
     camera: Sequence[float] | Mapping[str, Any] | None = None,
