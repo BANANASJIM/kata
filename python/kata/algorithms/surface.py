@@ -1,6 +1,6 @@
 """Curve queries, surface construction and subdivision cages."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from numpy.typing import ArrayLike
@@ -77,7 +77,9 @@ def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, 
 
 @query(id="surface_section")
 def surface_section(geometry: Geometry, plane: Mapping[str, Any]) -> dict[str, Any]:
-    """Intersect a plane (origin, normal, optional region and rays) with triangles. Segment faces are triangle rows.
+    """Intersect a plane (origin, normal, optional region and rays) with triangles.
+
+    Each seg["face"] indexes packing.triangles(geometry).
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]])
@@ -100,9 +102,10 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
 
 @register(id="subd_evaluate")
 def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) -> tuple[Geometry, dict[str, Any]]:
-    """Sample the subdivision limit and report parent faces, control and sample rows, and optionally the Jacobian.
+    """Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian.
 
-    Jacobian rows include seam copies. Index view points with report["samples"] to match them.
+    The controls are stable cage point IDs in column order. Each parent is a stable cage face ID.
+    The sparse Jacobian maps cage points directly to view points, one row per point across UV seams.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
@@ -111,11 +114,14 @@ def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) 
     1
     """
     packed = packing.from_geometry(cage)
-    if "landmarks" in cage.whole:
-        packed["landmarks"] = packing.surface(cage)["landmarks"]
+    if marks := cage.whole.get("landmarks"):
+        anchors = packing.anchor_rows(cage, marks.values())
+        packed["landmarks"] = {
+            name: (a["face"], tuple(a["barycentric"])) for name, a in zip(marks, anchors, strict=True)
+        }
     mesh, report = native.subd_evaluate(packed, level, derivatives=derivatives)
     whole = dict(cage.whole)
-    if "landmarks" in whole:
+    if marks:
         # Every output polygon is a quad with two fan triangles.
         whole["landmarks"] = {
             name: {"face": int(mesh["face_ids"][row // 2]), "triangle": row % 2, "barycentric": weights}
@@ -125,8 +131,36 @@ def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) 
 
 
 def _controls(cage: Geometry) -> dict[str, Any]:
-    # Vertex constraints index original points, independent of UV and normal seams.
-    return packing.from_geometry(cage.replace(corner={"uv": None, "normal": None}))
+    # Keep one native row per point even across corner seams.
+    return packing.from_geometry(cage.replace(corner={name: None for name in cage.corner if name != "point"}))
+
+
+def _constraint_rows(cage: Geometry, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    result = dict(settings or {})
+    if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves")):
+        return result
+    by_id = {int(pid): row for row, pid in enumerate(cage.point["id"])}
+
+    def rows(ids: Iterable[int]) -> list[int]:
+        try:
+            return [by_id[pid] for pid in ids]
+        except KeyError as exc:
+            message = f"unknown cage point ID {exc.args[0]}"
+            raise ValueError(message) from exc
+
+    def constraint(spec: Mapping[str, Any]) -> dict[str, Any]:
+        return {**spec, "vertices": rows(spec["vertices"])}
+
+    for key in ("fixed", "vertices"):
+        if key in result:
+            result[key] = rows(result[key])
+    if "keep" in result:
+        result["keep"] = [rows(chain) for chain in result["keep"]]
+    if "slides" in result:
+        result["slides"] = [constraint(slide) for slide in result["slides"]]
+    if "curves" in result:
+        result["curves"] = {name: constraint(curve) for name, curve in result["curves"].items()}
+    return result
 
 
 def _moved(cage: Geometry, mesh: Mapping[str, Any]) -> Geometry:
@@ -137,16 +171,18 @@ def _moved(cage: Geometry, mesh: Mapping[str, Any]) -> Geometry:
 def subd_fit(
     cage: Geometry, target: Geometry, *, settings: Mapping[str, Any] | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit controls to a target mesh. Settings include fixed point rows, slides, curves, region weights and stages.
+    """Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices.
+
+    Set regions to match named cage and target regions. Stages control the fit schedule.
 
     >>> from kata.algorithms.surface import subd_cage, subd_evaluate
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
     >>> target, _ = subd_evaluate(cage)
-    >>> fitted, report = subd_fit(cage, target, settings={"backend":"cpu", "fixed":[0]})
+    >>> fitted, report = subd_fit(cage, target, settings={"backend":"cpu", "fixed":[int(cage.point["id"][0])]})
     >>> "constraints" in report
     True
     """
-    mesh, report = native.subd_fit(_controls(cage), packing.surface(target), settings)
+    mesh, report = native.subd_fit(_controls(cage), packing.surface(target), _constraint_rows(cage, settings))
     return _moved(cage, mesh), report
 
 
@@ -156,25 +192,29 @@ def subd_measure(
 ) -> dict[str, Any]:
     """Measure distances from limit samples to a target, with optional region, curve and coverage settings.
 
+    Use stable cage point IDs in fixed, slide vertices and curve vertices.
+
     >>> from kata.algorithms.surface import subd_cage, subd_evaluate
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
     >>> target, _ = subd_evaluate(cage)
     >>> subd_measure(cage, target)["level"]
     2
     """
-    return native.subd_measure(_controls(cage), packing.surface(target), level, settings)
+    return native.subd_measure(_controls(cage), packing.surface(target), level, _constraint_rows(cage, settings))
 
 
 @register(id="subd_fair")
 def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) -> tuple[Geometry, dict[str, Any]]:
     """Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples.
 
+    Both vertices and the chains in keep take stable cage point IDs.
+
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x,y,0] for x in range(3)] for y in range(3)])
-    >>> settings = {"vertices":[4], "fair":0.2, "hinge":0, "max_move_m":0.01}
+    >>> settings = {"vertices":[int(cage.point["id"][4])], "fair":0.2, "hinge":0, "max_move_m":0.01}
     >>> result, report = subd_fair(cage, settings=settings)
     """
-    mesh, report = native.subd_fair(_controls(cage), settings, level)
+    mesh, report = native.subd_fair(_controls(cage), _constraint_rows(cage, settings), level)
     return _moved(cage, mesh), report
 
 

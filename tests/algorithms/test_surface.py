@@ -115,16 +115,21 @@ def test_seam_skin_morph_region_landmark_and_jacobian() -> None:
     view, info = surface.subd_evaluate(cage, level=1, derivatives=True)
     assert len(view.point["id"]) == 25
     assert len(np.unique(view.corner["uv"][view.corner["point"] == 4], axis=0)) == 4
-    np.testing.assert_array_equal(view.face["region/left"], g.face["region/left"][info["parents"]])
+    assert info["controls"] == cage.point["id"].tolist()
+    assert "samples" not in info
+    assert "columns" not in info
+    assert info["parents"] == np.repeat(cage.face["id"], 4).tolist()
+    np.testing.assert_array_equal(view.face["region/left"], np.repeat(g.face["region/left"], 4))
     np.testing.assert_allclose(view.point["skin_weight"].sum(axis=1), 1)
     assert view.whole["joints"] == ("root",)
     assert view.whole["landmarks"]["tip"]["face"] in view.face["id"]
     jac = info["jacobian"]
-    matrix = np.zeros((len(info["samples"]), 9))
+    matrix = np.zeros((len(jac["offsets"]) - 1, len(info["controls"])))
+    assert matrix.shape == (len(view.point["id"]), len(cage.point["id"]))
     matrix[np.repeat(np.arange(len(matrix)), np.diff(jac["offsets"])), jac["indices"]] = jac["weights"]
     np.testing.assert_allclose(matrix.sum(axis=1), 1)
     for name in ("position", "morph/lift"):
-        np.testing.assert_allclose(matrix @ cage.point[name], view.point[name][info["samples"]], atol=1e-7)
+        np.testing.assert_allclose(matrix @ cage.point[name], view.point[name], atol=1e-7)
 
 
 def test_sharpness_and_fairing_use_original_controls() -> None:
@@ -137,7 +142,7 @@ def test_sharpness_and_fairing_use_original_controls() -> None:
     creased, _ = surface.subd_evaluate(sharp)
     assert creased.point["position"][4, 2] > smooth.point["position"][4, 2]
     assert "crease" not in creased.edge
-    settings = {"vertices": [4], "fair": 1, "hinge": 1, "max_move_m": 0.1}
+    settings = {"vertices": [int(cage.point["id"][4])], "fair": 1, "hinge": 1, "max_move_m": 0.1}
     fair, report = surface.subd_fair(cage, settings=settings)
     assert 0 < report["max_move_m"] <= 0.100001
     assert fair.point["position"][4, 2] < xyz[4, 2]
@@ -148,7 +153,7 @@ def test_sharpness_and_fairing_use_original_controls() -> None:
 def test_fit_constraints_and_measurement() -> None:
     cage = _grid()
     target = cage.replace(point={"position": cage.point["position"] + [0, 0, 0.001]})
-    settings = {"backend": "cpu", "fixed": [4], "stages": [{"level": 1, "iterations": 3}]}
+    settings = {"backend": "cpu", "fixed": [int(cage.point["id"][4])], "stages": [{"level": 1, "iterations": 3}]}
     fitted, report = surface.subd_fit(cage, target, settings=settings)
     assert report["constraints"]["satisfied"]
     assert fitted.point["position"][4, 2] == 0
@@ -182,3 +187,73 @@ def test_loft_guides_fairness_and_sweep() -> None:
     assert info["shape"] == [5, 5]
     ring = surface.subd_cage([[[1, 0, z], [0, 1, z], [-1, 0, z], [0, -1, z]] for z in range(2)], closed=True)
     assert len(ring.face["size"]) == 4
+
+
+def test_frozen_constraints_use_station_ids() -> None:
+    cage = surface.surface_loft_grid(
+        [0, 1], [0, 1], [[[x, y, 0] for x in range(2)] for y in range(2)], columns=AXIS, rows=AXIS
+    )
+    ids = cage.point["id"]
+    assert int(ids.max()) > 2**53
+    target = cage.replace(point={"position": cage.point["position"] + [0, 0, 0.001]})
+    slide = MappingProxyType({"vertices": (int(ids[6]),), "normal": (0, 0, 1)})
+    curve = MappingProxyType({"vertices": ids[10:15], "points": ((0, 0.5, 0), (1, 0.5, 0))})
+    settings = MappingProxyType(
+        {"backend": "cpu", "fixed": ids[:1], "slides": (slide,), "curves": MappingProxyType({"rail": curve})}
+    )
+    fitted, report = surface.subd_fit(cage, target, settings=settings)
+    np.testing.assert_array_equal(fitted.point["position"][[0, 6], 2], [0, 0])
+    assert report["constraints"]["satisfied"]
+    audit = surface.subd_measure(fitted, target, settings=settings, level=report["level"])
+    assert audit["curves"]["rail"] == report["after"]["curves"]["rail"]
+    assert slide["vertices"] == (int(ids[6]),)
+    np.testing.assert_array_equal(curve["vertices"], ids[10:15])
+    options = MappingProxyType(
+        {"vertices": ids, "keep": (tuple(ids[10:15]),), "fair": 0.2, "hinge": 1, "max_move_m": 0.01}
+    )
+    fair, notes = surface.subd_fair(fitted, settings=options)
+    assert notes["structure_drift_m"] == 0
+    np.testing.assert_array_equal(fair.point["position"][10:15], fitted.point["position"][10:15])
+    with pytest.raises(ValueError, match="unknown cage point ID"):
+        surface.subd_fit(cage, target, settings={"fixed": [-1]})
+    with pytest.raises(ValueError, match="unknown cage point ID"):
+        surface.subd_measure(cage, target, settings={"slides": [{"vertices": [-1]}]})
+    with pytest.raises(ValueError, match="unknown cage point ID"):
+        surface.subd_fair(cage, settings={**options, "keep": [[int(ids[0]), -1]]})
+
+
+def test_target_region_selects_second_sheet() -> None:
+    base = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]
+    cage = kata.Geometry.polygons(base, [[0, 1, 2, 3]], sizes=4).replace(face={"region/base": [True]})
+    target = kata.Geometry.polygons(
+        base + [[x, y, 0.001] for x, y, _ in base], [[0, 1, 2, 3], [4, 5, 6, 7]], sizes=4
+    ).replace(face={"region/outer": [False, True]})
+    settings = {"backend": "cpu", "regions": {"base": {"target": "outer"}}}
+    before = surface.subd_measure(cage, target, settings=settings)
+    assert before["regions"]["base"]["max_m"] == pytest.approx(0.001)
+    fitted, report = surface.subd_fit(cage, target, settings=settings)
+    np.testing.assert_allclose(fitted.point["position"][:, 2], 0.001, atol=1e-7)
+    assert report["after"]["regions"]["base"]["max_m"] < 1e-7
+
+
+def test_tangents_and_finite_inputs() -> None:
+    points = [[0, 0, 0], [1, 0, 0]]
+    tangents = [[1, 1, 0], [1, -1, 0]]
+    fit = surface.curve_fit(points, ["a", "b"], tangents=tangents)
+    samples = surface.curve_sample(fit["curve"], t=[0, 1])["samples"]
+    np.testing.assert_allclose([row["d1"] for row in samples], tangents)
+    for invalid in (np.nan, np.inf):
+        with pytest.raises(ValueError, match="tangents"):
+            surface.curve_fit(points, ["a", "b"], tangents=np.array([[invalid, 0, 0], [1, 0, 0]]))
+
+
+def test_support_periodicity_and_section_rays() -> None:
+    rows = surface.surface_basis(
+        [0, 1], [0, 1], [[0.5, 0.5], [0.75, 0.5], [1, 0.5]], support=[0.5, 1, 0, 0.25, 0.75, 1]
+    )
+    assert [sum(w for _, w in row) for row in rows] == pytest.approx([1, 0.5, 0])
+    first, last = surface.surface_basis(4, [0, 1], [[0, 0.5], [1, 0.5]])
+    assert dict(first) == pytest.approx(dict(last))
+    assert sum(dict(first).values()) == pytest.approx(1)
+    plane = {"origin": [0.25, 0.5, 1], "normal": [0, 1, 0], "rays": [[0, 0, -1], [0, 0, 1]]}
+    assert surface.surface_section(_grid(), plane)["radii"] == [[1], []]

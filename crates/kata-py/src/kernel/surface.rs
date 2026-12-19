@@ -23,9 +23,10 @@ pub(super) fn kernel_curve_fit<'py>(
     points: &Bound<'py, PyAny>,
     controls: Vec<String>,
     closed: bool,
-    tangents: Option<[[f64; 3]; 2]>,
+    tangents: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let points: Vec<[f64; 3]> = from_python(points, "points")?;
+    let tangents = from_python_opt(tangents, "tangents")?;
     to_python(py, &curve::fit(&points, controls, closed, tangents).map_err(input)?)
 }
 
@@ -219,7 +220,7 @@ pub(super) fn kernel_subd_evaluate(
     level: u32,
     derivatives: bool,
 ) -> PyResult<Edit<'_>> {
-    let mesh = &cage(geometry);
+    let mesh = &geometry.0;
     let eval = subd::evaluate(mesh, level).map_err(input)?;
     let stencil = Stencil {
         placement: None,
@@ -240,14 +241,13 @@ pub(super) fn kernel_subd_evaluate(
     let mut view = sampled.mesh;
     // Round the f64 limit evaluation only once, exactly as in the fit audit.
     view.positions = eval.positions;
-    view.regions = eval.regions;
     for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
         view.attributes.remove(name);
     }
 
     view.normals = Some(kata_lib::mesh::vertex_normals(&view.positions, &view.indices));
 
-    let mut info = eval.basis.info(derivatives);
+    let mut info = eval.basis.point_info(mesh, derivatives);
     info["omitted_attributes"] = json!(sampled.dropped);
     Ok((Part(view), to_python(py, &info)?))
 }
