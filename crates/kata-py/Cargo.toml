@@ -18,8 +18,12 @@ doctest = false
 [dependencies]
 glam.workspace = true
 kata-anatomy.workspace = true
+kata-face.workspace = true
+kata-annotate.workspace = true
 kata-connections.workspace = true
+kata-garment.workspace = true
 kata-geodesic.workspace = true
+kata-hair.workspace = true
 kata-kernel.workspace = true
 kata-lib.workspace = true
 kata-model.workspace = true

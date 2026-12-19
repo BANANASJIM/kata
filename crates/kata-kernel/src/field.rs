@@ -5,8 +5,7 @@ mod mesh;
 pub mod sculpt;
 mod similarity;
 
-pub use carry::referenced;
-pub use carry::{displace_mesh, morph_target};
+pub use carry::{curve_edges, displace_mesh, morph_target, referenced};
 use glam::{DMat3, Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};

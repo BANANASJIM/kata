@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use kata_face::Measures;
-use kata_kernel::Pose;
 use kata_model::{JSON_TY, PartTree, Ty};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use self::available::available;
 use crate::spec::{CHARACTER, param};
@@ -53,46 +51,19 @@ pub const MEASURE: OpSpec = crate::spec::op(
 .returns(JSON_TY)
 .errors(&["invalid_input", "unknown_name", "bundled_data"]);
 
-fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> {
-    let posed = crate::pose(tree, pose, None)?;
-    kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)?).map_err(input)
-}
-
 pub fn measure(
     tree: &PartTree,
     expressions: Option<&BTreeMap<String, Expression>>,
     explicit: Option<Rig>,
 ) -> Result<Value, Error> {
-    let (rig, mut report) = available(tree, explicit)?;
-    let expressions = expressions.unwrap_or(&rig.expressions);
-    let mut out = serde_json::Map::new();
-    let mut unclosed = Vec::new();
-    let mut missing = Vec::new();
-    let neutral = measured(tree, &rig, &Pose::default())?;
-    for (name, weights) in expressions {
-        let Ok(pose) = crate::expression_pose(tree, name, weights) else {
-            missing.push(name);
-            continue;
-        };
-        let measures = measured(tree, &rig, &pose)?;
-        for feature in rig.closures.get(name).into_iter().flatten() {
-            let opening = measures.features.get(feature).and_then(|m| m.opening);
-            let open = neutral.features.get(feature).and_then(|m| m.opening);
-            let ratio = opening.zip(open).map(|(closed, open)| closed / open);
-            if ratio.is_none_or(|ratio| ratio > rig.closure) {
-                unclosed.push(json!({"expression": name, "feature": feature, "opening": opening, "ratio": ratio}));
-            }
-        }
-        out.insert(name.clone(), json!(measures));
-    }
-    report["expressions"] = Value::Object(out);
-    report["unclosed"] = Value::Array(unclosed);
-    report["missing"] = json!(missing);
-    report["closure"] = json!(rig.closure);
-    eyes::measure::append(&mut report, tree, &rig)?;
-    Ok(report)
+    let (rig, report) = available(tree, explicit)?;
+    let pitch = if rig.part(tree)?.params("eye_rig").is_some() {
+        Some(kata_face::eyes::data::data()?.motion.pitch)
+    } else {
+        None
+    };
+    Ok(kata_face::review::samples(tree, &rig, report, expressions, pitch)?)
 }
-
 fn run_recipe(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     features::apply(args.character("character")?, &args.json("recipe")?).map(crate::Out::edit)
 }
@@ -161,3 +132,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         },
     ],
 };
+impl From<kata_face::Error> for Error {
+    fn from(error: kata_face::Error) -> Self {
+        input(error)
+    }
+}

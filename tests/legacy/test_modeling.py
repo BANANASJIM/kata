@@ -104,29 +104,6 @@ def test_panel_skin_and_writable_provenance(tmp_path: Path) -> None:
     assert unchanged(kata.diff(kata.hair_cards(first, "hair.new", GROUP), kata.load(tmp_path / "first.glb")[0]))
 
 
-def test_region_is_local_and_retains_source_face_number() -> None:
-    ch = sample()
-    body = kata.Part(
-        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
-        [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
-        regions={"side": [1]},
-        joints=[[0, 0, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0], [2, 2, 0, 0]],
-        weights=[[1, 0, 0, 0]] * 3 + [[0.7, 0.3, 0, 0]],
-    )
-    ch = ch.with_part("body", body)
-    points = [[0.25, 0.125, 0.25], [0.25, -0.25, 0.25]]
-    inside, outside = kata.closest_points(ch, "body", points)["signed_distance"]
-    assert inside < 0 < outside
-    hit = kata.closest_points(ch, "body", points, "side")
-    assert np.isnan(hit["signed_distance"]).all()
-    assert hit["face"].tolist() == [1, 1]
-    np.testing.assert_allclose(hit["point"][0], [0.25, 0, 0.25])
-    np.testing.assert_allclose(hit["barycentric"][0], [0.5, 0.25, 0.25])
-    skin = kata.transfer_weights(ch, "body", points, "side")
-    assert skin["joints"][0].tolist() == [0, 1, 2, 0]
-    np.testing.assert_allclose(skin["weights"][0], [0.5, 0.25, 0.25, 0])
-
-
 def test_bad_profiles_and_unknown_references_point_back_to_inputs() -> None:
     with pytest.raises(ValueError, match=r"hair\.new: front: width has 2 samples"):
         kata.hair_cards(sample(), "hair.new", {"guides": {"front": {**LOCK, "width": [1, 2]}}})
@@ -152,23 +129,6 @@ def test_numpy_guides_can_use_independent_chains() -> None:
     part = ch.part("tails")
     assert part.joints is not None
     assert part.joints[[5, 11], 0].tolist() == [3, 4]
-
-
-def test_welded_topology_keeps_original_corner_bindings() -> None:
-    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
-    positions = vertices[[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]]
-    faces = np.arange(12).reshape(-1, 3)
-    points = [[0.25, 0.125, 0.25], [0.25, -0.25, 0.25]]
-    hits = kata.closest_points(positions, faces, points)
-    np.testing.assert_allclose(hits["signed_distance"], [-0.125, 0.25])
-    np.testing.assert_array_equal(hits["face"], [1, 1])
-    np.testing.assert_allclose(hits["barycentric"], [[0.5, 0.25, 0.25]] * 2)
-    joints = np.zeros((12, 4), dtype=np.uint16)
-    joints[3:6, 0] = [2, 1, 0]
-    body = kata.Part(positions, faces, joints=joints, weights=[[1, 0, 0, 0]] * 12)
-    skin = kata.transfer_weights(sample().with_part("body", body), "body", points)
-    np.testing.assert_array_equal(skin["joints"], [[2, 0, 1, 0]] * 2)
-    np.testing.assert_allclose(skin["weights"], [[0.5, 0.25, 0.25, 0]] * 2)
 
 
 def test_unweighted_source_is_a_reported_loss() -> None:

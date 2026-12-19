@@ -605,3 +605,12 @@ def test_toon_controls_and_shader_switches_preserve_measurements() -> None:
     assert _center(shifted)[0] < _center(toon)[0] < _center(sharp)[0]
     assert _center(red)[0] > _center(toon)[0]
     np.testing.assert_equal(flat.images["color"].pixels, picture("flat", shading_shift=-0.4).images["color"].pixels)
+
+
+def test_edge_only_geometry_does_not_affect_framing() -> None:
+    line = kata.Geometry.polygons([[100, 0, 0], [100, 1, 0]], []).replace(
+        edge={"point": [[0, 1]]}, whole={"deliver": False}
+    )
+    picture = kata.render({"panel": _quad(), "line": line}, size=(32, 32))
+    assert set(picture.shown) == {"panel"}
+    assert picture.pick(16, 16) is not None

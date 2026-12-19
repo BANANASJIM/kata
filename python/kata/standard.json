@@ -7,6 +7,9 @@
       "rest": {"type": "float32", "width": 3, "transfer": "linear"},
       "sculpt_pin": {"type": "float32", "transfer": "linear"},
       "corner_sharpness": {"type": "float32", "transfer": "keep_id"},
+      "hair_width": {"type": "float32", "transfer": "linear"},
+      "hair_thickness": {"type": "float32", "transfer": "linear"},
+      "hair_twist": {"type": "float32", "transfer": "linear"},
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
@@ -16,6 +19,8 @@
     "corner": {
       "point": {"type": "uint32", "transfer": "topology"},
       "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "hair_flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
+      "hair_highlight": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
       "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"}
     },
     "face": {

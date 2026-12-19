@@ -3,7 +3,7 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{Args, Error, Out, Recipe, View};
+use crate::{Args, Error, Recipe, View};
 
 /// An error the front end reports as data, whatever its kind.
 pub fn as_problem(error: &Error) -> Error {
@@ -19,30 +19,6 @@ pub fn views(args: &Args<'_>, name: &str) -> Result<Option<Vec<View>>, Error> {
     args.json_opt::<Vec<Value>>(name)?
         .map(|views| views.iter().map(View::read).collect())
         .transpose()
-}
-
-pub fn u32_vector(values: Vec<u32>) -> Out {
-    let shape = vec![values.len()];
-    Out::U32(crate::Array { values, shape })
-}
-
-pub fn weight_columns(rows: &[crate::Weights]) -> Out {
-    let joints: Vec<[u16; 4]> = rows.iter().map(|row| row.joints).collect();
-    let weights: Vec<[f32; 4]> = rows.iter().map(|row| row.weights).collect();
-    Out::Map(vec![
-        (
-            "joints".to_owned(),
-            Out::U16(crate::Array {
-                values: joints.as_flattened().to_vec(),
-                shape: vec![joints.len(), 4],
-            }),
-        ),
-        ("weights".to_owned(), Out::rows(&weights)),
-        (
-            "dropped".to_owned(),
-            Out::vector(rows.iter().map(|row| row.dropped).collect()),
-        ),
-    ])
 }
 
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
