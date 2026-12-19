@@ -1,0 +1,307 @@
+"""From a recipe, a store and a Library to values, by one rule.
+
+A step reads a slot it writes as it was just before the step (`previous`), another slot as it was after a named
+step (`at`), or a slot as it is now (`live`). Its fingerprint comes from its algorithm, parameters and the
+fingerprints of what it reads, so it is known without running anything; a step whose fingerprint the store
+already holds does not run.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from bisect import bisect_right
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from kata import algorithm, recipe
+from kata.error import Failed, Refused
+from kata.store import Entry
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator, Mapping
+
+    from kata.asset import Library
+    from kata.store import Store
+    from kata.value import Value
+
+
+def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int], ...] = ()) -> tuple[recipe.Step, ...]:
+    """The recipe as steps alone, each use replaced in place by the steps of its shared recipe."""
+    steps: list[recipe.Step] = []
+    for item in given.entries:
+        if isinstance(item, recipe.Step):
+            steps.append(item)
+            continue
+        if (item.recipe, item.version) in trail:
+            message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
+            raise Refused(message)
+        shared = library.get(item.recipe, item.version).content
+        entries = _changed([recipe.entry(data) for data in shared["entries"]], item)
+        for name, parameter in shared.get("parameters", {}).items():
+            for target, field in parameter["targets"]:
+                index = next(i for i, inner in enumerate(entries) if inner.id == target)
+                merged = entries[index].parameters | {field: item.parameters.get(name, parameter["default"])}
+                entries[index] = replace(entries[index], parameters=merged)
+        outer = shared.get("outer", {})
+
+        def slot(path: str, item: recipe.Use = item, outer: Mapping[str, Any] = outer) -> str:
+            if path not in outer:
+                return f"{item.prefix}/{path}" if item.prefix else path
+            target = item.outer.get(path, outer[path].get("default"))
+            if target is None:
+                message = f"use {item.id!r} of {item.recipe} must say where its outer slot {path!r} points"
+                raise Refused(message)
+            return str(target)
+
+        inner = recipe.Recipe(shared["standard"], tuple(entries))
+        steps += [
+            replace(
+                step,
+                id=f"{item.id}/{step.id}",
+                writes={name: slot(path) for name, path in step.writes.items()},
+                previous={name: slot(path) for name, path in step.previous.items()},
+                at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
+                live={name: slot(path) for name, path in step.live.items()},
+            )
+            for step in expand(inner, library, (*trail, (item.recipe, item.version)))
+        ]
+    return tuple(steps)
+
+
+def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
+    def place(target: str) -> int:
+        for index, inner in enumerate(entries):
+            if inner.id == target:
+                return index
+        message = f"use {use.id!r} changes step {target!r}, which {use.recipe} version {use.version} does not have"
+        raise Refused(message)
+
+    for change in use.changes:
+        if "revise" in change:
+            index = place(change["revise"])
+            entries[index] = replace(entries[index], parameters=entries[index].parameters | change["parameters"])
+        elif "remove" in change:
+            del entries[place(change["remove"])]
+        elif "replace" in change:
+            entries[place(change["replace"])] = recipe.entry(change["step"])
+        else:
+            entries.insert(
+                place(change["after"]) + 1 if "after" in change else len(entries), recipe.entry(change["add"])
+            )
+    return entries
+
+
+class Read(NamedTuple):
+    """Where a read lands: the fingerprint of the value, and the step, horizon and output that give it."""
+
+    fingerprint: str
+    step: int | None = None
+    horizon: int = 0
+    output: str = ""
+
+
+@dataclass(frozen=True)
+class Mark:
+    fingerprint: str
+    pending: bool
+    reads: Mapping[str, Read]
+
+
+type Visit = Callable[..., Generator[Any, Any, Any]]
+
+
+class Evaluation:
+    """One list of steps being evaluated. Fingerprints are worked out on demand and remembered; values run on demand."""
+
+    def __init__(self, steps: tuple[recipe.Step, ...], library: Library, store: Store) -> None:
+        self.steps, self.library, self.store = steps, library, store
+        self.index = {step.id: index for index, step in enumerate(steps)}
+        self.algorithms = [algorithm.find(step.algorithm, step.version, library) for step in steps]
+        self.writers: dict[str, list[int]] = {}
+        for index, step in enumerate(steps):
+            for slot in step.writes.values():
+                self.writers.setdefault(slot, []).append(index)
+        self.executed: dict[str, Any] = {}
+        self._marks: dict[Any, Any] = {}
+        self._entries: dict[Any, Any] = {}
+
+    def _writer(self, slot: str, cut: int) -> int | None:
+        writers = self.writers.get(slot, [])
+        place = bisect_right(writers, cut)
+        return writers[place - 1] if place else None
+
+    def _drive(self, memo: dict[Any, Any], visit: Visit, key: tuple[Any, ...]) -> Any:
+        """Run `visit(*key)`, a generator that yields the keys it needs, without recursing.
+
+        A key that needs itself is a cycle.
+        """
+        if key in memo:
+            return memo[key]
+        stack, active, reply = [(key, visit(*key))], {key}, None
+        while stack:
+            current, visitor = stack[-1]
+            try:
+                need = visitor.send(reply)
+            except StopIteration as done:
+                memo[current] = reply = done.value
+                active.discard(current)
+                stack.pop()
+                continue
+            if need in memo:
+                reply = memo[need]
+            elif need in active:
+                keys = [k for k, _ in stack]
+                loop = [self.steps[k[1]].id for k in keys[keys.index(need) :] if k[0] == "step"]
+                message = f"steps read each other live in a circle: {' -> '.join([*loop, loop[0]])}"
+                raise Refused(message)
+            else:
+                stack.append((need, visit(*need)))
+                active.add(need)
+                reply = None
+        return memo[key]
+
+    def _visit(self, kind: str, *key: Any) -> Generator[Any, Any, Any]:
+        return self._slot(*key) if kind == "slot" else self._step(*key)
+
+    def _slot(self, slot: str, cut: int, horizon: int) -> Generator[Any, Mark, Read | None]:
+        """The read of a slot after its steps up to `cut`, live reads seeing `horizon`. Pending steps are skipped."""
+        index = self._writer(slot, cut)
+        while index is not None:
+            mark = yield ("step", index, horizon)
+            if not mark.pending:
+                output = next(name for name, path in self.steps[index].writes.items() if path == slot)
+                return Read(f"{mark.fingerprint}:{output}", index, horizon, output)
+            index = self._writer(slot, index - 1)
+        return None
+
+    def _step(self, index: int, horizon: int) -> Generator[Any, Read | None, Mark]:
+        step = self.steps[index]
+        if step.freeze:
+            return Mark(step.freeze, pending=False, reads={})
+        wanted = {name: (slot, index - 1, horizon) for name, slot in step.previous.items()}
+        for name, (slot, at) in step.at.items():
+            if at is not None and at not in self.index:
+                message = f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe"
+                raise Refused(message)
+            cut = index - 1 if at is None else self.index[at]
+            wanted[name] = (slot, cut, cut)
+        wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
+        reads: dict[str, Read] = {}
+        blocked = False
+        for name, (slot, cut, seen) in wanted.items():
+            if self._writer(slot, cut) is None:
+                message = f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
+                raise Refused(message)
+            read = yield ("slot", slot, cut, seen)
+            if read is None:
+                blocked = True
+            else:
+                reads[name] = read
+        found = self.algorithms[index]
+        code = found.sha256 if found else step.sha256
+        described = [
+            step.algorithm,
+            step.version,
+            code,
+            step.parameters,
+            {name: read[0] for name, read in reads.items()},
+        ]
+        fingerprint = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
+        return Mark(fingerprint, blocked or (found is None and self.store.entry(fingerprint) is None), reads)
+
+    def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
+        step = self.steps[index]
+        mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
+        entry = self.store.kept.get(mark.fingerprint) if step.freeze else self.store.entry(mark.fingerprint)
+        if entry is not None:
+            return entry
+        found = self.algorithms[index]
+        if step.freeze or found is None or mark.pending:
+            reason = "its frozen value is not in the store" if step.freeze else "its algorithm has no code here"
+            message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
+            raise Refused(message)
+        arguments = self.store.resolve(self.library.resolve(step.parameters))
+        for name, read in mark.reads.items():
+            source = yield (read.step, read.horizon)
+            arguments[name] = source.outputs[read.output]
+        for name, kinds in found.inputs.items():
+            if name in arguments and not isinstance(arguments[name], kinds):
+                wanted = " or ".join(kind.__name__ for kind in kinds)
+                message = (
+                    f"step {step.id!r} takes a {wanted} as {name!r} and was given a {type(arguments[name]).__name__}"
+                )
+                raise Refused(message)
+        try:
+            result = found.function(**arguments)
+        except Exception as error:
+            message = f"step {step.id!r} ({step.algorithm} version {step.version}) raised {error!r}"
+            raise Failed(message) from error
+        result, report = result if isinstance(result, tuple) else (result, None)
+        outputs = result if isinstance(result, dict) else {next(iter(step.writes)): result}
+        if outputs.keys() != step.writes.keys() or not all(
+            isinstance(item, algorithm.VALUES) for item in outputs.values()
+        ):
+            message = f"step {step.id!r} writes {sorted(step.writes)} and its algorithm returned {_described(outputs)}"
+            raise Refused(message)
+        entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
+        self.executed[step.id] = report
+        return entry
+
+    def _final(self, slot: str) -> Read | None:
+        last = len(self.steps) - 1
+        return self._drive(self._marks, self._visit, ("slot", slot, last, last))  # type: ignore[no-any-return]
+
+    def _reached(self) -> list[tuple[int, Mark]]:
+        """Every step the final slots need, in recipe order; reads behind a step the store holds are not followed."""
+        seen: dict[tuple[int, int], Mark] = {}
+        todo = [read for slot in self.writers if (read := self._final(slot))]
+        while todo:
+            read = todo.pop()
+            if read.step is None or (read.step, read.horizon) in seen:
+                continue
+            mark = seen[read.step, read.horizon] = self._marks["step", read.step, read.horizon]
+            if self.store.entry(mark.fingerprint) is None:
+                todo += mark.reads.values()
+        return sorted(((index, mark) for (index, _), mark in seen.items()), key=lambda item: item[0])
+
+    def plan(self) -> list[str]:
+        """The steps that would run, found by fingerprint alone."""
+        ids = [self.steps[index].id for index, mark in self._reached() if self.store.entry(mark.fingerprint) is None]
+        return list(dict.fromkeys(ids))
+
+    def pending(self) -> list[str]:
+        """The steps passed over because their algorithm's code is not here and the store has no result for them."""
+        for slot in self.writers:
+            self._final(slot)
+        found = [
+            self.steps[index].id for (kind, index, *_), mark in self._marks.items() if kind == "step" and mark.pending
+        ]
+        return list(dict.fromkeys(found))
+
+    def fingerprint(self, id: str) -> str:
+        """The fingerprint of a step with live reads seeing the whole recipe."""
+        mark: Mark = self._drive(self._marks, self._visit, ("step", self.index[id], len(self.steps) - 1))
+        return mark.fingerprint
+
+    def entry(self, id: str) -> Entry:
+        """What a step gives with live reads seeing the whole recipe, running whatever that needs."""
+        return self._drive(self._entries, self._run, (self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
+
+    def value(self, slot: str) -> Value | None:
+        """The value in a slot after every step, running whatever that needs; None for a slot nothing has filled."""
+        read = self._final(slot)
+        if read is None:
+            return None
+        entry: Entry = self._drive(self._entries, self._run, (read.step, read.horizon))
+        return entry.outputs[read.output]
+
+    def values(self) -> dict[str, Value]:
+        found = {slot: self.value(slot) for slot in self.writers}
+        return {slot: item for slot, item in found.items() if item is not None}
+
+
+def _described(outputs: Any) -> str:
+    if isinstance(outputs, dict):
+        return str({name: type(item).__name__ for name, item in outputs.items()})
+    return type(outputs).__name__

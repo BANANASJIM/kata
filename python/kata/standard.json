@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "attributes": {
+    "point": {
+      "id": {"type": "uint64", "transfer": "derive"},
+      "position": {"type": "float32", "width": 3, "transfer": "linear"},
+      "rest": {"type": "float32", "width": 3, "transfer": "linear"}
+    },
+    "corner": {
+      "point": {"type": "uint32", "transfer": "topology"}
+    },
+    "face": {
+      "id": {"type": "uint64", "transfer": "derive"},
+      "size": {"type": "uint32", "transfer": "topology"}
+    },
+    "edge": {}
+  }
+}

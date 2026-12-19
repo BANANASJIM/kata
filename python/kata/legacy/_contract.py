@@ -78,7 +78,7 @@ def document(namespace: MutableMapping[str, Any], specs: Iterable[Schema]) -> No
 
 def documented(function: Callable[..., Any], doc: str) -> Callable[..., Any]:
     @functools.wraps(function)
-    def call(*args: object, **kwargs: object) -> Any:  # noqa: ANN401
+    def call(*args: object, **kwargs: object) -> Any:
         return function(*args, **kwargs)
 
     call.__doc__ = doc

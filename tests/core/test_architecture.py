@@ -1,0 +1,93 @@
+"""The decoupling rules of the new core, held by reading its source."""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+import kata
+
+ROOT = Path(kata.__file__).parent
+ALLOWED = {
+    "error": set(),
+    "standard": set(),
+    "value": {"standard"},
+    "store": {"value"},
+    "asset": {"value", "error"},
+    "algorithm": {"value", "asset"},
+    "recipe": {"error"},
+    "evaluate": {"recipe", "algorithm", "asset", "store", "value", "error"},
+    "receipt": {"value"},
+    "character": {"standard", "value", "store", "asset", "algorithm", "recipe", "evaluate", "receipt", "error"},
+    "io": {"value", "recipe", "store", "kernels"},
+    "algorithms": {"algorithm", "value", "kernels"},
+    "kernels": {"_kata"},
+}
+ORCHESTRATION = ["recipe", "evaluate", "receipt", "character", "store"]
+DOMAIN_WORDS = ["bone", "muscle", "skin", "eye", "hair", "cloth", "garment", "face", "head", "body", "joint"]
+
+
+def _files(component: str) -> list[Path]:
+    single = ROOT / f"{component}.py"
+    return [single] if single.exists() else sorted((ROOT / component).rglob("*.py"))
+
+
+def _imports(file: Path) -> set[str]:
+    """The kata components a file imports."""
+    found = set()
+    for node in ast.walk(ast.parse(file.read_text())):
+        names = []
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names = [node.module] if node.module != "kata" else [f"kata.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        found |= {name.split(".")[1] for name in names if name.startswith("kata.")}
+    return found
+
+
+@pytest.mark.parametrize("component", ALLOWED)
+def test_a_component_imports_only_what_it_may(component: str) -> None:
+    for file in _files(component):
+        assert _imports(file) - {component} <= ALLOWED[component], file.name
+
+
+def test_every_component_is_listed() -> None:
+    present = {path.stem for path in ROOT.iterdir() if path.suffix == ".py" or path.is_dir()}
+    assert present - {"__init__", "__pycache__", "legacy"} == set(ALLOWED)
+
+
+@pytest.mark.parametrize("component", ORCHESTRATION)
+def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
+    source = _files(component)[0].read_text()
+    words = {node.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Name)}
+    words |= {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
+    strings = [
+        node.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    quoted = {
+        word.strip("'\"")
+        for text in strings
+        if not text.startswith(('"""', "The ", "A ", "One "))
+        for word in text.split()
+    }
+    assert not (words | quoted) & {name for name, _ in kata.algorithm.TABLE}
+    assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}
+
+
+def test_built_in_algorithm_files_do_not_import_each_other() -> None:
+    for file in _files("algorithms"):
+        if file.name != "__init__.py":
+            assert "algorithms" not in _imports(file), file.name
+
+
+def test_built_in_algorithms_run_their_examples() -> None:
+    import doctest  # noqa: PLC0415
+
+    for found in kata.algorithm.TABLE.values():
+        parser = doctest.DocTestParser()
+        test = parser.get_doctest(found.function.__doc__ or "", {found.function.__name__: found}, found.id, None, 0)
+        runner = doctest.DocTestRunner()
+        runner.run(test)
+        assert runner.failures == 0, found.id

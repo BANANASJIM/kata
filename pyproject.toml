@@ -26,8 +26,12 @@ extend-exclude = ["third_party"]
 select = ["ALL"]
 ignore = ["D", "CPY", "ERA", "TD", "FIX", "COM812", "ISC001"]
 
+[tool.ruff.lint.flake8-builtins]
+ignorelist = ["id", "license", "open"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004"]
+"python/kata/**" = ["ANN401"]
 
 [tool.mypy]
 python_version = "3.12"

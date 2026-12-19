@@ -1,0 +1,76 @@
+"""The report of a change: what differs between two results, what ran, what is pending."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata import value
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference."""
+
+    created: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+    changed: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    recomputed: tuple[str, ...] = ()
+    pending: tuple[str, ...] = ()
+    reports: Mapping[str, Any] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
+
+
+def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
+    (meta, old), (now, new) = value.pack(before), value.pack(after)
+    found: dict[str, Any] = {"data": True} if meta != now else {}
+    for name in old.keys() | new.keys():
+        a, b = old.get(name), new.get(name)
+        if a is b:
+            continue
+        if a is None or b is None or a.shape != b.shape:
+            found[name] = {"rows": [None if x is None else len(x) for x in (a, b)]}
+        elif not np.array_equal(a, b):
+            rows = np.flatnonzero((a != b).reshape(len(a), -1).any(axis=1))
+            found[name] = {"rows": len(rows)}
+            if np.issubdtype(a.dtype, np.floating):
+                found[name]["largest"] = float(np.abs(b - a).max())
+    return found
+
+
+def compare(
+    before: Mapping[str, value.Value],
+    after: Mapping[str, value.Value],
+    *,
+    recomputed: tuple[str, ...] = (),
+    pending: tuple[str, ...] = (),
+    reports: Mapping[str, Any] | None = None,
+) -> Receipt:
+    changed = {}
+    for slot in before.keys() & after.keys():
+        if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
+            changed[slot] = found
+    reports = reports or {}
+    warnings = [
+        f"{step}: {warning}"
+        for step, report in reports.items()
+        if isinstance(report, dict)
+        for warning in report.get("warnings", ())
+    ]
+    warnings += [
+        f"{step}: pending, its algorithm has no code here; the slot keeps its earlier value" for step in pending
+    ]
+    return Receipt(
+        tuple(sorted(after.keys() - before.keys())),
+        tuple(sorted(before.keys() - after.keys())),
+        dict(sorted(changed.items())),
+        recomputed,
+        pending,
+        reports,
+        tuple(warnings),
+    )

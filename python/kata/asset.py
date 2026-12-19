@@ -1,0 +1,138 @@
+"""The Library: versioned assets on disk, found by id and version and checked by content."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from kata import value
+from kata.error import Refused
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+MARK = "asset"
+FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt"}
+
+
+@dataclass(frozen=True)
+class Asset:
+    """One version of one asset. `content` is a value, a recipe (plain data) or code (text), as `form` says."""
+
+    id: str
+    version: int
+    kind: str
+    form: str
+    sha256: str
+    source: str
+    author: str
+    license: str
+    public: bool = False
+    uses: tuple[tuple[str, int], ...] = ()
+    extra: Mapping[str, Any] = field(default_factory=dict)
+    content: Any = field(default=None, compare=False, repr=False)
+
+    @property
+    def ref(self) -> dict[str, Any]:
+        """How a step parameter names this asset."""
+        return {MARK: self.id, "version": self.version, "sha256": self.sha256}
+
+
+def _form(content: Any) -> str:
+    if isinstance(content, str):
+        return "code"
+    return "recipe" if isinstance(content, dict) else "value"
+
+
+def _digest(form: str, content: Any) -> str:
+    if form == "value":
+        return value.digest(content)
+    text = content if form == "code" else json.dumps(content, sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class Library:
+    """Assets under one directory the agent names. Versions are only ever added."""
+
+    root: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "root", Path(self.root))
+
+    def versions(self, id: str) -> list[int]:
+        folder = self.root / id
+        return sorted(int(path.name) for path in folder.iterdir() if path.name.isdigit()) if folder.is_dir() else []
+
+    def add(  # noqa: PLR0913
+        self,
+        id: str,
+        content: Any,
+        *,
+        kind: str,
+        source: str,
+        author: str,
+        license: str,
+        public: bool = False,
+        uses: tuple[tuple[str, int], ...] = (),
+        extra: Mapping[str, Any] | None = None,
+    ) -> Asset:
+        """Store content as the next version of `id`."""
+        form = _form(content)
+        asset = Asset(
+            id,
+            max(self.versions(id), default=0) + 1,
+            kind,
+            form,
+            _digest(form, content),
+            source,
+            author,
+            license,
+            public,
+            uses,
+            extra or {},
+            content,
+        )
+        folder = self.root / id / str(asset.version)
+        folder.mkdir(parents=True)
+        if form == "value":
+            value.save(folder / FILES[form], {"": content})
+        else:
+            (folder / FILES[form]).write_text(content if form == "code" else json.dumps(content, indent=1))
+        described = {key: item for key, item in asdict(replace(asset, content=None)).items() if key != "content"}
+        (folder / "asset.json").write_text(json.dumps(described, indent=1))
+        return asset
+
+    def get(self, id: str, version: int | None = None) -> Asset:
+        """One version of an asset, the latest when none is named. Its content must match its recorded check."""
+        versions = self.versions(id)
+        version = versions[-1] if version is None and versions else version
+        folder = self.root / id / str(version)
+        if version not in versions:
+            message = f"asset {id} version {version} is not in the Library at {self.root}; it has versions {versions}"
+            raise Refused(message)
+        described = json.loads((folder / "asset.json").read_text())
+        form = described["form"]
+        if form == "value":
+            content: Any = value.load(folder / FILES[form])[0][""]
+        else:
+            text = (folder / FILES[form]).read_text()
+            content = text if form == "code" else json.loads(text)
+        if _digest(form, content) != described["sha256"]:
+            message = f"asset {id} version {version} at {folder} no longer matches its recorded sha256"
+            raise Refused(message)
+        described["uses"] = tuple(tuple(use) for use in described["uses"])
+        return Asset(**described, content=content)
+
+    def resolve(self, parameter: Any) -> Any:
+        """The parameter with each asset reference replaced by that asset's content."""
+        if isinstance(parameter, dict):
+            if MARK in parameter:
+                return self.get(parameter[MARK], parameter["version"]).content
+            return {key: self.resolve(item) for key, item in parameter.items()}
+        if isinstance(parameter, list):
+            return [self.resolve(item) for item in parameter]
+        return parameter
