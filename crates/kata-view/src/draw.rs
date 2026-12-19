@@ -132,7 +132,7 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
         } else {
             0
         };
-        let structured = scene.shown[part].standard;
+        let structured = scene.structured;
         let cull = structured && materials[part].is_some_and(|m| m.double_sided == Some(false));
         let write = t
             .and_then(|t| t.channels.get("order.z_write"))
@@ -146,7 +146,10 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
                 cull,
             }
         } else {
-            Mode::Solid { write, cull }
+            Mode::Solid {
+                write: !structured || write,
+                cull,
+            }
         };
         draws.push(Draw { part, mode, reference });
         if program.pass("hull").is_some()

@@ -1,3 +1,4 @@
+use crate::image::{decode16, validate_rgba};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
@@ -110,20 +111,6 @@ pub(super) fn textures<'a>(
 
 pub(super) type Images = BTreeMap<(String, ColorSpace), wgpu::TextureView>;
 
-fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
-    let expected = (size[0] as usize)
-        .checked_mul(size[1] as usize)
-        .and_then(|count| count.checked_mul(4))
-        .ok_or_else(|| Error::Image(format!("texture size {size:?} overflows")))?;
-    if size.contains(&0) || pixels.len() != expected {
-        return Err(Error::Image(format!(
-            "texture size {size:?} needs {expected} RGBA samples; got {}",
-            pixels.len()
-        )));
-    }
-    Ok(())
-}
-
 fn upload_rgba16(context: &Context, size: [u32; 2], pixels: &[u16]) -> Result<wgpu::TextureView, Error> {
     if !context
         .device
@@ -203,13 +190,7 @@ fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> R
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .flat_map(|&[r, g, b, a]| {
-                        let decode = |c: u16| {
-                            let linear = crate::image::decode(f32::from(c) / f32::from(u16::MAX));
-                            (linear * f32::from(u16::MAX)).round() as u16
-                        };
-                        [decode(r), decode(g), decode(b), a]
-                    })
+                    .flat_map(|&[r, g, b, a]| [decode16(r), decode16(g), decode16(b), a])
                     .collect();
                 return upload_rgba16(context, *size, &converted);
             }
@@ -285,35 +266,6 @@ pub(super) const fn texture_descriptor(
         usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
-    }
-}
-
-impl TextureData {
-    pub(crate) fn channel(&self, c: usize) -> Result<([u32; 2], Vec<u16>), Error> {
-        match self {
-            Self::Rgba8 { size, pixels, .. } => {
-                validate_rgba(*size, pixels)?;
-                Ok((
-                    *size,
-                    pixels
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|p| u16::from(p[c]) * 257)
-                        .collect(),
-                ))
-            }
-            Self::Rgba16 { size, pixels, .. } => {
-                validate_rgba(*size, pixels)?;
-                Ok((*size, pixels.as_chunks::<4>().0.iter().map(|p| p[c]).collect()))
-            }
-            Self::Encoded(bytes) => {
-                let image = image::load_from_memory(bytes)
-                    .map_err(|e| Error::Image(e.to_string()))?
-                    .into_rgba16();
-                Ok((image.dimensions().into(), image.pixels().map(|p| p[c]).collect()))
-            }
-        }
     }
 }
 

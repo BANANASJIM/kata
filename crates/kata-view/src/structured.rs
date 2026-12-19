@@ -86,7 +86,9 @@ impl Prepared<'_> {
         }
         let mut texture = TextureRef::new(image.into());
         texture.tex_coord = read(&v["texcoord"]);
-        texture.scale = read(&v["scale"]);
+        if key == "geometry_normal" {
+            texture.scale = read(&v["scale"]);
+        }
         Ok(Some(texture))
     }
 
@@ -96,6 +98,8 @@ impl Prepared<'_> {
         let mut toon = Toon::default();
         let mut rgb = base;
         let mut alpha = 1.;
+        let mut emission = [1.; 3];
+        let mut luminance: f32 = 0.;
         let mut maps = [None, None];
         for (key, v) in sections.open_pbr {
             let texture = self.texture(name, "open_pbr", &key, &v)?;
@@ -106,9 +110,9 @@ impl Prepared<'_> {
                 }
                 "geometry_opacity" if v.is_number() => alpha = read(&v).expect("number"),
                 "geometry_normal" if v.is_object() => mat.normal_texture = texture,
+                "emission_luminance" if v.is_number() => luminance = read(&v).expect("number"),
                 "emission_color" => {
-                    mat.emissive_factor =
-                        Some(read(&v).unwrap_or_else(|| if texture.is_some() { [1.; 3] } else { MAGENTA }));
+                    emission = read(&v).unwrap_or_else(|| if texture.is_some() { [1.; 3] } else { MAGENTA });
                     mat.emissive_texture = texture;
                 }
                 "specular_roughness" | "base_metalness" => {
@@ -135,10 +139,15 @@ impl Prepared<'_> {
                 _ => self.losses.push(format!("{name}: open_pbr.{key}")),
             }
         }
+        mat.emissive_factor = Some(emission.map(|x| x * luminance));
         pbr.base_color_factor = Some([rgb[0], rgb[1], rgb[2], alpha]);
         self.pack(name, &maps, &mut pbr)?;
         mat.pbr_metallic_roughness = Some(pbr);
         self.draw(name, sections.draw, &mut mat, &mut toon)?;
+        if alpha < 1. && matches!(mat.alpha_mode, None | Some(AlphaMode::Opaque)) {
+            self.losses
+                .push(format!("{name}: open_pbr.geometry_opacity ignored in opaque mode"));
+        }
         self.toon(name, sections.kata_toon, &mut toon)?;
         mat.toon = Some(toon);
         Ok(mat)
@@ -232,9 +241,9 @@ impl Prepared<'_> {
             }
         }
         if let Some((size, mut texture, pixels)) = packed {
-            texture.image = name.into();
+            texture.image = format!("packed/{name}");
             self.images.to_mut().insert(
-                name.into(),
+                texture.image.clone(),
                 TextureData::Rgba16 {
                     size,
                     pixels,
@@ -260,12 +269,11 @@ fn channel(toon: &mut Toon, key: &str, value: Value) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn packed_data_uses_selected_roughness_and_metalness_channels() {
+    fn pack_channels(color_space: ColorSpace) -> Vec<u16> {
         let image = TextureData::Rgba8 {
             size: [1, 1],
-            pixels: vec![10, 20, 30, 40],
-            color_space: ColorSpace::Linear,
+            pixels: vec![128, 20, 30, 40],
+            color_space,
         };
         let mut prepared = Prepared {
             materials: BTreeMap::new(),
@@ -278,10 +286,29 @@ mod tests {
             "base_metalness":{"image":"image/data","component":"r"}
         }}))
         .expect("structured material");
-        prepared.convert("material/test", sections, [0.; 3]).expect("packed");
-        let TextureData::Rgba16 { pixels, .. } = &prepared.images["material/test"] else {
+        let mat = prepared.convert("material/test", sections, [0.; 3]).expect("packed");
+        let packed = mat
+            .pbr_metallic_roughness
+            .expect("pbr")
+            .metallic_roughness_texture
+            .expect("texture");
+        assert!(!packed.image.starts_with("material/"));
+        let TextureData::Rgba16 { pixels, .. } = &prepared.images[&packed.image] else {
             panic!("expected linear 16-bit pixels")
         };
-        assert_eq!(pixels, &[u16::MAX, 40 * 257, 10 * 257, u16::MAX]);
+        pixels.clone()
+    }
+
+    #[test]
+    fn packed_data_uses_selected_roughness_and_metalness_channels() {
+        assert_eq!(
+            pack_channels(ColorSpace::Linear),
+            [u16::MAX, 40 * 257, 128 * 257, u16::MAX]
+        );
+    }
+
+    #[test]
+    fn srgb_packing_decodes_rgb_and_preserves_alpha() {
+        assert_eq!(pack_channels(ColorSpace::Srgb), [u16::MAX, 40 * 257, 14146, u16::MAX]);
     }
 }

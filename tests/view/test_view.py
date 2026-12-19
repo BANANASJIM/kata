@@ -427,6 +427,7 @@ def test_draw_culls_back_faces_and_masks_alpha_except_in_clay() -> None:
 
     visible = picture("flat", double=True, cutoff=0.4)
     culled = picture("flat", double=False, cutoff=0.4)
+    _same_measurements(visible, culled)
     masked = picture("flat", double=True, cutoff=0.6)
     np.testing.assert_equal(masked.images["id"].pixels, picture("clay", double=True, cutoff=0.6).images["id"].pixels)
     assert visible.images["color"].pixels[16, 16, 0] > 240
@@ -481,18 +482,126 @@ def test_unassigned_faces_stay_grey_and_old_inputs_are_rejected() -> None:
         )
 
 
-def test_toon_shift_changes_shading_without_changing_flat_color() -> None:
-    panel = _quad(material="material/m")
+def _same_measurements(first: kata.Picture, *others: kata.Picture) -> None:
+    for other in others:
+        for key in ("id", "depth"):
+            np.testing.assert_equal(first.images[key].pixels, other.images[key].pixels)
 
-    def picture(shader: str, shift: float) -> kata.Picture:
-        mat = kata.Data(
+
+def _center(pic: kata.Picture) -> np.ndarray:
+    pixels = pic.images["color"].pixels
+    return pixels[len(pixels) // 2, len(pixels) // 2, :3]
+
+
+def _key(intensity: float) -> dict[str, object]:
+    return {
+        "lights": [{"frame": "camera", "direction": [1, 0, 1], "color": [1, 1, 1], "intensity": intensity}],
+        "ambient": {"color": [1, 1, 1], "intensity": 0},
+        "time": 0,
+        "seed": 0,
+    }
+
+
+def test_emission_requires_luminance_and_opaque_opacity_is_reported() -> None:
+    def picture(**fields: object) -> kata.Picture:
+        mat = kata.Data({"open_pbr": {"base_color": [0.1, 0.1, 0.1], **fields}})
+        return kata.render(
+            {"panel": _quad(material="material/m"), "material/m": mat}, [0, 0], look={"shader": "pbr"}, size=(32, 32)
+        )
+
+    plain = picture()
+    tint = picture(emission_color=[1, 0, 0])
+    glowing = picture(emission_color=[1, 0, 0], emission_luminance=0.5)
+    np.testing.assert_equal(plain.images["color"].pixels, tint.images["color"].pixels)
+    assert _center(glowing)[0] > _center(tint)[0]
+    assert not any("emission_luminance" in loss for loss in glowing.report.value["losses"])
+    assert any("geometry_opacity" in loss for loss in picture(geometry_opacity=0.3).report.value["losses"])
+
+
+def test_blend_queue_and_depth_write_change_only_color() -> None:
+    def material(rgb: list[int], queue: int, *, write: bool) -> kata.Data:
+        return kata.Data(
             {
-                "open_pbr": {"base_color": [1, 1, 1]},
-                "kata_toon": {"shade_color": [0.05, 0.1, 0.2], "shading_shift": shift, "shading_toony": 0.8},
+                "open_pbr": {"base_color": rgb, "geometry_opacity": 0.6},
+                "draw": {"alpha_mode": "blend", "render_queue": queue, "depth_write": write},
             }
         )
-        return kata.render({"panel": panel, "material/m": mat}, [0, 0], look={"shader": shader}, size=(32, 32))
 
-    for shader in ("flat", "toon"):
-        a, b = (picture(shader, x) for x in (-1.0, 1.0))
-        assert np.array_equal(a.images["color"].pixels, b.images["color"].pixels) == (shader == "flat")
+    def picture(red_queue: int, *, write: bool = False) -> kata.Picture:
+        return kata.render(
+            {
+                "front": _quad((0, 0.1), material="material/red"),
+                "back": _quad(material="material/blue"),
+                "material/red": material([1, 0, 0], red_queue, write=write),
+                "material/blue": material([0, 0, 1], 0, write=False),
+            },
+            [0, 0],
+            look={"shader": "flat"},
+            size=(32, 32),
+        )
+
+    red_last = picture(1)
+    blue_last = picture(-1)
+    blocked = picture(-1, write=True)
+    _same_measurements(red_last, blue_last, blocked)
+    assert _center(red_last)[0] > _center(red_last)[2] > 0
+    assert _center(blue_last)[2] > _center(blue_last)[0] > 0
+    assert _center(blocked)[2] < _center(blue_last)[2]
+
+
+def test_hybrid_shadow_needs_both_caster_and_receiver() -> None:
+    panel = _quad(material="material/panel")
+    cover = _quad(material="material/cover")
+    cover = cover.replace(
+        point={"position": cover.point["position"] * 0.23 + np.array([0.25, 0, 0.25], dtype=np.float32)}
+    )
+
+    def picture(*, cast: bool = True, receive: bool = True) -> kata.Picture:
+        return kata.render(
+            {
+                "panel": panel,
+                "cover": cover,
+                "material/panel": kata.Data(
+                    {"draw": {"receive_shadow": receive}, "kata_toon": {"shade_color": [0.1, 0.1, 0.1]}}
+                ),
+                "material/cover": kata.Data({"draw": {"cast_shadow": cast}}),
+            },
+            [0, 0],
+            look={"shader": "hybrid", "lighting": _key(1), "shadows": {"resolution": 256}},
+            size=(96, 96),
+        )
+
+    shadow = picture()
+    no_cast = picture(cast=False)
+    no_receive = picture(receive=False)
+    _same_measurements(shadow, no_cast, no_receive)
+    assert _center(shadow)[1] < _center(no_cast)[1]
+    np.testing.assert_equal(_center(no_cast), _center(no_receive))
+
+
+def test_toon_controls_and_shader_switches_preserve_measurements() -> None:
+    def picture(shader: str = "toon", **updates: object) -> kata.Picture:
+        mat = kata.Data(
+            {
+                "open_pbr": {"base_color": [0.7, 0.5, 0.2]},
+                "kata_toon": {"shade_color": [0.1, 0.2, 0.3], "shading_shift": 0.0, "shading_toony": 0.4, **updates},
+            }
+        )
+        return kata.render(
+            {"panel": _quad(material="material/m"), "material/m": mat},
+            [0, 0],
+            look={"shader": shader, "lighting": _key(0.4)},
+            size=(32, 32),
+        )
+
+    toon = picture()
+    flat = picture("flat")
+    pbr = picture("pbr")
+    shifted = picture(shading_shift=-0.4)
+    sharp = picture(shading_toony=0.95)
+    red = picture(shade_color=[1, 0, 0])
+    _same_measurements(toon, flat, pbr, shifted, sharp, red)
+    assert len({tuple(_center(pic)) for pic in (toon, flat, pbr)}) == 3
+    assert _center(shifted)[0] < _center(toon)[0] < _center(sharp)[0]
+    assert _center(red)[0] > _center(toon)[0]
+    np.testing.assert_equal(flat.images["color"].pixels, picture("flat", shading_shift=-0.4).images["color"].pixels)

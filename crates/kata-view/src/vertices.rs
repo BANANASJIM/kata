@@ -40,7 +40,7 @@ fn attr<const N: usize>(mesh: &Mesh, name: &str, i: usize) -> Option<[f32; N]> {
 
 pub type Vertex = [f32; 23];
 
-pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
+pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool, structured: bool) {
     let mesh = part.mesh;
     let [
         shading_normal,
@@ -50,7 +50,7 @@ pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
         hair_flow,
         hair_highlight,
         uv1,
-    ] = if part.standard {
+    ] = if structured {
         [
             "shading_normal",
             "outline_normal",

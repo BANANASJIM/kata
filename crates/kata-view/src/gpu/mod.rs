@@ -84,9 +84,10 @@ fn draw_with(
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
-    let clay = program.manifest.name == "clay" && scene.shown.first().is_some_and(|part| part.standard);
+    let clay = program.manifest.name == "clay" && scene.structured;
     let surface = clay.then(|| vec![None; materials.len()]);
-    let commands = schedule(scene, camera, surface.as_ref().unwrap_or(&materials), program);
+    let appearance = surface.as_ref().unwrap_or(&materials);
+    let commands = schedule(scene, camera, appearance, program);
     let blend = commands.iter().any(|d| matches!(d.mode, Mode::Layer { .. }));
     let format = if program.manifest.raw && !blend {
         SURFACE
@@ -110,6 +111,7 @@ fn draw_with(
     };
     let clay_groups = surface.as_deref().map(bind);
     let groups = bind(&materials);
+    let appearance_groups = clay_groups.as_ref().unwrap_or(&groups);
     let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
@@ -142,24 +144,20 @@ fn draw_with(
         indices: &indices,
         draws: &draws,
         camera: &camera_group,
-        groups: &groups,
+        groups: appearance_groups,
         pipelines: &pipelines,
     };
     let maps = layouts
         .shadows
         .as_ref()
-        .map(|layout| shadows::Maps::new(device, layout, view, scene, &materials))
+        .map(|layout| shadows::Maps::new(device, layout, view, scene, appearance))
         .transpose()?;
     if let Some(maps) = &maps {
         maps.draw(device, &layouts.camera, view, &mut encoder, &scene_buffers);
         scene_buffers.shadows = Some(&maps.group);
     }
     for (steps, targets, depth) in passes {
-        if depth == STENCIL
-            && let Some(groups) = &clay_groups
-        {
-            scene_buffers.groups = groups;
-        }
+        scene_buffers.groups = if depth == STENCIL { appearance_groups } else { &groups };
         let multisample = depth == STENCIL && view.msaa;
         let target = |format| attachment_view(device, size, format, if multisample { samples } else { 1 });
         let aa = multisample.then(|| target(format));
@@ -196,7 +194,7 @@ fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, 
     for part in &scene.shown {
         if part.original == offsets.len() {
             offsets.push(i32::try_from(vertices.len()).expect("vertices fit"));
-            vertices::append(&mut vertices, part, hull);
+            vertices::append(&mut vertices, part, hull, scene.structured);
         }
         let base_vertex = offsets[part.original];
         let first = u32::try_from(indices.len()).expect("indices fit");

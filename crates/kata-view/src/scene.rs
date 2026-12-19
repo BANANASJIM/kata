@@ -19,6 +19,7 @@ pub struct PartInput<'a> {
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
+    pub structured: bool,
     pub hidden: Vec<String>,
 }
 
@@ -27,7 +28,6 @@ pub struct Shown<'a> {
     pub material: Option<&'a str>,
     pub triangles: Vec<usize>,
     pub original: usize,
-    pub standard: bool,
     slots: &'a [String],
     assignments: &'a [usize],
     pub name: &'a str,
@@ -62,7 +62,6 @@ impl<'a> Scene<'a> {
                 assignments: part.assignments,
                 original,
                 triangles: vec![],
-                standard: false,
                 material: part.mesh.material.as_deref(),
                 name: part.name,
                 mesh: part.mesh,
@@ -73,7 +72,11 @@ impl<'a> Scene<'a> {
                     .unwrap_or_else(|| kata_model::area_normals(part.positions, &part.mesh.indices)),
             })
             .collect();
-        Ok(Self { shown, hidden })
+        Ok(Self {
+            shown,
+            hidden,
+            structured: false,
+        })
     }
 
     pub fn batches(&self) -> Result<Self, Error> {
@@ -104,12 +107,15 @@ impl<'a> Scene<'a> {
                 shown.push(Shown {
                     material,
                     triangles,
-                    standard: true,
                     ..part.clone()
                 });
             }
         }
-        Ok(Self { shown, hidden: vec![] })
+        Ok(Self {
+            shown,
+            hidden: vec![],
+            structured: true,
+        })
     }
 
     pub fn remap(&self, ids: &mut [[u32; 2]]) {
@@ -152,7 +158,7 @@ impl<'a> Scene<'a> {
         let mut losses = BTreeSet::new();
         for (name, material) in materials {
             let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
-            if !self.shown[0].standard && material.double_sided != Some(true) {
+            if !self.structured && material.double_sided != Some(true) {
                 note("double_sided false is ignored; every face is drawn two-sided");
             }
             for (channel, texture) in material.bindings() {
