@@ -1,18 +1,47 @@
 {
   "version": 1,
-  "attributes": {
+  "geometry": {
     "point": {
       "id": {"type": "uint64", "transfer": "derive"},
       "position": {"type": "float32", "width": 3, "transfer": "linear"},
-      "rest": {"type": "float32", "width": 3, "transfer": "linear"}
+      "rest": {"type": "float32", "width": 3, "transfer": "linear"},
+      "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
+      "skin_joint": {"type": "uint16", "transfer": "weights"},
+      "skin_weight": {"type": "float32", "transfer": "weights"}
     },
     "corner": {
-      "point": {"type": "uint32", "transfer": "topology"}
+      "point": {"type": "uint32", "transfer": "topology"},
+      "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"}
     },
     "face": {
       "id": {"type": "uint64", "transfer": "derive"},
-      "size": {"type": "uint32", "transfer": "topology"}
+      "size": {"type": "uint32", "transfer": "topology"},
+      "region/*": {"type": "bool", "transfer": "majority"},
+      "material": {"type": "uint16", "transfer": "majority"}
     },
-    "edge": {}
+    "edge": {
+      "point": {"type": "uint32", "width": 2, "transfer": "topology"},
+      "crease": {"type": "float32", "transfer": "edge_split"},
+      "seam": {"type": "bool", "transfer": "edge_split"}
+    },
+    "whole": {
+      "joints": {"type": "names", "transfer": "keep"},
+      "materials": {"type": "names", "transfer": "keep"},
+      "landmarks": {"type": "landmarks", "transfer": "derive"},
+      "deliver": {"type": "bool", "transfer": "keep"},
+      "soft": {"type": "data", "transfer": "keep"}
+    }
+  },
+  "skeleton": {
+    "joint": {
+      "parent": {"type": "int32"},
+      "translation": {"type": "float32", "width": 3},
+      "rotation": {"type": "float32", "width": 4},
+      "scale": {"type": "float32", "width": 3},
+      "inherit_scale": {"type": "bool"},
+      "follow": {"type": "int32"},
+      "inverse_bind": {"type": "float32", "width": [4, 4]}
+    }
   }
 }
