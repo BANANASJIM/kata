@@ -1068,11 +1068,7 @@ pub fn revise(
     } else {
         std::borrow::Cow::Owned(bound::remember(tree, &key, index))
     };
-    let (mut value, mut report, prior) = revise_steps(&marked, path, name, changes, freeze)?;
-    if changes["samples"].is_array() {
-        let index = find(&value.parts[&key], path, name)?;
-        super::samples::refresh(&mut value, &key, index);
-    }
+    let (value, mut report, prior) = revise_steps(&marked, path, name, changes, freeze)?;
     crate::core::connections::measure(&mut report)?;
     Ok((value, report, prior))
 }

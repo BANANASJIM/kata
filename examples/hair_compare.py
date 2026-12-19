@@ -6,6 +6,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata import legacy as kata
+from kata.algorithms.skin import closest_points
+from kata.value import Geometry
 
 type Angle = tuple[float, float]
 
@@ -38,7 +40,7 @@ def distances(source: kata.Part, target: kata.Part, samples: int = 48000) -> NDA
     outside = uv.sum(axis=1) > 1
     uv[outside] = 1 - uv[outside]
     points = a[i] + (b[i] - a[i]) * uv[:, :1] + (c[i] - a[i]) * uv[:, 1:]
-    return kata.closest_points(target.positions, target.indices, points)["distance"]
+    return closest_points(Geometry.polygons(target.positions, target.indices), points)["distance"]
 
 
 def sphere(count: int = 144) -> list[Angle]:

@@ -29,10 +29,6 @@ fn digest(bytes: impl Iterator<Item = u8>) -> String {
     format!("{hash:016x}")
 }
 
-pub(super) fn field_signature(field: &Field<'_>) -> String {
-    digest(field_bytes(field).iter().copied())
-}
-
 /// A signature of a part's data that an algorithm can read: every column, not its recipe or display settings.
 #[must_use]
 pub fn part_signature(mesh: &Mesh) -> String {

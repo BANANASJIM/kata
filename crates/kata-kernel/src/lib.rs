@@ -12,6 +12,7 @@ pub mod joints;
 mod lbs;
 use lbs::skinned;
 pub mod least_squares;
+pub mod report;
 pub mod resample;
 pub mod skeleton;
 pub mod spec;
@@ -512,6 +513,17 @@ pub fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Result<
             Some((bind.weight, morph))
         })
         .collect();
+    blend_mesh(mesh, &active)
+}
+pub fn morph_positions(mesh: &Mesh, weights: &BTreeMap<String, f32>) -> Result<Mesh, kata_gpu::Error> {
+    let active: Vec<_> = mesh
+        .morphs
+        .iter()
+        .filter_map(|(name, m)| Some((*weights.get(name)?, m)))
+        .collect();
+    blend_mesh(mesh, &active)
+}
+fn blend_mesh(mesh: &Mesh, active: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
     if active.is_empty() {
         return Ok(mesh.clone());
     }
@@ -562,4 +574,28 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
         }
     }
     Ok(())
+}
+
+pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {
+    let turning = normal_matrices(matrices);
+    let mut out = if bake {
+        bake_mesh(mesh, matrices, &turning)?
+    } else {
+        Mesh {
+            positions: skin_points(mesh, matrices)?,
+            normals: mesh
+                .normals
+                .as_deref()
+                .map(|v| skinned(mesh, v, &turning, 0.))
+                .transpose()?,
+            ..mesh.clone()
+        }
+    };
+    if let Some(attr) = out.attributes.get_mut("outline_normal")
+        && let Some(data) = attr.as_floats()
+    {
+        let values = skinned(mesh, data.as_chunks::<3>().0, &turning, 0.)?;
+        attr.values = Values::F32(values.as_flattened().into());
+    }
+    Ok(out)
 }

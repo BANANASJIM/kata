@@ -12,6 +12,7 @@ from kata.algorithms import (
     shading,
     shape,
     simulate,
+    skin,
     source,
 )
 
@@ -27,5 +28,6 @@ __all__ = [
     "shading",
     "shape",
     "simulate",
+    "skin",
     "source",
 ]
