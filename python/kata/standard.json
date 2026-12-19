@@ -6,6 +6,7 @@
       "position": {"type": "float32", "width": 3, "transfer": "linear"},
       "rest": {"type": "float32", "width": 3, "transfer": "linear"},
       "sculpt_pin": {"type": "float32", "transfer": "linear"},
+      "corner_sharpness": {"type": "float32", "transfer": "keep_id"},
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
