@@ -224,3 +224,27 @@ def load(file: Path) -> tuple[dict[str, Value], Any]:
             if column:
                 arrays[name][column] = archive[key]
     return {name: unpack(meta, arrays[name]) for name, meta in header["values"].items()}, header["extra"]
+
+
+def _point_rows(held: Value | None, wanted: tuple[int, ...]) -> dict[int, int]:
+    if not isinstance(held, Geometry) or "id" not in held.point:
+        return {}
+    ids = held.point["id"]
+    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted))}
+
+
+def points_differ(before: Value | None, after: Value | None, wanted: tuple[int, ...]) -> bool:
+    """Whether any of `wanted` point IDs was created, removed or changed in any point attribute."""
+    old, new = _point_rows(before, wanted), _point_rows(after, wanted)
+    if old.keys() != new.keys():
+        return True
+    if not new or not isinstance(before, Geometry) or not isinstance(after, Geometry):
+        return False
+    if before.point.keys() != after.point.keys():
+        return True
+    old_rows, new_rows = [old[pid] for pid in new], [new[pid] for pid in new]
+    return any(
+        not (old_rows == new_rows and before.point[name] is after.point[name])
+        and not np.array_equal(before.point[name][old_rows], after.point[name][new_rows])
+        for name in before.point
+    )

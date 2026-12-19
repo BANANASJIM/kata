@@ -25,3 +25,13 @@ def test_one_id_and_version_with_different_content_in_two_folders_is_refused(tmp
     kata.Library(tmp_path / "b").add("base", toy.points(0, 3), kind="geometry", **toy.ABOUT)
     with pytest.raises(kata.Refused, match="base version 1 has different content"):
         kata.Library(tmp_path / "a", tmp_path / "b").get("base")
+
+
+def test_one_id_and_version_with_matching_content_in_two_folders_is_returned(tmp_path: Path) -> None:
+    first = kata.Library(tmp_path / "a").add("base", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    kata.Library(tmp_path / "b").add("base", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    both = kata.Library(tmp_path / "a", tmp_path / "b")
+    assert both.get("base", 1) == first
+    assert both.missing({"first": {"asset": "gone", "version": 1}, "second": {"asset": "gone", "version": 1}}) == [
+        ("gone", 1)
+    ]

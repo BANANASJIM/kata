@@ -7,8 +7,6 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from kata import asset, evaluate, standard, value
 from kata import receipt as receipts
 from kata.error import Refused
@@ -246,12 +244,13 @@ class Character:
         wanted = tuple({int(item) for item in point_ids})
         if not wanted:
             return []
-        found = []
+        found: list[str] = []
+        before: value.Value | None = None
         for index in self._evaluation.writers.get(slot, ()):
-            before = self._evaluation.value(slot, index - 1)
             after = self._evaluation.value(slot, index)
-            if before is not after and _points_differ(before, after, wanted):
+            if before is not after and value.points_differ(before, after, wanted):
                 found.append(self.steps[index].id)
+            before = after
         return found
 
     @property
@@ -282,26 +281,3 @@ class Character:
         """The attributes of a slot's value: element, type and rows of each."""
         _, arrays = value.pack(self[slot])
         return {name: {"type": str(array.dtype), "shape": list(array.shape)} for name, array in arrays.items()}
-
-
-def _point_rows(held: value.Value | None, wanted: tuple[int, ...]) -> dict[int, int]:
-    if not isinstance(held, value.Geometry) or "id" not in held.point:
-        return {}
-    ids = held.point["id"]
-    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted))}
-
-
-def _points_differ(before: value.Value | None, after: value.Value | None, wanted: tuple[int, ...]) -> bool:
-    old, new = _point_rows(before, wanted), _point_rows(after, wanted)
-    if old.keys() != new.keys():
-        return True
-    if not new or not isinstance(before, value.Geometry) or not isinstance(after, value.Geometry):
-        return False
-    if before.point.keys() != after.point.keys():
-        return True
-    old_rows, new_rows = [old[pid] for pid in new], [new[pid] for pid in new]
-    return any(
-        not (old_rows == new_rows and before.point[name] is after.point[name])
-        and not np.array_equal(before.point[name][old_rows], after.point[name][new_rows])
-        for name in before.point
-    )

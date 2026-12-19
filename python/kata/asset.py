@@ -141,7 +141,7 @@ class Library:
             named = (parameter[MARK], parameter["version"])
             return [] if named[1] in self.versions(named[0]) else [named]
         items = parameter.values() if isinstance(parameter, dict) else parameter if isinstance(parameter, list) else ()
-        return [named for item in items for named in self.missing(item)]
+        return list(dict.fromkeys(named for item in items for named in self.missing(item)))
 
     def resolve(self, parameter: Any) -> Any:
         """The parameter with each asset reference replaced by that asset's content."""
