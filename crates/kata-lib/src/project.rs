@@ -32,7 +32,14 @@ impl Projector {
 
     pub fn new(mesh: &Mesh, region: Option<&str>) -> Result<Self, String> {
         let (indices, faces) = selection(mesh, region)?;
-        let mut surface = crate::intersect::triangles(&mesh.positions, indices)?;
+        Self::from_triangles(&mesh.positions, indices, faces)
+    }
+    pub fn from_triangles(
+        positions: &[[f32; 3]],
+        indices: Vec<[u32; 3]>,
+        faces: Option<Column<u32>>,
+    ) -> Result<Self, String> {
+        let mut surface = crate::intersect::triangles(positions, indices)?;
         let closed = surface
             .set_flags(TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::HALF_EDGE_TOPOLOGY)
             .is_ok()
@@ -168,4 +175,55 @@ pub fn area_samples(target: &Mesh, ids: &[usize], samples: u32) -> Result<Vec<Sa
             }
         })
         .collect())
+}
+
+/// Per-vertex outward push needed so active vertices sit at least `wanted[i]` from `target`.
+pub fn clearance_shifts(
+    positions: &[[f32; 3]],
+    target: &Mesh,
+    wanted: &[f32],
+    region: Option<&str>,
+    mask: Option<&[bool]>,
+) -> Result<Vec<glam::Vec3>, String> {
+    if wanted.len() != positions.len() {
+        return Err(format!(
+            "clearance has {} values for {} vertices",
+            wanted.len(),
+            positions.len()
+        ));
+    }
+    if let Some(active) = mask
+        && active.len() != positions.len()
+    {
+        return Err(format!(
+            "clearance mask has {} entries for {} vertices",
+            active.len(),
+            positions.len()
+        ));
+    }
+    let projector = Projector::new(target, region)?;
+    positions
+        .iter()
+        .zip(wanted)
+        .enumerate()
+        .map(|(i, (&p, &w))| {
+            if mask.is_some_and(|active| !active[i]) {
+                return Ok(glam::Vec3::ZERO);
+            }
+            if !w.is_finite() {
+                return Err(format!("clearance at vertex {i} must be finite"));
+            }
+            let (hit, normal) = projector.oriented(p);
+            let point = glam::Vec3::from(p);
+            let foot = glam::Vec3::from(hit.point);
+            let (signed, outward) = if let Some(signed) = hit.signed_distance.filter(|s| *s != 0.0) {
+                (signed, (point - foot) / signed)
+            } else {
+                let normal = normal.ok_or_else(|| format!("degenerate face {}", hit.anchor.face))?;
+                ((point - foot).dot(normal), normal)
+            };
+            let push = (w - signed).max(0.0);
+            Ok(if push > 0.0 { outward * push } else { glam::Vec3::ZERO })
+        })
+        .collect()
 }

@@ -7,7 +7,9 @@ from itertools import combinations_with_replacement, product
 import numpy as np
 
 from kata import legacy as kata
+from kata.algorithms.skin import closest_points
 from kata.kernels import native
+from kata.value import Geometry
 
 from .supports import Report, Rows, shells
 
@@ -58,7 +60,7 @@ def _pairs(
 def _depth(a: Shell, b: Shell, *, after: bool) -> Report:
     """Test every source vertex against just this target shell. An open target has no inside."""
     source, target = a.mesh(after=after), b.mesh(after=after)
-    hits = kata.closest_points(target.positions[b.rows], b.triangles, source.positions[a.rows])
+    hits = closest_points(Geometry.polygons(target.positions[b.rows], b.triangles), source.positions[a.rows])
     signed = hits["signed_distance"]
     result: Report = {"nearest_vertex_m": float(hits["distance"].min()), "inside": None}
     if not np.isfinite(signed).all():
@@ -75,7 +77,7 @@ def _depth(a: Shell, b: Shell, *, after: bool) -> Report:
             depth_m=float(-signed[i]),
             point_id=int(source.point_ids[a.rows[i]]),
             at_m=source.positions[a.rows[i]].tolist(),
-            face=int(b.faces[hits["face"][i]]),
+            face=int(b.faces[hits["triangle"][i]]),
             closest_m=hits["point"][i].tolist(),
         )
     return result

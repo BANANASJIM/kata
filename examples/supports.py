@@ -8,6 +8,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata import legacy as kata
+from kata.algorithms.skin import closest_points
+from kata.value import Geometry
 
 type Rows = NDArray[np.intp]
 type Report = dict[str, Any]
@@ -62,7 +64,8 @@ def _attachment(c: kata.Character, link: Report, ids: list[int], distances: dict
         return result
     selection = [i for i, key in enumerate(link["point_ids"]) if key in use]
     positions = np.asarray(link["positions_m"])[selection]
-    hits = kata.closest_points(c, link["support"], positions)
+    support = c.part(link["support"])
+    hits = closest_points(Geometry.polygons(support.positions, support.indices), positions)
     signed = hits["signed_distance"]
     result["nearest_m"] = float(hits["distance"].min())
     result["min_signed_m"] = float(signed.min()) if np.isfinite(signed).all() else None

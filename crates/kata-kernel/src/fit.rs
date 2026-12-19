@@ -9,6 +9,7 @@ use crate::{
 };
 use glam::Mat4;
 use kata_model::Mesh;
+use std::collections::{BTreeSet, HashMap};
 use strain::Strain;
 
 pub const SURFACE_GRADIENT: &str = include_str!("fit/gradient.wgsl");
@@ -36,6 +37,15 @@ pub struct Fit {
 }
 
 impl Training<'_> {
+    pub fn fit_mesh(
+        &self,
+        mesh: &Mesh,
+        selection: Option<&BTreeSet<u64>>,
+        strain: Option<&Strain>,
+    ) -> Result<Fit, String> {
+        Layout::new(mesh, selection).weights(mesh, self, strain)
+    }
+
     fn check(&self, mesh: &Mesh, spec: Option<&Strain>) -> Result<(), String> {
         if !(1..=INFLUENCES).contains(&self.limit) || self.candidates.is_empty() || self.prior_m < 0. {
             return Err(format!(
@@ -145,5 +155,60 @@ impl Training<'_> {
             sweeps,
             movement,
         })
+    }
+}
+
+#[must_use]
+pub fn rows_by_id(mesh: &Mesh) -> HashMap<u64, Vec<usize>> {
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for (i, &key) in mesh.point_keys().iter().enumerate() {
+        groups.entry(key).or_default().push(i);
+    }
+    groups
+}
+
+struct Layout {
+    leaders: Vec<usize>,
+    selected: Vec<Vec<usize>>,
+}
+
+impl Layout {
+    fn new(mesh: &Mesh, selection: Option<&BTreeSet<u64>>) -> Self {
+        let n = mesh.positions.len();
+        let mut rows = rows_by_id(mesh);
+        if let Some(region) = selection {
+            rows.retain(|key, _| region.contains(key));
+        }
+        let mut selected: Vec<_> = rows.into_values().collect();
+        selected.sort_unstable_by_key(|copies| copies[0]);
+        let mut leaders: Vec<_> = (0..n).collect();
+        for copies in &selected {
+            for &i in copies {
+                leaders[i] = copies[0];
+            }
+        }
+        Self { leaders, selected }
+    }
+
+    fn weights(&self, mesh: &Mesh, data: &Training<'_>, strain: Option<&Strain>) -> Result<Fit, String> {
+        if mesh.joints.is_none() && self.selected.iter().map(Vec::len).sum::<usize>() < mesh.positions.len() {
+            return Err("partial fitting needs weights for the other vertices".into());
+        }
+        let keys = mesh.point_keys();
+        let mut ids = Vec::new();
+        for copies in &self.selected {
+            let i = copies[0];
+            for &copy in &copies[1..] {
+                if data.samples.iter().any(|s| {
+                    s.positions[i].map(f32::to_bits) != s.positions[copy].map(f32::to_bits)
+                        || s.importance
+                            .is_some_and(|v| v.len() == mesh.positions.len() && v[i].to_bits() != v[copy].to_bits())
+                }) {
+                    return Err(format!("sample seam copies disagree at point {}", keys[i]));
+                }
+            }
+            ids.push(i);
+        }
+        data.fit(mesh, &self.leaders, &ids, strain)
     }
 }

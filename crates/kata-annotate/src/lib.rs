@@ -73,6 +73,40 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, na
 }
 
 pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(PartTree, Annotation), Error> {
+    run(tree, hint, rest, true)
+}
+pub struct Annotated {
+    pub parts: BTreeMap<SemanticPath, Mesh>,
+    pub skeleton: Option<kata_model::Skeleton>,
+    pub mapping: Mapping,
+    pub report: Annotation,
+}
+pub fn annotate_raw(
+    parts: BTreeMap<SemanticPath, Mesh>,
+    skeleton: Option<kata_model::Skeleton>,
+    mapping: Mapping,
+    hint: Option<&str>,
+    rest: bool,
+) -> Result<Annotated, Error> {
+    let (tree, report) = run(
+        &PartTree {
+            parts,
+            skeleton,
+            mapping,
+            ..PartTree::default()
+        },
+        hint,
+        rest,
+        false,
+    )?;
+    Ok(Annotated {
+        parts: tree.parts,
+        skeleton: tree.skeleton,
+        mapping: tree.mapping,
+        report,
+    })
+}
+fn run(tree: &PartTree, hint: Option<&str>, rest: bool, record: bool) -> Result<(PartTree, Annotation), Error> {
     let standard = standard();
     let (map, matcher, chosen) = choose(tree, hint)?;
     let (work, normalized) = compacted(tree);
@@ -101,7 +135,7 @@ pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(Part
             *path = new.to_string();
         }
     }
-    let mut work = renamed_parts(&work, &classified, &renamed, &map.name);
+    let mut work = renamed_parts(&work, &classified, &renamed, record.then_some(map.name.as_str()));
     rename_relations(&mut work, &renamed, &mut losses);
     let authored = rebound(&tree.mapping.expressions, &renamed);
     let (expressions, expression_items) = expressions::infer(&work, &authored, &matcher, standard);
@@ -201,7 +235,7 @@ fn renamed_parts(
     work: &PartTree,
     classified: &[roles::Classified],
     renamed: &BTreeMap<SemanticPath, SemanticPath>,
-    source: &str,
+    source: Option<&str>,
 ) -> PartTree {
     let parts = classified
         .iter()
@@ -210,7 +244,7 @@ fn renamed_parts(
             let mut regions = mesh.regions.clone();
             regions.extend(found.regions.clone());
             let new = renamed[&found.from].clone();
-            let provenance = (new != found.from).then(|| {
+            let provenance = source.filter(|_| new != found.from).map(|source| {
                 vec![Arc::new(Step::new(
                     "annotate",
                     json!({"from": found.from.as_str(), "source": source}),

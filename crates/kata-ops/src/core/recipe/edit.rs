@@ -191,13 +191,7 @@ fn rotate(frame: &Frame, local: [f64; 3]) -> DVec3 {
     frame[0] * local[0] + frame[1] * local[1] + frame[2] * local[2]
 }
 
-pub(crate) fn rows_by_id(mesh: &Mesh) -> HashMap<u64, Vec<usize>> {
-    let mut rows: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (row, &id) in mesh.point_keys().iter().enumerate() {
-        rows.entry(id).or_default().push(row);
-    }
-    rows
-}
+pub(crate) use kata_kernel::fit::rows_by_id;
 
 /// The polygon, triangle and corner each row lies at first, by polygon ID.
 fn anchors(mesh: &Mesh) -> HashMap<usize, (u64, u32, usize)> {

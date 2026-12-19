@@ -1,21 +1,26 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod anatomy;
 mod body;
 mod connect;
 mod deform;
 mod export;
 mod expression;
+mod face;
+mod garment;
+mod hair;
 mod import;
 mod layer;
 mod mesh;
 mod render;
+mod rest;
 mod rig;
 mod sculpt;
+mod skin;
 mod surface;
 mod topology;
 
 use std::collections::BTreeMap;
 
-use kata_connections::Rows;
 use kata_model::Mesh;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -85,13 +90,7 @@ fn from_python_opt<T: serde::de::DeserializeOwned>(
     value.filter(|v| !v.is_none()).map(|v| from_python(v, what)).transpose()
 }
 
-fn lookup(mesh: &Mesh) -> Rows {
-    let mut rows = Rows::new();
-    for (row, id) in mesh.point_keys().iter().enumerate() {
-        rows.entry(*id).or_default().push(row);
-    }
-    rows
-}
+use kata_kernel::fit::rows_by_id as lookup;
 
 fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyAny>> {
     owned(py, values.as_flattened(), &[values.len(), 3])
@@ -107,6 +106,17 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     attach!(
         module,
+        anatomy::kernel_anatomy_extract,
+        anatomy::kernel_annotate,
+        face::kernel_head_spec,
+        face::kernel_head_surface,
+        face::kernel_eye_rig,
+        face::kernel_eye_layers,
+        face::kernel_face_measure,
+        hair::kernel_hair_cards,
+        hair::kernel_hair_style_resolve,
+        hair::kernel_hair_style_edit,
+        hair::kernel_hair_sheet_build,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
@@ -115,6 +125,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         connect::kernel_connect_bind,
         connect::kernel_connect_follow,
         body::kernel_measure_rest,
+        body::kernel_muscle_shape,
+        body::kernel_muscle_profile,
         body::kernel_structure_align,
         body::kernel_body_proportion,
         body::kernel_soft_material,
@@ -130,6 +142,12 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_intersecting_faces,
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
+        garment::kernel_garment_assemble,
+        garment::kernel_garment_align,
+        garment::kernel_garment_fold,
+        garment::kernel_garment_shell,
+        garment::kernel_garment_measure,
+        garment::kernel_garment_seam_anchors,
         sculpt::kernel_soft_select,
         sculpt::kernel_sculpt_brush,
         sculpt::kernel_displace_mesh,
@@ -147,6 +165,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        skin::kernel_pose_skin,
+        skin::kernel_closest_points,
+        skin::kernel_transfer_weights,
+        skin::kernel_skin_compress,
+        skin::kernel_skin_fit,
+        skin::kernel_skin_correctives,
+        skin::kernel_skin_report,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,
@@ -159,6 +184,12 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_subd_fit,
         surface::kernel_subd_measure,
         surface::kernel_subd_fair,
+        surface::kernel_surface_panels,
+        surface::kernel_surface_offset,
+        surface::kernel_surface_shell,
+        surface::kernel_surface_clearance,
+        surface::kernel_surface_settle,
+        surface::kernel_surface_contact_review,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
         topology::kernel_validate_cage,

@@ -25,6 +25,8 @@ pub struct Policy {
     primary: Option<String>,
     #[serde(default)]
     meets: Vec<Meet>,
+    #[serde(default)]
+    fixed: Vec<u64>,
 }
 
 impl Policy {
@@ -37,6 +39,16 @@ impl Policy {
         cover: bool,
     ) -> Result<Vec<Attachment>, String> {
         let links = Connections::capture(mesh, rows, targets, resolve)?;
+        if !self.fixed.is_empty() {
+            if self.mode != Mode::Soft {
+                return Err("fixed points require soft mode".into());
+            }
+            crate::labels(&self.fixed, mesh, rows)?;
+            let active = links.active_ids();
+            if let Some(id) = self.fixed.iter().find(|id| active.contains(id)) {
+                return Err(format!("fixed point ID {id} has an active connection"));
+            }
+        }
         if cover {
             links.name_free("cover", true)?;
         }
@@ -76,17 +88,18 @@ impl Policy {
     ) -> Result<(Mesh, Value), String> {
         let links = Connections::from_attachments(attachments);
         let mut report = json!({});
-        let active = links.active_ids();
+        let mut active = links.active_ids();
         let keys = mesh.point_keys();
         let mut out = if self.mode == Mode::Soft {
             let mut out = if active.is_empty() {
                 mesh.clone()
             } else {
-                let (mut moved, notes) = links.follow(mesh, rows, resolve)?;
+                let (mut moved, notes) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
                 report["attachment"] = notes;
-                report["morphs"] = json!(links.inherit_morphs(mesh, rows, resolve, &mut moved)?);
+                report["morphs"] = json!(links.inherit_from(mesh, rows, &self.fixed, resolve, &mut moved, None)?);
                 moved
             };
+            active.extend(&self.fixed);
             if let Some((target, sites)) = cover
                 && let Some(moved) = displace_mesh(&out, &|i, p| {
                     if sites.contains(&keys[i]) && !active.contains(&keys[i]) {
@@ -134,8 +147,9 @@ impl Policy {
             let mut fitted =
                 displace_mesh(mesh, &|_, p| fit.delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| mesh.clone());
             if links.groups.iter().any(|g| g.morphs.is_some()) {
-                let (rest, _) = links.follow(mesh, rows, resolve)?;
-                report["morphs"] = json!(links.inherit_from(mesh, rows, resolve, &mut fitted, Some(&rest))?);
+                let (rest, _) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
+                report["morphs"] =
+                    json!(links.inherit_from(mesh, rows, &self.fixed, resolve, &mut fitted, Some(&rest))?);
             }
             fitted
         };
