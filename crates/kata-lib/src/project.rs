@@ -32,7 +32,14 @@ impl Projector {
 
     pub fn new(mesh: &Mesh, region: Option<&str>) -> Result<Self, String> {
         let (indices, faces) = selection(mesh, region)?;
-        let mut surface = crate::intersect::triangles(&mesh.positions, indices)?;
+        Self::from_triangles(&mesh.positions, indices, faces)
+    }
+    pub fn from_triangles(
+        positions: &[[f32; 3]],
+        indices: Vec<[u32; 3]>,
+        faces: Option<Column<u32>>,
+    ) -> Result<Self, String> {
+        let mut surface = crate::intersect::triangles(positions, indices)?;
         let closed = surface
             .set_flags(TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::HALF_EDGE_TOPOLOGY)
             .is_ok()

@@ -38,43 +38,45 @@ Check remaining clearances and triangle crossings separately. Projection only se
 
 A driver in `c.relations["drivers"]` maps a destination joint to `{"source": "upper_arm.L", "weight": 0.5}`. It scales the shortest local rotation relative to rest. Negative factors counter-rotate and factors above one amplify the turn. Native poses list these in `extrapolated_drivers`. VRM node constraints require factors in [0,1]. Add `"roll": "X"` to keep only twist around the destination's local X axis. Align the helper's bind axis with its shaft. Define drivers before fitting. Pose resolves dependencies and rejects cycles and direct turns of driven joints.
 
+The skin algorithms work on a bind `Geometry` and a `Skeleton`. Pair each solved target with its posed skeleton. The target can be posed geometry or a body result from `soft_solve`. Both carry stable point IDs.
+
 ```python
-path = "body.skin"
-fit = kata.skin_fit(c, path, samples, candidates, prior_m)
-stats = kata.skin_report(fit, path, predicted, solved, region="shoulder")
-paint = kata.skin_paint(fit, path, [{"point": point_id, "weights": joint_weights}])
-baked = kata.skin_correctives(paint, path, samples)
+from kata.algorithms import skin
+
+samples = {name: skin.skin_sample(target, poses[name]) for name, target in solved.items()}
+fit, report = skin.skin_fit(geometry, skeleton, joints=candidates, prior_m=prior_m, **samples)
+paint = skin.skin_paint(fit, skeleton, rows=[{"point": point_id, "weights": joint_weights}])
+corrected, _ = skin.skin_correctives(paint, skeleton, **samples)
+name = next(iter(samples))
+predicted = skin.pose_skin(corrected, poses[name], morphs={name: 1.0})
+stats = skin.skin_report(geometry, predicted, solved[name], region="shoulder")
 ```
 
-Choose a short candidate list for each joint. The solver minimizes stacked squared positional error plus squared `prior_m` times squared distance to existing weights. It searches all supports up to four joints and enforces nonnegative unit sums. Cost grows with the number of subsets. For a partial fit, initialize weights first and pass `region`. Seam copies share the fitted row. Inspect `fit.receipt["errors_m"]` by sample and vertex. Sparse paint replaces whole rows by stable point ID. Revising a fit replays paint and recomputes downstream corrective targets. Dense sample replay checks point ID order.
+Choose a short candidate list for each joint. The solver minimizes stacked squared positional error plus squared `prior_m` times squared distance to existing weights. It searches all supports up to four joints and enforces nonnegative unit sums. Cost grows with the number of subsets. For a partial fit, initialize weights first and pass `region`. Inspect `report["errors_m"]` by sample and vertex. Paint replaces whole rows by stable point ID. In a recipe, pass the same named sample slots to fitting and correctives so both recompute when a target changes.
 
 ### Measuring four-slot compression
 
-Use matching `(vertex count, influence count)` arrays in `Part` and `Part.replace`. The joint column is uint16 and the weight column float32. Pad shorter rows with zeros. Painting can widen the arrays. The native GLB stores each group of four slots in a numbered pair of skin attributes and records the original width when the last group needs padding. Check whether the target player uses every set.
-
-For a player that consumes one set, measure the cost with representative poses before exporting. A wider prior for the four-slot solver `skin_fit` also needs this explicit step.
+Use matching `(point count, influence count)` arrays in `geometry.point["skin_joint"]` and `geometry.point["skin_weight"]`. The joint column is uint16 and the weight column float32. Pad shorter rows with zeros. Painting can widen the arrays.
 
 ```python
-packed = kata.skin_compress(c, path, poses)
-for frame in packed.receipt["pose_errors"]:
+packed, report = skin.skin_compress(geometry, **poses)
+for frame in report["pose_errors"]:
     print(frame["name"], frame["p95_m"], frame["max_m"], frame["worst_point_id"])
-packed.value.save("runtime.glb")
 ```
 
-The input stays intact. For each vertex, repeated joints are combined, the largest `limit` weights are retained (default four, ties favor lower joint indices), and the survivors are normalized. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` in the receipt for original and discarded mass before normalization. Each frame has `errors_m` in the same order. Both skins see the same posed skeleton and morphs. These distances isolate compression from other errors. Use `revise` on the recorded step to change poses or limit.
+Compression combines repeated joints, retains the largest `limit` weights (default four, ties favor lower joint indices) and normalizes the survivors. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` for original and discarded mass. Each frame has `errors_m` in the same order. Omit poses for compression alone.
 
 ### Refitting a runtime skin over many poses
 
-Set `refit` to fit the compressed rows to motion of the full source skin. Supply a local list of joint names and joint-only training poses. The initial ranked rows provide the weight prior. The optional `strain` fields are the same as for `skin_fit`.
+Use the ranked rows as the prior. Generate training targets from the full skin and evaluate on held-out poses.
 
 ```python
-refit = {"poses": training, "joints": candidates, "prior_m": prior_m, "strain": strain}
-packed = kata.skin_compress(c, path, held_out, refit=refit)
-for key in ("ranked_pose_errors", "pose_errors"):
-    print(key, [row["p95_m"] for row in packed.receipt[key]])
+targets = {key: skin.skin_sample(skin.pose_skin(geometry, pose), pose) for key, pose in training.items()}
+refit, report = skin.skin_fit(packed, skeleton, joints=candidates, prior_m=prior_m, strain=strain, **targets)
+for key, pose in held_out.items():
+    stats = skin.skin_report(geometry, skin.pose_skin(refit, pose), skin.pose_skin(geometry, pose))
+    print(key, stats["p95_m"])
 ```
-
-`dropped` sums the original mass on joints absent from the final positive support. It can increase when pose error decreases. A refit needs a nonzero skin on every point. Revising a prior step regenerates the training targets from the current source. Set `refit` to `None` to recover the ranking comparison alone.
 
 ### Reducing folds in a weight-only rig
 
@@ -93,17 +95,17 @@ Independent point fits can introduce abrupt changes in error across short edges.
 
 For each solved triangle and sample the fit measures the residual gradient in the triangle's own metric. Degenerate targets are errors. Between batches the squared length is multiplied by the measured norm divided by `target`, subject to `ratio` and length bounds. Each sweep updates independent groups of material points with the current errors of their neighbors. Seam copies move together. Vertices outside a selected region keep their input weights and supply boundary errors. Each sweep repeats the sparse support search. The result can depend on sweep order. Check folds, crossings, normal angles and held-out point errors before accepting a fit.
 
-Choose `settle_m` from the model-space size of a pixel at the intended close-up. The first batch starts at the point fit. The receipt records completed `sweeps` and the last batch’s `movement_m` as the largest per-pose RMS over selected material points and the largest individual displacement. Inspect local folds even when RMS is small. The `gradient` column of `skin_report` gives the per-face norm used for adaptation.
+Choose `settle_m` from the model-space size of a pixel at the intended close-up. The first batch starts at the point fit. The fit report records completed `sweeps` and the last batch’s `movement_m` as the largest per-pose RMS over selected material points and the largest individual displacement. Inspect local folds even when RMS is small. The `gradient` column of `skin_report` gives the per-face norm used for adaptation.
 
 Use `bending` when neighboring points pick different joints and the resulting creases are absent from the solved surface. Each interior edge contributes the squared first-order change in its signed dihedral angle about that sample. This preserves folds already present in the target. The fit groups independent updates using both face and hinge neighbors. A common `seed` can help adjacent points start on similar influences.
 
-A fit sample can include `importance`, one positive value per vertex in mesh order, identical across seam copies. It scales the squared position and normal-displacement terms together. For example, emphasize the two sides of a narrow contact gap in the poses where it closes. This soft penalty gives no collision guarantee. Omit `importance` when passing samples to `skin_correctives`.
+A fit sample can include `importance`, one positive value per vertex in mesh order, identical across seam copies. It scales the squared position and normal-displacement terms together. For example, emphasize the two sides of a narrow contact gap in the poses where it closes. This soft penalty gives no collision guarantee. `skin_correctives` ignores `importance`.
 
 Read `skin_report(...)["bends"]` after export. It pairs opposite uses of a material edge inside the requested region. Each entry has two point IDs, two face indices, a signed reference angle and the exact signed change wrapped at 180 degrees. Open, inconsistently wound and non-manifold edges are skipped. Degenerate measurements are null. Use `p95_abs_deg` for an overview and trace individual `delta_deg` values by `edge_point_ids` across poses to find persistent creases.
 
 ### Correctives
 
-Correctives pull residuals through the inverse linear part of each blended skin matrix. Use a per-vertex mask to localize the correction. To drive them, add `shapes` to the coupling, one entry per surface with `part`, `grid` and `keys`. Each key names a morph created from the corresponding pose name. Use JSON null for zero correction, including bind. Shape and joint grids may have different knots. Save the updated relations on the baked character. On held-out samples measure vertex errors, normal angles, principal stretches and triangle crossings after loading the saved file.
+Correctives pull residuals through the inverse linear part of each blended skin matrix. Use a per-vertex mask to localize the correction. To drive them, add `shapes` to the coupling, one entry per surface with `part`, `grid` and `keys`. Each key names a morph created from the corresponding sample name. Use JSON null for zero correction, including bind. Shape and joint grids may have different knots. Save the updated relations on the baked character. On held-out samples measure vertex errors, normal angles, principal stretches and triangle crossings after loading the saved file.
 
 ## Delivery
 

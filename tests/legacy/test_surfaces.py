@@ -235,3 +235,42 @@ def test_frozen_panel_rows_cannot_be_reused_after_resampling(tmp_path: Path) -> 
     thawed = kata.revise(frozen, "vest", step, change, freeze=False)
     plain = kata.revise(vest, "vest", step, change)
     np.testing.assert_array_equal(thawed.part("vest").positions, plain.part("vest").positions)
+
+
+FIN_PATH = "cloth.fin"
+
+
+def wide_source() -> kata.Character:
+    count = 9
+    skeleton = kata.Skeleton(
+        ["root", *(f"fin{i}" for i in range(1, count))],
+        [-1, *([0] * (count - 1))],
+        np.zeros((count, 3)),
+        np.tile([0, 0, 0, 1], (count, 1)),
+        np.ones((count, 3)),
+        np.tile(np.eye(4), (count, 1, 1)),
+    )
+    part = kata.Part(
+        [[0.1, 0, 0], [0.12, 0, 0], [0.1, 0.03, 0]],
+        [[0, 1, 2]],
+        point_ids=[18, 32, 41],
+    )
+    return (
+        kata.Character()
+        .with_skeleton(skeleton)
+        .with_part(
+            FIN_PATH, part.replace(joints=np.tile(np.arange(5), (3, 1)), weights=[[0.3, 0.25, 0.2, 0.15, 0.1]] * 3)
+        )
+    )
+
+
+def test_subdivision_and_garment_keep_full_source_influences() -> None:
+    c = wide_source()
+    subd, _ = kata.subd_evaluate(c.part(FIN_PATH), 1)
+    rows = [[[x, y, 0.008] for x in [0.101, 0.108]] for y in [0.002, 0.01]]
+    shell = kata.surface_panels(c, "sheet", {"body": FIN_PATH, "layer": 1, "panels": {"sheet": {"rows": rows}}})
+    for part in (subd, shell.part("sheet")):
+        assert part.weights is not None
+        assert part.weights.shape[1] == 5
+        np.testing.assert_allclose(part.weights[:, 4], 0.1, atol=1e-5)
+    assert shell.receipt["skin"]["dropped"] == 0

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{DMat3, DVec3};
-use kata_model::{Anchor, PartTree, SemanticPath};
+use kata_model::{Anchor, Mesh, MorphBind, SemanticPath};
 
 use crate::{Error, Hints, Openings, Positions};
 
@@ -27,13 +27,13 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(
-        tree: &PartTree,
+        meshes: &BTreeMap<SemanticPath, Mesh>,
+        expressions: &BTreeMap<String, Vec<MorphBind>>,
         positions: &Positions,
         parts: &[SemanticPath],
         rules: &Openings,
         hints: &Hints,
     ) -> Result<Self, Error> {
-        let expressions = &tree.mapping.expressions;
         let requested = |name: &String| hints.blink.as_ref() == Some(name) || hints.open.as_ref() == Some(name);
         let mut surface = Self {
             parts: parts.to_vec(),
@@ -48,7 +48,7 @@ impl Surface {
             corner: Vec::new(),
         };
         for (index, path) in parts.iter().enumerate() {
-            let mesh = &tree.parts[path];
+            let mesh = &meshes[path];
             let column = positions
                 .get(path)
                 .ok_or_else(|| Error(format!("no positions for part {path}")))?;

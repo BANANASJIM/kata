@@ -65,77 +65,6 @@ def test_unsupported_controls() -> None:
         kata.pose(c.with_relations(d), {"name": "test"})
 
 
-def test_fit_paint_correct_and_replay(tmp_path: Path) -> None:
-    c = coupled()
-    p = sample_controls(c, {"lift": (1, 0)})
-    rest = c.part(PART).positions
-    driven = kata.evaluate(kata.pose(c, p))[PART]
-    target = 0.75 * driven + 0.25 * rest
-    samples = [{"pose": p, "positions": target.tolist()}]
-    fit = kata.skin_fit(c, PART, samples, ["Head", "Hips"], 0)
-    assert np.max(fit.receipt["errors_m"]) < 1e-6
-    weights = fit.part(PART).weights
-    assert weights is not None
-    np.testing.assert_allclose(weights[:, :2], [[0.75, 0.25]] * 4, atol=1e-5)
-    report = kata.skin_report(fit, PART, target, target, "scalp")
-    assert report["vertices"] == [0, 1, 2]
-    assert report["p95_m"] == 0
-    np.testing.assert_allclose(report["stretch"], [[1, 1]], atol=1e-5)
-    painted = kata.skin_paint(fit, PART, [{"point": report["point_ids"][0], "weights": {"Hips": 1}}])
-    baked = kata.skin_correctives(painted, PART, samples)
-    assert fit.receipt["gpu"]
-    assert fit.receipt["gpu"] == baked.receipt["gpu"] == report["gpu"]
-    rules = c.relations
-    rules["couplings"]["lift"]["shapes"] = [{"part": PART, "grid": [[0, 1], [0]], "keys": [None, "lift"]}]
-    file = tmp_path / "skin.glb"
-    baked.value.with_relations(rules).save(file)
-    again, _ = kata.load(file)
-    steps = kata.recipe(again, PART)["steps"]
-    assert [s["op"] for s in steps[-3:]] == ["skin_fit@1", "skin_paint@1", "skin_correctives@1"]
-    revised = kata.revise(again, PART, steps[-3]["step"], {"limit": 1}).value
-    for rig in (again, revised):
-        posed = kata.pose(rig, sample_controls(rig, {"lift": (1, 0)}))
-        np.testing.assert_allclose(kata.evaluate(posed)[PART], target, atol=1e-6)
-        joints = rig.part(PART).joints
-        assert joints is not None
-        assert joints[0, 0] == 0
-    changed = revised.part(PART).weights
-    assert changed is not None
-    assert not np.array_equal(changed, weights)
-
-
-def test_region_fit_and_seam_paint() -> None:
-    c = humanoid()
-    part = kata.Part(
-        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]],
-        [[0, 1, 2], [2, 4, 3]],
-        joints=[[3, 0, 0, 0]] * 5,
-        weights=[[1, 0, 0, 0]] * 5,
-        point_ids=[8, 9, 10, 11, 9],
-        regions={"patch": [0]},
-    )
-    c = c.with_part("test", part)
-    sample = {"pose": {"name": "rest"}, "positions": part.positions.tolist()}
-    strain = {"length_m": 0.1, "ceiling_m": 0.4, "target": 0.1, "ratio": [0.9, 2], "passes": [2]}
-    fit = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch", strain=strain)
-    settled = {**strain, "passes": [1, 2], "settle_m": 0.001}
-    early = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch", strain=settled)
-    assert early.receipt["sweeps"] == 1
-    assert max(early.receipt["movement_m"]) < 0.001
-    assert fit.receipt["sweeps"] == 2
-    joints = fit.part("test").joints
-    assert joints is not None
-    assert joints[:, 0].tolist() == [1, 1, 1, 3, 1]
-    painted = kata.skin_paint(fit, "test", [{"point": 9, "weights": {"Hips": 5, "Head": 5}}])
-    weights = painted.part("test").weights
-    assert weights is not None
-    assert np.all(weights[[1, 4], :2] == 0.5)
-    with pytest.raises(ValueError, match="missing point"):
-        kata.skin_paint(fit, "test", [{"point": 0, "weights": {"Spine": 1}}])
-    with pytest.raises(ValueError, match="nonnegative"):
-        kata.skin_fit(c, "test", [sample], ["Spine"], -1)
-
-
 def test_shoulder_rule_raises_the_socket_and_changes_plane() -> None:
     spec = json.loads((Path(__file__).parents[2] / "examples/rig/raise.json").read_text())
     names = ["clavicle.L", "scapula.L", "upper_arm.L", "forearm.L"]
@@ -259,39 +188,6 @@ def test_contact_patch_does_not_twist_on_tied_markers() -> None:
         assert frame[0] @ [0.5, 0, 0, 1] >= 0.55 - 1e-6
         np.testing.assert_allclose(frame[:3, 2], [0, 0, 1], atol=1e-6)
         guide["markers"].reverse()
-
-
-def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
-    c = coupled()
-    motion = sample_controls(c, {"lift": (1, 0)})
-    part = c.part(PART)
-    moved = kata.evaluate(kata.pose(c, motion))[PART]
-    target = (moved + part.positions) / 2
-    # One target outside its convex hull forces a nonzero positional residual.
-    target[3] += moved[3] - part.positions[3]
-    samples = [{"pose": motion, "positions": target.tolist()}]
-    names = ["Head", "Hips"]
-    plain = kata.skin_fit(c, PART, samples, names, 0)
-    spec = {"length_m": 0.1, "ceiling_m": 0.4, "target": 0.1, "ratio": [0.9, 2], "passes": [3, 8]}
-    fitted = kata.skin_fit(c, PART, samples, names, 0, strain=spec)
-
-    def gradient(rig: kata.Character) -> float:
-        actual = kata.evaluate(kata.pose(rig, motion))[PART]
-        per_face = kata.skin_report(rig, PART, actual, target)["gradient"]
-        return sum(float(v) ** 2 for v in per_face)
-
-    assert gradient(fitted.value) < gradient(plain.value)
-    step = kata.recipe(fitted, PART)["steps"][-1]["step"]
-    revised = kata.revise(fitted, PART, step, {"strain": None})
-    actual_weights, expected_weights = revised.part(PART).weights, plain.part(PART).weights
-    assert actual_weights is not None
-    assert expected_weights is not None
-    np.testing.assert_allclose(actual_weights, expected_weights, atol=1e-5)
-    with pytest.raises(ValueError, match="positive"):
-        kata.skin_fit(c, PART, samples, names, 0, strain={**spec, "target": 0})
-    samples[0]["positions"] = np.zeros_like(target).tolist()
-    with pytest.raises(ValueError, match="nondegenerate"):
-        kata.skin_fit(c, PART, samples, names, 0, strain=spec)
 
 
 @pytest.mark.parametrize("weight", [-0.25, 1.2])

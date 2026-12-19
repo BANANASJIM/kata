@@ -3,9 +3,24 @@ use kata_model::{Column, Mesh, Morph, area_sums_f64};
 
 use crate::surface::shifted;
 
+pub fn curve_edges(mesh: &Mesh) -> impl Iterator<Item = [usize; 2]> {
+    let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    mesh.attributes
+        .values()
+        .filter_map(|a| a.edges.as_deref())
+        .flatten()
+        .map(move |pair| pair.map(|id| rows[&id]))
+}
+
 #[must_use]
 pub fn referenced(mesh: &Mesh) -> Vec<bool> {
     let mut used = vec![false; mesh.positions.len()];
+    if mesh.indices.is_empty() {
+        for [a, b] in curve_edges(mesh) {
+            used[a] = true;
+            used[b] = true;
+        }
+    }
     for &v in mesh.indices.as_flattened() {
         used[v as usize] = true;
     }
