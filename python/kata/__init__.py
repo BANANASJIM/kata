@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from kata import algorithm, algorithms
+from kata import algorithm, algorithms, events, record
 from kata.algorithm import QUERIES, TABLE, Algorithm
 from kata.asset import Asset, Library
 from kata.character import At, Character, Live
@@ -18,6 +18,7 @@ from kata.error import Failed, Refused
 from kata.io import export as io_export
 from kata.io import native
 from kata.receipt import Receipt
+from kata.record import note
 from kata.value import Data, Geometry, Image, Skeleton
 from kata.view import Picture, render
 
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from kata.value import Value
+
+record.install()
 
 __all__ = [
     "Algorithm",
@@ -48,6 +51,7 @@ __all__ = [
     "export_mtlx",
     "export_vrm",
     "map_for_export",
+    "note",
     "open",
     "render",
     "save",
@@ -133,12 +137,17 @@ def spec(
 def save(character: Character, folder: str | Path) -> None:
     """Write a character in the native format: its recipe and its store."""
     native.write(Path(folder), character.recipe, character.store)
+    if events.has_listeners():
+        events.emit("native.saved", {"folder": Path(folder).name, "character": character})
 
 
 def open(folder: str | Path, library: Library) -> Character:
     """Read a character saved by `save`. Steps whose fingerprint the saved cache holds do not run again."""
     recipe, store = native.read(Path(folder))
-    return Character(library, recipe, store)
+    character = Character(library, recipe, store)
+    if events.has_listeners():
+        events.emit("native.opened", {"folder": Path(folder).name, "character": character})
+    return character
 
 
 def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:

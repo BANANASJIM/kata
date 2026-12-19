@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from kata import asset, evaluate, standard, value
+from kata import asset, evaluate, events, standard, value
 from kata import receipt as receipts
 from kata.error import Refused
 from kata.recipe import Recipe, Step, Use
@@ -110,8 +110,21 @@ class Character:
             raise Refused(message)
         return replace(self, upto=step, receipt=receipts.Receipt())
 
-    def changed(self, changed: Recipe) -> Character:
+    def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
+        if not events.has_listeners():
+            return self._evaluate(changed)
+        token = object()
+        events.emit("change.started", {"token": token, "op": op, "args": summary, "before": self})
+        try:
+            result = self._evaluate(changed)
+        except BaseException as error:
+            events.emit("change.ended", {"token": token, "error": error})
+            raise
+        events.emit("change.ended", {"token": token, "after": result})
+        return result
+
+    def _evaluate(self, changed: Recipe) -> Character:
         made = replace(self, recipe=changed, upto=None)
         after, evaluation = made.values, made._evaluation  # noqa: SLF001
         ran = evaluation.executed
@@ -212,7 +225,12 @@ class Character:
         **arguments: Any,
     ) -> Character:
         """Append a step; see `step` for the arguments."""
-        return self.changed(self.recipe.append(self.step(found, writes, id=id, note=note, **arguments)))
+        return self.changed(
+            self.recipe.append(self.step(found, writes, id=id, note=note, **arguments)),
+            op="apply",
+            algorithm=found.id,
+            writes=writes,
+        )
 
     def use(
         self,
@@ -236,7 +254,7 @@ class Character:
             prefix,
             dict(outer or {}),
         )
-        return self.changed(self.recipe.append(item))
+        return self.changed(self.recipe.append(item), op="use", id=item.id)
 
     def share(
         self,
@@ -264,13 +282,13 @@ class Character:
     def revise(self, id: str, **parameters: Any) -> Character:
         """Change parameters of a step or a use."""
         merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}
-        return self.changed(self.recipe.revise(id, parameters=merged))
+        return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
 
     def remove(self, id: str) -> Character:
-        return self.changed(self.recipe.remove(id))
+        return self.changed(self.recipe.remove(id), op="remove", id=id)
 
     def move(self, id: str, *, before: str | None = None) -> Character:
-        return self.changed(self.recipe.move(id, before=before))
+        return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
     def freeze(self, id: str) -> Character:
         """Keep the value a step has now: steps before it can change without it running again."""
@@ -280,14 +298,14 @@ class Character:
             raise Refused(message)
         fingerprint = self._evaluation.fingerprint(id)
         self.store.kept[fingerprint] = self._evaluation.entry(id)
-        return self.changed(self.recipe.revise(id, freeze=fingerprint))
+        return self.changed(self.recipe.revise(id, freeze=fingerprint), op="freeze", id=id)
 
     def unfreeze(self, id: str) -> Character:
         entry = self.recipe.get(id)
         if not isinstance(entry, Step):
             message = f"{id!r} is a use; only a step can be unfrozen"
             raise Refused(message)
-        return self.changed(self.recipe.revise(id, freeze=None))
+        return self.changed(self.recipe.revise(id, freeze=None), op="unfreeze", id=id)
 
     def submit(self, id: str, outputs: value.Value | dict[str, value.Value]) -> Character:
         """Hand back the result of a pending step; it stands for the step while its fingerprint stays the same."""
@@ -300,7 +318,7 @@ class Character:
             raise Refused(message)
         given = evaluate.check_outputs(step, outputs, source="submit received")
         self.store.kept[self._evaluation.fingerprint(id)] = Entry(given)
-        return self.changed(self.recipe)
+        return self.changed(self.recipe, op="submit", id=id)
 
     def writers(self, slot: str) -> list[str]:
         """The steps that write a slot, in order."""
