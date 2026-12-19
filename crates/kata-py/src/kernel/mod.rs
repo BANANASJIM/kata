@@ -155,6 +155,12 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_subd_fit,
         surface::kernel_subd_measure,
         surface::kernel_subd_fair,
+        surface::kernel_surface_panels,
+        surface::kernel_surface_offset,
+        surface::kernel_surface_shell,
+        surface::kernel_surface_clearance,
+        surface::kernel_surface_settle,
+        surface::kernel_surface_contact_review,
     );
     Ok(())
 }

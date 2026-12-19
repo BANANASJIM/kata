@@ -3,12 +3,13 @@
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+import numpy as np
 from numpy.typing import ArrayLike
 
 from kata import packing
 from kata.algorithm import query, register
 from kata.kernels import native
-from kata.value import Geometry
+from kata.value import Geometry, Skeleton
 
 
 @query(id="curve_fit")
@@ -319,4 +320,307 @@ def surface_sweep(  # noqa: PLR0913
         alignment=alignment,
         space=space,
         fairness=fairness,
+    )
+
+
+def _remap_body_skin(body: Geometry, names: tuple[str, ...]) -> dict[str, Any]:
+    packed = packing.surface(body)
+    if packed["joints"] is None or packed["weights"] is None:
+        return packed
+    local_names = tuple(body.whole.get("joints", ()))
+    old_joints = np.asarray(packed["joints"], dtype=np.uint16)
+    weights = np.asarray(packed["weights"], dtype=np.float32)
+    if ((old_joints >= len(local_names)) & (weights > 0.0)).any():
+        message = f"skin_joint index out of range for body joints ({len(local_names)})"
+        raise ValueError(message)
+    if local_names == names:
+        return packed
+    index = {name: i for i, name in enumerate(names)}
+    remapped = np.zeros_like(old_joints)
+    for local_i, name in enumerate(local_names):
+        mask = old_joints == local_i
+        if not mask.any():
+            continue
+        if name not in index:
+            if (weights[mask] > 0.0).any():
+                message = f"body skin joint {name!r} is not in skeleton"
+                raise ValueError(message)
+            continue
+        remapped[mask] = index[name]
+    return packed | {"joints": remapped}
+
+
+@register(id="surface_panels")
+def surface_panels(  # noqa: PLR0913
+    panels: Mapping[str, Any],
+    *,
+    seams: Sequence[Any] = (),
+    thickness: float = 0.0,
+    flow_attribute: str | None = None,
+    body: Geometry | None = None,
+    region: str | None = None,
+    blend: Mapping[str, Any] | None = None,
+    skeleton: Skeleton | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sew named 3D panels into one surface with face regions, UV islands and optional inward lining.
+
+    Each panel supplies `rows` or a body-projected `band`, with optional `columns`, `uvs` and `normals`.
+    Optional `body` transfers skin weights (remapped to `skeleton.names` when `skeleton` is given) and
+    `blend` mixes weights toward named joints. Returns the geometry and `{"charts": layout}`.
+
+    >>> rows = [[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]]
+    >>> cloth, report = surface_panels({"front": {"rows": rows}})
+    >>> sorted(report["charts"])
+    ['front']
+    """
+    names: tuple[str, ...] = (
+        skeleton.names if skeleton is not None else (() if body is None else tuple(body.whole.get("joints", ())))
+    )
+    body_mesh = None if body is None else _remap_body_skin(body, names)
+    spec: dict[str, Any] = {
+        "panels": panels,
+        "seams": seams,
+        "thickness": thickness,
+        "flow_attribute": flow_attribute,
+        "region": region,
+        "blend": blend,
+    }
+    mesh, layout = native.surface_panels(spec, body=body_mesh, names=names)
+    whole: dict[str, Any] = {"joints": names} if mesh.get("joints") is not None else {}
+    return packing.to_geometry(mesh, whole), {"charts": layout}
+
+
+@register(id="surface_offset")
+def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = None) -> tuple[Geometry, dict[str, Any]]:
+    """Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres.
+
+    Optional `scale` names a scalar point attribute multiplying `distance_m`. Preserves topology,
+    stable IDs, attributes and `whole` data, recomputes corner normals and reports separation,
+    flipped or collapsed triangles and crossings by stable ID.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> cage = subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
+    >>> moved, report = surface_offset(cage, distance_m=0.1)
+    >>> round(float(moved.point["position"][0, 2]), 4)
+    0.1
+    """
+    mesh, report = native.surface_offset(packing.from_geometry(cage), distance_m, scale=scale)
+    return packing.to_geometry(mesh, cage.whole), report
+
+
+@register(id="surface_shell")
+def surface_shell(
+    cage: Geometry,
+    *,
+    thickness_m: float,
+    scale: str | None = None,
+    rim: Sequence[tuple[int, int]] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
+
+    Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
+    lists undirected boundary edge pairs of stable point IDs to close (omit to close all boundary edges).
+    Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> cage = subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
+    >>> shell, report = surface_shell(cage, thickness_m=0.1)
+    >>> int(shell.face["region/rim"].sum()), report["limit"]["level"]
+    (4, 1)
+    """
+    mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=rim)
+    return packing.to_geometry(mesh, cage.whole), report
+
+
+@register(id="clearance")
+def clearance(
+    geometry: Geometry,
+    surface: Geometry,
+    *,
+    clearance_m: float | ArrayLike,
+    region: str | None = None,
+    ids: Sequence[int] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
+
+    Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
+    Optional `ids` restricts the push to a subset of stable point IDs. Transports normals and morphs.
+
+    >>> from kata import Geometry
+    >>> sheet = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    >>> moved, report = clearance(sheet, sheet, clearance_m=0.05)
+    >>> report["moved"], round(report["max_m"], 4)
+    (3, 0.05)
+    """
+    point_ids = geometry.point["id"]
+    point_count = len(point_ids)
+    raw = np.asarray(clearance_m, dtype=np.float32)
+    if raw.ndim == 0:
+        per_point = np.full(point_count, float(raw), dtype=np.float32)
+    elif raw.ndim == 1 and len(raw) == point_count:
+        per_point = raw
+    else:
+        message = f"clearance_m needs a scalar or shape ({point_count},); got {raw.shape}"
+        raise ValueError(message)
+
+    mesh = packing.from_geometry(geometry)
+    order = np.argsort(point_ids)
+    rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+    mask: list[bool] | None = None
+    if ids is not None:
+        by_id = {int(pid): row for row, pid in enumerate(point_ids)}
+        selected = np.zeros(point_count, dtype=bool)
+        for pid in ids:
+            key = int(pid)
+            if key not in by_id:
+                message = f"unknown point ID {pid}"
+                raise ValueError(message)
+            selected[by_id[key]] = True
+        mask = [bool(v) for v in selected[rows]]
+
+    wanted = [float(v) for v in per_point[rows]]
+    cleared, report = native.surface_clearance(mesh, packing.surface(surface), wanted, region=region, mask=mask)
+    if report["moved"] == 0:
+        return geometry, report
+    return packing.to_geometry(cleared, geometry.whole), report
+
+
+def _surface_with_ids(geometry: Geometry) -> dict[str, Any]:
+    return packing.surface(geometry) | {
+        "point_ids": geometry.point["id"],
+        "face_ids": geometry.face["id"],
+        "polygon_sizes": geometry.face["size"],
+    }
+
+
+def _prepare_colliders(
+    contacts: Sequence[Mapping[str, Any]], colliders: Mapping[str, Geometry]
+) -> dict[str, dict[str, Any]]:
+    packed: dict[str, dict[str, Any]] = {}
+    for contact in contacts:
+        name = contact["part"]
+        if name not in colliders:
+            message = f"contact references missing collider {name!r}; given: {sorted(colliders)}"
+            raise ValueError(message)
+        if name not in packed:
+            packed[name] = _surface_with_ids(colliders[name])
+    return packed
+
+
+def _resolve_mobility(
+    geometry: Geometry, mobility: float | ArrayLike | Mapping[int, float] | None
+) -> float | list[float] | None:
+    if mobility is None:
+        return None
+    if isinstance(mobility, Mapping):
+        point_ids = geometry.point["id"]
+        by_id = {int(pid): row for row, pid in enumerate(point_ids)}
+        values = np.ones(len(point_ids), dtype=np.float32)
+        for pid, weight in mobility.items():
+            key = int(pid)
+            if key not in by_id:
+                message = f"unknown point ID {pid}"
+                raise ValueError(message)
+            values[by_id[key]] = float(weight)
+        return [float(v) for v in values]
+    raw = np.asarray(mobility, dtype=np.float32)
+    if raw.ndim == 0:
+        return float(raw)
+    if raw.ndim == 1:
+        return [float(v) for v in raw]
+    message = f"mobility must be a scalar, 1D array or point_id mapping; got shape {raw.shape}"
+    raise ValueError(message)
+
+
+@register(id="surface_settle")
+def surface_settle(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    contacts: Sequence[Mapping[str, Any]],
+    iterations: int,
+    mobility: float | ArrayLike | Mapping[int, float] | None = None,
+    initial: ArrayLike | None = None,
+    weld: bool = True,
+    centroids: bool = False,
+    stretch: float = 1.0,
+    bend: float = 0.0,
+    tether: float = 0.0,
+    rest: Geometry | None = None,
+    **colliders: Geometry,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints.
+
+    Each contact entry names a collider keyword argument via `part`, plus optional `region`, `side`
+    (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`. `mobility` accepts a scalar,
+    a per-point `(N,)` array or `{point_id: float}` (unspecified points default to `1.0`). Recomputes
+    corner normals on displacement and reports `max_move_m`, `before` and `after` contact reviews.
+
+    >>> from kata import Geometry
+    >>> body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    >>> cloth = Geometry.polygons([[0.1, 0.1, 0], [0.4, 0.1, 0], [0.1, 0.4, 0]], [[0, 1, 2]])
+    >>> settled, report = surface_settle(
+    ...     cloth, contacts=[{"part": "body", "side": "normal", "clearance": 0.0625}], iterations=5, body=body
+    ... )
+    >>> report["after"]["unresolved"]
+    False
+    """
+    solve: dict[str, Any] = {
+        "contacts": contacts,
+        "iterations": iterations,
+        "weld": weld,
+        "centroids": centroids,
+        "stretch": stretch,
+        "bend": bend,
+        "tether": tether,
+    }
+    resolved_mobility = _resolve_mobility(geometry, mobility)
+    if resolved_mobility is not None:
+        solve["mobility"] = resolved_mobility
+    if initial is not None:
+        solve["initial"] = initial
+    rest_geom = geometry if rest is None else rest
+    settled, report = native.surface_settle(
+        _surface_with_ids(geometry),
+        _surface_with_ids(rest_geom),
+        solve,
+        _prepare_colliders(contacts, colliders),
+    )
+    if report["max_move_m"] > 0.0:
+        return (
+            geometry.replace(
+                point={"position": settled["positions"]},
+                corner={"normal": settled["normals"][geometry.corner["point"]]},
+            ),
+            report,
+        )
+    return geometry, report
+
+
+@query(id="surface_contact_review")
+def surface_contact_review(
+    geometry: Geometry,
+    *,
+    contacts: Sequence[Mapping[str, Any]] = (),
+    rest: Geometry | None = None,
+    **colliders: Geometry,
+) -> dict[str, Any]:
+    """Measure surface strain, self-crossings and contact clearance against frozen collider geometries.
+
+    Returns the same review structure as `before` and `after` in `surface_settle`, with all locations
+    keyed by stable `point_id` and `face_id` plus `unresolved: bool`.
+
+    >>> from kata import Geometry
+    >>> body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    >>> cloth = Geometry.polygons([[0.1, 0.1, 0.125], [0.4, 0.1, 0.125], [0.1, 0.4, 0.125]], [[0, 1, 2]])
+    >>> surface_contact_review(
+    ...     cloth, contacts=[{"part": "body", "side": "normal", "clearance": 0.0625}], body=body
+    ... )["unresolved"]
+    False
+    """
+    rest_geom = geometry if rest is None else rest
+    return native.surface_contact_review(
+        _surface_with_ids(geometry),
+        _surface_with_ids(rest_geom),
+        contacts,
+        _prepare_colliders(contacts, colliders),
     )

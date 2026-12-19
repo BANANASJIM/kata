@@ -10,6 +10,7 @@ pub mod curve;
 mod fit;
 pub mod guide;
 mod interpolate;
+pub mod offset;
 pub mod patch;
 pub mod relief;
 mod solve;
