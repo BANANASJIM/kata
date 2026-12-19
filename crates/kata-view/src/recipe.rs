@@ -197,3 +197,20 @@ pub struct Options {
     pub frames: BTreeMap<Frame, String>,
     pub highlight: Highlight,
 }
+
+const DEFAULT_OPTIONS: &str = include_str!("../../../assets/recipe.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    options: Options,
+}
+
+impl Options {
+    /// Bundled renderer defaults from `assets/recipe.json`.
+    pub fn bundled() -> Result<Self, crate::Error> {
+        serde_json::from_str::<Bundle>(DEFAULT_OPTIONS)
+            .map(|bundle| bundle.options)
+            .map_err(|error| crate::Error::Manifest(format!("bundled recipe: {error}")))
+    }
+}

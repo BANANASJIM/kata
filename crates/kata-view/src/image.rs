@@ -1,6 +1,95 @@
-use crate::{Channel, Error, Render};
+use crate::{Camera, Channel, Error, Output, Present, Render};
 
 const HIT: [u8; 2] = u16::MAX.to_be_bytes();
+
+fn present_pixels<'a>(
+    color: &'a [[u8; 4]],
+    linear: &[[f32; 4]],
+    size: [u32; 2],
+    style: Option<Present>,
+) -> std::borrow::Cow<'a, [[u8; 4]]> {
+    let Some(style) = style else {
+        return color.into();
+    };
+    let gain = style.tint.unwrap_or([1.; 3]).map(|v| v * style.exposure.exp2());
+    let mut rgb: Vec<[f32; 3]> = linear
+        .iter()
+        .map(|pixel| std::array::from_fn(|i| pixel[i] * gain[i]))
+        .collect();
+    if let Some(bloom) = style.bloom {
+        let [w, h] = size;
+        let bright = ::image::Rgb32FImage::from_raw(
+            w,
+            h,
+            rgb.as_flattened()
+                .iter()
+                .map(|x| (x - bloom.threshold).max(0.))
+                .collect(),
+        )
+        .expect("frame size");
+        if bloom.redistribute {
+            for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(bright.as_raw()) {
+                *dst -= src * bloom.strength;
+            }
+        }
+        let glow = ::image::imageops::blur(&bright, bloom.sigma);
+        for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow.as_raw()) {
+            *dst = src.mul_add(bloom.strength, *dst);
+        }
+    }
+    rgb.into_iter()
+        .map(|pixel| {
+            let [r, g, b] = pixel.map(|x| byte(encode(x)));
+            [r, g, b, 255]
+        })
+        .collect::<Vec<_>>()
+        .into()
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn position_pixels(camera: &Camera, size: [u32; 2], depth: &[f32]) -> Vec<[f32; 3]> {
+    let width = size[0] as usize;
+    depth
+        .iter()
+        .enumerate()
+        .map(|(index, &d)| {
+            if d.is_finite() {
+                let pixel = [
+                    f64::from((index % width) as u32) + 0.5,
+                    f64::from((index / width) as u32) + 0.5,
+                ];
+                camera.unproject(size, pixel, f64::from(d)).as_vec3().to_array()
+            } else {
+                [f32::NAN; 3]
+            }
+        })
+        .collect()
+}
+
+impl Output {
+    /// Display-transformed pixels when `present` is set, otherwise `color`.
+    #[must_use]
+    pub fn present(&self) -> std::borrow::Cow<'_, [[u8; 4]]> {
+        present_pixels(&self.color, &self.linear, self.size, self.recipe.present)
+    }
+
+    /// World position of each pixel in metres, NaN on background.
+    #[must_use]
+    pub fn position(&self) -> Vec<[f32; 3]> {
+        position_pixels(&self.camera, self.size, &self.depth)
+    }
+
+    /// PNG bytes for the displayed image (`present` when configured, else `color`).
+    pub fn png(&self) -> Result<Vec<u8>, Error> {
+        let pixels = self.present();
+        encode_png(
+            self.size,
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            pixels.as_flattened(),
+        )
+    }
+}
 
 pub fn encode_png(
     [width, height]: [u32; 2],
@@ -21,43 +110,7 @@ impl Render {
     /// Never feed display pixels back into coverage, material comparisons or picking.
     #[must_use]
     pub fn present(&self) -> std::borrow::Cow<'_, [[u8; 4]]> {
-        let Some(style) = self.recipe.present else {
-            return (&self.color[..]).into();
-        };
-        let gain = style.tint.unwrap_or([1.; 3]).map(|v| v * style.exposure.exp2());
-        let mut rgb: Vec<[f32; 3]> = self
-            .linear
-            .iter()
-            .map(|pixel| std::array::from_fn(|i| pixel[i] * gain[i]))
-            .collect();
-        if let Some(bloom) = style.bloom {
-            let [w, h] = self.size;
-            let bright = ::image::Rgb32FImage::from_raw(
-                w,
-                h,
-                rgb.as_flattened()
-                    .iter()
-                    .map(|x| (x - bloom.threshold).max(0.))
-                    .collect(),
-            )
-            .expect("frame size");
-            if bloom.redistribute {
-                for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(bright.as_raw()) {
-                    *dst -= src * bloom.strength;
-                }
-            }
-            let glow = ::image::imageops::blur(&bright, bloom.sigma);
-            for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow.as_raw()) {
-                *dst = src.mul_add(bloom.strength, *dst);
-            }
-        }
-        rgb.into_iter()
-            .map(|pixel| {
-                let [r, g, b] = pixel.map(|x| byte(encode(x)));
-                [r, g, b, 255]
-            })
-            .collect::<Vec<_>>()
-            .into()
+        present_pixels(&self.color, &self.linear, self.size, self.recipe.present)
     }
 
     /// The displayed picture as a PNG, encoded by the call returned here so the drawing thread need not wait.
@@ -146,14 +199,7 @@ impl Render {
     /// The world point each pixel shows, NaN on background.
     #[must_use]
     pub fn position(&self) -> Vec<[f32; 3]> {
-        let point = |index: usize| {
-            if self.depth[index].is_finite() {
-                self.pixel_point(index)
-            } else {
-                [f32::NAN; 3]
-            }
-        };
-        (0..self.depth.len()).map(point).collect()
+        position_pixels(&self.camera, self.size, &self.depth)
     }
 
     /// The nearest and farthest depth in the picture, which its PNG spans; zeros for an empty one.

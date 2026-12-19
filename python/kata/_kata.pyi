@@ -72,11 +72,6 @@ __all__ = [
     "joint_frames",
     "joint_pose",
     "joint_trace",
-    "kernel_connect_bind",
-    "kernel_connect_follow",
-    "kernel_normals",
-    "kernel_render",
-    "kernel_soft_solve",
     "layer_bind",
     "load",
     "load_shading",
@@ -444,15 +439,14 @@ def kernel_connect_follow(
 def kernel_normals(mesh: Part) -> NDArray[np.float32]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_render(
-    meshes: Mapping[str, Part],
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    meshes: Mapping[str, Mapping[str, Any]],
+    camera: Sequence[float] | Mapping[str, Any] | None = None,
     *,
+    look: Mapping[str, Any] | None = None,
+    materials: Mapping[str, Any] | None = None,
+    images: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
-    channels: Sequence[str] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    lighting: str | Mapping[str, Any] | None = None,
-    shading: str | Mapping[str, Any] | None = None,
-) -> Render: ...
+) -> dict[str, Any]: ...
 def _call(name: str, args: Mapping[str, Any], /) -> Any: ...
 
 # Generated from kata.spec() by `pixi run stubs`; edit the contract, not below.

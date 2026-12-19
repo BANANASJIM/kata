@@ -21,13 +21,13 @@ pub use vertices::smooth_normals;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use kata_model::{Column, PartTree, SemanticPath};
+use kata_model::{Column, Material, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
 pub use diagnostic::{curvature, heat, zebra};
-pub use gpu::Adapter;
+pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
 pub use pick::{Crossing, SurfaceHit};
 pub use program::{
@@ -45,7 +45,7 @@ pub use review::{
     Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
     selected_faces,
 };
-pub use scene::selects;
+pub use scene::{PartInput, selects};
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
@@ -134,6 +134,32 @@ impl FromStr for Channel {
     }
 }
 
+/// Plain-data scene input for value-based rendering, with no `PartTree` or `SemanticPath`.
+pub struct SceneInput<'a> {
+    pub parts: Vec<PartInput<'a>>,
+    pub materials: &'a BTreeMap<String, Material>,
+    pub images: &'a BTreeMap<String, TextureData>,
+}
+
+/// Output of value-based rendering: channels, exact camera, drawn slot names and diagnostics.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub size: [u32; 2],
+    pub camera: Camera,
+    pub recipe: Recipe,
+    pub options: Options,
+    pub parts: Vec<String>,
+    pub hidden: Vec<String>,
+    pub warnings: Vec<String>,
+    pub defaults: Vec<String>,
+    pub losses: Vec<String>,
+    pub color: Vec<[u8; 4]>,
+    pub linear: Vec<[f32; 4]>,
+    pub depth: Vec<f32>,
+    pub normal: Vec<[f32; 3]>,
+    pub id: Vec<[i32; 2]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Geometry {
     pub positions: Column<[f32; 3]>,
@@ -217,7 +243,7 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
         .iter()
         .filter_map(|part| {
             let depths = part.points.iter().filter_map(|&point| camera.behind(point));
-            Some((part.path.as_str(), depths.reduce(f64::max)?))
+            Some((part.name, depths.reduce(f64::max)?))
         })
         .collect();
     let &(farthest, depth) = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -229,20 +255,40 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
     ))
 }
 
-pub fn render(
-    tree: &PartTree,
-    geometry: &BTreeMap<SemanticPath, Geometry>,
+struct DrawnCore {
+    size: [u32; 2],
+    camera: Camera,
+    parts: Vec<String>,
+    hidden: Vec<String>,
+    surfaces: Vec<pick::Surface>,
+    regions: Vec<BTreeMap<String, Column<u32>>>,
+    highlights: Vec<Tally>,
+    lit: Lit,
+    program: ProgramSummary,
+    coverage: Vec<Coverage>,
+    pixels: Vec<usize>,
+    losses: Vec<String>,
+    unseen: Option<String>,
+    defaults: Vec<String>,
+    warnings: Vec<String>,
+    adapter: Adapter,
+    color: Vec<[u8; 4]>,
+    linear: Vec<[f32; 4]>,
+    depth: Vec<f32>,
+    normal: Vec<[f32; 3]>,
+    id: Vec<[i32; 2]>,
+}
+
+fn render_core(
+    scene: &Scene,
+    materials: &BTreeMap<String, Material>,
+    images: &BTreeMap<String, TextureData>,
     given: &Camera,
     recipe: &Recipe,
     options: &Options,
     frames: &Frames,
-) -> Result<Render, Error> {
+) -> Result<DrawnCore, Error> {
     let size = options.size;
-    if size.contains(&0) {
-        return Err(Error::Size(size));
-    }
-    check_display(recipe)?;
-    let scene = Scene::new(tree, geometry, recipe)?;
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, frames, &camera)?;
     let program = &recipe
@@ -258,9 +304,9 @@ pub fn render(
         msaa: recipe.msaa && !program.manifest.raw,
         program,
         size,
-        matrix: camera.drawing(geometry.values().flat_map(|posed| posed.positions.iter().copied())),
+        matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
     };
-    let mut drawn = gpu::draw(tree, &scene, &view, options)?;
+    let mut drawn = gpu::draw(materials, images, scene, &view, options)?;
     if camera.mirrored() {
         drawn.mirror(size);
     }
@@ -272,10 +318,10 @@ pub fn render(
         ));
     }
     let mut color = display(&mut drawn.linear, options.shading.background);
-    let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
+    let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
     let highlights = highlight::apply(&mut color, &drawn.id, size, &parts, recipe, options)?;
-    let mut losses = scene.losses(tree, program);
-    let coverage = scene.coverage(tree, program, options.shading.base);
+    let mut losses = scene.losses(materials, program);
+    let coverage = scene.coverage(materials, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
@@ -283,33 +329,19 @@ pub fn render(
     let unseen = if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
         Some(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())))
     } else {
-        behind(&scene, &camera)
+        behind(scene, &camera)
     };
     losses.extend(unseen.clone());
-    let surfaces = pick::surfaces(&scene);
+    let surfaces = pick::surfaces(scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
     let depth = pick::depths(&camera, size, &surfaces, &id);
-    Ok(Render {
-        pending: Vec::new(),
-        warnings: drawn
-            .fallback
-            .iter()
-            .map(|why| {
-                format!(
-                    "drawn on the software adapter {} because the GPU was not available: {why}",
-                    drawn.adapter.name
-                )
-            })
-            .collect(),
+    Ok(DrawnCore {
         size,
         camera,
-        recipe: recipe.clone(),
-        options: options.clone(),
-        adapter: drawn.adapter,
         parts,
+        hidden: scene.hidden.clone(),
         surfaces,
         regions: scene.shown.iter().map(|part| part.mesh.regions.clone()).collect(),
-        hidden: scene.hidden,
         highlights,
         lit,
         program: ProgramSummary {
@@ -322,11 +354,125 @@ pub fn render(
         losses,
         unseen,
         defaults,
+        warnings: drawn
+            .fallback
+            .iter()
+            .map(|why| {
+                format!(
+                    "drawn on the software adapter {} because the GPU was not available: {why}",
+                    drawn.adapter.name
+                )
+            })
+            .collect(),
+        adapter: drawn.adapter,
         color,
         linear: drawn.linear,
         depth,
         normal: drawn.surface.iter().map(|&[x, y, z, _]| [x, y, z]).collect(),
         id,
+    })
+}
+
+/// Draw plain scene values from a JSON camera (`null`, `[yaw, pitch]`, direction vector, or camera fields).
+pub fn render_values(
+    input: &SceneInput<'_>,
+    camera: &serde_json::Value,
+    recipe: &Recipe,
+    options: &Options,
+    frames: &Frames,
+) -> Result<Output, Error> {
+    if options.size.contains(&0) {
+        return Err(Error::Size(options.size));
+    }
+    check_display(recipe)?;
+    let scene = Scene::from_parts(&input.parts, recipe)?;
+    let points: Vec<[f32; 3]> = if camera.is_object() {
+        Vec::new()
+    } else {
+        scene
+            .shown
+            .iter()
+            .flat_map(|part| part.points.iter().copied())
+            .collect()
+    };
+    let given = Camera::from_value(camera, &points, options.size)?;
+    let core = render_core(&scene, input.materials, input.images, &given, recipe, options, frames)?;
+    Ok(Output {
+        size: core.size,
+        camera: core.camera,
+        recipe: recipe.clone(),
+        options: options.clone(),
+        parts: core.parts,
+        hidden: core.hidden,
+        warnings: core.warnings,
+        defaults: core.defaults,
+        losses: core.losses,
+        color: core.color,
+        linear: core.linear,
+        depth: core.depth,
+        normal: core.normal,
+        id: core.id,
+    })
+}
+
+pub fn render(
+    tree: &PartTree,
+    geometry: &BTreeMap<SemanticPath, Geometry>,
+    given: &Camera,
+    recipe: &Recipe,
+    options: &Options,
+    frames: &Frames,
+) -> Result<Render, Error> {
+    if options.size.contains(&0) {
+        return Err(Error::Size(options.size));
+    }
+    check_display(recipe)?;
+    let parts: Vec<PartInput<'_>> = tree
+        .parts
+        .iter()
+        .map(|(path, mesh)| {
+            let posed = &geometry[path];
+            PartInput {
+                name: path.as_str(),
+                mesh,
+                positions: &posed.positions,
+                normals: posed.normals.clone(),
+            }
+        })
+        .collect();
+    let images: BTreeMap<String, TextureData> = tree
+        .images
+        .iter()
+        .map(|(name, image)| (name.clone(), TextureData::Encoded(image.data.clone())))
+        .collect();
+    let scene = Scene::from_parts(&parts, recipe)?;
+    let core = render_core(&scene, &tree.materials, &images, given, recipe, options, frames)?;
+    let parse = |name: String| name.parse::<SemanticPath>().expect("part name came from PartTree");
+    Ok(Render {
+        pending: Vec::new(),
+        warnings: core.warnings,
+        size: core.size,
+        camera: core.camera,
+        recipe: recipe.clone(),
+        options: options.clone(),
+        adapter: core.adapter,
+        parts: core.parts.into_iter().map(parse).collect(),
+        surfaces: core.surfaces,
+        regions: core.regions,
+        hidden: core.hidden.into_iter().map(parse).collect(),
+        highlights: core.highlights,
+        lit: core.lit,
+        program: core.program,
+        coverage: core.coverage,
+        pixels: core.pixels,
+        losses: core.losses,
+        unseen: core.unseen,
+        defaults: core.defaults,
+        color: core.color,
+        linear: core.linear,
+        depth: core.depth,
+        normal: core.normal,
+        id: core.id,
     })
 }
 

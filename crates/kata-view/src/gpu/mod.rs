@@ -8,9 +8,10 @@ mod shadows;
 mod textures;
 mod uniforms;
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
-use kata_model::{Material, PartTree};
+use kata_model::Material;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use context::{Context, with_context};
@@ -32,6 +33,7 @@ use crate::{Camera, Error};
 
 pub use context::Adapter;
 pub use readback::Drawn;
+pub use textures::TextureData;
 
 const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -52,15 +54,22 @@ pub struct View<'a> {
     pub msaa: bool,
 }
 
-pub fn draw(tree: &PartTree, scene: &Scene, view: &View, options: &Options) -> Result<Drawn, Error> {
+pub fn draw(
+    materials: &BTreeMap<String, Material>,
+    images: &BTreeMap<String, TextureData>,
+    scene: &Scene,
+    view: &View,
+    options: &Options,
+) -> Result<Drawn, Error> {
     with_context(options.backend, |context| {
-        draw_with(context, tree, scene, view, options)
+        draw_with(context, materials, images, scene, view, options)
     })
 }
 
 fn draw_with(
     context: &Context,
-    tree: &PartTree,
+    materials: &BTreeMap<String, Material>,
+    images: &BTreeMap<String, TextureData>,
     scene: &Scene,
     view: &View,
     options: &Options,
@@ -72,7 +81,7 @@ fn draw_with(
     let materials: Vec<Option<&Material>> = scene
         .shown
         .iter()
-        .map(|part| part.mesh.material.as_ref().and_then(|name| tree.materials.get(name)))
+        .map(|part| part.mesh.material.as_ref().and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
     let commands = schedule(scene, camera, &materials, program);
@@ -86,7 +95,7 @@ fn draw_with(
         crown(scene, &materials, view.head),
         view.matrix,
     );
-    let views = load_images(context, tree, scene, &materials, program, options, &active)?;
+    let views = load_images(context, images, scene, &materials, program, options, &active)?;
     let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
     let parts = smooth.zip(materials.iter().copied());
     let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
