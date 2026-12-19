@@ -14,21 +14,92 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from kata.core import algorithm, recipe
+from kata.core import algorithm, asset, recipe
 from kata.core.error import Failed, Refused
-from kata.core.store import Entry
+from kata.core.store import Entry, array_digest, refs
+from kata.core.value import Data
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Mapping
+
+    from numpy.typing import NDArray
 
     from kata.core.asset import Library
     from kata.core.store import Store
     from kata.core.value import Value
 
 
+def _check_shared_refs(shared: Mapping[str, Any], bundled: Mapping[str, NDArray[Any]], label: str) -> None:
+    for item in shared.get("entries", ()):
+        entry_id = item.get("id", "<unknown>")
+        for name, given in item.get("parameters", {}).items():
+            if absent := [sha for sha in refs(given) if sha not in bundled]:
+                message = (
+                    f"{label} entry {entry_id!r} parameter {name!r} references store array(s) "
+                    f"missing from its 'arrays' asset: {absent}"
+                )
+                raise Refused(message)
+        if absent := [sha for sha in refs(item.get("changes", ())) if sha not in bundled]:
+            message = (
+                f"{label} entry {entry_id!r} changes reference store array(s) missing from its 'arrays' asset: {absent}"
+            )
+            raise Refused(message)
+    for name, parameter in shared.get("parameters", {}).items():
+        if absent := [sha for sha in refs(parameter) if sha not in bundled]:
+            message = f"{label} parameter {name!r} references store array(s) missing from its 'arrays' asset: {absent}"
+            raise Refused(message)
+
+
+def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> dict[str, NDArray[Any]]:
+    bundled: dict[str, NDArray[Any]] = {}
+    if "arrays" in shared:
+        ref = shared["arrays"]
+        if not asset.is_ref(ref):
+            message = f"{label} has an invalid 'arrays' reference: {ref!r}"
+            raise Refused(message)
+        resolved = library.resolve(ref)
+        if not isinstance(resolved, Data):
+            message = (
+                f"{label} 'arrays' asset {ref['asset']} version {ref['version']} is {type(resolved).__name__}, not Data"
+            )
+            raise Refused(message)
+        for sha, array in resolved.arrays.items():
+            actual = array_digest(array)
+            if actual != sha:
+                message = (
+                    f"{label} arrays asset {ref['asset']} version {ref['version']} "
+                    f"has array {sha!r} whose sha256 is {actual!r}"
+                )
+                raise Refused(message)
+            bundled[sha] = array
+    _check_shared_refs(shared, bundled, label)
+    return bundled
+
+
+def _check_step_arrays(step: recipe.Step, store: Store, shared_arrays: Mapping[str, NDArray[Any]]) -> None:
+    for name, given in step.parameters.items():
+        if absent := store.missing(given, extra=shared_arrays):
+            message = (
+                f"step {step.id!r} parameter {name!r} references store array(s) "
+                f"not in the store or shared recipes: {absent}"
+            )
+            raise Refused(message)
+
+
 def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int], ...] = ()) -> tuple[recipe.Step, ...]:
     """The recipe as steps alone, each use replaced in place by the steps of its shared recipe."""
+    steps, _ = expand_with_arrays(given, library, trail)
+    return steps
+
+
+def expand_with_arrays(
+    given: recipe.Recipe,
+    library: Library,
+    trail: tuple[tuple[str, int], ...] = (),
+) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]]]:
+    """The recipe expanded into steps, alongside any store arrays carried by its shared recipes."""
     steps: list[recipe.Step] = []
+    arrays: dict[str, NDArray[Any]] = {}
     for item in given.entries:
         if isinstance(item, recipe.Step):
             steps.append(item)
@@ -50,6 +121,8 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
             )
             raise Refused(message)
         shared = loaded.content
+        label = f"shared recipe {item.recipe} version {item.version}"
+        arrays |= _shared_arrays(shared, library, label)
         outer = shared.get("outer", {})
         if unknown := sorted(item.outer.keys() - outer.keys()):
             message = (
@@ -66,6 +139,8 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 raise Refused(message)
             return str(target)
 
+        inner_steps, inner_arrays = _inside_with_arrays(shared, library, item, (*trail, (item.recipe, item.version)))
+        arrays |= inner_arrays
         steps += [
             replace(
                 step,
@@ -75,9 +150,9 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
                 live={name: slot(path) for name, path in step.live.items()},
             )
-            for step in inside(shared, library, item, (*trail, (item.recipe, item.version)))
+            for step in inner_steps
         ]
-    return tuple(steps)
+    return tuple(steps), arrays
 
 
 def inside(
@@ -91,6 +166,16 @@ def inside(
     Refused when a parameter names a step the shared recipe lacks, or a step reads a slot that neither an earlier
     step inside nor a declared outer slot gives.
     """
+    steps, _ = _inside_with_arrays(shared, library, use, trail)
+    return steps
+
+
+def _inside_with_arrays(
+    shared: Mapping[str, Any],
+    library: Library,
+    use: recipe.Use | None = None,
+    trail: tuple[tuple[str, int], ...] = (),
+) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]]]:
     entries = [recipe.entry(data) for data in shared["entries"]]
     entries = _changed(entries, use) if use else entries
     ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
@@ -106,10 +191,10 @@ def inside(
             index = ids.index(target)
             given = {field: chosen.get(name, parameter["default"])}
             entries[index] = replace(entries[index], parameters=entries[index].parameters | given)
-    steps = expand(recipe.Recipe(shared["standard"], tuple(entries)), library, trail)
+    steps, arrays = expand_with_arrays(recipe.Recipe(shared["standard"], tuple(entries)), library, trail)
     if bad := unreadable(steps, shared.get("outer", {})):
         raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
-    return steps
+    return steps, arrays
 
 
 def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
@@ -184,8 +269,15 @@ type Visit = Callable[..., Generator[Any, Any, Any]]
 class Evaluation:
     """One list of steps being evaluated. Fingerprints are worked out on demand and remembered; values run on demand."""
 
-    def __init__(self, steps: tuple[recipe.Step, ...], library: Library, store: Store) -> None:
+    def __init__(
+        self,
+        steps: tuple[recipe.Step, ...],
+        library: Library,
+        store: Store,
+        shared_arrays: Mapping[str, NDArray[Any]] | None = None,
+    ) -> None:
         self.steps, self.library, self.store = steps, library, store
+        self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
         self.index = {step.id: index for index, step in enumerate(steps)}
         self.algorithms = [algorithm.find(step.algorithm, step.version, library) for step in steps]
         self.writers: dict[str, list[int]] = {}
@@ -301,7 +393,8 @@ class Evaluation:
             reason = "its frozen value is not in the store" if step.freeze else mark.pending
             message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
             raise Refused(message)
-        arguments = self.store.resolve(self.library.resolve(step.parameters))
+        _check_step_arrays(step, self.store, self.shared_arrays)
+        arguments = self.store.resolve(self.library.resolve(step.parameters), extra=self.shared_arrays)
         for name, read in mark.reads.items():
             source = yield (read.step, read.horizon)
             arguments[name] = source.outputs[read.output]

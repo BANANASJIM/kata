@@ -17,6 +17,31 @@ if TYPE_CHECKING:
 MARK = "store"
 
 
+def array_digest(array: NDArray[Any]) -> str:
+    """The content check of one array: SHA-256 over its dtype, shape and bytes."""
+    contiguous = np.ascontiguousarray(array)
+    return hashlib.sha256(f"{contiguous.dtype.str}:{contiguous.shape}".encode() + contiguous.tobytes()).hexdigest()
+
+
+def is_ref(item: Any) -> bool:
+    """A check for whether `item` is a store array reference produced by `Store.intern`."""
+    return isinstance(item, Mapping) and item.keys() == {MARK} and isinstance(item[MARK], str)
+
+
+def refs(parameter: Any) -> list[str]:
+    """The store array digests nested inside a parameter, deduplicated in encounter order."""
+    if is_ref(parameter):
+        return [str(parameter[MARK])]
+    items = (
+        parameter.values()
+        if isinstance(parameter, Mapping)
+        else parameter
+        if isinstance(parameter, (list, tuple))
+        else ()
+    )
+    return list(dict.fromkeys(sha for item in items for sha in refs(item)))
+
+
 @dataclass(frozen=True)
 class Entry:
     """What one run of a step gave: a value per output name, and the algorithm's report."""
@@ -47,7 +72,7 @@ class Store:
             if array.flags.writeable:
                 array = array.copy()
                 array.flags.writeable = False
-            sha = hashlib.sha256(f"{array.dtype.str}:{array.shape}".encode() + array.tobytes()).hexdigest()
+            sha = array_digest(array)
             self.arrays[sha] = array
             return {MARK: sha}
         if isinstance(parameter, np.generic):
@@ -58,11 +83,21 @@ class Store:
             return [self.intern(item) for item in parameter]
         return parameter
 
-    def resolve(self, parameter: Any) -> Any:
+    def missing(self, parameter: Any, *, extra: Mapping[str, NDArray[Any]] | None = None) -> list[str]:
+        """The store array digests in `parameter` that neither this store nor `extra` holds."""
+        extra_arrays = extra or {}
+        return [sha for sha in refs(parameter) if sha not in self.arrays and sha not in extra_arrays]
+
+    def resolve(self, parameter: Any, *, extra: Mapping[str, NDArray[Any]] | None = None) -> Any:
         if isinstance(parameter, Mapping):
-            if parameter.keys() == {MARK}:
-                return self.arrays[parameter[MARK]]
-            return {key: self.resolve(item) for key, item in parameter.items()}
+            if is_ref(parameter):
+                sha = parameter[MARK]
+                if sha in self.arrays:
+                    return self.arrays[sha]
+                if extra is not None and sha in extra:
+                    return extra[sha]
+                raise KeyError(sha)
+            return {key: self.resolve(item, extra=extra) for key, item in parameter.items()}
         if isinstance(parameter, (list, tuple)):
-            return [self.resolve(item) for item in parameter]
+            return [self.resolve(item, extra=extra) for item in parameter]
         return parameter

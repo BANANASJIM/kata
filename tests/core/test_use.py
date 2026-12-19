@@ -1,11 +1,15 @@
 """Shared recipes: a use expands into steps, with local slots prefixed and outer slots pointed outside."""
 
+import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import kata
+from kata.algorithms import shape
 from kata.algorithms.source import load
+from kata.core import value as core_value
 from tests.core import toy
 
 OUTER = {"host": {"doc": "the geometry the rider sits on"}}
@@ -152,3 +156,136 @@ def test_use_supports_asset_parameters_recursively(lib: kata.Library) -> None:
     assert toy.xs(used["part"]) == [4, 14]
     revised = used.revise("u", mesh=base)
     assert toy.xs(revised["part"]) == [1, 11]
+
+
+def test_shared_recipe_with_captured_offset_round_trips_and_reopens(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    base = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    plane = lib.add("plane", base, kind="geometry", **toy.ABOUT)
+    trial, _ = shape.offset(base, ids=[1], delta=[0, 0, 0.001], frame="world")
+    edit = shape.capture_offset(base, trial)
+
+    c = kata.Character(lib).apply(load, "part", id="load", value=plane)
+    c = c.apply(shape.offset, "part", id="refine", geometry="part", **edit)
+    expected = c["part"]
+    assert isinstance(expected, kata.Geometry)
+    np.testing.assert_allclose(expected.point["position"], trial.point["position"], atol=1e-8)
+
+    shared = c.share("surface-test", **toy.ABOUT)
+    assert ("surface-test/arrays", 1) in shared.uses
+    assert "arrays" in shared.content
+    arrays_asset = lib.get("surface-test/arrays", 1)
+    assert isinstance(arrays_asset.content, kata.Data)
+    for sha, array in c.store.arrays.items():
+        saved = arrays_asset.content.arrays[sha]
+        assert saved.dtype == array.dtype
+        assert saved.shape == array.shape
+        np.testing.assert_array_equal(saved, array)
+
+    independent = toy.library(tmp_path)
+    fresh = kata.Character(independent).use(independent.get(shared.id, shared.version), id="u")
+    rebuilt = fresh["part"]
+    assert isinstance(rebuilt, kata.Geometry)
+    assert rebuilt.point["position"].dtype == expected.point["position"].dtype
+    assert rebuilt.point["position"].shape == expected.point["position"].shape
+    np.testing.assert_array_equal(rebuilt.point["position"], expected.point["position"])
+
+    native_dir = tmp_path / "native"
+    kata.save(fresh, native_dir)
+    shutil.rmtree(native_dir / "cache")
+    reopened = kata.open(native_dir, toy.library(tmp_path))["part"]
+    assert isinstance(reopened, kata.Geometry)
+    np.testing.assert_array_equal(reopened.point["position"], expected.point["position"])
+
+
+def test_nested_shared_recipes_both_carrying_arrays(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    inner_char = kata.Character(lib).apply(load, "part", id="load", value=base)
+    inner_char = inner_char.apply(toy.shift, "part", id="step_in", delta=np.array([2.0, 3.0], dtype=np.float64))
+    inner = inner_char.share("inner-arr", **toy.ABOUT)
+
+    outer_char = kata.Character(lib).use(inner, id="in")
+    outer_char = outer_char.apply(toy.shift, "part", id="step_out", delta=np.array([0.5, 1.5], dtype=np.float64))
+    outer = outer_char.share("outer-arr", **toy.ABOUT)
+
+    fresh_lib = toy.library(tmp_path)
+    fresh = kata.Character(fresh_lib).use(fresh_lib.get(outer.id, outer.version), id="top")
+    assert toy.xs(fresh["part"]) == [3.5, 15.5]
+
+
+def test_shared_recipe_with_numpy_array_in_declared_parameter_default(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "part", id="load", value=base).apply(toy.shift, "part", id="move", delta=0)
+    default_delta = np.array([2.5, 4.5], dtype=np.float64)
+    shared = c.share(
+        "param-arr",
+        parameters={"delta": {"default": default_delta, "targets": [["move", "delta"]], "doc": "per-point delta"}},
+        **toy.ABOUT,
+    )
+
+    fresh_lib = toy.library(tmp_path)
+    loaded = fresh_lib.get(shared.id, shared.version)
+    used_default = kata.Character(fresh_lib).use(loaded, id="d")
+    assert toy.xs(used_default["part"]) == [3.5, 15.5]
+
+    override = np.array([10.0, 20.0], dtype=np.float64)
+    used_override = kata.Character(fresh_lib).use(loaded, id="o", delta=override)
+    assert toy.xs(used_override["part"]) == [11.0, 31.0]
+
+
+def test_missing_or_tampered_shared_arrays_raise_refused(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "part", id="load", value=base)
+    c = c.apply(toy.shift, "part", id="move", delta=np.array([2.0, 4.0], dtype=np.float64))
+    sha = next(iter(c.store.arrays))
+    shared = c.share("with-arr", **toy.ABOUT)
+
+    # Mismatched array content under a recorded digest key is refused.
+    bad_data = kata.Data(None, {sha: np.array([9.0, 9.0], dtype=np.float64)})
+    bad_arrays = lib.add("corrupt/arrays", bad_data, kind="data", **toy.ABOUT)
+    corrupt = lib.add("corrupt", {**shared.content, "arrays": bad_arrays.ref}, kind="recipe", **toy.ABOUT)
+    with pytest.raises(kata.Refused, match=f"corrupt/arrays.*{sha}"):
+        kata.Character(toy.library(tmp_path)).use(toy.library(tmp_path).get(corrupt.id, corrupt.version), id="u")
+
+    # Shared recipe referencing store arrays without an arrays bundle is refused.
+    stripped_content = {key: val for key, val in shared.content.items() if key != "arrays"}
+    stripped = lib.add("stripped", stripped_content, kind="recipe", **toy.ABOUT)
+    with pytest.raises(kata.Refused, match=f"stripped.*{sha}"):
+        kata.Character(toy.library(tmp_path)).use(toy.library(tmp_path).get(stripped.id, stripped.version), id="u")
+
+    # Failed share validation leaves no orphan arrays asset in the Library.
+    with pytest.raises(kata.Refused, match="does not hold together"):
+        c.share("orphan-check", c.recipe.remove("load"), **toy.ABOUT)
+    assert lib.versions("orphan-check") == []
+    assert lib.versions("orphan-check/arrays") == []
+
+    # Missing store array in a native character raises Refused naming step, parameter, and digest.
+    native_dir = tmp_path / "broken-native"
+    kata.save(c, native_dir)
+    shutil.rmtree(native_dir / "cache")
+    (native_dir / "arrays" / f"{sha}.npy").unlink()
+    reopened = kata.open(native_dir, lib)
+    with pytest.raises(kata.Refused, match=f"move.*delta.*{sha}"):
+        _ = reopened["part"]
+
+    # Tampering with the arrays asset on disk is refused by sha256 check.
+    arrays_file = tmp_path / "library" / "with-arr" / "arrays" / "1" / "content.npz"
+    core_value.save(arrays_file, {"": kata.Data(None, {sha: np.array([99.0, 99.0], dtype=np.float64)})})
+    with pytest.raises(kata.Refused, match=r"with-arr/arrays.*sha256"):
+        kata.Character(toy.library(tmp_path)).use(toy.library(tmp_path).get(shared.id, shared.version), id="u")
+
+    # Removing the arrays asset from the Library is refused naming the asset.
+    shutil.rmtree(tmp_path / "library" / "with-arr" / "arrays")
+    with pytest.raises(kata.Refused, match="with-arr/arrays"):
+        kata.Character(toy.library(tmp_path)).use(toy.library(tmp_path).get(shared.id, shared.version), id="u")
+
+
+def test_step_and_apply_refuse_non_algorithm(lib: kata.Library) -> None:
+    c = kata.Character(lib)
+    with pytest.raises(kata.Refused, match="expects an Algorithm"):
+        c.step("load", "part")  # type: ignore[arg-type]
+    with pytest.raises(kata.Refused, match="expects an Algorithm"):
+        c.apply("load", "part")  # type: ignore[arg-type]

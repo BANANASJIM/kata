@@ -8,14 +8,17 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from kata.core import asset, evaluate, events, standard, value
+from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
 from kata.core.error import Refused
 from kata.core.recipe import Recipe, Step, Use
 from kata.core.store import Entry, Store
+from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from numpy.typing import NDArray
 
     from kata.core.algorithm import Algorithm
 
@@ -80,16 +83,21 @@ class Character:
     upto: str | None = None
 
     @cached_property
+    def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]]]:
+        steps, arrays = evaluate.expand_with_arrays(self.recipe, self.library)
+        if self.upto is not None:
+            steps = steps[: next(index for index, step in enumerate(steps) if step.id == self.upto) + 1]
+        return steps, arrays
+
+    @cached_property
     def steps(self) -> tuple[Step, ...]:
         """The recipe with every use expanded."""
-        steps = evaluate.expand(self.recipe, self.library)
-        if self.upto is None:
-            return steps
-        return steps[: next(index for index, step in enumerate(steps) if step.id == self.upto) + 1]
+        return self._expanded[0]
 
     @cached_property
     def _evaluation(self) -> evaluate.Evaluation:
-        return evaluate.Evaluation(self.steps, self.library, self.store)
+        steps, arrays = self._expanded
+        return evaluate.Evaluation(steps, self.library, self.store, shared_arrays=arrays)
 
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
@@ -204,6 +212,9 @@ class Character:
         the written slot as it was before the step; an optional one keeps its default. Every other argument is a
         parameter.
         """
+        if not isinstance(found, algorithm.Algorithm):
+            message = f"step expects an Algorithm, got {type(found).__name__} ({found!r})"
+            raise Refused(message)
         writes = {"value": writes} if isinstance(writes, str) else dict(writes)
         return Step(
             self._id(id or found.id),
@@ -225,10 +236,11 @@ class Character:
         **arguments: Any,
     ) -> Character:
         """Append a step; see `step` for the arguments."""
+        made = self.step(found, writes, id=id, note=note, **arguments)
         return self.changed(
-            self.recipe.append(self.step(found, writes, id=id, note=note, **arguments)),
+            self.recipe.append(made),
             op="apply",
-            algorithm=found.id,
+            algorithm=made.algorithm,
             writes=writes,
         )
 
@@ -256,6 +268,21 @@ class Character:
         )
         return self.changed(self.recipe.append(item), op="use", id=item.id)
 
+    def _bundle_arrays(self, id: str, content: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
+        targets = [
+            *(entry.get("parameters", {}) for entry in content["entries"]),
+            *(entry.get("changes", ()) for entry in content["entries"]),
+            content["parameters"],
+        ]
+        digests = store_refs(targets)
+        if not digests:
+            return {}
+        fallback = self._expanded[1] if any(sha not in self.store.arrays for sha in digests) else {}
+        if missing := [sha for sha in digests if sha not in self.store.arrays and sha not in fallback]:
+            message = f"shared recipe {id!r} references store array(s) not in the store: {missing}"
+            raise Refused(message)
+        return {sha: self.store.arrays[sha] if sha in self.store.arrays else fallback[sha] for sha in digests}
+
     def share(
         self,
         id: str,
@@ -272,11 +299,21 @@ class Character:
         parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
         each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
         """
+        declared = self._parameter(parameters) if parameters else {}
         content = (self.recipe if recipe is None else recipe).to_json() | {
             "outer": outer or {},
-            "parameters": parameters or {},
+            "parameters": declared,
         }
         evaluate.inside(content, self.library)
+        bundled = self._bundle_arrays(id, content)
+        if bundled:
+            arrays_about = {key: item for key, item in about.items() if key != "uses"}
+            arrays_asset = self.library.add(f"{id}/arrays", value.Data(None, bundled), kind="data", **arrays_about)
+            content["arrays"] = arrays_asset.ref
+            existing_uses = tuple(about.get("uses", ()))
+            arrays_use = (arrays_asset.id, arrays_asset.version)
+            uses = existing_uses if arrays_use in existing_uses else (*existing_uses, arrays_use)
+            about = {**about, "uses": uses}
         return self.library.add(id, content, kind="recipe", **about)
 
     def revise(self, id: str, **parameters: Any) -> Character:
