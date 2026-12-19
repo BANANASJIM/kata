@@ -127,6 +127,14 @@ class Library:
         described["uses"] = tuple(tuple(use) for use in described["uses"])
         return Asset(**described, content=content)
 
+    def missing(self, parameter: Any) -> list[tuple[str, int]]:
+        """The id and version of each asset the parameter names that the Library does not hold."""
+        if isinstance(parameter, dict) and MARK in parameter:
+            named = (parameter[MARK], parameter["version"])
+            return [] if named[1] in self.versions(named[0]) else [named]
+        items = parameter.values() if isinstance(parameter, dict) else parameter if isinstance(parameter, list) else ()
+        return [named for item in items for named in self.missing(item)]
+
     def resolve(self, parameter: Any) -> Any:
         """The parameter with each asset reference replaced by that asset's content."""
         if isinstance(parameter, dict):

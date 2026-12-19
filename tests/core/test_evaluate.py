@@ -178,3 +178,18 @@ def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: ka
     assert back.pending == []
     assert toy.xs(back["M"]) == [1.7, 31.7]
     assert back.receipt.recomputed == ("after",)
+
+
+def test_a_missing_asset_uses_the_store_or_passes_its_step_over(character: kata.Character) -> None:
+    character.library.add("muscle", toy.points(5, 15), kind="geometry", **toy.ABOUT)
+    shutil.rmtree(character.library.root / "muscle" / "1")
+
+    cached = kata.Character(character.library, character.recipe, character.store)
+    assert toy.xs(cached["M"]) == [0.8, 10.8]
+    assert cached.pending == []
+
+    bare = kata.Character(character.library).changed(character.recipe)
+    assert bare.pending == ["muscle", "bind", "follow", "thin"]
+    assert "M" not in bare.values
+    assert any("muscle: pending" in w and "asset muscle version 1" in w for w in bare.receipt.warnings)
+    assert any("bind: pending" in w and "left empty" in w for w in bare.receipt.warnings)

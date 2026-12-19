@@ -68,7 +68,7 @@ class Character:
 
     @property
     def pending(self) -> list[str]:
-        return self._evaluation.pending()
+        return list(self._evaluation.pending())
 
     def at(self, step: str) -> Character:
         """The character as it was after a step: what running the recipe only that far gives."""
@@ -77,11 +77,11 @@ class Character:
     def changed(self, changed: Recipe) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
         made = replace(self, recipe=changed, upto=None)
-        after = made.values
-        ran = made._evaluation.executed  # noqa: SLF001
+        after, evaluation = made.values, made._evaluation  # noqa: SLF001
+        ran = evaluation.executed
         reports = {step: report for step, report in ran.items() if report is not None}
         report = receipts.compare(
-            self.values, after, recomputed=tuple(ran), pending=tuple(made.pending), reports=reports
+            self.values, after, recomputed=tuple(ran), pending=evaluation.pending(), reports=reports
         )
         return replace(made, receipt=report)
 

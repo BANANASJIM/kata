@@ -48,29 +48,28 @@ def compare(
     after: Mapping[str, value.Value],
     *,
     recomputed: tuple[str, ...] = (),
-    pending: tuple[str, ...] = (),
+    pending: Mapping[str, str] | None = None,
     reports: Mapping[str, Any] | None = None,
 ) -> Receipt:
+    """The receipt of a change; `pending` maps each step passed over to why."""
     changed = {}
     for slot in before.keys() & after.keys():
         if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
             changed[slot] = found
-    reports = reports or {}
+    reports, pending = reports or {}, pending or {}
     warnings = [
         f"{step}: {warning}"
         for step, report in reports.items()
         if isinstance(report, dict)
         for warning in report.get("warnings", ())
     ]
-    warnings += [
-        f"{step}: pending, its algorithm has no code here; the slot keeps its earlier value" for step in pending
-    ]
+    warnings += [f"{step}: pending, the slot keeps its earlier value: {why}" for step, why in pending.items()]
     return Receipt(
         tuple(sorted(after.keys() - before.keys())),
         tuple(sorted(before.keys() - after.keys())),
         dict(sorted(changed.items())),
         recomputed,
-        pending,
+        tuple(pending),
         reports,
         tuple(warnings),
     )

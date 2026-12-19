@@ -103,8 +103,10 @@ class Read(NamedTuple):
 
 @dataclass(frozen=True)
 class Mark:
+    """A step's fingerprint, what it reads, and why it is passed over (empty when it is not)."""
+
     fingerprint: str
-    pending: bool
+    pending: str
     reads: Mapping[str, Read]
 
 
@@ -178,7 +180,7 @@ class Evaluation:
     def _step(self, index: int, horizon: int) -> Generator[Any, Read | None, Mark]:
         step = self.steps[index]
         if step.freeze:
-            return Mark(step.freeze, pending=False, reads={})
+            return Mark(step.freeze, pending="", reads={})
         wanted = {name: (slot, index - 1, horizon) for name, slot in step.previous.items()}
         for name, (slot, at) in step.at.items():
             if at is not None and at not in self.index:
@@ -188,14 +190,14 @@ class Evaluation:
             wanted[name] = (slot, cut, cut)
         wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
         reads: dict[str, Read] = {}
-        blocked = False
+        empty = []
         for name, (slot, cut, seen) in wanted.items():
             if self._writer(slot, cut) is None:
                 message = f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
                 raise Refused(message)
             read = yield ("slot", slot, cut, seen)
             if read is None:
-                blocked = True
+                empty.append(slot)
             else:
                 reads[name] = read
         found = self.algorithms[index]
@@ -208,7 +210,21 @@ class Evaluation:
             {name: read[0] for name, read in reads.items()},
         ]
         fingerprint = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
-        return Mark(fingerprint, blocked or (found is None and self.store.entry(fingerprint) is None), reads)
+        return Mark(fingerprint, self._pending(index, fingerprint, empty), reads)
+
+    def _pending(self, index: int, fingerprint: str, empty: list[str]) -> str:
+        """Why a step cannot run and the store has no result for it, or "" when it can give a value."""
+        if empty:
+            return f"it reads {empty}, left empty by an earlier pending step"
+        if self.store.entry(fingerprint) is not None:
+            return ""
+        step, supply = self.steps[index], "or hand back this step's result with submit"
+        if self.algorithms[index] is None:
+            return f"its algorithm {step.algorithm} version {step.version} has no code here; publish it {supply}"
+        if missing := self.library.missing(step.parameters):
+            named = ", ".join(f"asset {id} version {version}" for id, version in missing)
+            return f"the Library lacks {named}; add a folder that holds it to the Library {supply}"
+        return ""
 
     def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
         step = self.steps[index]
@@ -218,7 +234,7 @@ class Evaluation:
             return entry
         found = self.algorithms[index]
         if step.freeze or found is None or mark.pending:
-            reason = "its frozen value is not in the store" if step.freeze else "its algorithm has no code here"
+            reason = "its frozen value is not in the store" if step.freeze else mark.pending
             message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
             raise Refused(message)
         arguments = self.store.resolve(self.library.resolve(step.parameters))
@@ -271,14 +287,15 @@ class Evaluation:
         ids = [self.steps[index].id for index, mark in self._reached() if self.store.entry(mark.fingerprint) is None]
         return list(dict.fromkeys(ids))
 
-    def pending(self) -> list[str]:
-        """The steps passed over because their algorithm's code is not here and the store has no result for them."""
+    def pending(self) -> dict[str, str]:
+        """The steps passed over, each with why: code or an asset is missing and the store has no result for it."""
         for slot in self.writers:
             self._final(slot)
-        found = [
-            self.steps[index].id for (kind, index, *_), mark in self._marks.items() if kind == "step" and mark.pending
-        ]
-        return list(dict.fromkeys(found))
+        return {
+            self.steps[index].id: mark.pending
+            for (kind, index, *_), mark in self._marks.items()
+            if kind == "step" and mark.pending
+        }
 
     def fingerprint(self, id: str) -> str:
         """The fingerprint of a step with live reads seeing the whole recipe."""
