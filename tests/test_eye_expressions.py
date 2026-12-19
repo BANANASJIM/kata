@@ -7,6 +7,7 @@ import pytest
 from examples import eyes
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.synthetic import eye_design, head_design
 
 FACE = "head.face"
@@ -184,7 +185,7 @@ def test_raised_closures_clear_the_iris_during_the_sweep(scale: float | None) ->
                 pose = {**gaze, "expressions": {**gaze.get("expressions", {}), key: weight}}
                 points = kata.evaluate(kata.pose(model, pose))
                 for part in ("eye.iris", "eye.cornea", "eye.sclera"):
-                    hits = kata.intersecting_faces(
+                    hits = native.intersecting_faces(
                         points[FACE], model.part(FACE).indices, points[part], model.part(part).indices, touch=0
                     )
                     assert not len(hits["crossing"]), (key, weight, yaw, pitch, part)
@@ -219,7 +220,7 @@ def test_white_stays_covered_where_lid_motion_fades_into_the_temple() -> None:
     for key in ("eye.smile", "eye.wink.L"):
         pose = {**gaze, "expressions": {**gaze["expressions"], key: 1}}
         points = kata.evaluate(kata.pose(model, pose))
-        hits = kata.intersecting_faces(
+        hits = native.intersecting_faces(
             points[FACE], model.part(FACE).indices, points["eye.sclera"], model.part("eye.sclera").indices, touch=0
         )
         assert not len(hits["crossing"])
@@ -242,7 +243,7 @@ def test_brows_clear_the_smiling_face_even_when_lowered() -> None:
     for key in ("eye.smile", "eye.wink.L", "eye.wink.R"):
         for brow, weight in (("down", 0), ("down", 0.5), ("down", 1), ("angry", 1)):
             points = posed(c, **{key: 1, f"brow.{brow}": weight})
-            hits = kata.intersecting_faces(
+            hits = native.intersecting_faces(
                 points[FACE], c.part(FACE).indices, points["brow"], c.part("brow").indices, touch=0
             )
             assert not len(hits["crossing"]), (key, brow, weight)
@@ -309,7 +310,7 @@ def test_brow_edges_stay_together_over_a_tall_half_smile() -> None:
     design = tall_design(head.value, 1.9)
     model = kata.eye_layers(head, design=design).value
     points = posed(model, **{"eye.smile": 0.5, "brow.angry": 1})
-    hits = kata.intersecting_faces(
+    hits = native.intersecting_faces(
         points[FACE], model.part(FACE).indices, points["brow"], model.part("brow").indices, touch=0
     )
     assert not len(hits["crossing"])

@@ -6,6 +6,7 @@ import pytest
 from examples import eyes
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.synthetic import eye_design, face, head_design
 
 FACE = "head.face"
@@ -318,7 +319,7 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
             optic = np.linalg.norm(points - pivots[:, None], axis=2)
             assert np.all(radius.max(axis=1) < optic.min(axis=1))
             assert np.all(optic.max(axis=1) < distance[:, 0].min(axis=1))
-            crossing = kata.intersecting_faces(
+            crossing = native.intersecting_faces(
                 pose[FACE], head.part(FACE).indices, pose[f"eye.{part}"], head.part(f"eye.{part}").indices, touch=0
             )
             assert not len(crossing["crossing"])
@@ -349,7 +350,7 @@ def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(con
     for yaw, pitch, blink in [(15, 12, 0.5), (15, 12, 0.8), (-15, 15, 0.3), (15, -15, 1)]:
         pose = kata.evaluate(kata.pose(built, kata.eye_gaze(built, yaw=yaw, pitch=pitch, blink=blink)))
         for name in ("eye.iris", "eye.cornea", "eye.sclera"):
-            hits = kata.intersecting_faces(
+            hits = native.intersecting_faces(
                 pose[FACE], built.part(FACE).indices, pose[name], built.part(name).indices, touch=0
             )
             assert not len(hits["crossing"])
@@ -375,7 +376,7 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radi
     for blink in (0, 0.5, 1):
         pose = kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=blink)))
         rim = pose["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
-        crossing = kata.intersecting_faces(
+        crossing = native.intersecting_faces(
             pose[FACE], built.part(FACE).indices, pose["eye.sclera"], built.part("eye.sclera").indices, touch=0
         )
         assert not len(crossing["crossing"])

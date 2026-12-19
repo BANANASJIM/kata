@@ -21,13 +21,6 @@ pub fn views(args: &Args<'_>, name: &str) -> Result<Option<Vec<View>>, Error> {
         .transpose()
 }
 
-pub fn u32_rows<const N: usize>(rows: &[[u32; N]]) -> Out {
-    Out::U32(crate::Array {
-        values: rows.as_flattened().to_vec(),
-        shape: vec![rows.len(), N],
-    })
-}
-
 pub fn u32_vector(values: Vec<u32>) -> Out {
     let shape = vec![values.len()];
     Out::U32(crate::Array { values, shape })

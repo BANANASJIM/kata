@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.helpers import crossed, resolved
 
 MAPPING = {
@@ -46,7 +47,7 @@ def test_a_morph_folds_a_part_through_itself_and_a_closed_seam_only_touches() ->
     character = kata.Character().with_part("face.lids", lids)
     for name, touch, crossing in [("frown", 1e-4, 1), ("close", 1e-4, 0), ("close", 0, 1)]:
         pose = {"name": name, "morphs": [{"part": "face.lids", "morph": name, "weight": 1}]}
-        hits = kata.intersecting_faces(
+        hits = native.intersecting_faces(
             kata.evaluate(kata.pose(character, pose))["face.lids"], lids.indices, touch=touch
         )
         assert (len(hits["crossing"]), len(hits["touching"])) == (crossing, 1 - crossing), (name, touch)
@@ -64,28 +65,15 @@ def test_kernel_and_intersection_are_callable_directly(sample_glb: Path) -> None
     assert worlds.shape == (3, 4, 4)
     assert np.allclose(worlds[2] @ [0, 0, 0, 1], [0, 1.2, 0.4, 1], atol=1e-6)
     body, tail = character.part("body"), character.part("hair.tail")
-    hits = kata.intersecting_faces(body.positions, body.indices, tail.positions, tail.indices)
+    hits = native.intersecting_faces(body.positions, body.indices, tail.positions, tail.indices)
     assert hits["crossing"].dtype == np.uint32
     assert hits["crossing"].shape[1] == 2
     assert len(hits["crossing"]) > 0
     assert hits["touching"].shape == (0, 2)
     with pytest.raises(ValueError, match="a_faces reference vertex 9"):
-        kata.intersecting_faces(body.positions, [[0, 1, 9]], tail.positions, tail.indices)
+        native.intersecting_faces(body.positions, [[0, 1, 9]], tail.positions, tail.indices)
     with pytest.raises(ValueError, match="joints"):
         kata.pose(character, {"name": "x", "joints": {"tail": {"axis": [1, 0, 0], "degrees": 3}}})
-
-
-def test_intersecting_faces_checks_one_mesh_and_tells_touching_from_crossing() -> None:
-    flat = [[-1, 0, -1], [1, 0, -1], [0, 0, 1]]
-    faces = [[0, 1, 2], [3, 4, 5]]
-    shallow = np.array([*flat, [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0, 0.001, 0.3]])
-    assert kata.intersecting_faces(shallow, faces)["crossing"].tolist() == [[0, 1]]
-    hits = kata.intersecting_faces(shallow, faces, touch=0.002)
-    assert (hits["crossing"].tolist(), hits["touching"].tolist()) == ([], [[0, 1]])
-    fin = np.array([[0, 0, 0], [2, 0, -1], [2, 0, 1], [0, 0, 0], [1, -1, 0], [1, 1, 0]])
-    assert kata.intersecting_faces(fin, faces, touch=0.01)["crossing"].tolist() == [[0, 1]]
-    with pytest.raises(ValueError, match="together"):
-        kata.intersecting_faces(fin, faces, fin)
 
 
 def test_pose_takes_the_pose_set_shape_through_a_mapping(sample_glb: Path) -> None:

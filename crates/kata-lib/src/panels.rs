@@ -1,4 +1,5 @@
 //! Open sheets with independent UV charts and coincident sewn boundaries.
+mod sheets;
 pub mod station;
 use crate::mesh::{position_remap, vertex_normals};
 use crate::polyline::arc_lengths;
@@ -8,6 +9,7 @@ use crate::topology::{average_by_leader, edge_key};
 use glam::{Vec2, Vec3};
 use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
+pub use sheets::{BuiltSheets, Sheet, build_sheets};
 use std::collections::BTreeMap;
 
 type Point = [f32; 3];

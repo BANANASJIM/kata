@@ -48,7 +48,7 @@ def offset(geometry: Geometry, *, ids: Any, delta: Any, frame: str = "surface") 
     rows, found = _rows(geometry, ids)
     delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)[found]
     if frame == "surface":
-        normal = native.normals(geometry.point["position"], packing.triangles(geometry))[rows].astype(np.float64)
+        normal = native.vertex_normals(geometry.point["position"], packing.triangles(geometry))[rows].astype(np.float64)
         axis = np.eye(3)[np.abs(normal).argmin(axis=1)]
         u = np.cross(axis, normal)
         u /= np.linalg.norm(u, axis=1, keepdims=True)

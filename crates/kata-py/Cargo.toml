@@ -18,6 +18,7 @@ doctest = false
 [dependencies]
 kata-anatomy.workspace = true
 kata-connections.workspace = true
+kata-geodesic.workspace = true
 kata-lib.workspace = true
 kata-model.workspace = true
 kata-ops.workspace = true

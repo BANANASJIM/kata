@@ -1,6 +1,7 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
 mod import;
+mod mesh;
 mod render;
 use std::collections::BTreeMap;
 
@@ -84,46 +85,41 @@ fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes:
     to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
 }
 
-#[pyfunction]
-fn kernel_normals<'py>(py: Python<'py>, mesh: &Part) -> PyResult<Bound<'py, PyAny>> {
-    let mesh = &mesh.0;
-    let Some(ids) = &mesh.point_ids else {
-        return vectors(py, &kata_model::area_normals(&mesh.positions, &mesh.indices));
-    };
-    let mut points = std::collections::HashMap::new();
-    let slots: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            let next = points.len();
-            *points.entry(id).or_insert(next)
-        })
-        .collect();
-    let sums = kata_model::area_sums(
-        &mesh.indices,
-        points.len(),
-        |i| mesh.positions[i as usize].into(),
-        |i| slots[i as usize],
-    );
-    let normals: Vec<_> = slots
-        .into_iter()
-        .map(|i| sums[i].normalize_or_zero().to_array())
-        .collect();
-    vectors(py, &normals)
-}
-
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
-    module.setattr(
-        "kernel_connect_bind",
-        wrap_pyfunction!(connect::kernel_connect_bind, module)?,
-    )?;
-    module.setattr(
-        "kernel_connect_follow",
-        wrap_pyfunction!(connect::kernel_connect_follow, module)?,
-    )?;
-    module.setattr("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?)?;
-    module.setattr("kernel_normals", wrap_pyfunction!(kernel_normals, module)?)?;
-    module.setattr("kernel_render", wrap_pyfunction!(render::kernel_render, module)?)?;
-    module.setattr("kernel_import", wrap_pyfunction!(import::kernel_import, module)?)?;
+    for (name, function) in [
+        (
+            "kernel_connect_bind",
+            wrap_pyfunction!(connect::kernel_connect_bind, module)?,
+        ),
+        (
+            "kernel_connect_follow",
+            wrap_pyfunction!(connect::kernel_connect_follow, module)?,
+        ),
+        ("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?),
+        ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
+        ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),
+        (
+            "kernel_vertex_normals",
+            wrap_pyfunction!(mesh::kernel_vertex_normals, module)?,
+        ),
+        (
+            "kernel_position_remap",
+            wrap_pyfunction!(mesh::kernel_position_remap, module)?,
+        ),
+        ("kernel_flip_caps", wrap_pyfunction!(mesh::kernel_flip_caps, module)?),
+        (
+            "kernel_boundary_loops",
+            wrap_pyfunction!(mesh::kernel_boundary_loops, module)?,
+        ),
+        (
+            "kernel_intersecting_faces",
+            wrap_pyfunction!(mesh::kernel_intersecting_faces, module)?,
+        ),
+        ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
+        ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
+    ] {
+        module.setattr(name, function)?;
+    }
     Ok(())
 }

@@ -26,7 +26,6 @@ __all__ = [
     "bake_rest_pose",
     "body_cover",
     "body_proportion",
-    "boundary_loops",
     "cage_topology",
     "camera",
     "clearance",
@@ -56,7 +55,6 @@ __all__ = [
     "face_measure",
     "face_threshold",
     "feature_recipe",
-    "flip_caps",
     "frame",
     "freeform",
     "garment_drape",
@@ -68,7 +66,6 @@ __all__ = [
     "hair_layout",
     "hair_review",
     "head_surface",
-    "intersecting_faces",
     "joint_frames",
     "joint_pose",
     "joint_trace",
@@ -86,7 +83,6 @@ __all__ = [
     "pose",
     "preview",
     "prune_joints",
-    "ray_hits",
     "recipe",
     "rename_joints",
     "render",
@@ -107,7 +103,6 @@ __all__ = [
     "sculpt_layers",
     "set_follow",
     "sheet",
-    "sheets",
     "skin_compress",
     "skin_correctives",
     "skin_fit",
@@ -135,9 +130,7 @@ __all__ = [
     "surface_shell",
     "surface_sweep",
     "transfer_weights",
-    "vertex_normals",
     "video",
-    "weld",
     "world_matrices",
 ]
 
@@ -436,7 +429,28 @@ def kernel_connect_bind(driven: Part, supports: Mapping[str, Part], spec: Mappin
 def kernel_connect_follow(
     driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any]
 ) -> tuple[Part, dict[str, Any]]: ...
-def kernel_normals(mesh: Part) -> NDArray[np.float32]: ...
+def kernel_vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
+def kernel_position_remap(positions: ArrayLike) -> NDArray[np.uint32]: ...
+def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
+def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
+def kernel_intersecting_faces(
+    a_positions: ArrayLike,
+    a_faces: ArrayLike,
+    b_positions: ArrayLike | None = None,
+    b_faces: ArrayLike | None = None,
+    *,
+    touch: float | None = None,
+) -> dict[str, NDArray[np.uint32]]: ...
+def kernel_ray_hits(
+    positions: ArrayLike,
+    faces: ArrayLike,
+    origins: ArrayLike,
+    directions: ArrayLike,
+    *,
+    subset: ArrayLike | None = None,
+    all_hits: bool = False,
+) -> dict[str, NDArray[Any]]: ...
+def kernel_sheets(grids: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_import(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> dict[str, Any]: ...
 def kernel_render(
@@ -633,28 +647,6 @@ def revise(
     dry_run: bool | str | Mapping[str, Any] = False,
 ) -> Edit: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
-def sheets(grids: Mapping[str, Any]) -> Part: ...
-def vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
-def weld(part: Part) -> tuple[Part, NDArray[np.uint32], dict[str, Any]]: ...
-def flip_caps(part: Part) -> tuple[Part, dict[str, Any]]: ...
-def boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
-def intersecting_faces(
-    a_positions: ArrayLike,
-    a_faces: ArrayLike,
-    b_positions: ArrayLike | None = None,
-    b_faces: ArrayLike | None = None,
-    *,
-    touch: float | None = None,
-) -> dict[str, NDArray[np.uint32]]: ...
-def ray_hits(
-    character: Character | ArrayLike,
-    path: str | ArrayLike,
-    origins: ArrayLike,
-    directions: ArrayLike,
-    region: str | None = None,
-    *,
-    all_hits: bool = False,
-) -> dict[str, NDArray[Any]]: ...
 def joint_frames(
     character: Character,
     joints: Mapping[str, Mapping[str, Any]] | None = None,

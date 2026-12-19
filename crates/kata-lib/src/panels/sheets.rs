@@ -1,34 +1,18 @@
-//! Connect corresponding samples without choosing how the surface is sampled.
+//! Build triangulated grids with station-based stable IDs, morph deltas and chart metadata.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use glam::Vec3;
-use kata_lib::panels::{Chart, append_rows, face_range, sheet_normals, station};
-use kata_lib::strip::Strip;
-use kata_model::{Mesh, Morph, OpSpec, SemanticPath, Ty};
+use kata_model::{SemanticPath, element_id};
 use serde::Deserialize;
 
-use crate::spec::{op, param};
-use crate::{Args, Error, Out, input};
-
-pub const SPEC: OpSpec = op(
-    crate::recipe::SHEETS,
-    "Connect named sample grids into one Part. Down cross across faces out. Points are row-major in sorted name order. \
-     Each name gives a face region and a chart {start, rows, columns} in the recipe. Stable IDs follow normalized row and column fractions, independent of UVs. \
-     Exact copies within a sheet share a point only when coincident in every state. Use freeform to install the result.",
-    &[param("grids", "{name: {rows: [R,C,3], states: {expression: absolute [R,C,3]}, uvs: [R,C,2], closed, flip, mirror}}. \
-       Only rows is required. Missing states hold rest. UV defaults to column and row fractions, V down. closed repeats \
-       the first column at the end for a seam (supply C+1 UVs per row). flip reverses winding. mirror reflects X in \
-       every state and corrects winding.").of(Ty::Object("Grids")).unit("m")],
-    &[],
-).returns(Ty::Value("Part")).errors(&["invalid_input"])
-.examples(&["part = kata.sheets({'fold': {'rows': rest, 'states': {'lift': raised}}})"]);
+use super::{Chart, Layout, append_rows, face_range, sheet_normals};
+use crate::strip::Strip;
 
 type Point = [f32; 3];
 type Rows = Vec<Vec<Point>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sheet {
+pub struct Sheet {
     rows: Rows,
     #[serde(default)]
     states: BTreeMap<String, Rows>,
@@ -97,29 +81,41 @@ impl Sheet {
     }
 }
 
-fn delta(target: &[Point], rest: &[Point]) -> kata_model::Column<Point> {
+fn delta(target: &[Point], rest: &[Point]) -> Vec<Point> {
     target
         .iter()
         .zip(rest)
-        .map(|(&a, &b)| (Vec3::from(a) - Vec3::from(b)).to_array())
+        .map(|(a, b)| [a[0] - b[0], a[1] - b[1], a[2] - b[2]])
         .collect()
 }
 
-fn build(grids: BTreeMap<SemanticPath, Sheet>) -> Result<Mesh, String> {
+pub struct BuiltSheets {
+    pub positions: Vec<Point>,
+    pub indices: Vec<[u32; 3]>,
+    pub point_ids: Vec<u64>,
+    pub face_ids: Vec<u64>,
+    pub uvs: Vec<[f32; 2]>,
+    pub normals: Vec<Point>,
+    pub regions: BTreeMap<String, Vec<u32>>,
+    pub morphs: Vec<(String, Vec<Point>, Vec<Point>)>,
+    pub charts: Layout,
+}
+
+pub fn build_sheets(grids: BTreeMap<SemanticPath, Sheet>) -> Result<BuiltSheets, String> {
     if grids.is_empty() {
         return Err("give at least one named grid".into());
     }
     let names: BTreeSet<_> = grids.values().flat_map(|s| s.states.keys().cloned()).collect();
     let mut states: BTreeMap<_, Vec<Point>> = names.into_iter().map(|k| (k, Vec::new())).collect();
     let mut strip = Strip::default();
-    let mut ids = Vec::new();
+    let mut point_ids = Vec::new();
     let mut regions = BTreeMap::new();
-    let mut charts = kata_lib::panels::Layout::new();
+    let mut charts = Layout::new();
     for (name, mut sheet) in grids {
         sheet.prepare().map_err(|e| format!("{name}: {e}"))?;
         let first = strip.indices.len();
         let chart = append_rows(&mut strip, &sheet.rows)?;
-        ids.extend(sheet.ids(name.clone(), &chart)?);
+        point_ids.extend(sheet.ids(name.clone(), &chart)?);
         if let Some(uvs) = sheet.uvs {
             strip.uvs.truncate(chart.start);
             strip.uvs.extend(uvs.into_iter().flatten());
@@ -129,7 +125,7 @@ fn build(grids: BTreeMap<SemanticPath, Sheet>) -> Result<Mesh, String> {
         }
         let faces = strip.indices.split_off(first);
         for mut face in faces {
-            let [a, b, c] = face.map(|i| ids[i as usize]);
+            let [a, b, c] = face.map(|i| point_ids[i as usize]);
             if a != b && b != c && c != a {
                 if sheet.mirror != sheet.flip {
                     face.swap(1, 2);
@@ -140,7 +136,7 @@ fn build(grids: BTreeMap<SemanticPath, Sheet>) -> Result<Mesh, String> {
         if first == strip.indices.len() {
             return Err(format!("{name}: all faces collapsed"));
         }
-        regions.insert(name.to_string(), face_range(first, strip.indices.len())?);
+        regions.insert(name.to_string(), face_range(first, strip.indices.len())?.to_vec());
         charts.insert(name, chart);
     }
     // Separate grids can meet in one pose with opposite normals.
@@ -161,33 +157,26 @@ fn build(grids: BTreeMap<SemanticPath, Sheet>) -> Result<Mesh, String> {
     for (name, target) in states {
         let mut moved = normals_at(&target);
         for (normal, rest) in moved.iter_mut().zip(&normals) {
-            if Vec3::from(*normal) == Vec3::ZERO {
+            if *normal == [0.0, 0.0, 0.0] {
                 *normal = *rest;
             }
         }
-        morphs.push((
-            name,
-            Morph {
-                positions: delta(&target, &strip.positions),
-                normals: Some(delta(&moved, &normals)),
-            },
-        ));
+        morphs.push((name, delta(&target, &strip.positions), delta(&moved, &normals)));
     }
-    let mut mesh = Mesh {
-        positions: strip.positions.into(),
-        indices: strip.indices.into(),
-        uvs: Some(strip.uvs.into()),
-        normals: Some(normals.into()),
+    let face_ids: Vec<u64> = strip
+        .indices
+        .iter()
+        .map(|f| element_id(&f.map(|i| point_ids[i as usize])))
+        .collect();
+    Ok(BuiltSheets {
+        positions: strip.positions,
+        indices: strip.indices,
+        point_ids,
+        face_ids,
+        uvs: strip.uvs,
+        normals,
         regions,
         morphs,
-        ..Mesh::default()
-    };
-    station::identify(&mut mesh, ids);
-    crate::recipe::stamp(&mut mesh, SPEC.name, serde_json::json!({"charts":charts}));
-    mesh.validate()?;
-    Ok(mesh)
-}
-
-pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
-    Ok(Out::Part(Box::new(build(args.json("grids")?).map_err(input)?)))
+        charts,
+    })
 }

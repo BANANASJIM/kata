@@ -5,6 +5,7 @@ import pytest
 from numpy.typing import NDArray
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.synthetic import head_design
 
 FACE = "head.face"
@@ -22,7 +23,7 @@ def test_head_limit_stations_and_radial_basis() -> None:
     cage = edit.part(FACE)
     assert np.all(cage.polygon_sizes == 4)
     assert sum(map(len, cage.regions.values())) == len(cage.indices)
-    assert kata.intersecting_faces(cage.positions, cage.indices, touch=0)["crossing"].size == 0
+    assert native.intersecting_faces(cage.positions, cage.indices, touch=0)["crossing"].size == 0
     skin, _ = kata.subd_evaluate(cage, 1)
     for name, (face, weights) in cage.landmarks.items():
         p = weights @ skin.positions[cage.indices[face]]
@@ -143,9 +144,9 @@ def test_start_mouth_clears_the_skin_and_shows_teeth_from_below(scale: float, am
     surface = face.part(FACE).indices
     triangles = np.vstack([surface, face.part(lining).indices + len(posed[FACE])])
     points = np.vstack([posed[FACE], posed[lining]])
-    assert kata.intersecting_faces(points, triangles, touch=0)["crossing"].size == 0
+    assert native.intersecting_faces(points, triangles, touch=0)["crossing"].size == 0
     # The fixed tooth roots must stay inside the moving upper wall.
-    roots = kata.intersecting_faces(
+    roots = native.intersecting_faces(
         posed[lining], face.part(lining).indices, posed["mouth.teeth"], face.part("mouth.teeth").indices, touch=0
     )
     assert roots["crossing"].size == 0
@@ -202,7 +203,7 @@ def test_welded_ears_preserve_openings_and_ids(tmp_path: Path, *, crown: bool) -
     assert boundary == set(head.receipt["neck"]).union(*(openings[k][-1] for k in ("eye.L", "eye.R", "mouth")))
     skin, _ = kata.subd_evaluate(cage, 1)
     for mesh in [cage, skin]:
-        assert kata.intersecting_faces(mesh.positions, mesh.indices, touch=0)["crossing"].size == 0
+        assert native.intersecting_faces(mesh.positions, mesh.indices, touch=0)["crossing"].size == 0
     for key in ("helix", "antihelix", "concha", "tragus", "lobe"):
         marks = head.receipt["landmarks_mm"]
         np.testing.assert_allclose(np.array(marks[f"ear.L.{key}"]) * [-1, 1, 1], marks[f"ear.R.{key}"], atol=1e-4)

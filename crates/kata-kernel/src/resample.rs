@@ -4,8 +4,7 @@ use landmarks::{landmark, polygon_children};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kata_model::standard::standard;
-use kata_model::{Attribute, Carry, Column, Field, Level, Mesh, Morph, Spec, Values, element_id};
-use serde::Serialize;
+use kata_model::{Attribute, Carry, Column, Level, Mesh, Morph, Spec, Values, element_id};
 
 use kata_model::{SkinColumns, SkinRows};
 
@@ -611,61 +610,4 @@ fn children(faces: usize, parents: &[Option<u32>]) -> Vec<Vec<u32>> {
         }
     }
     children
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct Welded {
-    pub vertices: [usize; 2],
-    pub differing: BTreeMap<String, usize>,
-    pub degenerate_faces: usize,
-}
-
-/// Merges each row into `first[row]`, the first row at its position, and counts the rows whose other columns differ
-/// from the row they merge into.
-#[must_use]
-pub fn weld(mesh: &Mesh, first: &[u32]) -> (Mesh, Column<u32>, Welded) {
-    let kept: Vec<u32> = (0..)
-        .zip(first)
-        .filter(|&(row, &into)| row == into)
-        .map(|(row, _)| row)
-        .collect();
-    let mut slot = vec![0; first.len()];
-    for (new, &old) in (0_u32..).zip(&kept) {
-        slot[old as usize] = new;
-    }
-    let remap: Column<u32> = first.iter().map(|&into| slot[into as usize]).collect();
-    let indices: Column<[u32; 3]> = mesh
-        .indices
-        .iter()
-        .map(|face| face.map(|row| remap[row as usize]))
-        .collect();
-    let report = Welded {
-        vertices: [mesh.positions.len(), kept.len()],
-        degenerate_faces: indices.iter().filter(|[a, b, c]| a == b || b == c || a == c).count(),
-        differing: mesh
-            .fields()
-            .iter()
-            .filter_map(|(name, field)| {
-                let count = (0..first.len())
-                    .filter(|&row| same(field, row, first[row] as usize) == Some(false))
-                    .count();
-                (count > 0).then(|| (name.clone(), count))
-            })
-            .collect(),
-    };
-    let welded = resample(mesh, &Stencil::select(mesh, &kept, indices)).expect("a valid part welds");
-    (welded.mesh, remap, report)
-}
-
-fn same(field: &Field, a: usize, b: usize) -> Option<bool> {
-    let floats = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| x.to_bits() == y.to_bits());
-    Some(match field {
-        Field::Points(rows) => floats(&rows[a], &rows[b]),
-        Field::Uvs(rows) => floats(&rows[a], &rows[b]),
-        Field::Weights(rows) => floats(&rows[a], &rows[b]),
-        Field::Joints(rows) => rows[a] == rows[b],
-        Field::PointIds(rows) => rows[a] == rows[b],
-        Field::Attribute(attribute) if attribute.is_per_vertex() => attribute.values.same_rows(attribute.width, a, b),
-        _ => return None,
-    })
 }

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from tests.helpers import sheets_part
 
 BASE = "head.face"
 PART = "accessory.head"
@@ -19,7 +20,7 @@ SOURCE = {"name": "tile", "reads": [BASE], "params": {"n": 2}}
 def tile(n: int = 2, z: float = 0.0) -> kata.Part:
     x, y = np.meshgrid(np.linspace(0, 0.1, n + 1), [0.05, 0.0])
     p = np.stack([x, y, z + x * 0], axis=-1)
-    return kata.sheets({"a": {"rows": p, "states": {"happy": p + np.array([0, 0, 0.03])}}})
+    return sheets_part({"a": {"rows": p, "states": {"happy": p + np.array([0, 0, 0.03])}}})
 
 
 def raw(n: int) -> kata.Part:
@@ -229,7 +230,7 @@ def test_supplied_skin_is_not_silently_rebound_on_copy() -> None:
 def ring(n: int) -> kata.Part:
     """A closed cone: its first row is one point, its last column repeats the first."""
     angle, v = np.meshgrid(np.arange(n) * 2 * np.pi / n, np.linspace(0, 1, n // 2 + 1))
-    return kata.sheets({"cone": {"rows": np.stack([v * np.sin(angle), -v, v * np.cos(angle)], -1), "closed": True}})
+    return sheets_part({"cone": {"rows": np.stack([v * np.sin(angle), -v, v * np.cos(angle)], -1), "closed": True}})
 
 
 @pytest.mark.parametrize("sample", [tile, ring])
@@ -271,7 +272,7 @@ def without_first_row(part: kata.Part) -> kata.Part:
 @pytest.mark.parametrize("change", [lambda part: part, reverse, without_first_row])
 def test_a_pick_names_the_sheet_row_and_column(change: Callable[[kata.Part], kata.Part]) -> None:
     x, y = np.meshgrid(np.linspace(0, 0.1, 5), np.linspace(0.1, 0, 3))
-    part = change(kata.sheets({"a": {"rows": np.stack([x, y, x * 0], axis=-1)}}))
+    part = change(sheets_part({"a": {"rows": np.stack([x, y, x * 0], axis=-1)}}))
     base = kata.freeform(kata.Character(), PART, part)
     frame = kata.render(base, kata.frame(base), size=(64, 64))
     hits = kata.explain(frame, [(20, 32), (40, 30)], behind=0)["hits"]

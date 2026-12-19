@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from tests.helpers import sheets_part
 
 PATH = "cloth.a"
 
@@ -16,7 +17,7 @@ def rig() -> kata.Character:
 
 
 def panel() -> kata.Part:
-    return kata.sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
+    return sheets_part({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
 
 
 def weighted(part: kata.Part) -> kata.Part:

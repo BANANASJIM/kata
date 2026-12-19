@@ -72,22 +72,6 @@ def test_prune_and_retarget_keep_the_bind_pose() -> None:
         character.with_skeleton(skeleton(character).replace(names=[], parents=np.zeros(0, dtype=np.int32)))
 
 
-def test_geometry_helpers_take_and_return_arrays() -> None:
-    part = kata.Part(
-        positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 1, 0], [1, 0, 0]],
-        indices=[[0, 1, 2], [4, 5, 3]],
-        uvs=[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 1.0], [1.0, 0.5]],
-    )
-    welded, remap, report = kata.weld(part)
-    assert remap.tolist() == [0, 1, 2, 3, 2, 1]
-    assert welded.indices.tolist() == [[0, 1, 2], [2, 1, 3]]
-    assert report == {"vertices": [6, 4], "differing": {"uvs": 2}, "degenerate_faces": 0}
-    assert np.array_equal(kata.vertex_normals(part.positions, part.indices), [[0, 0, 1]] * 6)
-    assert [loop.tolist() for loop in kata.boundary_loops(part.positions, part.indices)] == [[0, 1, 3, 2]]
-    with pytest.raises(ValueError, match="faces reference vertex 9"):
-        kata.vertex_normals(part.positions, [[0, 1, 9]])
-
-
 def test_export_sums_a_joint_named_in_two_slots(tmp_path: Path) -> None:
     character = humanoid()
     face = character.part("head.face")
