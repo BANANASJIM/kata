@@ -14,6 +14,8 @@ from kata.algorithms import (
     simulate,
     skin,
     source,
+    surface,
+    topology,
 )
 
 __all__ = [
@@ -30,4 +32,6 @@ __all__ = [
     "simulate",
     "skin",
     "source",
+    "surface",
+    "topology",
 ]
