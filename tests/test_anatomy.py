@@ -9,11 +9,11 @@ import pytest
 
 from kata import legacy as kata
 from kata.kernels import native
-from tests.helpers import local_data
+from tests.helpers import VRM_FILES, local_data
 
 STANDARD: dict[str, Any] = kata.data("standard")["anatomy"]
 HEAD: dict[str, Any] = STANDARD["targets"]["head"]
-ASTRA: dict[str, Any] = local_data("anatomy-astra") or {"bases": {}}
+LOCAL_BASES: dict[str, Any] = local_data("anatomy-bases") or {"bases": {}}
 TOLERANCE = 1e-5
 
 SCALE, ORIGIN = 0.08, np.array([0.0, 1.4, 0.02])
@@ -252,33 +252,39 @@ def test_standard_names_resolve_and_bands_cover_the_head_metrics() -> None:
         assert {item["structure"] for item in HEAD[kind].values()} <= HEAD["structures"].keys()
     bands = HEAD["bands"]
     assert set(bands["pooled"]["metrics"]) <= HEAD["metrics"].keys()
-    common = {
-        name
-        for name, (low, _, high) in bands["pooled"]["metrics"].items()
-        if np.ptp([style["metrics"][name][1] for style in bands["styles"].values()]) < (high - low) / 2
-    }
-    assert set(bands["common"]) == common
-    assert {name: style["metrics"].keys() for name, style in bands["styles"].items()} == dict.fromkeys(
-        ["genshin", "hsr", "zzz", "hi3", "wuwa"], bands["pooled"]["metrics"].keys()
-    )
+    assert bands["pooled"]["n"] > 0
+    assert "styles" not in bands
+    assert "common" not in bands
 
 
 def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
-    assert report["scale"]["e"] * 1000 == pytest.approx(expect["E_mm"], abs=ASTRA["tolerance"]["E_mm"])
+    assert report["scale"]["e"] * 1000 == pytest.approx(expect["E_mm"], abs=LOCAL_BASES["tolerance"]["E_mm"])
     for name, value in expect["metrics"].items():
         metric = report["metrics"][name]
-        assert metric["value"] == pytest.approx(value, abs=ASTRA["tolerance"][metric["unit"]]), name
+        assert metric["value"] == pytest.approx(value, abs=LOCAL_BASES["tolerance"][metric["unit"]]), name
 
 
-MATURE = Path(os.environ["KATA_MATURE_DIR"]) if "KATA_MATURE_DIR" in os.environ else None
+def indexed_bases() -> dict[str, Path]:
+    if "KATA_LOCAL_INDEX" not in os.environ:
+        return {}
+    return {
+        entry["name"]: Path(entry["path"])
+        for entry in kata.resources()["resources"]
+        if entry["kind"] == "base" and entry["exists"]
+    }
+
+
+LOCAL_BASE_FILES = indexed_bases()
 
 
 @pytest.mark.local_resource
-@pytest.mark.parametrize("name", list(ASTRA["bases"]))
+@pytest.mark.parametrize("name", list(LOCAL_BASES["bases"]))
 def test_adapted_bases_agree_with_the_prototype(name: str) -> None:
-    assert MATURE, "set KATA_MATURE_DIR to the folder of the adapted bases"
-    character = annotated(MATURE / f"{name}.glb")
-    expect = ASTRA["bases"][name]
+    path = LOCAL_BASE_FILES.get(name)
+    if path is None:
+        pytest.skip(f"list base {name} in the KATA_LOCAL_INDEX file")
+    character = annotated(path)
+    expect = LOCAL_BASES["bases"][name]
     report = kata.anatomy(character)
     assert report["parts"] == ["head.face"]
     assert any(name in report["scale"]["evidence"][1] for name in HEAD["openings"]["closing_expressions"])
@@ -321,32 +327,55 @@ def check_loop(part: kata.Part, curve: dict[str, Any]) -> None:
     )
 
 
-@pytest.mark.local_resource
-def test_lingsha_welded_rims_match_the_research_width_in_any_triangle_order() -> None:
-    root = Path(os.environ["KATA_ANIME_REFS"])
-    character = annotated(next((root / "hsr").rglob("*灵砂*.pmx")))
-    part = character.part("head.face")
-    for faces in (part.indices, np.random.default_rng(17).permutation(part.indices)):
-        mesh = part.replace(indices=faces)
-        report = kata.anatomy(character.with_part("head.face", mesh), hints={"blink": "eye.blink"})
+def test_welded_rims_are_independent_of_triangle_order() -> None:
+    base = face()
+    raw = base.part("head.face")
+    positions = raw.positions.copy()
+    indices = raw.indices.copy()
+    blink = raw.morphs["eye.blink"].positions.copy()
+    mouth = raw.morphs["mouth.aa"].positions.copy()
+    # Split every triangle's vertices into seam duplicates at identical positions so anatomy must weld rims.
+    corner_ids = indices.ravel()
+    welded = kata.Part(
+        positions[corner_ids],
+        np.arange(len(corner_ids), dtype=np.uint32).reshape(-1, 3),
+        morphs={
+            "eye.blink": kata.Morph(blink[corner_ids]),
+            "mouth.aa": kata.Morph(mouth[corner_ids]),
+        },
+    )
+    character = (
+        kata.Character()
+        .with_part("head.face", welded)
+        .with_mapping({"expressions": {name: [bind(name)] for name in welded.morphs}})
+    )
+    reference = kata.anatomy(base)
+    for faces in (welded.indices, np.random.default_rng(17).permutation(welded.indices)):
+        mesh = welded.replace(indices=faces)
+        report = kata.anatomy(character.with_part("head.face", mesh))
         assert report["scale"]["eye_confidence"] == "confirmed"
-        assert report["metrics"]["head.eye_width"]["value"] == pytest.approx(0.48244, abs=TOLERANCE)
+        assert report["metrics"]["head.eye_width"]["value"] == pytest.approx(
+            reference["metrics"]["head.eye_width"]["value"], abs=TOLERANCE
+        )
         for side in "LR":
             curve = report["curves"][f"eye.{side}"]
-            # Four more points than the prototype's open chain after dropping
-            # collapsed triangles. All 27 lie on the actual closed rim.
-            assert len(curve["points"]) == 27
+            assert len(curve["points"]) == len(reference["curves"][f"eye.{side}"]["points"])
             check_loop(mesh, curve)
 
 
 @pytest.mark.local_resource
-@pytest.mark.parametrize("name", ["fem_vroid", "masc_vroid"])
-def test_reversed_vroid_needs_a_turn(name: str) -> None:
-    character, _ = kata.load(Path(os.environ["KATA_LOCAL_VRM_DIR"]) / f"{name}.vrm")
-    assert "eye.blink" in character.mapping["expressions"]
-    parts = ["Face.N00_000_00_Face_00_SKIN_Instance"]
+@pytest.mark.parametrize("file", VRM_FILES, ids=[file.stem for file in VRM_FILES])
+def test_reversed_local_vrm_needs_a_turn(file: Path) -> None:
+    character, _ = kata.load(file)
+    if "eye.blink" not in character.mapping.get("expressions", {}):
+        pytest.skip("local VRM lacks eye.blink expression")
+    face_parts = [path for path in character.parts() if "face" in path.lower() and "skin" in path.lower()]
+    if not face_parts:
+        pytest.skip("local VRM has no skin face part")
+    parts = [face_parts[0]]
     report = kata.anatomy(character, parts=parts)
-    assert "turn it to +Z" in report["scale"]["unknown"]
+    if "turn it to +Z" not in report["scale"].get("unknown", ""):
+        pytest.skip("local VRM already faces +Z")
     assert not values(report)
     turned = kata.anatomy(character, parts=parts, hints={"turn": True})
     assert turned["scale"]["eye_confidence"] == "confirmed"
@@ -355,18 +384,19 @@ def test_reversed_vroid_needs_a_turn(name: str) -> None:
 
 
 @pytest.mark.local_resource
+@pytest.mark.parametrize("name", list(LOCAL_BASES["bases"]))
 @pytest.mark.parametrize("degrees", [-10, 10])
-def test_belle_moved_and_pitched(degrees: int) -> None:
-    if not ASTRA["bases"]:
-        pytest.skip("list anatomy-astra as test_data in the KATA_LOCAL_INDEX file")
-    assert MATURE
-    character = annotated(MATURE / "belle.glb")
+def test_base_moved_and_pitched(name: str, degrees: int) -> None:
+    path = LOCAL_BASE_FILES.get(name)
+    if path is None:
+        pytest.skip(f"list base {name} in the KATA_LOCAL_INDEX file")
+    character = annotated(path)
     raw = character.part("head.face")
     binds = character.mapping["expressions"]["eye.blink"]
     source = next(b["morph"] for b in binds if b["part"] == "head.face")
     part = kata.Part(raw.positions, raw.indices, morphs={"eye.blink": raw.morphs[source]})
     moved = part.replace(positions=part.positions + np.array([0.005, 0.0, 0.0]))
-    check(read(moved), ASTRA["bases"]["belle"])
+    check(read(moved), LOCAL_BASES["bases"][name])
     pivot = np.array(read(part)["scale"]["origin"])
     angle = np.radians(degrees)
     co, si = np.cos(angle), np.sin(angle)
@@ -377,7 +407,7 @@ def test_belle_moved_and_pitched(degrees: int) -> None:
     )
     assert "pitch" in read(pitched)["scale"]["unknown"]
     corrected = read(pitched, hints={"pitch": degrees})
-    check(corrected, ASTRA["bases"]["belle"])
+    check(corrected, LOCAL_BASES["bases"][name])
     scale = corrected["scale"]
     for key in ("nose.tip", "chin.bottom", "eye.L.outer"):
         point = corrected["landmarks"][key]

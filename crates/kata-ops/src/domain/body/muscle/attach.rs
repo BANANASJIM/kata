@@ -7,7 +7,7 @@ use crate::recipe::{
 };
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
-use kata_anatomy::muscle::follow::{Link, Settings};
+use kata_anatomy::muscle::follow::Settings;
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ pub const ATTACH_REPLAY: Replay = Replay {
     connections: Some(super::ADAPTER),
     takes: Some(&["settings"]),
     ..Replay::new(ATTACH.name, rebuild).binds(bind).reads(|step| {
-        if step.stash.is_object() {
+        if step.params.get("connections").is_some() {
             return connections::reads(step);
         }
         step.params["settings"]["patches"]
@@ -82,14 +82,14 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let source = &tree.parts[path];
     let rows = rows_by_id(source);
-    let (mesh, mut notes) = if let Some(saved) = connections::resolved(step)? {
-        bindings::attach(&saved, &settings, source, &rows, |s| {
-            connections::support(tree, path, s)
-        })
+    let saved = if step.params.get("connections").is_some() {
+        connections::resolved(step)?.ok_or_else(|| input("missing connection captures"))?
     } else {
-        let links: Vec<Link> = typed("muscle attachment binding", &step.stash)?;
-        settings.edit(source, &supports(tree, path, &settings)?, &links, &rows)
-    }
+        bindings::load(&step.stash).map_err(input)?
+    };
+    let (mesh, mut notes) = bindings::attach(&saved, &settings, source, &rows, |s| {
+        connections::support(tree, path, s)
+    })
     .map_err(input)?;
     let unbound = notes["unbound_component_ids"].as_array().expect("unbound shells").len();
     let mut readings = Readings::default();
@@ -107,13 +107,17 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 }
 
 /// Each patch captures its support triangles on the muscle and supports as the tree holds them.
-fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+fn capture(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<kata_connections::Connections, Error> {
     let mesh = &tree.parts[path];
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let links = settings
         .bind(mesh, &supports(tree, path, &settings)?, &rows_by_id(mesh))
         .map_err(input)?;
-    Ok(json!(links))
+    bindings::from_links(links).map_err(input)
+}
+
+fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+    capture(tree, path, step).map(|saved| json!(saved))
 }
 
 pub fn run_attach(args: &Args<'_>) -> Result<Out, Error> {
@@ -131,6 +135,7 @@ pub fn run_attach(args: &Args<'_>) -> Result<Out, Error> {
     }
     let raw: Value = args.json("settings")?;
     let mut step = Step::new(ATTACH.name, json!({"settings":raw}));
-    step.stash = bind(tree, &key, &step)?;
+    let saved = capture(tree, &key, &step)?;
+    connections::store(&mut step, &saved);
     append_reported(tree, &key, ATTACH.name, step, "attachment")
 }

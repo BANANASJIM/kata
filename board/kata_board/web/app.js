@@ -3,10 +3,9 @@ import { append, derive, explain, group, pictured } from "./fold.js";
 import { make, patch, write } from "./patch.js";
 import { createViewer } from "./viewer.js";
 
-const STATES = { asking: "有问题", working: "在做", done: "做完" };
+const STATES = { asking: "Needs input", working: "Working", done: "Done" };
 const AGENTS = { codex: "Codex", "claude-code": "Claude Code" };
 const LOOKS = { shown: "faint", faint: "hidden", hidden: "shown" };
-const LOOK_NAMES = { shown: "显示", faint: "半透明", hidden: "隐藏" };
 const STEP_MS = 1800;
 const $ = (id) => document.getElementById(id);
 const [through, clarity] = $("through").querySelectorAll("input");
@@ -34,19 +33,19 @@ function start() {
 
 function ago(time) {
   const minutes = Math.floor((Date.now() - time) / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
-  return `${Math.floor(minutes / 1440)} 天前`;
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
+  return `${Math.floor(minutes / 1440)}d ago`;
 }
 
-const clock = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+const clock = (time) => new Date(time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 const task = () => tasks.find(({ id }) => id === picked);
 const at = () => task()?.steps.findIndex(({ id }) => id === step) ?? -1;
 const address = (id, kind, name) => `/record/${id}/${kind}/${name}`;
 
 function title(one) {
-  return one.steps.at(-1)?.text || one.open.at(-1)?.op || one.name || "还没有动作";
+  return one.steps.at(-1)?.text || one.open.at(-1)?.op || one.name || "No activity yet";
 }
 
 function drawTasks() {
@@ -77,7 +76,7 @@ function fillCard(button, one) {
   button.className = `task ${one.state}`;
   button.ariaCurrent = String(one.id === picked);
   write(said, title(one));
-  write(who, [AGENTS[one.agent] ?? one.agent, one.name].filter(Boolean).join("，"));
+  write(who, [AGENTS[one.agent] ?? one.agent, one.name].filter(Boolean).join(", "));
   write(when, ago(one.updated));
 }
 
@@ -89,8 +88,8 @@ function drawCall(call) {
   item.append(head);
   if (values) item.append(make("p", "values", values));
   if (call.changed?.length) {
-    const more = call.changed.length > 4 ? ` 等 ${call.changed.length} 个部件` : "";
-    item.append(make("p", "changed", call.changed.slice(0, 4).join("、") + more));
+    const more = call.changed.length > 4 ? ` and ${call.changed.length - 4} more` : "";
+    item.append(make("p", "changed", call.changed.slice(0, 4).join(", ") + more));
   }
   for (const warning of call.warnings ?? []) item.append(make("p", "warning", warning));
   if (call.error) item.append(make("p", "warning", call.error));
@@ -99,8 +98,8 @@ function drawCall(call) {
 }
 
 function took(call) {
-  if (call.ended === null) return `运行中，已 ${Math.round((Date.now() - call.started) / 1000)} 秒`;
-  return `${call.dry ? "试算 " : ""}${clock(call.started)}`;
+  if (call.ended === null) return `running, ${Math.round((Date.now() - call.started) / 1000)}s`;
+  return `${call.dry ? "dry run " : ""}${clock(call.started)}`;
 }
 
 function picture(name) {
@@ -108,7 +107,7 @@ function picture(name) {
   button.type = "button";
   const image = make("img");
   image.src = address(picked, "images", name);
-  image.alt = "放大图片";
+  image.alt = "Enlarge image";
   image.loading = "lazy";
   button.append(image);
   button.onclick = () => {
@@ -128,7 +127,7 @@ function drawSaid(shown) {
 
 function drawMade(image) {
   const made = make("figure", "made");
-  made.append(make("figcaption", "quiet", "Kata 最近出的图"), picture(image));
+  made.append(make("figcaption", "quiet", "Latest Kata render"), picture(image));
   return made;
 }
 
@@ -144,7 +143,7 @@ function drawCalls() {
 
 function fillCalls(details, calls, open) {
   details.open = unfolded ?? open;
-  write(details.firstElementChild, `Kata 做了 ${calls.length} 次操作`);
+  write(details.firstElementChild, `${calls.length} Kata ${calls.length === 1 ? "call" : "calls"}`);
   patch(
     details.lastElementChild,
     calls
@@ -171,7 +170,7 @@ function drawNow() {
   if (image) items.push({ key: image, create: () => drawMade(image) });
   if (calls.length) {
     items.push({ key: `${one.id} calls`, create: drawCalls, fill: (details) => fillCalls(details, calls, fresh) });
-  } else if (!shown) items.push({ key: "quiet", create: () => make("p", "quiet", "还没有操作。") });
+  } else if (!shown) items.push({ key: "quiet", create: () => make("p", "quiet", "No operations yet.") });
   patch($("now"), items);
 }
 
@@ -203,7 +202,7 @@ function drawSteps() {
     })),
   );
   $("live").ariaPressed = String(step === null);
-  write($("play"), player ? "停下" : "播放");
+  write($("play"), player ? "Pause" : "Play");
   $("play").disabled = steps.length < 2;
   // Only a choice moves the timeline; new steps move it when its end was in view.
   const choice = `${picked} ${step}`;
@@ -237,7 +236,7 @@ function drawLayers() {
       fill: (button) => {
         const look = viewer.layer(name);
         button.className = look;
-        button.title = `${name}：${LOOK_NAMES[look]}，点一下换成${LOOK_NAMES[LOOKS[look]]}`;
+        button.title = `${name}: ${look} (click for ${LOOKS[look]})`;
         button.ariaLabel = button.title;
       },
     })),
@@ -249,7 +248,7 @@ let trouble = "";
 
 function drawStatus(text = trouble) {
   trouble = text;
-  write($("status"), offline ? "和看板服务断开了，正在重连。" : trouble);
+  write($("status"), offline ? "Disconnected from board server. Reconnecting." : trouble);
 }
 
 function emptyView(text) {
@@ -259,7 +258,7 @@ function emptyView(text) {
 }
 
 async function drawModel() {
-  if (!viewer) return drawStatus("这个浏览器没有开启 3D，其他内容照常显示。");
+  if (!viewer) return drawStatus("3D is unavailable in this browser; other content still works.");
   const one = task();
   const shown = step === null ? null : one?.steps[at()];
   const before = shown ? shown.before : one?.steps.at(-1)?.model;
@@ -269,8 +268,8 @@ async function drawModel() {
   if (key === drawn) return;
   drawn = key;
   if (!version) {
-    if (shown) return emptyView("这一步没有存下模型。");
-    return emptyView(one ? "这个任务还没有模型。" : "已经准备好。agent 用 Kata 做模型时，这里会自动出现。");
+    if (shown) return emptyView("No model was saved for this step.");
+    return emptyView(one ? "No model for this task yet." : "Ready. Models appear here when an agent runs Kata.");
   }
   try {
     const changed = held ? [] : (shown ?? one).changed;
@@ -284,9 +283,9 @@ async function drawModel() {
     const missing = error?.response?.status === 404;
     // Anything but a missing file may work next time.
     if (!missing) drawn = "";
-    const reason = missing ? "这一版模型没有存下" : "这一版模型没能打开";
-    if (viewer.subject() === one.id) drawStatus(`${reason}，画面停在前一版。`);
-    else emptyView(`${reason}。`);
+    const reason = missing ? "This model version was not saved" : "Failed to load this model version";
+    if (viewer.subject() === one.id) drawStatus(`${reason}; showing the previous version.`);
+    else emptyView(`${reason}.`);
   }
 }
 

@@ -14,7 +14,6 @@ mod recipe;
 mod review;
 mod scene;
 mod sheet;
-pub mod threshold;
 mod vertices;
 pub use vertices::smooth_normals;
 

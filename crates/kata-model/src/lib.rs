@@ -183,6 +183,7 @@ pub const HAIR_FLOW: &str = "_HAIR_FLOW";
 pub const HAIR_HIGHLIGHT: &str = "_HAIR_HIGHLIGHT";
 pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
 pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
+pub const OUTLINE_Z: &str = "_KATA_OUTLINE_Z";
 pub const SHADING_NORMAL: &str = "_KATA_SHADING_NORMAL";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

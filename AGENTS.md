@@ -42,11 +42,11 @@ Kata is being rebuilt on one data model: values, assets, algorithms and steps. A
 - **An algorithm knows only values and parameters.** It is one function in `kata/algorithms/<theme>.py`, registered with `kata.algorithm.register`. It imports `kata.value` and `kata.kernels` only, never another algorithm file. Its spec is its signature and docstring: no contract file, no stub. To combine algorithms, write a shared recipe or leave it to the caller.
 - **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per file in `kata/kernels/`.
 - **A component imports only what `tests/core/test_architecture.py` allows.** Adding a component means adding it there.
-- Rust the new core calls is exported from `crates/kata-py/src/kernel.rs` as `kernel_*` functions over `Part` and plain data, with no `Character`, op or recipe.
+- Rust the new core calls is exported from `crates/kata-py/src/kernel/` as `kernel_*` functions over `Part` and plain data, with no `Character`, op or recipe.
 
 ## Layout and layering (`kata.legacy`)
 
-- Dependencies point down only: `kata-model`/`kata-gpu` → `kata-kernel`/`kata-lib`/`kata-view`/`kata-stark`/`kata-geodesic` → domain crates → `kata-ops` → `kata-py`.
+- Dependencies point down only: `kata-model`/`kata-gpu` → `kata-kernel`/`kata-lib`/`kata-view`/`kata-stark`/`kata-geodesic` → `kata-connections` → domain crates → `kata-ops` → `kata-py`.
 - **An op lives in its domain**: `crates/kata-ops/src/domain/<name>/`, as a `run_*` handler beside the domain's `DOMAIN` list (`crate::Op::new(SPEC, run_x)`). `core/` holds only what several domains share.
 - **A domain never references another domain.** Move shared pieces down into `core/` or a lower crate.
 - **Python functions are generated from op contracts.** Don't hand-write kata-py wrappers. Don't build a parallel Python API outside the contract. Before adding a capability, ask whether an agent can do it well with a script and ordinary libraries. If so, leave it to the agent. Otherwise a reusable capability becomes an op. Design defaults become data or examples.

@@ -1,6 +1,6 @@
 use super::{
-    Capture, Channel, Connections, Contour, End, Group, Kind, Placement, Pose, Rows, State, Transfer, components,
-    follow::Motion, labels, slide::Surfaces,
+    Capture, Channel, Connections, Contour, End, Group, Kind, Placement, Pose, Rows, Source, State, Transfer,
+    components, follow::Motion, labels, slide::Surfaces,
 };
 use glam::Vec3;
 use kata_kernel::field::{displace_mesh, morph_target, spread};
@@ -269,10 +269,20 @@ impl Connections {
                 if group.state == State::Active {
                     bound += group.point_ids.len();
                 }
-                patches.push(
-                    json!({"id":group.id, "support":group.support,"count":group.point_ids.len(),
-                    "paused":group.state == State::Paused, "offset_m": spread(offsets)}),
-                );
+                let explicit = group.source == Source::Explicit
+                    || (group.source == Source::Template
+                        && self
+                            .template
+                            .iter()
+                            .any(|p| p.bary.is_some() && p.support == group.support && p.point_ids == group.point_ids));
+                patches.push(json!({
+                    "id": group.id,
+                    "support": group.support,
+                    "count": group.point_ids.len(),
+                    "explicit": explicit,
+                    "paused": group.state == State::Paused,
+                    "offset_m": spread(offsets),
+                }));
             }
         }
         // Preserve the original fit order and sharing across split patches.

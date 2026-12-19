@@ -27,13 +27,13 @@ const SETTINGS: Param = param(
     "settings",
     "Optional {backend: auto|cpu|gpu for fitting correspondences, \
      fixed: vertex indices, slides: [{vertices, direction (line) or normal (plane)}], regions: \
-     {cage_region: {target: target region, weight, feature, tolerance_m}}, curves: {name: {vertices: edge chain, \
+     {cage_region: {target: target region, weight, feature, tolerance_m}}, feature_regions: [region names \
+     defaulting to 4x weight and tighter feature_m], curves: {name: {vertices: edge chain, \
      points: 3D polyline, paired: false (slide) or true (one point per vertex), weight: 8, tolerance_m: feature_m}}, \
      stages: [{level, iterations, bend, fair, hinge, stretch, tangent, step_m, huber_m}], \
      separate: {region, clearance_m, passes} to project a detached cage layer away from the oriented base after fitting, \
      cg_iterations, tolerance_m, feature_m, maps, coverage: {samples, optional target region as region}}. \
-     Repeat endpoints for loops. Pins override slides. Eye, lid, nose, lip, mouth, brow and ear regions default to \
-     4x weight and tighter feature_m. Mark any triangle to include its polygon. Overlaps prefer smaller tolerance \
+     Repeat endpoints for loops. Pins override slides. Mark any triangle to include its polygon. Overlaps prefer smaller tolerance \
      then higher weight then first name. Reports give control triples [vertex, influence, allowed correction XYZ] \
      at the worst sample. maps adds [regions|curves, name, sample, distance, oriented normal offset (0 on curves)].",
 )

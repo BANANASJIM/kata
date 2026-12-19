@@ -110,19 +110,6 @@ impl Shape {
         json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default(),"sections":Sections::default()})
     }
 
-    pub fn edit(
-        &self,
-        mesh: &Mesh,
-        bones: [&Mesh; 2],
-        bindings: &[Binding; 2],
-        lookup: &HashMap<u64, Vec<usize>>,
-    ) -> Result<(Mesh, Value), String> {
-        let mut placements = HashMap::new();
-        bindings[0].placements(&self.origin, bones[0], &mut placements)?;
-        bindings[1].placements(&self.insertion, bones[1], &mut placements)?;
-        self.deform(mesh, lookup, placements, Contour::default())
-    }
-
     fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<Taper, String> {
         let width = self.width_scale;
         let depth = self.depth_scale;

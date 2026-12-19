@@ -267,10 +267,7 @@ pub enum Shape {
 #[serde(deny_unknown_fields)]
 pub struct Bands {
     pub source: String,
-    pub common_rule: String,
     pub pooled: Distribution,
-    pub common: Vec<String>,
-    pub styles: BTreeMap<String, Distribution>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -410,7 +407,6 @@ pub struct Band {
     pub p50: f64,
     pub p90: f64,
     pub n: u32,
-    pub common: bool,
     pub position: Position,
 }
 
@@ -1049,7 +1045,6 @@ impl<'a> Reader<'a> {
                     p50,
                     p90,
                     n: bands.pooled.n,
-                    common: bands.common.iter().any(|c| c == name),
                     position: if value < p10 {
                         Position::Below
                     } else if value > p90 {
