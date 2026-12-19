@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::SemanticPath;
 use serde::Serialize;
 
 use crate::image::byte;
@@ -24,7 +23,7 @@ pub fn apply(
     color: &mut [[u8; 4]],
     id: &[[u32; 2]],
     size: [u32; 2],
-    parts: &[SemanticPath],
+    parts: &[String],
     recipe: &Recipe,
     options: &Options,
 ) -> Result<Vec<Tally>, Error> {
@@ -40,7 +39,7 @@ pub fn apply(
         let seen = kinds.entry(&mark.kind).or_default();
         seen.findings += 1;
         for site in [&mark.a, &mark.b] {
-            let Some(part) = parts.iter().position(|path| path.as_str() == site.path) else {
+            let Some(part) = parts.iter().position(|path| path == &site.path) else {
                 continue;
             };
             let part = u32::try_from(part).expect("parts fit");

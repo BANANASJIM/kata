@@ -93,3 +93,11 @@ def test_built_in_algorithms_run_their_examples() -> None:
         runner = doctest.DocTestRunner()
         runner.run(test)
         assert runner.failures == 0, found.id
+
+
+def test_rust_kernels_do_not_depend_on_kata_ops() -> None:
+    kernel_dir = ROOT.parents[1] / "crates" / "kata-py" / "src" / "kernel"
+    files = sorted(kernel_dir.rglob("*.rs"))
+    assert files
+    for file in files:
+        assert "kata_ops" not in file.read_text(), file.name

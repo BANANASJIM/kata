@@ -1,79 +1,88 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob};
+use kata_model::{Column, Material, Mesh, OutlineMode, SemanticPath, glob};
 
+use crate::Error;
 use crate::bind::{self, Coverage};
 use crate::program::Program;
 use crate::recipe::Recipe;
-use crate::{Error, Geometry};
+
+#[derive(Clone, Debug)]
+pub struct PartInput<'a> {
+    pub name: &'a str,
+    pub mesh: &'a Mesh,
+    pub positions: &'a Column<[f32; 3]>,
+    pub normals: Option<Column<[f32; 3]>>,
+}
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
-    pub hidden: Vec<SemanticPath>,
+    pub hidden: Vec<String>,
 }
 
 pub struct Shown<'a> {
-    pub path: &'a SemanticPath,
+    pub name: &'a str,
     pub mesh: &'a Mesh,
     pub points: &'a Column<[f32; 3]>,
     pub normals: Column<[f32; 3]>,
 }
 
 impl<'a> Scene<'a> {
-    pub fn new(
-        tree: &'a PartTree,
-        geometry: &'a BTreeMap<SemanticPath, Geometry>,
-        recipe: &Recipe,
-    ) -> Result<Self, Error> {
+    pub fn from_parts(parts: &[PartInput<'a>], recipe: &Recipe) -> Result<Self, Error> {
         let mut named = recipe.hide.iter().chain(recipe.only.iter().flatten());
-        if let Some(pattern) = named.find(|pattern| !tree.parts.keys().any(|path| selects(pattern, path))) {
-            let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
+        if let Some(pattern) = named.find(|pattern| !parts.iter().any(|part| matches_name(pattern, part.name))) {
+            let known: Vec<_> = parts.iter().map(|part| part.name).collect();
             return Err(Error::Pattern {
                 pattern: pattern.clone(),
                 known: known.join(", "),
             });
         }
-        let any = |patterns: &[String], path| patterns.iter().any(|pattern| selects(pattern, path));
-        let visible = |path| !any(&recipe.hide, path) && recipe.only.as_ref().is_none_or(|only| any(only, path));
-        let hidden: Vec<SemanticPath> = tree.parts.keys().filter(|path| !visible(path)).cloned().collect();
-        let shown = tree
-            .parts
+        let any = |patterns: &[String], name| patterns.iter().any(|pattern| matches_name(pattern, name));
+        let visible = |name| !any(&recipe.hide, name) && recipe.only.as_ref().is_none_or(|only| any(only, name));
+        let hidden = parts
             .iter()
-            .filter(|(path, _)| visible(path))
-            .map(|(path, mesh)| {
-                let posed = &geometry[path];
-                Shown {
-                    path,
-                    mesh,
-                    points: &posed.positions,
-                    normals: posed
-                        .normals
-                        .clone()
-                        .unwrap_or_else(|| kata_model::area_normals(&posed.positions, &mesh.indices)),
-                }
+            .filter(|part| !visible(part.name))
+            .map(|part| part.name.to_owned())
+            .collect();
+        let shown = parts
+            .iter()
+            .filter(|part| visible(part.name))
+            .map(|part| Shown {
+                name: part.name,
+                mesh: part.mesh,
+                points: part.positions,
+                normals: part
+                    .normals
+                    .clone()
+                    .unwrap_or_else(|| kata_model::area_normals(part.positions, &part.mesh.indices)),
             })
             .collect();
         Ok(Self { shown, hidden })
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.
-    pub fn coverage(&self, tree: &PartTree, program: &Program, fallback: [f32; 3]) -> Vec<Coverage> {
+    pub fn coverage(
+        &self,
+        materials: &BTreeMap<String, Material>,
+        program: &Program,
+        fallback: [f32; 3],
+    ) -> Vec<Coverage> {
         self.shown
             .iter()
             .filter_map(|part| part.mesh.material.as_ref())
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(|name| Some((name, tree.materials.get(name)?)))
+            .filter_map(|name| Some((name, materials.get(name)?)))
             .map(|(name, material)| bind::coverage(name, material, program, fallback))
             .collect()
     }
 
-    pub fn losses(&self, tree: &PartTree, program: &Program) -> Vec<String> {
+    pub fn losses(&self, materials: &BTreeMap<String, Material>, program: &Program) -> Vec<String> {
         let materials: BTreeMap<_, _> = self
             .shown
             .iter()
             .filter_map(|part| part.mesh.material.as_ref())
-            .filter_map(|name| tree.materials.get(name).map(|material| (name, material)))
+            .filter_map(|name| materials.get(name).map(|material| (name, material)))
             .collect();
         let mut losses = BTreeSet::new();
         for (name, material) in materials {
@@ -129,7 +138,7 @@ pub fn selects(pattern: &str, path: &SemanticPath) -> bool {
 }
 
 pub fn matches_name(pattern: &str, text: &str) -> bool {
-    text.match_indices('.')
+    text.match_indices(['.', '/'])
         .map(|(at, _)| &text[..at])
         .chain([text])
         .any(|prefix| glob(pattern, prefix))
