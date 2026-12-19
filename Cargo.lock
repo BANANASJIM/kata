@@ -922,6 +922,8 @@ dependencies = [
 name = "kata-py"
 version = "0.1.0"
 dependencies = [
+ "kata-anatomy",
+ "kata-connections",
  "kata-model",
  "kata-ops",
  "kata-record",

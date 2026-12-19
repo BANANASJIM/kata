@@ -1,4 +1,5 @@
 //! Python bindings. The Python side generates one function per op contract; no domain rules here.
+mod kernel;
 mod receipt;
 mod record;
 use receipt::Receipt;
@@ -1616,6 +1617,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Camera>()?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(note, module)?)?;
+    kernel::register(module)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
     Ok(())
 }
