@@ -4,6 +4,7 @@ mod deform;
 mod import;
 mod mesh;
 mod render;
+mod rig;
 mod sculpt;
 
 use std::collections::BTreeMap;
@@ -163,6 +164,14 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
             "kernel_deform_skeleton",
             wrap_pyfunction!(deform::kernel_deform_skeleton, module)?,
         ),
+        ("kernel_world", wrap_pyfunction!(rig::kernel_world, module)?),
+        ("kernel_frames", wrap_pyfunction!(rig::kernel_frames, module)?),
+        ("kernel_coupling", wrap_pyfunction!(rig::kernel_coupling, module)?),
+        ("kernel_chains", wrap_pyfunction!(rig::kernel_chains, module)?),
+        ("kernel_prune", wrap_pyfunction!(rig::kernel_prune, module)?),
+        ("kernel_refit", wrap_pyfunction!(rig::kernel_refit, module)?),
+        ("kernel_retarget", wrap_pyfunction!(rig::kernel_retarget, module)?),
+        ("kernel_pose", wrap_pyfunction!(rig::kernel_pose, module)?),
     ] {
         module.setattr(name, function)?;
     }

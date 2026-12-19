@@ -49,7 +49,7 @@ const RELATIONS: Param = param(
      drivers map destination joint to {source,weight,roll?} for local rest-relative rotation. \
      Finite weights outside [0,1] extrapolate in native poses and are reported in extrapolated_drivers. \
      VRM constraints require weights in [0,1]. Set roll to X, Y or Z for twist about a local destination axis. \
-     couplings map control names to the grid and chain described by rig_pose.",
+     couplings map control names to a grid and joint chain.",
 )
 .of(Ty::Object("Relations"));
 

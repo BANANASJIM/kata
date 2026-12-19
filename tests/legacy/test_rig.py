@@ -13,19 +13,6 @@ def skeleton(character: kata.Character) -> kata.Skeleton:
     return character.skeleton
 
 
-def test_joint_names_are_free_strings_kept_through_save(tmp_path: Path) -> None:
-    character = sample()
-    names = {"head": "toe1-1.L", "spine": "HairJoint-6f5e8bc3 (Instance)"}
-    renamed = kata.rename_joints(character, names)
-    renamed.save(tmp_path / "out.glb")
-    again, report = kata.load(tmp_path / "out.glb")
-    assert skeleton(again).names == ["hips", "HairJoint-6f5e8bc3 (Instance)", "toe1-1.L"]
-    assert (report.defaults, report.losses) == ([], [])
-    assert "unique within the skeleton" in kata.spec()["convention"]["joint_names"]
-    with pytest.raises(ValueError, match="joint name hips appears twice"):
-        kata.rename_joints(character, {"spine": "hips"})
-
-
 def test_with_skeleton_changes_joint_count_and_parts_in_one_step() -> None:
     character = sample()
     two = skeleton(character).replace(
@@ -44,33 +31,6 @@ def test_with_skeleton_changes_joint_count_and_parts_in_one_step() -> None:
     assert edited.part("body").joints is not None
     with pytest.raises(ValueError, match="pad unused slots with joint 0"):
         character.with_part("body", character.part("body").replace(joints=[[2, 7, 0, 0]] * 4))
-
-
-def bound(character: kata.Character) -> kata.Character:
-    binds = np.linalg.inv(kata.world_matrices(character))
-    return character.with_skeleton(skeleton(character).replace(inverse_binds=binds))
-
-
-@pytest.mark.gpu
-def test_prune_and_retarget_keep_the_bind_pose() -> None:
-    character = bound(sample())
-    rest = kata.evaluate(character)
-    pruned, receipt = kata.prune_joints(character, ["hips", "spine"])
-    assert receipt["moves"] == {"head": "spine"}
-    assert skeleton(pruned).names == ["hips", "spine"]
-    assert all(np.allclose(kata.evaluate(pruned)[path], points) for path, points in rest.items())
-    retargeted, receipt = kata.retarget(character, skeleton(pruned))
-    assert receipt["moves"] == {"hips": "hips", "spine": "spine", "head": "spine"}
-    assert receipt.defaults == ["joints: joints with equal names"]
-    assert kata.diff(pruned, retargeted).changed == []
-    with pytest.raises(ValueError, match="carry weight"):
-        kata.prune_joints(character, [])
-    bare = character.with_skeleton(character.skeleton, parts={})
-    for path in bare.parts():
-        bare = bare.without_part(path)
-    assert kata.prune_joints(bare, [])[0].skeleton is None
-    with pytest.raises(ValueError, match="give None for no skeleton"):
-        character.with_skeleton(skeleton(character).replace(names=[], parents=np.zeros(0, dtype=np.int32)))
 
 
 @pytest.mark.external

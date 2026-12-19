@@ -173,7 +173,8 @@ pub fn posed_skeleton(tree: &PartTree, pose: &Pose) -> Result<Option<Skeleton>, 
     Ok(skeleton)
 }
 
-fn rotation(turn: &Turn) -> Option<Quat> {
+#[must_use]
+pub fn rotation(turn: &Turn) -> Option<Quat> {
     let axis = Vec3::from(turn.axis).try_normalize()?;
     turn.degrees
         .is_finite()
@@ -279,7 +280,8 @@ fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {
         .collect()
 }
 
-fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
+#[must_use]
+pub fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
     let worlds = worlds(skeleton);
     let rotations = skeleton
         .names

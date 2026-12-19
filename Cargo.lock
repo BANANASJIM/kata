@@ -931,6 +931,7 @@ dependencies = [
  "kata-model",
  "kata-ops",
  "kata-record",
+ "kata-rig",
  "kata-view",
  "numpy",
  "pyo3",

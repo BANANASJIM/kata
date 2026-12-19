@@ -43,10 +43,21 @@ def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only:
 
 @pytest.mark.gpu
 def test_mapped_eye_pivots_preserve_skin_and_child_frames_under_a_turned_head() -> None:
-    base = kata.append_chains(face(), "eye.L", [[("helper", [0.05, 1.41, 0.05])]])
-    base = kata.rename_joints(base, {"head": "skull", "eye.L": "left", "eye.R": "right"})
-    rig = base.skeleton
-    assert rig is not None
+    base = face()
+    names = {"head": "skull", "eye.L": "left", "eye.R": "right"}
+    head, left, right = kata.world_matrices(base)[:, :3, 3].tolist()
+    rig = skeleton(
+        {
+            "skull": (None, head),
+            "left": ("skull", left),
+            "right": ("skull", right),
+            "helper": ("left", [0.05, 1.41, 0.05]),
+        }
+    )
+    relations = base.relations
+    for row in relations["rigid_attachments"]:
+        row["joint"] = names[row["joint"]]
+    base = base.with_skeleton(rig).with_mapping(base.mapping | {"bones": names}).with_relations(relations)
     rotations = rig.rotations.copy()
     rotations[0] = [0.0, np.sin(0.1), 0.0, np.cos(0.1)]
     source = base.with_skeleton(rig.replace(rotations=rotations))
