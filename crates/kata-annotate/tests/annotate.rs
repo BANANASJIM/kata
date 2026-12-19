@@ -179,32 +179,44 @@ fn mmd_english_leg_is_the_thigh_and_knee_the_shin() {
 }
 
 const MMD: [&str; 16] = [
-    "腰",
-    "上半身",
-    "上半身2",
-    "首",
-    "頭",
-    "左肩",
-    "左腕",
-    "左ひじ",
-    "左手首",
-    "右肩",
-    "右腕",
-    "右ひじ",
-    "右手首",
-    "左足",
-    "左ひざ",
-    "左足首",
+    "\u{8170}",
+    "\u{4e0a}\u{534a}\u{8eab}",
+    "\u{4e0a}\u{534a}\u{8eab}2",
+    "\u{9996}",
+    "\u{982d}",
+    "\u{5de6}\u{80a9}",
+    "\u{5de6}\u{8155}",
+    "\u{5de6}\u{3072}\u{3058}",
+    "\u{5de6}\u{624b}\u{9996}",
+    "\u{53f3}\u{80a9}",
+    "\u{53f3}\u{8155}",
+    "\u{53f3}\u{3072}\u{3058}",
+    "\u{53f3}\u{624b}\u{9996}",
+    "\u{5de6}\u{8db3}",
+    "\u{5de6}\u{3072}\u{3056}",
+    "\u{5de6}\u{8db3}\u{9996}",
 ];
 
 #[test]
 fn cjk_names_match_whole_tokens() {
     let skeleton = skeleton(&humanoid(MMD, 1.0));
     let piece = |material: &str| {
-        let joint = if material == "前发" { "頭" } else { "上半身2" };
+        let joint = if material == "\u{524d}\u{53d1}" {
+            "\u{982d}"
+        } else {
+            "\u{4e0a}\u{534a}\u{8eab}2"
+        };
         strip(&skeleton, joint, [0.0, 1.2, 0.1], [0.1, 1.3, 0.1], material)
     };
-    let parts = ["袖口", "领口", "眼镜", "体", "首饰", "首", "前发"];
+    let parts = [
+        "\u{8896}\u{53e3}",
+        "\u{9886}\u{53e3}",
+        "\u{773c}\u{955c}",
+        "\u{4f53}",
+        "\u{9996}\u{9970}",
+        "\u{9996}",
+        "\u{524d}\u{53d1}",
+    ];
     let tree = character(
         skeleton.clone(),
         parts.iter().map(|name| (*name, piece(name))).collect(),
@@ -212,15 +224,15 @@ fn cjk_names_match_whole_tokens() {
     let (_, report) = annotate(&tree, None, false).expect("annotates");
     assert_eq!(report.source.name, "mmd");
     for (from, expected) in [
-        ("眼镜", "accessory.face"),
-        ("体", "body.skin"),
-        ("首饰", "accessory.neck"),
-        ("前发", "hair.front"),
+        ("\u{773c}\u{955c}", "accessory.face"),
+        ("\u{4f53}", "body.skin"),
+        ("\u{9996}\u{9970}", "accessory.neck"),
+        ("\u{524d}\u{53d1}", "hair.front"),
     ] {
         assert_eq!(role(&report, from), expected, "{from}");
     }
-    assert!(role(&report, "首").starts_with("body.skin"));
-    for cuff in ["袖口", "领口"] {
+    assert!(role(&report, "\u{9996}").starts_with("body.skin"));
+    for cuff in ["\u{8896}\u{53e3}", "\u{9886}\u{53e3}"] {
         assert!(!role(&report, cuff).starts_with("mouth"), "{cuff}");
     }
 }
@@ -228,9 +240,15 @@ fn cjk_names_match_whole_tokens() {
 #[test]
 fn a_part_mostly_on_body_joints_is_skin_even_with_a_few_face_vertices() {
     let mut joints = humanoid(MMD, 1.0);
-    joints.push(("Face_Head", Some("頭"), [0.0, 0.05, 0.05]));
+    joints.push(("Face_Head", Some("\u{982d}"), [0.0, 0.05, 0.05]));
     let skeleton = skeleton(&joints);
-    let mut body = strip(&skeleton, "上半身", [0.0, 1.0, 0.1], [0.0, 1.5, 0.1], "Object_1");
+    let mut body = strip(
+        &skeleton,
+        "\u{4e0a}\u{534a}\u{8eab}",
+        [0.0, 1.0, 0.1],
+        [0.0, 1.5, 0.1],
+        "Object_1",
+    );
     let face = u16::try_from(joints.len() - 1).expect("fits");
     body.joints
         .as_mut()

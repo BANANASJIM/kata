@@ -18,8 +18,7 @@ LAYERS = {
     "kata-rig": 3,
     "kata-annotate": 3,
     "kata-record": 3,
-    "kata-ops": 4,
-    "kata-py": 5,
+    "kata-py": 4,
 }
 
 

@@ -1,6 +1,5 @@
-//! Character data, vocabulary, the attribute standard and op contracts. No algorithms, no other Kata crate.
+//! Character data, vocabulary and the attribute standard. No algorithms, no other Kata crate.
 mod attribute;
-mod contract;
 pub mod driver;
 mod ids;
 mod material;
@@ -22,9 +21,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use attribute::{Attribute, Carry, Level, Spec, Values};
-pub use contract::{
-    CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
-};
 pub use ids::element_id;
 pub use material::{
     AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,

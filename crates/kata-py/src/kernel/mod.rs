@@ -38,14 +38,11 @@ impl FromPyObject<'_, '_> for Geometry {
 
     fn extract(obj: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
         let part = obj.cast::<Part>()?.get();
-        Ok(Self(Mesh {
-            recipe: Vec::new(),
-            ..part.0.clone()
-        }))
+        Ok(Self(part.0.clone()))
     }
 }
 
-fn input(message: impl ToString) -> PyErr {
+pub fn input(message: impl ToString) -> PyErr {
     PyValueError::new_err(message.to_string())
 }
 
@@ -70,7 +67,7 @@ fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
         .extract()
 }
 
-fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
+pub fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
     let text = dumps(value, what)?;
     let mut de = serde_json::Deserializer::from_str(&text);
     serde_path_to_error::deserialize(&mut de).map_err(|err| {
@@ -99,12 +96,11 @@ fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyA
 
 macro_rules! attach {
     ($module:expr, $( $path:ident :: $name:ident ),+ $(,)?) => {{
-        $( $module.setattr(stringify!($name), wrap_pyfunction!($path::$name, $module)?)?; )+
+        $( $module.add_function(wrap_pyfunction!($path::$name, $module)?)?; )+
     }};
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     attach!(
         module,
         record::kernel_record_active,

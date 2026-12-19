@@ -1,4 +1,4 @@
-"""The decoupling rules of the new core, held by reading its source."""
+"""The decoupling rules of the core, held by reading its source."""
 
 import ast
 from pathlib import Path
@@ -70,7 +70,7 @@ def test_a_component_imports_only_what_it_may(component: str) -> None:
 
 def test_every_component_is_listed() -> None:
     present = {path.stem for path in ROOT.iterdir() if path.suffix == ".py" or path.is_dir()}
-    assert present - {"__init__", "__pycache__", "legacy"} == set(ALLOWED)
+    assert present - {"__init__", "__pycache__"} == set(ALLOWED)
 
 
 @pytest.mark.parametrize("component", ORCHESTRATION)
@@ -125,9 +125,10 @@ def test_built_in_algorithms_run_their_examples() -> None:
         assert runner.failures == 0, name
 
 
-def test_rust_kernels_do_not_depend_on_kata_ops() -> None:
-    kernel_dir = ROOT.parents[1] / "crates" / "kata-py" / "src" / "kernel"
-    files = sorted(kernel_dir.rglob("*.rs"))
+def test_python_bindings_do_not_depend_on_kata_ops() -> None:
+    crates = ROOT.parents[1] / "crates"
+    assert not (crates / "kata-ops").exists()
+    files = sorted((crates / "kata-py" / "src").rglob("*.rs"))
     assert files
     for file in files:
         assert "kata_ops" not in file.read_text(), file.name

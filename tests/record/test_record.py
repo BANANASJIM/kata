@@ -211,3 +211,21 @@ for expected in (OSError, ValueError):
     image.write_bytes(b"invalid")
 """,
     )
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_only_parent_records_after_fork(tmp_path: Path) -> None:
+    events = session(
+        tmp_path,
+        """
+import os
+from kata.kernels import native
+if os.fork() == 0:
+    assert not native.record_active()
+    kata.note("child")
+    raise SystemExit
+assert os.wait()[1] == 0
+kata.note("parent", done=True)
+""",
+    )
+    assert [note["state"] for note in events["note"]] == ["done"]

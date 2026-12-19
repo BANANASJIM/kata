@@ -32,17 +32,6 @@ def test_vertex_normals_smooth_across_equal_position_seams() -> None:
     np.testing.assert_allclose(normals[[1, 5]], [[0, 0, 1], [1, 0, 0]], atol=1e-6)
 
 
-@pytest.mark.gpu
-def test_kernels_ignore_pending_recipe() -> None:
-    mesh = triangle().replace(recipe=[{"op": "freeform", "params": {"name": "pending"}, "stash": {"pending": True}}])
-    binding = native.kernel_connect_bind(mesh, {}, {})
-    out, _ = native.kernel_connect_follow(mesh, {}, binding)
-    assert not out.recipe
-    drawn = native.kernel_render({"front": triangle_dict()}, [0, 0], size=(64, 64))
-    assert not any("pending freeform" in warning for warning in drawn["report"]["warnings"])
-    assert mesh.recipe
-
-
 def test_invalid_inputs() -> None:
     with pytest.raises(ValueError, match="settings"):
         native.kernel_soft_solve({}, {})
@@ -72,8 +61,7 @@ def test_soft_solve_from_attributes() -> None:
     assert "film" in result["bodies"]
 
 
-def test_kernel_import_not_in_legacy_exports_and_rejects_bad_bytes(tmp_path: Path) -> None:
-    assert "kernel_import" not in native.__all__
+def test_kernel_import_rejects_bad_bytes(tmp_path: Path) -> None:
     bad = tmp_path / "bad.bin"
     bad.write_bytes(b"not a 3d file")
     with pytest.raises(ValueError, match="unrecognized file"):

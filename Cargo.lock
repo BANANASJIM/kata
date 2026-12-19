@@ -885,38 +885,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kata-ops"
-version = "0.1.0"
-dependencies = [
- "base64",
- "bytemuck",
- "flate2",
- "glam 0.33.12",
- "image",
- "kata-anatomy",
- "kata-annotate",
- "kata-connections",
- "kata-export",
- "kata-face",
- "kata-garment",
- "kata-geodesic",
- "kata-gpu",
- "kata-hair",
- "kata-kernel",
- "kata-lib",
- "kata-model",
- "kata-rig",
- "kata-stark",
- "kata-view",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sha2",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "kata-py"
 version = "0.1.0"
 dependencies = [
@@ -932,7 +900,6 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "kata-ops",
  "kata-record",
  "kata-rig",
  "kata-view",

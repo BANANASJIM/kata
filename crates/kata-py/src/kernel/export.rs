@@ -1,4 +1,4 @@
-//! Value-based export kernels: GLB and VRM 1.0 via `kata-export`, with zero `kata-ops` dependency.
+//! Value-based export kernels: GLB and VRM 1.0 via `kata-export`.
 use std::collections::BTreeMap;
 
 use kata_export::{Error as ExportError, Profile};

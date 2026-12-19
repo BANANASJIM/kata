@@ -10,8 +10,6 @@ mod skull;
 
 use design::{Design, Head};
 
-pub const NEEDS_DESIGN: &str = "head_surface needs a design that names its head version. Pass a preset's design, such as \
-     kata.data('head_presets')['heads/start']['design'], edited or whole";
 use crate::{Error, input};
 pub use design::presets;
 use kata_lib::loft::step;
@@ -30,7 +28,9 @@ pub fn spec() -> Result<Value, Error> {
 pub fn build(value: &Value, derivatives: bool) -> Result<(Mesh, Value), Error> {
     let mut design: Design = crate::typed("design", value)?;
     if design.version.is_none() {
-        return Err(input(NEEDS_DESIGN));
+        return Err(input(
+            "head_surface needs design['version'] from head_spec()['version']",
+        ));
     }
     let head: Head = serde_json::from_value(skull::specification()?).expect("bundled head");
     let mut ears = design.ears.take();

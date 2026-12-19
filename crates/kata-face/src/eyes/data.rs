@@ -368,8 +368,7 @@ impl Data {
         let named = given.is_some_and(|d| d.get("anatomy").is_some() || d.get("support").is_some_and(Value::is_object));
         if !named {
             return Err(input(
-                "a new eye needs a design that names its construction. Pass a preset's design, such as \
-                 kata.data('eye_presets')['eyes/start']['design'], or support={'parts': [...]} for parts of your own",
+                "a new eye needs a design with anatomy (null for a moving white) or support for your own parts",
             ));
         }
         self.resolve(given)
