@@ -374,3 +374,45 @@ def layer_transfer(
     mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
 ) -> dict[str, Any]:
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
+
+
+curve_fit = _kata.kernel_curve_fit
+curve_sample = _kata.kernel_curve_sample
+surface_basis = _kata.kernel_surface_basis
+surface_relief = _kata.kernel_surface_relief
+
+
+def surface_section(mesh: Mesh, plane: Mapping[str, Any]) -> dict[str, Any]:
+    return _kata.kernel_surface_section(_part(mesh), plane)
+
+
+def subd_cage(rows: ArrayLike, *, closed: bool) -> Mesh:
+    return _mesh(_kata.kernel_subd_cage(rows, closed))
+
+
+def surface_loft_grid(patch: Mapping[str, Any]) -> Mesh:
+    return _mesh(_kata.kernel_surface_loft_grid(patch))
+
+
+def surface_patch(patch: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_surface_patch(patch)
+    return _mesh(part), report
+
+
+def subd_evaluate(cage: Mesh, level: int, *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_evaluate(_part(cage), level, derivatives)
+    return {**_mesh(part), "landmarks": part.landmarks}, report
+
+
+def subd_fit(cage: Mesh, target: Mesh, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fit(_part(cage), _part(target), settings)
+    return _mesh(part), report
+
+
+def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    return _kata.kernel_subd_measure(_part(cage), _part(target), level, settings)
+
+
+def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
+    return _mesh(part), report
