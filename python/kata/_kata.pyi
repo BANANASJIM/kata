@@ -652,6 +652,27 @@ def kernel_record_ended(
 def kernel_record_note(
     text: str, *, detail: str | None, images: Sequence[str | PathLike[str]], ask: bool, done: bool
 ) -> None: ...
+def kernel_export_glb(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]: ...
+def kernel_export_vrm(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    meta: Mapping[str, Any],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str = "vrm1",
+) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],
     camera: Sequence[float] | Mapping[str, Any] | None = None,

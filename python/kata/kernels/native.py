@@ -269,6 +269,52 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
     }
 
 
+def export_glb(  # noqa: PLR0913
+    parts: Mapping[str, Mesh],
+    materials: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    *,
+    skeleton: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]:
+    """Write plain meshes, materials, images and optional skeleton to standard metallic-roughness GLB bytes."""
+    return _kata.kernel_export_glb(
+        {name: _part(mesh) for name, mesh in parts.items()},
+        materials,
+        images,
+        skeleton=_optional_skeleton(skeleton),
+        mapping=mapping,
+        drivers=drivers,
+    )
+
+
+def export_vrm(  # noqa: PLR0913
+    parts: Mapping[str, Mesh],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    meta: Mapping[str, Any],
+    *,
+    skeleton: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str | Path = "vrm1",
+) -> tuple[bytes, list[dict[str, Any]]]:
+    """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
+    return _kata.kernel_export_vrm(
+        {name: _part(mesh) for name, mesh in parts.items()},
+        materials,
+        mtoons,
+        images,
+        meta,
+        skeleton=_optional_skeleton(skeleton),
+        mapping=mapping,
+        drivers=drivers,
+        profile=str(profile),
+    )
+
+
 def _optional_skeleton(rig: Mapping[str, Any] | None) -> _kata.Skeleton | None:
     return _skeleton(rig) if rig is not None and rig["names"] else None
 

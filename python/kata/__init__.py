@@ -5,19 +5,27 @@ starts one, `apply` appends a step, and every change returns a new character wit
 algorithms; each is also a plain function. The op API from before the new core is `kata.legacy`.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kata import algorithm, algorithms, events, record
 from kata.algorithm import QUERIES, TABLE, Algorithm
 from kata.asset import Asset, Library
 from kata.character import At, Character, Live
 from kata.error import Failed, Refused
+from kata.io import export as io_export
 from kata.io import native
 from kata.receipt import Receipt
 from kata.record import note
 from kata.value import Data, Geometry, Image, Skeleton
 from kata.view import Picture, render
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from kata.value import Value
 
 record.install()
 
@@ -38,6 +46,11 @@ __all__ = [
     "Skeleton",
     "algorithm",
     "algorithms",
+    "export",
+    "export_glb",
+    "export_mtlx",
+    "export_vrm",
+    "map_for_export",
     "note",
     "open",
     "render",
@@ -135,3 +148,103 @@ def open(folder: str | Path, library: Library) -> Character:
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character
+
+
+def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:
+    return target.values if isinstance(target, Character) else target
+
+
+def export_glb(
+    target: Character | Mapping[str, Value],
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report."""
+    return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers)
+
+
+def export_vrm(
+    target: Character | Mapping[str, Value],
+    *,
+    meta: Mapping[str, Any],
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str | Path = "vrm1",
+) -> tuple[bytes, dict[str, Any]]:
+    """Export a character or value mapping to VRM 1.0 bytes and a loss report."""
+    return io_export.export_vrm(_values(target), meta=meta, mapping=mapping, drivers=drivers, profile=profile)
+
+
+def export_mtlx(
+    target: Character | Mapping[str, Value],
+    *,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML."""
+    return io_export.export_mtlx(_values(target), image_files=image_files)
+
+
+def map_for_export(
+    target: Character | Mapping[str, Value],
+    format: Literal["gltf", "vrm1"],  # noqa: A002
+) -> tuple[dict[str, Value], dict[str, Any]]:
+    """Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`."""
+    return io_export.map_for_export(_values(target), format)
+
+
+@overload
+def export(
+    target: Character | Mapping[str, Value],
+    format: Literal["gltf"],
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+
+
+@overload
+def export(
+    target: Character | Mapping[str, Value],
+    format: Literal["vrm1"] | Path,
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+
+
+@overload
+def export(
+    target: Character | Mapping[str, Value],
+    format: Literal["mtlx"],
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]: ...
+
+
+def export(  # noqa: PLR0913
+    target: Character | Mapping[str, Value],
+    format: Literal["gltf", "vrm1", "mtlx"] | Path,  # noqa: A002
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
+    """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), or `'mtlx'`."""
+    values = _values(target)
+    if format == "gltf":
+        return io_export.export_glb(values, mapping=mapping, drivers=drivers)
+    if format == "mtlx":
+        return io_export.export_mtlx(values, image_files=image_files)
+    if format == "vrm1" or isinstance(format, Path):
+        return io_export.export_vrm(values, meta=meta or {}, mapping=mapping, drivers=drivers, profile=format)
+    message = f"unknown export format {format!r}; expected 'gltf', 'vrm1', 'mtlx', or a profile Path"
+    raise ValueError(message)

@@ -927,6 +927,7 @@ dependencies = [
  "kata-anatomy",
  "kata-annotate",
  "kata-connections",
+ "kata-export",
  "kata-face",
  "kata-garment",
  "kata-geodesic",
