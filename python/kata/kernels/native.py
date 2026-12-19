@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -10,6 +9,8 @@ import numpy as np
 from kata import _kata
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from numpy.typing import NDArray
 
 type Mesh = Mapping[str, Any]
@@ -18,12 +19,9 @@ MESH = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "norma
 SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_binds")
 
 
-def _attribute(spec: Any) -> Any:
-    if isinstance(spec, Mapping):
-        values = np.asarray(spec["values"])
-        if values.dtype == np.bool_:
-            return {**spec, "values": values.astype(np.int32)}
-    return spec
+def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    values = np.asarray(spec["values"])
+    return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
 
 
 def _part(mesh: Mesh) -> Any:

@@ -38,6 +38,7 @@ JOINT_FIELDS = {
     "inverse_bind": "inverse_binds",
 }
 MORPH = "morph/"
+EDGE_PAIR = np.dtype([("a", np.uint64), ("b", np.uint64)])
 
 
 def _fan(corners: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
@@ -78,6 +79,10 @@ def _rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[Any]:
     return order[np.searchsorted(ids, wanted, sorter=order)]
 
 
+def _edge_keys(edges: NDArray[Any]) -> NDArray[Any]:
+    return np.ascontiguousarray(edges, dtype=np.uint64).view(EDGE_PAIR).ravel()
+
+
 def from_geometry(geometry: Geometry) -> dict[str, Any]:
     """The kernel mesh of a geometry: the fields `kata._kata.Part` takes, as arrays and plain data."""
     used = geometry.corner["point"]
@@ -92,7 +97,7 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
     _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
     rows: dict[str, Any] = {"point": point[first], "corner": first, "face": slice(None), "edge": slice(None)}
     mesh: dict[str, Any] = {
-        "indices": _fan(inverse[: len(used)], geometry.face["size"]),
+        "indices": _fan(inverse[: len(used)].astype(np.uint32), geometry.face["size"]),
         "morphs": {},
         "attributes": {},
     }
@@ -131,11 +136,27 @@ def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None)
             columns[element][name] = mesh[field][rows[element]]
     for name, delta in mesh.get("morphs", {}).items():
         columns["point"][MORPH + name] = delta[first]
+    edges: dict[str, Mapping[str, Any]] = {}
     for name, spec in mesh.get("attributes", {}).items():
-        values = spec["values"][rows[spec["level"]]]
-        columns[spec["level"]][name] = values[:, 0] if values.shape[1:] == (1,) else values
-        if spec["level"] == "edge":
-            columns["edge"]["point"] = _rows(ids[first], spec["edges"])
+        level = spec["level"]
+        if level == "part":
+            continue
+        if level == "edge":
+            edges[name] = spec
+            continue
+        values = spec["values"][rows[level]]
+        columns[level][name] = values[:, 0] if values.shape[1:] == (1,) else values
+    if edges:
+        all_edges = np.concatenate([spec["edges"] for spec in edges.values()])
+        unique_edges = all_edges[_first(_edge_keys(all_edges))]
+        columns["edge"]["point"] = _rows(ids[first], unique_edges)
+        keys = _edge_keys(unique_edges)
+        for name, spec in edges.items():
+            values = spec["values"]
+            values = values[:, 0] if values.shape[1:] == (1,) else values
+            out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
+            out[_rows(keys, _edge_keys(spec["edges"]))] = values
+            columns["edge"][name] = out
     return Geometry(**columns, whole=whole or {})
 
 

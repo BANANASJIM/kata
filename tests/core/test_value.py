@@ -139,9 +139,57 @@ def test_empty_geometry_packs_and_unpacks() -> None:
         corner={"point": np.empty(0, np.uint32), "uv": np.empty((0, 2), np.float32)},
         face={"id": np.empty(0, np.uint64), "size": np.empty(0, np.uint32)},
     )
-    rebuilt = packing.to_geometry(packing.from_geometry(empty))
+    packed = packing.from_geometry(empty)
+    assert packed["indices"].dtype == np.uint32
+    rebuilt = packing.to_geometry(native._mesh(native._part(packed)))  # noqa: SLF001
     assert len(rebuilt.point["id"]) == 0
     assert rebuilt.corner["uv"].shape == (0, 2)
+
+
+def test_edge_attributes_with_different_edge_sets_and_orders_unify() -> None:
+    part = native._part(  # noqa: SLF001
+        {
+            "positions": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            "indices": np.array([[0, 1, 2]], dtype=np.uint32),
+            "point_ids": np.array([50, 10, 40], dtype=np.uint64),
+            "face_ids": np.array([700], dtype=np.uint64),
+            "attributes": {
+                "crease": {
+                    "values": np.array([0.75], dtype=np.float32),
+                    "level": "edge",
+                    "carry": "edge_split",
+                    "edges": np.array([[10, 40]], dtype=np.uint64),
+                },
+                "seam": {
+                    "values": np.array([True, False]),
+                    "level": "edge",
+                    "carry": "edge_split",
+                    "edges": np.array([[10, 50], [10, 40]], dtype=np.uint64),
+                },
+            },
+        }
+    )
+    geometry = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    edge_ids = [tuple(int(x) for x in pair) for pair in geometry.point["id"][geometry.edge["point"]]]
+    by_edge = {
+        pair: (float(c), bool(s))
+        for pair, c, s in zip(edge_ids, geometry.edge["crease"], geometry.edge["seam"], strict=True)
+    }
+    assert by_edge == {(10, 40): (0.75, False), (10, 50): (0.0, True)}
+
+
+def test_part_level_attributes_are_skipped_by_to_geometry() -> None:
+    part = native._part(  # noqa: SLF001
+        {
+            "positions": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            "indices": np.array([[0, 1, 2]], dtype=np.uint32),
+            "point_ids": np.array([10, 20, 30], dtype=np.uint64),
+            "attributes": {"soft_moduli_n_m": {"values": [[20.0, 40.0]], "level": "part"}},
+        }
+    )
+    geometry = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    for element in standard.ELEMENTS:
+        assert "soft_moduli_n_m" not in getattr(geometry, element)
 
 
 def test_follow_inherits_support_morphs_across_uv_seam() -> None:
