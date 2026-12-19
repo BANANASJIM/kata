@@ -118,7 +118,7 @@ impl Field {
 }
 
 /// The caller's own parts near one eye, in its frame.
-pub(super) struct Own {
+pub struct Own {
     pub triangles: Vec<[DVec3; 3]>,
     pub joint: Option<DVec3>,
 }
@@ -165,7 +165,7 @@ impl Eye<'_> {
     }
 
     /// Keep the end of a return inside the white as the margin follows the lid.
-    pub fn tuck(&self, mut p: DVec3, flare: f64) -> DVec3 {
+    pub(super) fn tuck(&self, mut p: DVec3, flare: f64) -> DVec3 {
         let Shape::Cap(cap) = self.support.shape else {
             return p;
         };
@@ -178,7 +178,7 @@ impl Eye<'_> {
     }
 
     // A recessed interior can cross the white even when the rim stays clear.
-    pub fn turn_gap(&self) -> Option<f64> {
+    pub(super) fn turn_gap(&self) -> Option<f64> {
         self.d.anatomy.as_ref()?.pivot?;
         let Shape::Cap(cap) = self.support.shape else {
             return None;
@@ -202,7 +202,7 @@ impl Eye<'_> {
         (gap < 0.).then_some(-gap)
     }
 
-    pub fn sclera(&self) -> Patch {
+    pub(super) fn sclera(&self) -> Patch {
         let Shape::Cap(cap) = self.support.shape else {
             return self.moving_white();
         };
@@ -249,14 +249,14 @@ impl Shape {
 }
 
 #[derive(Default)]
-pub(super) struct Clearance {
+pub struct Clearance {
     pub setback: f64,
     pub for_iris: bool,
     pub shortfall: f64,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Support {
+pub struct Support {
     shape: Shape,
     /// How far the smooth field stands ahead of the caller's parts at most, in opening widths.
     pub deviation: f64,

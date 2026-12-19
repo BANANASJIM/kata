@@ -1,13 +1,17 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod anatomy;
 mod body;
 mod connect;
 mod deform;
 mod expression;
+mod face;
+mod hair;
 mod import;
 mod layer;
 mod mesh;
 mod record;
 mod render;
+mod rest;
 mod rig;
 mod sculpt;
 mod surface;
@@ -111,6 +115,17 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         record::kernel_record_began,
         record::kernel_record_ended,
         record::kernel_record_note,
+        anatomy::kernel_anatomy_extract,
+        anatomy::kernel_annotate,
+        face::kernel_head_spec,
+        face::kernel_head_surface,
+        face::kernel_eye_rig,
+        face::kernel_eye_layers,
+        face::kernel_face_measure,
+        hair::kernel_hair_cards,
+        hair::kernel_hair_style_resolve,
+        hair::kernel_hair_style_edit,
+        hair::kernel_hair_sheet_build,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
@@ -119,6 +134,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         connect::kernel_connect_bind,
         connect::kernel_connect_follow,
         body::kernel_measure_rest,
+        body::kernel_muscle_shape,
+        body::kernel_muscle_profile,
         body::kernel_structure_align,
         body::kernel_body_proportion,
         body::kernel_soft_material,

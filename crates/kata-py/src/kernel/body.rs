@@ -90,3 +90,29 @@ pub(super) fn kernel_body_proportion<'py>(
         to_python(py, &json!({"joints_m":solved.joints,"lengths_m":solved.lengths_m}))?,
     ))
 }
+
+#[pyfunction]
+pub(super) fn kernel_muscle_profile<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    profile: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let edit: kata_anatomy::muscle::Profile = from_python(profile, "profile")?;
+    let (out, report) = py
+        .detach(move || super::rest::edit(mesh.0, |m| edit.edit(m, &super::lookup(m))))
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_muscle_shape<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    shape: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let edit: kata_anatomy::muscle::TwoEnds<Vec<u64>> = from_python(shape, "shape")?;
+    let (out, report) = py
+        .detach(move || super::rest::edit(mesh.0, |m| edit.edit(m, &super::lookup(m))))
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}

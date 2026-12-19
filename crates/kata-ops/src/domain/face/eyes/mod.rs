@@ -7,30 +7,17 @@
     clippy::suboptimal_flops
 )]
 //! Layered eyes: iris, pupil, highlights, sclera, lids and lashes, each a part that follows the face.
-mod assemble;
-mod ball;
 mod binding;
 mod brow;
-mod clearance;
-mod data;
 mod fit;
-mod frame;
 mod gaze;
-mod ink;
-mod layers;
-mod local;
 mod material;
-mod math;
-pub(super) mod measure;
-mod motion;
-mod opening;
-mod patch;
+
 mod rim;
 mod setup;
-mod support;
-mod surfaces;
 pub(super) use fit::{FIT, run_fit};
 pub(super) use gaze::{GAZE, run_gaze};
+mod surfaces;
 pub(super) use setup::{RIG, RIG_REPLAY, run_rig};
 #[cfg(test)]
 mod tests;
@@ -46,7 +33,11 @@ use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::recipe::{defaults_used, flatten, stamp};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, with_material};
-use data::{Data, data};
+use kata_face::eyes::{
+    assemble,
+    data::{self, Data, data},
+    frame, local, motion, opening,
+};
 
 const FACE: kata_model::Param = param("face", "The head face part. None uses the bundled path.")
     .of(Ty::Str)
@@ -171,15 +162,6 @@ impl Request {
     }
 }
 
-fn joint(tree: &PartTree, name: &str) -> Result<u16, Error> {
-    let target = tree.mapping.bones.get(name).map_or(name, String::as_str);
-    tree.skeleton
-        .as_ref()
-        .and_then(|skeleton| skeleton.names.iter().position(|n| n == target))
-        .and_then(|at| u16::try_from(at).ok())
-        .ok_or_else(|| input(format!("expected a mapped {name} joint")))
-}
-
 fn selected<'a>(
     tree: &PartTree,
     data: &'a Data,
@@ -214,153 +196,27 @@ fn selected<'a>(
     Ok((groups, roles))
 }
 
-#[derive(Debug, Default)]
-struct FitReport {
-    readings: crate::receipt::Readings,
-    warnings: Vec<String>,
-}
-
-fn clearance_mm(mm: f64) -> String {
-    if mm < 0.001 {
-        "less than 0.001".to_owned()
-    } else {
-        format!("{mm:.3}")
+use kata_face::eyes::{FitReport, generated};
+fn layer(
+    fit: &mut FitReport,
+    eye: &frame::Eye<'_>,
+    request: &Request,
+    roles: &BTreeSet<&str>,
+    overrides: &Value,
+    report: &Replayed,
+) {
+    // Report the shared fit once on the rig. Replay only local readings on the affected layer.
+    let role = request.path.as_ref().and_then(|path| path.rsplit('.').next());
+    if role.is_none() && report.rebuilt.is_empty() {
+        fit.setback(eye);
     }
-}
-
-impl FitReport {
-    fn setback(&mut self, eye: &frame::Eye<'_>) {
-        let side = eye.o.side;
-        let mm = eye.clearance.setback * eye.o.width * f64::from(kata_model::MM_PER_M);
-        if mm > 0. {
-            self.readings.effect(&format!("eye.{side} skin setback"), 0, mm, "mm");
-            let distance = clearance_mm(mm);
-            let reason = if eye.clearance.for_iris {
-                "flattened iris clearance"
-            } else {
-                "skin clearance"
-            };
-            self.warnings.push(format!(
-                "eye.{side} white and optics moved back {distance} mm for {reason}. Check the depth in profile."
-            ));
-        }
-    }
-
-    fn deviation(&mut self, eye: &frame::Eye<'_>) {
-        if eye.support.ahead().is_some() {
-            let mm = eye.support.deviation * eye.o.width * f64::from(kata_model::MM_PER_M);
-            self.readings
-                .effect(&format!("eye.{} support surface deviation", eye.o.side), 0, mm, "mm");
-        }
-    }
-
-    fn iris(&mut self, eye: &frame::Eye<'_>) {
-        let [samples, rings] = eye.t.disk.iris;
-        let Some((gap, rim)) = eye.support.iris_gap(eye.d, samples) else {
-            return;
-        };
-        if gap < 0. {
-            let side = eye.o.side;
-            let mm = -gap * eye.o.width * f64::from(kata_model::MM_PER_M);
-            self.readings.check(
-                &format!("eye.{side} iris centre behind white"),
-                crate::receipt::Status::Fail,
-                0,
-                mm,
-                "mm",
-            );
-            let distance = clearance_mm(mm);
-            self.warnings.push(format!(
-                "eye.{side} iris centre is {distance} mm behind the white. The pupil may be hidden. Reduce iris_recess or concavity, or increase sclera_depth."
-            ));
-        } else if rim < 0. {
-            let mm = -rim * eye.o.width * f64::from(kata_model::MM_PER_M);
-            self.warnings.push(format!(
-                "eye.{} iris edge reaches {} mm behind the white. Check iris_slope, iris_side_wrap and sclera_depth.",
-                eye.o.side,
-                clearance_mm(mm)
-            ));
-        } else if let Some(overlap) = eye.turn_gap() {
-            let mm = overlap * eye.o.width * f64::from(kata_model::MM_PER_M);
-            self.warnings.push(format!(
-                "eye.{} iris reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
-                eye.o.side, clearance_mm(mm), eye.t.motion.pitch
-            ));
-        }
-        if eye
-            .d
-            .anatomy
-            .as_ref()
-            .and_then(|a| a.iris_side_wrap)
-            .is_some_and(|widths| widths.iter().any(|&w| w > 0. && w * rings as f64 <= 1.))
-        {
-            self.warnings.push(format!(
-                "eye.{} iris_side_wrap bends a single ring. Widen the band to soften the fold.",
-                eye.o.side
-            ));
-        }
-    }
-
-    fn layer(
-        &mut self,
-        eye: &frame::Eye<'_>,
-        request: &Request,
-        roles: &BTreeSet<&str>,
-        overrides: &Value,
-        report: &Replayed,
-    ) {
-        // Report the shared fit once on the rig. Replay only local readings on the affected layer.
-        let role = request.path.as_ref().and_then(|path| path.rsplit('.').next());
-        if role.is_none() && report.rebuilt.is_empty() {
-            self.setback(eye);
-        }
-        if role.is_none_or(|r| matches!(r, "iris" | "sclera"))
-            && !overrides.as_object().expect("layer changes").is_empty()
-        {
-            self.iris(eye);
-        }
-        if roles.contains("sclera") && role.is_none_or(|r| r == "sclera") {
-            self.socket(eye);
-        }
-    }
-
-    fn socket(&mut self, eye: &frame::Eye<'_>) {
-        let side = eye.o.side;
-        let mm = eye.clearance.shortfall * eye.o.width * f64::from(kata_model::MM_PER_M);
-        if mm > 0. {
-            self.readings.check(
-                &format!("eye.{side} skin clearance shortfall"),
-                crate::receipt::Status::Fail,
-                0,
-                mm,
-                "mm",
-            );
-            let distance = clearance_mm(mm);
-            self.warnings.push(format!(
-                "eye.{side} local white lacks {distance} mm of skin clearance. Set sclera_depth, sclera_flare or lid_depth with eye_rig to refit the support."
-            ));
-        }
-    }
-
-    fn annotate(self, notes: &mut Value) {
-        if !self.readings.is_empty() || !self.warnings.is_empty() {
-            notes["readings"] = json!(self.readings);
-            notes["warnings"] = json!(self.warnings);
-        }
-    }
-}
-
-/// Only a generated construction has optics and a socket to build.
-fn generated(shared: &data::Design, groups: &BTreeSet<String>) -> Result<(), Error> {
-    if shared.support.is_some()
-        && let Some(group) = ["optics", "socket"].into_iter().find(|g| groups.contains(*g))
+    if role.is_none_or(|r| matches!(r, "iris" | "sclera")) && !overrides.as_object().expect("layer changes").is_empty()
     {
-        return Err(input(format!(
-            "{group} builds a generated white and optics, but this rig closes over its support parts. \
-             Choose groups from ink and brows"
-        )));
+        fit.iris(eye);
     }
-    Ok(())
+    if roles.contains("sclera") && role.is_none_or(|r| r == "sclera") {
+        fit.socket(eye);
+    }
 }
 
 fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed, FitReport), Error> {
@@ -409,7 +265,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let mut fit = FitReport::default();
     for eye in &frames {
         eye.support.check(&eye.rim(), &design)?;
-        fit.layer(eye, request, &roles, &overrides, &report);
+        layer(&mut fit, eye, request, &roles, &overrides, &report);
     }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
@@ -427,7 +283,8 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let mut made = Vec::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
         let name = format!("eyes.{role}");
-        let mut mesh = assemble::build(tree, face, &frames, &built, at, &name)?;
+        let mut mesh = assemble::build(tree, face, &frames, &built, at)?;
+        mesh.material = Some(name.clone());
         let path = request.layer_path(data, role)?;
         let mut params = resolved.clone();
         params["design"] = overrides.clone();
@@ -557,9 +414,18 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
         .with("curves", &info["curves"])
         .with("bound_rims", &info["bound_rims"]);
     report.annotate(&mut receipt);
-    receipt.readings.effects.extend(fit.readings.effects);
-    receipt.readings.checks.extend(fit.readings.checks);
-    receipt.warnings.extend(fit.warnings);
+    let mut notes = json!({});
+    fit.annotate(&mut notes);
+    if notes.get("readings").is_some() {
+        let readings: crate::receipt::Readings =
+            serde_json::from_value(notes["readings"].take()).expect("eye readings");
+        receipt.readings.effects.extend(readings.effects);
+        receipt.readings.checks.extend(readings.checks);
+        receipt
+            .warnings
+            .extend(serde_json::from_value::<Vec<String>>(notes["warnings"].take()).expect("eye warnings"));
+    }
+
     warn_unused(&data, &mut receipt, &given["design"], &info["resolved"]["design"]);
     flatten(
         "design",
@@ -613,7 +479,7 @@ fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<O
 pub(super) const REPLAY: Replay = Replay {
     version: 2,
     row_ids: replay::RowIds::Topology,
-    validate_patch: Some(|patch| local::validate(&patch["design"])),
+    validate_patch: Some(|patch| Ok(local::validate(&patch["design"])?)),
     ..Replay::new(SPEC.name, replay_layer)
         .start()
         .apply(sync_layer)

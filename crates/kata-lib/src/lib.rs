@@ -4,6 +4,7 @@ mod fbx;
 pub mod gltf;
 pub mod import;
 pub mod intersect;
+pub mod json;
 pub mod loft;
 pub mod mesh;
 pub mod mtoon;

@@ -143,7 +143,9 @@ def render(
         extra_images[name] = _image_entry(image)
     images |= extra_images
 
-    meshes = {slot: _mesh(slot, geometry, assign) for slot, geometry in geometries.items()}
+    meshes = {
+        slot: _mesh(slot, geometry, assign) for slot, geometry in geometries.items() if len(geometry.face["size"])
+    }
     drawn = native.render(
         {"meshes": meshes, "materials": materials, "images": images},
         camera_data,
