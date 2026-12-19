@@ -9,10 +9,11 @@ use glam::Vec3;
 use kata_kernel::weights::merged_row;
 use kata_kernel::{Aimed, facing_sign, joint_positions, rest_to};
 use kata_lib::gltf;
+use kata_lib::mtoon::MToon;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::source::{SourceMap, source, sources};
 use kata_model::standard::standard;
-use kata_model::{Mapping, PartTree, SemanticPath};
+use kata_model::{Mapping, PartTree, SemanticPath, TextureRef};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -100,16 +101,17 @@ fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, sem
     });
 }
 
-fn distribution(tree: &mut PartTree) -> Result<gltf::Built, Error> {
-    let used: BTreeSet<_> = tree
+fn distribution(tree: &mut PartTree, extra_textures: &[&TextureRef]) -> Result<gltf::Built, Error> {
+    let used: BTreeSet<String> = tree
         .materials
         .values()
         .flat_map(kata_model::Material::textures)
-        .map(|t| &t.image)
+        .chain(extra_textures.iter().copied())
+        .map(|t| t.image.clone())
         .collect();
     tree.images.retain(|key, _| used.contains(key));
 
-    let mut built = gltf::build(tree)?;
+    let mut built = gltf::build_with_textures(tree, extra_textures)?;
     built.root.as_object_mut().expect("GLB root").remove("extras");
     for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
         node.as_object_mut().map(|map| map.remove("extras"));
@@ -163,7 +165,7 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
         "Kata extras",
         "node metadata, recipes and relations",
     );
-    Ok((distribution(&mut copy)?.to_glb()?, manifest))
+    Ok((distribution(&mut copy, &[])?.to_glb()?, manifest))
 }
 
 pub fn export(
@@ -171,6 +173,27 @@ pub fn export(
     profile: &Profile,
     mapping: &Mapping,
     meta: &Map<String, Value>,
+) -> Result<(Vec<u8>, Manifest), Error> {
+    export_inner(tree, profile, mapping, meta, None)
+}
+
+/// VRM 1.0 export with direct `MToon` material definitions, bypassing legacy `KATA_materials_toon`.
+pub fn export_mtoon(
+    tree: &PartTree,
+    profile: &Profile,
+    mapping: &Mapping,
+    meta: &Map<String, Value>,
+    mtoons: &BTreeMap<String, MToon>,
+) -> Result<(Vec<u8>, Manifest), Error> {
+    export_inner(tree, profile, mapping, meta, Some(mtoons))
+}
+
+fn export_inner(
+    tree: &PartTree,
+    profile: &Profile,
+    mapping: &Mapping,
+    meta: &Map<String, Value>,
+    direct_mtoon: Option<&BTreeMap<String, MToon>>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
@@ -200,8 +223,20 @@ pub fn export(
     }
     let stripped = strip(tree, &mut manifest);
     let mut target = stripped.clone();
-    let materials = mtoon::map(&mut target, profile, &mut manifest)?;
-    let mut built = distribution(&mut target)?;
+    let (mut built, has_mtoon) = if let Some(mtoons) = direct_mtoon {
+        let materials = mtoon::prepare_direct(&target, mtoons, profile, &mut manifest)?;
+        let has_mtoon = !materials.is_empty();
+        let extra: Vec<&TextureRef> = materials.iter().flat_map(|(_, _, mat)| mtoon::textures(mat)).collect();
+        let mut built = distribution(&mut target, &extra)?;
+        mtoon::write_direct(materials, &mut built, &mut manifest)?;
+        (built, has_mtoon)
+    } else {
+        let materials = mtoon::map(&mut target, profile, &mut manifest)?;
+        let has_mtoon = !materials.is_empty();
+        let mut built = distribution(&mut target, &[])?;
+        mtoon::write(materials, &mut built, &mut manifest)?;
+        (built, has_mtoon)
+    };
     entry(
         &mut manifest,
         Kind::Dropped,
@@ -210,7 +245,6 @@ pub fn export(
          the part paths",
     );
     driver::write(&target, &mut built, &mut manifest)?;
-    mtoon::write(materials, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
         entry(
@@ -238,11 +272,11 @@ pub fn export(
         "humanoid": {"humanBones": human_bones},
         "expressions": expressions,
     }});
-    vrm_extensions(&mut built.root, &stripped);
+    vrm_extensions(&mut built.root, &stripped, has_mtoon);
     Ok((built.to_glb()?, manifest))
 }
 
-fn vrm_extensions(root: &mut Value, tree: &PartTree) {
+fn vrm_extensions(root: &mut Value, tree: &PartTree, has_mtoon: bool) {
     let used = root["extensionsUsed"].take();
     let used: BTreeSet<&str> = used
         .as_array()
@@ -252,12 +286,7 @@ fn vrm_extensions(root: &mut Value, tree: &PartTree) {
         .filter(|name| *name != gltf::TOON)
         .chain([VRM])
         .chain((!tree.relations.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
-        .chain(
-            tree.materials
-                .values()
-                .any(|material| material.toon.is_some())
-                .then_some(gltf::MTOON),
-        )
+        .chain(has_mtoon.then_some(gltf::MTOON))
         .collect();
     root["extensionsUsed"] = json!(used);
 }

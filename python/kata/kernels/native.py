@@ -269,6 +269,52 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
     }
 
 
+def export_glb(  # noqa: PLR0913
+    parts: Mapping[str, Mesh],
+    materials: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    *,
+    skeleton: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]:
+    """Write plain meshes, materials, images and optional skeleton to standard metallic-roughness GLB bytes."""
+    return _kata.kernel_export_glb(
+        {name: _part(mesh) for name, mesh in parts.items()},
+        materials,
+        images,
+        skeleton=_optional_skeleton(skeleton),
+        mapping=mapping,
+        drivers=drivers,
+    )
+
+
+def export_vrm(  # noqa: PLR0913
+    parts: Mapping[str, Mesh],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    meta: Mapping[str, Any],
+    *,
+    skeleton: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str | Path = "vrm1",
+) -> tuple[bytes, list[dict[str, Any]]]:
+    """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
+    return _kata.kernel_export_vrm(
+        {name: _part(mesh) for name, mesh in parts.items()},
+        materials,
+        mtoons,
+        images,
+        meta,
+        skeleton=_optional_skeleton(skeleton),
+        mapping=mapping,
+        drivers=drivers,
+        profile=str(profile),
+    )
+
+
 def _optional_skeleton(rig: Mapping[str, Any] | None) -> _kata.Skeleton | None:
     return _skeleton(rig) if rig is not None and rig["names"] else None
 
@@ -379,6 +425,37 @@ def layer_transfer(
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
 
 
+def pose_skin(mesh: Mesh, matrices: ArrayLike, morphs: Mapping[str, float], *, bake: bool) -> dict[str, Any]:
+    return _mesh(_kata.kernel_pose_skin(_part(mesh), matrices, dict(morphs), bake))
+
+
+def closest_points(mesh: Mesh, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]:
+    return _kata.kernel_closest_points(_part(mesh), points, faces)
+
+
+def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]:
+    return _kata.kernel_transfer_weights(_part(mesh), points, faces, limit)
+
+
+def skin_compress(mesh: Mesh, limit: int) -> dict[str, Any]:
+    return _kata.kernel_skin_compress(_part(mesh), limit)
+
+
+def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_skin_fit(_part(mesh), frames, settings)
+    return _mesh(part), report
+
+
+def skin_correctives(
+    mesh: Mesh, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+) -> NDArray[np.float32]:
+    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask)
+
+
+def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]:
+    return _kata.kernel_skin_report(_part(mesh), positions, reference, faces)
+
+
 def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
     return _mesh(part), report
@@ -400,6 +477,17 @@ def cage_topology(cage: Mesh) -> dict[str, Any]:
 def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     stencil, report = _kata.kernel_topology_edit(cage, name, params)
     return stencil, report
+
+
+def curve_bind_refine(
+    cage: Mesh, curve: Mapping[str, Any], spec: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    return _kata.kernel_curve_bind_refine(cage, curve, spec)
+
+
+def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_curve_bind_fit(_part(cage), spec)
+    return _mesh(part), report
 
 
 curve_fit = _kata.kernel_curve_fit
@@ -442,6 +530,67 @@ def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, An
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
     part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
     return _mesh(part), report
+
+
+def surface_panels(
+    spec: Mapping[str, Any],
+    *,
+    body: Mesh | None = None,
+    names: Sequence[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, layout = _kata.kernel_surface_panels(spec, None if body is None else _part(body), names)
+    return _mesh(part), layout
+
+
+def surface_offset(cage: Mesh, distance_m: float, *, scale: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_offset(_part(cage), distance_m, scale)
+    return _mesh(part), report
+
+
+def surface_shell(
+    cage: Mesh,
+    thickness_m: float,
+    *,
+    scale: str | None = None,
+    rim: Sequence[Sequence[int]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_shell(_part(cage), thickness_m, scale, rim)
+    return _mesh(part), report
+
+
+def surface_clearance(
+    mesh: Mesh,
+    surface: Mesh,
+    wanted: Sequence[float],
+    *,
+    region: str | None = None,
+    mask: Sequence[bool] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_clearance(_part(mesh), _part(surface), wanted, region, mask)
+    return _mesh(part), report
+
+
+def surface_settle(
+    mesh: Mesh,
+    rest: Mesh,
+    solve: Mapping[str, Any],
+    colliders: Mapping[str, Mesh],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_settle(
+        _part(mesh), _part(rest), solve, {name: _part(col) for name, col in colliders.items()}
+    )
+    return _mesh(part), report
+
+
+def surface_contact_review(
+    mesh: Mesh,
+    rest: Mesh,
+    contacts: Sequence[Mapping[str, Any]],
+    colliders: Mapping[str, Mesh],
+) -> dict[str, Any]:
+    return _kata.kernel_surface_contact_review(
+        _part(mesh), _part(rest), contacts, {name: _part(col) for name, col in colliders.items()}
+    )
 
 
 def _panels(part: Any) -> dict[str, Any]:

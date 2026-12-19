@@ -3,6 +3,7 @@ mod anatomy;
 mod body;
 mod connect;
 mod deform;
+mod export;
 mod expression;
 mod face;
 mod garment;
@@ -14,12 +15,12 @@ mod render;
 mod rest;
 mod rig;
 mod sculpt;
+mod skin;
 mod surface;
 mod topology;
 
 use std::collections::BTreeMap;
 
-use kata_connections::Rows;
 use kata_model::Mesh;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -89,13 +90,7 @@ fn from_python_opt<T: serde::de::DeserializeOwned>(
     value.filter(|v| !v.is_none()).map(|v| from_python(v, what)).transpose()
 }
 
-fn lookup(mesh: &Mesh) -> Rows {
-    let mut rows = Rows::new();
-    for (row, id) in mesh.point_keys().iter().enumerate() {
-        rows.entry(*id).or_default().push(row);
-    }
-    rows
-}
+use kata_kernel::fit::rows_by_id as lookup;
 
 fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyAny>> {
     owned(py, values.as_flattened(), &[values.len(), 3])
@@ -138,6 +133,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         body::kernel_soft_solve,
         render::kernel_render,
         import::kernel_import,
+        export::kernel_export_glb,
+        export::kernel_export_vrm,
         mesh::kernel_vertex_normals,
         mesh::kernel_position_remap,
         mesh::kernel_flip_caps,
@@ -169,6 +166,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        skin::kernel_pose_skin,
+        skin::kernel_closest_points,
+        skin::kernel_transfer_weights,
+        skin::kernel_skin_compress,
+        skin::kernel_skin_fit,
+        skin::kernel_skin_correctives,
+        skin::kernel_skin_report,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,
@@ -181,9 +185,17 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_subd_fit,
         surface::kernel_subd_measure,
         surface::kernel_subd_fair,
+        surface::kernel_surface_panels,
+        surface::kernel_surface_offset,
+        surface::kernel_surface_shell,
+        surface::kernel_surface_clearance,
+        surface::kernel_surface_settle,
+        surface::kernel_surface_contact_review,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
         topology::kernel_validate_cage,
+        topology::kernel_curve_bind_refine,
+        topology::kernel_curve_bind_fit,
     );
     Ok(())
 }

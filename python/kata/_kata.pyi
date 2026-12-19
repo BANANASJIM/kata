@@ -28,7 +28,6 @@ __all__ = [
     "cage_topology",
     "camera",
     "clearance",
-    "closest_points",
     "compare",
     "connections",
     "crease",
@@ -90,11 +89,6 @@ __all__ = [
     "roll_in",
     "set_follow",
     "sheet",
-    "skin_compress",
-    "skin_correctives",
-    "skin_fit",
-    "skin_paint",
-    "skin_report",
     "soft_body",
     "soft_solve",
     "spec",
@@ -114,7 +108,6 @@ __all__ = [
     "surface_settle",
     "surface_shell",
     "surface_sweep",
-    "transfer_weights",
     "video",
     "world_matrices",
 ]
@@ -477,6 +470,15 @@ def kernel_pose(
     bake: bool,
 ) -> Skeleton: ...
 def kernel_position_remap(positions: ArrayLike) -> NDArray[np.uint32]: ...
+def kernel_pose_skin(mesh: Part, matrices: ArrayLike, morphs: Mapping[str, float], bake: bool) -> Part: ...
+def kernel_closest_points(mesh: Part, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]: ...
+def kernel_transfer_weights(mesh: Part, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]: ...
+def kernel_skin_compress(mesh: Part, limit: int) -> dict[str, Any]: ...
+def kernel_skin_fit(mesh: Part, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def kernel_skin_correctives(
+    mesh: Part, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+) -> NDArray[np.float32]: ...
+def kernel_skin_report(mesh: Part, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
 def kernel_intersecting_faces(
@@ -572,6 +574,10 @@ def kernel_reversals(before: Part, after: Part) -> list[tuple[int, float]]: ...
 def kernel_validate_cage(cage: Mapping[str, Any]) -> None: ...
 def kernel_cage_topology(cage: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_topology_edit(cage: Mapping[str, Any], name: str, params: Mapping[str, Any]) -> list[dict[str, Any]]: ...
+def kernel_curve_bind_refine(
+    cage: Mapping[str, Any], curve: Mapping[str, Any], spec: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]: ...
+def kernel_curve_bind_fit(geometry: Part, spec: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_layer_strip(driver: Part, rows: Sequence[Mapping[str, Any]]) -> tuple[Part, list[dict[str, Any]]]: ...
 def kernel_layer_seat(
     geometry: Part, driver: Part, settings: Mapping[str, Any], region: str | None
@@ -601,8 +607,54 @@ def kernel_subd_measure(
     geometry: Part, target: Part, level: int, options: Mapping[str, Any] | None
 ) -> dict[str, Any]: ...
 def kernel_subd_fair(geometry: Part, settings: Mapping[str, Any], level: int) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_panels(
+    spec: Mapping[str, Any], body: Part | None = None, names: Sequence[str] | None = None
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_offset(
+    geometry: Part, distance_m: float, scale: str | None = None
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_shell(
+    geometry: Part,
+    thickness_m: float,
+    scale: str | None = None,
+    rim: Sequence[Sequence[int]] | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_clearance(
+    geometry: Part,
+    surface: Part,
+    wanted: Sequence[float],
+    region: str | None = None,
+    mask: Sequence[bool] | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_settle(
+    geometry: Part, rest: Part, solve: Mapping[str, Any], colliders: Mapping[str, Part]
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_contact_review(
+    geometry: Part, rest: Part, contacts: Sequence[Mapping[str, Any]], colliders: Mapping[str, Part]
+) -> dict[str, Any]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_import(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> dict[str, Any]: ...
+def kernel_export_glb(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]: ...
+def kernel_export_vrm(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    meta: Mapping[str, Any],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str = "vrm1",
+) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],
     camera: Sequence[float] | Mapping[str, Any] | None = None,
@@ -798,36 +850,6 @@ def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None 
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...
-def skin_report(
-    character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
-) -> dict[str, Any]: ...
-def skin_compress(
-    character: Character,
-    path: str,
-    poses: Sequence[Mapping[str, Any]],
-    limit: int = 4,
-    refit: Mapping[str, Any] | None = None,
-) -> Edit: ...
-def skin_paint(character: Character, path: str, rows: Sequence[Mapping[str, Any]]) -> Edit: ...
-def skin_fit(
-    character: Character,
-    path: str,
-    samples: Sequence[Mapping[str, Any]],
-    joints: Sequence[str],
-    prior_m: float,
-    limit: int = 4,
-    region: str | None = None,
-    strain: Mapping[str, Any] | None = None,
-) -> Edit: ...
-def skin_correctives(
-    character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None
-) -> Edit: ...
-def closest_points(
-    character: Character | ArrayLike, path: str | ArrayLike, points: ArrayLike, region: str | None = None
-) -> dict[str, NDArray[Any]]: ...
-def transfer_weights(
-    character: Character, path: str, points: ArrayLike, region: str | None = None
-) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
 def curve_sample(
     curve: Mapping[str, Any],
     *,

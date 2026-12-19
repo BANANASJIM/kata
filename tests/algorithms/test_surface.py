@@ -32,7 +32,15 @@ def _grid() -> kata.Geometry:
 
 def test_registration_and_revision(tmp_path: Path) -> None:
     catalog = kata.spec()
-    queries = {"curve_fit", "curve_sample", "surface_basis", "surface_relief", "surface_section", "subd_measure"}
+    queries = {
+        "curve_fit",
+        "curve_sample",
+        "surface_basis",
+        "surface_relief",
+        "surface_section",
+        "subd_measure",
+        "surface_contact_review",
+    }
     steps = {
         "subd_cage",
         "subd_evaluate",
@@ -41,6 +49,11 @@ def test_registration_and_revision(tmp_path: Path) -> None:
         "surface_loft",
         "surface_loft_grid",
         "surface_sweep",
+        "surface_panels",
+        "surface_offset",
+        "surface_shell",
+        "clearance",
+        "surface_settle",
     }
     assert queries <= set(catalog["queries"])
     assert steps <= set(catalog["steps"])
@@ -257,3 +270,333 @@ def test_support_periodicity_and_section_rays() -> None:
     assert sum(dict(first).values()) == pytest.approx(1)
     plane = {"origin": [0.25, 0.5, 1], "normal": [0, 1, 0], "rays": [[0, 0, -1], [0, 0, 1]]}
     assert surface.surface_section(_grid(), plane)["radii"] == [[1], []]
+
+
+def _closed_box(half: float = 0.5) -> kata.Geometry:
+    h = half
+    verts = [
+        [-h, -h, -h],
+        [h, -h, -h],
+        [h, h, -h],
+        [-h, h, -h],
+        [-h, -h, h],
+        [h, -h, h],
+        [h, h, h],
+        [-h, h, h],
+    ]
+    tris = [
+        [0, 3, 2],
+        [0, 2, 1],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [3, 7, 6],
+        [3, 6, 2],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ]
+    return kata.Geometry.polygons(verts, tris)
+
+
+def _skeleton(names: list[str]) -> kata.Skeleton:
+    n = len(names)
+    return kata.Skeleton(
+        tuple(names),
+        {
+            "parent": np.array([-1, *range(n - 1)], dtype=np.int32),
+            "translation": np.zeros((n, 3), dtype=np.float32),
+            "rotation": np.tile([0.0, 0.0, 0.0, 1.0], (n, 1)).astype(np.float32),
+            "scale": np.ones((n, 3), dtype=np.float32),
+            "inherit_scale": np.ones(n, dtype=bool),
+            "follow": np.full(n, -1, dtype=np.int32),
+            "inverse_bind": np.broadcast_to(np.eye(4, dtype=np.float32), (n, 4, 4)).copy(),
+        },
+    )
+
+
+def test_surface_panels_seams_thickness_flow_and_ids() -> None:
+    front = [[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]]
+    side = [[[1.02, 0.0, 0.0], [2.0, 0.0, 0.0]], [[1.02, 1.0, 0.0], [2.0, 1.0, 0.0]]]
+    seams = (({"panel": "front", "edge": "right"}, {"panel": "side", "edge": "left"}),)
+    panels = MappingProxyType({"front": {"rows": front}, "side": {"rows": side}})
+
+    cloth, report = surface.surface_panels(panels, seams=seams, thickness=0.01, flow_attribute="_HAIR_FLOW")
+    repeat, _ = surface.surface_panels(panels, seams=seams, thickness=0.01, flow_attribute="_HAIR_FLOW")
+
+    assert set(report["charts"]) == {"front", "side"}
+    np.testing.assert_array_equal(cloth.point["id"], repeat.point["id"])
+    np.testing.assert_array_equal(cloth.face["id"], repeat.face["id"])
+    assert len(np.unique(cloth.point["id"])) == len(cloth.point["id"])
+    assert len(np.unique(cloth.face["id"])) == len(cloth.face["id"])
+    for private in ("_ANCHOR", "_OFFSET", "_DROPPED_WEIGHT"):
+        assert private not in cloth.point
+
+    for region in ("region/front", "region/side", "region/lining", "region/rim"):
+        assert region in cloth.face
+        assert cloth.face[region].dtype == np.bool_
+        assert int(cloth.face[region].sum()) > 0
+    total = sum(int(cloth.face[f"region/{name}"].sum()) for name in ("front", "side", "lining", "rim"))
+    assert total == len(cloth.face["id"])
+
+    # Sewn edge positions averaged to x=1.01 while UV charts stay split.
+    front_right = report["charts"]["front"]["start"] + 1
+    side_left = report["charts"]["side"]["start"]
+    np.testing.assert_allclose(cloth.point["position"][front_right, 0], 1.01, atol=1e-6)
+    np.testing.assert_allclose(cloth.point["position"][side_left, 0], 1.01, atol=1e-6)
+    assert cloth.point["_HAIR_FLOW"].shape == (len(cloth.point["id"]), 2)
+
+
+def test_surface_panels_body_skin_remap_and_blend() -> None:
+    body = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+    ).replace(
+        point={
+            "skin_joint": np.array([[0], [0], [1], [1]], dtype=np.uint16),
+            "skin_weight": np.ones((4, 1), dtype=np.float32),
+        },
+        face={"region/torso": [True, True]},
+        whole={"joints": ["spine", "chest"]},
+    )
+    skeleton = _skeleton(["pelvis", "chest", "spine", "head"])
+    rows = [[[0.1, 0.1, 0.01], [0.9, 0.1, 0.01]], [[0.1, 0.9, 0.01], [0.9, 0.9, 0.01]]]
+    blend = MappingProxyType({"target": "head", "amount": 0.5})
+
+    cloth, _ = surface.surface_panels(
+        {"front": {"rows": rows}}, body=body, region="torso", blend=blend, skeleton=skeleton
+    )
+    assert cloth.whole["joints"] == skeleton.names
+    assert "_DROPPED_WEIGHT" not in cloth.point
+    np.testing.assert_allclose(cloth.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    # Vertex 0 is near body vertex 0 ("spine" -> index 2) blended 50/50 with "head" (index 3).
+    v0 = dict(zip(cloth.point["skin_joint"][0].tolist(), cloth.point["skin_weight"][0].tolist(), strict=True))
+    assert v0[3] == pytest.approx(0.5, abs=1e-5)
+    assert v0[2] > 0.3
+
+    # Without skeleton, body's joint palette is preserved directly.
+    no_skel, _ = surface.surface_panels({"front": {"rows": rows}}, body=body)
+    assert no_skel.whole["joints"] == ("spine", "chest")
+
+    # Band panel projects onto body region.
+    band, _ = surface.surface_panels(
+        {"strap": {"band": {"points": [[0.2, 0.2, 0.0], [0.8, 0.8, 0.0]], "width": 0.1, "offset": 0.02}}},
+        body=body,
+        region="torso",
+    )
+    np.testing.assert_allclose(band.point["position"][:, 2], 0.02, atol=1e-5)
+
+    bad_skel = _skeleton(["pelvis", "head"])
+    with pytest.raises(ValueError, match="not in skeleton"):
+        surface.surface_panels({"front": {"rows": rows}}, body=body, skeleton=bad_skel)
+
+
+def test_surface_offset_scale_landmarks_and_diagnostics() -> None:
+    base = _grid()
+    mark = {"face": int(base.face["id"][0]), "triangle": 0, "barycentric": [0.5, 0.25, 0.25]}
+    scale = np.linspace(1.0, 2.0, len(base.point["id"]), dtype=np.float32)
+    cage = base.replace(point={"gain": scale}, whole={"landmarks": {"pin": mark}})
+
+    moved, report = surface.surface_offset(cage, distance_m=0.05, scale="gain")
+    np.testing.assert_array_equal(moved.point["id"], cage.point["id"])
+    np.testing.assert_array_equal(moved.face["id"], cage.face["id"])
+    np.testing.assert_array_equal(moved.face["region/left"], cage.face["region/left"])
+    np.testing.assert_array_equal(moved.corner["uv"], cage.corner["uv"])
+    assert moved.whole["landmarks"]["pin"] == cage.whole["landmarks"]["pin"]
+    np.testing.assert_allclose(moved.point["position"][:, 2], 0.05 * scale, atol=1e-6)
+    np.testing.assert_allclose(np.linalg.norm(moved.corner["normal"], axis=1), 1.0, atol=1e-6)
+
+    assert report["flipped"] == []
+    assert report["collapsed"] == []
+    assert report["crossings"]["count"] == 0
+    for key in ("front_to_offset", "offset_to_front"):
+        worst = report[key]["worst"]
+        assert "vertex" not in worst
+        assert worst["point_id"] in set(cage.point["id"].tolist())
+        assert set(worst["opposite"]) == {"face_id", "triangle", "barycentric"}
+        assert worst["opposite"]["face_id"] in set(cage.face["id"].tolist())
+
+    # Flip a curved ring by offsetting past its radius of curvature.
+    ring = surface.subd_cage(
+        [[[0.1, 0.0, z], [0.0, 0.1, z], [-0.1, 0.0, z], [0.0, -0.1, z]] for z in (0.0, 0.2)], closed=True
+    )
+    _, flipped_report = surface.surface_offset(ring, distance_m=-0.2)
+    assert len(flipped_report["flipped"]) > 0
+    assert all(entry["face_id"] in set(ring.face["id"].tolist()) for entry in flipped_report["flipped"])
+    assert all(entry["triangle"] in {0, 1} for entry in flipped_report["flipped"])
+
+
+def test_surface_shell_rim_regions_ids_and_limit() -> None:
+    cage = _grid()
+    shell, report = surface.surface_shell(cage, thickness_m=0.05)
+
+    assert int(shell.face["region/front"].sum()) == 4
+    assert int(shell.face["region/lining"].sum()) == 4
+    assert int(shell.face["region/rim"].sum()) == 8
+    assert len(shell.face["id"]) == 16
+    assert len(np.unique(shell.point["id"])) == 18
+    assert len(np.unique(shell.face["id"])) == 16
+    np.testing.assert_array_equal(shell.point["id"][:9], cage.point["id"])
+    np.testing.assert_array_equal(shell.face["id"][:4], cage.face["id"])
+    assert report["omitted_attributes"] == []
+    assert report["limit"]["level"] == 1
+    # Closed rim pulls boundary limit vertices inward, halving edge separation while the interior stays thicker.
+    assert report["limit"]["front"]["min_mm"] == pytest.approx(25.0, rel=0.05)
+    assert report["limit"]["front"]["median_mm"] > report["limit"]["front"]["min_mm"]
+
+    # Open shell (no rim quads) preserves full 50mm limit separation across the flat sheet.
+    open_shell, open_report = surface.surface_shell(cage, thickness_m=0.05, rim=[])
+    assert int(open_shell.face["region/rim"].sum()) == 0
+    assert open_report["limit"]["front"]["min_mm"] == pytest.approx(50.0, abs=1e-3)
+
+    # Partial rim closure accepts undirected boundary edge pairs (reversed order).
+    ids = cage.point["id"]
+    rim = [(int(ids[1]), int(ids[0])), (int(ids[2]), int(ids[1]))]
+    partial, _ = surface.surface_shell(cage, thickness_m=0.05, rim=rim)
+    assert int(partial.face["region/rim"].sum()) == 2
+    assert len(partial.face["id"]) == 10
+
+    # Reject interior / unknown boundary edges.
+    with pytest.raises(ValueError, match="missing boundary edge"):
+        surface.surface_shell(cage, thickness_m=0.05, rim=[(int(ids[4]), int(ids[1]))])
+
+    # Reject non-positive thickness or non-positive scale.
+    with pytest.raises(ValueError, match="positive"):
+        surface.surface_shell(cage, thickness_m=0.0)
+    zero_scale = cage.replace(point={"t": np.zeros(9, dtype=np.float32)})
+    with pytest.raises(ValueError, match="positive"):
+        surface.surface_shell(zero_scale, thickness_m=0.05, scale="t")
+
+    # Reject input that already owns front/lining/rim region.
+    with pytest.raises(ValueError, match="free region"):
+        surface.surface_shell(shell, thickness_m=0.01)
+
+
+def test_clearance_untouched_ids_region_and_morph_transport() -> None:
+    target = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+    ).replace(face={"region/lower": [True, False]})
+    # Two triangles: first at z=0.015625 (too close), second at z=0.25 (already clear).
+    pts = np.array(
+        [
+            [0.2, 0.2, 0.015625],
+            [0.8, 0.2, 0.015625],
+            [0.2, 0.8, 0.015625],
+            [0.2, 0.2, 0.25],
+            [0.8, 0.2, 0.25],
+            [0.2, 0.8, 0.25],
+        ],
+        dtype=np.float32,
+    )
+    geom = kata.Geometry.polygons(pts, [[0, 1, 2], [3, 4, 5]], point_ids=[10, 20, 30, 40, 50, 60]).replace(
+        corner={"normal": np.tile([0.0, 0.0, 1.0], (6, 1)).astype(np.float32)},
+        point={"morph/lift": np.tile([0.0, 0.0, 0.1], (6, 1)).astype(np.float32)},
+    )
+
+    cleared, report = surface.clearance(geom, target, clearance_m=0.0625)
+    assert report["moved"] == 3
+    assert report["max_m"] == pytest.approx(0.046875, abs=1e-6)
+    assert report["worst"]["point_id"] in {10, 20, 30}
+    np.testing.assert_allclose(cleared.point["position"][:3, 2], 0.0625, atol=1e-6)
+    # Already-clear vertices must stay bit-for-bit identical.
+    np.testing.assert_array_equal(
+        cleared.point["position"][3:].view(np.uint32), geom.point["position"][3:].view(np.uint32)
+    )
+    np.testing.assert_allclose(cleared.point["morph/lift"], geom.point["morph/lift"], atol=1e-6)
+
+    # Second pass moves nothing.
+    noop, noop_report = surface.clearance(cleared, target, clearance_m=0.0625)
+    assert noop_report == {"moved": 0, "max_m": 0.0, "worst": None}
+    np.testing.assert_array_equal(noop.point["position"], cleared.point["position"])
+
+    # Per-point clearance + ids subset moves only the requested point and transports normals.
+    per_point = np.array([0.125, 0.0625, 0.0625, 0.0625, 0.0625, 0.0625], dtype=np.float32)
+    subset, sub_report = surface.clearance(geom, target, clearance_m=per_point, region="lower", ids=[10])
+    assert sub_report["moved"] == 1
+    assert sub_report["worst"]["point_id"] == 10
+    assert subset.point["position"][0, 2] == pytest.approx(0.125, abs=1e-6)
+    np.testing.assert_array_equal(
+        subset.point["position"][1:].view(np.uint32), geom.point["position"][1:].view(np.uint32)
+    )
+    # Tilting vertex 0 rotates the transported corner normal away from pure +Z.
+    assert abs(float(subset.corner["normal"][0, 0])) > 1e-3
+
+    with pytest.raises(ValueError, match="unknown point ID"):
+        surface.clearance(geom, target, clearance_m=0.0625, ids=[999])
+
+
+def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
+    body = _closed_box(half=0.5)
+    # Sheet sitting inside the +Z face of the box (z=0.4375 < 0.5).
+    cloth = kata.Geometry.polygons(
+        [[-0.2, -0.2, 0.4375], [0.2, -0.2, 0.4375], [0.2, 0.2, 0.4375], [-0.2, 0.2, 0.4375]],
+        [[0, 1, 2], [0, 2, 3]],
+        point_ids=[101, 102, 103, 104],
+        face_ids=[201, 202],
+    )
+    contacts = (MappingProxyType({"part": "body", "side": "closed", "clearance": 0.0625}),)
+
+    before_query = surface.surface_contact_review(cloth, contacts=contacts, body=body)
+    assert before_query["unresolved"] is True
+    assert before_query["contacts"][0]["below"] > 0
+    worst = before_query["contacts"][0]["worst"]
+    assert worst["point_id"] in {101, 102, 103, 104}
+    assert worst["other_face_id"] in set(body.face["id"].tolist())
+    assert "vertex" not in worst
+
+    settled, report = surface.surface_settle(cloth, contacts=contacts, iterations=8, body=body)
+    assert report["before"] == before_query
+    after_query = surface.surface_contact_review(settled, contacts=contacts, rest=cloth, body=body)
+    assert report["after"] == after_query
+    assert report["after"]["unresolved"] is False
+    assert "warnings" not in report
+    assert report["max_move_m"] == pytest.approx(0.125, abs=1e-4)
+    np.testing.assert_allclose(settled.point["position"][:, 2], 0.5625, atol=1e-4)
+    assert "normal" in settled.corner
+
+    # Zero iterations leaves unresolved=True and emits a warning without touching normals.
+    stuck, stuck_report = surface.surface_settle(cloth, contacts=contacts, iterations=0, body=body)
+    assert stuck_report["max_move_m"] == 0.0
+    assert stuck_report["after"]["unresolved"] is True
+    assert "warnings" in stuck_report
+    assert "normal" not in stuck.corner
+
+    # Mapping mobility pins selected stable point_ids while leaving unspecified points free (1.0).
+    pinned, _ = surface.surface_settle(
+        cloth, contacts=contacts, iterations=4, mobility=MappingProxyType({101: 0.0}), stretch=0.0, body=body
+    )
+    np.testing.assert_array_equal(pinned.point["position"][0], cloth.point["position"][0])
+    assert pinned.point["position"][1, 2] > 0.55
+
+    # Array mobility also works.
+    array_mob, _ = surface.surface_settle(
+        cloth, contacts=contacts, iterations=4, mobility=[0.0, 1.0, 1.0, 1.0], stretch=0.0, body=body
+    )
+    np.testing.assert_array_equal(array_mob.point["position"][0], cloth.point["position"][0])
+
+    with pytest.raises(ValueError, match="unknown point ID"):
+        surface.surface_settle(cloth, contacts=contacts, iterations=1, mobility={999: 0.0}, body=body)
+    with pytest.raises(ValueError, match="missing collider"):
+        surface.surface_settle(cloth, contacts=contacts, iterations=1)
+
+    # Works through Character recipe and revision.
+    c = kata.Character(kata.Library(tmp_path))
+    box_rows = [[[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5]], [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5]]]
+    cloth_rows = [[[0.0, 0.0, 0.4375], [0.2, 0.0, 0.4375]], [[0.0, 0.2, 0.4375], [0.2, 0.2, 0.4375]]]
+    c = c.apply(surface.subd_cage, "body", id="box", rows=box_rows)
+    c = c.apply(surface.surface_panels, "cloth", id="make", panels={"p": {"rows": cloth_rows}})
+    c = c.apply(
+        surface.surface_settle,
+        "cloth",
+        id="fit",
+        contacts=[{"part": "body", "side": "normal", "clearance": 0.03125}],
+        iterations=6,
+        body="body",
+    )
+    revised = c.revise("fit", contacts=[{"part": "body", "side": "normal", "clearance": 0.0625}])
+    assert revised.receipt.recomputed == ("fit",)
+    assert isinstance(revised["cloth"], kata.Geometry)
+    assert revised["cloth"].point["position"][:, 2].min() > 0.55

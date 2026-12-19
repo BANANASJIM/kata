@@ -53,10 +53,6 @@ pub const RECIPE: Param = param(
 pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
 pub const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
 pub const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L").of(Ty::Str);
-pub const LIMIT: Param = param("limit", "influences kept per vertex, 1 to 4")
-    .of(Ty::Int)
-    .unit("influences")
-    .or("4");
 
 pub const SPEC: OpSpec = op(
     "spec",
@@ -114,15 +110,4 @@ pub fn spec(name: Option<&str>) -> Result<Value, Error> {
         }));
     };
     lookup(name).map(|op| json!(op.spec))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::INFLUENCES;
-
-    #[test]
-    fn the_limit_default_is_the_influence_cap() {
-        assert_eq!(LIMIT.default, Some(INFLUENCES.to_string().as_str()));
-    }
 }
