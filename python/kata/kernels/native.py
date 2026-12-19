@@ -224,6 +224,10 @@ def connect_follow(
     return _mesh(part), report
 
 
+def soft_material(material: Mapping[str, Any]) -> None:
+    _kata.kernel_soft_material(material)
+
+
 def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:
     """Quasi-static equilibrium of soft and pinned bodies in contact, by Stark."""
     return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()})
@@ -260,6 +264,88 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
         "drivers": raw["drivers"],
         "report": raw["report"],
     }
+
+
+def _optional_skeleton(rig: Mapping[str, Any] | None) -> _kata.Skeleton | None:
+    return _skeleton(rig) if rig is not None and rig["names"] else None
+
+
+def world_matrices(rig: Mapping[str, Any]) -> NDArray[np.float32]:
+    return np.asarray(_kata.kernel_world(_optional_skeleton(rig)), np.float32).reshape(-1, 4, 4)
+
+
+def joint_frames(
+    rig: Mapping[str, Any] | None,
+    joints: Mapping[str, Any] | None,
+    transforms: Mapping[str, Any],
+    targets: Sequence[Any],
+) -> dict[str, Any]:
+    return _kata.kernel_frames(_optional_skeleton(rig), joints, transforms, targets)
+
+
+def coupling(rig: Mapping[str, Any], rules: Mapping[str, Any], controls: Mapping[str, Any]) -> dict[str, Any]:
+    return _kata.kernel_coupling(_optional_skeleton(rig), rules, controls)
+
+
+def append_chains(rig: Mapping[str, Any] | None, parent: int | None, chains: Sequence[Any]) -> dict[str, Any]:
+    return _rig(_kata.kernel_chains(_optional_skeleton(rig), parent, chains))
+
+
+def prune(rig: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
+    return _rig(_kata.kernel_prune(_optional_skeleton(rig), keep))
+
+
+def refit(rig: Mapping[str, Any], shifts: ArrayLike) -> dict[str, Any]:
+    return _rig(_kata.kernel_refit(_optional_skeleton(rig), np.asarray(shifts, dtype=np.float32).tolist()))
+
+
+def retarget(
+    point: Mapping[str, Any],
+    source: Mapping[str, Any],
+    target: Mapping[str, Any],
+    names: Sequence[str],
+    joints: Mapping[str, str] | None,
+) -> dict[str, Any]:
+    indices, weights = _kata.kernel_retarget(
+        _optional_skeleton(source), _optional_skeleton(target), names, joints, point["skin_joint"], point["skin_weight"]
+    )
+    return {"skin_joint": indices, "skin_weight": weights}
+
+
+def pose_skeleton(  # noqa: PLR0913
+    rig: Mapping[str, Any],
+    turns: Mapping[str, Any],
+    transforms: Mapping[str, Any] | None,
+    targets: Sequence[Any] | None,
+    drivers: Mapping[str, Any],
+    *,
+    bake: bool,
+) -> dict[str, Any]:
+    return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake))
+
+
+def measure_rest(mesh: Mesh) -> dict[str, Any]:
+    return _kata.kernel_measure_rest(_part(mesh))
+
+
+def structure_align(
+    skin: Mesh, layout: Mapping[str, Any], joints: Mapping[str, Any], meshes: Mapping[str, Mesh]
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    moved, report = _kata.kernel_structure_align(_part(skin), layout, joints, {k: _part(v) for k, v in meshes.items()})
+    return {k: _mesh(v) for k, v in moved.items()}, report
+
+
+def body_proportion(
+    layout: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    meshes: Mapping[str, Mesh],
+    skeleton: Mapping[str, Any] | None,
+) -> tuple[dict[str, Mesh], dict[str, Any], dict[str, Any]]:
+    moved, rig, report = _kata.kernel_body_proportion(
+        layout, controls, {k: _part(v) for k, v in meshes.items()}, None if skeleton is None else _skeleton(skeleton)
+    )
+    joint = {} if rig is None else {"translation": rig.translations, "inverse_bind": rig.inverse_binds}
+    return {k: _mesh(v) for k, v in moved.items()}, joint, report
 
 
 def expression_bind(

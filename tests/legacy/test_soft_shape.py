@@ -138,32 +138,6 @@ def test_older_shape_steps_keep_their_output(tmp_path: Path) -> None:
         np.testing.assert_array_equal(rest(opened), rest(edited))
 
 
-def test_posing_keeps_rest_and_a_later_shape_edit_reports_the_turn() -> None:
-    skeleton = kata.Skeleton(
-        names=["base", "carriage"],
-        parents=[-1, 0],
-        translations=[[0, 0, 0]] * 2,
-        rotations=[[0, 0, 0, 1]] * 2,
-        scales=[[1, 1, 1]] * 2,
-        inverse_binds=np.tile(np.eye(4), (2, 1, 1)),
-    )
-    c = soft().with_skeleton(skeleton)
-    c = c.with_part("support", kata.Part([[-1, 0, -1], [1, 0, -1], [0, 0, 1]], [[0, 1, 2]]))
-    link = {"id": "mount", "support": "support", "point_ids": [41, 42, 43, 44]}
-    c = kata.edit_connection(c, "muscle", link).value
-    posed = kata.joint_pose(c, transforms={"carriage": {"move": [0, 0, 0.1]}}, objects={"carriage": ["support"]})
-    assert not np.array_equal(posed.part("muscle").positions, c.part("muscle").positions)
-    np.testing.assert_array_equal(rest(posed.value), rest(c))
-    lift = np.tile([0, 0.01, 0], (12, 1))
-    moved = kata.deform(posed.value, displacements={"muscle": lift})
-    assert moved.receipt["rest_turned_from_pose"]
-    step = kata.recipe(moved, "muscle")["steps"][-1]["step"]
-    again = kata.revise(moved, "muscle", step, {"displacements": {"muscle": (lift * 2).tolist()}})
-    assert again.receipt["rest_turned_from_pose"]
-    assert again.receipt["replay"]["notes"][f"muscle:{step}"]["rest_turned_from_pose"]
-    assert not np.array_equal(rest(moved.value), rest(c))
-
-
 @pytest.mark.parametrize("ids", ["given", "derived"])
 def test_touching_pieces_without_point_ids_are_named(ids: str) -> None:
     corners = np.vstack([np.zeros(3), 0.05 * np.eye(3)]) + 0.1

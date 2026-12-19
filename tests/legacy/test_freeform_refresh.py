@@ -8,6 +8,7 @@ import pytest
 
 from kata import legacy as kata
 from tests.legacy.helpers import sheets_part
+from tests.legacy.synthetic import skeleton
 
 BASE = "head.face"
 PART = "accessory.head"
@@ -149,7 +150,7 @@ def test_unchanged_answer_and_undeclared_change_warn() -> None:
 
 
 def test_local_skin_does_not_freeze_a_sample() -> None:
-    rig = kata.append_chains(kata.Character(), None, [[("neck", [0, 0, 0]), ("head", [0, 1, 0])]])
+    rig = kata.Character().with_skeleton(skeleton({"neck": (None, [0, 0, 0]), "head": ("neck", [0, 1, 0])}))
     a = kata.freeform(rig.with_part(BASE, tile()), PART, tile(), joint="head", source=SOURCE)
     skin = a.part(PART).replace(joints=[[0, 1]] * 6, weights=[[0.5, 0.5]] * 6)
     b = a.with_part(PART, skin)
@@ -173,7 +174,7 @@ def test_low_level_edits_mark_readers() -> None:
 
 
 def test_unweighted_warning_and_material_on_refresh() -> None:
-    rig = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
+    rig = kata.Character().with_skeleton(skeleton({"head": (None, [0, 0, 0])}))
     c = rig.with_material("cloth", {})
     a = kata.freeform(c, PART, tile().replace(material="cloth"))
     assert any("joint" in w for w in a.receipt.warnings)
@@ -208,7 +209,7 @@ def test_preview_keeps_existing_requests_in_dependency_order() -> None:
 
 
 def test_skin_is_retained_across_save_and_skipped_on_new_topology(tmp_path: Path) -> None:
-    rig = kata.append_chains(kata.Character(), None, [[("neck", [0, 0, 0]), ("head", [0, 1, 0])]])
+    rig = kata.Character().with_skeleton(skeleton({"neck": (None, [0, 0, 0]), "head": ("neck", [0, 1, 0])}))
     a = kata.freeform(rig, PART, tile(), joint="head")
     skin = a.part(PART).replace(joints=[[0, 1]] * 6, weights=[[0.25, 0.75]] * 6)
     b = a.with_part(PART, skin)
@@ -222,7 +223,7 @@ def test_skin_is_retained_across_save_and_skipped_on_new_topology(tmp_path: Path
 
 
 def test_supplied_skin_is_not_silently_rebound_on_copy() -> None:
-    rig = kata.append_chains(kata.Character(), None, [[("neck", [0, 0, 0]), ("head", [0, 1, 0])]])
+    rig = kata.Character().with_skeleton(skeleton({"neck": (None, [0, 0, 0]), "head": ("neck", [0, 1, 0])}))
     a = kata.freeform(rig, PART, tile(), joint="head")
     copy = kata.freeform(a, OTHER, a.part(PART), joint="neck")
     np.testing.assert_array_equal(copy.part(OTHER).joints, a.part(PART).joints)

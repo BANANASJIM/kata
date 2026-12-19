@@ -7,6 +7,7 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.conftest import sample
 from tests.legacy.helpers import unchanged
+from tests.legacy.synthetic import skeleton
 
 LOCK = {"points": [[0, 1.6, 0], [0, 1.5, 0], [0, 1.2, 0]], "width": [0.1, 0.08, 0.01]}
 GROUP = {
@@ -209,7 +210,16 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
 
 
 def test_joint_names_and_provenance() -> None:
-    ch = kata.append_chains(sample(), "head", [[("hair root / 1", [0, 1, 0])]])
+    ch = sample().with_skeleton(
+        skeleton(
+            {
+                "hips": (None, [0, 1, 0]),
+                "spine": ("hips", [0, 1.2, 0]),
+                "head": ("spine", [0, 1.6, 0]),
+                "hair root / 1": ("head", [0, 1, 0]),
+            }
+        )
+    )
     new = kata.hair_cards(
         ch,
         "locks",

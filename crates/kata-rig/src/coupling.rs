@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 
 use glam::{Quat, Vec3};
 use kata_kernel::{Pose, Turn};
-use kata_model::{MorphBind, PartTree, driver::Link};
+use kata_model::{
+    MorphBind, Skeleton,
+    driver::{Coupling, Link},
+};
 
 type Blend = [(usize, f32); 4];
 
@@ -47,18 +50,17 @@ fn frame(link: &Link, weights: Blend) -> Result<Quat, String> {
         })
 }
 
-pub fn pose(tree: &PartTree, controls: &BTreeMap<String, [f32; 2]>) -> Result<Pose, String> {
-    let skeleton = tree.skeleton.as_ref().ok_or("couplings need a skeleton")?;
+pub fn pose(
+    skeleton: &Skeleton,
+    couplings: &BTreeMap<String, Coupling>,
+    controls: &BTreeMap<String, [f32; 2]>,
+) -> Result<Pose, String> {
     let mut pose = Pose {
         name: controls.keys().cloned().collect::<Vec<_>>().join("+"),
         ..Pose::default()
     };
     for (name, &point) in controls {
-        let rule = tree
-            .relations
-            .couplings
-            .get(name)
-            .ok_or_else(|| format!("unknown coupling {name}"))?;
+        let rule = couplings.get(name).ok_or_else(|| format!("unknown coupling {name}"))?;
         let rest = blend(&rule.grid, rule.bind)?;
         let current = blend(&rule.grid, point)?;
         let mut parent = None;
@@ -88,7 +90,7 @@ pub fn pose(tree: &PartTree, controls: &BTreeMap<String, [f32; 2]>) -> Result<Po
                 axis: axis.to_array(),
                 degrees: radians.to_degrees(),
             };
-            if pose.joints.insert(joint.clone(), turn).is_some() || tree.relations.drivers.contains_key(joint) {
+            if pose.joints.insert(joint.clone(), turn).is_some() {
                 return Err(format!("multiple controls drive {joint}"));
             }
             inherited = world;

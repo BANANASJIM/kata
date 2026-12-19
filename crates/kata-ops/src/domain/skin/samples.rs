@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const SAMPLES: Param = param(
     "samples",
     "List of {pose,positions} with post-skin XYZ rows in mesh order. Use a unique pose.name per corrective. \
-     To bake a solved joint state, give only pose.name and add matrices from joint_frames.solution, \
+     To bake a solved joint state, give only pose.name and add model-space skin matrices, \
      mapping every skeleton joint to its row-major bind-to-posed affine transform in metres. Positions and supplied matrices are \
      fixed snapshots. Replace samples after changing their inputs. See frozen_samples and stale_samples.",
 )
