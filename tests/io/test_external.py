@@ -13,6 +13,7 @@ import pytest
 
 import kata
 from kata import packing
+from kata.algorithms.shading import material_set
 from kata.algorithms.source import load
 from kata.value import Data, Geometry, Image, Skeleton
 
@@ -278,7 +279,7 @@ def test_read_gltf_values_and_colorspaces(tmp_path: Path) -> None:
     assert part.point["skin_joint"].shape == (3, 4)
     assert part.point["skin_weight"].shape == (3, 4)
     assert list(part.whole["joints"]) == ["hips", "spine"]
-    assert list(part.whole["materials"]) == ["skin"]
+    assert list(part.whole["materials"]) == ["material/skin"]
     np.testing.assert_array_equal(part.face["material"], [0])
 
     skeleton = values["skeleton"]
@@ -291,7 +292,8 @@ def test_read_gltf_values_and_colorspaces(tmp_path: Path) -> None:
 
     material = values["material/skin"]
     assert isinstance(material, Data)
-    assert material.value["pbrMetallicRoughness"]["baseColorTexture"]["image"] == "albedo"
+    assert material.value["open_pbr"]["base_color"] == {"image": "image/albedo"}
+    assert material.value["open_pbr"]["geometry_normal"] == {"image": "image/normal"}
 
     albedo, normal_map = values["image/albedo"], values["image/normal"]
     assert isinstance(albedo, Image)
@@ -322,7 +324,7 @@ def test_imported_values_enter_character_via_library_load(tmp_path: Path) -> Non
     assert isinstance(loaded, Geometry)
     np.testing.assert_array_equal(loaded.point["position"], part.point["position"])
     np.testing.assert_array_equal(loaded.point["morph/smile"], part.point["morph/smile"])
-    assert list(loaded.whole["materials"]) == ["skin"]
+    assert list(loaded.whole["materials"]) == ["material/skin"]
     repacked = packing.to_geometry(packing.from_geometry(loaded), loaded.whole)
     np.testing.assert_array_equal(repacked.face["material"], loaded.face["material"])
 
@@ -343,7 +345,8 @@ def test_read_vrm_keeps_mapping_and_drivers(tmp_path: Path) -> None:
     assert drivers.value == {"spine": {"source": "hips", "weight": 0.5}}
     material = values["material/skin"]
     assert isinstance(material, Data)
-    assert "toon" in material.value
+    assert "kata_toon" in material.value
+    assert material.value["kata_toon"]["shade_color"] == pytest.approx((0.8, 0.7, 0.7))
     assert any("VRMC_vrm meta" in note for note in report["losses"])
 
 
@@ -485,3 +488,75 @@ def test_read_polygon_and_empty_face_meshes(tmp_path: Path) -> None:
     assert len(empty.face["size"]) == 0
     assert len(empty.corner["point"]) == 0
     assert len(empty.face["material"]) == 0
+
+
+def test_imported_gltf_feeds_shading_and_export_pipelines(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    file.write_text(json.dumps(_skinned_gltf()))
+    values, _ = kata.io.external.read(file)
+
+    skin_mat = values["material/skin"]
+    assert isinstance(skin_mat, Data)
+    edited = material_set(skin_mat, open_pbr={"specular_roughness": 0.4})
+    assert edited.value["open_pbr"]["base_color"] == {"image": "image/albedo"}
+    assert edited.value["open_pbr"]["specular_roughness"] == 0.4
+
+    updated = {**values, "material/skin": edited}
+    glb_bytes, glb_report = kata.export_glb(updated)
+    assert glb_bytes[:4] == b"glTF"
+    assert isinstance(glb_report, dict)
+
+    mtlx_docs, mtlx_report = kata.export_mtlx(updated)
+    assert "skin" in mtlx_docs
+    assert "open_pbr_surface" in mtlx_docs["skin"]
+    assert isinstance(mtlx_report, dict)
+
+
+@pytest.mark.gpu
+def test_imported_gltf_renders_directly(tmp_path: Path) -> None:
+    file = tmp_path / "model.gltf"
+    file.write_text(json.dumps(_skinned_gltf()))
+    values, _ = kata.io.external.read(file)
+    picture = kata.render(values, size=(64, 64))
+    assert picture.images["color"].pixels.shape == (64, 64, 4)
+    assert not picture.report.value.get("missing")
+
+
+def test_imported_gltf_translates_pbr_alpha_and_emissive_and_reports_losses(tmp_path: Path) -> None:
+    png = _png_rgba(128, 200, 64, 255)
+    uri = f"data:image/png;base64,{b64encode(png).decode()}"
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "mr", "uri": uri}, {"name": "occ", "uri": uri}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [
+            {
+                "name": "metal",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.5, 0.4, 0.3, 0.8],
+                    "metallicRoughnessTexture": {"index": 0},
+                    "roughnessFactor": 0.7,
+                },
+                "occlusionTexture": {"index": 1},
+                "emissiveFactor": [0.5, 0.25, 0.0],
+                "alphaMode": "BLEND",
+                "doubleSided": True,
+            }
+        ],
+    }
+    file = tmp_path / "pbr.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+
+    mat = values["material/metal"]
+    assert isinstance(mat, Data)
+    open_pbr = mat.value["open_pbr"]
+    assert open_pbr["base_color"] == pytest.approx([0.5, 0.4, 0.3])
+    assert open_pbr["geometry_opacity"] == pytest.approx(0.8)
+    assert open_pbr["specular_roughness"] == {"image": "image/mr", "component": "g"}
+    assert open_pbr["base_metalness"] == {"image": "image/mr", "component": "b"}
+    assert open_pbr["emission_luminance"] == pytest.approx(0.5)
+    assert open_pbr["emission_color"] == pytest.approx([1.0, 0.5, 0.0])
+    assert mat.value["draw"] == {"alpha_mode": "blend", "double_sided": True}
+    assert any("occlusionTexture" in item for item in report["losses"])
+    assert any("roughnessFactor" in item for item in report["losses"])

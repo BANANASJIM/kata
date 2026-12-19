@@ -1,5 +1,6 @@
 """Deform algorithms (`deform_field`, `deform`, `deform_residual`, `displace`, `deform_skeleton`) and queries."""
 
+import json
 import shutil
 from pathlib import Path
 from types import MappingProxyType
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, shape, source
+from kata.algorithms import connect, deform, face, shape, source
 
 
 def _cylinder(
@@ -86,12 +87,19 @@ def test_only_modifying_and_field_ops_are_registered() -> None:
 
 
 def test_deform_field_resolves_anchors_frames_controls_and_rejects_missing_control_set() -> None:
-    mesh = kata.Geometry.polygons(
+    base = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
         [[0, 1, 2], [1, 3, 2]],
-    ).replace(
+    )
+    face0 = int(base.face["id"][0])
+    mesh = base.replace(
         face={"region/patch": np.array([True, False])},
-        whole={"landmarks": {"eye.0": [0, [1.0, 0.0, 0.0]], "eye.1": [0, [0.0, 1.0, 0.0]]}},
+        whole={
+            "landmarks": {
+                "eye.0": {"face": face0, "triangle": 0, "barycentric": [1.0, 0.0, 0.0]},
+                "eye.1": {"face": face0, "triangle": 0, "barycentric": [0.0, 1.0, 0.0]},
+            }
+        },
     )
     skel = _skeleton_two_joints()
     control_set = {
@@ -522,3 +530,18 @@ def test_empty_mesh_uv_seam_query_tuple_specs_and_immutable_folds() -> None:
     queried = deform.displace_points(seamed.point["position"], tuple_field, seamed, part="skin")
     np.testing.assert_array_equal(queried, deformed.point["position"])
     np.testing.assert_array_equal(deformed.point["position"][4:], seamed.point["position"][4:])
+
+
+def test_deform_field_resolves_canonical_head_surface_landmarks_with_controls_json() -> None:
+    controls_path = Path(__file__).resolve().parents[2] / "assets" / "controls.json"
+    control_set = json.loads(controls_path.read_text(encoding="utf-8"))
+    head, _ = face.head_surface(design={"version": "kata.head@2"})
+    field, _ = deform.deform_field(
+        controls={"eye_spacing": 0.002},
+        control_set=control_set,
+        **{"head.face": head},
+    )
+    assert len(field.value["terms"]) == 2
+    deformed, _ = deform.deform(head, field, part="head.face")
+    max_shift = float(np.linalg.norm(deformed.point["position"] - head.point["position"], axis=1).max())
+    assert max_shift > 0.001

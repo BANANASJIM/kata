@@ -129,12 +129,10 @@ def _landmark_points(geometry: Geometry, name: str) -> list[NDArray[np.float64]]
         raise ValueError(message)
     positions = geometry.point["position"].astype(np.float64)
     tris = packing.triangles(geometry)
-    points: list[NDArray[np.float64]] = []
-    for anchor in anchors:
-        face, weights = anchor
-        w = np.asarray(weights, dtype=np.float64)
-        points.append(w @ positions[tris[int(face)]])
-    return points
+    return [
+        np.asarray(row["barycentric"], dtype=np.float64) @ positions[tris[row["face"]]]
+        for row in packing.anchor_rows(geometry, anchors)
+    ]
 
 
 def _joint_world(
