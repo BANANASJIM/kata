@@ -1,9 +1,9 @@
 //! Soft selection weights and sculpt brush displacements on a single mesh.
 use glam::{Mat3, Vec3};
-use kata_model::{Anchor, Mesh, area_sums_f64};
+use kata_model::{Anchor, Mesh, area_sums_f64, mean};
 use serde::{Deserialize, Serialize};
 
-use super::{Axes, FieldError, Term, Tools, geodesic, mean, mirror, referenced, smootherstep};
+use super::{Axes, FieldError, Term, Tools, geodesic, mirror, referenced, smootherstep};
 use crate::curves::Graph;
 use crate::spec::{self, point, round};
 

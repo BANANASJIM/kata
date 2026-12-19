@@ -2,7 +2,9 @@
 mod body;
 mod connect;
 mod deform;
+mod expression;
 mod import;
+mod layer;
 mod mesh;
 mod render;
 mod sculpt;
@@ -94,6 +96,23 @@ fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyA
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     for (name, function) in [
+        (
+            "kernel_layer_strip",
+            wrap_pyfunction!(layer::kernel_layer_strip, module)?,
+        ),
+        (
+            "kernel_layer_transfer",
+            wrap_pyfunction!(layer::kernel_layer_transfer, module)?,
+        ),
+        ("kernel_layer_seat", wrap_pyfunction!(layer::kernel_layer_seat, module)?),
+        (
+            "kernel_reversals",
+            wrap_pyfunction!(expression::kernel_reversals, module)?,
+        ),
+        (
+            "kernel_expression_bind",
+            wrap_pyfunction!(expression::kernel_expression_bind, module)?,
+        ),
         (
             "kernel_connect_bind",
             wrap_pyfunction!(connect::kernel_connect_bind, module)?,

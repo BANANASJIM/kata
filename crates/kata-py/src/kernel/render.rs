@@ -1,7 +1,7 @@
 //! Value-based rendering kernel: plain mesh arrays, materials, images, camera and look straight to `kata-view`.
 use std::collections::BTreeMap;
 
-use kata_model::{Attribute, ColorSpace, Material, Mesh};
+use kata_model::{Attribute, ColorSpace, Mesh};
 use kata_view::{
     Backend, Error as ViewError, Frames, LightingChoice, Options, OutlineScale, Output, PartInput, Present, Recipe,
     SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
@@ -61,7 +61,7 @@ fn view_error(error: ViewError) -> PyErr {
     }
 }
 
-fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Mesh> {
+fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<(Mesh, Vec<String>, Vec<usize>)> {
     let dict = value
         .cast::<PyDict>()
         .map_err(|_| input(format!("meshes[{name:?}] must be a dict")))?;
@@ -94,7 +94,6 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Mesh> {
             .map(|v| optional(&v, &label("uvs"), "float32"))
             .transpose()?
             .flatten(),
-        material: opt("material")?.map(|v| v.extract::<String>()).transpose()?,
         smooth_grazing: opt("smooth_grazing")?.map(|v| v.extract::<bool>()).transpose()?,
         ..Mesh::default()
     };
@@ -120,7 +119,12 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Mesh> {
     }
     mesh.validate()
         .map_err(|err| input(format!("meshes[{name:?}]: {err}")))?;
-    Ok(mesh)
+    let slots = opt("materials")?.map(|v| v.extract()).transpose()?.unwrap_or_default();
+    let assignments = opt("triangle_materials")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or_default();
+    Ok((mesh, slots, assignments))
 }
 
 fn expand_rgba<T: Copy>(src: &[T], channels: usize, alpha: T) -> Vec<T> {
@@ -268,6 +272,7 @@ fn pack_output<'py>(
         "warnings": output.warnings,
         "defaults": output.defaults,
         "losses": output.losses,
+        "missing": output.missing,
     });
 
     let result = PyDict::new(py);
@@ -297,12 +302,12 @@ pub(super) fn kernel_render<'py>(
     images: Option<&Bound<'py, PyDict>>,
     size: Option<[u32; 2]>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let mut parsed_meshes: Vec<(String, Mesh)> = Vec::with_capacity(meshes.len());
+    let mut parsed_meshes = Vec::with_capacity(meshes.len());
     for (key, value) in meshes.iter() {
         let name: String = key.extract()?;
         parsed_meshes.push((name.clone(), extract_mesh(&name, &value)?));
     }
-    let materials: BTreeMap<String, Material> = from_python_opt(materials, "materials")?.unwrap_or_default();
+    let materials: BTreeMap<String, Value> = from_python_opt(materials, "materials")?.unwrap_or_default();
     let mut parsed_images: BTreeMap<String, TextureData> = BTreeMap::new();
     if let Some(images) = images {
         for (key, value) in images.iter() {
@@ -343,7 +348,9 @@ pub(super) fn kernel_render<'py>(
         .detach(|| {
             let parts: Vec<PartInput<'_>> = parsed_meshes
                 .iter()
-                .map(|(name, mesh)| PartInput {
+                .map(|(name, (mesh, slots, assignments))| PartInput {
+                    slots,
+                    assignments,
                     name: name.as_str(),
                     mesh,
                     positions: &mesh.positions,
