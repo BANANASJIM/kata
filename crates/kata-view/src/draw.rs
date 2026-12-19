@@ -132,24 +132,21 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
         } else {
             0
         };
-        let structured = scene.structured;
-        let cull = structured && materials[part].is_some_and(|m| m.double_sided == Some(false));
+
+        let cull = materials[part].is_some_and(|m| m.double_sided == Some(false));
         let write = t
             .and_then(|t| t.channels.get("order.z_write"))
             .and_then(|c| c.value.as_ref())
             .and_then(Value::as_bool)
             .unwrap_or_else(|| !blended(part));
-        let mode = if blended(part) && (structured || !program.manifest.raw) {
+        let mode = if blended(part) {
             Mode::Layer {
                 blend: choice(t, "eye.blend"),
                 write,
                 cull,
             }
         } else {
-            Mode::Solid {
-                write: !structured || write,
-                cull,
-            }
+            Mode::Solid { write, cull }
         };
         draws.push(Draw { part, mode, reference });
         if program.pass("hull").is_some()

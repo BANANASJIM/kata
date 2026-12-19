@@ -1,70 +1,30 @@
 //! Pins the single-pass renderer's camera, clay, toon, ID and crop output so later passes can be compared with it.
 
-use std::collections::BTreeMap;
+mod common;
+use common::{OPTIONS, RECIPE, quad, render, scene};
+use kata_view::{Options, Output, Recipe};
+use serde_json::{Value, json};
 
-use kata_model::{Material, Mesh, PartTree, SemanticPath};
-use kata_view::{Camera, Frames, Geometry, Options, Recipe, Render};
-
-const RECIPE: &str = r#"{"msaa": false}"#;
-const OPTIONS: &str = r#"{
-    "size": [8, 8],
-    "shading": {
-        "program": "toon", "lighting": "key", "base": [0.5, 0.5, 0.5], "background": [0.5, 0.5, 0.5],
-        "blend_pick": 0.5
-    },
-    "lighting": {"key": {
-        "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
-        "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0
-    }},
-    "frames": {},
-    "highlight": {
-        "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
-        "legend": {"scale": 1, "margin": 0, "padding": 0, "color": [0, 0, 0], "backdrop": [255, 255, 255]}
-    }
-}"#;
 /// The bundled clay colour, 0.62, fully lit and lit at 0.2 over ambient 0.2, in sRGB.
 const CLAY: u8 = 206;
 const DIM: u8 = 130;
 const CENTER: usize = 3 * 8 + 3;
 
-fn quad(material: Option<Material>) -> (PartTree, BTreeMap<SemanticPath, Geometry>) {
-    let path: SemanticPath = "quad".parse().expect("path");
-    let mesh = Mesh {
-        positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 1.0, 0.0]].into(),
-        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
-        material: material.as_ref().map(|_| "m".to_owned()),
-        ..Mesh::default()
-    };
-    let geometry = Geometry {
-        positions: mesh.positions.clone(),
-        normals: None,
-    };
-    let mut tree = PartTree::default();
-    tree.parts.insert(path.clone(), mesh);
-    tree.materials
-        .extend(material.map(|material| ("m".to_owned(), material)));
-    (tree, BTreeMap::from([(path, geometry)]))
-}
-
-fn draw(material: Option<Material>, recipe: &str, options: &str) -> Render {
-    let (tree, geometry) = quad(material);
-    let camera = serde_json::json!({"position": [1, 0.5, 3], "look_at": [1, 0.5, 0], "height": 2});
-    kata_view::render(
-        &tree,
-        &geometry,
-        &Camera::read(&camera).expect("camera"),
+fn draw(material: Option<Value>, recipe: &str, options: &str) -> Output {
+    let mut mesh = quad(0.);
+    mesh.material = material.as_ref().map(|_| "material/m".into());
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.materials.extend(material.map(|m| ("material/m".into(), m)));
+    render(
+        &fixture,
         &serde_json::from_str::<Recipe>(recipe).expect("recipe"),
         &serde_json::from_str::<Options>(options).expect("options"),
-        &Frames::new(),
     )
     .expect("render")
 }
 
-fn toon(shade: [f32; 3]) -> Material {
-    Material {
-        toon: Some(serde_json::from_value(serde_json::json!({"channels": {"shade": {"value": shade}}})).expect("toon")),
-        ..Material::default()
-    }
+fn toon(shade: [f32; 3]) -> Value {
+    json!({"kata_toon":{"shade_color":shade}})
 }
 
 fn light(direction: &str) -> String {

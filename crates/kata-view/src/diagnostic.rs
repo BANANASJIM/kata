@@ -1,8 +1,8 @@
-use crate::{Render, ReviewSettings, Tile, review::ramp};
+use crate::{Output, ReviewSettings, Tile, review::ramp};
 use glam::Vec3;
 use kata_model::MM_PER_M;
 
-fn tile(image: &Render, settings: &ReviewSettings, color: impl Fn(usize) -> Option<[u8; 3]>) -> Tile {
+fn tile(image: &Output, settings: &ReviewSettings, color: impl Fn(usize) -> Option<[u8; 3]>) -> Tile {
     let colors: Vec<_> = image
         .id
         .iter()
@@ -15,14 +15,14 @@ fn tile(image: &Render, settings: &ReviewSettings, color: impl Fn(usize) -> Opti
     Tile::new(image.size, &colors)
 }
 
-pub fn heat(image: &Render, settings: &ReviewSettings, scale: f32, distance: impl Fn([f32; 3]) -> f32) -> Tile {
+pub fn heat(image: &Output, settings: &ReviewSettings, scale: f32, distance: impl Fn([f32; 3]) -> f32) -> Tile {
     tile(image, settings, |i| {
         Some(ramp(&settings.ramp, distance(image.pixel_point(i)) / scale))
     })
 }
 
 #[must_use]
-pub fn zebra(image: &Render, settings: &ReviewSettings) -> Tile {
+pub fn zebra(image: &Output, settings: &ReviewSettings) -> Tile {
     let [_, up, incoming] = image.camera.basis();
     tile(image, settings, |i| {
         let n = Vec3::from(image.normal[i]);
@@ -37,7 +37,7 @@ pub fn zebra(image: &Render, settings: &ReviewSettings) -> Tile {
 
 /// Screen-space normal divergence in inverse millimeters. Reject stencils across depth jumps.
 #[must_use]
-pub fn curvature(image: &Render, settings: &ReviewSettings) -> Tile {
+pub fn curvature(image: &Output, settings: &ReviewSettings) -> Tile {
     let [w, h] = image.size;
     let [right, up, _] = image.camera.basis();
     tile(image, settings, |i| {

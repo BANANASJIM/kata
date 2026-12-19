@@ -84,7 +84,7 @@ fn draw_with(
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
-    let clay = program.manifest.name == "clay" && scene.structured;
+    let clay = program.manifest.name == "clay";
     let surface = clay.then(|| vec![None; materials.len()]);
     let appearance = surface.as_ref().unwrap_or(&materials);
     let commands = schedule(scene, camera, appearance, program);
@@ -194,7 +194,7 @@ fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, 
     for part in &scene.shown {
         if part.original == offsets.len() {
             offsets.push(i32::try_from(vertices.len()).expect("vertices fit"));
-            vertices::append(&mut vertices, part, hull, scene.structured);
+            vertices::append(&mut vertices, part, hull);
         }
         let base_vertex = offsets[part.original];
         let first = u32::try_from(indices.len()).expect("indices fit");

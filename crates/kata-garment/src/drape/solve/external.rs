@@ -81,7 +81,8 @@ impl Fit {
         };
         let mut mesh = displace_mesh(&aligned, &|i, p| x[leader[i]] - p).unwrap_or_else(|| aligned.clone());
         let count = x.len();
-        crate::bind(
+        crate::bind_skin(
+            crate::Binding::Attached,
             &mut mesh,
             Some((body, &colliders[0].projector)),
             &[],

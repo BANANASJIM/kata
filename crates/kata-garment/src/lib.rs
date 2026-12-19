@@ -71,6 +71,7 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
     let twin = kata_lib::mesh::position_remap(&mesh.positions);
     let count = twin.len() / if spec.thickness > 0.0 { 2 } else { 1 };
     bind_skin(
+        Binding::Skin,
         &mut mesh,
         body.zip(surface.as_ref()),
         names,
@@ -81,7 +82,14 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
     Ok((mesh, layout))
 }
 
+#[derive(Clone, Copy)]
+enum Binding {
+    Skin,
+    Attached,
+}
+
 fn bind_skin(
+    binding: Binding,
     mesh: &mut Mesh,
     target: Option<(&Mesh, &Projector)>,
     names: &[String],
@@ -89,6 +97,18 @@ fn bind_skin(
     count: usize,
     index: impl Fn(usize) -> usize,
 ) -> Result<(), String> {
+    let mut anchors = Vec::new();
+    if matches!(binding, Binding::Attached)
+        && let Some((body, surface)) = target
+    {
+        anchors = mesh.positions.iter().map(|&p| surface.closest(p).anchor).collect();
+        let offsets = anchors
+            .iter()
+            .zip(mesh.positions.iter())
+            .map(|(&a, &p)| offset(body, a, p.into()))
+            .collect::<Result<Vec<_>, _>>()?;
+        mesh.attributes.extend(attachments(&anchors, &offsets));
+    }
     if target.is_none_or(|(b, _)| b.weights.is_none()) && blend.is_none() {
         return Ok(());
     }
@@ -97,7 +117,11 @@ fn bind_skin(
         let mut influences = if let Some((body, surface)) = target
             && body.weights.is_some()
         {
-            interpolate(body, surface.closest(point).anchor).map_err(|e| format!("vertex {i}: {e}"))?
+            let anchor = match binding {
+                Binding::Skin => surface.closest(point).anchor,
+                Binding::Attached => anchors[i],
+            };
+            interpolate(body, anchor).map_err(|e| format!("vertex {i}: {e}"))?
         } else {
             Vec::new()
         };
@@ -114,98 +138,47 @@ fn bind_skin(
         }
         skin.push(weights::normalized(influences.into_iter()));
     }
-    let (joints, weights) = kata_model::skin_columns(skin, weights::INFLUENCES);
-    mesh.joints = Some(joints);
-    mesh.weights = Some(weights);
-    Ok(())
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pattern {
-    pub panels: BTreeMap<SemanticPath, Panel>,
-    #[serde(default)]
-    pub seams: Vec<[Boundary; 2]>,
-    #[serde(default)]
-    pub thickness: f32,
-    #[serde(default)]
-    pub flow_attribute: Option<String>,
-    pub body: Option<SemanticPath>,
-    pub region: Option<String>,
-    pub layer: Option<i32>,
-    pub blend: Option<Blend>,
-    pub material: Option<String>,
-}
-
-pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Result<(Mesh, Layout), String> {
-    if body.is_none() && pattern.region.is_some() {
-        return Err("a region needs a body".into());
-    }
-    let surface = body.map(|m| Projector::new(m, pattern.region.as_deref())).transpose()?;
-    let (mut mesh, layout) = sheets(
-        &pattern.panels,
-        &pattern.seams,
-        surface.as_ref(),
-        pattern.thickness,
-        pattern.flow_attribute.as_deref(),
-    )?;
-    mesh.layer = pattern.layer;
-    mesh.material.clone_from(&pattern.material);
-    let twin = kata_lib::mesh::position_remap(&mesh.positions);
-    let count = twin.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
-    bind(
-        &mut mesh,
-        body.zip(surface.as_ref()),
-        names,
-        pattern.blend.as_ref(),
-        count,
-        |i| twin[i % count] as usize,
-    )?;
-    Ok((mesh, layout))
-}
-
-fn bind(
-    mesh: &mut Mesh,
-    target: Option<(&Mesh, &Projector)>,
-    names: &[String],
-    blend: Option<&Blend>,
-    count: usize,
-    index: impl Fn(usize) -> usize,
-) -> Result<(), String> {
-    let mut anchors = Vec::new();
-    if let Some((body, surface)) = target {
-        anchors = mesh.positions.iter().map(|&p| surface.closest(p).anchor).collect();
-        let offsets: Vec<_> = anchors
-            .iter()
-            .zip(mesh.positions.iter())
-            .map(|(&anchor, &p)| offset(body, anchor, p.into()))
-            .collect::<Result<_, _>>()?;
-        mesh.attributes.extend(attachments(&anchors, &offsets));
-    }
-    if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() {
-        let mut skin = Vec::with_capacity(mesh.positions.len());
-        for (i, &point) in mesh.positions.iter().enumerate() {
-            let mut influences = if let Some((body, _)) = target
-                && body.weights.is_some()
-            {
-                interpolate(body, anchors[i]).map_err(|e| format!("vertex {i}: {e}"))?
-            } else {
-                Vec::new()
-            };
-            if let Some(blend) = blend {
-                let sample = Sample {
-                    names,
-                    position: point,
-                    index: index(i),
-                    count,
-                };
-                blend
-                    .apply(&sample, &mut influences)
-                    .map_err(|e| format!("vertex {i}: {e}"))?;
-            }
-            skin.push(weights::normalized(influences.into_iter()));
+    match binding {
+        Binding::Attached => weights::bind(mesh, skin),
+        Binding::Skin => {
+            let (joints, weights) = kata_model::skin_columns(skin, weights::INFLUENCES);
+            mesh.joints = Some(joints);
+            mesh.weights = Some(weights);
         }
-        weights::bind(mesh, skin);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Binding, Mesh, Projector, bind_skin};
+    use kata_model::{ANCHOR, DROPPED_WEIGHT, OFFSET, skin_columns};
+
+    #[test]
+    fn panels_and_drapes_share_skin_but_only_drapes_store_attachments() {
+        let (joints, weights) = skin_columns(vec![vec![(0, 1.)]; 3], 1);
+        let body = Mesh {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            joints: Some(joints),
+            weights: Some(weights),
+            ..Mesh::default()
+        };
+        let surface = Projector::new(&body, None).expect("surface");
+        let [panel, drape] = [Binding::Skin, Binding::Attached].map(|binding| {
+            let mut mesh = Mesh {
+                positions: vec![[0.25, 0.25, 0.1]].into(),
+                ..Mesh::default()
+            };
+            bind_skin(binding, &mut mesh, Some((&body, &surface)), &[], None, 1, |i| i).expect("bind");
+            mesh
+        });
+        assert!(panel.weights.is_some());
+        assert_eq!(panel.weights, drape.weights);
+        assert_eq!(panel.joints, drape.joints);
+        for key in [ANCHOR, OFFSET, DROPPED_WEIGHT] {
+            assert!(!panel.attributes.contains_key(key));
+            assert!(drape.attributes.contains_key(key));
+        }
+    }
 }

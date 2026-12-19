@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{Column, Material, Mesh, OutlineMode, SemanticPath, glob};
+use kata_model::{Column, Material, Mesh, OutlineMode, glob};
 
 use crate::Error;
 use crate::bind::{self, Coverage};
@@ -19,7 +19,6 @@ pub struct PartInput<'a> {
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
-    pub structured: bool,
     pub hidden: Vec<String>,
 }
 
@@ -62,7 +61,7 @@ impl<'a> Scene<'a> {
                 assignments: part.assignments,
                 original,
                 triangles: vec![],
-                material: part.mesh.material.as_deref(),
+                material: None,
                 name: part.name,
                 mesh: part.mesh,
                 points: part.positions,
@@ -72,11 +71,7 @@ impl<'a> Scene<'a> {
                     .unwrap_or_else(|| kata_model::area_normals(part.positions, &part.mesh.indices)),
             })
             .collect();
-        Ok(Self {
-            shown,
-            hidden,
-            structured: false,
-        })
+        Ok(Self { shown, hidden })
     }
 
     pub fn batches(&self) -> Result<Self, Error> {
@@ -111,11 +106,7 @@ impl<'a> Scene<'a> {
                 });
             }
         }
-        Ok(Self {
-            shown,
-            hidden: vec![],
-            structured: true,
-        })
+        Ok(Self { shown, hidden: vec![] })
     }
 
     pub fn remap(&self, ids: &mut [[u32; 2]]) {
@@ -158,9 +149,6 @@ impl<'a> Scene<'a> {
         let mut losses = BTreeSet::new();
         for (name, material) in materials {
             let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
-            if !self.structured && material.double_sided != Some(true) {
-                note("double_sided false is ignored; every face is drawn two-sided");
-            }
             for (channel, texture) in material.bindings() {
                 if texture.tex_coord.is_some_and(|n| n > 1) {
                     note(&format!("{channel}: only TEXCOORD_0 and TEXCOORD_1 are bound"));
@@ -176,12 +164,6 @@ impl<'a> Scene<'a> {
                 }
             }
             if let Some(toon) = &material.toon {
-                if toon.class.as_deref() == Some("face")
-                    && !toon.channels.contains_key("face.threshold")
-                    && program.reads.inputs.contains("face_threshold")
-                {
-                    note("missing face.threshold, using the regional ramp");
-                }
                 if !program.reads.material.contains("regional_ramp")
                     && toon.ramp.as_ref().is_some_and(|ramp| {
                         ramp.stops.len() > 2 || ramp.interpolation != kata_model::Interpolation::Linear
@@ -201,11 +183,6 @@ impl<'a> Scene<'a> {
         }
         losses.into_iter().collect()
     }
-}
-
-#[must_use]
-pub fn selects(pattern: &str, path: &SemanticPath) -> bool {
-    matches_name(pattern, path.as_str())
 }
 
 pub fn matches_name(pattern: &str, text: &str) -> bool {

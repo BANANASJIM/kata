@@ -1,10 +1,10 @@
 //! Resolve visible pixels on the triangles actually drawn, including posed and cropped views.
 use glam::{DVec3, Vec3};
-use kata_model::{Anchor, Column, SemanticPath};
+use kata_model::{Anchor, Column};
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::{Camera, Render};
+use crate::{Camera, Output};
 
 #[derive(Clone, Debug)]
 pub struct Surface {
@@ -79,7 +79,7 @@ pub fn surfaces(scene: &crate::Scene) -> Vec<Surface> {
 
 #[derive(Debug, Serialize)]
 pub struct SurfaceHit<'a> {
-    pub path: &'a SemanticPath,
+    pub path: &'a str,
     pub anchor: Anchor,
     pub face_id: u64,
     pub point_ids: [u64; 3],
@@ -87,7 +87,7 @@ pub struct SurfaceHit<'a> {
     pub normal: [f32; 3],
 }
 
-impl Render {
+impl Output {
     #[must_use]
     pub fn anchor_point(&self, part: usize, anchor: Anchor) -> [f32; 3] {
         let surface = &self.surfaces[part];
@@ -213,7 +213,7 @@ impl Ray {
     }
 }
 
-impl Render {
+impl Output {
     /// Visit selected window offsets once in input order. Keep only candidates for occupied tiles.
     /// The actual ID pass decides the first surface even at subpixel edges and cutouts.
     #[allow(
