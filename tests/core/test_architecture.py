@@ -20,7 +20,7 @@ ALLOWED = {
     "evaluate": {"recipe", "algorithm", "asset", "store", "value", "error"},
     "receipt": {"value"},
     "character": {"standard", "value", "store", "asset", "algorithm", "recipe", "evaluate", "receipt", "error"},
-    "io": {"value", "recipe", "store", "kernels"},
+    "io": {"value", "packing", "recipe", "store", "kernels"},
     "view": {"value", "packing", "kernels"},
     "algorithms": {"algorithm", "value", "packing", "kernels"},
     "kernels": {"_kata"},
