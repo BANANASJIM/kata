@@ -16,6 +16,7 @@ from kata.error import Failed, Refused
 from kata.io import native
 from kata.receipt import Receipt
 from kata.value import Data, Geometry, Image, Skeleton
+from kata.view import Picture, render
 
 __all__ = [
     "Algorithm",
@@ -28,12 +29,14 @@ __all__ = [
     "Image",
     "Library",
     "Live",
+    "Picture",
     "Receipt",
     "Refused",
     "Skeleton",
     "algorithm",
     "algorithms",
     "open",
+    "render",
     "save",
     "spec",
 ]

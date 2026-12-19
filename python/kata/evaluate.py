@@ -70,7 +70,7 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
 
 
 def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
-    def place(target: str) -> int:
+    def where(target: str) -> int:
         for index, inner in enumerate(entries):
             if inner.id == target:
                 return index
@@ -79,15 +79,15 @@ def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]
 
     for change in use.changes:
         if "revise" in change:
-            index = place(change["revise"])
+            index = where(change["revise"])
             entries[index] = replace(entries[index], parameters=entries[index].parameters | change["parameters"])
         elif "remove" in change:
-            del entries[place(change["remove"])]
+            del entries[where(change["remove"])]
         elif "replace" in change:
-            entries[place(change["replace"])] = recipe.entry(change["step"])
+            entries[where(change["replace"])] = recipe.entry(change["step"])
         else:
             entries.insert(
-                place(change["after"]) + 1 if "after" in change else len(entries), recipe.entry(change["add"])
+                where(change["after"]) + 1 if "after" in change else len(entries), recipe.entry(change["add"])
             )
     return entries
 
@@ -128,8 +128,8 @@ class Evaluation:
 
     def _writer(self, slot: str, cut: int) -> int | None:
         writers = self.writers.get(slot, [])
-        place = bisect_right(writers, cut)
-        return writers[place - 1] if place else None
+        count = bisect_right(writers, cut)
+        return writers[count - 1] if count else None
 
     def _drive(self, memo: dict[Any, Any], visit: Visit, key: tuple[Any, ...]) -> Any:
         """Run `visit(*key)`, a generator that yields the keys it needs, without recursing.

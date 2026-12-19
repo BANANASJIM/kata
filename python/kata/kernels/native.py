@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 type Mesh = Mapping[str, Any]
+CHANNELS = ("color", "depth", "normal", "position")
 
 
 def _part(mesh: Mesh) -> Any:
@@ -44,6 +45,14 @@ def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:
     return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()})
 
 
-def render(meshes: Mapping[str, Mesh], camera: Any = None, **options: Any) -> Any:
-    """Draw meshes from a camera; the result holds the channels by name and answers picks."""
-    return _kata.kernel_render({name: _part(mesh) for name, mesh in meshes.items()}, camera, **options)
+def render(meshes: Mapping[str, Mesh], camera: Any = None, size: tuple[int, int] | None = None) -> dict[str, Any]:
+    """Draw meshes from a camera.
+
+    Gives the channels `color`, `depth`, `normal`, `position` and `id` (row of `names`, triangle) as arrays, the
+    camera as plain data, and the color picture as PNG bytes.
+    """
+    names = list(meshes)
+    parts = {f"p{index:04}": _part(meshes[name]) for index, name in enumerate(names)}
+    drawn = _kata.kernel_render(parts, camera, size=size, channels=[*CHANNELS, "id"])
+    channels = {name: getattr(drawn, name) for name in (*CHANNELS, "id")}
+    return {"names": names, "camera": drawn.camera.to_dict(), "png": drawn.png("color"), **channels}
