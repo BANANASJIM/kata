@@ -171,3 +171,52 @@ def test_importance_changes_only_selected_points_and_correctives_ignore_it() -> 
     np.testing.assert_allclose(actual.point["position"][:, 2], [0.75, 0.5, 0.5, 0.5], atol=1e-6)
     corrected, _ = skin.skin_correctives(fitted, s, lift=lift, mask=[1, 0, 1, 0])
     np.testing.assert_allclose(corrected.point["morph/lift"][:, 2], [0.25, 0, 0.5, 0], atol=1e-6)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bake", [False, True])
+def test_blended_normals_stay_unit_across_uv_seam(*, bake: bool) -> None:
+    uv = [[0, 0], [1, 0], [0, 1], [0, 0], [1, 1], [0, 1]]
+    g = sheet().replace(
+        point={"skin_joint": [[0, 1]] * 4, "skin_weight": [[0.5, 0.5]] * 4, "outline_normal": [[1, 0, 0]] * 4},
+        corner={"normal": [[1, 0, 0]] * 6, "uv": uv},
+    )
+    posed = rig.pose_skeleton(skeleton(), turns={"tip": {"axis": [0, 0, 1], "degrees": 90}})
+    out = skin.pose_skin(g, posed, bake=bake)
+    np.testing.assert_array_equal(out.corner["uv"], g.corner["uv"])
+    np.testing.assert_array_equal(out.corner["point"], g.corner["point"])
+    np.testing.assert_array_equal(out.point["id"], g.point["id"])
+    for normals in (out.corner["normal"], out.point["outline_normal"]):
+        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-6)
+        np.testing.assert_allclose(normals[:, 0], normals[:, 1], atol=1e-6)
+
+
+def test_sample_affine_row_allows_one_float32_epsilon() -> None:
+    matrix = np.eye(4, dtype=np.float32)
+    eps = np.finfo(np.float32).eps
+    matrix[3, 3] += eps
+    sample = skin.skin_sample(sheet(), matrices={"root": matrix})
+    np.testing.assert_array_equal(sample.arrays["matrices"][0], matrix)
+    matrix[3, 3] += eps
+    with pytest.raises(ValueError, match="affine"):
+        skin.skin_sample(sheet(), matrices={"root": matrix})
+
+
+@pytest.mark.parametrize("bad", [np.inf, -np.inf, np.nan])
+def test_sample_rejects_nonfinite_matrix_and_importance(bad: float) -> None:
+    matrix = np.eye(4)
+    matrix[0, 3] = bad
+    with pytest.raises(ValueError, match="matrices"):
+        skin.skin_sample(sheet(), matrices={"root": matrix})
+    with pytest.raises(ValueError, match="importance"):
+        skin.skin_sample(sheet(), skeleton(), importance=[1, 1, bad, 1])
+
+
+def test_empty_paint_preserves_unskinned_geometry_and_indices_must_fit_uint16() -> None:
+    g = sheet()
+    assert skin.skin_paint(g, rows=[]) is g
+    for index in (-1, 65536):
+        with pytest.raises(ValueError, match="joint"):
+            skin.skin_paint(g, rows=[{"point": 40, "weights": {str(index): 1}}])
+    painted = skin.skin_paint(g, rows=[{"point": 40, "weights": {"65535": 1}}])
+    assert int(painted.point["skin_joint"][0, 0]) == 65535

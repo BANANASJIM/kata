@@ -115,6 +115,8 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
             *(len(row["weights"]) for row in rows),
         ]
     )
+    if width == 0:
+        return geometry
     joints = np.zeros((len(ids), width), np.uint16)
     weights = np.zeros_like(joints, dtype=np.float32)
     for name, out in (("skin_joint", joints), ("skin_weight", weights)):
@@ -126,7 +128,13 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
         key = row["point"]
         selected = ids == key
         values = row["weights"]
-        indices = np.array([skeleton.names.index(j) if skeleton else int(j) for j in values])
+        if skeleton is not None:
+            indices = np.array([skeleton.names.index(j) for j in values])
+        else:
+            indices = np.array([int(j) for j in values])
+            if (indices < 0).any() or (indices > np.iinfo(joints.dtype).max).any():
+                message = "Supply joint indices that fit uint16"
+                raise ValueError(message)
         w = np.asarray(list(values.values()), np.float32)
         if key in seen or not selected.any() or not np.isfinite(w).all() or (w < 0).any() or w.sum() <= 0:
             message = f"Supply each existing point once with nonnegative weights and positive mass: {key}"
@@ -193,7 +201,11 @@ def skin_sample(
     elif matrices and skeleton is None and rest is None:
         names = list(matrices)
         arrays["matrices"] = np.asarray(list(matrices.values()), np.float32)
-        if arrays["matrices"].shape != (len(names), 4, 4) or not np.all(arrays["matrices"][:, 3] == [0, 0, 0, 1]):
+        if (
+            arrays["matrices"].shape != (len(names), 4, 4)
+            or not np.isfinite(arrays["matrices"]).all()
+            or not np.allclose(arrays["matrices"][:, 3], [0, 0, 0, 1], rtol=0, atol=float(np.finfo(np.float32).eps))
+        ):
             message = "Supply affine 4 by 4 matrices"
             raise ValueError(message)
     else:
@@ -201,7 +213,7 @@ def skin_sample(
         raise ValueError(message)
     if importance is not None:
         weights = np.asarray(importance, np.float32)
-        if weights.shape != arrays["id"].shape or not np.all(weights > 0):
+        if weights.shape != arrays["id"].shape or not np.isfinite(weights).all() or not np.all(weights > 0):
             message = "Supply positive importance per point"
             raise ValueError(message)
         arrays["importance"] = weights

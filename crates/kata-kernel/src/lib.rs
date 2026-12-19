@@ -416,18 +416,19 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
     Ok(rested)
 }
 
+fn unit_normals(values: &[[f32; 3]]) -> Column<[f32; 3]> {
+    values
+        .iter()
+        .map(|&v| Vec3::from(v).normalize_or_zero().to_array())
+        .collect()
+}
+
 fn transformed<E>(
     mesh: &Mesh,
     positions: Column<[f32; 3]>,
     vector: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
     normal: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
 ) -> Result<Mesh, E> {
-    let unit = |values: &[[f32; 3]]| -> Result<Column<[f32; 3]>, E> {
-        Ok(normal(values)?
-            .iter()
-            .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
-            .collect())
-    };
     let morphs = mesh
         .morphs
         .iter()
@@ -441,7 +442,11 @@ fn transformed<E>(
         .collect::<Result<_, E>>()?;
     Ok(Mesh {
         positions,
-        normals: mesh.normals.as_deref().map(unit).transpose()?,
+        normals: mesh
+            .normals
+            .as_deref()
+            .map(|v| normal(v).map(|n| unit_normals(&n)))
+            .transpose()?,
         morphs,
         ..mesh.clone()
     })
@@ -578,23 +583,21 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
 
 pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {
     let turning = normal_matrices(matrices);
+    let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.).map(|n| unit_normals(&n));
     let mut out = if bake {
         bake_mesh(mesh, matrices, &turning)?
     } else {
         Mesh {
             positions: skin_points(mesh, matrices)?,
-            normals: mesh
-                .normals
-                .as_deref()
-                .map(|v| skinned(mesh, v, &turning, 0.))
-                .transpose()?,
+            normals: mesh.normals.as_deref().map(normal).transpose()?,
             ..mesh.clone()
         }
     };
     if let Some(attr) = out.attributes.get_mut("outline_normal")
+        && attr.width == 3
         && let Some(data) = attr.as_floats()
     {
-        let values = skinned(mesh, data.as_chunks::<3>().0, &turning, 0.)?;
+        let values = normal(data.as_chunks::<3>().0)?;
         attr.values = Values::F32(values.as_flattened().into());
     }
     Ok(out)
