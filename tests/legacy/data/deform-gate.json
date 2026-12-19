@@ -1,6 +1,0 @@
-{
-  "k": 8,
-  "epsilon": 0.10,
-  "flexion_degrees": 75,
-  "flexors": ["shin.L", "shin.R"]
-}

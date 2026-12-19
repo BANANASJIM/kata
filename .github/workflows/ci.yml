@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   static:
-    # Static checks plus fast CPU-only core tests; GPU, solver, external and legacy tests run locally.
+    # Static checks plus fast CPU-only core tests; GPU, solver and external tests run locally.
     name: Static checks
     runs-on: ubuntu-24.04
     timeout-minutes: 40

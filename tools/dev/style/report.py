@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -144,19 +143,6 @@ def file_findings(files: list[Path]) -> None:
     section("CJK characters in code or comments (tests exempt)", cjk)
 
 
-def domain_findings() -> None:
-    root = ROOT / "crates" / "kata-ops" / "src" / "domain"
-    domains = sorted(d.name for d in root.iterdir() if d.is_dir())
-    pattern = re.compile(rf"\b(?:crate|super)::(?:domain::)?({'|'.join(domains)})\b")
-    edges: Counter[tuple[str, str]] = Counter()
-    for path in root.rglob("*.rs"):
-        own = path.relative_to(root).parts[0]
-        for match in pattern.finditer(path.read_text(encoding="utf-8")):
-            if match.group(1) != own:
-                edges[own, match.group(1)] += 1
-    section("domain refers to another domain", [f"{a} -> {b}: {n} references" for (a, b), n in sorted(edges.items())])
-
-
 def python_layout() -> None:
     pkg = ROOT / "python" / "kata"
     flat = sorted(p.name for p in pkg.glob("[a-z]*.py"))
@@ -177,7 +163,6 @@ def main() -> None:
         ruff_findings,
         clippy_findings,
         lambda: file_findings(files),
-        domain_findings,
         python_layout,
         attribution,
     ):

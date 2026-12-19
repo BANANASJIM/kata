@@ -43,13 +43,11 @@ fmt-check = "ruff format --check ."
 lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python tools/dev/stubtest.py kata._kata", depends-on = ["develop"] }
-stubs = { cmd = "python tools/dev/stubs.py", depends-on = ["develop"] }
 test = { cmd = "pytest -q", depends-on = ["develop", "vrm-validator"] }
-test-fast = { cmd = "pytest -q tests --ignore=tests/legacy -m 'not gpu and not solver and not external and not local_resource'", depends-on = [
+test-fast = { cmd = "pytest -q tests -m 'not gpu and not solver and not external and not local_resource'", depends-on = [
     "develop",
 ] }
-test-core = { cmd = "pytest -q tests --ignore=tests/legacy -m 'not local_resource'", depends-on = ["develop"] }
-test-legacy = { cmd = "pytest -q tests/legacy -m 'not local_resource'", depends-on = ["develop", "vrm-validator"] }
+test-core = { cmd = "pytest -q tests -m 'not local_resource'", depends-on = ["develop"] }
 lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn" } }
 lint-spelling = "typos"
 lint-md = "markdownlint-cli2 '**/*.md'"

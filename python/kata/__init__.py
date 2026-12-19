@@ -2,7 +2,7 @@
 
 A character is a recipe: ordered steps, each a call of an algorithm that writes a slot. `Character(library)`
 starts one, `apply` appends a step, and every change returns a new character with a receipt. `spec()` lists the
-algorithms; each is also a plain function. The op API from before the new core is `kata.legacy`.
+algorithms; each is also a plain function.
 """
 
 from __future__ import annotations

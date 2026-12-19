@@ -278,9 +278,6 @@ impl Camera {
             (false, false) => "beside the picture",
         };
         let [yaw, pitch] = self.values().derived.direction;
-        format!(
-            "camera: shows nothing, as the model lies {place}; kata.frame(character, [{yaw:.1}, {pitch:.1}]) is a \
-             camera on this side that shows all of it"
-        )
+        format!("model lies {place}. Pass [{yaw:.1}, {pitch:.1}] to frame the whole model from this side")
     }
 }
