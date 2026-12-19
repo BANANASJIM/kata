@@ -21,6 +21,9 @@ SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_
 
 
 def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    # The native subdivision reader requires Majority for point sharpness.
+    if spec.get("carry") == "keep_id":
+        spec = {**spec, "carry": "majority"}
     values = np.asarray(spec["values"])
     return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
 
@@ -383,4 +386,59 @@ def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, An
 
 def muscle_shape(mesh: Mesh, shape: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_muscle_shape(_part(mesh), shape)
+    return _mesh(part), report
+
+
+def validate_cage(cage: Mesh) -> None:
+    _kata.kernel_validate_cage(cage)
+
+
+def cage_topology(cage: Mesh) -> dict[str, Any]:
+    return _kata.kernel_cage_topology(cage)
+
+
+def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    stencil, report = _kata.kernel_topology_edit(cage, name, params)
+    return stencil, report
+
+
+curve_fit = _kata.kernel_curve_fit
+curve_sample = _kata.kernel_curve_sample
+surface_basis = _kata.kernel_surface_basis
+surface_relief = _kata.kernel_surface_relief
+
+
+def surface_section(mesh: Mesh, plane: Mapping[str, Any]) -> dict[str, Any]:
+    return _kata.kernel_surface_section(_part(mesh), plane)
+
+
+def subd_cage(rows: ArrayLike, *, closed: bool) -> Mesh:
+    return _mesh(_kata.kernel_subd_cage(rows, closed))
+
+
+def surface_loft_grid(patch: Mapping[str, Any]) -> Mesh:
+    return _mesh(_kata.kernel_surface_loft_grid(patch))
+
+
+def surface_patch(patch: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_surface_patch(patch)
+    return _mesh(part), report
+
+
+def subd_evaluate(cage: Mesh, level: int, *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_evaluate(_part(cage), level, derivatives)
+    return {**_mesh(part), "landmarks": part.landmarks}, report
+
+
+def subd_fit(cage: Mesh, target: Mesh, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fit(_part(cage), _part(target), settings)
+    return _mesh(part), report
+
+
+def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    return _kata.kernel_subd_measure(_part(cage), _part(target), level, settings)
+
+
+def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
     return _mesh(part), report
