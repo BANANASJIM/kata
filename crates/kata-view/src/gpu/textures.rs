@@ -12,12 +12,20 @@ use crate::program::Program;
 use crate::recipe::Options;
 use crate::scene::Scene;
 
-/// Texture input for GPU upload: encoded PNG/JPEG bytes or decoded RGBA pixels.
+/// Texture input for GPU upload: encoded PNG/JPEG bytes or decoded RGBA pixels with their color space.
 #[derive(Clone, Debug)]
 pub enum TextureData {
     Encoded(Column<u8>),
-    Rgba8 { size: [u32; 2], pixels: Vec<u8> },
-    Rgba16 { size: [u32; 2], pixels: Vec<u16> },
+    Rgba8 {
+        size: [u32; 2],
+        pixels: Vec<u8>,
+        color_space: ColorSpace,
+    },
+    Rgba16 {
+        size: [u32; 2],
+        pixels: Vec<u16>,
+        color_space: ColorSpace,
+    },
 }
 
 pub(super) const fn texture_format(space: ColorSpace) -> wgpu::TextureFormat {
@@ -102,26 +110,48 @@ pub(super) fn textures<'a>(
 
 pub(super) type Images = BTreeMap<(String, ColorSpace), wgpu::TextureView>;
 
+fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
+    let expected = (size[0] as usize)
+        .checked_mul(size[1] as usize)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or_else(|| Error::Image(format!("texture size {size:?} overflows")))?;
+    if size.contains(&0) || pixels.len() != expected {
+        return Err(Error::Image(format!(
+            "texture size {size:?} needs {expected} RGBA samples; got {}",
+            pixels.len()
+        )));
+    }
+    Ok(())
+}
+
+fn upload_rgba16(context: &Context, size: [u32; 2], pixels: &[u16]) -> Result<wgpu::TextureView, Error> {
+    if !context
+        .device
+        .features()
+        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    {
+        return Err(Error::Gpu(
+            "16-bit linear maps require TEXTURE_FORMAT_16BIT_NORM".into(),
+        ));
+    }
+    Ok(upload(
+        context,
+        size,
+        wgpu::TextureFormat::Rgba16Unorm,
+        bytemuck::cast_slice(pixels),
+    ))
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> Result<wgpu::TextureView, Error> {
-    let device = &context.device;
     match data {
         TextureData::Encoded(bytes) => {
             let pixels = gpu(image::load_from_memory(bytes))?;
             if space == ColorSpace::Linear
                 && pixels.color().bits_per_pixel() > u16::from(pixels.color().channel_count()) * 8
             {
-                if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
-                    return Err(Error::Gpu(
-                        "16-bit linear maps require TEXTURE_FORMAT_16BIT_NORM".into(),
-                    ));
-                }
                 let rgba = pixels.to_rgba16();
-                return Ok(upload(
-                    context,
-                    [rgba.width(), rgba.height()],
-                    wgpu::TextureFormat::Rgba16Unorm,
-                    bytemuck::cast_slice(rgba.as_raw()),
-                ));
+                return upload_rgba16(context, [rgba.width(), rgba.height()], rgba.as_raw());
             }
             let pixels = pixels.to_rgba8();
             Ok(upload(
@@ -131,22 +161,73 @@ fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> R
                 pixels.as_raw(),
             ))
         }
-        TextureData::Rgba8 { size, pixels } => Ok(upload(context, *size, texture_format(space), pixels)),
-        TextureData::Rgba16 { size, pixels } => {
-            if space == ColorSpace::Linear {
-                if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
-                    return Err(Error::Gpu(
-                        "16-bit linear maps require TEXTURE_FORMAT_16BIT_NORM".into(),
-                    ));
-                }
-                return Ok(upload(
-                    context,
-                    *size,
-                    wgpu::TextureFormat::Rgba16Unorm,
-                    bytemuck::cast_slice(pixels),
-                ));
+        TextureData::Rgba8 {
+            size,
+            pixels,
+            color_space,
+        } => {
+            validate_rgba(*size, pixels)?;
+            if *color_space == space {
+                return Ok(upload(context, *size, texture_format(space), pixels));
             }
-            let bytes: Vec<u8> = pixels.iter().map(|&value| (value >> 8) as u8).collect();
+            let converted: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, a]| {
+                    let convert = |c: u8| {
+                        let norm = f32::from(c) / 255.0;
+                        let mapped = match (*color_space, space) {
+                            (ColorSpace::Linear, ColorSpace::Srgb) => crate::image::encode(norm),
+                            (ColorSpace::Srgb, ColorSpace::Linear) => crate::image::decode(norm),
+                            _ => norm,
+                        };
+                        crate::image::byte(mapped)
+                    };
+                    [convert(r), convert(g), convert(b), a]
+                })
+                .collect();
+            Ok(upload(context, *size, texture_format(space), &converted))
+        }
+        TextureData::Rgba16 {
+            size,
+            pixels,
+            color_space,
+        } => {
+            validate_rgba(*size, pixels)?;
+            if space == ColorSpace::Linear {
+                if *color_space == ColorSpace::Linear {
+                    return upload_rgba16(context, *size, pixels);
+                }
+                let converted: Vec<u16> = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| {
+                        let decode = |c: u16| {
+                            let linear = crate::image::decode(f32::from(c) / f32::from(u16::MAX));
+                            (linear * f32::from(u16::MAX)).round() as u16
+                        };
+                        [decode(r), decode(g), decode(b), a]
+                    })
+                    .collect();
+                return upload_rgba16(context, *size, &converted);
+            }
+            let bytes: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, a]| {
+                    let to_srgb = |c: u16| {
+                        if *color_space == ColorSpace::Linear {
+                            crate::image::byte(crate::image::encode(f32::from(c) / f32::from(u16::MAX)))
+                        } else {
+                            (c >> 8) as u8
+                        }
+                    };
+                    [to_srgb(r), to_srgb(g), to_srgb(b), (a >> 8) as u8]
+                })
+                .collect();
             Ok(upload(context, *size, texture_format(space), &bytes))
         }
     }

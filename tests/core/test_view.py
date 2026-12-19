@@ -235,3 +235,100 @@ def test_camera_formats_and_unknown_look_key_rejected() -> None:
 
     with pytest.raises(ValueError, match="shading"):
         kata.render(values, look={"shading": "flat"}, size=(32, 32))
+
+
+def test_texture_colorspaces_dtypes_validation_and_image_prefix() -> None:
+    quad = _quad(material="swatch", with_uv=True)
+    textured_mat = kata.Data(
+        {
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "baseColorTexture": {"image": "albedo"},
+            }
+        }
+    )
+    base_values: dict[str, kata.Geometry | kata.Data | kata.Image] = {
+        "body/panel": quad,
+        "material/swatch": textured_mat,
+    }
+
+    # Linear float32 0.5 into sRGB baseColorTexture encodes to ~188 in sRGB display, not 128.
+    linear_half = kata.Image(np.full((8, 8, 3), 0.5, dtype=np.float32), "linear")
+    pic_linear = kata.render(
+        {**base_values, "image/albedo": linear_half},
+        [0, 0],
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert abs(int(pic_linear.images["color"].pixels[16, 16, 0]) - 188) <= 2
+
+    # Round-trip look with explicit linear float32 image preserves its colorspace.
+    pic_look = kata.render(
+        base_values,
+        pic_linear.camera,
+        look={"shader": "flat", "images": {"albedo": linear_half}},
+        size=(32, 32),
+    )
+    pic_roundtrip = kata.render(base_values, pic_look.camera, look=pic_look.look, size=(32, 32))
+    assert np.array_equal(pic_roundtrip.images["color"].pixels, pic_linear.images["color"].pixels)
+
+    # uint16 texture works cleanly.
+    u16_tex = kata.Image(np.full((8, 8, 3), 65535, dtype=np.uint16), "linear")
+    pic_u16 = kata.render(
+        {**base_values, "image/albedo": u16_tex},
+        pic_linear.camera,
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert pic_u16.images["color"].pixels[16, 16, 0] > 250
+
+    # Non-`image/` Image slots are not collected as textures and do not overwrite `image/<name>`.
+    red_tex = kata.Image(np.full((8, 8, 3), [255, 0, 0], dtype=np.uint8), "srgb")
+    decoy = kata.Image(np.full((8, 8, 3), [0, 0, 255], dtype=np.uint8), "srgb")
+    pic_prefix = kata.render(
+        {**base_values, "image/albedo": red_tex, "albedo": decoy},
+        pic_linear.camera,
+        look={"shader": "flat"},
+        size=(32, 32),
+    )
+    assert pic_prefix.images["color"].pixels[16, 16, 0] > 240
+    assert pic_prefix.images["color"].pixels[16, 16, 2] < 15
+
+    with pytest.raises(ValueError, match="no image albedo"):
+        kata.render({**base_values, "albedo": decoy}, pic_linear.camera, look={"shader": "flat"}, size=(32, 32))
+
+    # Non-finite float texture and invalid channel count are rejected.
+    nan_tex = kata.Image(np.full((4, 4, 3), np.nan, dtype=np.float32), "linear")
+    with pytest.raises(ValueError, match="non-finite"):
+        kata.render({**base_values, "image/albedo": nan_tex}, pic_linear.camera, look={"shader": "flat"}, size=(16, 16))
+
+    bad_channels = kata.Image(np.zeros((4, 4, 2), dtype=np.uint8), "srgb")
+    with pytest.raises(ValueError, match="shape"):
+        kata.render(
+            {**base_values, "image/albedo": bad_channels},
+            pic_linear.camera,
+            look={"shader": "flat"},
+            size=(16, 16),
+        )
+
+
+def test_present_bloom_and_assign_validation() -> None:
+    box = _box()
+    values = {"prop/box": box}
+    pic = kata.render(
+        values,
+        [20, 10],
+        look={
+            "present": {
+                "exposure": 0.25,
+                "bloom": {"threshold": 0.2, "sigma": 2.0, "strength": 0.5, "redistribute": True},
+            }
+        },
+        size=(32, 32),
+    )
+    assert "present" in pic.images
+    assert pic.png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert not np.array_equal(pic.images["present"].pixels, pic.images["color"].pixels)
+
+    with pytest.raises(ValueError, match=r"look\.assign.*missing/slot"):
+        kata.render(values, look={"assign": {"missing/slot": "m"}}, size=(16, 16))

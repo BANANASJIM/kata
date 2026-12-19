@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -27,7 +27,7 @@ class Picture:
     look: Data
     shown: Mapping[str, Geometry]
     png: bytes
-    report: Data = field(default_factory=lambda: Data({"warnings": [], "defaults": [], "losses": []}))
+    report: Data
 
     def save(self, file: str | Path) -> None:
         """Write the displayed image (`present` when configured, else `color`) as a PNG."""
@@ -55,19 +55,15 @@ class Picture:
 
 def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
     mesh: dict[str, Any] = dict(geometry.mesh())
-    if "normals" not in mesh and "normal" in geometry.point:
+    if "normal" in geometry.point:
         mesh["normals"] = geometry.point["normal"]
-    if "uvs" not in mesh and "uv" in geometry.point:
+    if "uv" in geometry.point:
         mesh["uvs"] = geometry.point["uv"]
-    attributes = dict(mesh.get("attributes") or {})
-    for name, column in geometry.point.items():
-        if (
-            name not in _SKIP_POINT_ATTRS
-            and name not in attributes
-            and column.dtype.kind == "f"
-            and column.ndim in (1, 2)
-        ):
-            attributes[name] = column
+    attributes = {
+        name: column
+        for name, column in geometry.point.items()
+        if name not in _SKIP_POINT_ATTRS and column.dtype.kind == "f" and column.ndim in (1, 2)
+    }
     if attributes:
         mesh["attributes"] = attributes
     material = assign.get(slot, geometry.whole.get("material"))
@@ -76,6 +72,13 @@ def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str,
     if "smooth_grazing" in geometry.whole:
         mesh["smooth_grazing"] = bool(geometry.whole["smooth_grazing"])
     return mesh
+
+
+def _image_entry(image: Any) -> tuple[Any, str]:
+    if isinstance(image, Image):
+        return (image.pixels, image.colorspace)
+    pixels = np.asarray(image)
+    return (pixels, "linear" if pixels.dtype.kind == "f" else "srgb")
 
 
 def render(
@@ -109,6 +112,12 @@ def render(
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
 
     geometries = {slot: value for slot, value in values.items() if isinstance(value, Geometry)}
+    missing = sorted(assign.keys() - geometries.keys())
+    if missing:
+        known = ", ".join(sorted(geometries))
+        message = f"look.assign names unknown geometry slot(s): {', '.join(missing)}; geometry slots: {known}"
+        raise ValueError(message)
+
     materials: dict[str, Any] = {
         slot.removeprefix("material/"): value.value
         for slot, value in values.items()
@@ -119,12 +128,17 @@ def render(
     }
     materials |= look_materials
 
-    images: dict[str, Any] = {
-        slot.removeprefix("image/"): value.pixels for slot, value in values.items() if isinstance(value, Image)
+    images: dict[str, tuple[Any, str]] = {
+        slot.removeprefix("image/"): (value.pixels, value.colorspace)
+        for slot, value in values.items()
+        if isinstance(value, Image) and slot.startswith("image/")
     }
-    extra_images: dict[str, Any] = dict(look_arrays)
+    extra_images: dict[str, tuple[Any, str]] = {}
+    for key, pixels in look_arrays.items():
+        colorspace, name = key.split(":", 1)
+        extra_images[name] = (pixels, colorspace)
     for name, image in explicit_images.items():
-        extra_images[name] = image.pixels if isinstance(image, Image) else image
+        extra_images[name] = _image_entry(image)
     images |= extra_images
 
     meshes = {slot: _mesh(slot, geometry, assign) for slot, geometry in geometries.items()}
@@ -144,10 +158,11 @@ def render(
         effective_look["materials"] = look_materials
     if assign:
         effective_look["assign"] = assign
+    look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in extra_images.items()}
     return Picture(
         images=channel_images,
         camera=Data(drawn["camera"]),
-        look=Data(effective_look, extra_images),
+        look=Data(effective_look, look_image_arrays),
         shown=shown,
         png=drawn["png"],
         report=Data(drawn["report"]),

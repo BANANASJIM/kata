@@ -1,15 +1,15 @@
 //! Value-based rendering kernel: plain mesh arrays, materials, images, camera and look straight to `kata-view`.
 use std::collections::BTreeMap;
 
-use kata_model::{Attribute, Material, Mesh};
+use kata_model::{Attribute, ColorSpace, Material, Mesh};
 use kata_view::{
     Backend, Error as ViewError, Frames, LightingChoice, Options, OutlineScale, Output, PartInput, Present, Recipe,
-    SceneInput, ShadingChoice, Shadows, TextureData,
+    SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
 };
 use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyTuple};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -65,32 +65,33 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Mesh> {
     let dict = value
         .cast::<PyDict>()
         .map_err(|_| input(format!("meshes[{name:?}] must be a dict")))?;
+    let label = |key: &str| format!("meshes[{name:?}][{key:?}]");
     let req = |key: &str| {
         dict.get_item(key)?
             .ok_or_else(|| input(format!("meshes[{name:?}] is missing {key:?}")))
     };
     let opt = |key: &str| -> PyResult<Option<Bound<'_, PyAny>>> { Ok(dict.get_item(key)?.filter(|v| !v.is_none())) };
     let mut mesh = Mesh {
-        positions: column(&req("positions")?, "positions", "float32")?,
-        indices: column(&req("indices")?, "indices", "uint32")?,
+        positions: column(&req("positions")?, &label("positions"), "float32")?,
+        indices: column(&req("indices")?, &label("indices"), "uint32")?,
         polygon_sizes: opt("polygon_sizes")?
-            .map(|v| ids(&v, "polygon_sizes", "uint32"))
+            .map(|v| ids(&v, &label("polygon_sizes"), "uint32"))
             .transpose()?
             .flatten(),
         point_ids: opt("point_ids")?
-            .map(|v| ids(&v, "point_ids", "uint64"))
+            .map(|v| ids(&v, &label("point_ids"), "uint64"))
             .transpose()?
             .flatten(),
         face_ids: opt("face_ids")?
-            .map(|v| ids(&v, "face_ids", "uint64"))
+            .map(|v| ids(&v, &label("face_ids"), "uint64"))
             .transpose()?
             .flatten(),
         normals: opt("normals")?
-            .map(|v| optional(&v, "normals", "float32"))
+            .map(|v| optional(&v, &label("normals"), "float32"))
             .transpose()?
             .flatten(),
         uvs: opt("uvs")?
-            .map(|v| optional(&v, "uvs", "float32"))
+            .map(|v| optional(&v, &label("uvs"), "float32"))
             .transpose()?
             .flatten(),
         material: opt("material")?.map(|v| v.extract::<String>()).transpose()?,
@@ -103,22 +104,22 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Mesh> {
             .map_err(|_| input(format!("meshes[{name:?}]['attributes'] must be a dict")))?;
         for (attr_name, attr_val) in attrs.iter() {
             let key: String = attr_name.extract()?;
+            let attr_label = format!("meshes[{name:?}]['attributes'][{key:?}]");
             let given = attr_val.py().import("numpy")?.call_method1("asarray", (&attr_val,))?;
             let shape: Vec<usize> = given.getattr("shape")?.extract()?;
             let width = match shape.as_slice() {
                 [_] => 1,
                 [_, w] if *w > 0 => *w,
                 _ => {
-                    return Err(input(format!(
-                        "meshes[{name:?}]['attributes'][{key:?}] needs shape (N,) or (N, W); got {shape:?}"
-                    )));
+                    return Err(input(format!("{attr_label} needs shape (N,) or (N, W); got {shape:?}")));
                 }
             };
-            let values = array::<f32>(&given, &key, "float32", &shape[1..])?;
+            let values = array::<f32>(&given, &attr_label, "float32", &shape[1..])?;
             mesh.attributes.insert(key, Attribute::floats(width, values));
         }
     }
-    mesh.validate().map_err(input)?;
+    mesh.validate()
+        .map_err(|err| input(format!("meshes[{name:?}]: {err}")))?;
     Ok(mesh)
 }
 
@@ -142,10 +143,29 @@ fn expand_rgba<T: Copy>(src: &[T], channels: usize, alpha: T) -> Vec<T> {
     out
 }
 
+fn parse_color_space(name: &str, value: &str) -> PyResult<ColorSpace> {
+    match value {
+        "srgb" => Ok(ColorSpace::Srgb),
+        "linear" => Ok(ColorSpace::Linear),
+        other => Err(input(format!(
+            "images[{name:?}] has unknown colorspace {other:?}; give 'srgb' or 'linear'"
+        ))),
+    }
+}
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn extract_texture(name: &str, value: &Bound<'_, PyAny>) -> PyResult<TextureData> {
+    let (pixels_obj, explicit_space) = if let Ok(pair) = value.cast::<PyTuple>() {
+        if pair.len() != 2 {
+            return Err(input(format!("images[{name:?}] tuple must be (pixels, colorspace)")));
+        }
+        let space: String = pair.get_item(1)?.extract()?;
+        (pair.get_item(0)?, Some(parse_color_space(name, &space)?))
+    } else {
+        (value.clone(), None)
+    };
     let numpy = value.py().import("numpy")?;
-    let given = numpy.call_method1("ascontiguousarray", (value,))?;
+    let given = numpy.call_method1("ascontiguousarray", (pixels_obj,))?;
     let shape: Vec<usize> = given.getattr("shape")?.extract()?;
     let (height, width, channels) = match shape.as_slice() {
         [h, w] => (*h, *w, 1),
@@ -170,6 +190,7 @@ fn extract_texture(name: &str, value: &Bound<'_, PyAny>) -> PyResult<TextureData
             Ok(TextureData::Rgba8 {
                 size,
                 pixels: expand_rgba(typed.as_slice()?, channels, u8::MAX),
+                color_space: explicit_space.unwrap_or(ColorSpace::Srgb),
             })
         }
         "uint16" => {
@@ -177,19 +198,24 @@ fn extract_texture(name: &str, value: &Bound<'_, PyAny>) -> PyResult<TextureData
             Ok(TextureData::Rgba16 {
                 size,
                 pixels: expand_rgba(typed.as_slice()?, channels, u16::MAX),
+                color_space: explicit_space.unwrap_or(ColorSpace::Linear),
             })
         }
         "float32" | "float64" => {
             let f32_arr = numpy.call_method1("ascontiguousarray", (given, "float32"))?;
             let typed: PyReadonlyArrayDyn<'_, f32> = f32_arr.extract()?;
-            let scaled: Vec<u16> = typed
-                .as_slice()?
+            let slice = typed.as_slice()?;
+            if let Some(&bad) = slice.iter().find(|value| !value.is_finite()) {
+                return Err(input(format!("images[{name:?}] contains non-finite value {bad}")));
+            }
+            let scaled: Vec<u16> = slice
                 .iter()
                 .map(|&v| (v.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16)
                 .collect();
             Ok(TextureData::Rgba16 {
                 size,
                 pixels: expand_rgba(&scaled, channels, u16::MAX),
+                color_space: explicit_space.unwrap_or(ColorSpace::Linear),
             })
         }
         other => Err(input(format!(
@@ -332,7 +358,7 @@ pub(super) fn kernel_render<'py>(
             let output = kata_view::render_values(&input, &camera_json, &recipe, &options, &frames)?;
             let position = output.position();
             let present = recipe.present.map(|_| output.present().into_owned());
-            let png = output.png()?;
+            let png = png_rgba(output.size, present.as_deref().unwrap_or(&output.color))?;
             Ok::<_, ViewError>((output, position, present, png))
         })
         .map_err(view_error)?;

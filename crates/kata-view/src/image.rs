@@ -66,6 +66,10 @@ fn position_pixels(camera: &Camera, size: [u32; 2], depth: &[f32]) -> Vec<[f32; 
         .collect()
 }
 
+pub fn png_rgba(size: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
+    encode_png(size, png::ColorType::Rgba, png::BitDepth::Eight, pixels.as_flattened())
+}
+
 impl Output {
     /// Display-transformed pixels when `present` is set, otherwise `color`.
     #[must_use]
@@ -81,13 +85,7 @@ impl Output {
 
     /// PNG bytes for the displayed image (`present` when configured, else `color`).
     pub fn png(&self) -> Result<Vec<u8>, Error> {
-        let pixels = self.present();
-        encode_png(
-            self.size,
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            pixels.as_flattened(),
-        )
+        png_rgba(self.size, &self.present())
     }
 }
 

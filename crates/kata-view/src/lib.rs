@@ -40,7 +40,7 @@ pub use recipe::{
 
 pub use canvas::{Canvas, Overlay};
 pub use highlight::Tally;
-pub use image::{byte, encode};
+pub use image::{byte, encode, png_rgba};
 pub use review::{
     Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
     selected_faces,

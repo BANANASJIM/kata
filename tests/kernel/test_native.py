@@ -2,11 +2,14 @@ import numpy as np
 import pytest
 
 from kata import _kata as native
-from kata import legacy
 
 
 def triangle(z: float = 0.0) -> native.Part:
     return native.Part([[0, 0, z], [1, 0, z], [0, 1, z]], [[0, 1, 2]], point_ids=[17, 42, 91])
+
+
+def triangle_dict(z: float = 0.0) -> dict[str, object]:
+    return {"positions": [[0, 0, z], [1, 0, z], [0, 1, z]], "indices": [[0, 1, 2]], "point_ids": [17, 42, 91]}
 
 
 def test_normals() -> None:
@@ -32,19 +35,23 @@ def test_kernels_ignore_pending_recipe() -> None:
     binding = native.kernel_connect_bind(mesh, {}, {})
     out, _ = native.kernel_connect_follow(mesh, {}, binding)
     assert not out.recipe
-    image = native.kernel_render({"front": mesh}, [0, 0], size=(64, 64))
-    assert not any("pending freeform" in warning for warning in image.warnings)
+    drawn = native.kernel_render({"front": triangle_dict()}, [0, 0], size=(64, 64))
+    assert not any("pending freeform" in warning for warning in drawn["report"]["warnings"])
     assert mesh.recipe
 
 
 def test_invalid_inputs() -> None:
-    with pytest.raises(native.KataError):
+    with pytest.raises(ValueError, match="settings"):
         native.kernel_soft_solve({}, {})
 
 
 def test_render_preserves_pick_paths() -> None:
-    image = native.kernel_render({"front": triangle()}, [0, 0], size=(64, 64), channels=["color"])
-    assert legacy.pick(image, rect=(0, 0, 64, 64))["faces"] == {"front": [0]}
+    drawn = native.kernel_render({"body/front": triangle_dict()}, [0, 0], size=(64, 64))
+    assert drawn["parts"] == ["body/front"]
+    hits = drawn["id"][drawn["id"][..., 0] >= 0]
+    assert len(hits) > 0
+    assert set(hits[:, 0].tolist()) == {0}
+    assert set(hits[:, 1].tolist()) == {0}
 
 
 def test_soft_solve_from_attributes() -> None:
