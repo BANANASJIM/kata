@@ -1,4 +1,4 @@
-"""What an algorithm is to Kata: a function of values and parameters, one table for built-in and agent ones."""
+"""What an algorithm is to Kata: a function of values and parameters; built-ins live in TABLE, agent ones in Library."""
 
 from __future__ import annotations
 
@@ -188,4 +188,4 @@ def find(id: str, version: int, library: Library) -> Algorithm | None:
     if version not in library.versions(id):
         return None
     found = library.get(id, version)
-    return from_asset(found) if found.form == "code" else None
+    return from_asset(found) if found.kind == "algorithm" and found.form == "code" else None

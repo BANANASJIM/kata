@@ -59,10 +59,10 @@ class Store:
         return parameter
 
     def resolve(self, parameter: Any) -> Any:
-        if isinstance(parameter, dict):
+        if isinstance(parameter, Mapping):
             if parameter.keys() == {MARK}:
                 return self.arrays[parameter[MARK]]
             return {key: self.resolve(item) for key, item in parameter.items()}
-        if isinstance(parameter, list):
+        if isinstance(parameter, (list, tuple)):
             return [self.resolve(item) for item in parameter]
         return parameter

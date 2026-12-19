@@ -162,7 +162,10 @@ class Character:
             raise Refused(message)
         for name in omitted:
             slot = next(iter(writes.values())) if len(writes) == 1 else writes.get(name)
-            if slot is None or slot not in written:
+            if slot is None:
+                message = f"{found.id!r} requires input {name!r}; pass it explicitly"
+                raise Refused(message)
+            if slot not in written:
                 message = (
                     f"{found.id!r} requires input {name!r}; "
                     f"pass it explicitly or write slot {slot!r} in an earlier step"
@@ -184,8 +187,9 @@ class Character:
 
         `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
         name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
-        algorithm says so and otherwise as the slot is just before the step. A data input left out reads the
-        written slot as it was before the step. Every other argument is a parameter.
+        algorithm says so and otherwise as the slot is just before the step. A required data input left out reads
+        the written slot as it was before the step; an optional one keeps its default. Every other argument is a
+        parameter.
         """
         writes = {"value": writes} if isinstance(writes, str) else dict(writes)
         return Step(

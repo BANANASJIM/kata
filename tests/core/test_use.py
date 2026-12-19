@@ -75,7 +75,7 @@ def test_a_shared_recipe_tells_its_parameters_and_outer_slots(lib: kata.Library)
     told = kata.spec(_shared(lib))
     assert told["outer"] == OUTER
     assert told["parameters"]["lift"]["doc"] == "how far the rider starts along X"
-    with pytest.raises(kata.Refused, match="not 'recipe'"):
+    with pytest.raises(kata.Refused, match="not a recipe or algorithm asset"):
         kata.spec(lib.get("base"))
 
 

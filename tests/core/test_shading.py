@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -35,6 +36,11 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
         {"open_pbr": {"base_color": [0.2, 0.3, 0.6], "specular_roughness": 0.65}},
     )
     preset = lib.add("preset/cloth", xml, kind="material_preset", source="test", author="test", license="MIT")
+    assert kata.algorithm.find("preset/cloth", 1, lib) is None
+    with pytest.raises(kata.Refused, match="material_preset"):
+        kata.spec(preset)
+    with pytest.raises(kata.Refused, match="material_preset"):
+        kata.spec("preset/cloth", library=lib)
 
     c = kata.Character(lib).apply(shading.material_from_mtlx, "material/cloth", mtlx=preset)
     mat = c["material/cloth"]
@@ -59,6 +65,23 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
     assert updated.value["draw"]["double_sided"] is True
     gltf, _ = materialx.translate_to_gltf_pbr(updated.value)
     assert gltf["roughness"] == pytest.approx(0.4)
+
+    # Frozen Data with nested normalmap sampler and 2D scale translates to plain JSON-serializable glTF PBR.
+    frozen_normal = shading.material_set(
+        open_pbr={
+            "geometry_normal": {
+                "image": "image/body_nrm",
+                "sampler": {"uaddressmode": "clamp", "filtertype": "linear"},
+                "scale": [0.8, 0.6],
+            }
+        }
+    )
+    gltf_nrm, _ = materialx.translate_to_gltf_pbr(frozen_normal.value)
+    assert json.loads(json.dumps(gltf_nrm))["normal"] == {
+        "image": "image/body_nrm",
+        "sampler": {"uaddressmode": "clamp", "filtertype": "linear"},
+        "scale": [0.8, 0.6],
+    }
 
     # Creating a fresh material slot with omitted `material` or explicit `material=None` shares cache.
     fresh = c.apply(shading.material_set, "material/fresh", id="fresh", open_pbr={"base_metalness": 0.2})

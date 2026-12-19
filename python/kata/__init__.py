@@ -56,11 +56,11 @@ def _spec_asset(asset: Asset, version: int | None) -> dict[str, Any]:
         return {"id": asset.id, "version": asset.version} | {
             key: asset.content.get(key, {}) for key in ("parameters", "outer")
         }
-    if asset.form == "code":
+    if asset.kind == "algorithm" and asset.form == "code":
         return algorithm.from_asset(asset).spec
     message = (
-        f"asset {asset.id} version {asset.version} has form {asset.form!r}, not 'recipe' or 'code'; "
-        "pass an algorithm id, query id, Algorithm, or a recipe/algorithm Asset"
+        f"asset {asset.id} version {asset.version} has kind {asset.kind!r} and form {asset.form!r}, "
+        "not a recipe or algorithm asset; pass an algorithm id, query id, Algorithm, or a recipe/algorithm Asset"
     )
     raise Refused(message)
 
