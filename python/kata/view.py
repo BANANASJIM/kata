@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata import packing
 from kata.kernels import native
 from kata.value import Data, Geometry, Image
 
@@ -43,7 +44,7 @@ class Picture:
         return {
             "slot": slot,
             "face": int(geometry.face["id"][face]),
-            "points": [int(point) for point in geometry.point["id"][geometry.triangles()[triangle]]],
+            "points": [int(point) for point in geometry.point["id"][packing.triangles(geometry)[triangle]]],
             "position": self.images["position"].pixels[y, x].tolist(),
         }
 
@@ -55,6 +56,6 @@ def render(values: Mapping[str, Any], camera: Any = None, *, size: tuple[int, in
     an earlier picture to look again from the same place.
     """
     shown = {slot: value for slot, value in values.items() if isinstance(value, Geometry)}
-    drawn = native.render({slot: geometry.mesh() for slot, geometry in shown.items()}, camera, size)
+    drawn = native.render({slot: packing.from_geometry(geometry) for slot, geometry in shown.items()}, camera, size)
     images = {name: Image(drawn[name], "srgb" if name == "color" else "linear") for name in (*native.CHANNELS, "id")}
     return Picture(images, Data(drawn["camera"]), shown, drawn["png"])
