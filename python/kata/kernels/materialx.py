@@ -25,12 +25,9 @@ _EPS = 1e-6
 
 _ENCODERS: dict[str, Callable[[Any], Any]] = {
     "float": float,
-    "integer": int,
     "boolean": bool,
     "color3": lambda v: MaterialX.Color3(*[float(c) for c in v]),
     "vector3": lambda v: MaterialX.Vector3(*[float(c) for c in v]),
-    "color4": lambda v: MaterialX.Color4(*[float(c) for c in v]),
-    "vector2": lambda v: MaterialX.Vector2(*[float(c) for c in v]),
 }
 _BINARY_OPS: dict[str, Callable[[float, float], float]] = {
     "add": lambda x, y: x + y,
@@ -50,10 +47,16 @@ _GLTF_UNSUPPORTED_OPEN_PBR: dict[str, str] = {
     "subsurface_scatter_anisotropy": "glTF PBR has no subsurface scattering lobe",
     "transmission_scatter": "glTF PBR has no volumetric scattering term",
     "transmission_scatter_anisotropy": "glTF PBR has no volumetric scattering term",
+    "transmission_dispersion_abbe_number": "open_pbr_to_standard_surface drops transmission_dispersion_abbe_number",
     "coat_roughness_anisotropy": "glTF clearcoat is isotropic",
     "coat_ior": "glTF clearcoat fixes coat IOR at 1.5",
     "coat_darkening": "glTF clearcoat has no configurable darkening factor",
     "geometry_coat_tangent": "glTF clearcoat has no tangent input",
+}
+_STANDARD_TO_OPEN_PBR_GEOM = {
+    "normal": "geometry_normal",
+    "tangent": "geometry_tangent",
+    "coat_normal": "geometry_coat_normal",
 }
 _GLTF_PASSTHROUGH_GEOM = {
     "geometry_normal": "normal",
@@ -92,23 +95,33 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _zero_for_type(type_name: str) -> Any:
+    width = _VECTOR_WIDTHS.get(type_name)
+    return [0.0] * width if width is not None else 0.0
+
+
 @functools.lru_cache(maxsize=1)
-def _cached_open_pbr_schema() -> dict[str, dict[str, Any]]:
+def _cached_open_pbr_schema() -> dict[str, tuple[str, Any, str]]:
     nodedef = _stdlib().getMatchingNodeDefs("open_pbr_surface")[0]
-    schema: dict[str, dict[str, Any]] = {}
+    schema: dict[str, tuple[str, Any, str]] = {}
     for inp in nodedef.getInputs():
         inp_type = inp.getType()
-        schema[inp.getName()] = {
-            "type": inp_type,
-            "default": _decode(inp_type, inp.getValueString()),
-            "folder": inp.getAttribute("uifolder") or "",
-        }
+        decoded = _decode(inp_type, inp.getValueString())
+        frozen_default = tuple(decoded) if isinstance(decoded, list) else decoded
+        schema[inp.getName()] = (inp_type, frozen_default, inp.getAttribute("uifolder") or "")
     return schema
 
 
 def open_pbr_schema() -> dict[str, dict[str, Any]]:
     """Official OpenPBR Surface input schema read from MaterialX's `open_pbr_surface` nodedef."""
-    return {name: dict(entry) for name, entry in _cached_open_pbr_schema().items()}
+    return {
+        name: {
+            "type": inp_type,
+            "default": list(default) if isinstance(default, tuple) else default,
+            "folder": folder,
+        }
+        for name, (inp_type, default, folder) in _cached_open_pbr_schema().items()
+    }
 
 
 def _valid_scale(value: Any) -> bool:
@@ -117,7 +130,29 @@ def _valid_scale(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and len(value) == 2 and all(_is_number(item) for item in value)  # noqa: PLR2004
 
 
-def _validate_binding(key: str, binding: Mapping[str, Any]) -> list[str]:
+def _validate_binding_options(key: str, inp_type: str, binding: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if "texcoord" in binding:
+        tc = binding["texcoord"]
+        if not isinstance(tc, int) or isinstance(tc, bool) or tc < 0:
+            errors.append(f"open_pbr.{key}.texcoord: must be a non-negative integer")
+    if "colorspace" in binding and not isinstance(binding["colorspace"], str):
+        errors.append(f"open_pbr.{key}.colorspace: must be a string")
+    if "sampler" in binding and not isinstance(binding["sampler"], Mapping):
+        errors.append(f"open_pbr.{key}.sampler: must be a mapping")
+    if "component" in binding:
+        if inp_type != "float":
+            errors.append(f"open_pbr.{key}.component: only float inputs support channel extraction")
+        elif binding["component"] not in _COMPONENTS:
+            errors.append(f"open_pbr.{key}.component: must be one of {sorted(_COMPONENTS)}")
+    if "scale" in binding and not _valid_scale(binding["scale"]):
+        errors.append(f"open_pbr.{key}.scale: must be a number or 2-number sequence")
+    return errors
+
+
+def _validate_binding(key: str, inp_type: str, binding: Mapping[str, Any]) -> list[str]:
+    if inp_type == "boolean":
+        return [f"open_pbr.{key}: boolean input cannot bind a texture"]
     errors: list[str] = []
     unknown = sorted(set(binding) - _BINDING_KEYS)
     if unknown:
@@ -125,22 +160,13 @@ def _validate_binding(key: str, binding: Mapping[str, Any]) -> list[str]:
     image = binding.get("image")
     if not isinstance(image, str) or not image:
         errors.append(f"open_pbr.{key}.image: must be a non-empty slot path string")
-    if "texcoord" in binding and (not isinstance(binding["texcoord"], int) or isinstance(binding["texcoord"], bool)):
-        errors.append(f"open_pbr.{key}.texcoord: must be an integer")
-    if "colorspace" in binding and not isinstance(binding["colorspace"], str):
-        errors.append(f"open_pbr.{key}.colorspace: must be a string")
-    if "component" in binding and binding["component"] not in _COMPONENTS:
-        errors.append(f"open_pbr.{key}.component: must be one of {sorted(_COMPONENTS)}")
-    if "scale" in binding and not _valid_scale(binding["scale"]):
-        errors.append(f"open_pbr.{key}.scale: must be a number or 2-number sequence")
+    errors.extend(_validate_binding_options(key, inp_type, binding))
     return errors
 
 
 def _validate_scalar(key: str, type_name: str, value: Any) -> list[str]:
     if type_name == "float" and not _is_number(value):
         return [f"open_pbr.{key}: expected float, got {type(value).__name__}"]
-    if type_name == "integer" and (not isinstance(value, int) or isinstance(value, bool)):
-        return [f"open_pbr.{key}: expected integer, got {type(value).__name__}"]
     if type_name == "boolean" and not isinstance(value, bool):
         return [f"open_pbr.{key}: expected boolean, got {type(value).__name__}"]
     if type_name in _VECTOR_WIDTHS:
@@ -159,10 +185,11 @@ def validate_open_pbr(params: Mapping[str, Any]) -> list[str]:
         if key not in schema:
             errors.append(f"open_pbr.{key}: unknown OpenPBR Surface input")
             continue
+        inp_type = schema[key][0]
         if isinstance(value, Mapping):
-            errors.extend(_validate_binding(key, value))
+            errors.extend(_validate_binding(key, inp_type, value))
         else:
-            errors.extend(_validate_scalar(key, schema[key]["type"], value))
+            errors.extend(_validate_scalar(key, inp_type, value))
     return errors
 
 
@@ -198,7 +225,7 @@ def _wire_texture(
     binding: Mapping[str, Any],
     image_files: Mapping[str, str],
 ) -> None:
-    inp_type = _cached_open_pbr_schema()[key]["type"]
+    inp_type = _cached_open_pbr_schema()[key][0]
     slot = str(binding["image"])
     is_normal = key in _NORMAL_INPUTS
     component = binding.get("component")
@@ -242,14 +269,12 @@ def _build_open_pbr_doc(
     shader = doc.addNode("open_pbr_surface", f"SH_{safe}", "surfaceshader")
     nodegraph: Any = None
     for key, value in open_pbr.items():
-        if value is None:
-            continue
         if isinstance(value, Mapping):
             if nodegraph is None:
                 nodegraph = doc.addNodeGraph(f"NG_{safe}")
             _wire_texture(nodegraph, shader, key, value, files)
         else:
-            inp_type = schema[key]["type"]
+            inp_type = schema[key][0]
             shader.setInputValue(key, _encode(inp_type, value), inp_type)
     doc.addMaterialNode(f"M_{safe}", shader)
     valid, details = doc.validate()
@@ -340,6 +365,7 @@ class _GraphEvaluator:
     def __init__(self, image_prefix: str = "") -> None:
         self.image_prefix = image_prefix
         self.images_seen: dict[str, str] = {}
+        self.scalar_notes: list[str] = []
         self._memo: dict[tuple[str, str], Any] = {}
         self._handlers: dict[str, Callable[[Any, str], Any]] = {
             "image": self._op_image,
@@ -355,9 +381,7 @@ class _GraphEvaluator:
             "dotproduct": self._op_dotproduct,
             "luminance": self._op_luminance,
             "extract": self._op_extract,
-            "separate2": self._op_separate2,
-            "combine2": lambda n, _o: [float(self._in(n, "in1", 0.0)), float(self._in(n, "in2", 0.0))],
-            "combine3": lambda n, _o: [float(self._in(n, f"in{i}", 0.0)) for i in (1, 2, 3)],
+            "combine3": self._op_combine3,
             "roughness_anisotropy": self._op_roughness_anisotropy,
         }
 
@@ -422,14 +446,15 @@ class _GraphEvaluator:
         return _TexVal(binding, src.factor, src.notes)
 
     def _op_binary(self, cat: str, node: Any) -> Any:
+        zero = _zero_for_type(node.getType())
         a = self._in(node, "in1")
         if cat in ("divide", "multiply") and not isinstance(a, _TexVal) and a == 0.0:
-            return 0.0
+            return zero
         b = self._in(node, "in2")
         if (cat == "subtract" and isinstance(a, _TexVal) and a is b) or (
             cat == "multiply" and not isinstance(b, _TexVal) and b == 0.0
         ):
-            return 0.0
+            return zero
         if isinstance(a, _TexVal) or isinstance(b, _TexVal):
             return self._combine_tex(cat, a, b)
         return _broadcast_op(a, b, _BINARY_OPS[cat])
@@ -453,15 +478,27 @@ class _GraphEvaluator:
             if w >= 1.0 - _EPS:
                 return self._in(node, "fg")
         fg, bg = self._in(node, "fg"), self._in(node, "bg")
-        if isinstance(fg, _TexVal) or isinstance(bg, _TexVal) or isinstance(weight, _TexVal):
-            primary = fg if isinstance(fg, _TexVal) else (bg if isinstance(bg, _TexVal) else weight)
+        if isinstance(fg, _TexVal) or isinstance(bg, _TexVal):
+            primary = fg if isinstance(fg, _TexVal) else bg
             note = f"mix over textured input {primary.binding['image']}"
             return _TexVal(primary.binding, primary.factor, (*primary.notes, note))
+        if isinstance(weight, _TexVal):
+            # Never substitute a scalar weight texture (e.g. coat_weight) for a color or roughness output.
+            if fg != bg:
+                self.scalar_notes.append(f"mix with textured weight {weight.binding['image']}")
+            return bg
         return _broadcast_op(fg, bg, lambda x, y: x * float(weight) + y * (1.0 - float(weight)))
 
     def _op_cond(self, cat: str, node: Any) -> Any:
         v1, v2 = self._in(node, "value1", 0.0), self._in(node, "value2", 0.0)
         if isinstance(v1, _TexVal) or isinstance(v2, _TexVal):
+            if (
+                cat in ("ifgreater", "ifgreatereq")
+                and isinstance(v1, _TexVal)
+                and not isinstance(v2, _TexVal)
+                and float(v2) <= 0.0
+            ):
+                return self._in(node, "in1")
             in1, in2 = self._in(node, "in1"), self._in(node, "in2")
             return in1 if in1 == in2 else in2
         if cat == "ifequal":
@@ -488,7 +525,17 @@ class _GraphEvaluator:
     def _op_dotproduct(self, node: Any, _output: str) -> Any:
         a, b = self._in(node, "in1"), self._in(node, "in2")
         if isinstance(a, _TexVal) or isinstance(b, _TexVal):
-            return 0.0
+            tex, other = (a, b) if isinstance(a, _TexVal) else (b, a)
+            if isinstance(other, _TexVal):
+                return _TexVal(tex.binding, tex.factor, (*tex.notes, f"dotproduct over {tex.binding['image']}"))
+            weights = _as_vec(other, 3)
+            if isinstance(tex.factor, (list, tuple)):
+                scale = sum(f * w for f, w in zip(_as_vec(tex.factor, 3), weights, strict=True))
+            else:
+                base = float(tex.factor) if _is_number(tex.factor) else 1.0
+                scale = base * sum(weights)
+            factor = None if abs(scale - 1.0) <= _EPS else scale
+            return _TexVal(tex.binding, factor, tex.notes)
         return sum(x * y for x, y in zip(_as_vec(a, 3), _as_vec(b, 3), strict=True))
 
     def _op_luminance(self, node: Any, _output: str) -> Any:
@@ -503,20 +550,41 @@ class _GraphEvaluator:
         val = self._in(node, "in")
         index = int(self._in(node, "index", 0))
         if isinstance(val, _TexVal):
+            if "component" in val.binding:
+                return val
             binding = dict(val.binding)
             binding["component"] = _INDEX_COMPONENT[index]
             return _TexVal(binding, val.factor, val.notes)
         return val[index] if isinstance(val, (list, tuple)) else float(val)
 
-    def _op_separate2(self, node: Any, output_name: str) -> Any:
-        vec = self._in(node, "in", [0.0, 0.0])
-        return vec[0] if output_name == "outx" else vec[1]
+    def _op_combine3(self, node: Any, _output: str) -> Any:
+        parts = [self._in(node, f"in{i}", 0.0) for i in (1, 2, 3)]
+        if not any(isinstance(part, _TexVal) for part in parts):
+            return [float(part) for part in parts]
+        if all(isinstance(part, _TexVal) for part in parts):
+            if parts[0] is parts[1] and parts[1] is parts[2]:
+                return parts[0]
+            images = {part.binding["image"] for part in parts}
+            comps = tuple(part.binding.get("component") for part in parts)
+            if len(images) == 1 and comps == ("r", "g", "b"):
+                binding = {k: v for k, v in parts[0].binding.items() if k != "component"}
+                return _TexVal(binding, parts[0].factor, parts[0].notes)
+        first = next(part for part in parts if isinstance(part, _TexVal))
+        note = f"combine3 over textured input {first.binding['image']}"
+        return _TexVal(first.binding, first.factor, (*first.notes, note))
 
     def _op_roughness_anisotropy(self, node: Any, _output: str) -> Any:
         rough = self._in(node, "roughness", 0.0)
         aniso = self._in(node, "anisotropy", 0.0)
         if isinstance(rough, _TexVal):
+            if isinstance(aniso, _TexVal):
+                note = f"textured anisotropy {aniso.binding['image']} over textured roughness {rough.binding['image']}"
+                return [rough, _TexVal(rough.binding, rough.factor, (*rough.notes, note))]
             return [rough, rough]
+        if isinstance(aniso, _TexVal):
+            roughness_sqr = min(max(float(rough) * float(rough), _EPS), 1.0)
+            note = f"textured anisotropy {aniso.binding['image']}"
+            return [_TexVal(aniso.binding, aniso.factor, (*aniso.notes, note)), roughness_sqr]
         return _eval_roughness_anisotropy(float(rough), float(aniso))
 
 
@@ -569,6 +637,21 @@ def _read_shader_inputs(shader: Any, image_prefix: str) -> tuple[dict[str, Any],
     return values, evaluator.images_seen, ignored
 
 
+def _capture_standard_geom(shader: Any, image_prefix: str) -> tuple[dict[str, Any], dict[str, str]]:
+    evaluator = _GraphEvaluator(image_prefix=image_prefix)
+    captured: dict[str, Any] = {}
+    for src, dst in _STANDARD_TO_OPEN_PBR_GEOM.items():
+        inp = shader.getInput(src)
+        if inp is None:
+            continue
+        evaluated = evaluator.eval_input(inp)
+        if isinstance(evaluated, _TexVal):
+            captured[dst] = evaluated.binding
+        elif evaluated is not None:
+            captured[dst] = evaluated
+    return captured, evaluator.images_seen
+
+
 def from_mtlx(
     xml: str,
     *,
@@ -581,7 +664,11 @@ def from_mtlx(
     `standard_surface_to_open_pbr_surface` translation graph.
     """
     doc = MaterialX.createDocument()
-    MaterialX.readFromXmlString(doc, xml)
+    try:
+        MaterialX.readFromXmlString(doc, xml)
+    except Exception as error:
+        message = f"invalid MaterialX XML: {error}"
+        raise ValueError(message) from error
     doc.importLibrary(_stdlib())
     valid, details = doc.validate()
     if not valid:
@@ -589,13 +676,19 @@ def from_mtlx(
         raise ValueError(message)
     mat_name, shader = _find_surface_shader(doc, material)
     translated_from = "standard_surface" if shader.getCategory() == "standard_surface" else None
+    pre_geom: dict[str, Any] = {}
+    pre_images: dict[str, str] = {}
     if translated_from:
+        pre_geom, pre_images = _capture_standard_geom(shader, image_prefix)
         PyMaterialXGenShader.ShaderTranslator.create().translateShader(shader, "open_pbr_surface")
         _flatten_translation(doc)
     if shader.getCategory() != "open_pbr_surface":
         message = f"unsupported MaterialX shader category {shader.getCategory()!r}; expected open_pbr_surface"
         raise ValueError(message)
     open_pbr, images, ignored = _read_shader_inputs(shader, image_prefix)
+    for dst, val in pre_geom.items():
+        open_pbr.setdefault(dst, val)
+    images = pre_images | images
     report: dict[str, Any] = {"material": mat_name, "images": images, "ignored": ignored}
     if translated_from:
         report["translated_from"] = translated_from
@@ -607,8 +700,11 @@ def _non_default_losses(material: Mapping[str, Any]) -> list[dict[str, Any]]:
     open_pbr = material.get("open_pbr") or {}
     losses: list[dict[str, Any]] = []
     for key, reason in _GLTF_UNSUPPORTED_OPEN_PBR.items():
-        if key in open_pbr and open_pbr[key] != schema[key]["default"]:
-            losses.append({"input": f"open_pbr.{key}", "reason": reason})
+        if key in open_pbr:
+            default = schema[key][1]
+            expected = list(default) if isinstance(default, tuple) else default
+            if open_pbr[key] != expected:
+                losses.append({"input": f"open_pbr.{key}", "reason": reason})
     kata_toon = material.get("kata_toon") or {}
     if kata_toon:
         losses.append(
@@ -658,9 +754,9 @@ def translate_to_gltf_pbr(
     open_pbr = material.get("open_pbr") or {}
     # MaterialX 1.39's open_pbr_to_standard_surface nodedef omits geometric vector inputs.
     for src, dst in _GLTF_PASSTHROUGH_GEOM.items():
-        if src in open_pbr and open_pbr[src] is not None and dst not in gltf_pbr:
+        if src in open_pbr and dst not in gltf_pbr:
             val = open_pbr[src]
             gltf_pbr[dst] = dict(val) if isinstance(val, Mapping) else val
-    for note in dict.fromkeys(approx_notes):
+    for note in dict.fromkeys([*approx_notes, *evaluator.scalar_notes]):
         losses.append({"input": "translation", "reason": f"approximated {note} without texture baking"})
     return gltf_pbr, losses

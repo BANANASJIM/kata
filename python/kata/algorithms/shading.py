@@ -39,6 +39,7 @@ DRAW_KEYS = frozenset(
 )
 ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
 MATERIAL_PREFIX = "material/"
+IMAGE_PREFIX = "image/"
 REGION_PREFIX = "region/"
 
 
@@ -61,6 +62,15 @@ def _check_keys(section: str, values: Mapping[str, Any], allowed: frozenset[str]
         raise ValueError(message)
 
 
+def _check_open_pbr_image_slots(open_pbr: Mapping[str, Any]) -> None:
+    for key, value in open_pbr.items():
+        if isinstance(value, Mapping):
+            image = value.get("image", "")
+            if not isinstance(image, str) or not image.startswith(IMAGE_PREFIX) or len(image) == len(IMAGE_PREFIX):
+                message = f"open_pbr.{key}.image must be an 'image/<name>' slot path, got {image!r}"
+                raise ValueError(message)
+
+
 def _check_draw(draw: Mapping[str, Any]) -> None:
     _check_keys("draw", draw, DRAW_KEYS)
     alpha_mode = draw.get("alpha_mode")
@@ -69,24 +79,35 @@ def _check_draw(draw: Mapping[str, Any]) -> None:
         raise ValueError(message)
 
 
-def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, Any]:
-    ids_arr = np.asarray(ids, dtype=np.uint64)
+def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, list[int]]:
+    raw = np.atleast_1d(np.asarray(ids))
     face_ids = geometry.face["id"]
-    if len(face_ids) == 0 or len(ids_arr) == 0:
-        return np.empty(0, dtype=np.int64), np.zeros(len(ids_arr), dtype=bool)
+    if len(raw) == 0:
+        return np.empty(0, dtype=np.int64), []
+    non_neg = raw >= 0
+    if len(face_ids) == 0 or not bool(non_neg.any()):
+        return np.empty(0, dtype=np.int64), [int(item) for item in raw]
     order = np.argsort(face_ids)
-    rows = order[np.searchsorted(face_ids, ids_arr, sorter=order).clip(max=len(order) - 1)]
-    found = face_ids[rows] == ids_arr
-    return rows[found], found
+    pos_ids = raw[non_neg].astype(np.uint64)
+    rows = order[np.searchsorted(face_ids, pos_ids, sorter=order).clip(max=len(order) - 1)]
+    matched = face_ids[rows] == pos_ids
+    found = np.zeros(len(raw), dtype=bool)
+    found[non_neg] = matched
+    missing = [int(item) for item in raw[~found]]
+    return rows[matched], missing
 
 
-def _smooth_outline_normals(geometry: Geometry) -> Any:
+def _position_groups(positions: Any) -> Any:
+    canonical = np.ascontiguousarray(positions + np.float32(0.0))
+    _, inverse = np.unique(canonical.view(np.uint32).reshape(-1, 3), axis=0, return_inverse=True)
+    return inverse
+
+
+def _smooth_outline_normals(geometry: Geometry, inverse: Any) -> Any:
     positions = geometry.point["position"].astype(np.float32)
     if len(positions) == 0:
         return np.empty((0, 3), dtype=np.float32)
     triangles = packing.triangles(geometry)
-    canonical = np.ascontiguousarray(positions + np.float32(0.0))
-    _, inverse = np.unique(canonical.view(np.uint32).reshape(-1, 3), axis=0, return_inverse=True)
     sums = np.zeros((int(inverse.max()) + 1, 3), dtype=np.float64)
     if len(triangles) > 0:
         pts = positions.astype(np.float64)[triangles]
@@ -141,14 +162,18 @@ def material_set(
     """Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`).
 
     Setting a field to None removes it. `open_pbr` keys and values are validated against MaterialX's official
-    OpenPBR Surface nodedef; `kata_toon` and `draw` accept only de-anatomized generic graphics keys.
+    OpenPBR Surface nodedef and must reference textures via `image/<name>` slot paths; `kata_toon` and `draw`
+    accept only de-anatomized generic graphics keys.
 
     >>> m = material_set(open_pbr={"base_color": [0.9, 0.7, 0.6]}, draw={"double_sided": True})
     >>> m2 = material_set(m, open_pbr={"specular_roughness": 0.4}, kata_toon={"shading_toony": 0.85})
     >>> m2.value["open_pbr"]["specular_roughness"], m2.value["draw"]["double_sided"]
     (0.4, True)
     """
-    current = dict(material.value) if material is not None and isinstance(material.value, Mapping) else {}
+    if material is not None and not isinstance(material.value, Mapping):
+        message = f"material Data.value must be a mapping, got {type(material.value).__name__}"
+        raise ValueError(message)
+    current = dict(material.value) if material is not None else {}
     merged_pbr = _merge_section(current.get("open_pbr") or {}, open_pbr)
     merged_toon = _merge_section(current.get("kata_toon") or {}, kata_toon)
     merged_draw = _merge_section(current.get("draw") or {}, draw)
@@ -156,6 +181,7 @@ def material_set(
     if pbr_errors:
         message = "; ".join(pbr_errors)
         raise ValueError(message)
+    _check_open_pbr_image_slots(merged_pbr)
     _check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
     _check_draw(merged_draw)
     return Data({"open_pbr": merged_pbr, "kata_toon": merged_toon, "draw": merged_draw})
@@ -201,10 +227,11 @@ def assign_material(
             raise ValueError(message)
         mask = np.asarray(geometry.face[key], dtype=bool)
     else:
-        rows, found = _face_rows(geometry, faces)
+        rows, missing = _face_rows(geometry, faces)
         mask = np.zeros(face_count, dtype=bool)
         mask[rows] = True
-        missing = [int(item) for item in np.asarray(faces)[~found]]
+    if not bool(mask.any()):
+        return geometry, {"assigned": 0, "missing": missing}
     materials = list(geometry.whole.get("materials", ()))
     if "material" in geometry.face:
         assigned = geometry.face["material"].astype(np.uint16).copy()
@@ -230,16 +257,29 @@ def outline_normals(
     """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
     When `widths` maps region names to width multipliers, writes `point["outline_width"]` with the smallest
-    multiplier winning at shared points (and 1.0 elsewhere).
+    multiplier winning across shared points and equal welded 3D positions (and 1.0 elsewhere).
 
     >>> from kata.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> outline_normals(g).point["outline_normal"][0].tolist()
     [0.0, 0.0, 1.0]
     """
-    updates: dict[str, Any] = {"outline_normal": _smooth_outline_normals(geometry)}
+    positions = geometry.point["position"].astype(np.float32)
+    inverse = _position_groups(positions) if len(positions) > 0 else np.empty(0, dtype=np.int64)
+    updates: dict[str, Any] = {"outline_normal": _smooth_outline_normals(geometry, inverse)}
     if widths is not None:
-        point_widths = np.full(len(geometry.point["id"]), np.inf, dtype=np.float32)
+        if len(positions) == 0:
+            for name in widths:
+                key = f"{REGION_PREFIX}{name}"
+                if key not in geometry.face:
+                    known = sorted(
+                        col.removeprefix(REGION_PREFIX) for col in geometry.face if col.startswith(REGION_PREFIX)
+                    )
+                    message = f"no region {name!r} in geometry; available: {known}"
+                    raise ValueError(message)
+            updates["outline_width"] = np.empty(0, dtype=np.float32)
+            return geometry.replace(point=updates)
+        group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
         face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
         corner_points = geometry.corner["point"]
         for name, width in widths.items():
@@ -252,7 +292,7 @@ def outline_normals(
                 raise ValueError(message)
             region_mask = np.asarray(geometry.face[key], dtype=bool)
             pts = corner_points[region_mask[face_of_corner]]
-            np.minimum.at(point_widths, pts, np.float32(width))
-        point_widths[np.isinf(point_widths)] = np.float32(1.0)
-        updates["outline_width"] = point_widths
+            np.minimum.at(group_widths, inverse[pts], np.float32(width))
+        group_widths[np.isinf(group_widths)] = np.float32(1.0)
+        updates["outline_width"] = group_widths[inverse]
     return geometry.replace(point=updates)
