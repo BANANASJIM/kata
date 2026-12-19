@@ -10,6 +10,7 @@ from kata import _kata
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
     from numpy.typing import NDArray
 
@@ -89,3 +90,17 @@ def render(meshes: Mapping[str, Mesh], camera: Any = None, size: tuple[int, int]
     drawn = _kata.kernel_render(parts, camera, size=size, channels=[*CHANNELS, "id"])
     channels = {name: getattr(drawn, name) for name in (*CHANNELS, "id")}
     return {"names": names, "camera": drawn.camera.to_dict(), "png": drawn.png("color"), **channels}
+
+
+def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> dict[str, Any]:
+    """Read an external 3D file (glTF/GLB, VRM, FBX, PMX) into plain mesh, rig, image and material dicts."""
+    raw = _kata.kernel_import(file, mmd_unit_meters=mmd_unit_meters)
+    return {
+        "parts": {name: (_mesh(part), part.material) for name, part in raw["parts"].items()},
+        "skeleton": None if raw["skeleton"] is None else _rig(raw["skeleton"]),
+        "materials": raw["materials"],
+        "images": raw["images"],
+        "mapping": raw["mapping"],
+        "drivers": raw["drivers"],
+        "report": raw["report"],
+    }

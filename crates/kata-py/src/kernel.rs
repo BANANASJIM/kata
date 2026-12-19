@@ -1,5 +1,6 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
+mod import;
 use super::{Part, Render, camera_value, error, from_python, from_python_opt, owned, render_value, to_python};
 use kata_connections::Rows;
 use kata_model::{Mesh, PartTree};
@@ -135,5 +136,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.setattr("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?)?;
     module.setattr("kernel_normals", wrap_pyfunction!(kernel_normals, module)?)?;
     module.setattr("kernel_render", wrap_pyfunction!(kernel_render, module)?)?;
+    module.setattr("kernel_import", wrap_pyfunction!(import::kernel_import, module)?)?;
     Ok(())
 }

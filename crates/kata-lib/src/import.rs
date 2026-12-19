@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::ImageFormat;
-use kata_model::{AlphaMode, Image, PartTree, PathError, Report, SemanticPath};
+use kata_model::{AlphaMode, ColorSpace, Image, PartTree, PathError, Report, SemanticPath, registry};
 
 use crate::{fbx, gltf, pmx};
 
@@ -364,6 +364,51 @@ impl SkinTally {
     }
 }
 
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn decode_rgba(data: &[u8]) -> Result<DecodedImage, Error> {
+    let decoded = image::load_from_memory(data)
+        .map_err(|error| input("image", error))?
+        .to_rgba8();
+    let (width, height) = decoded.dimensions();
+    Ok(DecodedImage {
+        width,
+        height,
+        rgba: decoded.into_raw(),
+    })
+}
+
+pub fn image_colorspaces(tree: &PartTree, report: &mut Report) -> BTreeMap<String, &'static str> {
+    let mut uses: BTreeMap<&str, BTreeSet<ColorSpace>> = BTreeMap::new();
+    for material in tree.materials.values() {
+        for (channel, texture) in material.bindings() {
+            uses.entry(texture.image.as_str())
+                .or_default()
+                .insert(registry().encoding(channel).color_space);
+        }
+    }
+    tree.images
+        .keys()
+        .map(|name| {
+            let space = match uses.get(name.as_str()) {
+                Some(spaces) if spaces.len() == 1 && spaces.contains(&ColorSpace::Linear) => "linear",
+                Some(spaces) if spaces.len() > 1 => {
+                    report.warnings.push(format!(
+                        "image {name:?} is used in both sRGB and linear material slots; marked as srgb"
+                    ));
+                    "srgb"
+                }
+                _ => "srgb",
+            };
+            (name.clone(), space)
+        })
+        .collect()
+}
+
 pub(crate) fn count_loss(report: &mut Report, count: usize, what: &str) {
     if count > 0 {
         report.losses.push(format!("dropped {count} {what}"));
@@ -373,6 +418,7 @@ pub(crate) fn count_loss(report: &mut Report, count: usize, what: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kata_model::{Material, Pbr, TextureRef};
 
     #[test]
     fn many_duplicates_get_distinct_deterministic_names() {
@@ -385,5 +431,49 @@ mod tests {
         assert_eq!(all[..3], ["a", "a.1", "a.2"]);
         assert_eq!(all[count - 1], format!("a.{}", count - 1));
         assert_eq!(all.iter().collect::<HashSet<_>>().len(), count);
+    }
+
+    #[test]
+    fn decode_rgba_reads_png_pixels() {
+        let mut png = Cursor::new(Vec::new());
+        let source = image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255]));
+        source.write_to(&mut png, ImageFormat::Png).expect("encode test png");
+        let decoded = decode_rgba(&png.into_inner()).expect("decode test png");
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.rgba, [10, 20, 30, 255, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn image_colorspaces_follow_material_bindings() {
+        let mut tree = PartTree::default();
+        for name in ["albedo", "normal", "mixed", "unused"] {
+            tree.images.insert(
+                name.into(),
+                Image {
+                    mime_type: "image/png".into(),
+                    data: [].into(),
+                },
+            );
+        }
+        tree.materials.insert(
+            "m".into(),
+            Material {
+                pbr_metallic_roughness: Some(Pbr {
+                    base_color_texture: Some(TextureRef::new("albedo".into())),
+                    metallic_roughness_texture: Some(TextureRef::new("mixed".into())),
+                    ..Pbr::default()
+                }),
+                normal_texture: Some(TextureRef::new("normal".into())),
+                emissive_texture: Some(TextureRef::new("mixed".into())),
+                ..Material::default()
+            },
+        );
+        let mut report = Report::default();
+        let spaces = image_colorspaces(&tree, &mut report);
+        assert_eq!(spaces["albedo"], "srgb");
+        assert_eq!(spaces["normal"], "linear");
+        assert_eq!(spaces["unused"], "srgb");
+        assert_eq!(spaces["mixed"], "srgb");
+        assert_eq!(report.warnings.len(), 1);
     }
 }

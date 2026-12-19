@@ -924,6 +924,7 @@ version = "0.1.0"
 dependencies = [
  "kata-anatomy",
  "kata-connections",
+ "kata-lib",
  "kata-model",
  "kata-ops",
  "kata-record",
