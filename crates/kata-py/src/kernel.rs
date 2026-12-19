@@ -123,10 +123,17 @@ fn kernel_render(
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(connect::kernel_connect_bind, module)?)?;
-    module.add_function(wrap_pyfunction!(connect::kernel_connect_follow, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_soft_solve, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_normals, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_render, module)?)?;
+    // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
+    module.setattr(
+        "kernel_connect_bind",
+        wrap_pyfunction!(connect::kernel_connect_bind, module)?,
+    )?;
+    module.setattr(
+        "kernel_connect_follow",
+        wrap_pyfunction!(connect::kernel_connect_follow, module)?,
+    )?;
+    module.setattr("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?)?;
+    module.setattr("kernel_normals", wrap_pyfunction!(kernel_normals, module)?)?;
+    module.setattr("kernel_render", wrap_pyfunction!(kernel_render, module)?)?;
     Ok(())
 }
