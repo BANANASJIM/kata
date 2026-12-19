@@ -159,7 +159,7 @@ def test_an_agent_algorithm_is_a_middle_step_like_any_other(character: kata.Char
 
 def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: kata.Character, tmp_path: Path) -> None:
     made, _ = _with_agent_step(character, tmp_path)
-    shutil.rmtree(made.library.root / "agent")
+    shutil.rmtree(made.library.roots[0] / "agent")
     del kata.algorithm.TABLE["agent/trim", 1]
 
     cached = kata.Character(made.library, made.recipe, made.store)
@@ -182,7 +182,7 @@ def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: ka
 
 def test_a_missing_asset_uses_the_store_or_passes_its_step_over(character: kata.Character) -> None:
     character.library.add("muscle", toy.points(5, 15), kind="geometry", **toy.ABOUT)
-    shutil.rmtree(character.library.root / "muscle" / "1")
+    shutil.rmtree(character.library.roots[0] / "muscle" / "1")
 
     cached = kata.Character(character.library, character.recipe, character.store)
     assert toy.xs(cached["M"]) == [0.8, 10.8]

@@ -54,18 +54,19 @@ def _digest(form: str, content: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class Library:
-    """Assets under one directory the agent names. Versions are only ever added."""
+    """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
 
-    root: Path
+    roots: tuple[Path, ...]
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "root", Path(self.root))
+    def __init__(self, root: str | Path, *more: str | Path) -> None:
+        object.__setattr__(self, "roots", tuple(Path(folder) for folder in (root, *more)))
 
     def versions(self, id: str) -> list[int]:
-        folder = self.root / id
-        return sorted(int(path.name) for path in folder.iterdir() if path.name.isdigit()) if folder.is_dir() else []
+        """The versions of `id` across every folder."""
+        folders = [root / id for root in self.roots if (root / id).is_dir()]
+        return sorted({int(path.name) for folder in folders for path in folder.iterdir() if path.name.isdigit()})
 
     def add(  # noqa: PLR0913
         self,
@@ -96,7 +97,7 @@ class Library:
             extra or {},
             content,
         )
-        folder = self.root / id / str(asset.version)
+        folder = self.roots[0] / id / str(asset.version)
         folder.mkdir(parents=True)
         if form == "value":
             value.save(folder / FILES[form], {"": content})
@@ -107,14 +108,21 @@ class Library:
         return asset
 
     def get(self, id: str, version: int | None = None) -> Asset:
-        """One version of an asset, the latest when none is named. Its content must match its recorded check."""
+        """One version of an asset, the latest when none is named, from the first folder that holds it.
+
+        Its content must match its recorded check, and every folder that holds it must record the same check.
+        """
         versions = self.versions(id)
         version = versions[-1] if version is None and versions else version
-        folder = self.root / id / str(version)
         if version not in versions:
-            message = f"asset {id} version {version} is not in the Library at {self.root}; it has versions {versions}"
+            message = f"asset {id} version {version} is not in the Library at {self.roots}; it has versions {versions}"
             raise Refused(message)
-        described = json.loads((folder / "asset.json").read_text())
+        folders = [root / id / str(version) for root in self.roots if (root / id / str(version)).is_dir()]
+        found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
+        if len({described["sha256"] for described in found}) > 1:
+            message = f"asset {id} version {version} has different content in {folders}"
+            raise Refused(message)
+        folder, described = folders[0], found[0]
         form = described["form"]
         if form == "value":
             content: Any = value.load(folder / FILES[form])[0][""]
