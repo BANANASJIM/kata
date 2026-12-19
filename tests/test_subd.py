@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.test_polygons import cage, fan
 
 
@@ -153,7 +154,7 @@ def test_wrapped_rows_build_a_continuous_wall_and_detect_missing_coverage() -> N
     assert len(wall.face_ids) == 80
     assert wall.polygon_corners.reshape(-1, 4)[19].tolist() == [19, 0, 20, 39]
     view, _ = kata.subd_evaluate(wall)
-    assert len(kata.boundary_loops(view.positions, view.indices)) == 2
+    assert len(native.boundary_loops(view.positions, view.indices)) == 2
     small = grid(2)
     large = grid(6).replace(regions={"far": [48, 49]})
     report = kata.subd_measure(small, large, {"coverage": {"samples": 512, "region": "far"}})

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.kernels import native
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []
@@ -74,7 +75,7 @@ def meetings(
             if (box[a][0] > box[b][1]).any() or (box[b][0] > box[a][1]).any():
                 continue
             other = () if a == b else (points[b], faces[b])
-            hits = kata.intersecting_faces(points[a], faces[a], *other)
+            hits = native.intersecting_faces(points[a], faces[a], *other)
             if any(map(len, hits.values())):
                 found[pose["name"], a, b] = hits
         return found
@@ -96,7 +97,24 @@ def crossings(
 def folded(character: kata.Character, path: str) -> int:
     """How many face pairs of one part cross, however shallow."""
     part = character.part(path)
-    return len(kata.intersecting_faces(part.positions, part.indices, touch=0)["crossing"])
+    return len(native.intersecting_faces(part.positions, part.indices, touch=0)["crossing"])
+
+
+def sheets_part(grids: dict[str, Any]) -> kata.Part:
+    """Wrap the new `native.sheets` kernel as a legacy Part stamped for legacy `freeform` tests."""
+    built = native.sheets(grids)
+    morphs = {name: kata.Morph(m["positions"], m["normals"]) for name, m in built["morphs"].items()}
+    return kata.Part(
+        built["positions"],
+        built["indices"],
+        point_ids=built["point_ids"],
+        face_ids=built["face_ids"],
+        uvs=built["uvs"],
+        normals=built["normals"],
+        regions=built["regions"],
+        morphs=morphs,
+        recipe=[{"op": "sheets", "params": {"charts": built["charts"]}}],
+    )
 
 
 def drifts(

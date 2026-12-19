@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.helpers import local_data
 
 STANDARD: dict[str, Any] = kata.data("standard")["anatomy"]
@@ -306,7 +307,7 @@ def read(part: kata.Part, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
 
 def check_loop(part: kata.Part, curve: dict[str, Any]) -> None:
     assert curve["closed"]
-    paths = kata.boundary_loops(part.positions, part.indices)
+    paths = native.boundary_loops(part.positions, part.indices)
     points = [tuple(p["position"]) for p in curve["points"]]
     assert len(points) == len(set(points))
     edges = {frozenset((a, b)) for a, b in zip(points, points[1:] + points[:1], strict=True)}

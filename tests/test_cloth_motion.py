@@ -8,6 +8,7 @@ from examples import cloth_motion
 from numpy.typing import NDArray
 
 from kata import legacy as kata
+from kata.kernels import native
 
 FACES = np.array([[0, 1, 2], [2, 1, 3]])
 BACKENDS = ("cpu", "gpu")
@@ -58,7 +59,7 @@ def test_moving_obstacle_transmits_load_across_layers(backend: str) -> None:
     assert 0.0059 < report["self_lower_bound_m"] <= 0.006
     assert 0.0048 < report["body_lower_bound_m"] <= 0.005
     for frame in frames:
-        assert not len(kata.intersecting_faces(frame, faces, touch=0)["crossing"])
+        assert not len(native.intersecting_faces(frame, faces, touch=0)["crossing"])
     sampled, info = kata.cloth_motion(initial, faces, track, FACES, {**opts, "cache_substeps": False})
     assert info["sample_every"] == 2
     np.testing.assert_array_equal(sampled, frames[::2])
@@ -106,7 +107,7 @@ def test_folded_connected_sheet_stays_separated_at_the_free_edge(backend: str) -
     assert frames[-1, :2, 2].min() > 0.0189
     assert frames[-1, -2:, 2].min() > 0.0239
     assert report["self_lower_bound_m"] > 0.0049
-    assert not len(kata.intersecting_faces(frames[-1], faces, touch=0)["crossing"])
+    assert not len(native.intersecting_faces(frames[-1], faces, touch=0)["crossing"])
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -143,7 +144,7 @@ def test_passive_swing_clears_the_body_and_lifts_the_outer_skirt(backend: str) -
     assert report["self_lower_bound_m"] >= 0.002
     # Reproduce the passive failure first. Check each backend against
     # independent predicates and physical response through the whole clip.
-    assert len(kata.intersecting_faces(track[0], faces, body[12], surface, touch=0)["crossing"]) > 0
+    assert len(native.intersecting_faces(track[0], faces, body[12], surface, touch=0)["crossing"]) > 0
     pins = track[0, :, 1] == 0
     assert np.all(track[:, pins] == track[0, pins])
     assert (track[48, 180:, 2] - track[0, 180:, 2]).max() > 0.05
@@ -151,5 +152,5 @@ def test_passive_swing_clears_the_body_and_lifts_the_outer_skirt(backend: str) -
     for step, cloth in enumerate(track):
         frame, substep = divmod(step, 4)
         skin = body[frame] if not substep else body[frame] + (body[frame + 1] - body[frame]) * (substep / 4)
-        assert not len(kata.intersecting_faces(cloth, faces, skin, surface, touch=0)["crossing"])
-        assert not len(kata.intersecting_faces(cloth, faces, touch=0)["crossing"])
+        assert not len(native.intersecting_faces(cloth, faces, skin, surface, touch=0)["crossing"])
+        assert not len(native.intersecting_faces(cloth, faces, touch=0)["crossing"])

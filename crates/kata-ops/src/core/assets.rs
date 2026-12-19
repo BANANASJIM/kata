@@ -5,18 +5,6 @@ use crate::Error;
 
 pub const DEFAULT_POSES: &str = include_str!("../../../../assets/poses.json");
 pub const RECIPE: &str = include_str!("../../../../assets/recipe.json");
-const THRESHOLDS: &str = include_str!("../../../../assets/intersection.json");
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Thresholds {
-    /// Crossings no deeper than this, in meters, touch: posed surfaces that meet are off by their rounding.
-    pub touch: f32,
-}
-
-pub fn thresholds() -> Result<Thresholds, Error> {
-    bundled("bundled thresholds", THRESHOLDS)
-}
 
 /// Parse a bundled asset; a failure is Kata's, not the caller's.
 pub fn bundled<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {

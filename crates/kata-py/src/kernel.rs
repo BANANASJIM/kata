@@ -1,5 +1,6 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
+mod mesh;
 use super::{Part, Render, camera_value, error, from_python, from_python_opt, owned, render_value, to_python};
 use kata_connections::Rows;
 use kata_model::{Mesh, PartTree};
@@ -44,33 +45,6 @@ fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes:
     let settings: kata_anatomy::objects::Settings = from_python(settings, "settings")?;
     let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
     to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
-}
-
-#[pyfunction]
-fn kernel_normals<'py>(py: Python<'py>, mesh: &Part) -> PyResult<Bound<'py, PyAny>> {
-    let mesh = &mesh.0;
-    let Some(ids) = &mesh.point_ids else {
-        return vectors(py, &kata_model::area_normals(&mesh.positions, &mesh.indices));
-    };
-    let mut points = std::collections::HashMap::new();
-    let slots: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            let next = points.len();
-            *points.entry(id).or_insert(next)
-        })
-        .collect();
-    let sums = kata_model::area_sums(
-        &mesh.indices,
-        points.len(),
-        |i| mesh.positions[i as usize].into(),
-        |i| slots[i as usize],
-    );
-    let normals: Vec<_> = slots
-        .into_iter()
-        .map(|i| sums[i].normalize_or_zero().to_array())
-        .collect();
-    vectors(py, &normals)
 }
 
 #[pyfunction(signature=(meshes,camera=None,*,size=None,channels=None,recipe=None,lighting=None,shading=None))]
@@ -123,10 +97,20 @@ fn kernel_render(
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(connect::kernel_connect_bind, module)?)?;
-    module.add_function(wrap_pyfunction!(connect::kernel_connect_follow, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_soft_solve, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_normals, module)?)?;
-    module.add_function(wrap_pyfunction!(kernel_render, module)?)?;
+    for function in [
+        wrap_pyfunction!(connect::kernel_connect_bind, module)?,
+        wrap_pyfunction!(connect::kernel_connect_follow, module)?,
+        wrap_pyfunction!(kernel_soft_solve, module)?,
+        wrap_pyfunction!(kernel_render, module)?,
+        wrap_pyfunction!(mesh::kernel_vertex_normals, module)?,
+        wrap_pyfunction!(mesh::kernel_position_remap, module)?,
+        wrap_pyfunction!(mesh::kernel_flip_caps, module)?,
+        wrap_pyfunction!(mesh::kernel_boundary_loops, module)?,
+        wrap_pyfunction!(mesh::kernel_intersecting_faces, module)?,
+        wrap_pyfunction!(mesh::kernel_ray_hits, module)?,
+        wrap_pyfunction!(mesh::kernel_sheets, module)?,
+    ] {
+        module.setattr(function.getattr("__name__")?.extract::<String>()?, function)?;
+    }
     Ok(())
 }

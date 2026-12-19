@@ -7,6 +7,7 @@ from itertools import combinations_with_replacement, product
 import numpy as np
 
 from kata import legacy as kata
+from kata.kernels import native
 
 from .supports import Report, Rows, shells
 
@@ -83,10 +84,10 @@ def _depth(a: Shell, b: Shell, *, after: bool) -> Report:
 def _sample(a: Shell, b: Shell, *, after: bool) -> Report:
     x, y = a.mesh(after=after), b.mesh(after=after)
     if a is b:
-        hits = kata.intersecting_faces(x.positions[a.rows], a.triangles, touch=0)
+        hits = native.intersecting_faces(x.positions[a.rows], a.triangles, touch=0)
         depth = {}
     else:
-        hits = kata.intersecting_faces(x.positions[a.rows], a.triangles, y.positions[b.rows], b.triangles, touch=0)
+        hits = native.intersecting_faces(x.positions[a.rows], a.triangles, y.positions[b.rows], b.triangles, touch=0)
         depth = {"a_to_b": _depth(a, b, after=after), "b_to_a": _depth(b, a, after=after)}
     rows = hits["crossing"].reshape(-1, 2)
     pairs = np.column_stack((a.faces[rows[:, 0]], b.faces[rows[:, 1]]))

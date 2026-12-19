@@ -9,22 +9,22 @@ def triangle(z: float = 0.0) -> native.Part:
     return native.Part([[0, 0, z], [1, 0, z], [0, 1, z]], [[0, 1, 2]], point_ids=[17, 42, 91])
 
 
-def test_normals() -> None:
-    normals = native.kernel_normals(triangle())
+def test_vertex_normals() -> None:
+    mesh = triangle()
+    normals = native.kernel_vertex_normals(mesh.positions, mesh.indices)
     assert normals.dtype == np.float32
     np.testing.assert_array_equal(normals, [[0, 0, 1]] * 3)
 
 
-def test_normals_share_area_across_seams() -> None:
-    mesh = native.Part(
-        [[0, 0, 0], [2, 0, 0], [0, 1, 0], [0, 0, 0], [0, 1, 0], [0, 0, 1]],
-        [[0, 1, 2], [3, 4, 5]],
-        point_ids=[17, 42, 91, 17, 91, 12],
-    )
-    normals = native.kernel_normals(mesh)
-    shared = np.array([1, 0, 2]) / np.sqrt(5)
-    np.testing.assert_allclose(normals[[0, 2, 3, 4]], np.tile(shared, (4, 1)))
-    np.testing.assert_array_equal(normals[[1, 5]], [[0, 0, 1], [1, 0, 0]])
+def test_vertex_normals_smooth_across_equal_position_seams() -> None:
+    positions = [[0, 0, 0], [2, 0, 0], [0, 1, 0], [0, 0, 0], [0, 1, 0], [0, 0, 1]]
+    faces = [[0, 1, 2], [3, 4, 5]]
+    normals = native.kernel_vertex_normals(positions, faces)
+    np.testing.assert_allclose(normals[0], normals[3])
+    np.testing.assert_allclose(normals[2], normals[4])
+    assert normals[0, 0] > 0
+    assert normals[0, 2] > 0
+    np.testing.assert_allclose(normals[[1, 5]], [[0, 0, 1], [1, 0, 0]], atol=1e-6)
 
 
 def test_kernels_ignore_pending_recipe() -> None:

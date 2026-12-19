@@ -34,7 +34,17 @@ pub struct Rays<'a> {
 impl<'a> Rays<'a> {
     pub fn new(mesh: &'a Mesh, region: Option<&str>) -> Result<Self, String> {
         let (triangles, faces) = crate::project::selection(mesh, region)?;
-        let positions = &mesh.positions[..];
+        Self::from_triangles(&mesh.positions, triangles, faces)
+    }
+
+    pub fn from_triangles(
+        positions: &'a [[f32; 3]],
+        triangles: Vec<[u32; 3]>,
+        faces: Option<Column<u32>>,
+    ) -> Result<Self, String> {
+        if let Some(index) = triangles.iter().flatten().find(|&&i| i as usize >= positions.len()) {
+            return Err(format!("no vertex {index}; valid vertices are 0..{}", positions.len()));
+        }
         let bounds = triangles.iter().map(|triangle| {
             let [a, b, c] = triangle.map(|i| Vector::from(positions[i as usize]));
             Aabb::new(a.min(b).min(c), a.max(b).max(c))
