@@ -236,7 +236,7 @@ def render(
     look: Mapping[str, Any] | None = None,
     size: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """Draw a plain scene (`meshes`, optional `materials` and `images`) straight through `kata-view`."""
+    """Draw meshes with structured materials and images keyed by full slot paths."""
     meshes = {name: dict(mesh) for name, mesh in scene["meshes"].items()}
     return _kata.kernel_render(
         meshes,

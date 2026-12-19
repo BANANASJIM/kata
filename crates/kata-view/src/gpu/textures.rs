@@ -250,7 +250,7 @@ pub(super) fn load_images(
             let image = images.get(name).ok_or_else(|| {
                 Error::Image(format!(
                     "material {}: {pointer}: no image {name}; images: {}",
-                    part.mesh.material.as_deref().unwrap_or_default(),
+                    part.material.unwrap_or_default(),
                     images.keys().cloned().collect::<Vec<_>>().join(", ")
                 ))
             })?;
@@ -285,6 +285,35 @@ pub(super) const fn texture_descriptor(
         usage,
         view_formats: &[],
         texture_binding_view_dimension: None,
+    }
+}
+
+impl TextureData {
+    pub(crate) fn channel(&self, c: usize) -> Result<([u32; 2], Vec<u16>), Error> {
+        match self {
+            Self::Rgba8 { size, pixels, .. } => {
+                validate_rgba(*size, pixels)?;
+                Ok((
+                    *size,
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| u16::from(p[c]) * 257)
+                        .collect(),
+                ))
+            }
+            Self::Rgba16 { size, pixels, .. } => {
+                validate_rgba(*size, pixels)?;
+                Ok((*size, pixels.as_chunks::<4>().0.iter().map(|p| p[c]).collect()))
+            }
+            Self::Encoded(bytes) => {
+                let image = image::load_from_memory(bytes)
+                    .map_err(|e| Error::Image(e.to_string()))?
+                    .into_rgba16();
+                Ok((image.dimensions().into(), image.pixels().map(|p| p[c]).collect()))
+            }
+        }
     }
 }
 

@@ -106,7 +106,11 @@ pub(super) fn pipeline(
             targets: &targets,
         }),
         primitive: wgpu::PrimitiveState {
-            cull_mode: (mode == Mode::Hull).then_some(wgpu::Face::Front),
+            cull_mode: match mode {
+                Mode::Hull => Some(wgpu::Face::Front),
+                Mode::Solid { cull: true, .. } | Mode::Layer { cull: true, .. } => Some(wgpu::Face::Back),
+                _ => None,
+            },
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {

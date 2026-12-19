@@ -513,7 +513,7 @@ def kernel_render(
     camera: Sequence[float] | Mapping[str, Any] | None = None,
     *,
     look: Mapping[str, Any] | None = None,
-    materials: Mapping[str, Any] | None = None,
+    materials: Mapping[str, Mapping[str, Any]] | None = None,
     images: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
 ) -> dict[str, Any]: ...
