@@ -1,5 +1,5 @@
 """The algorithms that ship with Kata, one file per theme. Importing a file registers what it defines."""
 
-from kata.algorithms import connect, deform, mesh, shape, simulate, source
+from kata.algorithms import connect, deform, mesh, shading, shape, simulate, source
 
-__all__ = ["connect", "deform", "mesh", "shape", "simulate", "source"]
+__all__ = ["connect", "deform", "mesh", "shading", "shape", "simulate", "source"]

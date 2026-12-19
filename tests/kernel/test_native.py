@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -65,3 +67,11 @@ def test_soft_solve_from_attributes() -> None:
     settings = {"bodies": {"film": {"fixed": [17, 42]}}, "iterations": 100, "tolerance_n": 1e-7, "threads": 1}
     result = native.kernel_soft_solve(settings, {"film": film})
     assert "film" in result["bodies"]
+
+
+def test_kernel_import_not_in_legacy_exports_and_rejects_bad_bytes(tmp_path: Path) -> None:
+    assert "kernel_import" not in native.__all__
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"not a 3d file")
+    with pytest.raises(ValueError, match="unrecognized file"):
+        native.kernel_import(bad)

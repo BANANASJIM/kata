@@ -1,9 +1,9 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
 mod deform;
+mod import;
 mod mesh;
 mod render;
-
 use std::collections::BTreeMap;
 
 use kata_connections::Rows;
@@ -99,6 +99,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         ),
         ("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?),
         ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
+        ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),
         (
             "kernel_vertex_normals",
             wrap_pyfunction!(mesh::kernel_vertex_normals, module)?,
