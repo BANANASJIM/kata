@@ -554,7 +554,7 @@ fn same_points(a: &[u64], b: &[u64]) -> bool {
 }
 
 impl Connections {
-    pub fn capture<'a>(
+    pub(super) fn capture<'a>(
         mesh: &Mesh,
         rows: &Rows,
         targets: Vec<Value>,

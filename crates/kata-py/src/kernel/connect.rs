@@ -1,6 +1,6 @@
-use super::{Mesh, Part, Parts, from_python, input, lookup, to_python};
+use super::{Geometry, Mesh, Part, Parts, from_python, input, lookup, to_python};
 use kata_anatomy::cover;
-use kata_connections::{Connections, placement::Policy};
+use kata_connections::{Attachment, placement::Policy};
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,20 +16,21 @@ struct Spec {
     cover: Option<cover::Settings>,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Binding {
-    connections: Connections,
+    connections: Vec<Attachment>,
     policy: Policy,
     cover: Option<(cover::Settings, cover::Binding)>,
 }
 
-fn support<'a>(parts: &'a Parts<'_>, name: &str) -> Result<&'a Mesh, String> {
+fn support<'a>(parts: &'a Parts, name: &str) -> Result<&'a Mesh, String> {
     parts
         .get(name)
-        .map(|p| &p.get().0)
+        .map(|p| &p.0)
         .ok_or_else(|| format!("missing support {name}"))
 }
 
-fn surfaces<'a>(parts: &'a Parts<'_>, settings: &cover::Settings) -> PyResult<Vec<&'a Mesh>> {
+fn surfaces<'a>(parts: &'a Parts, settings: &cover::Settings) -> PyResult<Vec<&'a Mesh>> {
     settings
         .supports
         .iter()
@@ -40,8 +41,8 @@ fn surfaces<'a>(parts: &'a Parts<'_>, settings: &cover::Settings) -> PyResult<Ve
 #[pyfunction]
 pub(super) fn kernel_connect_bind<'py>(
     py: Python<'py>,
-    driven: &Part,
-    supports: Parts<'py>,
+    driven: Geometry,
+    supports: Parts,
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let Spec {
@@ -49,15 +50,20 @@ pub(super) fn kernel_connect_bind<'py>(
         policy,
         cover,
     } = from_python(spec, "spec")?;
-    policy.validate().map_err(input)?;
-    let connections = Connections::capture(&driven.0, &lookup(&driven.0), connections, |name| {
-        support(&supports, name)
-    })
-    .map_err(input)?;
+    let connections = policy
+        .bind(
+            &driven.0,
+            &lookup(&driven.0),
+            connections,
+            |name| support(&supports, name),
+            cover.is_some(),
+        )
+        .map_err(input)?;
     let cover = if let Some(settings) = cover {
-        let binding = settings
+        let mut binding = settings
             .bind(&driven.0, &surfaces(&supports, &settings)?)
             .map_err(input)?;
+        binding.origin = None;
         Some((settings, binding))
     } else {
         None
@@ -80,12 +86,15 @@ struct Site {
 #[pyfunction]
 pub(super) fn kernel_connect_follow<'py>(
     py: Python<'py>,
-    driven: &Part,
-    supports: Parts<'py>,
+    driven: Geometry,
+    supports: Parts,
     binding: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let saved: Binding = from_python(binding, "binding")?;
     let coverage = if let Some((settings, capture)) = &saved.cover {
+        if !capture.held.is_empty() || capture.origin.is_some() {
+            return Err(input("expected a fresh cover capture"));
+        }
         let (positions, report) = settings
             .solve(&driven.0, &surfaces(&supports, settings)?, capture)
             .map_err(input)?;
@@ -101,7 +110,7 @@ pub(super) fn kernel_connect_follow<'py>(
     let (out, mut report) = saved
         .policy
         .follow(
-            &saved.connections,
+            saved.connections,
             &driven.0,
             &lookup(&driven.0),
             |name| support(&supports, name),
