@@ -8,15 +8,18 @@ algorithms; each is also a plain function. The op API from before the new core i
 from pathlib import Path
 from typing import Any
 
-from kata import algorithm, algorithms
+from kata import algorithm, algorithms, events, record
 from kata.algorithm import QUERIES, TABLE, Algorithm
 from kata.asset import Asset, Library
 from kata.character import At, Character, Live
 from kata.error import Failed, Refused
 from kata.io import native
 from kata.receipt import Receipt
+from kata.record import note
 from kata.value import Data, Geometry, Image, Skeleton
 from kata.view import Picture, render
+
+record.install()
 
 __all__ = [
     "Algorithm",
@@ -35,6 +38,7 @@ __all__ = [
     "Skeleton",
     "algorithm",
     "algorithms",
+    "note",
     "open",
     "render",
     "save",
@@ -120,9 +124,14 @@ def spec(
 def save(character: Character, folder: str | Path) -> None:
     """Write a character in the native format: its recipe and its store."""
     native.write(Path(folder), character.recipe, character.store)
+    if events.has_listeners():
+        events.emit("native.saved", {"folder": Path(folder).name, "values": character.values})
 
 
 def open(folder: str | Path, library: Library) -> Character:
     """Read a character saved by `save`. Steps whose fingerprint the saved cache holds do not run again."""
     recipe, store = native.read(Path(folder))
-    return Character(library, recipe, store)
+    character = Character(library, recipe, store)
+    if events.has_listeners():
+        events.emit("native.opened", {"folder": Path(folder).name, "values": character.values})
+    return character

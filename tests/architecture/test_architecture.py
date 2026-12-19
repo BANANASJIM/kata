@@ -10,6 +10,8 @@ import kata
 
 ROOT = Path(kata.__file__).parent
 ALLOWED = {
+    "events": set(),
+    "record": {"events", "value", "packing", "kernels"},
     "error": set(),
     "standard": set(),
     "value": {"standard"},
@@ -21,13 +23,24 @@ ALLOWED = {
     "recipe": {"error"},
     "evaluate": {"recipe", "algorithm", "asset", "store", "value", "error"},
     "receipt": {"value"},
-    "character": {"standard", "value", "store", "asset", "algorithm", "recipe", "evaluate", "receipt", "error"},
-    "io": {"value", "packing", "recipe", "store", "kernels"},
-    "view": {"value", "packing", "kernels"},
+    "character": {
+        "events",
+        "standard",
+        "value",
+        "store",
+        "asset",
+        "algorithm",
+        "recipe",
+        "evaluate",
+        "receipt",
+        "error",
+    },
+    "io": {"events", "value", "packing", "recipe", "store", "kernels"},
+    "view": {"events", "value", "packing", "kernels"},
     "algorithms": {"algorithm", "value", "packing", "kernels", "transfer"},
     "kernels": {"_kata"},
 }
-ORCHESTRATION = ["recipe", "evaluate", "receipt", "character", "store"]
+ORCHESTRATION = ["events", "recipe", "evaluate", "receipt", "character", "store"]
 DOMAIN_WORDS = ["bone", "muscle", "skin", "eye", "hair", "cloth", "garment", "face", "head", "body", "joint"]
 
 

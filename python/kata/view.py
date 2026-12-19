@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import packing
+from kata import events, packing
 from kata.kernels import native
 from kata.value import Data, Geometry, Image
 
@@ -161,7 +161,7 @@ def render(
     if assign:
         effective_look["assign"] = assign
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in extra_images.items()}
-    return Picture(
+    picture = Picture(
         images=channel_images,
         camera=Data(drawn["camera"]),
         look=Data(effective_look, look_image_arrays),
@@ -169,3 +169,6 @@ def render(
         png=drawn["png"],
         report=Data(drawn["report"]),
     )
+    if events.has_listeners():
+        events.emit("view.rendered", {"camera": drawn["camera"], "size": size, "png": picture.png, "values": values})
+    return picture

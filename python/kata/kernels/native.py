@@ -432,3 +432,10 @@ def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, An
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
     part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
     return _mesh(part), report
+
+
+Part = _kata.Part
+record_active = _kata.kernel_record_active
+record_began = _kata.kernel_record_began
+record_ended = _kata.kernel_record_ended
+record_note = _kata.kernel_record_note

@@ -6,6 +6,7 @@ mod expression;
 mod import;
 mod layer;
 mod mesh;
+mod record;
 mod render;
 mod rig;
 mod sculpt;
@@ -106,6 +107,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     attach!(
         module,
+        record::kernel_record_active,
+        record::kernel_record_began,
+        record::kernel_record_ended,
+        record::kernel_record_note,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
