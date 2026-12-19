@@ -14,7 +14,7 @@ Run `pixi run python -m examples.whale .tmp/waves` from the repo root. Add `--ba
 Call `examples.whale.design(base, sheet, stats)` for the two values. In `panels` draw each row as left XYZ followed by right XYZ and give a separate tip. An explicit panel replaces the proposed lock with the same ID. The example uses a new layout because it adds IDs. To refit an existing topology or change a single lock, use the expanded controls directly.
 
 ```python
-import kata
+from kata import legacy as kata
 from examples.hair import PATH
 from examples.hair_volume import Frame, fit, measure
 

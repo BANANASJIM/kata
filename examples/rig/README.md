@@ -11,7 +11,7 @@ Use a hardware Vulkan adapter for glide, sampled weight fitting, corrective disp
 ```python
 import json
 from pathlib import Path
-import kata
+from kata import legacy as kata
 
 controls = json.loads(Path("examples/rig/raise.json").read_text())
 c = c.with_relations({**c.relations, "couplings": controls})

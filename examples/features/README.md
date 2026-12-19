@@ -5,7 +5,7 @@
 ```python
 import json
 from pathlib import Path
-import kata
+from kata import legacy as kata
 from tests.synthetic import face
 
 base = face()

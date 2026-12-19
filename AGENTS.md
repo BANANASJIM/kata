@@ -33,7 +33,18 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Don't reinvent**: use mature libraries, datasets and existing ops first. GPU work goes through mature libraries such as wgpu; don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
 - **No character-specific code in the library.** Per-character scripts and data belong in the local data directory, never in this repo. Game assets and anything derived from them are never committed.
 
-## Layout and layering
+## The new core (`python/kata/`)
+
+Kata is being rebuilt on one data model: values, assets, algorithms and steps. A character is a recipe of steps over slots, recomputed by one rule. New work goes here. The op API below it is `kata.legacy` and leaves theme by theme.
+
+- **Orchestration is Python.** Rust and C++ do numeric work only, reached through `kata/kernels/`.
+- **Orchestration knows no algorithm.** `recipe`, `evaluate`, `receipt`, `character` and `store` name no algorithm and no body part or domain.
+- **An algorithm knows only values and parameters.** It is one function in `kata/algorithms/<theme>.py`, registered with `kata.algorithm.register`. It imports `kata.value` and `kata.kernels` only, never another algorithm file. Its spec is its signature and docstring: no contract file, no stub. To combine algorithms, write a shared recipe or leave it to the caller.
+- **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per file in `kata/kernels/`.
+- **A component imports only what `tests/core/test_architecture.py` allows.** Adding a component means adding it there.
+- Rust the new core calls is exported from `crates/kata-py/src/kernel.rs` as `kernel_*` functions over `Part` and plain data, with no `Character`, op or recipe.
+
+## Layout and layering (`kata.legacy`)
 
 - Dependencies point down only: `kata-model`/`kata-gpu` → `kata-kernel`/`kata-lib`/`kata-view`/`kata-stark`/`kata-geodesic` → domain crates → `kata-ops` → `kata-py`.
 - **An op lives in its domain**: `crates/kata-ops/src/domain/<name>/`, as a `run_*` handler beside the domain's `DOMAIN` list (`crate::Op::new(SPEC, run_x)`). `core/` holds only what several domains share.

@@ -13,10 +13,32 @@ pixi run wheel     # the Python wheel
 
 `soft_solve` runs Stark as a separate program built with the extension. Stark compiles its energy code with a C++ compiler on first use (cached under `~/.cache/kata/stark`); the pixi environment has one.
 
-## Quick start
+## The new core
+
+Kata is being rebuilt on one data model; `import kata` is the new core and the op API it replaces is `kata.legacy` until each theme has moved. A character is a recipe: ordered steps, each a call of an algorithm that writes a slot. Every change returns a new character with a receipt.
 
 ```python
 import kata
+from kata.algorithms import connect, shape, source
+
+lib = kata.Library("library")  # assets by id and version
+bone = lib.add("bone", kata.Geometry.polygons(points, triangles), kind="geometry", source="...", author="...", license="...")
+c = kata.Character(lib).apply(source.load, "body/bone", value=bone)
+c = c.apply(source.load, "body/muscle", value=lib.get("muscle"))
+c = c.apply(connect.bind, "bind/muscle", id="bind", driven="body/muscle", bone="body/bone")
+c = c.apply(connect.follow, "body/muscle", binding=kata.At("bind/muscle", "bind"), bone="body/bone")
+c = c.apply(shape.transform, "body/bone", id="longer", matrix=matrix)  # the muscle follows
+print(c.receipt.recomputed, c.plan(c.recipe.revise("longer", parameters={"matrix": other})))
+kata.render(c.values, [20, 0]).save("look.png")
+kata.save(c, "arm.kata")
+```
+
+`kata.spec()` lists the algorithms and `kata.spec(id)` describes one; each is also a plain function. An agent's own function becomes an algorithm with `kata.algorithm.publish(lib, function, id=...)` and is applied like a built-in one.
+
+## Quick start (`kata.legacy`)
+
+```python
+from kata import legacy as kata
 
 ch, report = kata.load("in.glb")  # report.losses: what the file had that Kata does not keep
 print(ch.parts("hair"))  # ['hair.bangs', 'hair.tail']

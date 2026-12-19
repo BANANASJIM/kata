@@ -5,7 +5,7 @@
 ```python
 from pathlib import Path
 import numpy as np
-import kata
+from kata import legacy as kata
 
 ref, report = kata.load("character.glb")
 c = kata.face_threshold(ref, "head.face")
