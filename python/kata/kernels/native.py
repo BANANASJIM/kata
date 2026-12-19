@@ -392,6 +392,17 @@ def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dic
     return stencil, report
 
 
+def curve_bind_refine(
+    cage: Mesh, curve: Mapping[str, Any], spec: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    return _kata.kernel_curve_bind_refine(cage, curve, spec)
+
+
+def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_curve_bind_fit(_part(cage), spec)
+    return _mesh(part), report
+
+
 curve_fit = _kata.kernel_curve_fit
 curve_sample = _kata.kernel_curve_sample
 surface_basis = _kata.kernel_surface_basis

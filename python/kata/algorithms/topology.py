@@ -1,12 +1,12 @@
 """Polygon cage queries and edits addressed by stable point and face IDs."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
 from typing import Any
 
 import numpy as np
 
-from kata import transfer
+from kata import packing, transfer
 from kata.algorithm import query, register
 from kata.kernels import native
 from kata.value import Geometry
@@ -179,6 +179,19 @@ def surface_layer(
     return _edit(cage, "surface_layer", polygons=_rows(cage, faces, "face"), offset=offset, region=region)
 
 
+def _controls(cage: Geometry) -> dict[str, Any]:
+    # Keep one native row per point with only the sharpness columns Guide reads.
+    point = {k: cage.point[k] for k in ("id", "position", "corner_sharpness") if k in cage.point}
+    edge = {"point": cage.edge["point"], "crease": cage.edge["crease"]} if "crease" in cage.edge else {}
+    stripped = Geometry(
+        point=point,
+        corner={"point": cage.corner["point"]},
+        face={"id": cage.face["id"], "size": cage.face["size"]},
+        edge=edge,
+    )
+    return packing.from_geometry(stripped)
+
+
 @register(id="crease")
 def crease(
     cage: Geometry, *, sharpness: float, edges: Sequence[Edge] = (), vertices: Sequence[int] = ()
@@ -210,4 +223,63 @@ def crease(
         corners[_rows(cage, vertices)] = sharpness
         result = result.replace(point={"corner_sharpness": corners})
     report.update(edges=len(edges), vertices=len(vertices), sharpness=sharpness)
+    return result, report
+
+
+@register(id="curve_bind")
+def curve_bind(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    vertices: Sequence[int],
+    curve: Mapping[str, Any],
+    t: Sequence[float] | None = None,
+    marks: Mapping[str, int] | None = None,
+    pins: Sequence[int] = (),
+    plane: Mapping[str, Any] | None = None,
+    divisions: int = 1,
+    level: int = 1,
+    tolerance_m: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Bind a directed curve to an ordered point chain and refit its limit samples.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
+    >>> line={"order":["a","b"],"controls":{"a":[0,0,0.1],"b":[1,0,0.1]},"linear":True}
+    >>> bound,report=curve_bind(g,vertices=[0,1],curve=line,divisions=2)
+    >>> len(report["stations"])
+    3
+    """
+    spec: dict[str, Any] = {
+        "vertices": list(map(int, vertices)),
+        "t": None if t is None else list(map(float, t)),
+        "marks": {} if marks is None else {str(name): int(pid) for name, pid in marks.items()},
+        "pins": list(map(int, pins)),
+        "divisions": divisions,
+    }
+    stencil, refined = native.curve_bind_refine(_arrays(cage), curve, spec)
+    dropped: list[str]
+    work, dropped = (cage, []) if stencil is None else transfer.apply(cage, stencil)
+    mesh, fit_report = native.curve_bind_fit(
+        _controls(work),
+        {
+            "curve": curve,
+            "chain": [(station["point_id"], station["t"]) for station in refined["stations"]],
+            "pins": refined["pins"],
+            "plane": plane,
+            "level": level,
+            "tolerance_m": tolerance_m,
+        },
+    )
+    result = work.replace(
+        point={"position": mesh["positions"]}, corner={"normal": mesh["normals"][work.corner["point"]]}
+    )
+    report = {
+        "stations": refined["stations"],
+        "marks": refined["marks"],
+        "fit": fit_report["fit"],
+        "constraints": fit_report["constraints"],
+        "dropped_attributes": dropped,
+        "before": refined["before"],
+        "after": native.cage_topology(_arrays(result)),
+    }
     return result, report

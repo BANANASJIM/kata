@@ -1,10 +1,11 @@
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import source
+from kata.algorithms import source, surface
 from kata.algorithms import topology as topo
 
 
@@ -215,3 +216,140 @@ def test_coarsening_preserves_landmarks_of_all_replaced_faces() -> None:
         assert sum(anchor["barycentric"]) == pytest.approx(1)
         if int(key) >= 716:
             assert anchor == cage.whole["landmarks"][key]
+
+
+def test_curve_bind_open_chain_from_curve_fit_and_frozen_inputs() -> None:
+    g = _grid(5)
+    row = tuple(range(110, 115))
+    samples = [[float(x), 2.0, 0.1 * float(np.sin(np.pi * x / 4.0))] for x in np.linspace(0.0, 4.0, 9)]
+    fit = surface.curve_fit(samples, ["p0", "p1", "p2", "p3", "p4"])
+    assert kata.spec("curve_bind")["kind"] == "step"
+    bound, report = topo.curve_bind(
+        g,
+        vertices=row,
+        curve=MappingProxyType(fit["curve"]),
+        marks=MappingProxyType({"start": 110, "mid": 112, "end": 114}),
+        pins=(110, 114),
+        plane=MappingProxyType({"origin": (0.0, 2.0, 0.0), "normal": (0.0, 1.0, 0.0)}),
+        level=1,
+    )
+    assert report["dropped_attributes"] == []
+    assert report["marks"] == {"start": 0.0, "mid": 0.5, "end": 1.0}
+    assert [s["point_id"] for s in report["stations"]] == list(row)
+    assert [s["fraction"] for s in report["stations"]] == [[0, 1]] * 5
+    assert report["fit"]["after"]["max_mm"] < report["fit"]["before"]["max_mm"]
+    assert report["constraints"]["groups"]["pins"]["violated"] == 0
+    assert report["constraints"]["groups"]["plane"]["violated"] == 0
+    assert report["before"] == topo.cage_topology(g)
+    assert report["after"] == topo.cage_topology(bound)
+    np.testing.assert_array_equal(bound.point["position"][[10, 14]], g.point["position"][[10, 14]])
+    assert bound.point["position"][12, 2] > 0.05
+    np.testing.assert_allclose(bound.point["position"][10:15, 1], 2.0, atol=1e-6)
+    other = [i for i in range(25) if i not in range(10, 15)]
+    np.testing.assert_array_equal(bound.point["position"][other], g.point["position"][other])
+    assert bound.corner["normal"].shape == (len(bound.corner["point"]), 3)
+
+
+def test_curve_bind_closed_chain_divisions_and_attribute_transfer() -> None:
+    base = _tube().replace(
+        face={"region/body": np.ones(32, dtype=bool)},
+        whole={"landmarks": {"mid": {"face": 716, "triangle": 0, "barycentric": [0.2, 0.3, 0.5]}}},
+    )
+    cage, _ = topo.crease(base, edges=[(116, 117)], vertices=[116], sharpness=2.0)
+    cage = cage.replace(point={"custom": np.arange(40)})
+    angles = np.arange(8) * np.pi / 4.0
+    fit = surface.curve_fit(
+        [[1.2 * float(np.cos(a)), 1.2 * float(np.sin(a)), 2.0] for a in angles],
+        [f"c{i}" for i in range(8)],
+        closed=True,
+    )
+    ring = list(range(116, 124))
+    b1, r1 = topo.curve_bind(cage, vertices=ring, curve=fit["curve"], divisions=1)
+    assert len(r1["stations"]) == 8
+    assert r1["dropped_attributes"] == []
+    assert "custom" in b1.point
+    assert r1["fit"]["after"]["max_mm"] < r1["fit"]["before"]["max_mm"]
+    assert r1["before"] == topo.cage_topology(cage)
+    assert r1["after"] == topo.cage_topology(b1)
+    np.testing.assert_array_equal(b1.edge["crease"], cage.edge["crease"])
+    np.testing.assert_array_equal(b1.point["corner_sharpness"], cage.point["corner_sharpness"])
+
+    b2, r2 = topo.curve_bind(cage, vertices=ring, curve=fit["curve"], divisions=2)
+    b4, r4 = topo.curve_bind(cage, vertices=ring, curve=fit["curve"], divisions=4)
+    assert len(r2["stations"]) == 16
+    assert r2["dropped_attributes"] == ["point.custom"]
+    assert "custom" not in b2.point
+    assert r2["fit"]["after"]["max_mm"] < r2["fit"]["before"]["max_mm"]
+    assert [s["point_id"] for s in r2["stations"]] == [s["point_id"] for s in r4["stations"][::2]]
+    assert b2.face["region/body"].all()
+    assert b2.whole["landmarks"]["mid"]["face"] in b2.face["id"]
+    sharp_edges = b2.point["id"][b2.edge["point"][b2.edge["crease"] == 2.0]]
+    split_id = r2["stations"][1]["point_id"]
+    expected_edges = {frozenset({116, split_id}), frozenset({split_id, 117})}
+    assert {frozenset(map(int, pair)) for pair in sharp_edges} == expected_edges
+    sharp_points = b2.point["id"][b2.point["corner_sharpness"] == 2.0].tolist()
+    assert sharp_points == [116]
+    smooth_b2, _ = topo.curve_bind(base, vertices=ring, curve=fit["curve"], divisions=2)
+    assert not np.allclose(b2.point["position"], smooth_b2.point["position"])
+    assert len(b4.point["id"]) == len(cage.point["id"]) + 24
+
+
+def test_curve_bind_pin_precedence_over_plane_and_custom_t() -> None:
+    g = _grid(5)
+    row = list(range(110, 115))
+    line = {"order": ["a", "b"], "controls": {"a": [0.0, 2.0, 0.2], "b": [4.0, 2.0, 0.2]}, "linear": True}
+    bound, report = topo.curve_bind(
+        g,
+        vertices=row,
+        curve=line,
+        t=[0.0, 0.1, 0.5, 0.9, 1.0],
+        marks={"quarter": 111},
+        pins=[110],
+        plane={"origin": [0.0, 2.0, 0.2], "normal": [0.0, 0.0, 1.0]},
+    )
+    assert report["marks"] == {"quarter": 0.1}
+    np.testing.assert_array_equal(bound.point["position"][10], g.point["position"][10])
+    assert bound.point["position"][12, 2] == pytest.approx(0.2, abs=1e-5)
+    assert report["constraints"]["groups"]["pins"]["violated"] == 0
+    assert report["constraints"]["groups"]["plane"]["violated"] == 1
+    assert report["constraints"]["satisfied"] is False
+
+
+def test_curve_bind_validation_and_uv_seam_refusals() -> None:
+    g = _grid(3)
+    line = {"order": ["a", "b"], "controls": {"a": [1.0, 0.0, 0.0], "b": [1.0, 1.0, 0.0]}, "linear": True}
+    seamed = g.replace(corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (4, 1))})
+    for divisions in (1, 2):
+        with pytest.raises(ValueError, match="UV seam"):
+            topo.curve_bind(seamed, vertices=[101, 104], curve=line, divisions=divisions)
+    uv = g.point["position"][g.corner["point"], :2].copy()
+    uv.reshape(4, 4, 2)[1::2, :, 0] -= 1
+    horizontal = {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.0], "b": [2.0, 1.0, 0.0]}, "linear": True}
+    with pytest.raises(ValueError, match="UV seam"):
+        topo.curve_bind(g.replace(corner={"uv": uv}), vertices=[103, 104, 105], curve=horizontal, divisions=2)
+    with pytest.raises(ValueError, match="unknown point ID"):
+        topo.curve_bind(g, vertices=[999, 104], curve=line)
+    with pytest.raises(ValueError, match="not in vertices"):
+        topo.curve_bind(g, vertices=[101, 104], curve=line, marks={"bad": 100})
+    with pytest.raises(ValueError, match="not in vertices"):
+        topo.curve_bind(g, vertices=[101, 104], curve=line, pins=[100])
+    with pytest.raises(ValueError, match="divisions"):
+        topo.curve_bind(g, vertices=[101, 104], curve=line, divisions=0)
+    with pytest.raises(ValueError, match="tolerance_m"):
+        topo.curve_bind(g, vertices=[101, 104], curve=line, tolerance_m=0.0)
+    with pytest.raises(ValueError, match="increasing t"):
+        topo.curve_bind(g, vertices=[103, 104, 105], curve=horizontal, t=[0.0, 0.8, 0.5])
+
+
+def test_curve_bind_recipe_revision(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    asset = lib.add("grid", _grid(3), kind="geometry", source="test", author="test", license="MIT")
+    line = {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.1], "b": [2.0, 1.0, 0.1]}, "linear": True}
+    c = kata.Character(lib).apply(source.load, "panel", value=asset)
+    bound = c.apply(topo.curve_bind, "panel", id="bind", vertices=[103, 104, 105], curve=line, divisions=1)
+    revised = bound.revise("bind", divisions=2)
+    assert revised.receipt.recomputed == ("bind",)
+    assert len(revised.receipt.reports["bind"]["stations"]) == 5
+    panel = revised["panel"]
+    assert isinstance(panel, kata.Geometry)
+    assert len(panel.point["id"]) == 11
