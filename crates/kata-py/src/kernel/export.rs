@@ -1,0 +1,178 @@
+//! Value-based export kernels: GLB and VRM 1.0 via `kata-export`, with zero `kata-ops` dependency.
+use std::collections::BTreeMap;
+
+use kata_export::{Error as ExportError, Profile};
+use kata_lib::mtoon::MToon;
+use kata_model::driver::Driver;
+use kata_model::{Image, Mapping, Material, Mesh, PartTree, Relations, SemanticPath};
+use kata_view::png_rgba;
+use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
+use serde_json::{Map, Value};
+
+use super::super::{Skeleton, to_python};
+use super::{Geometry, from_python, from_python_opt, input};
+
+type RawImages = BTreeMap<String, ([u32; 2], Vec<[u8; 4]>)>;
+
+enum RunError {
+    Export(ExportError),
+    Png(String),
+}
+
+impl From<RunError> for PyErr {
+    fn from(error: RunError) -> Self {
+        match error {
+            RunError::Export(ExportError::Gpu(err)) => PyRuntimeError::new_err(err.to_string()),
+            RunError::Export(err @ (ExportError::Input(_) | ExportError::Gltf(_))) => {
+                PyValueError::new_err(err.to_string())
+            }
+            RunError::Png(message) => PyRuntimeError::new_err(message),
+        }
+    }
+}
+
+fn parse_parts(parts: BTreeMap<String, Geometry>) -> PyResult<BTreeMap<SemanticPath, Mesh>> {
+    parts
+        .into_iter()
+        .map(|(name, geometry)| Ok((name.parse::<SemanticPath>().map_err(input)?, geometry.0)))
+        .collect()
+}
+
+fn extract_images(images: &Bound<'_, PyDict>) -> PyResult<RawImages> {
+    let numpy = images.py().import("numpy")?;
+    let mut out = BTreeMap::new();
+    for (key, value) in images.iter() {
+        let name: String = key.extract()?;
+        let contiguous = numpy.call_method1("ascontiguousarray", (value, "uint8"))?;
+        let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
+        let shape = typed.shape();
+        let [height, width, 4] = *shape else {
+            return Err(input(format!(
+                "images[{name:?}] must have shape (H, W, 4); got {shape:?}"
+            )));
+        };
+        if height == 0 || width == 0 {
+            return Err(input(format!("images[{name:?}] must have positive width and height")));
+        }
+        let size = [
+            u32::try_from(width).map_err(input)?,
+            u32::try_from(height).map_err(input)?,
+        ];
+        let pixels: Vec<[u8; 4]> = typed.as_slice()?.as_chunks::<4>().0.to_vec();
+        out.insert(name, (size, pixels));
+    }
+    Ok(out)
+}
+
+fn encode_images(raw: &RawImages) -> Result<BTreeMap<String, Image>, RunError> {
+    raw.iter()
+        .map(|(name, (size, pixels))| {
+            let data = png_rgba(*size, pixels).map_err(|err| RunError::Png(format!("image {name:?}: {err}")))?;
+            Ok((
+                name.clone(),
+                Image {
+                    mime_type: "image/png".into(),
+                    data: data.into(),
+                },
+            ))
+        })
+        .collect()
+}
+
+fn load_profile(profile: &str) -> PyResult<Profile> {
+    if let Some(builtin) = Profile::builtin(profile) {
+        return Ok(builtin);
+    }
+    let text = std::fs::read_to_string(profile).map_err(|_| {
+        let names = Profile::builtin_names();
+        input(format!(
+            "no profile {profile}; built-in profiles: {}; or give the path of a profile JSON file",
+            names.join(", ")
+        ))
+    })?;
+    Profile::parse(&text).map_err(|err| PyErr::from(RunError::Export(err)))
+}
+
+#[pyfunction(signature = (parts, materials, images, *, skeleton = None, mapping = None, drivers = None))]
+pub(super) fn kernel_export_glb<'py>(
+    py: Python<'py>,
+    parts: BTreeMap<String, Geometry>,
+    materials: &Bound<'py, PyAny>,
+    images: &Bound<'py, PyDict>,
+    skeleton: Option<PyRef<'_, Skeleton>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    drivers: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let parts = parse_parts(parts)?;
+    let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
+    let raw_images = extract_images(images)?;
+    let skeleton = skeleton.map(|rig| rig.0.clone());
+    let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
+    let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
+
+    let (bytes, manifest) = py.detach(|| {
+        let encoded = encode_images(&raw_images)?;
+        let tree = PartTree {
+            parts,
+            skeleton,
+            materials,
+            images: encoded,
+            relations: Relations {
+                drivers,
+                ..Relations::default()
+            },
+            mapping,
+            standard: None,
+        };
+        kata_export::core(&tree).map_err(RunError::Export)
+    })?;
+
+    Ok((PyBytes::new(py, &bytes), to_python(py, &manifest)?))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, profile = "vrm1"))]
+pub(super) fn kernel_export_vrm<'py>(
+    py: Python<'py>,
+    parts: BTreeMap<String, Geometry>,
+    materials: &Bound<'py, PyAny>,
+    mtoons: &Bound<'py, PyAny>,
+    images: &Bound<'py, PyDict>,
+    meta: &Bound<'py, PyAny>,
+    skeleton: Option<PyRef<'_, Skeleton>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    drivers: Option<&Bound<'py, PyAny>>,
+    profile: &str,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let parts = parse_parts(parts)?;
+    let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
+    let mtoons: BTreeMap<String, MToon> = from_python(mtoons, "mtoons")?;
+    let raw_images = extract_images(images)?;
+    let meta: Map<String, Value> = from_python(meta, "meta")?;
+    let skeleton = skeleton.map(|rig| rig.0.clone());
+    let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
+    let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
+    let loaded_profile = load_profile(profile)?;
+
+    let (bytes, manifest) = py.detach(|| {
+        let encoded = encode_images(&raw_images)?;
+        let tree = PartTree {
+            parts,
+            skeleton,
+            materials,
+            images: encoded,
+            relations: Relations {
+                drivers,
+                ..Relations::default()
+            },
+            mapping: Mapping::default(),
+            standard: None,
+        };
+        kata_export::export_mtoon(&tree, &loaded_profile, &mapping, &meta, &mtoons).map_err(RunError::Export)
+    })?;
+
+    Ok((PyBytes::new(py, &bytes), to_python(py, &manifest)?))
+}

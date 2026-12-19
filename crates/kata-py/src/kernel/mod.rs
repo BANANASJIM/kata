@@ -2,6 +2,7 @@
 mod body;
 mod connect;
 mod deform;
+mod export;
 mod expression;
 mod import;
 mod layer;
@@ -120,6 +121,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         body::kernel_soft_solve,
         render::kernel_render,
         import::kernel_import,
+        export::kernel_export_glb,
+        export::kernel_export_vrm,
         mesh::kernel_vertex_normals,
         mesh::kernel_position_remap,
         mesh::kernel_flip_caps,

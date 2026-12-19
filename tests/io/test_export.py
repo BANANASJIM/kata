@@ -1,0 +1,520 @@
+"""Tests for D1 export: GLB, VRM 1.0 (direct MToon), MaterialX `.mtlx`, and `map_for_export`."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import shading, source
+from kata.kernels import materialx
+from kata.value import Data, Geometry, Image, Skeleton
+
+if TYPE_CHECKING:
+    from kata.value import Value
+
+TOOLS = Path(__file__).parents[2] / "tools"
+VRM1_PROFILE = Path(__file__).parents[2] / "crates" / "kata-export" / "profiles" / "vrm1.json"
+
+JOINTS: dict[str, tuple[str, str | None, list[float]]] = {
+    "pelvis": ("Hips", None, [0.0, 1.0, 0.0]),
+    "spine": ("Spine", "pelvis", [0.0, 0.2, 0.0]),
+    "upper_chest": ("UpperChest", "spine", [0.0, 0.1, 0.0]),
+    "head": ("Head", "spine", [0.0, 0.5, 0.0]),
+    "upper_arm.L": ("UpperArm.L", "spine", [0.2, 0.4, 0.0]),
+    "forearm.L": ("LowerArm.L", "upper_arm.L", [0.3, 0.0, 0.0]),
+    "hand.L": ("Hand.L", "forearm.L", [0.3, 0.0, 0.0]),
+    "upper_arm.R": ("UpperArm.R", "spine", [-0.2, 0.4, 0.0]),
+    "forearm.R": ("LowerArm.R", "upper_arm.R", [-0.3, 0.0, 0.0]),
+    "hand.R": ("Hand.R", "forearm.R", [-0.3, 0.0, 0.0]),
+    "thigh.L": ("Thigh.L", "pelvis", [0.1, -0.05, 0.0]),
+    "shin.L": ("Shin.L", "thigh.L", [0.0, -0.45, 0.0]),
+    "foot.L": ("Foot.L", "shin.L", [0.0, -0.45, 0.0]),
+    "thigh.R": ("Thigh.R", "pelvis", [-0.1, -0.05, 0.0]),
+    "shin.R": ("Shin.R", "thigh.R", [0.0, -0.45, 0.0]),
+    "foot.R": ("Foot.R", "shin.R", [0.0, -0.45, 0.0]),
+}
+BONES = {bone: joint for bone, (joint, _, _) in JOINTS.items() if bone != "upper_chest"}
+META = {"name": "Synthetic", "authors": ["tests"]}
+
+
+def _gltf_json(glb_bytes: bytes) -> dict[str, Any]:
+    assert glb_bytes[:4] == b"glTF"
+    (length,) = struct.unpack_from("<I", glb_bytes, 12)
+    root: dict[str, Any] = json.loads(glb_bytes[20 : 20 + length])
+    return root
+
+
+def _validate_vrm(file: Path) -> dict[str, Any]:
+    if not (TOOLS / "vrm-validator" / "node_modules" / "vrm-validator").is_dir():
+        pytest.skip("the VRM validator is not installed: run `pixi run vrm-validator` first")
+    node = shutil.which("node")
+    assert node is not None, "node executable is required for vrm-validator"
+    result = subprocess.run(  # noqa: S603
+        [node, str(TOOLS / "vrm-validator" / "validate.mjs"), str(file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    report: dict[str, Any] = json.loads(result.stdout)
+    assert result.returncode == 0, [m for m in report["issues"]["messages"] if m["severity"] == 0]
+    return report
+
+
+def _make_skeleton(joints: dict[str, tuple[str, str | None, list[float]]] = JOINTS) -> Skeleton:
+    names = tuple(joint for joint, _, _ in joints.values())
+    parents = np.array(
+        [-1 if parent is None else list(joints).index(parent) for _, parent, _ in joints.values()],
+        dtype=np.int32,
+    )
+    offsets = np.array([offset for _, _, offset in joints.values()], dtype=np.float32)
+    world = offsets.copy()
+    for index, parent in enumerate(parents):
+        if parent >= 0:
+            world[index] += world[parent]
+    binds = np.tile(np.eye(4, dtype=np.float32), (len(names), 1, 1))
+    binds[:, :3, 3] = -world
+    count = len(names)
+    return Skeleton(
+        names,
+        {
+            "parent": parents,
+            "translation": offsets,
+            "rotation": np.tile([0.0, 0.0, 0.0, 1.0], (count, 1)).astype(np.float32),
+            "scale": np.ones((count, 3), dtype=np.float32),
+            "inverse_bind": binds,
+            "inherit_scale": np.ones(count, dtype=bool),
+            "follow": np.full(count, -1, dtype=np.int32),
+        },
+    )
+
+
+def _humanoid_values(
+    *,
+    material_data: dict[str, Any] | None = None,
+    include_helper: bool = False,
+) -> dict[str, Value]:
+    skeleton = _make_skeleton()
+    head_idx = skeleton.names.index("Head")
+    face = Geometry.polygons(
+        [[0.0, 1.6, 0.0], [0.1, 1.6, 0.0], [0.0, 1.7, 0.0], [0.1, 1.7, 0.0]],
+        [0, 1, 2, 2, 1, 3],
+    ).replace(
+        point={
+            "skin_joint": np.tile([head_idx, 0, 0, 0], (4, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (4, 1)).astype(np.float32),
+            "morph/blink": np.tile([0.0, -0.01, 0.0], (4, 1)).astype(np.float32),
+        },
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]], dtype=np.float32)},
+        face={"material": np.array([0, 0], dtype=np.uint16), "region/scalp": np.array([True, False])},
+        whole={"joints": list(skeleton.names), "materials": ("material/skin",)},
+    )
+    albedo = Image(np.array([[[220, 180, 160, 255]]], dtype=np.uint8), "srgb")
+    shift_tex = Image(np.array([[[128, 128, 128, 255]]], dtype=np.uint8), "linear")
+    mat = material_data or {
+        "open_pbr": {
+            "base_color": {"image": "image/albedo"},
+            "specular_roughness": 0.6,
+        },
+        "kata_toon": {
+            "shade_color": [0.6, 0.5, 0.5],
+            "shading_shift": {"image": "image/shift", "scale": 0.5},
+            "shading_toony": 0.8,
+            "outline": {"mode": "hull", "width": 2.0, "unit": "world_mm", "color": [0.0, 0.0, 0.0]},
+        },
+        "draw": {"double_sided": True},
+    }
+    values: dict[str, Value] = {
+        "skeleton": skeleton,
+        "part/head/face": face,
+        "material/skin": Data(mat),
+        "image/albedo": albedo,
+        "image/shift": shift_tex,
+        "mapping": Data(
+            {
+                "bones": BONES,
+                "expressions": {"eye.blink": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}]},
+            }
+        ),
+    }
+    if include_helper:
+        cage = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+            face={"material": np.array([0], dtype=np.uint16)},
+            whole={"deliver": False, "materials": ("material/helper",)},
+        )
+        values["part/cage"] = cage
+        values["material/helper"] = Data({"open_pbr": {"base_color": [1.0, 0.0, 1.0]}, "kata_toon": {}, "draw": {}})
+    return values
+
+
+def test_glb_round_trip_losses_defaults_and_deliver_skip(tmp_path: Path) -> None:
+    values = _humanoid_values(
+        material_data={
+            "open_pbr": {
+                "base_color": {"image": "image/albedo"},
+                "specular_roughness": 0.5,
+                "subsurface_weight": 0.4,
+            },
+            "kata_toon": {"shade_color": [0.6, 0.5, 0.5]},
+            "draw": {
+                "double_sided": True,
+                "render_queue": 2,
+                "depth_write": False,
+                "stencil": {"ref": 1},
+                "cast_shadow": False,
+                "receive_shadow": True,
+            },
+        },
+        include_helper=True,
+    )
+    values["drivers"] = Data({"UpperChest": {"source": "Spine", "weight": 0.5}})
+
+    glb, report = kata.export(values, "gltf")
+    assert set(report) == {"losses", "defaults", "warnings", "skipped", "manifest"}
+    assert report["skipped"] == ["part/cage"]
+    assert any("mapping: defaulted from values['mapping']" in d for d in report["defaults"])
+    assert any("drivers: defaulted from values['drivers']" in d for d in report["defaults"])
+
+    losses = "\n".join(report["losses"])
+    for expected in (
+        "subsurface",
+        "kata_toon",
+        "draw.render_queue",
+        "draw.depth_write",
+        "draw.stencil",
+        "draw.cast_shadow",
+        "draw.receive_shadow",
+        "driver UpperChest",
+        "mapping",
+    ):
+        assert expected in losses
+
+    root = _gltf_json(glb)
+    assert "extras" not in root
+    assert "KATA_materials_toon" not in root.get("extensionsUsed", [])
+    node_names = [node["name"] for node in root["nodes"]]
+    assert "head.face" in node_names
+    assert "cage" not in node_names
+
+    out_path = tmp_path / "out.glb"
+    out_path.write_bytes(glb)
+    back, _ = kata.io.external.read(out_path)
+    assert "part/head.face" in back
+    assert "part/cage" not in back
+    assert "material/skin" in back
+    assert "image/albedo" in back
+    reloaded = back["part/head.face"]
+    assert isinstance(reloaded, Geometry)
+    assert "morph/blink" in reloaded.point
+
+
+def test_character_export_does_not_mutate_character_or_recipe(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
+    mesh_asset = lib.add("mesh/tri", tri, kind="geometry", source="test", author="test", license="MIT")
+    character = (
+        kata.Character(lib)
+        .apply(source.load, "part/tri", value=mesh_asset)
+        .apply(shading.material_set, "material/base", open_pbr={"base_color": [0.8, 0.3, 0.2]})
+        .apply(shading.assign_material, "part/tri", material="material/base")
+    )
+    steps_before = character.steps
+    glb, report = kata.export(character, "gltf")
+    assert glb[:4] == b"glTF"
+    assert character.steps == steps_before
+    assert report["skipped"] == []
+
+
+def test_slot_normalization_collision_raises() -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
+    with pytest.raises(ValueError, match="collide"):
+        kata.export_glb({"head/face": tri, "part/head.face": tri})
+
+
+def test_multi_material_split_preserves_morphs_skin_and_uvs(tmp_path: Path) -> None:
+    skeleton = _make_skeleton()
+    head_idx = skeleton.names.index("Head")
+    geo = Geometry.polygons(
+        [[0.0, 1.6, 0.0], [0.1, 1.6, 0.0], [0.0, 1.7, 0.0], [0.1, 1.7, 0.0]],
+        [0, 1, 2, 2, 1, 3],
+    ).replace(
+        point={
+            "skin_joint": np.tile([head_idx, 0, 0, 0], (4, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (4, 1)).astype(np.float32),
+            "morph/smile": np.tile([0.0, 0.02, 0.0], (4, 1)).astype(np.float32),
+        },
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1], [0, 1], [1, 0], [1, 1]], dtype=np.float32)},
+        face={"material": np.array([0, 1], dtype=np.uint16)},
+        whole={"joints": list(skeleton.names), "materials": ("material/skin", "material/lip")},
+    )
+    values: dict[str, Value] = {
+        "skeleton": skeleton,
+        "part/head/face": geo,
+        "material/skin": Data({"open_pbr": {"base_color": [0.9, 0.8, 0.7]}, "kata_toon": {}, "draw": {}}),
+        "material/lip": Data({"open_pbr": {"base_color": [0.8, 0.3, 0.3]}, "kata_toon": {}, "draw": {}}),
+    }
+    mapping = {
+        "bones": BONES,
+        "expressions": {"happy": [{"part": "part/head/face", "morph": "smile", "weight": 1.0}]},
+    }
+    vrm, report = kata.export_vrm(values, meta=META, mapping=mapping)
+    assert any(entry["kind"] == "converted" and "split multi-material" in entry["note"] for entry in report["manifest"])
+    root = _gltf_json(vrm)
+    names = {node["name"] for node in root["nodes"]}
+    assert {"head.face.skin", "head.face.lip"} <= names
+    happy_binds = root["extensions"]["VRMC_vrm"]["expressions"]["preset"]["happy"]["morphTargetBinds"]
+    assert len(happy_binds) == 2
+
+    out = tmp_path / "split.vrm"
+    out.write_bytes(vrm)
+    back, _ = kata.io.external.read(out)
+    for part_slot in ("part/head.face.skin", "part/head.face.lip"):
+        part = back[part_slot]
+        assert isinstance(part, Geometry)
+        assert "morph/smile" in part.point
+        assert "skin_joint" in part.point
+        assert "uv" in part.corner
+
+
+def test_roughness_metallic_packing_srgb_decode_and_quantization(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/metal",)},
+    )
+    albedo_f32 = Image(np.array([[[0.5, 0.25, 0.75]]], dtype=np.float32), "srgb")
+    rough_u16 = Image(np.array([[[32768, 0, 0, 65535]]], dtype=np.uint16), "linear")
+    metal_srgb = Image(np.array([[[128, 0, 0, 255]]], dtype=np.uint8), "srgb")
+    mat = Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/albedo"},
+                "specular_roughness": {"image": "image/rough", "component": "r"},
+                "base_metalness": {"image": "image/metal", "component": "r"},
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    glb, report = kata.export_glb(
+        {
+            "part/tri": tri,
+            "material/metal": mat,
+            "image/albedo": albedo_f32,
+            "image/rough": rough_u16,
+            "image/metal": metal_srgb,
+        }
+    )
+    converted = [e["note"] for e in report["manifest"] if e["kind"] == "converted"]
+    assert any("quantized float32 to uint8 RGBA" in note for note in converted)
+    assert any("packed roughness/metallic" in note for note in converted)
+
+    out = tmp_path / "packed.glb"
+    out.write_bytes(glb)
+    back, _ = kata.io.external.read(out)
+    packed_slot = next(k for k in back if k.startswith("image/packed_mr"))
+    packed = back[packed_slot]
+    assert isinstance(packed, Image)
+    assert packed.colorspace == "linear"
+    # G = 0.5 -> 128; B = srgb_to_linear(128/255) ~= 0.21586 -> ~55.
+    assert int(packed.pixels[0, 0, 1]) == 128
+    assert abs(int(packed.pixels[0, 0, 2]) - 55) <= 1
+
+    # Mismatched texture sizes drop metallicRoughnessTexture and record loss.
+    small_metal = Image(np.zeros((2, 2, 4), dtype=np.uint8), "linear")
+    glb2, report2 = kata.export_glb(
+        {
+            "part/tri": tri,
+            "material/metal": mat,
+            "image/albedo": albedo_f32,
+            "image/rough": rough_u16,
+            "image/metal": small_metal,
+        }
+    )
+    assert any("incompatible roughness and metallic" in loss for loss in report2["losses"])
+    assert "metallicRoughnessTexture" not in _gltf_json(glb2)["materials"][0]["pbrMetallicRoughness"]
+
+
+def test_export_mtlx_outputs_zero_config_open_pbr_and_reports_losses_and_defaults() -> None:
+    values = _humanoid_values(include_helper=True)
+    docs, report = kata.export(values, "mtlx", image_files={"image/albedo": "textures/albedo.png"})
+    assert set(docs) == {"skin"}
+    assert report["skipped"] == ["part/cage"]
+    assert "kata_toon" not in docs["skin"]
+    assert "open_pbr_surface" in docs["skin"]
+    parsed, parse_report = materialx.from_mtlx(docs["skin"])
+    assert parsed["open_pbr"]["specular_roughness"] == pytest.approx(0.6)
+    assert parse_report["images"]["image/albedo"] == "textures/albedo.png"
+    assert any("kata_toon.shade_color" in loss for loss in report["losses"])
+    assert any("draw.double_sided" in loss for loss in report["losses"])
+    assert report["defaults"] == []
+
+    # Omitting image_files records a default for referenced open_pbr textures.
+    docs_default, report_default = kata.export_mtlx(values)
+    assert "skin" in docs_default
+    assert any("image_files" in d for d in report_default["defaults"])
+
+
+def test_map_for_export_gltf_and_vrm1_preview_transforms() -> None:
+    values = _humanoid_values(
+        material_data={
+            "open_pbr": {
+                "base_color": {"image": "image/albedo_f32"},
+                "specular_roughness": 0.4,
+                "subsurface_weight": 0.5,
+            },
+            "kata_toon": {
+                "shade_color": [1.5, 0.4, -0.2],
+                "ramp": {
+                    "stops": [
+                        {"at": -0.4, "color": "shade"},
+                        {"at": 0.0, "color": "mid"},
+                        {"at": 0.2, "color": "base"},
+                    ],
+                    "interpolation": "smooth",
+                },
+                "outline": {"mode": "hull", "width": 2.0, "unit": "world_mm"},
+                "shadow_threshold": {"image": "image/shift"},
+                "specular_band": {"width": 0.2},
+            },
+            "draw": {"double_sided": True, "render_queue": 20, "depth_write": True, "stencil": {"ref": 1}},
+        },
+        include_helper=True,
+    )
+    values["image/albedo_f32"] = Image(np.array([[[0.8, 0.6, 0.5]]], dtype=np.float32), "srgb")
+
+    mapped_gltf, report_gltf = kata.map_for_export(values, "gltf")
+    assert "part/cage" not in mapped_gltf
+    assert report_gltf["skipped"] == ["part/cage"]
+    skin_gltf = mapped_gltf["material/skin"]
+    assert isinstance(skin_gltf, Data)
+    assert skin_gltf.value["kata_toon"] == {}
+    assert "render_queue" not in skin_gltf.value["draw"]
+    assert skin_gltf.value["draw"]["double_sided"] is True
+    albedo_out = mapped_gltf["image/albedo_f32"]
+    assert isinstance(albedo_out, Image)
+    assert albedo_out.pixels.dtype == np.uint8
+
+    mapped_vrm, report_vrm = kata.map_for_export(values, "vrm1")
+    assert "part/cage" not in mapped_vrm
+    skin_vrm = mapped_vrm["material/skin"]
+    assert isinstance(skin_vrm, Data)
+    assert list(skin_vrm.value["kata_toon"]["shade_color"]) == pytest.approx([1.0, 0.4, 0.0])
+    assert skin_vrm.value["draw"]["render_queue"] == 9
+    assert skin_vrm.value["draw"]["depth_write"] is True
+    assert "stencil" not in skin_vrm.value["draw"]
+    assert "shadow_threshold" not in skin_vrm.value["kata_toon"]
+    assert "specular_band" not in skin_vrm.value["kata_toon"]
+    assert any("fitted to its first and last stops" in w for w in report_vrm["warnings"])
+    assert any("kata_toon.shadow_threshold" in loss for loss in report_vrm["losses"])
+    assert any("kata_toon.specular_band" in loss for loss in report_vrm["losses"])
+    assert not any("plain glTF PBR drops kata_toon" in loss for loss in report_vrm["losses"])
+
+
+def test_vrm_direct_mtoon_mapping_clamping_ramp_and_errors(tmp_path: Path) -> None:
+    values = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}, "specular_roughness": 0.5},
+            "kata_toon": {
+                "shade_color": [2.0, 0.5, -1.0],
+                "shading_shift": {"image": "image/shift", "scale": 0.5},
+                "ramp": {
+                    "stops": [
+                        {"at": -0.3, "color": "shade"},
+                        {"at": 0.0, "color": "mid"},
+                        {"at": 0.1, "color": "base"},
+                    ],
+                    "interpolation": "linear",
+                },
+                "gi_equalization": 0.25,
+                "rim": {"color": [0.2, 0.3, 0.4], "lighting_mix": 0.5, "fresnel_power": 2.0, "lift": 0.1},
+                "outline": {"mode": "hull", "width": 2.0, "unit": "world_mm", "color": [0.1, 0.1, 0.1]},
+                "uv_animation": {"scroll_x": 0.5, "scroll_y": -0.25, "rotation": 0.1},
+                "shadow_threshold": {"image": "image/shift"},
+                "specular_band": {"sharpness": 0.8},
+            },
+            "draw": {"double_sided": True, "depth_write": False, "render_queue": 30, "stencil": {"ref": 2}},
+        }
+    )
+    values["drivers"] = Data({"UpperChest": {"source": "Spine", "weight": 0.5}})
+    vrm, report = kata.export(values, "vrm1", meta=META)
+
+    root = _gltf_json(vrm)
+    assert "KATA_materials_toon" not in root["extensionsUsed"]
+    assert {"VRMC_vrm", "VRMC_materials_mtoon", "VRMC_node_constraint"} <= set(root["extensionsUsed"])
+    mtoon = root["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon["specVersion"] == "1.0"
+    assert mtoon["shadeColorFactor"] == pytest.approx([1.0, 0.5, 0.0])
+    assert mtoon["renderQueueOffsetNumber"] == 9
+    assert mtoon["transparentWithZWrite"] is False
+    assert (mtoon["outlineWidthMode"], mtoon["outlineWidthFactor"]) == ("worldCoordinates", pytest.approx(0.002))
+    assert mtoon["shadingShiftTexture"]["scale"] == pytest.approx(0.5)
+    assert mtoon["giEqualizationFactor"] == pytest.approx(0.25)
+    assert mtoon["parametricRimColorFactor"] == pytest.approx([0.2, 0.3, 0.4])
+    assert mtoon["uvAnimationScrollXSpeedFactor"] == pytest.approx(0.5)
+
+    assert not any("plain glTF PBR drops kata_toon" in loss for loss in report["losses"])
+    assert any("kata_toon.shadow_threshold" in loss for loss in report["losses"])
+    assert any("kata_toon.specular_band" in loss for loss in report["losses"])
+    assert any("draw.stencil" in loss for loss in report["losses"])
+    assert any(entry["kind"] == "suspect" and "ramp" in entry["note"] for entry in report["manifest"])
+
+    # Humanoid, meta, hierarchy, scale, and profile validation errors.
+    missing_bones = {bone: joint for bone, joint in BONES.items() if bone not in {"pelvis", "hand.L"}}
+    with pytest.raises(ValueError, match=r"missing required vrm1 humanoid bones: pelvis \(hips\), hand\.L"):
+        kata.export_vrm(values, meta=META, mapping={"bones": missing_bones})
+    with pytest.raises(ValueError, match="meta needs authors"):
+        kata.export_vrm(values, meta={"name": "only_name"})
+    with pytest.raises(ValueError, match="meta needs name, authors"):
+        kata.export(values, "vrm1")
+    with pytest.raises(ValueError, match=r"meta\.authors must be a non-empty list of strings"):
+        kata.export_vrm(values, meta={**META, "authors": "me"})
+    swapped = {**BONES, "hand.L": "Hand.R", "hand.R": "Hand.L"}
+    with pytest.raises(ValueError, match=r"must be below forearm\.L"):
+        kata.export_vrm(values, meta=META, mapping={"bones": swapped})
+    with pytest.raises(ValueError, match="built-in profiles: vrm1"):
+        kata.export_vrm(values, meta=META, profile="vrm9")
+
+    # Custom profile JSON Path works through `kata.export`.
+    profile_data = json.loads(VRM1_PROFILE.read_text())
+    for bone in profile_data["humanoid"]:
+        bone["required"] |= bone["name"] == "chest"
+    custom = tmp_path / "strict.json"
+    custom.write_text(json.dumps(profile_data))
+    with pytest.raises(ValueError, match=r"missing required vrm1 humanoid bones: chest \(chest\)"):
+        kata.export(values, custom, meta=META)
+
+
+@pytest.mark.external
+def test_vrm_export_passes_the_vrm_validator(tmp_path: Path) -> None:
+    values = _humanoid_values(include_helper=True)
+    values["drivers"] = Data({"UpperChest": {"source": "Spine", "weight": 0.5}})
+    data, report = kata.export(values, "vrm1", meta=META)
+
+    vrm = tmp_path / "out.vrm"
+    vrm.write_bytes(data)
+    _validate_vrm(vrm)
+
+    assert report["skipped"] == ["part/cage"]
+    root = _gltf_json(data)
+    assert "KATA_materials_toon" not in root["extensionsUsed"]
+    assert {"VRMC_vrm", "VRMC_materials_mtoon", "VRMC_node_constraint"} <= set(root["extensionsUsed"])
+    mtoon = root["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon["shadeColorFactor"] == pytest.approx([0.6, 0.5, 0.5])
+    assert (mtoon["outlineWidthMode"], mtoon["outlineWidthFactor"]) == ("worldCoordinates", pytest.approx(0.002))
+    assert mtoon["shadingShiftTexture"]["scale"] == pytest.approx(0.5)
+
+    back, _ = kata.io.external.read(vrm)
+    assert "part/head.face" in back
+    assert "part/cage" not in back
+    mapping = back["mapping"]
+    assert isinstance(mapping, Data)
+    assert mapping.value["bones"] == BONES
+    assert "eye.blink" in mapping.value["expressions"]

@@ -567,6 +567,27 @@ def kernel_subd_measure(
 def kernel_subd_fair(geometry: Part, settings: Mapping[str, Any], level: int) -> tuple[Part, dict[str, Any]]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_import(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> dict[str, Any]: ...
+def kernel_export_glb(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]: ...
+def kernel_export_vrm(
+    parts: Mapping[str, Part],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]],
+    images: Mapping[str, NDArray[np.uint8]],
+    meta: Mapping[str, Any],
+    *,
+    skeleton: Skeleton | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    profile: str = "vrm1",
+) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],
     camera: Sequence[float] | Mapping[str, Any] | None = None,

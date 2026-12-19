@@ -925,6 +925,7 @@ dependencies = [
  "glam 0.33.12",
  "kata-anatomy",
  "kata-connections",
+ "kata-export",
  "kata-geodesic",
  "kata-kernel",
  "kata-lib",
