@@ -18,7 +18,21 @@ LIST_LIMIT = 8
 CJK = re.compile("[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]")
 ATTRIBUTION = re.compile(r"co-authored-by|generated with|claude|anthropic", re.IGNORECASE)
 SOURCE_SUFFIXES = {".rs": "//", ".py": "#", ".wgsl": "//"}
-CJK_SUFFIXES = {*SOURCE_SUFFIXES, ".js", ".html", ".json", ".cpp", ".h"}
+CJK_SUFFIXES = {
+    *SOURCE_SUFFIXES,
+    ".js",
+    ".html",
+    ".json",
+    ".cpp",
+    ".h",
+    ".md",
+    ".toml",
+    ".css",
+    ".mjs",
+    ".pyi",
+    ".yml",
+    ".yaml",
+}
 CJK_ALLOWLIST = {"assets/sources/mmd.json"}
 SKIP_DIRS = {"target", ".pixi", ".git", ".cache", "node_modules", "dist", ".venv", "third_party"}
 
@@ -32,7 +46,7 @@ def sources() -> list[Path]:
 
 
 def rel(path: Path) -> str:
-    return str(path.relative_to(ROOT))
+    return path.relative_to(ROOT).as_posix()
 
 
 def run(cmd: list[str], env: dict[str, str] | None = None) -> str:

@@ -55,13 +55,14 @@ pub const PANELS: OpSpec = op(
         param(
             "pattern",
             "{panels: {NAME: {rows: points [R,C,3] or band: {points, width, offset}, columns, uvs, normals}}, \
-             seams, thickness, layer, material, hair, body, region, blend}. Give rows or a band. Down cross \
+             seams, thickness, layer, material, flow_attribute, body, region, blend}. Give rows or a band. Down cross \
              across faces out. Optional columns resamples each polyline at equal arc intervals, or sets band \
              resolution (default 2). Band projects centers and samples on body by winding, width and offset \
              scalar or per center. Optional uvs and normals are flat row-major lists of vectors. Each seam is \
              two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
              counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
-             adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
+             adds inward lining and boundary rim. Optional flow_attribute writes a float2 vertex attribute (e.g. \
+             _HAIR_FLOW) along columns in UV space. Optional \
              body transfers weights and anchors. Optional blend {target, amount} mixes closest skin toward a \
              joint name, or {from, to, amount} of two targets. Each amount is a number, one value per exterior \
              vertex in sorted panel order (first coincident sample wins), or {ramps: [{axis: x|y|z, start, end}, \

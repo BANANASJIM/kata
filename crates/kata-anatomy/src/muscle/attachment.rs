@@ -46,28 +46,6 @@ impl Binding {
             pins,
         })
     }
-
-    pub(super) fn placements(
-        &self,
-        region: &Region,
-        bone: &Mesh,
-        out: &mut HashMap<u64, Placement>,
-    ) -> Result<(), String> {
-        if &self.region != region
-            || self.pins.is_empty()
-            || self.pins.iter().map(|pin| pin.id).ne(region.point_ids.iter().copied())
-        {
-            return Err(crate::muscle::REBIND.into());
-        }
-        let keys = bone.point_keys();
-        for pin in &self.pins {
-            let placement = pin.place(bone, &keys).map_err(|e| format!("{} {e}", region.bone))?;
-            if out.insert(pin.id, placement).is_some() {
-                return Err(format!("repeated or overlapping muscle point ID {}", pin.id));
-            }
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn constrain(

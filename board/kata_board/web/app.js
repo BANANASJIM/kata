@@ -6,7 +6,6 @@ import { createViewer } from "./viewer.js";
 const STATES = { asking: "Needs input", working: "Working", done: "Done" };
 const AGENTS = { codex: "Codex", "claude-code": "Claude Code" };
 const LOOKS = { shown: "faint", faint: "hidden", hidden: "shown" };
-const LOOK_NAMES = { shown: "shown", faint: "faint", hidden: "hidden" };
 const STEP_MS = 1800;
 const $ = (id) => document.getElementById(id);
 const [through, clarity] = $("through").querySelectorAll("input");
@@ -237,7 +236,7 @@ function drawLayers() {
       fill: (button) => {
         const look = viewer.layer(name);
         button.className = look;
-        button.title = `${name}: ${LOOK_NAMES[look]} (click for ${LOOK_NAMES[LOOKS[look]]})`;
+        button.title = `${name}: ${look} (click for ${LOOKS[look]})`;
         button.ariaLabel = button.title;
       },
     })),

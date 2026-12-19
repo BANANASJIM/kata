@@ -197,7 +197,7 @@ impl Fit {
     fn pixels(&self) -> Vec<u8> {
         self.angles
             .iter()
-            .flat_map(|yaw| ((yaw / 180. * f32::from(u16::MAX)).round() as u16).to_be_bytes())
+            .flat_map(|yaw| ((yaw / 180. * f32::from(u16::MAX)).round() as u16).to_ne_bytes())
             .collect()
     }
 }
@@ -246,5 +246,25 @@ fn propagate(distances: &mut [f32], width: usize) {
             distances[i] = d.copysign(distances[i]);
         }
         distances.reverse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_l16_png_in_native_endian_order() {
+        let mut fit = Fit::new(2);
+        fit.angles = vec![0., 90., 180., 90.];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&fit.pixels(), 2, 2, ExtendedColorType::L16)
+            .expect("encode l16 png");
+        let decoded = image::load_from_memory(&png).expect("decode l16 png").into_luma16();
+        assert_eq!(decoded.get_pixel(0, 0)[0], 0);
+        assert_eq!(decoded.get_pixel(1, 0)[0], 0x8000);
+        assert_eq!(decoded.get_pixel(0, 1)[0], u16::MAX);
+        assert_eq!(decoded.get_pixel(1, 1)[0], 0x8000);
     }
 }

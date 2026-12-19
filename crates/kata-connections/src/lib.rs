@@ -19,7 +19,7 @@ use anchors::Sample;
 pub use attachment::Attachment;
 pub use contour::Contour;
 pub use field::Field;
-pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};
+pub use follow::{Link, Patch, bind_patches, selected_rows};
 use kata_model::{Anchor, Mesh};
 pub use kinds::{End, Kind, Rigid, Stop, fit};
 pub use pin::{Pin, Placement};

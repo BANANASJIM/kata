@@ -270,10 +270,11 @@ impl Connections {
                     bound += group.point_ids.len();
                 }
                 let explicit = group.source == Source::Explicit
-                    || self
-                        .template
-                        .iter()
-                        .any(|p| p.bary.is_some() && p.support == group.support && p.point_ids == group.point_ids);
+                    || (group.source == Source::Template
+                        && self
+                            .template
+                            .iter()
+                            .any(|p| p.bary.is_some() && p.support == group.support && p.point_ids == group.point_ids));
                 patches.push(json!({
                     "id": group.id,
                     "support": group.support,

@@ -68,7 +68,7 @@ def test_raw_overlap_survives_pairing_cutoff_and_missing_regions_are_unknown() -
     ref = patch()
     regions = {
         "face": {"select": ["front"]},
-        "lip": {"select": ["front"], "bounds": [[-1, -1, -1], [0, 1, 1]]},
+        "lip": {"select": ["front"], "bounds": [[-1, -1, -1], [0, 1, 1]], "tolerance_mm": 0.15},
         "absent": {"select": ["nose"]},
     }
     plan = PLAN | {"registration": {"candidate": {"offset": [0, 0, 0.01]}}, "regions": regions}
