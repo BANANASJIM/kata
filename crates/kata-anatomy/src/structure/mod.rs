@@ -4,6 +4,8 @@
 
 pub mod align;
 pub mod attach;
+mod bones;
+mod placement;
 pub mod settle;
 
 use std::collections::BTreeMap;
@@ -13,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub use align::{Alignment, Body, Kind, Landmarks, Rule, Segment, Side, Transform, Under, align, landmark};
 pub use attach::{Bone, Ends, Move, Muscle, carry, find_ends, move_ends, shape_belly, weights};
+pub use placement::place;
 pub use settle::{Fit, Skin};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

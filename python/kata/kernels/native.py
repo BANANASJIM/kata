@@ -260,3 +260,26 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
         "drivers": raw["drivers"],
         "report": raw["report"],
     }
+
+
+def measure_rest(mesh: Mesh) -> dict[str, Any]:
+    return _kata.kernel_measure_rest(_part(mesh))
+
+
+def structure_align(
+    skin: Mesh, layout: Mapping[str, Any], joints: Mapping[str, Any], meshes: Mapping[str, Mesh]
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    moved, report = _kata.kernel_structure_align(_part(skin), layout, joints, {k: _part(v) for k, v in meshes.items()})
+    return {k: _mesh(v) for k, v in moved.items()}, report
+
+
+def body_proportion(
+    layout: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    meshes: Mapping[str, Mesh],
+    skeleton: Mapping[str, Any] | None,
+) -> tuple[dict[str, Mesh], dict[str, Any] | None, dict[str, Any]]:
+    moved, rig, report = _kata.kernel_body_proportion(
+        layout, controls, {k: _part(v) for k, v in meshes.items()}, None if skeleton is None else _skeleton(skeleton)
+    )
+    return {k: _mesh(v) for k, v in moved.items()}, None if rig is None else _rig(rig), report

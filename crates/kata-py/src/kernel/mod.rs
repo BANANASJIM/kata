@@ -1,4 +1,5 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod body;
 mod connect;
 mod deform;
 mod import;
@@ -90,13 +91,6 @@ fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyA
     owned(py, values.as_flattened(), &[values.len(), 3])
 }
 
-#[pyfunction]
-fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes: Parts) -> PyResult<Bound<'py, PyAny>> {
-    let settings: kata_anatomy::objects::Settings = from_python(settings, "settings")?;
-    let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
-    to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
-}
-
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     for (name, function) in [
@@ -108,7 +102,19 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
             "kernel_connect_follow",
             wrap_pyfunction!(connect::kernel_connect_follow, module)?,
         ),
-        ("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?),
+        (
+            "kernel_measure_rest",
+            wrap_pyfunction!(body::kernel_measure_rest, module)?,
+        ),
+        (
+            "kernel_structure_align",
+            wrap_pyfunction!(body::kernel_structure_align, module)?,
+        ),
+        (
+            "kernel_body_proportion",
+            wrap_pyfunction!(body::kernel_body_proportion, module)?,
+        ),
+        ("kernel_soft_solve", wrap_pyfunction!(body::kernel_soft_solve, module)?),
         ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
         ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),
         (
