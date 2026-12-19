@@ -22,7 +22,9 @@ import kata
 from kata.algorithms import connect, shape, source
 
 lib = kata.Library("library")  # assets by id and version
-bone = lib.add("bone", kata.Geometry.polygons(points, triangles), kind="geometry", source="...", author="...", license="...")
+bone = lib.add(
+    "bone", kata.Geometry.polygons(points, triangles), kind="geometry", source="...", author="...", license="..."
+)
 c = kata.Character(lib).apply(source.load, "body/bone", value=bone)
 c = c.apply(source.load, "body/muscle", value=lib.get("muscle"))
 c = c.apply(connect.bind, "bind/muscle", id="bind", driven="body/muscle", bone="body/bone")
