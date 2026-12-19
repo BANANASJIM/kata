@@ -72,6 +72,13 @@ __all__ = [
     "joint_frames",
     "joint_pose",
     "joint_trace",
+    "kernel_bind",
+    "kernel_connect_bind",
+    "kernel_connect_follow",
+    "kernel_follow",
+    "kernel_normals",
+    "kernel_render",
+    "kernel_soft_solve",
     "layer_bind",
     "load",
     "load_shading",
@@ -432,6 +439,10 @@ class Edit(Character):
     def __getitem__(self, index: Literal[1, -1], /) -> Receipt: ...
     def __iter__(self) -> Iterator[Any]: ...
 
+def kernel_connect_bind(driven: Part, supports: Mapping[str, Part], spec: Mapping[str, Any]) -> dict[str, Any]: ...
+def kernel_connect_follow(
+    driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any]
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_bind(
     driven: Part, supports: Sequence[Part], patches: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]: ...

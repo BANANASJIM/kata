@@ -711,12 +711,24 @@ impl Connections {
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         out: &mut Mesh,
     ) -> Result<Vec<String>, String> {
+        self.inherit_from(input, lookup, resolve, out, None)
+    }
+
+    pub(super) fn inherit_from<'a>(
+        &self,
+        input: &Mesh,
+        lookup: &Rows,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
+        out: &mut Mesh,
+        rest: Option<&Mesh>,
+    ) -> Result<Vec<String>, String> {
         let mut names: Vec<String> = Vec::new();
         for (_, name) in self.inherited(resolve)? {
             if !names.contains(&name) {
                 names.push(name);
             }
         }
+        let base = rest.map_or(&out.positions, |m| &m.positions);
         for name in &names {
             let (moved, _) =
                 self.follow_in(input, lookup, &[], resolve, self.contour(), Channel::Morph(name), false)?;
@@ -724,7 +736,7 @@ impl Connections {
             let deltas = (0..out.positions.len())
                 .map(|i| {
                     let carried = kept.map_or(Vec3::ZERO, |k| out.morphs[k].1.positions[i].into());
-                    (carried + Vec3::from(moved.positions[i]) - Vec3::from(out.positions[i])).to_array()
+                    (carried + Vec3::from(moved.positions[i]) - Vec3::from(base[i])).to_array()
                 })
                 .collect();
             let morph = morph_target(out, deltas);

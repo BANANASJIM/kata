@@ -1,0 +1,115 @@
+use super::{Mesh, Part, Parts, from_python, input, lookup, to_python};
+use kata_anatomy::cover;
+use kata_connections::{Connections, placement::Policy};
+use pyo3::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    #[serde(default)]
+    connections: Vec<Value>,
+    #[serde(default)]
+    policy: Policy,
+    cover: Option<cover::Settings>,
+}
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    connections: Connections,
+    policy: Policy,
+    cover: Option<(cover::Settings, cover::Binding)>,
+}
+
+fn support<'a>(parts: &'a Parts<'_>, name: &str) -> Result<&'a Mesh, String> {
+    parts
+        .get(name)
+        .map(|p| &p.get().0)
+        .ok_or_else(|| format!("missing support {name}"))
+}
+
+fn surfaces<'a>(parts: &'a Parts<'_>, settings: &cover::Settings) -> PyResult<Vec<&'a Mesh>> {
+    settings
+        .supports
+        .iter()
+        .map(|name| support(parts, name).map_err(input))
+        .collect()
+}
+
+#[pyfunction]
+pub(super) fn kernel_connect_bind<'py>(
+    py: Python<'py>,
+    driven: &Part,
+    supports: Parts<'py>,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Spec {
+        connections,
+        policy,
+        cover,
+    } = from_python(spec, "spec")?;
+    policy.validate().map_err(input)?;
+    let connections = Connections::capture(&driven.0, &lookup(&driven.0), connections, |name| {
+        support(&supports, name)
+    })
+    .map_err(input)?;
+    let cover = if let Some(settings) = cover {
+        let binding = settings
+            .bind(&driven.0, &surfaces(&supports, &settings)?)
+            .map_err(input)?;
+        Some((settings, binding))
+    } else {
+        None
+    };
+    to_python(
+        py,
+        &Binding {
+            connections,
+            policy,
+            cover,
+        },
+    )
+}
+
+#[derive(Deserialize)]
+struct Site {
+    point_id: u64,
+}
+
+#[pyfunction]
+pub(super) fn kernel_connect_follow<'py>(
+    py: Python<'py>,
+    driven: &Part,
+    supports: Parts<'py>,
+    binding: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let saved: Binding = from_python(binding, "binding")?;
+    let coverage = if let Some((settings, capture)) = &saved.cover {
+        let (positions, report) = settings
+            .solve(&driven.0, &surfaces(&supports, settings)?, capture)
+            .map_err(input)?;
+        let sites: Vec<Site> = from_python(&binding.get_item("cover")?.get_item(1)?.get_item("sites")?, "sites")?;
+        Some((
+            positions,
+            sites.into_iter().map(|s| s.point_id).collect::<BTreeSet<_>>(),
+            report,
+        ))
+    } else {
+        None
+    };
+    let (out, mut report) = saved
+        .policy
+        .follow(
+            &saved.connections,
+            &driven.0,
+            &lookup(&driven.0),
+            |name| support(&supports, name),
+            coverage.as_ref().map(|(p, s, _)| (p.as_slice(), s)),
+        )
+        .map_err(input)?;
+    if let Some((_, _, notes)) = coverage {
+        report["cover"] = notes;
+    }
+    Ok((Part(out), to_python(py, &report)?))
+}

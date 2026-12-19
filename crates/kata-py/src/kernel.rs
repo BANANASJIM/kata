@@ -1,3 +1,5 @@
+#![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod connect;
 use super::{Part, Render, camera_value, error, from_python, from_python_opt, owned, render_value, to_python};
 use kata_connections::{Rows, bind_patches, follow_patches};
 use kata_model::{Mesh, PartTree};
@@ -119,7 +121,9 @@ fn kernel_render(
     )
 }
 
-pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(connect::kernel_connect_bind, module)?)?;
+    module.add_function(wrap_pyfunction!(connect::kernel_connect_follow, module)?)?;
     module.add_function(wrap_pyfunction!(kernel_bind, module)?)?;
     module.add_function(wrap_pyfunction!(kernel_follow, module)?)?;
     module.add_function(wrap_pyfunction!(kernel_soft_solve, module)?)?;

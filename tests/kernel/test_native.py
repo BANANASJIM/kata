@@ -35,3 +35,16 @@ def test_invalid_inputs() -> None:
 def test_render_preserves_pick_paths() -> None:
     image = native.kernel_render({"front": triangle()}, [0, 0], size=(64, 64), channels=["color"])
     assert native.pick(image, rect=(0, 0, 64, 64))["faces"] == {"front": [0]}
+
+
+def test_soft_solve_from_attributes() -> None:
+    mesh = triangle()
+    film = mesh.replace(
+        attributes={
+            "soft_rest_m": mesh.positions,
+            "soft_moduli_n_m": {"values": [[2.0, 5.0]], "level": "part"},
+        }
+    )
+    settings = {"bodies": {"film": {"fixed": [17, 42]}}, "iterations": 100, "tolerance_n": 1e-7, "threads": 1}
+    result = native.kernel_soft_solve(settings, {"film": film})
+    assert "film" in result["bodies"]
