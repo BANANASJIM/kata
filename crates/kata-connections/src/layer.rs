@@ -50,6 +50,7 @@ pub fn strip_on(driver: &Mesh, rows: &[Row]) -> Result<(Mesh, Vec<Anchor>), Stri
     }
     Ok((strip.finish(), anchors))
 }
+
 pub fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> Result<(), String> {
     mesh.joints = None;
     mesh.weights = None;

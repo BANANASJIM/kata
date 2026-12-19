@@ -1,9 +1,12 @@
 """Geometry and Skeleton as the plain arrays numeric kernels take, and back.
 
-A kernel mesh has one row per point and distinct corner values: where the corners of a point differ (a UV seam, a
-hard normal) the point becomes several rows sharing its stable ID. Columns the kernel has a field for go there;
-`morph/<name>` goes to `morphs`; every other column goes to `attributes` with its element as level and its
-transfer rule as carry. The whole stays with the caller: native regions and landmarks are not filled.
+`from_geometry()` splits points at differing corner values such as UV seams and hard normals.
+Split rows share the original stable ID. Native fields carry standard columns, `morphs` carries
+`morph/<name>`, and `attributes` carries other columns with their element level and transfer rule.
+The caller retains whole attributes.
+
+`surface()` keeps unsplit point rows and packs regions, landmarks, morphs and skin for topology
+and deformation kernels.
 """
 
 from __future__ import annotations

@@ -89,3 +89,15 @@ def test_curve_pin_and_region_read_stable_surface_data() -> None:
     assert result.point["morph/expression.pin"][0, 2] == pytest.approx(0.125)
     assert report["residual_m"]["pin"] == pytest.approx(0)
     np.testing.assert_allclose(result.point["morph/expression.all"][:, 2], 1)
+
+
+def test_reversed_polygon_reports_earliest_triangle_minimum_once() -> None:
+    quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, face_ids=[42])
+    face = quad.replace(point={"morph/fold": [[0, 0, 0], [-1, 0, 0], [-2, -2, 0], [0, -4, 0]]})
+    audit = expression_check({"face": face}, kata.Data({}), standard={}, extra={"fold": {"fold": 1.0}})
+    assert audit["reversed"]["fold"]["face"] == [[42, 0.375]]
+
+
+def test_bind_requires_morphs() -> None:
+    with pytest.raises(KeyError, match="morphs"):
+        expression_mix(binds={"up": {"joints": {}}})

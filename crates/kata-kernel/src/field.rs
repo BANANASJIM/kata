@@ -156,8 +156,6 @@ pub struct Field {
     pub tolerance: f32,
 }
 
-pub use kata_model::mean;
-
 pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
     skeleton
         .index(name)

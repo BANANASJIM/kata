@@ -8,9 +8,9 @@ from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 
 
 def _quad() -> Geometry:
-    return Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, face_ids=[91]).replace(
-        face={"region/top": [True]}
-    )
+    return Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[10, 11, 12, 13], face_ids=[91]
+    ).replace(face={"region/top": [True]})
 
 
 def test_strip_round_trips_fan_anchors_and_inherits_skin() -> None:
@@ -30,11 +30,14 @@ def test_strip_round_trips_fan_anchors_and_inherits_skin() -> None:
     np.testing.assert_allclose(layer.point["morph/response.blink"][:, 2], 1)
     np.testing.assert_array_equal(layer.point["skin_joint"][:, 0], 2)
     assert "uv" in layer.corner
+    np.testing.assert_allclose(np.linalg.norm(strip.corner["normal"], axis=1), 1)
 
 
 def test_seating_and_nearest_transfer() -> None:
     driver = _quad().replace(point={"morph/lift": np.ones((4, 3))})
-    trim, report = layer_seat(_quad(), driver, axis=[0, 0, 1], region="top", base="top", clearance=0.2, pins={"tip": 0})
+    trim, report = layer_seat(
+        _quad(), driver, axis=[0, 0, 1], region="top", base="top", clearance=0.2, pins={"tip": 10}
+    )
     assert not report["pins"]["tip"]["floating"]
     np.testing.assert_allclose(trim.point["position"][:, 2], 0.2)
     moved = layer_transfer(trim, driver, region="top", morphs=["lift"])
@@ -60,3 +63,20 @@ def test_keep_skin_preserves_local_data_and_rejects_response_collisions() -> Non
     np.testing.assert_array_equal(layer.point["morph/local"], trim.point["morph/local"])
     with pytest.raises(ValueError, match="conflicts"):
         layer_transfer(trim, driver, responses={"up": [[0, 0, 1]]})
+
+
+def test_three_pins_tilt_trim_to_match_sloped_driver() -> None:
+    driver = _quad().replace(point={"position": [[-1, -1, -0.5], [2, -1, 1], [2, 2, 1], [-1, 2, -0.5]]})
+    trim, report = layer_seat(
+        _quad(), driver, axis=[0, 0, 1], pins={"left": 10, "right": 11, "top": 13}, tolerance=1e-6
+    )
+    x, _, z = trim.point["position"].T
+    np.testing.assert_allclose(z, x / 2, atol=1e-6)
+    assert not any(pin["floating"] for pin in report["pins"].values())
+    with pytest.raises(ValueError, match="unknown point ID 0"):
+        layer_seat(_quad(), driver, axis=[0, 0, 1], pins={"left": 0})
+
+
+def test_transfer_rejects_anchors_with_region() -> None:
+    with pytest.raises(ValueError, match="anchors and region"):
+        layer_transfer(_quad(), _quad(), anchors=[], region="top")

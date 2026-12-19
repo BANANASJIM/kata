@@ -37,7 +37,7 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
         pose = poses[name]
         for bind in pose["morphs"]:
             morphs[bind["slot"], bind["morph"]] += weight * bind["weight"]
-        for joint, turn in pose.get("joints", {}).items():
+        for joint, turn in pose["joints"].items():
             axis = np.asarray(turn["axis"], dtype=float)
             rotations[joint] += axis / np.linalg.norm(axis) * turn["degrees"] * weight
     joints = {}
@@ -63,7 +63,7 @@ def expression_mix(
     previous = {} if expressions is None else expressions.value
     poses = dict(previous)
     for name, pose in (binds or {}).items():
-        poses[name] = {"morphs": pose.get("morphs", ()), "joints": pose.get("joints", {})}
+        poses[name] = {"morphs": pose["morphs"], "joints": pose.get("joints", {})}
     recipes = mixes or {}
     for name in TopologicalSorter(recipes).static_order():
         if name in recipes:
@@ -93,7 +93,11 @@ def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dic
             mesh = {"positions": g.point["position"], "indices": packing.triangles(g)}
             if faces := native.reversals(mesh, mesh["positions"] + delta):
                 ids = g.face["id"][packing.triangle_faces(g)]
-                turns[slot] = [[int(ids[i]), weight] for i, weight in faces]
+                earliest: dict[int, float] = {}
+                for i, weight in faces:
+                    face = int(ids[i])
+                    earliest[face] = min(weight, earliest.get(face, weight))
+                turns[slot] = [[face, weight] for face, weight in earliest.items()]
     return moved, turns
 
 
@@ -104,7 +108,7 @@ def _available_poses(parts: Mapping[str, Geometry], expressions: Data) -> Profil
             if key.startswith(packing.MORPH):
                 morph = key.removeprefix(packing.MORPH)
                 if morph not in expressions.value:
-                    poses.setdefault(morph, {"morphs": []})["morphs"].append(
+                    poses.setdefault(morph, {"morphs": [], "joints": {}})["morphs"].append(
                         {"slot": slot, "morph": morph, "weight": 1.0}
                     )
     return poses
@@ -115,7 +119,7 @@ def expression_check(
     parts: Mapping[str, Geometry], expressions: Data, *, standard: Mapping[str, Any], extra: Mixes | None = None
 ) -> dict[str, Any]:
     """Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded.
-    Reversals give stable face ID and blend weight at minimum projected area.
+    Each reversed face appears once by stable ID, with the earliest weight at minimum projected triangle area.
 
     >>> from kata import Data
     >>> expression_check({},Data({}),standard={"controls":{"eyes":["blink"]}})["missing"]

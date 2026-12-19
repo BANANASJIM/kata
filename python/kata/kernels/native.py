@@ -272,7 +272,7 @@ def reversals(mesh: Mesh, positions: ArrayLike) -> list[tuple[int, float]]:
     return _kata.kernel_reversals(_part(mesh), _part({**mesh, "positions": positions}))
 
 
-def layer_strip(driver: Mesh, rows: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def layer_strip(driver: Mesh, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     part, anchors = _kata.kernel_layer_strip(_part(driver), rows)
     return _mesh(part), anchors
 
@@ -284,5 +284,7 @@ def layer_seat(
     return part.positions, pins
 
 
-def layer_transfer(mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Any, region: str | None) -> dict[str, Any]:
+def layer_transfer(
+    mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
+) -> dict[str, Any]:
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))

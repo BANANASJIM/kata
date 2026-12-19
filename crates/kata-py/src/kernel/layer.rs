@@ -1,5 +1,4 @@
 use kata_connections::layer::{Row, bind_skin, inherit_morphs, strip_on};
-
 use kata_lib::{project::Projector, seat::Seat};
 use kata_model::Anchor;
 use pyo3::prelude::*;

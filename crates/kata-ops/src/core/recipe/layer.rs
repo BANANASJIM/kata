@@ -6,7 +6,7 @@ use glam::Vec3;
 use kata_connections::layer::{Row, bind_skin, expanded, inherit_morphs, strip_on};
 use kata_kernel::{field::morph_target, spec::point};
 use kata_lib::mesh::vertex_normals;
-use kata_model::{Anchor, Mesh, MorphBind, PartTree, SemanticPath, Step};
+use kata_model::{Anchor, Mesh, MorphBind, PartTree, SemanticPath, Step, mean};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -96,7 +96,7 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
         .seat
         .as_ref()
         .filter(|s| !s.pins.is_empty())
-        .map(|_| kata_kernel::field::mean(feet.clone()));
+        .map(|_| mean(feet.clone()));
     let feet = feet.map(|p| center.unwrap_or(p));
     if layer.offsets.is_empty() {
         layer.offsets = feet

@@ -46,7 +46,8 @@ def layer_seat(  # noqa: PLR0913
     tolerance: float = 0.0,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Seat a rigid base region along the outward axis on a driver region. Named point rows constrain tilt.
+    """Seat a rigid base region along the outward axis on a driver region.
+    Pins map names to stable point IDs and constrain tilt.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
@@ -54,7 +55,15 @@ def layer_seat(  # noqa: PLR0913
     >>> float(seated.point["position"][0,2])
     1.0
     """
-    settings = {"axis": axis, "clearance": clearance, "base": base, "pins": pins or {}, "tolerance": tolerance}
+    pin_rows = {}
+    if pins:
+        rows = {int(point_id): row for row, point_id in enumerate(geometry.point["id"])}
+        for name, point_id in pins.items():
+            if point_id not in rows:
+                message = f"pin {name} references unknown point ID {point_id}"
+                raise ValueError(message)
+            pin_rows[name] = rows[point_id]
+    settings = {"axis": axis, "clearance": clearance, "base": base, "pins": pin_rows, "tolerance": tolerance}
     positions, report = native.layer_seat(packing.surface(geometry), packing.surface(driver), settings, region)
     corner = {}
     if "normal" in geometry.corner:
@@ -82,6 +91,9 @@ def layer_transfer(  # noqa: PLR0913
     >>> layer.point["morph/response.lift"].shape
     (3, 3)
     """
+    if anchors is not None and region is not None:
+        message = "anchors and region are mutually exclusive"
+        raise ValueError(message)
     source = packing.surface(driver)
     if morphs is not None:
         missing = set(morphs) - source["morphs"].keys()
