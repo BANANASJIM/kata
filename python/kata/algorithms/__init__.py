@@ -1,6 +1,19 @@
 """The algorithms that ship with Kata, one file per theme. Importing a file registers what it defines."""
 
-from kata.algorithms import body, connect, deform, expression, layer, mesh, sculpt, shading, shape, simulate, source
+from kata.algorithms import (
+    body,
+    connect,
+    deform,
+    expression,
+    layer,
+    mesh,
+    rig,
+    sculpt,
+    shading,
+    shape,
+    simulate,
+    source,
+)
 
 __all__ = [
     "body",
@@ -9,6 +22,7 @@ __all__ = [
     "expression",
     "layer",
     "mesh",
+    "rig",
     "sculpt",
     "shading",
     "shape",

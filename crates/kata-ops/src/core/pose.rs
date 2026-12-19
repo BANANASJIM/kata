@@ -34,9 +34,15 @@ const fn poses_schema() -> u32 {
 
 pub const POSE_OP: OpSpec = op(
     "pose",
-    "Turn the live skeleton and apply morphs to positions. Use joint_pose for editable body transforms and connections.",
+    "Turn the live skeleton and apply morphs to positions.",
     &[CHARACTER, POSE, MAPPING.optional()],
-    &["skeleton/rotations", "skeleton/bind_reference", "<part>/positions", "<part>/normals", "<part>/recipe"],
+    &[
+        "skeleton/rotations",
+        "skeleton/bind_reference",
+        "<part>/positions",
+        "<part>/normals",
+        "<part>/recipe",
+    ],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"])

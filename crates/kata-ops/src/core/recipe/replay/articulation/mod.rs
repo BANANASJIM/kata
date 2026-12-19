@@ -78,17 +78,6 @@ pub fn current(tree: &PartTree) -> Result<Joints, Error> {
     Ok(frames)
 }
 
-pub fn settings(tree: &PartTree, explicit: Option<Value>) -> Result<Value, Error> {
-    if let Some(input) = explicit {
-        return Ok(input);
-    }
-    let frames = current(tree)?;
-    if frames.is_empty() {
-        return Err(input("give joints with pivot positions or supply a skeleton"));
-    }
-    Ok(json!(frames))
-}
-
 pub fn capture(tree: &PartTree, step: &mut Step) -> Result<(), Error> {
     let mut joints: Joints = typed("joints", &step.params["joints"])?;
     let source = current(tree)?;

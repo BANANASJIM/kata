@@ -7,6 +7,7 @@ mod import;
 mod layer;
 mod mesh;
 mod render;
+mod rig;
 mod sculpt;
 
 use std::collections::BTreeMap;
@@ -133,6 +134,14 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_displace,
         deform::kernel_deform_points,
         deform::kernel_deform_skeleton,
+        rig::kernel_world,
+        rig::kernel_frames,
+        rig::kernel_coupling,
+        rig::kernel_chains,
+        rig::kernel_prune,
+        rig::kernel_refit,
+        rig::kernel_retarget,
+        rig::kernel_pose,
     );
     Ok(())
 }
