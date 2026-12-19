@@ -139,7 +139,7 @@ struct Layer<'a> {
 }
 
 /// One layer's part: each eye's patches in turn, with the eye's region and joint, following the face.
-fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], material: &str) -> Result<Mesh, Error> {
+fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>]) -> Result<Mesh, Error> {
     let count = |n: usize| u32::try_from(n).map_err(|_| input("a layer has more than 2^32 points"));
     let vertices: usize = eyes.iter().flat_map(|layer| layer.patches).map(|p| p.xyz.len()).sum();
     let mut rows = Rows {
@@ -210,18 +210,16 @@ fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], material: &st
         regions,
         landmarks,
         morphs,
-        material: Some(material.to_owned()),
         ..Mesh::default()
     })
 }
 
-pub(super) fn build(
+pub fn build(
     tree: &PartTree,
     face: &Mesh,
     frames: &[Eye<'_>],
     built: &[Vec<(String, Vec<Patch>)>],
     at: usize,
-    material: &str,
 ) -> Result<Mesh, Error> {
     let role = built[0][at].0.as_str();
     let moving = frames[0].moving(role);
@@ -243,7 +241,7 @@ pub(super) fn build(
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let mut mesh = part(face, role, moving, &eyes, material)?;
+    let mut mesh = part(face, role, moving, &eyes)?;
     if moving {
         super::motion::optics(&mut mesh, role, frames, head);
     }

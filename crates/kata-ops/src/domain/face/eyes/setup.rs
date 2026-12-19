@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
-use glam::DVec3;
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 
 use super::{
     binding,
-    data::{Data, Keep, Pivot, data},
-    frame::Eye,
-    gaze, motion, opening, rim, surfaces,
+    data::{Data, data},
+    motion, opening, rim, surfaces,
 };
 use crate::recipe::{
     edit,
@@ -51,29 +49,11 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
     let data = data()?;
     let d = data.resolve(Some(&step.params["design"]))?;
     let own = surfaces::gather(tree, path.as_str(), &d, &data)?;
-    let mesh = &tree.parts[path];
-    let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
-    let openings = opening::openings(mesh)?;
-    // Mapped joints the caller keeps are already where its parts turn.
-    let keep = d
-        .support
-        .as_ref()
-        .is_some_and(|s| s.pivot == Some(Pivot::Keep(Keep::Joint)));
-    let mut frames = [(DVec3::ZERO, DVec3::ZERO); 2];
-    for (frame, o) in frames.iter_mut().zip(&openings) {
-        let eye = Eye::new(&positions, Some((mesh, &d)), o, &d, &data, own.as_ref())?;
-        *frame = (eye.world_pivot(), eye.pole());
-    }
+    let mut mesh = tree.parts[path].clone();
+    let openings = opening::openings(&mesh)?;
     super::material::sync_lid(tree, &data, path, d.anatomy.is_some())?;
-    if !keep {
-        gaze::pivots(tree, &data, frames)?;
-    }
-    let head = super::joint(tree, &data.joints.fixed)?;
-    let face = tree.parts.get_mut(path).expect("fitted face");
-    if face.joints.is_none() {
-        face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
-        face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
-    }
+    kata_face::eyes::build::sync(tree, &mut mesh, &d, &data, &openings, own.as_ref())?;
+    tree.parts.insert(path.clone(), mesh);
     Ok(None)
 }
 

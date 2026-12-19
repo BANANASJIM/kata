@@ -17,7 +17,7 @@ image.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
-[dev-dependencies]
+kata-lib.workspace = true
 serde_json.workspace = true
 
 [lints]

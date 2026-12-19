@@ -1,10 +1,12 @@
 """The algorithms that ship with Kata, one file per theme. Importing a file registers what it defines."""
 
 from kata.algorithms import (
+    anatomy,
     body,
     connect,
     deform,
     expression,
+    face,
     hair,
     layer,
     mesh,
@@ -19,10 +21,12 @@ from kata.algorithms import (
 )
 
 __all__ = [
+    "anatomy",
     "body",
     "connect",
     "deform",
     "expression",
+    "face",
     "hair",
     "layer",
     "mesh",

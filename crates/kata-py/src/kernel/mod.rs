@@ -1,8 +1,10 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod anatomy;
 mod body;
 mod connect;
 mod deform;
 mod expression;
+mod face;
 mod hair;
 mod import;
 mod layer;
@@ -108,6 +110,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     attach!(
         module,
+        anatomy::kernel_anatomy_extract,
+        anatomy::kernel_annotate,
+        face::kernel_head_spec,
+        face::kernel_head_surface,
+        face::kernel_eye_rig,
+        face::kernel_eye_layers,
+        face::kernel_face_measure,
         hair::kernel_hair_cards,
         hair::kernel_hair_style_resolve,
         hair::kernel_hair_style_edit,

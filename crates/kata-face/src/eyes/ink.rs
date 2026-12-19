@@ -232,7 +232,7 @@ impl Eye<'_> {
     }
 
     /// A translucent bridge between the lid chains at matching arc fractions.
-    pub fn shadow(&self) -> Patch {
+    pub(super) fn shadow(&self) -> Patch {
         let s = &self.t.shadow;
         let samples = s.samples;
         let u: Vec<f64> = (0..samples)
@@ -271,7 +271,7 @@ impl Eye<'_> {
     }
 
     /// Lashes, the lower liner, wings and the fold line, welded at the outer corner.
-    pub fn ink(&self) -> BTreeMap<&'static str, Vec<Patch>> {
+    pub(super) fn ink(&self) -> BTreeMap<&'static str, Vec<Patch>> {
         let mut upper = self.ribbon(Edge::Upper);
         let mut lashes = Vec::new();
         let mut tail = Vec::new();
