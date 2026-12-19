@@ -41,7 +41,7 @@ Kata is being rebuilt on one data model: values, assets, algorithms and steps. A
 - **Orchestration knows no algorithm.** `recipe`, `evaluate`, `receipt`, `character` and `store` name no algorithm and no body part or domain.
 - **An algorithm knows only values and parameters.** It is one function in `kata/algorithms/<theme>.py`, registered with `kata.algorithm.register`. It imports `kata.value` and `kata.kernels` only, never another algorithm file. Its spec is its signature and docstring: no contract file, no stub. To combine algorithms, write a shared recipe or leave it to the caller.
 - **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per file in `kata/kernels/`.
-- **A component imports only what `tests/core/test_architecture.py` allows.** Adding a component means adding it there.
+- **A component imports only what `tests/architecture/test_architecture.py` allows.** Adding a component means adding it there.
 - Rust the new core calls is exported from `crates/kata-py/src/kernel/` as `kernel_*` functions over `Part` and plain data, with no `Character`, op or recipe.
 
 ## Layout and layering (`kata.legacy`)
@@ -59,7 +59,7 @@ Kata is being rebuilt on one data model: values, assets, algorithms and steps. A
 - **Documentation-only changes are the one exception.** A change that touches only documentation text needs no `pixi run check`, only `pixi run lint-extra`, and the PR says so. Code, comments in code, config, stubs, schemas and tests still need it.
 - **Land changes through a pull request.** `main` is protected and refuses direct pushes, admins included. Work on a branch in its own worktree, sync with `origin/main` and run the full `pixi run check` on that exact commit. Open a PR that says what changed, how it was checked and what was not.
 - **Merge a PR only after the user has agreed to that merge.** You may then merge it yourself. One approval covers that PR only.
-- The local `pixi run check` is the gate. CI runs the no-GPU checks (`pixi run check-static`) once enabled on GitHub.
+- The local `pixi run check` is the gate. CI runs the no-GPU checks (`pixi run check-static` and `pixi run test-fast`) once enabled on GitHub.
 - Install the pre-commit hook once, from the main clone: `pixi run prek install`. It runs the fast format and lint checks on the files being committed; `pixi run check` stays the gate.
 - Regenerate stubs with `pixi run stubs`, then `pixi run ruff check --fix python/kata/_kata.pyi`.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp` (create both directories first). `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT): some tests make them.
