@@ -87,12 +87,9 @@ def append_chains(
     """
     names = () if skeleton is None else skeleton.names
     index = None if parent is None else names.index(parent)
-    out = packing.to_skeleton(native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains))
-    joint = dict(out.joint)
-    for key in ("inherit_scale", "follow"):
-        if skeleton and key in skeleton.joint:
-            joint[key] = np.concatenate((skeleton.joint[key], joint[key][len(names) :]))
-    return Skeleton(out.names, joint)
+    return packing.appended_skeleton(
+        skeleton, native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains)
+    )
 
 
 def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:

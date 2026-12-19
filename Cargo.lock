@@ -926,6 +926,7 @@ dependencies = [
  "kata-anatomy",
  "kata-connections",
  "kata-geodesic",
+ "kata-hair",
  "kata-kernel",
  "kata-lib",
  "kata-model",
