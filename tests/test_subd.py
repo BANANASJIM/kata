@@ -125,7 +125,9 @@ def test_named_target_selects_the_right_sheet_and_reports_blocked_controls() -> 
 @pytest.mark.parametrize("name", ["eye.L", "lids", "nose", "mouth", "top_lip", "brows", "ear.R", "upperLip", "noseTip"])
 def test_features_get_tighter_tolerances(name: str) -> None:
     part = grid().replace(regions={name: [0]})
-    regions = kata.subd_measure(part, part)["regions"]
+    plain = kata.subd_measure(part, part)["regions"]
+    assert plain[name]["tolerance_m"] == plain["unmarked"]["tolerance_m"]
+    regions = kata.subd_measure(part, part, {"feature_regions": [name]})["regions"]
     assert regions[name]["tolerance_m"] < regions["unmarked"]["tolerance_m"]
 
 

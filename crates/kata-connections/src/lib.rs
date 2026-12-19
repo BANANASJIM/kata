@@ -243,7 +243,7 @@ impl Connections {
         }
         for (&key, capture) in patch.point_ids.iter().zip(captures) {
             if self.sites.insert(key, Site::new(capture)).is_some() {
-                return Err(format!("repeated point ID {key}"));
+                return Err(format!("repeated or overlapping point ID {key}"));
             }
         }
         self.groups.push(Group::new(

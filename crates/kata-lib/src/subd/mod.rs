@@ -15,7 +15,7 @@ pub mod relief;
 mod solve;
 mod view;
 
-pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, is_feature, measure};
+pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure};
 pub use interpolate::interpolate;
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 

@@ -2,10 +2,11 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use kata_model::{Image, Mesh};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, image::encode_png};
+use crate::Error;
 
 pub const FACE: &str = include_str!("../../../assets/shading/face.json");
 
@@ -42,7 +43,7 @@ impl Face {
         let [lo, hi] = kata_model::bounds(mesh.positions.iter().copied()).map(Vec3::from);
         let size = hi - lo;
         if size.x <= 0. || size.y <= 0. || self.resolution == 0 {
-            return Err(Error::Image("face needs positive XY extent and resolution".into()));
+            return Err(Error("face needs positive XY extent and resolution".into()));
         }
         let nose = mesh.landmarks.get(&self.nose).map_or_else(
             || Vec3::new(f32::midpoint(hi.x, lo.x), self.nose_height.mul_add(size.y, lo.y), hi.z),
@@ -65,24 +66,20 @@ impl Face {
             self.contour_map((hi.y - nose.y) / size.y, &mut fit)?;
         } else {
             if self.targets.len() < 2 || self.targets.windows(2).any(|p| p[0].0 >= p[1].0) {
-                return Err(Error::Image(
-                    "targets need at least two increasing [yaw, image] pairs".into(),
-                ));
+                return Err(Error("targets need at least two increasing [yaw, image] pairs".into()));
             }
             for (yaw, key) in &self.targets {
                 let image = images
                     .get(key)
-                    .ok_or_else(|| Error::Image(format!("unknown face target {key}")))?;
+                    .ok_or_else(|| Error(format!("unknown face target {key}")))?;
                 fit.paint(*yaw, key, image)?;
             }
         }
         let dimension = u32::from(self.resolution);
-        let png = encode_png(
-            [dimension, dimension],
-            png::ColorType::Grayscale,
-            png::BitDepth::Sixteen,
-            &fit.pixels(),
-        )?;
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&fit.pixels(), dimension, dimension, ExtendedColorType::L16)
+            .map_err(|e| Error(e.to_string()))?;
         Ok(Chart {
             uv,
             png,
@@ -98,7 +95,7 @@ impl Face {
                 .windows(2)
                 .any(|p| p[0][0] >= p[1][0] || p[0][1] >= p[1][1])
         {
-            return Err(Error::Image(
+            return Err(Error(
                 "need positive nose_radius and increasing contours [yaw, shadow edge]".into(),
             ));
         }
@@ -139,10 +136,10 @@ impl Fit {
     }
 
     fn paint(&mut self, yaw: f32, key: &str, image: &Image) -> Result<(), Error> {
-        let mask = image::load_from_memory(&image.data).map_err(|e| Error::Image(format!("{key}: {e}")))?;
+        let mask = image::load_from_memory(&image.data).map_err(|e| Error(format!("{key}: {e}")))?;
         let size = u32::from(self.side);
         if mask.width() != size || mask.height() != size {
-            return Err(Error::Image(format!("face target {key} must be {size} by {size}")));
+            return Err(Error(format!("face target {key} must be {size} by {size}")));
         }
         let mut lit: Vec<_> = mask
             .into_luma8()
@@ -179,7 +176,7 @@ impl Fit {
 
     fn add(&mut self, yaw: f32, mut distances: Vec<f32>) -> Result<(), Error> {
         if !(0.0..=180.).contains(&yaw) {
-            return Err(Error::Image("face yaw must be in [0, 180] degrees".into()));
+            return Err(Error("face yaw must be in [0, 180] degrees".into()));
         }
         propagate(&mut distances, usize::from(self.side));
         for (i, (angle, &d)) in self.angles.iter_mut().zip(&distances).enumerate() {

@@ -119,7 +119,7 @@ pub const REPLAY: Replay = Replay {
     connections: Some(ADAPTER),
     takes: Some(&["shape"]),
     ..Replay::new(SPEC.name, rebuild).binds(bind).reads(|step| {
-        if step.stash.is_object() {
+        if step.params.get("connections").is_some() {
             return connections::reads(step);
         }
         let mut paths = crate::recipe::replay::named(step, "/shape/origin/bone");
@@ -132,14 +132,13 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let shape: Shape = typed("shape", &step.params["shape"])?;
     let source = &tree.parts[path];
     let rows = rows_by_id(source);
-    let (mesh, notes) = if let Some(saved) = connections::resolved(step)? {
-        bindings::shape(&saved, &shape, source, &rows, |s| connections::support(tree, path, s))
+    let saved = if step.params.get("connections").is_some() {
+        connections::resolved(step)?.ok_or_else(|| input("missing connection captures"))?
     } else {
-        let bindings = typed("muscle bindings", &step.stash)?;
-        let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
-        shape.edit(source, bones, &bindings, &rows)
-    }
-    .map_err(input)?;
+        bindings::load(&step.stash).map_err(input)?
+    };
+    let (mesh, notes) =
+        bindings::shape(&saved, &shape, source, &rows, |s| connections::support(tree, path, s)).map_err(input)?;
     Ok(Ran {
         mesh,
         notes,
@@ -171,18 +170,23 @@ fn unbound<'a>(tree: &'a PartTree, path: &str, binding: bool) -> Result<&'a Mesh
 }
 
 /// Both ends capture their bone triangles on the muscle and bones as the tree holds them.
-fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+fn capture(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<kata_connections::Connections, Error> {
     let mesh = &tree.parts[path];
     let shape: Shape = typed("shape", &step.params["shape"])?;
     let rows = rows_by_id(mesh);
-    let mut bindings = Vec::new();
+    let mut ends = Vec::with_capacity(2);
     for region in [&shape.origin, &shape.insertion] {
         if parse(&region.bone)? == *path {
             return Err(input("a muscle cannot attach to itself"));
         }
-        bindings.push(Binding::capture(mesh, part(tree, &region.bone)?, region, &rows).map_err(input)?);
+        ends.push(Binding::capture(mesh, part(tree, &region.bone)?, region, &rows).map_err(input)?);
     }
-    Ok(json!(bindings))
+    let pair: [Binding; 2] = ends.try_into().map_err(|_| input("expected origin and insertion"))?;
+    bindings::from_bindings(pair).map_err(input)
+}
+
+fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Error> {
+    capture(tree, path, step).map(|saved| json!(saved))
 }
 
 pub fn run_profile(args: &Args<'_>) -> Result<Out, Error> {
@@ -215,6 +219,7 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
     }
     let raw: Value = args.json("shape")?;
     let mut step = Step::new(SPEC.name, json!({"shape":raw}));
-    step.stash = bind(tree, &key, &step)?;
+    let saved = capture(tree, &key, &step)?;
+    connections::store(&mut step, &saved);
     crate::recipe::append_reported(tree, &key, SPEC.name, step, "muscle")
 }

@@ -137,9 +137,8 @@ impl Plan {
                 let r = region
                     .as_object_mut()
                     .ok_or_else(|| input(format!("give regions.{name} as {{select:[...]}}")))?;
-                let feature = kata_lib::subd::is_feature(name);
                 r.entry("tolerance_mm")
-                    .or_insert(json!(tuning.tolerance(feature) * f64::from(MM_PER_M)));
+                    .or_insert(json!(tuning.tolerance(false) * f64::from(MM_PER_M)));
             }
         }
         if raw.get("registration").is_some_and(|v| v == "head") {

@@ -52,7 +52,7 @@ pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
         let [dx, dy, dz] =
             attr(mesh, kata_model::OUTLINE_NORMAL, i).unwrap_or_else(|| smooth.as_ref().map_or(n, |s| s[i]));
         let [width] = attr(mesh, kata_model::OUTLINE_WIDTH, i).unwrap_or([1.]);
-        let [bias] = attr(mesh, "_KATA_OUTLINE_Z", i).unwrap_or_default();
+        let [bias] = attr(mesh, kata_model::OUTLINE_Z, i).unwrap_or_default();
         let [fu, fv] = attr(mesh, HAIR_FLOW, i).unwrap_or_default();
         let [hx, hy, hz] = attr(mesh, HAIR_HIGHLIGHT, i).unwrap_or_default();
         let [u1, v1] = attr(mesh, "TEXCOORD_1", i).unwrap_or([u0, v0]);

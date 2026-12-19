@@ -359,7 +359,7 @@
     }
   },
   "geometry": {
-    "status": "proposal: medians and bands measured on 46 anime-game models (research/2026-12-12-二游建模标准); only the A-pose is accepted (decision 0002)",
+    "status": "proposal: medians and bands measured on 46 reference anime-style models; only the A-pose is accepted (decision 0002)",
     "paths": [
       "body",
       "body.*",
@@ -683,136 +683,136 @@
     },
     "profiles": {
       "female": {
-        "source": "research/2026-12-12-二游建模标准 standard_proposal.female (mihoyo_F medians, n=25)",
+        "source": "reference anime-style models (female medians, n=25)",
         "items": {
           "stature": {
             "target": 1.53,
             "band": [1.41, 1.584],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
-          "heads_tall": {"target": 6.7, "band": [6.4, 7.0], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_line": {"target": 0.33, "band": [0.32, 0.36], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "mouth_line": {"target": 0.11, "band": [0.1, 0.125], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_white_width": {"target": 0.19, "band": [0.18, 0.22], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_white_height": {"target": 0.165, "band": [0.125, 0.185], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_white_gap": {"target": 0.14, "band": [0.12, 0.18], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "heads_tall": {"target": 6.7, "band": [6.4, 7.0], "source": "female reference proposal"},
+          "eye_line": {"target": 0.33, "band": [0.32, 0.36], "source": "female reference proposal"},
+          "mouth_line": {"target": 0.11, "band": [0.1, 0.125], "source": "female reference proposal"},
+          "eye_white_width": {"target": 0.19, "band": [0.18, 0.22], "source": "female reference proposal"},
+          "eye_white_height": {"target": 0.165, "band": [0.125, 0.185], "source": "female reference proposal"},
+          "eye_white_gap": {"target": 0.14, "band": [0.12, 0.18], "source": "female reference proposal"},
           "jaw_width": {
             "target": 0.5,
             "band": [0.4839, 0.5273],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
-          "shoulder_width": {"target": 0.82, "band": [0.78, 0.86], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "hip_joint_width": {"target": 0.68, "band": [0.59, 0.7], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "shoulder_width": {"target": 0.82, "band": [0.78, 0.86], "source": "female reference proposal"},
+          "hip_joint_width": {"target": 0.68, "band": [0.59, 0.7], "source": "female reference proposal"},
           "chest_width": {
             "target": 0.78,
             "band": [0.7383, 0.841],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
           "waist_width": {
             "target": 0.55,
             "band": [0.4824, 0.7069],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
           "hip_width": {
             "target": 1.19,
             "band": [1.1381, 1.2777],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
-          "leg_length": {"target": 0.565, "band": [0.56, 0.59], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "leg_over_torso": {"target": 2.28, "band": [2.1, 2.47], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "thigh_over_shin": {"target": 0.94, "band": [0.93, 0.96], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "leg_length": {"target": 0.565, "band": [0.56, 0.59], "source": "female reference proposal"},
+          "leg_over_torso": {"target": 2.28, "band": [2.1, 2.47], "source": "female reference proposal"},
+          "thigh_over_shin": {"target": 0.94, "band": [0.93, 0.96], "source": "female reference proposal"},
           "upper_arm": {
             "target": 0.93,
             "band": [0.8682, 0.983],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
           "forearm": {
             "target": 0.81,
             "band": [0.7402, 0.8697],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
           "hand": {
             "target": 0.61,
             "band": [0.5631, 0.6797],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+            "source": "female reference group p25..p75"
           },
-          "foot": {"target": 0.89, "band": [0.71, 0.92], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_loop": {"target": 24, "band": [22, 25], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "eye_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "mouth_loop": {"target": 26, "band": [24, 30], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "mouth_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "part.eye_white": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "part.iris": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "part.brow": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "part.lash": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "part.mouth_interior": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "foot": {"target": 0.89, "band": [0.71, 0.92], "source": "female reference proposal"},
+          "eye_loop": {"target": 24, "band": [22, 25], "source": "female reference proposal"},
+          "eye_rings": {"target": 4, "band": [4, null], "source": "female reference proposal"},
+          "mouth_loop": {"target": 26, "band": [24, 30], "source": "female reference proposal"},
+          "mouth_rings": {"target": 4, "band": [4, null], "source": "female reference proposal"},
+          "part.eye_white": {"target": 1, "band": [1, null], "source": "female reference proposal"},
+          "part.iris": {"target": 1, "band": [1, null], "source": "female reference proposal"},
+          "part.brow": {"target": 1, "band": [1, null], "source": "female reference proposal"},
+          "part.lash": {"target": 1, "band": [1, null], "source": "female reference proposal"},
+          "part.mouth_interior": {"target": 1, "band": [1, null], "source": "female reference proposal"},
           "arm_angle": {
             "target": 40,
             "band": [33, 44],
-            "source": "target decision 0002 (A-pose 40 deg); band research/2026-12-12-二游建模标准 standard_proposal.female.rest_pose 33-44, the min..max of mihoyo_F"
+            "source": "target decision 0002 (A-pose 40 deg); band min..max of female reference group"
           },
           "leg_spread": {
             "target": 3,
             "band": [1.7, 3.1],
-            "source": "target decision 0002 (each leg 3 deg out); band p25..p75 of rest_leg_spread_deg over research/2026-12-12-二游建模标准 per_model mihoyo_F members (groups has no summary for it)"
+            "source": "target decision 0002 (each leg 3 deg out); band p25..p75 of female reference group"
           },
-          "skeleton.humanoid": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"},
-          "skeleton.fingers": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"}
+          "skeleton.humanoid": {"target": 1, "band": [1, 1], "source": "skeleton proposal"},
+          "skeleton.fingers": {"target": 1, "band": [1, 1], "source": "skeleton proposal"}
         }
       },
       "male": {
         "inherits": "female",
-        "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M (n=4) for proportions; inherits from female the topology, parts, rest pose and skeleton items; drops the skin widths (no male skin data)",
+        "source": "reference anime-style models (male medians, n=4) for proportions; inherits from female the topology, parts, rest pose and skeleton items; drops the skin widths (no male skin data)",
         "items": {
           "stature": {
             "target": 1.6835,
             "band": [1.6072, 1.74],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "heads_tall": {
             "target": 7.0,
             "band": [6.9727, 7.166],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "eye_line": {
             "target": 0.37,
             "band": [0.3577, 0.3787],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "mouth_line": {
             "target": 0.1265,
             "band": [0.1252, 0.1283],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "eye_white_width": {
             "target": 0.1815,
             "band": [0.1729, 0.1925],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "eye_white_height": {
             "target": 0.1512,
             "band": [0.1133, 0.1804],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "eye_white_gap": {
             "target": 0.0996,
             "band": [0.0934, 0.1094],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "jaw_width": {
             "target": 0.43,
             "band": [0.4124, 0.432],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "shoulder_width": {
             "target": 1.26,
             "band": [1.2249, 1.2912],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "hip_joint_width": {
             "target": 0.611,
             "band": [0.5689, 0.6471],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "chest_width": null,
           "waist_width": null,
@@ -820,37 +820,37 @@
           "leg_length": {
             "target": 0.55,
             "band": [0.5352, 0.5617],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "leg_over_torso": {
             "target": 2.0279,
             "band": [1.8349, 2.1618],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "thigh_over_shin": {
             "target": 1.1131,
             "band": [1.0115, 1.2011],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "upper_arm": {
             "target": 0.8895,
             "band": [0.8722, 0.9259],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "forearm": {
             "target": 0.8845,
             "band": [0.8809, 0.8905],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "hand": {
             "target": 0.753,
             "band": [0.7371, 0.7653],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           },
           "foot": {
             "target": 1.0229,
             "band": [0.9606, 1.1059],
-            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+            "source": "male reference group median, p25..p75 (n=4, reference only)"
           }
         }
       }
@@ -1182,8 +1182,7 @@
           "head.cheek_peak": {"help": "height where that bow is largest", "unit": "t", "of": {"peak": {"curves": ["cheek45.L", "cheek45.R"]}}}
         },
         "bands": {
-          "source": "57 female game characters (Genshin 11, HSR 12, ZZZ 12, HI3 11, WuWa 11), MMD PMX releases picked by hand, one vote per character; descriptive, not the studios' rules; [P10, P50, P90]",
-          "common_rule": "common: the five games' medians spread less than half the pooled P10 to P90 width",
+          "source": "57 female reference anime-style characters, descriptive [P10, P50, P90]",
           "pooled": {
             "n": 57,
             "metrics": {
@@ -1201,104 +1200,6 @@
               "head.brow_projection": [0.1133, 0.1287, 0.2049],
               "head.nose_root_projection": [0.0751, 0.1052, 0.1422],
               "head.muzzle_projection": [0.1401, 0.1661, 0.1938]
-            }
-          },
-          "common": ["head.eye_width", "head.eye_to_nose", "head.cheek_width", "head.orbit_width", "head.cheek_bow", "head.cheek_peak"],
-          "styles": {
-            "genshin": {
-              "n": 11,
-              "metrics": {
-                "head.eye_width": [0.4102, 0.4517, 0.4829],
-                "head.eye_aspect": [0.4759, 0.6011, 0.7393],
-                "head.eye_corner_depth": [0.1297, 0.1362, 0.1538],
-                "head.eye_to_nose": [0.2665, 0.285, 0.3083],
-                "head.nose_projection": [0.2653, 0.2791, 0.2957],
-                "head.jaw_ratio": [0.6199, 0.6422, 0.6612],
-                "head.jaw_width": [0.8475, 0.88, 0.974],
-                "head.cheek_width": [1.3607, 1.3781, 1.4833],
-                "head.orbit_width": [1.5021, 1.5224, 1.6696],
-                "head.cheek_bow": [0.0682, 0.0732, 0.0884],
-                "head.cheek_peak": [0.53, 0.55, 0.61],
-                "head.brow_projection": [0.1026, 0.1153, 0.1241],
-                "head.nose_root_projection": [0.0814, 0.0934, 0.1092],
-                "head.muzzle_projection": [0.1655, 0.1681, 0.1888]
-              }
-            },
-            "hsr": {
-              "n": 12,
-              "metrics": {
-                "head.eye_width": [0.3963, 0.4519, 0.47],
-                "head.eye_aspect": [0.4274, 0.5489, 0.6675],
-                "head.eye_corner_depth": [0.1189, 0.1292, 0.1594],
-                "head.eye_to_nose": [0.2729, 0.2917, 0.3008],
-                "head.nose_projection": [0.302, 0.315, 0.3255],
-                "head.jaw_ratio": [0.5983, 0.6206, 0.6388],
-                "head.jaw_width": [0.7768, 0.8182, 0.876],
-                "head.cheek_width": [1.2441, 1.3655, 1.3746],
-                "head.orbit_width": [1.4362, 1.5829, 1.6002],
-                "head.cheek_bow": [0.064, 0.0764, 0.0826],
-                "head.cheek_peak": [0.54, 0.55, 0.58],
-                "head.brow_projection": [0.1163, 0.1194, 0.1267],
-                "head.nose_root_projection": [0.0908, 0.1096, 0.119],
-                "head.muzzle_projection": [0.139, 0.1411, 0.1513]
-              }
-            },
-            "zzz": {
-              "n": 12,
-              "metrics": {
-                "head.eye_width": [0.3962, 0.4308, 0.4891],
-                "head.eye_aspect": [0.4721, 0.5816, 0.6406],
-                "head.eye_corner_depth": [0.0914, 0.0984, 0.1199],
-                "head.eye_to_nose": [0.2583, 0.2782, 0.2873],
-                "head.nose_projection": [0.289, 0.3069, 0.3259],
-                "head.jaw_ratio": [0.6238, 0.6578, 0.695],
-                "head.jaw_width": [0.8422, 0.915, 1.0841],
-                "head.cheek_width": [1.3433, 1.3611, 1.5609],
-                "head.orbit_width": [1.5098, 1.543, 1.7438],
-                "head.cheek_bow": [0.0612, 0.0697, 0.0713],
-                "head.cheek_peak": [0.5, 0.525, 0.54],
-                "head.brow_projection": [0.1169, 0.1266, 0.1448],
-                "head.nose_root_projection": [0.0597, 0.0751, 0.1032],
-                "head.muzzle_projection": [0.1375, 0.153, 0.1734]
-              }
-            },
-            "hi3": {
-              "n": 11,
-              "metrics": {
-                "head.eye_width": [0.4045, 0.452, 0.4846],
-                "head.eye_aspect": [0.4394, 0.5677, 0.6267],
-                "head.eye_corner_depth": [0.0962, 0.1405, 0.1894],
-                "head.eye_to_nose": [0.2618, 0.283, 0.3477],
-                "head.nose_projection": [0.3313, 0.3529, 0.3714],
-                "head.jaw_ratio": [0.618, 0.6329, 0.6527],
-                "head.jaw_width": [0.8129, 0.8475, 0.8642],
-                "head.cheek_width": [1.3021, 1.3482, 1.3982],
-                "head.orbit_width": [1.4658, 1.5101, 1.5612],
-                "head.cheek_bow": [0.0738, 0.079, 0.094],
-                "head.cheek_peak": [0.5, 0.55, 0.56],
-                "head.brow_projection": [0.16, 0.21, 0.2431],
-                "head.nose_root_projection": [0.1139, 0.1499, 0.1898],
-                "head.muzzle_projection": [0.182, 0.1919, 0.1995]
-              }
-            },
-            "wuwa": {
-              "n": 11,
-              "metrics": {
-                "head.eye_width": [0.4215, 0.4491, 0.4828],
-                "head.eye_aspect": [0.3978, 0.4702, 0.5808],
-                "head.eye_corner_depth": [0.096, 0.113, 0.1475],
-                "head.eye_to_nose": [0.27, 0.292, 0.3096],
-                "head.nose_projection": [0.2954, 0.322, 0.3374],
-                "head.jaw_ratio": [0.6117, 0.6234, 0.6485],
-                "head.jaw_width": [0.7801, 0.8362, 0.8865],
-                "head.cheek_width": [1.2896, 1.334, 1.374],
-                "head.orbit_width": [1.438, 1.5434, 1.6518],
-                "head.cheek_bow": [0.067, 0.0759, 0.0796],
-                "head.cheek_peak": [0.52, 0.56, 0.59],
-                "head.brow_projection": [0.1393, 0.159, 0.1937],
-                "head.nose_root_projection": [0.0871, 0.1131, 0.1291],
-                "head.muzzle_projection": [0.1576, 0.1703, 0.1934]
-              }
             }
           }
         }

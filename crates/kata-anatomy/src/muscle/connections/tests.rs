@@ -52,7 +52,7 @@ fn release_keeps_the_rotated_offset_and_allows_the_other_end_to_move() -> Result
     let mut turned = lower;
     turned.positions = [[-1., 1., -0.1], [1., 1., -0.1], [0., -1., -0.1]].into();
     let (before, _) = shape.edit(&mesh, [&turned, &upper], &bindings, &rows)?;
-    let mut links = super::load(&json!(bindings))?;
+    let mut links = super::from_bindings(bindings)?;
     assert!(links.change(
         &json!({"id":"origin","detach":true}),
         &mesh,
@@ -98,7 +98,7 @@ fn paused_sheet_uses_the_last_strained_triangle_without_reading_it() -> Result<(
     strained.positions = [[-1.4, 0., -1.], [1., 0.2, -1.], [0., 0., 1.]].into();
     let (before, _) = settings.edit(&mesh, &[&strained], &links, &rows)?;
     assert_ne!(before.positions, mesh.positions);
-    let mut state = super::load(&json!(links))?;
+    let mut state = super::from_links(links)?;
     state.change(
         &json!({"id":"patch0","paused":true}),
         &mesh,

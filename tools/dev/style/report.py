@@ -18,6 +18,8 @@ LIST_LIMIT = 8
 CJK = re.compile("[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]")
 ATTRIBUTION = re.compile(r"co-authored-by|generated with|claude|anthropic", re.IGNORECASE)
 SOURCE_SUFFIXES = {".rs": "//", ".py": "#", ".wgsl": "//"}
+CJK_SUFFIXES = {*SOURCE_SUFFIXES, ".js", ".html", ".json", ".cpp", ".h"}
+CJK_ALLOWLIST = {"assets/sources/mmd.json"}
 SKIP_DIRS = {"target", ".pixi", ".git", ".cache", "node_modules", "dist", ".venv", "third_party"}
 
 
@@ -25,7 +27,7 @@ def sources() -> list[Path]:
     found = []
     for base, dirs, files in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        found += [Path(base) / f for f in files if Path(f).suffix in SOURCE_SUFFIXES]
+        found += [Path(base) / f for f in files if Path(f).suffix in CJK_SUFFIXES]
     return sorted(found)
 
 
@@ -114,13 +116,14 @@ def file_findings(files: list[Path]) -> None:
     for path in files:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         in_tests = "tests" in path.parts
-        if len(lines) > MAX_FILE_LINES and not in_tests:
-            long.append((len(lines), f"{rel(path)}: {len(lines)} lines"))
-        marker = SOURCE_SUFFIXES[path.suffix]
-        comments = sum(1 for ln in lines if ln.lstrip().startswith(marker))
-        if len(lines) >= MIN_LINES_FOR_SHARE and comments / len(lines) > MAX_COMMENT_SHARE:
-            chatty.append(f"{rel(path)}: {comments}/{len(lines)} comment lines")
-        if not in_tests:
+        if path.suffix in SOURCE_SUFFIXES:
+            if len(lines) > MAX_FILE_LINES and not in_tests:
+                long.append((len(lines), f"{rel(path)}: {len(lines)} lines"))
+            marker = SOURCE_SUFFIXES[path.suffix]
+            comments = sum(1 for ln in lines if ln.lstrip().startswith(marker))
+            if len(lines) >= MIN_LINES_FOR_SHARE and comments / len(lines) > MAX_COMMENT_SHARE:
+                chatty.append(f"{rel(path)}: {comments}/{len(lines)} comment lines")
+        if not in_tests and rel(path) not in CJK_ALLOWLIST:
             cjk += [f"{rel(path)}:{n}" for n, ln in enumerate(lines, 1) if CJK.search(ln)]
     section(f"file over {MAX_FILE_LINES} lines", [text for _, text in sorted(long, reverse=True)])
     section(f"comment share over {MAX_COMMENT_SHARE:.0%}", chatty)

@@ -21,7 +21,7 @@ pub struct Pattern {
     #[serde(default)]
     pub thickness: f32,
     #[serde(default)]
-    pub hair: bool,
+    pub flow_attribute: Option<String>,
     pub body: Option<SemanticPath>,
     pub region: Option<String>,
     pub layer: Option<i32>,
@@ -39,7 +39,7 @@ pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Resul
         &pattern.seams,
         surface.as_ref(),
         pattern.thickness,
-        pattern.hair,
+        pattern.flow_attribute.as_deref(),
     )?;
     mesh.layer = pattern.layer;
     mesh.material.clone_from(&pattern.material);

@@ -7,7 +7,7 @@ mod regularize;
 mod report;
 mod separation;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3};
 use kata_model::Mesh;
@@ -103,6 +103,7 @@ pub struct Settings {
     backend: Backend,
     pub stages: Vec<Stage>,
     regions: BTreeMap<String, Region>,
+    feature_regions: BTreeSet<String>,
     curves: BTreeMap<String, Curve>,
     fixed: Vec<usize>,
     slides: Vec<Slide>,
@@ -137,6 +138,7 @@ impl Default for Settings {
                 Stage::default(),
             ],
             regions: BTreeMap::new(),
+            feature_regions: BTreeSet::new(),
             curves: BTreeMap::new(),
             fixed: Vec::new(),
             slides: Vec::new(),
@@ -222,48 +224,6 @@ impl Settings {
     }
 }
 
-#[must_use]
-pub fn is_feature(name: &str) -> bool {
-    let mut tokens = String::new();
-    let mut lower = false;
-    for c in name.chars() {
-        if lower && c.is_ascii_uppercase() {
-            tokens.push(' ');
-        }
-        tokens.push(c.to_ascii_lowercase());
-        lower = c.is_ascii_lowercase();
-    }
-    tokens.split(|c: char| !c.is_alphabetic()).any(|s| {
-        matches!(
-            s,
-            "eye"
-                | "eyes"
-                | "orbit"
-                | "orbital"
-                | "eyelid"
-                | "eyelash"
-                | "eyelashes"
-                | "eyelids"
-                | "lid"
-                | "lids"
-                | "rim"
-                | "nose"
-                | "nasal"
-                | "nostril"
-                | "nostrils"
-                | "mouth"
-                | "lip"
-                | "lips"
-                | "brow"
-                | "brows"
-                | "eyebrow"
-                | "eyebrows"
-                | "ear"
-                | "ears"
-        )
-    })
-}
-
 struct Patch {
     name: String,
     tolerance: f64,
@@ -302,7 +262,7 @@ impl<'a> Goal<'a> {
         let default = Region::default();
         for (name, faces) in &cage.regions {
             let rule = settings.regions.get(name).unwrap_or(&default);
-            let feature = rule.feature.unwrap_or_else(|| is_feature(name));
+            let feature = rule.feature.unwrap_or_else(|| settings.feature_regions.contains(name));
             let tolerance = rule.tolerance_m.unwrap_or_else(|| settings.tolerance(feature));
             let weight = rule.weight.unwrap_or(if feature { 4. } else { 1. });
             if tolerance <= 0. || feature && tolerance >= settings.tolerance_m || weight < 0. {
