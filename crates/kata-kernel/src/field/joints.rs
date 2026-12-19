@@ -180,6 +180,11 @@ pub fn follow_skeleton(
     if !tolerance.is_finite() || tolerance < 0.0 {
         return Err(FieldError("tolerance must be finite and non-negative".into()));
     }
+    if let Some(names) = allowed_joints {
+        for name in names {
+            super::joint(skeleton, name)?;
+        }
+    }
     let before = crate::worlds(skeleton);
     let skin = skin_pairs(pairs, &before, tolerance)?;
     let mut shifts = vec![Vec3::ZERO; skin.len()];

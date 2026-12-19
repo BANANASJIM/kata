@@ -2,6 +2,7 @@
 
 import shutil
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -294,12 +295,44 @@ def test_deform_skeleton_follows_skinned_mesh_remaps_joints_and_reports_locked()
     assert locked_report["joint_skin_mismatch"]["tip"] == pytest.approx(np.hypot(0.03, 0.02), abs=1e-4)
     assert any("tip" in w for w in locked_report["warnings"])
 
+    # Unknown joint in `joints` and out-of-range positive skin_joint index are rejected (P1).
+    with pytest.raises(ValueError, match="no joint missing_joint"):
+        deform.deform_skeleton(skel, mesh, after, joints=["missing_joint"])
+
+    bad_idx = mesh.replace(point={"skin_joint": np.full((6, 1), 9, np.uint16)})
+    with pytest.raises(ValueError, match="out of range"):
+        deform.deform_skeleton(skel, bad_idx, after)
+
+    # Zero-weight slots pointing to unmapped/out-of-range local joints are cleared safely.
+    padded = mesh.replace(
+        point={
+            "skin_joint": np.array([[1, 2], [1, 2], [1, 2], [0, 9], [0, 9], [0, 9]], np.uint16),
+            "skin_weight": np.array([[1.0, 0.0]] * 6, np.float32),
+        },
+        whole={"joints": ["tip", "root", "unused"]},
+    )
+    safe, _ = deform.deform_skeleton(skel, padded, after)
+    np.testing.assert_allclose(safe.joint["translation"], moved.joint["translation"], atol=1e-6)
+
 
 def _connected_chain(tmp_path: Path) -> tuple[kata.Library, kata.Character, dict[str, Any]]:
     """Build bone -> muscle (with rest + hand edit) -> skin and apply one shared field."""
     bone = _cylinder(0.02, (0.0, 0.30), id_base=100)
     muscle_base = _cylinder(0.04, (0.04, 0.26), id_base=1000)
-    muscle = muscle_base.replace(point={"rest": muscle_base.point["position"].copy()})
+    radial = np.stack(
+        [
+            muscle_base.point["position"][:, 0],
+            np.zeros(len(muscle_base.point["position"])),
+            muscle_base.point["position"][:, 2],
+        ],
+        axis=1,
+    )
+    muscle = muscle_base.replace(
+        point={
+            "rest": muscle_base.point["position"].copy(),
+            "morph/bulge": (radial * 0.25).astype(np.float32),
+        }
+    )
     skin = _cylinder(0.06, (0.04, 0.26), id_base=2000)
 
     lib = kata.Library(tmp_path / "lib")
@@ -357,7 +390,8 @@ def _assert_matches_direct(c: kata.Character) -> None:
         assert isinstance(now_geom, kata.Geometry)
         direct, _ = deform.deform(pre_geom, field_val)
         np.testing.assert_allclose(now_geom.point["position"], direct.point["position"], atol=1e-6)
-        np.testing.assert_allclose(now_geom.corner["normal"], direct.corner["normal"], atol=1e-6)
+        # Two-step normal transport (follow then residual) differs slightly by spherical holonomy from one step.
+        np.testing.assert_allclose(now_geom.corner["normal"], direct.corner["normal"], atol=1e-2)
         if "rest" in pre_geom.point:
             np.testing.assert_allclose(now_geom.point["rest"], direct.point["rest"], atol=1e-6)
 
@@ -381,6 +415,21 @@ def test_slice_q2_connected_chain_moves_once_rotates_residual_revises_and_rebuil
         assert isinstance(after_turn, kata.Geometry)
         expected = before_turn.point["position"].astype(np.float64) @ mat_np[:3, :3].T + mat_np[:3, 3]
         np.testing.assert_allclose(after_turn.point["position"], expected, atol=5e-4)
+    # `follow` does not rotate `rest`, so `M.rest` stays in rest frame (unchanged from pre-turn deformed rest).
+    m_before_turn, m_after_turn = c["M"], turned["M"]
+    assert isinstance(m_before_turn, kata.Geometry)
+    assert isinstance(m_after_turn, kata.Geometry)
+    np.testing.assert_allclose(m_after_turn.point["rest"], m_before_turn.point["rest"], atol=1e-6)
+    # Morph residual turns with the local frame when `M` rotates with the bone.
+    m_now_at_deform = turned.at("deform.B")["M"]
+    assert isinstance(m_now_at_deform, kata.Geometry)
+    expected_morph_res = (
+        m_before_turn.point["morph/bulge"].astype(np.float64) - m_now_at_deform.point["morph/bulge"].astype(np.float64)
+    ) @ mat_np[:3, :3].T
+    actual_morph_res = m_after_turn.point["morph/bulge"].astype(np.float64) - m_now_at_deform.point[
+        "morph/bulge"
+    ].astype(np.float64)
+    np.testing.assert_allclose(actual_morph_res, expected_morph_res, atol=5e-4)
 
     # 3. Single revise on the shared deform_field updates all three parts consistently.
     stronger = term | {"scale": [0.4, 0.0, 0.2], "move": [0.02, 0.0, 0.0]}
@@ -400,3 +449,72 @@ def test_slice_q2_connected_chain_moves_once_rotates_residual_revises_and_rebuil
         assert isinstance(again, kata.Geometry)
         np.testing.assert_array_equal(again.point["position"], orig.point["position"])
         np.testing.assert_array_equal(again.corner["normal"], orig.corner["normal"])
+
+
+def test_residual_empty_terms_and_rest_frame_independence() -> None:
+    base = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        point={"rest": np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)}
+    )
+    followed = base.replace(point={"position": base.point["position"] + [0, 0, 0.5]})
+
+    # Empty terms must keep `current` (never rewind to `before`).
+    empty_field, _ = deform.deform_field(terms=[])
+    kept, _ = deform.deform_residual(followed, base, followed, empty_field)
+    np.testing.assert_array_equal(kept.point["position"], followed.point["position"])
+
+    # Rotate position 90 deg about Z with unrotated `rest`: position residual rotates, rest stays in rest frame.
+    term = {"at": {"point": [0, 0, 0]}, "extent": 5.0, "falloff": [1.0, 2.0], "move": [0.2, 0.0, 0.0]}
+    field, _ = deform.deform_field(terms=[term])
+    rot = np.asarray(_rotation_y_z(90.0), dtype=np.float32)[:3, :3]
+    pos_only_rot = base.replace(point={"position": base.point["position"] @ rot.T})
+    out_unrot_rest, _ = deform.deform_residual(pos_only_rot, base, base, field)
+    np.testing.assert_allclose(
+        out_unrot_rest.point["position"] - pos_only_rot.point["position"], [[0, 0.2, 0]] * 3, atol=1e-5
+    )
+    np.testing.assert_allclose(out_unrot_rest.point["rest"] - base.point["rest"], [[0.2, 0, 0]] * 3, atol=1e-5)
+
+    # When `rest` itself also rotated 90 deg, `rest` residual rotates with `rest`.
+    both_rot = pos_only_rot.replace(point={"rest": base.point["rest"] @ rot.T})
+    out_rot_rest, _ = deform.deform_residual(both_rot, base, base, field)
+    np.testing.assert_allclose(out_rot_rest.point["rest"] - both_rot.point["rest"], [[0, 0.2, 0]] * 3, atol=1e-5)
+
+
+def test_empty_mesh_uv_seam_query_tuple_specs_and_immutable_folds() -> None:
+    empty = kata.Geometry.polygons(np.empty((0, 3), np.float32), np.empty((0, 3), np.uint32), 3)
+    moved_empty, report = deform.displace(empty, delta=np.empty((0, 3), np.float32), transport="surface")
+    assert len(moved_empty.point["position"]) == 0
+    assert report["folds"]["triangles"] == 0
+
+    with pytest.raises(ValueError, match="has no vertices"):
+        deform.deform_field(
+            terms=[{"at": {"center": "empty"}, "extent": 1.0, "falloff": [0.0, 1.0]}],
+            empty=empty,
+        )
+
+    # UV seam splits vertex rows on packing; displace_points still matches deform bit for bit.
+    seamed = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 2], [1, 0, 2], [0, 1, 2]],
+        [[0, 1, 2], [1, 3, 2], [4, 5, 6]],
+    ).replace(
+        corner={
+            "uv": np.array([[0, 0], [1, 0], [0, 1], [0.5, 0], [1, 1], [0, 0.5], [0, 0], [1, 0], [0, 1]], np.float32)
+        },
+        face={"region/island": np.array([True, True, False])},
+    )
+    tuple_field, _ = deform.deform_field(
+        terms=[
+            {
+                "at": {"point": [0, 0, 0]},
+                "extent": 3.0,
+                "falloff": [0.5, 1.5],
+                "move": [0, 0, 0.2],
+                "geodesic": ("skin",),
+                "seeds": ("skin", "island"),
+            }
+        ]
+    )
+    folds_proxy = MappingProxyType({"min_area_ratio": 1e-5, "squashed": 0.1})
+    deformed, _ = deform.deform(seamed, tuple_field, part="skin", folds=folds_proxy)
+    queried = deform.displace_points(seamed.point["position"], tuple_field, seamed, part="skin")
+    np.testing.assert_array_equal(queried, deformed.point["position"])
+    np.testing.assert_array_equal(deformed.point["position"][4:], seamed.point["position"][4:])

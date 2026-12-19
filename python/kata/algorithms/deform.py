@@ -12,7 +12,6 @@ from kata.algorithm import register
 from kata.kernels import native
 from kata.value import Data, Geometry, Skeleton
 
-WORLD_AXES = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 IDENTITY_MAT = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 MIX_SUM_TOL = 1e-4
 UNIT_EPS = 1e-12
@@ -167,6 +166,9 @@ def _locate(
     if "center" in spec:
         geom = _geometry_ref(refs, spec["center"])
         used = np.unique(packing.triangles(geom).ravel())
+        if len(used) == 0:
+            message = f"geometry {spec['center']!r} has no vertices"
+            raise ValueError(message)
         return np.asarray(geom.point["position"][used].astype(np.float64).mean(axis=0))
     if "region" in spec:
         ref_name, region = spec["region"]
@@ -313,7 +315,7 @@ def _resolve_term(
     if spec.get("parts") is not None:
         resolved["parts"] = list(spec["parts"])
     if spec.get("geodesic"):
-        resolved["geodesic"] = list(spec["geodesic"]) if isinstance(spec["geodesic"], list) else True
+        resolved["geodesic"] = list(spec["geodesic"]) if isinstance(spec["geodesic"], (list, tuple)) else True
     if seeds is not None:
         resolved["seeds"] = list(seeds) if isinstance(seeds, (list, tuple)) else str(seeds)
     return resolved
@@ -394,12 +396,13 @@ def _term_for_mesh(
         return None
     raw_geo = term.get("geodesic", False)
     use_geo = geodesic or (
-        raw_geo is True or (part is not None and isinstance(raw_geo, list) and any(_within(part, p) for p in raw_geo))
+        raw_geo is True
+        or (part is not None and isinstance(raw_geo, (list, tuple)) and any(_within(part, p) for p in raw_geo))
     )
     seed_region = seeds
     if seed_region is None and "seeds" in term:
         raw_seed = term["seeds"]
-        if isinstance(raw_seed, list) and len(raw_seed) == 2:  # noqa: PLR2004
+        if isinstance(raw_seed, (list, tuple)) and len(raw_seed) == 2:  # noqa: PLR2004
             if part is None or raw_seed[0] == part:
                 seed_region = str(raw_seed[1])
         elif isinstance(raw_seed, str):
@@ -455,6 +458,11 @@ def _rigid_faces(geometry: Geometry, *, rigid: bool, rigid_region: str | None) -
     return None
 
 
+def _folds_dict(folds: Mapping[str, float] | None, field: Data | None = None) -> dict[str, float] | None:
+    chosen = folds if folds is not None else (None if field is None else field.value.get("folds"))
+    return None if chosen is None else dict(chosen)
+
+
 @register(id="deform")
 def deform(  # noqa: PLR0913
     geometry: Geometry,
@@ -485,7 +493,7 @@ def deform(  # noqa: PLR0913
         packing.from_geometry(geometry),
         terms,
         rigid_faces=faces,
-        folds=folds if folds is not None else field.value.get("folds"),
+        folds=_folds_dict(folds, field),
         gap=gap if gap is not None else field.value.get("gap"),
     )
     return packing.to_geometry(moved, geometry.whole), report
@@ -530,7 +538,7 @@ def deform_residual(  # noqa: PLR0913
         packing.from_geometry(now),
         terms,
         rigid_faces=faces,
-        folds=folds if folds is not None else field.value.get("folds"),
+        folds=_folds_dict(folds, field),
         gap=gap if gap is not None else field.value.get("gap"),
     )
     return packing.to_geometry(moved, geometry.whole), report
@@ -564,7 +572,7 @@ def displace(
     point_ids = geometry.point["id"]
     order = np.argsort(point_ids)
     rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
-    moved, report = native.deform_displace(mesh, shifts[rows], transport=transport, folds=folds, gap=gap)
+    moved, report = native.deform_displace(mesh, shifts[rows], transport=transport, folds=_folds_dict(folds), gap=gap)
     return packing.to_geometry(moved, geometry.whole), report
 
 
@@ -573,12 +581,13 @@ def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton) -> dict[str, Any]
     if "joints" not in mesh or "joints" not in geometry.whole:
         return mesh
     local_names = list(geometry.whole["joints"])
-    if local_names == list(skeleton.names):
-        return mesh
-    index = {name: i for i, name in enumerate(skeleton.names)}
     old_joints = np.asarray(mesh["joints"], dtype=np.uint16)
-    joints = old_joints.copy()
     weights = np.asarray(mesh["weights"], dtype=np.float32)
+    if ((old_joints >= len(local_names)) & (weights > 0.0)).any():
+        message = f"skin_joint index out of range for geometry joints ({len(local_names)})"
+        raise ValueError(message)
+    index = {name: i for i, name in enumerate(skeleton.names)}
+    joints = np.zeros_like(old_joints)
     for local_i, name in enumerate(local_names):
         mask = old_joints == local_i
         if not mask.any():
@@ -626,7 +635,7 @@ def deform_skeleton(
     """
     rig, report = native.deform_skeleton(
         packing.from_skeleton(skeleton),
-        [(_remap_skin_joints(before, skeleton), _remap_skin_joints(after, skeleton))],
+        [(_remap_skin_joints(before, skeleton), packing.from_geometry(after))],
         joints=joints,
         tolerance=tolerance,
     )
@@ -653,5 +662,13 @@ def displace_points(  # noqa: PLR0913
     terms = _mesh_terms(geometry, field, geodesic=geodesic, seeds=seeds, part=part)
     if geometry is None:
         return native.deform_points(points, terms)
+    mesh = packing.from_geometry(geometry)
     faces = _rigid_faces(geometry, rigid=rigid, rigid_region=rigid_region)
-    return native.deform_points(points, terms, mesh=packing.from_geometry(geometry), rigid_faces=faces)
+    pts = np.asarray(points, dtype=np.float32)
+    if pts.shape == geometry.point["position"].shape and np.array_equal(pts, geometry.point["position"]):
+        moved_rows = native.deform_points(mesh["positions"], terms, mesh=mesh, rigid_faces=faces)
+        mesh_ids = mesh["point_ids"]
+        order = np.argsort(mesh_ids, kind="stable")
+        first_rows = order[np.searchsorted(mesh_ids, geometry.point["id"], sorter=order)]
+        return np.asarray(moved_rows[first_rows], dtype=np.float32)
+    return native.deform_points(pts, terms, mesh=mesh, rigid_faces=faces)

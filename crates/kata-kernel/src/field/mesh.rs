@@ -1,4 +1,5 @@
 //! Pure single-mesh deformation kernels without `PartTree` or recipe state.
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3, Mat3, Vec3};
@@ -7,9 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::carry::{displace_mesh, referenced, transport};
 use super::similarity::{Similarity, polar_rotation};
-use super::{Axes, FieldError, Local, Term, Tools, geodesic};
+use super::{Axes, FieldError, Local, Project, Term, Tools, geodesic};
 use crate::fold::{MeshFolds, Policy};
 use crate::surface::{self, shifted};
+
+pub const DEFAULT_GAP: f32 = 0.0005;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -265,6 +268,18 @@ fn build_report(
     })
 }
 
+fn apply_shift(mesh: &Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) -> Mesh {
+    let mut out = displace_mesh(mesh, shift).unwrap_or_else(|| mesh.clone());
+    carry_rest_with(&mut out, used, shift);
+    if out.positions == mesh.positions
+        && out.morphs == mesh.morphs
+        && out.attributes.get("rest") == mesh.attributes.get("rest")
+    {
+        return mesh.clone();
+    }
+    out
+}
+
 /// Apply resolved field terms to a single mesh, updating normals, morphs and any `rest` attribute.
 ///
 /// `rigid_faces`: `None` for non-rigid; `Some(&[])` for a whole-mesh rigid similarity fit;
@@ -284,23 +299,16 @@ pub fn apply_mesh(
     }
     let (local, unreachable) = build_local(mesh, &expanded, tools)?;
     let used = referenced(mesh);
-    let (mut edited, rigid_matrix) = match rigid_faces {
-        None => {
-            let shift = |v: usize, p: Vec3| local.displace(Some(v), p);
-            let mut out = displace_mesh(mesh, &shift).unwrap_or_else(|| mesh.clone());
-            carry_rest_with(&mut out, &used, &shift);
-            (out, DMat3::IDENTITY)
-        }
+    let (edited, rigid_matrix) = match rigid_faces {
+        None => (
+            apply_shift(mesh, &used, &|v, p| local.displace(Some(v), p)),
+            DMat3::IDENTITY,
+        ),
         Some(faces) => {
             let subset = rigid_vertices(mesh, faces)?;
             let motion = fit_rigid(mesh, &local, subset.as_ref())?;
             subset.map_or_else(
-                || {
-                    let shift = |_: usize, p: Vec3| motion.shift(p);
-                    let mut out = displace_mesh(mesh, &shift).unwrap_or_else(|| mesh.clone());
-                    carry_rest_with(&mut out, &used, &shift);
-                    (out, motion.matrix())
-                },
+                || (apply_shift(mesh, &used, &|_, p| motion.shift(p)), motion.matrix()),
                 |verts| {
                     let shift = |v: usize, p: Vec3| {
                         let row = u32::try_from(v).expect("vertex index");
@@ -310,20 +318,11 @@ pub fn apply_mesh(
                             local.displace(Some(v), p)
                         }
                     };
-                    let mut out = displace_mesh(mesh, &shift).unwrap_or_else(|| mesh.clone());
-                    carry_rest_with(&mut out, &used, &shift);
-                    (out, DMat3::IDENTITY)
+                    (apply_shift(mesh, &used, &shift), DMat3::IDENTITY)
                 },
             )
         }
     };
-    // Preserve exact original mesh when nothing moved.
-    if edited.positions == mesh.positions
-        && edited.morphs == mesh.morphs
-        && edited.attributes.get("rest") == mesh.attributes.get("rest")
-    {
-        edited = mesh.clone();
-    }
     let report = build_report(mesh, &edited, rigid_matrix, folds_policy, gap, unreachable, tools.remap)?;
     Ok((edited, report))
 }
@@ -349,37 +348,31 @@ pub fn displace_mesh_arrays(
         return Err(FieldError("non-finite displacement".into()));
     }
     let used = referenced(mesh);
-    let mut edited = match transport_policy {
-        Transport::Vertex => {
-            let shift = |v: usize, _: Vec3| shifts[v];
-            let mut out = displace_mesh(mesh, &shift).unwrap_or_else(|| mesh.clone());
-            carry_rest_with(&mut out, &used, &shift);
-            out
-        }
+    let edited = match transport_policy {
+        Transport::Vertex => apply_shift(mesh, &used, &|v, _| shifts[v]),
         Transport::Surface => {
-            let projector = (tools.project)(mesh).map_err(FieldError)?;
+            let projector: OnceCell<Result<Project, String>> = OnceCell::new();
             let shift = |vertex: usize, p: Vec3| {
-                if p == Vec3::from(mesh.positions[vertex]) {
+                if p == Vec3::from(mesh.positions[vertex]) || mesh.indices.is_empty() {
                     return shifts[vertex];
                 }
-                let anchor = projector(p);
+                let Ok(project) = projector.get_or_init(|| (tools.project)(mesh)) else {
+                    return shifts[vertex];
+                };
+                let anchor = project(p);
                 mesh.indices[anchor.face as usize]
                     .iter()
                     .zip(anchor.barycentric)
                     .map(|(&corner, weight)| shifts[corner as usize] * weight)
                     .sum()
             };
-            let mut out = displace_mesh(mesh, &shift).unwrap_or_else(|| mesh.clone());
-            carry_rest_with(&mut out, &used, &shift);
+            let out = apply_shift(mesh, &used, &shift);
+            if let Some(Err(error)) = projector.into_inner() {
+                return Err(FieldError(error));
+            }
             out
         }
     };
-    if edited.positions == mesh.positions
-        && edited.morphs == mesh.morphs
-        && edited.attributes.get("rest") == mesh.attributes.get("rest")
-    {
-        edited = mesh.clone();
-    }
     let report = build_report(
         mesh,
         &edited,
@@ -392,50 +385,59 @@ pub fn displace_mesh_arrays(
     Ok((edited, report))
 }
 
-fn rest_by_id(mesh: &Mesh) -> Option<BTreeMap<u64, Vec3>> {
+fn rest_slice(mesh: &Mesh) -> Option<&[[f32; 3]]> {
     let attr = mesh.attributes.get("rest")?;
     if attr.level != Level::Point || attr.width != 3 {
         return None;
     }
-    let values = attr.as_floats()?;
+    Some(attr.as_floats()?.as_chunks::<3>().0)
+}
+
+fn rest_by_id(mesh: &Mesh) -> Option<BTreeMap<u64, Vec3>> {
+    let slice = rest_slice(mesh)?;
     let ids = mesh.point_keys();
     Some(
         ids.iter()
             .copied()
-            .zip(values.as_chunks::<3>().0)
+            .zip(slice)
             .map(|(id, &c)| (id, Vec3::from(c)))
             .collect(),
     )
 }
 
-fn local_rotations(now: &Mesh, current: &Mesh) -> BTreeMap<u64, DMat3> {
-    let now_ids = now.point_keys();
-    let cur_ids = current.point_keys();
+fn local_rotations_for(
+    now_ids: &[u64],
+    now_positions: &[[f32; 3]],
+    now_indices: &[[u32; 3]],
+    cur_ids: &[u64],
+    cur_positions: &[[f32; 3]],
+    cur_indices: &[[u32; 3]],
+) -> BTreeMap<u64, DMat3> {
     let now_pos: BTreeMap<u64, DVec3> = now_ids
         .iter()
         .copied()
-        .zip(now.positions.iter())
+        .zip(now_positions.iter())
         .map(|(id, &p)| (id, Vec3::from(p).as_dvec3()))
         .collect();
     let cur_pos: BTreeMap<u64, DVec3> = cur_ids
         .iter()
         .copied()
-        .zip(current.positions.iter())
+        .zip(cur_positions.iter())
         .map(|(id, &p)| (id, Vec3::from(p).as_dvec3()))
         .collect();
 
     let mut now_normals: BTreeMap<u64, DVec3> = BTreeMap::new();
-    for (&id, sum) in now_ids.iter().zip(area_sums_f64(&now.indices, &now.positions)) {
+    for (&id, sum) in now_ids.iter().zip(area_sums_f64(now_indices, now_positions)) {
         *now_normals.entry(id).or_insert(DVec3::ZERO) += sum;
     }
     let mut cur_normals: BTreeMap<u64, DVec3> = BTreeMap::new();
-    for (&id, sum) in cur_ids.iter().zip(area_sums_f64(&current.indices, &current.positions)) {
+    for (&id, sum) in cur_ids.iter().zip(area_sums_f64(cur_indices, cur_positions)) {
         *cur_normals.entry(id).or_insert(DVec3::ZERO) += sum;
     }
 
     let mut cov: BTreeMap<u64, DMat3> = BTreeMap::new();
     let mut edge_scale: BTreeMap<u64, f64> = BTreeMap::new();
-    for &face in now.indices.iter() {
+    for &face in now_indices {
         let corners = face.map(|v| now_ids[v as usize]);
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             let (u, v) = (corners[a], corners[b]);
@@ -447,11 +449,11 @@ fn local_rotations(now: &Mesh, current: &Mesh) -> BTreeMap<u64, DMat3> {
             let e_now = nb - na;
             let e_cur = cb - ca;
             let outer = DMat3::from_cols(e_cur * e_now.x, e_cur * e_now.y, e_cur * e_now.z);
-            let len2 = e_now.length_squared();
+            let scale = e_now.length() * e_cur.length();
             *cov.entry(u).or_insert(DMat3::ZERO) += outer;
             *cov.entry(v).or_insert(DMat3::ZERO) += outer;
-            *edge_scale.entry(u).or_insert(0.0) += len2;
-            *edge_scale.entry(v).or_insert(0.0) += len2;
+            *edge_scale.entry(u).or_insert(0.0) += scale;
+            *edge_scale.entry(v).or_insert(0.0) += scale;
         }
     }
 
@@ -557,16 +559,16 @@ fn residual_morphs(
         .collect()
 }
 
-fn residual_rest(
-    out: &mut Mesh,
-    cur_ids: &[u64],
-    now: &Mesh,
-    wanted: &Mesh,
-    rotations: &BTreeMap<u64, DMat3>,
-    used: &[bool],
-) {
+fn residual_rest(out: &mut Mesh, cur_ids: &[u64], now: &Mesh, wanted: &Mesh, used: &[bool]) {
     let (Some(now_rest), Some(wanted_rest)) = (rest_by_id(now), rest_by_id(wanted)) else {
         return;
+    };
+    let rest_rotations = match (rest_slice(now), rest_slice(out)) {
+        (Some(now_slice), Some(cur_slice)) if now_slice != cur_slice => {
+            let now_ids = now.point_keys();
+            local_rotations_for(&now_ids, now_slice, &now.indices, cur_ids, cur_slice, &out.indices)
+        }
+        _ => BTreeMap::new(),
     };
     let Some(attr) = out.attributes.get_mut("rest") else {
         return;
@@ -584,7 +586,7 @@ fn residual_rest(
             if let (Some(&nr), Some(&wr)) = (now_rest.get(&id), wanted_rest.get(&id)) {
                 let residual = wr - nr;
                 if residual != Vec3::ZERO {
-                    let rot = rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
+                    let rot = rest_rotations.get(&id).copied().unwrap_or(DMat3::IDENTITY);
                     *chunk = (Vec3::from(*chunk) + (rot * residual.as_dvec3()).as_vec3()).to_array();
                 }
             }
@@ -608,17 +610,22 @@ pub fn carry_residual(
     gap: f32,
     tools: Tools,
 ) -> Result<(Mesh, MeshReport), FieldError> {
-    let (wanted, wanted_report) = apply_mesh(before, terms, rigid_faces, folds_policy, gap, tools)?;
-    if current.positions == now.positions
-        && current.indices == now.indices
-        && current.morphs == now.morphs
-        && current.attributes.get("rest") == now.attributes.get("rest")
-    {
-        return Ok((wanted, wanted_report));
+    if terms.is_empty() {
+        let report = build_report(
+            current,
+            current,
+            DMat3::IDENTITY,
+            folds_policy,
+            gap,
+            Vec::new(),
+            tools.remap,
+        )?;
+        return Ok((current.clone(), report));
     }
+    let (wanted, wanted_report) = apply_mesh(before, terms, rigid_faces, folds_policy, gap, tools)?;
     let cur_ids = current.point_keys();
-    let now_pos: BTreeMap<u64, Vec3> = now
-        .point_keys()
+    let now_ids = now.point_keys();
+    let now_pos: BTreeMap<u64, Vec3> = now_ids
         .iter()
         .copied()
         .zip(now.positions.iter())
@@ -631,7 +638,18 @@ pub fn carry_residual(
         .zip(wanted.positions.iter())
         .map(|(id, &p)| (id, Vec3::from(p)))
         .collect();
-    let rotations = local_rotations(now, current);
+    let rotations = if current.positions == now.positions && current.indices == now.indices {
+        BTreeMap::new()
+    } else {
+        local_rotations_for(
+            &now_ids,
+            &now.positions,
+            &now.indices,
+            &cur_ids,
+            &current.positions,
+            &current.indices,
+        )
+    };
     let used = referenced(current);
 
     let positions: Column<[f32; 3]> = current
@@ -678,7 +696,7 @@ pub fn carry_residual(
         morphs,
         ..current.clone()
     };
-    residual_rest(&mut out, &cur_ids, now, &wanted, &rotations, &used);
+    residual_rest(&mut out, &cur_ids, now, &wanted, &used);
 
     let report = build_report(
         current,

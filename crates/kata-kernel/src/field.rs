@@ -11,7 +11,8 @@ use glam::{DMat3, Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
 pub use mesh::{
-    MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
+    DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, displace_mesh_arrays,
+    displace_points_mesh,
 };
 use serde::{Deserialize, Serialize};
 pub use similarity::{Similarity, polar_rotation};

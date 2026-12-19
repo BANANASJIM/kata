@@ -1,5 +1,6 @@
 use kata_kernel::field::{
-    MeshTerm, Tools, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh, follow_skeleton,
+    DEFAULT_GAP, MeshTerm, Tools, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
+    follow_skeleton,
 };
 use kata_kernel::fold::Policy;
 use kata_lib::mesh::position_remap;
@@ -8,8 +9,6 @@ use pyo3::prelude::*;
 
 use super::super::{Part, Skeleton, array, column, to_python};
 use super::{Geometry, from_python, from_python_opt, input, vectors};
-
-const DEFAULT_GAP: f32 = 0.0005;
 
 const TOOLS: Tools = Tools {
     project: |mesh| {
