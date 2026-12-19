@@ -1,0 +1,208 @@
+"""Pattern geometry, membrane preparation and garment inspection."""
+
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from kata import packing
+from kata.algorithm import query, register
+from kata.kernels import native
+from kata.value import Data, Geometry
+
+
+@register(id="garment_assemble")
+def garment_assemble(
+    *, pattern: Mapping[str, Any], weld_seams: bool = True, deliver: bool = True
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces.
+
+    Welding shares point IDs across panel boundaries. A welded multi-panel sheet uses its assembled
+    shape for the 3D rest field. Pattern measurements still use each panel's flat cut.
+
+    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
+    >>> g, report = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
+    >>> len(report["panel_point_ids"]["front"])
+    4
+    """
+    mesh, report = native.garment_assemble(pattern, weld_seams=weld_seams)
+    rest = np.asarray(report.pop("rest"), dtype=np.float32)
+    if weld_seams and report["seams"]:
+        rest = mesh["positions"]
+    mesh["attributes"]["rest"] = {"level": "point", "values": rest}
+    edges = np.asarray(report.pop("edges"), dtype=np.uint64).reshape(-1, 2)
+    mesh["attributes"]["seam"] = {"level": "edge", "edges": edges, "values": np.ones(len(edges), bool)}
+    return packing.to_geometry(mesh, {"deliver": deliver}), report
+
+
+@register(id="garment_prepare_soft")
+def garment_prepare_soft(  # noqa: PLR0913
+    geometry: Geometry,
+    fabric: Data,
+    *,
+    calibration: Mapping[str, float] | None = None,
+    gravity: Sequence[float] = (0.0, -9.81, 0.0),
+    fixed: Sequence[int] = (),
+    guide_n_m: float = 0.0,
+    thickness_m: float | None = None,
+) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
+    """Prepare an isotropic membrane and a solve body. Pass body.value to soft_solve under the part name.
+
+    Use shear for tension and mean stretch for area. Average directional bend values.
+    Calibration entries tension_n_m, area_n_m and bending_nm multiply the respective moduli.
+    Loads in newtons use each point's share of the rest area.
+
+    >>> from kata import Geometry, Data
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
+    >>> fabric = Data(dict(stretch_n_m=[100,120],shear_n_m=40,bend_nm=0.001,density_kg_m2=0.2,thickness_m=0.001))
+    >>> parts, report = garment_prepare_soft(g,fabric)
+    >>> round(report["mass_kg"],3)
+    0.1
+    """
+    props = fabric.value
+    density = props["density_kg_m2"]
+    if density <= 0:
+        message = "density_kg_m2 must be positive"
+        raise ValueError(message)
+    factors = calibration or {}
+    unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
+    if unknown:
+        message = f"unknown calibration keys {sorted(unknown)}"
+        raise ValueError(message)
+    material = {
+        "kind": "membrane",
+        "tension_n_m": props["shear_n_m"] * factors.get("tension_n_m", 1.0),
+        "area_n_m": float(np.mean(props["stretch_n_m"])) * factors.get("area_n_m", 1.0),
+    }
+    native.soft_material(material)
+    rest = geometry.point.get("rest", geometry.point["position"])
+    triangles = packing.triangles(geometry)
+    a, b, c = np.asarray(rest, dtype=float)[triangles].transpose(1, 0, 2)
+    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+    masses = np.zeros(len(rest))
+    np.add.at(masses, triangles, (areas * density / 3)[:, None])
+    loads = masses[:, None] * np.asarray(gravity)
+    body = Data(
+        {
+            "fixed": list(map(int, fixed)),
+            "thickness_m": props["thickness_m"] if thickness_m is None else thickness_m,
+            "guide_n_m": guide_n_m,
+            "bending_nm": float(np.mean(props["bend_nm"])) * factors.get("bending_nm", 1.0),
+            "loads_n": {str(int(pid)): load.tolist() for pid, load in zip(geometry.point["id"], loads, strict=True)},
+        }
+    )
+    soft = geometry.replace(point={"rest": rest}, whole={"soft": material})
+    return {"geometry": soft, "body": body}, {"mass_kg": float(masses.sum()), "area_m2": float(areas.sum())}
+
+
+def _location(geometry: Geometry, point: Any) -> Any:
+    positions = geometry.point["position"]
+    if isinstance(point, str):
+        (anchor,) = packing.anchor_rows(geometry, [geometry.whole["landmarks"][point]])
+        triangle = packing.triangles(geometry)[anchor["face"]]
+        return (np.asarray(anchor["barycentric"]) @ positions[triangle]).tolist()
+    if isinstance(point, Mapping):
+        point = point["point_id"]
+    if isinstance(point, (int, np.integer)):
+        rows = np.flatnonzero(geometry.point["id"] == point)
+        if not rows.size:
+            message = f"unknown point_id {point}"
+            raise ValueError(message)
+        return positions[rows[0]].tolist()
+    return point
+
+
+@register(id="garment_align")
+def garment_align(
+    geometry: Geometry, target: Geometry | None = None, *, pairs: Sequence[tuple[Any, Any]]
+) -> tuple[Geometry, dict[str, Any]]:
+    """Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
+    >>> _, report = garment_align(g,pairs=[(0,[0,0,1])])
+    >>> report["translation"]
+    [0.0, 0.0, 1.0]
+    """
+    samples = [(_location(geometry, p), _location(target or geometry, q)) for p, q in pairs]
+    mesh, report = native.garment_align(packing.from_geometry(geometry), samples)
+    return packing.to_geometry(mesh, geometry.whole), report
+
+
+def _panels(geometry: Geometry) -> dict[str, Any]:
+    return packing.from_geometry(geometry) | {"regions": packing.surface(geometry)["regions"]}
+
+
+@register(id="garment_fold")
+def garment_fold(geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], pinned: Sequence[int] = ()) -> Geometry:
+    """Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs.
+
+    >>> from kata.algorithms.garment import garment_assemble
+    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
+    >>> g, _ = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
+    >>> fold = dict(panel="front",line=[[0,0],[0,1]],width=.2,depth=.01)
+    >>> len(garment_fold(g,folds={"crease":fold}).point["id"])
+    4
+    """
+    return packing.to_geometry(native.garment_fold(_panels(geometry), folds, pinned), geometry.whole)
+
+
+@register(id="garment_shell")
+def garment_shell(geometry: Geometry, *, thickness_m: float) -> Geometry:
+    """Add a lining and rim. The outer sheet keeps its point and face IDs.
+
+    >>> from kata.algorithms.garment import garment_assemble
+    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
+    >>> g, _ = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
+    >>> len(garment_shell(g,thickness_m=.002).point["id"])
+    8
+    """
+    return packing.to_geometry(native.garment_shell(_panels(geometry), thickness_m), geometry.whole)
+
+
+@query(id="garment_measure")
+def garment_measure(
+    geometry: Geometry,
+    rest: Geometry | None = None,
+    *,
+    pattern: Mapping[str, Any] | None = None,
+    contacts: Sequence[Mapping[str, Any]] = (),
+    **colliders: Geometry,
+) -> dict[str, Any]:
+    """Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
+    Supply contacts by part name for clearance.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
+    >>> garment_measure(g)["self_crossings"]
+    0
+    """
+    mesh = packing.surface(geometry) | {"point_ids": geometry.point["id"]}
+    reference = (
+        packing.surface(rest)
+        if rest is not None
+        else mesh | {"positions": geometry.point.get("rest", mesh["positions"])}
+    )
+    return native.garment_measure(
+        mesh, reference, pattern, contacts, {k: packing.surface(v) for k, v in colliders.items()}
+    )
+
+
+@query(id="garment_seam_anchors")
+def garment_seam_anchors(
+    geometry: Geometry, *, pattern: Mapping[str, Any], seam: str, at: Sequence[float]
+) -> list[dict[str, Any]]:
+    """Sample a seam or interface by fractional material arc length as stable face anchors.
+
+    >>> from kata.algorithms.garment import garment_assemble
+    >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
+    >>> hem = dict(edges=[dict(panel="front",edge="bottom")])
+    >>> pattern = dict(panels={"front":dict(rows=rows,rest=[1,1])},interfaces={"hem":hem})
+    >>> g, _ = garment_assemble(pattern=pattern)
+    >>> garment_seam_anchors(g,pattern=pattern,seam="hem",at=[.5])[0]["triangle"]
+    0
+    """
+    anchors = native.garment_seam_anchors(packing.from_geometry(geometry), pattern, seam, at)
+    return [
+        {"face": int(geometry.face["id"][a["face"]]), "triangle": 0, "barycentric": a["barycentric"]} for a in anchors
+    ]
