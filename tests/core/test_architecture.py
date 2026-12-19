@@ -20,7 +20,7 @@ ALLOWED = {
     "evaluate": {"recipe", "algorithm", "asset", "store", "value", "error"},
     "receipt": {"value"},
     "character": {"standard", "value", "store", "asset", "algorithm", "recipe", "evaluate", "receipt", "error"},
-    "io": {"value", "recipe", "store", "kernels"},
+    "io": {"value", "packing", "recipe", "store", "kernels"},
     "view": {"value", "packing", "kernels"},
     "algorithms": {"algorithm", "value", "packing", "kernels"},
     "kernels": {"_kata"},
@@ -101,3 +101,18 @@ def test_rust_kernels_do_not_depend_on_kata_ops() -> None:
     assert files
     for file in files:
         assert "kata_ops" not in file.read_text(), file.name
+
+
+def test_only_materialx_kernel_imports_materialx() -> None:
+    adapter = ROOT / "kernels" / "materialx.py"
+    assert adapter.exists()
+    for file in sorted(ROOT.rglob("*.py")):
+        modules: set[str] = set()
+        for node in ast.walk(ast.parse(file.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Import):
+                modules |= {alias.name.split(".")[0] for alias in node.names}
+        assert "materialxgltf" not in modules, file
+        if file != adapter:
+            assert "MaterialX" not in modules, file
