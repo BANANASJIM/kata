@@ -22,15 +22,18 @@ import kata
 from kata.algorithms import connect, shape, source
 
 lib = kata.Library("library")  # assets by id and version
-bone = lib.add(
-    "bone", kata.Geometry.polygons(points, triangles), kind="geometry", source="...", author="...", license="..."
-)
+quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], [[0, 1, 2], [2, 1, 3]])
+bone = lib.add("bone", quad, kind="geometry", source="example", author="example", license="MIT")
+lib.add("muscle", quad, kind="geometry", source="example", author="example", license="MIT")
 c = kata.Character(lib).apply(source.load, "body/bone", value=bone)
 c = c.apply(source.load, "body/muscle", value=lib.get("muscle"))
 c = c.apply(connect.bind, "bind/muscle", id="bind", driven="body/muscle", bone="body/bone")
 c = c.apply(connect.follow, "body/muscle", binding=kata.At("bind/muscle", "bind"), bone="body/bone")
-c = c.apply(shape.transform, "body/bone", id="longer", matrix=matrix)  # the muscle follows
-print(c.receipt.recomputed, c.plan(c.recipe.revise("longer", parameters={"matrix": other})))
+longer = [[1, 0, 0, 0], [0, 1.2, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+c = c.apply(shape.transform, "body/bone", id="longer", matrix=longer)  # the muscle follows
+print(c.receipt.recomputed)  # ('longer', 'follow')
+other = [[1, 0, 0, 0], [0, 1.4, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+print(c.plan(c.recipe.revise("longer", parameters={"matrix": other})))  # ['follow', 'longer']
 kata.render(c.values, [20, 0]).save("look.png")
 kata.save(c, "arm.kata")
 ```
