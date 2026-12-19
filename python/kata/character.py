@@ -177,6 +177,29 @@ class Character:
         )
         return self.changed(self.recipe.append(item))
 
+    def share(
+        self,
+        id: str,
+        recipe: Recipe | None = None,
+        *,
+        outer: Mapping[str, Mapping[str, Any]] | None = None,
+        parameters: Mapping[str, Mapping[str, Any]] | None = None,
+        **about: Any,
+    ) -> asset.Asset:
+        """Store a recipe, this character's unless another is given, in the Library as a shared recipe.
+
+        `outer` declares the slots it reads or writes outside itself, each {"default": path, "doc": text} with
+        both optional; `parameters` declares its parameters, each {"default": value, "targets": [[step id,
+        parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
+        each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
+        """
+        content = (self.recipe if recipe is None else recipe).to_json() | {
+            "outer": outer or {},
+            "parameters": parameters or {},
+        }
+        evaluate.inside(content, self.library)
+        return self.library.add(id, content, kind="recipe", **about)
+
     def revise(self, id: str, **parameters: Any) -> Character:
         """Change parameters of a step or a use."""
         merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}

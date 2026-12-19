@@ -37,12 +37,6 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
             message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
             raise Refused(message)
         shared = library.get(item.recipe, item.version).content
-        entries = _changed([recipe.entry(data) for data in shared["entries"]], item)
-        for name, parameter in shared.get("parameters", {}).items():
-            for target, field in parameter["targets"]:
-                index = next(i for i, inner in enumerate(entries) if inner.id == target)
-                merged = entries[index].parameters | {field: item.parameters.get(name, parameter["default"])}
-                entries[index] = replace(entries[index], parameters=merged)
         outer = shared.get("outer", {})
 
         def slot(path: str, item: recipe.Use = item, outer: Mapping[str, Any] = outer) -> str:
@@ -54,7 +48,6 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 raise Refused(message)
             return str(target)
 
-        inner = recipe.Recipe(shared["standard"], tuple(entries))
         steps += [
             replace(
                 step,
@@ -64,9 +57,37 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
                 at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
                 live={name: slot(path) for name, path in step.live.items()},
             )
-            for step in expand(inner, library, (*trail, (item.recipe, item.version)))
+            for step in inside(shared, library, item, (*trail, (item.recipe, item.version)))
         ]
     return tuple(steps)
+
+
+def inside(
+    shared: Mapping[str, Any],
+    library: Library,
+    use: recipe.Use | None = None,
+    trail: tuple[tuple[str, int], ...] = (),
+) -> tuple[recipe.Step, ...]:
+    """The steps of a shared recipe as a use changes and sets them, before their slots and ids get the use's.
+
+    Refused when a parameter names a step the shared recipe lacks, or a step reads a slot that neither an earlier
+    step inside nor a declared outer slot gives.
+    """
+    entries = [recipe.entry(data) for data in shared["entries"]]
+    entries = _changed(entries, use) if use else entries
+    ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
+    for name, parameter in shared.get("parameters", {}).items():
+        for target, field in parameter["targets"]:
+            if target not in ids:
+                message = f"parameter {name!r} sets {field!r} of step {target!r}, which the shared recipe lacks"
+                raise Refused(message)
+            index = ids.index(target)
+            given = {field: chosen.get(name, parameter["default"])}
+            entries[index] = replace(entries[index], parameters=entries[index].parameters | given)
+    steps = expand(recipe.Recipe(shared["standard"], tuple(entries)), library, trail)
+    if bad := unreadable(steps, shared.get("outer", {})):
+        raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
+    return steps
 
 
 def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
