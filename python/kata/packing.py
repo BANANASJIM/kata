@@ -1,9 +1,12 @@
 """Geometry and Skeleton as the plain arrays numeric kernels take, and back.
 
-A kernel mesh has one row per point and distinct corner values: where the corners of a point differ (a UV seam, a
-hard normal) the point becomes several rows sharing its stable ID. Columns the kernel has a field for go there;
-`morph/<name>` goes to `morphs`; every other column goes to `attributes` with its element as level and its
-transfer rule as carry. The whole stays with the caller: native regions and landmarks are not filled.
+`from_geometry()` splits points at differing corner values such as UV seams and hard normals.
+Split rows share the original stable ID. Native fields carry standard columns, `morphs` carries
+`morph/<name>`, and `attributes` carries other columns with their element level and transfer rule.
+The caller retains whole attributes.
+
+`surface()` keeps unsplit point rows and packs regions, landmarks, morphs and skin for topology
+and deformation kernels.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from kata import standard
 from kata.value import Geometry, Skeleton
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from numpy.typing import NDArray
 
@@ -182,3 +185,43 @@ def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
     count = len(rig["names"])
     joint = {name: rig[field] for name, field in JOINT_FIELDS.items()}
     return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})
+
+
+def triangle_starts(geometry: Geometry) -> NDArray[np.int64]:
+    """First fan triangle row of each polygon."""
+    counts = geometry.face["size"].astype(np.int64) - 2
+    return np.asarray(np.cumsum(counts) - counts, dtype=np.int64)
+
+
+def anchor_rows(geometry: Geometry, anchors: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Convert stable polygon anchors to native fan triangle rows."""
+    starts = triangle_starts(geometry)
+    rows = {int(face): i for i, face in enumerate(geometry.face["id"])}
+    result = []
+    for anchor in anchors:
+        face, k = anchor["face"], anchor["triangle"]
+        if face not in rows or not 0 <= k < int(geometry.face["size"][rows[face]]) - 2:
+            message = f"unknown face {face} or triangle {k}"
+            raise ValueError(message)
+        result.append({"face": int(starts[rows[face]] + k), "barycentric": anchor["barycentric"]})
+    return result
+
+
+def surface(geometry: Geometry) -> dict[str, Any]:
+    """Unsplit point rows for surface kernels with regions and landmark curves."""
+    faces = triangle_faces(geometry)
+    marks = geometry.whole.get("landmarks", {})
+    anchors = anchor_rows(geometry, marks.values()) if marks else []
+    return {
+        "positions": geometry.point["position"],
+        "indices": triangles(geometry),
+        "regions": {
+            name.removeprefix("region/"): np.flatnonzero(values[faces]).astype(np.uint32)
+            for name, values in geometry.face.items()
+            if name.startswith("region/")
+        },
+        "landmarks": {name: (a["face"], tuple(a["barycentric"])) for name, a in zip(marks, anchors, strict=True)},
+        "morphs": {name.removeprefix(MORPH): v for name, v in geometry.point.items() if name.startswith(MORPH)},
+        "joints": geometry.point.get("skin_joint"),
+        "weights": geometry.point.get("skin_weight"),
+    }

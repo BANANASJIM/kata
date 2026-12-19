@@ -1,10 +1,10 @@
 //! Translate a rigid trim from outside along one axis until its first
 //! contact. Over a projected triangle overlap the depth difference is
 //! affine, so its extrema are at a vertex or an edge crossing.
+use crate::intersect::surface;
 use glam::{Mat2, Mat3, Quat, Vec2, Vec3};
-use kata_kernel::field::mean;
-use kata_lib::intersect::surface;
 use kata_model::Mesh;
+use kata_model::mean;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;

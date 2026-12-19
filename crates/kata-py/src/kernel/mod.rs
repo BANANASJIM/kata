@@ -1,7 +1,9 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
 mod deform;
+mod expression;
 mod import;
+mod layer;
 mod mesh;
 mod render;
 mod rig;
@@ -98,82 +100,50 @@ fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes:
     to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
 }
 
+macro_rules! attach {
+    ($module:expr, $( $path:ident :: $name:ident ),+ $(,)?) => {{
+        $( $module.setattr(stringify!($name), wrap_pyfunction!($path::$name, $module)?)?; )+
+    }};
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
-    for (name, function) in [
-        (
-            "kernel_connect_bind",
-            wrap_pyfunction!(connect::kernel_connect_bind, module)?,
-        ),
-        (
-            "kernel_connect_follow",
-            wrap_pyfunction!(connect::kernel_connect_follow, module)?,
-        ),
-        ("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?),
-        ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
-        ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),
-        (
-            "kernel_vertex_normals",
-            wrap_pyfunction!(mesh::kernel_vertex_normals, module)?,
-        ),
-        (
-            "kernel_position_remap",
-            wrap_pyfunction!(mesh::kernel_position_remap, module)?,
-        ),
-        ("kernel_flip_caps", wrap_pyfunction!(mesh::kernel_flip_caps, module)?),
-        (
-            "kernel_boundary_loops",
-            wrap_pyfunction!(mesh::kernel_boundary_loops, module)?,
-        ),
-        (
-            "kernel_intersecting_faces",
-            wrap_pyfunction!(mesh::kernel_intersecting_faces, module)?,
-        ),
-        ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
-        ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
-        (
-            "kernel_soft_select",
-            wrap_pyfunction!(sculpt::kernel_soft_select, module)?,
-        ),
-        (
-            "kernel_sculpt_brush",
-            wrap_pyfunction!(sculpt::kernel_sculpt_brush, module)?,
-        ),
-        (
-            "kernel_displace_mesh",
-            wrap_pyfunction!(sculpt::kernel_displace_mesh, module)?,
-        ),
-        ("kernel_folds", wrap_pyfunction!(sculpt::kernel_folds, module)?),
-        (
-            "kernel_deform_apply",
-            wrap_pyfunction!(deform::kernel_deform_apply, module)?,
-        ),
-        (
-            "kernel_deform_residual",
-            wrap_pyfunction!(deform::kernel_deform_residual, module)?,
-        ),
-        (
-            "kernel_deform_displace",
-            wrap_pyfunction!(deform::kernel_deform_displace, module)?,
-        ),
-        (
-            "kernel_deform_points",
-            wrap_pyfunction!(deform::kernel_deform_points, module)?,
-        ),
-        (
-            "kernel_deform_skeleton",
-            wrap_pyfunction!(deform::kernel_deform_skeleton, module)?,
-        ),
-        ("kernel_world", wrap_pyfunction!(rig::kernel_world, module)?),
-        ("kernel_frames", wrap_pyfunction!(rig::kernel_frames, module)?),
-        ("kernel_coupling", wrap_pyfunction!(rig::kernel_coupling, module)?),
-        ("kernel_chains", wrap_pyfunction!(rig::kernel_chains, module)?),
-        ("kernel_prune", wrap_pyfunction!(rig::kernel_prune, module)?),
-        ("kernel_refit", wrap_pyfunction!(rig::kernel_refit, module)?),
-        ("kernel_retarget", wrap_pyfunction!(rig::kernel_retarget, module)?),
-        ("kernel_pose", wrap_pyfunction!(rig::kernel_pose, module)?),
-    ] {
-        module.setattr(name, function)?;
-    }
+    module.setattr("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?)?;
+    attach!(
+        module,
+        layer::kernel_layer_strip,
+        layer::kernel_layer_transfer,
+        layer::kernel_layer_seat,
+        expression::kernel_reversals,
+        expression::kernel_expression_bind,
+        connect::kernel_connect_bind,
+        connect::kernel_connect_follow,
+        render::kernel_render,
+        import::kernel_import,
+        mesh::kernel_vertex_normals,
+        mesh::kernel_position_remap,
+        mesh::kernel_flip_caps,
+        mesh::kernel_boundary_loops,
+        mesh::kernel_intersecting_faces,
+        mesh::kernel_ray_hits,
+        mesh::kernel_sheets,
+        sculpt::kernel_soft_select,
+        sculpt::kernel_sculpt_brush,
+        sculpt::kernel_displace_mesh,
+        sculpt::kernel_folds,
+        deform::kernel_deform_apply,
+        deform::kernel_deform_residual,
+        deform::kernel_deform_displace,
+        deform::kernel_deform_points,
+        deform::kernel_deform_skeleton,
+        rig::kernel_world,
+        rig::kernel_frames,
+        rig::kernel_coupling,
+        rig::kernel_chains,
+        rig::kernel_prune,
+        rig::kernel_refit,
+        rig::kernel_retarget,
+        rig::kernel_pose,
+    );
     Ok(())
 }

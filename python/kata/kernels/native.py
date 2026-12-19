@@ -236,7 +236,7 @@ def render(
     look: Mapping[str, Any] | None = None,
     size: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """Draw a plain scene (`meshes`, optional `materials` and `images`) straight through `kata-view`."""
+    """Draw meshes with structured materials and images keyed by full slot paths."""
     meshes = {name: dict(mesh) for name, mesh in scene["meshes"].items()}
     return _kata.kernel_render(
         meshes,
@@ -318,3 +318,31 @@ def pose_skeleton(  # noqa: PLR0913
     bake: bool,
 ) -> dict[str, Any]:
     return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake))
+
+
+def expression_bind(
+    mesh: Mesh, iterations: int, controls: Mapping[str, Any]
+) -> tuple[dict[str, NDArray[np.float32]], dict[str, float]]:
+    return _kata.kernel_expression_bind(_part(mesh), iterations, controls)
+
+
+def reversals(mesh: Mesh, positions: ArrayLike) -> list[tuple[int, float]]:
+    return _kata.kernel_reversals(_part(mesh), _part({**mesh, "positions": positions}))
+
+
+def layer_strip(driver: Mesh, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    part, anchors = _kata.kernel_layer_strip(_part(driver), rows)
+    return _mesh(part), anchors
+
+
+def layer_seat(
+    mesh: Mesh, driver: Mesh, settings: Mapping[str, Any], region: str | None
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    part, pins = _kata.kernel_layer_seat(_part(mesh), _part(driver), settings, region)
+    return part.positions, pins
+
+
+def layer_transfer(
+    mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
+) -> dict[str, Any]:
+    return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))

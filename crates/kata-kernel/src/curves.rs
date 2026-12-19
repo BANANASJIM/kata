@@ -2,10 +2,10 @@
 use std::collections::BTreeMap;
 
 use glam::{DVec3, Vec3};
-use kata_model::{Anchor, Mesh};
+use kata_model::{Anchor, Mesh, mean};
 use serde::{Deserialize, Serialize};
 
-use crate::field::{FieldError, mean};
+use crate::field::FieldError;
 use crate::spec::{landmarks, mark_points, point};
 
 #[derive(Default, Serialize, Deserialize)]

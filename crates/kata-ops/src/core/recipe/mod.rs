@@ -9,7 +9,6 @@ pub(crate) mod pending;
 pub mod picked;
 pub mod replay;
 pub(crate) mod samples;
-mod seat;
 pub(crate) mod stale;
 pub mod stations;
 
