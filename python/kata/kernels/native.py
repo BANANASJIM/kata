@@ -218,11 +218,11 @@ def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, 
 
 
 def connect_follow(
-    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any]
+    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any], cover: Mapping[str, Any] | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """`driven` where the supports now carry it, with the morphs it inherits from them."""
     part, report = _kata.kernel_connect_follow(
-        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding
+        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding, cover
     )
     return _mesh(part), report
 
@@ -410,6 +410,16 @@ def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: A
     return _kata.kernel_skin_report(_part(mesh), positions, reference, faces)
 
 
+def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
+    return _mesh(part), report
+
+
+def muscle_shape(mesh: Mesh, shape: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_muscle_shape(_part(mesh), shape)
+    return _mesh(part), report
+
+
 def validate_cage(cage: Mesh) -> None:
     _kata.kernel_validate_cage(cage)
 
@@ -463,3 +473,104 @@ def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, An
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
     part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
     return _mesh(part), report
+
+
+def _marked(part: Any) -> dict[str, Any]:
+    return _mesh(part) | {"regions": part.regions, "landmarks": part.landmarks}
+
+
+def _parts(parts: Mapping[str, Mesh]) -> dict[str, Any]:
+    return {name: _part(mesh) for name, mesh in parts.items()}
+
+
+def head_spec() -> dict[str, Any]:
+    return _kata.kernel_head_spec()
+
+
+def head_surface(design: Mapping[str, Any], *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
+    face, report = _kata.kernel_head_surface(design, derivatives)
+    return _marked(face), report
+
+
+def eye_rig(  # noqa: PLR0913, PLR0917
+    face: Mesh,
+    skeleton: Mesh | None,
+    design: Mesh,
+    keep_rims: Sequence[str],
+    joints: Mapping[str, str],
+    supports: Mapping[str, Mesh],
+) -> tuple[Mesh, Mesh, dict[str, Any]]:
+    part, rig, report = _kata.kernel_eye_rig(
+        _part(face), _optional_skeleton(skeleton), design, keep_rims, dict(joints), _parts(supports)
+    )
+    return _marked(part), _rig(rig), report
+
+
+def eye_layers(  # noqa: PLR0913, PLR0917
+    face: Mesh, skeleton: Mesh, design: Mesh, selection: Mesh, joints: Mapping[str, str], supports: Mapping[str, Mesh]
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    parts, report = _kata.kernel_eye_layers(
+        _part(face), _skeleton(skeleton), design, selection, dict(joints), _parts(supports)
+    )
+    return {role: _marked(part) for role, part in parts.items()}, report
+
+
+def face_measure(parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, options: Mesh) -> dict[str, Any]:
+    return _kata.kernel_face_measure(_parts(parts), _optional_skeleton(skeleton), mapping, options)
+
+
+def anatomy_extract(
+    parts: Mapping[str, Mesh], standard: Mesh, target: str, expressions: Mesh, hints: Mesh
+) -> dict[str, Any]:
+    return _kata.kernel_anatomy_extract(_parts(parts), standard, target, expressions, hints)
+
+
+def annotate(
+    parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, source: str | None, *, rest: bool
+) -> dict[str, Any]:
+    out = _kata.kernel_annotate(_parts(parts), _optional_skeleton(skeleton), mapping, source, rest)
+    out["parts"] = {path: _marked(part) for path, part in out["parts"].items()}
+    if out["skeleton"] is not None:
+        out["skeleton"] = _rig(out["skeleton"])
+    return out
+
+
+def _hair_mesh(part: _kata.Part) -> dict[str, Any]:
+    mesh = _mesh(part)
+    attributes = {
+        name.removeprefix("_").lower(): {"level": "corner", "values": spec["values"]}
+        for name, spec in mesh["attributes"].items()
+    }
+    for name, faces in part.regions.items():
+        mask = np.zeros(len(mesh["indices"]), dtype=bool)
+        mask[faces] = True
+        attributes[f"region/{name}"] = {"level": "face", "values": mask}
+    mesh["attributes"] = attributes
+    return mesh
+
+
+def hair_cards(
+    group: Mapping[str, Any], rig: Mapping[str, Any] | None, chain_prefix: str
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    part, updated = _kata.kernel_hair_cards(group, _optional_skeleton(rig), chain_prefix)
+    return _hair_mesh(part), _rig(updated) if updated is not None else None
+
+
+def _style(fields: dict[str, Any]) -> dict[str, Any]:
+    for name in ("material", "layer", "head", "fan"):
+        del fields[name]
+    return fields
+
+
+def hair_style_resolve(style: Mapping[str, Any]) -> dict[str, Any]:
+    return _style(_kata.kernel_hair_style_resolve(style))
+
+
+def hair_style_edit(style: Mapping[str, Any], batch: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    updated, requested = _kata.kernel_hair_style_edit(style, batch)
+    return _style(updated), requested
+
+
+def hair_sheet_build(style: Mapping[str, Any], rig: Mapping[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_hair_sheet_build(style, _optional_skeleton(rig))
+    return _hair_mesh(part), report

@@ -1,6 +1,6 @@
 //! Rest geometry from the mesh, independent of the design that generated it.
+use crate::Rig;
 use glam::{DVec3, Mat4};
-use kata_face::Rig;
 use kata_kernel::{matrix, spec::point};
 use kata_model::{Mesh, PartTree, SemanticPath, bounds};
 use serde_json::{Value, json};
@@ -22,7 +22,7 @@ fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Result<Op
             continue;
         }
         let points = match skin {
-            Some(skin) => kata_kernel::skin_points(mesh, skin)?,
+            Some(skin) => kata_kernel::skin_points(mesh, skin).map_err(input)?,
             None => mesh.positions.clone(),
         };
         let [low, high] = region
@@ -91,19 +91,19 @@ fn measure(face: &Mesh, o: &Opening, disk: Option<&Iris>, pivot: Option<DVec3>) 
     (values, width)
 }
 
-pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: &Rig) -> Result<(), Error> {
+pub fn append(report: &mut Value, tree: &PartTree, rig: &Rig, pitch: Option<f64>) -> Result<(), Error> {
     let face = rig.part(tree).map_err(input)?;
     // A face rig can have landmark chains without open boundaries.
     let Ok(pair) = openings(face) else {
         return Ok(());
     };
-    let data = data()?;
-    let world = crate::world_matrices(tree);
+    let mut data = data()?;
+    let world = tree.skeleton.as_ref().map_or_default(kata_kernel::world_matrices);
     let mut projected = [0.; 2];
     for (o, width) in pair.iter().zip(&mut projected) {
         let name = format!("eye.{}", o.side);
         let key = rig.features.get(&name).and_then(|f| f.iris.as_ref());
-        let disk = key.map(|k| iris(tree, k, None)).transpose()?.flatten();
+        let disk = key.map(|k| iris(tree, k, None)).transpose().map_err(input)?.flatten();
         let pivot = joint(tree, &format!("{}{}", data.joints.moving, o.side))
             .ok()
             .map(|index| matrix(&world[usize::from(index)]).w_axis.truncate().as_dvec3());
@@ -111,7 +111,8 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
         report["eyes"][o.side] = values;
         *width = span;
     }
-    if face.params(super::RIG.name).is_some() {
+    if let Some(angle) = pitch {
+        data.motion.pitch = angle;
         travel(report, tree, rig, &pair, &data)?;
     }
     let [near, far] = projected;
@@ -119,7 +120,13 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
     Ok(())
 }
 
-fn travel(report: &mut Value, tree: &PartTree, rig: &Rig, pair: &[Opening], data: &super::Data) -> Result<(), Error> {
+fn travel(
+    report: &mut Value,
+    tree: &PartTree,
+    rig: &Rig,
+    pair: &[Opening],
+    data: &super::data::Data,
+) -> Result<(), Error> {
     let neutral = kata_kernel::skinning(tree);
     let mut sources = Vec::new();
     for o in pair {
@@ -145,11 +152,12 @@ fn travel(report: &mut Value, tree: &PartTree, rig: &Rig, pair: &[Opening], data
         ("down", [0., -angle]),
     ] {
         let pose = super::gaze::gaze(tree, data, turn, 0., None, DVec3::Z)?;
-        let posed = crate::pose(tree, &pose, None)?;
+        let posed = kata_kernel::pose(tree, &pose, Some(&tree.mapping)).map_err(input)?;
         let skin = kata_kernel::skinning(&posed);
         let face = (name == "down")
             .then(|| kata_kernel::skin_points(&posed.parts[&rig.part], &skin))
-            .transpose()?;
+            .transpose()
+            .map_err(input)?;
         for &(o, key, center) in &sources {
             let Some(disk) = iris(&posed, key, Some(&skin))? else {
                 continue;

@@ -143,7 +143,7 @@ fn morph(delta: Vec<DVec3>) -> Morph {
     }
 }
 
-pub(super) fn fit(
+pub fn fit(
     mesh: &mut Mesh,
     openings: &[Opening],
     d: &Design,
@@ -224,7 +224,7 @@ pub(super) fn fit(
     }
     // A pre-rig target with the same name belongs to the author, including
     // its depth trajectory. The clearance pass only fits new presets.
-    let authored: Vec<_> = super::binding::POSES
+    let authored: Vec<_> = super::POSES
         .into_iter()
         .filter(|key| mesh.morphs.iter().any(|(name, _)| name == key))
         .collect();
@@ -247,7 +247,8 @@ pub(super) fn fit(
     Ok(report)
 }
 
-pub(super) fn yaw_controls(side: &str) -> [String; 2] {
+#[must_use]
+pub fn yaw_controls(side: &str) -> [String; 2] {
     [format!("eye.yaw_sin.{side}"), format!("eye.yaw_arc.{side}")]
 }
 

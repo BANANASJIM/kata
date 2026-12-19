@@ -1,5 +1,5 @@
 /// Least squares of `rows * x = y` by the normal equations; the systems here have at most four unknowns.
-pub(super) fn lstsq(rows: &[Vec<f64>], y: &[f64]) -> Vec<f64> {
+pub fn lstsq(rows: &[Vec<f64>], y: &[f64]) -> Vec<f64> {
     let n = rows[0].len();
     let mut a: Vec<Vec<f64>> = (0..n)
         .map(|i| {
@@ -28,7 +28,7 @@ pub(super) fn lstsq(rows: &[Vec<f64>], y: &[f64]) -> Vec<f64> {
 }
 
 /// The polynomial of this degree that fits `y` over `t`, evaluated at `t`.
-pub(super) fn polyfit(t: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
+pub fn polyfit(t: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
     let power = |t: f64| {
         (0..=degree)
             .map(|k| t.powi(i32::try_from(k).expect("small degree")))
@@ -41,7 +41,7 @@ pub(super) fn polyfit(t: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
 }
 
 /// `numpy.gradient` along the first axis with unit spacing.
-pub(super) fn gradient(points: &[glam::DVec2]) -> Vec<glam::DVec2> {
+pub fn gradient(points: &[glam::DVec2]) -> Vec<glam::DVec2> {
     let n = points.len();
     (0..n)
         .map(|i| match i {

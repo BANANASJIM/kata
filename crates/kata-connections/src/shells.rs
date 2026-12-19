@@ -8,6 +8,12 @@ use kata_model::Mesh;
 #[must_use]
 pub fn components(mesh: &Mesh, twins: &[u32]) -> Vec<Vec<usize>> {
     let mut neighbors = vec![Vec::new(); twins.len()];
+    if mesh.indices.is_empty() {
+        for [a, b] in kata_kernel::field::curve_edges(mesh) {
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        }
+    }
     for face in mesh.indices.iter() {
         let [a, b, c] = face.map(|i| twins[i as usize] as usize);
         neighbors[a].push(b);

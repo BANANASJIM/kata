@@ -77,14 +77,27 @@ pub(super) fn kernel_connect_bind<'py>(
     )
 }
 
-#[pyfunction]
+#[pyfunction(signature=(driven, supports, binding, cover=None))]
 pub(super) fn kernel_connect_follow<'py>(
     py: Python<'py>,
     driven: Geometry,
     supports: Parts,
     binding: &Bound<'py, PyAny>,
+    cover: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let saved: Binding = from_python(binding, "binding")?;
+    let mut saved: Binding = from_python(binding, "binding")?;
+    if let Some(cover) = cover {
+        let changes: serde_json::Map<String, Value> = from_python(cover, "cover")?;
+        let (settings, _) = saved.cover.as_mut().ok_or_else(|| input("binding has no cover"))?;
+        let mut merged = serde_json::json!(settings);
+        for (key, value) in changes {
+            match key.as_str() {
+                "fat_m" | "patches" | "fixed" | "smooth" | "details" => merged[key] = value,
+                _ => return Err(input(format!("cannot override cover.{key}"))),
+            }
+        }
+        *settings = serde_json::from_value(merged).map_err(input)?;
+    }
     let coverage = if let Some((settings, capture)) = &saved.cover {
         let (positions, report) = settings
             .solve(&driven.0, &surfaces(&supports, settings)?, capture)
@@ -104,6 +117,17 @@ pub(super) fn kernel_connect_follow<'py>(
         )
         .map_err(input)?;
     if let Some((_, _, notes)) = coverage {
+        let mut warnings = Vec::new();
+        if notes["bound"] == 0 {
+            warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
+        }
+        let conflicts = notes["conflicts"].as_array().expect("conflict IDs").len();
+        if conflicts > 0 {
+            warnings.push(format!(
+                "{conflicts} cover conflicts. Inspect lost anchors, fixed points and clearance."
+            ));
+        }
+        report["warnings"] = Value::from(warnings);
         report["cover"] = notes;
     }
     Ok((Part(out), to_python(py, &report)?))
