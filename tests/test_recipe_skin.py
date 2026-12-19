@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 PATH = "cloth.a"
 

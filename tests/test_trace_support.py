@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from examples.supports import correspondence, motion
 
-import kata
+from kata import legacy as kata
 from tests.test_connections import parts, reopen, rim
 from tests.test_object_follow import assembly, field, plate
 

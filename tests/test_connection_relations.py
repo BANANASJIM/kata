@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_connections import reopen
 from tests.test_object_follow import assembly, field, plate
 from tests.test_recipe_file import installed, register

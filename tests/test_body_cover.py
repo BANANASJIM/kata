@@ -4,7 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_retired_steps import load_retired_deform
 
 CONFIG: dict[str, Any] = {"supports": ["muscle"], "reach_m": 0.03, "fat_m": 0.004, "details": True}

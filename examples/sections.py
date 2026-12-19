@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-import kata
+from kata import legacy as kata
 
 from .supports import Report, Rows, shells
 

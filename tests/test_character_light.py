@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import fit, window
 from tests.test_hybrid import KEY, PLANE, sample
 from tests.test_shading import png

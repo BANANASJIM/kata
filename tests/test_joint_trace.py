@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.conftest import sample
 from tests.test_connections import parts, reopen, rim
 from tests.test_rig import bound

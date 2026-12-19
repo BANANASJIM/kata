@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []

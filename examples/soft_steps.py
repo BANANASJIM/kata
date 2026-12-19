@@ -8,7 +8,7 @@ fraction `t` of the way (for example with kata.joint_pose), so soft_solve pulls 
 from collections.abc import Callable
 from typing import Any
 
-import kata
+from kata import legacy as kata
 
 # The smallest step, as a share of the whole motion, this walk tries before giving up.
 SMALLEST = 1.0 / 64

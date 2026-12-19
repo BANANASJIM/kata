@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-import kata
+from kata import legacy as kata
 
 type XYZ = tuple[float, float, float]
 type XY = tuple[float, float]

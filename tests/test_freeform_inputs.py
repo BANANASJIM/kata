@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_recipe_file import ABOVE, installed, register, reopened, same
 
 BAND = "accessory.band"

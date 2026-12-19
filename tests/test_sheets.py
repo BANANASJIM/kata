@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from examples import sheets
 
-import kata
+from kata import legacy as kata
 
 
 def test_target_pose_and_projection() -> None:

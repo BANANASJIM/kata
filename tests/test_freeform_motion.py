@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_freeform_refresh import BASE, CHILD, OTHER, PART, SOURCE, STEP, pair, tile
 
 CONFLICT = r"freeform.*reads.*edit_connection.*detach"

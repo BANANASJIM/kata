@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_hair import FAN, PATH, SCALP, pair
 from tests.test_replay_local import LOFT, sheet
 from tests.test_review_chain import PLAN

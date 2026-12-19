@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import REST, VRM_FILES, crossings, drifts
 from tests.synthetic import eye_design, face, head_design
 

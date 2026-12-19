@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-import kata
+from kata import legacy as kata
 
 type Rows = NDArray[np.intp]
 type Report = dict[str, Any]

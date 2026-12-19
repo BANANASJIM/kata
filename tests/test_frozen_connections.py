@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from examples.supports import motion
 
-import kata
+from kata import legacy as kata
 from tests.test_connections import reopen
 from tests.test_object_follow import assembly, field, link
 

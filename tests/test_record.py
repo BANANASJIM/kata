@@ -12,7 +12,7 @@ import pytest
 
 SCHEMA = json.loads((Path(__file__).parents[1] / "protocol" / "event.schema.json").read_text())
 PREPARE = """
-import kata
+from kata import legacy as kata
 from tests.conftest import sample
 def lift(character, path, y):
     part = character.part(path)

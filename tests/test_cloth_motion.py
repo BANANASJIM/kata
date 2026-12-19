@@ -7,7 +7,7 @@ import pytest
 from examples import cloth_motion
 from numpy.typing import NDArray
 
-import kata
+from kata import legacy as kata
 
 FACES = np.array([[0, 1, 2], [2, 1, 3]])
 BACKENDS = ("cpu", "gpu")

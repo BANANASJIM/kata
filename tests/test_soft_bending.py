@@ -3,7 +3,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 SHEET = {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0}
 SIDE = 5

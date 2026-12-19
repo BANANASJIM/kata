@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_muscle_shape import scene, shape
 
 if TYPE_CHECKING:

@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray

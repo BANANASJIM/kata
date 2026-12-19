@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from tools.dev import stubs
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import head_design
 
 CATALOG = kata.spec()

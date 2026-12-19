@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import face, triangle
 from tests.test_binding import CURVE, DRIVER, INK, liner
 from tests.test_review import OPTIONS, head

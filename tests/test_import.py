@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-import kata
+from kata import legacy as kata
 
 MMD_UNIT = 0.08
 HEIGHT_UNITS = 10.0

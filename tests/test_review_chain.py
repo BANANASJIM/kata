@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_anatomy import face
 from tests.test_hair import PATH, pair
 from tests.test_pick import patch

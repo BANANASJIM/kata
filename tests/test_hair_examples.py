@@ -8,7 +8,7 @@ from examples.hair import PATH, design, longer
 from examples.hair_compare import compare, distances, sphere, surface
 from examples.hair_volume import Frame, fit, hints, measure
 
-import kata
+from kata import legacy as kata
 
 
 def test_reuse_waves_and_keep_the_crossed_fringe() -> None:

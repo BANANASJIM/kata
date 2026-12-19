@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import fit
 from tests.synthetic import figure
 

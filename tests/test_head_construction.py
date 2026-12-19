@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import head_design
 from tests.test_head_surface import FACE
 

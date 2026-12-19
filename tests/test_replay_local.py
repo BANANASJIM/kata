@@ -4,7 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import eye_design, head_design
 from tests.test_eye_layers import FACE
 from tests.test_garment import gathered, panel

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import PNG, gltf_json
 
 TOON = {

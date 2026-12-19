@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-import kata
+from kata import legacy as kata
 
 type Points = NDArray[np.float64]
 type Record = dict[str, Any]

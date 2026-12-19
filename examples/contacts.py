@@ -6,7 +6,7 @@ from itertools import combinations_with_replacement, product
 
 import numpy as np
 
-import kata
+from kata import legacy as kata
 
 from .supports import Report, Rows, shells
 

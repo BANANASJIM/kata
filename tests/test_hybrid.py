@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import BONES, META, PNG_MAGIC, VRM_FILES, humanoid, validate
 from tests.test_shading import ALBEDO, QUAD, png
 

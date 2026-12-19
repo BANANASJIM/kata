@@ -7,8 +7,8 @@ from typing import Any
 
 import numpy as np
 
-import kata
 from examples.hair import rgb_png
+from kata import legacy as kata
 
 type Style = dict[str, Any]
 

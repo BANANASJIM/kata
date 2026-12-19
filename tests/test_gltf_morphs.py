@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 
 def scene(folder: Path, *, count: int = 3, view: int = 0) -> Path:

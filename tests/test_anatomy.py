@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import local_data
 
 STANDARD: dict[str, Any] = kata.data("standard")["anatomy"]

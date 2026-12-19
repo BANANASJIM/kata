@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import head_design
 from tests.test_connection_relations import held, lift, rows
 from tests.test_muscle_shape import scene, shape

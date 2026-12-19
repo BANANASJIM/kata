@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_connections import reopen
 from tests.test_object_follow import assembly, field, link, plate
 from tests.test_object_replay import chain, segments

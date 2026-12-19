@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import head_design
 from tests.test_polygons import cage
 from tests.test_review_chain import PLAN

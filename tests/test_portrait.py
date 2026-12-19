@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import fit
 from tests.test_hybrid import KEY, draw, sample
 from tests.test_shading import png

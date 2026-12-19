@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-import kata
+from kata import legacy as kata
 
 type Style = dict[str, Any]
 type Vector = list[float]

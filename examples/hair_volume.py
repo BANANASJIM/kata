@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import kata
+from kata import legacy as kata
 
 type Data = dict[str, Any]
 

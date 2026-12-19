@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_body_layers import layers, patch
 
 if TYPE_CHECKING:

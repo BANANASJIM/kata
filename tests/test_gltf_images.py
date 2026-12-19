@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import PNG
 
 TGA = bytes([0, 0, 2, *[0] * 9, 1, 0, 1, 0, 24, 0, 10, 20, 30])

@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_connections import reopen
 from tests.test_pose_sequence import BEND, TURN, assembly, bar_layout
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from examples.supports import motion
 
-import kata
+from kata import legacy as kata
 from tests.test_body_layers import layers
 from tests.test_body_proportion import layout
 from tests.test_connections import reopen

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_muscle_connections import linked
 from tests.test_muscle_shape import scene
 from tests.test_replay_local import reload

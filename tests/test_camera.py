@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-import kata
+from kata import legacy as kata
 
 type Floats = NDArray[np.float64]
 

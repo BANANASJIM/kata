@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from examples.contacts import contacts
 
-import kata
+from kata import legacy as kata
 
 CORNERS = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1)], float)
 BOX_FACES = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],

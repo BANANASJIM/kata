@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import kata
+from kata import legacy as kata
 
 Anchor = tuple[int, tuple[float, float, float]]
 Joints = dict[str, tuple[str | None, list[float]]]

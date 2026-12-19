@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from examples.sections import profile_at
 
-import kata
+from kata import legacy as kata
 from tests.test_muscle_profile import PROFILE
 from tests.test_muscle_shape import scene, shape
 

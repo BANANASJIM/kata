@@ -4,7 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_muscle_shape import scene
 
 BULK = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}

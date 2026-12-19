@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from examples.face_fit import controls, fit, profile
 
-import kata
+from kata import legacy as kata
 from tests.test_anatomy import face
 
 

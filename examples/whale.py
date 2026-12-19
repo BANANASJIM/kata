@@ -6,9 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
-import kata
 from examples.hair import PATH, paint, rgb_png
 from examples.hair_volume import Data, Frame, fit, hints, measure
+from kata import legacy as kata
 
 DRAWING = Path(__file__).with_suffix(".json")
 

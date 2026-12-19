@@ -3,7 +3,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.test_surface_construction import GRID, line, point, section
 
 ROWS = [i / 12 for i in range(13)]

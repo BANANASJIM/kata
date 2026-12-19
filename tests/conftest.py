@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 IDENTITY = np.eye(4, dtype=np.float32)
 

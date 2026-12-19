@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.synthetic import eye_design, face, head_design
 
 FACE = "head.face"

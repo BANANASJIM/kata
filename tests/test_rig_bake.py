@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import BONES, META, gltf_json, humanoid, validate
 
 PART = "head.face"

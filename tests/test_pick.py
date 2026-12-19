@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.helpers import fit, window
 
 

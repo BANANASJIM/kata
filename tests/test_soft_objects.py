@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 BULK = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}
 SHEET = {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0}

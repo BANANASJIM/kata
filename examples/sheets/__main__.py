@@ -6,8 +6,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import kata
 from examples import sheets
+from kata import legacy as kata
 
 
 def write(path: Path, data: object) -> None:

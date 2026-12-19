@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 from tests.conftest import sample
 from tests.helpers import VRM_FILES, anchored, crossings, data, drifts, gltf_json, meetings, resolved
 from tests.synthetic import RING, face, figure

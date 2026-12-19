@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-import kata
+from kata import legacy as kata
 
 
 def test_cubic_loft_uses_the_reported_stencil_and_stable_ids() -> None:
