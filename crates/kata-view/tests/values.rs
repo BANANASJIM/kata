@@ -1,52 +1,38 @@
 use std::collections::BTreeMap;
 
-use kata_model::{ColorSpace, Material, Mesh, Pbr, TextureRef};
+use kata_model::{ColorSpace, Mesh};
 use kata_view::{Error, Frames, Options, PartInput, Recipe, SceneInput, ShadingChoice, TextureData, render_values};
 use serde_json::json;
 
-fn quad(material: Option<&str>) -> Mesh {
+fn quad() -> Mesh {
     Mesh {
         positions: vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]].into(),
         indices: vec![[0, 1, 2], [0, 2, 3]].into(),
         uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].into()),
-        material: material.map(str::to_owned),
         ..Mesh::default()
     }
 }
 
-fn textured_material(image: &str) -> Material {
-    Material {
-        pbr_metallic_roughness: Some(Pbr {
-            base_color_factor: Some([1.0, 1.0, 1.0, 1.0]),
-            base_color_texture: Some(TextureRef::new(image.to_owned())),
-            ..Pbr::default()
-        }),
-        ..Material::default()
-    }
+fn textured_material(image: &str) -> serde_json::Value {
+    json!({"open_pbr":{"base_color":{"image":image}}})
 }
 
 #[test]
 fn render_values_supports_slash_names_raw_textures_and_only_filter() {
-    let left = quad(Some("tex"));
-    let mut right = quad(Some("solid"));
+    let left = quad();
+    let mut right = quad();
     right.positions = vec![[2.0, -0.5, 0.0], [3.0, -0.5, 0.0], [3.0, 0.5, 0.0], [2.0, 0.5, 0.0]].into();
 
     let mut materials = BTreeMap::new();
-    materials.insert("tex".to_owned(), textured_material("albedo"));
+    materials.insert("material/tex".to_owned(), textured_material("image/albedo"));
     materials.insert(
-        "solid".to_owned(),
-        Material {
-            pbr_metallic_roughness: Some(Pbr {
-                base_color_factor: Some([0.0, 0.0, 1.0, 1.0]),
-                ..Pbr::default()
-            }),
-            ..Material::default()
-        },
+        "material/solid".to_owned(),
+        json!({"open_pbr":{"base_color":[0.,0.,1.]}}),
     );
 
     let mut images = BTreeMap::new();
     images.insert(
-        "albedo".to_owned(),
+        "image/albedo".to_owned(),
         TextureData::Rgba8 {
             size: [2, 2],
             pixels: [255, 0, 0, 255].repeat(4),
@@ -61,17 +47,23 @@ fn render_values_supports_slash_names_raw_textures_and_only_filter() {
         shading: Some(ShadingChoice::Named("flat".to_owned())),
         ..Recipe::default()
     };
+    let solid = ["material/solid".into()];
+    let tex = ["material/tex".into()];
     let input = SceneInput {
         parts: vec![
             PartInput {
                 name: "body/left",
                 mesh: &left,
+                slots: &tex,
+                assignments: &[0, 0],
                 positions: &left.positions,
                 normals: None,
             },
             PartInput {
                 name: "body/right",
                 mesh: &right,
+                slots: &solid,
+                assignments: &[0, 0],
                 positions: &right.positions,
                 normals: None,
             },
@@ -91,11 +83,11 @@ fn render_values_supports_slash_names_raw_textures_and_only_filter() {
 
 #[test]
 fn linear_rgba16_texture_encodes_properly_for_srgb_base_color() {
-    let mesh = quad(Some("tex"));
-    let materials = BTreeMap::from([("tex".to_owned(), textured_material("half"))]);
+    let mesh = quad();
+    let materials = BTreeMap::from([("material/tex".to_owned(), textured_material("image/half"))]);
     let half = u16::MAX / 2;
     let images = BTreeMap::from([(
-        "half".to_owned(),
+        "image/half".to_owned(),
         TextureData::Rgba16 {
             size: [2, 2],
             pixels: [half, half, half, u16::MAX].repeat(4),
@@ -108,10 +100,13 @@ fn linear_rgba16_texture_encodes_properly_for_srgb_base_color() {
         shading: Some(ShadingChoice::Named("flat".to_owned())),
         ..Recipe::default()
     };
+    let tex = ["material/tex".into()];
     let input = SceneInput {
         parts: vec![PartInput {
             name: "quad",
             mesh: &mesh,
+            slots: &tex,
+            assignments: &[0, 0],
             positions: &mesh.positions,
             normals: None,
         }],
@@ -126,8 +121,8 @@ fn linear_rgba16_texture_encodes_properly_for_srgb_base_color() {
 
 #[test]
 fn raw_texture_rejects_zero_size_or_mismatched_length() {
-    let mesh = quad(Some("tex"));
-    let materials = BTreeMap::from([("tex".to_owned(), textured_material("bad"))]);
+    let mesh = quad();
+    let materials = BTreeMap::from([("material/tex".to_owned(), textured_material("image/bad"))]);
     let mut options = Options::bundled().expect("bundled options");
     options.size = [16, 16];
     let recipe = Recipe {
@@ -151,11 +146,14 @@ fn raw_texture_rejects_zero_size_or_mismatched_length() {
             color_space: ColorSpace::Linear,
         },
     ] {
-        let images = BTreeMap::from([("bad".to_owned(), bad)]);
+        let images = BTreeMap::from([("image/bad".to_owned(), bad)]);
+        let tex = ["material/tex".into()];
         let input = SceneInput {
             parts: vec![PartInput {
                 name: "quad",
                 mesh: &mesh,
+                slots: &tex,
+                assignments: &[0, 0],
                 positions: &mesh.positions,
                 normals: None,
             }],

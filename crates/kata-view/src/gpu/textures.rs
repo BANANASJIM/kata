@@ -1,3 +1,4 @@
+use crate::image::{decode16, validate_rgba};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
@@ -110,20 +111,6 @@ pub(super) fn textures<'a>(
 
 pub(super) type Images = BTreeMap<(String, ColorSpace), wgpu::TextureView>;
 
-fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
-    let expected = (size[0] as usize)
-        .checked_mul(size[1] as usize)
-        .and_then(|count| count.checked_mul(4))
-        .ok_or_else(|| Error::Image(format!("texture size {size:?} overflows")))?;
-    if size.contains(&0) || pixels.len() != expected {
-        return Err(Error::Image(format!(
-            "texture size {size:?} needs {expected} RGBA samples; got {}",
-            pixels.len()
-        )));
-    }
-    Ok(())
-}
-
 fn upload_rgba16(context: &Context, size: [u32; 2], pixels: &[u16]) -> Result<wgpu::TextureView, Error> {
     if !context
         .device
@@ -203,13 +190,7 @@ fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> R
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .flat_map(|&[r, g, b, a]| {
-                        let decode = |c: u16| {
-                            let linear = crate::image::decode(f32::from(c) / f32::from(u16::MAX));
-                            (linear * f32::from(u16::MAX)).round() as u16
-                        };
-                        [decode(r), decode(g), decode(b), a]
-                    })
+                    .flat_map(|&[r, g, b, a]| [decode16(r), decode16(g), decode16(b), a])
                     .collect();
                 return upload_rgba16(context, *size, &converted);
             }
@@ -250,7 +231,7 @@ pub(super) fn load_images(
             let image = images.get(name).ok_or_else(|| {
                 Error::Image(format!(
                     "material {}: {pointer}: no image {name}; images: {}",
-                    part.mesh.material.as_deref().unwrap_or_default(),
+                    part.material.unwrap_or_default(),
                     images.keys().cloned().collect::<Vec<_>>().join(", ")
                 ))
             })?;

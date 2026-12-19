@@ -14,6 +14,7 @@ mod recipe;
 mod review;
 mod scene;
 mod sheet;
+mod structured;
 mod vertices;
 pub use vertices::smooth_normals;
 
@@ -51,6 +52,8 @@ use scene::Scene;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{0}")]
+    Material(String),
     #[error("{pattern:?} matches no part; * matches any text; parts: {known}")]
     Pattern { pattern: String, known: String },
     #[error("highlight kind {kind:?} has no colour; options.highlight.colors names: {known}")]
@@ -136,13 +139,14 @@ impl FromStr for Channel {
 /// Plain-data scene input for value-based rendering, with no `PartTree` or `SemanticPath`.
 pub struct SceneInput<'a> {
     pub parts: Vec<PartInput<'a>>,
-    pub materials: &'a BTreeMap<String, Material>,
+    pub materials: &'a BTreeMap<String, serde_json::Value>,
     pub images: &'a BTreeMap<String, TextureData>,
 }
 
 /// Output of value-based rendering: channels, exact camera, drawn slot names and diagnostics.
 #[derive(Clone, Debug)]
 pub struct Output {
+    pub missing: Vec<String>,
     pub size: [u32; 2],
     pub camera: Camera,
     pub recipe: Recipe,
@@ -279,7 +283,7 @@ struct DrawnCore {
 }
 
 fn render_core(
-    scene: &Scene,
+    (scene, batches): (&Scene, Option<&Scene>),
     materials: &BTreeMap<String, Material>,
     images: &BTreeMap<String, TextureData>,
     given: &Camera,
@@ -305,7 +309,11 @@ fn render_core(
         size,
         matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
     };
-    let mut drawn = gpu::draw(materials, images, scene, &view, options)?;
+    let visible = batches.unwrap_or(scene);
+    let mut drawn = gpu::draw(materials, images, visible, &view, options)?;
+    if let Some(batches) = batches {
+        batches.remap(&mut drawn.id);
+    }
     if camera.mirrored() {
         drawn.mirror(size);
     }
@@ -319,8 +327,8 @@ fn render_core(
     let mut color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
     let highlights = highlight::apply(&mut color, &drawn.id, size, &parts, recipe, options)?;
-    let mut losses = scene.losses(materials, program);
-    let coverage = scene.coverage(materials, program, options.shading.base);
+    let mut losses = visible.losses(materials, program);
+    let coverage: Vec<_> = visible.coverage(materials, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
@@ -395,17 +403,38 @@ pub fn render_values(
             .collect()
     };
     let given = Camera::from_value(camera, &points, options.size)?;
-    let core = render_core(&scene, input.materials, input.images, &given, recipe, options, frames)?;
+    let batches = scene.batches()?;
+    let mut prepared = structured::prepare(input, &batches, options.shading.base)?;
+    let core = render_core(
+        (&scene, Some(&batches)),
+        &prepared.materials,
+        &prepared.images,
+        &given,
+        recipe,
+        options,
+        frames,
+    )?;
+
+    for entry in &core.coverage {
+        prepared.losses.extend(
+            entry
+                .losses
+                .iter()
+                .map(|loss| format!("{}: {} {}", entry.material, loss.semantic, loss.reason)),
+        );
+    }
+    prepared.losses.extend(core.losses);
     Ok(Output {
         size: core.size,
         camera: core.camera,
         recipe: recipe.clone(),
         options: options.clone(),
         parts: core.parts,
+        missing: prepared.missing.into_iter().collect(),
         hidden: core.hidden,
         warnings: core.warnings,
         defaults: core.defaults,
-        losses: core.losses,
+        losses: prepared.losses,
         color: core.color,
         linear: core.linear,
         depth: core.depth,
@@ -433,6 +462,8 @@ pub fn render(
             let posed = &geometry[path];
             PartInput {
                 name: path.as_str(),
+                slots: &[],
+                assignments: &[],
                 mesh,
                 positions: &posed.positions,
                 normals: posed.normals.clone(),
@@ -445,7 +476,7 @@ pub fn render(
         .map(|(name, image)| (name.clone(), TextureData::Encoded(image.data.clone())))
         .collect();
     let scene = Scene::from_parts(&parts, recipe)?;
-    let core = render_core(&scene, &tree.materials, &images, given, recipe, options, frames)?;
+    let core = render_core((&scene, None), &tree.materials, &images, given, recipe, options, frames)?;
     let parse = |name: String| name.parse::<SemanticPath>().expect("part name came from PartTree");
     Ok(Render {
         pending: Vec::new(),

@@ -54,17 +54,6 @@ class Picture:
         }
 
 
-def _material_name(geometry: Geometry) -> str | None:
-    if "material" in geometry.whole:
-        return str(geometry.whole["material"])
-    names = geometry.whole.get("materials")
-    if names and "material" in geometry.face and len(geometry.face["material"]) > 0:
-        unique = np.unique(geometry.face["material"])
-        if len(unique) == 1:
-            return str(names[int(unique[0])])
-    return None
-
-
 def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
     packed = packing.from_geometry(geometry)
     mesh: dict[str, Any] = {key: packed[key] for key in _MESH_FIELDS if key in packed}
@@ -78,9 +67,12 @@ def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str,
     }
     if attributes:
         mesh["attributes"] = attributes
-    material = assign.get(slot, _material_name(geometry))
-    if material is not None:
-        mesh["material"] = material
+    if slot in assign:
+        mesh["materials"] = [assign[slot]]
+        mesh["triangle_materials"] = [0] * len(mesh["indices"])
+    elif "material" in geometry.face:
+        mesh["materials"] = geometry.whole["materials"]
+        mesh["triangle_materials"] = geometry.face["material"][packing.triangle_faces(geometry)].tolist()
     if "smooth_grazing" in geometry.whole:
         mesh["smooth_grazing"] = bool(geometry.whole["smooth_grazing"])
     return mesh
@@ -131,9 +123,7 @@ def render(
         raise ValueError(message)
 
     materials: dict[str, Any] = {
-        slot.removeprefix("material/"): value.value
-        for slot, value in values.items()
-        if isinstance(value, Data) and slot.startswith("material/")
+        slot: value.value for slot, value in values.items() if isinstance(value, Data) and slot.startswith("material/")
     }
     look_materials = {
         name: (item.value if isinstance(item, Data) else item) for name, item in explicit_materials.items()
@@ -141,7 +131,7 @@ def render(
     materials |= look_materials
 
     images: dict[str, tuple[Any, str]] = {
-        slot.removeprefix("image/"): (value.pixels, value.colorspace)
+        slot: (value.pixels, value.colorspace)
         for slot, value in values.items()
         if isinstance(value, Image) and slot.startswith("image/")
     }
