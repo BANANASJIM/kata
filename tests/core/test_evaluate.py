@@ -207,3 +207,28 @@ def test_a_missing_asset_uses_the_store_or_passes_its_step_over(character: kata.
     assert "M" not in bare.values
     assert any("muscle: pending" in w and "asset muscle version 1" in w for w in bare.receipt.warnings)
     assert any("bind: pending" in w and "left empty" in w for w in bare.receipt.warnings)
+
+
+def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kata.Character, tmp_path: Path) -> None:
+    import numpy as np  # noqa: PLC0415
+
+    later = character.apply(toy.scale, "B", id="longer", factor=2)
+    later = later.apply(toy.shift, "M", id="tip", delta=np.array([0.0, 0.5]))
+    later = later.apply(toy.shift, "M", id="noop", delta=0.0)
+    assert later.trace("M", [0]) == ["muscle", "thin"]
+    assert later.trace("M", [1]) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", [0, 1]) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", []) == []
+    assert later.at("thin").trace("M", [1]) == ["muscle", "thin"]
+
+    made, _ = _with_agent_step(character, tmp_path)
+    shutil.rmtree(made.library.roots[0] / "agent")
+    del kata.algorithm.TABLE["agent/trim", 1]
+    skipped = kata.Character(made.library, made.recipe, made.store).revise("longer", factor=3)
+    assert skipped.pending == ["trim"]
+    assert "trim" not in skipped.trace("M", [0, 1])
+
+    with pytest.raises(kata.Refused, match="holds Data, not a Geometry"):
+        later.trace("bind/c1", [0])
+    with pytest.raises(kata.Refused, match="holds nothing, not a Geometry"):
+        later.trace("missing", [0])

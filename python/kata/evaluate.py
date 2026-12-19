@@ -348,9 +348,13 @@ class Evaluation:
         """What a step gives with live reads seeing the whole recipe, running whatever that needs."""
         return self._drive(self._entries, self._run, (self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
 
-    def value(self, slot: str) -> Value | None:
-        """The value in a slot after every step, running whatever that needs; None for a slot nothing has filled."""
-        read = self._final(slot)
+    def value(self, slot: str, cut: int | None = None) -> Value | None:
+        """The value in a slot after its steps up to `cut` (every step when None), live reads seeing the whole recipe.
+
+        None for a slot nothing has filled by that point.
+        """
+        last = len(self.steps) - 1
+        read: Read | None = self._drive(self._marks, self._visit, ("slot", slot, last if cut is None else cut, last))
         if read is None:
             return None
         entry: Entry = self._drive(self._entries, self._run, (read.step, read.horizon))
