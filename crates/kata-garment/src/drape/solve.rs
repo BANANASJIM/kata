@@ -282,7 +282,7 @@ impl Assembly {
             .iter()
             .map(|tri| tri.map(|i| points[i as usize]))
             .collect();
-        let mut sheet = self.cloth(draft, &points, None)?;
+        let mut sheet = self.cloth(draft, &points, super::cloth::ClothInput::Guided(guides))?;
         let mut constraints = Constraints {
             density: vec![settings.density; self.strip.indices.len()],
             ..Constraints::default()
@@ -314,14 +314,6 @@ impl Assembly {
             if draft.panels.len() == 1 {
                 settings.guide = cut.guide.unwrap_or(settings.guide);
                 settings.shear = f.shear;
-            }
-        }
-        for h in &mut sheet.hinges {
-            let [a, b, _, _] = h.verts.map(|i| i as usize);
-            let angle = guides[a].angle.midpoint(guides[b].angle);
-            let edge = (self.rest[a] - self.rest[b]).normalize_or_zero().perp();
-            if edge.x == 0. || edge.y == 0. {
-                h.rest_angle += f64::from(angle.dot(edge * edge));
             }
         }
         let mut b = settings.membrane(

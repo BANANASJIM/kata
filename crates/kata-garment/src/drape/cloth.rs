@@ -1,5 +1,5 @@
 //! Material coordinates stay panel-local even when several corners share a solver point.
-use super::{Assembly, Draft, Vec3, edge_key};
+use super::{Assembly, Draft, Vec3, edge_key, guide::Guide};
 use kata_kernel::hinge;
 use kata_stark::{Hinge, Segment, TriRest};
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,25 @@ use std::collections::BTreeMap;
 pub struct Moduli {
     pub stretch_n_m: [f32; 2],
     pub bend_nm: [f32; 2],
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ClothInput<'a> {
+    Material(&'a Moduli),
+    Guided(&'a [Guide]),
+}
+
+impl ClothInput<'_> {
+    fn turn(self, i: usize, j: usize, edge: super::Vec2) -> f64 {
+        if let Self::Guided(guides) = self
+            && (edge.x == 0. || edge.y == 0.)
+        {
+            let turn = guides[i].angle.midpoint(guides[j].angle);
+            let axis = edge.normalize_or_zero();
+            return f64::from(turn.dot(axis * axis));
+        }
+        0.
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -56,14 +75,14 @@ impl Assembly {
         result
     }
 
-    pub(super) fn cloth(&self, draft: &Draft, points: &[u32], material: Option<&Moduli>) -> Result<Sheet, String> {
+    pub(super) fn cloth(&self, draft: &Draft, points: &[u32], input: ClothInput<'_>) -> Result<Sheet, String> {
         let gathered = self.gathered(draft);
         let presses = self.presses(draft);
         let mut sheet = Sheet::default();
         let mut springs = BTreeMap::new();
         for (id, range) in &self.faces {
             let cut = &draft.panels[id];
-            let (stretch, bend) = if let Some(m) = material {
+            let (stretch, bend) = if let ClothInput::Material(m) = input {
                 (m.stretch_n_m, m.bend_nm)
             } else {
                 let f = cut.material(draft)?;
@@ -93,6 +112,9 @@ impl Assembly {
                 let warp = edges.clone().max_by(order).expect("triangle edges");
                 let weft = edges.min_by(order).expect("triangle edges");
                 for ((i, j), modulus) in [warp, weft].into_iter().zip(stretch) {
+                    if points[i] == points[j] || modulus <= 0. {
+                        continue;
+                    }
                     let span = length(i, j);
                     let width = area / span;
                     let spring = springs.entry(edge_key(i, j)).or_insert(Segment {
@@ -111,7 +133,8 @@ impl Assembly {
                 let l = length(i, j);
                 let area: f64 = pair.faces.map(|f| sheet.tri_rest[f].area).iter().sum();
                 let (press, memory) = presses.get(&edge_key(i, j)).copied().unwrap_or_default();
-                let k = cut.stiffness((self.rest[i] - self.rest[j]).perp(), bend);
+                let edge = (self.rest[i] - self.rest[j]).perp();
+                let k = cut.stiffness(edge, bend);
                 let angle = if memory == 0. {
                     0.
                 } else {
@@ -120,7 +143,7 @@ impl Assembly {
                 };
                 sheet.hinges.push(Hinge {
                     verts: pair.points.map(|v| points[v]),
-                    rest_angle: angle.into(),
+                    rest_angle: f64::from(angle) + input.turn(i, j, edge),
                     edge_over_height: l * l / area,
                     stiffness: (k + press).into(),
                 });
@@ -174,5 +197,48 @@ impl Assembly {
             }
         }
         gathered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_fold_touching_a_weld_uses_the_guide_on_its_own_panel() {
+        let draft: Draft = serde_json::from_value(json!({
+            "panels":{
+                "a":{"rest":[1,1],"resolution":[3,2],"rows":[[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]},
+                "b":{"rest":[1,1],"resolution":[3,2],"rows":[[[1,1,0],[2,1,0]],[[1,0,0],[2,0,0]]]}
+            },
+            "interfaces":{
+                "a_right":{"edges":[{"panel":"a","edge":"right"}]},
+                "b_left":{"edges":[{"panel":"b","edge":"left"}]}
+            },
+            "seams":{"join":["a_right","b_left"]},
+            "folds":{"crease":{"panel":"b","line":[[0,0.5],[1,0.5]],"width":0.1,"angle":45}}
+        }))
+        .expect("two panels");
+        let assembly = draft.assemble().expect("welded panels");
+        let points: Vec<_> = assembly
+            .leader
+            .iter()
+            .map(|&v| u32::try_from(v).expect("point"))
+            .collect();
+        assert_eq!(points[8], points[3]);
+        let guides = assembly.guides(&draft).expect("fold");
+        let sheet = assembly
+            .cloth(&draft, &points, ClothInput::Guided(&guides))
+            .expect("cloth");
+        let crease: Vec<_> = sheet
+            .hinges
+            .iter()
+            .filter(|h| h.rest_angle.abs() > f64::EPSILON)
+            .collect();
+        assert_eq!(crease.len(), 1);
+        let [a, b, _, _] = crease[0].verts;
+        assert_eq!(edge_key(a, b), (3, 9));
+        assert!((crease[0].rest_angle - std::f64::consts::FRAC_PI_4).abs() < f64::from(f32::EPSILON));
     }
 }

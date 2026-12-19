@@ -17,6 +17,11 @@ pub(super) fn body(
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
+    if !matches!(mat, Material::Membrane { .. })
+        && (!body.tri_rest.is_empty() || !body.segments.is_empty() || !body.hinges.is_empty())
+    {
+        return Err("tri_rest, segments and hinges require a membrane".into());
+    }
     forces(body, rigid, touches)?;
     let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     if positions.is_empty() || mesh.indices.is_empty() {
@@ -41,7 +46,8 @@ pub(super) fn body(
     for id in &body.fixed {
         fixed[index(id)?] = true;
     }
-    bending(mesh, body.bending_nm, kind, fixed.iter().all(|f| *f))?;
+    let pinned = fixed.iter().all(|f| *f);
+    bending(mesh, body, kind, pinned)?;
     let mut loads = vec![];
     for (id, load) in &body.loads_n {
         loads.push((u32_index(index(id)?), *load));
@@ -61,7 +67,7 @@ pub(super) fn body(
     let mut pinned_target = None;
     let mut faces = mesh.indices.to_vec();
     let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
-    let (solver, note) = if fixed.iter().all(|f| *f) {
+    let (solver, note) = if pinned {
         let (pinned, note, welded) = pinned_body(mesh, (&start[..surface], &target[..surface]), body, touches)?;
         solver_points = (0..start.len())
             .map(|i| welded.renumber.get(i).copied().flatten().map(|k| k as usize))
@@ -104,7 +110,7 @@ pub(super) fn body(
         pinned_target,
         faces,
         face_ids,
-        rest_digest: material::rest_digest(mesh, &body.tri_rest),
+        rest_digest: material::rest_digest(mesh, body),
     };
     Ok((object, solver, note))
 }
@@ -129,9 +135,9 @@ fn forces(body: &Body, rigid: bool, touches: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks the bending stiffness, and the hinges unless every point is pinned, where bending does nothing.
-fn bending(mesh: &Mesh, bending_nm: f64, kind: Kind, pinned: bool) -> Result<(), String> {
-    if bending_nm.is_nan() || bending_nm < 0. {
+fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), String> {
+    let bending_nm = body.bending_nm;
+    if !bending_nm.is_finite() || bending_nm < 0. {
         return Err(format!("bending_nm must be nonnegative, got {bending_nm}"));
     }
     if bending_nm == 0. {
@@ -140,7 +146,11 @@ fn bending(mesh: &Mesh, bending_nm: f64, kind: Kind, pinned: bool) -> Result<(),
     if kind != Kind::Membrane {
         return Err("bending_nm requires a membrane".into());
     }
-    if pinned { Ok(()) } else { hinges(mesh) }
+    if pinned || !body.hinges.is_empty() {
+        Ok(())
+    } else {
+        hinges(mesh)
+    }
 }
 
 /// Refuses a surface whose edges Stark's discrete-shell bending cannot hinge, naming the edges and any points with

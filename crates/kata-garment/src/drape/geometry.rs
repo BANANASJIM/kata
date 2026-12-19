@@ -75,6 +75,14 @@ impl Draft {
     }
 
     pub fn prepare(&self, ids: &[u64], triangles: &[[u32; 3]], moduli: &super::Moduli) -> Result<super::Sheet, String> {
+        if moduli
+            .stretch_n_m
+            .iter()
+            .chain(&moduli.bend_nm)
+            .any(|&k| !k.is_finite() || k < 0.)
+        {
+            return Err("stretch_n_m and bend_nm must be finite and nonnegative".into());
+        }
         let lookup: BTreeMap<_, _> = ids.iter().copied().zip(0_u32..).collect();
         let a = self.compile(false, true)?;
         let samples: Vec<_> = self.samples(&a).collect();
@@ -99,7 +107,7 @@ impl Draft {
         {
             return Err("panel topology changed after assembly".into());
         }
-        a.cloth(self, &points, Some(moduli))
+        a.cloth(self, &points, super::cloth::ClothInput::Material(moduli))
     }
 
     // Restore panel-local rows after packing has merged welded stations and split UV islands.

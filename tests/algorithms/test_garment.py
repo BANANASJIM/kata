@@ -14,7 +14,7 @@ def panel(x: float = 0) -> dict[str, Any]:
 
 
 SINGLE = {"panels": {"a": panel()}}
-PAIR = {
+PAIR: dict[str, dict[str, Any]] = {
     "panels": {"a": panel(), "b": panel(1)},
     "interfaces": {
         "left": {"edges": [{"panel": "a", "edge": "right"}]},
@@ -269,3 +269,65 @@ def test_bias_cut_uses_both_diagonals() -> None:
     strands = parts["body"].value["segments"]
     stiffness = {tuple(sorted((s["a"], s["b"]))): s["stiffness_n_m"] * s["rest_m"] for s in strands}
     assert stiffness == pytest.approx({(1, 2): 100, (0, 3): 140})
+
+
+@pytest.mark.parametrize("field", ["stretch_n_m", "bend_nm"])
+def test_negative_directional_modulus_is_rejected(field: str) -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    with pytest.raises(ValueError, match=field):
+        garment.garment_prepare_soft(g, Data({**FABRIC.value, field: [100, -50]}))
+
+
+def test_zero_modulus_omits_inactive_yarns() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    parts, _ = garment.garment_prepare_soft(g, Data({**FABRIC.value, "stretch_n_m": [0, 50]}))
+    strands = parts["body"].value["segments"]
+    assert len(strands) == 2
+    assert all(s["stiffness_n_m"] > 0 and s["a"] != s["b"] for s in strands)
+
+
+@pytest.mark.solver
+def test_three_panels_share_a_seam_with_only_panel_interior_hinges() -> None:
+    flap = {"rest": [1, 1], "rows": [[[1, 1, 0], [1, 1, 1]], [[1, 0, 0], [1, 0, 1]]]}
+    pattern = {
+        "panels": {**PAIR["panels"], "c": flap},
+        "interfaces": {**PAIR["interfaces"], "flap": {"edges": [{"panel": "c", "edge": "left"}]}},
+        "seams": {**PAIR["seams"], "third": ["left", "flap"]},
+    }
+    g, _ = garment.garment_assemble(pattern=pattern)
+    parts, _ = garment.garment_prepare_soft(g, FABRIC, gravity=[0, 0, 0], guide_n_m=1)
+    body = parts["body"].value
+    assert len(body["hinges"]) == 3
+    assert body["bending_nm"] > 0
+    with pytest.raises(ValueError, match="more than two faces"):
+        simulate.soft_solve(
+            bodies={"cloth": {**body, "hinges": []}}, iterations=50, tolerance_n=1e-5, cloth=parts["geometry"]
+        )
+    result, info = simulate.soft_solve(bodies={"cloth": body}, iterations=50, tolerance_n=1e-5, cloth=parts["geometry"])
+    assert info["progress"]["converged"]
+    np.testing.assert_allclose(result["cloth"].arrays["position"], g.point["position"], atol=1e-6)
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize(
+    ("field", "change"),
+    [
+        ("segments", {"rest_m": 0.95}),
+        ("segments", {"tension_only": True}),
+        ("hinges", {"rest_angle": 0.1}),
+        ("hinges", {"edge_over_height": 1.5}),
+    ],
+)
+def test_cloth_continuation_warns_when_rest_changes(field: str, change: dict[str, Any]) -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    parts, _ = garment.garment_prepare_soft(g, FABRIC, gravity=[0, 0, 0], guide_n_m=1)
+    body = parts["body"].value
+    first, _ = simulate.soft_solve(bodies={"cloth": body}, iterations=50, tolerance_n=1e-5, cloth=parts["geometry"])
+    original = first["cloth"]
+    head, *tail = body[field]
+    changed = {**body, field: [{**head, **change}, *tail]}
+    result, info = simulate.soft_solve(
+        bodies={"cloth": changed}, start=original, iterations=50, tolerance_n=1e-5, cloth=parts["geometry"]
+    )
+    assert result["cloth"].value["rest_digest"] != original.value["rest_digest"]
+    assert any("rest shape changed" in w for w in info["warnings"])

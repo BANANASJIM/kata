@@ -36,7 +36,10 @@ Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn) : dyn(dyn) {
             auto tri = conn.slice(2, 5);
             auto x1 = stark::time_integration(mws.make_vectors(this->dyn->x0.data, tri),
                                               mws.make_vectors(this->dyn->v1.data, tri), mws.make_scalar(stark.dt));
-            auto X = mws.make_vectors(this->dyn->X.data, tri);
+            std::vector<Vector> X;
+            if (!panel) {
+                X = mws.make_vectors(this->dyn->X.data, tri);
+            }
             Scalar mu = mws.make_scalar(this->membrane_mu, conn["group"]);
             Scalar kappa = mws.make_scalar(this->membrane_kappa, conn["group"]);
             Scalar rest_area =

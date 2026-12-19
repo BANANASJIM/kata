@@ -114,3 +114,69 @@ fn friction_is_indexed_by_declared_contact() {
     r.pairs.push([0, 0]);
     assert!((equilibrium(&r)[0][3][1] + 1.).abs() < 1e-6);
 }
+
+fn rejects(change: impl FnOnce(&mut Request), reason: &str) {
+    let mut request = scene();
+    change(&mut request);
+    let error = solve(&request, &settings().stark).expect_err("invalid request");
+    assert!(error.to_string().contains(reason), "{error}");
+}
+
+#[test]
+fn nonfinite_cloth_fields_are_rejected_before_launch() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        rejects(|r| r.bodies[0].tri_rest[0].area = bad, "rest area");
+        rejects(|r| r.bodies[0].tri_rest[0].dm_inv[2] = bad, "inverse");
+        for (rest_m, stiffness_n_m) in [(bad, 1.), (1., bad)] {
+            rejects(
+                |r| {
+                    r.bodies[0].segments.push(Segment {
+                        a: 0,
+                        b: 1,
+                        rest_m,
+                        stiffness_n_m,
+                        tension_only: false,
+                    });
+                },
+                "segment",
+            );
+        }
+        rejects(|r| r.bodies[0].hinges[0].edge_over_height = bad, "hinge");
+        rejects(|r| r.bodies[0].hinges[0].stiffness = bad, "hinge");
+        rejects(|r| r.bodies[0].hinges[0].rest_angle = bad, "hinge");
+        for (stiffness, tolerance) in [(bad, 1.), (1., bad)] {
+            rejects(
+                |r| {
+                    r.seams.push(SeamGroup {
+                        body_a: 0,
+                        body_b: 0,
+                        pairs: vec![[0, 3]],
+                        stiffness,
+                        tolerance,
+                    });
+                },
+                "seam",
+            );
+        }
+        rejects(
+            |r| {
+                r.pairs.push([0, 0]);
+                r.pair_friction.push(bad);
+            },
+            "friction",
+        );
+    }
+}
+
+#[test]
+fn invalid_contact_and_singular_hinges_are_rejected_before_launch() {
+    for pair in [[1, 0], [0, u32::MAX]] {
+        rejects(|r| r.pairs.push(pair), "contact pair");
+    }
+    for verts in [[0, 0, 2, 3], [0, 1, 1, 3], [0, 1, 2, 0], [0, 1, 2, 2], [0, 1, 2, 4]] {
+        rejects(|r| r.bodies[0].hinges[0].verts = verts, "hinge");
+    }
+    for angle in [std::f64::consts::PI, -std::f64::consts::PI, 4.] {
+        rejects(|r| r.bodies[0].hinges[0].rest_angle = angle, "hinge");
+    }
+}
