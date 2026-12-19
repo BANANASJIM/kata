@@ -7,6 +7,7 @@ mod contour;
 mod field;
 mod follow;
 mod kinds;
+pub mod layer;
 pub mod meet;
 mod pin;
 pub mod placement;

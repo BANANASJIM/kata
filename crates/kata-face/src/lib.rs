@@ -5,9 +5,9 @@ pub mod threshold;
 use std::collections::BTreeMap;
 
 use glam::{Mat3, Vec3};
-use kata_kernel::field::{Axes, FieldError, mean};
+use kata_kernel::field::{Axes, FieldError};
 use kata_kernel::spec::mark_points;
-use kata_model::{Column, Mesh, PartTree, SemanticPath, UP};
+use kata_model::{Column, Mesh, PartTree, SemanticPath, UP, mean};
 use serde::{Deserialize, Serialize};
 
 pub type Positions = BTreeMap<SemanticPath, Column<[f32; 3]>>;
