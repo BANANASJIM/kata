@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from kata import _kata
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
     from numpy.typing import NDArray
 
@@ -21,17 +21,22 @@ def _part(mesh: Mesh) -> Any:
 
 def normals(positions: NDArray[Any], triangles: NDArray[Any]) -> NDArray[Any]:
     """The smooth unit normal of each point."""
-    return _kata.kernel_normals(_kata.Part(positions, triangles))  # type: ignore[no-any-return]
+    return _kata.kernel_normals(_kata.Part(positions, triangles))
 
 
-def bind(driven: Mesh, supports: Sequence[Mesh], patches: Sequence[Mapping[str, Any]]) -> Any:
-    """Capture where chosen points of `driven` sit on each support; the result goes back to `follow` as it is."""
-    return _kata.kernel_bind(_part(driven), [_part(support) for support in supports], list(patches))
+def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
+    return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)
 
 
-def follow(driven: Mesh, supports: Sequence[Mesh], links: Any, fixed: Sequence[int] = ()) -> tuple[NDArray[Any], Any]:
+def connect_follow(
+    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any]
+) -> tuple[NDArray[Any], dict[str, Any]]:
     """Where the points of `driven` go, now that the supports are where they are."""
-    return _kata.kernel_follow(_part(driven), [_part(support) for support in supports], links, list(fixed))  # type: ignore[no-any-return]
+    part, report = _kata.kernel_connect_follow(
+        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding
+    )
+    return part.positions, report
 
 
 def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:

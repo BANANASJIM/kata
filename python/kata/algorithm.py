@@ -40,7 +40,7 @@ class Algorithm:
 
     @property
     def inputs(self) -> dict[str, tuple[type, ...]]:
-        """Each data input and the value types it takes."""
+        """Each data input and the value types it takes. A `**name` input takes any number of values, each by a name."""
         hints = typing.get_type_hints(self.function)
         found = {}
         for name in inspect.signature(self.function).parameters:
@@ -48,6 +48,14 @@ class Algorithm:
             if kinds:
                 found[name] = kinds
         return found
+
+    def takes(self, name: str) -> tuple[tuple[type, ...], bool] | None:
+        """For an argument that is a data input: the value types it takes and whether it reads live by default."""
+        parameters = inspect.signature(self.function).parameters
+        if name not in parameters:
+            name = next((key for key, parameter in parameters.items() if parameter.kind is parameter.VAR_KEYWORD), name)
+        kinds = self.inputs.get(name)
+        return (kinds, name in self.live) if kinds else None
 
     @property
     def spec(self) -> dict[str, Any]:

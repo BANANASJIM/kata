@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
@@ -99,16 +100,18 @@ class Character:
     def _reads(self, found: Algorithm, writes: Mapping[str, str], arguments: Mapping[str, Any]) -> dict[str, Any]:
         """The fields of a step that say what it reads, from arguments given by parameter name."""
         fields: dict[str, dict[str, Any]] = {"parameters": {}, "previous": {}, "at": {}, "live": {}}
-        inputs = found.inputs
         for name, given in arguments.items():
-            if isinstance(given, asset.Asset) or name not in inputs:
+            taken = found.takes(name)
+            if isinstance(given, asset.Asset) or taken is None:
                 fields["parameters"][name] = self._parameter(given)
-            elif isinstance(given, Live) or (isinstance(given, str) and name in found.live):
+            elif isinstance(given, Live) or (isinstance(given, str) and taken[1]):
                 fields["live"][name] = given if isinstance(given, str) else given.slot
             else:
                 fields["at"][name] = (given, None) if isinstance(given, str) else (given.slot, given.step)
         written = {slot for step in self.steps for slot in step.writes.values()}
-        for name in inputs.keys() - arguments.keys():
+        parameters = inspect.signature(found.function).parameters
+        named = [name for name in found.inputs if parameters[name].kind is not parameters[name].VAR_KEYWORD]
+        for name in named - arguments.keys():
             slot = next(iter(writes.values())) if len(writes) == 1 else writes.get(name)
             if slot in written:
                 fields["previous"][name] = slot

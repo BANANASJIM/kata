@@ -1,4 +1,4 @@
-"""Making one geometry follow another."""
+"""Making one geometry follow others."""
 
 from typing import Any
 
@@ -8,24 +8,39 @@ from kata.value import Data, Geometry
 
 
 @register(id="bind")
-def bind(driven: Geometry, support: Geometry, *, point_ids: Any = None) -> Data:
-    """Capture where points of `driven` sit on `support`: for each, the nearest triangle and the offset from it.
+def bind(
+    driven: Geometry,
+    *,
+    connections: Any = None,
+    policy: Any = None,
+    cover: Any = None,
+    **supports: Geometry,
+) -> Data:
+    """Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name.
 
-    `point_ids` are stable IDs of the driven points to capture; None captures every point. The binding is read
-    by `follow`.
+    `connections` is a list, each {id, support: a support's name, point_ids: stable IDs of driven points,
+    kind: stick (default) | pivot | slide, weight: 0 to 1 or one per point, morphs}. A stick point keeps its
+    place on its triangle; a pivot follows where its place moves without turning with it; a slide keeps its
+    distance to the surface and is free along it. None connects every point to each support, as stick.
+    `policy` is {mode: soft (default) | rigid | translate, primary: a connection id, meets: [{id, a, b, at,
+    gap_m, fade_m}]}: how the whole geometry answers, and lines of its own points to bring together afterwards.
+    `cover` is {supports: [names], reach_m, ...}: points within reach of those surfaces stay on them.
     """
-    chosen = driven.point["id"] if point_ids is None else point_ids
-    patch = {"support": "support", "point_ids": [int(point) for point in chosen]}
-    return Data(native.bind(driven.mesh(), [support.mesh()], [patch]))
+    if connections is None:
+        ids = [int(point) for point in driven.point["id"]]
+        connections = [{"id": name, "support": name, "point_ids": ids} for name in supports]
+    spec = {"connections": connections, "policy": policy or {}, "cover": cover}
+    return Data(native.connect_bind(driven.mesh(), {name: support.mesh() for name, support in supports.items()}, spec))
 
 
-@register(id="follow", live=("support",))
-def follow(driven: Geometry, binding: Data, support: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Carry `driven` with `support` from where the binding captured them.
+@register(id="follow", live=("supports",))
+def follow(driven: Geometry, binding: Data, **supports: Geometry) -> tuple[Geometry, dict[str, Any]]:
+    """Carry `driven` with its supports from where the binding captured them.
 
-    Captured points keep their place on their triangles; the rest of each connected shell moves with them.
-    `driven` is the geometry as it was captured, so this step comes right after the bind on the driven slot,
-    and reads the support live.
+    `driven` is the geometry the binding was captured on, so this step comes right after the bind on the driven
+    slot. The supports go by the names the bind gave them and are read live.
     """
-    position, report = native.follow(driven.mesh(), [support.mesh()], binding.value)
+    position, report = native.connect_follow(
+        driven.mesh(), {name: support.mesh() for name, support in supports.items()}, binding.value
+    )
     return driven.replace(point={"position": position}), report

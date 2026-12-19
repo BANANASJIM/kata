@@ -225,9 +225,10 @@ class Evaluation:
         for name, read in mark.reads.items():
             source = yield (read.step, read.horizon)
             arguments[name] = source.outputs[read.output]
-        for name, kinds in found.inputs.items():
-            if name in arguments and not isinstance(arguments[name], kinds):
-                wanted = " or ".join(kind.__name__ for kind in kinds)
+        for name in mark.reads:
+            taken = found.takes(name)
+            if taken and not isinstance(arguments[name], taken[0]):
+                wanted = " or ".join(kind.__name__ for kind in taken[0])
                 message = (
                     f"step {step.id!r} takes a {wanted} as {name!r} and was given a {type(arguments[name]).__name__}"
                 )
