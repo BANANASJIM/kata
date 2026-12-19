@@ -9,7 +9,7 @@ pub use profile::{Profile, Scale};
 
 use glam::DVec3;
 use kata_kernel::field::displace_mesh;
-use kata_model::Mesh;
+use kata_model::{Mesh, Skeleton};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -358,12 +358,7 @@ pub fn anchor<'a>(points: &'a Landmarks, name: &str, p: DVec3) -> Option<(&'a St
 }
 
 #[must_use]
-pub fn carry<'a>(
-    rig: &kata_model::Skeleton,
-    meshes: impl Iterator<Item = &'a Mesh>,
-    from: &Landmarks,
-    to: &Landmarks,
-) -> kata_model::Skeleton {
+pub fn carry<'a>(rig: &Skeleton, meshes: impl Iterator<Item = &'a Mesh>, from: &Landmarks, to: &Landmarks) -> Skeleton {
     if from == to {
         return rig.clone();
     }

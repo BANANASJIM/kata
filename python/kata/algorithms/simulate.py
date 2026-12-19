@@ -24,21 +24,9 @@ def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometr
     >>> "rest" in soften(g, material={"kind":"rigid"}).point
     False
     """
-    kind = material["kind"]
-    if kind == "rigid":
+    native.soft_material(material)
+    if material["kind"] == "rigid":
         return geometry.replace(point={"rest": None}, whole={"soft": material})
-    if kind not in MODULI:
-        msg = f"Unknown material {kind}"
-        raise ValueError(msg)
-    for key in MODULI[kind][1:]:
-        value = material.get(key)
-        if (
-            not isinstance(value, (int, float))
-            or isinstance(value, bool)
-            or not 0 < value <= np.finfo(np.float32).max.item()
-        ):
-            msg = f"{key} must be positive and finite"
-            raise ValueError(msg)
     rest = geometry.point["position"] if reset or "rest" not in geometry.point else geometry.point["rest"]
     return geometry.replace(point={"rest": rest}, whole={"soft": material})
 
@@ -85,13 +73,17 @@ def soft_solve(  # noqa: PLR0913
     thickness_m: contact cushion, bending_nm, guide_n_m, loads_n: {point ID: force XYZ}, volume}; `contacts` is
     pairs of names. Gives, per name, a Data with the `id` and resting `position` of each point; `place` writes
     one back to a geometry. The report tells whether the solve converged.
-    Each result includes interior nodes and volume_ratio, peak_m and rest_digest in value.
-    Pass a single result as start, or Data containing a map of native body records for multiple bodies.
+    Each result stores interior nodes in arrays and body, volume_ratio, peak_m and rest_digest in value.
+    Pass one result as start to continue that body. Other bodies start at their current positions.
 
-    >>> def solve_pose(film, start=None):
-    ...     result, report = soft_solve(bodies={"film":{"fixed":[0,1]}}, iterations=50,
-    ...                                 tolerance_n=1e-6, film=film, start=start)
-    ...     return result["film"]
+    >>> from kata.value import Geometry
+    >>> from kata.algorithms.simulate import soften
+    >>> sheet = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
+    >>> film = soften(sheet, material=dict(kind="membrane", tension_n_m=2, area_n_m=5))
+    >>> posed_film = film.replace(point={"position": film.point["position"] + [0,0,.01]})
+    >>> poses = {"bodies": {"film": {"fixed": [0, 1]}}, "iterations": 50, "tolerance_n": 1e-6}
+    >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
+    >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
     settings: dict[str, Any] = {
         "bodies": bodies,
@@ -100,18 +92,18 @@ def soft_solve(  # noqa: PLR0913
         "tolerance_n": tolerance_n,
     }
     if start is not None:
-        if "position" in start.arrays:
-            (name,) = bodies
-            settings["start"] = {
-                name: dict(start.value, positions_m=start.arrays["position"], interior_m=start.arrays["interior"])
+        settings["start"] = {
+            start.value["body"]: {
+                "positions_m": start.arrays["position"],
+                "interior_m": start.arrays["interior"],
+                "rest_digest": start.value["rest_digest"],
             }
-        else:
-            settings["start"] = start.value
+        }
     meshes = {name: _body(part) for name, part in parts.items()}
     solved = native.soft_solve(settings | ({} if threads is None else {"threads": threads}), meshes)
     rested = {
         name: Data(
-            value={key: body[key] for key in ("volume_ratio", "peak_m", "rest_digest")},
+            value={"body": name} | {key: body[key] for key in ("volume_ratio", "peak_m", "rest_digest")},
             arrays={
                 "interior": np.asarray(body["interior_m"], dtype=np.float64).reshape(-1, 3),
                 "id": meshes[name]["point_ids"],

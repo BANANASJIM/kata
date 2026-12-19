@@ -64,3 +64,8 @@ def test_alignment_fits_bone_inside_closed_skin() -> None:
     moved, report = body.structure_align(skin, layout=layout, joints=POINTS | {"tip": [0, 2, 0]}, bone=BONE)
     np.testing.assert_allclose(moved["bone"].point["position"][1], [0, 2, 0])
     assert report["bones"]["bone"]["outside"] == 0
+
+
+def test_proportion_requires_all_segment_parts() -> None:
+    with pytest.raises(ValueError, match="missing part bone"):
+        body.body_proportion(layout=LAYOUT, controls={})

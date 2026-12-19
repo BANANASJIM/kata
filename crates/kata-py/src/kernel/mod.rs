@@ -114,6 +114,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
             "kernel_body_proportion",
             wrap_pyfunction!(body::kernel_body_proportion, module)?,
         ),
+        (
+            "kernel_soft_material",
+            wrap_pyfunction!(body::kernel_soft_material, module)?,
+        ),
         ("kernel_soft_solve", wrap_pyfunction!(body::kernel_soft_solve, module)?),
         ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
         ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),

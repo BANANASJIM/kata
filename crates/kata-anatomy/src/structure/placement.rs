@@ -45,7 +45,8 @@ impl<'a> Surfaces<'a> {
         if let Some(p) = self.built.get(path) {
             return Ok(p.clone());
         }
-        let surface = Arc::new(Projector::new(part(self.tree, path)?, None).map_err(Error)?);
+        let surface =
+            Arc::new(Projector::new(part(self.tree, path)?, None).map_err(|e| Error(format!("{path}: {e}")))?);
         self.built.insert(path.to_owned(), surface.clone());
         Ok(surface)
     }
@@ -166,7 +167,7 @@ pub fn place(
     joints: &Landmarks,
     skin: &Mesh,
 ) -> Result<(Parts, BTreeMap<String, Value>), Error> {
-    let surface = Projector::new(skin, None).map_err(Error)?;
+    let surface = Projector::new(skin, None).map_err(|e| Error(format!("skin: {e}")))?;
     let aligned = alignment(tree, layout, joints, &surface)?;
     let mut value = Parts::new();
     for segment in &layout.segments {

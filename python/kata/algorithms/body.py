@@ -37,7 +37,7 @@ def structure_align(
 def body_proportion(
     *, layout: Any, controls: Any, skeleton: Skeleton | None = None, **parts: Geometry
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
-    """Edit segment lengths, profiles and joint targets. A supplied rig returns under skeleton.
+    """Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`.
 
     >>> from kata.value import Geometry
     >>> bone = Geometry.polygons([[0,0,0],[0,1,0],[1,0,0]], [0,1,2])
@@ -47,15 +47,13 @@ def body_proportion(
     >>> report["lengths_m"]["bar"]
     2.0
     """
-    moved, rig, report = native.body_proportion(
+    moved, joint, report = native.body_proportion(
         layout,
         controls,
         {k: packing.from_geometry(v) for k, v in parts.items()},
         None if skeleton is None else packing.from_skeleton(skeleton),
     )
     result: dict[str, Geometry | Skeleton] = {k: packing.to_geometry(v, parts[k].whole) for k, v in moved.items()}
-    if rig is not None and skeleton is not None:
-        result["skeleton"] = Skeleton(
-            skeleton.names, {**skeleton.joint, "translation": rig["translations"], "inverse_bind": rig["inverse_binds"]}
-        )
+    if skeleton is not None:
+        result["skeleton"] = Skeleton(skeleton.names, {**skeleton.joint, **joint})
     return result, report

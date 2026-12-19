@@ -9,6 +9,13 @@ type Output = BTreeMap<String, Part>;
 type Proportions<'py> = (Output, Option<Skeleton>, Bound<'py, PyAny>);
 
 #[pyfunction]
+pub(super) fn kernel_soft_material(material: &Bound<'_, PyAny>) -> PyResult<()> {
+    let material: objects::Material = from_python(material, "material")?;
+    material.check().map_err(input)?;
+    Ok(())
+}
+
+#[pyfunction]
 pub(super) fn kernel_soft_solve<'py>(
     py: Python<'py>,
     settings: &Bound<'py, PyAny>,
@@ -55,20 +62,26 @@ pub(super) fn kernel_body_proportion<'py>(
     let layout = from_python(layout, "layout")?;
     let controls = from_python(controls, "controls")?;
     let solved = proportion::solve(&layout, &controls).map_err(input)?;
-    let rig = skeleton.map(|s| {
-        Skeleton(proportion::carry(
-            &s.0,
-            meshes.values().map(|v| &v.0),
-            &layout.landmarks,
-            &solved.joints,
-        ))
-    });
-    let moved = py
+    for path in layout.segments.iter().flat_map(|segment| &segment.parts) {
+        if !meshes.contains_key(path) {
+            return Err(input(format!("missing part {path}")));
+        }
+    }
+    let (moved, rig) = py
         .detach(|| {
-            meshes
+            let rig = skeleton.map(|s| {
+                Skeleton(proportion::carry(
+                    &s.0,
+                    meshes.values().map(|v| &v.0),
+                    &layout.landmarks,
+                    &solved.joints,
+                ))
+            });
+            let moved = meshes
                 .into_iter()
                 .map(|(k, v)| solved.apply(&k, &v.0).map(|mesh| (k, Part(mesh))))
-                .collect::<Result<_, _>>()
+                .collect::<Result<_, _>>()?;
+            Ok::<_, kata_anatomy::Error>((moved, rig))
         })
         .map_err(input)?;
     Ok((

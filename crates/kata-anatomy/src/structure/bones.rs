@@ -10,7 +10,7 @@ use kata_lib::project::{Projection, Projector};
 use serde_json::{Value, json};
 
 /// Signed distance to a surface, negative inside: by its volume when closed, else by its nearest face's winding.
-pub fn side(surface: &Projector, p: DVec3) -> f64 {
+pub(super) fn side(surface: &Projector, p: DVec3) -> f64 {
     sided(&surface.closest(p.as_vec3().to_array()))
 }
 
@@ -20,7 +20,7 @@ fn sided(hit: &Projection) -> f64 {
 }
 
 /// Per bone part: its least distance inside the skin (negative when out) and how many vertices are out.
-pub fn clearance(tree: &Parts, layout: &Layout, skin: &Projector) -> Result<BTreeMap<String, Value>, Error> {
+pub(super) fn clearance(tree: &Parts, layout: &Layout, skin: &Projector) -> Result<BTreeMap<String, Value>, Error> {
     layout
         .segments
         .iter()
@@ -61,7 +61,7 @@ fn near(a: &[DVec3], b: &[DVec3], within: f64) -> bool {
 
 /// Bones of different segments within `joint_m` in the source: their gap before and after, and each side's
 /// segment scale.
-pub fn joints(
+pub(super) fn joints(
     tree: &Parts,
     source: &Parts,
     layout: &Layout,
