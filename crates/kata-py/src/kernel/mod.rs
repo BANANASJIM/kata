@@ -3,6 +3,7 @@ mod body;
 mod connect;
 mod deform;
 mod expression;
+mod garment;
 mod import;
 mod layer;
 mod mesh;
@@ -126,6 +127,12 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_intersecting_faces,
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
+        garment::kernel_garment_assemble,
+        garment::kernel_garment_align,
+        garment::kernel_garment_fold,
+        garment::kernel_garment_shell,
+        garment::kernel_garment_measure,
+        garment::kernel_garment_seam_anchors,
         sculpt::kernel_soft_select,
         sculpt::kernel_sculpt_brush,
         sculpt::kernel_displace_mesh,

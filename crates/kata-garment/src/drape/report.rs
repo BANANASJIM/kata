@@ -15,13 +15,19 @@ struct Site {
 }
 
 #[derive(Serialize)]
-struct PanelReport {
-    area_m2: f32,
+struct Physical {
     fabric: super::fabric::Fabric,
     mass_kg: f32,
     fabric_source: String,
     bend_scale: f32,
     guide: f32,
+}
+
+#[derive(Serialize)]
+struct PanelReport {
+    area_m2: f32,
+    #[serde(flatten)]
+    physical: Option<Physical>,
     pinned_samples: usize,
     displacement_p95_m: f64,
     elastic_p05_p95: [f64; 2],
@@ -66,7 +72,7 @@ pub struct Measures {
     folds: Named<FoldReport>,
 }
 
-struct Labels<'a> {
+pub(super) struct Labels<'a> {
     mesh: &'a Mesh,
     assembly: &'a Assembly,
     draft: &'a Draft,
@@ -107,7 +113,25 @@ impl Labels<'_> {
         }
     }
 
-    fn measures(&self) -> Measures {
+    fn physical(&self, id: &Id, area_m2: f32) -> Physical {
+        let cut = &self.draft.panels[id];
+        let fabric = cut.material(self.draft).expect("validated fabric");
+        let fabric_source = match &cut.fabric {
+            Some(super::fabric::Material::Preset(name)) => format!("fabrics.{name}"),
+            Some(super::fabric::Material::Custom(_)) => "panel.fabric".into(),
+            None => "solve".into(),
+        };
+        let guide = cut.guide.unwrap_or(self.draft.solve.guide);
+        Physical {
+            fabric,
+            mass_kg: area_m2 * fabric.density,
+            fabric_source,
+            bend_scale: cut.bend_scale.unwrap_or(1.),
+            guide,
+        }
+    }
+
+    pub(super) fn measures(&self, physical: bool) -> Measures {
         let a = self.assembly;
         let metric = super::metric::Metrics::new(a, self.draft, self.mesh);
         let flat: Vec<_> = a.rest.iter().map(|p| p.extend(0.).to_array()).collect();
@@ -116,7 +140,6 @@ impl Labels<'_> {
             ..self.mesh.clone()
         };
         let mut panels = Named::new();
-        let solve = &self.draft.solve;
         let mut pinned = vec![false; a.rest.len()];
         for (&leader, &pin) in a.leader.iter().zip(&a.pinned) {
             pinned[leader] |= pin;
@@ -131,14 +154,7 @@ impl Labels<'_> {
                     (q - p).perp_dot(r - p).abs() * 0.5
                 })
                 .sum();
-            let cut = &self.draft.panels[id];
-            let fabric = cut.material(self.draft).expect("validated fabric");
-            let fabric_source = match &cut.fabric {
-                Some(super::fabric::Material::Preset(name)) => format!("fabrics.{name}"),
-                Some(super::fabric::Material::Custom(_)) => "panel.fabric".into(),
-                None => "solve".into(),
-            };
-            let guide = cut.guide.unwrap_or(solve.guide);
+            let physical = physical.then(|| self.physical(id, area_m2));
             let c = &a.layout[id];
             let samples = c.start..c.start + c.rows * c.columns;
             let pinned_samples = samples.clone().filter(|&i| pinned[a.leader[i]]).count();
@@ -151,17 +167,13 @@ impl Labels<'_> {
                 id.clone(),
                 PanelReport {
                     area_m2,
-                    fabric,
-                    mass_kg: area_m2 * fabric.density,
-                    stack: metric.stack(id, fabric.thickness),
+                    stack: metric.stack(id, physical.as_ref().map_or(0., |p| p.fabric.thickness)),
+                    physical,
                     placement,
                     strain,
                     worst,
                     worst_edge,
                     elastic_p05_p95,
-                    fabric_source,
-                    bend_scale: cut.bend_scale.unwrap_or(1.),
-                    guide,
                     pinned_samples,
                     displacement_p95_m: kata_model::interpolated_percentile(&displacement, 95.),
                 },
@@ -232,7 +244,7 @@ impl Labels<'_> {
 }
 
 impl Assembly {
-    fn labels<'a>(&'a self, draft: &'a Draft, mesh: &'a Mesh) -> Result<Labels<'a>, String> {
+    pub(super) fn labels<'a>(&'a self, draft: &'a Draft, mesh: &'a Mesh) -> Result<Labels<'a>, String> {
         let n = self.rest.len();
         let mut names = vec![""; mesh.indices.len()];
         if n == 0 || mesh.positions.len() < n {
@@ -286,6 +298,6 @@ impl Assembly {
     }
 
     pub fn measures(&self, draft: &Draft, mesh: &Mesh) -> Result<Measures, String> {
-        Ok(self.labels(draft, mesh)?.measures())
+        Ok(self.labels(draft, mesh)?.measures(true))
     }
 }
