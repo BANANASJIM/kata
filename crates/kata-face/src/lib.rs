@@ -1,7 +1,11 @@
 //! Face readback from landmarks and regions, and rest-space ink baked to UVs.
+pub mod eyes;
+pub mod head;
 pub mod paint;
+pub mod review;
 pub mod threshold;
 
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 use glam::{Mat3, Vec3};
@@ -241,4 +245,23 @@ pub fn measure(rig: &Rig, tree: &PartTree, positions: &Positions) -> Result<Meas
         })
         .collect::<Result<_, Error>>()?;
     Ok(Measures { features, spans })
+}
+
+fn input(message: impl std::fmt::Display) -> Error {
+    Error(message.to_string())
+}
+fn bundled<T: serde::de::DeserializeOwned>(name: &str, text: &str) -> Result<T, Error> {
+    serde_json::from_str(text).map_err(|e| input(format!("{name}: {e}")))
+}
+
+fn typed<T: serde::de::DeserializeOwned>(name: &str, value: &Value) -> Result<T, Error> {
+    serde_json::from_value(value.clone()).map_err(|e| input(format!("{name}: {e}")))
+}
+fn parse(path: &str) -> Result<SemanticPath, Error> {
+    path.parse().map_err(input)
+}
+fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
+    tree.parts
+        .get(&parse(path)?)
+        .ok_or_else(|| input(tree.missing_part(path)))
 }

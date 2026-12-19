@@ -4,11 +4,12 @@ use super::frame::Eye;
 use super::patch::Patch;
 
 impl Eye<'_> {
-    pub fn moving(&self, role: &str) -> bool {
+    pub(super) fn moving(&self, role: &str) -> bool {
         self.t.moving.iter().any(|m| m == role) && (role != "sclera" || self.support.moving_white())
     }
 
     /// The patches of each enabled role in the face's own frame, in a fixed order.
+    #[must_use]
     pub fn layers(&self, groups: &BTreeSet<String>) -> Vec<(String, Vec<Patch>)> {
         let d = self.d;
         let mut layers: Vec<(&str, Vec<Patch>)> = Vec::new();

@@ -3,11 +3,11 @@ use kata_model::Mesh;
 
 use crate::{Error, input};
 
-pub(super) const SIDES: [(&str, f64); 2] = [("L", 1.), ("R", -1.)];
-pub(super) const MIN_CHAIN: usize = 3;
+pub const SIDES: [(&str, f64); 2] = [("L", 1.), ("R", -1.)];
+pub const MIN_CHAIN: usize = 3;
 
 /// One eye's annotated boundary on the face, both chains running inner to outer.
-pub(super) struct Opening {
+pub struct Opening {
     pub side: &'static str,
     pub sign: f64,
     pub upper: Vec<usize>,
@@ -17,6 +17,7 @@ pub(super) struct Opening {
 }
 
 impl Opening {
+    #[must_use]
     pub fn ring(&self) -> Vec<usize> {
         let inner = &self.lower[1..self.lower.len() - 1];
         self.upper.iter().chain(inner.iter().rev()).copied().collect()
@@ -38,7 +39,7 @@ fn vertex(face: &Mesh, key: &str) -> Result<usize, Error> {
 }
 
 /// Both openings of the face, found on its open boundary from the corner and chain landmarks.
-pub(super) fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
+pub fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
     let loops = boundary_loops(&face.positions, &face.indices);
     let mut openings: Vec<_> = SIDES
         .iter()

@@ -8,7 +8,7 @@ use kata_lib::loft;
 use serde::Deserialize;
 use serde_json::Value;
 
-const DATA: &str = include_str!("../../../../../../assets/skull.json");
+const DATA: &str = include_str!("../../../../assets/skull.json");
 
 #[derive(Deserialize)]
 pub(super) struct Skull {

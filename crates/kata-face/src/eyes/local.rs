@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 
 use super::data::{Data, Design};
-use crate::{Error, input, recipe::replay};
+use crate::{Error, input};
 
 const SHARED: &[&str] = &[
     "lid_poses",
@@ -22,7 +22,7 @@ fn shared(field: &str) -> Error {
     input(format!("{field} is shared across eye groups. Change it with eye_rig"))
 }
 
-pub(super) fn validate(design: &Value) -> Result<(), Error> {
+pub fn validate(design: &Value) -> Result<(), Error> {
     if let Some(key) = SHARED.iter().find(|key| design.get(**key).is_some()) {
         return Err(shared(key));
     }
@@ -36,7 +36,7 @@ pub(super) fn validate(design: &Value) -> Result<(), Error> {
 
 // Earlier group steps can contain the entire design. Read only their layer
 // values. A local slope stays dormant while the rig uses a moving white.
-pub(super) fn replay(patch: &mut Value, rig: &Value) {
+pub fn replay(patch: &mut Value, rig: &Value) {
     if let Some(obj) = patch.as_object_mut() {
         obj.retain(|k, _| !SHARED.contains(&k.as_str()));
         if let Some(a) = obj.remove("anatomy")
@@ -48,7 +48,7 @@ pub(super) fn replay(patch: &mut Value, rig: &Value) {
     }
 }
 
-pub(super) fn resolve(data: &Data, rig: &Design, given: Option<&Value>) -> Result<(Design, Value), Error> {
+pub fn resolve(data: &Data, rig: &Design, given: Option<&Value>) -> Result<(Design, Value), Error> {
     let Some(patch) = given else {
         return Ok((rig.clone(), json!({})));
     };
@@ -59,7 +59,7 @@ pub(super) fn resolve(data: &Data, rig: &Design, given: Option<&Value>) -> Resul
     }
     let base = json!(rig);
     let mut merged = base.clone();
-    replay::merge(&mut merged, patch);
+    kata_lib::json::merge(&mut merged, patch);
     let design = data.resolve(Some(&merged))?;
     // Compare resolved values so a complete design with implicit defaults
     // is equivalent to the same design read back from the rig.

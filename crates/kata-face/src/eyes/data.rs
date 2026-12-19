@@ -5,31 +5,28 @@ use serde_json::Value;
 
 use crate::{Error, bundled, input};
 
-const DATA: &str = include_str!("../../../../../../assets/eyes.json");
+const DATA: &str = include_str!("../../../../assets/eyes.json");
 const PRESETS: &[(&str, &str)] = &[
-    (
-        "eyes/start",
-        include_str!("../../../../../../assets/presets/eyes/start.json"),
-    ),
+    ("eyes/start", include_str!("../../../../assets/presets/eyes/start.json")),
     (
         "eyes/moving",
-        include_str!("../../../../../../assets/presets/eyes/moving.json"),
+        include_str!("../../../../assets/presets/eyes/moving.json"),
     ),
 ];
 
-pub(super) fn data() -> Result<Data, Error> {
+pub fn data() -> Result<Data, Error> {
     bundled("bundled eyes", DATA)
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Preset {
+pub struct Preset {
     pub description: String,
     pub design: Value,
 }
 
 /// The bundled eye presets by name. Each is data a caller passes as a design.
-pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
+pub fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
     PRESETS
         .iter()
         .map(|&(name, text)| Ok((name, bundled("bundled eye preset", text)?)))
@@ -38,7 +35,7 @@ pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Data {
+pub struct Data {
     pub prefix: String,
     pub face: String,
     pub groups: BTreeMap<String, Vec<String>>,
@@ -61,14 +58,14 @@ pub(super) struct Data {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Joints {
+pub struct Joints {
     pub fixed: String,
     pub moving: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EnvelopeSampling {
+pub struct EnvelopeSampling {
     pub grid: usize,
     pub margin: f64,
     pub reach: f64,
@@ -78,7 +75,7 @@ pub(super) struct EnvelopeSampling {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Disk {
+pub struct Disk {
     pub iris: [usize; 2],
     pub other: [usize; 2],
     pub iris_uv: [f64; 2],
@@ -87,39 +84,39 @@ pub(super) struct Disk {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Socket {
+pub struct Socket {
     pub rows: usize,
     pub floor: [f64; 2],
     pub uv: [f64; 2],
 }
 
 #[derive(Deserialize)]
-pub(super) struct Shadow {
+pub struct Shadow {
     pub samples: usize,
     pub margin: f64,
     pub depth: f64,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Taper {
+pub struct Taper {
     pub power: f64,
     pub floor: f64,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Start {
+pub struct Start {
     pub upper: f64,
     pub lower: f64,
     pub fold: [f64; 2],
 }
 
 #[derive(Deserialize)]
-pub(super) struct Lower {
+pub struct Lower {
     pub scale: [f64; 4],
 }
 
 #[derive(Deserialize)]
-pub(super) struct Fold {
+pub struct Fold {
     pub keep: f64,
     pub floor: usize,
     pub x: f64,
@@ -127,13 +124,13 @@ pub(super) struct Fold {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Clearance {
+pub struct Clearance {
     pub upper: f64,
     pub lower: f64,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Ribbon {
+pub struct Ribbon {
     pub samples: usize,
     pub taper: Taper,
     pub corner: f64,
@@ -149,14 +146,14 @@ pub(super) struct Ribbon {
 }
 
 #[derive(Deserialize)]
-pub(super) struct WingUv {
+pub struct WingUv {
     pub pair: [[f64; 2]; 2],
     pub tip: [f64; 2],
     pub lower_v: f64,
 }
 
 #[derive(Deserialize)]
-pub(super) struct Wing {
+pub struct Wing {
     pub upper: Vec<[f64; 5]>,
     pub lower: Vec<[f64; 5]>,
     pub steps: usize,
@@ -166,7 +163,7 @@ pub(super) struct Wing {
 }
 
 #[derive(Deserialize)]
-pub(super) struct RoleMaterial {
+pub struct RoleMaterial {
     pub layer: String,
     pub color: [f32; 4],
     #[serde(default)]
@@ -175,7 +172,7 @@ pub(super) struct RoleMaterial {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Glint {
+pub struct Glint {
     pub x: f64,
     pub y: f64,
     pub rx: f64,
@@ -183,7 +180,7 @@ pub(super) struct Glint {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Motion {
+pub struct Motion {
     pub pitch: f64,
     pub clearance_steps: usize,
     pub relax: kata_kernel::curves::Relaxation,
@@ -196,14 +193,14 @@ pub(super) struct Motion {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Recess {
+pub struct Recess {
     pub upper: Vec<f64>,
     pub lower: Vec<f64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Contour {
+pub struct Contour {
     pub recess: Option<Recess>,
     pub upper: Vec<[f64; 2]>,
     pub lower: Vec<[f64; 2]>,
@@ -211,14 +208,14 @@ pub(super) struct Contour {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Follow {
+pub struct Follow {
     pub upper: f64,
     pub lower: f64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Anatomy {
+pub struct Anatomy {
     pub lid_radius: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lid_pitch: Option<f64>,
@@ -237,13 +234,13 @@ pub(super) struct Anatomy {
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Keep {
+pub enum Keep {
     Joint,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(untagged)]
-pub(super) enum Pivot {
+pub enum Pivot {
     At([f64; 3]),
     Keep(Keep),
 }
@@ -263,7 +260,7 @@ impl<'de> Deserialize<'de> for Pivot {
 /// Parts the caller brings for the lids to close over, instead of a generated white.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Surfaces {
+pub struct Surfaces {
     pub parts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pivot: Option<Pivot>,
@@ -271,7 +268,7 @@ pub(super) struct Surfaces {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Brow {
+pub struct Brow {
     pub height: f64,
     pub width: f64,
     pub thickness: f64,
@@ -280,7 +277,7 @@ pub(super) struct Brow {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Brows {
+pub struct Brows {
     pub samples: usize,
     pub clearance: f64,
     pub taper: [f64; 2],
@@ -289,7 +286,7 @@ pub(super) struct Brows {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct LidPoses {
+pub struct LidPoses {
     pub wide: [f64; 3],
     pub squint: [f64; 3],
     pub angry: [f64; 3],
@@ -300,7 +297,7 @@ pub(super) struct LidPoses {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Design {
+pub struct Design {
     pub lid_poses: Option<LidPoses>,
     pub brow: Option<Brow>,
     pub anatomy: Option<Anatomy>,
@@ -349,17 +346,18 @@ pub(super) struct Design {
 }
 
 impl Design {
-    pub fn traced_depth(&self) -> bool {
+    pub(super) fn traced_depth(&self) -> bool {
         self.contour.as_ref().is_some_and(|c| c.recess.is_some())
     }
 
-    pub fn lid_flare(&self) -> f64 {
+    pub(super) fn lid_flare(&self) -> f64 {
         self.anatomy.as_ref().and_then(|a| a.lid_flare).unwrap_or_default()
     }
 }
 
 impl Data {
     /// A complete design replaces the rig's design rather than patching it.
+    #[must_use]
     pub fn recorded(value: &Value) -> bool {
         Design::deserialize(value).is_ok()
     }
@@ -382,7 +380,7 @@ impl Data {
         let mut merged = self.design.clone();
         match given {
             None | Some(Value::Null) => {}
-            Some(patch @ Value::Object(_)) => crate::recipe::replay::merge(&mut merged, patch),
+            Some(patch @ Value::Object(_)) => kata_lib::json::merge(&mut merged, patch),
             Some(_) => return Err(input("design is an object of eye dimensions")),
         }
         if let Some(a) = merged["anatomy"].as_object()
@@ -392,7 +390,7 @@ impl Data {
                 "switching a moving white to anatomy requires lid_radius and iris_slope together on eye_rig",
             ));
         }
-        let design: Design = crate::from_json("design", &merged.to_string())?;
+        let design: Design = crate::typed("design", &merged)?;
         if let Some(own) = &design.support {
             if design.anatomy.is_some() {
                 return Err(input(

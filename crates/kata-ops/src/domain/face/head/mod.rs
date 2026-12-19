@@ -1,21 +1,6 @@
-#![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
-mod design;
-mod ears;
-mod layout;
-mod mesh;
-mod openings;
-mod pinna;
-mod skin;
-mod skull;
-
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, input, parse, recipe};
-use design::{Design, Head};
-
-const NEEDS_DESIGN: &str = "head_surface needs a design that names its head version. Pass a preset's design, such as \
-     kata.data('head_presets')['heads/start']['design'], edited or whole";
-use kata_lib::loft::step;
-use kata_model::{EDIT_TY, MM_PER_M, OpSpec, Ty};
+use crate::{Args, Error, Out, Receipt, parse, recipe};
+use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::json;
 
 pub(super) const SHAPE: OpSpec = op(
@@ -57,92 +42,49 @@ pub(super) const SHAPE: OpSpec = op(
              skin, info = kata.subd_evaluate(head.part('head.face'), 2)",
 ]);
 
+use kata_face::head;
 pub(super) fn spec() -> Result<Out, Error> {
-    let mut spec = skull::specification()?;
-    let head: Head = serde_json::from_value(spec.clone()).expect("bundled head");
-    spec["ears"] = pinna::specification()?;
-    spec["controls"] = json!(head.defaults());
-    for (name, shape) in &head.volumes {
-        spec["relief"][name] = json!({"point":shape,"mirror":true});
-    }
-    Ok(Out::json(&spec))
+    Ok(Out::json(&head::spec()?))
 }
-
 pub(super) fn presets() -> Result<Out, Error> {
-    Ok(Out::json(&json!(design::presets()?)))
+    Ok(Out::json(&json!(head::presets()?)))
 }
 
 pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
-    let mut design: Design = args
-        .json_opt("design")?
-        .filter(|d: &Design| d.version.is_some())
-        .ok_or_else(|| input(NEEDS_DESIGN).suggest("kata.data('head_presets')['heads/start']['design']"))?;
-    let head: Head = serde_json::from_value(skull::specification()?).expect("bundled head");
-    let mut ears = design.ears.take();
-    let profile = ears.as_mut().map(pinna::Ears::resolve).transpose()?;
-    let pinnae = profile.as_ref().zip(ears.as_ref());
-    let (controls, overlap) = head.resolve(design)?;
-    let scale = controls["scale"] / f64::from(MM_PER_M);
-    let mut net = layout::Net::build(&head, &controls, pinnae.map(|(p, e)| p.window(e)));
-    let mut skin = skin::Skin::build(&head, &net, &controls);
-    let derivatives = args.json_opt("derivatives")?.unwrap_or_default();
-    let (patches, construction) = pinnae
-        .map(|(p, e)| ears::attach(&mut net, &mut skin.points, e, p, scale, derivatives))
-        .transpose()?
-        .unwrap_or_default();
-    let mut mesh = mesh::build(&head.layout, &net, &skin.points, scale);
-    let (cage, error) =
-        kata_lib::subd::interpolate(&mut mesh, head.layout.inverse_steps, net.uv.len()).map_err(input)?;
-    let landmarks = mesh::landmarks(&mesh);
-    mesh.positions = cage.into();
-    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    let design = args
+        .json_opt::<serde_json::Value>("design")?
+        .filter(|d| d["version"].is_string())
+        .ok_or_else(|| {
+            crate::input(head::NEEDS_DESIGN).suggest("kata.data('head_presets')['heads/start']['design']")
+        })?;
+    let (mut mesh, report) = head::build(&design, args.json_opt("derivatives")?.unwrap_or_default())
+        .map_err(|e| Error::from(e).suggest("kata.data('head_surface')"))?;
     mesh.smooth_grazing = Some(true);
-    let mut resolved = json!({"version":head.version,"controls":controls});
-    if let Some(e) = ears {
-        resolved["ears"] = json!(e);
-    }
-    let value = recipe::generated(tree.clone(), path, mesh, &SHAPE, &resolved)?;
-    let mut receipt = Receipt::new(SHAPE.name, tree, &value)
-        .with("design", resolved)
-        .with("overlap", overlap)
-        .with("rings", net.rings)
-        .with("neck", net.neck)
-        .with("ears", patches)
-        .with("source_indices", net.points)
-        .with("vault_contacts", skin.contacts)
-        .with("landmarks_mm", landmarks)
-        .with("interpolation_max_m", error);
-    if derivatives {
-        if !construction.is_null() {
-            receipt = receipt.with("construction", construction);
-        }
-        receipt = receipt.with(
-            "basis",
-            json!({"names":skin.names,"rows":skin.rows,
-            "uv":net.uv.iter().map(glam::DVec2::to_array).collect::<Vec<_>>(),
-            "rays":skin.rays.iter().map(glam::DVec3::to_array).collect::<Vec<_>>()}),
-        );
+    let value = recipe::generated(tree.clone(), path, mesh, &SHAPE, &report["design"])?;
+    let mut receipt = Receipt::new(SHAPE.name, tree, &value);
+    for (name, v) in report.as_object().expect("head report") {
+        receipt = receipt.with(name, v);
     }
     Ok(Out::edit(receipt.into_edit(value)))
 }
-
 pub(super) fn parameters(
     step: &kata_model::Step,
     _: &[(u64, f64)],
     regions: &[&str],
 ) -> Result<Vec<recipe::replay::Parameter>, Error> {
     let design = &step.params["design"];
-    let head: Head = crate::typed("head", &skull::specification()?)?;
+    let head = head::spec()?;
     let mut params = Vec::new();
     for &region in regions {
         let name = region.split('.').next().expect("region");
         let prefix = format!("{name}.");
-        for key in head
-            .form
+        for key in head["form"]
+            .as_object()
+            .expect("form")
             .keys()
-            .chain(head.volumes.keys())
+            .chain(head["volumes"].as_object().expect("volumes").keys())
             .filter(|k| k.starts_with(&prefix))
         {
             params.push(recipe::replay::Parameter {

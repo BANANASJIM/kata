@@ -2,31 +2,7 @@ use super::data::Data;
 use crate::recipe::replay::Replayed;
 use kata_model::{MorphBind, PartTree, SemanticPath, standard::standard};
 
-fn target(path: &SemanticPath, morph: &str, weight: f32) -> MorphBind {
-    MorphBind {
-        part: path.clone(),
-        morph: morph.to_owned(),
-        weight,
-    }
-}
-
-fn paired(path: &SemanticPath, key: &str, weight: f32) -> Vec<MorphBind> {
-    super::opening::SIDES
-        .map(|(side, _)| target(path, &format!("{key}.{side}"), weight))
-        .into()
-}
-
-fn eye(path: &SemanticPath, key: &str, weight: f32, data: &Data) -> Vec<MorphBind> {
-    match key {
-        "eye.smile" => paired(path, key, weight),
-        "eye.half" => vec![
-            target(path, "eye.blink", weight * data.motion.half),
-            target(path, "eye.blink_arc", weight),
-        ],
-        _ => vec![target(path, key, weight)],
-    }
-}
-
+use kata_face::eyes::binding::{eye, paired, target};
 fn mouth_component(key: &str, bind: &MorphBind) -> bool {
     // A custom morph shared with a mouth control can already move the entire face.
     bind.morph.starts_with("mouth.")
@@ -132,17 +108,7 @@ pub(super) fn face(tree: &mut PartTree, path: &SemanticPath, data: &Data, report
     }
 }
 
-pub(super) const POSES: [&str; 8] = [
-    "eye.wide",
-    "eye.squint",
-    "eye.angry",
-    "eye.sad",
-    "eye.wink.L",
-    "eye.wink.R",
-    "eye.smile.L",
-    "eye.smile.R",
-];
-
+pub(super) use kata_face::eyes::POSES;
 pub(super) fn poses(tree: &mut PartTree, path: &SemanticPath, enabled: bool, data: &Data, report: &mut Replayed) {
     if enabled {
         for key in POSES.into_iter().chain(["eye.smile"]) {

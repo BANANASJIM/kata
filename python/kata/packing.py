@@ -118,7 +118,16 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
                 mesh[FIELDS[element, name]] = values
             elif element == "point" and name.startswith(MORPH):
                 mesh["morphs"][name.removeprefix(MORPH)] = values
-            elif (element, name) != ("edge", "point"):
+            elif (element, name) == ("edge", "point"):
+                # Without faces or edge attributes the native mesh would lose the curves.
+                if not len(used):
+                    mesh["attributes"][name] = {
+                        "values": values.astype(np.int32),
+                        "level": element,
+                        "carry": "derive",
+                        "edges": geometry.point["id"][values],
+                    }
+            else:
                 spec = {"values": values, "level": element}
                 carry = standard.attribute(standard.GEOMETRY[element], name).get("transfer")
                 spec |= {"carry": carry} if carry else {}
@@ -130,14 +139,19 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
 
 def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any]) -> dict[str, Any]:
     canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
-    all_edges = np.concatenate(list(canonical.values()))
-    unique_edges = all_edges[_first(_edge_keys(all_edges))]
-    columns: dict[str, Any] = {"point": _rows(point_ids, unique_edges)}
-    keys = _edge_keys(unique_edges)
+    if "point" in edges:
+        pairs = edges["point"]["edges"]
+    else:
+        all_edges = np.concatenate(list(canonical.values()))
+        pairs = all_edges[_first(_edge_keys(all_edges))]
+    columns: dict[str, Any] = {"point": _rows(point_ids, pairs)}
+    keys = _edge_keys(np.sort(pairs, axis=1))
     for name, spec in edges.items():
+        if name == "point":
+            continue
         values = spec["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
-        out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
+        out = np.zeros((len(pairs), *values.shape[1:]), dtype=values.dtype)
         out[_rows(keys, _edge_keys(canonical[name]))] = values
         columns[name] = out
     return columns
@@ -187,6 +201,16 @@ def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
     return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})
 
 
+def appended_skeleton(skeleton: Skeleton | None, rig: Mapping[str, Any]) -> Skeleton:
+    """Keep existing joint settings when a kernel appends chains."""
+    out = to_skeleton(rig)
+    joint = dict(out.joint)
+    for key in ("inherit_scale", "follow"):
+        if skeleton and key in skeleton.joint:
+            joint[key] = np.concatenate((skeleton.joint[key], joint[key][len(skeleton.names) :]))
+    return Skeleton(out.names, joint)
+
+
 def triangle_starts(geometry: Geometry) -> NDArray[np.int64]:
     """First fan triangle row of each polygon."""
     counts = geometry.face["size"].astype(np.int64) - 2
@@ -207,21 +231,82 @@ def anchor_rows(geometry: Geometry, anchors: Iterable[Mapping[str, Any]]) -> lis
     return result
 
 
-def surface(geometry: Geometry) -> dict[str, Any]:
-    """Unsplit point rows for surface kernels with regions and landmark curves."""
+def _annotations(geometry: Geometry) -> dict[str, Any]:
     faces = triangle_faces(geometry)
     marks = geometry.whole.get("landmarks", {})
     anchors = anchor_rows(geometry, marks.values()) if marks else []
     return {
-        "positions": geometry.point["position"],
-        "indices": triangles(geometry),
         "regions": {
             name.removeprefix("region/"): np.flatnonzero(values[faces]).astype(np.uint32)
             for name, values in geometry.face.items()
             if name.startswith("region/")
         },
         "landmarks": {name: (a["face"], tuple(a["barycentric"])) for name, a in zip(marks, anchors, strict=True)},
+    }
+
+
+def surface(geometry: Geometry) -> dict[str, Any]:
+    """Unsplit point rows for surface kernels with regions and landmark curves."""
+    return {
+        **_annotations(geometry),
+        "positions": geometry.point["position"],
+        "indices": triangles(geometry),
         "morphs": {name.removeprefix(MORPH): v for name, v in geometry.point.items() if name.startswith(MORPH)},
         "joints": geometry.point.get("skin_joint"),
         "weights": geometry.point.get("skin_weight"),
+    }
+
+
+def marked_mesh(geometry: Geometry) -> dict[str, Any]:
+    """Pack a polygon mesh with explicit triangle regions and landmark anchors."""
+    mesh = from_geometry(geometry)
+    mesh["attributes"] = {k: v for k, v in mesh["attributes"].items() if not k.startswith("region/")}
+    return mesh | _annotations(geometry)
+
+
+def polygon_anchors(geometry: Geometry, anchors: Iterable[dict[str, Any]]) -> None:
+    """Replace triangle rows in native results with stable polygon IDs and local fan indices."""
+    starts = triangle_starts(geometry)
+    faces = triangle_faces(geometry)
+    for anchor in anchors:
+        row = anchor["face"]
+        index = faces[row]
+        anchor.update(face=int(geometry.face["id"][index]), triangle=int(row - starts[index]))
+
+
+def marked_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
+    """Restore native triangle regions and landmarks on polygons."""
+    geometry = to_geometry(mesh, whole)
+    faces = triangle_faces(geometry)
+    regions = {}
+    for name, rows in mesh["regions"].items():
+        mask = np.zeros(len(geometry.face["id"]), dtype=bool)
+        mask[faces[rows]] = True
+        regions[f"region/{name}"] = mask
+    marks = {name: {"face": row, "barycentric": list(bary)} for name, (row, bary) in mesh["landmarks"].items()}
+    polygon_anchors(geometry, marks.values())
+    return geometry.replace(face=regions, whole={"landmarks": marks})
+
+
+def morph_bindings(poses: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert slot-based expression poses to per-part native morph bindings."""
+    return {
+        name: [
+            {"part": bind["slot"].removeprefix("part/"), "morph": bind["morph"], "weight": bind["weight"]}
+            for bind in pose["morphs"]
+        ]
+        for name, pose in poses.items()
+    }
+
+
+def expression_poses(bindings: Mapping[str, Any], prefix: str) -> dict[str, Any]:
+    """Convert per-part native morph bindings to slot-based expression poses."""
+    return {
+        name: {
+            "morphs": [
+                {"slot": prefix + bind["part"], "morph": bind["morph"], "weight": bind["weight"]} for bind in binds
+            ],
+            "joints": {},
+        }
+        for name, binds in bindings.items()
     }

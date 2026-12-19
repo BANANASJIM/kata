@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-const DATA: &str = include_str!("../../../../../../assets/ear.json");
+const DATA: &str = include_str!("../../../../assets/ear.json");
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
