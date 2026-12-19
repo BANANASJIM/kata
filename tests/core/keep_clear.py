@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from kata.value import Geometry
+from kata.core.value import Geometry
 
 
 def keep_clear(geometry: Geometry, other: Geometry, *, gap_m: float) -> tuple[Geometry, dict[str, int]]:

@@ -7,10 +7,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry
 from kata.kernels import native
-from kata.value import Data, Geometry
 
 type Profile = Mapping[str, Mapping[str, Any]]
 type Mixes = Mapping[str, Mapping[str, float]]
@@ -54,6 +54,7 @@ def expression_mix(
 ) -> tuple[Data, dict[str, Any]]:
     """Replace named poses with binds, then expand weighted recipes in dependency order.
     Binds contain morphs (slot, morph, weight) and optional joints (axis, degrees).
+    The `slot` identifies the geometry targeted by the expression. Rig poses call this key `part`.
     Joint contributions add as rotation vectors.
 
     >>> poses, report = expression_mix(binds={"rest":{"morphs":[]}},mixes={"soft":{"rest":0.5}})

@@ -10,22 +10,23 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
-from kata import algorithm, algorithms, events, record
-from kata.algorithm import QUERIES, TABLE, Algorithm
-from kata.asset import Asset, Library
-from kata.character import At, Character, Live
-from kata.error import Failed, Refused
+from kata import algorithms, io, record
+from kata.core import algorithm, events
+from kata.core.algorithm import QUERIES, TABLE, Algorithm
+from kata.core.asset import Asset, Library
+from kata.core.character import At, Character, Live
+from kata.core.error import Failed, Refused
+from kata.core.receipt import Receipt
+from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.io import export as io_export
 from kata.io import native
-from kata.receipt import Receipt
 from kata.record import note
-from kata.value import Data, Geometry, Image, Skeleton
 from kata.view import Picture, render
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from kata.value import Value
+    from kata.core.value import Value
 
 record.install()
 
@@ -50,6 +51,7 @@ __all__ = [
     "export_glb",
     "export_mtlx",
     "export_vrm",
+    "io",
     "map_for_export",
     "note",
     "open",

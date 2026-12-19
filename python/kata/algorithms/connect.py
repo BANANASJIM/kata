@@ -2,10 +2,10 @@
 
 from typing import Any
 
-from kata import packing
-from kata.algorithm import register
+from kata.core import packing
+from kata.core.algorithm import register
+from kata.core.value import Data, Geometry
 from kata.kernels import native
-from kata.value import Data, Geometry
 
 
 @register(id="bind")
@@ -28,7 +28,7 @@ def bind(
     In soft mode policy.fixed pins the listed stable point IDs.
     `cover` is {supports: [names], reach_m, ...}: points within reach of those surfaces stay on them.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> mesh = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> capture = bind(mesh, base=mesh, cover={"supports":["base"], "reach_m":0.1})
     >>> len(capture.value["connections"])
@@ -56,7 +56,7 @@ def follow(
     in cover to adjust the captured coverage. Fat changes are relative to the original binding.
 
     >>> from kata.algorithms.connect import bind
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> mesh = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> capture = bind(mesh, base=mesh)
     >>> raised = mesh.replace(point={"position":mesh.point["position"] + [0,0,1]})

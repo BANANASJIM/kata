@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 import kata
-from kata import packing
 from kata.algorithms import connect, sculpt, shape, simulate, source
+from kata.core import packing
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from tests.core import toy

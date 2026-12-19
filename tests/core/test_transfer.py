@@ -3,8 +3,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata import Geometry, packing, standard, transfer
-from kata.kernels import native
+from kata import Geometry
+from kata.core import packing, standard, transfer
+from kata.kernels.native import conversion
 
 
 def _quad() -> Geometry:
@@ -95,8 +96,8 @@ def test_edge_origins_and_surviving_ids() -> None:
     assert values[frozenset([4, 5])] == 0
     assert q.edge["seam"].sum() == 2
     assert q.point["corner_sharpness"].tolist() == [1, 2, 3, 4, 0, 0]
-    part = native._part(packing.from_geometry(q))  # noqa: SLF001
-    rebuilt = packing.to_geometry(native._mesh(part))  # noqa: SLF001
+    part = conversion._part(packing.from_geometry(q))  # noqa: SLF001
+    rebuilt = packing.to_geometry(conversion._mesh(part))  # noqa: SLF001
     np.testing.assert_array_equal(rebuilt.point["corner_sharpness"], q.point["corner_sharpness"])
 
 

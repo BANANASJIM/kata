@@ -5,10 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing
-from kata.algorithm import register
+from kata.core import packing
+from kata.core.algorithm import register
+from kata.core.value import Data, Geometry
 from kata.kernels import materialx
-from kata.value import Data, Geometry
 
 KATA_TOON_KEYS = frozenset(
     {
@@ -199,7 +199,7 @@ def assign_material(
 
     Stores the unique material slot list in `whole["materials"]` and per-face `uint16` indices in `face["material"]`.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> g2, report = assign_material(g, material="material/cloth")
     >>> g2.whole["materials"], g2.face["material"].tolist(), report["assigned"]
@@ -259,7 +259,7 @@ def outline_normals(
     When `widths` maps region names to width multipliers, writes `point["outline_width"]` with the smallest
     multiplier winning across shared points and equal welded 3D positions (and 1.0 elsewhere).
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> outline_normals(g).point["outline_normal"][0].tolist()
     [0.0, 0.0, 1.0]

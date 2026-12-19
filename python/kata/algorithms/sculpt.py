@@ -6,21 +6,14 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry
 from kata.kernels import native
-from kata.value import Geometry
 
 MORPH_PREFIX = "morph/"
 REGION_PREFIX = "region/"
 PIN_ATTR = "sculpt_pin"
-
-
-def _rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
-    table: dict[int, list[int]] = {}
-    for row, pid in enumerate(ids):
-        table.setdefault(int(pid), []).append(row)
-    return table
 
 
 def _region_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
@@ -165,7 +158,7 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
         scale = 1.0
         pin_ids = np.asarray(pin, dtype=np.uint64).reshape(-1)
         pin_w = np.ones(len(pin_ids), dtype=np.float32)
-    rows_by_id = _rows_by_id(geometry.point["id"])
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
     for pid, w in zip(pin_ids, pin_w, strict=True):
         rows = rows_by_id.get(int(pid))
         if rows is not None:
@@ -200,7 +193,7 @@ def soft_select(  # noqa: PLR0913
     positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze the
     selection on those material points.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
     >>> soft_select(g, at=[0, 0, 0], extent=0.5)["ids"].tolist()
     [10]
@@ -261,7 +254,7 @@ def _resolve_weights(
         count = len(geometry.point["id"])
         dense_w = np.zeros(count, dtype=np.float32)
         dense_s = np.zeros(count, dtype=np.float32)
-        rows_by_id = _rows_by_id(geometry.point["id"])
+        rows_by_id = packing.rows_by_id(geometry.point["id"])
         missing = []
         for pid, w, s in zip(ids, vals, shares, strict=True):
             rows = rows_by_id.get(int(pid))
@@ -296,7 +289,7 @@ def sculpt(  # noqa: PLR0913
     output); `point["sculpt_pin"]`, when present, also protects vertices. Transports morphs and normals, updates
     `rest` on soft bodies, and reports folded triangles.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> out, report = sculpt(g, brush={"grab": [0, 0, 0.25]})
     >>> out.point["position"][0].tolist(), report["moved"]
@@ -412,7 +405,7 @@ def hold_points(
     letting the rest of the geometry follow upstream changes. Reports `{requested, held, missing, seam_m}` under
     `frozen`, where `seam_m` is the largest displacement of any free vertex sharing a triangle with a held point.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> ref = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
     >>> moved = ref.replace(point={"position": ref.point["position"] + [0, 0, 0.05]})
     >>> out, report = hold_points(moved, ref, ids=[10])
@@ -420,8 +413,8 @@ def hold_points(
     ([0.0, 0.0, 0.0], 0.05)
     """
     wanted = _wanted_ids(reference, ids, region)
-    cur_rows = _rows_by_id(geometry.point["id"])
-    ref_rows = _rows_by_id(reference.point["id"])
+    cur_rows = packing.rows_by_id(geometry.point["id"])
+    ref_rows = packing.rows_by_id(reference.point["id"])
     position = geometry.point["position"].copy()
     rest = geometry.point["rest"].copy() if "rest" in geometry.point and "rest" in reference.point else None
 

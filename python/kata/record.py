@@ -7,9 +7,9 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
-from kata import events, packing
+from kata.core import events, packing
+from kata.core.value import Geometry
 from kata.kernels import native
-from kata.value import Geometry
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

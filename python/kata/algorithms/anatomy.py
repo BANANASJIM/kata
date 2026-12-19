@@ -3,10 +3,10 @@
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from kata import packing
-from kata.algorithm import query
+from kata.core import packing
+from kata.core.algorithm import query
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Data, Geometry, Skeleton
 
 
 def _anchors(value: Any) -> Iterator[dict[str, Any]]:

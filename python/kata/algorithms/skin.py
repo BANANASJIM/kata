@@ -6,10 +6,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Data, Geometry, Skeleton
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -34,9 +34,11 @@ def pose_skin(  # noqa: PLR0913
 ) -> Geometry:
     """Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions.
 
+    The `part` filter matches the `part` key in rig_pose morphs. Expression binds use `slot` instead.
+
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0,0,0])]])
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
     >>> pose_skin(g, s).point["position"].shape
     (1, 3)
@@ -69,7 +71,7 @@ def _mesh(g: Geometry) -> dict[str, Any]:
 def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None = None) -> dict[str, NDArray[Any]]:
     """Closest points and barycentric coordinates. Triangle rows index packing.triangles.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> closest_points(g, [[0,0,1]])["distance"].tolist()
     [1.0]
@@ -88,7 +90,7 @@ def transfer_weights(
 ) -> tuple[Geometry, dict[str, Any]]:
     """Interpolate the source skin at the closest point of each target vertex.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> source = g.replace(point={"skin_joint":[[0]]*3,"skin_weight":[[1.]]*3})
     >>> transfer_weights(g,source)[1]["dropped"] == [0.0, 0.0, 0.0]
@@ -103,7 +105,7 @@ def transfer_weights(
 def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
     """Replace rows by stable ID. Use joint names with a skeleton or indices without one.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
     >>> skin_paint(g,rows=[{"point":0,"weights":{"1":2}}]).point["skin_weight"].tolist()
     [[1.0]]
@@ -154,7 +156,7 @@ def skin_compress(
 ) -> tuple[Geometry, dict[str, Any]]:
     """Rank influences and measure the loss at each supplied pose.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
     >>> compressed, report = skin_compress(g, limit=1)  # doctest: +SKIP
     """
@@ -187,7 +189,7 @@ def skin_sample(
 ) -> Data:
     """Pair solver or posed point IDs and positions with named skin transforms.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
     >>> import numpy as np
     >>> skin_sample(g, matrices={"a":np.eye(4)}).arrays["id"].tolist()
@@ -258,7 +260,7 @@ def skin_fit(  # noqa: PLR0913
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a",[0,0,0])]])
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> from kata.algorithms.skin import skin_sample
     >>> fitted, report = skin_fit(g,s,joints=["a"],bind=skin_sample(g,s))  # doctest: +SKIP
@@ -292,7 +294,7 @@ def skin_correctives(
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a",[0,0,0])]])
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
     >>> from kata.algorithms.skin import skin_sample
     >>> corrected, report = skin_correctives(g,s,lift=skin_sample(g,s))  # doctest: +SKIP
@@ -329,7 +331,7 @@ def skin_report(
 ) -> dict[str, Any]:
     """Measure point errors, stretch, surface gradients and bending against a reference.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> report = skin_report(g,g,g)  # doctest: +SKIP
     """

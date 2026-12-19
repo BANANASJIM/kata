@@ -7,10 +7,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Data, Geometry, Skeleton
 
 IDENTITY_MAT = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 MIX_SUM_TOL = 1e-4
@@ -477,7 +477,7 @@ def deform(  # noqa: PLR0913
     """Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape.
 
     >>> from kata.algorithms.deform import deform_field
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 0.5]}
     >>> f, _ = deform_field(terms=[term])
@@ -519,7 +519,7 @@ def deform_residual(  # noqa: PLR0913
     residual with the local surface frame.
 
     >>> from kata.algorithms.deform import deform_field
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> term = {"at": {"point": [0, 0, 0]}, "extent": 2.0, "falloff": [1.0, 2.0], "move": [0, 0, 1.0]}
     >>> f, _ = deform_field(terms=[term])
@@ -555,7 +555,7 @@ def displace(
 
     `transport` is `surface` (morph targets interpolate shifts at their closest rest point) or `vertex`.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> out, _ = displace(g, delta=[[0, 0, 0.2], [0, 0, 0.2], [0, 0, 0.2]])
     >>> round(float(out.point["position"][1, 2]), 4)
@@ -578,24 +578,9 @@ def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton) -> dict[str, Any]
     mesh = packing.from_geometry(geometry)
     if "joints" not in mesh or "joints" not in geometry.whole:
         return mesh
-    local_names = list(geometry.whole["joints"])
-    old_joints = np.asarray(mesh["joints"], dtype=np.uint16)
-    weights = np.asarray(mesh["weights"], dtype=np.float32)
-    if ((old_joints >= len(local_names)) & (weights > 0.0)).any():
-        message = f"skin_joint index out of range for geometry joints ({len(local_names)})"
-        raise ValueError(message)
-    index = {name: i for i, name in enumerate(skeleton.names)}
-    joints = np.zeros_like(old_joints)
-    for local_i, name in enumerate(local_names):
-        mask = old_joints == local_i
-        if not mask.any():
-            continue
-        if name not in index:
-            if (weights[mask] > 0.0).any():
-                message = f"skinned joint {name!r} is not in skeleton"
-                raise ValueError(message)
-            continue
-        joints[mask] = index[name]
+    joints = packing.remap_skin_joints(
+        mesh["joints"], mesh["weights"], tuple(geometry.whole["joints"]), skeleton.names, "geometry"
+    )
     return mesh | {"joints": joints}
 
 
@@ -611,7 +596,7 @@ def deform_skeleton(
     """Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices.
 
     >>> import numpy as np
-    >>> from kata.value import Geometry, Skeleton
+    >>> from kata.core.value import Geometry, Skeleton
     >>> s = Skeleton(
     ...     ["root"],
     ...     {

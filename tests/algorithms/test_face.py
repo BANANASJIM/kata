@@ -4,9 +4,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kata import algorithm, packing
 from kata.algorithms import face, rig
-from kata.value import Data, Geometry
+from kata.core import algorithm, packing
+from kata.core.value import Data, Geometry
 
 ASSETS = Path(__file__).parents[2] / "assets"
 EYES = json.loads((ASSETS / "presets/eyes/start.json").read_text())["design"]

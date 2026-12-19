@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-from kata.error import Refused
+from kata.core.error import Refused
 
 
 @dataclass(frozen=True)

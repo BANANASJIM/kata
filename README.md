@@ -40,6 +40,8 @@ kata.render(c.values, [20, 0]).save("look.png")
 kata.save(c, "arm.kata")
 ```
 
+The recipe and value model live in `python/kata/core/`. Use `kata.io.external.read(path)` to read an external model into a mapping of values and an import report.
+
 ## Working with a recipe
 
 - Use `kata.spec()` to list step algorithms and read-only queries. Use `kata.spec(id)` to inspect one. For a custom step, put its function in a file of its own and call `kata.algorithm.publish(lib, function, id=..., source=..., author=..., license=...)`.

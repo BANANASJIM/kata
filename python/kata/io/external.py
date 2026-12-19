@@ -11,14 +11,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import packing
+from kata.core import packing
+from kata.core.value import Data, Geometry, Image
 from kata.kernels import native
-from kata.value import Data, Geometry, Image
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from kata.value import Value
+    from kata.core.value import Value
 
 _EPS = 1e-6
 _RGBA_LEN = 4
@@ -48,7 +48,9 @@ def _binding(tex: Mapping[str, Any], *, scale: bool = False, subject: str, losse
         out["texcoord"] = int(tex["texCoord"])
     if scale and tex.get("scale") is not None:
         out["scale"] = float(tex["scale"])
-    allowed = {"image", "texCoord", *({"scale"} if scale else ())}
+    if tex.get("sampler") is not None:
+        out["sampler"] = dict(tex["sampler"])
+    allowed = {"image", "texCoord", "sampler", *({"scale"} if scale else ())}
     for field, val in tex.items():
         if field not in allowed and val is not None:
             losses.append(f"{subject}: texture.{field}")
@@ -122,6 +124,10 @@ def _assign_toon_channel(key: str, val: Any, kata_toon: dict[str, Any], draw: di
         draw[draw_key] = cast(val)
     elif key == "shade":
         kata_toon["shade_color"] = val
+    elif key == "shadow_bias":
+        kata_toon["shading_shift"] = val
+    elif key == "outline.width" and isinstance(val, Mapping):
+        kata_toon.setdefault("outline", {})["width_texture"] = val
     elif key in _DIRECT_TOON_KEYS:
         kata_toon[key] = val
     elif key.startswith(_GROUP_TOON_PREFIXES):

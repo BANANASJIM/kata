@@ -5,8 +5,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata import Data, Geometry, packing
+from kata import Data, Geometry
 from kata.algorithms import garment, shape, simulate
+from kata.core import packing
 
 
 def panel(x: float = 0) -> dict[str, Any]:

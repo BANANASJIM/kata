@@ -5,10 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing
-from kata.algorithm import register
+from kata.core import packing
+from kata.core.algorithm import register
+from kata.core.value import Geometry
 from kata.kernels import native
-from kata.value import Geometry
 
 
 @register(id="layer_strip")
@@ -25,12 +25,7 @@ def layer_strip(driver: Geometry, *, rows: Sequence[Mapping[str, Any]]) -> tuple
     4
     """
     mesh, anchors = native.layer_strip(packing.surface(driver), rows)
-    faces = packing.triangle_faces(driver)
-    starts = packing.triangle_starts(driver)
-    for anchor in anchors:
-        row = anchor["face"]
-        face = faces[row]
-        anchor.update(face=int(driver.face["id"][face]), triangle=int(row - starts[face]))
+    packing.polygon_anchors(driver, anchors)
     return packing.to_geometry(mesh), {"anchors": anchors}
 
 

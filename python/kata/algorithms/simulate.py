@@ -4,10 +4,10 @@ from typing import Any
 
 import numpy as np
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry
 from kata.kernels import native
-from kata.value import Data, Geometry
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
 
@@ -19,7 +19,7 @@ def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometr
     `material` is {kind: membrane, tension_n_m, area_n_m} (in-plane shear and area moduli), {kind: solid, mu_pa,
     kappa_pa} (shear and bulk moduli) or {kind: rigid}. `reset` takes the shape now as a new rest shape.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> "rest" in soften(g, material={"kind":"rigid"}).point
     False
@@ -47,7 +47,7 @@ def _body(geometry: Geometry) -> dict[str, Any]:
 def measure_rest(geometry: Geometry) -> dict[str, Any]:
     """Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> measure_rest(g)["extent_m"]
     [1.0, 1.0, 0.0]
@@ -80,7 +80,7 @@ def soft_solve(  # noqa: PLR0913
     Each result stores interior nodes in arrays and body, volume_ratio, peak_m and rest_digest in value.
     Pass one result as start to continue that body. Other bodies start at their current positions.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> from kata.algorithms.simulate import soften
     >>> sheet = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> film = soften(sheet, material=dict(kind="membrane", tension_n_m=2, area_n_m=5))

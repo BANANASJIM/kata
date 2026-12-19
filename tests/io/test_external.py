@@ -12,10 +12,10 @@ import numpy as np
 import pytest
 
 import kata
-from kata import packing
 from kata.algorithms.shading import material_set
 from kata.algorithms.source import load
-from kata.value import Data, Geometry, Image, Skeleton
+from kata.core import packing
+from kata.core.value import Data, Geometry, Image, Skeleton
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -515,7 +515,10 @@ def test_imported_gltf_feeds_shading_and_export_pipelines(tmp_path: Path) -> Non
 @pytest.mark.gpu
 def test_imported_gltf_renders_directly(tmp_path: Path) -> None:
     file = tmp_path / "model.gltf"
-    file.write_text(json.dumps(_skinned_gltf()))
+    doc = _skinned_gltf()
+    doc["samplers"] = [{"wrapS": 33071}]
+    doc["textures"][0]["sampler"] = 0
+    file.write_text(json.dumps(doc))
     values, _ = kata.io.external.read(file)
     picture = kata.render(values, size=(64, 64))
     assert picture.images["color"].pixels.shape == (64, 64, 4)
@@ -560,3 +563,44 @@ def test_imported_gltf_translates_pbr_alpha_and_emissive_and_reports_losses(tmp_
     assert mat.value["draw"] == {"alpha_mode": "blend", "double_sided": True}
     assert any("occlusionTexture" in item for item in report["losses"])
     assert any("roughnessFactor" in item for item in report["losses"])
+
+
+def test_vrm_texture_channels_keep_sampler_and_scalar_width(tmp_path: Path) -> None:
+    doc = _skinned_gltf(vrm=True)
+    doc["samplers"] = [{"wrapS": 33071, "wrapT": 33648, "magFilter": 9728}]
+    doc["textures"][0]["sampler"] = 0
+    doc["materials"][0]["extensions"]["VRMC_materials_mtoon"].update(
+        shadingShiftTexture={"index": 0, "scale": 0.4},
+        outlineWidthMode="worldCoordinates",
+        outlineWidthFactor=0.003,
+        outlineWidthMultiplyTexture={"index": 0},
+    )
+    file = tmp_path / "textured.vrm"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+    material = values["material/skin"]
+    assert isinstance(material, Data)
+    toon = material.value["kata_toon"]
+    sampler = {"wrapS": "clamp_to_edge", "wrapT": "mirrored_repeat", "magFilter": "nearest"}
+    binding = {"image": "image/albedo", "sampler": sampler}
+    assert material.value["open_pbr"]["base_color"] == binding
+    assert toon["shading_shift"] == {**binding, "scale": pytest.approx(0.4)}
+    assert toon["outline"]["width"] == pytest.approx(3.0)
+    assert toon["outline"]["width_texture"] == {**binding, "component": "g"}
+    assert not any("sampler" in loss or "shadow_bias" in loss for loss in report["losses"])
+    mapped, _ = kata.map_for_export(values, "vrm1")
+    preview = mapped["material/skin"]
+    assert isinstance(preview, Data)
+    assert preview.value["open_pbr"]["base_color"]["sampler"] == sampler
+    preview_toon = preview.value["kata_toon"]
+    assert preview_toon["shading_shift"]["sampler"] == sampler
+    assert preview_toon["outline"]["width_texture"]["sampler"] == sampler
+    glb, _ = kata.export_glb(values)
+    saved = tmp_path / "roundtrip.glb"
+    saved.write_bytes(glb)
+    restored, _ = kata.io.external.read(saved)
+    skin = restored["material/skin"]
+    assert isinstance(skin, Data)
+    assert skin.value["open_pbr"]["base_color"]["sampler"] == sampler
+    _, mtlx_report = kata.export_mtlx(values)
+    assert any("base_color.sampler.wrapS" in loss for loss in mtlx_report["losses"])

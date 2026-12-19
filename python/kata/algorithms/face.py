@@ -6,10 +6,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.value import Data, Geometry, Skeleton
 
 
 @query(id="head_spec")
@@ -64,12 +64,7 @@ def eye_rig(
         joints or {},
         _parts(supports),
     )
-    result = packing.to_skeleton(rig)
-    if skeleton:
-        columns = dict(result.joint)
-        for name in ("inherit_scale", "follow"):
-            columns[name] = np.concatenate((skeleton.joint[name], columns[name][len(skeleton.names) :]))
-        result = Skeleton(result.names, columns)
+    result = packing.appended_skeleton(skeleton, rig)
     report["expression_binds"] = packing.expression_poses(report["expression_binds"], "")
     return {
         "face": packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names}),

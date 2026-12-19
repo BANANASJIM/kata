@@ -11,8 +11,8 @@ import pytest
 
 import kata
 from kata.algorithms import shading, shape, source
+from kata.core.value import Geometry
 from kata.kernels import materialx
-from kata.value import Geometry
 
 if TYPE_CHECKING:
     from pathlib import Path

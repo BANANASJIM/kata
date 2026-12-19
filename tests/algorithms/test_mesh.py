@@ -8,8 +8,8 @@ import pytest
 from numpy.typing import ArrayLike
 
 import kata
-from kata import packing
 from kata.algorithms import mesh, shape
+from kata.core import packing
 from kata.kernels import native
 
 

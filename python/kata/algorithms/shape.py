@@ -7,11 +7,11 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata import packing
-from kata.algorithm import query, register
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
-from kata.value import Data, Geometry
 
 SAME_FRAME = 1e-9
 MORPH_PREFIX = "morph/"
@@ -39,13 +39,6 @@ def _triangles(geometry: Geometry) -> NDArray[Any]:
 
 def _missing(ids: Any, found: Any) -> list[int]:
     return [int(point) for point in np.asarray(ids)[~found]]
-
-
-def _rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
-    table: dict[int, list[int]] = {}
-    for row, pid in enumerate(ids):
-        table.setdefault(int(pid), []).append(row)
-    return table
 
 
 def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
@@ -124,7 +117,7 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
 def transform(geometry: Geometry, *, matrix: Any) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
@@ -138,14 +131,14 @@ def transform(geometry: Geometry, *, matrix: Any) -> Geometry:
 def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
     """Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> base = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
     >>> hand = base.replace(point={"position": [[0, 0, 0.5], [1, 0, 0], [0, 1, 0]]})
     >>> capture_offset(base, hand)["ids"].tolist()
     [10]
     """
-    before_rows = _rows_by_id(before.point["id"])
-    after_rows = _rows_by_id(after.point["id"])
+    before_rows = packing.rows_by_id(before.point["id"])
+    after_rows = packing.rows_by_id(after.point["id"])
     common = sorted(before_rows.keys() & after_rows.keys())
     before_pos = before.point["position"].astype(np.float64)
     after_pos = after.point["position"].astype(np.float64)
@@ -357,7 +350,7 @@ def offset(  # noqa: PLR0913
     triangle and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans`
     and `missing` with a warning.
 
-    >>> from kata.value import Geometry
+    >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
     >>> out, report = offset(g, ids=[10], delta=[0, 0, 0.5])
     >>> out.point["position"][0].tolist(), report["moved"]
@@ -366,7 +359,7 @@ def offset(  # noqa: PLR0913
     ids_arr, delta_arr, world_arr = _parse_offset_inputs(ids, delta, world, frame)
     positions = geometry.point["position"].astype(np.float64)
     triangles = _triangles(geometry)
-    rows_by_id = _rows_by_id(geometry.point["id"])
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
     frames = geom_kernel.surface_frames(positions, triangles, geometry.point["id"]) if frame == "surface" else None
     zero_mask = geom_kernel.zero_normals(positions, triangles, geometry.point["id"]) if frame == "surface" else None
     parsed = _parse_anchors(anchors, len(ids_arr))

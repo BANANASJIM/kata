@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import value
+from kata.core import value
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

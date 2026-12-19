@@ -14,16 +14,16 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from kata import algorithm, recipe
-from kata.error import Failed, Refused
-from kata.store import Entry
+from kata.core import algorithm, recipe
+from kata.core.error import Failed, Refused
+from kata.core.store import Entry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Mapping
 
-    from kata.asset import Library
-    from kata.store import Store
-    from kata.value import Value
+    from kata.core.asset import Library
+    from kata.core.store import Store
+    from kata.core.value import Value
 
 
 def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int], ...] = ()) -> tuple[recipe.Step, ...]:

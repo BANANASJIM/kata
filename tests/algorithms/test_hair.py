@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 
 import kata
-from kata import packing
 from kata.algorithms import connect, hair, rig, shape
-from kata.value import Geometry, Skeleton
+from kata.core import packing
+from kata.core.value import Geometry, Skeleton
 
 SCALP = {"center": [0, 0, 0], "radii": [1, 1, 1]}
 FAN = {"count": 3, "split": 0, "hem": -1}

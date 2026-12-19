@@ -8,16 +8,16 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from kata import asset, evaluate, events, standard, value
-from kata import receipt as receipts
-from kata.error import Refused
-from kata.recipe import Recipe, Step, Use
-from kata.store import Entry, Store
+from kata.core import asset, evaluate, events, standard, value
+from kata.core import receipt as receipts
+from kata.core.error import Refused
+from kata.core.recipe import Recipe, Step, Use
+from kata.core.store import Entry, Store
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from kata.algorithm import Algorithm
+    from kata.core.algorithm import Algorithm
 
 
 @dataclass(frozen=True)

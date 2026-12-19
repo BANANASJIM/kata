@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata import events, packing
+from kata.core import events, packing
+from kata.core.value import Data, Geometry, Image
 from kata.kernels import native
-from kata.value import Data, Geometry, Image
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
