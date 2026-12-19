@@ -3,6 +3,7 @@ mod body;
 mod connect;
 mod deform;
 mod expression;
+mod hair;
 mod import;
 mod layer;
 mod mesh;
@@ -105,6 +106,10 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     attach!(
         module,
+        hair::kernel_hair_cards,
+        hair::kernel_hair_style_resolve,
+        hair::kernel_hair_style_edit,
+        hair::kernel_hair_sheet_build,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
