@@ -1,5 +1,8 @@
 //! The VRM 1.0 mapping of a semantic toon material: `VRMC_materials_mtoon` from `KATA_materials_toon`.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
 use kata_lib::gltf::{self, Built, MTOON, TOON};
 use kata_lib::mtoon::{MToon, OutlineWidthMode, SPEC_VERSION};
 use kata_model::{
@@ -7,9 +10,45 @@ use kata_model::{
     TextureRef, Toon, compact, registry,
 };
 use serde_json::{Value, json};
-use std::cmp::Ordering;
 
 use crate::{Error, Kind, Manifest, Profile, entry};
+
+pub fn textures(mtoon: &MToon) -> impl Iterator<Item = &TextureRef> {
+    [
+        &mtoon.shade_multiply_texture,
+        &mtoon.shading_shift_texture,
+        &mtoon.matcap_texture,
+        &mtoon.rim_multiply_texture,
+        &mtoon.outline_width_multiply_texture,
+        &mtoon.uv_animation_mask_texture,
+    ]
+    .into_iter()
+    .filter_map(Option::as_ref)
+}
+
+/// Validate and clamp direct `MToon` definitions against the profile without legacy `KATA_materials_toon`.
+pub fn prepare_direct(
+    tree: &PartTree,
+    mtoons: &BTreeMap<String, MToon>,
+    profile: &Profile,
+    manifest: &mut Manifest,
+) -> Result<Vec<(usize, String, MToon)>, Error> {
+    for name in mtoons.keys() {
+        if !tree.materials.contains_key(name) {
+            let known: Vec<&str> = tree.materials.keys().map(String::as_str).collect();
+            return Err(Error::Input(format!(
+                "mtoon entry names unknown material {name:?}; materials: {known:?}"
+            )));
+        }
+    }
+    let mut mapped = Vec::new();
+    for (index, name) in tree.materials.keys().enumerate() {
+        let Some(raw) = mtoons.get(name) else { continue };
+        let value = within(raw.clone(), profile, name, manifest)?;
+        mapped.push((index, name.clone(), value));
+    }
+    Ok(mapped)
+}
 
 /// Only upload textures that survive the mapping. The preview and writer use
 /// the same `MToon` values, including approximations and defaulted fields.
@@ -85,6 +124,23 @@ fn within(material: MToon, profile: &Profile, name: &str, manifest: &mut Manifes
 }
 
 pub fn write(mapped: Vec<(usize, String, MToon)>, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
+    write_entries(mapped, built, manifest, &format!("{TOON} written as {MTOON}"))
+}
+
+pub fn write_direct(
+    mapped: Vec<(usize, String, MToon)>,
+    built: &mut Built,
+    manifest: &mut Manifest,
+) -> Result<(), Error> {
+    write_entries(mapped, built, manifest, &format!("written as {MTOON}"))
+}
+
+fn write_entries(
+    mapped: Vec<(usize, String, MToon)>,
+    built: &mut Built,
+    manifest: &mut Manifest,
+    note: &str,
+) -> Result<(), Error> {
     for (index, name, material) in mapped {
         let mut value = compact(serde_json::to_value(material).map_err(gltf::Error::from)?);
         let missing = absent_fields(&value);
@@ -96,17 +152,16 @@ pub fn write(mapped: Vec<(usize, String, MToon)>, built: &mut Built, manifest: &
             })
         })?;
         value["specVersion"] = json!(SPEC_VERSION);
-        let extensions = built.root["materials"][index]["extensions"]
+        let extensions = built.root["materials"][index]
             .as_object_mut()
-            .expect("a toon material is written with extensions");
+            .expect("material entry is an object")
+            .entry("extensions")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("material extensions is an object");
         extensions.remove(TOON);
         extensions.insert(MTOON.into(), value);
-        entry(
-            manifest,
-            Kind::Converted,
-            format!("material {name}"),
-            format!("{TOON} written as {MTOON}"),
-        );
+        entry(manifest, Kind::Converted, format!("material {name}"), note);
         if !missing.is_empty() {
             entry(
                 manifest,
