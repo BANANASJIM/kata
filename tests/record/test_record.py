@@ -220,11 +220,12 @@ def test_only_parent_records_after_fork(tmp_path: Path) -> None:
         """
 import os
 from kata.kernels import native
-if os.fork() == 0:
+pid = os.fork()
+if pid == 0:
     assert not native.record_active()
     kata.note("child")
     raise SystemExit
-assert os.wait()[1] == 0
+assert os.waitpid(pid, 0)[1] == 0
 kata.note("parent", done=True)
 """,
     )

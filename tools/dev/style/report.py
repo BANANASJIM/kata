@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,6 +32,7 @@ CJK_SUFFIXES = {
     ".yml",
     ".yaml",
 }
+CJK_ALLOWLIST = {"assets/sources/mmd.json"}
 SKIP_DIRS = {"target", ".pixi", ".git", ".cache", "node_modules", "dist", ".venv", "third_party"}
 
 
@@ -136,7 +136,7 @@ def file_findings(files: list[Path]) -> None:
             comments = sum(1 for ln in lines if ln.lstrip().startswith(marker))
             if len(lines) >= MIN_LINES_FOR_SHARE and comments / len(lines) > MAX_COMMENT_SHARE:
                 chatty.append(f"{rel(path)}: {comments}/{len(lines)} comment lines")
-        if not in_tests:
+        if not in_tests and rel(path) not in CJK_ALLOWLIST:
             cjk += [f"{rel(path)}:{n}" for n, ln in enumerate(lines, 1) if CJK.search(ln)]
     section(f"file over {MAX_FILE_LINES} lines", [text for _, text in sorted(long, reverse=True)])
     section(f"comment share over {MAX_COMMENT_SHARE:.0%}", chatty)
