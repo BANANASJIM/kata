@@ -59,7 +59,8 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
         .ok_or_else(|| {
             crate::input(head::NEEDS_DESIGN).suggest("kata.data('head_presets')['heads/start']['design']")
         })?;
-    let (mut mesh, report) = head::build(&design, args.json_opt("derivatives")?.unwrap_or_default())?;
+    let (mut mesh, report) = head::build(&design, args.json_opt("derivatives")?.unwrap_or_default())
+        .map_err(|e| Error::from(e).suggest("kata.data('head_surface')"))?;
     mesh.smooth_grazing = Some(true);
     let value = recipe::generated(tree.clone(), path, mesh, &SHAPE, &report["design"])?;
     let mut receipt = Receipt::new(SHAPE.name, tree, &value);
