@@ -156,12 +156,7 @@ pub struct Field {
     pub tolerance: f32,
 }
 
-#[must_use]
-pub fn mean(points: impl ExactSizeIterator<Item = Vec3>) -> Vec3 {
-    #[allow(clippy::cast_precision_loss)]
-    let count = points.len() as f32;
-    points.sum::<Vec3>() / count
-}
+pub use kata_model::mean;
 
 pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
     skeleton

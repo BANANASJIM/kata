@@ -1,0 +1,91 @@
+"""Expression controls, pose composition and recomputation."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import connect, source
+from kata.algorithms.expression import expression_bind, expression_check, expression_mix
+
+BIND = {"slot": "face", "morph": "expression.up", "weight": 1.0}
+
+
+def _face() -> kata.Geometry:
+    return kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], face_ids=[42]).replace(
+        point={"morph/native": np.tile([0.0, 0.0, 0.1], (3, 1))}
+    )
+
+
+def test_mix_expands_dependencies_and_replaces_frozen_binds() -> None:
+    original, _ = expression_mix(
+        binds={"up": {"morphs": [BIND], "joints": {"jaw": {"axis": [1, 0, 0], "degrees": 20}}}}
+    )
+    poses, _ = expression_mix(original, mixes={"small": {"half": 0.5}, "half": {"up": 0.5}})
+    assert poses.value["small"]["morphs"][0]["weight"] == 0.25
+    assert poses.value["small"]["joints"]["jaw"]["degrees"] == pytest.approx(5)
+    _, report = expression_mix(poses, binds={"up": {"morphs": []}})
+    assert report["replaced"] == [BIND]
+    with pytest.raises(ValueError, match="cycle"):
+        expression_mix(mixes={"a": {"b": 1}, "b": {"a": 1}})
+    with pytest.raises(ValueError, match="unknown"):
+        expression_mix(mixes={"a": {"b": 1}})
+
+
+def test_audit_reversals_stationary_and_missing() -> None:
+    face, report = expression_bind(
+        _face(), iterations=2, controls={"up": {"offsets": [[0, 0, 0], [0, 0, 0], [0, -2, 0]]}}
+    )
+    assert report["residual_m"] == {"up": 0}
+    poses, _ = expression_mix(binds={"up": {"morphs": [BIND]}, "still": {"morphs": []}})
+    audit = expression_check(
+        {"face": face},
+        poses,
+        standard={"controls": {"eye": ["absent"]}, "compounds": {"still": {"up": 1}}},
+        extra={"half": {"native": 0.5}},
+    )
+    assert audit["missing"] == ["absent"]
+    assert audit["stationary"] == ["still"]
+    assert audit["incomplete"] == {"still": ["up"]}
+    assert audit["reversed"]["up"]["face"][0][0] == 42
+    assert audit["moved_m"]["half"]["face"] == pytest.approx(0.05)
+
+
+def test_expression_revision_reaches_connected_layer(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("face", _face(), kind="geometry", source="tests", author="kata", license="GPL-3.0-or-later")
+    connections = [{"id": "rim", "support": "base", "point_ids": [0, 1, 2], "morphs": True}]
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "face", id="head", value=asset)
+        .apply(source.load, "trim", id="border", value=asset)
+        .apply(expression_bind, "face", id="bake", iterations=2, controls={"up": {"basis": {"native": 1}}})
+        .apply(expression_mix, "expression", binds={"up": {"morphs": [BIND]}}, mixes={"half": {"up": 0.5}})
+        .apply(connect.bind, "binding", id="bind", driven="trim", base="face", connections=connections)
+        .apply(connect.follow, "trim", binding=kata.At("binding", "bind"), base="face")
+    )
+    revised = c.revise("bake", controls={"up": {"basis": {"native": 2}}})
+    for character, height in [(c, 0.1), (revised, 0.2)]:
+        face = character["face"]
+        trim = character["trim"]
+        poses = character["expression"]
+        assert isinstance(face, kata.Geometry)
+        assert isinstance(trim, kata.Geometry)
+        assert isinstance(poses, kata.Data)
+        np.testing.assert_allclose(face.point["morph/native"], _face().point["morph/native"])
+        np.testing.assert_allclose(trim.point["morph/expression.up"][:, 2], height)
+        audit = expression_check({"face": face}, poses, standard={})
+        assert audit["moved_m"]["half"]["face"] == pytest.approx(height / 2)
+
+
+def test_curve_pin_and_region_read_stable_surface_data() -> None:
+    mark = {"face": 42, "triangle": 0, "barycentric": [1, 0, 0]}
+    face = _face().replace(whole={"landmarks": {"tip": mark}}, face={"region/front": [True]})
+    controls = kata.Data(
+        {"pin": {"curves": {"tip": {"offsets": [[0, 0, 0.125]]}}}, "all": {"regions": {"front": {"move": [0, 0, 1]}}}}
+    )
+    result, report = expression_bind(face, iterations=2, controls=controls.value)
+    assert result.point["morph/expression.pin"][0, 2] == pytest.approx(0.125)
+    assert report["residual_m"]["pin"] == pytest.approx(0)
+    np.testing.assert_allclose(result.point["morph/expression.all"][:, 2], 1)

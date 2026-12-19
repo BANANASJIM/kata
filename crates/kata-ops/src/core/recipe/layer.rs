@@ -3,30 +3,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use glam::Vec3;
-use kata_kernel::{
-    field::morph_target,
-    spec::{landmarks, point},
-    weights,
-};
+use kata_connections::layer::{Row, bind_skin, expanded, inherit_morphs, strip_on};
+use kata_kernel::{field::morph_target, spec::point};
 use kata_lib::mesh::vertex_normals;
-use kata_model::{Anchor, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath, Step};
+use kata_model::{Anchor, Mesh, MorphBind, PartTree, SemanticPath, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::replay::{Ran, Replay, Seams};
 use super::{attached, generation_receipt};
-use crate::geometry::{closest_points, strip};
+use crate::geometry::closest_points;
 use crate::{Edit, Error, input, parse, part};
 
 type Rows = Vec<[f32; 3]>;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Row {
-    curve: String,
-    offsets: Rows,
-    v: f32,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +31,7 @@ struct Layer {
     #[serde(skip_serializing_if = "Option::is_none")]
     seam: Option<Seam>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    seat: Option<super::seat::Seat>,
+    seat: Option<kata_lib::seat::Seat>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_skin: bool,
     driver: SemanticPath,
@@ -56,38 +45,6 @@ struct Layer {
     morphs: Option<Vec<String>>,
     #[serde(default)]
     responses: BTreeMap<String, Rows>,
-}
-
-fn expanded(values: &Rows, count: usize) -> Result<Rows, Error> {
-    match values.as_slice() {
-        [one] => Ok(vec![*one; count]),
-        all if all.len() == count => Ok(values.clone()),
-        _ => Err(input(format!("expected one or {count} vectors, got {}", values.len()))),
-    }
-}
-
-fn strip_on(driver: &Mesh, rows: &[Row]) -> Result<(Mesh, Vec<Anchor>), Error> {
-    let mut anchors = Vec::new();
-    let mut points = Vec::new();
-    for row in rows {
-        let chain = landmarks(driver, &row.curve);
-        if chain.is_empty() {
-            return Err(input(format!("no marks on curve {}", row.curve)));
-        }
-        let offsets = expanded(&row.offsets, chain.len())?;
-        points.push(
-            chain
-                .into_iter()
-                .zip(offsets)
-                .map(|((_, a), d)| {
-                    anchors.push(a);
-                    (point(driver, &driver.positions, a) + Vec3::from(d)).to_array()
-                })
-                .collect(),
-        );
-    }
-    let mesh = strip(&points, &rows.iter().map(|r| r.v).collect::<Vec<_>>())?;
-    Ok((mesh, anchors))
 }
 
 fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(Mesh, Vec<Anchor>), Error> {
@@ -147,36 +104,13 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
             .map(|(p, &v)| (Vec3::from(v) - p).to_array())
             .collect();
     } else {
-        let offsets = expanded(&layer.offsets, mesh.positions.len())?;
+        let offsets = expanded(&layer.offsets, mesh.positions.len()).map_err(input)?;
         mesh.positions = feet.zip(offsets).map(|(p, d)| (p + Vec3::from(d)).to_array()).collect();
     }
     if let Some(seat) = seat {
         seat.apply(&mut mesh, driver, layer.region.as_deref()).map_err(input)?;
     }
     Ok((mesh, layer.anchors.clone()))
-}
-
-fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> Result<(), Error> {
-    mesh.joints = None;
-    mesh.weights = None;
-    mesh.attributes.remove(DROPPED_WEIGHT);
-    if let (Some(joints), Some(weights)) = (&driver.joints, &driver.weights) {
-        let skin = anchors
-            .iter()
-            .map(|&a| {
-                // A coincident stitch needs the same accumulation order in
-                // every pose. Re-ranking its influences can open a tiny gap.
-                if seam && let Some(k) = a.barycentric.iter().position(|&w| w >= 1.) {
-                    let i = driver.indices[a.face as usize][k] as usize;
-                    return Ok(joints[i].iter().copied().zip(weights[i].iter().copied()).collect());
-                }
-                weights::interpolate(driver, a).map(|v| weights::normalized(v.into_iter()))
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(input)?;
-        weights::bind(mesh, skin);
-    }
-    Ok(())
 }
 
 fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<(), Error> {
@@ -193,7 +127,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         {
             return Err(input("give rows or a surface binding, not both"));
         }
-        strip_on(driver, &layer.rows)?
+        strip_on(driver, &layer.rows).map_err(input)?
     };
     if let Some(old) = tree.parts.get(path) {
         mesh.material.clone_from(&old.material);
@@ -204,7 +138,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
     }
     if !layer.keep_skin {
-        bind_skin(&mut mesh, driver, &anchors, layer.seam.is_some())?;
+        bind_skin(&mut mesh, driver, &anchors, layer.seam.is_some()).map_err(input)?;
     }
     let inherit = |name: &String| layer.morphs.as_ref().is_none_or(|names| names.contains(name));
     if let Some(name) = layer
@@ -215,16 +149,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     {
         return Err(input(format!("{} has no morph {name}", layer.driver)));
     }
-    mesh.morphs.clear();
-    for (name, morph) in &driver.morphs {
-        if inherit(name) {
-            let values = anchors
-                .iter()
-                .map(|&a| point(driver, &morph.positions, a).to_array())
-                .collect();
-            mesh.morphs.push((name.clone(), morph_target(&mesh, values)));
-        }
-    }
+    inherit_morphs(&mut mesh, driver, &anchors, inherit);
     // Keep the driver's target order stable for fold comparisons, but avoid exporting
     // empty binds when an expression only moves a distant part of the surface.
     let moving: BTreeSet<_> = mesh
@@ -258,7 +183,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
                 "{path}: response conflicts with inherited morph {morph}"
             )));
         }
-        let offsets = expanded(values, anchors.len())?;
+        let offsets = expanded(values, anchors.len()).map_err(input)?;
         mesh.morphs.push((morph, morph_target(&mesh, offsets)));
     }
     mesh.validate().map_err(input)?;

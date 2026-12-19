@@ -1,0 +1,149 @@
+"""Bake expression controls, compose named poses and audit surface motion."""
+
+from collections import defaultdict
+from collections.abc import Mapping
+from graphlib import TopologicalSorter
+from typing import Any
+
+import numpy as np
+
+from kata import packing
+from kata.algorithm import query, register
+from kata.kernels import native
+from kata.value import Data, Geometry
+
+type Profile = Mapping[str, Mapping[str, Any]]
+type Mixes = Mapping[str, Mapping[str, float]]
+
+
+@register(id="expression_bind")
+def expression_bind(geometry: Geometry, *, iterations: int, controls: Profile) -> tuple[Geometry, dict[str, Any]]:
+    """Bake named controls from basis morphs, landmark curves, regions and point offsets.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
+    >>> face, report = expression_bind(g,iterations=1,controls={"lift":{"offsets":[[0,0,1]]*3}})
+    >>> "morph/expression.lift" in face.point
+    True
+    """
+    deltas, residual = native.expression_bind(packing.surface(geometry), iterations, controls)
+    return geometry.replace(point=deltas), {"residual_m": residual}
+
+
+def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
+    morphs: dict[tuple[str, str], float] = defaultdict(float)
+    rotations: dict[str, Any] = defaultdict(lambda: np.zeros(3))
+    for name, weight in weights.items():
+        pose = poses[name]
+        for bind in pose["morphs"]:
+            morphs[bind["slot"], bind["morph"]] += weight * bind["weight"]
+        for joint, turn in pose.get("joints", {}).items():
+            axis = np.asarray(turn["axis"], dtype=float)
+            rotations[joint] += axis / np.linalg.norm(axis) * turn["degrees"] * weight
+    joints = {}
+    for joint, vector in rotations.items():
+        degrees = float(np.linalg.norm(vector))
+        if degrees:
+            joints[joint] = {"axis": (vector / degrees).tolist(), "degrees": degrees}
+    return {"morphs": [{"slot": s, "morph": m, "weight": w} for (s, m), w in morphs.items()], "joints": joints}
+
+
+@register(id="expression_mix")
+def expression_mix(
+    expressions: Data | None = None, *, binds: Profile | None = None, mixes: Mixes | None = None
+) -> tuple[Data, dict[str, Any]]:
+    """Replace named poses with binds, then expand weighted recipes in dependency order.
+    Binds contain morphs (slot, morph, weight) and optional joints (axis, degrees).
+    Joint contributions add as rotation vectors.
+
+    >>> poses, report = expression_mix(binds={"rest":{"morphs":[]}},mixes={"soft":{"rest":0.5}})
+    >>> sorted(poses.value)
+    ['rest', 'soft']
+    """
+    previous = {} if expressions is None else expressions.value
+    poses = dict(previous)
+    for name, pose in (binds or {}).items():
+        poses[name] = {"morphs": pose.get("morphs", ()), "joints": pose.get("joints", {})}
+    recipes = mixes or {}
+    for name in TopologicalSorter(recipes).static_order():
+        if name in recipes:
+            poses[name] = _blend(poses, recipes[name])
+        elif name not in poses:
+            message = f"unknown expression {name}"
+            raise ValueError(message)
+    replaced = [
+        dict(bind) for name, old in previous.items() for bind in old["morphs"] if bind not in poses[name]["morphs"]
+    ]
+    return Data(poses), {"replaced": replaced}
+
+
+def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:
+    deltas: dict[str, Any] = {}
+    for bind in pose["morphs"]:
+        slot = bind["slot"]
+        delta = parts[slot].point[packing.MORPH + bind["morph"]]
+        deltas[slot] = deltas.get(slot, 0) + delta * bind["weight"]
+    moved = {}
+    turns = {}
+    for slot, delta in deltas.items():
+        peak = float(np.linalg.norm(delta, axis=1).max(initial=0))
+        if peak:
+            moved[slot] = peak
+            g = parts[slot]
+            mesh = {"positions": g.point["position"], "indices": packing.triangles(g)}
+            if faces := native.reversals(mesh, mesh["positions"] + delta):
+                ids = g.face["id"][packing.triangle_faces(g)]
+                turns[slot] = [[int(ids[i]), weight] for i, weight in faces]
+    return moved, turns
+
+
+def _available_poses(parts: Mapping[str, Geometry], expressions: Data) -> Profile:
+    poses = dict(expressions.value)
+    for slot, g in parts.items():
+        for key in g.point:
+            if key.startswith(packing.MORPH):
+                morph = key.removeprefix(packing.MORPH)
+                if morph not in expressions.value:
+                    poses.setdefault(morph, {"morphs": []})["morphs"].append(
+                        {"slot": slot, "morph": morph, "weight": 1.0}
+                    )
+    return poses
+
+
+@query(id="expression_check")
+def expression_check(
+    parts: Mapping[str, Geometry], expressions: Data, *, standard: Mapping[str, Any], extra: Mixes | None = None
+) -> dict[str, Any]:
+    """Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded.
+    Reversals give stable face ID and blend weight at minimum projected area.
+
+    >>> from kata import Data
+    >>> expression_check({},Data({}),standard={"controls":{"eyes":["blink"]}})["missing"]
+    ['blink']
+    """
+    compounds = standard.get("compounds", {})
+    controls = {name for group in standard.get("controls", {}).values() for name in group}
+    poses = _available_poses(parts, expressions)
+    names = controls | compounds.keys() | expressions.value.keys() | {k for row in compounds.values() for k in row}
+    samples: dict[str, Mapping[str, float]] = {name: {name: 1.0} for name in names}
+    samples.update(extra or {})
+    missing = []
+    stationary = []
+    moved = {}
+    turns = {}
+    for name, weights in sorted(samples.items()):
+        try:
+            moved[name], faces = _motion(parts, _blend(poses, weights))
+        except KeyError:
+            missing.append(name)
+            continue
+        if faces:
+            turns[name] = faces
+        if not moved[name] and compounds.get(name) != {}:
+            stationary.append(name)
+    incomplete = {}
+    for name, recipe in compounds.items():
+        absent = [k for k in recipe if not moved.get(k) or moved[k].keys() - moved.get(name, {}).keys()]
+        if absent:
+            incomplete[name] = absent
+    return {"missing": missing, "stationary": stationary, "incomplete": incomplete, "moved_m": moved, "reversed": turns}
