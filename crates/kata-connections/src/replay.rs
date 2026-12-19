@@ -721,13 +721,14 @@ impl Connections {
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         out: &mut Mesh,
     ) -> Result<Vec<String>, String> {
-        self.inherit_from(input, lookup, resolve, out, None)
+        self.inherit_from(input, lookup, &[], resolve, out, None)
     }
 
     pub(super) fn inherit_from<'a>(
         &self,
         input: &Mesh,
         lookup: &Rows,
+        fixed: &[u64],
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         out: &mut Mesh,
         rest: Option<&Mesh>,
@@ -740,8 +741,15 @@ impl Connections {
         }
         let base = rest.map_or(&out.positions, |m| &m.positions);
         for name in &names {
-            let (moved, _) =
-                self.follow_in(input, lookup, &[], resolve, self.contour(), Channel::Morph(name), false)?;
+            let (moved, _) = self.follow_in(
+                input,
+                lookup,
+                fixed,
+                resolve,
+                self.contour(),
+                Channel::Morph(name),
+                false,
+            )?;
             let kept = out.morphs.iter().position(|(n, _)| n == name);
             let deltas = (0..out.positions.len())
                 .map(|i| {

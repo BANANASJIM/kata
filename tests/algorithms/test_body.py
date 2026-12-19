@@ -324,3 +324,58 @@ def test_two_end_taper_uses_distance_along_bent_strip() -> None:
     expected[2:4, 0] += 0.75
     np.testing.assert_allclose(shaped.point["position"], expected)
     np.testing.assert_allclose(shaped.point["rest"], expected)
+
+
+@pytest.mark.parametrize(
+    ("origin", "insertion", "message"),
+    [
+        ([], [14, 15], "origin_ids must not be empty"),
+        ([10, 11], [], "insertion_ids must not be empty"),
+        ([10, 11, 10], [14, 15], "duplicate point ID 10 in origin_ids"),
+        ([10, 11], [14, 15, 14], "duplicate point ID 14 in insertion_ids"),
+    ],
+)
+def test_shape_requires_distinct_points_at_each_end(origin: list[int], insertion: list[int], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        body.muscle_shape(STRIP, origin_ids=origin, insertion_ids=insertion, shape={"width_axis": [1, 0, 0]})
+
+
+@pytest.mark.parametrize("key", ["origin", "insertion"])
+def test_shape_rejects_nested_endpoints(key: str) -> None:
+    with pytest.raises(ValueError, match="outside shape"):
+        body.muscle_shape(
+            STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], key: [12]}
+        )
+
+
+def test_shape_rejects_overflow_in_mesh_coordinates() -> None:
+    with pytest.raises(ValueError, match="non-finite muscle displacement"):
+        body.muscle_shape(
+            STRIP, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "guide_m": [1e40, 0, 0]}
+        )
+
+
+def test_posed_shape_turns_displacement_back_into_rest_frame() -> None:
+    rest = STRIP.point["position"]
+    posed = rest @ np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
+    mesh = STRIP.replace(point={"position": posed, "rest": rest})
+    shaped, report = body.muscle_shape(
+        mesh, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [0, 1, 0], "guide_m": [0, 0.5, 0]}
+    )
+    assert report["rest_turned_from_pose"] is True
+    np.testing.assert_allclose(shaped.point["position"][2:4], posed[2:4] + np.array([0, 0.5, 0]))
+    np.testing.assert_allclose(shaped.point["rest"][2:4], rest[2:4] + np.array([0.5, 0, 0]))
+
+
+def test_shape_welds_uv_seam_and_updates_rest() -> None:
+    uv = [[0, 0], [1, 0], [1, 0.4], [0, 0.4], [0, 0.6], [1, 0.6], [1, 1], [0, 1]]
+    mesh = STRIP.replace(point={"rest": STRIP.point["position"]}, corner={"uv": uv})
+    shaped, _ = body.muscle_shape(
+        mesh, origin_ids=[10, 11], insertion_ids=[14, 15], shape={"width_axis": [1, 0, 0], "width_scale": 2}
+    )
+    expected = STRIP.point["position"].copy()
+    expected[2:4, 0] *= 2
+    np.testing.assert_allclose(shaped.point["position"], expected)
+    np.testing.assert_allclose(shaped.point["rest"], expected)
+    np.testing.assert_array_equal(shaped.corner["point"], mesh.corner["point"])
+    np.testing.assert_array_equal(shaped.corner["uv"], mesh.corner["uv"])

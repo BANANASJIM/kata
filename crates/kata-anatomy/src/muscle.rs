@@ -115,7 +115,21 @@ impl Shape {
 
 impl TwoEnds<Vec<u64>> {
     pub fn edit(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Mesh, Value), String> {
+        for (name, ids) in [("origin", &self.origin), ("insertion", &self.insertion)] {
+            if ids.is_empty() {
+                return Err(format!("{name}_ids must not be empty"));
+            }
+            let mut seen = std::collections::HashSet::new();
+            if let Some(id) = ids.iter().find(|&&id| !seen.insert(id)) {
+                return Err(format!("duplicate point ID {id} in {name}_ids"));
+            }
+        }
         let taper = self.taper(mesh, lookup, [&self.origin, &self.insertion])?;
+        for (&point, shift) in mesh.positions.iter().zip(&taper.local) {
+            if !(Vec3::from(point) + shift.as_vec3()).is_finite() {
+                return Err("non-finite muscle displacement. Reduce the scales or guide_m".into());
+            }
+        }
         let out = displace_mesh(mesh, &|i, _| taper.local[i].as_vec3()).unwrap_or_else(|| mesh.clone());
         Ok((
             out,

@@ -95,6 +95,9 @@ def muscle_shape(
     >>> float(shaped.point["position"][2,2])
     1.0
     """
+    if "origin" in shape or "insertion" in shape:
+        message = "Supply endpoints through origin_ids and insertion_ids outside shape"
+        raise ValueError(message)
     controls = {**shape, "origin": origin_ids, "insertion": insertion_ids}
     moved, report = native.muscle_shape(packing.from_geometry(geometry), controls)
     return packing.to_geometry(moved, geometry.whole), report

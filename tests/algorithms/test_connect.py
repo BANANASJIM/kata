@@ -75,3 +75,42 @@ def test_cover_patch_can_be_smoothed_without_rebinding() -> None:
     assert len(report["cover"]["samples"]) == 3
     with pytest.raises(ValueError, match="reach_m"):
         connect.follow(SKIN, binding, base=BASE, cover={"reach_m": 2})
+
+
+def test_fixed_morph_excludes_static_support_translation() -> None:
+    base = BASE.replace(point={"morph/lift": [[0, 0, 0.1]] * 3})
+    binding = connect.bind(
+        SKIN,
+        base=base,
+        policy={"fixed": [12]},
+        connections=[{"id": "patch", "support": "base", "point_ids": [10, 11], "morphs": True}],
+    )
+    translated = base.replace(point={"position": base.point["position"] + [0, 0, 1]})
+    moved, _ = connect.follow(SKIN, binding, base=translated)
+    np.testing.assert_allclose(moved.point["morph/lift"], [[0, 0, 0.1], [0, 0, 0.1], [0, 0, 0.0]], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("mode", "fixed", "message"),
+    [
+        ("translate", [12], "soft mode"),
+        ("rigid", [12], "soft mode"),
+        ("soft", [13], "no point ID 13"),
+        ("soft", [12, 12], "repeated fixed point ID 12"),
+        ("soft", [11], "active connection"),
+    ],
+)
+def test_bind_rejects_invalid_fixed_points(mode: str, fixed: list[int], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        connect.bind(
+            SKIN,
+            base=BASE,
+            policy={"mode": mode, "fixed": fixed},
+            connections=[{"id": "patch", "support": "base", "point_ids": [10, 11]}],
+        )
+
+
+def test_policy_pins_take_precedence_over_cover() -> None:
+    binding = connect.bind(SKIN, base=BASE, policy={"fixed": [12]}, cover={"supports": ["base"], "reach_m": 0.1})
+    moved, _ = connect.follow(SKIN, binding, base=BASE, cover={"fat_m": 0.03})
+    np.testing.assert_allclose(moved.point["position"][:, 2], [0.05, 0.05, 0.02])
