@@ -2,22 +2,57 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from kata import _kata
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from numpy.typing import NDArray
 
 type Mesh = Mapping[str, Any]
 CHANNELS = ("color", "depth", "normal", "position")
+MESH = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs", "joints", "weights")
+SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_binds")
+
+
+def _attribute(spec: Any) -> Any:
+    if isinstance(spec, Mapping):
+        values = np.asarray(spec["values"])
+        if values.dtype == np.bool_:
+            return {**spec, "values": values.astype(np.int32)}
+    return spec
 
 
 def _part(mesh: Mesh) -> Any:
-    """The native mesh of positions, triangles, and the optional polygon sizes and stable IDs."""
-    return _kata.Part(**mesh)
+    """The native mesh of a dict of its fields; morphs are displacement arrays by name."""
+    morphs = {name: _kata.Morph(delta) for name, delta in mesh.get("morphs", {}).items()}
+    attributes = {name: _attribute(spec) for name, spec in mesh.get("attributes", {}).items()}
+    return _kata.Part(**{**mesh, "morphs": morphs, "attributes": attributes})
+
+
+def _mesh(part: Any) -> dict[str, Any]:
+    """The fields of a native mesh as a dict that `_part` takes back."""
+    specs = part.attribute_specs
+    return {name: getattr(part, name) for name in MESH} | {
+        "morphs": {name: morph.positions for name, morph in part.morphs.items()},
+        "attributes": {
+            name: {"values": values} | {key: specs[name][key] for key in ("level", "carry", "edges")}
+            for name, values in part.attributes.items()
+        },
+    }
+
+
+def _skeleton(rig: Mapping[str, Any]) -> Any:
+    """The native skeleton of a dict of its fields."""
+    return _kata.Skeleton(**rig)
+
+
+def _rig(skeleton: Any) -> dict[str, Any]:
+    """The fields of a native skeleton as a dict that `_skeleton` takes back."""
+    return {name: getattr(skeleton, name) for name in SKELETON}
 
 
 def normals(positions: NDArray[Any], triangles: NDArray[Any]) -> NDArray[Any]:
@@ -32,12 +67,12 @@ def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, 
 
 def connect_follow(
     driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any]
-) -> tuple[NDArray[Any], dict[str, Any]]:
-    """Where the points of `driven` go, now that the supports are where they are."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`driven` where the supports now carry it, with the morphs it inherits from them."""
     part, report = _kata.kernel_connect_follow(
         _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding
     )
-    return part.positions, report
+    return _mesh(part), report
 
 
 def soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Mesh]) -> Any:

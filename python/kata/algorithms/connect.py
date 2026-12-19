@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from kata import packing
 from kata.algorithm import register
 from kata.kernels import native
 from kata.value import Data, Geometry
@@ -30,7 +31,8 @@ def bind(
         ids = [int(point) for point in driven.point["id"]]
         connections = [{"id": name, "support": name, "point_ids": ids} for name in supports]
     spec = {"connections": connections, "policy": policy or {}, "cover": cover}
-    return Data(native.connect_bind(driven.mesh(), {name: support.mesh() for name, support in supports.items()}, spec))
+    meshes = {name: packing.from_geometry(support) for name, support in supports.items()}
+    return Data(native.connect_bind(packing.from_geometry(driven), meshes, spec))
 
 
 @register(id="follow", live=("supports",))
@@ -38,9 +40,12 @@ def follow(driven: Geometry, binding: Data, **supports: Geometry) -> tuple[Geome
     """Carry `driven` with its supports from where the binding captured them.
 
     `driven` is the geometry the binding was captured on, so this step comes right after the bind on the driven
-    slot. The supports go by the names the bind gave them and are read live.
+    slot. The supports go by the names the bind gave them and are read live. Morphs of the supports that the
+    connections name come along as morphs of `driven`.
     """
-    position, report = native.connect_follow(
-        driven.mesh(), {name: support.mesh() for name, support in supports.items()}, binding.value
+    moved, report = native.connect_follow(
+        packing.from_geometry(driven),
+        {name: packing.from_geometry(support) for name, support in supports.items()},
+        binding.value,
     )
-    return driven.replace(point={"position": position}), report
+    return packing.to_geometry(moved, driven.whole), report
