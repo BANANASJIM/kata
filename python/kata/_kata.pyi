@@ -451,6 +451,46 @@ def kernel_ray_hits(
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]: ...
 def kernel_sheets(grids: Mapping[str, Any]) -> dict[str, Any]: ...
+def kernel_deform_apply(
+    mesh: Part,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_deform_residual(
+    current: Part,
+    before: Part,
+    now: Part,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_deform_displace(
+    mesh: Part,
+    displacements: ArrayLike,
+    *,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_deform_points(
+    points: ArrayLike,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    mesh: Part | None = None,
+    rigid_faces: ArrayLike | None = None,
+) -> NDArray[np.float32]: ...
+def kernel_deform_skeleton(
+    skeleton: Skeleton,
+    pairs: Sequence[tuple[Part, Part]],
+    *,
+    joints: Sequence[str] | None = None,
+    tolerance: float = 1e-5,
+) -> tuple[Skeleton, dict[str, Any]]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_import(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> dict[str, Any]: ...
 def kernel_render(

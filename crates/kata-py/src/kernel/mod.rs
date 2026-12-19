@@ -1,5 +1,6 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
+mod deform;
 mod import;
 mod mesh;
 mod render;
@@ -118,6 +119,26 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         ),
         ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
         ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
+        (
+            "kernel_deform_apply",
+            wrap_pyfunction!(deform::kernel_deform_apply, module)?,
+        ),
+        (
+            "kernel_deform_residual",
+            wrap_pyfunction!(deform::kernel_deform_residual, module)?,
+        ),
+        (
+            "kernel_deform_displace",
+            wrap_pyfunction!(deform::kernel_deform_displace, module)?,
+        ),
+        (
+            "kernel_deform_points",
+            wrap_pyfunction!(deform::kernel_deform_points, module)?,
+        ),
+        (
+            "kernel_deform_skeleton",
+            wrap_pyfunction!(deform::kernel_deform_skeleton, module)?,
+        ),
     ] {
         module.setattr(name, function)?;
     }
