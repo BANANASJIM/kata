@@ -1,5 +1,5 @@
 use crate::TextureData;
-use crate::{Camera, Channel, Error, Output, Present, Render};
+use crate::{Camera, Channel, Error, Output, Present};
 use kata_model::ColorSpace;
 
 const HIT: [u8; 2] = u16::MAX.to_be_bytes();
@@ -105,14 +105,7 @@ pub fn encode_png(
     Ok(out)
 }
 
-impl Render {
-    /// Optional display pass. Work in linear light, including the Gaussian spread.
-    /// Never feed display pixels back into coverage, material comparisons or picking.
-    #[must_use]
-    pub fn present(&self) -> std::borrow::Cow<'_, [[u8; 4]]> {
-        present_pixels(&self.color, &self.linear, self.size, self.recipe.present)
-    }
-
+impl Output {
     /// The displayed picture as a PNG, encoded by the call returned here so the drawing thread need not wait.
     pub fn displayed(&self) -> impl FnOnce() -> Result<Vec<u8>, Error> + Send + use<> {
         let size = self.size;
@@ -120,7 +113,7 @@ impl Render {
         move || encode_png(size, png::ColorType::Rgba, png::BitDepth::Eight, pixels.as_flattened())
     }
 
-    pub fn png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
+    pub fn channel_png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
         let (kind, depth, bytes) = match channel {
             Channel::Color => (
                 png::ColorType::Rgba,
@@ -194,12 +187,6 @@ impl Render {
                 [part[0], part[1], low_a, low_b, high_a, high_b, HIT[0], HIT[1]]
             })
             .collect()
-    }
-
-    /// The world point each pixel shows, NaN on background.
-    #[must_use]
-    pub fn position(&self) -> Vec<[f32; 3]> {
-        position_pixels(&self.camera, self.size, &self.depth)
     }
 
     /// The nearest and farthest depth in the picture, which its PNG spans; zeros for an empty one.

@@ -8,6 +8,8 @@ mod gpu;
 mod highlight;
 mod image;
 mod light;
+#[cfg(test)]
+mod material_tests;
 mod pick;
 mod program;
 mod recipe;
@@ -21,7 +23,7 @@ pub use vertices::smooth_normals;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use kata_model::{Column, Material, PartTree, SemanticPath};
+use kata_model::Column;
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
@@ -45,7 +47,7 @@ pub use review::{
     Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
     selected_faces,
 };
-pub use scene::{PartInput, selects};
+pub use scene::PartInput;
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
@@ -136,7 +138,7 @@ impl FromStr for Channel {
     }
 }
 
-/// Plain-data scene input for value-based rendering, with no `PartTree` or `SemanticPath`.
+/// Geometry, material slots and images for a single scene.
 pub struct SceneInput<'a> {
     pub parts: Vec<PartInput<'a>>,
     pub materials: &'a BTreeMap<String, serde_json::Value>,
@@ -147,31 +149,6 @@ pub struct SceneInput<'a> {
 #[derive(Clone, Debug)]
 pub struct Output {
     pub missing: Vec<String>,
-    pub size: [u32; 2],
-    pub camera: Camera,
-    pub recipe: Recipe,
-    pub options: Options,
-    pub parts: Vec<String>,
-    pub hidden: Vec<String>,
-    pub warnings: Vec<String>,
-    pub defaults: Vec<String>,
-    pub losses: Vec<String>,
-    pub color: Vec<[u8; 4]>,
-    pub linear: Vec<[f32; 4]>,
-    pub depth: Vec<f32>,
-    pub normal: Vec<[f32; 3]>,
-    pub id: Vec<[i32; 2]>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Geometry {
-    pub positions: Column<[f32; 3]>,
-    pub normals: Option<Column<[f32; 3]>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Render {
-    pub pending: Vec<SemanticPath>,
     pub warnings: Vec<String>,
     pub size: [u32; 2],
     /// The camera of this picture, widened to its shape.
@@ -179,10 +156,10 @@ pub struct Render {
     pub recipe: Recipe,
     pub options: Options,
     pub adapter: Adapter,
-    pub parts: Vec<SemanticPath>,
+    pub parts: Vec<String>,
     surfaces: Vec<pick::Surface>,
     regions: Vec<BTreeMap<String, Column<u32>>>,
-    pub hidden: Vec<SemanticPath>,
+    pub hidden: Vec<String>,
     pub highlights: Vec<Tally>,
     pub lit: Lit,
     pub program: ProgramSummary,
@@ -258,39 +235,15 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
     ))
 }
 
-struct DrawnCore {
-    size: [u32; 2],
-    camera: Camera,
-    parts: Vec<String>,
-    hidden: Vec<String>,
-    surfaces: Vec<pick::Surface>,
-    regions: Vec<BTreeMap<String, Column<u32>>>,
-    highlights: Vec<Tally>,
-    lit: Lit,
-    program: ProgramSummary,
-    coverage: Vec<Coverage>,
-    pixels: Vec<usize>,
-    losses: Vec<String>,
-    unseen: Option<String>,
-    defaults: Vec<String>,
-    warnings: Vec<String>,
-    adapter: Adapter,
-    color: Vec<[u8; 4]>,
-    linear: Vec<[f32; 4]>,
-    depth: Vec<f32>,
-    normal: Vec<[f32; 3]>,
-    id: Vec<[i32; 2]>,
-}
-
 fn render_core(
-    (scene, batches): (&Scene, Option<&Scene>),
-    materials: &BTreeMap<String, Material>,
-    images: &BTreeMap<String, TextureData>,
+    scene: &Scene,
+    visible: &Scene,
+    prepared: structured::Prepared<'_>,
     given: &Camera,
     recipe: &Recipe,
     options: &Options,
     frames: &Frames,
-) -> Result<DrawnCore, Error> {
+) -> Result<Output, Error> {
     let size = options.size;
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, frames, &camera)?;
@@ -309,11 +262,10 @@ fn render_core(
         size,
         matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
     };
-    let visible = batches.unwrap_or(scene);
-    let mut drawn = gpu::draw(materials, images, visible, &view, options)?;
-    if let Some(batches) = batches {
-        batches.remap(&mut drawn.id);
-    }
+
+    let materials = &prepared.materials;
+    let mut drawn = gpu::draw(materials, &prepared.images, visible, &view, options)?;
+    visible.remap(&mut drawn.id);
     if camera.mirrored() {
         drawn.mirror(size);
     }
@@ -327,8 +279,18 @@ fn render_core(
     let mut color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
     let highlights = highlight::apply(&mut color, &drawn.id, size, &parts, recipe, options)?;
-    let mut losses = visible.losses(materials, program);
+
     let coverage: Vec<_> = visible.coverage(materials, program, options.shading.base);
+    let mut losses = prepared.losses;
+    for entry in &coverage {
+        losses.extend(
+            entry
+                .losses
+                .iter()
+                .map(|loss| format!("{}: {} {}", entry.material, loss.semantic, loss.reason)),
+        );
+    }
+    losses.extend(visible.losses(materials, program));
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
@@ -342,7 +304,10 @@ fn render_core(
     let surfaces = pick::surfaces(scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
     let depth = pick::depths(&camera, size, &surfaces, &id);
-    Ok(DrawnCore {
+    Ok(Output {
+        missing: prepared.missing.into_iter().collect(),
+        recipe: recipe.clone(),
+        options: options.clone(),
         size,
         camera,
         parts,
@@ -404,112 +369,12 @@ pub fn render_values(
     };
     let given = Camera::from_value(camera, &points, options.size)?;
     let batches = scene.batches()?;
-    let mut prepared = structured::prepare(input, &batches, options.shading.base)?;
-    let core = render_core(
-        (&scene, Some(&batches)),
-        &prepared.materials,
-        &prepared.images,
-        &given,
-        recipe,
-        options,
-        frames,
-    )?;
-
-    for entry in &core.coverage {
-        prepared.losses.extend(
-            entry
-                .losses
-                .iter()
-                .map(|loss| format!("{}: {} {}", entry.material, loss.semantic, loss.reason)),
-        );
-    }
-    prepared.losses.extend(core.losses);
-    Ok(Output {
-        size: core.size,
-        camera: core.camera,
-        recipe: recipe.clone(),
-        options: options.clone(),
-        parts: core.parts,
-        missing: prepared.missing.into_iter().collect(),
-        hidden: core.hidden,
-        warnings: core.warnings,
-        defaults: core.defaults,
-        losses: prepared.losses,
-        color: core.color,
-        linear: core.linear,
-        depth: core.depth,
-        normal: core.normal,
-        id: core.id,
-    })
-}
-
-pub fn render(
-    tree: &PartTree,
-    geometry: &BTreeMap<SemanticPath, Geometry>,
-    given: &Camera,
-    recipe: &Recipe,
-    options: &Options,
-    frames: &Frames,
-) -> Result<Render, Error> {
-    if options.size.contains(&0) {
-        return Err(Error::Size(options.size));
-    }
-    check_display(recipe)?;
-    let parts: Vec<PartInput<'_>> = tree
-        .parts
-        .iter()
-        .map(|(path, mesh)| {
-            let posed = &geometry[path];
-            PartInput {
-                name: path.as_str(),
-                slots: &[],
-                assignments: &[],
-                mesh,
-                positions: &posed.positions,
-                normals: posed.normals.clone(),
-            }
-        })
-        .collect();
-    let images: BTreeMap<String, TextureData> = tree
-        .images
-        .iter()
-        .map(|(name, image)| (name.clone(), TextureData::Encoded(image.data.clone())))
-        .collect();
-    let scene = Scene::from_parts(&parts, recipe)?;
-    let core = render_core((&scene, None), &tree.materials, &images, given, recipe, options, frames)?;
-    let parse = |name: String| name.parse::<SemanticPath>().expect("part name came from PartTree");
-    Ok(Render {
-        pending: Vec::new(),
-        warnings: core.warnings,
-        size: core.size,
-        camera: core.camera,
-        recipe: recipe.clone(),
-        options: options.clone(),
-        adapter: core.adapter,
-        parts: core.parts.into_iter().map(parse).collect(),
-        surfaces: core.surfaces,
-        regions: core.regions,
-        hidden: core.hidden.into_iter().map(parse).collect(),
-        highlights: core.highlights,
-        lit: core.lit,
-        program: core.program,
-        coverage: core.coverage,
-        pixels: core.pixels,
-        losses: core.losses,
-        unseen: core.unseen,
-        defaults: core.defaults,
-        color: core.color,
-        linear: core.linear,
-        depth: core.depth,
-        normal: core.normal,
-        id: core.id,
-    })
+    let prepared = structured::prepare(input, &batches, options.shading.base)?;
+    render_core(&scene, &batches, prepared, &given, recipe, options, frames)
 }
 
 #[derive(Debug, Serialize)]
 pub struct Summary<'a> {
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub pending: &'a [SemanticPath],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub warnings: &'a [String],
     pub size: [u32; 2],
@@ -520,7 +385,7 @@ pub struct Summary<'a> {
     /// The nearest and farthest depth in the picture, which the depth PNG spans.
     pub depth: [f32; 2],
     pub parts: Vec<PartPixels<'a>>,
-    pub hidden: &'a [SemanticPath],
+    pub hidden: &'a [String],
     pub highlights: &'a [Tally],
     pub lighting: &'a Lit,
     pub program: &'a ProgramSummary,
@@ -531,15 +396,14 @@ pub struct Summary<'a> {
 
 #[derive(Debug, Serialize)]
 pub struct PartPixels<'a> {
-    pub path: &'a SemanticPath,
+    pub path: &'a str,
     pub pixels: usize,
 }
 
-impl Render {
+impl Output {
     #[must_use]
     pub fn summary(&self) -> Summary<'_> {
         Summary {
-            pending: &self.pending,
             warnings: &self.warnings,
             size: self.size,
             adapter: &self.adapter,

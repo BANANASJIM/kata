@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use image::Rgba;
-use kata_model::{MM_PER_M, SemanticPath, nearest_rank_quantile};
+use kata_model::{MM_PER_M, nearest_rank_quantile};
 use serde::{Deserialize, Serialize};
 
-use crate::Render;
+use crate::Output;
 use crate::image::byte;
 use crate::scene::matches_name;
 use crate::sheet::Tile;
@@ -78,8 +78,8 @@ pub struct Difference {
 
 impl Difference {
     /// Pairs the pixels both renders cover with the same layer label, facing the camera, within the jump limit.
-    pub fn new(target: &Render, fit: &Render, layer: &dyn Fn(&SemanticPath) -> String, settings: &Settings) -> Self {
-        let labels = |render: &Render| -> Vec<String> { render.parts.iter().map(layer).collect() };
+    pub fn new(target: &Output, fit: &Output, layer: &dyn Fn(&str) -> String, settings: &Settings) -> Self {
+        let labels = |render: &Output| -> Vec<String> { render.parts.iter().map(String::as_str).map(layer).collect() };
         let (target_labels, fit_labels) = (labels(target), labels(fit));
         let [.., forward] = target.camera.basis();
         let facing = |normal: [f32; 3]| Vec3::from(normal).dot(forward).abs() > settings.min_facing;
@@ -162,13 +162,13 @@ pub fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
 
 #[must_use]
 pub fn selected_faces(
-    path: &SemanticPath,
+    path: &str,
     regions: &BTreeMap<String, kata_model::Column<u32>>,
     count: usize,
     patterns: &[String],
 ) -> Vec<bool> {
     let matches = |name: &str| patterns.iter().any(|p| matches_name(p, name));
-    if matches(path.as_str()) {
+    if matches(path) {
         return vec![true; count];
     }
     let mut faces = vec![false; count];
@@ -184,7 +184,7 @@ pub fn selected_faces(
 
 /// Match semantic names on whole parts and on the original triangle IDs of their regions.
 #[must_use]
-pub fn mask(render: &Render, patterns: &[String]) -> Vec<bool> {
+pub fn mask(render: &Output, patterns: &[String]) -> Vec<bool> {
     let selected: Vec<_> = render
         .parts
         .iter()
@@ -301,8 +301,8 @@ fn centroid(mask: &[bool], width: usize) -> Option<[f32; 2]> {
 /// renders show it, and the worst pixel with the faces to go back to.
 #[must_use]
 pub fn measure(
-    target: &Render,
-    fit: &Render,
+    target: &Output,
+    fit: &Output,
     difference: &Difference,
     (target_mask, fit_mask): (&[bool], &[bool]),
     name: &str,
@@ -353,8 +353,8 @@ pub fn measure(
         .max_by(|&a, &b| difference.signed_mm[a].abs().total_cmp(&difference.signed_mm[b].abs()))
         .map(|pixel| {
             let at = [(pixel % width) as u32, (pixel / width) as u32];
-            let hit = |render: &Render| Hit {
-                part: render.parts[render.id[pixel][0] as usize].to_string(),
+            let hit = |render: &Output| Hit {
+                part: render.parts[render.id[pixel][0] as usize].clone(),
                 face: render.id[pixel][1],
             };
             Worst {
@@ -379,7 +379,7 @@ pub fn measure(
 /// Grazing light plus local normal contrast: a clay view that shows relief a flat face hides. Only normals and
 /// coverage are read, so decals and colours play no part.
 #[must_use]
-pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Tile {
+pub fn relief(render: &Output, covered: &[bool], settings: &Settings) -> Tile {
     let tuning = &settings.relief;
     let [right, up, forward] = render.camera.basis();
     let weight: Vec<f32> = covered.iter().map(|&on| f32::from(u8::from(on))).collect();

@@ -1,8 +1,9 @@
 use glam::Vec3;
-use kata_export::{Profile, export};
+use kata_export::{Profile, export_mtoon};
 use kata_lib::gltf;
 use kata_model::{Mapping, Mesh, PartTree, RigidAttachment, Skeleton};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 const JOINTS: [(&str, Option<&str>, [f32; 3]); 16] = [
     ("pelvis", None, [0.0, 1.0, 0.0]),
@@ -80,7 +81,14 @@ fn the_rest_pose_carries_unskinned_parts_attached_to_a_turned_joint() {
     };
     let meta = json!({"name": "Synthetic", "authors": ["tests"]});
     let profile = Profile::builtin("vrm1").expect("profile");
-    let (bytes, _) = export(&tree, &profile, &mapping, meta.as_object().expect("object")).expect("exports");
+    let (bytes, _) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+    )
+    .expect("exports");
     let (back, _) = gltf::read(&bytes, None).expect("reads");
     let skeleton = back.skeleton.as_ref().expect("skeleton");
     let ring = Vec3::from(back.parts.values().next().expect("part").positions[0]);
