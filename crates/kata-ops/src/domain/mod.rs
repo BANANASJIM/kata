@@ -7,7 +7,6 @@ pub mod garment;
 pub mod hair;
 pub mod history;
 pub mod layer;
-pub mod mesh;
 pub mod rig;
 pub mod sculpt;
 pub mod shading;
@@ -28,7 +27,6 @@ pub const DOMAINS: &[&Domain] = &[
     &hair::DOMAIN,
     &history::DOMAIN,
     &layer::DOMAIN,
-    &mesh::DOMAIN,
     &rig::DOMAIN,
     &sculpt::DOMAIN,
     &shading::DOMAIN,

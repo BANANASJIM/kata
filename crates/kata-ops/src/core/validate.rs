@@ -17,19 +17,6 @@ pub fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Resu
     )))
 }
 
-pub fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<(), Error> {
-    faces
-        .iter()
-        .flatten()
-        .find(|&&vertex| vertex as usize >= positions.len())
-        .map_or(Ok(()), |vertex| {
-            Err(Error::Input(format!(
-                "{name} reference vertex {vertex}; valid vertices are 0..{}",
-                positions.len()
-            )))
-        })
-}
-
 pub fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Ok(());

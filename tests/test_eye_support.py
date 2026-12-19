@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.synthetic import eye_design, head_design
 
 FACE = "head.face"
@@ -19,7 +20,7 @@ def head() -> kata.Character:
 def rims(c: kata.Character) -> dict[str, np.ndarray]:
     """Each opening's rim: the open boundary of the face through its corner landmarks."""
     face = c.part(FACE)
-    loops = kata.boundary_loops(face.positions, face.indices)
+    loops = native.boundary_loops(face.positions, face.indices)
 
     def corner(name: str) -> int:
         triangle, weights = face.landmarks[name]
@@ -134,7 +135,7 @@ def crossings(c: kata.Character, parts: list[str], yaw: float = 0, pitch: float 
     pose = kata.evaluate(kata.pose(c, kata.eye_gaze(c, yaw=yaw, pitch=pitch, blink=blink)))
     total = 0
     for name in parts:
-        hits = kata.intersecting_faces(pose[FACE], c.part(FACE).indices, pose[name], c.part(name).indices, touch=0)
+        hits = native.intersecting_faces(pose[FACE], c.part(FACE).indices, pose[name], c.part(name).indices, touch=0)
         total += len(hits["crossing"])
     return total
 

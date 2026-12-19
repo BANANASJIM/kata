@@ -5,7 +5,6 @@ pub mod domain;
 pub use crate::core::annotate::annotate;
 use crate::core::args;
 pub use crate::core::args::{from_json, from_name, typed};
-pub(crate) use crate::core::assets::thresholds;
 pub use crate::core::assets::{DEFAULT_POSES, RECIPE, bundled};
 pub use crate::core::character::{
     glb, load, load_with, part, parts, save, with_image, with_mapping, with_material, with_part, with_relations,
@@ -36,9 +35,7 @@ use kata_model::{OpSpec, Param, PartTree};
 
 pub use kata_annotate::Annotation;
 pub use kata_kernel::Pose;
-pub use kata_kernel::resample::Welded;
 pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
 pub use kata_lib::import::{MMD_UNIT_METERS, Options as ImportOptions};
-pub use kata_lib::intersect::Hits;
 pub use kata_rig::Moves;
 pub use kata_view::{Backend, CAMERA_FIELDS, Camera, Channel, Program, Recipe, Render, ShadingChoice};

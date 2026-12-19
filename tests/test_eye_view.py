@@ -6,6 +6,7 @@ import pytest
 from examples import eyes
 
 from kata import legacy as kata
+from kata.kernels import native
 from tests.synthetic import eye_design, head_design
 
 
@@ -69,7 +70,7 @@ def test_clear_iris_can_enter_the_white_when_the_pivot_moves_forward(patch: dict
 
     def crosses(yaw: float) -> bool:
         pos = kata.evaluate(kata.pose(short, kata.eye_gaze(short, yaw=yaw)))
-        hits = kata.intersecting_faces(
+        hits = native.intersecting_faces(
             pos[iris], short.part(iris).indices, pos[white], short.part(white).indices, touch=0
         )
         return bool(len(hits["crossing"]))
