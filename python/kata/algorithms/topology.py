@@ -1,0 +1,213 @@
+"""Polygon cage queries and edits addressed by stable point and face IDs."""
+
+from collections.abc import Iterable, Sequence
+from itertools import batched
+from typing import Any
+
+import numpy as np
+
+from kata import transfer
+from kata.algorithm import query, register
+from kata.kernels import native
+from kata.value import Geometry
+
+type Edge = tuple[int, int]
+type Vector = Sequence[float]
+
+
+def _arrays(cage: Geometry) -> dict[str, Any]:
+    points = cage.corner["point"]
+    groups = np.unique(cage.corner["uv"], axis=0, return_inverse=True)[1] if "uv" in cage.corner else points
+    return {
+        "positions": cage.point["position"],
+        "point_ids": cage.point["id"],
+        "corner_points": points,
+        "corner_groups": groups,
+        "face_sizes": cage.face["size"],
+        "face_ids": cage.face["id"],
+    }
+
+
+def _rows(cage: Geometry, ids: Iterable[int], level: str = "point") -> list[int]:
+    lookup = {int(v): i for i, v in enumerate(getattr(cage, level)["id"])}
+    try:
+        return [lookup[int(v)] for v in ids]
+    except KeyError as error:
+        msg = f"unknown {level} ID {error.args[0]}"
+        raise ValueError(msg) from error
+
+
+def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str, Any]]:
+    stencil, report = native.topology_edit(_arrays(cage), name, params)
+    result, report["dropped_attributes"] = transfer.apply(cage, stencil)
+    report["operation"] = name
+    return result, report
+
+
+@query(id="cage_topology")
+def cage_topology(cage: Geometry) -> dict[str, Any]:
+    """Inspect boundary loops, quad coverage and interior valences by stable ID.
+
+    >>> from kata import Geometry
+    >>> cage_topology(Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2]))["points"]
+    3
+    """
+    return native.cage_topology(_arrays(cage))
+
+
+@register(id="ring_insert")
+def ring_insert(cage: Geometry, *, edge: Edge, fraction: float = 0.5) -> tuple[Geometry, dict[str, Any]]:
+    """Split a quad strip at a fraction along the directed seed edge.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
+    >>> ring_insert(g,edge=(0,1))[1]["after"]["points"]
+    6
+    """
+    return _edit(cage, "ring_insert", edge=_rows(cage, edge), fraction=fraction)
+
+
+@register(id="ring_remove")
+def ring_remove(cage: Geometry, *, vertices: Sequence[int], closed: bool = False) -> tuple[Geometry, dict[str, Any]]:
+    """Dissolve an ordered point chain between two quad strips.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[x,y,0] for y in range(2) for x in range(3)],[[0,1,4,3],[1,2,5,4]],4)
+    >>> ring_remove(g,vertices=[1,4])[1]["after"]["polygons"]
+    1
+    """
+    return _edit(cage, "ring_remove", vertices=_rows(cage, vertices), closed=closed)
+
+
+@register(id="resample")
+def resample(
+    cage: Geometry, *, vertices: Sequence[int], count: int, closed: bool = False, transition: int | None = None
+) -> tuple[Geometry, dict[str, Any]]:
+    """Space samples by arc length. A closed loop can place a two-edge transition at an offset on the shorter ring.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
+    >>> len(resample(g,vertices=[0,1],count=3)[1]["row"])
+    3
+    """
+    return _edit(cage, "resample", vertices=_rows(cage, vertices), count=count, closed=closed, transition=transition)
+
+
+@register(id="densify")
+def densify(cage: Geometry, *, edges: Sequence[Edge], stops: Sequence[int] = ()) -> tuple[Geometry, dict[str, Any]]:
+    """Cut nonoverlapping strips, optionally terminating at specified face IDs.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
+    >>> densify(g,edges=[(0,1)])[1]["after"]["polygons"]
+    2
+    """
+    points = _rows(cage, (v for a, b in edges for v in (a, b)))
+    return _edit(cage, "densify", edges=list(batched(points, 2)), stops=_rows(cage, stops, "face"))
+
+
+@register(id="reroute")
+def reroute(cage: Geometry, *, edge: Edge, to: int) -> tuple[Geometry, dict[str, Any]]:
+    """Rotate a shared edge to a new endpoint on a triangle or quad pair.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],[[0,1,2],[0,2,3]])
+    >>> reroute(g,edge=(0,2),to=1)[1]["new_edge"]
+    [1, 3]
+    """
+    return _edit(cage, "reroute", edge=_rows(cage, edge), to=_rows(cage, [to])[0])
+
+
+@register(id="pole_move")
+def pole_move(cage: Geometry, *, pole: int, toward: int) -> tuple[Geometry, dict[str, Any]]:
+    """Move a three- or five-pole to an adjacent regular interior point.
+
+    >>> from kata import Geometry
+    >>> from kata.algorithms.topology import reroute
+    >>> faces=[[i,i+1,i+8,i+7] for i in range(42) if i%7!=6]
+    >>> g=Geometry.polygons([[i%7,i//7,0] for i in range(49)],faces,4)
+    >>> rotated,_=reroute(g,edge=(23,24),to=16)
+    >>> moved,_=pole_move(rotated,pole=16,toward=9)
+    """
+    a, b = _rows(cage, [pole, toward])
+    return _edit(cage, "pole_move", pole=a, toward=b)
+
+
+@register(id="roll_in")
+def roll_in(
+    cage: Geometry, *, vertices: Sequence[int], offsets: Sequence[Sequence[Vector]], region: str | None = None
+) -> tuple[Geometry, dict[str, Any]]:
+    """Extend a boundary loop by rows of offsets from the original points, one vector per row or point.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
+    >>> roll_in(g,vertices=[0,1,2,3],offsets=[[[0,0,1]]])[1]["after"]["points"]
+    8
+    """
+    return _edit(cage, "roll_in", vertices=_rows(cage, vertices), offsets=offsets, region=region)
+
+
+@register(id="patch_replace")
+def patch_replace(cage: Geometry, *, faces: Sequence[int], patch: Geometry) -> tuple[Geometry, dict[str, Any]]:
+    """Replace selected face IDs with the patch polygons and bridge the two boundaries.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[3,0,0],[3,3,0],[0,3,0]],range(4),4)
+    >>> p=Geometry.polygons([[1,1,0],[2,1,0],[2,2,0],[1,2,0]],range(4),4)
+    >>> patch_replace(g,faces=[0],patch=p)[1]["after"]["polygons"]
+    5
+    """
+    polygons = np.split(patch.corner["point"], np.cumsum(patch.face["size"])[:-1])
+    result, report = _edit(
+        cage, "patch_replace", polygons=_rows(cage, faces, "face"), positions=patch.point["position"], faces=polygons
+    )
+    report["replaced_faces"] = list(map(int, faces))
+    return result, report
+
+
+@register(id="surface_layer")
+def surface_layer(
+    cage: Geometry, *, faces: Sequence[int], offset: Vector, region: str
+) -> tuple[Geometry, dict[str, Any]]:
+    """Copy selected faces into a new region translated by offset.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
+    >>> surface_layer(g,faces=[0],offset=[0,0,1],region="cap")[1]["after"]["points"]
+    6
+    """
+    return _edit(cage, "surface_layer", polygons=_rows(cage, faces, "face"), offset=offset, region=region)
+
+
+@register(id="crease")
+def crease(
+    cage: Geometry, *, sharpness: float, edges: Sequence[Edge] = (), vertices: Sequence[int] = ()
+) -> tuple[Geometry, dict[str, Any]]:
+    """Set subdivision sharpness on edges and point corners, using zero to clear it.
+
+    >>> from kata import Geometry
+    >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
+    >>> crease(g,sharpness=1,vertices=[0])[0].point["corner_sharpness"].tolist()
+    [1.0, 0.0, 0.0]
+    """
+    if not len(edges) and not len(vertices):
+        msg = "select crease edges or corners"
+        raise ValueError(msg)
+    result, report = _edit(cage, "crease", sharpness=sharpness)
+    if len(edges):
+        pairs = result.point["id"][result.edge["point"]]
+        lookup = {frozenset(pair): i for i, pair in enumerate(pairs)}
+        values = result.edge.get("crease", np.zeros(len(pairs))).copy()
+        for edge in edges:
+            key = frozenset(edge)
+            if key not in lookup:
+                msg = f"missing cage edge {edge}"
+                raise ValueError(msg)
+            values[lookup[key]] = sharpness
+        result = result.replace(edge={"crease": values})
+    if len(vertices):
+        corners = result.point.get("corner_sharpness", np.zeros(len(result.point["id"]))).copy()
+        corners[_rows(cage, vertices)] = sharpness
+        result = result.replace(point={"corner_sharpness": corners})
+    report.update(edges=len(edges), vertices=len(vertices), sharpness=sharpness)
+    return result, report

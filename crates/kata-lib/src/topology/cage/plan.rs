@@ -1,0 +1,275 @@
+use super::{Cage, Sources, Stencil};
+use glam::Vec3;
+use kata_model::{Polygon, element_id};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Edge = [u32; 2];
+pub type Key = [u64; 2];
+
+pub fn sides(row: &[u32]) -> impl Iterator<Item = Edge> {
+    row.iter()
+        .copied()
+        .zip(row.iter().copied().cycle().skip(1))
+        .map(Into::into)
+}
+
+pub struct Plan<'a> {
+    pub old: &'a Cage,
+    pub faces: Vec<Polygon>,
+    pub ids: Vec<u64>,
+    pub positions: Vec<[f32; 3]>,
+    pub around: BTreeMap<Key, Vec<usize>>,
+    pub step: u64,
+    pub details: Value,
+    pub region: Option<String>,
+    removed: BTreeSet<usize>,
+    added: Vec<(Vec<u32>, Vec<u32>)>,
+    pub(super) rows: Vec<Vec<(u32, f32)>>,
+    pub(super) row: Vec<u32>,
+}
+
+impl<'a> Plan<'a> {
+    pub fn new(old: &'a Cage, faces: Vec<Polygon>, name: &str) -> Self {
+        let mut plan = Self {
+            old,
+            faces,
+            ids: old.point_ids.clone(),
+            positions: old.positions.clone(),
+            around: BTreeMap::new(),
+            step: element_id(&name.bytes().map(u64::from).collect::<Vec<_>>()),
+            removed: BTreeSet::new(),
+            added: Vec::new(),
+            row: Vec::new(),
+            rows: (0..).take(old.positions.len()).map(|i| vec![(i, 1.)]).collect(),
+            details: json!({}),
+            region: None,
+        };
+        for (i, poly) in plan.faces.iter().enumerate() {
+            for edge in sides(&poly.corners) {
+                let key = plan.key(edge);
+                plan.around.entry(key).or_default().push(i);
+            }
+        }
+        plan
+    }
+
+    pub fn key(&self, edge: Edge) -> Key {
+        let mut key = edge.map(|i| self.ids[i as usize]);
+        key.sort_unstable();
+        key
+    }
+
+    pub fn incident(&self, edge: Edge) -> Result<&[usize], String> {
+        if edge.iter().all(|&i| (i as usize) < self.old.positions.len())
+            && let Some(fs) = self.around.get(&self.key(edge))
+        {
+            return Ok(fs);
+        }
+        Err(format!("missing cage edge {edge:?}"))
+    }
+
+    pub fn point(&mut self, weights: Vec<(u32, f32)>, id: u64, p: [f32; 3]) -> u32 {
+        let i = self.rows.len() as u32;
+        self.positions.push(p);
+        self.ids.push(id);
+        self.rows.push(weights);
+        i
+    }
+
+    pub fn split(&mut self, [a, b]: Edge, t: f32, ordinal: u64) -> u32 {
+        let (a, b, t) = if self.ids[a as usize] < self.ids[b as usize] {
+            (a, b, t)
+        } else {
+            (b, a, 1. - t)
+        };
+        let [u, v] = self.key([a, b]);
+        let p = Vec3::from(self.positions[a as usize]).lerp(self.positions[b as usize].into(), t);
+        self.point(
+            vec![(a, 1. - t), (b, t)],
+            element_id(&[self.step, u, v, ordinal]),
+            p.to_array(),
+        )
+    }
+
+    pub fn remove(&mut self, i: usize) -> Result<(), String> {
+        if !self.removed.insert(i) {
+            return Err(format!("strips overlap at polygon {i}"));
+        }
+        Ok(())
+    }
+
+    pub fn add(&mut self, corners: Vec<u32>, parents: &[usize]) {
+        self.added.push((corners, parents.iter().map(|&i| i as u32).collect()));
+    }
+
+    pub fn stable(&self, row: &[u32]) -> Vec<u64> {
+        row.iter().map(|&v| self.ids[v as usize]).collect()
+    }
+
+    pub fn check_seam(&self, edge: Edge) -> Result<(), String> {
+        if let &[a, b] = self.incident(edge)? {
+            for v in edge {
+                if self.old.corner_groups[self.corner(a, v)] != self.old.corner_groups[self.corner(b, v)] {
+                    return Err("cannot edit across a UV seam".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn corner(&self, f: usize, v: u32) -> usize {
+        let poly = &self.faces[f];
+        poly.triangles.start + 2 * f + poly.corners.iter().position(|&i| i == v).expect("edge endpoint")
+    }
+
+    fn corners(&self) -> Vec<BTreeMap<u32, u32>> {
+        let mut lookup = vec![BTreeMap::new(); self.old.positions.len()];
+        for (f, poly) in self.faces.iter().enumerate() {
+            for &v in &poly.corners {
+                lookup[v as usize].insert(f as u32, self.corner(f, v) as u32);
+            }
+        }
+        lookup
+    }
+    // Coarsening can leave a face without a direct child. Its center identifies
+    // the replacement polygon that should receive its attributes and landmarks.
+    fn assign_parents(&mut self) -> Result<(), String> {
+        let mut missing = self.removed.clone();
+        for (_, parents) in &self.added {
+            for &i in parents {
+                missing.remove(&(i as usize));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut owners = Vec::new();
+        let mut indices = Vec::new();
+        for (i, (face, _)) in self.added.iter().enumerate() {
+            for t in super::fan(face) {
+                indices.push(t);
+                owners.push(i);
+            }
+        }
+        let target = kata_model::Mesh {
+            positions: self.positions.clone().into(),
+            indices: indices.into(),
+            ..kata_model::Mesh::default()
+        };
+        let projector = crate::project::Projector::new(&target, None)?;
+        for i in missing {
+            let face = &self.faces[i].corners;
+            let center = face
+                .iter()
+                .map(|&v| Vec3::from(self.positions[v as usize]))
+                .sum::<Vec3>()
+                / face.len() as f32;
+            let triangle = projector.closest(center.to_array()).anchor.face;
+            self.added[owners[triangle as usize]].1.push(i as u32);
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<(Stencil, Value), String> {
+        self.assign_parents()?;
+        let lookup = self.corners();
+        if !self.row.is_empty() {
+            self.details["row"] = json!(self.stable(&self.row));
+        }
+        let old_ids = &self.old.face_ids;
+        let mut polys = Vec::new();
+        let mut ids = Vec::new();
+        let mut unused = BTreeSet::new();
+        for (i, f) in self.faces.into_iter().enumerate() {
+            if self.removed.contains(&i) {
+                unused.extend(f.corners);
+            } else {
+                polys.push((f.corners, vec![i as u32]));
+                ids.push(old_ids[i]);
+            }
+        }
+        let first = polys.len();
+        for (corners, _) in &self.added {
+            let key: Vec<_> = std::iter::once(self.step)
+                .chain(corners.iter().map(|&i| self.ids[i as usize]))
+                .collect();
+            ids.push(element_id(&key));
+        }
+        polys.extend(self.added);
+        for (f, _) in &polys {
+            for i in f {
+                unused.remove(i);
+            }
+        }
+        let mut remap = vec![None; self.rows.len()];
+        let mut rows = Vec::new();
+        let mut positions = Vec::new();
+        let mut point_ids = Vec::new();
+        for (i, row) in self.rows.into_iter().enumerate() {
+            if !unused.contains(&(i as u32)) {
+                remap[i] = Some(rows.len() as u32);
+                rows.push(row);
+                positions.push(self.positions[i]);
+                point_ids.push(self.ids[i]);
+            }
+        }
+
+        let mut cage = Cage {
+            positions,
+            point_ids,
+            face_ids: ids,
+            ..Cage::default()
+        };
+        let mut corners = Vec::new();
+        let mut parents = Vec::new();
+        for (face, from) in polys {
+            cage.face_sizes.push(face.len() as u32);
+            for i in face {
+                let j = remap[i as usize].expect("used corner");
+                cage.corner_points.push(j);
+                let mut row = Vec::new();
+                for &(v, w) in &rows[j as usize] {
+                    let options = &lookup[v as usize];
+                    let source = from
+                        .iter()
+                        .find_map(|f| options.get(f))
+                        .or_else(|| options.values().next())
+                        .ok_or("missing source corner")?;
+                    row.push((*source, w));
+                }
+                corners.push(row);
+            }
+            parents.push(from);
+        }
+        let kept = remap[..self.old.positions.len()].iter().flatten().count();
+        self.details["new_vertices"] = json!(cage.point_ids[kept..]);
+        self.details["removed_vertices"] = json!(
+            remap
+                .iter()
+                .zip(self.old.point_ids.iter())
+                .filter_map(|(r, id)| r.is_none().then_some(id))
+                .collect::<Vec<_>>()
+        );
+        let point_origins = rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .filter(|(_, w)| *w != 0.)
+                    .map(|&(i, _)| self.ids[i as usize])
+                    .collect()
+            })
+            .collect();
+        Ok((
+            Stencil {
+                cage,
+                point_sources: Sources::new(rows),
+                point_origins,
+                corner_sources: Sources::new(corners),
+                face_parents: parents,
+                new_region: self.region.map(|name| (name, first)),
+            },
+            self.details,
+        ))
+    }
+}

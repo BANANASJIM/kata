@@ -1,0 +1,180 @@
+"""Carry geometry attributes through polygon edits using the standard table."""
+
+import itertools
+from collections import defaultdict
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from kata import standard
+from kata.value import Geometry
+
+type Array = NDArray[Any]
+type Sources = tuple[Array, Array, Array]
+
+
+def _sources(csr: Mapping[str, Any]) -> Sources:
+    return _arrays(csr["offsets"], csr["indices"], csr["weights"])
+
+
+def _arrays(offsets: Any, indices: Any, weights: Any) -> Sources:
+    return np.asarray(offsets), np.asarray(indices), np.asarray(weights)
+
+
+def _sample(values: Array, sources: Sources, spec: Mapping[str, Any]) -> Array:
+    offsets, indices, weights = sources
+    rule = spec["transfer"]
+    if rule in ("linear", "linear_in_island"):
+        scale = weights.reshape((-1,) + (1,) * (values.ndim - 1))
+        out = np.add.reduceat(values[indices] * scale, offsets[:-1], axis=0)
+        if spec.get("unit"):
+            lengths = np.linalg.norm(out, axis=1, keepdims=True)
+            np.divide(out, lengths, out=out, where=lengths != 0)
+        return out
+    result = []
+    for a, b in itertools.pairwise(offsets):
+        if rule == "nearest":
+            result.append(values[indices[a + np.argmax(weights[a:b])]])
+        else:
+            votes: defaultdict[Any, float] = defaultdict(float)
+            for i, w in zip(indices[a:b], weights[a:b], strict=True):
+                votes[values[i]] += w
+            result.append(max(votes, key=votes.__getitem__))
+    return np.asarray(result, dtype=values.dtype)
+
+
+def _skin(point: Mapping[str, Any], sources: Sources) -> dict[str, Array]:
+    offsets, indices, weights = sources
+    width = point["skin_joint"].shape[1]
+    joints = np.zeros((len(offsets) - 1, width), dtype=np.uint16)
+    amounts = np.zeros(joints.shape, dtype=np.float32)
+    for row, (a, b) in enumerate(itertools.pairwise(offsets)):
+        totals: defaultdict[int, float] = defaultdict(float)
+        for i, w in zip(indices[a:b], weights[a:b], strict=True):
+            for j, t in zip(point["skin_joint"][i], point["skin_weight"][i], strict=True):
+                totals[int(j)] += w * t
+        for k, (joint, weight) in enumerate(sorted(totals.items(), key=lambda pair: -pair[1])[:width]):
+            joints[row, k] = joint
+            amounts[row, k] = weight
+    sums = amounts.sum(axis=1, keepdims=True)
+    np.divide(amounts, sums, out=amounts, where=sums != 0)
+    return {"skin_joint": joints, "skin_weight": amounts}
+
+
+def _edges(g: Geometry) -> Array:
+    corners, sizes = g.corner["point"], g.face["size"]
+    following = np.roll(corners, -1)
+    ends = np.cumsum(sizes, dtype=int)
+    following[ends - 1] = corners[ends - sizes]
+    pairs = np.column_stack((corners, following))
+    order = np.argsort(g.point["id"][pairs], axis=1)
+    return np.unique(np.take_along_axis(pairs, order, axis=1), axis=0)
+
+
+def _edge_rows(old: Geometry, edges: Array, origins: list[list[int]]) -> list[int]:
+    ids = old.point["id"]
+    lookup = {frozenset(map(int, ids[pair])): i for i, pair in enumerate(old.edge.get("point", ()))}
+    return [lookup.get(frozenset(origins[a] + origins[b]), -1) for a, b in edges]
+
+
+def _triangles(g: Geometry) -> list[Array]:
+    faces = np.split(g.corner["point"], np.cumsum(g.face["size"])[:-1])
+    return [
+        g.point["position"][np.column_stack((np.full(len(f) - 2, f[0]), f[1:-1], f[2:]))].astype(float) for f in faces
+    ]
+
+
+def _project(point: Array, tri: Array) -> tuple[float, Array]:
+    # The closest point is either the plane projection or on one of the three edges.
+    uv = np.linalg.lstsq((tri[1:] - tri[0]).T, point - tri[0], rcond=None)[0]
+    bary = np.r_[1 - uv.sum(), uv]
+    if np.any(bary < 0):
+        delta = np.roll(tri, -1, axis=0) - tri
+        t = np.clip(np.sum((point - tri) * delta, axis=1) / np.sum(delta * delta, axis=1), 0, 1)
+        candidates = np.diag(1 - t) + np.roll(np.diag(t), 1, axis=1)
+        bary = candidates[np.argmin(np.linalg.norm(candidates @ tri - point, axis=1))]
+    return float(np.linalg.norm(bary @ tri - point)), bary
+
+
+def _landmarks(old: Geometry, new: Geometry, parents: list[list[int]]) -> dict[str, Any]:
+    before, after = _triangles(old), _triangles(new)
+    rows = {int(v): i for i, v in enumerate(old.face["id"])}
+    kept = set(map(int, new.face["id"]))
+    out = {}
+    for name, anchor in old.whole["landmarks"].items():
+        face = anchor["face"]
+        if face in kept:
+            out[name] = anchor
+            continue
+        row = rows[face]
+        point = anchor["barycentric"] @ before[row][anchor["triangle"]]
+        hits = (
+            (i, k, _project(point, tri))
+            for i, source in enumerate(parents)
+            if row in source
+            for k, tri in enumerate(after[i])
+        )
+        i, k, (_, weights) = min(hits, key=lambda hit: hit[2][0])
+        out[name] = {"face": int(new.face["id"][i]), "triangle": k, "barycentric": weights.tolist()}
+    return out
+
+
+def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str]]:
+    """Build immutable geometry and identify unsupported columns by element and name."""
+    # Offsets and patch placement can move points away from the interpolation of their sources.
+    g = Geometry.polygons(
+        stencil["positions"],
+        stencil["corner_points"],
+        stencil["face_sizes"],
+        point_ids=stencil["point_ids"],
+        face_ids=stencil["face_ids"],
+    )
+    parents = stencil["face_parents"]
+    flat = [p for row in parents for p in row]
+    sources = {
+        "point": _sources(stencil["point_sources"]),
+        "corner": _sources(stencil["corner_sources"]),
+        "face": _arrays(np.cumsum([0, *map(len, parents)]), flat, np.ones(len(flat))),
+    }
+    edges = _edges(g)
+    changes: dict[str, dict[str, Any]] = {key: {} for key in standard.GEOMETRY}
+    changes["edge"]["point"] = edges
+    dropped = []
+    edge_rows = _edge_rows(old, edges, stencil["point_origins"])
+    for level, table in standard.GEOMETRY.items():
+        dest = changes[level]
+        for name, values in getattr(old, level).items():
+            spec = standard.attribute(table, name)
+            rule = spec.get("transfer", "drop")
+            if rule == "drop":
+                dropped.append(f"{level}.{name}")
+            elif rule == "keep":
+                dest[name] = values
+            elif rule == "derive" and name == "landmarks":
+                dest[name] = _landmarks(old, g, parents)
+            elif rule == "weights" and name not in dest:
+                dest.update(_skin(old.point, sources[level]))
+            elif rule == "edge_split":
+                dest[name] = np.append(values, 0)[edge_rows]
+            elif rule == "keep_id":
+                lookup = dict(zip(map(int, old.point["id"]), values, strict=True))
+                dest[name] = [lookup.get(int(v), 0.0) for v in g.point["id"]]
+            elif rule in ("linear", "linear_in_island", "nearest", "majority") and name != "position":
+                dest[name] = _sample(values, sources[level], spec)
+    _region(changes["face"], stencil["new_region"], len(parents))
+    return g.replace(**changes), sorted(dropped)
+
+
+def _region(faces: dict[str, Any], region_spec: tuple[str, int] | None, count: int) -> None:
+    if region_spec:
+        region, first = region_spec
+        key = f"region/{region}"
+        if key in faces:
+            msg = f"choose a new region instead of {region}"
+            raise ValueError(msg)
+        for name, mask in faces.items():
+            if name.startswith("region/"):
+                mask[first:] = False
+        faces[key] = np.arange(count) >= first

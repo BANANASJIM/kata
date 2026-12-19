@@ -21,6 +21,9 @@ SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_
 
 
 def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    # The native subdivision reader requires Majority for point sharpness.
+    if spec.get("carry") == "keep_id":
+        return {**spec, "carry": "majority"}
     values = np.asarray(spec["values"])
     return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
 
@@ -288,3 +291,16 @@ def layer_transfer(
     mesh: Mesh, driver: Mesh, *, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
 ) -> dict[str, Any]:
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
+
+
+def validate_cage(cage: Mesh) -> None:
+    _kata.kernel_validate_cage(cage)
+
+
+def cage_topology(cage: Mesh) -> dict[str, Any]:
+    return _kata.kernel_cage_topology(cage)
+
+
+def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    stencil, report = _kata.kernel_topology_edit(cage, name, params)
+    return stencil, report
