@@ -40,6 +40,7 @@ def check_strip(part: kata.Part, vertices: int, faces: int) -> None:
     np.testing.assert_allclose(part.weights.sum(axis=1), 1, atol=1e-6)
 
 
+@pytest.mark.gpu
 def test_cards_arc_length_twist_shared_drivers_and_locality() -> None:
     original = sample()
     skeleton = original.skeleton

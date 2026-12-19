@@ -23,6 +23,7 @@ def test_target_pose_and_projection() -> None:
 
 
 @pytest.mark.parametrize("view", sheets.VIEWS)
+@pytest.mark.gpu
 def test_clay_matches_pixels(view: str, sample_glb: Path) -> None:
     frame = sheets.Frame((128, 192), (0, 0.7, 0), 100)
     p = (0.123, 1.3, -0.153)

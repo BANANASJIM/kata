@@ -102,6 +102,7 @@ def dressed(character: kata.Character) -> kata.Character:
     return character
 
 
+@pytest.mark.gpu
 def test_jaw_reshape_keeps_closures_and_a_custom_field_reports_the_jaw_width(head: kata.Character) -> None:
     character = head
     face = kata.face_measure(character)["expressions"]
@@ -191,6 +192,7 @@ def test_surface_distance_keeps_an_edit_off_the_next_finger(character: kata.Char
     assert moved[True]["Middle.L"] == 0
 
 
+@pytest.mark.gpu
 def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: Path) -> None:
     controls = {"shoulder_width": 0.01, "knee_height": 0.01}
     edited, receipt = kata.deform(character, controls=controls)

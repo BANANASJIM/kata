@@ -7,6 +7,8 @@ from kata import Geometry, packing
 from kata import legacy as kata
 from kata.algorithms import mesh
 
+pytestmark = pytest.mark.solver
+
 SHEET = {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0}
 SIDE = 5
 CENTRE = (SIDE * SIDE) // 2

@@ -7,6 +7,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import PNG_MAGIC
 
+pytestmark = pytest.mark.gpu
+
 SIZE = (64, 48)
 
 

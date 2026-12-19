@@ -9,6 +9,8 @@ from kata import legacy as kata
 from kata.kernels import native
 from tests.legacy.synthetic import eye_design, head_design
 
+pytestmark = pytest.mark.gpu
+
 
 def test_eye_shade_is_explicit_for_new_optics_only() -> None:
     head = kata.head_surface(kata.Character(), "head.face", design=head_design())

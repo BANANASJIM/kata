@@ -73,6 +73,7 @@ def test_edit_axes_parent_and_scale_inheritance(tmp_path: Path) -> None:
         kata.revise(original, driver, step, {"joints": {"base": {"parent": "tip"}}})
 
 
+@pytest.mark.gpu
 def test_weighted_body_and_fractional_turn(tmp_path: Path) -> None:
     ch = bound(sample())
     joints = kata.joint_frames(ch)["joints"]
@@ -161,6 +162,7 @@ def test_owner_replacement_and_part_reassignment(tmp_path: Path) -> None:
     np.testing.assert_allclose(revised.part("tab").positions, 2 * ch.part("tab").positions - np.array([0, 1, 0]))
 
 
+@pytest.mark.gpu
 def test_weights_added_outside_the_geometry_recipe_survive_replay(tmp_path: Path) -> None:
     ch = bound(sample())
     sheet = sheets_part({"patch": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})

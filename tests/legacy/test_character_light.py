@@ -11,6 +11,8 @@ from tests.legacy.helpers import fit, window
 from tests.legacy.test_hybrid import KEY, PLANE, sample
 from tests.legacy.test_shading import png
 
+pytestmark = pytest.mark.gpu
+
 SIDE = KEY | {"lights": [KEY["lights"][0] | {"direction": [1, 0, 1]}]}
 
 

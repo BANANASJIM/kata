@@ -49,6 +49,7 @@ def test_replay_after_reload_and_resampling(tmp_path: Path) -> None:
     np.testing.assert_allclose(moved.part(PATH).positions[2], [0.5, 0.3, 0.1])
 
 
+@pytest.mark.gpu
 def test_arbitrary_topology_skin_and_expression_bindings(tmp_path: Path) -> None:
     arm = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
     assert arm.mapping["bones"]["head"] == "head"

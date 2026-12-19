@@ -10,6 +10,8 @@ from kata import legacy as kata
 from tests.legacy.test_body_proportion import layout
 from tests.legacy.test_connections import reopen
 
+pytestmark = pytest.mark.gpu
+
 NAMES = ["a", "b", "c"]
 PARTS = ["lower", "upper", "spare"]
 TURN: dict[str, Any] = {"a": {"rotation": [0, 0, 90]}}

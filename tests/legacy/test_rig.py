@@ -51,6 +51,7 @@ def bound(character: kata.Character) -> kata.Character:
     return character.with_skeleton(skeleton(character).replace(inverse_binds=binds))
 
 
+@pytest.mark.gpu
 def test_prune_and_retarget_keep_the_bind_pose() -> None:
     character = bound(sample())
     rest = kata.evaluate(character)

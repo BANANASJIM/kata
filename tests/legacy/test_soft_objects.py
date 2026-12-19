@@ -8,6 +8,8 @@ import pytest
 
 from kata import legacy as kata
 
+pytestmark = pytest.mark.solver
+
 BULK = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}
 SHEET = {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0}
 CORNERS = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], dtype=np.float32)
@@ -212,6 +214,7 @@ def supported() -> kata.Character:
     return kata.edit_connection(c, "pad", link).value
 
 
+@pytest.mark.gpu
 def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> None:
     c = supported()
     settings = solve_settings()
@@ -276,6 +279,7 @@ def lift_sample(bind: kata.Character) -> tuple[kata.Character, dict[str, Any], d
     return baked.value, settings, sample
 
 
+@pytest.mark.gpu
 def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path) -> None:
     baked, settings, sample = lift_sample(supported())
     file = tmp_path / "sampled.kata"
@@ -318,6 +322,7 @@ def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path
     )
 
 
+@pytest.mark.gpu
 def test_resubmitting_identical_samples_acknowledges_only_that_step() -> None:
     far = kata.Part([[5, 5, 5], [6, 5, 5], [5, 6, 5]], [[0, 1, 2]])
     baked, settings, sample = lift_sample(supported().with_part("far", far))
@@ -336,6 +341,7 @@ def test_resubmitting_identical_samples_acknowledges_only_that_step() -> None:
     assert len(kata.recipe(refreshed.value.with_part("far", far))["stale_samples"]) == 2
 
 
+@pytest.mark.gpu
 def test_bind_edit_leaves_frozen_matrices_stale() -> None:
     baked, _, _ = lift_sample(supported())
     rig = baked.skeleton
@@ -352,6 +358,7 @@ def test_bind_edit_leaves_frozen_matrices_stale() -> None:
     assert kata.revise(changed, "film", step, {}).receipt["stale_samples"] == stale
 
 
+@pytest.mark.gpu
 def test_baked_rotation_replays_in_kata(tmp_path: Path) -> None:
     bind = supported()
     moved = kata.joint_pose(bind, transforms={"carriage": {"rotation": [3, 0, 0]}}, objects={"carriage": ["support"]})

@@ -9,6 +9,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.test_anatomy import face
 
+pytestmark = pytest.mark.gpu
+
 SIZE = (96, 96)
 
 

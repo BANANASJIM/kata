@@ -23,6 +23,7 @@ def replay(base: kata.Character, edit: kata.Edit) -> None:
     assert not diff.removed
 
 
+@pytest.mark.gpu
 def test_one_preview_for_new_and_existing_parts() -> None:
     empty = kata.Character()
     hair = kata.hair_layout(empty, PATH, pair())

@@ -10,6 +10,8 @@ from kata import legacy as kata
 from tests.legacy.helpers import REST, VRM_FILES, crossings, drifts
 from tests.legacy.synthetic import eye_design, face, head_design
 
+pytestmark = pytest.mark.gpu
+
 RIG: dict[str, Any] = kata.data("face_rig")
 SET: dict[str, Any] = kata.data("deform_controls")
 CONTROLS = {name: c for name, c in SET["controls"].items() if RIG["part"] in json.dumps(c["terms"])}

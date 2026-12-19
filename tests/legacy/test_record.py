@@ -150,6 +150,7 @@ def test_a_fast_script_keeps_every_call_and_its_last_model(root: Path) -> None:
     assert note["model"] == ended[-1]["output"] in models(root)
 
 
+@pytest.mark.gpu
 def test_pictures_are_recorded_however_they_are_returned(root: Path) -> None:
     run(
         root,

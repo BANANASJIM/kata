@@ -166,6 +166,7 @@ def test_wrapped_rows_build_a_continuous_wall_and_detect_missing_coverage() -> N
     assert sum(row[-1] for row in report["coverage"]["worst"]["controls"]) == pytest.approx(1)
 
 
+@pytest.mark.gpu
 def test_projections_agree_across_backends_and_multiple_regions() -> None:
     base = grid()
     p = base.positions.copy()

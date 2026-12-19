@@ -10,6 +10,8 @@ from numpy.typing import NDArray
 
 from kata import legacy as kata
 
+pytestmark = pytest.mark.gpu
+
 type Floats = NDArray[np.float64]
 
 SIZE = (64, 48)

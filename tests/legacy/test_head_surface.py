@@ -87,6 +87,7 @@ def test_a_head_names_its_version_and_the_start_head_is_data() -> None:
     assert head.receipt["design"]["controls"] == kata.data("head_surface")["controls"] | start["design"]["controls"]
 
 
+@pytest.mark.gpu
 def test_start_mouth_layers_follow_the_edited_head_and_open_independently(tmp_path: Path) -> None:
     start = kata.data("head_presets")["heads/start"]
     head = kata.head_surface(kata.Character(), FACE, design=start["design"])
@@ -114,6 +115,7 @@ def test_start_mouth_layers_follow_the_edited_head_and_open_independently(tmp_pa
 
 @pytest.mark.parametrize("scale", [0.8, 1.0, 1.25])
 @pytest.mark.parametrize(("amount", "smile"), [(0, 0), (0, 1), (0.5, 0), (0.5, 1), (1, 0), (1, 1)])
+@pytest.mark.gpu
 def test_start_mouth_clears_the_skin_and_shows_teeth_from_below(scale: float, amount: float, smile: float) -> None:
     start = kata.data("head_presets")["heads/start"]
     head = kata.head_surface(kata.Character(), FACE, design=head_design({"controls": {"scale": scale}}))

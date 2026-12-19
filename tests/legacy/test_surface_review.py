@@ -9,6 +9,8 @@ from tests.legacy.test_polygons import cage
 from tests.legacy.test_review_chain import PLAN
 from tests.legacy.test_subd import grid
 
+pytestmark = pytest.mark.gpu
+
 
 def test_review_combines_corner_stencils_across_a_seam() -> None:
     part = cage()

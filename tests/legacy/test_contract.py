@@ -143,6 +143,7 @@ def test_errors_point_to_the_relevant_input_and_inspection_call() -> None:
 
 
 @pytest.mark.parametrize("op", ["pose", "bake_rest_pose"])
+@pytest.mark.gpu
 def test_pose_help_identifies_the_only_required_field(op: str, sample_glb: Path) -> None:
     help_text = kata.spec(op)["input_schema"]["properties"]["pose"]["description"]
     assert "Only name is required" in help_text

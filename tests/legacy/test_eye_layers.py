@@ -42,6 +42,7 @@ def test_both_irises_share_one_front_image() -> None:
         np.testing.assert_allclose(uv, 0.5 + unit_disk * [0.48, -0.48], atol=1e-6)
 
 
+@pytest.mark.gpu
 def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
     built = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design={"anatomy": None})
     sclera = built.part("eye.sclera")
@@ -64,6 +65,7 @@ def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
             np.testing.assert_allclose(xyz[role][n - steps : n], xyz["eye.sclera"][:steps], atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design())
     built = kata.eye_layers(head, design={"anatomy": None})
@@ -90,6 +92,7 @@ def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
 
 
 @pytest.mark.parametrize("anatomy", [None, {"lid_radius": 0.86, "iris_slope": [0, 0]}])
+@pytest.mark.gpu
 def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_edits(
     anatomy: dict[str, object] | None,
 ) -> None:
@@ -194,6 +197,7 @@ def test_bad_input_is_named() -> None:
         kata.eye_layers(base.with_part("head.face", head.replace(landmarks=marks)), design=eye_design())
 
 
+@pytest.mark.gpu
 def test_half_closure_replaces_the_previous_face_binding() -> None:
     built = kata.eye_layers(face(), design=eye_design())
     half = kata.pose(built, {"name": "half", "expressions": {"eye.half": 1}})
@@ -203,6 +207,7 @@ def test_half_closure_replaces_the_previous_face_binding() -> None:
         np.testing.assert_allclose(points, expected[path], atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_new_head_bone_moves_the_skin_and_lids_together() -> None:
     built = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design())
     posed = kata.pose(built, {"name": "turn", "bones": {"head": {"axis": [0, 1, 0], "degrees": 35}}})

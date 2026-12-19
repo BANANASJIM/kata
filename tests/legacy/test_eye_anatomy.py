@@ -108,6 +108,7 @@ def test_iris_behind_the_white_is_reported_on_build_and_replay() -> None:
         kata.eye_rig(moving, design={"anatomy": {"iris_flatten": 1}})
 
 
+@pytest.mark.gpu
 def test_iris_sides_turn_back_without_bending_the_pupil_or_shifting_the_gaze() -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design())
     curved = kata.eye_layers(head, design=eye_design())
@@ -141,6 +142,7 @@ def test_iris_tilt_changes_only_optical_depth_and_mirrors_toward_the_temples() -
         np.testing.assert_allclose(b[:, 2] - a[:, 2], expected, atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_depth_and_pivot_are_independent_through_blink_and_gaze() -> None:
     base = kata.eye_layers(face(), design={"anatomy": ANATOMY})
     recessed = kata.eye_rig(base, design={"sclera_depth": 0.4})
@@ -163,6 +165,7 @@ def test_depth_and_pivot_are_independent_through_blink_and_gaze() -> None:
     assert not np.allclose(a["eye.iris"], c["eye.iris"])
 
 
+@pytest.mark.gpu
 def test_example_replays_with_paint_meeting_corners_and_a_turning_lash(tmp_path: Path) -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     path = tmp_path / "eyes.glb"
@@ -202,6 +205,7 @@ def test_example_replays_with_paint_meeting_corners_and_a_turning_lash(tmp_path:
         np.testing.assert_allclose(np.linalg.norm(tip - base, axis=1), np.linalg.norm(edge - root, axis=1), atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_lid_flare_opens_an_oblique_sightline_and_folds_on_each_blink() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = eyes.build(style)
@@ -266,6 +270,7 @@ def test_flatten_preserves_iris_center_lids_white_and_joint() -> None:
 
 
 @pytest.mark.parametrize("concentric", [True, False])
+@pytest.mark.gpu
 def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(*, concentric: bool) -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     if concentric:
@@ -326,6 +331,7 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
 
 
 @pytest.mark.parametrize("controls", [{}, {"face.depth": 5}, {"eye.center": 49}])
+@pytest.mark.gpu
 def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(controls: dict[str, int]) -> None:
     fit = kata.eye_fit(
         [(20, 50), (75, 25), (120, 45)],
@@ -357,6 +363,7 @@ def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(con
 
 
 @pytest.mark.parametrize("radius", [0.86, 1.2])
+@pytest.mark.gpu
 def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radius: float) -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     design = kata.eye_fit(
@@ -405,6 +412,7 @@ def test_invalid_support_names_the_field(name: str, value: object) -> None:
         kata.eye_rig(face(), design={"anatomy": {**ANATOMY, name: value}})
 
 
+@pytest.mark.gpu
 def test_lids_share_a_curved_path_to_the_closed_seam() -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design())
     design = {
@@ -449,6 +457,7 @@ def test_cap_allows_separate_artwork_tilt_and_pivot_overrides() -> None:
         np.testing.assert_array_equal(head.part(part).positions, pivot.part(part).positions)
 
 
+@pytest.mark.gpu
 def test_the_iris_hits_a_world_target_after_moving_the_pivot_or_the_head() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = eyes.build(style)
@@ -485,6 +494,7 @@ def test_support_is_shared_and_can_be_replaced_as_a_unit() -> None:
     np.testing.assert_array_equal(kata.world_matrices(rebuilt), kata.world_matrices(built))
 
 
+@pytest.mark.gpu
 def test_lid_follow_uses_the_fitted_radius() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = eyes.build(style)
@@ -502,6 +512,7 @@ def test_lid_follow_uses_the_fitted_radius() -> None:
         assert moved[1] - rest[mid, 1] == pytest.approx(expected, abs=1e-7)
 
 
+@pytest.mark.gpu
 def test_corner_projection_and_each_lid_path_are_independent() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = eyes.build(style)

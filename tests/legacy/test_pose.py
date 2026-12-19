@@ -7,6 +7,8 @@ from kata import legacy as kata
 from kata.kernels import native
 from tests.legacy.helpers import crossed, resolved
 
+pytestmark = pytest.mark.gpu
+
 MAPPING = {
     "bones": {"head": "head", "neck": "spine"},
     "expressions": {"eye.blink": [{"part": "body", "morph": "blink", "weight": 1.0}]},

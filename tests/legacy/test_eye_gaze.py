@@ -6,6 +6,7 @@ from tests.legacy.synthetic import eye_design, face, head_design, skeleton
 
 
 @pytest.mark.parametrize("head_only", [False, True])
+@pytest.mark.gpu
 def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only: bool) -> None:
     base = kata.head_surface(kata.Character(), "head.face", design=head_design()).value
     if head_only:
@@ -40,6 +41,7 @@ def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only:
     np.testing.assert_allclose(np.degrees(np.arcsin(turned[1:, 1, 2])), [-5, -5], atol=1e-5)
 
 
+@pytest.mark.gpu
 def test_mapped_eye_pivots_preserve_skin_and_child_frames_under_a_turned_head() -> None:
     base = kata.append_chains(face(), "eye.L", [[("helper", [0.05, 1.41, 0.05])]])
     base = kata.rename_joints(base, {"head": "skull", "eye.L": "left", "eye.R": "right"})
@@ -104,6 +106,7 @@ def test_nonuniform_parent_scale_cannot_silently_shear_the_rest_skin() -> None:
 
 
 @pytest.mark.parametrize("yaw", [-15.0, 15.0])
+@pytest.mark.gpu
 def test_flatten_changes_iris_tilt_without_moving_the_gaze_pole(yaw: float) -> None:
     head = kata.head_surface(kata.Character(), "head.face", design=head_design())
     flat = 0.7
@@ -135,6 +138,7 @@ def test_target_uses_each_eyes_own_azimuth() -> None:
         assert gaze["expressions"][f"eye.yaw_arc.{side}"] == pytest.approx(1 - np.cos(turn))
 
 
+@pytest.mark.gpu
 def test_local_sight_axis_on_eye_joints_with_z_pointing_down() -> None:
     base = kata.eye_layers(face(), design=eye_design()).value
     rig = base.skeleton

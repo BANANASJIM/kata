@@ -67,6 +67,7 @@ def test_draw_and_replay_on_mapped_bases(tmp_path: Path) -> None:
         assert not kata.diff(new, replay).changed
 
 
+@pytest.mark.gpu
 def test_rest_comparison_separates_depth_from_outline() -> None:
 
     points = np.array([[-0.1, -0.1, 0], [0.1, -0.1, 0], [0.1, 0.1, 0], [-0.1, 0.1, 0]], dtype="f")

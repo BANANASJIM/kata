@@ -55,6 +55,7 @@ def test_loft_single_guide_landmarks_and_hand_edit_through_resampling(tmp_path: 
     assert np.linalg.norm(lifted[13]) == pytest.approx(0.001, abs=1e-6)
 
 
+@pytest.mark.gpu
 def test_live_curve_dependency_probe_and_preview() -> None:
     patch = GRID | {
         "curves": {"mid": {"path": PATH, "step": "ridge"}, "edge": line([0.012, 0, 0], [0.012, 0.008, 0])},
@@ -190,6 +191,7 @@ def test_shared_curve_and_reversed_neighbor_replay_together() -> None:
     np.testing.assert_allclose(p.positions[20:25], q.positions[4::-1], atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_lining_trace_readdresses_an_interior_hit_after_resampling() -> None:
     patch = GRID | {
         "curves": {"low": section(0), "high": section(0.02)},

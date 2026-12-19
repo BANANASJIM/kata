@@ -11,6 +11,8 @@ from tests.legacy.test_hair import PATH, pair
 from tests.legacy.test_pick import patch
 from tests.legacy.test_review import head
 
+pytestmark = pytest.mark.gpu
+
 PLAN: dict[str, Any] = {"size": [80, 80], "samples": 512}
 
 

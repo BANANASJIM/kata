@@ -8,6 +8,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.synthetic import triangle
 
+pytestmark = pytest.mark.gpu
+
 SKIN = "body.skin"
 RETIRED = "param_generate"
 

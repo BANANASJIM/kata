@@ -9,6 +9,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import PNG_MAGIC
 
+pytestmark = pytest.mark.gpu
+
 VIEW = [0, 0]
 GRID, HALF = 60, 0.02
 

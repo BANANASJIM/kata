@@ -10,6 +10,8 @@ from kata import legacy as kata
 from tests.legacy.test_connections import reopen
 from tests.legacy.test_pose_sequence import BEND, TURN, assembly, bar_layout
 
+pytestmark = pytest.mark.gpu
+
 LIVE: dict[str, Any] = {"name": "tilt", "joints": {"b": {"axis": [0, 1, 0], "degrees": 60}}}
 
 

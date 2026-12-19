@@ -10,6 +10,8 @@ from numpy.typing import NDArray
 from kata import legacy as kata
 from kata.kernels import native
 
+pytestmark = pytest.mark.gpu
+
 FACES = np.array([[0, 1, 2], [2, 1, 3]])
 BACKENDS = ("cpu", "gpu")
 

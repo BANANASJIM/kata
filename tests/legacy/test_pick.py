@@ -4,6 +4,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import fit, window
 
+pytestmark = pytest.mark.gpu
+
 
 def patch() -> kata.Character:
     tri = kata.Part(

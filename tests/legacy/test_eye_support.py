@@ -140,6 +140,7 @@ def crossings(c: kata.Character, parts: list[str], yaw: float = 0, pitch: float 
     return total
 
 
+@pytest.mark.gpu
 def test_lids_close_over_whole_eyeballs_that_turn_with_their_joints() -> None:
     c, centers, radius = rigged_balls()
     world = kata.world_matrices(c)
@@ -167,6 +168,7 @@ def test_lids_close_over_whole_eyeballs_that_turn_with_their_joints() -> None:
         assert pose in c.part(FACE).morphs
 
 
+@pytest.mark.gpu
 def test_a_card_eye_turns_about_the_given_pivot_and_keeps_joints_it_is_told_to(tmp_path: Path) -> None:
     c, width = cards()
     c = kata.eye_rig(c, design={"support": CARDS, "lid_poses": POSES}).value
@@ -244,6 +246,7 @@ def test_presets_are_data_the_caller_passes() -> None:
 
 
 @pytest.mark.parametrize("forward", [0.05, 0.08])
+@pytest.mark.gpu
 def test_parts_that_show_through_the_closed_lids_are_reported(forward: float) -> None:
     c, _, _ = rigged_balls(forward)
     assert crossings(c, ["ball.L", "ball.R"], blink=1.0) > 0

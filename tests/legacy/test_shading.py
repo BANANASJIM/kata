@@ -13,6 +13,8 @@ from kata import legacy as kata
 from tests.legacy.helpers import fit
 from tests.legacy.synthetic import figure
 
+pytestmark = pytest.mark.gpu
+
 EXAMPLES = Path(__file__).parents[2] / "examples" / "shading"
 RIM: dict[str, Any] = json.loads((EXAMPLES / "rim.json").read_text())
 RIM_SOURCE = (EXAMPLES / "rim.wgsl").read_text()

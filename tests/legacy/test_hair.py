@@ -144,6 +144,7 @@ def test_partial_relayout_with_new_row_count_and_locked_neighbour() -> None:
     assert released.receipt["rebuilt"] == ["sweep"]
 
 
+@pytest.mark.gpu
 def test_default_review_targets_hair_without_a_rig() -> None:
     bare = kata.Character().with_part("base", kata.Part([[0, 0, 0], [0, 1, 0], [1, 0, 0]], [[0, 1, 2]]))
     first = kata.hair_layout(bare, PATH, pair())
@@ -157,6 +158,7 @@ def test_default_review_targets_hair_without_a_rig() -> None:
     )
 
 
+@pytest.mark.gpu
 def test_uv_arc_seam_normal_highlight_ridge_and_head_space() -> None:
     c = sample()
     sk = c.skeleton
@@ -187,6 +189,7 @@ def test_uv_arc_seam_normal_highlight_ridge_and_head_space() -> None:
     np.testing.assert_allclose(kata.evaluate(kata.pose(hair, turn))[PATH][64], [0.06, 1.55, 0.01], atol=1e-6)
 
 
+@pytest.mark.gpu
 def test_review() -> None:
     batch = {"edits": [{"id": "inner", "delta": {"tip": [0, -0.02, 0]}}]}
     before = kata.hair_layout(sample(), PATH, pair())
@@ -297,6 +300,7 @@ def test_cut_mass_units_taper_and_diagnostics() -> None:
         kata.hair_layout(kata.Character(), PATH, {**spec, "columns": 2})
 
 
+@pytest.mark.gpu
 def test_review_attributes_reference_feature_pixels_to_visible_locks() -> None:
     hair = kata.hair_layout(kata.Character(), PATH, pair())
     views = [kata.frame(hair, at=[0, 0.03, 0], radius=0.13)]

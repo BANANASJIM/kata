@@ -11,6 +11,8 @@ from kata import legacy as kata
 from tests.legacy.synthetic import eye_design, head_design
 from tests.legacy.test_camera import boxes
 
+pytestmark = pytest.mark.gpu
+
 type Review = Callable[..., tuple[object, dict[str, Any]]]
 
 SIZE = (48, 48)

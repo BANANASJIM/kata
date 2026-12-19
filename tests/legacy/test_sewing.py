@@ -27,6 +27,7 @@ def skirt() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("backend", ["cpu", "gpu"])
+@pytest.mark.gpu
 def test_separate_baste_weld_and_replay(backend: str, tmp_path: Path) -> None:
     d = skirt()
     d["solve"]["backend"] = backend
@@ -137,6 +138,7 @@ def test_pin_plane_uses_contact_faces_and_reports_missed_support() -> None:
 
 
 @pytest.mark.parametrize("backend", ["cpu", "gpu"])
+@pytest.mark.gpu
 def test_existing_garment_fit_preserves_rows_and_drives_pins(backend: str, tmp_path: Path) -> None:
     surface = kata.Part(
         [[-1, -1, 0], [1, -1, 0], [-1, 1, 0], [1, 1, 0]], [[0, 1, 2], [2, 1, 3]], regions={"front": [0, 1]}
@@ -189,6 +191,7 @@ def test_existing_garment_fit_preserves_rows_and_drives_pins(backend: str, tmp_p
 
 
 @pytest.mark.parametrize("backend", ["cpu", "gpu"])
+@pytest.mark.gpu
 def test_pattern_bake_keeps_the_seam_and_material_pins(backend: str) -> None:
     d = gathered()
     d.update(pins=["full"], thickness=0)
@@ -208,6 +211,7 @@ def test_pattern_bake_keeps_the_seam_and_material_pins(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["cpu", "gpu"])
+@pytest.mark.gpu
 def test_release_opens_bottom_of_pressed_returns(backend: str) -> None:
     pleat = {"kind": "knife", "count": 2, "stitch": 0.02, "press": 0.0004, "spacing": 0.002}
     cut = {**panel(), "rest": [0.31, 0.1], "resolution": [16, 31], "pleat": pleat}
@@ -233,6 +237,7 @@ def test_release_opens_bottom_of_pressed_returns(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", ["cpu", "gpu"])
+@pytest.mark.gpu
 def test_layers_share_swept_contact_and_report_render_ranges(backend: str) -> None:
     form = kata.Part([[0, 0, -1], [1, 0, -1], [0, 1, -1]], [[0, 1, 2]])
     c = kata.Character().with_part("form", form)

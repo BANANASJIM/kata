@@ -34,6 +34,7 @@ def test_direct_and_followed_are_different_from_saved_connections(tmp_path: Path
     assert point["influences"] == [{"joint": "unit", "weight": 1, "target_m": point["after_m"]}]
 
 
+@pytest.mark.gpu
 def test_point_uses_effective_skin_motion_and_excludes_later_edits(tmp_path: Path) -> None:
     ch = bound(sample())
     p = ch.part("body")

@@ -6,6 +6,8 @@ from tests.legacy.helpers import fit
 from tests.legacy.test_hybrid import KEY, draw, sample
 from tests.legacy.test_shading import png
 
+pytestmark = pytest.mark.gpu
+
 
 def targets(*masks: list[str]) -> kata.Character:
     c = sample()

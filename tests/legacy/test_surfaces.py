@@ -83,6 +83,7 @@ def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(tmp_path: Path) 
         kata.surface_panels(c, "vest", pattern)
 
 
+@pytest.mark.gpu
 def test_partial_seam_split_tip_skin_and_custom_uv() -> None:
     pattern = joined()
     pattern["seams"][0] = [
@@ -134,6 +135,7 @@ def test_buried_sheet_and_layer_order_without_crossing() -> None:
     assert contacts(edit, "body", {"part": "vest", "side": "normal"})[0]["below"] == 6
 
 
+@pytest.mark.gpu
 def test_corrective_is_measured_after_lbs_and_round_trip(tmp_path: Path) -> None:
     c = sample()
     skeleton = c.skeleton

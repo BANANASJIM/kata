@@ -7,6 +7,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import gltf_json, validate
 
+pytestmark = pytest.mark.gpu
+
 PATH = "cloth.fin"
 
 

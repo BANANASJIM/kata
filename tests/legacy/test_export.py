@@ -59,6 +59,7 @@ def test_material_errors_say_what_is_valid(call: Callable[[kata.Character], obje
         call(humanoid())
 
 
+@pytest.mark.gpu
 def test_gltf_manifest_can_restore_the_source_mapping(tmp_path: Path) -> None:
     bind = {"part": "head.face", "morph": "blink", "weight": 0.5}
     mapping = {"bones": BONES, "expressions": {"eye.half": [bind]}}

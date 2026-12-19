@@ -8,6 +8,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import BONES, META, gltf_json, humanoid, validate
 
+pytestmark = pytest.mark.gpu
+
 PART = "head.face"
 AXES = [[0, 0, 1], [0, 1, 0], [1, 0, 0]]
 

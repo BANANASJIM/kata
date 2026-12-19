@@ -65,6 +65,7 @@ def test_a_morph_share_is_independent_of_the_static_share(rest: float, morph: fl
 
 
 @pytest.mark.parametrize("stop", [{"morphs": False}, {"paused": True}, {"detach": True}])
+@pytest.mark.gpu
 def test_stopping_inheritance_drops_the_generated_bind(stop: dict[str, Any]) -> None:
     c = kata.edit_connection(link(support(), morphs=True), "end", {"id": "tab", **stop})
     assert all(b["part"] != "end" for b in c.mapping["expressions"]["play"])
@@ -72,6 +73,7 @@ def test_stopping_inheritance_drops_the_generated_bind(stop: dict[str, Any]) -> 
     np.testing.assert_allclose(played["end"][:, 1], 0.005, atol=1e-7)
 
 
+@pytest.mark.gpu
 def test_an_author_bind_stays_and_a_morph_gained_upstream_plays() -> None:
     c = support()
     c = c.with_part("end", c.part("end").replace(morphs={"wave": kata.Morph(np.tile([0, 0, 0.003], (4, 1)))}))
@@ -200,6 +202,7 @@ def chain(mid: str, tip: str) -> kata.Edit:
 
 
 @pytest.mark.parametrize(("mid", "tip"), [("end", "tip"), ("tip", "end")])
+@pytest.mark.gpu
 def test_a_chain_of_inherited_morphs_plays_whatever_the_part_names(mid: str, tip: str) -> None:
     c = chain(mid, tip)
     played = kata.evaluate(kata.pose(c, {"name": "trial", "expressions": {"wave": 1}}))
@@ -230,6 +233,7 @@ def test_one_morph_name_from_two_supports_played_differently_is_reported() -> No
 
 
 @pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+@pytest.mark.gpu
 def test_a_declared_zero_share_morph_keeps_its_channel(policy: str) -> None:
     c = kata.set_follow(link(support(), morphs={"wave": 0}), ["end"], policy).value
     ids = c.part("end").point_ids

@@ -184,6 +184,7 @@ def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
     assert free.part("dress").positions[4:, 2].max() < -0.01
 
 
+@pytest.mark.gpu
 def test_contact_clears_a_crossing(sample_glb: Path, tmp_path: Path) -> None:
     tilted = {
         "rest": [0.1, 0.16],
@@ -358,6 +359,7 @@ def test_panel_fabric_mass_and_rotated_grain_survive_reload(tmp_path: Path) -> N
         kata.garment_edit(base, "dress", {"patch": {"panels": {"a": {"fabric": "missing"}}}})
 
 
+@pytest.mark.gpu
 def test_compute_sweeps_match_cpu_with_stitches_and_contact() -> None:
     pattern = gathered()
     pattern["panels"]["skirt"]["fabric"] = "cotton"
@@ -451,6 +453,7 @@ def test_trim_inherits_the_surface_it_lands_on() -> None:
     np.testing.assert_allclose(bound.part("pin").morphs["raise"].positions, [[0, 1, 0]] * 3)
 
 
+@pytest.mark.gpu
 def test_uneven_pressed_pleats_follow_the_material_on_both_backends() -> None:
     pleat = {"kind": "accordion", "count": 3, "intervals": [8, 12, 20], "press": 0.0001}
     cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "pleat": pleat}

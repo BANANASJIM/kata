@@ -4,6 +4,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.synthetic import face, head_design
 
+pytestmark = pytest.mark.gpu
+
 FACE = "head.face"
 
 

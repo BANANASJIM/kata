@@ -15,6 +15,7 @@ SKIN = "head.face"
 IRIS = "eye.iris"
 
 
+@pytest.mark.gpu
 def test_recipe_applies_the_edit_and_keeps_the_pieces_live(tmp_path: Path) -> None:
     base = face()
     recipe = json.loads(INK.read_text())

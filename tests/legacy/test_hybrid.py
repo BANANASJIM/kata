@@ -10,6 +10,8 @@ from kata import legacy as kata
 from tests.legacy.helpers import BONES, META, PNG_MAGIC, VRM_FILES, humanoid, validate
 from tests.legacy.test_shading import ALBEDO, QUAD, png
 
+pytestmark = pytest.mark.gpu
+
 PLANE = QUAD.replace(uvs=[[0, 0], [1, 0], [0, 1], [1, 1]], material="surface")
 KEY: dict[str, Any] = {
     "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1}],

@@ -8,6 +8,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import PNG_MAGIC, crossed, crossings
 
+pytestmark = pytest.mark.gpu
+
 CHANNELS = {
     "color": (4, np.uint8),
     "linear": (4, np.float32),

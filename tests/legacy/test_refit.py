@@ -8,6 +8,8 @@ from tests.legacy.conftest import sample
 from tests.legacy.synthetic import triangle
 from tests.legacy.test_rig import bound, skeleton
 
+pytestmark = pytest.mark.gpu
+
 
 def test_refit_resolves_together_and_keeps_child_and_skin() -> None:
     tree = bound(sample()).with_mapping({"bones": {"clavicle.L": "spine"}})

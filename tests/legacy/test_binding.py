@@ -9,6 +9,8 @@ from tests.legacy.helpers import BONES, META, humanoid
 from tests.legacy.synthetic import face, triangle
 from tests.legacy.test_face import BASES
 
+pytestmark = pytest.mark.gpu
+
 DRIVER = "head.face"
 INK = "eye.L.ink"
 CURVE = "eye.L.upper"

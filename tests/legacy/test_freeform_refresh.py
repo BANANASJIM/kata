@@ -57,6 +57,7 @@ def test_answers_include_all_outstanding_work(which: int) -> None:
     assert not c.receipt["requests"]
 
 
+@pytest.mark.gpu
 def test_pending_is_visible_while_inspecting_and_exporting(tmp_path: Path) -> None:
     c = kata.revise(pair(), PART, STEP, {"params": {"n": 4}})
     file = tmp_path / "pending.glb"
@@ -80,6 +81,7 @@ def test_pending_is_visible_while_inspecting_and_exporting(tmp_path: Path) -> No
     assert not kata.render(answered, [0, 0], size=[64, 64]).warnings
 
 
+@pytest.mark.gpu
 def test_refresh_keeps_unbinding_and_custom_expression() -> None:
     a = pair()
     mapping = a.mapping
@@ -270,6 +272,7 @@ def without_first_row(part: kata.Part) -> kata.Part:
 
 
 @pytest.mark.parametrize("change", [lambda part: part, reverse, without_first_row])
+@pytest.mark.gpu
 def test_a_pick_names_the_sheet_row_and_column(change: Callable[[kata.Part], kata.Part]) -> None:
     x, y = np.meshgrid(np.linspace(0, 0.1, 5), np.linspace(0.1, 0, 3))
     part = change(sheets_part({"a": {"rows": np.stack([x, y, x * 0], axis=-1)}}))

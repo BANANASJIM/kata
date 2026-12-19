@@ -109,6 +109,7 @@ def test_coupled_deforms_name_the_step_and_recovery(tmp_path: Path) -> None:
         kata.revise(loaded, "sheet", DEFORM, {"field": lift(0.002)})
 
 
+@pytest.mark.gpu
 def test_a_deform_of_an_earlier_version_keeps_its_result_and_says_why(tmp_path: Path) -> None:
     moved = kata.deform(sheet(), lift(0.002)).value
     file = tmp_path / "old.glb"

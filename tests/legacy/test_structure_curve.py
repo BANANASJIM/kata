@@ -96,6 +96,7 @@ def test_refit_keeps_an_edited_half_edge_across_thirds_and_reload(tmp_path: Path
     assert any("plane" in w for w in conflict.receipt["warnings"])
 
 
+@pytest.mark.gpu
 def test_material_address_and_control_probe_across_levels() -> None:
     bound = ridge()
     hit = kata.address(bound, PATH, {"curve": "ridge", "mark": "apex"}, level=1)

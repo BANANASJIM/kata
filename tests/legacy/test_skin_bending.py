@@ -6,6 +6,8 @@ import pytest
 from kata import legacy as kata
 from tests.legacy.helpers import humanoid
 
+pytestmark = pytest.mark.gpu
+
 PART = "head.face"
 
 

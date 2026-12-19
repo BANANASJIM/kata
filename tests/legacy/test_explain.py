@@ -13,6 +13,8 @@ from tests.legacy.test_pick import patch
 from tests.legacy.test_polygons import cage
 from tests.legacy.test_surfaces import joined
 
+pytestmark = pytest.mark.gpu
+
 
 @pytest.mark.parametrize("fov", [None, 40])
 def test_trace_and_preview_reuse_pose_and_window(fov: float | None) -> None:

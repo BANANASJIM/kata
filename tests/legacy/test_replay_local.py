@@ -102,6 +102,7 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
         (1.5, 0.3, (0.9, -0.9, 0.9)),
     ],
 )
+@pytest.mark.gpu
 def test_eye_pivots_rebuild_exactly_from_a_recipe(
     tmp_path: Path, height: float | None, angle: float, scale: tuple[float, float, float]
 ) -> None:
