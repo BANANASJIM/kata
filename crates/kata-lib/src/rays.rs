@@ -1,5 +1,4 @@
 use glam::DVec3;
-use kata_model::{Column, Mesh};
 use parry3d::bounding_volume::Aabb;
 use parry3d::math::Vector;
 use parry3d::partitioning::{Bvh, BvhBuildStrategy, BvhNode};
@@ -27,20 +26,15 @@ pub struct Hit {
 pub struct Rays<'a> {
     positions: &'a [[f32; 3]],
     triangles: Vec<[u32; 3]>,
-    faces: Option<Column<u32>>,
+    faces: Option<Vec<u32>>,
     bvh: Bvh,
 }
 
 impl<'a> Rays<'a> {
-    pub fn new(mesh: &'a Mesh, region: Option<&str>) -> Result<Self, String> {
-        let (triangles, faces) = crate::project::selection(mesh, region)?;
-        Self::from_triangles(&mesh.positions, triangles, faces)
-    }
-
     pub fn from_triangles(
         positions: &'a [[f32; 3]],
         triangles: Vec<[u32; 3]>,
-        faces: Option<Column<u32>>,
+        faces: Option<Vec<u32>>,
     ) -> Result<Self, String> {
         if let Some(index) = triangles.iter().flatten().find(|&&i| i as usize >= positions.len()) {
             return Err(format!("no vertex {index}; valid vertices are 0..{}", positions.len()));

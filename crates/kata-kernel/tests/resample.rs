@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_kernel::resample::{Stencil, resample, weld};
+use kata_kernel::resample::{Stencil, resample};
 use kata_model::{Anchor, Attribute, Carry, Level, Mesh, Morph, Values};
 
 const TOLERANCE: f32 = 1e-6;
@@ -20,22 +20,6 @@ fn seamed() -> Mesh {
         uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 1.0], [1.0, 0.5]].into()),
         ..Mesh::default()
     }
-}
-
-#[test]
-fn weld_merges_equal_positions_and_counts_what_differed() {
-    let mesh = seamed();
-    let (welded, remap, report) = weld(&mesh, &[0, 1, 2, 3, 2, 1]);
-    assert_eq!(&*remap, [0, 1, 2, 3, 2, 1]);
-    assert_eq!(&*welded.indices, [[0, 1, 2], [2, 1, 3]]);
-    assert_eq!(
-        welded.uvs.as_deref(),
-        Some(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]][..])
-    );
-    assert_eq!(report.vertices, [6, 4]);
-    assert_eq!(report.differing, BTreeMap::from([("uvs".to_owned(), 2)]));
-    assert_eq!(report.degenerate_faces, 0);
-    assert_eq!(welded.point_keys()[..3], mesh.point_keys()[..3]);
 }
 
 #[test]

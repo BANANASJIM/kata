@@ -1,5 +1,6 @@
 """Mesh geometry steps (weld, flip_caps, sheets) and read-only mesh queries."""
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -14,12 +15,34 @@ TRIANGLE = 3
 
 
 def _same_rows(values: NDArray[Any], targets: NDArray[Any]) -> NDArray[np.bool_]:
-    a = values.reshape(len(values), -1)
-    b = targets.reshape(len(targets), -1)
+    cols = math.prod(values.shape[1:])
+    a = values.reshape(len(values), cols)
+    b = targets.reshape(len(targets), cols)
     if np.issubdtype(a.dtype, np.floating):
         bits = np.dtype(f"u{a.dtype.itemsize}")
         a, b = np.ascontiguousarray(a).view(bits), np.ascontiguousarray(b).view(bits)
     return np.asarray((a == b).all(axis=1))
+
+
+def _remap_flipped_corners(geometry: Geometry, triangles: NDArray[np.uint32], touched: list[int]) -> dict[str, Any]:
+    corner: dict[str, Any] = {"point": triangles.reshape(-1)}
+    extra = [name for name in geometry.corner if name != "point"]
+    if not extra or not touched:
+        return corner
+    old_corners = geometry.corner["point"].reshape(-1, TRIANGLE)
+    order = np.arange(len(geometry.corner["point"]), dtype=np.intp)
+    pool: dict[int, int] = {}
+    for face in touched:
+        for slot in range(TRIANGLE):
+            pool[int(old_corners[face, slot])] = face * TRIANGLE + slot
+    for face in touched:
+        local = {int(old_corners[face, slot]): face * TRIANGLE + slot for slot in range(TRIANGLE)}
+        for slot in range(TRIANGLE):
+            point = int(triangles[face, slot])
+            order[face * TRIANGLE + slot] = local.get(point, pool[point])
+    for name in extra:
+        corner[name] = geometry.corner[name][order]
+    return corner
 
 
 @register(id="weld")
@@ -27,7 +50,8 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     """Merge points with equal positions into the first of them.
 
     Returns the welded geometry and a report with `vertices` `[before, after]`, `differing` (point attributes
-    whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners.
+    whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
+    `edge["point"]`, when present, is remapped to the welded point rows.
 
     >>> from kata.value import Geometry
     >>> g = Geometry.polygons(
@@ -51,7 +75,10 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
         if count:
             differing[name] = count
     point = {name: array[kept] for name, array in geometry.point.items()}
-    out = geometry.replace(point=point, corner={"point": remap[geometry.corner["point"]]})
+    changes: dict[str, Mapping[str, Any]] = {"point": point, "corner": {"point": remap[geometry.corner["point"]]}}
+    if "point" in geometry.edge:
+        changes["edge"] = {"point": remap[geometry.edge["point"]]}
+    out = geometry.replace(**changes)
     tri = out.triangles()
     degenerate = int(((tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])).sum())
     report = {
@@ -67,7 +94,9 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     """Flip outer edges of interior three-face caps using geometry-central until none remain or caps repeat.
 
     Judges face quality on `rest` when present, else `position`. Keeps point rows, point IDs and face IDs;
-    updates only corner point indices of flipped faces.
+    rewires only flipped faces and carries their corner attributes with each corner's point. Returns the updated
+    geometry and a report with `caps` (initial cap point IDs), `flips` (`[{cap, removed, added, faces}]`),
+    `kept` (remaining cap point IDs), `finished`, `faces` (changed face indices) and `hinge_faults`.
 
     >>> from kata.value import Geometry
     >>> pts = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2 / 3, 1 / 3, 0]]
@@ -98,16 +127,19 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
         "faces": raw["faces"],
         "hinge_faults": raw["hinge_faults"],
     }
-    return geometry.replace(corner={"point": triangles.reshape(-1)}), report
+    corner = _remap_flipped_corners(geometry, triangles, raw["faces"])
+    return geometry.replace(corner=corner), report
 
 
 @register(id="sheets")
 def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     """Connect named sample grids into one triangulated Geometry with station-based stable IDs.
 
-    `grids` maps each name to `{rows: [R, C, 3], states?: {name: [R, C, 3]}, uvs?: [R, C, 2], closed?, flip?,
-    mirror?}`. Writes `corner["uv"]`, `corner["normal"]`, `point["morph/<state>"]` and `face["region/<name>"]`,
-    and returns `(geometry, {"charts": ...})`.
+    Down cross across faces out (unless reversed by `flip`; `mirror` reflects X in every state and corrects
+    winding). `grids` maps each name to `{rows: [R, C, 3], states?: {name: [R, C, 3]}, uvs?: [R, C, 2], closed?,
+    flip?, mirror?}`. `closed=True` repeats the first column at the end for a seam, so custom `uvs` must supply
+    `C + 1` pairs per row. Writes `corner["uv"]`, `corner["normal"]`, `point["morph/<state>"]` and
+    `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
 
     >>> g, report = sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     >>> len(g.face["size"]), sorted(report["charts"])
@@ -148,7 +180,10 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint32]]:
 def intersecting_faces(
     a: Geometry, b: Geometry | None = None, *, touch: float | None = None
 ) -> dict[str, NDArray[np.uint32]]:
-    """Pairs `[face_a, face_b]` whose triangles cross, split into `crossing` and `touching` by `touch`."""
+    """Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`.
+
+    Returned indices refer to rows of `a.triangles()` (and `b.triangles()` when given), not polygon `face` rows.
+    """
     if b is None:
         return native.intersecting_faces(a.point["position"], a.triangles(), touch=touch)
     return native.intersecting_faces(
@@ -164,7 +199,10 @@ def ray_hits(
     region: str | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Intersections of rays `(origins, directions)` with a geometry (or one `face["region/<name>"]`)."""
+    """Intersections of rays `(origins, directions)` with `geometry.triangles()` (or one `face["region/<name>"]`).
+
+    Returned `face` indices refer to rows of `geometry.triangles()`, not polygon `face` rows.
+    """
     subset = None
     if region is not None:
         key = f"region/{region}"

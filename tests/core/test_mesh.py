@@ -77,12 +77,19 @@ def test_weld_merges_equal_positions_keeps_corner_uvs_and_reports_point_diffs(tm
     g = kata.Geometry.polygons(positions, corners, 3, point_ids=[10, 11, 12, 13, 14, 15]).replace(
         point={"tag": np.array([1, 2, 3, 4, 9, 2], dtype=np.int32)},
         corner={"uv": uv},
+        edge={"point": np.array([[0, 1], [4, 5]], dtype=np.uint32)},
     )
     welded, report = mesh.weld(g)
     assert welded.triangles().tolist() == [[0, 1, 2], [2, 1, 3]]
     assert welded.point["id"].tolist() == [10, 11, 12, 13]
     np.testing.assert_array_equal(welded.corner["uv"], uv)
+    assert welded.edge["point"].tolist() == [[0, 1], [2, 1]]
     assert report == {"vertices": [6, 4], "differing": {"id": 2, "tag": 1}, "degenerate_faces": 0}
+
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
+    welded_empty, empty_report = mesh.weld(empty)
+    assert len(welded_empty.point["position"]) == 0
+    assert empty_report == {"vertices": [0, 0], "differing": {}, "degenerate_faces": 0}
 
     lib = kata.Library(tmp_path / "lib")
     asset = lib.add("quad", g, kind="geometry", source="test", author="test", license="MIT")
@@ -121,6 +128,13 @@ def test_flip_caps_opens_split_triangles_and_rejects_concave_and_non_triangles(t
     unchanged = np.setdiff1d(np.arange(len(faces)), report["faces"])
     np.testing.assert_array_equal(opened.triangles()[unchanged], g.triangles()[unchanged])
 
+    # Corner attributes on flipped faces follow their corner points; untouched faces stay as they were.
+    per_point_uv = np.stack([g.point["position"][:, 0] * 10, g.point["position"][:, 1] * 10], axis=1).astype(np.float32)
+    with_uv = g.replace(corner={"uv": per_point_uv[g.corner["point"]]})
+    opened_uv, uv_report = mesh.flip_caps(with_uv)
+    assert uv_report["finished"]
+    np.testing.assert_array_equal(opened_uv.corner["uv"], per_point_uv[opened_uv.corner["point"]])
+
     # Cap 14 inside triangle 11-12-13 whose only interior flip makes a concave quad.
     concave = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.3, 0], [2, -0.1, 0]],
@@ -136,6 +150,14 @@ def test_flip_caps_opens_split_triangles_and_rejects_concave_and_non_triangles(t
         3,
     )
     np.testing.assert_array_equal(kept.triangles(), concave.triangles())
+
+    # When `rest` is present, flip_caps judges on `rest` (convex here) rather than `position` (concave).
+    convex_rest = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.3, 0], [0.5, -0.5, 0]], dtype=np.float32)
+    by_rest, rest_report = mesh.flip_caps(concave.replace(point={"rest": convex_rest}))
+    assert (rest_report["kept"], rest_report["finished"], rest_report["hinge_faults"]) == ([], True, 0)
+    assert [f["cap"] for f in rest_report["flips"]] == [14]
+    np.testing.assert_array_equal(by_rest.point["position"], concave.point["position"])
+    np.testing.assert_array_equal(by_rest.point["rest"], convex_rest)
 
     # Twice-split triangle beside the boundary opens in one call.
     pts, tri, pids = _split(*_dome(7), 10, 10010)
