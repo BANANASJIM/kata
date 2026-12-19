@@ -6,6 +6,7 @@
       "position": {"type": "float32", "width": 3, "transfer": "linear"},
       "rest": {"type": "float32", "width": 3, "transfer": "linear"},
       "sculpt_pin": {"type": "float32", "transfer": "linear"},
+      "corner_sharpness": {"type": "float32", "transfer": "keep_id"},
       "hair_width": {"type": "float32", "transfer": "linear"},
       "hair_thickness": {"type": "float32", "transfer": "linear"},
       "hair_twist": {"type": "float32", "transfer": "linear"},

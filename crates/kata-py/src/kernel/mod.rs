@@ -11,6 +11,7 @@ mod render;
 mod rig;
 mod sculpt;
 mod surface;
+mod topology;
 
 use std::collections::BTreeMap;
 
@@ -160,6 +161,9 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_subd_fit,
         surface::kernel_subd_measure,
         surface::kernel_subd_fair,
+        topology::kernel_topology_edit,
+        topology::kernel_cage_topology,
+        topology::kernel_validate_cage,
     );
     Ok(())
 }

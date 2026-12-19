@@ -14,6 +14,7 @@ ALLOWED = {
     "standard": set(),
     "value": {"standard"},
     "packing": {"value", "standard"},
+    "transfer": {"standard", "value"},
     "store": {"value"},
     "asset": {"value", "error"},
     "algorithm": {"value", "asset"},
@@ -23,7 +24,7 @@ ALLOWED = {
     "character": {"standard", "value", "store", "asset", "algorithm", "recipe", "evaluate", "receipt", "error"},
     "io": {"value", "packing", "recipe", "store", "kernels"},
     "view": {"value", "packing", "kernels"},
-    "algorithms": {"algorithm", "value", "packing", "kernels"},
+    "algorithms": {"algorithm", "value", "packing", "kernels", "transfer"},
     "kernels": {"_kata"},
 }
 ORCHESTRATION = ["recipe", "evaluate", "receipt", "character", "store"]
