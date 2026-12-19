@@ -93,8 +93,8 @@ def test_a_start_that_does_not_fit_is_refused_by_part() -> None:
     short = first["bodies"]["pad"] | {"positions_m": first["bodies"]["pad"]["positions_m"][:3]}
     with pytest.raises(kata.KataError, match="pad: start has 3 surface"):
         kata.soft_solve(c, settings([21, 22, 23]) | {"start": {"pad": short}})
-    with pytest.raises(kata.KataError, match="start has no part pad"):
-        kata.soft_solve(c, settings([21, 22, 23]) | {"start": {}})
+    omitted = kata.soft_solve(c, settings([21, 22, 23]) | {"start": {}})
+    np.testing.assert_allclose(omitted["bodies"]["pad"]["positions_m"], first["bodies"]["pad"]["positions_m"])
     with pytest.raises(kata.KataError, match="start has part cap"):
         kata.soft_solve(c, settings([21, 22, 23]) | {"start": first["bodies"] | {"cap": short}})
 
