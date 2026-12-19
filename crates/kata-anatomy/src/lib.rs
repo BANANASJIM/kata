@@ -484,12 +484,31 @@ pub fn extract(
     parts: &[SemanticPath],
     hints: &Hints,
 ) -> Result<Report, Error> {
+    extract_parts(
+        &tree.parts,
+        &tree.mapping.expressions,
+        positions,
+        standard,
+        target,
+        parts,
+        hints,
+    )
+}
+pub fn extract_parts(
+    meshes: &BTreeMap<SemanticPath, kata_model::Mesh>,
+    expressions: &BTreeMap<String, Vec<kata_model::MorphBind>>,
+    positions: &Positions,
+    standard: &Standard,
+    target: &str,
+    parts: &[SemanticPath],
+    hints: &Hints,
+) -> Result<Report, Error> {
     let spec = self::target(standard, target)?;
     let [left, right] = &spec.openings.eyes;
     if left == right || spec.openings.eyes.contains(&spec.openings.mouth) {
         return Err(Error("the eye and mouth opening names must be distinct".into()));
     }
-    let surface = Surface::new(tree, positions, parts, &spec.openings, hints)?;
+    let surface = Surface::new(meshes, expressions, positions, parts, &spec.openings, hints)?;
     let mut reader = Reader::new(surface, spec, hints);
     let landmarks = spec
         .landmarks

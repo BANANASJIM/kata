@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 
 use crate::{Error, bundled, input};
 
-pub(super) const DATA: &str = include_str!("../../../../../../assets/head.json");
+pub(super) const DATA: &str = include_str!("../../../../assets/head.json");
 const PRESETS: &[(&str, &str)] = &[(
     "heads/start",
-    include_str!("../../../../../../assets/presets/heads/start.json"),
+    include_str!("../../../../assets/presets/heads/start.json"),
 )];
 pub(super) type Controls = BTreeMap<String, f64>;
 
@@ -69,7 +69,7 @@ pub(super) struct Layout {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Preset {
+pub struct Preset {
     pub version: u32,
     pub description: String,
     pub design: Value,
@@ -77,7 +77,7 @@ pub(super) struct Preset {
 }
 
 /// The bundled head presets by name. The design and each mouth layer can be edited independently.
-pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
+pub fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
     PRESETS
         .iter()
         .map(|&(name, text)| Ok((name, bundled("bundled head preset", text)?)))
@@ -131,10 +131,9 @@ impl Head {
         let mut writers = BTreeMap::<String, Vec<usize>>::new();
         for (i, layer) in std::iter::once(design.controls).chain(design.layers).enumerate() {
             for (key, value) in layer {
-                *values.get_mut(&key).ok_or_else(|| {
-                    input(format!("unknown control {key}, see data('head_surface')"))
-                        .suggest("kata.data('head_surface')")
-                })? = value;
+                *values
+                    .get_mut(&key)
+                    .ok_or_else(|| input(format!("unknown control {key}, see data('head_surface')")))? = value;
                 writers.entry(key).or_default().push(i);
             }
         }

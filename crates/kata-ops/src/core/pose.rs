@@ -191,36 +191,8 @@ pub(super) fn run_world_matrices(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 pub fn expression_pose(tree: &PartTree, name: &str, weights: &kata_face::Expression) -> Result<Pose, Error> {
-    let mut expressions = BTreeMap::new();
-    let mut morphs = Vec::new();
-    for (morph, &weight) in weights {
-        if tree.mapping.expressions.contains_key(morph) {
-            expressions.insert(morph.clone(), weight);
-            continue;
-        }
-        let before = morphs.len();
-        morphs.extend(
-            tree.parts
-                .iter()
-                .filter(|(_, mesh)| mesh.morphs.iter().any(|(known, _)| known == morph))
-                .map(|(path, _)| kata_model::MorphBind {
-                    part: path.clone(),
-                    morph: morph.clone(),
-                    weight,
-                }),
-        );
-        if morphs.len() == before {
-            return Err(Error::Input(format!("expression {name}: no part has morph {morph}")));
-        }
-    }
-    Ok(Pose {
-        name: name.to_owned(),
-        expressions,
-        morphs,
-        ..Pose::default()
-    })
+    Ok(kata_face::review::expression_pose(tree, name, weights)?)
 }
-
 pub fn posed(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
     let Some(pose) = pose else { return Ok(tree.clone()) };
     let mut posed = self::pose(tree, pose, None)?;

@@ -9,7 +9,7 @@ use super::surfaces::Surfaces;
 use crate::Error;
 
 /// One eye in an outward, up, forward frame, in opening widths about the opening's box center.
-pub(super) struct Eye<'a> {
+pub struct Eye<'a> {
     pub o: &'a Opening,
     pub d: &'a Design,
     pub t: &'a Data,
@@ -105,6 +105,7 @@ impl<'a> Eye<'a> {
         })
     }
 
+    #[must_use]
     pub fn rim(&self) -> Vec<DVec3> {
         self.o.ring().iter().map(|&v| self.xyz[v]).collect()
     }
@@ -113,7 +114,7 @@ impl<'a> Eye<'a> {
         (p.truncate() * (1. - self.d.lid_inset)).extend(p.z - self.d.lid_depth)
     }
 
-    pub fn wall(&self) -> Patch {
+    pub(super) fn wall(&self) -> Patch {
         let rim = self.rim();
         let n = rim.len();
         let margin: Vec<_> = rim.iter().map(|&p| self.margin(p)).collect();
@@ -143,7 +144,7 @@ impl<'a> Eye<'a> {
     }
 
     /// Lift points out of the skin around the opening so a strip does not sink into a steep brow.
-    pub fn drape(&self, points: &mut [DVec3], clearance: f64) {
+    pub(super) fn drape(&self, points: &mut [DVec3], clearance: f64) {
         for p in points {
             p.z = p.z.max(skin_front(&self.skin, p.truncate()) + clearance);
         }
@@ -154,8 +155,7 @@ fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
     skin_hit(skin, p).map_or(f64::NEG_INFINITY, |(z, _, _)| z)
 }
 
-/// How far a point stands out of the skin along the view axis: in front of all of it, or in front of the
-/// nearest skin behind it where that faces forward, so a fold of skin further forward does not hide it.
+/// Measure against the nearest forward-facing skin behind the point, ignoring folds in front.
 pub(super) fn standing_out(skin: &[[DVec3; 3]], q: DVec3) -> Option<f64> {
     let mut nearest: Option<(f64, bool)> = None;
     let mut covered = false;

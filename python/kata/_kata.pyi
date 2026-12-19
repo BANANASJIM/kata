@@ -419,6 +419,37 @@ def kernel_connect_follow(
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
 def kernel_world(s: Skeleton | None) -> list[list[list[float]]]: ...
+def kernel_head_spec() -> dict[str, Any]: ...
+def kernel_head_surface(design: Mapping[str, Any], derivatives: bool) -> tuple[Part, dict[str, Any]]: ...
+def kernel_eye_rig(
+    face: Part,
+    skeleton: Skeleton | None,
+    design: Mapping[str, Any],
+    keep_rims: Sequence[str],
+    joints: Mapping[str, str],
+    supports: Mapping[str, Part],
+) -> tuple[Part, Skeleton, dict[str, Any]]: ...
+def kernel_eye_layers(
+    face: Part,
+    skeleton: Skeleton,
+    design: Mapping[str, Any],
+    selection: Mapping[str, Any],
+    joints: Mapping[str, str],
+    supports: Mapping[str, Part],
+) -> tuple[dict[str, Part], dict[str, Any]]: ...
+def kernel_face_measure(
+    parts: Mapping[str, Part], skeleton: Skeleton | None, mapping: Mapping[str, Any], options: Mapping[str, Any]
+) -> dict[str, Any]: ...
+def kernel_anatomy_extract(
+    parts: Mapping[str, Part],
+    standard: Mapping[str, Any],
+    target: str,
+    expressions: Mapping[str, Any],
+    hints: Mapping[str, Any],
+) -> dict[str, Any]: ...
+def kernel_annotate(
+    parts: Mapping[str, Part], skeleton: Skeleton | None, mapping: Mapping[str, Any], source: str | None, rest: bool
+) -> dict[str, Any]: ...
 def kernel_frames(
     s: Skeleton | None, joints: Mapping[str, Any] | None, transforms: Mapping[str, Any], targets: Sequence[Any]
 ) -> dict[str, Any]: ...

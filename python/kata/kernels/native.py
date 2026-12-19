@@ -416,3 +416,63 @@ def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, An
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
     part, report = _kata.kernel_subd_fair(_part(cage), settings, level)
     return _mesh(part), report
+
+
+def _marked(part: Any) -> dict[str, Any]:
+    return _mesh(part) | {"regions": part.regions, "landmarks": part.landmarks}
+
+
+def _parts(parts: Mapping[str, Mesh]) -> dict[str, Any]:
+    return {name: _part(mesh) for name, mesh in parts.items()}
+
+
+def head_spec() -> dict[str, Any]:
+    return _kata.kernel_head_spec()
+
+
+def head_surface(design: Mapping[str, Any], *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
+    face, report = _kata.kernel_head_surface(design, derivatives)
+    return _marked(face), report
+
+
+def eye_rig(  # noqa: PLR0913, PLR0917
+    face: Mesh,
+    skeleton: Mesh | None,
+    design: Mesh,
+    keep_rims: Sequence[str],
+    joints: Mapping[str, str],
+    supports: Mapping[str, Mesh],
+) -> tuple[Mesh, Mesh, dict[str, Any]]:
+    part, rig, report = _kata.kernel_eye_rig(
+        _part(face), _optional_skeleton(skeleton), design, keep_rims, dict(joints), _parts(supports)
+    )
+    return _marked(part), _rig(rig), report
+
+
+def eye_layers(  # noqa: PLR0913, PLR0917
+    face: Mesh, skeleton: Mesh, design: Mesh, selection: Mesh, joints: Mapping[str, str], supports: Mapping[str, Mesh]
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    parts, report = _kata.kernel_eye_layers(
+        _part(face), _skeleton(skeleton), design, selection, dict(joints), _parts(supports)
+    )
+    return {role: _marked(part) for role, part in parts.items()}, report
+
+
+def face_measure(parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, options: Mesh) -> dict[str, Any]:
+    return _kata.kernel_face_measure(_parts(parts), _optional_skeleton(skeleton), mapping, options)
+
+
+def anatomy_extract(
+    parts: Mapping[str, Mesh], standard: Mesh, target: str, expressions: Mesh, hints: Mesh
+) -> dict[str, Any]:
+    return _kata.kernel_anatomy_extract(_parts(parts), standard, target, expressions, hints)
+
+
+def annotate(
+    parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, source: str | None, *, rest: bool
+) -> dict[str, Any]:
+    out = _kata.kernel_annotate(_parts(parts), _optional_skeleton(skeleton), mapping, source, rest)
+    out["parts"] = {path: _marked(part) for path, part in out["parts"].items()}
+    if out["skeleton"] is not None:
+        out["skeleton"] = _rig(out["skeleton"])
+    return out

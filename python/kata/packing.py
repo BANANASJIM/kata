@@ -207,21 +207,82 @@ def anchor_rows(geometry: Geometry, anchors: Iterable[Mapping[str, Any]]) -> lis
     return result
 
 
-def surface(geometry: Geometry) -> dict[str, Any]:
-    """Unsplit point rows for surface kernels with regions and landmark curves."""
+def _annotations(geometry: Geometry) -> dict[str, Any]:
     faces = triangle_faces(geometry)
     marks = geometry.whole.get("landmarks", {})
     anchors = anchor_rows(geometry, marks.values()) if marks else []
     return {
-        "positions": geometry.point["position"],
-        "indices": triangles(geometry),
         "regions": {
             name.removeprefix("region/"): np.flatnonzero(values[faces]).astype(np.uint32)
             for name, values in geometry.face.items()
             if name.startswith("region/")
         },
         "landmarks": {name: (a["face"], tuple(a["barycentric"])) for name, a in zip(marks, anchors, strict=True)},
+    }
+
+
+def surface(geometry: Geometry) -> dict[str, Any]:
+    """Unsplit point rows for surface kernels with regions and landmark curves."""
+    return {
+        **_annotations(geometry),
+        "positions": geometry.point["position"],
+        "indices": triangles(geometry),
         "morphs": {name.removeprefix(MORPH): v for name, v in geometry.point.items() if name.startswith(MORPH)},
         "joints": geometry.point.get("skin_joint"),
         "weights": geometry.point.get("skin_weight"),
+    }
+
+
+def marked_mesh(geometry: Geometry) -> dict[str, Any]:
+    """Pack a polygon mesh with explicit triangle regions and landmark anchors."""
+    mesh = from_geometry(geometry)
+    mesh["attributes"] = {k: v for k, v in mesh["attributes"].items() if not k.startswith("region/")}
+    return mesh | _annotations(geometry)
+
+
+def polygon_anchors(geometry: Geometry, anchors: Iterable[dict[str, Any]]) -> None:
+    """Replace triangle rows in native results with stable polygon IDs and local fan indices."""
+    starts = triangle_starts(geometry)
+    faces = triangle_faces(geometry)
+    for anchor in anchors:
+        row = anchor["face"]
+        index = faces[row]
+        anchor.update(face=int(geometry.face["id"][index]), triangle=int(row - starts[index]))
+
+
+def marked_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
+    """Restore native triangle regions and landmarks on polygons."""
+    geometry = to_geometry(mesh, whole)
+    faces = triangle_faces(geometry)
+    regions = {}
+    for name, rows in mesh["regions"].items():
+        mask = np.zeros(len(geometry.face["id"]), dtype=bool)
+        mask[faces[rows]] = True
+        regions[f"region/{name}"] = mask
+    marks = {name: {"face": row, "barycentric": list(bary)} for name, (row, bary) in mesh["landmarks"].items()}
+    polygon_anchors(geometry, marks.values())
+    return geometry.replace(face=regions, whole={"landmarks": marks})
+
+
+def morph_bindings(poses: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert slot-based expression poses to per-part native morph bindings."""
+    return {
+        name: [
+            {"part": bind["slot"].removeprefix("part/"), "morph": bind["morph"], "weight": bind["weight"]}
+            for bind in pose["morphs"]
+        ]
+        for name, pose in poses.items()
+    }
+
+
+def expression_poses(bindings: Mapping[str, Any], prefix: str) -> dict[str, Any]:
+    """Convert per-part native morph bindings to slot-based expression poses."""
+    return {
+        name: {
+            "morphs": [
+                {"slot": prefix + bind["part"], "morph": bind["morph"], "weight": bind["weight"]} for bind in binds
+            ],
+            "joints": {},
+        }
+        for name, binds in bindings.items()
     }

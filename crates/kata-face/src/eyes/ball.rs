@@ -7,12 +7,12 @@ use super::{
 };
 
 impl Eye<'_> {
-    pub fn pole(&self) -> DVec3 {
+    pub(super) fn pole(&self) -> DVec3 {
         let front = self.support.ahead().unwrap_or_else(|| self.iris(DVec2::ZERO));
         self.center + self.scale * front
     }
 
-    pub fn world_pivot(&self) -> DVec3 {
+    pub(super) fn world_pivot(&self) -> DVec3 {
         self.center + self.scale * self.support.pivot
     }
 
@@ -35,7 +35,7 @@ impl Eye<'_> {
             + DVec3::Z * self.t.disk.lift["cornea"] * (1. - p.length_squared())
     }
 
-    pub fn optics(&self, role: &str, glint: Option<&Glint>) -> Patch {
+    pub(super) fn optics(&self, role: &str, glint: Option<&Glint>) -> Patch {
         let (d, s) = (self.d, &self.t.disk);
         let [n, rings] = if matches!(role, "iris" | "cornea") {
             s.iris
@@ -71,7 +71,7 @@ impl Eye<'_> {
         }
     }
 
-    pub fn moving_white(&self) -> Patch {
+    pub(super) fn moving_white(&self) -> Patch {
         let s = &self.t.socket;
         let n = self.t.disk.iris[0];
         let mut xyz = Vec::new();
