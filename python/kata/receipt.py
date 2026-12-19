@@ -26,6 +26,12 @@ class Receipt:
     warnings: tuple[str, ...] = ()
 
 
+def _row_count(array: Any) -> int | None:
+    if array is None:
+        return None
+    return 1 if array.ndim == 0 else len(array)
+
+
 def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     (meta, old), (now, new) = value.pack(before), value.pack(after)
     found: dict[str, Any] = {"data": True} if meta != now else {}
@@ -34,12 +40,20 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
         if a is b:
             continue
         if a is None or b is None or a.shape != b.shape:
-            found[name] = {"rows": [None if x is None else len(x) for x in (a, b)]}
-        elif not np.array_equal(a, b):
-            rows = np.flatnonzero((a != b).reshape(len(a), -1).any(axis=1))
-            found[name] = {"rows": len(rows)}
-            if np.issubdtype(a.dtype, np.floating):
-                found[name]["largest"] = float(np.abs(b - a).max())
+            found[name] = {"rows": [_row_count(a), _row_count(b)]}
+            continue
+        is_float = np.issubdtype(a.dtype, np.floating) and np.issubdtype(b.dtype, np.floating)
+        if not np.array_equal(a, b, equal_nan=is_float):
+            diff = (a != b) & ~(np.isnan(a) & np.isnan(b)) if is_float else (a != b)
+            if a.ndim == 0:
+                found[name] = {"rows": 1}
+            else:
+                rows = np.flatnonzero(diff.reshape(len(a), -1).any(axis=1))
+                found[name] = {"rows": len(rows)}
+            if is_float:
+                delta = np.abs(b[diff] - a[diff])
+                if len(delta):
+                    found[name]["largest"] = float(delta.max())
     return found
 
 

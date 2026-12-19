@@ -339,7 +339,7 @@ def test_read_vrm_keeps_mapping_and_drivers(tmp_path: Path) -> None:
     assert isinstance(mapping, Data)
     assert isinstance(drivers, Data)
     assert mapping.value["bones"] == {"pelvis": "hips", "spine": "spine"}
-    assert mapping.value["expressions"] == {"happy": [{"part": "body", "morph": "smile", "weight": 1.0}]}
+    assert mapping.value["expressions"] == {"happy": ({"part": "body", "morph": "smile", "weight": 1.0},)}
     assert drivers.value == {"spine": {"source": "hips", "weight": 0.5}}
     material = values["material/skin"]
     assert isinstance(material, Data)

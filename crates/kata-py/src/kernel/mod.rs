@@ -1,5 +1,6 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
+mod deform;
 mod import;
 mod mesh;
 mod render;
@@ -33,11 +34,20 @@ fn input(message: impl ToString) -> PyErr {
     PyValueError::new_err(message.to_string())
 }
 
+#[pyfunction]
+fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if value.is_instance(&mapping)? {
+        return py.import("builtins")?.getattr("dict")?.call1((value,));
+    }
+    value.call_method0("tolist")
+}
+
 fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
-    let tolist = py.eval(c"lambda value: value.tolist()", None, None)?;
-    kwargs.set_item("default", tolist)?;
+    kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
     kwargs.set_item("allow_nan", false)?;
     py.import("json")?
         .call_method("dumps", (value,), Some(&kwargs))
@@ -118,6 +128,26 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         ),
         ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
         ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
+        (
+            "kernel_deform_apply",
+            wrap_pyfunction!(deform::kernel_deform_apply, module)?,
+        ),
+        (
+            "kernel_deform_residual",
+            wrap_pyfunction!(deform::kernel_deform_residual, module)?,
+        ),
+        (
+            "kernel_deform_displace",
+            wrap_pyfunction!(deform::kernel_deform_displace, module)?,
+        ),
+        (
+            "kernel_deform_points",
+            wrap_pyfunction!(deform::kernel_deform_points, module)?,
+        ),
+        (
+            "kernel_deform_skeleton",
+            wrap_pyfunction!(deform::kernel_deform_skeleton, module)?,
+        ),
     ] {
         module.setattr(name, function)?;
     }

@@ -1,10 +1,11 @@
 //! Build triangulated grids with station-based stable IDs, morph deltas and chart metadata.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kata_model::{SemanticPath, element_id};
+use kata_model::element_id;
 use serde::Deserialize;
 
-use super::{Chart, Layout, append_rows, face_range, sheet_normals};
+use super::station::{Wall, station_id};
+use super::{Chart, append_rows, face_range, sheet_normals};
 use crate::strip::Strip;
 
 type Point = [f32; 3];
@@ -60,22 +61,24 @@ impl Sheet {
         Ok(())
     }
 
-    fn ids(&self, name: SemanticPath, chart: &Chart) -> Result<Vec<u64>, String> {
-        let grid = chart.grid(name)?;
+    fn ids(&self, name: &str, chart: &Chart) -> Result<Vec<u64>, String> {
+        let steps = u16::try_from(chart.rows - 1).map_err(|_| "too many rows")?;
+        let columns = u16::try_from(chart.columns).map_err(|_| "too many columns")?;
+        let cols = usize::from(columns);
         let mut seen = HashMap::new();
-        Ok(grid
-            .samples()
-            .enumerate()
-            .map(|(i, s)| {
-                let point = |rows: &Rows| {
-                    rows[i / usize::from(grid.columns)][i % usize::from(grid.columns)]
-                        .map(|x| if x == 0.0 { 0 } else { x.to_bits() })
-                };
+        Ok((0..=usize::from(steps))
+            .flat_map(|row| (0..cols).map(move |col| (row, col)))
+            .map(|(row, col)| {
+                let point = |rows: &Rows| rows[row][col].map(|x| if x == 0.0 { 0 } else { x.to_bits() });
                 let key = std::iter::once(&self.rows)
                     .chain(self.states.values())
                     .map(point)
                     .collect::<Vec<_>>();
-                *seen.entry(key).or_insert_with(|| s.id())
+                *seen.entry(key).or_insert_with(|| {
+                    let u = f32::from(u16::try_from(col).expect("column")) / f32::from(columns - 1);
+                    let v = f32::from(u16::try_from(row).expect("row")) / f32::from(steps);
+                    station_id(name, Wall::Outer, None, u, v)
+                })
             })
             .collect())
     }
@@ -98,10 +101,10 @@ pub struct BuiltSheets {
     pub normals: Vec<Point>,
     pub regions: BTreeMap<String, Vec<u32>>,
     pub morphs: Vec<(String, Vec<Point>, Vec<Point>)>,
-    pub charts: Layout,
+    pub charts: BTreeMap<String, Chart>,
 }
 
-pub fn build_sheets(grids: BTreeMap<SemanticPath, Sheet>) -> Result<BuiltSheets, String> {
+pub fn build_sheets(grids: BTreeMap<String, Sheet>) -> Result<BuiltSheets, String> {
     if grids.is_empty() {
         return Err("give at least one named grid".into());
     }
@@ -110,12 +113,15 @@ pub fn build_sheets(grids: BTreeMap<SemanticPath, Sheet>) -> Result<BuiltSheets,
     let mut strip = Strip::default();
     let mut point_ids = Vec::new();
     let mut regions = BTreeMap::new();
-    let mut charts = Layout::new();
+    let mut charts = BTreeMap::new();
     for (name, mut sheet) in grids {
+        if name.is_empty() {
+            return Err("grid name must not be empty".into());
+        }
         sheet.prepare().map_err(|e| format!("{name}: {e}"))?;
         let first = strip.indices.len();
         let chart = append_rows(&mut strip, &sheet.rows)?;
-        point_ids.extend(sheet.ids(name.clone(), &chart)?);
+        point_ids.extend(sheet.ids(&name, &chart)?);
         if let Some(uvs) = sheet.uvs {
             strip.uvs.truncate(chart.start);
             strip.uvs.extend(uvs.into_iter().flatten());
@@ -136,7 +142,7 @@ pub fn build_sheets(grids: BTreeMap<SemanticPath, Sheet>) -> Result<BuiltSheets,
         if first == strip.indices.len() {
             return Err(format!("{name}: all faces collapsed"));
         }
-        regions.insert(name.to_string(), face_range(first, strip.indices.len())?.to_vec());
+        regions.insert(name.clone(), face_range(first, strip.indices.len())?.to_vec());
         charts.insert(name, chart);
     }
     // Separate grids can meet in one pose with opposite normals.

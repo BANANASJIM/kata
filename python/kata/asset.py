@@ -4,18 +4,40 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from kata import value
 from kata.error import Refused
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
 MARK = "asset"
+REF_KEYS = frozenset({MARK, "version", "sha256"})
 FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt"}
+
+
+def is_ref(item: Any) -> bool:
+    """Whether `item` is an asset reference produced by `Asset.ref`."""
+    return (
+        isinstance(item, Mapping)
+        and item.keys() == REF_KEYS
+        and isinstance(item[MARK], str)
+        and isinstance(item["version"], int)
+        and not isinstance(item["version"], bool)
+        and isinstance(item["sha256"], str)
+    )
+
+
+def refs(parameter: Any) -> list[dict[str, Any]]:
+    """Every asset reference nested inside a parameter."""
+    if is_ref(parameter):
+        return [dict(parameter)]
+    if isinstance(parameter, Mapping):
+        return [found for item in parameter.values() for found in refs(item)]
+    if isinstance(parameter, (list, tuple)):
+        return [found for item in parameter for found in refs(item)]
+    return []
 
 
 @dataclass(frozen=True)
@@ -137,18 +159,31 @@ class Library:
 
     def missing(self, parameter: Any) -> list[tuple[str, int]]:
         """The id and version of each asset the parameter names that the Library does not hold."""
-        if isinstance(parameter, dict) and MARK in parameter:
+        if is_ref(parameter):
             named = (parameter[MARK], parameter["version"])
             return [] if named[1] in self.versions(named[0]) else [named]
-        items = parameter.values() if isinstance(parameter, dict) else parameter if isinstance(parameter, list) else ()
+        items = (
+            parameter.values()
+            if isinstance(parameter, Mapping)
+            else parameter
+            if isinstance(parameter, (list, tuple))
+            else ()
+        )
         return list(dict.fromkeys(named for item in items for named in self.missing(item)))
 
     def resolve(self, parameter: Any) -> Any:
         """The parameter with each asset reference replaced by that asset's content."""
-        if isinstance(parameter, dict):
-            if MARK in parameter:
-                return self.get(parameter[MARK], parameter["version"]).content
+        if isinstance(parameter, Mapping):
+            if is_ref(parameter):
+                loaded = self.get(parameter[MARK], parameter["version"])
+                if loaded.sha256 != parameter["sha256"]:
+                    message = (
+                        f"asset {loaded.id} version {loaded.version} has sha256 {loaded.sha256}, "
+                        f"not {parameter['sha256']} recorded in the recipe"
+                    )
+                    raise Refused(message)
+                return loaded.content
             return {key: self.resolve(item) for key, item in parameter.items()}
-        if isinstance(parameter, list):
+        if isinstance(parameter, (list, tuple)):
             return [self.resolve(item) for item in parameter]
         return parameter

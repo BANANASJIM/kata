@@ -166,7 +166,10 @@ def test_an_agent_algorithm_is_a_middle_step_like_any_other(character: kata.Char
     made, trim = _with_agent_step(character, tmp_path)
     assert toy.xs(made["M"]) == [0.7, 20.7]
     assert made.steps[5].live == {"other": "B"}
-    assert kata.spec("agent/trim")["inputs"]["other"]["read"] == "live"
+    assert ("agent/trim", 1) not in kata.algorithm.TABLE
+    assert kata.spec("agent/trim", library=made.library)["inputs"]["other"]["read"] == "live"
+    assert kata.spec(trim)["inputs"]["other"]["read"] == "live"
+    assert kata.spec(made.library.get("agent/trim", 1))["inputs"]["other"]["read"] == "live"
     assert made.revise("longer", factor=3).receipt.recomputed == ("longer", "follow", "thin", "trim")
     assert trim(toy.points(1, 11), toy.points(0, 10), amount=0.5).point["position"][0, 0] == 0.5
 
@@ -174,7 +177,6 @@ def test_an_agent_algorithm_is_a_middle_step_like_any_other(character: kata.Char
 def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: kata.Character, tmp_path: Path) -> None:
     made, _ = _with_agent_step(character, tmp_path)
     shutil.rmtree(made.library.roots[0] / "agent")
-    del kata.algorithm.TABLE["agent/trim", 1]
 
     cached = kata.Character(made.library, made.recipe, made.store)
     assert toy.xs(cached["M"]) == [0.7, 20.7]
@@ -223,7 +225,6 @@ def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kat
 
     made, _ = _with_agent_step(character, tmp_path)
     shutil.rmtree(made.library.roots[0] / "agent")
-    del kata.algorithm.TABLE["agent/trim", 1]
     skipped = kata.Character(made.library, made.recipe, made.store).revise("longer", factor=3)
     assert skipped.pending == ["trim"]
     assert "trim" not in skipped.trace("M", [0, 1])
@@ -232,3 +233,238 @@ def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kat
         later.trace("bind/c1", [0])
     with pytest.raises(kata.Refused, match="holds nothing, not a Geometry"):
         later.trace("missing", [0])
+
+
+def test_optional_value_inputs_and_reads_validation(character: kata.Character, tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    code = """
+from kata.value import Geometry
+
+
+def blend(geometry: Geometry, guide: Geometry | None = None, *, weight: float = 0.5) -> Geometry:
+    if guide is None:
+        return geometry
+    pos = geometry.point["position"] * (1.0 - weight) + guide.point["position"] * weight
+    return geometry.replace(point={"position": pos})
+"""
+    file = tmp_path / "blend.py"
+    file.write_text(code)
+    spec = importlib.util.spec_from_file_location("blend", file)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    blend = kata.algorithm.publish(character.library, module.blend, id="agent/blend", **toy.ABOUT)
+
+    info = blend.spec
+    assert info["inputs"]["guide"]["optional"] is True
+    assert info["inputs"]["guide"]["default"] is None
+    assert "optional" not in info["inputs"]["geometry"]
+
+    # Omitting optional input and passing None explicitly produce identical steps and share cache.
+    c_omit = character.apply(blend, "M", id="b1", weight=0.5)
+    assert c_omit.steps[-1].previous == {"geometry": "M"}
+    assert c_omit.steps[-1].at == {}
+    assert "guide" not in c_omit.steps[-1].parameters
+    c_none = character.apply(blend, "M", id="b1", guide=None, weight=0.5)
+    assert c_none.steps[-1] == c_omit.steps[-1]
+    assert c_none.receipt.recomputed == ()
+    assert toy.xs(c_omit["M"]) == [0.8, 10.8]
+
+    # Passing a slot to the optional input reads it.
+    c_guided = character.apply(blend, "M", id="b2", guide="B", weight=0.5)
+    assert toy.xs(c_guided["M"]) == [0.4, 10.4]
+
+    # Invalid input argument types, None for required input, and missing/ambiguous required inputs are refused.
+    with pytest.raises(kata.Refused, match="takes a slot path"):
+        character.apply(blend, "M", guide=123)
+    with pytest.raises(kata.Refused, match="required and cannot be None"):
+        character.apply(blend, "M", geometry=None)
+    with pytest.raises(kata.Refused, match="several required inputs"):
+        character.apply(toy.bind, "bind/err")
+    with pytest.raises(kata.Refused, match="requires input 'geometry'"):
+        kata.Character(character.library).apply(toy.shift, "unwritten", delta=1.0)
+
+
+def test_two_libraries_isolate_algorithms_with_same_id_and_version(tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    def _publish(root: Path, mod_name: str, delta: float) -> tuple[kata.Library, kata.Algorithm]:
+        lib = kata.Library(root)
+        file = root / f"{mod_name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(
+            f"from kata.value import Geometry\n"
+            f"def bump(geometry: Geometry) -> Geometry:\n"
+            f"    return geometry.replace(point={{'position': geometry.point['position'] + [{delta}, 0, 0]}})\n"
+        )
+        spec = importlib.util.spec_from_file_location(mod_name, file)
+        assert spec
+        assert spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return lib, kata.algorithm.publish(lib, module.bump, id="agent/bump", **toy.ABOUT)
+
+    lib_a, bump_a = _publish(tmp_path / "lib_a", "bump_a", 1.0)
+    lib_b, bump_b = _publish(tmp_path / "lib_b", "bump_b", 5.0)
+    assert ("agent/bump", 1) not in kata.algorithm.TABLE
+
+    a_mesh = lib_a.add("m", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    b_mesh = lib_b.add("m", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    c_a = kata.Character(lib_a).apply(load, "M", id="load", value=a_mesh).apply(bump_a, "M", id="bump")
+    c_b = kata.Character(lib_b).apply(load, "M", id="load", value=b_mesh).apply(bump_b, "M", id="bump")
+    assert toy.xs(c_a["M"]) == [1.0, 2.0]
+    assert toy.xs(c_b["M"]) == [5.0, 6.0]
+    # Re-evaluating c_a's recipe against lib_b runs lib_b's implementation, not a polluted global TABLE entry.
+    assert toy.xs(kata.Character(lib_b, c_a.recipe)["M"]) == [5.0, 6.0]
+
+
+def test_immutability_of_store_arrays_and_frozen_plain_values(character: kata.Character, tmp_path: Path) -> None:
+    import numpy as np  # noqa: PLC0415
+
+    # Mutating caller array after apply does not alter interned store arrays or saved/opened arrays.
+    delta = np.array([1.0, 2.0])
+    pushed = character.apply(toy.shift, "M", id="push", delta=delta)
+    delta[:] = 999.0
+    assert toy.xs(pushed["M"]) == [1.8, 12.8]
+    for arr in pushed.store.arrays.values():
+        assert not arr.flags.writeable
+
+    kata.save(pushed, tmp_path / "saved")
+    opened = kata.open(tmp_path / "saved", pushed.library)
+    for arr in opened.store.arrays.values():
+        assert not arr.flags.writeable
+
+    # Data.value and Geometry.whole are recursively frozen and still pack/digest/save cleanly.
+    nested = {"a": {"b": [1, 2, {"c": 3}]}}
+    data = kata.Data(nested)
+    geom = toy.points(0, 1).replace(whole={"meta": {"tags": ["x", "y"]}})
+    with pytest.raises(TypeError):
+        data.value["a"]["b"] = []
+    assert isinstance(data.value["a"]["b"], tuple)
+    with pytest.raises(TypeError):
+        geom.whole["meta"]["tags"] = []
+    assert isinstance(geom.whole["meta"]["tags"], tuple)
+    packed_meta, _ = kata.value.pack(data)
+    assert packed_meta["value"] == nested
+    assert kata.value.digest(data) == kata.value.digest(kata.Data(nested))
+    assert kata.value.digest(geom) == kata.value.digest(toy.points(0, 1).replace(whole={"meta": {"tags": ["x", "y"]}}))
+
+
+def test_nested_asset_parameters_in_apply_and_revise(tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    lib = toy.library(tmp_path)
+    g1 = lib.add("g1", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    g2 = lib.add("g2", toy.points(3, 4), kind="geometry", **toy.ABOUT)
+    file = tmp_path / "pick_first.py"
+    file.write_text(
+        "from typing import Any\n"
+        "from kata.value import Geometry\n"
+        "def pick_first(*, bundle: Any) -> Geometry:\n"
+        "    return bundle['items'][0]\n"
+    )
+    spec = importlib.util.spec_from_file_location("pick_first", file)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    pick_first = kata.algorithm.publish(lib, module.pick_first, id="agent/pick_first", **toy.ABOUT)
+
+    c = kata.Character(lib).apply(pick_first, "M", id="pick", bundle={"items": [g1, g2]})
+    assert toy.xs(c["M"]) == [1.0, 2.0]
+    assert c.parts["M"] == [g1.ref, g2.ref]
+    revised = c.revise("pick", bundle={"items": [g2]})
+    assert toy.xs(revised["M"]) == [3.0, 4.0]
+
+
+def test_submit_inside_use_and_output_freeze_at_and_spec_contracts(character: kata.Character, tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    # Submit to a pending step inside a Use succeeds; top-level Use and bad outputs are refused.
+    lib = character.library
+    file = tmp_path / "trim_use.py"
+    file.write_text(AGENT)
+    spec = importlib.util.spec_from_file_location("trim_use", file)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    trim = kata.algorithm.publish(lib, module.trim, id="agent/trim_use", live=("other",), **toy.ABOUT)
+
+    inner = kata.Character(lib).apply(load, "B", id="b", value=lib.get("bone"))
+    inner = inner.apply(load, "M", id="m", value=lib.get("muscle"))
+    inner = inner.apply(trim, "M", id="trim", other="B", amount=0.1)
+    shared = inner.share(
+        "trimmed",
+        inner.recipe.remove("b"),
+        outer={"B": {"default": "B", "doc": "bone"}},
+        **toy.ABOUT,
+    )
+    used = kata.Character(lib).apply(load, "B", id="bone", value=lib.get("bone")).use(shared, id="u", prefix="p")
+    shutil.rmtree(lib.roots[0] / "agent")
+    pending = kata.Character(lib, used.recipe)
+    assert pending.pending == ["u/trim"]
+
+    with pytest.raises(kata.Refused, match="is a use"):
+        pending.submit("u", toy.points(0.9, 10.9))
+    with pytest.raises(kata.Refused, match="submit received"):
+        pending.submit("u/trim", "not-a-value")  # type: ignore[arg-type]
+    assert pending.store.kept == {}
+    with pytest.raises(kata.Refused, match="submit received"):
+        pending.submit("u/trim", {"wrong_key": toy.points(0.9, 10.9)})
+    assert pending.store.kept == {}
+
+    submitted = pending.submit("u/trim", toy.points(0.9, 10.9))
+    assert submitted.pending == []
+    assert toy.xs(submitted["p/M"]) == [0.9, 10.9]
+
+    # Multi-write step rejects bare Value in submit.
+    split_char = character.apply(toy.split, {"low": "M/low", "high": "M/high"}, id="sp", geometry="M", gap=1)
+    with pytest.raises(kata.Refused, match="needs a dict"):
+        split_char.submit("sp", toy.points(0, 1))
+
+    # freeze/unfreeze refuse Use ids; at() immediately refuses unknown step ids.
+    with pytest.raises(kata.Refused, match="is a use"):
+        used.freeze("u")
+    with pytest.raises(kata.Refused, match="is a use"):
+        used.unfreeze("u")
+    with pytest.raises(kata.Refused, match="no step 'nope'"):
+        character.at("nope")
+
+    # kata.spec error contracts.
+    with pytest.raises(kata.Refused, match="unknown algorithm or query"):
+        kata.spec("typo")
+    with pytest.raises(kata.Refused, match="positive integer"):
+        kata.spec("weld", version=0)
+    with pytest.raises(kata.Refused, match="no version 99"):
+        kata.spec("weld", version=99)
+    with pytest.raises(kata.Refused, match="not versioned"):
+        kata.spec("ray_hits", version=1)
+
+
+def test_receipt_difference_handles_zero_d_arrays_and_nans() -> None:
+    import numpy as np  # noqa: PLC0415
+
+    from kata import receipt  # noqa: PLC0415
+
+    # 0-D arrays equal, changed, and shape mismatch.
+    a0 = kata.Data(arrays={"s": np.array(1.0, dtype=np.float32)})
+    b0 = kata.Data(arrays={"s": np.array(1.0, dtype=np.float32)})
+    c0 = kata.Data(arrays={"s": np.array(2.5, dtype=np.float32)})
+    v1 = kata.Data(arrays={"s": np.array([1.0, 2.0], dtype=np.float32)})
+    assert receipt.compare({"x": a0}, {"x": b0}).changed == {}
+    diff_0d = receipt.compare({"x": a0}, {"x": c0}).changed["x"]["s"]
+    assert diff_0d["rows"] == 1
+    assert diff_0d["largest"] == pytest.approx(1.5)
+    assert receipt.compare({"x": a0}, {"x": v1}).changed["x"]["s"] == {"rows": [1, 2]}
+
+    # Matching NaNs do not report changed, and a finite edit beside NaNs reports finite largest delta.
+    img_a = kata.Image(np.array([[np.nan, 1.0], [2.0, np.nan]], dtype=np.float32), "linear")
+    img_b = kata.Image(np.array([[np.nan, 1.0], [2.0, np.nan]], dtype=np.float32), "linear")
+    img_c = kata.Image(np.array([[np.nan, 1.5], [2.0, np.nan]], dtype=np.float32), "linear")
+    assert receipt.compare({"d": img_a}, {"d": img_b}).changed == {}
+    diff_nan = receipt.compare({"d": img_a}, {"d": img_c}).changed["d"]["pixels"]
+    assert diff_nan["rows"] == 1
+    assert diff_nan["largest"] == pytest.approx(0.5)

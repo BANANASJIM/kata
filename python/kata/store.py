@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from numpy.typing import NDArray
 
     from kata.value import Value
@@ -45,22 +44,25 @@ class Store:
         """The parameter as JSON can hold it: each array moves into the store and leaves its check behind."""
         if isinstance(parameter, np.ndarray):
             array = np.ascontiguousarray(parameter)
+            if array.flags.writeable:
+                array = array.copy()
+                array.flags.writeable = False
             sha = hashlib.sha256(f"{array.dtype.str}:{array.shape}".encode() + array.tobytes()).hexdigest()
             self.arrays[sha] = array
             return {MARK: sha}
         if isinstance(parameter, np.generic):
             return parameter.item()
-        if isinstance(parameter, dict):
+        if isinstance(parameter, Mapping):
             return {key: self.intern(item) for key, item in parameter.items()}
         if isinstance(parameter, (list, tuple)):
             return [self.intern(item) for item in parameter]
         return parameter
 
     def resolve(self, parameter: Any) -> Any:
-        if isinstance(parameter, dict):
+        if isinstance(parameter, Mapping):
             if parameter.keys() == {MARK}:
                 return self.arrays[parameter[MARK]]
             return {key: self.resolve(item) for key, item in parameter.items()}
-        if isinstance(parameter, list):
+        if isinstance(parameter, (list, tuple)):
             return [self.resolve(item) for item in parameter]
         return parameter

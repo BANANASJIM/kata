@@ -36,8 +36,26 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
         if (item.recipe, item.version) in trail:
             message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
             raise Refused(message)
-        shared = library.get(item.recipe, item.version).content
+        loaded = library.get(item.recipe, item.version)
+        if loaded.form != "recipe":
+            message = (
+                f"use {item.id!r} references {item.recipe} version {item.version} "
+                f"with form {loaded.form!r}, not 'recipe'"
+            )
+            raise Refused(message)
+        if loaded.sha256 != item.sha256:
+            message = (
+                f"use {item.id!r} expects shared recipe {item.recipe} version {item.version} "
+                f"with sha256 {item.sha256}, but the Library holds {loaded.sha256}"
+            )
+            raise Refused(message)
+        shared = loaded.content
         outer = shared.get("outer", {})
+        if unknown := sorted(item.outer.keys() - outer.keys()):
+            message = (
+                f"use {item.id!r} of {item.recipe} gives unknown outer slot(s) {unknown}; declared: {sorted(outer)}"
+            )
+            raise Refused(message)
 
         def slot(path: str, item: recipe.Use = item, outer: Mapping[str, Any] = outer) -> str:
             if path not in outer:
@@ -76,7 +94,11 @@ def inside(
     entries = [recipe.entry(data) for data in shared["entries"]]
     entries = _changed(entries, use) if use else entries
     ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
-    for name, parameter in shared.get("parameters", {}).items():
+    declared = shared.get("parameters", {})
+    if use is not None and (unknown := sorted(chosen.keys() - declared.keys())):
+        message = f"use {use.id!r} of {use.recipe} gives unknown parameter(s) {unknown}; declared: {sorted(declared)}"
+        raise Refused(message)
+    for name, parameter in declared.items():
         for target, field in parameter["targets"]:
             if target not in ids:
                 message = f"parameter {name!r} sets {field!r} of step {target!r}, which the shared recipe lacks"
@@ -297,12 +319,7 @@ class Evaluation:
             message = f"step {step.id!r} ({step.algorithm} version {step.version}) raised {error!r}"
             raise Failed(message) from error
         result, report = result if isinstance(result, tuple) else (result, None)
-        outputs = result if isinstance(result, dict) else {next(iter(step.writes)): result}
-        if outputs.keys() != step.writes.keys() or not all(
-            isinstance(item, algorithm.VALUES) for item in outputs.values()
-        ):
-            message = f"step {step.id!r} writes {sorted(step.writes)} and its algorithm returned {_described(outputs)}"
-            raise Refused(message)
+        outputs = check_outputs(step, result)
         entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
         self.executed[step.id] = report
         return entry
@@ -363,6 +380,29 @@ class Evaluation:
     def values(self) -> dict[str, Value]:
         found = {slot: self.value(slot) for slot in self.writers}
         return {slot: item for slot, item in found.items() if item is not None}
+
+
+def check_outputs(
+    step: recipe.Step,
+    result: Any,
+    *,
+    source: str = "its algorithm returned",
+) -> dict[str, Value]:
+    """Validate outputs against `step.writes` keys and Value types, raising Refused on mismatch."""
+    if isinstance(result, dict):
+        outputs = result
+    elif len(step.writes) == 1:
+        outputs = {next(iter(step.writes)): result}
+    else:
+        message = (
+            f"step {step.id!r} writes {sorted(step.writes)} and needs a dict of those outputs, "
+            f"but {source} {_described(result)}"
+        )
+        raise Refused(message)
+    if outputs.keys() != step.writes.keys() or not all(isinstance(item, algorithm.VALUES) for item in outputs.values()):
+        message = f"step {step.id!r} writes {sorted(step.writes)} and {source} {_described(outputs)}"
+        raise Refused(message)
+    return outputs
 
 
 def _described(outputs: Any) -> str:

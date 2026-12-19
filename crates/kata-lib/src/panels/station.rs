@@ -79,21 +79,22 @@ impl Grid {
     }
 }
 
+#[must_use]
+pub fn station_id(name: &str, wall: Wall, segment: Option<usize>, u: f32, v: f32) -> u64 {
+    let name = name.bytes().fold(0, |id, b| element_id(&[id, u64::from(b)]));
+    element_id(&[
+        name,
+        u64::from(wall == Wall::Inner),
+        segment.map_or(0, |s| s as u64 + 1),
+        u64::from(u.to_bits()),
+        u64::from(v.to_bits()),
+    ])
+}
+
 impl Station {
     #[must_use]
     pub fn id(&self) -> u64 {
-        let name = self
-            .name
-            .as_str()
-            .bytes()
-            .fold(0, |id, b| element_id(&[id, u64::from(b)]));
-        element_id(&[
-            name,
-            u64::from(self.wall == Wall::Inner),
-            self.segment.map_or(0, |s| s as u64 + 1),
-            u64::from(self.u.to_bits()),
-            u64::from(self.v.to_bits()),
-        ])
+        station_id(self.name.as_str(), self.wall, self.segment, self.u, self.v)
     }
 }
 

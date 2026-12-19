@@ -32,6 +32,19 @@ def test_one_id_and_version_with_matching_content_in_two_folders_is_returned(tmp
     kata.Library(tmp_path / "b").add("base", toy.points(0, 1), kind="geometry", **toy.ABOUT)
     both = kata.Library(tmp_path / "a", tmp_path / "b")
     assert both.get("base", 1) == first
-    assert both.missing({"first": {"asset": "gone", "version": 1}, "second": {"asset": "gone", "version": 1}}) == [
-        ("gone", 1)
-    ]
+    missing_ref = {"asset": "gone", "version": 1, "sha256": "0" * 64}
+    assert both.missing({"first": missing_ref, "second": missing_ref}) == [("gone", 1)]
+
+    # Plain dicts that happen to contain an "asset" key are not mistaken for asset references.
+    plain = {
+        "label": {"asset": "not-a-ref"},
+        "extra": {"asset": "gone", "version": 1, "sha256": "0" * 64, "note": "extra"},
+        "bad_ver": {"asset": "gone", "version": True, "sha256": "0" * 64},
+    }
+    assert both.missing(plain) == []
+    assert both.resolve(plain) == plain
+
+    # An asset reference whose recorded sha256 disagrees with the Library is refused.
+    tampered = {**first.ref, "sha256": "f" * 64}
+    with pytest.raises(kata.Refused, match="sha256"):
+        both.resolve(tampered)

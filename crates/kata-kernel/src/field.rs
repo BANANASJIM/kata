@@ -1,14 +1,19 @@
 mod carry;
 pub mod geodesic;
 mod joints;
+mod mesh;
 pub mod sculpt;
 mod similarity;
 
 pub use carry::referenced;
 pub use carry::{displace_mesh, morph_target};
 use glam::{DMat3, Mat3, Vec3};
-pub use joints::{move_joints, rebind, worlds as rest_worlds};
+pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
+pub use mesh::{
+    DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, displace_mesh_arrays,
+    displace_points_mesh,
+};
 use serde::{Deserialize, Serialize};
 pub use similarity::{Similarity, polar_rotation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -182,13 +187,13 @@ pub struct Diagnostics {
 }
 
 type Distances = Vec<Option<f32>>;
-struct Local<'a> {
-    terms: Vec<(&'a Term, Option<Distances>)>,
-    surface: Option<(&'a Mesh, Project)>,
+pub(super) struct Local<'a> {
+    pub(super) terms: Vec<(&'a Term, Option<Distances>)>,
+    pub(super) surface: Option<(&'a Mesh, Project)>,
 }
 
 impl Local<'_> {
-    fn displace(&self, vertex: Option<usize>, p: Vec3) -> Vec3 {
+    pub(super) fn displace(&self, vertex: Option<usize>, p: Vec3) -> Vec3 {
         let mut anchor = None;
         let detour = |distances: &Distances, anchor: &mut Option<Anchor>| -> Option<f32> {
             let (mesh, project) = self.surface.as_ref()?;
