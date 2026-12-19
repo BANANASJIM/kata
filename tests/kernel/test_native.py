@@ -1,9 +1,8 @@
-import json
-
 import numpy as np
 import pytest
 
 from kata import _kata as native
+from kata import legacy
 
 
 def triangle(z: float = 0.0) -> native.Part:
@@ -16,25 +15,36 @@ def test_normals() -> None:
     np.testing.assert_array_equal(normals, [[0, 0, 1]] * 3)
 
 
-def test_follow() -> None:
-    mesh = triangle()
-    links = native.kernel_bind(mesh, [mesh], [{"support": "label", "point_ids": [42]}])
-    positions, notes = native.kernel_follow(mesh, [triangle(1)], json.loads(json.dumps(links)))
-    assert notes["bound"] == 1
-    assert positions.dtype == np.float32
-    np.testing.assert_allclose(positions[1], [1, 0, 1])
+def test_normals_share_area_across_seams() -> None:
+    mesh = native.Part(
+        [[0, 0, 0], [2, 0, 0], [0, 1, 0], [0, 0, 0], [0, 1, 0], [0, 0, 1]],
+        [[0, 1, 2], [3, 4, 5]],
+        point_ids=[17, 42, 91, 17, 91, 12],
+    )
+    normals = native.kernel_normals(mesh)
+    shared = np.array([1, 0, 2]) / np.sqrt(5)
+    np.testing.assert_allclose(normals[[0, 2, 3, 4]], np.tile(shared, (4, 1)))
+    np.testing.assert_array_equal(normals[[1, 5]], [[0, 0, 1], [1, 0, 0]])
+
+
+def test_kernels_ignore_pending_recipe() -> None:
+    mesh = triangle().replace(recipe=[{"op": "freeform", "params": {"name": "pending"}, "stash": {"pending": True}}])
+    binding = native.kernel_connect_bind(mesh, {}, {})
+    out, _ = native.kernel_connect_follow(mesh, {}, binding)
+    assert not out.recipe
+    image = native.kernel_render({"front": mesh}, [0, 0], size=(64, 64))
+    assert not any("pending freeform" in warning for warning in image.warnings)
+    assert mesh.recipe
 
 
 def test_invalid_inputs() -> None:
     with pytest.raises(native.KataError):
         native.kernel_soft_solve({}, {})
-    with pytest.raises(native.KataError):
-        native.kernel_bind(triangle(), [], [])
 
 
 def test_render_preserves_pick_paths() -> None:
     image = native.kernel_render({"front": triangle()}, [0, 0], size=(64, 64), channels=["color"])
-    assert native.pick(image, rect=(0, 0, 64, 64))["faces"] == {"front": [0]}
+    assert legacy.pick(image, rect=(0, 0, 64, 64))["faces"] == {"front": [0]}
 
 
 def test_soft_solve_from_attributes() -> None:

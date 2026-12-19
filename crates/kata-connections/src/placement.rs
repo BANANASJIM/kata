@@ -1,7 +1,7 @@
 //! Evaluate a captured placement against current support meshes.
-use crate::{Connections, End, Kind, Rows, meet::Meet};
+use crate::{Attachment, Connections, End, Kind, Rows, meet::Meet};
 use glam::Vec3;
-use kata_kernel::field::{displace_mesh, morph_target};
+use kata_kernel::field::{displace_mesh, morph_target, referenced};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,24 +28,53 @@ pub struct Policy {
 }
 
 impl Policy {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn bind<'a>(
+        &self,
+        mesh: &Mesh,
+        rows: &Rows,
+        targets: Vec<Value>,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+        cover: bool,
+    ) -> Result<Vec<Attachment>, String> {
+        let links = Connections::capture(mesh, rows, targets, resolve)?;
+        if cover {
+            links.name_free("cover", true)?;
+        }
+        if let Some(id) = &self.primary
+            && !(cover && id == "cover")
+            && !links.groups.iter().any(|g| g.id == *id)
+        {
+            return Err(format!("no connection named {id}"));
+        }
         if self.mode == Mode::Soft && self.primary.is_some() {
             return Err("primary requires rigid or translate mode".into());
         }
-        for meet in &self.meets {
-            meet.validate()?;
+        if !self.meets.is_empty() {
+            let used = referenced(mesh);
+            let mut names = std::collections::BTreeSet::new();
+            for meet in &self.meets {
+                meet.validate()?;
+                links.name_free(&meet.id, true)?;
+                if !meet.id.is_empty() && !names.insert(&meet.id) {
+                    return Err(format!("duplicate meet {}", meet.id));
+                }
+                for line in [&meet.a, &meet.b] {
+                    crate::selected_rows(&used, rows, line)?;
+                }
+            }
         }
-        Ok(())
+        Ok(links.into_attachments())
     }
 
     pub fn follow<'a>(
         &self,
-        links: &Connections,
+        attachments: Vec<Attachment>,
         mesh: &Mesh,
         rows: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         cover: Option<Coverage<'_>>,
     ) -> Result<(Mesh, Value), String> {
+        let links = Connections::from_attachments(attachments);
         let mut report = json!({});
         let active = links.active_ids();
         let keys = mesh.point_keys();
@@ -97,7 +126,7 @@ impl Policy {
                 .iter()
                 .filter(|e| self.primary.as_ref().is_none_or(|id| id == &e.name))
                 .collect();
-            if chosen.is_empty() {
+            if chosen.is_empty() && self.primary.is_some() {
                 return Err("no matching connection for rigid fit".into());
             }
             let fit = links.fit_rigid(&chosen, self.mode == Mode::Translate, resolve)?;

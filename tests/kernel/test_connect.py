@@ -49,6 +49,8 @@ def test_cover_with_explicit_anchor() -> None:
     spec = {"connections": [LINK], "cover": {"supports": ["surface"], "reach_m": 0.2}}
     supports = {"base": triangle(), "surface": triangle()}
     binding = native.kernel_connect_bind(mesh, supports, spec)
+    assert "held" not in binding["cover"][1]
+    assert "origin" not in binding["cover"][1]
     out, _ = native.kernel_connect_follow(mesh, supports | {"surface": triangle(0.25)}, binding)
     np.testing.assert_allclose(out.positions[:, 2], [0.1, 0.35, 0.35])
 
@@ -71,3 +73,34 @@ def test_primary(mode: str) -> None:
     saved = native.kernel_connect_bind(mesh, {"base": mesh, "other": mesh}, spec)
     out, _ = native.kernel_connect_follow(mesh, {"base": triangle(1), "other": triangle(-1)}, saved)
     np.testing.assert_allclose(out.positions, triangle(1).positions)
+
+
+def test_binding_contains_only_capture_and_policy() -> None:
+    mesh = triangle()
+    spec = {"connections": [LINK], "policy": {"meets": [{"id": "rim", "a": [17, 42], "b": [42, 91]}]}}
+    binding = native.kernel_connect_bind(mesh, {"base": mesh}, spec)
+    [attachment] = binding["connections"]
+    assert set(attachment) == {"id", "support", "kind", "points"}
+    assert binding["policy"]["meets"][0]["id"] == "rim"
+    assert json.dumps(binding).count('"meets"') == 1
+    attachment["state"] = "Paused"
+    with pytest.raises(native.KataError, match="state"):
+        native.kernel_connect_follow(mesh, {"base": mesh}, binding)
+
+
+def test_bind_rejects_ambiguous_or_missing_targets() -> None:
+    mesh = triangle()
+    for policy in (
+        {"mode": "rigid", "primary": "absent"},
+        {"meets": [{"id": "joint", "a": [17, 42], "b": [42, 91]}]},
+        {"meets": [{"id": "rim", "a": [17, 42], "b": [42, 91]}] * 2},
+        {"meets": [{"a": [17, 42], "b": [42, 1234]}]},
+    ):
+        with pytest.raises(native.KataError):
+            native.kernel_connect_bind(mesh, {"base": mesh}, {"connections": [LINK], "policy": policy})
+    with pytest.raises(native.KataError, match="cover"):
+        native.kernel_connect_bind(
+            mesh,
+            {"base": mesh},
+            {"connections": [LINK | {"id": "cover"}], "cover": {"supports": ["base"], "reach_m": 0.2}},
+        )

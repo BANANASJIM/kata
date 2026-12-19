@@ -1,6 +1,7 @@
 //! Editable connections between named patches of a mesh and other surfaces.
 mod amount;
 mod anchors;
+mod attachment;
 mod change;
 mod contour;
 mod field;
@@ -15,6 +16,7 @@ mod slide;
 
 pub use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
+pub use attachment::Attachment;
 pub use contour::Contour;
 pub use field::Field;
 pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};

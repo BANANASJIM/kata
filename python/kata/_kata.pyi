@@ -72,10 +72,8 @@ __all__ = [
     "joint_frames",
     "joint_pose",
     "joint_trace",
-    "kernel_bind",
     "kernel_connect_bind",
     "kernel_connect_follow",
-    "kernel_follow",
     "kernel_normals",
     "kernel_render",
     "kernel_soft_solve",
@@ -443,12 +441,6 @@ def kernel_connect_bind(driven: Part, supports: Mapping[str, Part], spec: Mappin
 def kernel_connect_follow(
     driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any]
 ) -> tuple[Part, dict[str, Any]]: ...
-def kernel_bind(
-    driven: Part, supports: Sequence[Part], patches: Sequence[Mapping[str, Any]]
-) -> list[dict[str, Any]]: ...
-def kernel_follow(
-    driven: Part, supports: Sequence[Part], links: Sequence[Mapping[str, Any]], fixed: Sequence[int] = ...
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_normals(mesh: Part) -> NDArray[np.float32]: ...
 def kernel_soft_solve(settings: Mapping[str, Any], meshes: Mapping[str, Part]) -> dict[str, Any]: ...
 def kernel_render(
