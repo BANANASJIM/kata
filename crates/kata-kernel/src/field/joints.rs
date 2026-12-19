@@ -1,7 +1,10 @@
-use glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
-use kata_model::{PartTree, Skeleton};
+use std::collections::BTreeMap;
 
-use super::{Field, referenced};
+use glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
+use kata_model::{Mesh, PartTree, Skeleton};
+use serde::Serialize;
+
+use super::{Field, FieldError, referenced};
 
 #[must_use]
 pub fn worlds(skeleton: &Skeleton) -> Vec<DMat4> {
@@ -73,42 +76,69 @@ pub fn rebind(moved: Skeleton, old: &[DMat4]) -> Skeleton {
     }
 }
 
+#[derive(Debug, Default, Serialize)]
+pub struct SkeletonReport {
+    pub moved: BTreeMap<String, [f32; 3]>,
+    pub joint_skin_mismatch: BTreeMap<String, f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
 // A bone can cover the whole limb. Estimate motion at its pivot from nearby
 // skin, weighting by skin influence and distance relative to the closest row.
-pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[Mat4]) -> Vec<Vec3> {
+pub(super) fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f32) -> Result<Vec<Vec3>, FieldError> {
     let mut samples = vec![Vec::new(); worlds.len()];
-    for (path, mesh) in &tree.parts {
-        let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+    for &(before, after) in pairs {
+        let (Some(joints), Some(weights)) = (&before.joints, &before.weights) else {
             continue;
         };
-        if field
-            .parts
-            .as_ref()
-            .is_some_and(|parts| !parts.iter().any(|prefix| path.is_within(prefix)))
-        {
-            continue;
-        }
-        let positions = &edited.parts[path].positions;
-        for (v, used) in referenced(mesh).into_iter().enumerate() {
+        let same_rows = before.positions.len() == after.positions.len() && before.point_keys() == after.point_keys();
+        let after_by_id: BTreeMap<u64, [f32; 3]> = if same_rows {
+            BTreeMap::new()
+        } else {
+            after
+                .point_keys()
+                .iter()
+                .copied()
+                .zip(after.positions.iter().copied())
+                .collect()
+        };
+        let before_ids = if same_rows { None } else { Some(before.point_keys()) };
+        for (v, used) in referenced(before).into_iter().enumerate() {
             if !used {
                 continue;
             }
-            let p = Vec3::from(mesh.positions[v]);
-            let delta = Vec3::from(positions[v]) - p;
+            let p = Vec3::from(before.positions[v]);
+            let next = if same_rows {
+                after.positions[v]
+            } else {
+                let id = before_ids.as_ref().expect("before ids")[v];
+                let Some(&pos) = after_by_id.get(&id) else {
+                    continue;
+                };
+                pos
+            };
+            let delta = Vec3::from(next) - p;
             for (&j, &w) in joints[v].iter().zip(&weights[v]) {
                 if w > 0.0 {
                     let j = usize::from(j);
+                    if j >= worlds.len() {
+                        return Err(FieldError(format!(
+                            "skin joint index {j} is out of range for skeleton with {} joints",
+                            worlds.len()
+                        )));
+                    }
                     let r2 = p.distance_squared(worlds[j].w_axis.truncate());
                     samples[j].push((r2, w, delta));
                 }
             }
         }
     }
-    samples
+    Ok(samples
         .iter()
         .map(|rows| {
             let nearest = rows.iter().map(|r| r.0).fold(f32::INFINITY, f32::min);
-            let width = (0.25 * nearest).max(field.tolerance.powi(2)).max(f32::MIN_POSITIVE);
+            let width = (0.25 * nearest).max(tolerance.powi(2)).max(f32::MIN_POSITIVE);
             let mut sum = DVec3::ZERO;
             let mut total = 0.0;
             for &(r2, w, d) in rows {
@@ -122,7 +152,75 @@ pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[
                 (sum / total).as_vec3()
             }
         })
-        .collect()
+        .collect())
+}
+
+pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[Mat4]) -> Vec<Vec3> {
+    let pairs: Vec<_> = tree
+        .parts
+        .iter()
+        .filter(|(path, _)| {
+            field
+                .parts
+                .as_ref()
+                .is_none_or(|parts| parts.iter().any(|prefix| path.is_within(prefix)))
+        })
+        .map(|(path, mesh)| (mesh, &edited.parts[path]))
+        .collect();
+    skin_pairs(&pairs, worlds, field.tolerance).expect("tree skin indices validated on load")
+}
+
+/// Move joints to follow nearby skinned mesh edits and update inverse bind matrices.
+pub fn follow_skeleton(
+    skeleton: &Skeleton,
+    pairs: &[(&Mesh, &Mesh)],
+    allowed_joints: Option<&[String]>,
+    tolerance: f32,
+) -> Result<(Skeleton, SkeletonReport), FieldError> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(FieldError("tolerance must be finite and non-negative".into()));
+    }
+    if let Some(names) = allowed_joints {
+        for name in names {
+            super::joint(skeleton, name)?;
+        }
+    }
+    let before = crate::worlds(skeleton);
+    let skin = skin_pairs(pairs, &before, tolerance)?;
+    let mut shifts = vec![Vec3::ZERO; skin.len()];
+    for (j, name) in skeleton.names.iter().enumerate() {
+        let allowed = allowed_joints.is_none_or(|names| names.contains(name));
+        let d = if allowed { skin[j] } else { Vec3::ZERO };
+        if d.length() > tolerance {
+            shifts[j] = d;
+        }
+    }
+    let moved_rig = move_joints(skeleton, &shifts);
+    let mut report = SkeletonReport::default();
+    for (j, now) in crate::worlds(&moved_rig).iter().enumerate() {
+        let actual = (now.w_axis - before[j].w_axis).truncate();
+        if actual.length() > tolerance {
+            report.moved.insert(skeleton.names[j].clone(), actual.to_array());
+        }
+        let mismatch = actual.distance(skin[j]);
+        if !mismatch.is_finite() {
+            return Err(FieldError(format!(
+                "non-finite movement at joint {}",
+                skeleton.names[j]
+            )));
+        }
+        if mismatch > tolerance {
+            report.joint_skin_mismatch.insert(skeleton.names[j].clone(), mismatch);
+        }
+    }
+    if !report.joint_skin_mismatch.is_empty() {
+        let names: Vec<_> = report.joint_skin_mismatch.keys().cloned().collect();
+        report.warnings.push(format!(
+            "joints left their skin by more than tolerance: {}",
+            names.join(", ")
+        ));
+    }
+    Ok((moved_rig, report))
 }
 
 #[cfg(test)]
