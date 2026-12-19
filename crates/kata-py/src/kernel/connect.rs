@@ -92,9 +92,6 @@ pub(super) fn kernel_connect_follow<'py>(
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let saved: Binding = from_python(binding, "binding")?;
     let coverage = if let Some((settings, capture)) = &saved.cover {
-        if !capture.held.is_empty() || capture.origin.is_some() {
-            return Err(input("expected a fresh cover capture"));
-        }
         let (positions, report) = settings
             .solve(&driven.0, &surfaces(&supports, settings)?, capture)
             .map_err(input)?;
