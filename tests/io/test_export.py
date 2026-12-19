@@ -14,7 +14,7 @@ import pytest
 
 import kata
 from kata.algorithms import shading, source
-from kata.kernels import materialx
+from kata.kernels import materialx, native
 from kata.value import Data, Geometry, Image, Skeleton
 
 if TYPE_CHECKING:
@@ -181,6 +181,8 @@ def test_glb_round_trip_losses_defaults_and_deliver_skip(tmp_path: Path) -> None
     assert report["skipped"] == ["part/cage"]
     assert any("mapping: defaulted from values['mapping']" in d for d in report["defaults"])
     assert any("drivers: defaulted from values['drivers']" in d for d in report["defaults"])
+    assert any(e["kind"] == "defaulted" and e["subject"] == "mapping" for e in report["manifest"])
+    assert any(e["kind"] == "defaulted" and e["subject"] == "drivers" for e in report["manifest"])
 
     losses = "\n".join(report["losses"])
     for expected in (
@@ -518,3 +520,174 @@ def test_vrm_export_passes_the_vrm_validator(tmp_path: Path) -> None:
     assert isinstance(mapping, Data)
     assert mapping.value["bones"] == BONES
     assert "eye.blink" in mapping.value["expressions"]
+
+
+def test_opacity_packing_preserves_base_factor_and_red_channel(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/glass",)},
+    )
+    mask = Image(np.array([[[128, 0, 0, 255]]], dtype=np.uint8), "linear")
+    mat_const = Data(
+        {
+            "open_pbr": {
+                "base_color": [0.5, 0.25, 0.75],
+                "geometry_opacity": {"image": "image/mask"},
+            },
+            "kata_toon": {},
+            "draw": {"alpha_mode": "blend"},
+        }
+    )
+    glb, _ = kata.export_glb({"part/tri": tri, "material/glass": mat_const, "image/mask": mask})
+    root = _gltf_json(glb)
+    assert root["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] == pytest.approx([0.5, 0.25, 0.75, 1.0])
+    out1 = tmp_path / "const_alpha.glb"
+    out1.write_bytes(glb)
+    back1, _ = kata.io.external.read(out1)
+    packed_key = next(k for k in back1 if k.startswith("image/packed_albedo"))
+    packed1 = back1[packed_key]
+    assert isinstance(packed1, Image)
+    # RGB stays white (255) so baseColorFactor is not squared; alpha takes the mask channel (128).
+    assert packed1.pixels[0, 0].tolist() == [255, 255, 255, 128]
+
+    # Same image without explicit component="a" reads red channel (64), not existing alpha (255).
+    rgba = Image(np.array([[[64, 100, 150, 255]]], dtype=np.uint8), "linear")
+    mat_same = Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/rgba"},
+                "geometry_opacity": {"image": "image/rgba"},
+            },
+            "kata_toon": {},
+            "draw": {"alpha_mode": "blend"},
+        }
+    )
+    glb2, _ = kata.export_glb({"part/tri": tri, "material/glass": mat_same, "image/rgba": rgba})
+    out2 = tmp_path / "same_img_r_alpha.glb"
+    out2.write_bytes(glb2)
+    back2, _ = kata.io.external.read(out2)
+    packed_key2 = next(k for k in back2 if k.startswith("image/packed_albedo"))
+    packed2 = back2[packed_key2]
+    assert isinstance(packed2, Image)
+    assert int(packed2.pixels[0, 0, 3]) == 64
+
+
+def test_split_subpath_does_not_clobber_later_geometry_slot() -> None:
+    two_mat = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2, 0, 2, 3],
+    ).replace(
+        face={"material": np.array([0, 1], dtype=np.uint16)},
+        whole={"materials": ("material/skin", "material/lip")},
+    )
+    existing = Geometry.polygons([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]], [0, 1, 2]).replace(
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/skin",)},
+    )
+    values: dict[str, Value] = {
+        "part/head": two_mat,
+        "part/head/skin": existing,
+        "material/skin": Data({"open_pbr": {"base_color": [0.9, 0.8, 0.7]}, "kata_toon": {}, "draw": {}}),
+        "material/lip": Data({"open_pbr": {"base_color": [0.8, 0.3, 0.3]}, "kata_toon": {}, "draw": {}}),
+    }
+    glb, _ = kata.export_glb(values)
+    node_names = {node["name"] for node in _gltf_json(glb)["nodes"]}
+    assert node_names == {"head.skin", "head.skin_2", "head.lip"}
+
+
+def test_out_of_range_weighted_skin_joint_raises() -> None:
+    skeleton = _make_skeleton()
+    bad_geo = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.array([[5, 0, 0, 0]] * 3, dtype=np.uint16),
+            "skin_weight": np.array([[1.0, 0.0, 0.0, 0.0]] * 3, dtype=np.float32),
+        },
+        whole={"joints": ["Hips"]},
+    )
+    with pytest.raises(ValueError, match="out of range"):
+        kata.export_glb({"skeleton": skeleton, "part/bad": bad_geo})
+
+
+def test_mtoon_ramp_and_shading_shift_are_order_independent() -> None:
+    ramp = {
+        "stops": [{"at": -0.2, "color": "shade"}, {"at": 0.4, "color": "base"}],
+        "interpolation": "linear",
+    }
+    vals_a = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.7, 0.6]},
+            "kata_toon": {"shading_shift": 0.1, "ramp": ramp},
+            "draw": {},
+        }
+    )
+    vals_b = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.7, 0.6]},
+            "kata_toon": {"ramp": ramp, "shading_shift": 0.1},
+            "draw": {},
+        }
+    )
+    vrm_a, _ = kata.export_vrm(vals_a, meta=META)
+    vrm_b, _ = kata.export_vrm(vals_b, meta=META)
+    mtoon_a = _gltf_json(vrm_a)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    mtoon_b = _gltf_json(vrm_b)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon_a["shadingShiftFactor"] == pytest.approx(mtoon_b["shadingShiftFactor"])
+    assert mtoon_a["shadingToonyFactor"] == pytest.approx(mtoon_b["shadingToonyFactor"])
+    # -( -0.2 + 0.4 ) / 2 + 0.1 = 0.0
+    assert mtoon_a["shadingShiftFactor"] == pytest.approx(0.0)
+
+
+def test_gltf_factor_clamping_negative_texcoord_and_kernel_dtype_check() -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/clamped",)},
+    )
+    mat = Data(
+        {
+            "open_pbr": {
+                "base_color": [1.5, -0.2, 0.5],
+                "specular_roughness": 1.5,
+                "base_metalness": -0.3,
+            },
+            "kata_toon": {},
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": -0.1},
+        }
+    )
+    glb, report = kata.export_glb({"part/tri": tri, "material/clamped": mat})
+    exported_mat = _gltf_json(glb)["materials"][0]
+    pbr = exported_mat["pbrMetallicRoughness"]
+    assert pbr["baseColorFactor"] == pytest.approx([1.0, 0.0, 0.5, 1.0])
+    assert pbr["roughnessFactor"] == pytest.approx(1.0)
+    assert pbr["metallicFactor"] == pytest.approx(0.0)
+    assert exported_mat["alphaCutoff"] == pytest.approx(0.0)
+    converted_notes = "\n".join(e["note"] for e in report["manifest"] if e["kind"] == "converted")
+    for field in ("baseColorFactor", "metallicFactor", "alphaCutoff"):
+        assert field in converted_notes
+
+    # Negative texcoord is rejected for both open_pbr and kata_toon texture bindings.
+    bad_tex = Image(np.zeros((1, 1, 4), dtype=np.uint8), "srgb")
+    bad_mat = Data(
+        {
+            "open_pbr": {"base_color": {"image": "image/tex", "texcoord": -1}},
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    with pytest.raises(ValueError, match="texcoord"):
+        kata.export_glb({"part/tri": tri, "material/clamped": bad_mat, "image/tex": bad_tex})
+
+    bad_toon_vals = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.8, 0.8]},
+            "kata_toon": {"shade_color": {"image": "image/albedo", "texcoord": -1}},
+            "draw": {},
+        }
+    )
+    with pytest.raises(ValueError, match="texcoord"):
+        kata.export_vrm(bad_toon_vals, meta=META)
+
+    # Native export kernel rejects non-uint8 images explicitly.
+    bad_images: dict[str, Any] = {"bad": np.zeros((1, 1, 4), dtype=np.float32)}
+    with pytest.raises(ValueError, match="uint8"):
+        native.export_glb({}, {}, bad_images)

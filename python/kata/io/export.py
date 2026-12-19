@@ -103,10 +103,9 @@ def _manifest_entry(
 def _build_report(
     manifest: list[dict[str, Any]],
     skipped: list[str],
-    extra_defaults: list[str] | None = None,
 ) -> dict[str, Any]:
     losses: list[str] = []
-    defaults: list[str] = list(extra_defaults or [])
+    defaults: list[str] = []
     warnings: list[str] = []
     for item in manifest:
         line = f"{item['subject']}: {item['note']}"
@@ -181,6 +180,14 @@ def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton | None, slot: str)
     skel_index = {name: i for i, name in enumerate(skeleton.names)}
     joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
     weights = np.asarray(geometry.point.get("skin_weight", np.ones_like(joints, dtype=np.float32)))
+    out_of_range = (joints >= len(geo_joints)) & (weights > 0.0)
+    if bool(out_of_range.any()):
+        bad = sorted({int(i) for i in joints[out_of_range]})
+        message = (
+            f"geometry {slot!r} has weighted skin_joint index(es) {bad} "
+            f"out of range for whole['joints'] ({len(geo_joints)})"
+        )
+        raise ValueError(message)
     remapped = np.zeros_like(joints)
     for old_idx, name in enumerate(geo_joints):
         mask = joints == old_idx
@@ -259,7 +266,7 @@ def _split_part_materials(
     face_mat = np.asarray(geometry.face["material"])
     unique_ids = [int(idx) for idx in np.unique(face_mat)]
     for idx in unique_ids:
-        if idx >= len(mat_slots):
+        if not 0 <= idx < len(mat_slots):
             message = f"part {path!r} face material index {idx} out of range for whole['materials'] ({len(mat_slots)})"
             raise ValueError(message)
     if len(unique_ids) <= 1:
@@ -268,7 +275,6 @@ def _split_part_materials(
         if mat_slot is not None:
             collected.referenced_materials.add(mat_slot)
         collected.parts[path] = _pack_part(geometry, _material_name(mat_slot) if mat_slot else None)
-        collected.taken_paths.add(path)
         return [path]
 
     sub_paths: list[str] = []
@@ -296,17 +302,16 @@ def _geometry_material_slots(geometry: Geometry) -> set[str]:
     slots = tuple(geometry.whole.get("materials", ()))
     if "material" in geometry.face and len(geometry.face["material"]) > 0:
         used = {int(i) for i in np.unique(geometry.face["material"])}
-        return {_canonical_material_slot(slots[i]) for i in used if i < len(slots) and slots[i]}
+        return {_canonical_material_slot(slots[i]) for i in used if 0 <= i < len(slots) and slots[i]}
     return {_canonical_material_slot(ref) for ref in slots if ref}
 
 
-def _collect_parts(
+def _collect_deliverables(
     values: Mapping[str, Value],
-    skeleton: Skeleton | None,
-    manifest: list[dict[str, Any]],
-) -> _CollectedParts:
-    collected = _CollectedParts()
+    collected: _CollectedParts,
+) -> list[tuple[str, str, Geometry]]:
     seen_paths: dict[str, str] = {}
+    deliverables: list[tuple[str, str, Geometry]] = []
     for slot, val in values.items():
         if not isinstance(val, Geometry):
             continue
@@ -318,6 +323,18 @@ def _collect_parts(
             message = f"geometry slots {seen_paths[path]!r} and {slot!r} collide at SemanticPath {path!r}"
             raise ValueError(message)
         seen_paths[path] = slot
+        collected.taken_paths.add(path)
+        deliverables.append((slot, path, val))
+    return deliverables
+
+
+def _collect_parts(
+    values: Mapping[str, Value],
+    skeleton: Skeleton | None,
+    manifest: list[dict[str, Any]],
+) -> _CollectedParts:
+    collected = _CollectedParts()
+    for slot, path, val in _collect_deliverables(values, collected):
         marks = val.whole.get("landmarks")
         if isinstance(marks, Mapping) and marks:
             _manifest_entry(
@@ -336,7 +353,6 @@ def _collect_parts(
             if mat_slot is not None:
                 collected.referenced_materials.add(mat_slot)
             collected.parts[path] = _pack_part(geo, _material_name(mat_slot) if mat_slot else None)
-            collected.taken_paths.add(path)
             targets = [path]
         collected.slot_to_targets[slot] = targets
         collected.path_to_targets[path] = targets
@@ -347,7 +363,7 @@ def _resolve_optional_data(
     values: Mapping[str, Value],
     key: str,
     explicit: Mapping[str, Any] | None,
-    defaults: list[str],
+    manifest: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     if explicit is not None:
         return dict(_thaw(explicit))
@@ -357,7 +373,7 @@ def _resolve_optional_data(
     if not isinstance(held.value, Mapping):
         message = f"values[{key!r}] must hold a mapping, got {type(held.value).__name__}"
         raise TypeError(message)
-    defaults.append(f"{key}: defaulted from values[{key!r}]")
+    _manifest_entry(manifest, "defaulted", key, f"defaulted from values[{key!r}]")
     return dict(_thaw(held.value))
 
 
@@ -551,6 +567,14 @@ def _map_sampler(
     return out or None
 
 
+def _tex_coord(binding: Mapping[str, Any], subject: str) -> int:
+    raw = binding.get("texcoord", 0)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        message = f"{subject}: texcoord must be a non-negative integer, got {raw!r}"
+        raise ValueError(message)
+    return raw
+
+
 def _make_tex_ref(
     binding: Mapping[str, Any],
     images: _ImageRegistry,
@@ -559,8 +583,9 @@ def _make_tex_ref(
     manifest: list[dict[str, Any]],
 ) -> dict[str, Any]:
     ref: dict[str, Any] = {"image": images.register(str(binding["image"]), target_space)}
-    if "texcoord" in binding and int(binding["texcoord"]) != 0:
-        ref["texCoord"] = int(binding["texcoord"])
+    tc = _tex_coord(binding, subject)
+    if tc != 0:
+        ref["texCoord"] = tc
     sampler = _map_sampler(binding.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
@@ -582,10 +607,11 @@ def _can_reuse_packed_mr(
     rough: Mapping[str, Any],
     metal: Mapping[str, Any],
     values: Mapping[str, Value],
+    subject: str,
 ) -> bool:
     if (
         rough["image"] != metal["image"]
-        or int(rough.get("texcoord", 0)) != int(metal.get("texcoord", 0))
+        or _tex_coord(rough, subject) != _tex_coord(metal, subject)
         or rough.get("sampler") != metal.get("sampler")
     ):
         return False
@@ -606,13 +632,13 @@ def _pack_metallic_roughness(
     if primary is None:
         return None
     subject = f"material {mat_name}"
-    if rough is not None and metal is not None and _can_reuse_packed_mr(rough, metal, images.values):
+    if rough is not None and metal is not None and _can_reuse_packed_mr(rough, metal, images.values, subject):
         return _make_tex_ref(rough, images, "linear", subject, manifest)
     r_arr = _extract_linear_channel(images.values, rough) if rough is not None else None
     m_arr = _extract_linear_channel(images.values, metal) if metal is not None else None
     if r_arr is not None and m_arr is not None:
-        r_tc = int(rough.get("texcoord", 0)) if rough is not None else 0
-        m_tc = int(metal.get("texcoord", 0)) if metal is not None else 0
+        r_tc = _tex_coord(rough, subject) if rough is not None else 0
+        m_tc = _tex_coord(metal, subject) if metal is not None else 0
         if r_arr.shape != m_arr.shape or r_tc != m_tc:
             _manifest_entry(
                 manifest,
@@ -635,8 +661,9 @@ def _pack_metallic_roughness(
         "packed roughness/metallic textures into linear RGBA8 metallicRoughnessTexture (G=roughness, B=metallic)",
     )
     ref: dict[str, Any] = {"image": key}
-    if int(primary.get("texcoord", 0)) != 0:
-        ref["texCoord"] = int(primary["texcoord"])
+    tc = _tex_coord(primary, subject)
+    if tc != 0:
+        ref["texCoord"] = tc
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
@@ -645,27 +672,25 @@ def _pack_metallic_roughness(
 
 def _pack_base_with_alpha(
     mat_name: str,
-    base_rgb: list[float],
     base_binding: Mapping[str, Any] | None,
     alpha_binding: Mapping[str, Any],
     images: _ImageRegistry,
 ) -> dict[str, Any]:
     subject = f"material {mat_name}"
     manifest = images.manifest
+    alpha_tc = _tex_coord(alpha_binding, subject)
     if (
         base_binding is not None
         and base_binding["image"] == alpha_binding["image"]
-        and alpha_binding.get("component") in ("a", "w", None)
-        and int(base_binding.get("texcoord", 0)) == int(alpha_binding.get("texcoord", 0))
+        and alpha_binding.get("component") in ("a", "w")
+        and _tex_coord(base_binding, subject) == alpha_tc
     ):
         return _make_tex_ref(base_binding, images, "srgb", subject, manifest)
     alpha_ch = _extract_linear_channel(images.values, alpha_binding)
     if base_binding is not None:
         base_slot = str(base_binding["image"])
         base_rgba = images.convert_rgba8(_lookup_image(images.values, base_slot), base_slot, "srgb")
-        if base_rgba.shape[:2] != alpha_ch.shape or int(base_binding.get("texcoord", 0)) != int(
-            alpha_binding.get("texcoord", 0)
-        ):
+        if base_rgba.shape[:2] != alpha_ch.shape or _tex_coord(base_binding, subject) != alpha_tc:
             _manifest_entry(
                 manifest,
                 "dropped",
@@ -675,17 +700,16 @@ def _pack_base_with_alpha(
             return _make_tex_ref(base_binding, images, "srgb", subject, manifest)
         packed = base_rgba.copy()
     else:
-        srgb_const = _linear_to_srgb(np.asarray(base_rgb, dtype=np.float32))
-        rgb_u8 = np.rint(np.clip(srgb_const, 0.0, 1.0) * _MAX_U8).astype(np.uint8)
-        packed = np.empty((*alpha_ch.shape, _RGBA_CHANNELS), dtype=np.uint8)
-        packed[:, :, :_RGB_CHANNELS] = rgb_u8
+        # base_rgb is already carried by baseColorFactor; white RGB prevents squaring it.
+        packed = np.full((*alpha_ch.shape, _RGBA_CHANNELS), 255, dtype=np.uint8)
     packed[:, :, 3] = np.rint(alpha_ch * _MAX_U8).astype(np.uint8)
     key = images.add_packed(f"packed_albedo_{_sanitize_segment(mat_name)}", packed, "srgb")
     _manifest_entry(manifest, "converted", subject, "packed opacity texture into baseColorTexture alpha channel")
     primary = base_binding if base_binding is not None else alpha_binding
     ref: dict[str, Any] = {"image": key}
-    if int(primary.get("texcoord", 0)) != 0:
-        ref["texCoord"] = int(primary["texcoord"])
+    tc = _tex_coord(primary, subject)
+    if tc != 0:
+        ref["texCoord"] = tc
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
@@ -774,6 +798,20 @@ def _apply_emissive(
         mat["emissiveFactor"] = clamped
 
 
+def _clamp_unit(value: float, field: str, subject: str, manifest: list[dict[str, Any]]) -> float:
+    clamped = min(max(value, 0.0), 1.0)
+    if abs(clamped - value) > _EPS:
+        _manifest_entry(manifest, "converted", subject, f"{field} {value} clamped to [0, 1] -> {clamped}")
+    return clamped
+
+
+def _clamp_unit_vec(values: list[float], field: str, subject: str, manifest: list[dict[str, Any]]) -> list[float]:
+    clamped = [min(max(v, 0.0), 1.0) for v in values]
+    if any(abs(c - v) > _EPS for c, v in zip(clamped, values, strict=True)):
+        _manifest_entry(manifest, "converted", subject, f"{field} {values} clamped to [0, 1] -> {clamped}")
+    return clamped
+
+
 def _apply_normal_and_occlusion(
     gltf_pbr: Mapping[str, Any],
     mat: dict[str, Any],
@@ -803,19 +841,17 @@ def _apply_normal_and_occlusion(
             )
         ref = _make_tex_ref(occlusion, images, "linear", subject, manifest)
         if "factor" in occlusion and _is_number(occlusion["factor"]):
-            ref["strength"] = float(occlusion["factor"])
+            ref["strength"] = _clamp_unit(float(occlusion["factor"]), "occlusionTexture.strength", subject, manifest)
         mat["occlusionTexture"] = ref
     elif occlusion is not None and _is_number(occlusion) and abs(float(occlusion) - 1.0) > _EPS:
         _manifest_entry(manifest, "dropped", subject, "scalar occlusion unsupported without occlusionTexture")
 
 
-def _apply_draw_core(  # noqa: PLR0913
+def _apply_alpha_draw(
     draw: Mapping[str, Any],
     gltf_pbr: Mapping[str, Any],
     mat: dict[str, Any],
     subject: str,
-    *,
-    for_vrm: bool,
     manifest: list[dict[str, Any]],
 ) -> None:
     mode = draw.get("alpha_mode")
@@ -828,11 +864,28 @@ def _apply_draw_core(  # noqa: PLR0913
             raise ValueError(message)
         mat["alphaMode"] = _ALPHA_MODE_GLTF[mode]
     cutoff = draw.get("alpha_cutoff", gltf_pbr.get("alpha_cutoff") if mode == "mask" else None)
-    if cutoff is not None:
-        if mat.get("alphaMode") == "MASK":
-            mat["alphaCutoff"] = float(cutoff)
-        elif "alpha_cutoff" in draw:
-            _manifest_entry(manifest, "dropped", subject, "draw.alpha_cutoff ignored unless draw.alpha_mode is 'mask'")
+    if cutoff is None:
+        return
+    if mat.get("alphaMode") == "MASK":
+        val_c = float(cutoff)
+        if val_c < 0.0:
+            _manifest_entry(manifest, "converted", subject, f"alphaCutoff {val_c} clamped to >= 0.0 -> 0.0")
+            val_c = 0.0
+        mat["alphaCutoff"] = val_c
+    elif "alpha_cutoff" in draw:
+        _manifest_entry(manifest, "dropped", subject, "draw.alpha_cutoff ignored unless draw.alpha_mode is 'mask'")
+
+
+def _apply_draw_core(  # noqa: PLR0913
+    draw: Mapping[str, Any],
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    subject: str,
+    *,
+    for_vrm: bool,
+    manifest: list[dict[str, Any]],
+) -> None:
+    _apply_alpha_draw(draw, gltf_pbr, mat, subject, manifest)
     if "double_sided" in draw:
         mat["doubleSided"] = bool(draw["double_sided"])
     unsupported = _VRM_UNSUPPORTED_DRAW if for_vrm else _GLTF_UNSUPPORTED_DRAW
@@ -872,9 +925,9 @@ def _translate_pbr_material(
         if alpha_binding is not None and _is_number(alpha_binding.get("factor"))
         else (1.0 if alpha_binding is not None else float(alpha))
     )
-    pbr["baseColorFactor"] = [*base_rgb, alpha_val]
+    pbr["baseColorFactor"] = _clamp_unit_vec([*base_rgb, alpha_val], "baseColorFactor", subject, manifest)
     if alpha_binding is not None:
-        pbr["baseColorTexture"] = _pack_base_with_alpha(mat_name, base_rgb, base_binding, alpha_binding, images)
+        pbr["baseColorTexture"] = _pack_base_with_alpha(mat_name, base_binding, alpha_binding, images)
     elif base_binding is not None:
         pbr["baseColorTexture"] = _make_tex_ref(base_binding, images, "srgb", subject, manifest)
 
@@ -882,16 +935,18 @@ def _translate_pbr_material(
     metal = gltf_pbr.get("metallic")
     rough_binding = rough if isinstance(rough, Mapping) and "image" in rough else None
     metal_binding = metal if isinstance(metal, Mapping) and "image" in metal else None
-    pbr["roughnessFactor"] = (
+    raw_rough = (
         float(rough_binding.get("factor", 1.0))
         if rough_binding is not None
         else (1.0 if rough is None else float(rough))
     )
-    pbr["metallicFactor"] = (
+    raw_metal = (
         float(metal_binding.get("factor", 1.0))
         if metal_binding is not None
         else (0.0 if metal is None else float(metal))
     )
+    pbr["roughnessFactor"] = _clamp_unit(raw_rough, "roughnessFactor", subject, manifest)
+    pbr["metallicFactor"] = _clamp_unit(raw_metal, "metallicFactor", subject, manifest)
     mr_tex = _pack_metallic_roughness(mat_name, rough_binding, metal_binding, images, manifest)
     if mr_tex is not None:
         pbr["metallicRoughnessTexture"] = mr_tex
@@ -1072,9 +1127,9 @@ def _map_mtoon_shading_shift(
             ref["scale"] = float(val["scale"])
         mtoon["shadingShiftTexture"] = ref
         if "factor" in val and _is_number(val["factor"]):
-            mtoon["shadingShiftFactor"] = float(val["factor"])
+            mtoon["shadingShiftFactor"] = float(mtoon.get("shadingShiftFactor", 0.0)) + float(val["factor"])
     else:
-        mtoon["shadingShiftFactor"] = float(val)
+        mtoon["shadingShiftFactor"] = float(mtoon.get("shadingShiftFactor", 0.0)) + float(val)
 
 
 def _apply_mtoon_ramp(
@@ -1167,14 +1222,13 @@ def export_glb(
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to standard metallic-roughness GLB bytes and a unified loss report."""
     manifest: list[dict[str, Any]] = []
-    defaults: list[str] = []
     skeleton = _extract_skeleton(values)
     collected = _collect_parts(values, skeleton, manifest)
     resolved_mapping = _remap_mapping(
-        _resolve_optional_data(values, "mapping", mapping, defaults),
+        _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
     )
-    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, defaults)
+    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
     images = _ImageRegistry(values, manifest)
     materials, _ = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=False)
     data, native_manifest = native.export_glb(
@@ -1186,7 +1240,7 @@ def export_glb(
         drivers=resolved_drivers,
     )
     manifest.extend(native_manifest)
-    return data, _build_report(manifest, collected.skipped, defaults)
+    return data, _build_report(manifest, collected.skipped)
 
 
 def export_vrm(
@@ -1199,14 +1253,13 @@ def export_vrm(
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a unified report."""
     manifest: list[dict[str, Any]] = []
-    defaults: list[str] = []
     skeleton = _extract_skeleton(values)
     collected = _collect_parts(values, skeleton, manifest)
     resolved_mapping = _remap_mapping(
-        _resolve_optional_data(values, "mapping", mapping, defaults),
+        _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
     )
-    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, defaults)
+    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
     images = _ImageRegistry(values, manifest)
     materials, mtoons = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=True)
     data, native_manifest = native.export_vrm(
@@ -1221,7 +1274,7 @@ def export_vrm(
         profile=profile,
     )
     manifest.extend(native_manifest)
-    return data, _build_report(manifest, collected.skipped, defaults)
+    return data, _build_report(manifest, collected.skipped)
 
 
 def _select_material_slots(values: Mapping[str, Value]) -> tuple[list[str], list[str]]:

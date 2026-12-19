@@ -46,7 +46,12 @@ fn extract_images(images: &Bound<'_, PyDict>) -> PyResult<RawImages> {
     let mut out = BTreeMap::new();
     for (key, value) in images.iter() {
         let name: String = key.extract()?;
-        let contiguous = numpy.call_method1("ascontiguousarray", (value, "uint8"))?;
+        let given = numpy.call_method1("asarray", (value,))?;
+        let dtype: String = given.getattr("dtype")?.str()?.extract()?;
+        if dtype != "uint8" {
+            return Err(input(format!("images[{name:?}] must have dtype uint8; got {dtype}")));
+        }
+        let contiguous = numpy.call_method1("ascontiguousarray", (given,))?;
         let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
         let shape = typed.shape();
         let [height, width, 4] = *shape else {
