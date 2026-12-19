@@ -16,7 +16,7 @@ type Rows = Column<[f32; 3]>;
 
 // Rotate authored directions by the change of the local area normal. Keep
 // separate indices separate, including split normals on a hard edge.
-fn transport(
+pub(super) fn transport(
     faces: &[[u32; 3]],
     before: &[[f32; 3]],
     after: &[[f32; 3]],
