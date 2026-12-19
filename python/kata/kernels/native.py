@@ -433,6 +433,17 @@ def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dic
     return stencil, report
 
 
+def curve_bind_refine(
+    cage: Mesh, curve: Mapping[str, Any], spec: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    return _kata.kernel_curve_bind_refine(cage, curve, spec)
+
+
+def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_curve_bind_fit(_part(cage), spec)
+    return _mesh(part), report
+
+
 curve_fit = _kata.kernel_curve_fit
 curve_sample = _kata.kernel_curve_sample
 surface_basis = _kata.kernel_surface_basis
@@ -480,6 +491,67 @@ record_active = _kata.kernel_record_active
 record_began = _kata.kernel_record_began
 record_ended = _kata.kernel_record_ended
 record_note = _kata.kernel_record_note
+
+
+def surface_panels(
+    spec: Mapping[str, Any],
+    *,
+    body: Mesh | None = None,
+    names: Sequence[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, layout = _kata.kernel_surface_panels(spec, None if body is None else _part(body), names)
+    return _mesh(part), layout
+
+
+def surface_offset(cage: Mesh, distance_m: float, *, scale: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_offset(_part(cage), distance_m, scale)
+    return _mesh(part), report
+
+
+def surface_shell(
+    cage: Mesh,
+    thickness_m: float,
+    *,
+    scale: str | None = None,
+    rim: Sequence[Sequence[int]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_shell(_part(cage), thickness_m, scale, rim)
+    return _mesh(part), report
+
+
+def surface_clearance(
+    mesh: Mesh,
+    surface: Mesh,
+    wanted: Sequence[float],
+    *,
+    region: str | None = None,
+    mask: Sequence[bool] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_clearance(_part(mesh), _part(surface), wanted, region, mask)
+    return _mesh(part), report
+
+
+def surface_settle(
+    mesh: Mesh,
+    rest: Mesh,
+    solve: Mapping[str, Any],
+    colliders: Mapping[str, Mesh],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_settle(
+        _part(mesh), _part(rest), solve, {name: _part(col) for name, col in colliders.items()}
+    )
+    return _mesh(part), report
+
+
+def surface_contact_review(
+    mesh: Mesh,
+    rest: Mesh,
+    contacts: Sequence[Mapping[str, Any]],
+    colliders: Mapping[str, Mesh],
+) -> dict[str, Any]:
+    return _kata.kernel_surface_contact_review(
+        _part(mesh), _part(rest), contacts, {name: _part(col) for name, col in colliders.items()}
+    )
 
 
 def _panels(part: Any) -> dict[str, Any]:

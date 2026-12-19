@@ -1,6 +1,30 @@
-use super::{from_python, input, to_python};
-use kata_lib::topology::cage::Cage;
+use super::{Geometry, Part, from_python, input, to_python};
+use kata_lib::{
+    subd::{
+        self,
+        curve::Curve,
+        guide::{Guide, Plane},
+    },
+    topology::cage::{
+        Cage,
+        guide::{self, CurveBindSpec},
+    },
+};
 use pyo3::prelude::*;
+use serde::Deserialize;
+use serde_json::json;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CurveBindFitSpec {
+    curve: Curve,
+    chain: Vec<(u64, f64)>,
+    #[serde(default)]
+    pins: Vec<(u64, [f32; 3])>,
+    plane: Option<Plane>,
+    level: u32,
+    tolerance_m: Option<f64>,
+}
 
 #[pyfunction]
 pub(super) fn kernel_cage_topology<'py>(cage: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -22,4 +46,51 @@ pub(super) fn kernel_topology_edit<'py>(
         .edit(name, &from_python(params, "params")?)
         .map_err(input)?;
     to_python(cage.py(), &result)
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_bind_refine<'py>(
+    cage: &Bound<'py, PyAny>,
+    curve: &Bound<'py, PyAny>,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Option<Bound<'py, PyAny>>, Bound<'py, PyAny>)> {
+    let py = cage.py();
+    let cage: Cage = from_python(cage, "cage")?;
+    let curve: Curve = from_python(curve, "curve")?;
+    curve.path().map_err(input)?;
+    let mut spec: CurveBindSpec = from_python(spec, "spec")?;
+    spec.closed = curve.closed;
+    let (stencil, refined) = guide::refine(&cage, &spec).map_err(input)?;
+    Ok((
+        stencil.as_ref().map(|s| to_python(py, s)).transpose()?,
+        to_python(py, &refined)?,
+    ))
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_bind_fit<'py>(
+    py: Python<'py>,
+    geometry: Geometry,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: CurveBindFitSpec = from_python(spec, "spec")?;
+    let tolerance_m = spec.tolerance_m.unwrap_or_else(|| subd::Settings::default().feature_m);
+    if !tolerance_m.is_finite() || tolerance_m <= 0. {
+        return Err(input("tolerance_m must be positive"));
+    }
+    let guide = Guide {
+        curve: &spec.curve,
+        chain: spec.chain,
+        pins: spec.pins.into_iter().collect(),
+        plane: spec.plane.as_ref(),
+        level: spec.level,
+        tolerance_m,
+    };
+    let mut mesh = geometry.0;
+    let fit = guide.fit(&mut mesh).map_err(input)?;
+    let constraints = guide.check(&mesh).map_err(input)?;
+    Ok((
+        Part(mesh),
+        to_python(py, &json!({"fit": fit, "constraints": constraints}))?,
+    ))
 }

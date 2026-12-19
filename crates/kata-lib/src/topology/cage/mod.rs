@@ -4,6 +4,7 @@
     clippy::many_single_char_names
 )]
 mod bridge;
+pub mod guide;
 mod inspect;
 mod plan;
 mod rotate;
