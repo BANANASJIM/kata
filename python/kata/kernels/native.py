@@ -379,6 +379,37 @@ def layer_transfer(
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
 
 
+def pose_skin(mesh: Mesh, matrices: ArrayLike, morphs: Mapping[str, float], *, bake: bool) -> dict[str, Any]:
+    return _mesh(_kata.kernel_pose_skin(_part(mesh), matrices, dict(morphs), bake))
+
+
+def closest_points(mesh: Mesh, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]:
+    return _kata.kernel_closest_points(_part(mesh), points, faces)
+
+
+def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]:
+    return _kata.kernel_transfer_weights(_part(mesh), points, faces, limit)
+
+
+def skin_compress(mesh: Mesh, limit: int) -> dict[str, Any]:
+    return _kata.kernel_skin_compress(_part(mesh), limit)
+
+
+def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_skin_fit(_part(mesh), frames, settings)
+    return _mesh(part), report
+
+
+def skin_correctives(
+    mesh: Mesh, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+) -> NDArray[np.float32]:
+    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask)
+
+
+def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]:
+    return _kata.kernel_skin_report(_part(mesh), positions, reference, faces)
+
+
 def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
     return _mesh(part), report
