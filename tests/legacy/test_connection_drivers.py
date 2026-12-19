@@ -72,16 +72,7 @@ def test_a_surface_attachment_is_listed_as_recorded_and_not_warned() -> None:
     assert "warnings" not in found
 
 
-def test_every_joint_pose_and_rigid_attachment_is_listed() -> None:
-    joints = {"hinge": {"pivot": [0, 0, 0]}}
-    first = kata.joint_pose(assembly(), joints, {"hinge": {"move": [0, 0.01, 0]}}, objects={"hinge": ["end"]}).value
-    second = kata.joint_pose(
-        first, {"h2": {"pivot": [0, 0, 0]}}, {"h2": {"move": [0, 0.01, 0]}}, objects={"h2": ["tip"]}
-    ).value
-    [end] = kata.connections(second, "end")["others"]
-    assert (end["system"], end["joint"], end["latest"]) == ("joint", "hinge", False)
-    [tip] = kata.connections(second, "tip")["others"]
-    assert (tip["joint"], tip["latest"]) == ("h2", True)
+def test_rigid_attachment_is_listed() -> None:
     rigid = assembly().with_relations({"rigid_attachments": [{"part": "end", "joint": "hinge", "tolerance": 0.001}]})
     [row] = kata.connections(rigid, "end")["others"]
     assert (row["system"], row["joint"]) == ("rigid", "hinge")

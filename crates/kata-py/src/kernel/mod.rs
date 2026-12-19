@@ -1,4 +1,5 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
+mod body;
 mod connect;
 mod deform;
 mod expression;
@@ -6,6 +7,7 @@ mod import;
 mod layer;
 mod mesh;
 mod render;
+mod rig;
 mod sculpt;
 mod topology;
 
@@ -93,21 +95,16 @@ fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyA
     owned(py, values.as_flattened(), &[values.len(), 3])
 }
 
-#[pyfunction]
-fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes: Parts) -> PyResult<Bound<'py, PyAny>> {
-    let settings: kata_anatomy::objects::Settings = from_python(settings, "settings")?;
-    let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
-    to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
+macro_rules! attach {
+    ($module:expr, $( $path:ident :: $name:ident ),+ $(,)?) => {{
+        $( $module.setattr(stringify!($name), wrap_pyfunction!($path::$name, $module)?)?; )+
+    }};
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
-    macro_rules! attach {
-        ($($group:ident::$name:ident),* $(,)?) => {
-            $(module.setattr(stringify!($name), wrap_pyfunction!($group::$name, module)?)?;)*
-        };
-    }
     attach!(
+        module,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
@@ -115,7 +112,11 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         expression::kernel_expression_bind,
         connect::kernel_connect_bind,
         connect::kernel_connect_follow,
-        self::kernel_soft_solve,
+        body::kernel_measure_rest,
+        body::kernel_structure_align,
+        body::kernel_body_proportion,
+        body::kernel_soft_material,
+        body::kernel_soft_solve,
         render::kernel_render,
         import::kernel_import,
         mesh::kernel_vertex_normals,
@@ -134,9 +135,17 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_displace,
         deform::kernel_deform_points,
         deform::kernel_deform_skeleton,
+        rig::kernel_world,
+        rig::kernel_frames,
+        rig::kernel_coupling,
+        rig::kernel_chains,
+        rig::kernel_prune,
+        rig::kernel_refit,
+        rig::kernel_retarget,
+        rig::kernel_pose,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
-        topology::kernel_validate_cage
+        topology::kernel_validate_cage,
     );
     Ok(())
 }

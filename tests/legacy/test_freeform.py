@@ -5,7 +5,7 @@ import pytest
 
 from kata import legacy as kata
 from tests.legacy.helpers import sheets_part
-from tests.legacy.synthetic import head_design
+from tests.legacy.synthetic import head_design, skeleton
 
 PATH = "accessory.head"
 DRIVER = "head.face"
@@ -51,8 +51,9 @@ def test_replay_after_reload_and_resampling(tmp_path: Path) -> None:
 
 @pytest.mark.gpu
 def test_arbitrary_topology_skin_and_expression_bindings(tmp_path: Path) -> None:
-    arm = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
-    assert arm.mapping["bones"]["head"] == "head"
+    arm = (
+        kata.Character().with_skeleton(skeleton({"head": (None, [0, 0, 0])})).with_mapping({"bones": {"head": "head"}})
+    )
     raw = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], point_ids=[10, 30, 50])
     first = kata.freeform(arm, DRIVER, raw, joint="head")
     made = kata.freeform(first, PATH, fold(3), joint="head")
@@ -110,7 +111,7 @@ def test_external_steps_replay_in_order_after_a_builtin() -> None:
 
 
 def test_explicit_skin_overrides_a_rigid_binding_and_reports_bad_samples() -> None:
-    rig = kata.append_chains(kata.Character(), None, [[("neck", [0, 0, 0]), ("head", [0, 1, 0])]])
+    rig = kata.Character().with_skeleton(skeleton({"neck": (None, [0, 0, 0]), "head": ("neck", [0, 1, 0])}))
     made = kata.freeform(rig, PATH, fold(1), joint="head")
     sample = fold(1).replace(joints=[[0, 1]] * 4, weights=[[0.25, 0.75]] * 4)
     mixed = kata.freeform(made, PATH, sample)

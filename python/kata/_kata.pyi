@@ -21,7 +21,6 @@ __all__ = [
     "address",
     "anatomy",
     "annotate",
-    "append_chains",
     "asset",
     "bake_rest_pose",
     "body_cover",
@@ -66,9 +65,6 @@ __all__ = [
     "hair_layout",
     "hair_review",
     "head_surface",
-    "joint_frames",
-    "joint_pose",
-    "joint_trace",
     "layer_bind",
     "load",
     "load_shading",
@@ -82,19 +78,14 @@ __all__ = [
     "pole_move",
     "pose",
     "preview",
-    "prune_joints",
     "recipe",
-    "rename_joints",
     "render",
     "reroute",
     "resample",
     "resources",
-    "retarget",
     "review",
     "review_frame",
     "revise",
-    "rig_pose",
-    "rig_refit",
     "ring_insert",
     "ring_remove",
     "ring_resample",
@@ -427,6 +418,30 @@ def kernel_connect_follow(
     driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any]
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
+def kernel_world(s: Skeleton | None) -> list[list[list[float]]]: ...
+def kernel_frames(
+    s: Skeleton | None, joints: Mapping[str, Any] | None, transforms: Mapping[str, Any], targets: Sequence[Any]
+) -> dict[str, Any]: ...
+def kernel_coupling(s: Skeleton | None, rules: Mapping[str, Any], controls: Mapping[str, Any]) -> dict[str, Any]: ...
+def kernel_chains(s: Skeleton | None, parent: int | None, chains: Sequence[Any]) -> Skeleton: ...
+def kernel_prune(s: Skeleton | None, keep: Sequence[str]) -> Skeleton: ...
+def kernel_refit(s: Skeleton | None, shifts: ArrayLike) -> Skeleton: ...
+def kernel_retarget(
+    source: Skeleton | None,
+    target: Skeleton | None,
+    names: Sequence[str],
+    joints: Mapping[str, str] | None,
+    indices: ArrayLike,
+    weights: ArrayLike,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
+def kernel_pose(
+    s: Skeleton | None,
+    turns: Mapping[str, Any],
+    transforms: Mapping[str, Any] | None,
+    targets: Sequence[Any] | None,
+    drivers: Mapping[str, Any],
+    bake: bool,
+) -> Skeleton: ...
 def kernel_position_remap(positions: ArrayLike) -> NDArray[np.uint32]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
@@ -506,6 +521,14 @@ def kernel_deform_skeleton(
     joints: Sequence[str] | None = None,
     tolerance: float = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]: ...
+def kernel_measure_rest(mesh: Part) -> dict[str, Any]: ...
+def kernel_structure_align(
+    skin: Part, layout: Mapping[str, Any], joints: Mapping[str, Any], meshes: Mapping[str, Part]
+) -> tuple[dict[str, Part], dict[str, Any]]: ...
+def kernel_body_proportion(
+    layout: Mapping[str, Any], controls: Mapping[str, Any], meshes: Mapping[str, Part], skeleton: Skeleton | None
+) -> tuple[dict[str, Part], Skeleton | None, dict[str, Any]]: ...
+def kernel_soft_material(material: Mapping[str, Any]) -> None: ...
 def kernel_expression_bind(
     geometry: Part, iterations: int, controls: Mapping[str, Any]
 ) -> tuple[dict[str, NDArray[np.float32]], dict[str, float]]: ...
@@ -716,32 +739,6 @@ def revise(
     dry_run: bool | str | Mapping[str, Any] = False,
 ) -> Edit: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
-def joint_frames(
-    character: Character,
-    joints: Mapping[str, Mapping[str, Any]] | None = None,
-    transforms: Mapping[str, Mapping[str, Any]] | None = None,
-    *,
-    targets: Sequence[Mapping[str, Any]] | None = None,
-) -> dict[str, Any]: ...
-def joint_pose(
-    character: Character,
-    joints: Mapping[str, Mapping[str, Any]] | None = None,
-    transforms: Mapping[str, Mapping[str, Any]] | None = None,
-    *,
-    targets: Sequence[Mapping[str, Any]] | None = None,
-    objects: Mapping[str, Sequence[str]] | None = None,
-    skin: Sequence[str] | None = None,
-    dry_run: bool | str = False,
-) -> Edit: ...
-def joint_trace(character: Character, path: str, point_ids: Sequence[int]) -> dict[str, Any]: ...
-def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
-def append_chains(
-    character: Character, parent: str | None, chains: Sequence[Sequence[tuple[str, ArrayLike]]]
-) -> Edit: ...
-def rig_refit(character: Character, anchors: Mapping[str, Mapping[str, Any]]) -> Edit: ...
-def prune_joints(character: Character, keep: Sequence[str]) -> Edit: ...
-def rename_joints(character: Character, names: Mapping[str, str]) -> Edit: ...
-def retarget(character: Character, skeleton: Skeleton, joints: Mapping[str, str] | None = None) -> Edit: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...

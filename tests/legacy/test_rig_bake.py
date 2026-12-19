@@ -6,12 +6,22 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata import packing, value
+from kata.algorithms.rig import rig_pose
 from tests.legacy.helpers import BONES, META, gltf_json, humanoid, validate
 
 pytestmark = pytest.mark.gpu
 
 PART = "head.face"
 AXES = [[0, 0, 1], [0, 1, 0], [1, 0, 0]]
+
+
+def sample_controls(c: kata.Character, controls: dict[str, Any]) -> dict[str, Any]:
+    s = c.skeleton
+    assert s is not None
+    rig = packing.to_skeleton({k: getattr(s, k) for k in ("names", *packing.JOINT_FIELDS.values())})
+    pose = rig_pose(rig, couplings=c.relations["couplings"], controls=controls)
+    return dict(value.pack(pose)[0]["value"])
 
 
 def coupled() -> kata.Character:
@@ -26,15 +36,12 @@ def coupled() -> kata.Character:
 @pytest.mark.external
 def test_absolute_chain_and_local_twist(tmp_path: Path) -> None:
     c = coupled()
-    p = kata.rig_pose(c, {"lift": (0.5, 0.5)})
+    p = sample_controls(c, {"lift": (0.5, 0.5)})
     assert p["joints"]["Head"]["degrees"] == pytest.approx(30)
     posed = kata.pose(c, p)
     assert posed.skeleton is not None
     assert posed.skeleton.rotations[2, 2] == pytest.approx(np.sin(np.radians(7.5)))
     assert kata.world_matrices(posed)[3, 0, 0] == pytest.approx(np.cos(np.radians(45)))
-    renamed = kata.rename_joints(c, {"Head": "skull"})
-    assert renamed.relations["drivers"]["UpperChest"]["source"] == "skull"
-    assert "skull" in kata.rig_pose(renamed, {"lift": (1, 0)})["joints"]
     data, receipt = kata.export(c, "vrm1", {"bones": BONES}, META)
     file = tmp_path / "driven.vrm"
     file.write_bytes(data)
@@ -49,7 +56,7 @@ def test_absolute_chain_and_local_twist(tmp_path: Path) -> None:
 def test_unsupported_controls() -> None:
     c = coupled()
     with pytest.raises(ValueError, match="increasing grid"):
-        kata.rig_pose(c, {"lift": (2, 0)})
+        sample_controls(c, {"lift": (2, 0)})
     with pytest.raises(ValueError, match="source of driven"):
         kata.pose(c, {"name": "test", "joints": {"UpperChest": {"axis": AXES[0], "degrees": 90}}})
     d = c.relations
@@ -60,7 +67,7 @@ def test_unsupported_controls() -> None:
 
 def test_fit_paint_correct_and_replay(tmp_path: Path) -> None:
     c = coupled()
-    p = kata.rig_pose(c, {"lift": (1, 0)})
+    p = sample_controls(c, {"lift": (1, 0)})
     rest = c.part(PART).positions
     driven = kata.evaluate(kata.pose(c, p))[PART]
     target = 0.75 * driven + 0.25 * rest
@@ -87,7 +94,7 @@ def test_fit_paint_correct_and_replay(tmp_path: Path) -> None:
     assert [s["op"] for s in steps[-3:]] == ["skin_fit@1", "skin_paint@1", "skin_correctives@1"]
     revised = kata.revise(again, PART, steps[-3]["step"], {"limit": 1}).value
     for rig in (again, revised):
-        posed = kata.pose(rig, kata.rig_pose(rig, {"lift": (1, 0)}))
+        posed = kata.pose(rig, sample_controls(rig, {"lift": (1, 0)}))
         np.testing.assert_allclose(kata.evaluate(posed)[PART], target, atol=1e-6)
         joints = rig.part(PART).joints
         assert joints is not None
@@ -146,7 +153,7 @@ def test_shoulder_rule_raises_the_socket_and_changes_plane() -> None:
     )
     c = kata.Character().with_skeleton(sk).with_relations({"couplings": spec})
     for plane in (0, 20, 40, 90):
-        p = kata.rig_pose(c, {"raise.L": (90, plane)})
+        p = sample_controls(c, {"raise.L": (90, plane)})
         x = kata.world_matrices(kata.pose(c, p))[:, :3, 3]
         assert x[2, 1] > rest[2, 1]
         np.testing.assert_allclose(
@@ -184,10 +191,10 @@ def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
     guided, _ = kata.load(file)
 
     def frames(rig: kata.Character) -> np.ndarray:
-        return kata.world_matrices(kata.pose(rig, kata.rig_pose(rig, control)))
+        return kata.world_matrices(kata.pose(rig, sample_controls(rig, control)))
 
     rest = kata.world_matrices(c)
-    bind = kata.pose(guided, kata.rig_pose(guided, {"lift": (0, 0)}))
+    bind = kata.pose(guided, sample_controls(guided, {"lift": (0, 0)}))
     np.testing.assert_allclose(kata.world_matrices(bind), rest, atol=1e-6)
     raw, fitted = frames(free), frames(guided)
     np.testing.assert_allclose(fitted[5, :3, :3], raw[5, :3, :3], atol=1e-6)
@@ -199,7 +206,7 @@ def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
     assert abs(fitted[4, 0] @ marker - 0.7) < abs(raw[4, 0] @ marker - 0.7) / 4
     rule["glide"]["prior_m"] = 0
     with pytest.raises(ValueError, match="prior_m"):
-        kata.rig_pose(c.with_relations(relations), control)
+        sample_controls(c.with_relations(relations), control)
 
 
 def test_contact_projects_only_while_closing(tmp_path: Path) -> None:
@@ -213,29 +220,29 @@ def test_contact_projects_only_while_closing(tmp_path: Path) -> None:
     free = c.relations
     del free["couplings"]["lift"]["glide"]
     raw = c.with_relations(free)
-    assert kata.rig_pose(far, control) == kata.rig_pose(raw, control)
-    before = kata.world_matrices(kata.pose(raw, kata.rig_pose(raw, control)))
+    assert sample_controls(far, control) == sample_controls(raw, control)
+    before = kata.world_matrices(kata.pose(raw, sample_controls(raw, control)))
 
     for point in guide["positions"]:
         point[0] = 0.5
     file = tmp_path / "contact.glb"
     c.with_relations(relations).save(file)
     guided, _ = kata.load(file)
-    after = kata.world_matrices(kata.pose(guided, kata.rig_pose(guided, control)))
+    after = kata.world_matrices(kata.pose(guided, sample_controls(guided, control)))
     marker = [0.5, 0, 0, 1]
     assert before[4, 0] @ marker < 0.5
     assert 0.55 - 1e-6 <= after[4, 0] @ marker < 0.7
     assert after[4, 1] @ marker > 1.6
     np.testing.assert_allclose(after[5, :3, :3], before[5, :3, :3], atol=1e-6)
-    bind = kata.pose(guided, kata.rig_pose(guided, {"lift": (0, 0)}))
+    bind = kata.pose(guided, sample_controls(guided, {"lift": (0, 0)}))
     np.testing.assert_allclose(kata.world_matrices(bind), kata.world_matrices(c), atol=1e-6)
 
     guide["indices"] = [[0, 2, 1]]
     with pytest.raises(ValueError, match="outward winding"):
-        kata.rig_pose(c.with_relations(relations), control)
+        sample_controls(c.with_relations(relations), control)
     guide["minimum_gap_m"] = -1
     with pytest.raises(ValueError, match="minimum_gap_m"):
-        kata.rig_pose(c.with_relations(relations), control)
+        sample_controls(c.with_relations(relations), control)
 
 
 def test_contact_patch_does_not_twist_on_tied_markers() -> None:
@@ -248,7 +255,7 @@ def test_contact_patch_does_not_twist_on_tied_markers() -> None:
         point[0] = 0.5
     for _ in range(2):
         rig = c.with_relations(relations)
-        frame = kata.world_matrices(kata.pose(rig, kata.rig_pose(rig, {"lift": (1, 0)})))[4]
+        frame = kata.world_matrices(kata.pose(rig, sample_controls(rig, {"lift": (1, 0)})))[4]
         assert frame[0] @ [0.5, 0, 0, 1] >= 0.55 - 1e-6
         np.testing.assert_allclose(frame[:3, 2], [0, 0, 1], atol=1e-6)
         guide["markers"].reverse()
@@ -256,7 +263,7 @@ def test_contact_patch_does_not_twist_on_tied_markers() -> None:
 
 def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
     c = coupled()
-    motion = kata.rig_pose(c, {"lift": (1, 0)})
+    motion = sample_controls(c, {"lift": (1, 0)})
     part = c.part(PART)
     moved = kata.evaluate(kata.pose(c, motion))[PART]
     target = (moved + part.positions) / 2

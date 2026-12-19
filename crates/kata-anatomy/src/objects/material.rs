@@ -60,7 +60,7 @@ impl Material {
         }
     }
 
-    fn check(self) -> Result<Self, String> {
+    pub fn check(self) -> Result<Self, String> {
         let moduli = match self {
             Self::Solid { mu_pa, kappa_pa } => [("mu_pa", mu_pa), ("kappa_pa", kappa_pa)],
             Self::Membrane { tension_n_m, area_n_m } => [("tension_n_m", tension_n_m), ("area_n_m", area_n_m)],
