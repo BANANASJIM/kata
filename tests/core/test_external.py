@@ -57,6 +57,7 @@ def _skinned_gltf(
     morph_pos = np.array([[0, 0.1, 0], [0, 0.2, 0], [0, 0, 0]], dtype="<f4")
     morph_nrm = np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype="<f4")
     ibms = np.stack([np.eye(4, dtype="<f4"), np.eye(4, dtype="<f4")])
+    part_attr = np.array([2.0, 5.0], dtype="<f4")
     uri, views = _gltf_buffer(
         [
             positions.tobytes(),
@@ -68,6 +69,7 @@ def _skinned_gltf(
             morph_pos.tobytes(),
             morph_nrm.tobytes(),
             ibms.tobytes(),
+            part_attr.tobytes(),
         ]
     )
     albedo = _png_rgba(200, 120, 80, 255)
@@ -106,6 +108,13 @@ def _skinned_gltf(
                 "smooth_grazing": True,
                 "regions": {"front": [0]},
                 "landmarks": {"tip": {"face": 0, "barycentric": [1.0, 0.0, 0.0]}},
+                "attributes": {
+                    "soft_moduli": {
+                        "level": "part",
+                        "carry": "linear",
+                        "stored": {"type": "f32", "width": 2, "values": 9},
+                    }
+                },
                 "recipe": [{"op": "freeform", "params": {"name": "hand"}}],
             }
         }
@@ -178,10 +187,12 @@ def _skinned_gltf(
             }
         }
     if legacy_extras:
+        eye4 = np.eye(4).tolist()
         doc["extras"] = {
             "kata": {
                 "schema": 2,
                 "standard": 1,
+                "bind_reference": [eye4, eye4],
                 "relations": {"attachments": [{"part": "body", "surface": "body"}]},
             }
         }
@@ -349,6 +360,8 @@ def test_read_legacy_kata_glb_reports_dropped_extras(tmp_path: Path) -> None:
         "legacy landmarks",
         "legacy layer",
         "legacy smooth_grazing",
+        "legacy part-level attributes (soft_moduli)",
+        "legacy bind_reference",
         "legacy attachments",
         "legacy standard",
     ):
@@ -393,3 +406,82 @@ def test_read_errors_on_missing_or_unrecognized_file(tmp_path: Path) -> None:
     bad.write_bytes(b"not a 3d file")
     with pytest.raises(ValueError, match="unrecognized file"):
         kata.io.external.read(bad)
+
+
+def test_read_corrupt_image_names_the_image(tmp_path: Path) -> None:
+    corrupt_png = b"\x89PNG\r\n\x1a\ncorrupt"
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "broken", "uri": f"data:image/png;base64,{b64encode(corrupt_png).decode()}"}],
+    }
+    file = tmp_path / "broken.gltf"
+    file.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match='image "broken"'):
+        kata.io.external.read(file)
+
+
+def test_read_dual_colorspace_image_warns_and_defaults_to_srgb(tmp_path: Path) -> None:
+    png = _png_rgba(128, 128, 255, 255)
+    doc = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "shared", "uri": f"data:image/png;base64,{b64encode(png).decode()}"}],
+        "textures": [{"source": 0}],
+        "materials": [
+            {
+                "name": "m",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                "normalTexture": {"index": 0},
+            }
+        ],
+    }
+    file = tmp_path / "dual.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+    shared = values["image/shared"]
+    assert isinstance(shared, Image)
+    assert shared.colorspace == "srgb"
+    assert any("both sRGB and linear" in note for note in report["warnings"])
+
+
+def test_read_polygon_and_empty_face_meshes(tmp_path: Path) -> None:
+    positions = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype="<f4")
+    quad_indices = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
+    short_indices = np.array([0, 1], dtype="<u4")
+    uri, views = _gltf_buffer([positions.tobytes(), quad_indices.tobytes(), short_indices.tobytes()])
+    doc = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5125, "count": 6, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5125, "count": 2, "type": "SCALAR"},
+        ],
+        "materials": [{"name": "mat"}],
+        "meshes": [
+            {"name": "quad", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]},
+            {"name": "empty", "primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
+        ],
+        "nodes": [
+            {"name": "quad", "mesh": 0, "extras": {"kata": {"schema": 2, "path": "quad", "polygon_sizes": [4]}}},
+            {"name": "empty", "mesh": 1},
+        ],
+        "scenes": [{"nodes": [0, 1]}],
+        "scene": 0,
+    }
+    file = tmp_path / "poly.gltf"
+    file.write_text(json.dumps(doc))
+    values, _ = kata.io.external.read(file)
+
+    quad = values["part/quad"]
+    assert isinstance(quad, Geometry)
+    assert quad.face["size"].tolist() == [4]
+    assert quad.corner["point"].tolist() == [0, 1, 2, 3]
+    assert quad.face["material"].tolist() == [0]
+
+    empty = values["part/empty"]
+    assert isinstance(empty, Geometry)
+    assert empty.point["position"].shape == (4, 3)
+    assert len(empty.face["size"]) == 0
+    assert len(empty.corner["point"]) == 0
+    assert len(empty.face["material"]) == 0

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kata_lib::import::{DecodedImage, Options, decode_rgba, image_colorspaces};
-use kata_model::{PartTree, Report};
+use kata_model::{Level, PartTree, Report};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -29,14 +29,13 @@ struct Loaded {
     report: Report,
 }
 
-fn record_dropped(tree: &mut PartTree, report: &mut Report) {
-    for (path, mesh) in &mut tree.parts {
+fn record_dropped(tree: &PartTree, report: &mut Report) {
+    for (path, mesh) in &tree.parts {
         if !mesh.recipe.is_empty() {
             report.losses.push(format!(
                 "part {path}: dropped legacy recipe ({} steps)",
                 mesh.recipe.len()
             ));
-            mesh.recipe.clear();
         }
         if !mesh.regions.is_empty() {
             let names: Vec<&str> = mesh.regions.keys().map(String::as_str).collect();
@@ -58,12 +57,31 @@ fn record_dropped(tree: &mut PartTree, report: &mut Report) {
                 .losses
                 .push(format!("part {path}: dropped legacy smooth_grazing"));
         }
+        let part_attrs: Vec<&str> = mesh
+            .attributes
+            .iter()
+            .filter(|(_, attr)| attr.level == Level::Part)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !part_attrs.is_empty() {
+            report.losses.push(format!(
+                "part {path}: dropped legacy part-level attributes ({})",
+                part_attrs.join(", ")
+            ));
+        }
         let morph_normals = mesh.morphs.iter().filter(|(_, morph)| morph.normals.is_some()).count();
         if morph_normals > 0 {
             report.losses.push(format!(
                 "part {path}: dropped morph normal deltas on {morph_normals} morphs"
             ));
         }
+    }
+    if tree
+        .skeleton
+        .as_ref()
+        .is_some_and(|skeleton| skeleton.bind_reference.is_some())
+    {
+        report.losses.push("skeleton: dropped legacy bind_reference".into());
     }
     for (count, what) in [
         (tree.relations.couplings.len(), "legacy couplings"),
@@ -86,7 +104,7 @@ fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadEr
         source,
     })?;
     let options = mmd_unit_meters.map_or_else(Options::default, |mmd_unit_meters| Options { mmd_unit_meters });
-    let (mut tree, mut report) =
+    let (tree, mut report) =
         kata_lib::import::read(&bytes, file.parent(), options).map_err(|err| ReadError::Import(err.to_string()))?;
     if let Some(skeleton) = &tree.skeleton {
         skeleton.validate().map_err(ReadError::Import)?;
@@ -94,10 +112,10 @@ fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadEr
     let colorspaces = image_colorspaces(&tree, &mut report);
     let mut images = BTreeMap::new();
     for (name, image) in &tree.images {
-        let decoded = decode_rgba(&image.data).map_err(|err| ReadError::Import(err.to_string()))?;
+        let decoded = decode_rgba(&image.data).map_err(|err| ReadError::Import(format!("image {name:?}: {err}")))?;
         images.insert(name.clone(), (decoded, colorspaces[name]));
     }
-    record_dropped(&mut tree, &mut report);
+    record_dropped(&tree, &mut report);
     Ok(Loaded { tree, images, report })
 }
 

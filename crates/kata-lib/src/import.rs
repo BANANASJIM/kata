@@ -372,8 +372,8 @@ pub struct DecodedImage {
 
 pub fn decode_rgba(data: &[u8]) -> Result<DecodedImage, Error> {
     let decoded = image::load_from_memory(data)
-        .map_err(|error| input("image", error))?
-        .to_rgba8();
+        .map_err(|error| Error::Input(error.to_string()))?
+        .into_rgba8();
     let (width, height) = decoded.dimensions();
     Ok(DecodedImage {
         width,

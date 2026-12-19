@@ -28,7 +28,7 @@ def _geometry(mesh: Mapping[str, Any], material: str | None, joints: list[str] |
     if material is not None:
         whole["materials"] = [material]
     geometry = packing.to_geometry(mesh, whole)
-    if material is not None and "material" not in geometry.face:
+    if material is not None:
         geometry = geometry.replace(face={"material": np.zeros(len(geometry.face["size"]), dtype=np.uint16)})
     return geometry
 
@@ -41,10 +41,11 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """
     raw = native.import_file(file, mmd_unit_meters=mmd_unit_meters)
     values: dict[str, Value] = {}
-    skeleton = None if raw["skeleton"] is None else packing.to_skeleton(raw["skeleton"])
-    joints = None if skeleton is None else list(skeleton.names)
-    if skeleton is not None:
+    joints: list[str] | None = None
+    if raw["skeleton"] is not None:
+        skeleton = packing.to_skeleton(raw["skeleton"])
         values["skeleton"] = skeleton
+        joints = list(skeleton.names)
     values |= {f"part/{name}": _geometry(mesh, mat, joints) for name, (mesh, mat) in raw["parts"].items()}
     values |= {f"material/{name}": Data(material) for name, material in raw["materials"].items()}
     values |= {f"image/{name}": Image(pixels, space) for name, (pixels, space) in raw["images"].items()}
