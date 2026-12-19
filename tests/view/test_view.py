@@ -614,3 +614,21 @@ def test_edge_only_geometry_does_not_affect_framing() -> None:
     picture = kata.render({"panel": _quad(), "line": line}, size=(32, 32))
     assert set(picture.shown) == {"panel"}
     assert picture.pick(16, 16) is not None
+
+
+def test_render_accepts_character_directly(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    panel = lib.add("panel", _quad(material="material/m"), kind="geometry", **toy.ABOUT)
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "panel", id="load", value=panel)
+        .apply(shading.material_set, "material/m", id="paint", open_pbr={"base_color": [0.2, 0.8, 0.3]})
+    )
+    from_char = kata.render(c, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    from_values = kata.render(c.values, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    assert list(from_char.shown) == ["panel"]
+    np.testing.assert_array_equal(from_char.images["color"].pixels, from_values.images["color"].pixels)
+    np.testing.assert_array_equal(from_char.images["id"].pixels, from_values.images["id"].pixels)
+
+    with pytest.raises(TypeError, match="value mapping or Character"):
+        kata.render("not-a-character", size=(16, 16))  # type: ignore[arg-type]

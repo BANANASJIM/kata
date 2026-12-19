@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -12,8 +13,13 @@ from kata.core.value import Data, Geometry, Image
 from kata.kernels import native
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
+    from typing import Protocol
+
+    class _HasValues(Protocol):
+        @property
+        def values(self) -> Mapping[str, Any]: ...
+
 
 _MESH_FIELDS = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs")
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
@@ -85,8 +91,18 @@ def _image_entry(image: Any) -> tuple[Any, str]:
     return (pixels, "linear" if pixels.dtype.kind == "f" else "srgb")
 
 
+def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
+    if isinstance(values, Mapping):
+        return values
+    resolved = getattr(values, "values", None)
+    if isinstance(resolved, Mapping):
+        return resolved
+    message = f"render expects a value mapping or Character, got {type(values).__name__}"
+    raise TypeError(message)
+
+
 def render(
-    values: Mapping[str, Any],
+    values: Mapping[str, Any] | _HasValues,
     camera: Any = None,
     *,
     look: Data | Mapping[str, Any] | None = None,
@@ -94,12 +110,14 @@ def render(
 ) -> Picture:
     """Draw the Geometry values from `camera` with `look`.
 
-    `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a direction vector, or
-    camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding any of `only`, `hide`,
-    `shader`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`,
-    `materials`, `images` and `assign`. Materials under `material/<name>` (`Data`) and textures under
-    `image/<name>` (`Image`) in `values` are collected automatically and can be overridden in `look`.
+    `values` may be a mapping of slot paths to values or a `Character`. `camera` is None (front view framing
+    everything drawn), `[yaw, pitch]` in degrees, a direction vector, or camera fields (such as an earlier
+    `picture.camera`). `look` is a `Data` or dict holding any of `only`, `hide`, `shader`, `lighting`, `outline`,
+    `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
+    collected automatically and can be overridden in `look`.
     """
+    values = _resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera
     if look is None:
         look_dict: dict[str, Any] = {}
