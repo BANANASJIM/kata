@@ -1,0 +1,118 @@
+"""Pure-array geometric frames and polygon anchor lookups, independent of Kata types."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike, NDArray
+
+TRIANGLE = 3
+
+
+def _normalize_or(vectors: NDArray[np.float64], fallback: NDArray[np.float64]) -> NDArray[np.float64]:
+    lengths = np.linalg.norm(vectors, axis=-1, keepdims=True)
+    ok = lengths > 0.0
+    unit = np.divide(vectors, lengths, out=np.zeros_like(vectors), where=ok)
+    return np.where(ok, unit, fallback)
+
+
+def _any_orthonormal(normals: NDArray[np.float64]) -> NDArray[np.float64]:
+    axis = np.eye(3, dtype=np.float64)[np.abs(normals).argmin(axis=-1)]
+    tangent = np.cross(axis, normals)
+    return _normalize_or(tangent, np.broadcast_to([1.0, 0.0, 0.0], normals.shape))
+
+
+def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLike) -> NDArray[np.float64]:
+    """Per-point orthonormal `[tangent, bitangent, normal]` frames oriented by area normal and lowest-ID neighbor."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tri = np.asarray(triangles, dtype=np.int64).reshape(-1, TRIANGLE)
+    ids = np.asarray(point_ids, dtype=np.uint64).reshape(-1)
+    if len(pos) == 0:
+        return np.empty((0, 3, 3), dtype=np.float64)
+    if len(tri) == 0:
+        return np.broadcast_to(np.eye(3, dtype=np.float64), (len(pos), 3, 3)).copy()
+    unique_ids, inv = np.unique(ids, return_inverse=True)
+    count = len(unique_ids)
+
+    normals = np.zeros((count, 3), dtype=np.float64)
+    p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
+    area = np.cross(p1 - p0, p2 - p0)
+    for k in range(TRIANGLE):
+        np.add.at(normals, inv[tri[:, k]], area)
+
+    u = inv[tri]
+    a_list = [u[:, 0], u[:, 1], u[:, 1], u[:, 2], u[:, 2], u[:, 0]]
+    b_list = [u[:, 1], u[:, 0], u[:, 2], u[:, 1], u[:, 0], u[:, 2]]
+    e01, e12, e20 = p1 - p0, p2 - p1, p0 - p2
+    edges = np.concatenate([e01, -e01, e12, -e12, e20, -e20], axis=0)
+    src = np.concatenate(a_list)
+    dst = np.concatenate(b_list)
+    valid = (src != dst) & (np.einsum("ij,ij->i", edges, edges) > 0.0)
+    toward = np.zeros((count, 3), dtype=np.float64)
+    if valid.any():
+        src_v, dst_v, edges_v = src[valid], dst[valid], edges[valid]
+        order = np.lexsort((dst_v, src_v))
+        src_s = src_v[order]
+        first = np.empty(len(src_s), dtype=bool)
+        first[0] = True
+        first[1:] = src_s[1:] != src_s[:-1]
+        chosen = order[first]
+        toward[src_v[chosen]] = edges_v[chosen]
+
+    n = _normalize_or(normals, np.broadcast_to([0.0, 0.0, 1.0], normals.shape))
+    projected = toward - n * np.einsum("ij,ij->i", toward, n)[:, None]
+    t = _normalize_or(projected, _any_orthonormal(n))
+    b = np.cross(n, t)
+    frames = np.stack([t, b, n], axis=1)
+    return frames[inv]
+
+
+def triangle_frame(corners: ArrayLike) -> NDArray[np.float64]:
+    """Orthonormal `[tangent, bitangent, normal]` frame of one triangle from its three corner positions."""
+    p = np.asarray(corners, dtype=np.float64).reshape(TRIANGLE, 3)
+    edge = p[1] - p[0]
+    normal = np.cross(edge, p[2] - p[0])
+    n = _normalize_or(normal[None, :], np.array([[0.0, 0.0, 1.0]]))[0]
+    projected = edge - n * float(np.dot(edge, n))
+    t = _normalize_or(projected[None, :], _any_orthonormal(n[None, :]))[0]
+    return np.stack([t, np.cross(n, t), n], axis=0)
+
+
+def point_anchors(
+    triangles: ArrayLike, polygon_sizes: ArrayLike, face_ids: ArrayLike, num_points: int
+) -> tuple[NDArray[np.uint64], NDArray[np.uint32], NDArray[np.float32]]:
+    """First `(face_id, triangle_in_polygon, barycentric)` anchor for each point row, lowest tuple first."""
+    tri = np.asarray(triangles, dtype=np.int64).reshape(-1, TRIANGLE)
+    sizes = np.asarray(polygon_sizes, dtype=np.int64).reshape(-1)
+    fids = np.asarray(face_ids, dtype=np.uint64).reshape(-1)
+    out_faces = np.zeros(num_points, dtype=np.uint64)
+    out_tris = np.zeros(num_points, dtype=np.uint32)
+    out_bary = np.zeros((num_points, 3), dtype=np.float32)
+    out_bary[:, 0] = 1.0
+    if len(tri) == 0 or num_points == 0:
+        return out_faces, out_tris, out_bary
+
+    counts = sizes - 2
+    tri_face = np.repeat(fids, counts)
+    tri_local = np.arange(len(tri), dtype=np.uint32) - np.repeat((np.cumsum(counts) - counts).astype(np.uint32), counts)
+    rows = tri.reshape(-1)
+    faces_rep = np.repeat(tri_face, TRIANGLE)
+    local_rep = np.repeat(tri_local, TRIANGLE)
+    corners = np.tile(np.arange(TRIANGLE, dtype=np.uint32), len(tri))
+
+    order = np.lexsort((corners, local_rep, faces_rep, rows))
+    rows_s = rows[order]
+    first = np.empty(len(rows_s), dtype=bool)
+    first[0] = True
+    first[1:] = rows_s[1:] != rows_s[:-1]
+    chosen = order[first]
+
+    found = rows[chosen]
+    out_faces[found] = faces_rep[chosen]
+    out_tris[found] = local_rep[chosen]
+    out_bary[found] = 0.0
+    out_bary[found, corners[chosen]] = 1.0
+    return out_faces, out_tris, out_bary

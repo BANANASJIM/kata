@@ -235,7 +235,7 @@ def test_the_head_moves_alone_and_keeps_its_smooth_grazing(tmp_path: Path) -> No
     for part in (head.part(FACE), skin):
         moved = kata.Character().with_skeleton(None, parts={"skull": part}).with_material("skin", {})
         moved = moved.with_part("skull", part.replace(material="skin"))
-        edited = kata.sculpt(moved, "skull", "lift", {"grab": [0, 0.001, 0]}, {})
+        edited = kata.deform(moved, displacements={"skull": [[0, 0.001, 0]] * len(part.positions)})
         edited.save(tmp_path / "moved.glb")
         assert kata.load(tmp_path / "moved.glb")[0].part("skull").smooth_grazing
     revised = kata.revise(head, FACE, "head_surface#0", {"design": {"controls": {"nose.tip": 1}}})

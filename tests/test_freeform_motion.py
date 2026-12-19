@@ -118,7 +118,7 @@ class History:
                 err_msg=f"{self.route} {self.seed} {name}",
             )
 
-    def change(self, action: str, i: int) -> None:
+    def change(self, action: str) -> None:
         delta = float(self.rng.uniform(-0.01, 0.01))
         rows = {BASE: [[0, 0, delta]] * 6}
         c = self.c
@@ -126,20 +126,18 @@ class History:
             self.c = kata.deform(c, displacements=rows).value
         elif action == "revise":
             self.c = kata.revise(c, BASE, "deform#1", {"displacements": rows}).value
-        elif action == "sculpt":
-            self.c = kata.sculpt(c, BASE, f"s{i}", {"grab": [0, 0, delta]}, {}).value
         elif action == "freeze":
             self.frozen = not self.frozen
             self.c = kata.revise(c, PART, self.step, freeze=self.frozen).value
         elif action == "edit":
             self.edit += delta
-            self.c = kata.sculpt(c, PART, f"e{i}", {"grab": [0, 0, delta]}, {}).value
+            self.c = kata.deform(c, displacements={PART: [[0, 0, delta]] * 6}).value
         elif action != PART or not self.frozen:
             self.lift[action] = delta
             self.c = kata.revise(c, action, STEP, {"params": {"lift": delta}}).value
 
     def run(self) -> None:
-        actions = ["deform", "revise", "sculpt", "freeze", "freeze", "save", "single", "batch", CHILD, "edit"]
+        actions = ["deform", "revise", "freeze", "freeze", "save", "single", "batch", CHILD, "edit"]
         if self.generated:
             actions += [PART, PART]
         cycles = [
@@ -151,7 +149,7 @@ class History:
         links = [action for cycle in cycles for action in cycle]
         actions = actions * 2 + ["connect"] * len(links)
         self.rng.shuffle(actions)
-        for i, action in enumerate(actions):
+        for action in actions:
             if action == "connect":
                 self.connect(links.pop(0))
             elif action == "save":
@@ -163,7 +161,7 @@ class History:
                 assert not kata.recipe(self.c)["requests"]
                 self.compare()
             else:
-                self.change(action, i)
+                self.change(action)
         assert not self.frozen
         self.answer(10)
         assert not kata.recipe(self.c)["requests"]
@@ -239,11 +237,12 @@ def test_detach_then_let_the_generator_follow_the_support() -> None:
         np.testing.assert_allclose(updated.part(CHILD).positions[:, 2], 0.05, atol=1e-7)
 
 
-def test_switch_after_motion_replaces_detached_placement_but_keeps_later_sculpt(tmp_path: Path) -> None:
+def test_switch_after_motion_replaces_detached_placement_but_keeps_later_edit(tmp_path: Path) -> None:
     start = kata.Character().with_part(BASE, tile())
     pin = link(kata.freeform(start, CHILD, tile(z=0.03)), CHILD, BASE)
     moved = kata.deform(pin, displacements={BASE: [[0, 0, 0.02]] * 6})
-    edited = kata.sculpt(moved, CHILD, "lift", {"grab": [0, 0, 0.004]}, {})
+    child = moved.part(CHILD)
+    edited = moved.value.with_part(CHILD, child.replace(positions=child.positions + np.array([0, 0, 0.004])))
     detached = kata.edit_connection(edited, CHILD, {"detach": True})
     np.testing.assert_allclose(detached.part(CHILD).positions[:, 2], 0.054, atol=1e-7)
     waiting = kata.revise(detached, CHILD, STEP, SOURCE)

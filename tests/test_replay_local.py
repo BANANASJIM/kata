@@ -324,9 +324,10 @@ def test_hair_edit_does_not_cache_the_offset_twice(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("paint", [False, True])
-def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path, *, paint: bool) -> None:
+def test_revise_preserves_appearance_after_a_deform_checkpoint(tmp_path: Path, *, paint: bool) -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design())
-    moved = kata.sculpt(head, FACE, "place", brush={"grab": [0, 0.1, 0]}, selection={})
+    n = len(head.part(FACE).positions)
+    moved = kata.deform(head, displacements={FACE: [[0, 0.1, 0]] * n})
     if paint:
         moved = kata.feature_recipe(moved, {"paint": {FACE: {"size": [16, 16], "base": [20, 30, 40, 255]}}})
     painted = moved.with_material("skin", {"doubleSided": True})
@@ -340,12 +341,9 @@ def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path, *
         assert not np.array_equal(face.positions, part.positions)
 
 
-@pytest.mark.parametrize("sculpt", [False, True])
-def test_explicit_material_revision_allows_a_later_paint_step_to_win(*, sculpt: bool) -> None:
+def test_explicit_material_revision_allows_a_later_paint_step_to_win() -> None:
     ch = kata.hair_layout(kata.Character(), "bangs", pair()).with_material("ink", {"doubleSided": True})
     ch = ch.with_material("other", {})
-    if sculpt:
-        ch = kata.sculpt(ch, "bangs", "place", brush={"grab": [0, 0.01, 0]}, selection={}).value
     paint = {"size": [16, 16], "base": [20, 30, 40, 255]}
     painted = kata.feature_recipe(ch, {"paint": {"bangs": paint}})
     override = painted.with_part("bangs", painted.part("bangs").replace(material="ink", layer=3))

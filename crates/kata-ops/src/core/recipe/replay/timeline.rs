@@ -31,7 +31,7 @@ pub(super) fn is_transform(step: &Step) -> bool {
 }
 
 fn local(step: &Step) -> bool {
-    is_transform(step) || matches!(step.op.as_str(), crate::recipe::SCULPT | crate::recipe::edit::EDIT)
+    is_transform(step) || step.op == crate::recipe::edit::EDIT
 }
 
 pub fn next(tree: &PartTree) -> u64 {

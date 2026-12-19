@@ -1,4 +1,4 @@
-//! Reshaping the rest shape: control sets, the field engine with its sculpt replay, displacement
+//! Reshaping the rest shape: control sets, the field engine, displacement
 //! transport, and the receipt every reshaping op returns.
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::receipt::{Edit, Receipt};
-use crate::recipe::{replay, sculpt};
+use crate::recipe::replay;
 use crate::spec::param;
 use crate::{Error, Param, input, parse, part};
 
@@ -118,27 +118,7 @@ fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, fie
 }
 
 pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
-    let mut replayed = replay::Replayed::default();
-    // Static selections act on visible points, including earlier details.
-    if request.controls.is_none()
-        && request
-            .field
-            .is_some_and(|f| f.parts.is_some() || f.joints.as_ref().is_some_and(Vec::is_empty))
-    {
-        return apply(tree, tree, request, set, Some((&BTreeMap::new(), replayed)));
-    }
-    // A single replayable write can reshape the input of a current detail
-    // stack. A retained write must capture all its visible outputs together.
-    // Reapplying a sculpt afterwards would move its followers twice.
-    let targets = request
-        .displacements
-        .filter(|_| request.field.is_none() && request.controls.is_none());
-    let (base, stacks) = sculpt::peel(tree, &mut replayed, |p| {
-        targets.is_none_or(|rows| {
-            rows.len() == 1 && rows.contains_key(p.as_str()) && sculpt::current_details(tree, &tree.parts[p])
-        })
-    })?;
-    apply(tree, &base, request, set, Some((&stacks, replayed)))
+    apply(tree, tree, request, set, Some(replay::Replayed::default()))
 }
 
 pub fn deform_with_preview(tree: &PartTree, request: &Request, set: &ControlSet, dry: Value) -> Result<Edit, Error> {
@@ -154,12 +134,35 @@ pub fn deform_with_preview(tree: &PartTree, request: &Request, set: &ControlSet,
     Ok(edit)
 }
 
+fn advance_followers(tree: &PartTree, edited: &mut PartTree, replayed: &mut replay::Replayed) -> Result<(), Error> {
+    crate::recipe::expression::refresh(edited)?;
+    let changed = edited
+        .parts
+        .iter()
+        .filter_map(|(path, mesh)| {
+            let old = &tree.parts[path];
+            (mesh.positions != old.positions
+                || mesh.morphs != old.morphs
+                || mesh
+                    .recipe
+                    .iter()
+                    .skip(old.recipe.len())
+                    .any(|s| s.stash.get("transform").is_some()))
+            .then(|| path.clone())
+        })
+        .collect::<BTreeSet<_>>();
+    if !changed.is_empty() {
+        *edited = replay::timeline::Placements::default().advance(tree, std::mem::take(edited), changed, replayed)?;
+    }
+    Ok(())
+}
+
 fn apply(
     tree: &PartTree,
     base: &PartTree,
     request: &Request,
     set: &ControlSet,
-    mut detail: Option<(&sculpt::Stacks, replay::Replayed)>,
+    mut detail: Option<replay::Replayed>,
 ) -> Result<Edit, Error> {
     let (spec, hints) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
@@ -183,12 +186,12 @@ fn apply(
         .transpose()?;
     detach_sculpts(base, &mut edited, request, &field);
     let turned = crate::core::rest::carry_tree(base, &mut edited);
-    if let Some((stacks, replayed)) = &mut detail {
+    if let Some(replayed) = &mut detail {
         let order = replay::timeline::next(base);
         if !group::stamp(base, &mut edited, request, set, order)? {
             blocked = record::stamp(base, &mut edited, request, set, order)?;
         }
-        sculpt::replay_edit(tree, &mut edited, stacks, replayed, true)?;
+        advance_followers(tree, &mut edited, replayed)?;
     }
     let folds = Folds::find(tree, &edited, set.folds, &info.rigid)?;
     let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
@@ -201,7 +204,7 @@ fn apply(
             ));
         }
     }
-    if let Some((_, replayed)) = &detail {
+    if let Some(replayed) = &detail {
         if let Some(spec) = request.field
             && spec.joints.as_ref().is_some_and(Vec::is_empty)
         {
@@ -476,18 +479,9 @@ pub fn displace(
     path: Option<&str>,
     set: &ControlSet,
 ) -> Result<Vec<[f32; 3]>, Error> {
-    if let Some(path) = path
-        && let Some(mesh) = tree.parts.get(&parse(path)?)
-        && mesh.positions.as_ref() == points
-        && tree.parts.values().any(crate::recipe::sculpt::has_layers)
-    {
-        let edit = deform(tree, request, set)?;
-        return Ok(part(&edit.value, path)?.positions.to_vec());
-    }
     let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default(), |_| true)?;
-    let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
+    let field = resolve(tree, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
-    kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS).map_err(input)
+    kata_kernel::field::displace_points(tree, &field, path.as_ref(), points, TOOLS).map_err(input)
 }

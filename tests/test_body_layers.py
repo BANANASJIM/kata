@@ -90,22 +90,3 @@ def test_cycle_back_to_root_rejected_but_two_direct_writes_are_allowed() -> None
     step = kata.recipe(ch, "muscle")["steps"][-1]["step"]
     assert direct.receipt["replay"]["rebuilt"] == [f"muscle:{step}"]
     np.testing.assert_allclose(direct.part("skin").positions, ch.part("skin").positions + shifts["skin"])
-
-
-@pytest.mark.parametrize("path", ["upper", "muscle"])
-def test_sculpt_replays_readers_on_add_change_and_removal(path: str) -> None:
-    ch = layers()
-    shift = [0.001, 0, 0]
-    moved = kata.sculpt(ch, path, "pull", {"grab": shift}, {})
-    delta = np.broadcast_to(shift, ch.part(path).positions.shape).copy()
-    direct = kata.deform(ch, displacements={path: delta})
-    assert moved.receipt["replay"]["rebuilt"] == direct.receipt["replay"]["rebuilt"]
-    assert not np.array_equal(moved.part("skin").positions, ch.part("skin").positions)
-    for name in ("upper", "muscle", "skin"):
-        np.testing.assert_allclose(moved.part(name).positions, direct.part(name).positions, atol=1e-6)
-    half = kata.sculpt(moved, path, "pull", scale=0.5)
-    np.testing.assert_allclose(half.part("skin").positions, patch(half.value), atol=1e-6)
-    np.testing.assert_allclose(half.part(path).positions, ch.part(path).positions + delta * 0.5, atol=1e-6)
-    removed = kata.sculpt(half, path, "pull", remove=True)
-    for name in ("upper", "muscle", "skin", "spare"):
-        np.testing.assert_allclose(removed.part(name).positions, ch.part(name).positions, atol=1e-6)

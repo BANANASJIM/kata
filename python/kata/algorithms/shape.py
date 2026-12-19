@@ -1,18 +1,27 @@
 """Changing where points are."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from kata import packing
 from kata.algorithm import register
+from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from kata.value import Data, Geometry
+
+SAME_FRAME = 1e-9
+MORPH_PREFIX = "morph/"
 
 
 def _rows(geometry: Geometry, ids: Any) -> tuple[Any, Any]:
     """The rows of the points with these stable IDs, and which of the IDs the geometry has."""
     ids = np.asarray(ids, dtype=np.uint64)
+    if len(geometry.point["id"]) == 0:
+        return np.empty(0, dtype=np.intp), np.zeros(len(ids), dtype=bool)
     order = np.argsort(geometry.point["id"])
     rows = order[np.searchsorted(geometry.point["id"], ids, sorter=order).clip(max=len(order) - 1)]
     found = geometry.point["id"][rows] == ids
@@ -23,11 +32,67 @@ def _missing(ids: Any, found: Any) -> list[int]:
     return [int(point) for point in np.asarray(ids)[~found]]
 
 
+def _rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
+    table: dict[int, list[int]] = {}
+    for row, pid in enumerate(ids):
+        table.setdefault(int(pid), []).append(row)
+    return table
+
+
+def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
+    return {
+        "positions": geometry.point["position"],
+        "indices": packing.triangles(geometry),
+        "morphs": {
+            name.removeprefix(MORPH_PREFIX): array
+            for name, array in geometry.point.items()
+            if name.startswith(MORPH_PREFIX)
+        },
+    }
+
+
+def _check_folds(
+    before: Geometry, after: Geometry, policy: Mapping[str, float] | None
+) -> tuple[dict[str, Any], list[str]]:
+    opts = policy or {}
+    folds = native.folds(
+        _fold_mesh(before),
+        _fold_mesh(after),
+        min_area_ratio=opts.get("min_area_ratio"),
+        squashed=opts.get("squashed"),
+    )
+    warnings: list[str] = []
+    if folds["inverted"] + folds["collapsed"] > 0:
+        layers = ", ".join(sorted(folds["faces"]))
+        warnings.append(
+            f"{folds['inverted']} inverted, {folds['collapsed']} collapsed triangles on {layers}; "
+            "see folds.faces and folds.kinds"
+        )
+    return folds, warnings
+
+
+def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: str) -> tuple[Geometry, dict[str, Any]]:
+    has_extra = (
+        "rest" in geometry.point
+        or "normal" in geometry.corner
+        or any(name.startswith(MORPH_PREFIX) for name in geometry.point)
+    )
+    if not has_extra:
+        position = geometry.point["position"].astype(np.float64) + deltas
+        return geometry.replace(point={"position": position.astype(np.float32)}), {}
+    mesh = packing.from_geometry(geometry)
+    point_ids = geometry.point["id"]
+    order = np.argsort(point_ids)
+    point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+    out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
+    return packing.to_geometry(out_mesh, whole=geometry.whole), notes
+
+
 @register(id="transform")
 def transform(geometry: Geometry, *, matrix: Any) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
-    >>> from kata.value import Data, Geometry
+    >>> from kata.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
@@ -37,25 +102,236 @@ def transform(geometry: Geometry, *, matrix: Any) -> Geometry:
     return geometry.replace(point={"position": position})
 
 
+def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
+    """Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors."""
+    before_rows = _rows_by_id(before.point["id"])
+    after_rows = _rows_by_id(after.point["id"])
+    common = sorted(before_rows.keys() & after_rows.keys())
+    before_pos = before.point["position"].astype(np.float64)
+    after_pos = after.point["position"].astype(np.float64)
+    triangles = packing.triangles(before)
+    frames = geom_kernel.surface_frames(before_pos, triangles, before.point["id"])
+    anchor_faces, anchor_tris, anchor_bary = geom_kernel.point_anchors(
+        triangles, before.face["size"], before.face["id"], len(before_pos)
+    )
+
+    ids: list[int] = []
+    local: list[NDArray[np.float64]] = []
+    world: list[NDArray[np.float64]] = []
+    at: list[NDArray[np.float32]] = []
+    faces: list[int] = []
+    tris: list[int] = []
+    bary: list[NDArray[np.float32]] = []
+    for pid in common:
+        b_row = before_rows[pid][0]
+        shift = after_pos[after_rows[pid][0]] - before_pos[b_row]
+        if not shift.any():
+            continue
+        ids.append(pid)
+        local.append(frames[b_row] @ shift)
+        world.append(shift)
+        at.append(before.point["position"][b_row])
+        faces.append(int(anchor_faces[b_row]))
+        tris.append(int(anchor_tris[b_row]))
+        bary.append(anchor_bary[b_row])
+
+    return {
+        "ids": np.asarray(ids, dtype=np.uint64),
+        "delta": np.asarray(local, dtype=np.float64).reshape(-1, 3),
+        "world": np.asarray(world, dtype=np.float64).reshape(-1, 3),
+        "anchors": {
+            "face_ids": np.asarray(faces, dtype=np.uint64),
+            "triangles": np.asarray(tris, dtype=np.uint32),
+            "barycentric": np.asarray(bary, dtype=np.float32).reshape(-1, 3),
+            "at": np.asarray(at, dtype=np.float32).reshape(-1, 3),
+        },
+        "frame": "surface",
+    }
+
+
+def _direct_shift(
+    delta: NDArray[np.float64],
+    frames: NDArray[np.float64] | None,
+    row: int,
+    world: NDArray[np.float64] | None,
+) -> NDArray[np.float64]:
+    if frames is None:
+        return delta
+    turned: NDArray[np.float64] = delta @ frames[row]
+    if world is not None and float(np.linalg.norm(turned - world)) <= SAME_FRAME * float(np.linalg.norm(world)):
+        return world
+    return turned
+
+
+@dataclass(frozen=True)
+class _Fallback:
+    geometry: Geometry
+    triangles: NDArray[Any]
+    positions: NDArray[np.float64]
+    rows_by_id: Mapping[int, list[int]]
+    edited_ids: set[int]
+    face_map: Mapping[int, int]
+    poly_offset: NDArray[np.int64]
+    tri_counts: NDArray[np.int64]
+    frame: str
+
+    def carry(
+        self,
+        face_id: int,
+        tri_k: int,
+        bary: NDArray[np.float64],
+        delta: NDArray[np.float64],
+        deltas: NDArray[np.float64],
+    ) -> list[int] | None:
+        poly = self.face_map.get(face_id)
+        if poly is None or not (0 <= tri_k < int(self.tri_counts[poly])):
+            return None
+        corners = self.triangles[int(self.poly_offset[poly]) + tri_k]
+        shift = delta if self.frame == "world" else delta @ geom_kernel.triangle_frame(self.positions[corners])
+        point_ids = self.geometry.point["id"]
+        targets: list[int] = []
+        for corner_row, weight in zip(corners, bary, strict=True):
+            target_id = int(point_ids[int(corner_row)])
+            if weight == 0.0 or target_id in self.edited_ids:
+                continue
+            for row in self.rows_by_id[target_id]:
+                deltas[row] += shift * float(weight)
+            targets.append(target_id)
+        return targets
+
+
+def _orphan_entry(
+    pid: int,
+    delta: NDArray[np.float64],
+    *,
+    has_anchors: bool,
+    world: NDArray[np.float64] | None,
+    at: NDArray[np.float64] | None,
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": pid,
+        "delta": delta.tolist(),
+        "reason": "point and polygon gone" if has_anchors else "point gone",
+    }
+    if world is not None:
+        entry["world"] = world.tolist()
+    if at is not None:
+        entry["at"] = at.tolist()
+    return entry
+
+
+def _parse_anchors(
+    anchors: Mapping[str, Any] | None,
+) -> tuple[NDArray[np.uint64], NDArray[np.uint32], NDArray[np.float64], NDArray[np.float64] | None] | None:
+    if anchors is None:
+        return None
+    at = None if "at" not in anchors else np.asarray(anchors["at"], dtype=np.float64).reshape(-1, 3)
+    return (
+        np.asarray(anchors["face_ids"], dtype=np.uint64).reshape(-1),
+        np.asarray(anchors["triangles"], dtype=np.uint32).reshape(-1),
+        np.asarray(anchors["barycentric"], dtype=np.float64).reshape(-1, 3),
+        at,
+    )
+
+
 @register(id="offset")
-def offset(geometry: Geometry, *, ids: Any, delta: Any, frame: str = "surface") -> tuple[Geometry, dict[str, Any]]:
+def offset(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    ids: Any,
+    delta: Any,
+    frame: str = "surface",
+    anchors: Mapping[str, Any] | None = None,
+    world: Any = None,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
     """Move chosen points, named by stable ID, each by its own delta in meters.
 
-    In the `surface` frame a delta is [along u, along v, along the normal] of the point's own surface frame, so
-    the edit turns with the surface under it; in the `world` frame it is XYZ. IDs the geometry no longer has are
-    left out and listed in the report as `missing`.
+    In the `surface` frame a delta is `[tangent, bitangent, normal]` of the point's neighbor-oriented surface
+    frame, so the edit turns with the surface under it; in the `world` frame it is XYZ. When `anchors`
+    (`{face_ids, triangles, barycentric, at?}`) are given, a lost point falls back to its polygon's triangle
+    and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans` and
+    `missing` with a warning.
+
+    >>> from kata.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
+    >>> out, report = offset(g, ids=[10], delta=[0, 0, 0.5])
+    >>> out.point["position"][0].tolist(), report["moved"]
+    ([0.0, 0.0, 0.5], 1)
     """
-    rows, found = _rows(geometry, ids)
-    delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)[found]
-    if frame == "surface":
-        normal = native.vertex_normals(geometry.point["position"], packing.triangles(geometry))[rows].astype(np.float64)
-        axis = np.eye(3)[np.abs(normal).argmin(axis=1)]
-        u = np.cross(axis, normal)
-        u /= np.linalg.norm(u, axis=1, keepdims=True)
-        delta = delta[:, :1] * u + delta[:, 1:2] * np.cross(normal, u) + delta[:, 2:] * normal
-    position = geometry.point["position"].copy()
-    position[rows] += delta
-    return geometry.replace(point={"position": position}), {"moved": len(rows), "missing": _missing(ids, found)}
+    if frame not in {"surface", "world"}:
+        message = f"unknown frame {frame!r}; use 'surface' or 'world'"
+        raise ValueError(message)
+    ids_arr = np.asarray(ids, dtype=np.uint64).reshape(-1)
+    raw_delta = np.asarray(delta, dtype=np.float64)
+    delta_arr = np.broadcast_to(raw_delta.reshape(-1, 3), (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))
+    world_arr = None if world is None else np.asarray(world, dtype=np.float64).reshape(len(ids_arr), 3)
+
+    positions = geometry.point["position"].astype(np.float64)
+    triangles = packing.triangles(geometry)
+    rows_by_id = _rows_by_id(geometry.point["id"])
+    frames = geom_kernel.surface_frames(positions, triangles, geometry.point["id"]) if frame == "surface" else None
+    parsed = _parse_anchors(anchors)
+    tri_counts = geometry.face["size"].astype(np.int64) - 2
+    fallback = _Fallback(
+        geometry,
+        triangles,
+        positions,
+        rows_by_id,
+        {int(pid) for pid in ids_arr},
+        {int(fid): poly for poly, fid in enumerate(geometry.face["id"])},
+        np.cumsum(tri_counts) - tri_counts,
+        tri_counts,
+        frame,
+    )
+
+    deltas = np.zeros_like(positions)
+    moved = 0
+    missing: list[int] = []
+    transported: list[dict[str, Any]] = []
+    orphans: list[dict[str, Any]] = []
+
+    for i, pid_val in enumerate(ids_arr):
+        pid = int(pid_val)
+        rows = rows_by_id.get(pid)
+        if rows is not None:
+            shift = _direct_shift(delta_arr[i], frames, rows[0], None if world_arr is None else world_arr[i])
+            for row in rows:
+                deltas[row] += shift
+            moved += 1
+            continue
+
+        targets = (
+            fallback.carry(int(parsed[0][i]), int(parsed[1][i]), parsed[2][i], delta_arr[i], deltas)
+            if parsed is not None
+            else None
+        )
+        if targets is not None:
+            transported.append({"id": pid, "to": targets})
+        else:
+            missing.append(pid)
+            at_row = None if parsed is None or parsed[3] is None else parsed[3][i]
+            orphans.append(
+                _orphan_entry(
+                    pid,
+                    delta_arr[i],
+                    has_anchors=parsed is not None,
+                    world=None if world_arr is None else world_arr[i],
+                    at=at_row,
+                )
+            )
+
+    warnings = [f"{len(orphans)} edited point(s) are orphans; see report['orphans']"] if orphans else []
+    report: dict[str, Any] = {"moved": moved, "missing": missing, "transported": transported, "orphans": orphans}
+    if not deltas.any():
+        return geometry, report | ({"warnings": warnings} if warnings else {})
+
+    out, notes = _apply_deltas(geometry, deltas, transport)
+    fold_report, fold_warnings = _check_folds(geometry, out, folds)
+    warnings.extend(fold_warnings)
+    report |= {"folds": fold_report} | notes | ({"warnings": warnings} if warnings else {})
+    return out, report
 
 
 @register(id="place")

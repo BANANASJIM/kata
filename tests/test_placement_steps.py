@@ -57,13 +57,6 @@ def test_cover_after_two_different_turns(tmp_path: Path) -> None:
     refill(covered, {"driver": "base", "step": "deform#1"}, tmp_path)
 
 
-def test_sculpt_preceding_a_shared_step_is_part_of_its_input(tmp_path: Path) -> None:
-    c = kata.sculpt(chain(), "base", "lift", {"grab": [0, 0.009, 0]}, {}).value
-    moved = kata.deform(c, field(list(c.parts()), scale=[0.2] * 3))
-    np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions * 1.2, atol=1e-7)
-    refill(moved.value, moved.receipt["selection"], tmp_path)
-
-
 @pytest.mark.parametrize("op", ["profile", "shape"])
 def test_shape_added_on_turned_supports_keeps_the_skin_gap(op: str, tmp_path: Path) -> None:
     c = scene()
@@ -89,9 +82,7 @@ def test_shape_added_on_turned_supports_keeps_the_skin_gap(op: str, tmp_path: Pa
 
 
 def change_input(c: kata.Character, op: str, amount: float, angle: float) -> kata.Character:
-    if op == "sculpt":
-        c = kata.sculpt(c, "skin", "push", {"grab": [0, amount, 0]}, {}).value
-    elif op == "layout":
+    if op == "layout":
         spec = segments()
         for segment, p in zip(spec["segments"], ["muscle", "skin", "x"], strict=True):
             segment["parts"] = [p]
@@ -108,7 +99,7 @@ def change_input(c: kata.Character, op: str, amount: float, angle: float) -> kat
     return c
 
 
-@pytest.mark.parametrize("op", ["sculpt", "layout", "surface", "replace", "follow"])
+@pytest.mark.parametrize("op", ["layout", "surface", "replace", "follow"])
 def test_later_steps_keep_an_earlier_pivot(tmp_path: Path, op: str) -> None:
     rng = np.random.default_rng(892)
     for _ in range(3):
@@ -210,21 +201,10 @@ def test_cover_after_capturing_another_patch(tmp_path: Path) -> None:
         )
 
 
-def test_edit_a_sculpt_under_a_shared_turn(tmp_path: Path) -> None:
-    def stack(lift: float) -> kata.Character:
-        c = kata.sculpt(chain(), "end", "up", {"grab": [0, 0.005, 0]}, {}, scale=lift)
-        turned, _ = turn(c.value, 45)
-        return kata.sculpt(turned, "end", "out", {"grab": [0.002, 0, 0]}, {}).value
-
-    c = reopen(stack(1), tmp_path)
-    assert [row["name"] for row in kata.sculpt_layers(c, "end")] == ["up", "out"]
-    same(stack(0.5), kata.sculpt(c, "end", "up", scale=0.5).value)
-
-
 def test_mixed_tools_keep_turn_after_save(tmp_path: Path) -> None:
     for seed in range(24):
         rng = np.random.default_rng(seed)
-        tools = rng.choice(["layout", "sculpt", "surface", "replace", "follow"], size=4, replace=False)
+        tools = rng.choice(["layout", "surface", "replace", "follow"], size=4, replace=False)
         c = sample().with_part("x", plate(0.2)).with_part("y", plate(0.3))
         c = kata.edit_connection(
             c, "skin", {"id": "edge", "support": "muscle", "point_ids": [10, 11, 12, 13, 14]}
@@ -335,20 +315,6 @@ def test_pause_links_on_same_support_independently(tmp_path: Path) -> None:
         same(kata.deform(moved, field(["tip"], move=[0, 0.002, 0])).value, both)
 
 
-def test_two_sculpts_separated_by_an_edit_elsewhere(tmp_path: Path) -> None:
-    first = kata.sculpt(assembly(), "tip", "lift", {"grab": [0, 0.002, 0]}, {})
-    other = kata.deform(first, field(["base", "end"], move=[0, 0, 0.002]))
-    second = kata.sculpt(other, "tip", "out", {"grab": [0, 0, 0.003]}, {})
-    refill(second.value, other.receipt["selection"], tmp_path)
-    fresh = kata.sculpt(assembly(), "tip", "lift", {"grab": [0, 0.001, 0]}, {})
-    fresh = kata.deform(fresh, field(["base", "end"], move=[0, 0, 0.002]))
-    expected = kata.sculpt(fresh, "tip", "out", {"grab": [0, 0, 0.003]}, {})
-    loaded = reopen(second.value, tmp_path)
-    steps = kata.recipe(loaded, "tip")["steps"]
-    assert [s["replayable"] for s in steps if s["op"] == "sculpt@2"] == [True, True]
-    same(kata.sculpt(loaded, "tip", "lift", scale=0.5).value, expected.value)
-
-
 @pytest.mark.parametrize("motion", [{"turn": {"axis": [0, 0, 1], "degrees": 60}}, {"scale": [0.2] * 3}])
 def test_kept_support_writes_after_a_follower_edit(tmp_path: Path, motion: dict[str, Any]) -> None:
     c = chain().with_part("other", plate(0.2))
@@ -381,14 +347,6 @@ def test_layout_member_follows_leaver_once(tmp_path: Path, *, save: bool, rotate
     refill(later.value, out.receipt["selection"], tmp_path)
 
 
-def test_retained_support_writes_after_follower_sculpt(tmp_path: Path) -> None:
-    c = kata.sculpt(chain(), "end", "lift", {"grab": [0, 0.002, 0]}, {}).value
-    moved = kata.deform(c, displacements={p: [[0.01, 0, 0]] * 4 for p in ("base", "tip")})
-    np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions + np.array([0.01, 0, 0]), atol=1e-7)
-    turned, step = turn(moved.value, 30)
-    refill(turned, step, tmp_path)
-
-
 def test_revise_new_step_on_former_layout_member(tmp_path: Path) -> None:
     spec = segments()
     layout = kata.body_proportion(chain(), "base", spec)
@@ -399,11 +357,3 @@ def test_revise_new_step_on_former_layout_member(tmp_path: Path) -> None:
     steps = [s["step"] for s in kata.recipe(moved, "end")["steps"]]
     assert len(steps) == len(set(steps))
     refill(moved.value, {"driver": "end", "step": steps[-1]}, tmp_path)
-
-
-def test_arrays_elsewhere_keep_a_sculpted_follower_in_place(tmp_path: Path) -> None:
-    c = kata.sculpt(chain().with_part("other", plate(0.2)), "end", "lift", {"grab": [0, 0.002, 0]}, {})
-    moved = kata.deform(c, field(["base", "tip"], move=[0.01, 0, 0]))
-    later = kata.deform(moved, displacements={p: [[0, 0, 0.004]] * 4 for p in ("tip", "other")})
-    np.testing.assert_allclose(later.part("end").positions, moved.part("end").positions, atol=1e-7)
-    refill(later.value, moved.receipt["selection"], tmp_path)

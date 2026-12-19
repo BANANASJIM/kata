@@ -74,22 +74,15 @@ def test_an_edit_names_the_earlier_steps_it_had_to_run_again(tmp_path: Path) -> 
     folded = kata.deform(base, displacements={"skin": [[0, 0, 0], [-2, 0, 0], [0, 0, 0]]}).value
     nudged = folded.part("skin").positions + np.array([0, 0, 0.01])
     by_hand = folded.with_part("skin", folded.part("skin").replace(positions=nudged))
-    spot = {"at": {"point": [0, 0, 0]}, "extent": 0.5, "geodesic": False}
-    sculpted = kata.sculpt(folded, "skin", "top", {"grab": [0, 0, 0.01]}, spot).value
-    raised = sculpted.part("skin").positions + np.array([0, 0, 0.01])
-    both = sculpted.with_part("skin", sculpted.part("skin").replace(positions=raised))
-    edits: list[tuple[kata.Character, str, dict[str, Any]]] = [
-        (by_hand, "revise", {"step": "edit#2"}),
-        (by_hand, "revise", {"step": "deform#1", "freeze": True}),
-        (both, "sculpt", {"name": "top", "scale": 0.5}),
-        (both, "deform", {"displacements": {"skin": [[0, 0, 0.01]] * 3}}),
+    edits: list[tuple[kata.Character, dict[str, Any]]] = [
+        (by_hand, {"step": "edit#2"}),
+        (by_hand, {"step": "deform#1", "freeze": True}),
     ]
-    for number, (character, op, args) in enumerate(edits):
+    for number, (character, args) in enumerate(edits):
         file = tmp_path / f"{number}.glb"
         character.save(file)
         old = kata.load(file)[0]
-        where = {} if op == "deform" else {"path": "skin"}
-        receipt = getattr(kata, op)(old, **where, **args).receipt
+        receipt = kata.revise(old, "skin", **args).receipt
         assert receipt["replay"]["notes"]["skin:deform#1"]["folds"]["inverted"] == 1
         assert receipt["scope"]["rebuilt"].count("skin:deform#1") == 1
         assert any(note.startswith("skin:deform#1: 1 inverted") for note in receipt.warnings)

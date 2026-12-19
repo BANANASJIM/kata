@@ -50,7 +50,7 @@ def test_a_retired_step_is_reported_and_the_rest_keeps_working(tmp_path: Path) -
     np.testing.assert_allclose(lower.part("mark").positions, lower.part(SKIN).positions, atol=1e-7)
 
     moved = character.with_part(SKIN, skin.replace(positions=skin.positions + np.array([0, 0, 0.5])))
-    raised = kata.sculpt(moved, SKIN, "lift", {"grab": [0, 0, 0.5]}, {})
+    raised = kata.deform(moved, displacements={SKIN: [[0, 0, 0.5]] * 3})
     np.testing.assert_allclose(raised.part(SKIN).positions, skin.positions + np.array([0, 0, 1]))
     raised.save(file)
     again, _ = kata.load(file)

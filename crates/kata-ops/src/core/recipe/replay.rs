@@ -8,7 +8,6 @@ mod status;
 mod supports;
 pub(crate) use supports::{Changed, ordered, schedule, whole_parts};
 pub(crate) mod timeline;
-pub(crate) use generator::hold as generator_hold;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
 pub(crate) use status::{Origin, available, origin, reason, restart, retention};

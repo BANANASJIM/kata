@@ -18,12 +18,16 @@ def liner(rows: int) -> dict[str, Any]:
     }
 
 
-def lid(by: list[float]) -> tuple[dict[str, Any], dict[str, Any]]:
-    return {"grab": by}, {"at": {"landmark": [DRIVER, "eye.L.upper"]}, "extent": 0.02}
+def lid(by: list[float]) -> dict[str, Any]:
+    return {
+        "terms": [{"at": {"landmark": [DRIVER, "eye.L.upper"]}, "extent": 0.02, "falloff": [0, 1], "move": by}],
+        "parts": [DRIVER],
+        "joints": [],
+    }
 
 
 def edited() -> tuple[kata.Character, list[int]]:
-    ch = kata.sculpt(face(), DRIVER, "lid", *lid([0, 0.001, 0])).value
+    ch = kata.deform(face(), lid([0, 0.001, 0])).value
     ch = kata.layer_bind(ch, INK, liner(3)).value
     ink = ch.part(INK)
     rows = [1, len(ink.positions) - 1]
@@ -32,8 +36,8 @@ def edited() -> tuple[kata.Character, list[int]]:
     return ch.with_part(INK, ink.replace(positions=moved)), rows
 
 
-def sculpt_step(ch: kata.Character) -> str:
-    return str(next(row["step"] for row in kata.recipe(ch, DRIVER)["steps"] if row["op"] == "sculpt@2"))
+def driver_step(ch: kata.Character) -> str:
+    return str(next(row["step"] for row in kata.recipe(ch, DRIVER)["steps"] if row["op"] == "deform@4"))
 
 
 def test_recipe_lists_steps_and_who_reads_whom() -> None:
@@ -52,12 +56,11 @@ def test_recipe_lists_steps_and_who_reads_whom() -> None:
 
 def test_revising_the_driver_replays_its_readers_with_their_edits() -> None:
     ch, rows = edited()
-    layers = next(row for row in kata.recipe(ch, DRIVER)["steps"] if row["op"] == "sculpt@2")["params"]["layers"]
-    layers[0]["brush"]["grab"] = [0, 0.003, 0]
-    preview = kata.revise(ch, DRIVER, sculpt_step(ch), {"layers": layers}, dry_run="exact")
+    patch = {"field": lid([0, 0.003, 0])}
+    preview = kata.revise(ch, DRIVER, driver_step(ch), patch, dry_run="exact")
     assert not kata.diff(preview, ch).changed
     assert f"{INK}:edit#1" in preview.receipt["replay"]["rebuilt"]
-    revised = kata.revise(ch, DRIVER, sculpt_step(ch), {"layers": layers})
+    revised = kata.revise(ch, DRIVER, driver_step(ch), patch)
     assert revised.receipt["diff"] == preview.receipt["diff"]
     assert revised.receipt["replay"]["notes"][f"{INK}:edit#1"]["applied"] == 2
     plain = kata.layer_bind(revised, INK, liner(3)).part(INK).positions
@@ -81,9 +84,7 @@ def test_a_removed_row_orphans_its_edit_and_restoring_it_brings_the_edit_back(tm
 def test_a_frozen_layer_ignores_its_driver_and_reports_what_it_hides() -> None:
     ch, _ = edited()
     frozen = kata.revise(ch, INK, "edit#1", freeze=True)
-    layers = next(row for row in kata.recipe(ch, DRIVER)["steps"] if row["op"] == "sculpt@2")["params"]["layers"]
-    layers[0]["brush"]["grab"] = [0, 0.003, 0]
-    revised = kata.revise(frozen, DRIVER, sculpt_step(ch), {"layers": layers})
+    revised = kata.revise(frozen, DRIVER, driver_step(ch), {"field": lid([0, 0.003, 0])})
     np.testing.assert_array_equal(revised.part(INK).positions, ch.part(INK).positions)
     assert revised.receipt["replay"]["masked"] == {f"{INK}:edit#1": [f"{INK}:layer_bind#0"]}
     with pytest.raises(kata.KataError, match="no step"):
@@ -106,7 +107,7 @@ def test_direct_deform_and_revision_both_refresh_hand_edited_ink(tmp_path: Path)
     np.testing.assert_allclose(moved.part(INK).positions, ch.part(INK).positions + np.array([0, 0.002, 0]), atol=1e-6)
     moved.save(tmp_path / "moved.glb")
     loaded, _ = kata.load(tmp_path / "moved.glb")
-    deform = next(row for row in kata.recipe(loaded, DRIVER)["steps"] if row["op"] == "deform@4")
+    deform = [row for row in kata.recipe(loaded, DRIVER)["steps"] if row["op"] == "deform@4"][-1]
     revised = kata.revise(loaded, DRIVER, deform["step"], {"displacements": {DRIVER: (2 * offsets).tolist()}})
     assert revised.receipt["replay"]["notes"][f"{INK}:edit#1"]["applied"] == len(rows)
     np.testing.assert_allclose(revised.part(INK).positions, ch.part(INK).positions + np.array([0, 0.004, 0]), atol=1e-6)
@@ -117,7 +118,6 @@ def test_a_name_the_step_does_not_take_is_refused(*, dry_run: bool | str) -> Non
     ch, _ = edited()
     for path, step, name, takes in [
         (INK, "layer_bind#0", "layr", "layer, paint"),
-        (DRIVER, sculpt_step(ch), "scale", "layers"),
         (INK, "edit#1", "normal", "normals"),
     ]:
         with pytest.raises(kata.KataError, match=f"parameter {name}; give changes under {takes}$"):

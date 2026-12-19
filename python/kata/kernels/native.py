@@ -103,6 +103,41 @@ def sheets(grids: Mapping[str, Any]) -> dict[str, Any]:
     return _kata.kernel_sheets(grids)
 
 
+def soft_select(mesh: Mesh, selection: Mapping[str, Any]) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Per-vertex `(weights, mirror_share)` in `[0, 1]` for a single-mesh sculpt selection."""
+    return _kata.kernel_soft_select(_part(mesh), selection)
+
+
+def sculpt_brush(
+    mesh: Mesh,
+    weights: ArrayLike,
+    mirror_share: ArrayLike,
+    brush: Mapping[str, Any],
+    scale: float = 1.0,
+) -> NDArray[np.float32]:
+    """Per-vertex displacement of one sculpt brush over weighted vertices."""
+    return _kata.kernel_sculpt_brush(_part(mesh), weights, mirror_share, brush, scale)
+
+
+def displace_mesh(
+    mesh: Mesh, deltas: ArrayLike, *, transport: str = "surface"
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply vertex displacements, transport normals and morphs, and move a soft rest shape when present."""
+    part, report = _kata.kernel_displace_mesh(_part(mesh), deltas, transport=transport)
+    return _mesh(part), report
+
+
+def folds(
+    before: Mesh,
+    after: Mesh,
+    *,
+    min_area_ratio: float | None = None,
+    squashed: float | None = None,
+) -> dict[str, Any]:
+    """Inverted and collapsed triangles between two same-topology meshes across rest and each morph."""
+    return _kata.kernel_folds(_part(before), _part(after), min_area_ratio=min_area_ratio, squashed=squashed)
+
+
 def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
     """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
     return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)

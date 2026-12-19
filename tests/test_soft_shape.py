@@ -39,20 +39,6 @@ def test_rigid_part_keeps_no_rest_column() -> None:
     assert "rest_shape" not in wide.receipt
 
 
-def test_sculpt_moves_rest_shape_and_removing_the_layer_restores_it(tmp_path: Path) -> None:
-    c = soft()
-    selection = {"at": {"point": [0.25, 1.0, 0.25]}, "extent": 0.6}
-    pushed = kata.sculpt(c, "muscle", "bulge", {"inflate": 0.05}, selection)
-    np.testing.assert_array_equal(rest(pushed.value), pushed.part("muscle").positions)
-    assert "muscle" in pushed.receipt["rest_shape"]
-    pushed.save(tmp_path / "pushed.kata")
-    opened = kata.load(tmp_path / "pushed.kata")[0]
-    softer = kata.sculpt(opened, "muscle", "bulge", scale=0.5)
-    np.testing.assert_array_equal(rest(softer.value), softer.part("muscle").positions)
-    removed = kata.sculpt(softer.value, "muscle", "bulge", remove=True)
-    np.testing.assert_array_equal(rest(removed.value), rest(c))
-
-
 def test_deform_field_moves_rest_shape() -> None:
     c = soft()
     field = {
@@ -105,17 +91,6 @@ def test_frozen_points_keep_both_coordinate_sets_and_count_in_keep() -> None:
             assert note["reached"]
             after = wider.receipt["rest_shape"]["muscle"]["after"]["volume_m3"]
             assert after == pytest.approx(0.5, rel=1e-5)
-    sel = {"at": {"point": [0.25, 1, 0.25]}, "extent": 0.6}
-    pushed = kata.sculpt(soft(), "muscle", "dent", {"inflate": 0.05}, sel)
-    step = kata.recipe(pushed, "muscle")["steps"][-1]["step"]
-    frozen = kata.revise(pushed, "muscle", step, freeze={"ids": [47]})
-    layers = kata.recipe(frozen, "muscle")["steps"][-1]["params"]["layers"]
-    layers[0]["scale"] = 0.3
-    softer = kata.revise(frozen, "muscle", step, {"layers": layers})
-    np.testing.assert_array_equal(rest(softer.value)[6], rest(frozen.value)[6])
-    np.testing.assert_array_equal(softer.part("muscle").positions[6], frozen.part("muscle").positions[6])
-    removed = kata.sculpt(softer.value, "muscle", "dent", remove=True)
-    np.testing.assert_array_equal(rest(removed.value), rest(soft()))
 
 
 def test_volume_needs_closed_outward_shells_on_the_measured_shape() -> None:
@@ -137,16 +112,15 @@ def test_volume_needs_closed_outward_shells_on_the_measured_shape() -> None:
 
 def test_older_shape_steps_keep_their_output(tmp_path: Path) -> None:
     c = soft()
-    selection = {"at": {"point": [0.25, 1.0, 0.25]}, "extent": 0.6}
     field = {"terms": [{"at": {"point": [0, 1, 0]}, "extent": 3.0, "falloff": [0.7, 1], "move": [0.1, 0, 0]}]}
     edits: dict[str, kata.Character] = {
         "profile": kata.muscle_profile(c, "muscle", PROFILE | {"width_scale": 1.5}).value,
-        "sculpt": kata.sculpt(c, "muscle", "bulge", {"inflate": 0.05}, selection).value,
         "deform": kata.deform(c, field | {"parts": ["muscle"]}).value,
     }
-    versions = {"profile": (b'"muscle_profile","version":2', b'"muscle_profile","version":1')}
-    versions["sculpt"] = (b'"sculpt","version":2', b'"sculpt","version":1')
-    versions["deform"] = (b'"deform","version":4', b'"deform","version":3')
+    versions = {
+        "profile": (b'"muscle_profile","version":2', b'"muscle_profile","version":1'),
+        "deform": (b'"deform","version":4', b'"deform","version":3'),
+    }
     for name, edited in edits.items():
         file = tmp_path / f"{name}.glb"
         edited.save(file)
@@ -162,9 +136,6 @@ def test_older_shape_steps_keep_their_output(tmp_path: Path) -> None:
         with pytest.raises(kata.KataError, match="earlier version"):
             kata.revise(opened, "muscle", material, {"material": BULK | {"mu_pa": 801.0}})
         np.testing.assert_array_equal(rest(opened), rest(edited))
-        more = kata.sculpt(opened, "muscle", "extra", {"inflate": 0.01}, {"faces": [0]})
-        assert kata.recipe(more, "muscle")["steps"][-1]["op"] == "sculpt@2"
-        np.testing.assert_array_equal(rest(more.value), more.part("muscle").positions)
 
 
 def test_posing_keeps_rest_and_a_later_shape_edit_reports_the_turn() -> None:
@@ -183,16 +154,14 @@ def test_posing_keeps_rest_and_a_later_shape_edit_reports_the_turn() -> None:
     posed = kata.joint_pose(c, transforms={"carriage": {"move": [0, 0, 0.1]}}, objects={"carriage": ["support"]})
     assert not np.array_equal(posed.part("muscle").positions, c.part("muscle").positions)
     np.testing.assert_array_equal(rest(posed.value), rest(c))
-    selection = {"at": {"point": [0.25, 1.0, 0.25]}, "extent": 0.6}
-    pushed = kata.sculpt(posed.value, "muscle", "bulge", {"inflate": 0.05}, selection)
-    assert pushed.receipt["rest_turned_from_pose"]
     lift = np.tile([0, 0.01, 0], (12, 1))
     moved = kata.deform(posed.value, displacements={"muscle": lift})
+    assert moved.receipt["rest_turned_from_pose"]
     step = kata.recipe(moved, "muscle")["steps"][-1]["step"]
     again = kata.revise(moved, "muscle", step, {"displacements": {"muscle": (lift * 2).tolist()}})
     assert again.receipt["rest_turned_from_pose"]
     assert again.receipt["replay"]["notes"][f"muscle:{step}"]["rest_turned_from_pose"]
-    assert not np.array_equal(rest(pushed.value), rest(c))
+    assert not np.array_equal(rest(moved.value), rest(c))
 
 
 @pytest.mark.parametrize("ids", ["given", "derived"])

@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
 use kata_ops::domain::history::revise_edit;
-use kata_ops::domain::sculpt::{Change, sculpt};
 use kata_ops::recipe::replay::{self, Replayed};
+use kata_ops::reshape::{self, Request};
 use kata_ops::{glb, invalidate};
 use serde_json::{Value, json};
 
@@ -52,12 +53,15 @@ fn key() -> SemanticPath {
 }
 
 fn grab(tree: &PartTree, by: [f32; 3]) -> PartTree {
-    let change = Change {
-        brush: Some(serde_json::from_value(json!({"grab": by})).expect("a brush")),
-        selection: Some(serde_json::from_value(json!({})).expect("a selection")),
-        ..Change::default()
+    let rows = vec![by; tree.parts[&key()].positions.len()];
+    let displacements = BTreeMap::from([(PLATE.to_owned(), rows)]);
+    let request = Request {
+        displacements: Some(&displacements),
+        ..Request::default()
     };
-    sculpt(tree, PLATE, "lift", change).expect("sculpts").value
+    reshape::deform(tree, &request, &reshape::control_set(None).expect("set"))
+        .expect("deforms")
+        .value
 }
 
 /// Moves the center point by hand, as an agent writing arrays back would.
@@ -73,10 +77,9 @@ fn hand_edit(tree: &PartTree, offset: [f32; 3]) -> PartTree {
     tree
 }
 
-fn layers(by: [f32; 3], tree: &PartTree) -> Value {
-    let mut layers = tree.parts[&key()].step("sculpt").expect("a sculpt step").params["layers"].clone();
-    layers[0]["brush"]["grab"] = json!(by);
-    json!({"layers": layers})
+fn patch(by: [f32; 3], tree: &PartTree) -> Value {
+    let rows = vec![by; tree.parts[&key()].positions.len()];
+    json!({"displacements": {PLATE: rows}})
 }
 
 fn step_names(tree: &PartTree) -> Vec<String> {
@@ -88,24 +91,24 @@ fn step_names(tree: &PartTree) -> Vec<String> {
 fn a_hand_edit_becomes_an_edit_layer_that_replays_bit_for_bit() {
     let lifted = grab(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
     let edited = hand_edit(&lifted, [0.003, -0.002, 0.005]);
-    assert_eq!(step_names(&edited), ["sculpt#0", "edit#1"]);
+    assert_eq!(step_names(&edited), ["base", "deform#1", "edit#2"]);
     let mesh = &edited.parts[&key()];
     assert!(
         mesh.recipe[0].output.is_some(),
-        "the sculpt keeps the output the edit was made on"
+        "the base checkpoint keeps the input before deform"
     );
-    let (again, report, _) = replay::revise(&edited, PLATE, "sculpt#0", &json!({}), None).expect("replays");
+    let (again, report, _) = replay::revise(&edited, PLATE, "deform#1", &json!({}), None).expect("replays");
     assert_eq!(again.parts[&key()].positions, mesh.positions);
-    assert_eq!(report.rebuilt, ["plate:sculpt#0", "plate:edit#1"]);
-    assert_eq!(report.notes["plate:edit#1"]["applied"], 1);
+    assert_eq!(report.rebuilt, ["plate:deform#1", "plate:edit#2"]);
+    assert_eq!(report.notes["plate:edit#2"]["applied"], 1);
 }
 
 #[test]
 fn an_edit_layer_rides_on_a_revised_upstream_step_by_point_id() {
     let lifted = grab(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
     let edited = hand_edit(&lifted, [0.003, -0.002, 0.005]);
-    let patch = layers([0.0, 0.02, 0.03], &edited);
-    let revised = revise_edit(&edited, PLATE, "sculpt#0", &patch, None, false).expect("revises");
+    let changes = patch([0.0, 0.02, 0.03], &edited);
+    let revised = revise_edit(&edited, PLATE, "deform#1", &changes, None, false).expect("revises");
     let mesh = &revised.value.parts[&key()];
     let center = mesh.positions[CENTER];
     let expected = [0.1 + 0.003, 0.1 + 0.02 - 0.002, 0.03 + 0.005];
@@ -117,7 +120,7 @@ fn an_edit_layer_rides_on_a_revised_upstream_step_by_point_id() {
     }
     assert!((mesh.positions[0][1] - 0.02).abs() < 1e-6);
     assert_eq!(revised.receipt.extras["orphans"], 0);
-    let preview = revise_edit(&edited, PLATE, "sculpt#0", &patch, None, true).expect("previews");
+    let preview = revise_edit(&edited, PLATE, "deform#1", &changes, None, true).expect("previews");
     assert_eq!(preview.value.parts[&key()].positions, edited.parts[&key()].positions);
     assert_eq!(preview.receipt.diff, revised.receipt.diff);
 }
@@ -175,22 +178,22 @@ fn a_lost_point_moves_with_its_polygon_and_a_lost_polygon_leaves_an_orphan() {
 fn a_frozen_step_hides_upstream_changes_and_says_so() {
     let lifted = grab(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
     let edited = hand_edit(&lifted, [0.0, 0.0, 0.005]);
-    let frozen = revise_edit(&edited, PLATE, "edit#1", &json!({}), Some(Freeze::Whole(true)), false)
+    let frozen = revise_edit(&edited, PLATE, "edit#2", &json!({}), Some(Freeze::Whole(true)), false)
         .expect("freezes")
         .value;
-    let patch = layers([0.0, 0.0, 0.05], &frozen);
-    let revised = revise_edit(&frozen, PLATE, "sculpt#0", &patch, None, false).expect("revises");
+    let changes = patch([0.0, 0.0, 0.05], &frozen);
+    let revised = revise_edit(&frozen, PLATE, "deform#1", &changes, None, false).expect("revises");
     assert_eq!(revised.value.parts[&key()].positions, edited.parts[&key()].positions);
     assert_eq!(
-        revised.receipt.extras["replay"]["masked"]["plate:edit#1"],
-        json!(["plate:sculpt#0"])
+        revised.receipt.extras["replay"]["masked"]["plate:edit#2"],
+        json!(["plate:deform#1"])
     );
     assert!(revised.receipt.warnings.iter().any(|w| w.contains("frozen")));
 
     let thawed = revise_edit(
         &revised.value,
         PLATE,
-        "edit#1",
+        "edit#2",
         &json!({}),
         Some(Freeze::Whole(false)),
         false,
@@ -205,15 +208,15 @@ fn frozen_points_stay_and_their_border_jump_is_reported() {
     let lifted = grab(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
     let edited = hand_edit(&lifted, [0.0, 0.0, 0.005]);
     let held = Freeze::Ids { ids: vec![POINTS[0]] };
-    let frozen = revise_edit(&edited, PLATE, "edit#1", &json!({}), Some(held), false)
+    let frozen = revise_edit(&edited, PLATE, "edit#2", &json!({}), Some(held), false)
         .expect("freezes")
         .value;
-    let patch = layers([0.0, 0.0, 0.05], &frozen);
-    let revised = revise_edit(&frozen, PLATE, "sculpt#0", &patch, None, false).expect("revises");
+    let changes = patch([0.0, 0.0, 0.05], &frozen);
+    let revised = revise_edit(&frozen, PLATE, "deform#1", &changes, None, false).expect("revises");
     let mesh = &revised.value.parts[&key()];
     assert_eq!(mesh.positions[0], edited.parts[&key()].positions[0]);
     assert!((mesh.positions[8][2] - 0.05).abs() < 1e-6);
-    let notes = &revised.receipt.extras["replay"]["notes"]["plate:edit#1"]["frozen"];
+    let notes = &revised.receipt.extras["replay"]["notes"]["plate:edit#2"]["frozen"];
     assert_eq!(notes["held"], 1);
     assert!((notes["seam_m"].as_f64().unwrap_or_default() - 0.04).abs() < 1e-6);
 }
@@ -226,9 +229,9 @@ fn recipes_with_kept_outputs_save_and_load_unchanged() {
     let (loaded, _) = kata_lib::gltf::read(&bytes, None).expect("reads");
     assert_eq!(loaded.parts[&key()], edited.parts[&key()]);
     assert_eq!(glb(&loaded).expect("writes again"), bytes);
-    let (again, report, _) = replay::revise(&loaded, PLATE, "sculpt#0", &json!({}), None).expect("replays after load");
+    let (again, report, _) = replay::revise(&loaded, PLATE, "deform#1", &json!({}), None).expect("replays after load");
     assert_eq!(again.parts[&key()].positions, edited.parts[&key()].positions);
-    assert_eq!(report.rebuilt, ["plate:sculpt#0", "plate:edit#1"]);
+    assert_eq!(report.rebuilt, ["plate:deform#1", "plate:edit#2"]);
 }
 
 #[test]
@@ -242,12 +245,4 @@ fn a_step_that_cannot_run_keeps_its_parameters() {
 fn hand_edits_to_data_no_step_made_record_nothing() {
     let edited = hand_edit(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
     assert_eq!(edited.parts[&key()].recipe.len(), 0);
-}
-
-#[test]
-fn a_loaded_sculpt_replays_from_its_rest_rows() {
-    let lifted = grab(&tree(plate(POINTS, FACES)), [0.0, 0.0, 0.01]);
-    let (loaded, _) = kata_lib::gltf::read(&glb(&lifted).expect("writes"), None).expect("reads");
-    let (again, _, _) = replay::revise(&loaded, PLATE, "sculpt#0", &json!({}), None).expect("replays");
-    assert_eq!(again.parts[&key()].positions, lifted.parts[&key()].positions);
 }
