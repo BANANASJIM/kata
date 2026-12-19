@@ -50,7 +50,8 @@ def test_trace_and_preview_reuse_pose_and_window(fov: float | None) -> None:
     assert report["inside"]["bbox"] is None
     assert list(same.channels) == ["color"]
     assert g["sculpt"]["selection"]["faces"] == g["faces"]
-    moved = kata.sculpt(ch, name="raise", **hit["sculpt"])
+    grab = np.asarray(hit["sculpt"]["brush"]["grab"], dtype=np.float32)
+    moved = kata.deform(ch, displacements={"front": np.broadcast_to(grab, (len(ch.part("front").positions), 3))})
     after, report = kata.preview(r, moved, rect=(40, 36, 4, 4))
     assert report["outside"]["color_changed"] > 0
     assert report["inside"]["pixels"] == 16
@@ -179,7 +180,7 @@ def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None
     assert relaid.part(path).weights is None
 
 
-def test_hand_edit_keeps_the_skinned_layout_live_until_sculpt(tmp_path: Path) -> None:
+def test_hand_edit_keeps_the_skinned_layout_live_until_deform(tmp_path: Path) -> None:
     path = "sheet"
     base, skin = skinned_sheet(tmp_path, path)
     baked = base.with_part(path, skin.replace(positions=skin.positions + np.array([0, 0, 0.01])))
@@ -192,8 +193,9 @@ def test_hand_edit_keeps_the_skinned_layout_live_until_sculpt(tmp_path: Path) ->
     assert not patched.receipt["orphans"]
     np.testing.assert_array_equal(patched.part(path).joints, skin.joints)
     assert "sculpt" in hit
-    sculpted = kata.sculpt(baked, name="lift", **hit["sculpt"])
-    after, _ = kata.preview(frame, sculpted)
+    grab = np.asarray(hit["sculpt"]["brush"]["grab"], dtype=np.float32)
+    shifted = kata.deform(baked, displacements={path: np.broadcast_to(grab, (len(baked.part(path).positions), 3))})
+    after, _ = kata.preview(frame, shifted)
     blocked = kata.explain(after, delta=(3, 0), behind=0)["groups"][0]["sample"]
     assert not blocked["layout_live"]
     assert "hair_edit" not in blocked
@@ -244,10 +246,8 @@ def test_pixel_patch_on_mismatched_hair_ids_keeps_the_sculpt_option() -> None:
     hit = kata.explain(frame, delta=(0, -4), behind=0)["groups"][0]["sample"]
     assert "hair_edit" not in hit
     assert "sculpt" in hit["hair_response"]["unknown"]
-    edit = kata.sculpt(hand, name="lift", **hit["sculpt"]).part("hair")
-    clean = kata.sculpt(base, name="lift", **hit["sculpt"]).part("hair")
-    np.testing.assert_array_equal(edit.point_ids, legacy.point_ids)
-    np.testing.assert_allclose(edit.positions - clean.positions, positions - legacy.positions, atol=1e-7)
+    assert hit["sculpt"]["path"] == "hair"
+    assert len(hit["sculpt"]["brush"]["grab"]) == 3
 
 
 def test_garment_and_sheet_sources() -> None:
@@ -323,11 +323,11 @@ def test_preview_screen_delta_inverts_joint_rotation_and_preserves_frozen_inputs
     frame.channels["id"][:] = -1
     hit = kata.explain(frame, [(60, 60)], delta=(4, 0))["hits"][0]["visible"]
     assert hit["path"] == "body"
-    edit = kata.sculpt(base, name="pull", **(hit["sculpt"] | {"selection": {}}))
+    grab = np.asarray(hit["sculpt"]["brush"]["grab"], dtype=np.float32)
+    edit = kata.deform(base, displacements={"body": np.broadcast_to(grab, (len(base.part("body").positions), 3))})
     after, _ = kata.preview(frame, edit)
     vertex = edit.part("body").positions[0]
     assert vertex[2] > 0
     positions = kata.evaluate(kata.pose(edit, pose))["body"]
     moved = hit["anchor"]["barycentric"] @ positions[hit["vertices"]]
     np.testing.assert_allclose(after.project([moved])[0, :2], [64.5, 60.5], atol=0.002)
-    assert kata.explain(after, [(64, 60)])["groups"][0]["sample"]["layers"] == ["pull"]

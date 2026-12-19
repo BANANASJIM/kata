@@ -16,6 +16,7 @@ test = false
 doctest = false
 
 [dependencies]
+glam.workspace = true
 kata-anatomy.workspace = true
 kata-connections.workspace = true
 kata-geodesic.workspace = true

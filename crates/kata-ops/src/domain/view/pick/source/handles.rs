@@ -39,10 +39,6 @@ pub(super) fn describe(
                 let anchors = mesh.indices[anchor.face as usize].map(|v| &layer["anchors"][v as usize]);
                 out["driver"] = json!({"path":layer["driver"],"seam":layer["seam"],"anchors":anchors});
             }
-            "sculpt" => {
-                let layers = params["layers"].as_array().into_iter().flatten();
-                out["layers"] = json!(layers.map(|l| &l["name"]).collect::<Vec<_>>());
-            }
             _ => {
                 let described = replay::of(op)
                     .and_then(|replay| replay.describe)

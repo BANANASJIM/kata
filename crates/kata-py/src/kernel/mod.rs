@@ -4,6 +4,8 @@ mod deform;
 mod import;
 mod mesh;
 mod render;
+mod sculpt;
+
 use std::collections::BTreeMap;
 
 use kata_connections::Rows;
@@ -128,6 +130,19 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         ),
         ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
         ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
+        (
+            "kernel_soft_select",
+            wrap_pyfunction!(sculpt::kernel_soft_select, module)?,
+        ),
+        (
+            "kernel_sculpt_brush",
+            wrap_pyfunction!(sculpt::kernel_sculpt_brush, module)?,
+        ),
+        (
+            "kernel_displace_mesh",
+            wrap_pyfunction!(sculpt::kernel_displace_mesh, module)?,
+        ),
+        ("kernel_folds", wrap_pyfunction!(sculpt::kernel_folds, module)?),
         (
             "kernel_deform_apply",
             wrap_pyfunction!(deform::kernel_deform_apply, module)?,

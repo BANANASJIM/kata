@@ -99,8 +99,6 @@ __all__ = [
     "ring_remove",
     "ring_resample",
     "roll_in",
-    "sculpt",
-    "sculpt_layers",
     "set_follow",
     "sheet",
     "skin_compress",
@@ -109,7 +107,6 @@ __all__ = [
     "skin_paint",
     "skin_report",
     "soft_body",
-    "soft_select",
     "soft_solve",
     "spec",
     "structure_align",
@@ -451,6 +448,24 @@ def kernel_ray_hits(
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]: ...
 def kernel_sheets(grids: Mapping[str, Any]) -> dict[str, Any]: ...
+def kernel_soft_select(mesh: Part, selection: Mapping[str, Any]) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
+def kernel_sculpt_brush(
+    mesh: Part,
+    weights: ArrayLike,
+    mirror_share: ArrayLike,
+    brush: Mapping[str, Any],
+    scale: float = 1.0,
+) -> NDArray[np.float32]: ...
+def kernel_displace_mesh(
+    mesh: Part, deltas: ArrayLike, *, transport: str = "surface"
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_folds(
+    before: Part,
+    after: Part,
+    *,
+    min_area_ratio: float | None = None,
+    squashed: float | None = None,
+) -> dict[str, Any]: ...
 def kernel_deform_apply(
     mesh: Part,
     terms: Sequence[Mapping[str, Any]],
@@ -713,19 +728,6 @@ def rig_refit(character: Character, anchors: Mapping[str, Mapping[str, Any]]) ->
 def prune_joints(character: Character, keep: Sequence[str]) -> Edit: ...
 def rename_joints(character: Character, names: Mapping[str, str]) -> Edit: ...
 def retarget(character: Character, skeleton: Skeleton, joints: Mapping[str, str] | None = None) -> Edit: ...
-def soft_select(character: Character, path: str, selection: Mapping[str, Any]) -> NDArray[np.float32]: ...
-def sculpt_layers(character: Character, path: str) -> list[dict[str, Any]]: ...
-def sculpt(
-    character: Character,
-    path: str,
-    name: str,
-    brush: Mapping[str, Any] | str | None = None,
-    selection: Mapping[str, Any] | None = None,
-    *,
-    scale: float | None = None,
-    enabled: bool | None = None,
-    remove: bool = False,
-) -> Edit: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...

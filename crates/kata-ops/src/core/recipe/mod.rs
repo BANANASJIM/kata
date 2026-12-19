@@ -9,7 +9,6 @@ pub(crate) mod pending;
 pub mod picked;
 pub mod replay;
 pub(crate) mod samples;
-pub mod sculpt;
 mod seat;
 pub(crate) mod stale;
 pub mod stations;
@@ -26,9 +25,6 @@ use crate::{Error, insert_part, part};
 /// The ops whose steps other ops read back and replay.
 pub const JOINT_POSE: &str = "joint_pose";
 pub const DEFORM: &str = "deform";
-pub const SCULPT: &str = "sculpt";
-/// Version 2 moves a soft part's rest shape with its layers.
-pub const SCULPT_VERSION: u32 = 2;
 pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const SHEETS: &str = "sheets";

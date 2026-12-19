@@ -29,17 +29,57 @@ pub struct MeshFolds {
     pub inverted: usize,
     pub collapsed: usize,
     pub triangles: usize,
+    /// Both kinds as triangle indices, by `rest` or the morph's name.
     pub faces: BTreeMap<String, Vec<usize>>,
     pub kinds: BTreeMap<String, Vec<&'static str>>,
 }
 
+/// Triangles an edit turned over or flattened, on the rest shape and on each morph target.
+#[derive(Debug, Default, Serialize)]
+pub struct Folds {
+    pub inverted: usize,
+    pub collapsed: usize,
+    pub triangles: usize,
+    /// Both kinds as triangle indices, by part, then `rest` or the morph's name.
+    pub faces: ByLayer<usize>,
+    pub kinds: ByLayer<&'static str>,
+}
+
+fn layers(mesh: &Mesh) -> impl Iterator<Item = (&str, Option<&[[f32; 3]]>)> {
+    std::iter::once(("rest", None)).chain(
+        mesh.morphs
+            .iter()
+            .map(|(name, m)| (name.as_str(), Some(m.positions.as_ref()))),
+    )
+}
+fn triangle(mesh: &Mesh, face: [u32; 3], delta: Option<&[[f32; 3]]>) -> [Vec3; 3] {
+    face.map(|i| {
+        let v = i as usize;
+        Vec3::from(mesh.positions[v]) + delta.map_or(Vec3::ZERO, |d| Vec3::from(d[v]))
+    })
+}
+fn area([a, b, c]: [Vec3; 3]) -> DVec3 {
+    (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3())
+}
+
 impl MeshFolds {
     pub fn find(old: &Mesh, new: &Mesh, policy: Policy, reference: DMat3) -> Result<Self, FieldError> {
+        if old.positions.len() != new.positions.len() || old.indices != new.indices {
+            return Err(FieldError("fold check needs matching topology".into()));
+        }
         let mut folds = Self::default();
         if old.positions == new.positions && old.morphs == new.morphs {
             return Ok(folds);
         }
-        for ((name, delta), (_, target)) in layers(old).zip(layers(new)) {
+        for (name, delta) in layers(old) {
+            let target = if name == "rest" {
+                None
+            } else {
+                let Some((_, morph)) = new.morphs.iter().find(|(other, _)| other == name) else {
+                    continue;
+                };
+                Some(morph.positions.as_ref())
+            };
             for (i, &face) in old.indices.iter().enumerate() {
                 let before = triangle(old, face, delta);
                 let after = triangle(new, face, target);
@@ -74,34 +114,6 @@ impl MeshFolds {
         }
         Ok(folds)
     }
-}
-
-/// Triangles an edit turned over or flattened, on the rest shape and on each morph target.
-#[derive(Debug, Default, Serialize)]
-pub struct Folds {
-    pub inverted: usize,
-    pub collapsed: usize,
-    pub triangles: usize,
-    /// Both kinds as triangle indices, by part, then `rest` or the morph's name.
-    pub faces: ByLayer<usize>,
-    pub kinds: ByLayer<&'static str>,
-}
-
-fn layers(mesh: &Mesh) -> impl Iterator<Item = (&str, Option<&[[f32; 3]]>)> {
-    std::iter::once(("rest", None)).chain(
-        mesh.morphs
-            .iter()
-            .map(|(name, m)| (name.as_str(), Some(m.positions.as_ref()))),
-    )
-}
-fn triangle(mesh: &Mesh, face: [u32; 3], delta: Option<&[[f32; 3]]>) -> [Vec3; 3] {
-    face.map(|i| {
-        let v = i as usize;
-        Vec3::from(mesh.positions[v]) + delta.map_or(Vec3::ZERO, |d| Vec3::from(d[v]))
-    })
-}
-fn area([a, b, c]: [Vec3; 3]) -> DVec3 {
-    (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3())
 }
 
 impl Folds {

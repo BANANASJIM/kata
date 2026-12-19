@@ -1,7 +1,7 @@
 use kata_model::{Anchor, Mesh};
 use serde_json::{Value, json};
 
-use crate::recipe::{replay, sculpt};
+use crate::recipe::replay;
 
 pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
     let point_ids = mesh.point_keys();
@@ -11,19 +11,6 @@ pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
         if step.params["patch"]["curves"].is_object() {
             let keys: Vec<_> = support.iter().map(|&(i, w)| (point_ids[i], w)).collect();
             row["strongest_station_uv"] = json!(crate::core::patch::material(&step.params["patch"], &keys));
-        }
-        if step.op == crate::recipe::SCULPT
-            && let Ok(layers) = sculpt::layers(step, mesh.positions.len())
-        {
-            for layer in layers {
-                let weight: f64 = support
-                    .iter()
-                    .map(|&(v, b)| layer.mask.iter().find(|e| e.0 == v).map_or(0., |e| b * f64::from(e.1)))
-                    .sum();
-                if weight > 0. {
-                    row["sculpt"][layer.name] = json!({"mask":weight,"enabled":layer.enabled,"scale":layer.scale});
-                }
-            }
         }
         if step.op == crate::recipe::edit::EDIT
             && let Some(ids) = step.stash["ids"].as_array()

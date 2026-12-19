@@ -263,7 +263,7 @@ def test_shape_offset_and_place_handle_empty_mesh_bad_frame_and_zero_normal() ->
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
     off_empty, off_rep = shape.offset(empty, ids=[1, 2], delta=[[0, 0, 1], [0, 0, 2]])
     assert len(off_empty.point["position"]) == 0
-    assert off_rep == {"moved": 0, "missing": [1, 2]}
+    assert (off_rep["moved"], off_rep["missing"]) == (0, [1, 2])
 
     pl_empty, pl_rep = shape.place(
         empty, kata.Data(arrays={"id": [1], "position": np.array([[1, 2, 3]], dtype=np.float32)})
