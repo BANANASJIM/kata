@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
 
-use kata_model::{
-    ColorSpace, Encoding, MagFilter, Material, MinFilter, PartTree, Sampling, TextureRef, Wrap, registry,
-};
+use kata_model::{ColorSpace, Column, Encoding, MagFilter, Material, MinFilter, Sampling, TextureRef, Wrap, registry};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 use super::context::{Context, gpu};
@@ -13,6 +11,22 @@ use crate::bind::{base_factor, bind};
 use crate::program::Program;
 use crate::recipe::Options;
 use crate::scene::Scene;
+
+/// Texture input for GPU upload: encoded PNG/JPEG bytes or decoded RGBA pixels with their color space.
+#[derive(Clone, Debug)]
+pub enum TextureData {
+    Encoded(Column<u8>),
+    Rgba8 {
+        size: [u32; 2],
+        pixels: Vec<u8>,
+        color_space: ColorSpace,
+    },
+    Rgba16 {
+        size: [u32; 2],
+        pixels: Vec<u16>,
+        color_space: ColorSpace,
+    },
+}
 
 pub(super) const fn texture_format(space: ColorSpace) -> wgpu::TextureFormat {
     match space {
@@ -96,54 +110,152 @@ pub(super) fn textures<'a>(
 
 pub(super) type Images = BTreeMap<(String, ColorSpace), wgpu::TextureView>;
 
+fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
+    let expected = (size[0] as usize)
+        .checked_mul(size[1] as usize)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or_else(|| Error::Image(format!("texture size {size:?} overflows")))?;
+    if size.contains(&0) || pixels.len() != expected {
+        return Err(Error::Image(format!(
+            "texture size {size:?} needs {expected} RGBA samples; got {}",
+            pixels.len()
+        )));
+    }
+    Ok(())
+}
+
+fn upload_rgba16(context: &Context, size: [u32; 2], pixels: &[u16]) -> Result<wgpu::TextureView, Error> {
+    if !context
+        .device
+        .features()
+        .contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM)
+    {
+        return Err(Error::Gpu(
+            "16-bit linear maps require TEXTURE_FORMAT_16BIT_NORM".into(),
+        ));
+    }
+    Ok(upload(
+        context,
+        size,
+        wgpu::TextureFormat::Rgba16Unorm,
+        bytemuck::cast_slice(pixels),
+    ))
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> Result<wgpu::TextureView, Error> {
+    match data {
+        TextureData::Encoded(bytes) => {
+            let pixels = gpu(image::load_from_memory(bytes))?;
+            if space == ColorSpace::Linear
+                && pixels.color().bits_per_pixel() > u16::from(pixels.color().channel_count()) * 8
+            {
+                let rgba = pixels.to_rgba16();
+                return upload_rgba16(context, [rgba.width(), rgba.height()], rgba.as_raw());
+            }
+            let pixels = pixels.to_rgba8();
+            Ok(upload(
+                context,
+                [pixels.width(), pixels.height()],
+                texture_format(space),
+                pixels.as_raw(),
+            ))
+        }
+        TextureData::Rgba8 {
+            size,
+            pixels,
+            color_space,
+        } => {
+            validate_rgba(*size, pixels)?;
+            if *color_space == space {
+                return Ok(upload(context, *size, texture_format(space), pixels));
+            }
+            let converted: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, a]| {
+                    let convert = |c: u8| {
+                        let norm = f32::from(c) / 255.0;
+                        let mapped = match (*color_space, space) {
+                            (ColorSpace::Linear, ColorSpace::Srgb) => crate::image::encode(norm),
+                            (ColorSpace::Srgb, ColorSpace::Linear) => crate::image::decode(norm),
+                            _ => norm,
+                        };
+                        crate::image::byte(mapped)
+                    };
+                    [convert(r), convert(g), convert(b), a]
+                })
+                .collect();
+            Ok(upload(context, *size, texture_format(space), &converted))
+        }
+        TextureData::Rgba16 {
+            size,
+            pixels,
+            color_space,
+        } => {
+            validate_rgba(*size, pixels)?;
+            if space == ColorSpace::Linear {
+                if *color_space == ColorSpace::Linear {
+                    return upload_rgba16(context, *size, pixels);
+                }
+                let converted: Vec<u16> = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[r, g, b, a]| {
+                        let decode = |c: u16| {
+                            let linear = crate::image::decode(f32::from(c) / f32::from(u16::MAX));
+                            (linear * f32::from(u16::MAX)).round() as u16
+                        };
+                        [decode(r), decode(g), decode(b), a]
+                    })
+                    .collect();
+                return upload_rgba16(context, *size, &converted);
+            }
+            let bytes: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b, a]| {
+                    let to_srgb = |c: u16| {
+                        if *color_space == ColorSpace::Linear {
+                            crate::image::byte(crate::image::encode(f32::from(c) / f32::from(u16::MAX)))
+                        } else {
+                            (c >> 8) as u8
+                        }
+                    };
+                    [to_srgb(r), to_srgb(g), to_srgb(b), (a >> 8) as u8]
+                })
+                .collect();
+            Ok(upload(context, *size, texture_format(space), &bytes))
+        }
+    }
+}
+
 pub(super) fn load_images(
     context: &Context,
-    tree: &PartTree,
+    images: &BTreeMap<String, TextureData>,
     scene: &Scene,
     materials: &[Option<&Material>],
     program: &Program,
     options: &Options,
     active: &BTreeSet<String>,
 ) -> Result<Images, Error> {
-    let device = &context.device;
     let mut views: BTreeMap<(String, ColorSpace), wgpu::TextureView> = BTreeMap::new();
     for (part, material) in scene.shown.iter().zip(materials) {
         for (texture, encoding, pointer) in textures(*material, program, options, active) {
             let Some(texture) = texture else { continue };
             let name = texture.image.as_str();
-            let image = tree.images.get(name).ok_or_else(|| {
+            let image = images.get(name).ok_or_else(|| {
                 Error::Image(format!(
                     "material {}: {pointer}: no image {name}; images: {}",
                     part.mesh.material.as_deref().unwrap_or_default(),
-                    tree.images.keys().cloned().collect::<Vec<_>>().join(", ")
+                    images.keys().cloned().collect::<Vec<_>>().join(", ")
                 ))
             })?;
             if let Entry::Vacant(slot) = views.entry((name.to_owned(), encoding.color_space)) {
-                let pixels = gpu(image::load_from_memory(&image.data))?;
-                if encoding.color_space == ColorSpace::Linear
-                    && pixels.color().bits_per_pixel() > u16::from(pixels.color().channel_count()) * 8
-                {
-                    if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
-                        return Err(Error::Gpu(
-                            "16-bit linear maps require TEXTURE_FORMAT_16BIT_NORM".into(),
-                        ));
-                    }
-                    let rgba = pixels.to_rgba16();
-                    slot.insert(upload(
-                        context,
-                        [rgba.width(), rgba.height()],
-                        wgpu::TextureFormat::Rgba16Unorm,
-                        bytemuck::cast_slice(rgba.as_raw()),
-                    ));
-                    continue;
-                }
-                let pixels = pixels.to_rgba8();
-                slot.insert(upload(
-                    context,
-                    [pixels.width(), pixels.height()],
-                    texture_format(encoding.color_space),
-                    pixels.as_raw(),
-                ));
+                slot.insert(upload_texture(context, image, encoding.color_space)?);
             }
         }
     }

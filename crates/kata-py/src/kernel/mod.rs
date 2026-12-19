@@ -1,12 +1,16 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
 mod import;
-use super::{Part, Render, camera_value, error, from_python, from_python_opt, owned, render_value, to_python};
-use kata_connections::Rows;
-use kata_model::{Mesh, PartTree};
-use kata_ops::Error;
-use pyo3::prelude::*;
+mod render;
 use std::collections::BTreeMap;
+
+use kata_connections::Rows;
+use kata_model::Mesh;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+use super::{Part, owned, to_python};
 
 type Parts = BTreeMap<String, Geometry>;
 
@@ -25,7 +29,40 @@ impl FromPyObject<'_, '_> for Geometry {
 }
 
 fn input(message: impl ToString) -> PyErr {
-    error(Error::Input(message.to_string()))
+    PyValueError::new_err(message.to_string())
+}
+
+fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
+    let py = value.py();
+    let kwargs = PyDict::new(py);
+    let tolist = py.eval(c"lambda value: value.tolist()", None, None)?;
+    kwargs.set_item("default", tolist)?;
+    kwargs.set_item("allow_nan", false)?;
+    py.import("json")?
+        .call_method("dumps", (value,), Some(&kwargs))
+        .map_err(|cause| PyValueError::new_err(format!("{what}: {cause}")))?
+        .extract()
+}
+
+fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
+    let text = dumps(value, what)?;
+    let mut de = serde_json::Deserializer::from_str(&text);
+    serde_path_to_error::deserialize(&mut de).map_err(|err| {
+        let path = err.path().to_string();
+        let location = if path == "." {
+            what.to_owned()
+        } else {
+            format!("{what}.{path}")
+        };
+        PyValueError::new_err(format!("{location}: {}", err.into_inner()))
+    })
+}
+
+fn from_python_opt<T: serde::de::DeserializeOwned>(
+    value: Option<&Bound<'_, PyAny>>,
+    what: &str,
+) -> PyResult<Option<T>> {
+    value.filter(|v| !v.is_none()).map(|v| from_python(v, what)).transpose()
 }
 
 fn lookup(mesh: &Mesh) -> Rows {
@@ -74,55 +111,6 @@ fn kernel_normals<'py>(py: Python<'py>, mesh: &Part) -> PyResult<Bound<'py, PyAn
     vectors(py, &normals)
 }
 
-#[pyfunction(signature=(meshes,camera=None,*,size=None,channels=None,recipe=None,lighting=None,shading=None))]
-#[allow(clippy::too_many_arguments)]
-fn kernel_render(
-    py: Python<'_>,
-    meshes: Parts,
-    camera: Option<&Bound<'_, PyAny>>,
-    size: Option<[u32; 2]>,
-    channels: Option<Vec<String>>,
-    recipe: Option<&Bound<'_, PyAny>>,
-    lighting: Option<&Bound<'_, PyAny>>,
-    shading: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Render> {
-    let mut tree = PartTree::default();
-    for (path, part) in meshes {
-        tree.parts.insert(path.parse().map_err(input)?, part.0);
-    }
-    let view = camera_value(camera)?.unwrap_or_default();
-    let recipe = from_python_opt(recipe, "recipe")?.unwrap_or_default();
-    let overrides = kata_ops::Overrides {
-        size,
-        lighting: from_python_opt(lighting, "lighting")?,
-        shading: from_python_opt(shading, "shading")?,
-        ..Default::default()
-    };
-    let channels = channels.map_or_else(
-        || Ok(kata_ops::Channel::DEFAULT.to_vec()),
-        |names| {
-            names
-                .iter()
-                .map(|name| name.parse::<kata_ops::Channel>().map_err(|e| error(e.into())))
-                .collect::<PyResult<_>>()
-        },
-    )?;
-    let render = py
-        .detach(|| kata_ops::render(&tree, &view, recipe, &overrides, None))
-        .map_err(|e| super::kata_error(&e))?;
-    render_value(
-        py,
-        kata_ops::Frame {
-            sources: BTreeMap::new(),
-            render,
-            tree,
-            overrides,
-            pose: None,
-            channels,
-        },
-    )
-}
-
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     module.setattr(
@@ -135,7 +123,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.setattr("kernel_soft_solve", wrap_pyfunction!(kernel_soft_solve, module)?)?;
     module.setattr("kernel_normals", wrap_pyfunction!(kernel_normals, module)?)?;
-    module.setattr("kernel_render", wrap_pyfunction!(kernel_render, module)?)?;
+    module.setattr("kernel_render", wrap_pyfunction!(render::kernel_render, module)?)?;
     module.setattr("kernel_import", wrap_pyfunction!(import::kernel_import, module)?)?;
     Ok(())
 }

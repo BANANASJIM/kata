@@ -84,7 +84,7 @@ def test_binding_contains_only_capture_and_policy() -> None:
     assert binding["policy"]["meets"][0]["id"] == "rim"
     assert json.dumps(binding).count('"meets"') == 1
     attachment["state"] = "Paused"
-    with pytest.raises(native.KataError, match="state"):
+    with pytest.raises(ValueError, match="state"):
         native.kernel_connect_follow(mesh, {"base": mesh}, binding)
 
 
@@ -96,9 +96,9 @@ def test_bind_rejects_ambiguous_or_missing_targets() -> None:
         {"meets": [{"id": "rim", "a": [17, 42], "b": [42, 91]}] * 2},
         {"meets": [{"a": [17, 42], "b": [42, 1234]}]},
     ):
-        with pytest.raises(native.KataError):
+        with pytest.raises(ValueError, match=r"absent|joint|rim|1234"):
             native.kernel_connect_bind(mesh, {"base": mesh}, {"connections": [LINK], "policy": policy})
-    with pytest.raises(native.KataError, match="cover"):
+    with pytest.raises(ValueError, match="cover"):
         native.kernel_connect_bind(
             mesh,
             {"base": mesh},

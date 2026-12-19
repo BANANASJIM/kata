@@ -22,8 +22,10 @@ kata-lib.workspace = true
 kata-model.workspace = true
 kata-ops.workspace = true
 kata-record.workspace = true
+kata-view.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 numpy.workspace = true
 pyo3.workspace = true
 
