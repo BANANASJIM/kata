@@ -19,7 +19,7 @@ from kata.error import Failed, Refused
 from kata.store import Entry
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Collection, Generator, Mapping
 
     from kata.asset import Library
     from kata.store import Store
@@ -92,6 +92,31 @@ def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]
     return entries
 
 
+def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) -> list[str]:
+    """Every read that cannot hold together: at a step that is not before the reader, or of a slot no step writes
+    before the point it reads. Slots in `present` count as written before the first step.
+    """
+    index = {step.id: number for number, step in enumerate(steps)}
+    first = dict.fromkeys(present, -1)
+    for number, step in enumerate(steps):
+        for slot in step.writes.values():
+            first.setdefault(slot, number)
+    found = []
+    for number, step in enumerate(steps):
+        reads = [(name, slot, number - 1) for name, slot in (step.previous | step.live).items()]
+        for name, (slot, at) in step.at.items():
+            if at is not None and index.get(at, number) >= number:
+                found.append(f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it")
+            else:
+                reads.append((name, slot, number - 1 if at is None else index[at]))
+        found += [
+            f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
+            for name, slot, cut in reads
+            if first.get(slot, number) > cut
+        ]
+    return found
+
+
 class Read(NamedTuple):
     """Where a read lands: the fingerprint of the value, and the step, horizon and output that give it."""
 
@@ -124,6 +149,8 @@ class Evaluation:
         for index, step in enumerate(steps):
             for slot in step.writes.values():
                 self.writers.setdefault(slot, []).append(index)
+        if bad := unreadable(steps):
+            raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
         self.executed: dict[str, Any] = {}
         self._marks: dict[Any, Any] = {}
         self._entries: dict[Any, Any] = {}
@@ -183,18 +210,12 @@ class Evaluation:
             return Mark(step.freeze, pending="", reads={})
         wanted = {name: (slot, index - 1, horizon) for name, slot in step.previous.items()}
         for name, (slot, at) in step.at.items():
-            if at is not None and at not in self.index:
-                message = f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe"
-                raise Refused(message)
             cut = index - 1 if at is None else self.index[at]
             wanted[name] = (slot, cut, cut)
         wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
         reads: dict[str, Read] = {}
         empty = []
         for name, (slot, cut, seen) in wanted.items():
-            if self._writer(slot, cut) is None:
-                message = f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
-                raise Refused(message)
             read = yield ("slot", slot, cut, seen)
             if read is None:
                 empty.append(slot)

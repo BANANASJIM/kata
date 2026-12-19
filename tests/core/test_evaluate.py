@@ -93,10 +93,24 @@ def test_a_read_of_a_slot_nothing_writes_is_refused(character: kata.Character) -
         character.apply(toy.bind, "bind/x", driven="M", support="nowhere")
 
 
-def test_removing_a_step_another_reads_by_id_is_refused(character: kata.Character) -> None:
-    with pytest.raises(kata.Refused, match="'follow' reads 'bind/c1' at step 'bind'"):
-        character.remove("bind")
+def test_removing_a_step_others_read_by_id_is_refused_naming_every_reader(character: kata.Character) -> None:
+    again = character.apply(toy.follow, "M", id="again", binding=kata.At("bind/c1", "bind"), support="B")
+    with pytest.raises(kata.Refused) as refused:
+        again.remove("bind")
+    assert "'follow' reads 'bind/c1' at step 'bind'" in str(refused.value)
+    assert "'again' reads 'bind/c1' at step 'bind'" in str(refused.value)
     assert toy.xs(character.remove("thin")["M"]) == [1, 11]
+
+
+def test_a_read_at_a_later_step_is_refused_and_any_step_still_reads_as_a_whole_recipe(
+    character: kata.Character,
+) -> None:
+    early = character.recipe.move("follow", before="bind")
+    with pytest.raises(
+        kata.Refused, match="'follow' reads 'bind/c1' at step 'bind', which is not in the recipe before"
+    ):
+        character.changed(early)
+    assert [toy.xs(character.at(step)["M"]) for step in ("muscle", "bind", "follow")] == [[1, 11]] * 3
 
 
 def test_a_value_of_the_wrong_kind_is_refused(character: kata.Character) -> None:
