@@ -72,6 +72,9 @@ def _check_folds(
 
 
 def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: str) -> tuple[Geometry, dict[str, Any]]:
+    if not np.isfinite(deltas).all():
+        message = "deltas must be finite"
+        raise ValueError(message)
     has_extra = (
         "rest" in geometry.point
         or "normal" in geometry.corner
@@ -80,12 +83,33 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
     if not has_extra:
         position = geometry.point["position"].astype(np.float64) + deltas
         return geometry.replace(point={"position": position.astype(np.float32)}), {}
-    mesh = packing.from_geometry(geometry)
-    point_ids = geometry.point["id"]
-    order = np.argsort(point_ids)
-    point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
-    out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
-    return packing.to_geometry(out_mesh, whole=geometry.whole), notes
+
+    has_faces = len(geometry.face["size"]) > 0
+    if has_faces:
+        mesh = packing.from_geometry(geometry)
+        point_ids = geometry.point["id"]
+        order = np.argsort(point_ids)
+        point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+        out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
+        out = packing.to_geometry(out_mesh, whole=geometry.whole)
+    else:
+        out, notes = geometry, {}
+
+    # Native `displace_mesh` leaves unreferenced vertices untouched; carry isolated points here so both paths match.
+    unused = np.ones(len(deltas), dtype=bool)
+    if len(geometry.corner["point"]) > 0:
+        unused[geometry.corner["point"]] = False
+    isolated = unused & deltas.any(axis=1)
+    if isolated.any():
+        position = out.point["position"].astype(np.float64)
+        position[isolated] += deltas[isolated]
+        changes: dict[str, Any] = {"position": position.astype(np.float32)}
+        if "rest" in out.point:
+            rest = out.point["rest"].astype(np.float64)
+            rest[isolated] += deltas[isolated]
+            changes["rest"] = rest.astype(np.float32)
+        out = out.replace(point=changes)
+    return out, notes
 
 
 @register(id="transform")
@@ -114,6 +138,9 @@ def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
     anchor_faces, anchor_tris, anchor_bary = geom_kernel.point_anchors(
         triangles, before.face["size"], before.face["id"], len(before_pos)
     )
+    face_map = {int(fid): poly for poly, fid in enumerate(before.face["id"])}
+    tri_counts = before.face["size"].astype(np.int64) - 2
+    poly_offset = np.cumsum(tri_counts) - tri_counts
 
     ids: list[int] = []
     local: list[NDArray[np.float64]] = []
@@ -122,6 +149,7 @@ def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
     faces: list[int] = []
     tris: list[int] = []
     bary: list[NDArray[np.float32]] = []
+    tri_local: list[NDArray[np.float64]] = []
     for pid in common:
         b_row = before_rows[pid][0]
         shift = after_pos[after_rows[pid][0]] - before_pos[b_row]
@@ -131,9 +159,16 @@ def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
         local.append(frames[b_row] @ shift)
         world.append(shift)
         at.append(before.point["position"][b_row])
-        faces.append(int(anchor_faces[b_row]))
-        tris.append(int(anchor_tris[b_row]))
+        fid = int(anchor_faces[b_row])
+        tk = int(anchor_tris[b_row])
+        faces.append(fid)
+        tris.append(tk)
         bary.append(anchor_bary[b_row])
+        if anchor_bary[b_row].any() and fid in face_map:
+            corners = triangles[int(poly_offset[face_map[fid]]) + tk]
+            tri_local.append(geom_kernel.triangle_frame(before_pos[corners]) @ shift)
+        else:
+            tri_local.append(np.zeros(3, dtype=np.float64))
 
     return {
         "ids": np.asarray(ids, dtype=np.uint64),
@@ -143,6 +178,7 @@ def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
             "face_ids": np.asarray(faces, dtype=np.uint64),
             "triangles": np.asarray(tris, dtype=np.uint32),
             "barycentric": np.asarray(bary, dtype=np.float32).reshape(-1, 3),
+            "delta": np.asarray(tri_local, dtype=np.float64).reshape(-1, 3),
             "at": np.asarray(at, dtype=np.float32).reshape(-1, 3),
         },
         "frame": "surface",
@@ -164,6 +200,15 @@ def _direct_shift(
 
 
 @dataclass(frozen=True)
+class _ParsedAnchors:
+    face_ids: NDArray[np.uint64]
+    triangles: NDArray[np.uint32]
+    barycentric: NDArray[np.float64]
+    delta: NDArray[np.float64] | None
+    at: NDArray[np.float64] | None
+
+
+@dataclass(frozen=True)
 class _Fallback:
     geometry: Geometry
     triangles: NDArray[Any]
@@ -177,17 +222,23 @@ class _Fallback:
 
     def carry(
         self,
-        face_id: int,
-        tri_k: int,
-        bary: NDArray[np.float64],
+        index: int,
+        parsed: _ParsedAnchors,
         delta: NDArray[np.float64],
         deltas: NDArray[np.float64],
     ) -> list[int] | None:
+        face_id = int(parsed.face_ids[index])
+        tri_k = int(parsed.triangles[index])
+        bary = parsed.barycentric[index]
         poly = self.face_map.get(face_id)
-        if poly is None or not (0 <= tri_k < int(self.tri_counts[poly])):
+        if not bary.any() or poly is None or not (0 <= tri_k < int(self.tri_counts[poly])):
             return None
         corners = self.triangles[int(self.poly_offset[poly]) + tri_k]
-        shift = delta if self.frame == "world" else delta @ geom_kernel.triangle_frame(self.positions[corners])
+        if self.frame == "world":
+            shift = delta
+        else:
+            local = delta if parsed.delta is None else parsed.delta[index]
+            shift = local @ geom_kernel.triangle_frame(self.positions[corners])
         point_ids = self.geometry.point["id"]
         targets: list[int] = []
         for corner_row, weight in zip(corners, bary, strict=True):
@@ -220,17 +271,24 @@ def _orphan_entry(
     return entry
 
 
-def _parse_anchors(
-    anchors: Mapping[str, Any] | None,
-) -> tuple[NDArray[np.uint64], NDArray[np.uint32], NDArray[np.float64], NDArray[np.float64] | None] | None:
+def _checked_rows(raw: Any, name: str, count: int, width: int, dtype: Any) -> NDArray[Any]:
+    arr = np.asarray(raw, dtype=dtype)
+    expected = (count,) if width == 1 else (count, width)
+    if arr.shape != expected:
+        message = f"anchors[{name!r}] must have shape {expected}, got {arr.shape}"
+        raise ValueError(message)
+    return arr
+
+
+def _parse_anchors(anchors: Mapping[str, Any] | None, count: int) -> _ParsedAnchors | None:
     if anchors is None:
         return None
-    at = None if "at" not in anchors else np.asarray(anchors["at"], dtype=np.float64).reshape(-1, 3)
-    return (
-        np.asarray(anchors["face_ids"], dtype=np.uint64).reshape(-1),
-        np.asarray(anchors["triangles"], dtype=np.uint32).reshape(-1),
-        np.asarray(anchors["barycentric"], dtype=np.float64).reshape(-1, 3),
-        at,
+    return _ParsedAnchors(
+        face_ids=_checked_rows(anchors["face_ids"], "face_ids", count, 1, np.uint64),
+        triangles=_checked_rows(anchors["triangles"], "triangles", count, 1, np.uint32),
+        barycentric=_checked_rows(anchors["barycentric"], "barycentric", count, 3, np.float64),
+        delta=_checked_rows(anchors["delta"], "delta", count, 3, np.float64) if "delta" in anchors else None,
+        at=_checked_rows(anchors["at"], "at", count, 3, np.float64) if "at" in anchors else None,
     )
 
 
@@ -250,9 +308,9 @@ def offset(  # noqa: PLR0913
 
     In the `surface` frame a delta is `[tangent, bitangent, normal]` of the point's neighbor-oriented surface
     frame, so the edit turns with the surface under it; in the `world` frame it is XYZ. When `anchors`
-    (`{face_ids, triangles, barycentric, at?}`) are given, a lost point falls back to its polygon's triangle
-    and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans` and
-    `missing` with a warning.
+    (`{face_ids, triangles, barycentric, delta?, at?}`) are given, a lost point falls back to its polygon's
+    triangle and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans`
+    and `missing` with a warning.
 
     >>> from kata.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
@@ -272,7 +330,7 @@ def offset(  # noqa: PLR0913
     triangles = packing.triangles(geometry)
     rows_by_id = _rows_by_id(geometry.point["id"])
     frames = geom_kernel.surface_frames(positions, triangles, geometry.point["id"]) if frame == "surface" else None
-    parsed = _parse_anchors(anchors)
+    parsed = _parse_anchors(anchors, len(ids_arr))
     tri_counts = geometry.face["size"].astype(np.int64) - 2
     fallback = _Fallback(
         geometry,
@@ -302,29 +360,27 @@ def offset(  # noqa: PLR0913
             moved += 1
             continue
 
-        targets = (
-            fallback.carry(int(parsed[0][i]), int(parsed[1][i]), parsed[2][i], delta_arr[i], deltas)
-            if parsed is not None
-            else None
-        )
+        targets = fallback.carry(i, parsed, delta_arr[i], deltas) if parsed is not None else None
         if targets is not None:
             transported.append({"id": pid, "to": targets})
         else:
             missing.append(pid)
-            at_row = None if parsed is None or parsed[3] is None else parsed[3][i]
             orphans.append(
                 _orphan_entry(
                     pid,
                     delta_arr[i],
                     has_anchors=parsed is not None,
                     world=None if world_arr is None else world_arr[i],
-                    at=at_row,
+                    at=None if parsed is None or parsed.at is None else parsed.at[i],
                 )
             )
 
     warnings = [f"{len(orphans)} edited point(s) are orphans; see report['orphans']"] if orphans else []
     report: dict[str, Any] = {"moved": moved, "missing": missing, "transported": transported, "orphans": orphans}
     if not deltas.any():
+        if not np.isfinite(delta_arr).all():
+            message = "deltas must be finite"
+            raise ValueError(message)
         return geometry, report | ({"warnings": warnings} if warnings else {})
 
     out, notes = _apply_deltas(geometry, deltas, transport)

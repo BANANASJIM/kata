@@ -202,7 +202,7 @@ fn active_mask(weights: &[f32], mirror_share: &[f32], n: usize) -> Result<Vec<(u
         .zip(mirror_share)
         .enumerate()
         .filter_map(|(v, (&w, &share))| {
-            if !w.is_finite() || w < 0.0 || !share.is_finite() {
+            if !w.is_finite() || w < 0.0 || !share.is_finite() || share < 0.0 {
                 Some(Err(FieldError(
                     "weights and mirror_share must be finite and non-negative".into(),
                 )))
@@ -232,7 +232,7 @@ pub fn brush_offsets(
     if scale == 0.0 || mask.is_empty() {
         return Ok(vec![[0.0; 3]; n]);
     }
-    let mut points = mesh.positions.to_vec();
+    let points = &mesh.positions;
     let faces: Vec<_> = mesh.indices.iter().map(|f| f.map(|v| twins[v as usize])).collect();
     let mut shift = vec![Vec3::ZERO; n];
     match *brush {
@@ -249,13 +249,13 @@ pub fn brush_offsets(
             if !distance.is_finite() {
                 return Err(FieldError("inflate distance must be finite".into()));
             }
-            let directions = normals(&points, &faces, twins);
+            let directions = normals(points, &faces, twins);
             for &(v, w, _) in &mask {
                 shift[v] = directions[v] * (w * distance);
             }
         }
         Brush::Flatten { normal, through } => {
-            let directions = normals(&points, &faces, twins);
+            let directions = normals(points, &faces, twins);
             let sum: f32 = mask.iter().map(|&(_, w, _)| w).sum();
             if sum > 0.0 {
                 let average =
@@ -275,7 +275,7 @@ pub fn brush_offsets(
                 return Err(FieldError("smooth strength must be finite".into()));
             }
             let graph = Graph::from_faces(n, &faces);
-            let mut smooth = points.clone();
+            let mut smooth = points.to_vec();
             for _ in 0..iterations {
                 let directions = normals(&smooth, &faces, twins);
                 for &(v, w, _) in &mask {
@@ -293,16 +293,5 @@ pub fn brush_offsets(
             }
         }
     }
-    for &(v, _, _) in &mask {
-        points[v] = (Vec3::from(points[v]) + shift[v] * scale).to_array();
-    }
-    // An unreferenced row can be the representative of a welded seam.
-    for &(v, _, _) in &mask {
-        points[twins[v] as usize] = points[v];
-    }
-    Ok(points
-        .into_iter()
-        .zip(mesh.positions.iter())
-        .map(|(p, &base)| (Vec3::from(p) - Vec3::from(base)).to_array())
-        .collect())
+    Ok(shift.into_iter().map(|d| (d * scale).to_array()).collect())
 }

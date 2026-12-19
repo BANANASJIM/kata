@@ -42,8 +42,23 @@ def _landmark_anchor(geometry: Geometry, name: str) -> dict[str, Any]:
     if name not in landmarks:
         message = f"no landmark {name}; landmarks: {sorted(landmarks)}"
         raise ValueError(message)
-    face, barycentric = landmarks[name]
-    return {"face": int(face), "barycentric": [float(v) for v in barycentric]}
+    entry = landmarks[name]
+    if not isinstance(entry, Mapping) or not {"face", "triangle", "barycentric"} <= entry.keys():
+        message = f"landmark {name!r} must be {{face, triangle, barycentric}}"
+        raise ValueError(message)
+    face_id = int(entry["face"])
+    matches = np.flatnonzero(geometry.face["id"] == face_id)
+    if len(matches) == 0:
+        message = f"landmark {name!r} references missing face id {face_id}"
+        raise ValueError(message)
+    poly = int(matches[0])
+    tri_counts = geometry.face["size"].astype(np.int64) - 2
+    tri_k = int(entry["triangle"])
+    if not (0 <= tri_k < int(tri_counts[poly])):
+        message = f"landmark {name!r} triangle {tri_k} out of range for face id {face_id}"
+        raise ValueError(message)
+    tri_idx = int((np.cumsum(tri_counts) - tri_counts)[poly]) + tri_k
+    return {"face": tri_idx, "barycentric": [float(v) for v in entry["barycentric"]]}
 
 
 def _selection_mesh(geometry: Geometry) -> dict[str, Any]:
@@ -66,46 +81,7 @@ def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
     }
 
 
-def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
-    count = len(geometry.point["id"])
-    free = np.ones(count, dtype=np.float32)
-    if PIN_ATTR in geometry.point:
-        attr = np.asarray(geometry.point[PIN_ATTR], dtype=np.float32).reshape(count)
-        free *= 1.0 - np.clip(attr, 0.0, 1.0)
-    if pin is None:
-        return free
-    rows_by_id = _rows_by_id(geometry.point["id"])
-    if isinstance(pin, dict):
-        scale = float(pin.get("scale", 1.0))
-        if not np.isfinite(scale):
-            message = "pin scale must be finite"
-            raise ValueError(message)
-        if "region" in pin:
-            # Share protection across coincident seams via the single-mesh selection kernel.
-            selected = soft_select(geometry, region=str(pin["region"]))
-            pin_ids, pin_w = selected["ids"], selected["weights"]
-        else:
-            pin_ids = np.asarray(pin["ids"], dtype=np.uint64).reshape(-1)
-            raw_w = pin.get("weights")
-            pin_w = (
-                np.ones(len(pin_ids), dtype=np.float32)
-                if raw_w is None
-                else np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
-            )
-    else:
-        scale = 1.0
-        pin_ids = np.asarray(pin, dtype=np.uint64).reshape(-1)
-        pin_w = np.ones(len(pin_ids), dtype=np.float32)
-    for pid, w in zip(pin_ids, pin_w, strict=True):
-        rows = rows_by_id.get(int(pid))
-        if rows is not None:
-            factor = 1.0 - float(np.clip(float(w) * scale, 0.0, 1.0))
-            for row in rows:
-                free[row] *= factor
-    return free
-
-
-def soft_select(  # noqa: PLR0913
+def _raw_select(  # noqa: PLR0913
     geometry: Geometry,
     *,
     at: Any = None,
@@ -119,15 +95,7 @@ def soft_select(  # noqa: PLR0913
     falloff: Any = (0.0, 1.0),
     geodesic: bool = True,
     mirror: bool = False,
-    pin: Any = None,
-) -> dict[str, Any]:
-    """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
-
-    Select by one of `at` (3D point), `anchor` (`{face, barycentric}`), `landmark` (name in `whole["landmarks"]`),
-    `region` (name of `face["region/<name>"]`), `faces` (triangle indices), or none for the whole geometry.
-    Returns `{ids, weights, mirror_share}` for vertices with positive weight after `pin` protection; the result
-    passes directly to `sculpt(..., weights=...)` to freeze the selection on those material points.
-    """
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     sources = sum(item is not None for item in (at, anchor, landmark, region, faces))
     if sources > 1:
         message = "select by at most one of at, anchor, landmark, region or faces"
@@ -160,7 +128,85 @@ def soft_select(  # noqa: PLR0913
     if axes is not None:
         spec["axes"] = [[float(v) for v in row] for row in axes]
 
-    weights, share = native.soft_select(_selection_mesh(geometry), spec)
+    return native.soft_select(_selection_mesh(geometry), spec)
+
+
+def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
+    count = len(geometry.point["id"])
+    free = np.ones(count, dtype=np.float32)
+    if PIN_ATTR in geometry.point:
+        attr = np.asarray(geometry.point[PIN_ATTR], dtype=np.float32).reshape(count)
+        free *= 1.0 - np.clip(attr, 0.0, 1.0)
+    if pin is None:
+        return free
+    if isinstance(pin, Mapping):
+        scale = float(pin.get("scale", 1.0))
+        if not np.isfinite(scale):
+            message = "pin scale must be finite"
+            raise ValueError(message)
+        if "region" in pin:
+            region_w, _ = _raw_select(geometry, region=str(pin["region"]))
+            free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
+            return free
+        pin_ids = np.asarray(pin["ids"], dtype=np.uint64).reshape(-1)
+        raw_w = pin.get("weights")
+        pin_w = (
+            np.ones(len(pin_ids), dtype=np.float32)
+            if raw_w is None
+            else np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
+        )
+    else:
+        scale = 1.0
+        pin_ids = np.asarray(pin, dtype=np.uint64).reshape(-1)
+        pin_w = np.ones(len(pin_ids), dtype=np.float32)
+    rows_by_id = _rows_by_id(geometry.point["id"])
+    for pid, w in zip(pin_ids, pin_w, strict=True):
+        rows = rows_by_id.get(int(pid))
+        if rows is not None:
+            factor = 1.0 - float(np.clip(float(w) * scale, 0.0, 1.0))
+            for row in rows:
+                free[row] *= factor
+    return free
+
+
+def soft_select(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    at: Any = None,
+    anchor: Mapping[str, Any] | None = None,
+    landmark: str | None = None,
+    region: str | None = None,
+    faces: Any = None,
+    extent: float | None = None,
+    shape: Any = (1.0, 1.0, 1.0),
+    axes: Any = None,
+    falloff: Any = (0.0, 1.0),
+    geodesic: bool = True,
+    mirror: bool = False,
+    pin: Any = None,
+) -> dict[str, Any]:
+    """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
+
+    Select by one of `at` (3D point), `anchor` (`{face, barycentric}`), `landmark` (name in `whole["landmarks"]`
+    using `{face, triangle, barycentric}` by stable face ID), `region` (name of `face["region/<name>"]`), `faces`
+    (triangle indices), or none for the whole geometry. Returns `{ids, weights, mirror_share}` for vertices with
+    positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze the
+    selection on those material points.
+    """
+    weights, share = _raw_select(
+        geometry,
+        at=at,
+        anchor=anchor,
+        landmark=landmark,
+        region=region,
+        faces=faces,
+        extent=extent,
+        shape=shape,
+        axes=axes,
+        falloff=falloff,
+        geodesic=geodesic,
+        mirror=mirror,
+    )
     weights = weights * _pin_weights(geometry, pin)
     active = weights > 0.0
     return {
@@ -168,6 +214,14 @@ def soft_select(  # noqa: PLR0913
         "weights": weights[active].astype(np.float32),
         "mirror_share": share[active].astype(np.float32),
     }
+
+
+def _check_nonneg_finite(weights: NDArray[np.float32], shares: NDArray[np.float32]) -> None:
+    if not (
+        np.isfinite(weights).all() and (weights >= 0.0).all() and np.isfinite(shares).all() and (shares >= 0.0).all()
+    ):
+        message = "weights and mirror_share must be finite and non-negative"
+        raise ValueError(message)
 
 
 def _resolve_weights(
@@ -180,32 +234,33 @@ def _resolve_weights(
         message = "give selection or weights, not both"
         raise ValueError(message)
     if weights is None:
-        weights = soft_select(geometry, **(dict(selection) if selection is not None else {}), pin=pin)
-        pin = None
-    ids = np.asarray(weights["ids"], dtype=np.uint64).reshape(-1)
-    vals = np.asarray(weights["weights"], dtype=np.float32).reshape(len(ids))
-    raw_share = weights.get("mirror_share")
-    shares = (
-        np.zeros(len(ids), dtype=np.float32)
-        if raw_share is None
-        else np.asarray(raw_share, dtype=np.float32).reshape(len(ids))
-    )
-
-    count = len(geometry.point["id"])
-    dense_w = np.zeros(count, dtype=np.float32)
-    dense_s = np.zeros(count, dtype=np.float32)
-    rows_by_id = _rows_by_id(geometry.point["id"])
-    missing: list[int] = []
-    for pid, w, s in zip(ids, vals, shares, strict=True):
-        rows = rows_by_id.get(int(pid))
-        if rows is None:
-            missing.append(int(pid))
-            continue
-        for row in rows:
-            dense_w[row] = float(w)
-            dense_s[row] = float(s)
-    if pin is not None or PIN_ATTR in geometry.point:
-        dense_w = dense_w * _pin_weights(geometry, pin)
+        dense_w, dense_s = _raw_select(geometry, **(dict(selection) if selection is not None else {}))
+        missing: list[int] = []
+    else:
+        ids = np.asarray(weights["ids"], dtype=np.uint64).reshape(-1)
+        vals = np.asarray(weights["weights"], dtype=np.float32).reshape(len(ids))
+        raw_share = weights.get("mirror_share")
+        shares = (
+            np.zeros(len(ids), dtype=np.float32)
+            if raw_share is None
+            else np.asarray(raw_share, dtype=np.float32).reshape(len(ids))
+        )
+        _check_nonneg_finite(vals, shares)
+        count = len(geometry.point["id"])
+        dense_w = np.zeros(count, dtype=np.float32)
+        dense_s = np.zeros(count, dtype=np.float32)
+        rows_by_id = _rows_by_id(geometry.point["id"])
+        missing = []
+        for pid, w, s in zip(ids, vals, shares, strict=True):
+            rows = rows_by_id.get(int(pid))
+            if rows is None:
+                missing.append(int(pid))
+                continue
+            for row in rows:
+                dense_w[row] = float(w)
+                dense_s[row] = float(s)
+    dense_w = dense_w * _pin_weights(geometry, pin)
+    _check_nonneg_finite(dense_w, dense_s)
     return dense_w, dense_s, missing
 
 
@@ -298,20 +353,24 @@ def _seam_jump(
     ref_rows: Mapping[int, list[int]],
     held_ids: set[int],
 ) -> float:
-    if not held_ids:
+    tris = packing.triangles(geometry)
+    if not held_ids or len(tris) == 0:
         return 0.0
     cur_ids = geometry.point["id"]
+    tri_ids = cur_ids[tris]
+    held_mask = np.isin(tri_ids, np.fromiter(held_ids, dtype=np.uint64, count=len(held_ids)))
+    border = held_mask.any(axis=1) & (~held_mask).any(axis=1)
+    if not border.any():
+        return 0.0
+    free_verts = np.unique(tris[border][~held_mask[border]])
     ref_pos = reference.point["position"].astype(np.float64)
     cur_pos = position.astype(np.float64)
-    seam_m = 0.0
-    for tri in packing.triangles(geometry):
-        tri_ids = [int(cur_ids[int(v)]) for v in tri]
-        if not any(pid in held_ids for pid in tri_ids):
-            continue
-        for v, pid in zip(tri, tri_ids, strict=True):
-            if pid not in held_ids and (from_rows := ref_rows.get(pid)) is not None:
-                seam_m = max(seam_m, float(np.linalg.norm(cur_pos[int(v)] - ref_pos[from_rows[0]])))
-    return seam_m
+    jumps = [
+        float(np.linalg.norm(cur_pos[int(v)] - ref_pos[from_rows[0]]))
+        for v in free_verts
+        if (from_rows := ref_rows.get(int(cur_ids[int(v)]))) is not None
+    ]
+    return max(jumps, default=0.0)
 
 
 def _wanted_ids(reference: Geometry, ids: Any, region: str | None) -> list[int]:
@@ -322,8 +381,8 @@ def _wanted_ids(reference: Geometry, ids: Any, region: str | None) -> list[int]:
     if ids is not None:
         wanted.update(int(pid) for pid in np.asarray(ids, dtype=np.uint64).reshape(-1))
     if region is not None:
-        selected = soft_select(reference, region=region)
-        wanted.update(int(pid) for pid in selected["ids"])
+        raw_w, _ = _raw_select(reference, region=region)
+        wanted.update(int(pid) for pid in reference.point["id"][raw_w > 0.0])
     return sorted(wanted)
 
 

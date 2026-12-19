@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -11,6 +12,8 @@ import pytest
 import kata
 from kata import packing
 from kata.algorithms import connect, sculpt, shape, simulate, source
+from kata.kernels import geometry as geom_kernel
+from kata.kernels import native
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -46,7 +49,7 @@ def _patch() -> kata.Geometry:
         point={"morph/slide": morph},
         corner={"normal": normals},
         face={"region/near": near},
-        whole={"landmarks": {"tip": (0, [1.0, 0.0, 0.0])}},
+        whole={"landmarks": {"tip": {"face": 200, "triangle": 0, "barycentric": [1.0, 0.0, 0.0]}}},
     )
 
 
@@ -149,7 +152,7 @@ def test_sculpt_brushes_mirror_pin_and_folds() -> None:
 
     # Mirror grab blends overlaps across X=0.
     sym = kata.Geometry.polygons([[-1, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
-        whole={"landmarks": {"right": (0, [0.0, 1.0, 0.0])}}
+        whole={"landmarks": {"right": {"face": 0, "triangle": 0, "barycentric": [0.0, 1.0, 0.0]}}}
     )
     moved_sym, _ = sculpt.sculpt(
         sym,
@@ -246,7 +249,20 @@ def test_offset_turns_with_surface_frame_falls_back_to_polygon_and_recovers_orph
     carried, rep2 = shape.offset(relabeled, **captured)
     assert rep2["transported"] == [{"id": 14, "to": [99]}]
     assert rep2["orphans"] == []
-    np.testing.assert_allclose(carried.point["position"][4, 2], 0.005, atol=1e-6)
+    np.testing.assert_allclose(
+        carried.point["position"][4], relabeled.point["position"][4] + np.array([0.01, 0.0, 0.005]), atol=1e-6
+    )
+
+    # Polygon fallback after a 90-degree in-plane rotation preserves full 3D tangent + normal direction.
+    turned_relabeled = shape.transform(relabeled, matrix=rot_z)
+    carried_turned, rep2b = shape.offset(turned_relabeled, **captured)
+    assert rep2b["transported"] == [{"id": 14, "to": [99]}]
+    assert rep2b["orphans"] == []
+    np.testing.assert_allclose(
+        carried_turned.point["position"][4],
+        turned_relabeled.point["position"][4] + np.array([0.0, 0.01, 0.005]),
+        atol=1e-6,
+    )
 
     # Both point ID and polygon face IDs gone -> orphan in report + warning, mesh left untouched.
     lost_grid = _grid(3, point_ids=renamed_pids, face_ids=base.face["id"] + 1000)
@@ -357,3 +373,233 @@ def test_end_to_end_sculpt_offset_and_hold_survive_support_revision_and_rebuild(
     rebuilt = kata.open(saved, lib)
     np.testing.assert_allclose(rebuilt["skin"].point["position"], out.point["position"], atol=1e-6)  # type: ignore[union-attr]
     assert packing.triangles(rebuilt["skin"]).shape == packing.triangles(out).shape  # type: ignore[arg-type]
+
+
+def test_coincident_unselected_pinned_and_unreferenced_stay_still() -> None:
+    # Plain mesh (`has_extra=False`): row 0 is unreferenced at the same xyz as row 1; rows 2 and 4 coincide on a seam.
+    plain = kata.Geometry.polygons(
+        _patch().point["position"],
+        [[1, 2, 3], [6, 4, 5], [7, 8, 9]],
+        3,
+        point_ids=_patch().point["id"],
+        face_ids=_patch().face["id"],
+    )
+    active_ids = {"ids": [101, 102, 103], "weights": [1.0, 1.0, 1.0]}
+    for brush in (
+        {"grab": [0.0, 0.0, 0.1]},
+        {"inflate": 0.05},
+        {"smooth": {"iterations": 3, "strength": 0.5}},
+        {"flatten": {"through": [0.0, 0.0, 0.2], "normal": [0.0, 0.0, 1.0]}},
+    ):
+        moved, _ = sculpt.sculpt(plain, brush=brush, weights=active_ids)
+        # Unreferenced twin row 0 and unselected seam twin row 4 must stay exactly at their original positions.
+        np.testing.assert_array_equal(moved.point["position"][0], plain.point["position"][0])
+        np.testing.assert_array_equal(moved.point["position"][4], plain.point["position"][4])
+
+    # Coincident seam pair (row 2 = id 102, row 4 = id 104): pin 102 while moving 104 -> 102 stays still.
+    seam_moved, _ = sculpt.sculpt(
+        plain,
+        brush={"grab": [0.0, 0.0, 0.2]},
+        weights={"ids": [102, 104], "weights": [1.0, 1.0]},
+        pin=[102],
+    )
+    np.testing.assert_array_equal(seam_moved.point["position"][2], plain.point["position"][2])
+    assert seam_moved.point["position"][4, 2] == pytest.approx(0.2)
+
+
+def test_sculpt_pin_combinations_landmarks_and_validation() -> None:
+    base = _patch()
+    half_pin = np.full(len(base.point["id"]), 0.5, dtype=np.float32)
+    pinned = base.replace(point={"sculpt_pin": half_pin})
+
+    # `selection` mode applies `1 - sculpt_pin` once (0.5, NOT 0.25).
+    moved_sel, _ = sculpt.sculpt(pinned, brush={"grab": [0.0, 0.0, 1.0]}, selection={"region": "near"})
+    assert moved_sel.point["position"][1, 2] == pytest.approx(0.5)
+
+    # `pin={"region": ...}` is NOT weakened by `sculpt_pin = 0.5`: region/near vertices stay completely fixed.
+    locked, _ = sculpt.sculpt(
+        pinned,
+        brush={"grab": [0.0, 0.0, 1.0]},
+        selection={"faces": [0, 1]},
+        pin=MappingProxyType({"region": "near", "scale": 1.0}),
+    )
+    np.testing.assert_array_equal(locked.point["position"][[1, 2, 3, 4, 6], 2], 0.0)
+    assert locked.point["position"][5, 2] == pytest.approx(0.5)
+
+    # `hold_points(..., region=...)` still freezes vertices even when `sculpt_pin == 1.0`.
+    full_pin = base.replace(point={"sculpt_pin": np.ones(len(base.point["id"]), dtype=np.float32)})
+    shifted = full_pin.replace(point={"position": full_pin.point["position"] + np.array([0.0, 0.0, 0.3], np.float32)})
+    held, hold_rep = sculpt.hold_points(shifted, full_pin, region="near")
+    assert hold_rep["frozen"]["held"] == 5
+    np.testing.assert_array_equal(held.point["position"][[1, 2, 3, 4, 6], 2], 0.0)
+    assert held.point["position"][5, 2] == pytest.approx(0.3)
+
+    # Quad landmark with `triangle=1` resolves by stable face ID; invalid landmark entries raise.
+    quad = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0, 1, 2, 3]],
+        [4],
+        point_ids=[10, 11, 12, 13],
+        face_ids=[500],
+    ).replace(whole={"landmarks": {"corner": {"face": 500, "triangle": 1, "barycentric": [0.0, 1.0, 0.0]}}})
+    q_sel = sculpt.soft_select(quad, landmark="corner", extent=0.1)
+    assert q_sel["ids"].tolist() == [12]
+
+    with pytest.raises(ValueError, match="missing face id"):
+        sculpt.soft_select(
+            quad.replace(whole={"landmarks": {"bad": {"face": 999, "triangle": 0, "barycentric": [1, 0, 0]}}}),
+            landmark="bad",
+        )
+    with pytest.raises(ValueError, match="out of range"):
+        sculpt.soft_select(
+            quad.replace(whole={"landmarks": {"bad": {"face": 500, "triangle": 2, "barycentric": [1, 0, 0]}}}),
+            landmark="bad",
+        )
+    with pytest.raises(ValueError, match="face, triangle, barycentric"):
+        sculpt.soft_select(quad.replace(whole={"landmarks": {"bad": (0, [1, 0, 0])}}), landmark="bad")
+
+    # Negative / NaN weights and mirror_share are rejected even when masked to zero by pin or all <= 0.
+    for bad in (
+        {"ids": [101], "weights": [-0.5]},
+        {"ids": [101], "weights": [float("nan")]},
+        {"ids": [101], "weights": [0.0], "mirror_share": [-0.1]},
+    ):
+        with pytest.raises(ValueError, match="non-negative"):
+            sculpt.sculpt(base, brush={"grab": [0.0, 0.0, 0.1]}, weights=bad, pin=[101])
+    with pytest.raises(ValueError, match="non-negative"):
+        native.sculpt_brush(
+            {"positions": base.point["position"], "indices": packing.triangles(base)},
+            np.zeros(len(base.point["id"]), dtype=np.float32),
+            np.full(len(base.point["id"]), -0.1, dtype=np.float32),
+            {"grab": [0.0, 0.0, 0.1]},
+            1.0,
+        )
+
+
+def test_offset_fallback_edited_corner_isolated_points_and_validation() -> None:
+    # Fallback does not overwrite a corner that is already directly edited (`target_id in edited_ids`).
+    tri = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2],
+        point_ids=[10, 11, 12],
+        face_ids=[200],
+    )
+    out, rep = shape.offset(
+        tri,
+        ids=[10, 99],
+        delta=[[0.0, 0.0, 0.1], [0.0, 0.0, 0.5]],
+        frame="world",
+        anchors={
+            "face_ids": [200, 200],
+            "triangles": [0, 0],
+            "barycentric": [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0]],
+        },
+    )
+    assert rep["transported"] == [{"id": 99, "to": [11]}]
+    assert out.point["position"][0, 2] == pytest.approx(0.1)
+    assert out.point["position"][1, 2] == pytest.approx(0.25)
+
+    # Isolated point: `point_anchors` leaves barycentric all-zero; removing the point makes it an orphan (never face 0).
+    plain_iso = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [5.0, 5.0, 0.0]],
+        [[0, 1, 2]],
+        3,
+        point_ids=[10, 11, 12, 50],
+        face_ids=[200],
+    )
+    extra_iso = plain_iso.replace(
+        point={
+            "rest": plain_iso.point["position"].copy(),
+            "morph/slide": np.zeros_like(plain_iso.point["position"]),
+        },
+        corner={"normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (3, 1))},
+    )
+    moved_iso_pos = plain_iso.point["position"].copy()
+    moved_iso_pos[3] += np.array([0.1, 0.2, 0.3], dtype=np.float32)
+    cap_iso = shape.capture_offset(plain_iso, plain_iso.replace(point={"position": moved_iso_pos}))
+    np.testing.assert_array_equal(cap_iso["anchors"]["barycentric"], [[0.0, 0.0, 0.0]])
+
+    plain_applied, _ = shape.offset(plain_iso, **cap_iso)
+    extra_applied, _ = shape.offset(extra_iso, **cap_iso)
+    np.testing.assert_allclose(plain_applied.point["position"], moved_iso_pos, atol=1e-6)
+    np.testing.assert_allclose(extra_applied.point["position"], moved_iso_pos, atol=1e-6)
+    np.testing.assert_allclose(extra_applied.point["rest"][3], moved_iso_pos[3], atol=1e-6)
+
+    without_iso = kata.Geometry.polygons(
+        plain_iso.point["position"][:3], [[0, 1, 2]], 3, point_ids=[10, 11, 12], face_ids=[200]
+    )
+    orphan_out, orphan_rep = shape.offset(without_iso, **cap_iso)
+    assert orphan_out is without_iso
+    assert orphan_rep["transported"] == []
+    assert [o["id"] for o in orphan_rep["orphans"]] == [50]
+
+    # Zero-face mesh (point cloud) with and without morph/rest behaves identically and never crashes Projector.
+    cloud_plain = kata.Geometry(
+        point={"id": np.array([1, 2], dtype=np.uint64), "position": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    cloud_extra = cloud_plain.replace(
+        point={
+            "rest": cloud_plain.point["position"].copy(),
+            "morph/m": np.zeros((2, 3), dtype=np.float32),
+        }
+    )
+    c0, _ = shape.offset(cloud_plain, ids=[1], delta=[0.1, 0.2, 0.3], frame="world")
+    c1, _ = shape.offset(cloud_extra, ids=[1], delta=[0.1, 0.2, 0.3], frame="world")
+    np.testing.assert_allclose(c0.point["position"][0], [0.1, 0.2, 0.3], atol=1e-6)
+    np.testing.assert_allclose(c1.point["position"], c0.point["position"], atol=1e-6)
+    np.testing.assert_allclose(c1.point["rest"][0], [0.1, 0.2, 0.3], atol=1e-6)
+
+    # Validation: anchor array length mismatch and non-finite deltas (including 0-face / has_extra=False).
+    with pytest.raises(ValueError, match="anchors"):
+        shape.offset(
+            tri,
+            ids=[10, 11],
+            delta=[[0, 0, 1], [0, 0, 1]],
+            anchors={"face_ids": [200], "triangles": [0], "barycentric": [[1, 0, 0]]},
+        )
+    with pytest.raises(ValueError, match="finite"):
+        shape.offset(tri, ids=[10], delta=[float("nan"), 0.0, 0.0], frame="world")
+    with pytest.raises(ValueError, match="finite"):
+        shape.offset(cloud_plain, ids=[1], delta=[float("inf"), 0.0, 0.0], frame="world")
+
+
+def test_geometry_kernel_edge_cases() -> None:
+    # Empty mesh.
+    empty_frames = geom_kernel.surface_frames(np.empty((0, 3)), np.empty((0, 3)), np.empty(0, dtype=np.uint64))
+    assert empty_frames.shape == (0, 3, 3)
+    ef, et, eb = geom_kernel.point_anchors(np.empty((0, 3)), np.empty(0), np.empty(0), 0)
+    assert (ef.shape, et.shape, eb.shape) == ((0,), (0,), (0, 3))
+
+    # Isolated points (0 faces) get identity frames and all-zero barycentrics.
+    iso_pos = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    iso_frames = geom_kernel.surface_frames(iso_pos, np.empty((0, 3)), np.array([10, 20], dtype=np.uint64))
+    np.testing.assert_allclose(iso_frames, np.broadcast_to(np.eye(3), (2, 3, 3)))
+    _, _, iso_bary = geom_kernel.point_anchors(np.empty((0, 3)), np.empty(0), np.empty(0), 2)
+    assert not iso_bary.any()
+
+    # Degenerate zero-area triangle still yields finite right-handed orthonormal frames.
+    degen = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+    d_frames = geom_kernel.surface_frames(degen, np.array([[0, 1, 2]]), np.array([1, 2, 3], dtype=np.uint64))
+    t_frame = geom_kernel.triangle_frame(degen)
+    for frame in (*d_frames, t_frame):
+        assert np.isfinite(frame).all()
+        np.testing.assert_allclose(frame @ frame.T, np.eye(3), atol=1e-12)
+        assert np.linalg.det(frame) == pytest.approx(1.0)
+
+    # Quad + pentagon polygon anchors produce exact `(face_id, tri_in_poly, barycentric)` mappings.
+    poly_tris = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [4, 7, 8]])
+    af, at, ab = geom_kernel.point_anchors(poly_tris, [4, 5], [100, 200], 10)
+    assert (af[3], at[3], ab[3].tolist()) == (100, 1, [0.0, 0.0, 1.0])
+    assert (af[8], at[8], ab[8].tolist()) == (200, 2, [0.0, 0.0, 1.0])
+    assert not ab[9].any()  # isolated point row 9
+
+    # UV seam split rows sharing a `point_id` get identical orthonormal frames oriented by lowest neighbor `point_id`.
+    seam_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]])
+    seam_tris = np.array([[0, 1, 2], [2, 3, 4]])
+    seam_ids = np.array([10, 20, 30, 20, 40], dtype=np.uint64)
+    seam_frames = geom_kernel.surface_frames(seam_pos, seam_tris, seam_ids)
+    np.testing.assert_allclose(seam_frames[1], seam_frames[3], atol=1e-12)
+    # Lowest neighbor ID of point 20 is point 10 at [0,0,0], so tangent points along [-1, 0, 0].
+    np.testing.assert_allclose(seam_frames[1, 0], [-1.0, 0.0, 0.0], atol=1e-12)

@@ -107,7 +107,7 @@ pub(super) fn kernel_displace_mesh<'py>(
             if had_rest && let Some(attr) = before.attributes.remove(REST_ATTR) {
                 before.attributes.insert(SOFT_REST_ATTR.into(), attr);
             }
-            let projector = (surface && !before.morphs.is_empty())
+            let projector = (surface && !before.morphs.is_empty() && !before.indices.is_empty())
                 .then(|| Projector::new(&before, None))
                 .transpose()?;
             let carried = projector.map_or_else(

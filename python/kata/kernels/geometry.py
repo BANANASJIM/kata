@@ -91,7 +91,6 @@ def point_anchors(
     out_faces = np.zeros(num_points, dtype=np.uint64)
     out_tris = np.zeros(num_points, dtype=np.uint32)
     out_bary = np.zeros((num_points, 3), dtype=np.float32)
-    out_bary[:, 0] = 1.0
     if len(tri) == 0 or num_points == 0:
         return out_faces, out_tris, out_bary
 
@@ -113,6 +112,5 @@ def point_anchors(
     found = rows[chosen]
     out_faces[found] = faces_rep[chosen]
     out_tris[found] = local_rep[chosen]
-    out_bary[found] = 0.0
     out_bary[found, corners[chosen]] = 1.0
     return out_faces, out_tris, out_bary
