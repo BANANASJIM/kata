@@ -8,6 +8,9 @@ import kata
 from kata.algorithms.source import load
 from tests.core import toy
 
+OUTER = {"host": {"doc": "the geometry the rider sits on"}}
+PARAMETERS = {"lift": {"default": 0, "targets": [["lift", "delta"]], "doc": "how far the rider starts along X"}}
+
 
 def _shared(lib: kata.Library) -> kata.Asset:
     """A pair: a base loaded into a local slot, a rider bound to and following an outer slot."""
@@ -16,14 +19,7 @@ def _shared(lib: kata.Library) -> kata.Asset:
     c = c.apply(load, "rider", id="rider", value=base).apply(toy.shift, "rider", id="lift", delta=0)
     c = c.apply(toy.bind, "bind", id="bind", driven="rider", support="host")
     c = c.apply(toy.follow, "rider", id="follow", binding=kata.At("bind", "bind"), support="host")
-    entries = [entry for entry in c.recipe.to_json()["entries"] if entry["id"] != "host"]
-    content = {
-        "standard": c.recipe.standard,
-        "entries": entries,
-        "outer": {"host": {"doc": "the geometry the rider sits on"}},
-        "parameters": {"lift": {"default": 0, "targets": [["lift", "delta"]]}},
-    }
-    return lib.add("pair", content, kind="recipe", **toy.ABOUT)
+    return c.share("pair", c.recipe.remove("host"), outer=OUTER, parameters=PARAMETERS, **toy.ABOUT)
 
 
 def toy_host(lib: kata.Library) -> kata.Asset:
@@ -73,3 +69,53 @@ def test_a_change_to_a_step_the_shared_recipe_lacks_is_refused(lib: kata.Library
     assert toy.xs(used.changed(changed)["rider"]) == [2, 12]
     with pytest.raises(kata.Refused, match="changes step 'gone'"):
         used.changed(used.recipe.revise("left", changes=({"remove": "gone"},)))
+
+
+def test_a_shared_recipe_tells_its_parameters_and_outer_slots(lib: kata.Library) -> None:
+    told = kata.spec(_shared(lib))
+    assert told["outer"] == OUTER
+    assert told["parameters"]["lift"]["doc"] == "how far the rider starts along X"
+    with pytest.raises(kata.Refused, match="not 'recipe'"):
+        kata.spec(lib.get("base"))
+
+
+def test_sharing_a_recipe_that_reads_an_undeclared_outside_slot_is_refused_naming_every_read(
+    lib: kata.Library,
+) -> None:
+    c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
+    c = c.apply(load, "rider", id="rider", value=lib.get("host"))
+    c = c.apply(toy.bind, "bind", id="bind", driven="rider", support="host")
+    c = c.apply(toy.follow, "rider", id="follow", binding="bind", support="host")
+    with pytest.raises(kata.Refused) as refused:
+        c.share("loose", c.recipe.remove("host"), **toy.ABOUT)
+    assert "'bind' reads slot 'host' as 'support'" in str(refused.value)
+    assert "'follow' reads slot 'host' as 'support'" in str(refused.value)
+    with pytest.raises(kata.Refused, match="sets 'delta' of step 'gone'"):
+        c.share("loose", parameters={"lift": {"default": 0, "targets": [["gone", "delta"]]}}, **toy.ABOUT)
+    assert lib.versions("loose") == []
+
+
+def test_a_shared_recipe_checks_nested_uses_and_honors_default_outer_paths(lib: kata.Library) -> None:
+    inner = _shared(lib)
+    host = lib.get("host")
+    outer_char = kata.Character(lib).apply(load, "body", id="body", value=host)
+    outer_char = outer_char.use(inner, id="inner", prefix="part", outer={"host": "body"})
+    wrapped = outer_char.share(
+        "wrapped",
+        outer_char.recipe.remove("body"),
+        outer={"body": {"default": "body", "doc": "default host slot"}},
+        **toy.ABOUT,
+    )
+    used = kata.Character(lib).apply(load, "body", id="body", value=host).use(wrapped, id="top")
+    assert toy.xs(used["part/rider"]) == [1, 11]
+
+    whole = kata.Character(lib).apply(load, "only", id="only", value=host)
+    assert whole.share("self-contained", **toy.ABOUT).version == 1
+
+
+def test_a_shared_recipe_added_without_its_check_is_refused_when_used(lib: kata.Library) -> None:
+    content = {**_shared(lib).content, "outer": {}}
+    raw = lib.add("raw", content, kind="recipe", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
+    with pytest.raises(kata.Refused, match="shared recipe does not hold together"):
+        c.use(raw, id="left")

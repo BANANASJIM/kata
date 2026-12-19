@@ -42,8 +42,19 @@ __all__ = [
 ]
 
 
-def spec(id: str | None = None, version: int | None = None) -> Any:
-    """The spec of one registered algorithm (its latest version unless one is named), or the ids of all of them."""
+def spec(id: str | Asset | None = None, version: int | None = None) -> Any:
+    """The spec of one registered algorithm (its latest version unless one is named), or the ids of all of them.
+
+    Given a shared recipe asset: its parameters and outer slots, each with its default and doc.
+    """
+    if isinstance(id, Asset):
+        if id.form != "recipe":
+            message = (
+                f"asset {id.id} version {id.version} has form {id.form!r}, not 'recipe'; "
+                "pass an algorithm id or a shared recipe asset"
+            )
+            raise Refused(message)
+        return {"id": id.id, "version": id.version} | {key: id.content.get(key, {}) for key in ("parameters", "outer")}
     if id is None:
         return sorted({name for name, _ in TABLE})
     latest = max(number for name, number in TABLE if name == id)

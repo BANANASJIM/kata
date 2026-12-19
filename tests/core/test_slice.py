@@ -94,6 +94,8 @@ def test_the_solve_is_one_step_whose_result_a_later_step_writes_back(built: kata
     relaxed, stretched = _y(built), _y(built.at("edit"))
     assert relaxed[[0, 44]] == pytest.approx(stretched[[0, 44]], abs=1e-5)
     assert built.writers(SHEET) == ["sheet", "soft", "follow", "clear", "edit", "rested"]
+    assert "edit" in built.trace(SHEET, [122])
+    assert "edit" not in built.trace(SHEET, [100])
 
 
 def test_revising_the_first_change_runs_everything_after_it_and_leaves_the_old_character(built: kata.Character) -> None:
