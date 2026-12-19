@@ -45,7 +45,7 @@ class Picture:
             return None
         slot = list(self.shown)[row]
         geometry = self.shown[slot]
-        face = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"] - 2)[triangle]
+        face = packing.triangle_faces(geometry)[triangle]
         return {
             "slot": slot,
             "face": int(geometry.face["id"][face]),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -38,13 +39,14 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
     c = kata.Character(lib).apply(shading.material_from_mtlx, "material/cloth", mtlx=preset)
     mat = c["material/cloth"]
     assert isinstance(mat, kata.Data)
-    assert isinstance(mat.value, dict)
+    assert isinstance(mat.value, Mapping)
     assert "<materialx" not in str(mat.value)
     assert mat.value["open_pbr"]["base_color"] == pytest.approx([0.2, 0.3, 0.6])
 
     c2 = c.apply(
         shading.material_set,
         "material/cloth",
+        material="material/cloth",
         open_pbr={"specular_roughness": 0.4, "base_metalness": 0.1},
         kata_toon={"shade_color": [0.1, 0.15, 0.35], "shading_toony": 0.85},
         draw={"double_sided": True, "alpha_mode": "mask", "alpha_cutoff": 0.5},
@@ -55,6 +57,16 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
     assert updated.value["open_pbr"]["specular_roughness"] == pytest.approx(0.4)
     assert updated.value["kata_toon"]["shading_toony"] == pytest.approx(0.85)
     assert updated.value["draw"]["double_sided"] is True
+    gltf, _ = materialx.translate_to_gltf_pbr(updated.value)
+    assert gltf["roughness"] == pytest.approx(0.4)
+
+    # Creating a fresh material slot with omitted `material` or explicit `material=None` shares cache.
+    fresh = c.apply(shading.material_set, "material/fresh", id="fresh", open_pbr={"base_metalness": 0.2})
+    fresh_none = c.apply(
+        shading.material_set, "material/fresh", id="fresh", material=None, open_pbr={"base_metalness": 0.2}
+    )
+    assert fresh_none.steps[-1] == fresh.steps[-1]
+    assert fresh_none.receipt.recomputed == ()
 
     # Setting a field to None removes it.
     cleared = shading.material_set(updated, open_pbr={"base_metalness": None}, draw={"alpha_cutoff": None})
@@ -205,6 +217,7 @@ def test_editing_material_slot_never_recomputes_geometry_steps(tmp_path: Path) -
             shading.material_set,
             "material/cloth",
             id="tweak_mat",
+            material="material/cloth",
             open_pbr={"specular_roughness": 0.45},
             kata_toon={"shading_toony": 0.9},
         )

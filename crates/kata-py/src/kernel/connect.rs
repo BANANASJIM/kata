@@ -4,7 +4,6 @@ use kata_connections::{Attachment, placement::Policy};
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,11 +77,6 @@ pub(super) fn kernel_connect_bind<'py>(
     )
 }
 
-#[derive(Deserialize)]
-struct Site {
-    point_id: u64,
-}
-
 #[pyfunction]
 pub(super) fn kernel_connect_follow<'py>(
     py: Python<'py>,
@@ -95,12 +89,7 @@ pub(super) fn kernel_connect_follow<'py>(
         let (positions, report) = settings
             .solve(&driven.0, &surfaces(&supports, settings)?, capture)
             .map_err(input)?;
-        let sites: Vec<Site> = from_python(&binding.get_item("cover")?.get_item(1)?.get_item("sites")?, "sites")?;
-        Some((
-            positions,
-            sites.into_iter().map(|s| s.point_id).collect::<BTreeSet<_>>(),
-            report,
-        ))
+        Some((positions, capture.point_ids(), report))
     } else {
         None
     };

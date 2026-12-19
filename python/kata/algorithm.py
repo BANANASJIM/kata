@@ -18,7 +18,33 @@ if TYPE_CHECKING:
     from kata.asset import Asset, Library
 
 TABLE: dict[tuple[str, int], Algorithm] = {}
+QUERIES: dict[str, Query] = {}
+_MODULES: dict[str, types.ModuleType] = {}
+_LOADED: dict[tuple[str, str, int, str, frozenset[str]], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
+
+
+@dataclass(frozen=True)
+class Query:
+    """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
+
+    id: str
+    function: Callable[..., Any]
+
+    @property
+    def spec(self) -> dict[str, Any]:
+        signature = inspect.signature(self.function)
+        return {
+            "id": self.id,
+            "kind": "query",
+            "signature": f"{self.function.__name__}{signature}",
+            "doc": inspect.getdoc(self.function),
+            "parameters": {
+                name: {"type": str(parameter.annotation)}
+                | ({} if parameter.default is parameter.empty else {"default": parameter.default})
+                for name, parameter in signature.parameters.items()
+            },
+        }
 
 
 @dataclass(frozen=True)
@@ -49,13 +75,29 @@ class Algorithm:
                 found[name] = kinds
         return found
 
+    def _parameter_name(self, name: str) -> str:
+        parameters = inspect.signature(self.function).parameters
+        if name in parameters:
+            return name
+        return next((key for key, parameter in parameters.items() if parameter.kind is parameter.VAR_KEYWORD), name)
+
     def takes(self, name: str) -> tuple[tuple[type, ...], bool] | None:
         """For an argument that is a data input: the value types it takes and whether it reads live by default."""
+        key = self._parameter_name(name)
+        kinds = self.inputs.get(key)
+        return (kinds, key in self.live) if kinds else None
+
+    def allows_none(self, name: str) -> bool:
+        """Whether a parameter accepts None (by annotation or default)."""
         parameters = inspect.signature(self.function).parameters
-        if name not in parameters:
-            name = next((key for key, parameter in parameters.items() if parameter.kind is parameter.VAR_KEYWORD), name)
-        kinds = self.inputs.get(name)
-        return (kinds, name in self.live) if kinds else None
+        key = self._parameter_name(name)
+        parameter = parameters.get(key)
+        if parameter is None:
+            return False
+        if parameter.default is None:
+            return True
+        hints = typing.get_type_hints(self.function)
+        return types.NoneType in typing.get_args(hints.get(key))
 
     @property
     def spec(self) -> dict[str, Any]:
@@ -64,11 +106,17 @@ class Algorithm:
         inputs = self.inputs
         return {
             "id": self.id,
+            "kind": "step",
             "version": self.version,
             "signature": f"{self.function.__name__}{signature}",
             "doc": inspect.getdoc(self.function),
             "inputs": {
                 name: {"type": [kind.__name__ for kind in kinds], "read": "live" if name in self.live else "at"}
+                | (
+                    {}
+                    if signature.parameters[name].default is inspect.Parameter.empty
+                    else {"optional": True, "default": signature.parameters[name].default}
+                )
                 for name, kinds in inputs.items()
             },
             "parameters": {
@@ -83,7 +131,7 @@ class Algorithm:
 def register[F: Callable[..., Any]](
     *, id: str, version: int = 1, live: tuple[str, ...] = ()
 ) -> Callable[[F], Algorithm]:
-    """Register a function under an id and version."""
+    """Register a built-in step algorithm under an id and version."""
 
     def registered(function: F) -> Algorithm:
         code = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
@@ -93,31 +141,51 @@ def register[F: Callable[..., Any]](
     return registered
 
 
+def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
+    """Register a read-only query function so `kata.spec()` discovers it without making it a recipe step."""
+
+    def registered(function: F) -> F:
+        QUERIES[id] = Query(id, function)
+        return function
+
+    return registered
+
+
 def publish(
     library: Library, function: Callable[..., Any], *, id: str, live: tuple[str, ...] = (), **about: Any
 ) -> Algorithm:
-    """Store the file that defines `function` in the Library as an algorithm asset, and register it.
+    """Store the file that defines `function` in the Library as an algorithm asset, and return it.
 
     The whole file is stored and loaded again by anyone who uses the asset, so give the algorithm a file of its own.
     `about` is the asset's source, author and license.
     """
     code = Path(inspect.getsourcefile(function) or "").read_text()
     extra = {"entry": function.__name__, "live": list(live)}
-    return _loaded(library.add(id, code, kind="algorithm", extra=extra, **about))
+    return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
 
 
-def _loaded(asset: Asset) -> Algorithm:
-    module = types.ModuleType(f"kata_asset_{asset.sha256[:12]}")
-    exec(compile(asset.content, f"{asset.id}@{asset.version}", "exec"), module.__dict__)  # noqa: S102
-    function = module.__dict__[asset.extra["entry"]]
-    made = TABLE[asset.id, asset.version] = Algorithm(
-        asset.id, asset.version, function, asset.sha256, frozenset(asset.extra["live"])
-    )
+def from_asset(asset: Asset) -> Algorithm:
+    """Load an algorithm from a Library code asset, caching compiled modules by content SHA-256."""
+    entry = str(asset.extra["entry"])
+    live = frozenset(asset.extra["live"])
+    key = (asset.sha256, asset.id, asset.version, entry, live)
+    if key in _LOADED:
+        return _LOADED[key]
+    module = _MODULES.get(asset.sha256)
+    if module is None:
+        module = types.ModuleType(f"kata_asset_{asset.sha256[:12]}")
+        exec(compile(asset.content, f"{asset.id}@{asset.version}", "exec"), module.__dict__)  # noqa: S102
+        _MODULES[asset.sha256] = module
+    function = module.__dict__[entry]
+    made = _LOADED[key] = Algorithm(asset.id, asset.version, function, asset.sha256, live)
     return made
 
 
 def find(id: str, version: int, library: Library) -> Algorithm | None:
-    """The algorithm a step names, from the table or else from the Library; None when its code is nowhere."""
+    """The algorithm a step names, from the built-in table or else from the Library; None when its code is nowhere."""
     if (id, version) in TABLE:
         return TABLE[id, version]
-    return _loaded(library.get(id, version)) if version in library.versions(id) else None
+    if version not in library.versions(id):
+        return None
+    found = library.get(id, version)
+    return from_asset(found) if found.form == "code" else None

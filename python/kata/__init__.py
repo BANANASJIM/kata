@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from kata import algorithm, algorithms
-from kata.algorithm import TABLE, Algorithm
+from kata.algorithm import QUERIES, TABLE, Algorithm
 from kata.asset import Asset, Library
 from kata.character import At, Character, Live
 from kata.error import Failed, Refused
@@ -42,23 +42,79 @@ __all__ = [
 ]
 
 
-def spec(id: str | Asset | None = None, version: int | None = None) -> Any:
-    """The spec of one registered algorithm (its latest version unless one is named), or the ids of all of them.
+def _check_version(version: int | None) -> None:
+    if version is not None and (not isinstance(version, int) or isinstance(version, bool) or version < 1):
+        message = f"version must be a positive integer, got {version!r}"
+        raise Refused(message)
 
-    Given a shared recipe asset: its parameters and outer slots, each with its default and doc.
-    """
-    if isinstance(id, Asset):
-        if id.form != "recipe":
-            message = (
-                f"asset {id.id} version {id.version} has form {id.form!r}, not 'recipe'; "
-                "pass an algorithm id or a shared recipe asset"
-            )
+
+def _spec_asset(asset: Asset, version: int | None) -> dict[str, Any]:
+    if version is not None and version != asset.version:
+        message = f"asset {asset.id!r} is version {asset.version}, not {version}"
+        raise Refused(message)
+    if asset.form == "recipe":
+        return {"id": asset.id, "version": asset.version} | {
+            key: asset.content.get(key, {}) for key in ("parameters", "outer")
+        }
+    if asset.form == "code":
+        return algorithm.from_asset(asset).spec
+    message = (
+        f"asset {asset.id} version {asset.version} has form {asset.form!r}, not 'recipe' or 'code'; "
+        "pass an algorithm id, query id, Algorithm, or a recipe/algorithm Asset"
+    )
+    raise Refused(message)
+
+
+def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
+    if versions := sorted(number for name, number in TABLE if name == id):
+        chosen = versions[-1] if version is None else version
+        if chosen not in versions:
+            message = f"algorithm {id!r} has no version {chosen}; available versions: {versions}"
             raise Refused(message)
-        return {"id": id.id, "version": id.version} | {key: id.content.get(key, {}) for key in ("parameters", "outer")}
+        return TABLE[id, chosen].spec
+    if id in QUERIES:
+        if version is not None:
+            message = f"query {id!r} is not versioned; omit version"
+            raise Refused(message)
+        return QUERIES[id].spec
+    if library is not None and (lib_versions := library.versions(id)):
+        chosen = lib_versions[-1] if version is None else version
+        if chosen not in lib_versions:
+            message = f"asset {id!r} has no version {chosen}; available versions: {lib_versions}"
+            raise Refused(message)
+        return _spec_asset(library.get(id, chosen), None)
+    message = f"unknown algorithm or query {id!r}; call kata.spec() to list built-ins or pass library=..."
+    raise Refused(message)
+
+
+def spec(
+    id: str | Algorithm | Asset | None = None,
+    version: int | None = None,
+    *,
+    library: Library | None = None,
+) -> Any:
+    """The spec of one step algorithm, read-only query or shared recipe, or all built-in step and query ids.
+
+    Pass `library` to look up an algorithm or shared recipe asset by id in a Library, or pass an `Algorithm` or
+    `Asset` directly.
+    """
+    _check_version(version)
+    if isinstance(id, Algorithm):
+        if version is not None and version != id.version:
+            message = f"algorithm {id.id!r} is version {id.version}, not {version}"
+            raise Refused(message)
+        return id.spec
+    if isinstance(id, Asset):
+        return _spec_asset(id, version)
     if id is None:
-        return sorted({name for name, _ in TABLE})
-    latest = max(number for name, number in TABLE if name == id)
-    return TABLE[id, version or latest].spec
+        if version is not None:
+            message = "pass an algorithm id when naming a version"
+            raise Refused(message)
+        return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
+    if isinstance(id, str):
+        return _spec_id(id, version, library)
+    message = f"expected an algorithm id, query id, Algorithm, Asset or None, got {type(id).__name__}"
+    raise Refused(message)
 
 
 def save(character: Character, folder: str | Path) -> None:

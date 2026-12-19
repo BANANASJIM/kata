@@ -703,7 +703,8 @@ def _non_default_losses(material: Mapping[str, Any]) -> list[dict[str, Any]]:
         if key in open_pbr:
             default = schema[key][1]
             expected = list(default) if isinstance(default, tuple) else default
-            if open_pbr[key] != expected:
+            given = list(open_pbr[key]) if isinstance(open_pbr[key], tuple) else open_pbr[key]
+            if given != expected:
                 losses.append({"input": f"open_pbr.{key}", "reason": reason})
     kata_toon = material.get("kata_toon") or {}
     if kata_toon:
@@ -756,7 +757,7 @@ def translate_to_gltf_pbr(
     for src, dst in _GLTF_PASSTHROUGH_GEOM.items():
         if src in open_pbr and dst not in gltf_pbr:
             val = open_pbr[src]
-            gltf_pbr[dst] = dict(val) if isinstance(val, Mapping) else val
+            gltf_pbr[dst] = dict(val) if isinstance(val, Mapping) else (list(val) if isinstance(val, tuple) else val)
     for note in dict.fromkeys([*approx_notes, *evaluator.scalar_notes]):
         losses.append({"input": "translation", "reason": f"approximated {note} without texture baking"})
     return gltf_pbr, losses
