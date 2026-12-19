@@ -93,107 +93,46 @@ fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyA
     owned(py, values.as_flattened(), &[values.len(), 3])
 }
 
+macro_rules! attach {
+    ($module:expr, $( $path:ident :: $name:ident ),+ $(,)?) => {{
+        $( $module.setattr(stringify!($name), wrap_pyfunction!($path::$name, $module)?)?; )+
+    }};
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
-    for (name, function) in [
-        (
-            "kernel_layer_strip",
-            wrap_pyfunction!(layer::kernel_layer_strip, module)?,
-        ),
-        (
-            "kernel_layer_transfer",
-            wrap_pyfunction!(layer::kernel_layer_transfer, module)?,
-        ),
-        ("kernel_layer_seat", wrap_pyfunction!(layer::kernel_layer_seat, module)?),
-        (
-            "kernel_reversals",
-            wrap_pyfunction!(expression::kernel_reversals, module)?,
-        ),
-        (
-            "kernel_expression_bind",
-            wrap_pyfunction!(expression::kernel_expression_bind, module)?,
-        ),
-        (
-            "kernel_connect_bind",
-            wrap_pyfunction!(connect::kernel_connect_bind, module)?,
-        ),
-        (
-            "kernel_connect_follow",
-            wrap_pyfunction!(connect::kernel_connect_follow, module)?,
-        ),
-        (
-            "kernel_measure_rest",
-            wrap_pyfunction!(body::kernel_measure_rest, module)?,
-        ),
-        (
-            "kernel_structure_align",
-            wrap_pyfunction!(body::kernel_structure_align, module)?,
-        ),
-        (
-            "kernel_body_proportion",
-            wrap_pyfunction!(body::kernel_body_proportion, module)?,
-        ),
-        (
-            "kernel_soft_material",
-            wrap_pyfunction!(body::kernel_soft_material, module)?,
-        ),
-        ("kernel_soft_solve", wrap_pyfunction!(body::kernel_soft_solve, module)?),
-        ("kernel_render", wrap_pyfunction!(render::kernel_render, module)?),
-        ("kernel_import", wrap_pyfunction!(import::kernel_import, module)?),
-        (
-            "kernel_vertex_normals",
-            wrap_pyfunction!(mesh::kernel_vertex_normals, module)?,
-        ),
-        (
-            "kernel_position_remap",
-            wrap_pyfunction!(mesh::kernel_position_remap, module)?,
-        ),
-        ("kernel_flip_caps", wrap_pyfunction!(mesh::kernel_flip_caps, module)?),
-        (
-            "kernel_boundary_loops",
-            wrap_pyfunction!(mesh::kernel_boundary_loops, module)?,
-        ),
-        (
-            "kernel_intersecting_faces",
-            wrap_pyfunction!(mesh::kernel_intersecting_faces, module)?,
-        ),
-        ("kernel_ray_hits", wrap_pyfunction!(mesh::kernel_ray_hits, module)?),
-        ("kernel_sheets", wrap_pyfunction!(mesh::kernel_sheets, module)?),
-        (
-            "kernel_soft_select",
-            wrap_pyfunction!(sculpt::kernel_soft_select, module)?,
-        ),
-        (
-            "kernel_sculpt_brush",
-            wrap_pyfunction!(sculpt::kernel_sculpt_brush, module)?,
-        ),
-        (
-            "kernel_displace_mesh",
-            wrap_pyfunction!(sculpt::kernel_displace_mesh, module)?,
-        ),
-        ("kernel_folds", wrap_pyfunction!(sculpt::kernel_folds, module)?),
-        (
-            "kernel_deform_apply",
-            wrap_pyfunction!(deform::kernel_deform_apply, module)?,
-        ),
-        (
-            "kernel_deform_residual",
-            wrap_pyfunction!(deform::kernel_deform_residual, module)?,
-        ),
-        (
-            "kernel_deform_displace",
-            wrap_pyfunction!(deform::kernel_deform_displace, module)?,
-        ),
-        (
-            "kernel_deform_points",
-            wrap_pyfunction!(deform::kernel_deform_points, module)?,
-        ),
-        (
-            "kernel_deform_skeleton",
-            wrap_pyfunction!(deform::kernel_deform_skeleton, module)?,
-        ),
-    ] {
-        module.setattr(name, function)?;
-    }
+    attach!(
+        module,
+        layer::kernel_layer_strip,
+        layer::kernel_layer_transfer,
+        layer::kernel_layer_seat,
+        expression::kernel_reversals,
+        expression::kernel_expression_bind,
+        connect::kernel_connect_bind,
+        connect::kernel_connect_follow,
+        body::kernel_measure_rest,
+        body::kernel_structure_align,
+        body::kernel_body_proportion,
+        body::kernel_soft_material,
+        body::kernel_soft_solve,
+        render::kernel_render,
+        import::kernel_import,
+        mesh::kernel_vertex_normals,
+        mesh::kernel_position_remap,
+        mesh::kernel_flip_caps,
+        mesh::kernel_boundary_loops,
+        mesh::kernel_intersecting_faces,
+        mesh::kernel_ray_hits,
+        mesh::kernel_sheets,
+        sculpt::kernel_soft_select,
+        sculpt::kernel_sculpt_brush,
+        sculpt::kernel_displace_mesh,
+        sculpt::kernel_folds,
+        deform::kernel_deform_apply,
+        deform::kernel_deform_residual,
+        deform::kernel_deform_displace,
+        deform::kernel_deform_points,
+        deform::kernel_deform_skeleton,
+    );
     Ok(())
 }
