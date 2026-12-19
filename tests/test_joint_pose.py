@@ -8,6 +8,7 @@ import pytest
 
 from kata import legacy as kata
 from tests.conftest import sample
+from tests.helpers import sheets_part
 from tests.test_connections import parts, reopen, rim
 from tests.test_rig import bound
 
@@ -162,7 +163,7 @@ def test_owner_replacement_and_part_reassignment(tmp_path: Path) -> None:
 
 def test_weights_added_outside_the_geometry_recipe_survive_replay(tmp_path: Path) -> None:
     ch = bound(sample())
-    sheet = kata.sheets({"patch": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
+    sheet = sheets_part({"patch": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     part = kata.Part(
         sheet.positions,
         sheet.indices,

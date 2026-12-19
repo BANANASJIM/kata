@@ -1,0 +1,256 @@
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use kata_lib::intersect::{self, Hits};
+use kata_lib::mesh;
+use kata_lib::panels::{Sheet, build_sheets};
+use kata_lib::rays::{Hit, Rays};
+use kata_lib::topology::hinge_faults;
+use kata_model::SemanticPath;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::super::{array, column, owned, to_python};
+use super::{from_python, input, vectors};
+
+const THRESHOLDS: &str = include_str!("../../../../assets/intersection.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Thresholds {
+    touch: f32,
+}
+
+static DEFAULT_TOUCH: LazyLock<f32> = LazyLock::new(|| {
+    serde_json::from_str::<Thresholds>(THRESHOLDS)
+        .expect("bundled assets/intersection.json")
+        .touch
+});
+
+fn check_faces<T>(name: &str, positions: &[T], faces: &[[u32; 3]]) -> PyResult<()> {
+    faces
+        .iter()
+        .flatten()
+        .find(|&&vertex| vertex as usize >= positions.len())
+        .map_or(Ok(()), |vertex| {
+            Err(input(format!(
+                "{name} reference vertex {vertex}; valid vertices are 0..{}",
+                positions.len()
+            )))
+        })
+}
+
+#[pyfunction]
+pub(super) fn kernel_vertex_normals<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    check_faces("faces", &positions, &faces)?;
+    let normals = py.detach(|| mesh::vertex_normals(&positions, &faces));
+    vectors(py, &normals)
+}
+
+#[pyfunction]
+pub(super) fn kernel_position_remap<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let remap = py.detach(|| mesh::position_remap(&positions));
+    owned(py, &remap, &[remap.len()])
+}
+
+#[pyfunction]
+pub(super) fn kernel_flip_caps<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let positions = column::<f64, 3>(positions, "positions", "float64")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    check_faces("faces", &positions, &faces)?;
+    let flipped = py
+        .detach(|| kata_geodesic::flip_caps(&positions, &faces))
+        .map_err(input)?;
+    let sorted = |mut t: [u32; 3]| {
+        t.sort_unstable();
+        t
+    };
+    let mut changed_faces = Vec::new();
+    let triangles: Vec<[u32; 3]> = faces
+        .iter()
+        .zip(flipped.triangles)
+        .enumerate()
+        .map(|(i, (&old, new))| {
+            if sorted(old) == sorted(new) {
+                return old;
+            }
+            changed_faces.push(i);
+            new
+        })
+        .collect();
+    let flips: Vec<Value> = flipped
+        .flips
+        .iter()
+        .map(|f| json!({"cap": f.cap, "removed": f.removed, "added": f.added, "faces": f.faces}))
+        .collect();
+    let report = json!({
+        "caps": flipped.found,
+        "flips": flips,
+        "kept": flipped.left,
+        "finished": flipped.left.is_empty(),
+        "faces": changed_faces,
+        "hinge_faults": hinge_faults(&triangles).len(),
+    });
+    Ok((
+        owned(py, triangles.as_flattened(), &[triangles.len(), 3])?,
+        to_python(py, &report)?,
+    ))
+}
+
+#[pyfunction]
+pub(super) fn kernel_boundary_loops<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    check_faces("faces", &positions, &faces)?;
+    let loops = py.detach(|| mesh::boundary_loops(&positions, &faces));
+    loops.iter().map(|ring| owned(py, ring, &[ring.len()])).collect()
+}
+
+#[pyfunction(signature=(a_positions, a_faces, b_positions=None, b_faces=None, *, touch=None))]
+pub(super) fn kernel_intersecting_faces<'py>(
+    py: Python<'py>,
+    a_positions: &Bound<'py, PyAny>,
+    a_faces: &Bound<'py, PyAny>,
+    b_positions: Option<&Bound<'py, PyAny>>,
+    b_faces: Option<&Bound<'py, PyAny>>,
+    touch: Option<f32>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let a_positions = column::<f32, 3>(a_positions, "a_positions", "float32")?;
+    let a_faces = column::<u32, 3>(a_faces, "a_faces", "uint32")?;
+    check_faces("a_faces", &a_positions, &a_faces)?;
+    let b = match (b_positions, b_faces) {
+        (None, None) => None,
+        (None, Some(_)) | (Some(_), None) => {
+            return Err(input("give b_positions and b_faces together, or neither"));
+        }
+        (Some(positions), Some(faces)) => {
+            let positions = column::<f32, 3>(positions, "b_positions", "float32")?;
+            let faces = column::<u32, 3>(faces, "b_faces", "uint32")?;
+            check_faces("b_faces", &positions, &faces)?;
+            Some((positions, faces))
+        }
+    };
+    let touch = touch.unwrap_or(*DEFAULT_TOUCH);
+    let hits = py.detach(|| {
+        let Some(a) = intersect::surface(&a_positions, &a_faces) else {
+            return Hits::default();
+        };
+        let Some((b_positions, b_faces)) = b else {
+            return intersect::self_intersecting_faces(&a, touch);
+        };
+        intersect::surface(&b_positions, &b_faces)
+            .map_or_else(Hits::default, |b| intersect::intersecting_faces(&a, &b, touch))
+    });
+    let out = PyDict::new(py);
+    out.set_item(
+        "crossing",
+        owned(py, hits.crossing.as_flattened(), &[hits.crossing.len(), 2])?,
+    )?;
+    out.set_item(
+        "touching",
+        owned(py, hits.touching.as_flattened(), &[hits.touching.len(), 2])?,
+    )?;
+    Ok(out)
+}
+
+#[pyfunction(signature=(positions, faces, origins, directions, *, subset=None, all_hits=false))]
+pub(super) fn kernel_ray_hits<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+    origins: &Bound<'py, PyAny>,
+    directions: &Bound<'py, PyAny>,
+    subset: Option<&Bound<'py, PyAny>>,
+    all_hits: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let origins = column::<f32, 3>(origins, "origins", "float32")?;
+    let directions = column::<f32, 3>(directions, "directions", "float32")?;
+    let selected = subset
+        .map(|ids| array::<u32>(ids, "subset", "uint32", &[]))
+        .transpose()?;
+    let triangles = match &selected {
+        None => faces.to_vec(),
+        Some(ids) => ids
+            .iter()
+            .map(|&id| {
+                faces
+                    .get(id as usize)
+                    .copied()
+                    .ok_or_else(|| input(format!("no face {id}; valid faces are 0..{}", faces.len())))
+            })
+            .collect::<PyResult<_>>()?,
+    };
+    let hits = py
+        .detach(|| Rays::from_triangles(&positions, triangles, selected)?.cast(&origins, &directions, all_hits))
+        .map_err(input)?;
+    let rows = |f: fn(&Hit) -> [f32; 3]| -> PyResult<Bound<'py, PyAny>> {
+        let data: Vec<[f32; 3]> = hits.iter().map(f).collect();
+        owned(py, data.as_flattened(), &[data.len(), 3])
+    };
+    let u32s = |f: fn(&Hit) -> u32| -> PyResult<Bound<'py, PyAny>> {
+        let data: Vec<u32> = hits.iter().map(f).collect();
+        owned(py, &data, &[data.len()])
+    };
+    let distances: Vec<f32> = hits.iter().map(|h| h.distance).collect();
+    let out = PyDict::new(py);
+    out.set_item("ray", u32s(|h| h.ray)?)?;
+    out.set_item("face", u32s(|h| h.face)?)?;
+    out.set_item("barycentric", rows(|h| h.barycentric)?)?;
+    out.set_item("point", rows(|h| h.point)?)?;
+    out.set_item("distance", owned(py, &distances, &[distances.len()])?)?;
+    out.set_item("normal", rows(|h| h.normal)?)?;
+    Ok(out)
+}
+
+#[pyfunction]
+pub(super) fn kernel_sheets<'py>(py: Python<'py>, grids: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let grids: BTreeMap<SemanticPath, Sheet> = from_python(grids, "grids")?;
+    let built = py.detach(|| build_sheets(grids)).map_err(input)?;
+    let out = PyDict::new(py);
+    out.set_item("positions", vectors(py, &built.positions)?)?;
+    out.set_item(
+        "indices",
+        owned(py, built.indices.as_flattened(), &[built.indices.len(), 3])?,
+    )?;
+    out.set_item("point_ids", owned(py, &built.point_ids, &[built.point_ids.len()])?)?;
+    out.set_item("face_ids", owned(py, &built.face_ids, &[built.face_ids.len()])?)?;
+    out.set_item("uvs", owned(py, built.uvs.as_flattened(), &[built.uvs.len(), 2])?)?;
+    out.set_item("normals", vectors(py, &built.normals)?)?;
+    let regions = PyDict::new(py);
+    for (name, faces) in &built.regions {
+        regions.set_item(name, owned(py, faces, &[faces.len()])?)?;
+    }
+    out.set_item("regions", regions)?;
+    let morphs = PyDict::new(py);
+    for (name, positions, normals) in &built.morphs {
+        let entry = PyDict::new(py);
+        entry.set_item("positions", vectors(py, positions)?)?;
+        entry.set_item("normals", vectors(py, normals)?)?;
+        morphs.set_item(name, entry)?;
+    }
+    out.set_item("morphs", morphs)?;
+    out.set_item("charts", to_python(py, &built.charts)?)?;
+    Ok(out)
+}

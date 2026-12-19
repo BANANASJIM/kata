@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from tests.helpers import sheets_part
 from tests.synthetic import head_design
 
 PATH = "accessory.head"
@@ -14,29 +15,7 @@ SOURCE = {"name": "fold", "params": {"n": 2}, "reads": [DRIVER]}
 def fold(n: int, rise: float = 0.0) -> kata.Part:
     u, v = np.meshgrid(np.linspace(0, 1, n + 1), [0, 1])
     rows = np.stack((u, -v + rise, u * 0), -1)
-    return kata.sheets({"front": {"rows": rows, "states": {"lift": rows + np.array([0, 0, 0.2])}}})
-
-
-def test_sheets_use_absolute_states_and_keep_uv_copies() -> None:
-    rows = np.array([[[1, 1, 0], [1, 1, 0]], [[1, 0, 0], [2, 0, 0]]])
-    uv = np.array([[[0, 0], [1, 0]], [[0, 1], [1, 1]]])
-    part = kata.sheets(
-        {
-            "a": {"rows": rows, "states": {"lift": rows + np.array([1, 0, 0])}, "uvs": uv, "mirror": True},
-            "b": {"rows": rows, "flip": True},
-        }
-    )
-    assert part.indices.shape == (2, 3)
-    assert part.uvs is not None
-    assert part.normals is not None
-    np.testing.assert_array_equal(part.uvs[:4], uv.reshape(4, 2))
-    np.testing.assert_array_equal(part.normals[:, 2], [1] * 4 + [-1] * 4)
-    np.testing.assert_array_equal(part.morphs["lift"].positions[:, 0], [-1] * 4 + [0] * 4)
-    assert part.point_ids[0] == part.point_ids[1] != part.point_ids[4]
-    with pytest.raises(ValueError, match="lift"):
-        kata.sheets({"a": {"rows": rows, "states": {"lift": rows[:, :1]}}})
-    with pytest.raises(ValueError, match="uvs"):
-        kata.sheets({"a": {"rows": rows, "uvs": uv[:1]}})
+    return sheets_part({"front": {"rows": rows, "states": {"lift": rows + np.array([0, 0, 0.2])}}})
 
 
 def test_replay_after_reload_and_resampling(tmp_path: Path) -> None:
@@ -96,7 +75,7 @@ def test_ring_seams_keep_an_edit_aligned_across_densities() -> None:
     def ring(n: int) -> kata.Part:
         u, v = np.meshgrid(np.arange(n) * 2 * np.pi / n, [1, 0])
         rows = np.stack([np.sin(u), v, np.cos(u)], -1)
-        return kata.sheets({"band": {"rows": rows, "closed": True}})
+        return sheets_part({"band": {"rows": rows, "closed": True}})
 
     original = kata.freeform(kata.Character(), PATH, ring(8))
     base = original.part(PATH)
@@ -127,16 +106,6 @@ def test_external_steps_replay_in_order_after_a_builtin() -> None:
     assert PATH not in [j["path"] for j in kept.receipt["requests"]]
     resumed = kata.revise(kept, PATH, "freeform#0", freeze=False)
     assert resumed.receipt["requests"][0]["path"] == PATH
-
-
-def test_contact_does_not_weld_independent_surfaces() -> None:
-    points = np.array([[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]])
-    a = {"rows": points, "states": {"lift": points + np.array([0, 0, 1])}}
-    b = {"rows": points, "flip": True}
-    m = kata.sheets({"front": a, "back": b})
-    assert m.normals is not None
-    np.testing.assert_array_equal(m.normals[:, 2], [-1] * 4 + [1] * 4)
-    assert len(set(m.point_ids)) == 8
 
 
 def test_explicit_skin_overrides_a_rigid_binding_and_reports_bad_samples() -> None:
