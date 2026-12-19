@@ -83,10 +83,14 @@ def _tetra() -> kata.Geometry:
     return kata.Geometry.polygons(corners, tris, 3, point_ids=[10, 11, 12, 13], face_ids=[20, 21, 22, 23])
 
 
-def test_registration_splits_steps_from_read_only_helpers() -> None:
-    registered = set(kata.spec())
-    assert {"sculpt", "hold_points", "offset"} <= registered
-    assert not ({"soft_select", "capture_offset"} & registered)
+def test_registration_splits_steps_from_read_only_queries() -> None:
+    catalog = kata.spec()
+    assert {"sculpt", "hold_points", "offset"} <= set(catalog["steps"])
+    assert {"soft_select", "capture_offset"} <= set(catalog["queries"])
+    assert not ({"soft_select", "capture_offset"} & set(catalog["steps"]))
+    assert kata.spec("soft_select")["kind"] == "query"
+    assert kata.spec("capture_offset")["kind"] == "query"
+    assert kata.spec("sculpt")["kind"] == "step"
 
 
 def test_soft_select_handles_seams_islands_mirror_and_pin() -> None:
@@ -562,7 +566,15 @@ def test_offset_fallback_edited_corner_isolated_points_and_validation() -> None:
     with pytest.raises(ValueError, match="finite"):
         shape.offset(tri, ids=[10], delta=[float("nan"), 0.0, 0.0], frame="world")
     with pytest.raises(ValueError, match="finite"):
+        shape.offset(tri, ids=[999], delta=[float("nan"), 0.0, 0.0], frame="world")
+    with pytest.raises(ValueError, match="finite"):
         shape.offset(cloud_plain, ids=[1], delta=[float("inf"), 0.0, 0.0], frame="world")
+
+    # Frozen `Data.value` (`MappingProxyType` / `tuple`) passes directly into sculpt and offset parameters.
+    frozen_brush = kata.Data({"grab": [0.0, 0.0, 0.25]}).value
+    frozen_sel = kata.Data({"landmark": "tip", "extent": 0.1}).value
+    lifted_frozen, _ = sculpt.sculpt(_patch(), brush=frozen_brush, selection=frozen_sel)
+    assert lifted_frozen.point["position"][1, 2] == pytest.approx(0.25)
 
 
 def test_geometry_kernel_edge_cases() -> None:

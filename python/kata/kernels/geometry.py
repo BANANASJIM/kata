@@ -25,6 +25,31 @@ def _any_orthonormal(normals: NDArray[np.float64]) -> NDArray[np.float64]:
     return _normalize_or(tangent, np.broadcast_to([1.0, 0.0, 0.0], normals.shape))
 
 
+def _area_normals(
+    pos: NDArray[np.float64], tri: NDArray[np.int64], inv: NDArray[np.intp], count: int
+) -> NDArray[np.float64]:
+    normals = np.zeros((count, 3), dtype=np.float64)
+    p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
+    area = np.cross(p1 - p0, p2 - p0)
+    for k in range(TRIANGLE):
+        np.add.at(normals, inv[tri[:, k]], area)
+    return normals
+
+
+def zero_normals(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLike) -> NDArray[np.bool_]:
+    """Boolean mask of point rows whose area-weighted surface normal is zero."""
+    pos = np.asarray(positions, dtype=np.float64)
+    tri = np.asarray(triangles, dtype=np.int64).reshape(-1, TRIANGLE)
+    ids = np.asarray(point_ids, dtype=np.uint64).reshape(-1)
+    if len(pos) == 0:
+        return np.empty(0, dtype=bool)
+    if len(tri) == 0:
+        return np.ones(len(pos), dtype=bool)
+    unique_ids, inv = np.unique(ids, return_inverse=True)
+    normals = _area_normals(pos, tri, inv, len(unique_ids))
+    return np.asarray(np.linalg.norm(normals, axis=-1) == 0.0, dtype=bool)[inv]
+
+
 def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLike) -> NDArray[np.float64]:
     """Per-point orthonormal `[tangent, bitangent, normal]` frames oriented by area normal and lowest-ID neighbor."""
     pos = np.asarray(positions, dtype=np.float64)
@@ -37,11 +62,8 @@ def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayL
     unique_ids, inv = np.unique(ids, return_inverse=True)
     count = len(unique_ids)
 
-    normals = np.zeros((count, 3), dtype=np.float64)
+    normals = _area_normals(pos, tri, inv, count)
     p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
-    area = np.cross(p1 - p0, p2 - p0)
-    for k in range(TRIANGLE):
-        np.add.at(normals, inv[tri[:, k]], area)
 
     u = inv[tri]
     a_list = [u[:, 0], u[:, 1], u[:, 1], u[:, 2], u[:, 2], u[:, 0]]
@@ -67,6 +89,9 @@ def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayL
     t = _normalize_or(projected, _any_orthonormal(n))
     b = np.cross(n, t)
     frames = np.stack([t, b, n], axis=1)
+    zero = np.linalg.norm(normals, axis=-1) == 0.0
+    if zero.any():
+        frames[zero] = np.eye(3, dtype=np.float64)
     return frames[inv]
 
 

@@ -4,7 +4,7 @@ use glam::{DMat3, Vec3};
 use kata_anatomy::objects::reshape_rest;
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
 use kata_kernel::field::{Tools, displace_mesh};
-use kata_kernel::fold::{Policy, mesh_folds};
+use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use pyo3::prelude::*;
@@ -163,7 +163,7 @@ pub(super) fn kernel_folds(
         return Err(input("fold policy ratios must be finite and non-negative"));
     }
     let folds = py
-        .detach(|| mesh_folds(&before.0, &after.0, policy, DMat3::IDENTITY))
+        .detach(|| MeshFolds::find(&before.0, &after.0, policy, DMat3::IDENTITY))
         .map_err(input)?;
     to_python(py, &folds)
 }

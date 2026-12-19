@@ -75,7 +75,7 @@ def test_a_shared_recipe_tells_its_parameters_and_outer_slots(lib: kata.Library)
     told = kata.spec(_shared(lib))
     assert told["outer"] == OUTER
     assert told["parameters"]["lift"]["doc"] == "how far the rider starts along X"
-    with pytest.raises(kata.Refused, match="not 'recipe'"):
+    with pytest.raises(kata.Refused, match="not a recipe or algorithm asset"):
         kata.spec(lib.get("base"))
 
 
@@ -119,3 +119,36 @@ def test_a_shared_recipe_added_without_its_check_is_refused_when_used(lib: kata.
     c = kata.Character(lib).apply(load, "host", id="host", value=toy_host(lib))
     with pytest.raises(kata.Refused, match="shared recipe does not hold together"):
         c.use(raw, id="left")
+
+
+def test_use_refuses_unknown_outer_unknown_parameter_non_recipe_and_sha_mismatch(lib: kata.Library) -> None:
+    shared = _shared(lib)
+    host = lib.get("host")
+    c = kata.Character(lib).apply(load, "body", id="body", value=host)
+
+    with pytest.raises(kata.Refused, match="unknown outer"):
+        c.use(shared, id="bad_outer", outer={"host": "body", "typo": "body"})
+    with pytest.raises(kata.Refused, match="unknown parameter"):
+        c.use(shared, id="bad_param", outer={"host": "body"}, liftt=1)
+    with pytest.raises(kata.Refused, match="not 'recipe'"):
+        c.use(host, id="not_recipe")
+
+    used = c.use(shared, id="ok", outer={"host": "body"})
+    tampered = used.recipe.revise("ok", sha256="0" * 64)
+    with pytest.raises(kata.Refused, match="sha256"):
+        _ = kata.Character(lib, tampered).values
+
+
+def test_use_supports_asset_parameters_recursively(lib: kata.Library) -> None:
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    replacement = lib.add("alt", toy.points(4, 14), kind="geometry", **toy.ABOUT)
+    inner = kata.Character(lib).apply(load, "part", id="load", value=base)
+    shared = inner.share(
+        "loader",
+        parameters={"mesh": {"default": base.ref, "targets": [["load", "value"]], "doc": "mesh asset"}},
+        **toy.ABOUT,
+    )
+    used = kata.Character(lib).use(shared, id="u", mesh=replacement)
+    assert toy.xs(used["part"]) == [4, 14]
+    revised = used.revise("u", mesh=base)
+    assert toy.xs(revised["part"]) == [1, 11]

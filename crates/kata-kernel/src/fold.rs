@@ -12,9 +12,18 @@ pub struct Policy {
     pub squashed: f32,
 }
 
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            min_area_ratio: 1e-5,
+            squashed: 0.1,
+        }
+    }
+}
+
 type ByLayer<T> = BTreeMap<SemanticPath, BTreeMap<String, Vec<T>>>;
 
-/// Triangles an edit turned over or flattened on one mesh, on the rest shape and each morph target.
+/// Triangles an edit turned over or flattened on one mesh, on rest and on each morph target.
 #[derive(Debug, Default, Serialize)]
 pub struct MeshFolds {
     pub inverted: usize,
@@ -53,56 +62,58 @@ fn area([a, b, c]: [Vec3; 3]) -> DVec3 {
     (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3())
 }
 
-pub fn mesh_folds(before: &Mesh, after: &Mesh, policy: Policy, reference: DMat3) -> Result<MeshFolds, FieldError> {
-    if before.positions.len() != after.positions.len() || before.indices != after.indices {
-        return Err(FieldError("fold check needs matching topology".into()));
-    }
-    let mut folds = MeshFolds::default();
-    if before.positions == after.positions && before.morphs == after.morphs {
-        return Ok(folds);
-    }
-    for (name, delta) in layers(before) {
-        let target = if name == "rest" {
-            None
-        } else {
-            let Some((_, morph)) = after.morphs.iter().find(|(other, _)| other == name) else {
-                continue;
-            };
-            Some(morph.positions.as_ref())
-        };
-        for (i, &face) in before.indices.iter().enumerate() {
-            let old_tri = triangle(before, face, delta);
-            let new_tri = triangle(after, face, target);
-            if !new_tri.iter().all(|p| p.is_finite()) {
-                return Err(FieldError(format!("non-finite geometry at {name} face {i}")));
-            }
-            folds.triangles += 1;
-            if old_tri == new_tri {
-                continue;
-            }
-            let a = area(old_tri);
-            let b = area(new_tri);
-            // A morph target that squashes a triangle, like an eye white
-            // under a closed lid, leaves it no orientation worth keeping.
-            if a.length_squared() == 0.0
-                || a.length() <= area(triangle(before, face, None)).length() * f64::from(policy.squashed)
-            {
-                continue;
-            }
-            let kind = if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
-                folds.collapsed += 1;
-                "collapsed"
-            } else if (reference * a).dot(b) < 0.0 {
-                folds.inverted += 1;
-                "inverted"
-            } else {
-                continue;
-            };
-            folds.kinds.entry(name.to_owned()).or_default().push(kind);
-            folds.faces.entry(name.to_owned()).or_default().push(i);
+impl MeshFolds {
+    pub fn find(old: &Mesh, new: &Mesh, policy: Policy, reference: DMat3) -> Result<Self, FieldError> {
+        if old.positions.len() != new.positions.len() || old.indices != new.indices {
+            return Err(FieldError("fold check needs matching topology".into()));
         }
+        let mut folds = Self::default();
+        if old.positions == new.positions && old.morphs == new.morphs {
+            return Ok(folds);
+        }
+        for (name, delta) in layers(old) {
+            let target = if name == "rest" {
+                None
+            } else {
+                let Some((_, morph)) = new.morphs.iter().find(|(other, _)| other == name) else {
+                    continue;
+                };
+                Some(morph.positions.as_ref())
+            };
+            for (i, &face) in old.indices.iter().enumerate() {
+                let before = triangle(old, face, delta);
+                let after = triangle(new, face, target);
+                if !after.iter().all(|p| p.is_finite()) {
+                    return Err(FieldError(format!("non-finite geometry at {name} face {i}")));
+                }
+                folds.triangles += 1;
+                if before == after {
+                    continue;
+                }
+                let a = area(before);
+                let b = area(after);
+                // A morph target that squashes a triangle, like an eye white
+                // under a closed lid, leaves it no orientation worth keeping.
+                if a.length_squared() == 0.0
+                    || a.length() <= area(triangle(old, face, None)).length() * f64::from(policy.squashed)
+                {
+                    continue;
+                }
+                let kind = if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
+                    folds.collapsed += 1;
+                    "collapsed"
+                } else if (reference * a).dot(b) < 0.0 {
+                    folds.inverted += 1;
+                    "inverted"
+                } else {
+                    continue;
+                };
+                folds.kinds.entry(name.to_owned()).or_default().push(kind);
+                folds.faces.entry(name.to_owned()).or_default().push(i);
+            }
+        }
+        Ok(folds)
     }
-    Ok(folds)
 }
 
 impl Folds {
@@ -118,14 +129,14 @@ impl Folds {
             // A fitted proper similarity can turn a face through more than
             // 90 degrees. Check winding relative to its transported normal.
             let reference = rigid.get(path).copied().unwrap_or(DMat3::IDENTITY);
-            let part =
-                mesh_folds(old, new, policy, reference).map_err(|error| FieldError(format!("{path}: {}", error.0)))?;
-            folds.inverted += part.inverted;
-            folds.collapsed += part.collapsed;
-            folds.triangles += part.triangles;
-            if !part.faces.is_empty() {
-                folds.faces.insert(path.clone(), part.faces);
-                folds.kinds.insert(path.clone(), part.kinds);
+            let found = MeshFolds::find(old, new, policy, reference)
+                .map_err(|e| FieldError(e.0.replace("at ", &format!("at {path}/"))))?;
+            folds.inverted += found.inverted;
+            folds.collapsed += found.collapsed;
+            folds.triangles += found.triangles;
+            if !found.faces.is_empty() {
+                folds.faces.insert(path.clone(), found.faces);
+                folds.kinds.insert(path.clone(), found.kinds);
             }
         }
         Ok(folds)

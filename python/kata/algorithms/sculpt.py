@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata import packing
-from kata.algorithm import register
+from kata.algorithm import query, register
 from kata.kernels import native
 from kata.value import Geometry
 
@@ -61,10 +61,16 @@ def _landmark_anchor(geometry: Geometry, name: str) -> dict[str, Any]:
     return {"face": tri_idx, "barycentric": [float(v) for v in entry["barycentric"]]}
 
 
+def _triangles(geometry: Geometry) -> NDArray[Any]:
+    if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
+        return packing.triangles(geometry)
+    return np.empty((0, 3), dtype=np.uint32)
+
+
 def _selection_mesh(geometry: Geometry) -> dict[str, Any]:
     return {
         "positions": geometry.point["position"],
-        "indices": packing.triangles(geometry),
+        "indices": _triangles(geometry),
         "point_ids": geometry.point["id"],
     }
 
@@ -72,7 +78,7 @@ def _selection_mesh(geometry: Geometry) -> dict[str, Any]:
 def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
     return {
         "positions": geometry.point["position"],
-        "indices": packing.triangles(geometry),
+        "indices": _triangles(geometry),
         "morphs": {
             name.removeprefix(MORPH_PREFIX): array
             for name, array in geometry.point.items()
@@ -169,6 +175,7 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
     return free
 
 
+@query(id="soft_select")
 def soft_select(  # noqa: PLR0913
     geometry: Geometry,
     *,
@@ -192,6 +199,11 @@ def soft_select(  # noqa: PLR0913
     (triangle indices), or none for the whole geometry. Returns `{ids, weights, mirror_share}` for vertices with
     positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze the
     selection on those material points.
+
+    >>> from kata.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
+    >>> soft_select(g, at=[0, 0, 0], extent=0.5)["ids"].tolist()
+    [10]
     """
     weights, share = _raw_select(
         geometry,
@@ -353,7 +365,7 @@ def _seam_jump(
     ref_rows: Mapping[int, list[int]],
     held_ids: set[int],
 ) -> float:
-    tris = packing.triangles(geometry)
+    tris = _triangles(geometry)
     if not held_ids or len(tris) == 0:
         return 0.0
     cur_ids = geometry.point["id"]

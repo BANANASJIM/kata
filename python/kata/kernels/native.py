@@ -9,7 +9,7 @@ import numpy as np
 from kata import _kata
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from numpy.typing import ArrayLike, NDArray
@@ -137,6 +137,76 @@ def folds(
 ) -> dict[str, Any]:
     """Inverted and collapsed triangles between two same-topology meshes across rest and each morph."""
     return _kata.kernel_folds(_part(before), _part(after), min_area_ratio=min_area_ratio, squashed=squashed)
+
+
+def deform_apply(
+    mesh: Mesh,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply resolved field terms to a kernel mesh, returning the updated mesh and report."""
+    part, report = _kata.kernel_deform_apply(_part(mesh), terms, rigid_faces=rigid_faces, folds=folds, gap=gap)
+    return _mesh(part), report
+
+
+def deform_residual(  # noqa: PLR0913
+    current: Mesh,
+    before: Mesh,
+    now: Mesh,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    rigid_faces: ArrayLike | None = None,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply only the field residual that support following did not already give."""
+    part, report = _kata.kernel_deform_residual(
+        _part(current), _part(before), _part(now), terms, rigid_faces=rigid_faces, folds=folds, gap=gap
+    )
+    return _mesh(part), report
+
+
+def deform_displace(
+    mesh: Mesh,
+    displacements: ArrayLike,
+    *,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply per-vertex displacements to a kernel mesh with surface or vertex morph transport."""
+    part, report = _kata.kernel_deform_displace(_part(mesh), displacements, transport=transport, folds=folds, gap=gap)
+    return _mesh(part), report
+
+
+def deform_points(
+    points: ArrayLike,
+    terms: Sequence[Mapping[str, Any]],
+    *,
+    mesh: Mesh | None = None,
+    rigid_faces: ArrayLike | None = None,
+) -> NDArray[np.float32]:
+    """Evaluate where free or mesh-bound points move under resolved field terms."""
+    return _kata.kernel_deform_points(
+        points, terms, mesh=None if mesh is None else _part(mesh), rigid_faces=rigid_faces
+    )
+
+
+def deform_skeleton(
+    rig: Mapping[str, Any],
+    pairs: Sequence[tuple[Mesh, Mesh]],
+    *,
+    joints: Sequence[str] | None = None,
+    tolerance: float = 1e-5,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Move skeleton joints to follow skinned mesh changes and update inverse bind matrices."""
+    moved, report = _kata.kernel_deform_skeleton(
+        _skeleton(rig), [(_part(a), _part(b)) for a, b in pairs], joints=joints, tolerance=tolerance
+    )
+    return _rig(moved), report
 
 
 def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:

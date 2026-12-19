@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from importlib import metadata
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -14,6 +14,8 @@ from kata.store import Entry, Store
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from numpy.typing import NDArray
 
 RECIPE = "recipe.json"
 STAMP = "written-by"
@@ -43,10 +45,17 @@ def write(folder: Path, recipe: Recipe, store: Store) -> None:
     (folder / "cache" / STAMP).write_text(metadata.version("kata"))
 
 
+def _load_array(file: Path) -> NDArray[Any]:
+    array: NDArray[Any] = np.load(file, allow_pickle=False)
+    if array.flags.writeable:
+        array.flags.writeable = False
+    return array
+
+
 def read(folder: Path) -> tuple[Recipe, Store]:
     """Open a saved character. A cache written by another Kata version is left unread, so its steps run again."""
     recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text()))
-    arrays = {file.stem: np.load(file, allow_pickle=False) for file in (folder / "arrays").glob("*.npy")}
+    arrays = {file.stem: _load_array(file) for file in (folder / "arrays").glob("*.npy")}
     stamp = folder / "cache" / STAMP
     current = stamp.exists() and stamp.read_text() == metadata.version("kata")
     return recipe, Store(arrays, _read(folder / "kept"), _read(folder / "cache") if current else {})

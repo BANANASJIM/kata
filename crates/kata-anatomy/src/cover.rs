@@ -45,6 +45,13 @@ pub struct Binding {
     pub held: BTreeMap<String, BTreeMap<u64, [f32; 3]>>,
 }
 
+impl Binding {
+    #[must_use]
+    pub fn point_ids(&self) -> BTreeSet<u64> {
+        self.sites.iter().map(|site| site.point_id).collect()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Patch {
