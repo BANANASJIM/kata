@@ -60,7 +60,15 @@ def garment_prepare_soft(  # noqa: PLR0913
     0.1
     """
     props = fabric.value
+    density = props["density_kg_m2"]
+    if density <= 0:
+        message = "density_kg_m2 must be positive"
+        raise ValueError(message)
     factors = calibration or {}
+    unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
+    if unknown:
+        message = f"unknown calibration keys {sorted(unknown)}"
+        raise ValueError(message)
     material = {
         "kind": "membrane",
         "tension_n_m": props["shear_n_m"] * factors.get("tension_n_m", 1.0),
@@ -72,7 +80,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     a, b, c = np.asarray(rest, dtype=float)[triangles].transpose(1, 0, 2)
     areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
     masses = np.zeros(len(rest))
-    np.add.at(masses, triangles, (areas * props["density_kg_m2"] / 3)[:, None])
+    np.add.at(masses, triangles, (areas * density / 3)[:, None])
     loads = masses[:, None] * np.asarray(gravity)
     body = Data(
         {
@@ -96,8 +104,11 @@ def _location(geometry: Geometry, point: Any) -> Any:
     if isinstance(point, Mapping):
         point = point["point_id"]
     if isinstance(point, (int, np.integer)):
-        (row,) = np.flatnonzero(geometry.point["id"] == point)
-        return positions[row].tolist()
+        rows = np.flatnonzero(geometry.point["id"] == point)
+        if not rows.size:
+            message = f"unknown point_id {point}"
+            raise ValueError(message)
+        return positions[rows[0]].tolist()
     return point
 
 
@@ -107,7 +118,7 @@ def garment_align(
 ) -> tuple[Geometry, dict[str, Any]]:
     """Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error.
 
-    >>> from kata import Geometry, Data
+    >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
     >>> _, report = garment_align(g,pairs=[(0,[0,0,1])])
     >>> report["translation"]
@@ -138,7 +149,7 @@ def garment_fold(geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], 
 
 @register(id="garment_shell")
 def garment_shell(geometry: Geometry, *, thickness_m: float) -> Geometry:
-    """Add a lining and rim. The lining keeps the original point IDs.
+    """Add a lining and rim. The outer sheet keeps its point and face IDs.
 
     >>> from kata.algorithms.garment import garment_assemble
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
@@ -161,7 +172,7 @@ def garment_measure(
     """Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
     Supply contacts by part name for clearance.
 
-    >>> from kata import Geometry, Data
+    >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
     >>> garment_measure(g)["self_crossings"]
     0

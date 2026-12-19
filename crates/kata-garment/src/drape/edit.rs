@@ -1,6 +1,6 @@
 use super::{Fold, Mesh, Named, Point, Strip, Vec3, station};
 use kata_kernel::field::{Similarity, displace_mesh};
-use kata_model::element_id;
+use kata_model::{area_sums, element_id};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +12,9 @@ pub fn align(mesh: &Mesh, pairs: &[[Point; 2]]) -> Result<(Mesh, Value), String>
     let fit = Similarity::fit(&samples).map_err(|e| e.to_string())?;
     let matrix = fit.matrix();
     let scale = matrix.x_axis.length();
+    if !scale.is_finite() || scale <= 0. {
+        return Err("alignment needs a positive finite scale; check for coincident targets".into());
+    }
     let residual = samples
         .iter()
         .map(|&(p, d)| fit.shift(p).distance(d))
@@ -30,9 +33,15 @@ pub fn align(mesh: &Mesh, pairs: &[[Point; 2]]) -> Result<(Mesh, Value), String>
 
 pub fn apply_folds(mesh: &Mesh, folds: &Named<Fold>, pinned: &BTreeSet<u64>) -> Result<Mesh, String> {
     let uv = mesh.uvs.as_ref().ok_or("folds need panel UVs")?;
-    let normals = mesh.normals.as_ref().ok_or("folds need normals")?;
     let ids = mesh.point_keys();
-    let mut shifts = BTreeMap::<u64, Vec3>::new();
+    let rows: BTreeMap<_, _> = ids.iter().copied().zip(0..).collect();
+    let normals = area_sums(
+        &mesh.indices,
+        ids.len(),
+        |i| mesh.positions[i as usize].into(),
+        |i| rows[&ids[i as usize]],
+    );
+    let mut shifts = vec![Vec3::ZERO; ids.len()];
     for (name, fold) in folds {
         fold.validate(name)?;
         let faces = mesh
@@ -44,13 +53,13 @@ pub fn apply_folds(mesh: &Mesh, folds: &Named<Fold>, pinned: &BTreeSet<u64>) -> 
             for row in mesh.indices[face as usize] {
                 let i = row as usize;
                 if !pinned.contains(&ids[i]) && seen.insert(ids[i]) {
-                    *shifts.entry(ids[i]).or_default() +=
-                        Vec3::from(normals[i]) * fold.weight(uv[i]) * (fold.depth + fold.post);
+                    let slot = rows[&ids[i]];
+                    shifts[slot] += normals[slot].normalize_or_zero() * fold.weight(uv[i]) * (fold.depth + fold.post);
                 }
             }
         }
     }
-    Ok(displace_mesh(mesh, &|i, _| shifts.get(&ids[i]).copied().unwrap_or_default()).unwrap_or_else(|| mesh.clone()))
+    Ok(displace_mesh(mesh, &|i, _| shifts[rows[&ids[i]]]).unwrap_or_else(|| mesh.clone()))
 }
 
 pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
@@ -63,9 +72,13 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
     if thickness > 0. {
         station::identify(
             &mut result,
-            ids.iter().map(|&id| element_id(&[id])).chain(ids.iter().copied()),
+            ids.iter().copied().chain(ids.iter().map(|&id| element_id(&[id]))),
         );
+        let faces = mesh.face_keys();
+        let generated = result.face_ids.as_mut().expect("station IDs assigned");
+        std::sync::Arc::make_mut(generated)[..faces.len()].copy_from_slice(&faces);
     } else {
+        result.face_ids.clone_from(&mesh.face_ids);
         result.point_ids.clone_from(&mesh.point_ids);
     }
     Ok(result)
