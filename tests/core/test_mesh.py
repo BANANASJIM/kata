@@ -9,7 +9,7 @@ from numpy.typing import ArrayLike
 
 import kata
 from kata import packing
-from kata.algorithms import mesh
+from kata.algorithms import mesh, shape
 from kata.kernels import native
 
 
@@ -66,9 +66,14 @@ def _brute_force(points: np.ndarray, faces: np.ndarray, origin: np.ndarray, dire
 
 
 def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
-    registered = set(kata.spec())
+    catalog = kata.spec()
+    registered = set(catalog["steps"])
+    queries = set(catalog["queries"])
     assert {"weld", "flip_caps", "sheets"} <= registered
-    assert not ({"vertex_normals", "boundary_loops", "intersecting_faces", "ray_hits"} & registered)
+    assert {"vertex_normals", "boundary_loops", "intersecting_faces", "ray_hits"} <= queries
+    assert not (queries & registered)
+    assert kata.spec("ray_hits")["kind"] == "query"
+    assert kata.spec("weld")["kind"] == "step"
 
 
 def test_weld_merges_equal_positions_keeps_corner_uvs_and_reports_point_diffs(tmp_path: Path) -> None:
@@ -199,8 +204,8 @@ def test_sheets_builds_aligned_attributes_and_charts_and_runs_as_step(tmp_path: 
     assert g.corner["normal"].shape == (6, 3)
     np.testing.assert_array_equal(g.corner["normal"][:3, 2], [1, 1, 1])
     np.testing.assert_array_equal(g.corner["normal"][3:, 2], [-1, -1, -1])
-    np.testing.assert_array_equal(g.point["morph/lift"][:, 0], [-1] * 4 + [0] * 4)
-    assert g.point["id"][0] == g.point["id"][1] != g.point["id"][4]
+    assert len(g.point["id"]) == len(set(g.point["id"].tolist())) == 6
+    np.testing.assert_array_equal(g.point["morph/lift"][:, 0], [-1] * 3 + [0] * 3)
 
     # Independent touching surfaces do not weld or average normals.
     pts = np.array([[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]], dtype=np.float32)
@@ -211,16 +216,38 @@ def test_sheets_builds_aligned_attributes_and_charts_and_runs_as_step(tmp_path: 
     np.testing.assert_array_equal(pair.corner["normal"][:6, 2], [-1] * 6)
     np.testing.assert_array_equal(pair.corner["normal"][6:, 2], [1] * 6)
 
-    # Closed ring shares station ID across seam while keeping distinct corner UVs.
+    # Slash-separated grid names are supported and become region/chart keys.
+    slashed, slash_report = mesh.sheets({"sleeve/L": {"rows": pts}})
+    assert "sleeve/L" in slash_report["charts"]
+    assert "region/sleeve/L" in slashed.face
+
+    # Closed ring merges seam points into unique point IDs while keeping distinct corner UVs,
+    # so offset and place never tear the seam open.
     u, v = np.meshgrid(np.arange(8) * 2 * np.pi / 8, [1, 0])
     ring_rows = np.stack([np.sin(u), v, np.cos(u)], -1)
     ring, _ = mesh.sheets({"band": {"rows": ring_rows, "closed": True}})
-    assert ring.point["id"][0] == ring.point["id"][8]
+    assert len(ring.point["id"]) == len(set(ring.point["id"].tolist())) == 16
+    seam_corners = ring.corner["uv"][ring.corner["point"] == 0, 0]
+    assert {round(float(x), 4) for x in seam_corners} == {0.0, 1.0}
+
+    moved, off_rep = shape.offset(ring, ids=[ring.point["id"][0]], delta=[[0.0, 0.0, 0.2]], frame="surface")
+    assert off_rep["moved"] == 1
+    assert len(mesh.boundary_loops(moved)) == 2
+    seam_moved_uv = moved.corner["uv"][moved.corner["point"] == 0, 0]
+    assert {round(float(x), 4) for x in seam_moved_uv} == {0.0, 1.0}
+
+    target_pos = ring.point["position"][0] + np.array([0.0, 0.0, 0.3], dtype=np.float32)
+    placed, place_rep = shape.place(ring, kata.Data(arrays={"id": [ring.point["id"][0]], "position": [target_pos]}))
+    assert place_rep == {"moved": 1, "missing": []}
+    assert len(mesh.boundary_loops(placed)) == 2
+    np.testing.assert_allclose(placed.point["position"][0], target_pos)
 
     with pytest.raises(ValueError, match="lift"):
         mesh.sheets({"a": {"rows": rows, "states": {"lift": rows[:, :1]}}})
     with pytest.raises(ValueError, match="uvs"):
         mesh.sheets({"a": {"rows": rows, "uvs": uv[:1]}})
+    with pytest.raises(ValueError, match="empty"):
+        mesh.sheets({"": {"rows": pts}})
 
     # Step + save/open round-trip with numpy arrays inside grids.
     lib = kata.Library(tmp_path / "lib")
@@ -230,6 +257,28 @@ def test_sheets_builds_aligned_attributes_and_charts_and_runs_as_step(tmp_path: 
     out = opened["patch"]
     assert isinstance(out, kata.Geometry)
     np.testing.assert_array_equal(out.point["position"], c["patch"].point["position"])  # type: ignore[union-attr]
+
+
+def test_shape_offset_and_place_handle_empty_mesh_bad_frame_and_zero_normal() -> None:
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
+    off_empty, off_rep = shape.offset(empty, ids=[1, 2], delta=[[0, 0, 1], [0, 0, 2]])
+    assert len(off_empty.point["position"]) == 0
+    assert off_rep == {"moved": 0, "missing": [1, 2]}
+
+    pl_empty, pl_rep = shape.place(
+        empty, kata.Data(arrays={"id": [1], "position": np.array([[1, 2, 3]], dtype=np.float32)})
+    )
+    assert len(pl_empty.point["position"]) == 0
+    assert pl_rep == {"moved": 0, "missing": [1]}
+
+    isolated = kata.Geometry(point={"id": [7], "position": np.array([[1.0, 2.0, 3.0]], dtype=np.float32)})
+    moved, report = shape.offset(isolated, ids=[7], delta=[[0.1, 0.2, 0.3]], frame="surface")
+    assert np.isfinite(moved.point["position"]).all()
+    np.testing.assert_allclose(moved.point["position"][0], [1.1, 2.2, 3.3], atol=1e-6)
+    assert any("zero surface normal" in w for w in report.get("warnings", ()))
+
+    with pytest.raises(ValueError, match="unknown frame"):
+        shape.offset(isolated, ids=[7], delta=[[0.1, 0.0, 0.0]], frame="local")
 
 
 def test_intersecting_faces_checks_self_and_pair_and_separates_touching() -> None:

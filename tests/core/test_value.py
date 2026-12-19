@@ -177,6 +177,32 @@ def test_edge_attributes_with_different_edge_sets_and_orders_unify() -> None:
     }
     assert by_edge == {(10, 40): (0.75, False), (10, 50): (0.0, True)}
 
+    # Unsorted / reversed edge rows from a kernel mesh are canonicalized and deduplicated.
+    reversed_edges = packing.to_geometry(
+        {
+            "positions": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            "indices": np.array([[0, 1, 2]], dtype=np.uint32),
+            "point_ids": np.array([50, 10, 40], dtype=np.uint64),
+            "face_ids": np.array([700], dtype=np.uint64),
+            "attributes": {
+                "crease": {
+                    "values": np.array([0.5], dtype=np.float32),
+                    "level": "edge",
+                    "edges": np.array([[40, 10]], np.uint64),
+                },
+                "seam": {"values": np.array([True]), "level": "edge", "edges": np.array([[10, 40]], np.uint64)},
+            },
+        }
+    )
+    assert len(reversed_edges.edge["point"]) == 1
+    assert float(reversed_edges.edge["crease"][0]) == pytest.approx(0.5)
+    assert bool(reversed_edges.edge["seam"][0]) is True
+
+
+def test_triangle_faces_maps_each_fanned_triangle_to_its_polygon_row() -> None:
+    geom = _rich_geometry()
+    assert packing.triangle_faces(geom).tolist() == [0, 0, 1]
+
 
 def test_part_level_attributes_are_skipped_by_to_geometry() -> None:
     part = native._part(  # noqa: SLF001

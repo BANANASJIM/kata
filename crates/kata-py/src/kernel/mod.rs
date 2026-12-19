@@ -34,11 +34,20 @@ fn input(message: impl ToString) -> PyErr {
     PyValueError::new_err(message.to_string())
 }
 
+#[pyfunction]
+fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    let mapping = py.import("collections.abc")?.getattr("Mapping")?;
+    if value.is_instance(&mapping)? {
+        return py.import("builtins")?.getattr("dict")?.call1((value,));
+    }
+    value.call_method0("tolist")
+}
+
 fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
-    let tolist = py.eval(c"lambda value: value.tolist()", None, None)?;
-    kwargs.set_item("default", tolist)?;
+    kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
     kwargs.set_item("allow_nan", false)?;
     py.import("json")?
         .call_method("dumps", (value,), Some(&kwargs))

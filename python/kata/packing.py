@@ -63,6 +63,12 @@ def triangles(geometry: Geometry) -> NDArray[Any]:
     return _fan(geometry.corner["point"], geometry.face["size"])
 
 
+def triangle_faces(geometry: Geometry) -> NDArray[np.intp]:
+    """Polygon face row of each triangle in `triangles(geometry)`."""
+    sizes = geometry.face["size"]
+    return np.repeat(np.arange(len(sizes), dtype=np.intp), sizes.astype(np.int64) - 2)
+
+
 def _bytes(array: NDArray[Any]) -> NDArray[np.uint8]:
     width = int(np.prod(array.shape[1:], dtype=int)) * array.dtype.itemsize
     return np.ascontiguousarray(array).view(np.uint8).reshape(len(array), width)
@@ -119,6 +125,21 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
     return mesh
 
 
+def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any]) -> dict[str, Any]:
+    canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
+    all_edges = np.concatenate(list(canonical.values()))
+    unique_edges = all_edges[_first(_edge_keys(all_edges))]
+    columns: dict[str, Any] = {"point": _rows(point_ids, unique_edges)}
+    keys = _edge_keys(unique_edges)
+    for name, spec in edges.items():
+        values = spec["values"]
+        values = values[:, 0] if values.shape[1:] == (1,) else values
+        out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
+        out[_rows(keys, _edge_keys(canonical[name]))] = values
+        columns[name] = out
+    return columns
+
+
 def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
     """The geometry of a kernel mesh, its rows merged back into points by stable ID, with `whole` as given."""
     ids = mesh["point_ids"]
@@ -147,16 +168,7 @@ def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None)
         values = spec["values"][rows[level]]
         columns[level][name] = values[:, 0] if values.shape[1:] == (1,) else values
     if edges:
-        all_edges = np.concatenate([spec["edges"] for spec in edges.values()])
-        unique_edges = all_edges[_first(_edge_keys(all_edges))]
-        columns["edge"]["point"] = _rows(ids[first], unique_edges)
-        keys = _edge_keys(unique_edges)
-        for name, spec in edges.items():
-            values = spec["values"]
-            values = values[:, 0] if values.shape[1:] == (1,) else values
-            out = np.zeros((len(unique_edges), *values.shape[1:]), dtype=values.dtype)
-            out[_rows(keys, _edge_keys(spec["edges"]))] = values
-            columns["edge"][name] = out
+        columns["edge"] = _unpack_edges(edges, ids[first])
     return Geometry(**columns, whole=whole or {})
 
 

@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata import packing
-from kata.algorithm import register
+from kata.algorithm import query, register
 from kata.kernels import native
 from kata.value import Data, Geometry, Skeleton
 
@@ -114,7 +114,7 @@ def _region_triangles(geometry: Geometry, region: str) -> NDArray[np.uint32]:
         known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
         message = f"no region {region!r}; regions: {known}"
         raise ValueError(message)
-    return np.flatnonzero(np.repeat(geometry.face[key], geometry.face["size"] - 2)).astype(np.uint32)
+    return np.flatnonzero(geometry.face[key][packing.triangle_faces(geometry)]).astype(np.uint32)
 
 
 def _landmark_points(geometry: Geometry, name: str) -> list[NDArray[np.float64]]:
@@ -356,7 +356,7 @@ def deform_field(  # noqa: PLR0913
     >>> term = {"at": {"point": [0, 0, 0]}, "extent": 1.0, "falloff": [0.5, 1.0], "move": [1, 0, 0]}
     >>> f, _ = deform_field(terms=[term])
     >>> f.value["terms"][0]["shift"]
-    [1.0, 0.0, 0.0]
+    (1.0, 0.0, 0.0)
     """
     all_terms = [dict(t) for t in terms]
     allowed_joints = None if joints is None else list(joints)
@@ -643,6 +643,7 @@ def deform_skeleton(
     return Skeleton(skeleton.names, updated), report
 
 
+@query(id="displace_points")
 def displace_points(  # noqa: PLR0913
     points: ArrayLike,
     field: Data,

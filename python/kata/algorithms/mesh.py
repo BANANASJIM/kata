@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata import packing
-from kata.algorithm import register
+from kata.algorithm import query, register
 from kata.kernels import native
 from kata.value import Geometry
 
@@ -147,37 +147,40 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
     (2, ['tile'])
     """
     built = native.sheets(grids)
-    corners = built["indices"].reshape(-1)
     faces = len(built["indices"])
-    point: dict[str, Any] = {"id": built["point_ids"], "position": built["positions"]} | {
-        f"morph/{name}": morph["positions"] for name, morph in built["morphs"].items()
-    }
-    corner: dict[str, Any] = {
-        "point": corners,
-        "uv": built["uvs"][corners],
-        "normal": built["normals"][corners],
-    }
-    face: dict[str, Any] = {
-        "id": built["face_ids"],
-        "size": np.full(faces, 3, dtype=np.uint32),
-    }
+    attributes: dict[str, Any] = {}
     for name, indices in built["regions"].items():
         mask = np.zeros(faces, dtype=bool)
         mask[indices] = True
-        face[f"region/{name}"] = mask
-    return Geometry(point=point, corner=corner, face=face), {"charts": built["charts"]}
+        attributes[f"region/{name}"] = {"values": mask, "level": "face"}
+    geometry = packing.to_geometry(
+        {
+            "positions": built["positions"],
+            "indices": built["indices"],
+            "point_ids": built["point_ids"],
+            "face_ids": built["face_ids"],
+            "uvs": built["uvs"],
+            "normals": built["normals"],
+            "morphs": {name: morph["positions"] for name, morph in built["morphs"].items()},
+            "attributes": attributes,
+        }
+    )
+    return geometry, {"charts": built["charts"]}
 
 
+@query(id="vertex_normals")
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
     """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams."""
     return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
 
 
+@query(id="boundary_loops")
 def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint32]]:
     """Closed loops of single-face edges after merging equal positions, so UV seams are not boundaries."""
     return native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
 
 
+@query(id="intersecting_faces")
 def intersecting_faces(
     a: Geometry, b: Geometry | None = None, *, touch: float | None = None
 ) -> dict[str, NDArray[np.uint32]]:
@@ -193,6 +196,7 @@ def intersecting_faces(
     )
 
 
+@query(id="ray_hits")
 def ray_hits(
     geometry: Geometry,
     origins: ArrayLike,
@@ -212,7 +216,7 @@ def ray_hits(
             known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
             message = f"no region {region}; regions: {known}"
             raise ValueError(message)
-        subset = np.flatnonzero(np.repeat(geometry.face[key], geometry.face["size"] - 2)).astype(np.uint32)
+        subset = np.flatnonzero(geometry.face[key][packing.triangle_faces(geometry)]).astype(np.uint32)
     return native.ray_hits(
         geometry.point["position"],
         packing.triangles(geometry),

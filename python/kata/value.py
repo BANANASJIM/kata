@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -13,7 +14,6 @@ import numpy as np
 from kata import standard
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -30,6 +30,26 @@ def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None =
             array.flags.writeable = False
         out[name] = array
     return MappingProxyType(out)
+
+
+def _freeze_plain(item: Any) -> Any:
+    if isinstance(item, Mapping):
+        return MappingProxyType({key: _freeze_plain(val) for key, val in item.items()})
+    if isinstance(item, (list, tuple)):
+        return tuple(_freeze_plain(val) for val in item)
+    if isinstance(item, np.ndarray):
+        array = item.copy() if item.flags.writeable else item
+        array.flags.writeable = False
+        return array
+    return item
+
+
+def _thaw_plain(item: Any) -> Any:
+    if isinstance(item, Mapping):
+        return {key: _thaw_plain(val) for key, val in item.items()}
+    if isinstance(item, tuple):
+        return [_thaw_plain(val) for val in item]
+    return item
 
 
 def _merged(old: Arrays, changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -53,7 +73,7 @@ class Geometry:
     def __post_init__(self) -> None:
         for element in standard.ELEMENTS:
             object.__setattr__(self, element, _frozen(getattr(self, element), standard.GEOMETRY[element]))
-        object.__setattr__(self, "whole", MappingProxyType(dict(self.whole)))
+        object.__setattr__(self, "whole", _freeze_plain(dict(self.whole)))
 
     @classmethod
     def polygons(
@@ -90,7 +110,7 @@ class Geometry:
             for element in standard.ELEMENTS
             for name, array in getattr(self, element).items()
         }
-        return {"whole": dict(self.whole)}, arrays
+        return {"whole": _thaw_plain(self.whole)}, arrays
 
     @classmethod
     def _unpack(cls, meta: Mapping[str, Any], arrays: Arrays) -> Geometry:
@@ -150,10 +170,11 @@ class Data:
     arrays: Arrays = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "value", _freeze_plain(self.value))
         object.__setattr__(self, "arrays", _frozen(self.arrays))
 
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
-        return {"value": self.value}, dict(self.arrays)
+        return {"value": _thaw_plain(self.value)}, dict(self.arrays)
 
     @classmethod
     def _unpack(cls, meta: Mapping[str, Any], arrays: Arrays) -> Data:

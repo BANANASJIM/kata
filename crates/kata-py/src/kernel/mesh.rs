@@ -6,7 +6,6 @@ use kata_lib::mesh;
 use kata_lib::panels::{Sheet, build_sheets};
 use kata_lib::rays::{Hit, Rays};
 use kata_lib::topology::hinge_faults;
-use kata_model::SemanticPath;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde::Deserialize;
@@ -226,7 +225,7 @@ pub(super) fn kernel_ray_hits<'py>(
 
 #[pyfunction]
 pub(super) fn kernel_sheets<'py>(py: Python<'py>, grids: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
-    let grids: BTreeMap<SemanticPath, Sheet> = from_python(grids, "grids")?;
+    let grids: BTreeMap<String, Sheet> = from_python(grids, "grids")?;
     let built = py.detach(|| build_sheets(grids)).map_err(input)?;
     let out = PyDict::new(py);
     out.set_item("positions", vectors(py, &built.positions)?)?;

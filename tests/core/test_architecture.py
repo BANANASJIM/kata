@@ -2,6 +2,7 @@
 
 import ast
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -74,8 +75,20 @@ def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
         if not text.startswith(('"""', "The ", "A ", "One "))
         for word in text.split()
     }
-    assert not (words | quoted) & {name for name, _ in kata.algorithm.TABLE}
+    assert not (words | quoted) & ({name for name, _ in kata.algorithm.TABLE} | set(kata.algorithm.QUERIES))
     assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}
+
+
+def test_every_built_in_algorithm_module_is_imported() -> None:
+    init = ast.parse((ROOT / "algorithms" / "__init__.py").read_text())
+    imported = {
+        alias.name
+        for node in ast.walk(init)
+        if isinstance(node, ast.ImportFrom) and node.module == "kata.algorithms"
+        for alias in node.names
+    }
+    present = {file.stem for file in _files("algorithms") if file.name != "__init__.py"}
+    assert present == imported
 
 
 def test_built_in_algorithm_files_do_not_import_each_other() -> None:
@@ -87,12 +100,15 @@ def test_built_in_algorithm_files_do_not_import_each_other() -> None:
 def test_built_in_algorithms_run_their_examples() -> None:
     import doctest  # noqa: PLC0415
 
-    for found in kata.algorithm.TABLE.values():
+    entries: list[tuple[str, Any, Any]] = [
+        (found.id, found.function, found) for found in kata.algorithm.TABLE.values()
+    ] + [(found.id, found.function, found.function) for found in kata.algorithm.QUERIES.values()]
+    for name, fn, callable_obj in entries:
         parser = doctest.DocTestParser()
-        test = parser.get_doctest(found.function.__doc__ or "", {found.function.__name__: found}, found.id, None, 0)
+        test = parser.get_doctest(fn.__doc__ or "", {fn.__name__: callable_obj}, name, None, 0)
         runner = doctest.DocTestRunner()
         runner.run(test)
-        assert runner.failures == 0, found.id
+        assert runner.failures == 0, name
 
 
 def test_rust_kernels_do_not_depend_on_kata_ops() -> None:

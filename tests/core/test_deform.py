@@ -76,9 +76,13 @@ def _rotation_y_z(deg_z: float, shift: tuple[float, float, float] = (0.0, 0.0, 0
 
 
 def test_only_modifying_and_field_ops_are_registered() -> None:
-    registered = set(kata.spec())
-    assert {"deform_field", "deform", "deform_residual", "displace", "deform_skeleton"} <= registered
-    assert "displace_points" not in registered
+    catalog = kata.spec()
+    steps = set(catalog["steps"])
+    queries = set(catalog["queries"])
+    assert {"deform_field", "deform", "deform_residual", "displace", "deform_skeleton"} <= steps
+    assert "displace_points" not in steps
+    assert "displace_points" in queries
+    assert kata.spec("displace_points")["kind"] == "query"
 
 
 def test_deform_field_resolves_anchors_frames_controls_and_rejects_missing_control_set() -> None:
@@ -128,7 +132,7 @@ def test_deform_field_resolves_anchors_frames_controls_and_rejects_missing_contr
     term = field.value["terms"][0]
     np.testing.assert_allclose(term["origin"], [0.25, 0.25, 0.0], atol=1e-6)
     np.testing.assert_allclose(term["shift"], [0.0, 0.2, 0.0], atol=1e-6)
-    assert field.value["joints"] == ["tip"]
+    assert field.value["joints"] == ("tip",)
     assert report["hints"] == ["lift=0.2 is outside the typical range -0.1..0.1 m"]
     assert report["warnings"] == report["hints"]
 
