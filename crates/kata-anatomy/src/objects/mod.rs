@@ -44,7 +44,7 @@ pub struct Settings {
     contacts: Vec<[String; 2]>,
     iterations: u32,
     tolerance_n: f64,
-    /// Where to start: the `bodies` a previous solve returned. Without it the solve starts from the stored
+    /// Where to start: bodies from a previous solve. Omitted bodies start from their stored
     /// positions, which are always the targets of fixed points.
     #[serde(default)]
     start: Option<BTreeMap<String, Start>>,
@@ -273,10 +273,7 @@ impl Settings {
         for (index, (name, body)) in self.bodies.iter().enumerate() {
             let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
             let touches = pairs.iter().flatten().any(|&i| i as usize == index);
-            let given = match &self.start {
-                Some(all) => Some(all.get(name).ok_or_else(|| format!("start has no part {name}"))?),
-                None => None,
-            };
+            let given = self.start.as_ref().and_then(|all| all.get(name));
             let (object, solver, note) =
                 prepare::body(mesh, body, touches, given).map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));

@@ -9,7 +9,7 @@ pub use profile::{Profile, Scale};
 
 use glam::DVec3;
 use kata_kernel::field::displace_mesh;
-use kata_model::Mesh;
+use kata_model::{Mesh, Skeleton};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -347,6 +347,54 @@ pub fn solve(layout: &Layout, controls: &Controls) -> Result<Solution, Error> {
         lengths_m,
         parts,
     })
+}
+
+#[must_use]
+pub fn anchor<'a>(points: &'a Landmarks, name: &str, p: DVec3) -> Option<(&'a String, &'a [f64; 3])> {
+    points.get_key_value(name).or_else(|| {
+        let distance = |v: &[f64; 3]| p.distance_squared((*v).into());
+        points.iter().min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+    })
+}
+
+#[must_use]
+pub fn carry<'a>(rig: &Skeleton, meshes: impl Iterator<Item = &'a Mesh>, from: &Landmarks, to: &Landmarks) -> Skeleton {
+    if from == to {
+        return rig.clone();
+    }
+    // Other skeleton roots may share this file and have no link to the layout.
+    let root = |joint: usize| {
+        std::iter::successors(Some(joint), |&i| usize::try_from(rig.parents[i]).ok())
+            .last()
+            .expect("starts at joint")
+    };
+    let mut weighted = BTreeSet::new();
+    for mesh in meshes {
+        if let (Some(indices), Some(weights)) = (&mesh.joints, &mesh.weights) {
+            for (&i, &weight) in indices.values.iter().zip(weights.values.iter()) {
+                if weight > 0. && usize::from(i) < rig.names.len() {
+                    weighted.insert(usize::from(i));
+                }
+            }
+        }
+    }
+    let roots: BTreeSet<_> = weighted.into_iter().map(root).collect();
+    let positions = kata_kernel::joint_positions(rig);
+    let shifts: Vec<_> = rig
+        .names
+        .iter()
+        .zip(positions)
+        .enumerate()
+        .map(|(index, (name, p))| {
+            if !roots.contains(&root(index)) && !from.contains_key(name) {
+                return glam::Vec3::ZERO;
+            }
+            anchor(from, name, p.as_dvec3())
+                .and_then(|(k, &a)| to.get(k).map(|&b| (DVec3::from(b) - DVec3::from(a)).as_vec3()))
+                .unwrap_or_default()
+        })
+        .collect();
+    kata_kernel::field::move_joints(rig, &shifts)
 }
 
 #[cfg(test)]
