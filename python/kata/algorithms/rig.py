@@ -14,6 +14,10 @@ from kata.value import Data, Geometry, Skeleton
 type Settings = Mapping[str, Any]
 
 
+def _columns(skeleton: Skeleton) -> Settings:
+    return packing.from_skeleton(skeleton) if skeleton.names else {"names": []}
+
+
 def _updated(s: Skeleton, rig: Settings) -> Skeleton:
     return Skeleton(s.names, dict(s.joint) | {key: rig[field] for key, field in packing.JOINT_FIELDS.items()})
 
@@ -26,7 +30,7 @@ def world_matrices(skeleton: Skeleton) -> NDArray[np.float32]:
     >>> world_matrices(append_chains(chains=[[("a", [0, 0, 0])]])).shape
     (1, 4, 4)
     """
-    return native.world_matrices(packing.from_skeleton(skeleton))
+    return native.world_matrices(_columns(skeleton))
 
 
 @query(id="joint_frames")
@@ -50,7 +54,7 @@ def joint_frames(
         message = "Give a skeleton or explicit joints"
         raise ValueError(message)
     return native.joint_frames(
-        None if skeleton is None else packing.from_skeleton(skeleton), joints, transforms or {}, targets or ()
+        None if skeleton is None else _columns(skeleton), joints, transforms or {}, targets or ()
     )
 
 
@@ -66,7 +70,7 @@ def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> 
     >>> rig_pose(append_chains(chains=[[("a", [0, 0, 0])]]), couplings={}, controls={}).value["name"]
     ''
     """
-    return Data(native.coupling(packing.from_skeleton(skeleton), couplings, controls))
+    return Data(native.coupling(_columns(skeleton), couplings, controls))
 
 
 @register(id="append_chains")
@@ -83,9 +87,7 @@ def append_chains(
     """
     names = () if skeleton is None else skeleton.names
     index = None if parent is None else names.index(parent)
-    out = packing.to_skeleton(
-        native.append_chains(packing.from_skeleton(skeleton) if names and skeleton else None, index, chains)
-    )
+    out = packing.to_skeleton(native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains))
     joint = dict(out.joint)
     for key in ("inherit_scale", "follow"):
         if skeleton and key in skeleton.joint:
@@ -138,7 +140,7 @@ def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Ske
     for name, spec in anchors.items():
         i = skeleton.names.index(name)
         shifts[i] = _anchor(spec, refs, pivots) - rest[i]
-    return _updated(skeleton, native.refit(packing.from_skeleton(skeleton), shifts.tolist()))
+    return _updated(skeleton, native.refit(_columns(skeleton), shifts))
 
 
 @register(id="prune_joints")
@@ -149,7 +151,7 @@ def prune_joints(skeleton: Skeleton, *, keep: Sequence[str]) -> Skeleton:
     >>> prune_joints(append_chains(chains=[[("a", [0, 0, 0])]]), keep=[]).names
     ()
     """
-    out = packing.to_skeleton(native.prune(packing.from_skeleton(skeleton), keep))
+    out = packing.to_skeleton(native.prune(_columns(skeleton), keep))
     rows = [skeleton.names.index(name) for name in out.names]
     joint = dict(out.joint)
     if "inherit_scale" in skeleton.joint:
@@ -194,8 +196,8 @@ def retarget(
     """
     skin = native.retarget(
         geometry.point,
-        packing.from_skeleton(source),
-        packing.from_skeleton(target),
+        _columns(source),
+        _columns(target),
         geometry.whole["joints"],
         joints,
     )
@@ -215,7 +217,7 @@ def pose_skeleton(  # noqa: PLR0913
 ) -> Skeleton:
     """Apply a resolved pose, axis-angle turns or a transform and target solve. Bake resets the bind.
 
-    Turns use model axes and degrees. Transforms can move and rotate named joints.
+    Turns use model axes and degrees. Transforms can move and rotate named joints. Scale is unsupported.
     A reach target names the middle and end joints and supplies an at point and pole.
     Drivers apply local rest-relative turns after the solve.
 
@@ -227,10 +229,13 @@ def pose_skeleton(  # noqa: PLR0913
     if sum((pose is not None, turns is not None, transforms is not None or targets is not None)) > 1:
         message = "Choose one of pose, turns or transforms and targets"
         raise ValueError(message)
+    if transforms and any("scale" in transform for transform in transforms.values()):
+        message = "pose_skeleton does not support scale transforms"
+        raise ValueError(message)
     resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
     return _updated(
         skeleton,
-        native.pose_skeleton(packing.from_skeleton(skeleton), resolved, transforms, targets, drivers or {}, bake=bake),
+        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, drivers or {}, bake=bake),
     )
 
 
@@ -252,4 +257,15 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
         else np.linalg.inv(world_matrices(rest)[rest.names.index(joint)])
     )
     m = world_matrices(skeleton)[i] @ inverse
-    return geometry.replace(point={"position": geometry.point["position"] @ m[:3, :3].T + m[:3, 3]})
+    linear = m[:3, :3]
+    point = {key: delta @ linear.T for key, delta in geometry.point.items() if key.startswith(packing.MORPH)}
+    point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]
+    corner: dict[str, Any] = {}
+    if "normal" in geometry.corner or "outline_normal" in geometry.point:
+        normal_matrix = np.linalg.inv(linear).T
+        for columns, updates, key in ((geometry.corner, corner, "normal"), (geometry.point, point, "outline_normal")):
+            if key in columns:
+                rows = columns[key] @ normal_matrix.T
+                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
+    return geometry.replace(point=point, corner=corner)

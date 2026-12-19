@@ -4,9 +4,13 @@ use kata_kernel::{matrix, rows, world_matrices};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 
+fn rig(s: Option<&Skeleton>) -> kata_model::Skeleton {
+    s.map_or_default(|v| v.0.clone())
+}
+
 #[pyfunction]
-pub(super) fn kernel_world(s: &Skeleton) -> Vec<[[f32; 4]; 4]> {
-    world_matrices(&s.0).to_vec()
+pub(super) fn kernel_world(s: Option<&Skeleton>) -> Vec<[[f32; 4]; 4]> {
+    world_matrices(&rig(s)).to_vec()
 }
 
 #[pyfunction]
@@ -17,9 +21,10 @@ pub(super) fn kernel_frames<'py>(
     transforms: &Bound<'py, PyAny>,
     targets: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let frames = match s {
-        Some(s) => kata_rig::posing::frames(&s.0),
-        None => from_python(joints, "joints")?,
+    let frames = if joints.is_none() {
+        kata_rig::posing::frames(&rig(s))
+    } else {
+        from_python(joints, "joints")?
     };
     let solution = kata_kernel::joints::solve(
         &frames,
@@ -34,12 +39,12 @@ pub(super) fn kernel_frames<'py>(
 #[pyfunction]
 pub(super) fn kernel_coupling<'py>(
     py: Python<'py>,
-    s: &Skeleton,
+    s: Option<&Skeleton>,
     rules: &Bound<'py, PyAny>,
     controls: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let pose = kata_rig::coupling::pose(
-        &s.0,
+        &rig(s),
         &from_python(rules, "couplings")?,
         &from_python(controls, "controls")?,
     )
@@ -53,23 +58,24 @@ pub(super) fn kernel_chains(
     parent: Option<u16>,
     chains: &Bound<'_, PyAny>,
 ) -> PyResult<Skeleton> {
-    let mut out = s.map_or_default(|v| v.0.clone());
+    let mut out = rig(s);
     kata_kernel::skeleton::append_chains(&mut out, parent, &from_python::<Vec<_>>(chains, "chains")?).map_err(input)?;
     Ok(Skeleton(out))
 }
 
 #[pyfunction]
-pub(super) fn kernel_prune(s: &Skeleton, keep: Vec<String>) -> PyResult<Skeleton> {
-    kata_rig::prune(&s.0, &keep).map(Skeleton).map_err(input)
+pub(super) fn kernel_prune(s: Option<&Skeleton>, keep: Vec<String>) -> PyResult<Skeleton> {
+    kata_rig::prune(&rig(s), &keep).map(Skeleton).map_err(input)
 }
 
 #[pyfunction]
-pub(super) fn kernel_refit(s: &Skeleton, shifts: Vec<[f32; 3]>) -> PyResult<Skeleton> {
-    if shifts.len() != s.0.names.len() {
+pub(super) fn kernel_refit(s: Option<&Skeleton>, shifts: Vec<[f32; 3]>) -> PyResult<Skeleton> {
+    let skeleton = rig(s);
+    if shifts.len() != skeleton.names.len() {
         return Err(input("expected a shift per joint"));
     }
     Ok(Skeleton(kata_kernel::field::move_joints(
-        &s.0,
+        &skeleton,
         &shifts.into_iter().map(glam::Vec3::from).collect::<Vec<_>>(),
     )))
 }
@@ -77,8 +83,8 @@ pub(super) fn kernel_refit(s: &Skeleton, shifts: Vec<[f32; 3]>) -> PyResult<Skel
 #[pyfunction]
 pub(super) fn kernel_retarget<'py>(
     py: Python<'py>,
-    source: &Skeleton,
-    target: &Skeleton,
+    source: Option<&Skeleton>,
+    target: Option<&Skeleton>,
     names: Vec<String>,
     joints: &Bound<'py, PyAny>,
     indices: &Bound<'py, PyAny>,
@@ -87,8 +93,8 @@ pub(super) fn kernel_retarget<'py>(
     let ids = skin_rows(indices, "indices", "uint16")?.ok_or_else(|| input("missing skin indices"))?;
     let weights = skin_rows(weights, "weights", "float32")?.ok_or_else(|| input("missing skin weights"))?;
     let (j, w) = kata_rig::remap(
-        &source.0,
-        &target.0,
+        &rig(source),
+        &rig(target),
         &names,
         from_python_opt(Some(joints), "joints")?.as_ref(),
         &ids,
@@ -101,14 +107,14 @@ pub(super) fn kernel_retarget<'py>(
 
 #[pyfunction]
 pub(super) fn kernel_pose(
-    s: &Skeleton,
+    s: Option<&Skeleton>,
     turns: &Bound<'_, PyAny>,
     transforms: &Bound<'_, PyAny>,
     targets: &Bound<'_, PyAny>,
     drivers: &Bound<'_, PyAny>,
     bake: bool,
 ) -> PyResult<Skeleton> {
-    let s = &s.0;
+    let s = &rig(s);
     let turns: BTreeMap<String, kata_kernel::Turn> = from_python(turns, "turns")?;
     let drivers: BTreeMap<String, kata_model::driver::Driver> = from_python(drivers, "drivers")?;
     for (name, turn) in &turns {

@@ -262,8 +262,12 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
     }
 
 
+def _optional_skeleton(rig: Mapping[str, Any] | None) -> _kata.Skeleton | None:
+    return _skeleton(rig) if rig is not None and rig["names"] else None
+
+
 def world_matrices(rig: Mapping[str, Any]) -> NDArray[np.float32]:
-    return np.asarray(_kata.kernel_world(_skeleton(rig)), np.float32).reshape(-1, 4, 4)
+    return np.asarray(_kata.kernel_world(_optional_skeleton(rig)), np.float32).reshape(-1, 4, 4)
 
 
 def joint_frames(
@@ -272,23 +276,23 @@ def joint_frames(
     transforms: Mapping[str, Any],
     targets: Sequence[Any],
 ) -> dict[str, Any]:
-    return _kata.kernel_frames(None if rig is None else _skeleton(rig), joints, transforms, targets)
+    return _kata.kernel_frames(_optional_skeleton(rig), joints, transforms, targets)
 
 
 def coupling(rig: Mapping[str, Any], rules: Mapping[str, Any], controls: Mapping[str, Any]) -> dict[str, Any]:
-    return _kata.kernel_coupling(_skeleton(rig), rules, controls)
+    return _kata.kernel_coupling(_optional_skeleton(rig), rules, controls)
 
 
 def append_chains(rig: Mapping[str, Any] | None, parent: int | None, chains: Sequence[Any]) -> dict[str, Any]:
-    return _rig(_kata.kernel_chains(None if rig is None else _skeleton(rig), parent, chains))
+    return _rig(_kata.kernel_chains(_optional_skeleton(rig), parent, chains))
 
 
 def prune(rig: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
-    return _rig(_kata.kernel_prune(_skeleton(rig), keep))
+    return _rig(_kata.kernel_prune(_optional_skeleton(rig), keep))
 
 
 def refit(rig: Mapping[str, Any], shifts: ArrayLike) -> dict[str, Any]:
-    return _rig(_kata.kernel_refit(_skeleton(rig), shifts))
+    return _rig(_kata.kernel_refit(_optional_skeleton(rig), np.asarray(shifts, dtype=np.float32).tolist()))
 
 
 def retarget(
@@ -299,7 +303,7 @@ def retarget(
     joints: Mapping[str, str] | None,
 ) -> dict[str, Any]:
     indices, weights = _kata.kernel_retarget(
-        _skeleton(source), _skeleton(target), names, joints, point["skin_joint"], point["skin_weight"]
+        _optional_skeleton(source), _optional_skeleton(target), names, joints, point["skin_joint"], point["skin_weight"]
     )
     return {"skin_joint": indices, "skin_weight": weights}
 
@@ -313,4 +317,4 @@ def pose_skeleton(  # noqa: PLR0913
     *,
     bake: bool,
 ) -> dict[str, Any]:
-    return _rig(_kata.kernel_pose(_skeleton(rig), turns, transforms, targets, drivers, bake))
+    return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake))

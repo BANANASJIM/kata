@@ -139,7 +139,6 @@ pub fn remap(
     target: &Skeleton,
     names: &[String],
     links: Option<&BTreeMap<String, String>>,
-
     joints: &SkinRows<u16>,
     weights: &SkinRows<f32>,
 ) -> Result<SkinColumns, Error> {
@@ -168,7 +167,10 @@ pub fn remap(
             match into.get(usize::from(joint)) {
                 Some(Some(new)) => *to = u16::try_from(*new).expect("joint counts fit u16"),
                 Some(None) if weight != 0.0 => {
-                    return Err(Error(format!("weighted joint {joint} has no mapped ancestor")));
+                    return Err(Error(format!(
+                        "weighted joint {} has no mapped ancestor",
+                        names[usize::from(joint)]
+                    )));
                 }
                 Some(None) => {}
                 None => return Err(Error(format!("skin refers to unknown joint index {joint}"))),

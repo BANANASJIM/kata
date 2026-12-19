@@ -130,3 +130,66 @@ def test_refit_resolves_all_anchors_before_moving_joints() -> None:
     np.testing.assert_allclose(rig.world_matrices(result)[:, :3, 3], [[1, 1, 0], [2, 0, 0], [2, 0, 0]])
     with pytest.raises(ValueError, match="sum"):
         rig.rig_refit(s, anchors={"mid": {"mix": [[{"joint": "tip"}, 0.5]]}})
+
+
+def test_rigid_pose_transforms_deltas_and_normals_relative_to_explicit_rest() -> None:
+    rest = rig.append_chains(chains=[[("root", [1, 0, 0])]])
+    posed = rig.pose_skeleton(rest, turns=TURN, bake=True)
+    posed = Skeleton(posed.names, dict(posed.joint) | {"scale": [[2, 1, 1]]})
+    normals = [[1, 1, 0], [0, 0, 0], [0, 0, 2]]
+    g = triangle().replace(
+        point={"outline_normal": normals, "morph/lift": [[1, 0, 0]] * 3, "morph/slide": [[0, 1, 0]] * 3},
+        corner={"normal": normals},
+    )
+    out = rig.pose_rigid(g, posed, joint="root", rest=rest)
+    np.testing.assert_allclose(out.point["position"][0], [1, -2, 0], atol=1e-6)
+    np.testing.assert_allclose(out.point["morph/lift"], [[0, 2, 0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(out.point["morph/slide"], [[-1, 0, 0]] * 3, atol=1e-6)
+    expected = [[-2 / np.sqrt(5), 1 / np.sqrt(5), 0], [0, 0, 0], [0, 0, 1]]
+    for rows in (out.corner["normal"], out.point["outline_normal"]):
+        np.testing.assert_allclose(rows, expected, atol=1e-6)
+
+
+def test_empty_skeleton_round_trips_and_rejects_stranded_weights() -> None:
+    s = rig.append_chains(chains=[CHAIN])
+    empty = rig.prune_joints(s, keep=[])
+    for bare in (empty, Skeleton()):
+        assert rig.world_matrices(bare).shape == (0, 4, 4)
+        assert rig.joint_frames(bare)["joints"] == {}
+        assert rig.rig_pose(bare, couplings={}, controls={}).value["name"] == ""
+        assert rig.rig_refit(bare, anchors={}).names == ()
+        assert rig.prune_joints(bare, keep=[]).names == ()
+        assert rig.pose_skeleton(bare, bake=True).names == ()
+        assert rig.append_chains(bare, chains=[CHAIN]).names == s.names
+    g = triangle().replace(point={"skin_joint": [[0]] * 3, "skin_weight": [[1.0]] * 3}, whole={"joints": ["tip"]})
+    with pytest.raises(ValueError, match="weighted joint tip has no mapped ancestor"):
+        rig.retarget(g, s, empty)
+    with pytest.raises(ValueError, match="unknown joint tip"):
+        rig.retarget(g, empty, s)
+
+
+def test_prune_preserves_inheritance_and_remaps_follow_rows() -> None:
+    s = rig.append_chains(chains=[[*CHAIN, ("end", [3, 0, 0])]])
+    s = Skeleton(s.names, dict(s.joint) | {"inherit_scale": [False, False, True, False], "follow": [-1, -1, 1, 2]})
+    out = rig.prune_joints(s, keep=["root", "tip", "end"])
+    np.testing.assert_array_equal(out.joint["inherit_scale"], [False, True, False])
+    np.testing.assert_array_equal(out.joint["follow"], [-1, -1, 1])
+
+
+def test_refit_centers_of_surface_and_region() -> None:
+    g = Geometry.polygons([[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]], [0, 1, 2, 0, 2, 3], sizes=[3, 3]).replace(
+        face={"region/upper": [False, True]}
+    )
+    s = rig.append_chains(chains=[CHAIN])
+    out = rig.rig_refit(s, anchors={"root": {"center": "body"}, "tip": {"region": ["body", "upper"]}}, body=g)
+    np.testing.assert_allclose(rig.world_matrices(out)[[0, 2], :3, 3], [[1.5, 1.5, 0.0], [1.0, 2.0, 0.0]])
+
+
+def test_frame_sources_are_exclusive_and_pose_rejects_scale() -> None:
+    s = rig.append_chains(chains=[CHAIN])
+    with pytest.raises(ValueError, match="skeleton or explicit joints"):
+        rig.joint_frames()
+    with pytest.raises(ValueError, match="skeleton or explicit joints"):
+        rig.joint_frames(s, joints={})
+    with pytest.raises(ValueError, match="scale"):
+        rig.pose_skeleton(s, transforms={"mid": {"scale": 2}})
