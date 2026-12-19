@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 3;
+const ADAPTER: u32 = 4;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -42,6 +42,10 @@ pub struct Settings {
     pub bodies: BTreeMap<String, Body>,
     #[serde(default)]
     contacts: Vec<[String; 2]>,
+    #[serde(default)]
+    pair_friction: Vec<f64>,
+    #[serde(default)]
+    seams: Vec<Seam>,
     iterations: u32,
     tolerance_n: f64,
     /// Where to start: bodies from a previous solve. Omitted bodies start from their stored
@@ -51,6 +55,46 @@ pub struct Settings {
     /// Stark's thread count. One thread gives the same result on every run; more are faster but differ by
     /// round-off between runs.
     threads: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seam {
+    bodies: [String; 2],
+    pairs: Vec<[u64; 2]>,
+    stiffness: f64,
+    tolerance: f64,
+}
+
+impl Seam {
+    fn group(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::SeamGroup, String> {
+        let mut indices = [0; 2];
+        let mut pairs = vec![[0; 2]; self.pairs.len()];
+        for (side, name) in self.bodies.iter().enumerate() {
+            let i = names
+                .iter()
+                .position(|n| *n == name)
+                .ok_or_else(|| format!("unknown seam body {name}"))?;
+            indices[side] = u32::try_from(i).expect("body index");
+            let o = &objects[i];
+            let ids: BTreeMap<_, _> = o.mesh.point_keys().iter().copied().zip(&o.solver_points).collect();
+            for (source, target) in self.pairs.iter().zip(&mut pairs) {
+                let id = source[side];
+                let point = ids
+                    .get(&id)
+                    .and_then(|p| **p)
+                    .ok_or_else(|| format!("unknown seam point {id}"))?;
+                target[side] = u32::try_from(point).expect("point index");
+            }
+        }
+        Ok(kata_stark::SeamGroup {
+            body_a: indices[0],
+            body_b: indices[1],
+            pairs,
+            stiffness: self.stiffness,
+            tolerance: self.tolerance,
+        })
+    }
 }
 
 /// One body of a previous result; its other fields are ignored.
@@ -98,6 +142,12 @@ pub struct Body {
     #[serde(default)]
     bending_nm: f64,
     volume: Option<Volume>,
+    #[serde(default)]
+    tri_rest: Vec<kata_stark::TriRest>,
+    #[serde(default)]
+    segments: Vec<kata_stark::Segment>,
+    #[serde(default)]
+    hinges: Vec<kata_stark::Hinge>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +233,12 @@ impl Settings {
             iterations: self.iterations,
             bodies,
             pairs: pairs.clone(),
+            pair_friction: self.pair_friction.clone(),
+            seams: self
+                .seams
+                .iter()
+                .map(|s| s.group(&names, &objects))
+                .collect::<Result<_, _>>()?,
         };
         let threads = self.threads.unwrap_or_else(|| config().stark.threads);
         if threads == 0 {

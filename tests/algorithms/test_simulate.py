@@ -114,3 +114,21 @@ def test_continue_pad_with_moving_rigid_collider() -> None:
     np.testing.assert_allclose(second["cap"].arrays["position"], moved.point["position"])
     assert second["cap"].value["peak_m"] == 0
     np.testing.assert_allclose(second["pad"].arrays["position"], first["pad"].arrays["position"], atol=1e-6)
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize("material", [{"kind": "rigid"}, SOLID])
+@pytest.mark.parametrize(
+    ("field", "element"),
+    [
+        ("tri_rest", {"dm_inv": [1, 0, 0, 1], "area": 0.5}),
+        ("segments", {"a": 0, "b": 1, "rest_m": 1, "stiffness_n_m": 1, "tension_only": False}),
+        ("hinges", {"verts": [0, 1, 2, 3], "rest_angle": 0, "edge_over_height": 1, "stiffness": 1}),
+    ],
+)
+def test_cloth_fields_require_membrane(
+    material: dict[str, str | float], field: str, element: dict[str, object]
+) -> None:
+    pad = simulate.soften(_pad(), material=material)
+    with pytest.raises(ValueError, match="require a membrane"):
+        simulate.soft_solve(bodies={"pad": {field: [element]}}, iterations=50, tolerance_n=1e-6, pad=pad)

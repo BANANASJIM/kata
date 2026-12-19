@@ -62,16 +62,20 @@ def soft_solve(  # noqa: PLR0913
     iterations: int,
     tolerance_n: float,
     contacts: Any = (),
+    pair_friction: Any = (),
+    seams: Any = (),
     threads: int | None = None,
     start: Data | None = None,
     **parts: Geometry,
 ) -> tuple[dict[str, Data], dict[str, Any]]:
-    """Balance soft bodies in quasi-static equilibrium, with frictionless contact between listed pairs.
+    """Balance soft bodies in quasi-static equilibrium, with contact between listed pairs.
 
     Each geometry goes by a name and is soft or rigid as `soften` left it; its points start where they are and
     its rest shape is its `rest`. `bodies` maps each name to {fixed: stable point IDs held where they are,
     thickness_m: contact cushion, bending_nm, guide_n_m, loads_n: {point ID: force XYZ}, volume}; `contacts` is
-    pairs of names. Gives, per name, a Data with the `id` and resting `position` of each point; `place` writes
+    pairs of names. Supply one friction coefficient per pair in pair_friction or omit for frictionless contact.
+    Each seam gives bodies (two names), pairs of stable point IDs, stiffness in N/m and tolerance in metres.
+    Gives, per name, a Data with the `id` and resting `position` of each point; `place` writes
     one back to a geometry. The report tells whether the solve converged.
     Each result stores interior nodes in arrays and body, volume_ratio, peak_m and rest_digest in value.
     Pass one result as start to continue that body. Other bodies start at their current positions.
@@ -88,6 +92,8 @@ def soft_solve(  # noqa: PLR0913
     settings: dict[str, Any] = {
         "bodies": bodies,
         "contacts": list(contacts),
+        "pair_friction": list(pair_friction),
+        "seams": list(seams),
         "iterations": iterations,
         "tolerance_n": tolerance_n,
     }

@@ -6,13 +6,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Draft {
-    pub fn pattern(mut pattern: serde_json::Map<String, Value>) -> Result<Self, String> {
+    pub fn pattern(pattern: serde_json::Map<String, Value>) -> Result<Self, String> {
         for name in pattern.keys() {
             if !matches!(name.as_str(), "panels" | "interfaces" | "seams" | "pins") {
                 return Err(format!("unknown pattern field {name}"));
             }
         }
-        pattern.insert("fabrics".into(), json!({}));
         let draft: Self = serde_json::from_value(Value::Object(pattern)).map_err(|e| e.to_string())?;
         if draft
             .panels
@@ -73,6 +72,42 @@ impl Draft {
             "edges": edges
         });
         Ok((mesh, report))
+    }
+
+    pub fn prepare(&self, ids: &[u64], triangles: &[[u32; 3]], moduli: &super::Moduli) -> Result<super::Sheet, String> {
+        if moduli
+            .stretch_n_m
+            .iter()
+            .chain(&moduli.bend_nm)
+            .any(|&k| !k.is_finite() || k < 0.)
+        {
+            return Err("stretch_n_m and bend_nm must be finite and nonnegative".into());
+        }
+        let lookup: BTreeMap<_, _> = ids.iter().copied().zip(0_u32..).collect();
+        let a = self.compile(false, true)?;
+        let samples: Vec<_> = self.samples(&a).collect();
+        let welded = samples.len() != ids.len();
+        let points: Vec<_> = a
+            .leader
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| {
+                lookup
+                    .get(&samples[if welded { j } else { i }])
+                    .copied()
+                    .ok_or("missing panel station")
+            })
+            .collect::<Result<_, _>>()?;
+        if !a
+            .strip
+            .indices
+            .iter()
+            .map(|f| f.map(|i| points[i as usize]))
+            .eq(triangles.iter().copied())
+        {
+            return Err("panel topology changed after assembly".into());
+        }
+        a.cloth(self, &points, super::cloth::ClothInput::Material(moduli))
     }
 
     // Restore panel-local rows after packing has merged welded stations and split UV islands.

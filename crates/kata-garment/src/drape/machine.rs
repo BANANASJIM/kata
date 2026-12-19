@@ -53,7 +53,6 @@ pub struct Track {
 
 pub(super) struct Hem {
     pub line: Vec<usize>,
-    pub stride: isize,
     pub press: f32,
 }
 
@@ -123,11 +122,7 @@ impl Courses {
                 positions[j] = (p + rotate * (Vec3::from(positions[j]) - p)).to_array();
             }
         }
-        a.hems.push(Hem {
-            line,
-            stride: self.stride,
-            press,
-        });
+        a.hems.push(Hem { line, press });
         Ok(())
     }
 }

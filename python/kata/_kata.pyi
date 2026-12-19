@@ -28,7 +28,6 @@ __all__ = [
     "cage_topology",
     "camera",
     "clearance",
-    "cloth_motion",
     "compare",
     "connections",
     "crease",
@@ -58,7 +57,6 @@ __all__ = [
     "garment_drape",
     "garment_edit",
     "garment_fit",
-    "garment_motion",
     "hair_cards",
     "hair_edit",
     "hair_layout",
@@ -683,6 +681,9 @@ def kernel_render(
     size: Sequence[int] | None = None,
 ) -> dict[str, Any]: ...
 def _call(name: str, args: Mapping[str, Any], /) -> Any: ...
+def kernel_garment_prepare(
+    pattern: Mapping[str, Any], ids: list[int], triangles: list[list[int]], moduli: Mapping[str, Any]
+) -> dict[str, Any]: ...
 def kernel_garment_assemble(pattern: Mapping[str, Any], weld_seams: bool) -> tuple[Part, dict[str, Any]]: ...
 def kernel_garment_align(mesh: Part, pairs: Sequence[Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_garment_fold(mesh: Part, folds: Mapping[str, Any], pinned: Sequence[int]) -> Part: ...
@@ -826,22 +827,6 @@ def face_measure(
 def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def garment_edit(character: Character, path: str, edit: Mapping[str, Any]) -> Edit: ...
-def garment_motion(
-    character: Character,
-    path: str,
-    body: str,
-    poses: Sequence[Mapping[str, Any]],
-    settings: Mapping[str, Any],
-    *,
-    layers: Sequence[str] | None = None,
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
-def cloth_motion(
-    positions: ArrayLike,
-    faces: ArrayLike,
-    body_positions: ArrayLike,
-    body_faces: ArrayLike,
-    settings: Mapping[str, Any],
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def hair_layout(character: Character, path: str, style: Mapping[str, Any]) -> Edit: ...
 def hair_edit(character: Character, path: str, batch: Mapping[str, Any]) -> Edit: ...

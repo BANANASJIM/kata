@@ -51,7 +51,7 @@ pub(super) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .with("before", result.before)
         .with("after", result.after)
         .with("backend", result.backend)
-        .with("last_step_m", result.last_step_m);
+        .with("peak_m", result.peak_m);
     if old.weights.is_some() && body.weights.is_some() {
         receipt
             .losses

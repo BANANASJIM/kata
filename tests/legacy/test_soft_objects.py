@@ -476,4 +476,4 @@ def test_points_of_dropped_faces_take_no_part_in_contact(middle: list[float]) ->
     )
     gaps = [r["geometry"]["distances"][0]["minimum_m"] for r in (clean, mixed)]
     assert gaps[1] == pytest.approx(gaps[0], abs=1.0e-9)
-    assert mixed["solver"]["adapter"] == 3
+    assert mixed["solver"]["adapter"] == 4

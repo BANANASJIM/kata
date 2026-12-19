@@ -1,4 +1,4 @@
-use kata_model::{CHARACTER_TY, FACES_TY, JSON_TY, OpSpec, POINTS_TY, Param, Ty};
+use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 use serde_json::{Map, Value, json};
 
 use crate::core::op::{Domain, Op};
@@ -51,8 +51,6 @@ pub const RECIPE: Param = param(
 .optional()
 .keyword();
 pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
-pub const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
-pub const FACES: Param = param("faces", "triangles, (F, 3)").of(FACES_TY).unit("vertex index");
 pub const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L").of(Ty::Str);
 
 pub const SPEC: OpSpec = op(

@@ -26,11 +26,9 @@ def skirt() -> dict[str, Any]:
     return d
 
 
-@pytest.mark.parametrize("backend", ["cpu", "gpu"])
-@pytest.mark.gpu
-def test_separate_baste_weld_and_replay(backend: str, tmp_path: Path) -> None:
+@pytest.mark.solver
+def test_separate_baste_weld_and_replay(tmp_path: Path) -> None:
     d = skirt()
-    d["solve"]["backend"] = backend
     cut = kata.garment_drape(kata.Character(), "dress", d)
     assert cut.receipt["fit"]["seams"]["join"]["gap_m"] == pytest.approx(0.042)
     basted = kata.garment_edit(cut, "dress", {"patch": {"sew": {"steps": 24}}})
@@ -41,9 +39,17 @@ def test_separate_baste_weld_and_replay(backend: str, tmp_path: Path) -> None:
     assert len(tracks) == 2
     assert tracks[0]["vertices"][0] == 42
     assert tracks[1]["vertices"][0] == 63
-    for row in basted.receipt["fit"]["interfaces"]["full"]["threads"]:
+    positions = basted.part("dress").positions
+    for row, track in zip(basted.receipt["fit"]["interfaces"]["full"]["threads"], tracks, strict=True):
         assert row["fed_m"] == pytest.approx(0.2)
-        assert row["peak_n"] > 0
+        strains = [
+            np.linalg.norm(positions[i] - positions[j]) / s["fed_m"] - 1
+            for s in track["stitches"]
+            for i, j in [s["ends"]]
+        ]
+        assert row["peak_n"] == pytest.approx(
+            d["interfaces"]["full"]["machine"]["tension"] * max(0, *strains), abs=1e-4
+        )
     path = tmp_path / "basted.glb"
     basted.save(path)
     final = kata.garment_edit(
@@ -59,6 +65,7 @@ def test_separate_baste_weld_and_replay(backend: str, tmp_path: Path) -> None:
     assert len(skirt_fit["worst"]["panel_uv"]) == 3
 
 
+@pytest.mark.solver
 def test_elastic_draws_in_unpaired_cloth_without_changing_mass() -> None:
     machine = {"pitch": 0.025, "tension": 0, "feed": 1.2}
     d = {
@@ -77,6 +84,7 @@ def test_elastic_draws_in_unpaired_cloth_without_changing_mass() -> None:
 
 
 @pytest.mark.parametrize("side", ["top", "bottom", "left", "right"])
+@pytest.mark.solver
 def test_turn_allowance_into_a_pressed_flap(side: str) -> None:
     machine = {"pitch": 0.01, "tension": 30, "turn": 150, "press": 0.0003}
     hem = {**edge("piece", side), "machine": machine, "allowance": 0.02}
@@ -92,6 +100,7 @@ def test_turn_allowance_into_a_pressed_flap(side: str) -> None:
     assert not folded(pressed, "dress")
 
 
+@pytest.mark.solver
 def test_strip_follows_turns_and_pulls_against_anchor() -> None:
     path = [[0, 0.18, 0], [0, 0.1, 0], [0, 0.04, 0.04], [0, 0, 0.1]]
     strip = {
@@ -137,9 +146,8 @@ def test_pin_plane_uses_contact_faces_and_reports_missed_support() -> None:
         assert np.linalg.norm(x[1] - x[0]) == pytest.approx(0.1)
 
 
-@pytest.mark.parametrize("backend", ["cpu", "gpu"])
-@pytest.mark.gpu
-def test_existing_garment_fit_preserves_rows_and_drives_pins(backend: str, tmp_path: Path) -> None:
+@pytest.mark.solver
+def test_existing_garment_fit_preserves_rows_and_drives_pins() -> None:
     surface = kata.Part(
         [[-1, -1, 0], [1, -1, 0], [-1, 1, 0], [1, 1, 0]], [[0, 1, 2], [2, 1, 3]], regions={"front": [0, 1]}
     )
@@ -157,11 +165,11 @@ def test_existing_garment_fit_preserves_rows_and_drives_pins(backend: str, tmp_p
         "body": {"part": "mannequin", "side": "normal", "region": "front", "clearance": 0.003},
         "align": [[{"point": [0, 0, 0]}, {"point": [0.02, 0, 0]}]],
         "pins": [0, 4],
-        "solve": {"backend": backend, "steps": 0, "gravity": [0, 0, 0]},
+        "solve": {"steps": 0, "gravity": [0, 0, 0]},
     }
     start = kata.garment_fit(c, "cloth", fit)
     np.testing.assert_allclose(start.part("cloth").positions, garment.positions + np.array([0.02, 0, 0]), atol=1e-7)
-    fixed = kata.garment_fit(c, "cloth", {**fit, "solve": {"steps": 12, "backend": backend, "gravity": [0, 0, 0]}})
+    fixed = kata.garment_fit(c, "cloth", {**fit, "solve": {"steps": 12, "gravity": [0, 0, 0]}})
     assert fixed.receipt["before"]["contacts"][0]["crossings"] > 0
     assert fixed.receipt["after"]["contacts"][0]["crossings"] == 0
     part = fixed.part("cloth")
@@ -170,56 +178,17 @@ def test_existing_garment_fit_preserves_rows_and_drives_pins(backend: str, tmp_p
     np.testing.assert_array_equal(part.uvs, uv)
     np.testing.assert_array_equal(part.point_ids, garment.point_ids)
     np.testing.assert_array_equal(part.regions["left"], [0])
-    delta = np.zeros_like(part.positions)
-    delta[:, 1] = 0.02
-    path = tmp_path / "fit.glb"
-    fixed.with_part("cloth", part.replace(morphs={"pull": kata.Morph(delta)})).save(path)
-    pose = {"name": "test", "morphs": [{"part": "cloth", "morph": "pull", "weight": 1}]}
-    cache, report = kata.garment_motion(
-        kata.load(path)[0],
-        "cloth",
-        "mannequin",
-        [pose],
-        {"backend": backend, "substeps": 4, "cache_substeps": True, "clearance": 0.001},
-    )
-    assert cache.shape == (5, 6, 3)
-    assert report["body_lower_bound_m"] >= 0.0005
-    np.testing.assert_allclose(cache[:, 0, 1], part.positions[0, 1] + np.linspace(0, 0.02, 5), atol=1e-7)
-    np.testing.assert_array_equal(cache[:, [1, 2]], cache[:, [4, 5]])
-    with pytest.raises(ValueError, match="pin outside"):
-        kata.garment_fit(c, "cloth", {**fit, "pins": [6]})
 
 
-@pytest.mark.parametrize("backend", ["cpu", "gpu"])
-@pytest.mark.gpu
-def test_pattern_bake_keeps_the_seam_and_material_pins(backend: str) -> None:
-    d = gathered()
-    d.update(pins=["full"], thickness=0)
-    d["interfaces"]["full"]["machine"] = {"pitch": 0.03, "tension": 100, "feed": 1.5}
-    c = kata.Character().with_part("form", kata.Part([[0, 0, -1], [1, 0, -1], [0, 1, -1]], [[0, 1, 2]]))
-    e = kata.garment_drape(c, "dress", d)
-    rest = e.part("dress").positions
-    cache, _ = kata.garment_motion(
-        e, "dress", "form", [{"name": "still"}], {"backend": backend, "substeps": 3, "self_gap": None}
-    )
-    np.testing.assert_array_equal(cache[:, 21:42], cache[:, 42:63])
-    np.testing.assert_array_equal(cache[1, 21:42], rest[21:42])
-    assert cache[1, -1, 1] < rest[-1, 1]
-    thick = kata.garment_edit(e, "dress", {"patch": {"thickness": 0.001}})
-    with pytest.raises(ValueError, match="thickness"):
-        kata.garment_motion(thick, "dress", "form", [{"name": "still"}], {})
-
-
-@pytest.mark.parametrize("backend", ["cpu", "gpu"])
-@pytest.mark.gpu
-def test_release_opens_bottom_of_pressed_returns(backend: str) -> None:
+@pytest.mark.solver
+def test_release_opens_bottom_of_pressed_returns() -> None:
     pleat = {"kind": "knife", "count": 2, "stitch": 0.02, "press": 0.0004, "spacing": 0.002}
     cut = {**panel(), "rest": [0.31, 0.1], "resolution": [16, 31], "pleat": pleat}
     d = {
         "panels": {"x": cut},
         "interfaces": {"head": edge("x", "top")},
         "pins": ["head"],
-        "solve": {"backend": backend, "steps": 25, "self_gap": 0.0004},
+        "solve": {"steps": 25, "self_gap": 0.0004},
     }
     e = kata.garment_drape(kata.Character(), "skirt", d)
     patch = {"panels": {"x": {"pleat": {"release": [0.02, 0.06]}}}}
@@ -234,28 +203,6 @@ def test_release_opens_bottom_of_pressed_returns(backend: str) -> None:
     assert not folded(released, "skirt")
     with pytest.raises(ValueError, match="release"):
         kata.garment_edit(e, "skirt", {"patch": {"panels": {"x": {"pleat": {"release": [0.1, 0.05]}}}}})
-
-
-@pytest.mark.parametrize("backend", ["cpu", "gpu"])
-@pytest.mark.gpu
-def test_layers_share_swept_contact_and_report_render_ranges(backend: str) -> None:
-    form = kata.Part([[0, 0, -1], [1, 0, -1], [0, 1, -1]], [[0, 1, 2]])
-    c = kata.Character().with_part("form", form)
-    pattern = {"panels": {"sheet": {**panel(), "resolution": [2, 2]}}, "solve": {"steps": 0}}
-    e = kata.garment_drape(c, "lining", pattern)
-    p = e.part("lining")
-    motion = kata.Morph([[0, 0, -0.008]] * 4)
-    shell = kata.Part(p.positions + np.array([0, 0, 0.004]), p.indices, morphs={"press": motion})
-    c = e.with_part("outer", shell)
-    pose = {"name": "down", "morphs": [{"part": "outer", "morph": "press", "weight": 1}]}
-    settings = {"backend": backend, "pins": list(range(4)), "substeps": 8, "gravity": [0, 0, 0], "self_gap": 0.001}
-    x, report = kata.garment_motion(c, "outer", "form", [pose], settings, layers=["lining"])
-    assert report["rows"] == {"outer": [0, 4], "lining": [4, 8]}
-    assert report["self_lower_bound_m"] >= 0.0005
-    np.testing.assert_allclose(x[-1, :4, 2], -0.004, atol=1e-7)
-    assert x[-1, 4:, 2].max() <= -0.0045
-    with pytest.raises(ValueError, match="distinct"):
-        kata.garment_motion(c, "outer", "form", [pose], settings, layers=["outer"])
 
 
 def test_revise_fit_rewinds_import_and_preserves_point_edit(tmp_path: Path) -> None:
