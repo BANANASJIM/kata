@@ -41,7 +41,7 @@ Kata is being rebuilt on one data model: values, assets, algorithms and steps. A
 - **Orchestration knows no algorithm.** `recipe`, `evaluate`, `receipt`, `character` and `store` name no algorithm and no body part or domain.
 - **An algorithm knows only values and parameters.** It is one function in `kata/algorithms/<theme>.py`, registered with `kata.algorithm.register`. It imports `kata.value` and `kata.kernels` only, never another algorithm file. Its spec is its signature and docstring: no contract file, no stub. To combine algorithms, write a shared recipe or leave it to the caller.
 - **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per file in `kata/kernels/`.
-- **A component imports only what `tests/core/test_architecture.py` allows.** Adding a component means adding it there.
+- **A component imports only what `tests/architecture/test_architecture.py` allows.** Adding a component means adding it there.
 - Rust the new core calls is exported from `crates/kata-py/src/kernel/` as `kernel_*` functions over `Part` and plain data, with no `Character`, op or recipe.
 
 ## Layout and layering (`kata.legacy`)

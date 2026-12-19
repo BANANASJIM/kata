@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   static:
-    # Format, lints, types and stubs only: the tests need a GPU and run locally.
+    # Static checks plus fast CPU-only core tests; GPU, solver, external and legacy tests run locally.
     name: Static checks
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -28,3 +28,4 @@ jobs:
         with:
           pixi-version: v0.84.2
       - run: pixi run check-static
+      - run: pixi run test-fast

@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 from kata import legacy as kata
-from tests.synthetic import face
+from tests.legacy.synthetic import face
 
 base = face()
 recipe = json.loads(Path("examples/features/ink.json").read_text())
