@@ -1,0 +1,118 @@
+"""Translate core events into the append-only session record."""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from threading import Lock
+from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
+
+from kata import events, packing
+from kata.kernels import native
+from kata.value import Geometry
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+    from pathlib import Path
+
+_parts: WeakKeyDictionary[Geometry, native.Part] = WeakKeyDictionary()
+_calls: dict[object, int] = {}
+_lock = Lock()
+_installed = False
+
+
+def _part(geometry: Geometry) -> native.Part:
+    with _lock:
+        cached = _parts.get(geometry)
+    if cached is not None:
+        return cached
+    mesh = packing.from_geometry(geometry)
+    part = native.Part(**{k: mesh[k] for k in ("positions", "indices", "normals", "uvs") if k in mesh})
+    with _lock:
+        return _parts.setdefault(geometry, part)
+
+
+def _model(values: Mapping[str, Any]) -> dict[str, native.Part]:
+    parts = {}
+    for slot, value in values.items():
+        if isinstance(value, Geometry) and len(value.face.get("size", ())):
+            with suppress(Exception):
+                parts[slot] = _part(value)
+    return parts
+
+
+def _finish(handle: int, kind: str, payload: Mapping[str, Any]) -> None:
+    output = None
+    changed: list[str] = []
+    warnings: list[str] = []
+    error = None
+    png = None
+    try:
+        if kind == "view.rendered":
+            png = payload["png"]
+        elif kind in ("native.saved", "native.opened"):
+            output = _model(payload["character"].values)
+        elif "error" in payload:
+            error = str(payload["error"])
+        else:
+            after = payload["after"]
+            receipt = after.receipt
+            changed = [*receipt.created, *receipt.changed, *receipt.removed]
+            warnings = list(receipt.warnings)
+            output = _model(after.values)
+    finally:
+        native.record_ended(
+            handle,
+            output,
+            saved=kind == "native.saved",
+            dry=False,
+            changed=changed,
+            warnings=warnings,
+            png=png,
+            error=error,
+        )
+
+
+def _listen(kind: str, payload: Mapping[str, Any]) -> None:
+    if not native.record_active():
+        return
+    if kind == "change.started":
+        handle = native.record_began(payload["op"], [_model(payload["before"].values)], payload["args"])
+        if handle is not None:
+            with _lock:
+                _calls[payload["token"]] = handle
+        return
+    if kind == "change.ended":
+        with _lock:
+            handle = _calls.pop(payload["token"], None)
+    elif kind == "view.rendered":
+        args = {key: payload[key] for key in ("camera", "size")}
+        handle = native.record_began("render", [_model(payload["values"])], args)
+    elif kind in ("native.saved", "native.opened"):
+        op = "save" if kind == "native.saved" else "open"
+        handle = native.record_began(op, [], {"folder": payload["folder"]})
+    else:
+        return
+    if handle is not None:
+        _finish(handle, kind, payload)
+
+
+def install() -> None:
+    global _installed  # noqa: PLW0603
+    with _lock:
+        if not _installed and native.record_active():
+            events.subscribe(_listen)
+            _installed = True
+
+
+def note(
+    text: str,
+    *,
+    detail: str | None = None,
+    images: Sequence[str | Path] | None = None,
+    ask: bool = False,
+    done: bool = False,
+) -> None:
+    """Mark the current model on the timeline, optionally attaching images or asking for review."""
+    if native.record_active():
+        native.record_note(text, detail=detail, images=images or (), ask=ask, done=done)
