@@ -146,6 +146,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
         garment::kernel_garment_assemble,
+        garment::kernel_garment_prepare,
         garment::kernel_garment_align,
         garment::kernel_garment_fold,
         garment::kernel_garment_shell,

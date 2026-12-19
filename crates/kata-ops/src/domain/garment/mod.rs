@@ -1,7 +1,6 @@
 //! The part is the bake. Keep the design independent of the current result.
 mod boundary;
 mod fit;
-mod motion;
 mod saved;
 
 use kata_garment::drape::{Cut, Draft, Fold, Interface, Local, Region};
@@ -22,7 +21,7 @@ const CHANGES: &[&str] = &[
 
 pub const DRAPE: OpSpec = op(
     "garment_drape",
-    "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
+    "Sew named material panels and relax a thin shell with Stark. Bake a mesh, keeping the editable pattern. \
      Receipt fit.panels[ID] reports fabric_source (fabrics.<name>, panel.fabric or solve), bend_scale, \
      fabric after scaling and the effective guide (N/m³). pinned_samples counts panel samples fixed directly \
      or through a welded seam, counting each panel's side. displacement_p95_m is the 95th percentile of \
@@ -42,7 +41,7 @@ pub const DRAPE: OpSpec = op(
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
              shape), down cross across faces out. For outlines, grid spans the bounding box, resolution adds interior samples. Use perimeter: {panel, range:[a,b]} instead of edges, index N closes to zero. Directed edges as surface_panels, lists concatenate intervals. Whole \
              shorter edges refine. A whole edge matches a chain by material arc. gather divides stitch lengths. allowance is cut margin beyond the stitch line. \
-             Optional sew: {steps,preview: false} draws the paired edges together over steps before welding. preview stops before welding, including at steps=0. \
+             Optional sew: {steps,preview: false} draws the paired edges together with Stark attachments before welding. preview stops before welding, including at steps=0. \
              Inspect before_weld_m by seam. A machine on one grid edge takes {pitch (needle interval in m of cut), tension (thread stiffness), \
              feed (cut per thread length), rows (signed inset distances from stitch line), lift (alternating needle lift), foot (basting flattening stiffness), \
              elastic: {ratio,stiffness}, turn (signed degrees around the directed edge), press}. With turn, allowance lies inside the supplied cut. \
@@ -55,10 +54,8 @@ pub const DRAPE: OpSpec = op(
              shape_rest: [top,bottom] blends squared rest edge lengths from flat (0) to placed (1). \
              Panel pleat: {kind (knife, box, accordion, gather, ruffle), count, spacing (return layer gap, defaults to fabric thickness), \
              heading (ruffle transition length in m), stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0), release: [start,end] (m down a pressed crease to fade its angle during relaxation)}. Cut extra row length, specify intervals or divide them evenly. \
-             Fabric thickness adds contact radii, independent of mesh thickness. solve: {backend (auto, cpu or gpu), steps (0 for \
-             placement), iterations, dt, damping (velocity retained), gravity, density, stretch, shear, bend, guide \
-             (placement spring, overridden by panel guide), relaxation, contact (offset stiffness), stitch (tack stiffness), smooth (post passes on simulated displacement), \
-             search (DAT proximity), self_gap (null disables self contact)}. Start separated, inspect residuals after \
+             Fabric thickness adds contact radii, independent of mesh thickness. solve: {steps (0 for placement), iterations, tolerance_n, gravity, density, \
+             stretch, shear, bend, guide, stitch, self_gap (null disables self contact)}. Start separated, inspect residuals after \
              post and lining. body binds skin, contacts select frozen obstacles. Use layer_bind with seam to attach trim.",
         )
         .of(Ty::Object("GarmentPattern")).unit("m, degrees, s, kg/m², N/m, guide N/m³, normalized UV").defaults(pattern_defaults),
@@ -183,7 +180,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         .with("fit", fit)
         .with("backend", built.backend)
         .with("selected", selected)
-        .with("last_step_m", built.last_step_m);
+        .with("peak_m", built.peak_m);
     if let Some(old) = tree.parts.get(&key) {
         if old.joints.is_some() && part(&edited, path)?.joints.is_none() {
             receipt
@@ -251,7 +248,7 @@ fn run_edit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
-    summary: "garments sewn from named panels, and cloth baked against a moving body",
+    summary: "garments sewn from named panels and fitted against fixed surfaces",
     replays: &[
         replay::Replay::new(fit::SPEC.name, replay::call)
             .attaches("/fit/body/part")
@@ -287,8 +284,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(fit::SPEC, fit::run_fit),
         crate::Op::new(DRAPE, run_drape),
         crate::Op::new(EDIT, run_edit),
-        crate::Op::new(motion::GARMENT_MOTION, motion::run_garment_motion),
-        crate::Op::new(motion::CLOTH_MOTION, motion::run_cloth_motion),
     ],
     data: &[],
 };

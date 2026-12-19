@@ -1,7 +1,6 @@
 //! Artist-tunable spring coefficients, separate from the render material.
 use super::{Cut, Draft, Vec2};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,14 +12,6 @@ pub struct Fabric {
     pub density: f32,
     pub friction: f32,
     pub thickness: f32,
-}
-
-static FABRICS: LazyLock<BTreeMap<String, Fabric>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../assets/fabrics.json")).expect("bundled fabric presets")
-});
-
-pub(super) fn presets() -> BTreeMap<String, Fabric> {
-    FABRICS.clone()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,7 +28,7 @@ impl Cut {
             Some(Material::Preset(name)) => *draft
                 .fabrics
                 .get(name)
-                .ok_or_else(|| format!("unknown fabric {name}, see garment_drape defaults"))?,
+                .ok_or_else(|| format!("unknown fabric {name}, supply it in fabrics"))?,
             Some(Material::Custom(f)) => *f,
             None => Fabric {
                 warp: s.stretch,

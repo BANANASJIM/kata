@@ -21,6 +21,20 @@ pub(super) fn kernel_garment_assemble<'py>(
 }
 
 #[pyfunction]
+pub(super) fn kernel_garment_prepare<'py>(
+    py: Python<'py>,
+    pattern: &Bound<'py, PyAny>,
+    ids: Vec<u64>,
+    triangles: Vec<[u32; 3]>,
+    moduli: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let d = draft(pattern)?;
+    let m = from_python(moduli, "moduli")?;
+    let sheet = py.detach(|| d.prepare(&ids, &triangles, &m)).map_err(input)?;
+    to_python(py, &sheet)
+}
+
+#[pyfunction]
 pub(super) fn kernel_garment_align(
     py: Python<'_>,
     mesh: Geometry,

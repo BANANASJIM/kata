@@ -1,12 +1,12 @@
 //! Solve in welded point space, carry results back to the original render
 //! rows. No dependency on a body generator or a particular skin topology.
-use super::{Cloth, Collider, Network, Node, Vec3, colors, curvature, gpu};
+use super::{Cloth, Collider, Vec3, index};
 use crate::fit::{self, Contact};
 use kata_kernel::{
     field::{Similarity, displace_mesh},
     spec::{Point, locate},
 };
-use kata_lib::{mesh::position_remap, topology::Opposites};
+use kata_lib::mesh::position_remap;
 use kata_model::{Mesh, PartTree};
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,7 @@ pub struct Fitted {
     pub before: fit::Review,
     pub after: fit::Review,
     pub backend: String,
-    pub last_step_m: f32,
+    pub peak_m: f32,
 }
 
 pub(super) fn welded(mesh: &Mesh) -> (Vec<usize>, Vec<[u32; 3]>) {
@@ -64,22 +64,21 @@ impl Fit {
         let before = fit::review(&aligned, &aligned, colliders)?;
         let (leader, faces) = welded(&aligned);
         let mut x: Vec<Vec3> = aligned.positions.iter().copied().map(Vec3::from).collect();
-        let Network { nodes, .. } = self.solve.mesh(&x, &faces, self.friction)?;
-        let mut free: Vec<_> = nodes.iter().map(|node| node.mass > 0.).collect();
+        let mut fixed: Vec<_> = leader
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &j)| (i != j).then_some(index(i)))
+            .collect();
         for &i in &self.pins {
-            free[*leader.get(i).ok_or("pin outside garment vertex range")?] = false;
+            fixed.push(index(*leader.get(i).ok_or("pin outside garment vertex range")?));
         }
-        let moving: Vec<_> = (0..x.len()).filter(|&i| free[i]).collect();
-        let scene = gpu::Scene {
-            nodes: &nodes,
-            groups: &colors(&nodes, &moving),
-            faces: &faces,
-            creases: &[],
-            cloth: &self.solve,
-            colliders,
-            motion: None,
+        let (peak_m, backend) = if self.solve.steps == 0 {
+            (0., "placement".into())
+        } else {
+            let b = self.solve.membrane(&x, faces, fixed);
+            self.solve
+                .settle(&mut x, b, colliders, self.friction, super::Constraints::default())?
         };
-        let (last_step_m, backend) = scene.settle(&mut x, &free, &moving)?;
         let mut mesh = displace_mesh(&aligned, &|i, p| x[leader[i]] - p).unwrap_or_else(|| aligned.clone());
         let count = x.len();
         crate::bind(
@@ -96,38 +95,7 @@ impl Fit {
             before,
             after,
             backend,
-            last_step_m,
+            peak_m,
         })
-    }
-}
-
-impl Cloth {
-    pub(super) fn mesh(&self, x: &[Vec3], faces: &[[u32; 3]], friction: f32) -> Result<Network, String> {
-        let mut nodes: Vec<_> = (0..x.len()).map(|_| Node::default()).collect();
-        let mut edges = Opposites::default();
-        for face in faces {
-            let tri = face.map(|i| i as usize);
-            let [origin, end, tip] = tri.map(|i| x[i]);
-            let area = (end - origin).cross(tip - origin).length() / 6.;
-            if area <= 0. {
-                return Err("degenerate cloth face, weld seams before simulation".into());
-            }
-            for ([i, j, k], far) in edges.corners(tri) {
-                nodes[i].lump(area, self.density, self.guide, self.dt);
-                nodes[i].surface.friction = friction;
-                if let Some(l) = far {
-                    // Preserve the placed curvature of an interior edge.
-                    let rest = x[k] + x[l] - x[i] - x[j];
-                    curvature(&mut nodes, [i, j, k, l], [-1., -1., 1., 1.], rest, self.bend);
-                } else {
-                    let length = x[i].distance(x[j]);
-                    super::connect(&mut nodes, [i, j], length, self.stretch, None);
-                }
-            }
-        }
-        if nodes.iter().any(|n| !n.mass.is_finite()) {
-            return Err("each cloth vertex needs finite positive incident mass".into());
-        }
-        Ok(Network { nodes, creases: vec![] })
     }
 }

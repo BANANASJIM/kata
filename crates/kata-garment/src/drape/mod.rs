@@ -1,5 +1,6 @@
 //! Sew in material space, relax a single skin, then derive a regular editable part.
-mod contact;
+mod cloth;
+pub use cloth::{Moduli, Sheet};
 mod edit;
 mod fabric;
 mod geometry;
@@ -18,7 +19,7 @@ pub use stage::Built;
 
 pub use guide::{Fold, Local, Offsets, Region};
 pub use report::Measures;
-pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
+pub use solve::{Cloth, Fit, Fitted};
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
@@ -42,7 +43,7 @@ type Edge = [usize; 2];
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     pub panels: Named<Cut>,
-    #[serde(default = "fabric::presets")]
+    #[serde(default)]
     fabrics: BTreeMap<String, fabric::Fabric>,
     #[serde(default)]
     pub interfaces: Named<Interface>,

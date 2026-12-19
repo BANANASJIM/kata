@@ -26,11 +26,17 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
 }
 
 /// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
-pub(super) fn rest_digest(mesh: &Mesh) -> Option<String> {
+pub(super) fn rest_digest(mesh: &Mesh, triangles: &[kata_stark::TriRest]) -> Option<String> {
     let rows = column(mesh, REST, Level::Point, 3).ok()?;
     let mut hash = Sha256::new();
     for v in rows {
         hash.update(v.to_le_bytes());
+    }
+    for t in triangles {
+        for n in t.dm_inv {
+            hash.update(n.to_le_bytes());
+        }
+        hash.update(t.area.to_le_bytes());
     }
     Some(
         hash.finalize()[..DIGEST_BYTES]

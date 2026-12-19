@@ -1,4 +1,4 @@
-//! Garments: panels sewn and draped by a GPU cloth solver, and fitted shells with contact against frozen surfaces.
+//! Garments: panels sewn and draped by Stark, and fitted shells with contact against frozen surfaces.
 pub mod blend;
 pub mod drape;
 pub mod fit;

@@ -47,10 +47,6 @@ impl<'a> Collider<'a> {
         Ok(Self { rule, mesh, projector })
     }
 
-    pub(crate) const fn closed(&self) -> bool {
-        self.projector.is_closed()
-    }
-
     fn sample(&self, p: Vec3) -> Option<Sample> {
         let (hit, normal) = self.projector.oriented(p.to_array());
         if self.rule.reach.is_some_and(|r| hit.distance > r) {
@@ -74,8 +70,12 @@ impl<'a> Collider<'a> {
     }
 
     pub(crate) fn shift(&self, p: Vec3) -> Vec3 {
+        self.shift_to(p, self.rule.clearance)
+    }
+
+    pub(crate) fn shift_to(&self, p: Vec3, clearance: f32) -> Vec3 {
         if let Some((gap, Some(axis))) = self.sample(p).and_then(|s| s.directed) {
-            axis * (self.rule.clearance - gap).max(0.0)
+            axis * (clearance - gap).max(0.0)
         } else {
             Vec3::ZERO
         }

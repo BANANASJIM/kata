@@ -18,7 +18,8 @@ def garment_assemble(
     """Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces.
 
     Welding shares point IDs across panel boundaries. A welded multi-panel sheet uses its assembled
-    shape for the 3D rest field. Pattern measurements still use each panel's flat cut.
+    shape for the 3D rest field. Cloth strain and mass use each panel's own flat cut.
+    With weld_seams=False, pass report["seams"][name] as the point pairs of a soft_solve seam.
 
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
     >>> g, report = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
@@ -32,7 +33,7 @@ def garment_assemble(
     mesh["attributes"]["rest"] = {"level": "point", "values": rest}
     edges = np.asarray(report.pop("edges"), dtype=np.uint64).reshape(-1, 2)
     mesh["attributes"]["seam"] = {"level": "edge", "edges": edges, "values": np.ones(len(edges), bool)}
-    return packing.to_geometry(mesh, {"deliver": deliver}), report
+    return packing.to_geometry(mesh, {"deliver": deliver, "pattern": pattern}), report
 
 
 @register(id="garment_prepare_soft")
@@ -46,9 +47,11 @@ def garment_prepare_soft(  # noqa: PLR0913
     guide_n_m: float = 0.0,
     thickness_m: float | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Prepare an isotropic membrane and a solve body. Pass body.value to soft_solve under the part name.
+    """Prepare a membrane with panel-local rest metrics and grain springs.
 
-    Use shear for tension and mean stretch for area. Average directional bend values.
+    Pass body.value to soft_solve under the part name.
+
+    Use shear for tension and mean stretch for area. Panel interiors use directional hinges.
     Calibration entries tension_n_m, area_n_m and bending_nm multiply the respective moduli.
     Loads in newtons use each point's share of the rest area.
 
@@ -77,13 +80,25 @@ def garment_prepare_soft(  # noqa: PLR0913
     native.soft_material(material)
     rest = geometry.point.get("rest", geometry.point["position"])
     triangles = packing.triangles(geometry)
-    a, b, c = np.asarray(rest, dtype=float)[triangles].transpose(1, 0, 2)
-    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+    sheet: dict[str, Any] = {}
+    if "pattern" in geometry.whole:
+        bend = np.broadcast_to(props["bend_nm"], (2,)) * factors.get("bending_nm", 1.0)
+        sheet = native.garment_prepare(
+            geometry.whole["pattern"],
+            geometry.point["id"].tolist(),
+            triangles.tolist(),
+            {"stretch_n_m": props["stretch_n_m"], "bend_nm": bend.tolist()},
+        )
+        areas = np.array([t["area"] for t in sheet["tri_rest"]])
+    else:
+        a, b, c = np.asarray(rest, dtype=float)[triangles].transpose(1, 0, 2)
+        areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
     masses = np.zeros(len(rest))
     np.add.at(masses, triangles, (areas * density / 3)[:, None])
     loads = masses[:, None] * np.asarray(gravity)
     body = Data(
         {
+            **sheet,
             "fixed": list(map(int, fixed)),
             "thickness_m": props["thickness_m"] if thickness_m is None else thickness_m,
             "guide_n_m": guide_n_m,

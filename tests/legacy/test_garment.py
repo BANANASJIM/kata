@@ -8,6 +8,16 @@ from kata import legacy as kata
 from tests.legacy.conftest import sample
 from tests.legacy.helpers import crossings, folded, unchanged
 
+FABRIC: dict[str, Any] = {
+    "warp": 210,
+    "weft": 155,
+    "shear": 52,
+    "bend": [0.48, 0.32],
+    "density": 0.18,
+    "friction": 0.46,
+    "thickness": 0.00042,
+}
+
 
 def panel(z: float = 0.0) -> dict[str, Any]:
     return {
@@ -79,6 +89,7 @@ def test_reversed_ranges_join_three_panels_at_one_point() -> None:
     assert points[7, 2] == pytest.approx(0.02)
 
 
+@pytest.mark.solver
 def test_gather_contracts_stitch_without_shortening_free_edge_rest() -> None:
     pattern = {
         "panels": {"front": panel()},
@@ -93,11 +104,12 @@ def test_gather_contracts_stitch_without_shortening_free_edge_rest() -> None:
 FOLD = {"panel": "front", "line": [[0.5, 0], [0.5, 1]], "width": 0.11}
 
 
-def test_vbd_directed_pleat_and_material_strain_relief() -> None:
+@pytest.mark.solver
+def test_directed_pleat_and_material_strain_relief() -> None:
     pattern = {
         "panels": {"front": panel()},
         "folds": {"third": {**FOLD, "angle": 45}},
-        "solve": {"gravity": [0, 0, 0], "bend": 2, "guide": 0},
+        "solve": {"gravity": [0, 0, 0], "bend": 2, "tolerance_n": 1e-8, "steps": 100},
     }
     first = kata.garment_drape(sample(), "dress", pattern)
     reverse = kata.garment_edit(first, "dress", {"patch": {"folds": {"third": {"angle": -45}}}})
@@ -169,6 +181,7 @@ def test_named_seam_binds_trim_and_rebinds_after_resampling() -> None:
     assert unchanged(kata.diff(changed, kata.layer_bind(changed, "hair.tail")))
 
 
+@pytest.mark.solver
 def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
     bottom = {**panel(-0.01), "resolution": [2, 2]}
     top = {**panel(), "resolution": [3, 4]}
@@ -176,7 +189,7 @@ def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
         "panels": {"top": top, "bottom": bottom},
         "pins": ["a", "b"],
         "interfaces": {"a": edge("bottom", "top"), "b": edge("bottom", "bottom")},
-        "solve": {"gravity": [0, 0, -20], "dt": 0.05, "steps": 20, "guide": 0, "self_gap": 0.003, "search": 0.01},
+        "solve": {"gravity": [0, 0, -20], "steps": 20, "guide": 0, "self_gap": 0.003},
     }
     c = kata.garment_drape(sample(), "dress", pattern)
     assert c.part("dress").positions[4:, 2].min() > -0.01
@@ -185,6 +198,7 @@ def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
 
 
 @pytest.mark.gpu
+@pytest.mark.solver
 def test_contact_clears_a_crossing(sample_glb: Path, tmp_path: Path) -> None:
     tilted = {
         "rest": [0.1, 0.16],
@@ -227,6 +241,7 @@ def test_interface_divides_a_continuous_strip_by_material_arc() -> None:
 
 
 @pytest.mark.parametrize("local", [{"seam": "join"}, {"panel": "skirt"}])
+@pytest.mark.solver
 def test_local_seam_or_panel_leaves_other_garments_untouched(local: dict[str, str]) -> None:
     pattern = gathered()
     pattern["panels"]["sleeve"] = panel(0.5)
@@ -336,17 +351,18 @@ def test_coincident_trim_keeps_joint_order_at_exact_stitches() -> None:
     np.testing.assert_array_equal(bound.part("hair.tail").joints, joints[:4])
 
 
+@pytest.mark.solver
 def test_panel_fabric_mass_and_rotated_grain_survive_reload(tmp_path: Path) -> None:
-    defaults = kata.spec("garment_drape")["input_schema"]["properties"]["pattern"]["defaults"]
-    fabrics = defaults["fabrics"]
-    assert {"cotton", "silk", "leather", "denim", "organza", "lace", "chiffon"} <= fabrics.keys()
+    fabrics: dict[str, Any] = {"silk": FABRIC, "denim": {**FABRIC, "density": 0.395}}
+    assert not kata.spec("garment_drape")["input_schema"]["properties"]["pattern"]["defaults"]["fabrics"]
     anisotropic = {**fabrics["silk"], "warp": 700, "weft": 8, "shear": 0}
     pattern = {
+        "fabrics": fabrics,
         "panels": {
             "a": {**panel(), "fabric": anisotropic, "rest": [0.16, 0.1]},
             "b": {**panel(0.2), "fabric": "denim"},
         },
-        "solve": {"steps": 2, "gravity": [0, 0, 0], "backend": "cpu"},
+        "solve": {"steps": 2, "gravity": [0, 0, 0]},
     }
     base = kata.garment_drape(sample(), "dress", pattern)
     stats = base.receipt["fit"]["panels"]
@@ -359,23 +375,10 @@ def test_panel_fabric_mass_and_rotated_grain_survive_reload(tmp_path: Path) -> N
         kata.garment_edit(base, "dress", {"patch": {"panels": {"a": {"fabric": "missing"}}}})
 
 
-@pytest.mark.gpu
-def test_compute_sweeps_match_cpu_with_stitches_and_contact() -> None:
-    pattern = gathered()
-    pattern["panels"]["skirt"]["fabric"] = "cotton"
-    pattern["folds"] = {"crease": {**FOLD, "panel": "skirt", "angle": 24}}
-    pattern["panels"]["under"] = {**panel(-0.001), "fabric": "silk"}
-    pattern["solve"] = {"steps": 4, "self_gap": 0.001, "backend": "cpu"}
-    cpu = kata.garment_drape(sample(), "dress", pattern)
-    device = kata.garment_edit(cpu, "dress", {"patch": {"solve": {"backend": "gpu"}}})
-    assert device.receipt["backend"].startswith("vulkan:")
-    assert device.receipt["fit"]["seams"]["join"]["gap_m"] == 0
-    np.testing.assert_allclose(device.part("dress").positions, cpu.part("dress").positions, atol=1e-5)
-
-
+@pytest.mark.solver
 def test_outline_keeps_a_concave_dart_and_its_notches_through_refinement() -> None:
     outline = [[0, 0], [0.08, 0], [0.1, 0.06], [0.12, 0], [0.2, 0], [0.2, 0.1], [0, 0.1]]
-    cut = {**panel(), "rest": {"outline": outline}, "fabric": "cotton"}
+    cut = {**panel(), "rest": {"outline": outline}, "fabric": FABRIC}
     pattern = {
         "panels": {"bib": cut},
         "interfaces": {
@@ -400,9 +403,10 @@ def test_outline_keeps_a_concave_dart_and_its_notches_through_refinement() -> No
 
 
 @pytest.mark.parametrize("kind", ["knife", "box", "accordion", "gather", "ruffle"])
+@pytest.mark.solver
 def test_pleats_consume_the_cut_width_and_stitch_only_the_specified_length(kind: str) -> None:
     pleat = {"kind": kind, "count": 2, "stitch": 0.021, "spacing": 0.002}
-    cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "fabric": "cotton", "pleat": pleat}
+    cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "fabric": FABRIC, "pleat": pleat}
     c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 0}})
     construction = c.receipt["construction"]["p"]
     assert all(len(line) == 11 for line in construction["creases"])
@@ -453,22 +457,21 @@ def test_trim_inherits_the_surface_it_lands_on() -> None:
     np.testing.assert_allclose(bound.part("pin").morphs["raise"].positions, [[0, 1, 0]] * 3)
 
 
-@pytest.mark.gpu
-def test_uneven_pressed_pleats_follow_the_material_on_both_backends() -> None:
+@pytest.mark.solver
+def test_uneven_pressed_pleats_follow_the_material() -> None:
     pleat = {"kind": "accordion", "count": 3, "intervals": [8, 12, 20], "press": 0.0001}
     cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "pleat": pleat}
-    pattern = {"panels": {"p": cut}, "solve": {"steps": 4, "backend": "cpu"}}
+    pattern = {"panels": {"p": cut}, "solve": {"steps": 4}}
     c = kata.garment_drape(sample(), "dress", pattern)
     creases = c.receipt["construction"]["p"]["creases"]
     assert [line[0] for line in creases] == [4, 14, 30]
-    device = kata.garment_edit(c, "dress", {"patch": {"solve": {"backend": "gpu"}}})
-    np.testing.assert_allclose(device.part("dress").positions, c.part("dress").positions, atol=1e-5)
     released = kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"memory": 0}}}}})
     assert np.max(abs(c.part("dress").positions - released.part("dress").positions)) > 1e-5
     with pytest.raises(ValueError, match="intervals"):
         kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"intervals": [8, 12, 18]}}}}})
 
 
+@pytest.mark.solver
 def test_shape_rest_changes_ease_without_changing_material() -> None:
     cut = {**panel(), "rest": [0.25, 0.1], "resolution": [11, 21]}
     c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 5}})
@@ -516,19 +519,23 @@ def test_ruffle_heading_merges_small_gathers_without_moving_the_stitch_line() ->
         kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"heading": -0.1}}}}})
 
 
+@pytest.mark.solver
 def test_bend_scale_resolves_after_fabric_and_replays(tmp_path: Path) -> None:
+    # A single fixed edge can rotate freely under gravity. Clamp two rows to test bending.
+    strip = {**panel(), "fabric": "cotton", "guide": 0, "bend_scale": 2, "pins": [[i / 20, 0.1] for i in range(21)]}
     pattern = {
-        "panels": {"strip": {**panel(), "fabric": "cotton", "guide": 0, "bend_scale": 2}},
+        "fabrics": {"cotton": FABRIC},
+        "panels": {"strip": strip},
         "interfaces": {"clamp": edge("strip", "top")},
         "pins": ["clamp"],
-        "solve": {"guide": 400, "steps": 12, "gravity": [0, 0, -9.81], "bend": 101, "backend": "cpu"},
+        "solve": {"guide": 400, "steps": 12, "gravity": [0, 0, -9.81], "bend": 101},
     }
     first = kata.garment_drape(sample(), "strip", pattern)
     stats = first.receipt["fit"]["panels"]["strip"]
-    fabric = kata.spec("garment_drape")["input_schema"]["properties"]["pattern"]["defaults"]["fabrics"]["cotton"]
+    fabric = FABRIC
     assert stats["fabric_source"] == "fabrics.cotton"
     assert stats["fabric"]["bend"] == pytest.approx([2 * k for k in fabric["bend"]])
-    assert stats["pinned_samples"] == 21
+    assert stats["pinned_samples"] == 42
     assert stats["guide"] == 0
     placed = np.array([[x, y, 0] for y in np.linspace(0.2, 0.1, 11) for x in np.linspace(-0.1, 0.1, 21)])
     displacement = np.linalg.norm(first.part("strip").positions - placed, axis=1)
@@ -559,15 +566,3 @@ def test_panel_strain_counts_the_shared_diagonal_once_after_gather_and_shape_res
     expected = np.percentile([top, hem, diagonal, 0, 0], [5, 95])
     np.testing.assert_allclose(stats["elastic_p05_p95"], expected, atol=1e-6)
     assert stats["displacement_p95_m"] == pytest.approx(0, abs=1e-7)
-
-
-def test_recipe_before_bend_scale_rebuilds_without_a_cached_mesh() -> None:
-    # Saved by 115ade6 with the CPU solver, with only the cache record removed.
-    path = Path(__file__).with_name("data") / "garment-before-bend-scale.json"
-    old, _ = kata.load(path)
-    points = old.part("sheet").positions
-    np.testing.assert_allclose(
-        points[[45, 87]], [[0.001107, -0.046721, -0.031272], [0.006153, -0.065616, -0.087875]], atol=1e-5
-    )
-    explicit = kata.garment_edit(old, "sheet", {"patch": {"panels": {"a": {"bend_scale": 1}}}})
-    np.testing.assert_array_equal(points, explicit.part("sheet").positions)

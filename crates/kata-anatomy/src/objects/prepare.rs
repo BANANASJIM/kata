@@ -73,6 +73,9 @@ pub(super) fn body(
     } else {
         let soft = kata_stark::Body {
             kind,
+            tri_rest: body.tri_rest.clone(),
+            segments: body.segments.clone(),
+            hinges: body.hinges.clone(),
             rest: to_array(&rest),
             start: to_array(&start),
             target: to_array(&target),
@@ -101,7 +104,7 @@ pub(super) fn body(
         pinned_target,
         faces,
         face_ids,
-        rest_digest: material::rest_digest(mesh),
+        rest_digest: material::rest_digest(mesh, &body.tri_rest),
     };
     Ok((object, solver, note))
 }
@@ -222,6 +225,9 @@ fn pinned_body(
     }
     let pinned = kata_stark::Body {
         kind: Kind::Pinned,
+        tri_rest: vec![],
+        segments: vec![],
+        hinges: vec![],
         rest: points.clone(),
         start: from,
         target: points,

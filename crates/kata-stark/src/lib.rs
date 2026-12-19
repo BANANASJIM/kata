@@ -5,7 +5,38 @@
 mod process;
 mod wire;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TriRest {
+    /// Row-major inverse of the two flat material edges as columns.
+    pub dm_inv: [f64; 4],
+    pub area: f64,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Segment {
+    pub a: u32,
+    pub b: u32,
+    pub rest_m: f64,
+    pub stiffness_n_m: f64,
+    pub tension_only: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Hinge {
+    /// Oriented edge followed by the opposite vertex on each side.
+    pub verts: [u32; 4],
+    pub rest_angle: f64,
+    pub edge_over_height: f64,
+    pub stiffness: f64,
+}
+#[derive(Clone, Debug)]
+pub struct SeamGroup {
+    pub body_a: u32,
+    pub body_b: u32,
+    pub pairs: Vec<[u32; 2]>,
+    pub stiffness: f64,
+    pub tolerance: f64,
+}
 
 /// The Stark commit the helper was built from.
 pub const COMMIT: &str = env!("KATA_STARK_COMMIT");
@@ -23,6 +54,9 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct Body {
     pub kind: Kind,
+    pub tri_rest: Vec<TriRest>,
+    pub segments: Vec<Segment>,
+    pub hinges: Vec<Hinge>,
     pub rest: Vec<[f64; 3]>,
     pub start: Vec<[f64; 3]>,
     /// Where fixed points are pulled and guide springs pull, per point.
@@ -48,6 +82,8 @@ pub struct Request {
     pub tolerance_n: f64,
     pub iterations: u32,
     pub bodies: Vec<Body>,
+    pub seams: Vec<SeamGroup>,
+    pub pair_friction: Vec<f64>,
     /// Body indices that collide; a body paired with itself has self contact.
     pub pairs: Vec<[u32; 2]>,
 }
@@ -91,7 +127,55 @@ pub enum Error {
     Failed(String),
 }
 
+impl Request {
+    fn validate(&self) -> Result<(), Error> {
+        if (!self.pair_friction.is_empty() && self.pair_friction.len() != self.pairs.len())
+            || self.pair_friction.iter().any(|&mu| mu < 0. || !mu.is_finite())
+        {
+            return Err(Error::Failed(
+                "give one nonnegative friction coefficient per contact pair".into(),
+            ));
+        }
+        for b in &self.bodies {
+            if (!b.tri_rest.is_empty() && b.tri_rest.len() != b.triangles.len())
+                || b.tri_rest.iter().any(|t| t.area <= 0.)
+            {
+                return Err(Error::Failed("supply one positive rest area per triangle".into()));
+            }
+            if b.segments.iter().any(|s| {
+                s.a >= b.surface_points
+                    || s.b >= b.surface_points
+                    || s.rest_m <= 0.
+                    || s.stiffness_n_m < 0.
+                    || s.a == s.b
+            }) || b
+                .hinges
+                .iter()
+                .any(|h| h.verts.iter().any(|&i| i >= b.surface_points) || h.edge_over_height <= 0. || h.stiffness < 0.)
+            {
+                return Err(Error::Failed("invalid segment or hinge geometry or stiffness".into()));
+            }
+        }
+        for s in &self.seams {
+            if s.body_a as usize >= self.bodies.len()
+                || s.body_b as usize >= self.bodies.len()
+                || s.stiffness <= 0.
+                || s.tolerance <= 0.
+                || s.pairs.iter().any(|&[i, j]| {
+                    (s.body_a == s.body_b && i == j)
+                        || i >= self.bodies[s.body_a as usize].surface_points
+                        || j >= self.bodies[s.body_b as usize].surface_points
+                })
+            {
+                return Err(Error::Failed("invalid seam pair, stiffness or tolerance".into()));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn solve(request: &Request, config: &Config) -> Result<Reply, Error> {
+    request.validate()?;
     let run = process::Run::prepare()?;
     let bytes = wire::encode(request, config, &run.codegen, &run.output);
     let reply = run.execute(&bytes, config)?;

@@ -458,6 +458,12 @@ def garment_assemble(pattern: Mapping[str, Any], *, weld_seams: bool) -> tuple[d
     return _panels(part), report
 
 
+def garment_prepare(
+    pattern: Mapping[str, Any], ids: list[int], triangles: list[list[int]], moduli: Mapping[str, Any]
+) -> dict[str, Any]:
+    return _kata.kernel_garment_prepare(pattern, ids, triangles, moduli)
+
+
 def garment_align(mesh: Mesh, pairs: Sequence[Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_garment_align(_part(mesh), pairs)
     return _mesh(part), report

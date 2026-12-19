@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata import Data, packing
+from kata import Data, Geometry, packing
 from kata.algorithms import garment, shape, simulate
 
 
@@ -170,3 +170,102 @@ def test_prepare_rejects_unknown_calibration() -> None:
     g, _ = garment.garment_assemble(pattern=SINGLE)
     with pytest.raises(ValueError, match="area_nm"):
         garment.garment_prepare_soft(g, FABRIC, calibration={"area_nm": 1.0})
+
+
+@pytest.mark.solver
+def test_baste_then_weld_preserves_each_flat_cut() -> None:
+    pattern = {**PAIR, "panels": {"a": panel(), "b": panel(1.02)}}
+    basted = None
+    for weld in (False, True):
+        g, report = garment.garment_assemble(pattern=pattern, weld_seams=weld)
+        if basted is not None:
+            g, placed = shape.place(g, basted)
+            assert placed["moved"] == 6
+        left = report["panel_point_ids"]["a"]
+        parts, measures = garment.garment_prepare_soft(
+            g, FABRIC, fixed=[left[0], left[2]], gravity=[0, 0, 0], guide_n_m=0.01
+        )
+        body = parts["body"].value
+        assert len(body["tri_rest"]) == 4
+        assert len(body["hinges"]) == 2
+        assert measures["area_m2"] == pytest.approx(2)
+        pairs = report["seams"]["join"]
+        seams = [] if weld else [{"bodies": ["cloth", "cloth"], "pairs": pairs, "stiffness": 1000, "tolerance": 1e-6}]
+        result, info = simulate.soft_solve(
+            bodies={"cloth": body}, seams=seams, iterations=100, tolerance_n=1e-6, cloth=parts["geometry"]
+        )
+        assert info["progress"]["converged"]
+        basted = result["cloth"]
+        positions = basted.arrays["position"]
+        rows = dict(zip(g.point["id"], positions, strict=True))
+        for a, b in pairs:
+            np.testing.assert_allclose(rows[a], rows[b], atol=1e-6)
+        for ids in report["panel_point_ids"].values():
+            np.testing.assert_allclose(np.linalg.norm(rows[ids[0]] - rows[ids[1]]), 1, atol=1e-5)
+
+
+@pytest.mark.solver
+def test_grain_rotation_and_refinement() -> None:
+    fabric = Data({**FABRIC.value, "stretch_n_m": [1000, 20]})
+
+    def extension(n: int, angle: int) -> float:
+        cut = {**panel(), "grain": angle, "resolution": [n, n]}
+        g, report = garment.garment_assemble(pattern={"panels": {"a": cut}})
+        parts, _ = garment.garment_prepare_soft(g, fabric, fixed=report["panel_point_ids"]["a"][:n])
+        result, info = simulate.soft_solve(
+            bodies={"cloth": parts["body"].value}, iterations=100, tolerance_n=1e-6, cloth=parts["geometry"]
+        )
+        assert info["progress"]["converged"]
+        return -float(result["cloth"].arrays["position"][-n:, 1].mean())
+
+    warp, weft = extension(5, 0), extension(5, 90)
+    assert 0 < 2 * warp < weft
+    assert extension(9, 0) == pytest.approx(warp, rel=0.05)
+    assert extension(9, 90) == pytest.approx(weft, rel=0.05)
+
+
+@pytest.mark.solver
+def test_pair_friction_reduces_sliding_on_pinned_surface() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    floor = Geometry.polygons([[-1, -1, -0.0015], [3, -1, -0.0015], [-1, 3, -0.0015]], [0, 1, 2])
+    parts, _ = garment.garment_prepare_soft(g, FABRIC, gravity=[1, 0, -9.81], guide_n_m=1)
+
+    def slide(mu: float) -> float:
+        result, info = simulate.soft_solve(
+            bodies={"cloth": parts["body"].value, "floor": {"thickness_m": 0.001}},
+            contacts=[["floor", "cloth"]],
+            pair_friction=[mu],
+            iterations=150,
+            tolerance_n=1e-5,
+            cloth=parts["geometry"],
+            floor=floor,
+        )
+        assert info["progress"]["converged"]
+        xyz = result["cloth"].arrays["position"]
+        assert xyz[:, 2].min() > floor.point["position"][0, 2]
+        return float((xyz - g.point["position"])[:, 0].mean())
+
+    assert 0 < slide(0.5) < slide(0)
+
+
+@pytest.mark.solver
+def test_pressed_accordion_is_at_rest() -> None:
+    pleat = {"kind": "accordion", "count": 1, "press": 0.05}
+    cut = {**panel(), "rest": [1.2, 1], "resolution": [3, 5], "pleat": pleat}
+    g, report = garment.garment_assemble(pattern={"panels": {"a": cut}})
+    parts, _ = garment.garment_prepare_soft(g, FABRIC, fixed=report["panel_point_ids"]["a"][:5], gravity=[0, 0, 0])
+    body = parts["body"].value
+    assert sum(abs(h["rest_angle"]) > 1 for h in body["hinges"]) == 2
+    result, info = simulate.soft_solve(
+        bodies={"cloth": body}, iterations=100, tolerance_n=1e-5, cloth=parts["geometry"]
+    )
+    assert info["progress"]["converged"]
+    np.testing.assert_allclose(result["cloth"].arrays["position"], g.point["position"], atol=1e-5)
+
+
+def test_bias_cut_uses_both_diagonals() -> None:
+    g, _ = garment.garment_assemble(pattern={"panels": {"a": {**panel(), "grain": 45}}})
+    parts, _ = garment.garment_prepare_soft(g, FABRIC)
+    strands = parts["body"].value["segments"]
+    stiffness = {tuple(sorted((s["a"], s["b"]))): s["stiffness_n_m"] * s["rest_m"] for s in strands}
+    assert stiffness == pytest.approx({(1, 2): 100, (0, 3): 140})

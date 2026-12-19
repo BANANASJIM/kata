@@ -794,16 +794,13 @@ dependencies = [
 name = "kata-garment"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "glam 0.33.12",
- "kata-gpu",
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "pollster",
+ "kata-stark",
  "serde",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -976,6 +973,7 @@ dependencies = [
  "cmake",
  "rustix",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

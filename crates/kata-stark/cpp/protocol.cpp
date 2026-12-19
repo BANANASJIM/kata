@@ -78,6 +78,23 @@ Body body(std::FILE* in) {
         i = (int)take<uint32_t>(in);
         f = points(in, 1)[0];
     }
+    b.tri_rest.resize(count(in));
+    for (auto& t : b.tri_rest) {
+        for (auto& v : t.dm_inv)
+            v = take<double>(in);
+        t.area = take<double>(in);
+    }
+    b.segments.resize(count(in));
+    for (auto& s : b.segments)
+        s = {(int)count(in), (int)count(in), take<double>(in), take<double>(in), take<uint8_t>(in)};
+    b.hinges.resize(count(in));
+    for (auto& h : b.hinges) {
+        for (auto& i : h.verts)
+            i = (int)count(in);
+        h.rest_angle = take<double>(in);
+        h.edge_over_height = take<double>(in);
+        h.stiffness = take<double>(in);
+    }
     return b;
 }
 
@@ -86,7 +103,7 @@ template <typename T> void put(std::FILE* out, T value) { std::fwrite(&value, si
 
 Request read_request(std::FILE* in) {
     if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
-        throw std::runtime_error("request is not a kata-stark version 3 request");
+        throw std::runtime_error("request is not a kata-stark version 4 request");
     }
     Request r;
     r.tolerance_n = take<double>(in);
@@ -104,6 +121,10 @@ Request read_request(std::FILE* in) {
         b = body(in);
     }
     r.pairs = cells<2>(in);
+    r.seams.resize(count(in));
+    for (auto& s : r.seams)
+        s = {(int)count(in), (int)count(in), cells<2>(in), take<double>(in), take<double>(in)};
+    r.pair_friction = floats(in, count(in));
     return r;
 }
 
