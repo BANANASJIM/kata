@@ -47,11 +47,13 @@ pub(super) fn bridge(plan: &mut Plan<'_>, a: &[u32], b: &[u32], closed: bool, pa
     }
 }
 
-fn boundary(polys: &[Vec<u32>]) -> Result<Vec<u32>, String> {
+fn boundary(polys: &[Vec<u32>], internal: impl Fn([u32; 2]) -> Result<(), String>) -> Result<Vec<u32>, String> {
     let mut edges = BTreeSet::new();
     for poly in polys {
         for [a, b] in sides(poly) {
-            if !edges.remove(&[b, a]) {
+            if edges.remove(&[b, a]) {
+                internal([a, b])?;
+            } else {
                 edges.insert([a, b]);
             }
         }
@@ -83,14 +85,14 @@ fn selection(plan: &Plan<'_>, ids: &[usize]) -> Result<Vec<Vec<u32>>, String> {
 
 pub fn replace(plan: &mut Plan<'_>, ids: &[usize], points: &[[f32; 3]], faces: &[Vec<u32>]) -> Result<(), String> {
     let old = selection(plan, ids)?;
-    let outer = boundary(&old)?;
+    let outer = boundary(&old, |edge| plan.check_seam(edge))?;
     if faces
         .iter()
         .any(|f| f.len() < 3 || f.iter().any(|&i| i as usize >= points.len()))
     {
         return Err("invalid template polygon".into());
     }
-    let inner = boundary(faces)?;
+    let inner = boundary(faces, |_| Ok(()))?;
     let mut source = Mesh {
         positions: plan.old.positions.clone().into(),
         ..Mesh::default()

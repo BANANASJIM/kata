@@ -196,10 +196,10 @@ def crease(
     result, report = _edit(cage, "crease", sharpness=sharpness)
     if len(edges):
         pairs = result.point["id"][result.edge["point"]]
-        lookup = {frozenset(pair): i for i, pair in enumerate(pairs)}
+        lookup = {frozenset(map(int, pair)): i for i, pair in enumerate(pairs)}
         values = result.edge.get("crease", np.zeros(len(pairs))).copy()
         for edge in edges:
-            key = frozenset(edge)
+            key = frozenset(map(int, edge))
             if key not in lookup:
                 msg = f"missing cage edge {edge}"
                 raise ValueError(msg)

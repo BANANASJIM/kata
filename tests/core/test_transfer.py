@@ -133,3 +133,15 @@ def test_landmark_projection_onto_child_triangles() -> None:
     assert pin["face"] == 902
     assert pin["triangle"] == 0
     np.testing.assert_allclose(pin["barycentric"] @ q.point["position"][[4, 1, 2]], [1.1, 0.7, 0])
+
+
+def test_projection_skips_a_collapsed_child_edge() -> None:
+    g = _quad().replace(whole={"landmarks": {"pin": {"face": 900, "triangle": 0, "barycentric": [0, 1, 0]}}})
+    stencil = _split()
+    stencil["positions"][4] = [0, 0, 0]
+    stencil["positions"][5] = [0.5, 0, 0]
+    with np.errstate(invalid="raise", divide="raise"):
+        q, _ = transfer.apply(g, stencil)
+    pin = q.whole["landmarks"]["pin"]
+    assert pin["face"] == 902
+    assert sum(pin["barycentric"]) == pytest.approx(1)

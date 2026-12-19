@@ -92,7 +92,9 @@ def _project(point: Array, tri: Array) -> tuple[float, Array]:
     bary = np.r_[1 - uv.sum(), uv]
     if np.any(bary < 0):
         delta = np.roll(tri, -1, axis=0) - tri
-        t = np.clip(np.sum((point - tri) * delta, axis=1) / np.sum(delta * delta, axis=1), 0, 1)
+        denom = np.sum(delta * delta, axis=1)
+        t = np.divide(np.sum((point - tri) * delta, axis=1), denom, out=np.zeros_like(denom), where=denom > 0)
+        np.clip(t, 0, 1, out=t)
         candidates = np.diag(1 - t) + np.roll(np.diag(t), 1, axis=1)
         bary = candidates[np.argmin(np.linalg.norm(candidates @ tri - point, axis=1))]
     return float(np.linalg.norm(bary @ tri - point)), bary

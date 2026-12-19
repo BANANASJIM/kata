@@ -122,9 +122,61 @@ def test_uv_seam_is_split_but_cannot_be_dissolved_or_resampled() -> None:
         topo.reroute(g, edge=(101, 104), to=100)
 
 
+def test_patch_rejects_an_internal_uv_seam() -> None:
+    g = _grid(3).replace(corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (4, 1))})
+    patch = kata.Geometry.polygons([[0.5, 0.25, 0], [1.5, 0.25, 0], [1.5, 0.75, 0], [0.5, 0.75, 0]], range(4), 4)
+    with pytest.raises(ValueError, match="UV seam"):
+        topo.patch_replace(g, faces=[700, 701], patch=patch)
+
+
+def test_resample_rejects_a_vertical_uv_seam_across_a_horizontal_row() -> None:
+    g = _grid(3)
+    uv = g.point["position"][g.corner["point"], :2].copy()
+    uv.reshape(4, 4, 2)[1::2, :, 0] -= 1
+    with pytest.raises(ValueError, match="UV seam"):
+        topo.resample(g.replace(corner={"uv": uv}), vertices=[103, 104, 105], count=5)
+
+
+def test_resample_rejects_a_seam_on_a_fan_spoke() -> None:
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [2, 1, 0]], [[0, 1, 3], [1, 4, 3], [1, 2, 4]]
+    )
+    uv = g.point["position"][g.corner["point"], :2].copy()
+    uv[:3, 0] += 1
+    with pytest.raises(ValueError, match="UV seam"):
+        topo.resample(g.replace(corner={"uv": uv}), vertices=[0, 1, 2], count=4)
+
+
+def test_resample_rejects_a_seam_at_loop_closure() -> None:
+    g = _tube()
+    uv = np.array([[[i, 0], [i + 1, 0], [i + 1, 1], [i, 1]] for i in range(8)])
+    with pytest.raises(ValueError, match="UV seam"):
+        topo.resample(
+            g.replace(corner={"uv": np.tile(uv.reshape(-1, 2), (4, 1))}),
+            vertices=range(100, 108),
+            count=10,
+            closed=True,
+        )
+
+
+def test_errors_identify_stable_points_and_faces() -> None:
+    g = _grid(3)
+    with pytest.raises(ValueError, match=r"missing cage edge \[100, 104\]"):
+        topo.ring_insert(g, edge=(100, 104))
+    with pytest.raises(ValueError, match="polygon 700"):
+        topo.densify(g, edges=[(100, 101), (100, 103)])
+    with pytest.raises(ValueError, match="701"):
+        topo.densify(g, edges=[(100, 101)], stops=[701])
+
+
 def test_crease_carries_splits_and_only_original_sharp_corners() -> None:
     g = _grid(2)
     marked, _ = topo.crease(g, edges=[(101, 100)], vertices=[100], sharpness=1.5)
+    cleared, _ = topo.crease(marked, edges=[(100, 101)], vertices=[100], sharpness=0.0)
+    assert not cleared.edge["crease"].any()
+    assert not cleared.point["corner_sharpness"].any()
+    with pytest.raises(ValueError, match="sharpness"):
+        topo.crease(g, vertices=[100], sharpness=4.0)
     q, _ = topo.ring_insert(marked, edge=(100, 101))
     assert sorted(q.edge["crease"]) == [0] * 5 + [1.5, 1.5]
     assert q.point["corner_sharpness"].tolist() == [1.5, 0, 0, 0, 0, 0]

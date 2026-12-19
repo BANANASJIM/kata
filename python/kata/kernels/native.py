@@ -23,7 +23,7 @@ SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_
 def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
     # The native subdivision reader requires Majority for point sharpness.
     if spec.get("carry") == "keep_id":
-        return {**spec, "carry": "majority"}
+        spec = {**spec, "carry": "majority"}
     values = np.asarray(spec["values"])
     return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
 

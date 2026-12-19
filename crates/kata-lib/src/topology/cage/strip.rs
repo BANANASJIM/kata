@@ -6,14 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::plan::{Edge, Plan, sides};
 
 fn oriented(plan: &Plan<'_>, face: usize, edge: Edge) -> Result<[u32; 4], String> {
+    let id = plan.old.face_ids[face];
     let mut q: [u32; 4] = plan.faces[face]
         .corners
         .as_slice()
         .try_into()
-        .map_err(|_| format!("polygon {face} is not a quad"))?;
+        .map_err(|_| format!("polygon {id} is not a quad"))?;
     let i = sides(&q)
         .position(|e| plan.key(e) == plan.key(edge))
-        .ok_or_else(|| format!("missing edge {edge:?} on polygon {face}"))?;
+        .ok_or_else(|| format!("missing edge {:?} on polygon {id}", plan.stable(&edge)))?;
     q.rotate_left(i);
     Ok(q)
 }
@@ -107,7 +108,8 @@ pub fn insert(plan: &mut Plan<'_>, seeds: &[Edge], fraction: f32, stops: &[usize
         traces.push(trace);
     }
     if !remaining.is_empty() {
-        return Err(format!("unreached transition polygons {remaining:?}"));
+        let ids: Vec<_> = remaining.into_iter().map(|i| plan.old.face_ids[i]).collect();
+        return Err(format!("unreached transition polygons {ids:?}"));
     }
     plan.details = json!({"strips":traces,"splits":cuts.values().map(|r|plan.stable(r)).collect::<Vec<_>>()});
     Ok(())
@@ -119,11 +121,8 @@ pub fn remove(plan: &mut Plan<'_>, vertices: &[u32], closed: bool) -> Result<(),
         let &[i, j] = plan.incident(e)? else {
             return Err("remove a row between two quad strips".into());
         };
-        let [a, b, c, d] = oriented(plan, i, e)?;
-        let [u, v, p, q] = oriented(plan, j, e)?;
-        if [u, v] != [b, a] {
-            return Err("cannot dissolve a UV seam".into());
-        }
+        let [_, _, c, d] = oriented(plan, i, e)?;
+        let [_, _, p, q] = oriented(plan, j, e)?;
         plan.remove(i)?;
         plan.remove(j)?;
         plan.add(vec![p, q, c, d], &[i, j]);

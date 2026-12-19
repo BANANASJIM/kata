@@ -16,9 +16,6 @@ fn pair(plan: &Plan<'_>, edge: Edge) -> Result<([usize; 2], Vec<u32>), String> {
             .position(|e| plan.key(e) == plan.key(edge))
             .expect("shared edge");
         q.rotate_left(t);
-        if !edge.contains(&q[0]) || !edge.contains(&q[1]) {
-            return Err("cannot rotate across a seam".into());
-        }
         border.extend(&q[1..]);
     }
     Ok(([i, j], border))

@@ -61,12 +61,13 @@ impl<'a> Plan<'a> {
     }
 
     pub fn incident(&self, edge: Edge) -> Result<&[usize], String> {
-        if edge.iter().all(|&i| (i as usize) < self.old.positions.len())
-            && let Some(fs) = self.around.get(&self.key(edge))
-        {
-            return Ok(fs);
+        if edge.iter().any(|&i| i as usize >= self.old.positions.len()) {
+            return Err("edge references an unknown point".into());
         }
-        Err(format!("missing cage edge {edge:?}"))
+        self.around
+            .get(&self.key(edge))
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("missing cage edge {:?}", self.stable(&edge)))
     }
 
     pub fn point(&mut self, weights: Vec<(u32, f32)>, id: u64, p: [f32; 3]) -> u32 {
@@ -94,7 +95,7 @@ impl<'a> Plan<'a> {
 
     pub fn remove(&mut self, i: usize) -> Result<(), String> {
         if !self.removed.insert(i) {
-            return Err(format!("strips overlap at polygon {i}"));
+            return Err(format!("strips overlap at polygon {}", self.old.face_ids[i]));
         }
         Ok(())
     }

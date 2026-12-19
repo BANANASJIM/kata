@@ -20,6 +20,7 @@ fn connect(plan: &mut Plan<'_>, row: &mut Vec<u32>, at: u32, stop: u32) -> Resul
     while let Some(&v) = row.last()
         && v != stop
     {
+        plan.check_seam([v, at])?;
         let (i, path) = side(plan, [v, at])?.ok_or("row breaks at a boundary or seam")?;
         plan.remove(i)?;
         row.extend(path);
@@ -34,6 +35,9 @@ fn adjacent(plan: &mut Plan<'_>, edges: &[Edge], closed: bool) -> Result<(Vec<u3
         if let Some((i, path)) = side(plan, edge)? {
             plan.remove(i)?;
             let end = *path.last().expect("polygon");
+            if !row.is_empty() {
+                plan.check_seam([end, edge[0]])?;
+            }
             connect(plan, &mut row, edge[0], end)?;
             row.pop();
             row.extend(path.iter().rev());
@@ -46,6 +50,7 @@ fn adjacent(plan: &mut Plan<'_>, edges: &[Edge], closed: bool) -> Result<(Vec<u3
         }
         if closed && row.len() > 1 {
             let start = row[0];
+            plan.check_seam([start, edges[0][0]])?;
             connect(plan, &mut row, edges[0][0], start)?;
             row.pop();
         }
@@ -90,11 +95,6 @@ fn transition_ring(plan: &mut Plan<'_>, a: &[u32], b: &[u32], k: usize, parents:
 pub(super) fn validate(plan: &Plan<'_>, edges: &[Edge]) -> Result<(), String> {
     for &e in edges {
         plan.check_seam(e)?;
-        for &i in plan.incident(e)? {
-            if !sides(&plan.faces[i].corners).any(|s| s == e || s == [e[1], e[0]]) {
-                return Err("cannot resample a UV seam".into());
-            }
-        }
     }
     Ok(())
 }
