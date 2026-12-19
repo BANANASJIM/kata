@@ -1,7 +1,9 @@
 #![allow(clippy::needless_pass_by_value)] // PyO3 extracts owned arguments.
 mod connect;
 mod deform;
+mod expression;
 mod import;
+mod layer;
 mod mesh;
 mod render;
 mod sculpt;
@@ -100,6 +102,23 @@ fn kernel_soft_solve<'py>(py: Python<'py>, settings: &Bound<'py, PyAny>, meshes:
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attach without __all__ so kata.legacy's star-import stays on the legacy op contract.
     for (name, function) in [
+        (
+            "kernel_layer_strip",
+            wrap_pyfunction!(layer::kernel_layer_strip, module)?,
+        ),
+        (
+            "kernel_layer_transfer",
+            wrap_pyfunction!(layer::kernel_layer_transfer, module)?,
+        ),
+        ("kernel_layer_seat", wrap_pyfunction!(layer::kernel_layer_seat, module)?),
+        (
+            "kernel_reversals",
+            wrap_pyfunction!(expression::kernel_reversals, module)?,
+        ),
+        (
+            "kernel_expression_bind",
+            wrap_pyfunction!(expression::kernel_expression_bind, module)?,
+        ),
         (
             "kernel_connect_bind",
             wrap_pyfunction!(connect::kernel_connect_bind, module)?,

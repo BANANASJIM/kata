@@ -13,6 +13,7 @@ mod pmx;
 pub mod polyline;
 pub mod project;
 pub mod rays;
+pub mod seat;
 pub mod section;
 pub mod strip;
 pub mod subd;

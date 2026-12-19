@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat3, Mat4, Vec3};
-use kata_model::{Anchor, LEFT, Mesh, PartTree, SemanticPath, UP};
+use kata_model::{Anchor, LEFT, Mesh, PartTree, SemanticPath, UP, mean};
 use serde::{Deserialize, Serialize};
 
 use crate::Turn;
-use crate::field::{Axes, Field, FieldError, Rigid, Term, joint, mean};
+use crate::field::{Axes, Field, FieldError, Rigid, Term, joint};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

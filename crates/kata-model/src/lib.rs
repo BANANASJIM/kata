@@ -383,3 +383,10 @@ impl Mesh {
         faces.iter().flat_map(|&face| self.indices[face as usize]).collect()
     }
 }
+
+#[must_use]
+pub fn mean(points: impl ExactSizeIterator<Item = glam::Vec3>) -> glam::Vec3 {
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f32;
+    points.sum::<glam::Vec3>() / count
+}
