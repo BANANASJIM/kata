@@ -379,6 +379,37 @@ def layer_transfer(
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
 
 
+def pose_skin(mesh: Mesh, matrices: ArrayLike, morphs: Mapping[str, float], *, bake: bool) -> dict[str, Any]:
+    return _mesh(_kata.kernel_pose_skin(_part(mesh), matrices, dict(morphs), bake))
+
+
+def closest_points(mesh: Mesh, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]:
+    return _kata.kernel_closest_points(_part(mesh), points, faces)
+
+
+def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]:
+    return _kata.kernel_transfer_weights(_part(mesh), points, faces, limit)
+
+
+def skin_compress(mesh: Mesh, limit: int) -> dict[str, Any]:
+    return _kata.kernel_skin_compress(_part(mesh), limit)
+
+
+def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_skin_fit(_part(mesh), frames, settings)
+    return _mesh(part), report
+
+
+def skin_correctives(
+    mesh: Mesh, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+) -> NDArray[np.float32]:
+    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask)
+
+
+def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]:
+    return _kata.kernel_skin_report(_part(mesh), positions, reference, faces)
+
+
 def muscle_profile(mesh: Mesh, profile: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_muscle_profile(_part(mesh), profile)
     return _mesh(part), report
@@ -449,6 +480,51 @@ record_active = _kata.kernel_record_active
 record_began = _kata.kernel_record_began
 record_ended = _kata.kernel_record_ended
 record_note = _kata.kernel_record_note
+
+
+def _panels(part: Any) -> dict[str, Any]:
+    mesh = _mesh(part)
+    for name, faces in part.regions.items():
+        mask = np.zeros(len(mesh["indices"]), dtype=bool)
+        mask[faces] = True
+        mesh["attributes"][f"region/{name}"] = {"values": mask, "level": "face"}
+    return mesh
+
+
+def garment_assemble(pattern: Mapping[str, Any], *, weld_seams: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_garment_assemble(pattern, weld_seams)
+    return _panels(part), report
+
+
+def garment_align(mesh: Mesh, pairs: Sequence[Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_garment_align(_part(mesh), pairs)
+    return _mesh(part), report
+
+
+def garment_fold(mesh: Mesh, folds: Mapping[str, Any], pinned: Sequence[int]) -> dict[str, Any]:
+    return _mesh(_kata.kernel_garment_fold(_part(mesh), folds, pinned))
+
+
+def garment_shell(mesh: Mesh, thickness_m: float) -> dict[str, Any]:
+    return _panels(_kata.kernel_garment_shell(_part(mesh), thickness_m))
+
+
+def garment_measure(
+    mesh: Mesh,
+    rest: Mesh,
+    pattern: Mapping[str, Any] | None,
+    contacts: Sequence[Mapping[str, Any]],
+    colliders: Mapping[str, Mesh],
+) -> dict[str, Any]:
+    return _kata.kernel_garment_measure(
+        _part(mesh), _part(rest), pattern, contacts, {k: _part(v) for k, v in colliders.items()}
+    )
+
+
+def garment_seam_anchors(
+    mesh: Mesh, pattern: Mapping[str, Any], seam: str, at: Sequence[float]
+) -> list[dict[str, Any]]:
+    return _kata.kernel_garment_seam_anchors(_part(mesh), pattern, seam, at)
 
 
 def _marked(part: Any) -> dict[str, Any]:

@@ -5,6 +5,7 @@ mod connect;
 mod deform;
 mod expression;
 mod face;
+mod garment;
 mod hair;
 mod import;
 mod layer;
@@ -14,12 +15,12 @@ mod render;
 mod rest;
 mod rig;
 mod sculpt;
+mod skin;
 mod surface;
 mod topology;
 
 use std::collections::BTreeMap;
 
-use kata_connections::Rows;
 use kata_model::Mesh;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -89,13 +90,7 @@ fn from_python_opt<T: serde::de::DeserializeOwned>(
     value.filter(|v| !v.is_none()).map(|v| from_python(v, what)).transpose()
 }
 
-fn lookup(mesh: &Mesh) -> Rows {
-    let mut rows = Rows::new();
-    for (row, id) in mesh.point_keys().iter().enumerate() {
-        rows.entry(*id).or_default().push(row);
-    }
-    rows
-}
+use kata_kernel::fit::rows_by_id as lookup;
 
 fn vectors<'py>(py: Python<'py>, values: &[[f32; 3]]) -> PyResult<Bound<'py, PyAny>> {
     owned(py, values.as_flattened(), &[values.len(), 3])
@@ -149,6 +144,12 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_intersecting_faces,
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
+        garment::kernel_garment_assemble,
+        garment::kernel_garment_align,
+        garment::kernel_garment_fold,
+        garment::kernel_garment_shell,
+        garment::kernel_garment_measure,
+        garment::kernel_garment_seam_anchors,
         sculpt::kernel_soft_select,
         sculpt::kernel_sculpt_brush,
         sculpt::kernel_displace_mesh,
@@ -166,6 +167,13 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        skin::kernel_pose_skin,
+        skin::kernel_closest_points,
+        skin::kernel_transfer_weights,
+        skin::kernel_skin_compress,
+        skin::kernel_skin_fit,
+        skin::kernel_skin_correctives,
+        skin::kernel_skin_report,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,

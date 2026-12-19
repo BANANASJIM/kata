@@ -1,0 +1,172 @@
+"""Pattern stations, garment edits and Stark handoff."""
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from kata import Data, packing
+from kata.algorithms import garment, shape, simulate
+
+
+def panel(x: float = 0) -> dict[str, Any]:
+    return {"rest": [1, 1], "rows": [[[x, 1, 0], [x + 1, 1, 0]], [[x, 0, 0], [x + 1, 0, 0]]], "pins": [[0, 0]]}
+
+
+SINGLE = {"panels": {"a": panel()}}
+PAIR = {
+    "panels": {"a": panel(), "b": panel(1)},
+    "interfaces": {
+        "left": {"edges": [{"panel": "a", "edge": "right"}]},
+        "right": {"edges": [{"panel": "b", "edge": "left"}]},
+    },
+    "seams": {"join": ["left", "right"]},
+}
+FABRIC = Data(
+    {"stretch_n_m": [100, 140], "shear_n_m": 30, "bend_nm": [0.001, 0.003], "density_kg_m2": 0.2, "thickness_m": 0.001}
+)
+
+
+@pytest.mark.parametrize(("weld", "count"), [(True, 6), (False, 8)])
+def test_stations(*, weld: bool, count: int) -> None:
+    g, report = garment.garment_assemble(pattern=Data(PAIR).value, weld_seams=weld, deliver=False)
+    again, _ = garment.garment_assemble(pattern=PAIR, weld_seams=weld)
+    np.testing.assert_array_equal(g.point["id"], again.point["id"])
+    assert len(g.point["id"]) == count
+    assert g.whole["deliver"] is False
+    assert len(report["pinned_ids"]) == 2
+    assert all((i == j) == weld for i, j in report["seams"]["join"])
+    assert g.edge["seam"].sum() == (1 if weld else 2)
+    assert g.face["region/a"].sum() == 2
+    assert {"normal", "uv"} <= g.corner.keys()
+    measures = garment.garment_measure(g, pattern=PAIR)
+    assert measures["panels"]["b"]["area_m2"] == pytest.approx(1)
+    assert measures["seams"]["join"]["gap_m"] == pytest.approx(0)
+    anchors = garment.garment_seam_anchors(g, pattern=PAIR, seam="join", at=[0, 0.25, 1])
+    for anchor, y in zip(packing.anchor_rows(g, anchors), [1, 0.75, 0], strict=True):
+        tri = packing.triangles(g)[anchor["face"]]
+        np.testing.assert_allclose(anchor["barycentric"] @ g.point["position"][tri], [1, y, 0])
+
+
+def test_calibration_and_gravity() -> None:
+    g, report = garment.garment_assemble(pattern=SINGLE)
+    parts, summary = garment.garment_prepare_soft(
+        g,
+        FABRIC,
+        calibration={"area_n_m": 2, "tension_n_m": 0.5, "bending_nm": 3},
+        gravity=[0, -10, 0],
+        fixed=report["pinned_ids"],
+    )
+    assert parts["geometry"].whole["soft"] == {"kind": "membrane", "tension_n_m": 15, "area_n_m": 240}
+    body = parts["body"].value
+    assert body["bending_nm"] == pytest.approx(0.006)
+    assert summary["mass_kg"] == pytest.approx(0.2)
+    assert set(map(int, body["loads_n"])) == set(g.point["id"])
+    np.testing.assert_allclose(np.sum(list(body["loads_n"].values()), axis=0), [0, -2, 0])
+
+
+def test_alignment_transports_normals_and_morphs() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    anchor = {"face": int(g.face["id"][0]), "triangle": 0, "barycentric": [1, 0, 0]}
+    g = g.replace(
+        whole={"landmarks": {"mark": anchor}},
+        point={"morph/up": np.tile(np.array([0, 1, 0], dtype=np.float32), (4, 1))},
+    )
+    rotation = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+    expected = g.point["position"] @ rotation.T + [2, 3, 4]
+    target = g.replace(point={"position": expected})
+    pairs = [(int(pid), {"point_id": int(pid)}) for pid in g.point["id"]]
+    moved, report = garment.garment_align(g, target, pairs=[*pairs, ("mark", "mark"), ([0, 0, 0], [2, 3, 4])])
+    np.testing.assert_allclose(moved.point["position"], expected, atol=1e-6)
+    np.testing.assert_allclose(moved.corner["normal"], g.corner["normal"] @ rotation.T, atol=1e-6)
+    np.testing.assert_allclose(moved.point["morph/up"], g.point["morph/up"] @ rotation.T, atol=1e-6)
+    assert report["residual_m"] < 1e-6
+
+
+def test_pinned_fold_and_shell() -> None:
+    g, r = garment.garment_assemble(pattern=SINGLE)
+    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
+    moved = garment.garment_fold(g, folds={"crease": fold}, pinned=r["pinned_ids"])
+    np.testing.assert_array_equal(moved.point["position"][0], g.point["position"][0])
+    assert abs(moved.point["position"][2, 2]) == pytest.approx(0.05)
+    shell = garment.garment_shell(g, thickness_m=0.002)
+    assert not set(shell.point["id"][4:]).intersection(g.point["id"])
+    np.testing.assert_array_equal(shell.point["id"][:4], g.point["id"])
+    assert shell.face["region/lining"].sum() == 2
+    assert shell.face["region/rim"].sum() == 8
+
+
+def test_directed_clearance() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    body = g.replace(point={"position": g.point["position"] - [0, 0, 0.01]})
+    review = garment.garment_measure(g, g, contacts=[{"part": "body", "side": "normal", "clearance": 0.02}], body=body)
+    contact = review["contacts"][0]
+    assert contact["below"] == contact["tested"] == len(g.point["id"]) + len(g.face["id"])
+
+
+@pytest.mark.solver
+def test_single_panel_equilibrium() -> None:
+    g, r = garment.garment_assemble(pattern=SINGLE)
+    parts, _ = garment.garment_prepare_soft(g, FABRIC, fixed=r["panel_point_ids"]["a"][:2])
+    solved, _ = simulate.soft_solve(
+        bodies={"cloth": parts["body"].value}, iterations=100, tolerance_n=1e-5, cloth=parts["geometry"]
+    )
+    posed, _ = shape.place(g, solved["cloth"])
+    review = garment.garment_measure(posed, pattern=SINGLE)
+    assert review["self_crossings"] == 0
+    assert review["panels"]["a"]["strain"]["max"] > 0
+
+
+@pytest.mark.parametrize("thickness", [0.0, 0.002])
+def test_shell_preserves_outer_stations_and_seam_anchors(thickness: float) -> None:
+    g, _ = garment.garment_assemble(pattern=PAIR)
+    anchors = garment.garment_seam_anchors(g, pattern=PAIR, seam="join", at=[0.25, 0.75])
+    shell = garment.garment_shell(g, thickness_m=thickness)
+    for original, expanded in [(g.point, shell.point), (g.face, shell.face)]:
+        np.testing.assert_array_equal(expanded["id"][: len(original["id"])], original["id"])
+        assert len(set(expanded["id"])) == len(expanded["id"])
+    assert garment.garment_seam_anchors(shell, pattern=PAIR, seam="join", at=[0.25, 0.75]) == anchors
+    review = garment.garment_measure(shell, pattern=PAIR)
+    assert review["panels"]["a"]["displacement_p95_m"] == pytest.approx(0)
+    assert review["seams"]["join"]["gap_m"] == pytest.approx(0)
+
+
+@pytest.mark.parametrize("thickness", [0.0, 0.002])
+def test_shell_preserves_authored_face_ids(thickness: float) -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    g = g.replace(face={"id": [41, 42]})
+    shell = garment.garment_shell(g, thickness_m=thickness)
+    np.testing.assert_array_equal(shell.face["id"][:2], g.face["id"])
+
+
+def test_fold_uses_live_normals_after_place() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    rotation = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+    result = Data(arrays={"id": g.point["id"], "position": g.point["position"] @ rotation.T})
+    placed, _ = shape.place(g, result)
+    np.testing.assert_array_equal(placed.corner["normal"], g.corner["normal"])
+    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
+    moved = garment.garment_fold(placed, folds={"crease": fold})
+    delta = moved.point["position"] - placed.point["position"]
+    np.testing.assert_allclose(delta[0], 0.05 * (g.corner["normal"][0] @ rotation.T), atol=1e-7)
+
+
+def test_alignment_rejects_collapsed_targets_and_unknown_ids() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    with pytest.raises(ValueError, match="scale"):
+        garment.garment_align(g, pairs=[(int(pid), [0, 0, 0]) for pid in g.point["id"]])
+    with pytest.raises(ValueError, match="point_id 12345"):
+        garment.garment_align(g, pairs=[({"point_id": 12345}, [0, 0, 0])])
+
+
+@pytest.mark.parametrize("density", [0.0, -1.0])
+def test_prepare_requires_positive_density(density: float) -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    with pytest.raises(ValueError, match="density_kg_m2"):
+        garment.garment_prepare_soft(g, Data({**FABRIC.value, "density_kg_m2": density}))
+
+
+def test_prepare_rejects_unknown_calibration() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    with pytest.raises(ValueError, match="area_nm"):
+        garment.garment_prepare_soft(g, FABRIC, calibration={"area_nm": 1.0})

@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 
 from kata import legacy as kata
+from kata.algorithms.skin import closest_points, transfer_weights
+from kata.value import Geometry
 from tests.legacy.conftest import sample
 from tests.legacy.helpers import VRM_FILES, anchored, crossings, data, drifts, gltf_json, meetings, resolved
 from tests.legacy.synthetic import RING, face, figure
@@ -65,6 +67,12 @@ def gate(
             failures.append(change)
     assert not failures, failures
     return creases
+
+
+def surface(part: kata.Part) -> Geometry:
+    g = Geometry.polygons(part.positions, part.indices.ravel())
+    regions = {"region/" + name: np.isin(np.arange(len(part.indices)), faces) for name, faces in part.regions.items()}
+    return g.replace(point={"skin_joint": part.joints, "skin_weight": part.weights}, face=regions)
 
 
 def vertices(part: kata.Part, region: str) -> np.ndarray:
@@ -164,9 +172,12 @@ def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_refits(charac
         refit = refit.with_part(path, was.replace(positions=placed))
         refit, _ = kata.clearance(refit, path, SKIN, 0.003)
         part = refit.part(path)
-        skin = kata.transfer_weights(refit, SKIN, part.positions)
-        refit = refit.with_part(path, part.replace(joints=skin["joints"], weights=skin["weights"]))
-        gap = kata.closest_points(refit, SKIN, refit.part(path).positions)["distance"]
+        source = surface(refit.part(SKIN))
+        weighted, _ = transfer_weights(surface(part), source)
+        refit = refit.with_part(
+            path, part.replace(joints=weighted.point["skin_joint"], weights=weighted.point["skin_weight"])
+        )
+        gap = closest_points(source, refit.part(path).positions)["distance"]
         assert gap.min() >= 0.003 - 1e-6
 
 
@@ -270,7 +281,9 @@ def test_displacement_arrays_report_what_their_transport_cannot_carry(head: kata
 
 
 def test_hair_and_garments_record_where_they_attach(character: kata.Character) -> None:
-    crown = kata.closest_points(character, SKIN, [joint(character, "head") + np.array([0, 0.2, 0])], "scalp")
+    crown = closest_points(
+        surface(character.part(SKIN)), [joint(character, "head") + np.array([0, 0.2, 0])], region="scalp"
+    )
     root = crown["point"][0]
     group = {
         "head": "head",

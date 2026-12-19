@@ -1,6 +1,9 @@
 //! Sew in material space, relax a single skin, then derive a regular editable part.
 mod contact;
+mod edit;
 mod fabric;
+mod geometry;
+
 mod guide;
 mod machine;
 mod metric;
@@ -9,6 +12,8 @@ mod report;
 mod route;
 mod solve;
 mod stage;
+pub use edit::{align, apply_folds, shell};
+pub use geometry::{measure, seam_anchors};
 pub use stage::Built;
 
 pub use guide::{Fold, Local, Offsets, Region};
@@ -448,13 +453,19 @@ impl Draft {
     }
 
     pub fn assemble(&self) -> Result<Assembly, String> {
+        self.compile(true, !self.sew.as_ref().is_some_and(|s| s.preview))
+    }
+
+    fn compile(&self, physical: bool, weld: bool) -> Result<Assembly, String> {
         let sizes = self.sizes()?;
         let mut strip = Strip::default();
         let mut layout = Layout::new();
         let mut rest = Vec::new();
         let mut faces = Named::new();
         for (id, cut) in &self.panels {
-            cut.material(self).map_err(|e| format!("{id}: {e}"))?;
+            if physical {
+                cut.material(self).map_err(|e| format!("{id}: {e}"))?;
+            }
             let start = strip.indices.len();
             layout.insert(
                 id.clone(),
@@ -489,7 +500,12 @@ impl Draft {
         for (id, cut) in &self.panels {
             if let Some(fold) = &cut.pleat {
                 let built = fold
-                    .form(&layout[id], &mut strip, &mut rest, cut.material(self)?.thickness)
+                    .form(
+                        &layout[id],
+                        &mut strip,
+                        &mut rest,
+                        if physical { cut.material(self)?.thickness } else { 0. },
+                    )
                     .map_err(|e| format!("panel {id}: {e}"))?;
                 construction.insert(id.clone(), built);
             }
@@ -507,13 +523,13 @@ impl Draft {
             leader: vec![],
         };
         a.sew(self)?;
-        a.leader = if self.sew.as_ref().is_some_and(|s| s.preview) {
-            (0..a.rest.len()).collect()
-        } else {
+        a.leader = if weld {
             leaders(
                 a.rest.len(),
                 self.seams.values().flat_map(|[left, right]| a.pairs(left, right)),
             )
+        } else {
+            (0..a.rest.len()).collect()
         };
         a.pinned = vec![false; a.rest.len()];
         for id in &self.pins {
@@ -554,7 +570,7 @@ impl Draft {
         })
     }
 
-    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
+    fn sheet(&self, a: &Assembly, xyz: &[Vec3]) -> Result<Mesh, String> {
         if self.panels.is_empty() {
             return Err("give at least one named panel".into());
         }
@@ -583,13 +599,18 @@ impl Draft {
                 kata_lib::panels::face_range(start, strip.indices.len())?,
             );
         }
+        kata_lib::panels::finish(strip, regions, self.thickness)
+    }
+
+    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
+        let mut mesh = self.sheet(a, xyz)?;
         if body.is_none() && self.region.is_some() {
             return Err("a region needs a body".into());
         }
         let surface = body
             .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
             .transpose()?;
-        let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
+
         station::identify(&mut mesh, self.samples(a));
         mesh.layer = self.layer;
         mesh.material.clone_from(&self.material);
