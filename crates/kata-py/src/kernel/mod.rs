@@ -190,6 +190,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
         topology::kernel_validate_cage,
+        topology::kernel_curve_bind_refine,
+        topology::kernel_curve_bind_fit,
     );
     Ok(())
 }
