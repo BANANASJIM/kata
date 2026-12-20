@@ -18,6 +18,7 @@ mod rig;
 mod sculpt;
 mod skin;
 mod surface;
+mod texture;
 mod topology;
 
 use std::collections::BTreeMap;
@@ -151,6 +152,13 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        skin::kernel_pose_skin,
+        skin::kernel_closest_points,
+        skin::kernel_transfer_weights,
+        skin::kernel_skin_compress,
+        skin::kernel_skin_fit,
+        skin::kernel_skin_correctives,
+        skin::kernel_skin_report,
     );
     Ok(())
 }
@@ -178,13 +186,6 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_cage_bind,
         deform::kernel_cage_deform,
         deform::kernel_surface_conform,
-        skin::kernel_pose_skin,
-        skin::kernel_closest_points,
-        skin::kernel_transfer_weights,
-        skin::kernel_skin_compress,
-        skin::kernel_skin_fit,
-        skin::kernel_skin_correctives,
-        skin::kernel_skin_report,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,
@@ -207,6 +208,11 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         topology::kernel_cage_topology,
         topology::kernel_curve_bind_refine,
         topology::kernel_curve_bind_fit,
+        texture::kernel_svg_raster,
+        texture::kernel_noise_2d,
+        texture::kernel_uv_mask,
+        texture::kernel_uv_bleed,
+        texture::kernel_uv_wireframe,
     );
     Ok(())
 }

@@ -19,6 +19,7 @@ from kata.algorithms import (
     skin,
     source,
     surface,
+    texture,
     topology,
 )
 
@@ -41,5 +42,6 @@ __all__ = [
     "skin",
     "source",
     "surface",
+    "texture",
     "topology",
 ]

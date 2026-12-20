@@ -1,0 +1,618 @@
+"""Procedural texture authoring: solid fills, SVG rasterization, 2D noise, compositing, packing and UV tools."""
+
+import math
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry, Image
+from kata.kernels import native
+
+_COLORSPACES = frozenset({"srgb", "linear"})
+_BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
+_BLEED_DTYPES = frozenset({np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32)})
+_REGION_PREFIX = "region/"
+_MAX_U8 = 255.0
+_MAX_U16 = 65535.0
+_SRGB_SLOPE = 12.92
+_SRGB_OFFSET = 0.055
+_SRGB_GAMMA = 2.4
+_SRGB_TO_LINEAR_CUTOFF = 0.04045
+_LINEAR_TO_SRGB_CUTOFF = 0.0031308
+_OVERLAY_MID = 0.5
+_NDIM_2D = 2
+_NDIM_3D = 3
+_RGB_CHANNELS = 3
+_RGBA_CHANNELS = 4
+_UV_COMPONENTS = 2
+_TRIANGLE_SIZE = 3
+_VALID_COLOR_COUNTS = frozenset({1, _RGB_CHANNELS, _RGBA_CHANNELS})
+
+
+def _check_positive_size(width: int, height: int) -> None:
+    if isinstance(width, bool) or isinstance(height, bool) or width <= 0 or height <= 0:
+        message = f"width and height must be positive integers, got ({width!r}, {height!r})"
+        raise ValueError(message)
+
+
+def _check_colorspace(colorspace: str) -> None:
+    if colorspace not in _COLORSPACES:
+        message = f"unknown colorspace {colorspace!r}; choose 'srgb' or 'linear'"
+        raise ValueError(message)
+
+
+def _check_pair(values: Sequence[float], name: str) -> tuple[float, float]:
+    if len(values) != _UV_COMPONENTS:
+        message = f"{name} must have length 2, got {len(values)}"
+        raise ValueError(message)
+    first, second = float(values[0]), float(values[1])
+    if not (math.isfinite(first) and math.isfinite(second)):
+        message = f"{name} values must be finite"
+        raise ValueError(message)
+    return first, second
+
+
+def _srgb_to_linear(rgb: NDArray[np.float32]) -> NDArray[np.float32]:
+    clamped = np.clip(rgb, 0.0, 1.0)
+    low = clamped / np.float32(_SRGB_SLOPE)
+    scale = np.float32(1.0 + _SRGB_OFFSET)
+    high = np.power((clamped + np.float32(_SRGB_OFFSET)) / scale, np.float32(_SRGB_GAMMA))
+    return np.where(clamped <= np.float32(_SRGB_TO_LINEAR_CUTOFF), low, high).astype(np.float32)
+
+
+def _linear_to_srgb(rgb: NDArray[np.float32]) -> NDArray[np.float32]:
+    clamped = np.clip(rgb, 0.0, 1.0)
+    low = clamped * np.float32(_SRGB_SLOPE)
+    scale = np.float32(1.0 + _SRGB_OFFSET)
+    inv_gamma = np.float32(1.0 / _SRGB_GAMMA)
+    high = scale * np.power(clamped, inv_gamma) - np.float32(_SRGB_OFFSET)
+    return np.where(clamped <= np.float32(_LINEAR_TO_SRGB_CUTOFF), low, high).astype(np.float32)
+
+
+def _rgba_u8(color: Sequence[float], name: str, *, from_linear: bool = False) -> tuple[int, int, int, int]:
+    if len(color) not in (_RGB_CHANNELS, _RGBA_CHANNELS):
+        message = f"{name} must have 3 or 4 components, got {len(color)}"
+        raise ValueError(message)
+    floats = np.asarray(color, dtype=np.float32)
+    if not bool(np.all(np.isfinite(floats))):
+        message = f"{name} components must be finite"
+        raise ValueError(message)
+    rgb = _linear_to_srgb(floats[:_RGB_CHANNELS]) if from_linear else np.clip(floats[:_RGB_CHANNELS], 0.0, 1.0)
+    alpha = float(np.clip(floats[_RGB_CHANNELS], 0.0, 1.0)) if len(color) == _RGBA_CHANNELS else 1.0
+    rgb_u8 = np.rint(rgb * np.float32(_MAX_U8)).astype(np.uint8)
+    alpha_u8 = round(alpha * _MAX_U8)
+    return int(rgb_u8[0]), int(rgb_u8[1]), int(rgb_u8[2]), alpha_u8
+
+
+def _as_unit_float(pixels: NDArray[Any], name: str) -> NDArray[np.float32]:
+    if pixels.dtype == np.dtype(np.uint8):
+        return (pixels.astype(np.float32) / np.float32(_MAX_U8)).astype(np.float32)
+    if pixels.dtype == np.dtype(np.uint16):
+        return (pixels.astype(np.float32) / np.float32(_MAX_U16)).astype(np.float32)
+    if np.issubdtype(pixels.dtype, np.floating):
+        arr = pixels.astype(np.float32)
+        if not bool(np.all(np.isfinite(arr))):
+            message = f"{name} contains non-finite values"
+            raise ValueError(message)
+        return arr
+    message = f"{name} has unsupported dtype {pixels.dtype}; expected uint8, uint16 or float32"
+    raise ValueError(message)
+
+
+def _from_unit_float(values: NDArray[np.float32], dtype: np.dtype[Any]) -> NDArray[Any]:
+    if dtype == np.dtype(np.uint8):
+        return np.rint(np.clip(values, 0.0, 1.0) * np.float32(_MAX_U8)).astype(np.uint8)
+    if dtype == np.dtype(np.uint16):
+        return np.rint(np.clip(values, 0.0, 1.0) * np.float32(_MAX_U16)).astype(np.uint16)
+    return values.astype(np.float32)
+
+
+def _to_linear_rgba(image: Image, name: str) -> NDArray[np.float32]:
+    _check_colorspace(image.colorspace)
+    arr = _as_unit_float(image.pixels, name)
+    if arr.ndim == _NDIM_2D:
+        height, width = arr.shape
+        rgb = np.repeat(arr[..., None], _RGB_CHANNELS, axis=-1)
+        alpha = np.ones((height, width, 1), dtype=np.float32)
+    elif arr.ndim == _NDIM_3D and arr.shape[2] in _VALID_COLOR_COUNTS:
+        height, width, channels = arr.shape
+        if channels == 1:
+            rgb = np.repeat(arr, _RGB_CHANNELS, axis=-1)
+            alpha = np.ones((height, width, 1), dtype=np.float32)
+        elif channels == _RGB_CHANNELS:
+            rgb = arr
+            alpha = np.ones((height, width, 1), dtype=np.float32)
+        else:
+            rgb = arr[..., :_RGB_CHANNELS]
+            alpha = arr[..., _RGB_CHANNELS:_RGBA_CHANNELS]
+    else:
+        message = f"{name} needs shape (H, W) or (H, W, 1|3|4); got {arr.shape}"
+        raise ValueError(message)
+    if image.colorspace == "srgb":
+        rgb = _srgb_to_linear(rgb)
+    return np.concatenate([rgb, alpha], axis=-1).astype(np.float32)
+
+
+def _extract_scalar_channel(
+    image: Image,
+    name: str,
+    *,
+    target_colorspace: str,
+    is_alpha: bool,
+) -> NDArray[np.float32]:
+    _check_colorspace(image.colorspace)
+    arr = _as_unit_float(image.pixels, name)
+    if arr.ndim == _NDIM_2D:
+        channel = arr
+    elif arr.ndim == _NDIM_3D and arr.shape[2] == 1:
+        channel = arr[..., 0]
+    else:
+        message = f"{name} must be a single-channel image with shape (H, W) or (H, W, 1); got {arr.shape}"
+        raise ValueError(message)
+    if not is_alpha and image.colorspace != target_colorspace:
+        channel = _srgb_to_linear(channel) if target_colorspace == "linear" else _linear_to_srgb(channel)
+    return channel.astype(np.float32)
+
+
+def _blend_rgb(dst: NDArray[np.float32], src: NDArray[np.float32], mode: str) -> NDArray[np.float32]:
+    if mode == "over":
+        return src
+    if mode == "multiply":
+        return (dst * src).astype(np.float32)
+    if mode == "screen":
+        return (dst + src - dst * src).astype(np.float32)
+    if mode == "add":
+        return (dst + src).astype(np.float32)
+    if mode == "overlay":
+        low = np.float32(2.0) * dst * src
+        high = np.float32(1.0) - np.float32(2.0) * (np.float32(1.0) - dst) * (np.float32(1.0) - src)
+        return np.where(dst <= np.float32(_OVERLAY_MID), low, high).astype(np.float32)
+    message = f"unknown composite mode {mode!r}; allowed: {sorted(_BLEND_MODES)}"
+    raise ValueError(message)
+
+
+def _composite_weight(
+    mask: Image | None,
+    opacity: float,
+    size: tuple[int, int],
+) -> NDArray[np.float32] | np.float32:
+    if mask is None:
+        return np.float32(opacity)
+    mask_scalar = _extract_scalar_channel(mask, "mask", target_colorspace="linear", is_alpha=False)
+    if mask_scalar.shape != size:
+        message = f"mask size {mask_scalar.shape} does not match base size {size}"
+        raise ValueError(message)
+    return (np.clip(mask_scalar, 0.0, 1.0)[..., None] * np.float32(opacity)).astype(np.float32)
+
+
+def _is_single_channel(image: Image) -> bool:
+    return image.pixels.ndim == _NDIM_2D or (image.pixels.ndim == _NDIM_3D and image.pixels.shape[2] == 1)
+
+
+def _composite_channels(
+    base: Image,
+    overlay: Image,
+    out_rgb: NDArray[np.float32],
+    out_a: NDArray[np.float32],
+) -> NDArray[np.float32]:
+    if _is_single_channel(base) and _is_single_channel(overlay):
+        if base.pixels.ndim == _NDIM_3D:
+            return np.asarray(out_rgb[..., :1], dtype=np.float32)
+        return np.asarray(out_rgb[..., 0], dtype=np.float32)
+    if base.pixels.ndim == _NDIM_3D and base.pixels.shape[2] == _RGB_CHANNELS:
+        return out_rgb
+    return np.concatenate([out_rgb, np.clip(out_a, 0.0, 1.0)], axis=-1).astype(np.float32)
+
+
+def _parse_pack_defaults(default: Sequence[float]) -> list[float]:
+    if len(default) not in (_RGB_CHANNELS, _RGBA_CHANNELS):
+        message = f"default must have 3 or 4 components, got {len(default)}"
+        raise ValueError(message)
+    defaults = [float(value) for value in default]
+    if not all(math.isfinite(value) for value in defaults):
+        message = "default channel values must be finite"
+        raise ValueError(message)
+    return defaults
+
+
+def _collect_pack_planes(
+    channels: Sequence[tuple[str, Image | None]],
+    colorspace: str,
+) -> tuple[dict[str, NDArray[np.float32]], tuple[int, int]]:
+    extracted: dict[str, NDArray[np.float32]] = {}
+    shape: tuple[int, int] | None = None
+    for name, img in channels:
+        if img is None:
+            continue
+        plane = _extract_scalar_channel(img, name, target_colorspace=colorspace, is_alpha=name == "a")
+        if shape is None:
+            shape = (plane.shape[0], plane.shape[1])
+        elif plane.shape != shape:
+            message = f"channel {name!r} size {plane.shape} does not match expected size {shape}"
+            raise ValueError(message)
+        extracted[name] = plane
+    if shape is None:
+        message = "provide at least one channel image among r, g, b and a"
+        raise ValueError(message)
+    return extracted, shape
+
+
+def _mask_2d(mask: Image, expected_size: tuple[int, int]) -> NDArray[Any]:
+    mask_px = mask.pixels
+    if mask_px.ndim == _NDIM_3D and mask_px.shape[2] == 1:
+        mask_2d: NDArray[Any] = mask_px[..., 0]
+    elif mask_px.ndim == _NDIM_2D:
+        mask_2d = mask_px
+    else:
+        message = f"mask needs shape (H, W) or (H, W, 1); got {mask_px.shape}"
+        raise ValueError(message)
+    if mask_2d.shape != expected_size:
+        message = f"mask size {mask_2d.shape} does not match image size {expected_size}"
+        raise ValueError(message)
+    return mask_2d
+
+
+def _restore_bleed_dtype(bled: NDArray[np.float32], dtype: np.dtype[Any]) -> NDArray[Any]:
+    if dtype == np.dtype(np.uint8):
+        return np.rint(np.clip(bled, 0.0, _MAX_U8)).astype(np.uint8)
+    if dtype == np.dtype(np.uint16):
+        return np.rint(np.clip(bled, 0.0, _MAX_U16)).astype(np.uint16)
+    return bled.astype(dtype)
+
+
+def _region_face_mask(geometry: Geometry, region: str | None) -> NDArray[np.bool_] | None:
+    if region is None:
+        return None
+    normalized = region.removeprefix(_REGION_PREFIX)
+    key = f"{_REGION_PREFIX}{normalized}"
+    if key not in geometry.face:
+        known = sorted(name.removeprefix(_REGION_PREFIX) for name in geometry.face if name.startswith(_REGION_PREFIX))
+        message = f"no region {region!r} in geometry; available: {known}"
+        raise ValueError(message)
+    return np.asarray(geometry.face[key], dtype=bool)
+
+
+def _uv_array(geometry: Geometry, uv: str) -> NDArray[np.float32]:
+    if uv not in geometry.corner:
+        available = sorted(name for name in geometry.corner if name != "point")
+        message = f"no corner UV column {uv!r} in geometry; available: {available}"
+        raise ValueError(message)
+    uvs = np.asarray(geometry.corner[uv], dtype=np.float32)
+    if uvs.ndim != _NDIM_2D or uvs.shape[1] != _UV_COMPONENTS:
+        message = f"corner[{uv!r}] needs shape (N, 2); got {uvs.shape}"
+        raise ValueError(message)
+    return uvs
+
+
+def _corner_triangles(sizes: NDArray[Any]) -> NDArray[np.uint32]:
+    if len(sizes) == 0:
+        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
+    sizes_i64 = sizes.astype(np.int64)
+    if bool(np.all(sizes_i64 == _TRIANGLE_SIZE)):
+        return np.arange(int(sizes_i64.sum()), dtype=np.uint32).reshape(-1, _TRIANGLE_SIZE)
+    counts = sizes_i64 - 2
+    starts = np.cumsum(sizes_i64) - sizes_i64
+    first = np.repeat(starts, counts)
+    step = np.arange(len(first), dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
+    return np.stack([first, first + step + 1, first + step + 2], axis=1).astype(np.uint32)
+
+
+def _polygon_corner_edges(sizes: NDArray[Any], face_mask: NDArray[np.bool_] | None) -> NDArray[np.uint32]:
+    if len(sizes) == 0:
+        return np.empty((0, _UV_COMPONENTS), dtype=np.uint32)
+    sizes_i64 = sizes.astype(np.int64)
+    starts = np.cumsum(sizes_i64) - sizes_i64
+    face_indices = np.arange(len(sizes_i64)) if face_mask is None else np.flatnonzero(face_mask)
+    if len(face_indices) == 0:
+        return np.empty((0, _UV_COMPONENTS), dtype=np.uint32)
+    sel_sizes = sizes_i64[face_indices]
+    sel_starts = starts[face_indices]
+    counts = np.repeat(sel_sizes, sel_sizes)
+    bases = np.repeat(sel_starts, sel_sizes)
+    local = np.arange(len(bases), dtype=np.int64) - np.repeat(np.cumsum(sel_sizes) - sel_sizes, sel_sizes)
+    start_corners = bases + local
+    end_corners = bases + (local + 1) % counts
+    return np.stack([start_corners, end_corners], axis=1).astype(np.uint32)
+
+
+@register(id="image_solid")
+def image_solid(
+    *,
+    width: int,
+    height: int,
+    color: Sequence[float],
+    colorspace: str = "srgb",
+) -> Image:
+    """Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`).
+
+    >>> img = image_solid(width=4, height=2, color=[1.0, 0.5, 0.0])
+    >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
+    ((2, 4, 3), 'uint8', 'srgb')
+    """
+    _check_positive_size(width, height)
+    _check_colorspace(colorspace)
+    if len(color) not in _VALID_COLOR_COUNTS:
+        message = f"color must have 1, 3 or 4 components, got {len(color)}"
+        raise ValueError(message)
+    values = np.asarray(color, dtype=np.float32)
+    if not bool(np.all(np.isfinite(values))):
+        message = "color components must be finite"
+        raise ValueError(message)
+    if colorspace == "srgb":
+        fill: NDArray[Any] = np.rint(np.clip(values, 0.0, 1.0) * np.float32(_MAX_U8)).astype(np.uint8)
+    else:
+        fill = values
+    shape = (height, width) if len(color) == 1 else (height, width, len(color))
+    pixels = np.broadcast_to(fill[0] if len(color) == 1 else fill, shape).copy()
+    return Image(pixels, colorspace)
+
+
+@register(id="image_from_svg")
+def image_from_svg(
+    *,
+    svg: str,
+    width: int,
+    height: int,
+    colorspace: str = "srgb",
+    background: Sequence[float] | None = None,
+) -> Image:
+    """Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image.
+
+    >>> svg = (
+    ...     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">'
+    ...     '<rect width="4" height="4" fill="#ff0000"/></svg>'
+    ... )
+    >>> img = image_from_svg(svg=svg, width=4, height=4)
+    >>> img.pixels.shape, img.pixels[0, 0].tolist(), img.colorspace
+    ((4, 4, 4), [255, 0, 0, 255], 'srgb')
+    """
+    _check_positive_size(width, height)
+    _check_colorspace(colorspace)
+    bg_u8: tuple[int, int, int, int] | None = None
+    if background is not None:
+        bg_u8 = _rgba_u8(background, "background", from_linear=colorspace == "linear")
+    rgba_u8 = native.svg_raster(svg, width, height, background=bg_u8)
+    if colorspace == "srgb":
+        return Image(rgba_u8, "srgb")
+    unit = rgba_u8.astype(np.float32) / np.float32(_MAX_U8)
+    linear_rgb = _srgb_to_linear(unit[..., :_RGB_CHANNELS])
+    alpha = unit[..., _RGB_CHANNELS:_RGBA_CHANNELS]
+    return Image(np.concatenate([linear_rgb, alpha], axis=-1).astype(np.float32), "linear")
+
+
+@register(id="image_noise")
+def image_noise(  # noqa: PLR0913
+    *,
+    width: int,
+    height: int,
+    kind: str = "simplex",
+    seed: int = 0,
+    frequency: float = 4.0,
+    octaves: int = 1,
+    lacunarity: float = 2.0,
+    gain: float = 0.5,
+    scale: Sequence[float] = (1.0, 1.0),
+    offset: Sequence[float] = (0.0, 0.0),
+) -> Image:
+    """Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`.
+
+    >>> img = image_noise(width=8, height=4, kind="simplex", seed=7)
+    >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
+    ((4, 8), 'float32', 'linear')
+    """
+    _check_positive_size(width, height)
+    scale_pair = _check_pair(scale, "scale")
+    offset_pair = _check_pair(offset, "offset")
+    pixels = native.noise_2d(
+        width,
+        height,
+        kind=kind,
+        seed=seed,
+        frequency=frequency,
+        octaves=octaves,
+        lacunarity=lacunarity,
+        gain=gain,
+        scale=scale_pair,
+        offset=offset_pair,
+    )
+    return Image(pixels, "linear")
+
+
+@register(id="image_composite")
+def image_composite(
+    base: Image,
+    overlay: Image,
+    *,
+    mode: str = "over",
+    opacity: float = 1.0,
+    mask: Image | None = None,
+) -> Image:
+    """Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`.
+
+    Supports `over`, `multiply`, `screen`, `add` and `overlay` blend modes with optional `opacity` and
+    single-channel `mask`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Image
+    >>> base = Image(np.zeros((2, 2, 3), dtype=np.uint8), "srgb")
+    >>> over = Image(np.full((2, 2, 4), [255, 0, 0, 255], dtype=np.uint8), "srgb")
+    >>> out = image_composite(base, over, mode="over")
+    >>> out.pixels[0, 0].tolist(), out.colorspace
+    ([255, 0, 0], 'srgb')
+    """
+    if mode not in _BLEND_MODES:
+        message = f"unknown composite mode {mode!r}; allowed: {sorted(_BLEND_MODES)}"
+        raise ValueError(message)
+    if not math.isfinite(opacity) or not 0.0 <= opacity <= 1.0:
+        message = f"opacity must be in [0.0, 1.0], got {opacity!r}"
+        raise ValueError(message)
+    base_rgba = _to_linear_rgba(base, "base")
+    over_rgba = _to_linear_rgba(overlay, "overlay")
+    if base_rgba.shape[:2] != over_rgba.shape[:2]:
+        message = f"base size {base_rgba.shape[:2]} does not match overlay size {over_rgba.shape[:2]}"
+        raise ValueError(message)
+    weight = _composite_weight(mask, opacity, (base_rgba.shape[0], base_rgba.shape[1]))
+
+    dst_rgb = base_rgba[..., :_RGB_CHANNELS]
+    dst_a = np.clip(base_rgba[..., _RGB_CHANNELS:_RGBA_CHANNELS], 0.0, 1.0)
+    src_rgb = over_rgba[..., :_RGB_CHANNELS]
+    src_a = np.clip(over_rgba[..., _RGB_CHANNELS:_RGBA_CHANNELS], 0.0, 1.0) * weight
+
+    inv_src_a = np.float32(1.0) - src_a
+    out_a = src_a + dst_a * inv_src_a
+    blended = _blend_rgb(dst_rgb, src_rgb, mode)
+    out_premul = src_a * ((np.float32(1.0) - dst_a) * src_rgb + dst_a * blended) + dst_a * inv_src_a * dst_rgb
+    out_rgb = np.divide(out_premul, out_a, out=np.zeros_like(out_premul), where=out_a > 0.0).astype(np.float32)
+
+    if base.colorspace == "srgb":
+        out_rgb = _linear_to_srgb(out_rgb)
+    out_values = _composite_channels(base, overlay, out_rgb, out_a)
+    target_dtype = np.dtype(np.float32) if base.pixels.dtype == np.dtype(np.float64) else base.pixels.dtype
+    return Image(_from_unit_float(out_values, target_dtype), base.colorspace)
+
+
+@register(id="image_pack")
+def image_pack(  # noqa: PLR0913
+    r: Image | None = None,
+    g: Image | None = None,
+    b: Image | None = None,
+    a: Image | None = None,
+    *,
+    colorspace: str = "linear",
+    default: Sequence[float] = (0.0, 0.0, 0.0, 1.0),
+) -> Image:
+    """Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`).
+
+    >>> import numpy as np
+    >>> from kata.core.value import Image
+    >>> rough = Image(np.full((2, 4), 0.5, dtype=np.float32), "linear")
+    >>> packed = image_pack(g=rough, default=(1.0, 0.0, 0.0))
+    >>> packed.pixels.shape, packed.pixels[0, 0].tolist(), packed.colorspace
+    ((2, 4, 3), [1.0, 0.5, 0.0], 'linear')
+    """
+    _check_colorspace(colorspace)
+    defaults = _parse_pack_defaults(default)
+    extracted, shape = _collect_pack_planes((("r", r), ("g", g), ("b", b), ("a", a)), colorspace)
+    channel_count = _RGB_CHANNELS if a is None and len(defaults) == _RGB_CHANNELS else _RGBA_CHANNELS
+    if len(defaults) == _RGB_CHANNELS:
+        defaults.append(1.0)
+    names = ("r", "g", "b", "a")[:channel_count]
+    planes = [
+        extracted[name] if name in extracted else np.full(shape, defaults[idx], dtype=np.float32)
+        for idx, name in enumerate(names)
+    ]
+    stacked = np.stack(planes, axis=-1).astype(np.float32)
+    target_dtype = np.dtype(np.uint8) if colorspace == "srgb" else np.dtype(np.float32)
+    return Image(_from_unit_float(stacked, target_dtype), colorspace)
+
+
+@register(id="uv_mask")
+def uv_mask(
+    geometry: Geometry,
+    *,
+    width: int,
+    height: int,
+    uv: str = "uv",
+    region: str | None = None,
+) -> Image:
+    """Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    >>> m = uv_mask(g, width=4, height=4)
+    >>> m.pixels.shape, int(m.pixels.min()), int(m.pixels.max()), m.colorspace
+    ((4, 4), 255, 255, 'linear')
+    """
+    _check_positive_size(width, height)
+    uvs = _uv_array(geometry, uv)
+    face_mask = _region_face_mask(geometry, region)
+    tris = _corner_triangles(geometry.face["size"])
+    if face_mask is not None:
+        tris = tris[face_mask[packing.triangle_faces(geometry)]]
+    mask = native.uv_mask(uvs, tris, width, height)
+    return Image(mask, "linear")
+
+
+@register(id="uv_bleed")
+def uv_bleed(image: Image, mask: Image, *, radius: int = 16) -> Image:
+    """Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy.
+
+    Preserves `image.colorspace`, dtype (`uint8`, `uint16` or `float32`) and channel count with zero color mixing.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Image
+    >>> px = np.zeros((3, 3, 3), dtype=np.uint8)
+    >>> px[1, 1] = [255, 10, 20]
+    >>> mask = np.zeros((3, 3), dtype=np.uint8)
+    >>> mask[1, 1] = 255
+    >>> out = uv_bleed(Image(px, "srgb"), Image(mask, "linear"), radius=2)
+    >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, out.colorspace
+    ([255, 10, 20], 'uint8', 'srgb')
+    """
+    _check_colorspace(image.colorspace)
+    if isinstance(radius, bool) or radius < 0:
+        message = f"radius must be a nonnegative integer, got {radius!r}"
+        raise ValueError(message)
+    pixels = image.pixels
+    if pixels.ndim not in (_NDIM_2D, _NDIM_3D):
+        message = f"image needs shape (H, W) or (H, W, C); got {pixels.shape}"
+        raise ValueError(message)
+    if pixels.dtype not in _BLEED_DTYPES:
+        message = f"image has unsupported dtype {pixels.dtype}; expected uint8, uint16 or float32"
+        raise ValueError(message)
+    mask_2d = _mask_2d(mask, (pixels.shape[0], pixels.shape[1]))
+    bled = native.uv_bleed(pixels.astype(np.float32), mask_2d, radius=radius)
+    return Image(_restore_bleed_dtype(bled, pixels.dtype), image.colorspace)
+
+
+@query(id="uv_template")
+def uv_template(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    width: int,
+    height: int,
+    uv: str = "uv",
+    region: str | None = None,
+    line_color: Sequence[float] = (0.1, 0.1, 0.1, 1.0),
+    fill_color: Sequence[float] = (0.85, 0.85, 0.85, 1.0),
+    background: Sequence[float] = (0.0, 0.0, 0.0, 0.0),
+) -> Image:
+    """Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    >>> tpl = uv_template(g, width=8, height=8)
+    >>> tpl.pixels.shape, tpl.pixels.dtype.name, tpl.colorspace
+    ((8, 8, 4), 'uint8', 'srgb')
+    """
+    _check_positive_size(width, height)
+    uvs = _uv_array(geometry, uv)
+    face_mask = _region_face_mask(geometry, region)
+    sizes = geometry.face["size"]
+    tris = _corner_triangles(sizes)
+    if face_mask is not None:
+        tris = tris[face_mask[packing.triangle_faces(geometry)]]
+    edges = _polygon_corner_edges(sizes, face_mask)
+    line_u8 = _rgba_u8(line_color, "line_color")
+    fill_u8 = _rgba_u8(fill_color, "fill_color")
+    bg_u8 = _rgba_u8(background, "background")
+    fill_mask = native.uv_mask(uvs, tris, width, height) if fill_u8[3] > 0 else None
+    rgba = native.uv_wireframe(
+        uvs,
+        edges,
+        width,
+        height,
+        line_color=line_u8,
+        background=bg_u8,
+        fill_mask=fill_mask,
+        fill_color=fill_u8 if fill_mask is not None else None,
+    )
+    return Image(rgba, "srgb")

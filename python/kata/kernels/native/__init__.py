@@ -105,6 +105,7 @@ from kata.kernels.native.surface import (
     surface_shell,
     topology_edit,
 )
+from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_wireframe
 
 __all__ = [
     "CHANNELS",
@@ -165,6 +166,7 @@ __all__ = [
     "measure_rest",
     "muscle_profile",
     "muscle_shape",
+    "noise_2d",
     "pose_skeleton",
     "pose_skin",
     "position_remap",
@@ -205,8 +207,12 @@ __all__ = [
     "surface_section",
     "surface_settle",
     "surface_shell",
+    "svg_raster",
     "topology_edit",
     "transfer_weights",
+    "uv_bleed",
+    "uv_mask",
+    "uv_wireframe",
     "vertex_normals",
     "world_matrices",
 ]
