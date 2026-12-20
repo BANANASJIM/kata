@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use kata_kernel::fair::{FairParams, fair_mesh};
+use kata_kernel::fair::{FairMode, FairParams, fair_mesh};
 use kata_lib::intersect::{self, Hits};
 use kata_lib::mesh;
 use kata_lib::panels::{Sheet, build_sheets};
@@ -65,7 +65,7 @@ pub(super) fn kernel_position_remap<'py>(
     owned(py, &remap, &[remap.len()])
 }
 
-#[pyfunction(signature=(positions, faces, weights, *, radius_m, preserve_volume=0.6, iterations=1, fix_boundary=true))]
+#[pyfunction(signature=(positions, faces, weights, *, radius_m=0.0, mode="cotangent", relax=0.5, edges=None, preserve_volume=0.6, iterations=1, fix_boundary=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_fair<'py>(
     py: Python<'py>,
@@ -73,6 +73,9 @@ pub(super) fn kernel_fair<'py>(
     faces: &Bound<'py, PyAny>,
     weights: &Bound<'py, PyAny>,
     radius_m: f64,
+    mode: &str,
+    relax: f64,
+    edges: Option<&Bound<'py, PyAny>>,
     preserve_volume: f64,
     iterations: usize,
     fix_boundary: bool,
@@ -80,6 +83,7 @@ pub(super) fn kernel_fair<'py>(
     let positions = column::<f32, 3>(positions, "positions", "float32")?;
     let faces = column::<u32, 3>(faces, "faces", "uint32")?;
     let weights = array::<f32>(weights, "weights", "float32", &[])?;
+    let edges = edges.map(|raw| column::<u32, 2>(raw, "edges", "uint32")).transpose()?;
     check_faces("faces", &positions, &faces)?;
     if weights.len() != positions.len() {
         return Err(input(format!(
@@ -88,8 +92,19 @@ pub(super) fn kernel_fair<'py>(
             positions.len()
         )));
     }
+    let mode = match mode {
+        "cotangent" => FairMode::Cotangent,
+        "uniform" => FairMode::Uniform,
+        _ => {
+            return Err(input(format!(
+                "unknown mode {mode:?}; expected 'cotangent' or 'uniform'"
+            )));
+        }
+    };
     let params = FairParams {
+        mode,
         radius_m,
+        relax,
         preserve_volume,
         iterations,
         fix_boundary,
@@ -97,7 +112,7 @@ pub(super) fn kernel_fair<'py>(
     let result = py
         .detach(|| {
             let twins = mesh::position_remap(&positions);
-            fair_mesh(&positions, &faces, &twins, &weights, params)
+            fair_mesh(&positions, &faces, &twins, &weights, params, edges.as_deref())
         })
         .map_err(input)?;
     Ok((vectors(py, &result.deltas)?, to_python(py, &result.stats)?))

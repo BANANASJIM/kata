@@ -27,17 +27,23 @@ def fair(  # noqa: PLR0913
     triangles: ArrayLike,
     weights: ArrayLike,
     *,
-    radius_m: float,
+    radius_m: float = 0.0,
+    mode: str = "cotangent",
+    relax: float = 0.5,
+    edges: ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
     fix_boundary: bool = True,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:
-    """Volume-preserving local mesh fairing returning `(deltas, stats)`."""
+    """Volume-preserving local mesh fairing or uniform 1-ring relaxation returning `(deltas, stats)`."""
     return _kata.kernel_fair(
         positions,
         triangles,
         weights,
         radius_m=radius_m,
+        mode=mode,
+        relax=relax,
+        edges=edges,
         preserve_volume=preserve_volume,
         iterations=iterations,
         fix_boundary=fix_boundary,

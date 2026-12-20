@@ -1,4 +1,4 @@
-//! Volume-preserving local implicit mesh fairing on welded triangle meshes.
+//! Volume-preserving local implicit fairing and uniform 1-ring relaxation on welded meshes.
 
 use glam::{DVec3, Vec3};
 use serde::Serialize;
@@ -9,20 +9,37 @@ const ACTIVE_WEIGHT_EPS: f64 = 1e-6;
 const MAX_COT_WEIGHT: f64 = 1e3;
 const MIN_CLOSED_VOLUME: f64 = 1e-12;
 
+/// Smoothing operator used by [`fair_mesh`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FairMode {
+    /// Local implicit cotangent fairing parameterized by `radius_m`.
+    #[default]
+    Cotangent,
+    /// Explicit simultaneous Jacobi uniform 1-ring relaxation parameterized by `relax`.
+    Uniform,
+}
+
 /// Parameters controlling [`fair_mesh`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FairParams {
-    /// Smoothing length scale in meters (`>= 0.0`). Zero is a no-op.
+    /// Smoothing operator (`Cotangent` implicit or `Uniform` explicit 1-ring relaxation).
+    pub mode: FairMode,
+    /// Smoothing length scale in meters for `Cotangent` mode (`>= 0.0`). Zero is a no-op.
     pub radius_m: f64,
-    /// Volume preservation factor in `[0.0, 1.0]` (`0.0` = implicit smoothing, `1.0` = full unshrink).
+    /// Per-iteration relaxation factor in `[0.0, 1.0]` for `Uniform` mode. Zero is a no-op.
+    pub relax: f64,
+    /// Volume preservation factor in `[0.0, 1.0]` (`0.0` = smoothing only, `1.0` = full unshrink).
     pub preserve_volume: f64,
-    /// Number of outer implicit fairing iterations (`0` is a no-op).
+    /// Number of outer fairing iterations (`0` is a no-op).
     pub iterations: usize,
     /// When `true`, open mesh boundary vertices are pinned regardless of weight.
     pub fix_boundary: bool,
 }
 
 /// Diagnostics reported by [`fair_mesh`].
+///
+/// In [`FairMode::Uniform`], `solver_iters` records the explicit relaxation iteration count and
+/// `solver_residual` is `0.0` (no linear solve is performed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct FairStats {
     pub moved: usize,
@@ -53,6 +70,7 @@ struct LocalPatch {
 fn validate_inputs(
     positions: &[[f32; 3]],
     faces: &[[u32; 3]],
+    edges: Option<&[[u32; 2]]>,
     twins: &[u32],
     weights: &[f32],
     params: FairParams,
@@ -83,11 +101,22 @@ fn validate_inputs(
             positions.len()
         ));
     }
+    if let Some(edge_list) = edges
+        && let Some(&bad) = edge_list.iter().flatten().find(|&&v| (v as usize) >= positions.len())
+    {
+        return Err(format!(
+            "edges reference vertex {bad}; valid vertices are 0..{}",
+            positions.len()
+        ));
+    }
     if positions.iter().flatten().any(|coord| !coord.is_finite()) {
         return Err("positions must be finite".into());
     }
     if !params.radius_m.is_finite() || params.radius_m < 0.0 {
         return Err("radius_m must be finite and non-negative".into());
+    }
+    if !params.relax.is_finite() || !(0.0..=1.0).contains(&params.relax) {
+        return Err("relax must be finite and in [0, 1]".into());
     }
     if !params.preserve_volume.is_finite() || !(0.0..=1.0).contains(&params.preserve_volume) {
         return Err("preserve_volume must be finite and in [0, 1]".into());
@@ -371,18 +400,250 @@ fn run_fair_iteration(
     true
 }
 
-/// Computes volume-preserving local implicit fairing deltas on a triangle mesh.
+fn build_uniform_adjacency(
+    num_verts: usize,
+    faces: &[[u32; 3]],
+    twins: &[u32],
+    edges: Option<&[[u32; 2]]>,
+) -> (Vec<Vec<usize>>, Vec<bool>) {
+    let mut raw: Vec<(usize, usize)> = edges.map_or_else(
+        || {
+            let mut out = Vec::with_capacity(faces.len() * 3);
+            for face in faces {
+                let [a, b, c] = face.map(|v| twins[v as usize] as usize);
+                if a == b || b == c || c == a {
+                    continue;
+                }
+                out.push((a.min(b), a.max(b)));
+                out.push((b.min(c), b.max(c)));
+                out.push((c.min(a), c.max(a)));
+            }
+            out
+        },
+        |edge_list| {
+            let mut out = Vec::with_capacity(edge_list.len());
+            for &[a, b] in edge_list {
+                let ca = twins[a as usize] as usize;
+                let cb = twins[b as usize] as usize;
+                if ca != cb {
+                    out.push((ca.min(cb), ca.max(cb)));
+                }
+            }
+            out
+        },
+    );
+    raw.sort_unstable();
+    let mut is_boundary = vec![false; num_verts];
+    let mut adj = vec![Vec::new(); num_verts];
+    let mut idx = 0;
+    while idx < raw.len() {
+        let edge = raw[idx];
+        let mut end = idx + 1;
+        while end < raw.len() && raw[end] == edge {
+            end += 1;
+        }
+        if end - idx == 1 {
+            is_boundary[edge.0] = true;
+            is_boundary[edge.1] = true;
+        }
+        adj[edge.0].push(edge.1);
+        adj[edge.1].push(edge.0);
+        idx = end;
+    }
+    (adj, is_boundary)
+}
+
+fn mean_neighbor_pos(positions: &[DVec3], neighbors: &[usize]) -> DVec3 {
+    let sum = neighbors.iter().fold(DVec3::ZERO, |acc, &n| acc + positions[n]);
+    let count = u32::try_from(neighbors.len()).unwrap_or(u32::MAX);
+    sum / f64::from(count)
+}
+
+fn apply_uniform_step(
+    src: &[DVec3],
+    dst: &mut [DVec3],
+    adj: &[Vec<usize>],
+    canon_weight: &[f64],
+    is_active: &[bool],
+    factor: f64,
+) {
+    for (u, out) in dst.iter_mut().enumerate() {
+        if is_active[u] && !adj[u].is_empty() {
+            let avg = mean_neighbor_pos(src, &adj[u]);
+            *out = src[u] + (avg - src[u]) * (factor * canon_weight[u]);
+        } else {
+            *out = src[u];
+        }
+    }
+}
+
+fn volume_deltas(
+    positions: &[[f32; 3]],
+    faces: &[[u32; 3]],
+    twins: &[u32],
+    orig_pos: &[DVec3],
+    cur_pos: &[DVec3],
+    local_tris: &[[usize; 3]],
+) -> (f64, Option<f64>) {
+    if local_tris.is_empty() {
+        return (0.0, None);
+    }
+    let mut seen = vec![false; orig_pos.len()];
+    let mut centroid = DVec3::ZERO;
+    let mut count = 0_u32;
+    for &tri in local_tris {
+        for v in tri {
+            if !seen[v] {
+                seen[v] = true;
+                centroid += orig_pos[v];
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    if count == 0 {
+        return (0.0, None);
+    }
+    centroid /= f64::from(count);
+    let vol_before = patch_signed_volume(orig_pos, local_tris, centroid);
+    let vol_after = patch_signed_volume(cur_pos, local_tris, centroid);
+    let delta_m3 = vol_after - vol_before;
+    let delta_rel = whole_mesh_closed_volume(positions, faces, twins).map(|vol0| delta_m3 / vol0);
+    (delta_m3, delta_rel)
+}
+
+fn finalize_result(
+    twins: &[u32],
+    orig_pos: &[DVec3],
+    cur_pos: &[DVec3],
+    active_delta: impl Fn(usize) -> Option<usize>,
+    volume: (f64, Option<f64>),
+    solver: (usize, f64),
+) -> FairResult {
+    let mut deltas = vec![[0.0_f32; 3]; twins.len()];
+    let mut active = 0_usize;
+    let mut moved = 0_usize;
+    let mut moved_u32 = 0_u32;
+    let mut max_m = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    for (i, &twin) in twins.iter().enumerate() {
+        if let Some(slot) = active_delta(twin as usize) {
+            active += 1;
+            let delta = cur_pos[slot] - orig_pos[slot];
+            let delta_f32 = delta.as_vec3().to_array();
+            if delta_f32.iter().any(|&v| v.abs() > 0.0) {
+                deltas[i] = delta_f32;
+                moved += 1;
+                moved_u32 = moved_u32.saturating_add(1);
+                let dist_sq = delta.length_squared();
+                sum_sq += dist_sq;
+                max_m = max_m.max(dist_sq.sqrt());
+            }
+        }
+    }
+    let rms_m = if moved_u32 > 0 {
+        (sum_sq / f64::from(moved_u32)).sqrt()
+    } else {
+        0.0
+    };
+    FairResult {
+        deltas,
+        stats: FairStats {
+            moved,
+            active,
+            max_m,
+            rms_m,
+            volume_delta_m3: volume.0,
+            volume_delta_rel: volume.1,
+            solver_iters: solver.0,
+            solver_residual: solver.1,
+        },
+    }
+}
+
+/// Runs explicit simultaneous Jacobi uniform 1-ring relaxation with optional Taubin unshrink.
+///
+/// Reports `solver_iters` as the outer explicit iteration count and `solver_residual` as `0.0`.
+fn fair_uniform(
+    positions: &[[f32; 3]],
+    faces: &[[u32; 3]],
+    edges: Option<&[[u32; 2]]>,
+    twins: &[u32],
+    canon_weight: &[f64],
+    params: FairParams,
+) -> FairResult {
+    let (adj, is_boundary) = build_uniform_adjacency(positions.len(), faces, twins, edges);
+    let is_active: Vec<bool> = (0..positions.len())
+        .map(|u| canon_weight[u] > ACTIVE_WEIGHT_EPS && !adj[u].is_empty() && !(params.fix_boundary && is_boundary[u]))
+        .collect();
+    if !is_active.iter().any(|&a| a) {
+        return FairResult {
+            deltas: vec![[0.0; 3]; positions.len()],
+            stats: FairStats::default(),
+        };
+    }
+
+    let orig_pos: Vec<DVec3> = positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
+    let mut cur_pos = orig_pos.clone();
+    let mut mid = orig_pos.clone();
+    let mut next = orig_pos.clone();
+    // Split shrink+unshrink iterations above relax=0.5 into two substeps so each substep satisfies
+    // 0 <= (1 - s*k)(1 + p*s*k) <= 1 over the full normalized Laplacian spectrum k in [0, 2].
+    let (substeps, sub_relax) = if params.preserve_volume > 0.0 && params.relax > 0.5 {
+        (2_usize, params.relax * 0.5)
+    } else {
+        (1_usize, params.relax)
+    };
+    let unshrink = -params.preserve_volume * sub_relax;
+    for _ in 0..params.iterations {
+        for _ in 0..substeps {
+            apply_uniform_step(&cur_pos, &mut mid, &adj, canon_weight, &is_active, sub_relax);
+            if params.preserve_volume > 0.0 {
+                apply_uniform_step(&mid, &mut next, &adj, canon_weight, &is_active, unshrink);
+                std::mem::swap(&mut cur_pos, &mut next);
+            } else {
+                std::mem::swap(&mut cur_pos, &mut mid);
+            }
+        }
+    }
+
+    let touched_tris: Vec<[usize; 3]> = faces
+        .iter()
+        .filter_map(|face| {
+            let [a, b, c] = face.map(|v| twins[v as usize] as usize);
+            (a != b && b != c && c != a && (is_active[a] || is_active[b] || is_active[c])).then_some([a, b, c])
+        })
+        .collect();
+    let volume = volume_deltas(positions, faces, twins, &orig_pos, &cur_pos, &touched_tris);
+    finalize_result(
+        twins,
+        &orig_pos,
+        &cur_pos,
+        |canon| is_active[canon].then_some(canon),
+        volume,
+        (params.iterations, 0.0),
+    )
+}
+
+/// Computes volume-preserving local implicit fairing or uniform 1-ring relaxation deltas.
 ///
 /// `twins` maps each vertex index to its canonical welded representative index (e.g., from position remap).
+/// For [`FairMode::Uniform`], `edges` supplies per-face polygon boundary edge pairs `[a, b]` so shared edges
+/// appear multiple times for open-boundary incidence detection while avoiding triangulation diagonals; when
+/// `None`, triangle edges from `faces` are used.
 pub fn fair_mesh(
     positions: &[[f32; 3]],
     faces: &[[u32; 3]],
     twins: &[u32],
     weights: &[f32],
     params: FairParams,
+    edges: Option<&[[u32; 2]]>,
 ) -> Result<FairResult, String> {
-    validate_inputs(positions, faces, twins, weights, params)?;
-    if params.radius_m == 0.0 || params.iterations == 0 || positions.is_empty() || faces.is_empty() {
+    validate_inputs(positions, faces, edges, twins, weights, params)?;
+    let noop = match params.mode {
+        FairMode::Cotangent => params.radius_m == 0.0,
+        FairMode::Uniform => params.relax == 0.0,
+    };
+    if noop || params.iterations == 0 || positions.is_empty() || (faces.is_empty() && edges.is_none()) {
         return Ok(FairResult {
             deltas: vec![[0.0; 3]; positions.len()],
             stats: FairStats::default(),
@@ -390,6 +651,9 @@ pub fn fair_mesh(
     }
 
     let canon_weight = canonical_weights(twins, weights);
+    if params.mode == FairMode::Uniform {
+        return Ok(fair_uniform(positions, faces, edges, twins, &canon_weight, params));
+    }
     let Some(patch) = extract_patch(faces, twins, &canon_weight, params.fix_boundary) else {
         return Ok(FairResult {
             deltas: vec![[0.0; 3]; positions.len()],
@@ -420,54 +684,18 @@ pub fn fair_mesh(
         }
     }
 
-    let patch_count = u32::try_from(orig_pos.len()).unwrap_or(u32::MAX);
-    let centroid = orig_pos.iter().copied().sum::<DVec3>() / f64::from(patch_count);
-    let vol_before = patch_signed_volume(&orig_pos, &patch.local_tris, centroid);
-    let vol_after = patch_signed_volume(&cur_pos, &patch.local_tris, centroid);
-    let volume_delta_m3 = vol_after - vol_before;
-    let volume_delta_rel = whole_mesh_closed_volume(positions, faces, twins).map(|vol0| volume_delta_m3 / vol0);
-
-    let mut deltas = vec![[0.0_f32; 3]; positions.len()];
-    let mut active = 0_usize;
-    let mut moved = 0_usize;
-    let mut moved_u32 = 0_u32;
-    let mut max_m = 0.0_f64;
-    let mut sum_sq = 0.0_f64;
-    for (i, &twin) in twins.iter().enumerate() {
-        let local = patch.patch_local[twin as usize];
-        if local != usize::MAX && ever_free[local] {
-            active += 1;
-            let delta = cur_pos[local] - orig_pos[local];
-            let delta_f32 = delta.as_vec3().to_array();
-            if delta_f32.iter().any(|&v| v.abs() > 0.0) {
-                deltas[i] = delta_f32;
-                moved += 1;
-                moved_u32 = moved_u32.saturating_add(1);
-                let dist_sq = delta.length_squared();
-                sum_sq += dist_sq;
-                max_m = max_m.max(dist_sq.sqrt());
-            }
-        }
-    }
-    let rms_m = if moved_u32 > 0 {
-        (sum_sq / f64::from(moved_u32)).sqrt()
-    } else {
-        0.0
-    };
-
-    Ok(FairResult {
-        deltas,
-        stats: FairStats {
-            moved,
-            active,
-            max_m,
-            rms_m,
-            volume_delta_m3,
-            volume_delta_rel,
-            solver_iters: total_iters,
-            solver_residual: max_residual,
+    let volume = volume_deltas(positions, faces, twins, &orig_pos, &cur_pos, &patch.local_tris);
+    Ok(finalize_result(
+        twins,
+        &orig_pos,
+        &cur_pos,
+        |canon| {
+            let local = patch.patch_local[canon];
+            (local != usize::MAX && ever_free[local]).then_some(local)
         },
-    })
+        volume,
+        (total_iters, max_residual),
+    ))
 }
 
 #[cfg(test)]
@@ -585,12 +813,14 @@ mod tests {
         let twins = identity_twins(positions.len());
         let weights = vec![1.0_f32; positions.len()];
         let params = FairParams {
+            mode: FairMode::Cotangent,
             radius_m: 0.25,
+            relax: 0.5,
             preserve_volume: 0.0,
             iterations: 1,
             fix_boundary: true,
         };
-        let res = fair_mesh(&positions, &faces, &twins, &weights, params).expect("fair grid");
+        let res = fair_mesh(&positions, &faces, &twins, &weights, params, None).expect("fair grid");
         let new_z = positions[center][2] + res.deltas[center][2];
         assert!(new_z > 0.0 && new_z < 0.025, "bump should smooth down, got {new_z}");
         assert!(is_zero(res.deltas[0]));
@@ -611,11 +841,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.25,
+                relax: 0.5,
                 preserve_volume: 0.0,
                 iterations: 2,
                 fix_boundary: true,
             },
+            None,
         )
         .expect("shrink sphere");
         let preserved = fair_mesh(
@@ -624,11 +857,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.25,
+                relax: 0.5,
                 preserve_volume: 1.0,
                 iterations: 2,
                 fix_boundary: true,
             },
+            None,
         )
         .expect("preserved sphere");
 
@@ -652,11 +888,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.25,
+                relax: 0.5,
                 preserve_volume: 1.0,
                 iterations: 2,
                 fix_boundary: true,
             },
+            None,
         )
         .expect("smooth spiked sphere");
         let final_radius = (Vec3::from(spiked[0]) + Vec3::from(smoothed_spike.deltas[0])).length();
@@ -697,13 +936,15 @@ mod tests {
         positions[seam_copy][2] = 0.05;
 
         let params = FairParams {
+            mode: FairMode::Cotangent,
             radius_m: 0.2,
+            relax: 0.5,
             preserve_volume: 0.6,
             iterations: 1,
             fix_boundary: true,
         };
         let all_one = vec![1.0_f32; positions.len()];
-        let welded = fair_mesh(&positions, &faces, &twins, &all_one, params).expect("welded seam");
+        let welded = fair_mesh(&positions, &faces, &twins, &all_one, params, None).expect("welded seam");
         assert_eq!(
             welded.deltas[seam_orig].map(f32::to_bits),
             welded.deltas[seam_copy].map(f32::to_bits)
@@ -712,7 +953,7 @@ mod tests {
 
         let mut pinned_one_side = all_one;
         pinned_one_side[seam_copy] = 0.0;
-        let pinned = fair_mesh(&positions, &faces, &twins, &pinned_one_side, params).expect("pinned seam");
+        let pinned = fair_mesh(&positions, &faces, &twins, &pinned_one_side, params, None).expect("pinned seam");
         assert!(is_zero(pinned.deltas[seam_orig]));
         assert!(is_zero(pinned.deltas[seam_copy]));
     }
@@ -731,11 +972,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.2,
+                relax: 0.5,
                 preserve_volume: 0.0,
                 iterations: 1,
                 fix_boundary: true,
             },
+            None,
         )
         .expect("fixed boundary");
         assert!(is_zero(fixed.deltas[border_mid]));
@@ -746,11 +990,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.2,
+                relax: 0.5,
                 preserve_volume: 0.0,
                 iterations: 1,
                 fix_boundary: false,
             },
+            None,
         )
         .expect("free boundary");
         assert!(free.deltas[border_mid][2] < -0.005);
@@ -777,11 +1024,14 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.2,
+                relax: 0.5,
                 preserve_volume: 0.6,
                 iterations: 2,
                 fix_boundary: true,
             },
+            None,
         )
         .expect("masked fair");
         assert_eq!(res.stats.active, 9);
@@ -808,11 +1058,14 @@ mod tests {
                 &twins,
                 w,
                 FairParams {
+                    mode: FairMode::Cotangent,
                     radius_m,
+                    relax: 0.5,
                     preserve_volume: 0.6,
                     iterations,
                     fix_boundary: true,
                 },
+                None,
             )
             .expect("no-op fair");
             assert_eq!(res.stats.moved, 0);
@@ -826,11 +1079,14 @@ mod tests {
                 &twins,
                 &ones,
                 FairParams {
+                    mode: FairMode::Cotangent,
                     radius_m: -0.1,
+                    relax: 0.5,
                     preserve_volume: 0.6,
                     iterations: 1,
                     fix_boundary: true,
                 },
+                None,
             )
             .is_err()
         );
@@ -841,11 +1097,14 @@ mod tests {
                 &twins,
                 &ones,
                 FairParams {
+                    mode: FairMode::Cotangent,
                     radius_m: 0.1,
+                    relax: 0.5,
                     preserve_volume: 1.5,
                     iterations: 1,
                     fix_boundary: true,
                 },
+                None,
             )
             .is_err()
         );
@@ -858,11 +1117,14 @@ mod tests {
                 &twins,
                 &nan_w,
                 FairParams {
+                    mode: FairMode::Cotangent,
                     radius_m: 0.1,
+                    relax: 0.5,
                     preserve_volume: 0.6,
                     iterations: 1,
                     fix_boundary: true,
                 },
+                None,
             )
             .is_err()
         );
@@ -886,16 +1148,386 @@ mod tests {
             &twins,
             &weights,
             FairParams {
+                mode: FairMode::Cotangent,
                 radius_m: 0.2,
+                relax: 0.5,
                 preserve_volume: 0.6,
                 iterations: 2,
                 fix_boundary: false,
             },
+            None,
         )
         .expect("degenerate safe");
         assert!(res.deltas.iter().flatten().all(|coord| coord.is_finite()));
         assert!(is_zero(res.deltas[base as usize]));
         assert!(is_zero(res.deltas[(base + 1) as usize]));
         assert!(is_zero(res.deltas[(base + 2) as usize]));
+    }
+
+    fn make_quad_edges(side: u32) -> Vec<[u32; 2]> {
+        let mut edges = Vec::new();
+        for y in 0..(side - 1) {
+            for x in 0..(side - 1) {
+                let a = y * side + x;
+                let b = a + 1;
+                let c = a + side + 1;
+                let d = a + side;
+                edges.push([a, b]);
+                edges.push([b, c]);
+                edges.push([c, d]);
+                edges.push([d, a]);
+            }
+        }
+        edges
+    }
+
+    #[test]
+    fn uniform_quad_grid_uses_only_four_neighbors() {
+        let (mut positions, faces) = make_grid(5, 0.1);
+        let edges = make_quad_edges(5);
+        let center = 2 * 5 + 2;
+        let diag = 5 + 1;
+        positions[center][2] = 0.08;
+        positions[diag][2] = 0.04;
+        let twins = identity_twins(positions.len());
+        let weights = vec![1.0_f32; positions.len()];
+        let params = FairParams {
+            mode: FairMode::Uniform,
+            radius_m: 0.0,
+            relax: 0.5,
+            preserve_volume: 0.0,
+            iterations: 1,
+            fix_boundary: true,
+        };
+
+        let quad = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("uniform quad");
+        let quad_z = positions[center][2] + quad.deltas[center][2];
+        assert!(
+            (quad_z - 0.04).abs() < 1e-6,
+            "expected exact 4-neighbor average step to 0.04, got {quad_z}"
+        );
+        assert!(is_zero(quad.deltas[0]));
+        assert_eq!(quad.stats.solver_iters, 1);
+        assert!(quad.stats.solver_residual.abs() <= 0.0);
+
+        let tri = fair_mesh(&positions, &faces, &twins, &weights, params, None).expect("uniform tri");
+        let tri_z = positions[center][2] + tri.deltas[center][2];
+        let expected_tri_z = 0.5_f32.mul_add(0.04 / 6.0 - 0.08, 0.08);
+        assert!(
+            (tri_z - expected_tri_z).abs() < 1e-6,
+            "expected 6-neighbor triangle fallback {expected_tri_z}, got {tri_z}"
+        );
+        assert!(tri_z > quad_z + 0.002);
+    }
+
+    #[test]
+    fn uniform_open_boundary_fixed_vs_free() {
+        let (mut positions, faces) = make_grid(5, 0.1);
+        let edges = make_quad_edges(5);
+        let border_mid = 2;
+        positions[border_mid][2] = 0.05;
+        let twins = identity_twins(positions.len());
+        let weights = vec![1.0_f32; positions.len()];
+
+        let fixed = fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &weights,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.5,
+                preserve_volume: 0.0,
+                iterations: 1,
+                fix_boundary: true,
+            },
+            Some(&edges),
+        )
+        .expect("fixed boundary");
+        assert!(is_zero(fixed.deltas[border_mid]));
+
+        let free = fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &weights,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.5,
+                preserve_volume: 0.0,
+                iterations: 1,
+                fix_boundary: false,
+            },
+            Some(&edges),
+        )
+        .expect("free boundary");
+        assert!((free.deltas[border_mid][2] + 0.025).abs() < 1e-6);
+        assert!((free.deltas[border_mid][1] - (0.05_f32 / 3.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn uniform_weight_mask_pins_zero_and_scales_partial() {
+        let (mut positions, faces) = make_grid(5, 0.1);
+        let edges = make_quad_edges(5);
+        let center = 2 * 5 + 2;
+        positions[center][2] = 0.08;
+        let twins = identity_twins(positions.len());
+        let mut weights = vec![0.0_f32; positions.len()];
+        let params = FairParams {
+            mode: FairMode::Uniform,
+            radius_m: 0.0,
+            relax: 0.5,
+            preserve_volume: 0.0,
+            iterations: 1,
+            fix_boundary: true,
+        };
+
+        let pinned = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("pinned");
+        assert_eq!(pinned.stats.moved, 0);
+        assert!(is_zero(pinned.deltas[center]));
+
+        weights[center] = 0.25;
+        let partial = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("partial");
+        assert_eq!(partial.stats.active, 1);
+        assert_eq!(partial.stats.moved, 1);
+        assert!((partial.deltas[center][2] + 0.01).abs() < 1e-6);
+        for (idx, &d) in partial.deltas.iter().enumerate() {
+            if idx != center {
+                assert!(is_zero(d));
+            }
+        }
+    }
+
+    #[test]
+    fn uniform_uv_seam_twin_welding_stays_bit_identical() {
+        let (base_pos, base_faces) = make_grid(5, 0.1);
+        let base_edges = make_quad_edges(5);
+        let mut positions = base_pos;
+        let mut twins = identity_twins(positions.len());
+        let mut seam_dup = [0_u32; 5];
+        for (y, slot) in seam_dup.iter_mut().enumerate() {
+            let orig = u32::try_from(y * 5 + 2).expect("small index");
+            let dup = u32::try_from(positions.len()).expect("small index");
+            positions.push(positions[orig as usize]);
+            twins.push(orig);
+            *slot = dup;
+        }
+        let mut faces = Vec::new();
+        for mut face in base_faces {
+            if face.iter().any(|&v| v % 5 > 2) {
+                for corner in &mut face {
+                    if *corner % 5 == 2 {
+                        *corner = seam_dup[(*corner / 5) as usize];
+                    }
+                }
+            }
+            faces.push(face);
+        }
+        let mut edges = Vec::new();
+        for mut edge in base_edges {
+            if edge.iter().any(|&v| v % 5 > 2) {
+                for corner in &mut edge {
+                    if *corner % 5 == 2 {
+                        *corner = seam_dup[(*corner / 5) as usize];
+                    }
+                }
+            }
+            edges.push(edge);
+        }
+        let seam_orig = 2 * 5 + 2;
+        let seam_copy = seam_dup[2] as usize;
+        positions[seam_orig][2] = 0.05;
+        positions[seam_copy][2] = 0.05;
+
+        let params = FairParams {
+            mode: FairMode::Uniform,
+            radius_m: 0.0,
+            relax: 0.5,
+            preserve_volume: 0.0,
+            iterations: 1,
+            fix_boundary: true,
+        };
+        let all_one = vec![1.0_f32; positions.len()];
+        let welded = fair_mesh(&positions, &faces, &twins, &all_one, params, Some(&edges)).expect("welded uniform");
+        assert_eq!(
+            welded.deltas[seam_orig].map(f32::to_bits),
+            welded.deltas[seam_copy].map(f32::to_bits)
+        );
+        assert!((welded.deltas[seam_orig][2] + 0.025).abs() < 1e-6);
+
+        let mut pinned_one_side = all_one;
+        pinned_one_side[seam_copy] = 0.0;
+        let pinned =
+            fair_mesh(&positions, &faces, &twins, &pinned_one_side, params, Some(&edges)).expect("pinned uniform seam");
+        assert!(is_zero(pinned.deltas[seam_orig]));
+        assert!(is_zero(pinned.deltas[seam_copy]));
+    }
+
+    #[test]
+    fn uniform_volume_preservation_reduces_sphere_shrinkage() {
+        let (positions, faces) = make_icosphere(2);
+        let twins = identity_twins(positions.len());
+        let weights = vec![1.0_f32; positions.len()];
+
+        let shrink = fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &weights,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.5,
+                preserve_volume: 0.0,
+                iterations: 2,
+                fix_boundary: true,
+            },
+            None,
+        )
+        .expect("shrink uniform sphere");
+        let preserved = fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &weights,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.5,
+                preserve_volume: 1.0,
+                iterations: 2,
+                fix_boundary: true,
+            },
+            None,
+        )
+        .expect("preserved uniform sphere");
+
+        let rel_shrink = shrink.stats.volume_delta_rel.expect("closed sphere");
+        let rel_preserved = preserved.stats.volume_delta_rel.expect("closed sphere");
+        assert!(rel_shrink < -0.1, "expected clear shrinkage, got {rel_shrink}");
+        assert!(
+            rel_preserved.abs() < rel_shrink.abs() * 0.25,
+            "preserve_volume=1 should retain volume: {rel_preserved} vs {rel_shrink}"
+        );
+    }
+
+    #[test]
+    fn uniform_validation_and_noop() {
+        let (positions, faces) = make_grid(5, 0.1);
+        let edges = make_quad_edges(5);
+        let twins = identity_twins(positions.len());
+        let ones = vec![1.0_f32; positions.len()];
+
+        let noop = fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &ones,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.0,
+                preserve_volume: 0.6,
+                iterations: 2,
+                fix_boundary: true,
+            },
+            Some(&edges),
+        )
+        .expect("noop relax");
+        assert_eq!(noop.stats.moved, 0);
+        assert!(noop.deltas.iter().all(|&d| is_zero(d)));
+
+        for bad_relax in [-0.1, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(
+                fair_mesh(
+                    &positions,
+                    &faces,
+                    &twins,
+                    &ones,
+                    FairParams {
+                        mode: FairMode::Uniform,
+                        radius_m: 0.0,
+                        relax: bad_relax,
+                        preserve_volume: 0.6,
+                        iterations: 1,
+                        fix_boundary: true,
+                    },
+                    Some(&edges),
+                )
+                .is_err()
+            );
+        }
+
+        let bad_edges = [[0_u32, 999_u32]];
+        assert!(
+            fair_mesh(
+                &positions,
+                &faces,
+                &twins,
+                &ones,
+                FairParams {
+                    mode: FairMode::Uniform,
+                    radius_m: 0.0,
+                    relax: 0.5,
+                    preserve_volume: 0.0,
+                    iterations: 1,
+                    fix_boundary: true,
+                },
+                Some(&bad_edges),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn uniform_high_relax_with_volume_preservation_stays_stable() {
+        let (mut grid_pos, grid_faces) = make_grid(5, 0.1);
+        let edges = make_quad_edges(5);
+        for y in 1..4 {
+            for x in 1..4 {
+                grid_pos[y * 5 + x][2] = if (x + y) % 2 == 0 { 0.05 } else { -0.05 };
+            }
+        }
+        let grid_twins = identity_twins(grid_pos.len());
+        let grid_w = vec![1.0_f32; grid_pos.len()];
+
+        let (mut spiked, sphere_faces) = make_icosphere(2);
+        spiked[0] = (Vec3::from(spiked[0]) * 1.15).to_array();
+        let sphere_twins = identity_twins(spiked.len());
+        let sphere_w = vec![1.0_f32; spiked.len()];
+
+        for preserve_volume in [0.6, 1.0] {
+            let params = FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 1.0,
+                preserve_volume,
+                iterations: 10,
+                fix_boundary: true,
+            };
+            let grid_res =
+                fair_mesh(&grid_pos, &grid_faces, &grid_twins, &grid_w, params, Some(&edges)).expect("stable grid");
+            assert!(grid_res.deltas.iter().flatten().all(|c| c.is_finite()));
+            let max_abs_z = grid_pos
+                .iter()
+                .zip(&grid_res.deltas)
+                .map(|(p, d)| (p[2] + d[2]).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(
+                max_abs_z < 0.05,
+                "checkerboard must contract at preserve_volume={preserve_volume}, got {max_abs_z}"
+            );
+
+            let sphere_res =
+                fair_mesh(&spiked, &sphere_faces, &sphere_twins, &sphere_w, params, None).expect("stable sphere");
+            assert!(sphere_res.deltas.iter().flatten().all(|c| c.is_finite()));
+            let spike_r = (Vec3::from(spiked[0]) + Vec3::from(sphere_res.deltas[0])).length();
+            assert!(
+                spike_r < 1.15,
+                "spike must damp at preserve_volume={preserve_volume}, got r={spike_r}"
+            );
+        }
     }
 }
