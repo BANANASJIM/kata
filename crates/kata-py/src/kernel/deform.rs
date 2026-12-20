@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use glam::{DVec3, Vec3};
+use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
 use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Tools, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
     follow_skeleton, referenced,
@@ -48,6 +49,17 @@ fn parse_transport(transport: &str) -> PyResult<Transport> {
         "vertex" => Ok(Transport::Vertex),
         other => Err(input(format!(
             "unknown transport {other}; expected 'surface' or 'vertex'"
+        ))),
+    }
+}
+
+fn parse_falloff(falloff: &str) -> PyResult<Falloff> {
+    match falloff {
+        "arap" => Ok(Falloff::Arap),
+        "poisson" => Ok(Falloff::Poisson),
+        "harmonic" => Ok(Falloff::Harmonic),
+        other => Err(input(format!(
+            "unknown falloff {other}; expected 'arap', 'poisson' or 'harmonic'"
         ))),
     }
 }
@@ -414,4 +426,55 @@ pub(super) fn kernel_cage_deform<'py>(
         }),
     )?;
     Ok((Part(out), summary))
+}
+
+#[pyfunction(signature=(mesh, support, *, contact_ids=None, support_region=None, offsets=None, falloff="arap", falloff_m=None, iterations=8, enforce_clearance=true, transport="surface", update_rest=true, folds=None, gap=None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_surface_conform<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    support: Geometry,
+    contact_ids: Option<&Bound<'py, PyAny>>,
+    support_region: Option<&str>,
+    offsets: Option<&Bound<'py, PyAny>>,
+    falloff: &str,
+    falloff_m: Option<f64>,
+    iterations: usize,
+    enforce_clearance: bool,
+    transport: &str,
+    update_rest: bool,
+    folds: Option<&Bound<'py, PyAny>>,
+    gap: Option<f32>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let contact_ids = contact_ids
+        .filter(|v| !v.is_none())
+        .map(|v| array::<u64>(v, "contact_ids", "uint64", &[]))
+        .transpose()?;
+    let offsets = match offsets.filter(|v| !v.is_none()) {
+        Some(v) => array::<f64>(v, "offsets", "float64", &[])?,
+        None => vec![0.0; mesh.0.positions.len()],
+    };
+    let opts = ConformOptions {
+        falloff: parse_falloff(falloff)?,
+        falloff_m,
+        iterations,
+        enforce_clearance,
+        transport: parse_transport(transport)?,
+        update_rest,
+        folds: from_python_opt(folds, "folds")?.unwrap_or_default(),
+        gap: gap.unwrap_or(DEFAULT_GAP),
+    };
+    let (out, report) = py
+        .detach(|| {
+            surface_conform_mesh(
+                &mesh.0,
+                &support.0,
+                contact_ids.as_deref(),
+                support_region,
+                &offsets,
+                opts,
+            )
+        })
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
 }

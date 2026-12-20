@@ -124,6 +124,41 @@ def cage_deform(  # noqa: PLR0913
     return _mesh(part), report
 
 
+def surface_conform(  # noqa: PLR0913
+    mesh: Mesh,
+    support: Mesh,
+    *,
+    contact_ids: ArrayLike | None = None,
+    support_region: str | None = None,
+    offsets: ArrayLike | None = None,
+    falloff: str = "arap",
+    falloff_m: float | None = None,
+    iterations: int = 8,
+    enforce_clearance: bool = True,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Conform a kernel mesh onto a support surface with ARAP, Poisson, or harmonic falloff."""
+    part, report = _kata.kernel_surface_conform(
+        _part(mesh),
+        _part(support),
+        contact_ids=contact_ids,
+        support_region=support_region,
+        offsets=offsets,
+        falloff=falloff,
+        falloff_m=falloff_m,
+        iterations=iterations,
+        enforce_clearance=enforce_clearance,
+        transport=transport,
+        update_rest=update_rest,
+        folds=folds,
+        gap=gap,
+    )
+    return _mesh(part), report
+
+
 def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
     """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
     return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)

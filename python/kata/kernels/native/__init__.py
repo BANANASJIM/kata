@@ -13,6 +13,7 @@ from kata.kernels.native.deform import (
     deform_skeleton,
     soft_material,
     soft_solve,
+    surface_conform,
 )
 from kata.kernels.native.face import (
     anatomy_extract,
@@ -194,6 +195,7 @@ __all__ = [
     "subd_measure",
     "surface_basis",
     "surface_clearance",
+    "surface_conform",
     "surface_contact_review",
     "surface_loft_grid",
     "surface_offset",

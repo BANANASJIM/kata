@@ -1,0 +1,384 @@
+"""Tests for `mesh.combine` (multi-part polygon assembly, seam welding, and attribute union)."""
+
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import mesh, shape, source
+from kata.core import packing
+
+
+def _quad_tile(
+    x0: float,
+    y0: float,
+    *,
+    id_base: int = 0,
+    u_span: tuple[float, float] = (0.0, 1.0),
+) -> kata.Geometry:
+    pts = np.array(
+        [
+            [x0, y0, 0.0],
+            [x0 + 1.0, y0, 0.0],
+            [x0 + 1.0, y0 + 1.0, 0.0],
+            [x0, y0 + 1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    u0, u1 = u_span
+    uvs = np.array([[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]], dtype=np.float32)
+    normals = np.tile([0.0, 0.0, 1.0], (4, 1)).astype(np.float32)
+    return kata.Geometry.polygons(
+        pts,
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=np.arange(id_base, id_base + 4, dtype=np.uint64),
+        face_ids=np.array([id_base], dtype=np.uint64),
+    ).replace(corner={"uv": uvs, "normal": normals})
+
+
+def _quad_sleeve(sides: int, y0: float, y1: float, *, id_base: int = 0) -> kata.Geometry:
+    angles = np.array([2.0 * np.pi * k / sides for k in range(sides)], dtype=np.float32)
+    xs, zs = np.cos(angles), -np.sin(angles)
+    bottom = np.stack([xs, np.full(sides, y0, dtype=np.float32), zs], axis=1)
+    top = np.stack([xs, np.full(sides, y1, dtype=np.float32), zs], axis=1)
+    positions = np.vstack([bottom, top])
+    faces = [[k, (k + 1) % sides, sides + (k + 1) % sides, sides + k] for k in range(sides)]
+    uvs = []
+    for k in range(sides):
+        u0 = k / sides
+        u1 = (k + 1) / sides
+        uvs.extend([[u0, y0], [u1, y0], [u1, y1], [u0, y1]])
+    return kata.Geometry.polygons(
+        positions,
+        faces,
+        4,
+        point_ids=np.arange(id_base, id_base + 2 * sides, dtype=np.uint64),
+        face_ids=np.arange(id_base, id_base + sides, dtype=np.uint64),
+    ).replace(corner={"uv": np.array(uvs, dtype=np.float32)})
+
+
+def test_combine_is_registered_and_validates_inputs() -> None:
+    assert "combine" in kata.spec()["steps"]
+    tile = _quad_tile(0.0, 0.0)
+    with pytest.raises(ValueError, match="at least 2"):
+        mesh.combine(only=tile)
+    with pytest.raises(TypeError, match="Geometry"):
+        mesh.combine(a=tile, b=kata.Data({"x": 1}))
+    with pytest.raises(ValueError, match="weld_tolerance_m"):
+        mesh.combine(weld_tolerance_m=-1e-4, a=tile, b=tile)
+    with pytest.raises(ValueError, match="weld_tolerance_m"):
+        mesh.combine(weld_tolerance_m=float("nan"), a=tile, b=tile)
+    with pytest.raises(ValueError, match="order"):
+        mesh.combine(order=["a"], a=tile, b=tile)
+    with pytest.raises(ValueError, match="order"):
+        mesh.combine(order=["a", "c"], a=tile, b=tile)
+
+
+def test_combine_preserves_quads_welds_two_and_five_parts_and_never_welds_interior() -> None:
+    # 2-part sleeve weld preserves quads and reduces boundary loops from 4 to 2.
+    low = _quad_sleeve(6, 0.0, 1.0, id_base=10)
+    high = _quad_sleeve(6, 1.0, 2.0, id_base=100)
+    merged, report = mesh.combine(weld_tolerance_m=1e-5, check_subd=True, low=low, high=high)
+    assert merged.face["size"].tolist() == [4] * 12
+    assert report["vertices"] == [24, 18]
+    assert report["faces"] == 12
+    assert report["welded_points"] == 6
+    assert report["max_weld_gap_m"] < 1e-6
+    assert report["unmatched_boundary"] == {"low": 6, "high": 6}
+    assert report["warnings"] == []
+    assert len(report["seams"]) == 1
+    assert report["seams"][0]["subd_gap_m"] is not None
+    assert report["seams"][0]["subd_gap_m"] < 1e-5
+    assert len(mesh.boundary_loops(merged)) == 2
+
+    # 5-part cross assembly (center + 4 arms) welds 4 edges cleanly into one manifold patch.
+    parts = {
+        "center": _quad_tile(0.0, 0.0, id_base=0),
+        "east": _quad_tile(1.0, 0.0, id_base=10),
+        "west": _quad_tile(-1.0, 0.0, id_base=20),
+        "north": _quad_tile(0.0, 1.0, id_base=30),
+        "south": _quad_tile(0.0, -1.0, id_base=40),
+    }
+    cross, cross_rep = mesh.combine(weld_tolerance_m=1e-5, **parts)
+    assert cross.face["size"].tolist() == [4] * 5
+    assert cross_rep["vertices"] == [20, 12]
+    assert cross_rep["welded_points"] == 8
+    assert cross_rep["unmatched_boundary"]["center"] == 0
+    assert cross_rep["warnings"] == []
+    assert len(mesh.boundary_loops(cross)) == 1
+
+    # Interior vertices are never welded even when coincident with another part's interior vertex.
+    grid_pts = np.array(
+        [
+            [0, 0, 0],
+            [1, 0, 0],
+            [2, 0, 0],
+            [0, 1, 0],
+            [1, 1, 0],
+            [2, 1, 0],
+            [0, 2, 0],
+            [1, 2, 0],
+            [2, 2, 0],
+        ],
+        dtype=np.float32,
+    )
+    grid_quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    sheet_a = kata.Geometry.polygons(grid_pts, grid_quads, 4)
+    # Shift sheet_b so only interior vertex 4 coincides at (1, 1, 0) while all boundary vertices are far away.
+    sheet_b_pts = (grid_pts - [1, 1, 0]) * 2.0 + [1, 1, 0]
+    sheet_b = kata.Geometry.polygons(sheet_b_pts, grid_quads, 4)
+    _, int_rep = mesh.combine(weld_tolerance_m=1e-4, a=sheet_a, b=sheet_b)
+    assert int_rep["welded_points"] == 0
+
+
+def test_combine_mirror_centerline_open_chain_and_stable_id_invariance() -> None:
+    half = _quad_tile(0.0, 0.0, id_base=50, u_span=(0.5, 1.0))
+    mirrored = mesh.mirror(half, axis="x", flip_u=True)
+    merged, report = mesh.combine(weld_tolerance_m=1e-5, left=half, right=mirrored)
+    assert report["vertices"] == [8, 6]
+    assert report["welded_points"] == 2
+    assert report["unmatched_boundary"] == {"left": 2, "right": 2}
+    assert len(set(merged.point["id"].tolist())) == 6
+    assert len(set(merged.face["id"].tolist())) == 2
+    assert len(report["seams"]) == 1
+    assert report["seams"][0]["matched_edges"] == 1
+    assert report["seams"][0]["uv_oriented"] is True
+    assert report["warnings"] == []
+
+    # Editing/remeshing part B never shifts part A's derived point or face IDs.
+    subdivided_right = kata.Geometry.polygons(
+        [[0, 0, 0], [-0.5, 0, 0], [-1, 0, 0], [-1, 1, 0], [-0.5, 1, 0], [0, 1, 0]],
+        [[0, 5, 4, 1], [1, 4, 3, 2]],
+        4,
+        point_ids=[900, 901, 902, 903, 904, 905],
+        face_ids=[900, 901],
+    )
+    merged2, _ = mesh.combine(weld_tolerance_m=1e-5, left=half, right=subdivided_right)
+    np.testing.assert_array_equal(merged2.point["id"][:4], merged.point["id"][:4])
+    assert int(merged2.face["id"][0]) == int(merged.face["id"][0])
+
+    # Swapped kwarg order with order=None is bit-identical (sorted part names).
+    fwd, fwd_rep = mesh.combine(weld_tolerance_m=1e-5, left=half, right=mirrored)
+    rev, rev_rep = mesh.combine(weld_tolerance_m=1e-5, right=mirrored, left=half)
+    assert fwd_rep == rev_rep
+    np.testing.assert_array_equal(fwd.point["id"], rev.point["id"])
+    np.testing.assert_array_equal(fwd.point["position"], rev.point["position"])
+    np.testing.assert_array_equal(fwd.face["id"], rev.face["id"])
+    np.testing.assert_array_equal(fwd.corner["point"], rev.corner["point"])
+
+    # Changing `order` changes which part's derived ID wins on welded boundary vertices.
+    swapped, _ = mesh.combine(weld_tolerance_m=1e-5, order=["right", "left"], left=half, right=mirrored)
+    left_seam_ids = set(merged.point["id"][[0, 3]].tolist())
+    swapped_seam_ids = set(swapped.point["id"][[0, 3]].tolist())
+    assert left_seam_ids.isdisjoint(swapped_seam_ids)
+
+
+def test_combine_preserves_per_corner_uv_hard_normals_and_fills_partials() -> None:
+    left = _quad_tile(0.0, 0.0, u_span=(0.0, 0.4)).replace(
+        point={"rest": np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype=np.float32)},
+        corner={"normal": np.tile([0.0, 0.0, 1.0], (4, 1)).astype(np.float32)},
+    )
+    # Right tile has different UV island (u in [0.6, 1.0]) and hard normal tilted slightly, no `rest`.
+    n_tilt = np.array([0.2, 0.0, np.sqrt(0.96)], dtype=np.float32)
+    right = _quad_tile(1.0, 0.0, u_span=(0.6, 1.0)).replace(
+        corner={"normal": np.tile(n_tilt, (4, 1)).astype(np.float32)},
+    )
+    merged, report = mesh.combine(weld_tolerance_m=1e-5, left=left, right=right)
+    assert report["welded_points"] == 2
+    assert len(merged.corner["uv"]) == 8
+    np.testing.assert_allclose(merged.corner["uv"][:4], left.corner["uv"])
+    np.testing.assert_allclose(merged.corner["uv"][4:], right.corner["uv"])
+    np.testing.assert_allclose(merged.corner["normal"][:4], left.corner["normal"])
+    np.testing.assert_allclose(merged.corner["normal"][4:], right.corner["normal"])
+    assert "rest" in merged.point
+    assert any("point['rest']" in w for w in report["warnings"])
+
+    # Partial normal and partial UV are synthesized / zero-filled with warnings.
+    bare_right = kata.Geometry.polygons([[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]], [[0, 1, 2, 3]], 4)
+    mixed, mixed_rep = mesh.combine(weld_tolerance_m=1e-5, left=left, right=bare_right)
+    assert mixed.corner["normal"].shape == (8, 3)
+    np.testing.assert_allclose(mixed.corner["normal"][4:], np.tile([0.0, 0.0, 1.0], (4, 1)), atol=1e-5)
+    np.testing.assert_array_equal(mixed.corner["uv"][4:], np.zeros((4, 2), dtype=np.float32))
+    assert any("corner['normal']" in w for w in mixed_rep["warnings"])
+    assert any("corner['uv']" in w for w in mixed_rep["warnings"])
+
+
+def test_combine_unifies_morphs_materials_joints_and_validates_skin_bounds() -> None:
+    a = _quad_tile(0.0, 0.0, id_base=10).replace(
+        point={
+            "morph/smile": np.full((4, 3), 0.01, dtype=np.float32),
+            "skin_joint": np.array([[0], [1], [1], [0]], dtype=np.uint16),
+            "skin_weight": np.ones((4, 1), dtype=np.float32),
+        },
+        whole={"joints": ["spine", "chest"], "materials": ["mat_a"]},
+    )
+    b = _quad_tile(1.0, 0.0, id_base=20).replace(
+        point={
+            "morph/smile": np.full((4, 3), 0.02, dtype=np.float32),
+            "morph/blink": np.full((4, 3), 0.05, dtype=np.float32),
+            "skin_joint": np.array([[0, 1], [1, 0], [1, 0], [0, 1]], dtype=np.uint16),
+            "skin_weight": np.array([[0.8, 0.2], [0.5, 0.5], [0.5, 0.5], [0.8, 0.2]], dtype=np.float32),
+        },
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"joints": ["chest", "neck"], "materials": ["mat_b"]},
+    )
+    c = _quad_tile(2.0, 0.0, id_base=30)  # unskinned, unassigned material
+
+    merged, report = mesh.combine(weld_tolerance_m=1e-5, a=a, b=b, c=c)
+    assert merged.whole["joints"] == ("spine", "chest", "neck")
+    assert report["joint_remap"] == {"a": [0, 1], "b": [1, 2]}
+    assert merged.point["skin_joint"].shape == (8, 2)
+    assert merged.point["skin_weight"].shape == (8, 2)
+    assert any("no skin weights" in w for w in report["warnings"])
+
+    assert merged.whole["materials"] == ("mat_a", "mat_b", "")
+    assert merged.face["material"].tolist() == [0, 1, 2]
+    assert report["material_remap"] == {"a": [0], "b": [1]}
+    assert any("no material" in w for w in report["warnings"])
+
+    assert "morph/blink" in merged.point
+    assert "morph/smile" in merged.point
+    assert report["differing"]["morph/smile"] >= 2
+
+    # Out-of-range non-zero skin_joint raises ValueError.
+    bad_skin = a.replace(point={"skin_joint": np.full((4, 1), 9, dtype=np.uint16)})
+    with pytest.raises(ValueError, match="out of range"):
+        mesh.combine(a=bad_skin, b=b)
+
+    # Mixing named whole["joints"] with unnamed skin_joint raises ValueError.
+    unnamed_skin = c.replace(
+        point={
+            "skin_joint": np.zeros((4, 1), dtype=np.uint16),
+            "skin_weight": np.ones((4, 1), dtype=np.float32),
+        }
+    )
+    with pytest.raises(ValueError, match="unnamed skin_joint"):
+        mesh.combine(a=a, b=unnamed_skin)
+
+
+def test_combine_edges_landmarks_regions_and_whole_metadata() -> None:
+    a = _quad_tile(0.0, 0.0, id_base=10).replace(
+        edge={
+            "point": np.array([[1, 2], [0, 1]], dtype=np.uint32),
+            "seam": np.array([False, True], dtype=bool),
+            "crease": np.array([1.0, 0.5], dtype=np.float32),
+            "tag": np.array([7, 8], dtype=np.int32),
+        },
+        whole={
+            "landmarks": {"tip": {"face": 10, "triangle": 0, "barycentric": [0.5, 0.25, 0.25]}},
+            "deliver": True,
+            "soft": {"kind": "rigid"},
+        },
+    )
+    b = _quad_tile(1.0, 0.0, id_base=20).replace(
+        edge={
+            "point": np.array([[3, 0], [1, 2]], dtype=np.uint32),
+            "seam": np.array([True, False], dtype=bool),
+            "crease": np.array([2.5, 0.0], dtype=np.float32),
+            "tag": np.array([9, 3], dtype=np.int32),
+        },
+        whole={
+            "landmarks": {"tip": {"face": 20, "triangle": 1, "barycentric": [0.25, 0.5, 0.25]}},
+            "deliver": False,
+            "soft": {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0},
+        },
+    )
+    merged, report = mesh.combine(weld_tolerance_m=1e-5, a=a, b=b)
+    # Shared edge (1,2) in a == (3,0) in b deduplicated: seam OR -> True, crease max -> 2.5, tag earliest -> 7 + diff.
+    assert len(merged.edge["point"]) == 3
+    shared_row = next(i for i, pair in enumerate(merged.edge["point"].tolist()) if pair == [1, 2])
+    assert bool(merged.edge["seam"][shared_row]) is True
+    assert float(merged.edge["crease"][shared_row]) == pytest.approx(2.5)
+    assert int(merged.edge["tag"][shared_row]) == 7
+    assert report["differing"]["edge/tag"] == 1
+
+    # Colliding landmarks prefixed and remapped to combined face IDs.
+    marks = merged.whole["landmarks"]
+    assert set(marks) == {"a.tip", "b.tip"}
+    assert marks["a.tip"]["face"] == int(merged.face["id"][0])
+    assert marks["b.tip"]["face"] == int(merged.face["id"][1])
+    assert len(packing.anchor_rows(merged, marks.values())) == 2
+
+    # Region part tags added; deliver -> False (mixed); differing soft dropped.
+    assert merged.face["region/a"].tolist() == [True, False]
+    assert merged.face["region/b"].tolist() == [False, True]
+    assert merged.whole["deliver"] is False
+    assert "soft" not in merged.whole
+    assert any("whole['deliver']" in w for w in report["warnings"])
+    assert any("whole['soft']" in w for w in report["warnings"])
+
+    # Identical soft metadata is preserved.
+    b_same_soft = b.replace(whole={"soft": {"kind": "rigid"}})
+    same_soft_merged, _ = mesh.combine(weld_tolerance_m=1e-5, a=a, b=b_same_soft)
+    assert same_soft_merged.whole["soft"]["kind"] == "rigid"
+
+    # Existing region/{part_name} raises ValueError when tag_parts=True, allowed when tag_parts=False.
+    conflict = a.replace(face={"region/a": np.array([True])})
+    with pytest.raises(ValueError, match="region/a"):
+        mesh.combine(a=conflict, b=b)
+    untagged, _ = mesh.combine(tag_parts=False, a=conflict, b=b)
+    assert untagged.face["region/a"].tolist() == [True, False]
+
+
+def test_combine_seam_warnings_and_recipe_integration(tmp_path: Path) -> None:
+    a = _quad_tile(0.0, 0.0, id_base=10)
+    # Flip winding of b to trigger reversed winding warning on the welded seam.
+    b = _quad_tile(1.0, 0.0, id_base=20)
+    flipped_b = b.replace(
+        corner={
+            "point": b.corner["point"][::-1],
+            "uv": b.corner["uv"][::-1],
+            "normal": -b.corner["normal"][::-1],
+        }
+    )
+    _, bad_rep = mesh.combine(weld_tolerance_m=1e-5, a=a, b=flipped_b)
+    assert any("normal angle" in w for w in bad_rep["warnings"])
+    assert any("reversed face winding" in w for w in bad_rep["warnings"])
+
+    # Non-mutual NN ambiguity warning: b has two boundary vertices within tolerance of one vertex in a.
+    pinched_b = kata.Geometry.polygons(
+        [[1.0, 0.0, 0.0], [1.0, 0.005, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        [0, 2, 3, 1, 1, 3, 4],
+        [4, 3],
+    )
+    _, ambig_rep = mesh.combine(weld_tolerance_m=0.01, a=a, b=pinched_b)
+    assert any("non-mutual" in w for w in ambig_rep["warnings"])
+
+    # Recipe integration with At/Live + order + save/reopen roundtrip.
+    lib = kata.Library(tmp_path / "lib")
+    asset_a = lib.add("left", a, kind="geometry", source="test", author="test", license="MIT")
+    asset_b = lib.add("right", b, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "left", id="load.left", value=asset_a)
+        .apply(source.load, "right", id="load.right", value=asset_b)
+        .apply(
+            mesh.combine,
+            "merged",
+            id="combine",
+            weld_tolerance_m=1e-5,
+            order=["left", "right"],
+            left=kata.Live("left"),
+            right=kata.At("right", "load.right"),
+        )
+    )
+    merged = ch["merged"]
+    assert isinstance(merged, kata.Geometry)
+    assert len(merged.point["position"]) == 6
+
+    # Editing live `left` triggers recompute of `combine`.
+    ch2 = ch.apply(shape.offset, "left", id="nudge", ids=[a.point["id"][0]], delta=[[0.0, 0.0, 0.05]])
+    assert "combine" in ch2.receipt.recomputed
+
+    saved = tmp_path / "saved"
+    kata.save(ch2, saved)
+    shutil.rmtree(saved / "cache")
+    reopened = kata.open(saved, lib)
+    again = reopened["merged"]
+    expected = ch2["merged"]
+    assert isinstance(again, kata.Geometry)
+    assert isinstance(expected, kata.Geometry)
+    np.testing.assert_array_equal(again.point["position"], expected.point["position"])

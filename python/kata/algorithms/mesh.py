@@ -1,8 +1,9 @@
-"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror) and read-only mesh queries."""
+"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine) and read-only mesh queries."""
 
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,18 @@ _MANIFOLD_EDGE_FACES = 2
 _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
 _SUBD_LEVEL = 1
+_U64_MASK = (1 << 64) - 1
+_SPLITMIX_SEED = 0x9E3779B97F4A7C15
+_SPLITMIX_M1 = 0xBF58476D1CE4E5B9
+_SPLITMIX_M2 = 0x94D049BB133111EB
+_ID_KIND_POINT = 0x00706F696E74
+_ID_KIND_FACE = 0x66616365
+_MIN_COMBINE_PARTS = 2
+_MIN_CELL_M = 1e-6
+_CELL_PAD = 1.0 + 1e-6
+_CLOSED_LOOP_DEGREE = 2
+_UV_DIM = 2
+_NEIGHBOR_OFFSETS = tuple((dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1))
 _CAP_ZERO_POINT_ATTRS = frozenset({"corner_sharpness"})
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "tangent"})
 _MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal"})
@@ -504,25 +517,24 @@ def _edge_uv_endpoints(
     return uv[int(hits_u[0])], uv[int(hits_v[0])]
 
 
-def _seam_uv_check(
+def _seam_edge_uv_check(
     a: Geometry,
-    rows_a: Sequence[int],
     b: Geometry,
-    rows_b: Sequence[int],
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
 ) -> tuple[float | None, bool | None, str | None]:
     if "uv" not in a.corner or "uv" not in b.corner:
         return None, None, None
+    if not edge_pairs:
+        return 0.0, True, None
     uv_a = np.asarray(a.corner["uv"], dtype=np.float64)
     uv_b = np.asarray(b.corner["uv"], dtype=np.float64)
     ec_a = _polygon_boundary_edge_corners(a)
     ec_b = _polygon_boundary_edge_corners(b)
     max_gap = 0.0
     oriented = True
-    count = len(rows_a)
-    for idx in range(count):
-        nxt = (idx + 1) % count
-        ua0, ua1 = _edge_uv_endpoints(a, uv_a, ec_a, rows_a[idx], rows_a[nxt])
-        ub0, ub1 = _edge_uv_endpoints(b, uv_b, ec_b, rows_b[idx], rows_b[nxt])
+    for (ua, va), (ub, vb) in edge_pairs:
+        ua0, ua1 = _edge_uv_endpoints(a, uv_a, ec_a, ua, va)
+        ub0, ub1 = _edge_uv_endpoints(b, uv_b, ec_b, ub, vb)
         max_gap = max(max_gap, float(np.linalg.norm(ua0 - ub0)), float(np.linalg.norm(ua1 - ub1)))
         da, db = ua1 - ua0, ub1 - ub0
         len_a, len_b = float(np.linalg.norm(da)), float(np.linalg.norm(db))
@@ -530,6 +542,19 @@ def _seam_uv_check(
             oriented = False
     issue = None if oriented else "UV orientation disagrees along seam"
     return max_gap, oriented, issue
+
+
+def _seam_uv_check(
+    a: Geometry,
+    rows_a: Sequence[int],
+    b: Geometry,
+    rows_b: Sequence[int],
+) -> tuple[float | None, bool | None, str | None]:
+    count = len(rows_a)
+    edge_pairs = [
+        ((rows_a[idx], rows_a[(idx + 1) % count]), (rows_b[idx], rows_b[(idx + 1) % count])) for idx in range(count)
+    ]
+    return _seam_edge_uv_check(a, b, edge_pairs)
 
 
 def _vertex_skin_map(geometry: Geometry, row: int, joint_names: tuple[str, ...]) -> dict[str, float]:
@@ -1174,3 +1199,972 @@ def mirror(
     if whole:
         changes["whole"] = whole
     return geometry.replace(**changes) if changes else geometry
+
+
+def _mix64(z: int) -> int:
+    z &= _U64_MASK
+    z = ((z ^ (z >> 30)) * _SPLITMIX_M1) & _U64_MASK
+    z = ((z ^ (z >> 27)) * _SPLITMIX_M2) & _U64_MASK
+    return (z ^ (z >> 31)) & _U64_MASK
+
+
+def _mix64_array(z: NDArray[np.uint64]) -> NDArray[np.uint64]:
+    with np.errstate(over="ignore"):
+        x = (z ^ (z >> np.uint64(30))) * np.uint64(_SPLITMIX_M1)
+        x = (x ^ (x >> np.uint64(27))) * np.uint64(_SPLITMIX_M2)
+        return np.asarray(x ^ (x >> np.uint64(31)), dtype=np.uint64)
+
+
+def _part_id_seed(kind: int, part_name: str) -> int:
+    encoded = part_name.encode("utf-8")
+    state = _mix64(_SPLITMIX_SEED ^ _mix64(kind))
+    state = _mix64(state ^ _mix64(len(encoded)))
+    for start in range(0, len(encoded), 8):
+        word = int.from_bytes(encoded[start : start + 8].ljust(8, b"\x00"), "little")
+        state = _mix64(state ^ _mix64(word))
+    return state
+
+
+def _derive_part_ids(kind: int, part_name: str, orig_ids: NDArray[Any]) -> NDArray[np.uint64]:
+    ids = np.asarray(orig_ids, dtype=np.uint64)
+    if len(ids) == 0:
+        return np.empty(0, dtype=np.uint64)
+    seed = np.uint64(_part_id_seed(kind, part_name))
+    with np.errstate(over="ignore"):
+        return _mix64_array(seed ^ _mix64_array(ids))
+
+
+def _ensure_unique_u64(ids: NDArray[np.uint64]) -> NDArray[np.uint64]:
+    if len(ids) <= 1 or len(np.unique(ids)) == len(ids):
+        return ids
+    out = ids.copy()
+    seen: set[int] = set()
+    for idx, raw in enumerate(out.tolist()):
+        val = int(raw)
+        if val in seen:
+            probe = 1
+            candidate = _mix64(val ^ _mix64(probe))
+            while candidate in seen:
+                probe += 1
+                candidate = _mix64(val ^ _mix64(probe))
+            val = candidate
+            out[idx] = np.uint64(val)
+        seen.add(val)
+    return out
+
+
+def _validate_combine_inputs(
+    parts: Mapping[str, Geometry],
+    weld_tolerance_m: float | None,
+    order: Sequence[str] | None,
+) -> tuple[list[str], float | None]:
+    if len(parts) < _MIN_COMBINE_PARTS:
+        message = f"combine requires at least {_MIN_COMBINE_PARTS} parts, got {len(parts)}"
+        raise ValueError(message)
+    for name, geom in parts.items():
+        if not isinstance(geom, Geometry):
+            message = f"part {name!r} must be a Geometry, got {type(geom).__name__}"
+            raise TypeError(message)
+    tol: float | None = None
+    if weld_tolerance_m is not None:
+        tol = float(weld_tolerance_m)
+        if not math.isfinite(tol) or tol < 0.0:
+            message = f"weld_tolerance_m must be finite and >= 0.0, got {weld_tolerance_m}"
+            raise ValueError(message)
+    if order is None:
+        return sorted(parts.keys()), tol
+    order_list = list(order)
+    if len(order_list) != len(parts) or set(order_list) != set(parts):
+        message = f"order {order_list!r} must contain every part name exactly once: {sorted(parts)}"
+        raise ValueError(message)
+    return order_list, tol
+
+
+def _part_boundary(faces: Sequence[Sequence[int]]) -> tuple[set[tuple[int, int]], set[int]]:
+    edge_counts: dict[tuple[int, int], int] = {}
+    for face in faces:
+        count = len(face)
+        for idx in range(count):
+            u, v = face[idx], face[(idx + 1) % count]
+            if u == v:
+                continue
+            key = (u, v) if u < v else (v, u)
+            edge_counts[key] = edge_counts.get(key, 0) + 1
+    edges = {key for key, n in edge_counts.items() if n == 1}
+    verts = {v for edge in edges for v in edge}
+    return edges, verts
+
+
+@dataclass(frozen=True, slots=True)
+class _PartSlice:
+    name: str
+    geometry: Geometry
+    positions_f64: NDArray[np.float64]
+    boundary_edges: set[tuple[int, int]]
+    boundary_verts: set[int]
+    pt_offset: int
+
+
+@dataclass(frozen=True, slots=True)
+class _WeldResult:
+    first: NDArray[np.uint32]
+    kept: NDArray[np.bool_]
+    remap: NDArray[np.uint32]
+    max_gap: float
+    accepted_pairs: dict[tuple[int, int], list[tuple[int, int, float]]]
+    matched_verts: list[set[int]]
+
+
+def _cell_key(pos: NDArray[np.float64], inv_cell: float) -> tuple[int, int, int]:
+    return (
+        math.floor(float(pos[0]) * inv_cell),
+        math.floor(float(pos[1]) * inv_cell),
+        math.floor(float(pos[2]) * inv_cell),
+    )
+
+
+def _build_boundary_hash(
+    slices: Sequence[_PartSlice],
+    inv_cell: float,
+) -> dict[tuple[int, int, int], list[tuple[int, int]]]:
+    grid: dict[tuple[int, int, int], list[tuple[int, int]]] = {}
+    for p_idx, part in enumerate(slices):
+        for v in sorted(part.boundary_verts):
+            grid.setdefault(_cell_key(part.positions_f64[v], inv_cell), []).append((p_idx, v))
+    return grid
+
+
+def _closest_in_cells(
+    pu: NDArray[np.float64],
+    pos_dst: NDArray[np.float64],
+    grid: Mapping[tuple[int, int, int], list[tuple[int, int]]],
+    dst_part: int,
+    params: tuple[float, float],
+) -> tuple[int, float]:
+    inv_cell, tol_sq = params
+    cx, cy, cz = _cell_key(pu, inv_cell)
+    best_v = -1
+    best_d2 = tol_sq
+    for dx, dy, dz in _NEIGHBOR_OFFSETS:
+        for p_idx, v in grid.get((cx + dx, cy + dy, cz + dz), ()):
+            if p_idx != dst_part:
+                continue
+            diff = pos_dst[v] - pu
+            d2 = float(diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2])
+            if d2 <= best_d2 and (best_v < 0 or d2 < best_d2 or v < best_v):
+                best_v = v
+                best_d2 = d2
+    return best_v, best_d2
+
+
+def _nearest_in_part(
+    src: _PartSlice,
+    dst: _PartSlice,
+    grid: Mapping[tuple[int, int, int], list[tuple[int, int]]],
+    dst_part: int,
+    params: tuple[float, float],
+) -> dict[int, tuple[int, float]]:
+    nearest: dict[int, tuple[int, float]] = {}
+    for u in sorted(src.boundary_verts):
+        best_v, best_d2 = _closest_in_cells(src.positions_f64[u], dst.positions_f64, grid, dst_part, params)
+        if best_v >= 0:
+            nearest[u] = (best_v, math.sqrt(best_d2))
+    return nearest
+
+
+def _mutual_pair_matches(
+    slices: Sequence[_PartSlice],
+    grid: Mapping[tuple[int, int, int], list[tuple[int, int]]],
+    pair: tuple[int, int],
+    params: tuple[float, float],
+) -> tuple[list[tuple[int, int, float]], int]:
+    pa, pb = pair
+    nn_fwd = _nearest_in_part(slices[pa], slices[pb], grid, pb, params)
+    nn_rev = _nearest_in_part(slices[pb], slices[pa], grid, pa, params)
+    matches: list[tuple[int, int, float]] = []
+    ambiguous = 0
+    for u, (v, dist) in nn_fwd.items():
+        rev = nn_rev.get(v)
+        if rev is not None and rev[0] == u:
+            matches.append((u, v, dist))
+        else:
+            ambiguous += 1
+    ambiguous += sum(1 for v, (u, _) in nn_rev.items() if nn_fwd.get(u, (-1, 0.0))[0] != v)
+    return matches, ambiguous
+
+
+class _UnionFind:
+    def __init__(self, slices: Sequence[_PartSlice]) -> None:
+        n_total = sum(len(part.positions_f64) for part in slices)
+        self.parent = list(range(n_total))
+        self.comp_parts = [{p_idx} for p_idx, part in enumerate(slices) for _ in range(len(part.positions_f64))]
+
+    def find(self, x: int) -> int:
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, gu: int, gv: int) -> bool:
+        ru, rv = self.find(gu), self.find(gv)
+        if ru == rv:
+            return True
+        if self.comp_parts[ru] & self.comp_parts[rv]:
+            return False
+        lo, hi = (ru, rv) if ru < rv else (rv, ru)
+        self.parent[hi] = lo
+        self.comp_parts[lo] |= self.comp_parts[hi]
+        return True
+
+
+def _apply_pair_matches(
+    uf: _UnionFind,
+    slices: Sequence[_PartSlice],
+    pair: tuple[int, int],
+    matches: Sequence[tuple[int, int, float]],
+    matched_verts: Sequence[set[int]],
+) -> tuple[list[tuple[int, int, float]], float, int]:
+    pa, pb = pair
+    kept_matches: list[tuple[int, int, float]] = []
+    max_gap = 0.0
+    skipped = 0
+    for ua, ub, dist in matches:
+        if not uf.union(slices[pa].pt_offset + ua, slices[pb].pt_offset + ub):
+            skipped += 1
+            continue
+        max_gap = max(max_gap, dist)
+        matched_verts[pa].add(ua)
+        matched_verts[pb].add(ub)
+        kept_matches.append((ua, ub, dist))
+    return kept_matches, max_gap, skipped
+
+
+def _weld_parts(
+    slices: Sequence[_PartSlice],
+    tol: float | None,
+    warnings: list[str],
+) -> _WeldResult:
+    n_total = sum(len(part.positions_f64) for part in slices)
+    matched_verts: list[set[int]] = [set() for _ in slices]
+    accepted_pairs: dict[tuple[int, int], list[tuple[int, int, float]]] = {}
+    if tol is None or n_total == 0:
+        ident = np.arange(n_total, dtype=np.uint32)
+        return _WeldResult(ident, np.ones(n_total, dtype=bool), ident, 0.0, accepted_pairs, matched_verts)
+
+    inv_cell = 1.0 / (max(tol, _MIN_CELL_M) * _CELL_PAD)
+    params = (inv_cell, tol * tol)
+    grid = _build_boundary_hash(slices, inv_cell)
+    uf = _UnionFind(slices)
+    max_gap = 0.0
+    for pa in range(len(slices)):
+        for pb in range(pa + 1, len(slices)):
+            if not slices[pa].boundary_verts or not slices[pb].boundary_verts:
+                continue
+            matches, ambiguous = _mutual_pair_matches(slices, grid, (pa, pb), params)
+            if ambiguous:
+                warnings.append(
+                    f"seam {slices[pa].name}<->{slices[pb].name}: "
+                    f"skipped {ambiguous} non-mutual boundary weld candidate(s)"
+                )
+            kept_matches, pair_gap, skipped = _apply_pair_matches(uf, slices, (pa, pb), matches, matched_verts)
+            if skipped:
+                warnings.append(
+                    f"seam {slices[pa].name}<->{slices[pb].name}: "
+                    f"skipped {skipped} transitive weld(s) merging vertices within one part"
+                )
+            max_gap = max(max_gap, pair_gap)
+            if kept_matches:
+                accepted_pairs[pa, pb] = kept_matches
+
+    first = np.array([uf.find(i) for i in range(n_total)], dtype=np.uint32)
+    kept = first == np.arange(n_total, dtype=np.uint32)
+    slot = np.empty(n_total, dtype=np.uint32)
+    slot[kept] = np.arange(int(kept.sum()), dtype=np.uint32)
+    return _WeldResult(first, kept, slot[first], max_gap, accepted_pairs, matched_verts)
+
+
+def _trace_one_loop(
+    adj: Mapping[int, list[int]],
+    comp: Sequence[int],
+    match_ab: Mapping[int, int],
+) -> tuple[list[int], list[int]]:
+    seed = min(comp)
+    prev = seed
+    cur = min(adj[seed])
+    loop_a = [seed]
+    while cur != seed:
+        loop_a.append(cur)
+        nxt_list = adj[cur]
+        nxt = nxt_list[0] if nxt_list[1] == prev else nxt_list[1]
+        prev, cur = cur, nxt
+    return loop_a, [match_ab[v] for v in loop_a]
+
+
+def _trace_closed_seam_loops(
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+) -> list[tuple[list[int], list[int]]]:
+    adj: dict[int, list[int]] = {}
+    match_ab: dict[int, int] = {}
+    for (ua, va), (ub, vb) in edge_pairs:
+        adj.setdefault(ua, []).append(va)
+        adj.setdefault(va, []).append(ua)
+        match_ab[ua] = ub
+        match_ab[va] = vb
+    visited: set[int] = set()
+    loops: list[tuple[list[int], list[int]]] = []
+    for start in sorted(adj):
+        if start in visited:
+            continue
+        comp: list[int] = []
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node not in visited:
+                visited.add(node)
+                comp.append(node)
+                stack.extend(adj[node])
+        if len(comp) >= TRIANGLE and all(len(adj[v]) == _CLOSED_LOOP_DEGREE for v in comp):
+            loops.append(_trace_one_loop(adj, comp, match_ab))
+    return loops
+
+
+def _validate_combine_pair(
+    part_a: _PartSlice,
+    part_b: _PartSlice,
+    matches: Sequence[tuple[int, int, float]],
+    tol: float,
+    *,
+    check_subd: bool,
+) -> tuple[dict[str, Any], list[str]]:
+    rows_a = [ua for ua, _, _ in matches]
+    rows_b = [ub for _, ub, _ in matches]
+    match_ab = {ua: ub for ua, ub, _ in matches}
+    edge_pairs = [
+        ((ua, va), (match_ab[ua], match_ab[va]))
+        for ua, va in sorted(part_a.boundary_edges)
+        if ua in match_ab
+        and va in match_ab
+        and (min(match_ab[ua], match_ab[va]), max(match_ab[ua], match_ab[va])) in part_b.boundary_edges
+    ]
+    normal_angle, normal_issue = _seam_normal_angle(part_a.geometry, rows_a, part_b.geometry, rows_b)
+    uv_gap, uv_oriented, uv_issue = _seam_edge_uv_check(part_a.geometry, part_b.geometry, edge_pairs)
+    skin, skin_issue = _seam_skin_check(part_a.geometry, rows_a, part_b.geometry, rows_b)
+    subd_gap: float | None = None
+    subd_issues: list[str] = []
+    if check_subd:
+        for loop_a, loop_b in _trace_closed_seam_loops(edge_pairs):
+            gap, issue = _seam_subd_check(part_a.geometry, loop_a, part_b.geometry, loop_b, tol)
+            if gap is not None:
+                subd_gap = gap if subd_gap is None else max(subd_gap, gap)
+            if issue is not None:
+                subd_issues.append(issue)
+    issues = [*(msg for msg in (normal_issue, uv_issue, skin_issue) if msg), *subd_issues]
+    seam_report = {
+        "parts": [part_a.name, part_b.name],
+        "matched_points": len(matches),
+        "matched_edges": len(edge_pairs),
+        "position_gap_m": max(dist for _, _, dist in matches),
+        "normal_angle_deg": normal_angle,
+        "uv_gap": uv_gap,
+        "uv_oriented": uv_oriented,
+        "skin": skin,
+        "subd_gap_m": subd_gap,
+        "issues": issues,
+    }
+    pair_warnings = [f"seam {part_a.name}<->{part_b.name}: {issue}" for issue in issues]
+    return seam_report, pair_warnings
+
+
+def _audit_combined_topology(combined_faces: Sequence[Sequence[int]], *, validate: bool) -> tuple[int, list[str]]:
+    degenerate = sum(1 for face in combined_faces if len(set(face)) < TRIANGLE)
+    if not validate:
+        return degenerate, []
+    valid_faces = [face for face in combined_faces if len(set(face)) >= TRIANGLE]
+    edge_dirs = _combined_edge_dirs(valid_faces)
+    non_manifold = sum(1 for dirs in edge_dirs.values() if len(dirs) > _MANIFOLD_EDGE_FACES)
+    reversed_edges = sum(1 for dirs in edge_dirs.values() if len(dirs) == _MANIFOLD_EDGE_FACES and dirs[0] == dirs[1])
+    warnings: list[str] = []
+    if degenerate:
+        warnings.append(f"combined mesh has {degenerate} degenerate face(s)")
+    if non_manifold:
+        warnings.append(f"combined mesh has {non_manifold} non-manifold edge(s)")
+    if reversed_edges:
+        warnings.append(f"combined mesh has {reversed_edges} edge(s) with reversed face winding")
+    return degenerate, warnings
+
+
+def _validate_skin_parts(names: Sequence[str], geoms: Sequence[Geometry]) -> tuple[list[bool], bool]:
+    has_named = any("joints" in g.whole for g in geoms)
+    skinned_flags: list[bool] = []
+    for name, g in zip(names, geoms, strict=True):
+        has_j, has_w = "skin_joint" in g.point, "skin_weight" in g.point
+        if has_j != has_w:
+            message = f"part {name!r} must have both skin_joint and skin_weight or neither"
+            raise ValueError(message)
+        if has_j and has_named and "joints" not in g.whole:
+            message = f"part {name!r} has unnamed skin_joint while another part defines whole['joints']"
+            raise ValueError(message)
+        skinned_flags.append(has_j)
+    return skinned_flags, has_named
+
+
+def _unify_joint_names(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+) -> tuple[list[str], dict[str, list[int]]]:
+    unified: list[str] = []
+    joint_index: dict[str, int] = {}
+    joint_remap: dict[str, list[int]] = {}
+    for name, g in zip(names, geoms, strict=True):
+        if "joints" not in g.whole:
+            continue
+        part_joints = [str(j) for j in g.whole["joints"]]
+        for j in part_joints:
+            if j not in joint_index:
+                joint_index[j] = len(unified)
+                unified.append(j)
+        joint_remap[name] = [joint_index[j] for j in part_joints]
+    return unified, joint_remap
+
+
+def _pad_skin_part(
+    name: str,
+    geom: Geometry,
+    unified_tuple: tuple[str, ...] | None,
+    max_width: int,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    raw_j = np.asarray(geom.point["skin_joint"], dtype=np.uint16)
+    raw_w = np.asarray(geom.point["skin_weight"], dtype=np.float32)
+    if unified_tuple is not None:
+        local_names = tuple(str(j) for j in geom.whole["joints"])
+        raw_j = packing.remap_skin_joints(raw_j, raw_w, local_names, unified_tuple, f"part {name!r}")
+    pad = max_width - raw_j.shape[1]
+    if pad > 0:
+        raw_j = np.pad(raw_j, ((0, 0), (0, pad)), constant_values=0)
+        raw_w = np.pad(raw_w, ((0, 0), (0, pad)), constant_values=0.0)
+    return raw_j, raw_w
+
+
+def _combine_skin(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    warnings: list[str],
+) -> tuple[dict[str, NDArray[Any]], list[str] | None, dict[str, list[int]]]:
+    skinned_flags, has_named = _validate_skin_parts(names, geoms)
+    unified_joints, joint_remap = _unify_joint_names(names, geoms) if has_named else (None, {})
+    if not any(skinned_flags):
+        return {}, unified_joints, joint_remap
+
+    max_width = max(int(g.point["skin_joint"].shape[1]) for g, flag in zip(geoms, skinned_flags, strict=True) if flag)
+    unified_tuple = tuple(unified_joints) if unified_joints is not None else None
+    j_chunks: list[NDArray[np.uint16]] = []
+    w_chunks: list[NDArray[np.float32]] = []
+    for name, g, skinned in zip(names, geoms, skinned_flags, strict=True):
+        if skinned:
+            rj, rw = _pad_skin_part(name, g, unified_tuple, max_width)
+        else:
+            n_pts = len(g.point["position"])
+            warnings.append(f"part {name!r} has no skin weights; zero-filled")
+            rj = np.zeros((n_pts, max_width), dtype=np.uint16)
+            rw = np.zeros((n_pts, max_width), dtype=np.float32)
+        j_chunks.append(rj)
+        w_chunks.append(rw)
+    return (
+        {"skin_joint": np.concatenate(j_chunks, axis=0), "skin_weight": np.concatenate(w_chunks, axis=0)},
+        unified_joints,
+        joint_remap,
+    )
+
+
+def _concat_union_column(
+    geoms: Sequence[Geometry],
+    element: str,
+    col_name: str,
+    counts: Sequence[int],
+) -> NDArray[Any]:
+    sample = next(getattr(g, element)[col_name] for g in geoms if col_name in getattr(g, element))
+    tail = sample.shape[1:]
+    dtype = sample.dtype
+    chunks: list[NDArray[Any]] = []
+    for g, count in zip(geoms, counts, strict=True):
+        table = getattr(g, element)
+        if col_name in table:
+            arr = table[col_name]
+            if arr.shape[1:] != tail:
+                message = f"{element} attribute {col_name!r} has mismatched shape {arr.shape[1:]} vs {tail}"
+                raise ValueError(message)
+            chunks.append(arr.astype(dtype, copy=False))
+        else:
+            chunks.append(np.zeros((count, *tail), dtype=dtype))
+    return np.concatenate(chunks, axis=0)
+
+
+def _combine_rest_column(names: Sequence[str], geoms: Sequence[Geometry], warnings: list[str]) -> NDArray[Any]:
+    rest_chunks: list[NDArray[Any]] = []
+    for name, g in zip(names, geoms, strict=True):
+        if "rest" in g.point:
+            rest_chunks.append(g.point["rest"])
+        else:
+            warnings.append(f"part {name!r} has no point['rest']; filled from position")
+            rest_chunks.append(g.point["position"])
+    return np.concatenate(rest_chunks, axis=0)
+
+
+def _combine_points(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    derived_ids: NDArray[np.uint64],
+    weld_res: _WeldResult,
+    warnings: list[str],
+) -> tuple[dict[str, Any], dict[str, int], list[str] | None, dict[str, list[int]]]:
+    pt_counts = [len(g.point["position"]) for g in geoms]
+    positions_all = np.concatenate([g.point["position"] for g in geoms], axis=0)
+    full_cols: dict[str, NDArray[Any]] = {}
+    if any("rest" in g.point for g in geoms):
+        full_cols["rest"] = _combine_rest_column(names, geoms, warnings)
+
+    morph_names = sorted({k for g in geoms for k in g.point if k.startswith("morph/")})
+    for m_name in morph_names:
+        full_cols[m_name] = _concat_union_column(geoms, "point", m_name, pt_counts)
+
+    skin_cols, unified_joints, joint_remap = _combine_skin(names, geoms, warnings)
+    full_cols.update(skin_cols)
+
+    handled = {"id", "position", "rest", "skin_joint", "skin_weight", *morph_names}
+    for key in sorted({k for g in geoms for k in g.point if k not in handled}):
+        full_cols[key] = _concat_union_column(geoms, "point", key, pt_counts)
+
+    differing: dict[str, int] = {}
+    point: dict[str, Any] = {
+        "id": _ensure_unique_u64(derived_ids[weld_res.kept]),
+        "position": positions_all[weld_res.kept],
+    }
+    for col_name, full in full_cols.items():
+        diff_count = int((~_same_rows(full, full[weld_res.first])).sum()) if len(full) > 0 else 0
+        if diff_count:
+            differing[col_name] = diff_count
+            warnings.append(f"welded vertices had {diff_count} differing value(s) in point[{col_name!r}]")
+        point[col_name] = full[weld_res.kept]
+    return point, differing, unified_joints, joint_remap
+
+
+def _combine_corner_normals(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    corner_counts: Sequence[int],
+    warnings: list[str],
+) -> NDArray[np.float32]:
+    chunks: list[NDArray[np.float32]] = []
+    for name, g, c_count in zip(names, geoms, corner_counts, strict=True):
+        if "normal" in g.corner:
+            chunks.append(np.asarray(g.corner["normal"], dtype=np.float32))
+        elif c_count == 0:
+            chunks.append(np.empty((0, TRIANGLE), dtype=np.float32))
+        else:
+            warnings.append(f"part {name!r} has no corner['normal']; synthesized vertex normals")
+            v_norms = native.vertex_normals(g.point["position"], packing.triangles(g))
+            chunks.append(np.asarray(v_norms[g.corner["point"]], dtype=np.float32))
+    return np.concatenate(chunks, axis=0)
+
+
+def _combine_corner_uvs(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    corner_counts: Sequence[int],
+    warnings: list[str],
+) -> NDArray[np.float32]:
+    chunks: list[NDArray[np.float32]] = []
+    for name, g, c_count in zip(names, geoms, corner_counts, strict=True):
+        if "uv" in g.corner:
+            chunks.append(np.asarray(g.corner["uv"], dtype=np.float32))
+        else:
+            warnings.append(f"part {name!r} has no corner['uv']; zero-filled")
+            chunks.append(np.zeros((c_count, _UV_DIM), dtype=np.float32))
+    return np.concatenate(chunks, axis=0)
+
+
+def _combine_corners(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    pt_offsets: Sequence[int],
+    remap: NDArray[np.uint32],
+    warnings: list[str],
+) -> dict[str, Any]:
+    corner_counts = [len(g.corner.get("point", ())) for g in geoms]
+    remapped_pts = [
+        remap[g.corner["point"].astype(np.intp) + offset]
+        if len(g.corner.get("point", ())) > 0
+        else np.empty(0, dtype=np.uint32)
+        for g, offset in zip(geoms, pt_offsets, strict=True)
+    ]
+    corner: dict[str, Any] = {"point": np.concatenate(remapped_pts, axis=0)}
+    if any("normal" in g.corner for g in geoms):
+        corner["normal"] = _combine_corner_normals(names, geoms, corner_counts, warnings)
+    if any("uv" in g.corner for g in geoms):
+        corner["uv"] = _combine_corner_uvs(names, geoms, corner_counts, warnings)
+    for key in sorted({k for g in geoms for k in g.corner if k not in {"point", "normal", "uv"}}):
+        corner[key] = _concat_union_column(geoms, "corner", key, corner_counts)
+    return corner
+
+
+def _validate_part_materials(name: str, geom: Geometry, part_mats: Sequence[str], *, has_named: bool) -> None:
+    if "material" in geom.face:
+        if has_named and not part_mats:
+            message = f"part {name!r} has unnamed face['material'] while another part defines whole['materials']"
+            raise ValueError(message)
+        if part_mats and len(geom.face["material"]) > 0 and int(np.max(geom.face["material"])) >= len(part_mats):
+            message = f"part {name!r} has face['material'] index out of range for {len(part_mats)} materials"
+            raise ValueError(message)
+    elif len(part_mats) > 1:
+        message = f"part {name!r} defines {len(part_mats)} whole['materials'] without face['material']"
+        raise ValueError(message)
+
+
+def _collect_materials(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    *,
+    has_named: bool,
+) -> tuple[list[str], dict[str, int], dict[str, list[int]]]:
+    unified: list[str] = []
+    mat_index: dict[str, int] = {}
+    mat_remap: dict[str, list[int]] = {}
+    for name, g in zip(names, geoms, strict=True):
+        part_mats = [str(m) for m in g.whole.get("materials", ())]
+        _validate_part_materials(name, g, part_mats, has_named=has_named)
+        if part_mats:
+            for m in part_mats:
+                if m not in mat_index:
+                    mat_index[m] = len(unified)
+                    unified.append(m)
+            mat_remap[name] = [mat_index[m] for m in part_mats]
+    return unified, mat_index, mat_remap
+
+
+def _combine_materials(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    face_counts: Sequence[int],
+    warnings: list[str],
+) -> tuple[NDArray[np.uint16] | None, list[str] | None, dict[str, list[int]]]:
+    has_named = any("materials" in g.whole and len(g.whole["materials"]) > 0 for g in geoms)
+    has_col = any("material" in g.face for g in geoms)
+    if not has_named and not has_col:
+        return None, None, {}
+    unified, mat_index, mat_remap = _collect_materials(names, geoms, has_named=has_named)
+    if not has_named:
+        return _concat_union_column(geoms, "face", "material", face_counts).astype(np.uint16), None, {}
+
+    chunks: list[NDArray[np.uint16]] = []
+    for name, g, f_count in zip(names, geoms, face_counts, strict=True):
+        part_mats = [str(m) for m in g.whole.get("materials", ())]
+        if "material" in g.face:
+            lut = np.asarray(mat_remap[name], dtype=np.uint16)
+            chunks.append(lut[g.face["material"].astype(np.intp)])
+        elif len(part_mats) == 1:
+            chunks.append(np.full(f_count, mat_index[part_mats[0]], dtype=np.uint16))
+        else:
+            if "" not in mat_index:
+                mat_index[""] = len(unified)
+                unified.append("")
+            warnings.append(f"part {name!r} has no material; assigned empty material ''")
+            chunks.append(np.full(f_count, mat_index[""], dtype=np.uint16))
+    return np.concatenate(chunks, axis=0), unified, mat_remap
+
+
+def _build_face_id_remaps(
+    geoms: Sequence[Geometry],
+    face_counts: Sequence[int],
+    final_ids: NDArray[np.uint64],
+) -> list[dict[int, int]]:
+    remaps: list[dict[int, int]] = []
+    offset = 0
+    for g, count in zip(geoms, face_counts, strict=True):
+        orig = g.face["id"].tolist() if count > 0 else []
+        mapped = final_ids[offset : offset + count].tolist()
+        remaps.append({int(o): int(m) for o, m in zip(orig, mapped, strict=True)})
+        offset += count
+    return remaps
+
+
+def _combine_face_regions(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    face_counts: Sequence[int],
+    *,
+    tag_parts: bool,
+) -> tuple[dict[str, Any], list[str]]:
+    region_keys = sorted({k for g in geoms for k in g.face if k.startswith("region/")})
+    if tag_parts:
+        for name in names:
+            tag = f"region/{name}"
+            if tag in region_keys:
+                message = f"face[{tag!r}] already exists on an input part; set tag_parts=False or rename it"
+                raise ValueError(message)
+    regions: dict[str, Any] = {
+        key: _concat_union_column(geoms, "face", key, face_counts).astype(bool) for key in region_keys
+    }
+    if tag_parts:
+        total_faces = sum(face_counts)
+        offset = 0
+        for name, count in zip(names, face_counts, strict=True):
+            mask = np.zeros(total_faces, dtype=bool)
+            mask[offset : offset + count] = True
+            regions[f"region/{name}"] = mask
+            offset += count
+    return regions, region_keys
+
+
+def _combine_faces(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    derived_face_ids: Sequence[NDArray[np.uint64]],
+    *,
+    tag_parts: bool,
+    warnings: list[str],
+) -> tuple[dict[str, Any], list[str] | None, dict[str, list[int]], list[dict[int, int]]]:
+    face_counts = [len(g.face.get("size", ())) for g in geoms]
+    raw_ids = np.concatenate(list(derived_face_ids), axis=0) if derived_face_ids else np.empty(0, dtype=np.uint64)
+    final_ids = _ensure_unique_u64(raw_ids)
+    face_id_remaps = _build_face_id_remaps(geoms, face_counts, final_ids)
+
+    face: dict[str, Any] = {
+        "id": final_ids,
+        "size": np.concatenate([g.face["size"] for g in geoms], axis=0),
+    }
+    regions, region_keys = _combine_face_regions(names, geoms, face_counts, tag_parts=tag_parts)
+    face.update(regions)
+
+    mat_col, unified_mats, mat_remap = _combine_materials(names, geoms, face_counts, warnings)
+    if mat_col is not None:
+        face["material"] = mat_col
+
+    handled = {"id", "size", "material", *region_keys}
+    for key in sorted({k for g in geoms for k in g.face if k not in handled}):
+        face[key] = _concat_union_column(geoms, "face", key, face_counts)
+    return face, unified_mats, mat_remap, face_id_remaps
+
+
+def _merge_duplicate_edge(
+    attr_rows: Mapping[str, list[Any]],
+    slot: int,
+    vals: Mapping[str, Any],
+    edge_diffs: dict[str, int],
+) -> None:
+    for key, nxt in vals.items():
+        cur = attr_rows[key][slot]
+        if key == "seam":
+            attr_rows[key][slot] = bool(cur) or bool(nxt)
+        elif key == "crease":
+            attr_rows[key][slot] = max(float(cur), float(nxt))
+        elif not np.array_equal(cur, nxt):
+            edge_diffs[key] = edge_diffs.get(key, 0) + 1
+
+
+@dataclass(slots=True)
+class _EdgeTable:
+    attr_meta: dict[str, tuple[tuple[int, ...], np.dtype[Any]]]
+    edge_index: dict[tuple[int, int], int]
+    edge_pairs: list[tuple[int, int]]
+    attr_rows: dict[str, list[Any]]
+    edge_diffs: dict[str, int]
+
+
+def _append_part_edges(
+    table: _EdgeTable,
+    geom: Geometry,
+    offset: int,
+    remap: NDArray[np.uint32],
+) -> None:
+    raw_pts = geom.edge.get("point")
+    if raw_pts is None or len(raw_pts) == 0:
+        return
+    for row_idx in range(len(raw_pts)):
+        u = int(remap[int(raw_pts[row_idx, 0]) + offset])
+        v = int(remap[int(raw_pts[row_idx, 1]) + offset])
+        if u == v:
+            continue
+        ekey = (u, v) if u < v else (v, u)
+        vals = {
+            key: geom.edge[key][row_idx] if key in geom.edge else np.zeros(meta[0], dtype=meta[1])
+            for key, meta in table.attr_meta.items()
+        }
+        if ekey not in table.edge_index:
+            table.edge_index[ekey] = len(table.edge_pairs)
+            table.edge_pairs.append(ekey)
+            for key, val in vals.items():
+                table.attr_rows[key].append(val)
+        else:
+            _merge_duplicate_edge(table.attr_rows, table.edge_index[ekey], vals, table.edge_diffs)
+
+
+def _combine_edges(
+    geoms: Sequence[Geometry],
+    pt_offsets: Sequence[int],
+    remap: NDArray[np.uint32],
+    differing: dict[str, int],
+    warnings: list[str],
+) -> dict[str, Any]:
+    if not any("point" in g.edge and len(g.edge["point"]) > 0 for g in geoms):
+        return {}
+    attr_keys = sorted({k for g in geoms for k in g.edge if k != "point"})
+    attr_meta = {
+        key: (sample.shape[1:], sample.dtype)
+        for key in attr_keys
+        for sample in (next(g.edge[key] for g in geoms if key in g.edge),)
+    }
+    table = _EdgeTable(attr_meta, {}, [], {key: [] for key in attr_keys}, {})
+    for g, offset in zip(geoms, pt_offsets, strict=True):
+        _append_part_edges(table, g, offset, remap)
+    for key, count in table.edge_diffs.items():
+        differing[f"edge/{key}"] = count
+        warnings.append(f"deduplicated edges had {count} differing value(s) in edge[{key!r}]")
+    if not table.edge_pairs:
+        return {}
+    out: dict[str, Any] = {"point": np.asarray(table.edge_pairs, dtype=np.uint32)}
+    for key in attr_keys:
+        out[key] = np.asarray(table.attr_rows[key], dtype=attr_meta[key][1])
+    return out
+
+
+def _combine_landmarks(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    face_id_remaps: Sequence[Mapping[int, int]],
+    warnings: list[str],
+) -> dict[str, dict[str, Any]]:
+    counts: dict[str, int] = {}
+    for g in geoms:
+        for key in g.whole.get("landmarks", {}):
+            counts[str(key)] = counts.get(str(key), 0) + 1
+    colliding = {key for key, n in counts.items() if n > 1}
+    if colliding:
+        warnings.append(f"prefixed colliding landmark key(s): {sorted(colliding)}")
+    merged: dict[str, dict[str, Any]] = {}
+    for name, g, f_remap in zip(names, geoms, face_id_remaps, strict=True):
+        marks: Mapping[str, Mapping[str, Any]] = g.whole.get("landmarks", {})
+        for raw_key, anchor in marks.items():
+            key = str(raw_key)
+            orig_face = int(anchor["face"])
+            if orig_face not in f_remap:
+                message = f"landmark {key!r} on part {name!r} references unknown face ID {orig_face}"
+                raise ValueError(message)
+            target_key = f"{name}.{key}" if key in colliding else key
+            if target_key in merged:
+                target_key = f"{name}.{target_key}"
+            merged[target_key] = {**anchor, "face": f_remap[orig_face]}
+    return merged
+
+
+def _combine_whole(
+    names: Sequence[str],
+    geoms: Sequence[Geometry],
+    face_id_remaps: Sequence[Mapping[int, int]],
+    unified_tables: tuple[list[str] | None, list[str] | None],
+    warnings: list[str],
+) -> dict[str, Any]:
+    unified_joints, unified_materials = unified_tables
+    whole: dict[str, Any] = {}
+    if unified_joints is not None:
+        whole["joints"] = unified_joints
+    if unified_materials is not None:
+        whole["materials"] = unified_materials
+    landmarks = _combine_landmarks(names, geoms, face_id_remaps, warnings)
+    if landmarks:
+        whole["landmarks"] = landmarks
+    if any("deliver" in g.whole for g in geoms):
+        vals = [bool(g.whole.get("deliver", True)) for g in geoms]
+        whole["deliver"] = all(vals)
+        if len(set(vals)) > 1:
+            warnings.append("input parts have mixed whole['deliver']; combined deliver set to False")
+    if any("soft" in g.whole for g in geoms):
+        all_have = all("soft" in g.whole for g in geoms)
+        first_soft = geoms[0].whole.get("soft")
+        if all_have and all(g.whole["soft"] == first_soft for g in geoms[1:]):
+            whole["soft"] = first_soft
+        else:
+            warnings.append("input parts have differing or partial whole['soft']; dropped")
+    return whole
+
+
+@register(id="combine")
+def combine(
+    *,
+    weld_tolerance_m: float | None = None,
+    validate_seams: bool = True,
+    check_subd: bool = False,
+    tag_parts: bool = True,
+    order: Sequence[str] | None = None,
+    **parts: Geometry,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Combine two or more polygon geometries into one mesh with deterministic stable IDs and optional seam welding.
+
+    Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
+    `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
+    `whole["materials"]`/`face["material"]`, deduplicated `edge/*`, and remapped `whole["landmarks"]`.
+
+    >>> from kata.core.value import Geometry
+    >>> left = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> right = Geometry.polygons([[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]], [0, 1, 2, 3], 4)
+    >>> merged, report = combine(weld_tolerance_m=1e-5, left=left, right=right)
+    >>> report["vertices"], report["faces"], report["welded_points"]
+    ([8, 6], 2, 2)
+    """
+    names, tol = _validate_combine_inputs(parts, weld_tolerance_m, order)
+    geoms = [parts[name] for name in names]
+    warnings: list[str] = []
+
+    slices: list[_PartSlice] = []
+    running = 0
+    for name, g in zip(names, geoms, strict=True):
+        edges, verts = _part_boundary(_polygon_faces(g))
+        slices.append(_PartSlice(name, g, np.asarray(g.point["position"], dtype=np.float64), edges, verts, running))
+        running += len(g.point["position"])
+
+    weld_res = _weld_parts(slices, tol, warnings)
+    derived_pt_ids = np.concatenate(
+        [_derive_part_ids(_ID_KIND_POINT, s.name, s.geometry.point["id"]) for s in slices],
+        axis=0,
+    )
+    derived_face_ids = [_derive_part_ids(_ID_KIND_FACE, s.name, s.geometry.face["id"]) for s in slices]
+    pt_offsets = [s.pt_offset for s in slices]
+
+    point, differing, unified_joints, joint_remap = _combine_points(names, geoms, derived_pt_ids, weld_res, warnings)
+    corner = _combine_corners(names, geoms, pt_offsets, weld_res.remap, warnings)
+    face, unified_mats, mat_remap, face_id_remaps = _combine_faces(
+        names, geoms, derived_face_ids, tag_parts=tag_parts, warnings=warnings
+    )
+    edge = _combine_edges(geoms, pt_offsets, weld_res.remap, differing, warnings)
+    whole = _combine_whole(names, geoms, face_id_remaps, (unified_joints, unified_mats), warnings)
+    combined = Geometry(point=point, corner=corner, face=face, edge=edge, whole=whole)
+
+    seams: list[dict[str, Any]] = []
+    if validate_seams and tol is not None:
+        for (pa, pb), matches in weld_res.accepted_pairs.items():
+            seam_rep, seam_warns = _validate_combine_pair(slices[pa], slices[pb], matches, tol, check_subd=check_subd)
+            seams.append(seam_rep)
+            warnings.extend(seam_warns)
+
+    degenerate_faces, topo_warnings = _audit_combined_topology(_polygon_faces(combined), validate=validate_seams)
+    warnings.extend(topo_warnings)
+
+    unmatched_boundary = {
+        s.name: len(s.boundary_verts - mverts) for s, mverts in zip(slices, weld_res.matched_verts, strict=True)
+    }
+    n_total_pts = len(weld_res.first)
+    n_kept_pts = int(weld_res.kept.sum())
+    report = {
+        "parts": names,
+        "vertices": [n_total_pts, n_kept_pts],
+        "faces": len(face["size"]),
+        "welded_points": n_total_pts - n_kept_pts,
+        "max_weld_gap_m": weld_res.max_gap,
+        "unmatched_boundary": unmatched_boundary,
+        "seams": seams,
+        "differing": differing,
+        "degenerate_faces": degenerate_faces,
+        "material_remap": mat_remap,
+        "joint_remap": joint_remap,
+        "warnings": warnings,
+    }
+    return combined, report

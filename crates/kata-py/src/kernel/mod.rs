@@ -100,7 +100,7 @@ macro_rules! attach {
     }};
 }
 
-pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
     attach!(
         module,
         record::kernel_record_active,
@@ -136,6 +136,28 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         import::kernel_import,
         export::kernel_export_glb,
         export::kernel_export_vrm,
+        garment::kernel_garment_assemble,
+        garment::kernel_garment_prepare,
+        garment::kernel_garment_align,
+        garment::kernel_garment_fold,
+        garment::kernel_garment_shell,
+        garment::kernel_garment_measure,
+        garment::kernel_garment_seam_anchors,
+        rig::kernel_world,
+        rig::kernel_frames,
+        rig::kernel_coupling,
+        rig::kernel_chains,
+        rig::kernel_prune,
+        rig::kernel_refit,
+        rig::kernel_retarget,
+        rig::kernel_pose,
+    );
+    Ok(())
+}
+
+fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    attach!(
+        module,
         mesh::kernel_vertex_normals,
         mesh::kernel_position_remap,
         mesh::kernel_fair,
@@ -144,13 +166,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_intersecting_faces,
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
-        garment::kernel_garment_assemble,
-        garment::kernel_garment_prepare,
-        garment::kernel_garment_align,
-        garment::kernel_garment_fold,
-        garment::kernel_garment_shell,
-        garment::kernel_garment_measure,
-        garment::kernel_garment_seam_anchors,
         sculpt::kernel_soft_select,
         sculpt::kernel_sculpt_brush,
         sculpt::kernel_displace_mesh,
@@ -162,14 +177,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_skeleton,
         deform::kernel_cage_bind,
         deform::kernel_cage_deform,
-        rig::kernel_world,
-        rig::kernel_frames,
-        rig::kernel_coupling,
-        rig::kernel_chains,
-        rig::kernel_prune,
-        rig::kernel_refit,
-        rig::kernel_retarget,
-        rig::kernel_pose,
+        deform::kernel_surface_conform,
         skin::kernel_pose_skin,
         skin::kernel_closest_points,
         skin::kernel_transfer_weights,
@@ -201,4 +209,9 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         topology::kernel_curve_bind_fit,
     );
     Ok(())
+}
+
+pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_domain(module)?;
+    register_geometry(module)
 }
