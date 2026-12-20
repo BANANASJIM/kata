@@ -1,8 +1,9 @@
-//! Distances between triangle surfaces in f64, from parry's f64 build. Kata's parry3d is f32, which only
-//! narrows the search here: it is too coarse for micrometre gaps on parts tens of centimetres across.
-use crate::intersect::{Surface, surface};
+//! Distances between triangle surfaces in f64. Kata's parry3d is f32, which only narrows the search here: it is too
+//! coarse for micrometre gaps on parts tens of centimetres across.
+use crate::intersect::{Sides, Surface, sides, surface};
 use glam::DVec3;
-use parry3d_f64::{math::Pose, query, shape::Triangle};
+use parry3d_f64::{query::PointQuery, shape::Triangle};
+use robust::Coord3D;
 
 /// Widens the f32 search past its rounding: absolute (metres) and relative.
 const MARGIN: f64 = 1e-6;
@@ -67,8 +68,83 @@ impl<'a> Mesh<'a> {
     }
 }
 
+/// Exact crossing test for piercing interiors; remaining contacts are measured in shifted f64 so world-coordinate
+/// cancellation cannot collapse micrometre gaps to zero inside GJK.
 fn apart(a: &Triangle, b: &Triangle) -> f64 {
-    query::distance(&Pose::IDENTITY, a, &Pose::IDENTITY, b).map_or(0., |d| d.distance)
+    let ta = [a.a, a.b, a.c];
+    let tb = [b.a, b.b, b.c];
+    if edges(ta).iter().any(|&[from, to]| crosses(from, to, tb))
+        || edges(tb).iter().any(|&[from, to]| crosses(from, to, ta))
+    {
+        return 0.;
+    }
+    let origin = a.a;
+    let ta = ta.map(|p| p - origin);
+    let tb = tb.map(|p| p - origin);
+    let (local_a, local_b) = (Triangle::new(ta[0], ta[1], ta[2]), Triangle::new(tb[0], tb[1], tb[2]));
+    let mut best = f64::INFINITY;
+    if local_a.area() > 0. {
+        for p in tb {
+            best = best.min(local_a.distance_to_local_point(p, true));
+        }
+    }
+    if local_b.area() > 0. {
+        for p in ta {
+            best = best.min(local_b.distance_to_local_point(p, true));
+        }
+    }
+    let mut edge_sq = f64::INFINITY;
+    for [p1, q1] in edges(ta) {
+        for [p2, q2] in edges(tb) {
+            edge_sq = edge_sq.min(segment_distance_sq(p1, q1, p2, q2));
+        }
+    }
+    best.min(edge_sq.sqrt())
+}
+
+const fn edges([a, b, c]: [DVec3; 3]) -> [[DVec3; 2]; 3] {
+    [[a, b], [b, c], [c, a]]
+}
+
+const fn coord(p: DVec3) -> Coord3D<f64> {
+    Coord3D { x: p.x, y: p.y, z: p.z }
+}
+
+fn crosses(from: DVec3, to: DVec3, [a, b, c]: [DVec3; 3]) -> bool {
+    let Sides { edges, ends } = sides(coord(from), coord(to), [coord(a), coord(b), coord(c)]);
+    let straddles = (ends[0] < 0. && ends[1] > 0.) || (ends[0] > 0. && ends[1] < 0.);
+    straddles && (edges.iter().all(|&s| s >= 0.) || edges.iter().all(|&s| s <= 0.))
+}
+
+fn point_segment_distance_sq(p: DVec3, a: DVec3, b: DVec3) -> f64 {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    let t = if len_sq > 0. {
+        ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.
+    };
+    (p - (a + ab * t)).length_squared()
+}
+
+fn segment_distance_sq(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3) -> f64 {
+    let mut best = point_segment_distance_sq(p1, p2, q2)
+        .min(point_segment_distance_sq(q1, p2, q2))
+        .min(point_segment_distance_sq(p2, p1, q1))
+        .min(point_segment_distance_sq(q2, p1, q1));
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let normal = d1.cross(d2);
+    let denom = normal.length_squared();
+    if denom > 0. {
+        let diff = p2 - p1;
+        let s = diff.cross(d2).dot(normal) / denom;
+        let t = diff.cross(d1).dot(normal) / denom;
+        if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+            best = best.min(((p1 + d1 * s) - (p2 + d2 * t)).length_squared());
+        }
+    }
+    best
 }
 
 fn widen(radius: f64) -> f32 {
@@ -154,5 +230,118 @@ mod tests {
         assert!(d.abs() < 1e-12);
         assert_eq!(mesh.within(Some(&high), 0.003).count(), 1);
         assert_eq!(mesh.within(Some(&high), 0.005).count(), 2);
+    }
+
+    #[test]
+    fn disjoint_small_triangles_far_from_origin_keep_gap() {
+        let p = [
+            DVec3::new(
+                0.256_503_909_826_278_7,
+                1.166_182_756_423_950_2,
+                -0.051_564_831_286_668_78,
+            ),
+            DVec3::new(
+                0.256_250_381_469_726_56,
+                1.166_365_027_427_673_3,
+                -0.051_483_225_077_390_67,
+            ),
+            DVec3::new(
+                0.256_426_811_218_261_7,
+                1.166_270_256_042_480_5,
+                -0.051_444_023_847_579_956,
+            ),
+            DVec3::new(
+                0.256_507_992_744_445_8,
+                1.166_266_560_554_504_4,
+                -0.051_494_002_342_224_12,
+            ),
+            DVec3::new(
+                0.256_364_405_155_181_9,
+                1.166_244_387_626_648,
+                -0.051_384_247_839_450_836,
+            ),
+            DVec3::new(
+                0.256_509_006_023_407,
+                1.165_966_868_400_573_7,
+                -0.051_154_233_515_262_604,
+            ),
+        ];
+        assert!(self_touching(&p, &[[0, 1, 2], [3, 4, 5]], 2e-7).is_none());
+        let d = gap(&p[..3], &[[0, 1, 2]], &p[3..], &[[0, 1, 2]]).expect("triangles");
+        assert!(d > 15.203e-6 && d < 15.205e-6, "unexpected gap {d}");
+    }
+
+    #[test]
+    fn touching_and_piercing_triangles_return_zero() {
+        let base = [DVec3::new(0., 0., 0.), DVec3::new(1., 0., 0.), DVec3::new(0., 1., 0.)];
+        let shared_edge = [DVec3::new(0., 0., 0.), DVec3::new(1., 0., 0.), DVec3::new(0., -1., 0.)];
+        let shared_vertex = [DVec3::new(0., 0., 0.), DVec3::new(-1., 0., 0.), DVec3::new(0., -1., 0.)];
+        let piercing = [
+            DVec3::new(0.25, 0.25, -0.5),
+            DVec3::new(0.25, 0.25, 0.5),
+            DVec3::new(2., 2., 0.),
+        ];
+        for other in [shared_edge, shared_vertex, piercing] {
+            let d = gap(&base, &[[0, 1, 2]], &other, &[[0, 1, 2]]).expect("triangles");
+            assert!(d.total_cmp(&0.).is_eq(), "expected zero gap, got {d}");
+        }
+    }
+
+    #[test]
+    fn skew_and_parallel_edges_return_edge_distance() {
+        let a = [
+            DVec3::new(0., 0., 0.),
+            DVec3::new(1., 0., 0.),
+            DVec3::new(0.5, -0.5, -1.),
+        ];
+        let skew = [
+            DVec3::new(0.5, -0.5, 0.01),
+            DVec3::new(0.5, 0.5, 0.01),
+            DVec3::new(0.5, 0., 1.),
+        ];
+        let d = gap(&a, &[[0, 1, 2]], &skew, &[[0, 1, 2]]).expect("triangles");
+        assert!((d - 0.01).abs() < 1e-12, "unexpected skew gap {d}");
+
+        let flat = [DVec3::new(0., 0., 0.), DVec3::new(1., 0., 0.), DVec3::new(0., -1., 0.)];
+        let parallel = [
+            DVec3::new(-0.5, 0.03, 0.04),
+            DVec3::new(1.5, 0.03, 0.04),
+            DVec3::new(0.5, 1.03, 0.04),
+        ];
+        let d = gap(&flat, &[[0, 1, 2]], &parallel, &[[0, 1, 2]]).expect("triangles");
+        assert!((d - 0.05).abs() < 1e-12, "unexpected parallel gap {d}");
+    }
+
+    #[test]
+    fn degenerate_triangles_stay_finite() {
+        let collinear = [DVec3::new(0., 0., 0.), DVec3::new(1., 0., 0.), DVec3::new(2., 0., 0.)];
+        let tri = [
+            DVec3::new(0., 0., 0.5),
+            DVec3::new(1., 0., 0.5),
+            DVec3::new(0., 1., 0.5),
+        ];
+        let d = apart(
+            &Triangle::new(collinear[0], collinear[1], collinear[2]),
+            &Triangle::new(tri[0], tri[1], tri[2]),
+        );
+        assert!(d.is_finite() && (d - 0.5).abs() < 1e-12, "unexpected gap {d}");
+
+        let point = [DVec3::new(0.2, 0.2, 0.3); 3];
+        let d = apart(
+            &Triangle::new(point[0], point[1], point[2]),
+            &Triangle::new(tri[0], tri[1], tri[2]),
+        );
+        assert!(d.is_finite() && (d - 0.2).abs() < 1e-12, "unexpected point gap {d}");
+
+        let other_line = [
+            DVec3::new(0., 0.2, 0.),
+            DVec3::new(1., 0.2, 0.),
+            DVec3::new(2., 0.2, 0.),
+        ];
+        let d = apart(
+            &Triangle::new(collinear[0], collinear[1], collinear[2]),
+            &Triangle::new(other_line[0], other_line[1], other_line[2]),
+        );
+        assert!(d.is_finite() && (d - 0.2).abs() < 1e-12, "unexpected line gap {d}");
     }
 }
