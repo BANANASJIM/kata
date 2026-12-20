@@ -139,6 +139,7 @@ def spec(
 
 def save(character: Character, folder: str | Path) -> None:
     """Write a character in the native format: its recipe and its store."""
+    character._require_editable("save")  # noqa: SLF001
     native.write(Path(folder), character.recipe, character.store)
     if events.has_listeners():
         events.emit("native.saved", {"folder": Path(folder).name, "character": character})
