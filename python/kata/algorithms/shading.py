@@ -160,19 +160,17 @@ def _check_draw(draw: Mapping[str, Any]) -> None:
 
 
 def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, list[int]]:
-    raw = np.atleast_1d(np.asarray(ids))
+    raw, in_range, pos_ids = packing.split_uint64_ids(ids, name="faces", allow_scalar=True)
     face_ids = geometry.face["id"]
     if len(raw) == 0:
         return np.empty(0, dtype=np.int64), []
-    non_neg = raw >= 0
-    if len(face_ids) == 0 or not bool(non_neg.any()):
+    if len(face_ids) == 0 or not bool(in_range.any()):
         return np.empty(0, dtype=np.int64), [int(item) for item in raw]
     order = np.argsort(face_ids)
-    pos_ids = raw[non_neg].astype(np.uint64)
     rows = order[np.searchsorted(face_ids, pos_ids, sorter=order).clip(max=len(order) - 1)]
     matched = face_ids[rows] == pos_ids
     found = np.zeros(len(raw), dtype=bool)
-    found[non_neg] = matched
+    found[in_range] = matched
     missing = [int(item) for item in raw[~found]]
     return rows[matched], missing
 

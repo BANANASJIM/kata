@@ -615,3 +615,39 @@ def test_geometry_kernel_edge_cases() -> None:
     np.testing.assert_allclose(seam_frames[1], seam_frames[3], atol=1e-12)
     # Lowest neighbor ID of point 20 is point 10 at [0,0,0], so tangent points along [-1, 0, 0].
     np.testing.assert_allclose(seam_frames[1, 0], [-1.0, 0.0, 0.0], atol=1e-12)
+
+
+def test_soft_select_preserves_uint64_face_ids_straddling_int64_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _patch()
+    captured: dict[str, Any] = {}
+
+    def _fake_soft_select(mesh: dict[str, Any], spec: dict[str, Any]) -> tuple[Any, Any]:
+        captured.update(spec)
+        count = len(mesh["positions"])
+        return np.zeros(count, dtype=np.float32), np.zeros(count, dtype=np.float32)
+
+    monkeypatch.setattr(native, "soft_select", _fake_soft_select)
+    face_ids = [8251123092407151018, 17224402621524736311, 4344012266905410560]
+    sculpt.soft_select(g, faces=face_ids)
+    assert captured["faces"] == face_ids
+
+    sculpt.soft_select(g, faces=np.array(face_ids, dtype=object))
+    assert captured["faces"] == face_ids
+
+    bad_types = (
+        [True],
+        [np.bool_(1)],
+        [1.5],
+        "12",
+        b"12",
+        bytearray(b"12"),
+        np.array([], dtype=np.float64),
+        np.array([], dtype=bool),
+    )
+    for bad_type in bad_types:
+        with pytest.raises(TypeError, match="faces must"):
+            sculpt.soft_select(g, faces=bad_type)
+
+    for bad_value in ([-1], [1 << 64], np.array(0, dtype=np.uint64), np.array([[0, 1]], dtype=np.uint64)):
+        with pytest.raises(ValueError, match="faces must"):
+            sculpt.soft_select(g, faces=bad_value)

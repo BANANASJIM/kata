@@ -904,17 +904,7 @@ def _resolve_conform_contacts(
             raise ValueError(message)
         return np.asarray(geometry.point["id"][used_rows], dtype=np.uint64)
     if points is not None:
-        if len(points) == 0:
-            message = "points must not be empty"
-            raise ValueError(message)
-        raw = np.asarray(points)
-        if raw.ndim != 1 or not np.issubdtype(raw.dtype, np.integer):
-            message = "points must be a 1D sequence of integer point IDs"
-            raise ValueError(message)
-        if bool((raw < 0).any()):
-            message = "points must contain non-negative point IDs"
-            raise ValueError(message)
-        ids = np.asarray(raw, dtype=np.uint64)
+        ids = packing.parse_uint64_ids(points, name="points", allow_empty=False)
         known = set(geometry.point["id"].tolist())
         unknown = [int(pid) for pid in ids.tolist() if int(pid) not in known]
         if unknown:

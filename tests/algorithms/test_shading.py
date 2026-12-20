@@ -286,3 +286,66 @@ def test_editing_material_slot_never_recomputes_geometry_steps(tmp_path: Path) -
     assert updated.value["open_pbr"]["base_color"] == pytest.approx([0.9, 0.2, 0.3])
     assert updated.value["kata_toon"]["shading_toony"] == pytest.approx(0.6)
     assert c2["part/panel"] is c["part/panel"]
+
+
+def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
+    face_ids = [8251123092407151018, 17224402621524736311, 4344012266905410560]
+    mesh = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+        ],
+        [[0, 1, 2], [1, 3, 2], [1, 4, 3]],
+        3,
+        face_ids=np.array(face_ids, dtype=np.uint64),
+    )
+    out, rep = shading.assign_material(
+        mesh,
+        material="material/trim",
+        faces=[8251123092407151018, 17224402621524736312, -1, 1 << 64],
+    )
+    assert rep == {"assigned": 1, "missing": [17224402621524736312, -1, 1 << 64]}
+    assert out.face["material"].tolist() == [1, 0, 0]
+
+    out_scalar, rep_scalar = shading.assign_material(out, material="material/accent", faces=17224402621524736311)
+    assert rep_scalar == {"assigned": 1, "missing": []}
+    assert out_scalar.face["material"].tolist() == [1, 2, 0]
+
+    # Object ndarray and 0D uint64 ndarray preserve exact 64-bit values.
+    out_obj, rep_obj = shading.assign_material(
+        out_scalar,
+        material="material/trim",
+        faces=np.array([4344012266905410560, 17224402621524736312], dtype=object),
+    )
+    assert rep_obj == {"assigned": 1, "missing": [17224402621524736312]}
+    assert out_obj.face["material"].tolist() == [1, 2, 1]
+
+    out_0d, rep_0d = shading.assign_material(
+        out_obj,
+        material="material/accent",
+        faces=np.array(4344012266905410560, dtype=np.uint64),
+    )
+    assert rep_0d == {"assigned": 1, "missing": []}
+    assert out_0d.face["material"].tolist() == [1, 2, 2]
+
+    bad_types = (
+        True,
+        np.bool_(1),
+        [True],
+        [np.bool_(1)],
+        [1.5],
+        "12",
+        b"12",
+        bytearray(b"12"),
+        np.array([], dtype=np.float64),
+        np.array([], dtype=bool),
+    )
+    for bad_type in bad_types:
+        with pytest.raises(TypeError, match="faces must"):
+            shading.assign_material(mesh, material="material/trim", faces=bad_type)
+
+    with pytest.raises(ValueError, match="faces must"):
+        shading.assign_material(mesh, material="material/trim", faces=np.array([face_ids[:2]], dtype=np.uint64))
