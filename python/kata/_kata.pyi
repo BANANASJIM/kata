@@ -442,3 +442,36 @@ def kernel_garment_measure(
 def kernel_garment_seam_anchors(
     mesh: Part, pattern: Mapping[str, Any], seam: str, at: Sequence[float]
 ) -> list[dict[str, Any]]: ...
+def kernel_svg_raster(
+    svg: str,
+    width: int,
+    height: int,
+    *,
+    background: Sequence[int] | None = None,
+) -> NDArray[np.uint8]: ...
+def kernel_noise_2d(
+    width: int,
+    height: int,
+    *,
+    kind: str = "simplex",
+    seed: int = 0,
+    frequency: float = 4.0,
+    octaves: int = 1,
+    lacunarity: float = 2.0,
+    gain: float = 0.5,
+    scale: Sequence[float] | None = None,
+    offset: Sequence[float] | None = None,
+) -> NDArray[np.float32]: ...
+def kernel_uv_mask(uvs: ArrayLike, triangles: ArrayLike, width: int, height: int) -> NDArray[np.uint8]: ...
+def kernel_uv_bleed(pixels: ArrayLike, mask: ArrayLike, *, radius: int = 16) -> NDArray[np.float32]: ...
+def kernel_uv_wireframe(
+    uvs: ArrayLike,
+    edges: ArrayLike,
+    width: int,
+    height: int,
+    *,
+    line_color: Sequence[int] | None = None,
+    background: Sequence[int] | None = None,
+    fill_mask: ArrayLike | None = None,
+    fill_color: Sequence[int] | None = None,
+) -> NDArray[np.uint8]: ...

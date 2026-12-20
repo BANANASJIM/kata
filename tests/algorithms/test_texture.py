@@ -1,0 +1,386 @@
+"""Tests for procedural texture algorithms (`kata.algorithms.texture`) and end-to-end rendering."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import shading, source, texture
+from kata.core.value import Geometry, Image
+from tests.core import toy
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _two_quad_mesh() -> Geometry:
+    positions = np.array(
+        [
+            [-1.0, -0.5, 0.0],
+            [0.0, -0.5, 0.0],
+            [0.0, 0.5, 0.0],
+            [-1.0, 0.5, 0.0],
+            [0.0, -0.5, 0.0],
+            [1.0, -0.5, 0.0],
+            [1.0, 0.5, 0.0],
+            [0.0, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    uv = np.array(
+        [
+            [0.0, 1.0],
+            [0.4, 1.0],
+            [0.4, 0.0],
+            [0.0, 0.0],
+            [0.6, 1.0],
+            [1.0, 1.0],
+            [1.0, 0.0],
+            [0.6, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    return Geometry.polygons(positions, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+        corner={"uv": uv},
+        face={"region/left": [True, False], "region/right": [False, True]},
+    )
+
+
+def _unit_quad() -> Geometry:
+    positions = np.array(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]],
+        dtype=np.float32,
+    )
+    uv = np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)
+    return Geometry.polygons(positions, [[0, 1, 2, 3]], 4).replace(corner={"uv": uv})
+
+
+def test_image_solid_colorspaces_shapes_and_validation() -> None:
+    rgb = texture.image_solid(width=6, height=4, color=[1.0, 0.5, 0.0])
+    assert rgb.colorspace == "srgb"
+    assert rgb.pixels.shape == (4, 6, 3)
+    assert rgb.pixels.dtype == np.uint8
+    assert rgb.pixels[0, 0].tolist() == [255, 128, 0]
+
+    rgba = texture.image_solid(width=4, height=4, color=[0.2, 0.4, 0.6, 0.5], colorspace="linear")
+    assert rgba.colorspace == "linear"
+    assert rgba.pixels.shape == (4, 4, 4)
+    assert rgba.pixels.dtype == np.float32
+    assert rgba.pixels[1, 1].tolist() == pytest.approx([0.2, 0.4, 0.6, 0.5])
+
+    scalar = texture.image_solid(width=4, height=2, color=[0.75], colorspace="linear")
+    assert scalar.pixels.shape == (2, 4)
+    assert scalar.pixels.dtype == np.float32
+    assert float(scalar.pixels[0, 0]) == pytest.approx(0.75)
+
+    with pytest.raises(ValueError, match="positive"):
+        texture.image_solid(width=0, height=4, color=[1.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="colorspace"):
+        texture.image_solid(width=4, height=4, color=[1.0, 0.0, 0.0], colorspace="hsv")
+    with pytest.raises(ValueError, match="components"):
+        texture.image_solid(width=4, height=4, color=[1.0, 0.0])
+
+
+def test_image_from_svg_crisp_transparency_linear_and_determinism() -> None:
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8">'
+        '<rect x="0" y="0" width="4" height="8" fill="#ff0000"/>'
+        '<rect x="4" y="0" width="4" height="4" fill="#0000ff" fill-opacity="0.5"/>'
+        "</svg>"
+    )
+    first = texture.image_from_svg(svg=svg, width=16, height=16)
+    second = texture.image_from_svg(svg=svg, width=16, height=16)
+    assert first.colorspace == "srgb"
+    assert first.pixels.shape == (16, 16, 4)
+    assert first.pixels.dtype == np.uint8
+    np.testing.assert_array_equal(first.pixels, second.pixels)
+
+    # Left half is opaque pure red; bottom-right quadrant is fully transparent.
+    assert first.pixels[8, 2].tolist() == [255, 0, 0, 255]
+    assert first.pixels[12, 12].tolist() == [0, 0, 0, 0]
+    # Top-right quadrant unpremultiplies back to straight pure blue at ~50% alpha.
+    semi = first.pixels[2, 12]
+    assert semi[0] == 0
+    assert semi[1] == 0
+    assert semi[2] >= 253
+    assert abs(int(semi[3]) - 128) <= 1
+
+    # Solid background composites cleanly under transparent pixels.
+    with_bg = texture.image_from_svg(svg=svg, width=16, height=16, background=[0.0, 1.0, 0.0, 1.0])
+    assert with_bg.pixels[12, 12].tolist() == [0, 255, 0, 255]
+    assert with_bg.pixels[8, 2].tolist() == [255, 0, 0, 255]
+
+    # Linear colorspace decodes sRGB ~0.5 to ~0.214 linear float32 while keeping alpha linear.
+    mid_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><rect width="4" height="4" fill="#808080"/></svg>'
+    )
+    linear_img = texture.image_from_svg(svg=mid_svg, width=4, height=4, colorspace="linear")
+    assert linear_img.colorspace == "linear"
+    assert linear_img.pixels.dtype == np.float32
+    assert float(linear_img.pixels[0, 0, 0]) == pytest.approx(0.21586, abs=0.01)
+    assert float(linear_img.pixels[0, 0, 3]) == pytest.approx(1.0)
+
+    with pytest.raises(ValueError, match="svg parse error"):
+        texture.image_from_svg(svg="<broken", width=4, height=4)
+
+
+def test_image_noise_determinism_kinds_octaves_and_validation() -> None:
+    for kind in ("simplex", "perlin", "cellular", "value"):
+        img = texture.image_noise(width=24, height=16, kind=kind, seed=11, frequency=4.0)
+        assert img.colorspace == "linear"
+        assert img.pixels.shape == (16, 24)
+        assert img.pixels.dtype == np.float32
+        assert bool(np.all(np.isfinite(img.pixels)))
+        assert float(img.pixels.min()) >= 0.0
+        assert float(img.pixels.max()) <= 1.0
+        assert float(img.pixels.max() - img.pixels.min()) > 0.05
+
+    a = texture.image_noise(width=16, height=16, kind="simplex", seed=5)
+    b = texture.image_noise(width=16, height=16, kind="simplex", seed=5)
+    c = texture.image_noise(width=16, height=16, kind="simplex", seed=6)
+    fbm = texture.image_noise(width=16, height=16, kind="simplex", seed=5, octaves=4, lacunarity=2.1, gain=0.45)
+    shifted = texture.image_noise(width=16, height=16, kind="simplex", seed=5, scale=(2.0, 2.0), offset=(0.3, 0.7))
+    np.testing.assert_array_equal(a.pixels, b.pixels)
+    assert not np.array_equal(a.pixels, c.pixels)
+    assert not np.array_equal(a.pixels, fbm.pixels)
+    assert not np.array_equal(a.pixels, shifted.pixels)
+
+    with pytest.raises(ValueError, match="noise kind"):
+        texture.image_noise(width=8, height=8, kind="unknown")
+    with pytest.raises(ValueError, match="octaves"):
+        texture.image_noise(width=8, height=8, octaves=0)
+
+
+def test_image_composite_modes_mask_and_colorspace_roundtrip() -> None:
+    # Linear-light sRGB compositing: 50% white over black produces 0.5 linear -> ~188 sRGB (not 128).
+    black = texture.image_solid(width=4, height=4, color=[0.0, 0.0, 0.0], colorspace="srgb")
+    white_half = texture.image_solid(width=4, height=4, color=[1.0, 1.0, 1.0, 0.5], colorspace="srgb")
+    over_srgb = texture.image_composite(black, white_half, mode="over")
+    assert over_srgb.colorspace == "srgb"
+    assert over_srgb.pixels.dtype == np.uint8
+    assert over_srgb.pixels.shape == (4, 4, 3)
+    assert abs(int(over_srgb.pixels[0, 0, 0]) - 188) <= 2
+
+    # Same composite in linear space yields exact 0.5.
+    black_lin = texture.image_solid(width=4, height=4, color=[0.0, 0.0, 0.0], colorspace="linear")
+    white_lin = texture.image_solid(width=4, height=4, color=[1.0, 1.0, 1.0, 0.5], colorspace="linear")
+    over_lin = texture.image_composite(black_lin, white_lin, mode="over")
+    assert over_lin.colorspace == "linear"
+    assert over_lin.pixels[0, 0].tolist() == pytest.approx([0.5, 0.5, 0.5], abs=1e-5)
+
+    # Blend modes in linear space: multiply, screen, add, overlay.
+    base = texture.image_solid(width=4, height=4, color=[0.6, 0.4, 0.2], colorspace="linear")
+    top = texture.image_solid(width=4, height=4, color=[0.5, 0.5, 0.5], colorspace="linear")
+    multiplied = texture.image_composite(base, top, mode="multiply")
+    assert multiplied.pixels[0, 0].tolist() == pytest.approx([0.3, 0.2, 0.1], abs=1e-5)
+
+    screened = texture.image_composite(base, top, mode="screen")
+    assert screened.pixels[0, 0].tolist() == pytest.approx([0.8, 0.7, 0.6], abs=1e-5)
+
+    added = texture.image_composite(base, top, mode="add", opacity=0.5)
+    assert added.pixels[0, 0].tolist() == pytest.approx([0.85, 0.65, 0.45], abs=1e-5)
+
+    contrast = texture.image_solid(width=4, height=4, color=[0.8, 0.2, 0.5], colorspace="linear")
+    overlaid = texture.image_composite(base, contrast, mode="overlay")
+    assert overlaid.pixels[0, 0].tolist() == pytest.approx([0.84, 0.16, 0.2], abs=1e-5)
+
+    # Single-channel spatial mask restricts the overlay cleanly.
+    mask_arr = np.zeros((4, 4), dtype=np.uint8)
+    mask_arr[:, :2] = 255
+    red = texture.image_solid(width=4, height=4, color=[1.0, 0.0, 0.0], colorspace="srgb")
+    masked = texture.image_composite(black, red, mode="over", mask=Image(mask_arr, "linear"))
+    assert masked.pixels[0, 0].tolist() == [255, 0, 0]
+    assert masked.pixels[0, 3].tolist() == [0, 0, 0]
+
+    # Mixed colorspace: linear overlay onto sRGB base returns sRGB.
+    mixed = texture.image_composite(black, white_lin, mode="over")
+    assert mixed.colorspace == "srgb"
+    assert abs(int(mixed.pixels[0, 0, 0]) - 188) <= 2
+
+    # Single-channel (H, W) and (H, W, 1) pairs preserve base dimensionality.
+    scalar_2d = Image(np.full((4, 4), 0.25, dtype=np.float32), "linear")
+    scalar_3d = Image(np.full((4, 4, 1), 0.5, dtype=np.float32), "linear")
+    comp_3d = texture.image_composite(scalar_3d, scalar_2d, mode="add")
+    assert comp_3d.pixels.shape == (4, 4, 1)
+    assert float(comp_3d.pixels[0, 0, 0]) == pytest.approx(0.75, abs=1e-5)
+    comp_2d = texture.image_composite(scalar_2d, scalar_3d, mode="add")
+    assert comp_2d.pixels.shape == (4, 4)
+    assert float(comp_2d.pixels[0, 0]) == pytest.approx(0.75, abs=1e-5)
+
+    with pytest.raises(ValueError, match="composite mode"):
+        texture.image_composite(base, top, mode="divide")
+    with pytest.raises(ValueError, match="size"):
+        texture.image_composite(base, texture.image_solid(width=2, height=2, color=[1.0, 0.0, 0.0]))
+
+
+def test_image_pack_rgb_rgba_and_colorspaces() -> None:
+    ao = texture.image_solid(width=4, height=2, color=[0.9], colorspace="linear")
+    rough = texture.image_solid(width=4, height=2, color=[0.4], colorspace="linear")
+    metal = texture.image_solid(width=4, height=2, color=[0.1], colorspace="linear")
+
+    orm_rgb = texture.image_pack(r=ao, g=rough, b=metal, default=(1.0, 0.5, 0.0))
+    assert orm_rgb.colorspace == "linear"
+    assert orm_rgb.pixels.shape == (2, 4, 3)
+    assert orm_rgb.pixels.dtype == np.float32
+    assert orm_rgb.pixels[0, 0].tolist() == pytest.approx([0.9, 0.4, 0.1], abs=1e-5)
+
+    rgba = texture.image_pack(g=rough)
+    assert rgba.pixels.shape == (2, 4, 4)
+    assert rgba.pixels[0, 0].tolist() == pytest.approx([0.0, 0.4, 0.0, 1.0], abs=1e-5)
+
+    # Packing linear channels into sRGB encodes RGB and keeps alpha linear.
+    half = texture.image_solid(width=4, height=2, color=[0.5], colorspace="linear")
+    srgb_packed = texture.image_pack(r=half, a=half, colorspace="srgb")
+    assert srgb_packed.colorspace == "srgb"
+    assert srgb_packed.pixels.dtype == np.uint8
+    assert abs(int(srgb_packed.pixels[0, 0, 0]) - 188) <= 2
+    assert abs(int(srgb_packed.pixels[0, 0, 3]) - 128) <= 1
+
+    with pytest.raises(ValueError, match="at least one"):
+        texture.image_pack()
+    with pytest.raises(ValueError, match="single-channel"):
+        texture.image_pack(r=texture.image_solid(width=4, height=2, color=[1.0, 0.0, 0.0]))
+
+
+def test_uv_mask_full_and_region_on_quad_mesh() -> None:
+    mesh = _two_quad_mesh()
+    full = texture.uv_mask(mesh, width=20, height=10)
+    assert full.colorspace == "linear"
+    assert full.pixels.shape == (10, 20)
+    assert full.pixels.dtype == np.uint8
+    # Left island covers cols 0..8, gap is cols 8..12, right island covers cols 12..20.
+    assert bool(np.all(full.pixels[:, :8] == 255))
+    assert bool(np.all(full.pixels[:, 8:12] == 0))
+    assert bool(np.all(full.pixels[:, 12:] == 255))
+
+    left = texture.uv_mask(mesh, width=20, height=10, region="left")
+    assert bool(np.all(left.pixels[:, :8] == 255))
+    assert bool(np.all(left.pixels[:, 8:] == 0))
+
+    right = texture.uv_mask(mesh, width=20, height=10, region="region/right")
+    assert bool(np.all(right.pixels[:, :12] == 0))
+    assert bool(np.all(right.pixels[:, 12:] == 255))
+
+    with pytest.raises(ValueError, match="no region"):
+        texture.uv_mask(mesh, width=8, height=8, region="missing")
+    with pytest.raises(ValueError, match="no corner UV"):
+        texture.uv_mask(mesh, width=8, height=8, uv="uv2")
+
+
+def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
+    mesh = _two_quad_mesh()
+    mask = texture.uv_mask(mesh, width=20, height=8)
+
+    # Hard 2-color uint8 sRGB texture: left island pure red, right island pure blue, unmasked middle gap black.
+    px_u8 = np.zeros((8, 20, 4), dtype=np.uint8)
+    px_u8[:, :8] = [255, 0, 0, 255]
+    px_u8[:, 12:] = [0, 0, 255, 255]
+    bled_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=4)
+    assert bled_u8.colorspace == "srgb"
+    assert bled_u8.pixels.dtype == np.uint8
+    assert bled_u8.pixels.shape == (8, 20, 4)
+    # Columns 8, 9 are strictly closer to left island (col 7); columns 10, 11 to right island (col 12).
+    assert bool(np.all(bled_u8.pixels[:, :10] == [255, 0, 0, 255]))
+    assert bool(np.all(bled_u8.pixels[:, 10:] == [0, 0, 255, 255]))
+
+    # Radius 1 leaves center gap columns 9, 10 untouched.
+    short_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=1)
+    assert short_u8.pixels[4, 8].tolist() == [255, 0, 0, 255]
+    assert short_u8.pixels[4, 9].tolist() == [0, 0, 0, 0]
+    assert short_u8.pixels[4, 10].tolist() == [0, 0, 0, 0]
+    assert short_u8.pixels[4, 11].tolist() == [0, 0, 255, 255]
+
+    # Float32 linear texture preserves exact values, colorspace and shape.
+    px_f32 = np.zeros((8, 20, 3), dtype=np.float32)
+    px_f32[:, :8] = [1.0, 0.25, 0.0]
+    px_f32[:, 12:] = [0.0, 0.5, 1.0]
+    bled_f32 = texture.uv_bleed(Image(px_f32, "linear"), mask, radius=4)
+    assert bled_f32.colorspace == "linear"
+    assert bled_f32.pixels.dtype == np.float32
+    assert bled_f32.pixels.shape == (8, 20, 3)
+    np.testing.assert_array_equal(
+        bled_f32.pixels[:, 8], np.broadcast_to(np.array([1.0, 0.25, 0.0], dtype=np.float32), (8, 3))
+    )
+    np.testing.assert_array_equal(
+        bled_f32.pixels[:, 11], np.broadcast_to(np.array([0.0, 0.5, 1.0], dtype=np.float32), (8, 3))
+    )
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=-1)
+    with pytest.raises(ValueError, match="unsupported dtype"):
+        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mask, radius=2)
+
+
+def test_uv_template_query_wireframe_and_fill() -> None:
+    spec = kata.spec("uv_template")
+    assert spec["kind"] == "query"
+
+    mesh = _two_quad_mesh()
+    template = texture.uv_template(mesh, width=40, height=20, region="left")
+    assert template.colorspace == "srgb"
+    assert template.pixels.shape == (20, 40, 4)
+    assert template.pixels.dtype == np.uint8
+    # Uncovered right side stays transparent background.
+    assert template.pixels[10, 30].tolist() == [0, 0, 0, 0]
+    # Interior of left island shows fill_color (~217 gray, opaque).
+    interior = template.pixels[10, 8]
+    assert interior[3] == 255
+    assert abs(int(interior[0]) - 217) <= 1
+    # Top wireframe edge of left island shows dark line_color (~26).
+    edge_px = template.pixels[0, 8]
+    assert edge_px[3] == 255
+    assert int(edge_px[0]) <= 30
+
+
+@pytest.mark.gpu
+def test_character_procedural_svg_bleed_texture_renders_cleanly(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    panel = lib.add("panel", _unit_quad(), kind="geometry", **toy.ABOUT)
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        '<rect x="0" y="0" width="8" height="16" fill="#ff0000"/>'
+        '<rect x="8" y="0" width="8" height="16" fill="#0000ff"/>'
+        "</svg>"
+    )
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "panel", id="load_panel", value=panel)
+        .apply(shading.assign_material, "panel", id="assign_mat", material="material/panel")
+        .apply(texture.uv_mask, "image/mask", id="make_mask", geometry="panel", width=32, height=32)
+        .apply(texture.image_from_svg, "image/svg", id="draw_svg", svg=svg, width=32, height=32)
+        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", mask="image/mask", radius=4)
+        .apply(
+            shading.material_set,
+            "material/panel",
+            id="make_mat",
+            open_pbr={"base_color": {"image": "image/albedo"}},
+        )
+    )
+    pic = kata.render(c, [0, 0], look={"shader": "flat"}, size=(32, 32))
+    assert not pic.report.value["losses"]
+    assert not pic.report.value["missing"]
+
+    # Left half of the quad renders pure red; right half renders pure blue.
+    left_px = pic.images["color"].pixels[16, 10]
+    right_px = pic.images["color"].pixels[16, 22]
+    assert left_px[0] > 240
+    assert left_px[2] < 15
+    assert right_px[2] > 240
+    assert right_px[0] < 15
+
+    # Revising SVG texture only recomputes texture steps, never geometry steps.
+    green_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        '<rect x="0" y="0" width="16" height="16" fill="#00ff00"/>'
+        "</svg>"
+    )
+    revised = c.revise("draw_svg", svg=green_svg)
+    assert set(revised.receipt.recomputed) == {"draw_svg", "bleed_albedo"}
+    assert revised["panel"] is c["panel"]
+    pic_green = kata.render(revised, pic.camera, look={"shader": "flat"}, size=(32, 32))
+    center_px = pic_green.images["color"].pixels[16, 16]
+    assert center_px[1] > 240
+    assert center_px[0] < 15

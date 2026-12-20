@@ -30,6 +30,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 urlencoding.workspace = true
 ufbx = "0.11"
+fastnoise-lite = "1"
+resvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
 naga.workspace = true
