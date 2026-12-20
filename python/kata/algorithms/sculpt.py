@@ -103,7 +103,7 @@ def _raw_select(  # noqa: PLR0913
     if region is not None:
         resolved_faces: Any = _region_triangles(geometry, region).tolist()
     elif faces is not None:
-        resolved_faces = [int(f) for f in np.asarray(faces).reshape(-1)]
+        resolved_faces = [int(f) for f in packing.parse_uint64_ids(faces, name="faces")]
     else:
         resolved_faces = None
 

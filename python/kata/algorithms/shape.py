@@ -38,7 +38,7 @@ def _triangles(geometry: Geometry) -> NDArray[Any]:
 
 
 def _missing(ids: Any, found: Any) -> list[int]:
-    return [int(point) for point in np.asarray(ids)[~found]]
+    return [int(point) for point in np.asarray(ids, dtype=np.uint64)[~found]]
 
 
 def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
@@ -656,16 +656,6 @@ def _check_unit_weights(values: NDArray[np.float64]) -> None:
         raise ValueError(message)
 
 
-def _parse_uint64_ids(raw: Any, name: str) -> NDArray[np.uint64]:
-    arr = np.asarray(raw).reshape(-1)
-    if len(arr) == 0:
-        return np.empty(0, dtype=np.uint64)
-    if arr.dtype.kind not in ("i", "u") or bool((arr < 0).any()):
-        message = f"{name} must be non-negative integers"
-        raise ValueError(message)
-    return arr.astype(np.uint64)
-
-
 def _scatter_id_weights(
     geometry: Geometry, ids_arr: NDArray[np.uint64], vals: NDArray[np.float64]
 ) -> tuple[NDArray[np.float32], list[int]]:
@@ -695,13 +685,13 @@ def _resolve_fair_weights(
     if ids is None and weights is None:
         return np.ones(count, dtype=np.float32), []
     if ids is not None:
-        ids_arr = _parse_uint64_ids(ids, "ids")
+        ids_arr = packing.parse_uint64_ids(ids, name="ids")
         return _scatter_id_weights(geometry, ids_arr, np.ones(len(ids_arr), dtype=np.float64))
     if isinstance(weights, Mapping):
         if "ids" not in weights or "weights" not in weights:
             message = "weights mapping must contain 'ids' and 'weights'"
             raise ValueError(message)
-        ids_arr = _parse_uint64_ids(weights["ids"], "weights['ids']")
+        ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
         vals = np.asarray(weights["weights"], dtype=np.float64).reshape(-1)
         if len(ids_arr) != len(vals):
             message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"

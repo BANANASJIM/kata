@@ -786,3 +786,60 @@ def test_cage_bind_and_deform_validation_and_edge_cases() -> None:
     assert rep["missing_ids"] == [502, 503, 504, 505]
     assert rep["warnings"]
     np.testing.assert_allclose(out.point["position"][2], [0.5, 0.5, 0.5])
+
+
+def test_surface_conform_uint64_point_ids_and_validation() -> None:
+    point_ids = [8251123092407151018, 17224402621524736311, 4344012266905410560]
+    g = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.05], [0.2, 0.0, 0.05], [0.0, 0.2, 0.05]],
+        [0, 1, 2],
+        3,
+        point_ids=np.array(point_ids, dtype=np.uint64),
+    )
+    floor = kata.Geometry.polygons(
+        [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    )
+    out, report = deform.surface_conform(g, floor, points=g.point["id"].tolist(), offset_m=0.001, falloff="arap")
+    assert out.point["id"].tolist() == point_ids
+    assert report["max_contact_error_m"] < 1e-4
+
+    # ndarray uint64 and object contact IDs preserve exact 64-bit values as well.
+    for arr_points in (
+        np.array(point_ids[:2], dtype=np.uint64),
+        np.array(point_ids[:2], dtype=object),
+    ):
+        out_arr, _ = deform.surface_conform(g, floor, points=arr_points, offset_m=0.001, falloff="arap")
+        assert out_arr.point["id"].tolist() == point_ids
+
+    # Off-by-one ID above 2**63 must not collide via float64 rounding.
+    with pytest.raises(ValueError, match="unknown contact point ID"):
+        deform.surface_conform(g, floor, points=[17224402621524736312], offset_m=0.001, falloff="arap")
+
+    bad_types: tuple[Any, ...] = (
+        [1.5],
+        [True],
+        [np.bool_(1)],
+        [[1, 2]],
+        "12",
+        b"12",
+        bytearray(b"12"),
+        np.array([], dtype=np.float64),
+        np.array([], dtype=bool),
+        np.array([True], dtype=bool),
+    )
+    for bad_type in bad_types:
+        with pytest.raises(TypeError, match="points must"):
+            deform.surface_conform(g, floor, points=bad_type, offset_m=0.001, falloff="arap")
+
+    bad_values: tuple[Any, ...] = (
+        [-1],
+        [1 << 64],
+        np.array(point_ids[0], dtype=np.uint64),
+        np.array([point_ids[:2]], dtype=np.uint64),
+        np.array([], dtype=np.uint64),
+    )
+    for bad_value in bad_values:
+        with pytest.raises(ValueError, match="points must"):
+            deform.surface_conform(g, floor, points=bad_value, offset_m=0.001, falloff="arap")

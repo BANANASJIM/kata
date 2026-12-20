@@ -714,3 +714,68 @@ def test_transform_reflection_flips_winding_and_remaps_landmarks() -> None:
     new_tri = out.point["position"][packing.triangles(out)[lm["triangle"]]]
     actual_pt = np.asarray(lm["barycentric"]) @ new_tri
     np.testing.assert_allclose(actual_pt, expected_pt, atol=1e-6)
+
+
+def test_fair_and_place_preserve_uint64_ids_straddling_int64_max() -> None:
+    pids = [8251123092407151018, 17224402621524736311, 4344012266905410560, 12345678901234567890]
+    quad = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.5], [0.0, 1.0, 0.0]],
+        [0, 1, 2, 3],
+        4,
+        point_ids=np.array(pids, dtype=np.uint64),
+    )
+    out, rep = shape.fair(
+        quad,
+        mode="uniform",
+        relax=0.5,
+        ids=[17224402621524736311, 17224402621524736312],
+        iterations=1,
+        preserve_volume=0.0,
+        boundary="free",
+    )
+    assert rep["active"] == 1
+    assert rep["moved"] == 1
+    assert rep["missing"] == [17224402621524736312]
+    assert out.point["position"][1, 2] == pytest.approx(0.125, abs=1e-6)
+
+    out_obj, rep_obj = shape.fair(
+        quad,
+        mode="uniform",
+        relax=0.5,
+        ids=np.array([17224402621524736311, 17224402621524736312], dtype=object),
+        iterations=1,
+        preserve_volume=0.0,
+        boundary="free",
+    )
+    assert rep_obj["missing"] == [17224402621524736312]
+    assert out_obj.point["position"][1, 2] == pytest.approx(0.125, abs=1e-6)
+
+    bad_types = (
+        [1.5],
+        [True],
+        [np.bool_(1)],
+        "12",
+        b"12",
+        bytearray(b"12"),
+        np.array([], dtype=np.float64),
+        np.array([], dtype=bool),
+    )
+    for bad_type in bad_types:
+        with pytest.raises(TypeError, match="ids must"):
+            shape.fair(quad, mode="uniform", ids=bad_type)
+    for bad_value in ([-1], [1 << 64]):
+        with pytest.raises(ValueError, match="non-negative integers"):
+            shape.fair(quad, mode="uniform", ids=bad_value)
+    for bad_shape in (np.array(pids[0], dtype=np.uint64), np.array([pids[:2]], dtype=np.uint64)):
+        with pytest.raises(ValueError, match="ids must"):
+            shape.fair(quad, mode="uniform", ids=bad_shape)
+
+    placed = kata.Data(
+        arrays={
+            "id": np.array([17224402621524736311, 17224402621524736312], dtype=np.uint64),
+            "position": np.array([[2.0, 0.0, 0.0], [9.0, 9.0, 9.0]], dtype=np.float32),
+        }
+    )
+    moved, place_rep = shape.place(quad, placed, update_normals=False)
+    assert place_rep == {"moved": 1, "missing": [17224402621524736312]}
+    np.testing.assert_allclose(moved.point["position"][1], [2.0, 0.0, 0.0])
