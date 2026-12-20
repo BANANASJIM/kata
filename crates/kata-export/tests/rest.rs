@@ -1,7 +1,7 @@
 use glam::Vec3;
 use kata_export::{Profile, export_mtoon};
 use kata_lib::gltf;
-use kata_model::{Mapping, Mesh, PartTree, RigidAttachment, Skeleton};
+use kata_model::{Mapping, Mesh, PartTree, Skeleton};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -54,24 +54,19 @@ fn world(skeleton: &Skeleton, joint: &str) -> Vec3 {
 }
 
 #[test]
-fn the_rest_pose_carries_unskinned_parts_attached_to_a_turned_joint() {
+fn the_rest_pose_leaves_unskinned_parts_in_place() {
     let skeleton = skeleton();
     let ring = Mesh {
         positions: vec![(world(&skeleton, "hand.L") + Vec3::new(0.0, 0.03, 0.0)).to_array(); 3].into(),
         indices: vec![[0, 1, 2]].into(),
         ..Mesh::default()
     };
-    let mut tree = PartTree {
+    let original = ring.positions[0];
+    let tree = PartTree {
         parts: std::iter::once(("accessory.hand".parse().expect("path"), ring)).collect(),
         skeleton: Some(skeleton),
         ..PartTree::default()
     };
-    tree.relations.rigid_attachments.push(RigidAttachment {
-        part: "accessory.hand".parse().expect("path"),
-        region: None,
-        joint: "hand.L".into(),
-        tolerance: 0.001,
-    });
     let mapping = Mapping {
         bones: JOINTS
             .iter()
@@ -93,6 +88,6 @@ fn the_rest_pose_carries_unskinned_parts_attached_to_a_turned_joint() {
     let skeleton = back.skeleton.as_ref().expect("skeleton");
     let ring = Vec3::from(back.parts.values().next().expect("part").positions[0]);
     let hand = world(skeleton, "hand.L");
-    assert!(ring.distance(hand) < 0.05, "{ring} vs {hand}");
+    assert_eq!(ring.to_array(), original);
     assert!(hand.y > 1.55, "{hand}");
 }

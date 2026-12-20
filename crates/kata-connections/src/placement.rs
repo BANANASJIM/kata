@@ -50,7 +50,7 @@ impl Policy {
             }
         }
         if cover {
-            links.name_free("cover", true)?;
+            links.name_free("cover")?;
         }
         if let Some(id) = &self.primary
             && !(cover && id == "cover")
@@ -66,7 +66,7 @@ impl Policy {
             let mut names = std::collections::BTreeSet::new();
             for meet in &self.meets {
                 meet.validate()?;
-                links.name_free(&meet.id, true)?;
+                links.name_free(&meet.id)?;
                 if !meet.id.is_empty() && !names.insert(&meet.id) {
                     return Err(format!("duplicate meet {}", meet.id));
                 }
@@ -75,7 +75,7 @@ impl Policy {
                 }
             }
         }
-        Ok(links.into_attachments())
+        Ok(links.groups)
     }
 
     pub fn follow<'a>(
@@ -86,7 +86,7 @@ impl Policy {
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         cover: Option<Coverage<'_>>,
     ) -> Result<(Mesh, Value), String> {
-        let links = Connections::from_attachments(attachments);
+        let links = Connections { groups: attachments };
         let mut report = json!({});
         let mut active = links.active_ids();
         let keys = mesh.point_keys();
@@ -94,7 +94,7 @@ impl Policy {
             let mut out = if active.is_empty() {
                 mesh.clone()
             } else {
-                let (mut moved, notes) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
+                let (mut moved, notes) = links.follow_in(mesh, rows, &self.fixed, resolve, crate::Channel::Rest)?;
                 report["attachment"] = notes;
                 report["morphs"] = json!(links.inherit_from(mesh, rows, &self.fixed, resolve, &mut moved, None)?);
                 moved
@@ -147,7 +147,7 @@ impl Policy {
             let mut fitted =
                 displace_mesh(mesh, &|_, p| fit.delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| mesh.clone());
             if links.groups.iter().any(|g| g.morphs.is_some()) {
-                let (rest, _) = links.follow_fixed(mesh, rows, &self.fixed, resolve, links.contour())?;
+                let (rest, _) = links.follow_in(mesh, rows, &self.fixed, resolve, crate::Channel::Rest)?;
                 report["morphs"] =
                     json!(links.inherit_from(mesh, rows, &self.fixed, resolve, &mut fitted, Some(&rest))?);
             }

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use kata_model::OutlineUnit;
 use serde::{Deserialize, Serialize};
 
-use crate::{Overlay, ShadingChoice};
+use crate::ShadingChoice;
 
 /// How a character is drawn, whatever the camera.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -17,8 +17,6 @@ pub struct Recipe {
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<ShadingChoice>,
-    #[serde(skip_serializing)]
-    pub highlight: Vec<Mark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<LightingChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,21 +139,6 @@ pub struct OutlineScale {
     pub scale: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Site {
-    pub path: String,
-    #[serde(default)]
-    pub faces: Vec<[u32; 2]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mark {
-    pub kind: String,
-    pub a: Site,
-    #[serde(default)]
-    pub b: Site,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
@@ -178,15 +161,6 @@ pub struct Shading {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Highlight {
-    pub colors: BTreeMap<String, [f32; 3]>,
-    pub strength: f32,
-    pub min_width: u32,
-    pub legend: Overlay,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Options {
     pub size: [u32; 2],
     #[serde(default)]
@@ -195,7 +169,6 @@ pub struct Options {
     pub lighting: BTreeMap<String, Lighting>,
     /// The joint, by Kata standard name, that each frame follows.
     pub frames: BTreeMap<Frame, String>,
-    pub highlight: Highlight,
 }
 
 const DEFAULT_OPTIONS: &str = include_str!("../../../assets/recipe.json");

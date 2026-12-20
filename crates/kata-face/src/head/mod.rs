@@ -11,7 +11,6 @@ mod skull;
 use design::{Design, Head};
 
 use crate::{Error, input};
-pub use design::presets;
 use kata_lib::loft::step;
 use kata_model::{MM_PER_M, Mesh};
 use serde_json::{Value, json};

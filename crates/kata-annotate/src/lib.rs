@@ -8,14 +8,12 @@ mod report;
 mod roles;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use kata_kernel::joint_positions;
 use kata_model::source::{SourceMap, sources};
 use kata_model::standard::standard;
-use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath, Step};
+use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath};
 pub use report::{Annotation, Facing, Item, Part, Rest, Status};
-use serde_json::json;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -72,15 +70,13 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, na
     ))
 }
 
-pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(PartTree, Annotation), Error> {
-    run(tree, hint, rest, true)
-}
 pub struct Annotated {
     pub parts: BTreeMap<SemanticPath, Mesh>,
     pub skeleton: Option<kata_model::Skeleton>,
     pub mapping: Mapping,
     pub report: Annotation,
 }
+
 pub fn annotate_raw(
     parts: BTreeMap<SemanticPath, Mesh>,
     skeleton: Option<kata_model::Skeleton>,
@@ -88,29 +84,16 @@ pub fn annotate_raw(
     hint: Option<&str>,
     rest: bool,
 ) -> Result<Annotated, Error> {
-    let (tree, report) = run(
-        &PartTree {
-            parts,
-            skeleton,
-            mapping,
-            ..PartTree::default()
-        },
-        hint,
-        rest,
-        false,
-    )?;
-    Ok(Annotated {
-        parts: tree.parts,
-        skeleton: tree.skeleton,
-        mapping: tree.mapping,
-        report,
-    })
-}
-fn run(tree: &PartTree, hint: Option<&str>, rest: bool, record: bool) -> Result<(PartTree, Annotation), Error> {
+    let tree = PartTree {
+        parts,
+        skeleton,
+        mapping,
+        ..PartTree::default()
+    };
     let standard = standard();
-    let (map, matcher, chosen) = choose(tree, hint)?;
-    let (work, normalized) = compacted(tree);
-    let mut losses = unknown_joints(tree);
+    let (map, matcher, chosen) = choose(&tree, hint)?;
+    let (work, normalized) = compacted(&tree);
+    let losses = unknown_joints(&tree);
     let joints = work
         .skeleton
         .as_ref()
@@ -135,8 +118,7 @@ fn run(tree: &PartTree, hint: Option<&str>, rest: bool, record: bool) -> Result<
             *path = new.to_string();
         }
     }
-    let mut work = renamed_parts(&work, &classified, &renamed, record.then_some(map.name.as_str()));
-    rename_relations(&mut work, &renamed, &mut losses);
+    let work = renamed_parts(&work, &classified, &renamed);
     let authored = rebound(&tree.mapping.expressions, &renamed);
     let (expressions, expression_items) = expressions::infer(&work, &authored, &matcher, standard);
     let (mut work, rest_report) = if rest {
@@ -150,7 +132,6 @@ fn run(tree: &PartTree, hint: Option<&str>, rest: bool, record: bool) -> Result<
     };
     let landmark_items = place_landmarks(&mut work, &classified, &renamed, &bones);
     work.mapping = Mapping { bones, expressions };
-    work.standard = Some(standard.version);
     let parts = part_items(&work, classified, &renamed);
     let (joint_items, secondary) = joints.map_or_default(|joints| (joints.items, joints.secondary));
     let summary = [
@@ -182,7 +163,12 @@ fn run(tree: &PartTree, hint: Option<&str>, rest: bool, record: bool) -> Result<
         normalized,
         losses,
     };
-    Ok((work, annotation))
+    Ok(Annotated {
+        parts: work.parts,
+        skeleton: work.skeleton,
+        mapping: work.mapping,
+        report: annotation,
+    })
 }
 
 fn compacted(tree: &PartTree) -> (PartTree, Vec<String>) {
@@ -235,7 +221,6 @@ fn renamed_parts(
     work: &PartTree,
     classified: &[roles::Classified],
     renamed: &BTreeMap<SemanticPath, SemanticPath>,
-    source: Option<&str>,
 ) -> PartTree {
     let parts = classified
         .iter()
@@ -244,15 +229,8 @@ fn renamed_parts(
             let mut regions = mesh.regions.clone();
             regions.extend(found.regions.clone());
             let new = renamed[&found.from].clone();
-            let provenance = source.filter(|_| new != found.from).map(|source| {
-                vec![Arc::new(Step::new(
-                    "annotate",
-                    json!({"from": found.from.as_str(), "source": source}),
-                ))]
-            });
             let mesh = Mesh {
                 regions,
-                recipe: provenance.unwrap_or_else(|| mesh.recipe.clone()),
                 ..mesh.clone()
             };
             (new, mesh)
@@ -368,24 +346,4 @@ fn paths(
         }
     }
     Ok(renamed)
-}
-
-fn rename_relations(tree: &mut PartTree, renamed: &BTreeMap<SemanticPath, SemanticPath>, losses: &mut Vec<String>) {
-    let mut rename = |path: &mut SemanticPath| {
-        if let Some(new) = renamed.get(path) {
-            path.clone_from(new);
-        } else if !tree.parts.keys().any(|part| part.is_within(path)) {
-            losses.push(format!(
-                "relation names {path}, which no part is at or under after renaming"
-            ));
-        }
-    };
-    let relations = &mut tree.relations;
-    for contact in &mut relations.allowed_contacts {
-        rename(&mut contact.a);
-        rename(&mut contact.b);
-    }
-    for attachment in &mut relations.rigid_attachments {
-        rename(&mut attachment.part);
-    }
 }

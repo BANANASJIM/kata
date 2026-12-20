@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kata_lib::gltf;
-use kata_model::{Column, Mapping, Mesh, PartTree, Relations, SkinRows};
+use kata_model::{Column, Mesh, PartTree, SkinRows};
 use serde_json::{Value, json};
 
 use crate::hash;
@@ -18,20 +18,8 @@ pub struct Shot {
 fn drawn(tree: &PartTree) -> PartTree {
     let mut tree = tree.clone();
     for mesh in tree.parts.values_mut() {
-        mesh.polygon_sizes = None;
-        mesh.point_ids = None;
-        mesh.face_ids = None;
         mesh.attributes.clear();
-        mesh.regions.clear();
-        mesh.landmarks.clear();
-        mesh.recipe.clear();
     }
-    if let Some(skeleton) = &mut tree.skeleton {
-        skeleton.bind_reference = None;
-    }
-    tree.relations = Relations::default();
-    tree.mapping = Mapping::default();
-    tree.standard = None;
     tree
 }
 

@@ -111,19 +111,14 @@ fn distribution(tree: &mut PartTree, extra_textures: &[&TextureRef]) -> Result<g
         .collect();
     tree.images.retain(|key, _| used.contains(key));
 
-    let mut built = gltf::build_with_textures(tree, extra_textures)?;
-    built.root.as_object_mut().expect("GLB root").remove("extras");
-    for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
-        node.as_object_mut().map(|map| map.remove("extras"));
-    }
-    Ok(built)
+    Ok(gltf::build_with_textures(tree, extra_textures)?)
 }
 
-/// Standard metallic-roughness GLB, in the authored rest pose, with no Kata extras.
+/// Standard metallic-roughness GLB, in the authored rest pose.
 pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let mut copy = strip(tree, &mut manifest);
-    for target in std::mem::take(&mut copy.relations.drivers).keys() {
+    for target in std::mem::take(&mut copy.drivers).keys() {
         entry(
             &mut manifest,
             Kind::Dropped,
@@ -159,12 +154,6 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
             mapping: Some(mapping),
         });
     }
-    entry(
-        &mut manifest,
-        Kind::Dropped,
-        "Kata extras",
-        "node metadata, recipes and relations",
-    );
     Ok((distribution(&mut copy, &[])?.to_glb()?, manifest))
 }
 
@@ -207,13 +196,6 @@ pub fn export_mtoon(
     let extra: Vec<&TextureRef> = materials.iter().flat_map(|(_, _, mat)| mtoon::textures(mat)).collect();
     let mut built = distribution(&mut target, &extra)?;
     mtoon::write_direct(materials, &mut built, &mut manifest)?;
-    entry(
-        &mut manifest,
-        Kind::Dropped,
-        "node extras",
-        "Kata paths, regions, landmarks, polygons, element IDs, layers and recipes live in node extras; node names keep \
-         the part paths",
-    );
     driver::write(&target, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&target, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
@@ -255,7 +237,7 @@ fn vrm_extensions(root: &mut Value, tree: &PartTree, has_mtoon: bool) {
         .filter_map(Value::as_str)
         .filter(|name| *name != gltf::TOON)
         .chain([VRM])
-        .chain((!tree.relations.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
+        .chain((!tree.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
         .chain(has_mtoon.then_some(gltf::MTOON))
         .collect();
     root["extensionsUsed"] = json!(used);
@@ -310,18 +292,6 @@ fn meta_with_defaults(
 
 fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
     let mut tree = tree.clone();
-    for (control, rule) in std::mem::take(&mut tree.relations.couplings) {
-        entry(
-            manifest,
-            Kind::Dropped,
-            format!("coupling {control}"),
-            format!(
-                "host must drive {} joints and {} corrective grids",
-                rule.chain.len(),
-                rule.shapes.len()
-            ),
-        );
-    }
     for (path, mesh) in &mut tree.parts {
         let regions = std::mem::take(&mut mesh.regions);
         let landmarks = std::mem::take(&mut mesh.landmarks);
@@ -358,7 +328,6 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         if mesh.smooth_grazing.take() == Some(true) {
             notes.push("smooth_grazing (other viewers shade normals past grazing in their own way)".into());
         }
-        mesh.recipe.clear();
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
         }

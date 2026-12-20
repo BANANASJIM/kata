@@ -1,28 +1,10 @@
 //! Follow independent support patches, grouped by connected shell.
-use crate::{Contour, Rows, anchors::Sample, components, field::symmetric_eigen, harmonic, labels};
+use crate::{Rows, anchors::Sample, components, field::symmetric_eigen, harmonic, labels};
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, referenced};
+use kata_kernel::field::{displace_mesh, polar_rotation};
 use kata_model::Mesh;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Patch {
-    pub support: String,
-    pub point_ids: Vec<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub support_ids: Option<Vec<[u64; 3]>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bary: Option<Vec<[f32; 3]>>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct Link {
-    pub patch: Patch,
-    pub(super) samples: Vec<Sample>,
-}
 
 pub fn selected_rows(used: &[bool], lookup: &Rows, point_ids: &[u64]) -> Result<Vec<usize>, String> {
     point_ids
@@ -36,33 +18,6 @@ pub fn selected_rows(used: &[bool], lookup: &Rows, point_ids: &[u64]) -> Result<
         .collect()
 }
 
-pub fn bind_patches(patches: &[Patch], mesh: &Mesh, supports: &[&Mesh], lookup: &Rows) -> Result<Vec<Link>, String> {
-    if patches.is_empty() {
-        return Err("supply one or more attachment patches".into());
-    }
-    let used = referenced(mesh);
-    patches
-        .iter()
-        .zip(supports)
-        .map(|(patch, support)| {
-            if patch.point_ids.is_empty() {
-                return Err(format!("select point IDs on the driven mesh for {}", patch.support));
-            }
-            let points = selected_rows(&used, lookup, &patch.point_ids)?
-                .into_iter()
-                .map(|row| mesh.positions[row])
-                .collect::<Vec<_>>();
-            let samples = patch
-                .samples(support, &points)
-                .map_err(|e| format!("{}: {e}", patch.support))?;
-            Ok(Link {
-                patch: patch.clone(),
-                samples,
-            })
-        })
-        .collect()
-}
-
 #[derive(Clone)]
 pub struct Motion<'a> {
     mesh: &'a Mesh,
@@ -72,7 +27,6 @@ pub struct Motion<'a> {
     shells: Vec<Vec<usize>>,
     shell_of: Vec<Option<usize>>,
     pinned: Vec<Option<(DVec3, Option<usize>)>>,
-    samples: Vec<Vec<(Vec3, Vec3)>>,
     group_samples: Vec<BTreeMap<usize, Vec<(Vec3, Vec3)>>>,
 }
 
@@ -94,7 +48,6 @@ impl<'a> Motion<'a> {
             mesh,
             lookup,
             active: vec![false; shells.len()],
-            samples: vec![vec![]; shells.len()],
             group_samples: vec![BTreeMap::new(); shells.len()],
             shells,
             shell_of,
@@ -109,7 +62,6 @@ impl<'a> Motion<'a> {
         group: usize,
         sample: &Sample,
         corners: [(Vec3, Vec3); 3],
-        active: bool,
     ) -> Result<(), String> {
         let missing = || format!("missing or unused attached point ID {id}");
         let i = self.twins[self.lookup.get(&id).ok_or_else(missing)?[0]] as usize;
@@ -117,11 +69,10 @@ impl<'a> Motion<'a> {
         if self.pinned[i].is_some() {
             return Err(format!("repeated or overlapping point ID {id}"));
         }
-        let (motion, _) = sample.pin(&corners, self.mesh.positions[i].into())?;
+        let motion = sample.pin(&corners, self.mesh.positions[i].into())?;
         self.pinned[i] = Some((motion.as_dvec3(), Some(group)));
-        self.samples[shell].extend(corners);
         self.group_samples[shell].entry(group).or_default().extend(corners);
-        self.active[shell] |= active;
+        self.active[shell] = true;
         Ok(())
     }
 
@@ -133,17 +84,11 @@ impl<'a> Motion<'a> {
         if self.pinned[i].replace((delta.as_dvec3(), None)).is_some() {
             return Err(format!("repeated or overlapping point ID {id}"));
         }
-        self.samples[shell].push((Vec3::from(self.mesh.positions[i]), delta));
         self.active[shell] = true;
         Ok(())
     }
 
-    pub(super) fn finish(
-        self,
-        source: &Mesh,
-        mut notes: Value,
-        mut contour: Contour<'_>,
-    ) -> Result<(Mesh, Value), String> {
+    pub(super) fn finish(self, mut notes: Value) -> Result<(Mesh, Value), String> {
         let graphs = harmonic::build_graphs(self.mesh, &self.twins, &self.shells, &self.shell_of);
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
         let mut unbound = Vec::new();
@@ -154,25 +99,13 @@ impl<'a> Motion<'a> {
         for (shell, rows) in self.shells.iter().enumerate() {
             if !self.active[shell] {
                 unbound.push(ids[rows[0]]);
-            }
-            if self.samples[shell].is_empty() {
-                for &i in rows {
-                    shifts[i] = contour.shift(ids[i], i, DMat3::IDENTITY, self.mesh.positions[i].into());
-                }
                 continue;
             }
-            let fit = Similarity::fit(&self.samples[shell]).map_err(|e| e.to_string())?;
-            let prior = stabilized_prior(&self.samples[shell], fit.matrix());
-            let rotation = if contour.rotates() {
-                polar_rotation(prior + DMat3::IDENTITY)
-            } else {
-                DMat3::IDENTITY
-            };
             let bound = rows
                 .iter()
                 .filter_map(|&i| self.pinned[i].map(|_| self.mesh.positions[i]))
                 .collect::<Vec<_>>();
-            if self.active[shell] && is_underconstrained(self.mesh, rows, &self.pinned, &bound) {
+            if is_underconstrained(self.mesh, rows, &self.pinned, &bound) {
                 underconstrained.push(ids[rows[0]]);
             }
             let solved = harmonic::solve_shell(
@@ -183,17 +116,12 @@ impl<'a> Motion<'a> {
                 &self.group_samples[shell],
             );
             for (&i, delta) in rows.iter().zip(solved) {
-                let point = Vec3::from(self.mesh.positions[i]);
                 shifts[i] = delta.as_vec3();
-                if self.pinned[i].is_none() {
-                    let correction = contour.shift(ids[i], i, rotation, point + shifts[i]);
-                    shifts[i] += correction;
-                }
             }
         }
         for &i in self.shells.iter().flatten() {
-            let point = Vec3::from(source.positions[i]);
-            let target = Vec3::from(self.mesh.positions[i]) + shifts[i];
+            let point = Vec3::from(self.mesh.positions[i]);
+            let target = point + shifts[i];
             if !target.is_finite() {
                 return Err(format!("non-finite attachment motion at point ID {}", ids[i]));
             }

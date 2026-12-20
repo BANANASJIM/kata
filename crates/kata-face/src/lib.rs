@@ -1,9 +1,7 @@
-//! Face readback from landmarks and regions, and rest-space ink baked to UVs.
+//! Face readback from landmarks and regions, head geometry and eyes.
 pub mod eyes;
 pub mod head;
-pub mod paint;
 pub mod review;
-pub mod threshold;
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -263,5 +261,5 @@ fn parse(path: &str) -> Result<SemanticPath, Error> {
 fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     tree.parts
         .get(&parse(path)?)
-        .ok_or_else(|| input(tree.missing_part(path)))
+        .ok_or_else(|| input(format!("no part {path}")))
 }

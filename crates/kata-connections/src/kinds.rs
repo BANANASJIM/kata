@@ -16,13 +16,6 @@ pub enum Kind {
     Slide,
 }
 
-impl Kind {
-    #[must_use]
-    pub fn is_stick(&self) -> bool {
-        *self == Self::Stick
-    }
-}
-
 /// The points of one connection before and after its support moved, and how it holds them.
 /// A sliding point's target is found again from wherever the fit places it.
 pub struct End {

@@ -44,15 +44,6 @@ pub struct Layout {
     pub joint_m: f64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Thresholds {
-    /// Deeper than this inside a bone counts as penetration.
-    pub depth_m: f64,
-    /// Muscle groups nearer than this in the source are adjacent.
-    pub adjacent_m: f64,
-}
-
 /// Enclosed volume of a closed triangle mesh.
 #[must_use]
 pub fn volume(points: &[DVec3], faces: &[[u32; 3]]) -> f64 {

@@ -1,6 +1,6 @@
 [package]
 name = "kata-garment"
-description = "Kata L3: garment panels sewn and draped by Stark, and fitted shells with contact against frozen surfaces"
+description = "Kata L3: panel construction, cloth preparation, and fitted shells with contact against frozen surfaces"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

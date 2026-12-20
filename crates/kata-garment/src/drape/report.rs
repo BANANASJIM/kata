@@ -11,23 +11,11 @@ struct Site {
     panel_uv: [[f32; 2]; 3],
     xy_m: [[f32; 2]; 3],
     interface_arc_m: Named<f32>,
-    folds: Vec<Id>,
-}
-
-#[derive(Serialize)]
-struct Physical {
-    fabric: super::fabric::Fabric,
-    mass_kg: f32,
-    fabric_source: String,
-    bend_scale: f32,
-    guide: f32,
 }
 
 #[derive(Serialize)]
 struct PanelReport {
     area_m2: f32,
-    #[serde(flatten)]
-    physical: Option<Physical>,
     pinned_samples: usize,
     displacement_p95_m: f64,
     elastic_p05_p95: [f64; 2],
@@ -58,18 +46,10 @@ struct Seam {
 }
 
 #[derive(Serialize)]
-struct FoldReport {
-    panel: Id,
-    samples: usize,
-    max_move_m: f32,
-}
-
-#[derive(Serialize)]
-pub struct Measures {
+pub(super) struct Measures {
     panels: Named<PanelReport>,
     interfaces: Named<Length>,
     seams: Named<Seam>,
-    folds: Named<FoldReport>,
 }
 
 pub(super) struct Labels<'a> {
@@ -93,15 +73,6 @@ impl Labels<'_> {
                 }
             }
         }
-        let folds = self
-            .draft
-            .folds
-            .iter()
-            .filter(|(_, f)| {
-                f.panel.as_str() == panel && ids.iter().any(|&i| f.profile(self.assembly.strip.uvs[i].into()).0 > 0.)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
         Site {
             face,
             panel,
@@ -109,29 +80,10 @@ impl Labels<'_> {
             panel_uv: ids.map(|i| self.assembly.strip.uvs[i]),
             xy_m: ids.map(|i| self.assembly.rest[i].to_array()),
             interface_arc_m: ids.iter().flat_map(|&i| self.arcs[i].iter().cloned()).collect(),
-            folds,
         }
     }
 
-    fn physical(&self, id: &Id, area_m2: f32) -> Physical {
-        let cut = &self.draft.panels[id];
-        let fabric = cut.material(self.draft).expect("validated fabric");
-        let fabric_source = match &cut.fabric {
-            Some(super::fabric::Material::Preset(name)) => format!("fabrics.{name}"),
-            Some(super::fabric::Material::Custom(_)) => "panel.fabric".into(),
-            None => "solve".into(),
-        };
-        let guide = cut.guide.unwrap_or(self.draft.solve.guide);
-        Physical {
-            fabric,
-            mass_kg: area_m2 * fabric.density,
-            fabric_source,
-            bend_scale: cut.bend_scale.unwrap_or(1.),
-            guide,
-        }
-    }
-
-    pub(super) fn measures(&self, physical: bool) -> Measures {
+    pub(super) fn measures(&self) -> Measures {
         let a = self.assembly;
         let metric = super::metric::Metrics::new(a, self.draft, self.mesh);
         let flat: Vec<_> = a.rest.iter().map(|p| p.extend(0.).to_array()).collect();
@@ -154,7 +106,6 @@ impl Labels<'_> {
                     (q - p).perp_dot(r - p).abs() * 0.5
                 })
                 .sum();
-            let physical = physical.then(|| self.physical(id, area_m2));
             let c = &a.layout[id];
             let samples = c.start..c.start + c.rows * c.columns;
             let pinned_samples = samples.clone().filter(|&i| pinned[a.leader[i]]).count();
@@ -167,8 +118,7 @@ impl Labels<'_> {
                 id.clone(),
                 PanelReport {
                     area_m2,
-                    stack: metric.stack(id, physical.as_ref().map_or(0., |p| p.fabric.thickness)),
-                    physical,
+                    stack: metric.stack(id),
                     placement,
                     strain,
                     worst,
@@ -216,30 +166,7 @@ impl Labels<'_> {
             panels,
             interfaces,
             seams,
-            folds: self.folds(),
         }
-    }
-
-    fn folds(&self) -> Named<FoldReport> {
-        let a = self.assembly;
-        let mut folds = Named::new();
-        for (id, f) in &self.draft.folds {
-            let c = &a.layout[&f.panel];
-            let mut report = FoldReport {
-                panel: f.panel.clone(),
-                samples: 0,
-                max_move_m: 0.,
-            };
-            for i in c.start..c.start + c.rows * c.columns {
-                if f.profile(a.strip.uvs[i].into()).0 > 0. {
-                    report.samples += 1;
-                    let delta = Vec3::from(self.mesh.positions[i]).distance(a.strip.positions[i].into());
-                    report.max_move_m = report.max_move_m.max(delta);
-                }
-            }
-            folds.insert(id.clone(), report);
-        }
-        folds
     }
 }
 
@@ -295,9 +222,5 @@ impl Assembly {
             names,
             seams,
         })
-    }
-
-    pub fn measures(&self, draft: &Draft, mesh: &Mesh) -> Result<Measures, String> {
-        Ok(self.labels(draft, mesh)?.measures(true))
     }
 }

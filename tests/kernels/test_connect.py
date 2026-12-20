@@ -31,7 +31,9 @@ def test_partial_and_morph(mode: str) -> None:
     mesh = triangle()
     spec = {"policy": {"mode": mode}, "connections": [LINK | {"weight": 0.5, "morphs": {"lift": 1.0}}]}
     binding = native.kernel_connect_bind(mesh, {"base": mesh}, spec)
-    support = triangle(1).replace(morphs={"lift": native.Morph([[0, 0, 0.25]] * 3)})
+    support = native.Part(
+        triangle(1).positions, mesh.indices, point_ids=mesh.point_ids, morphs={"lift": native.Morph([[0, 0, 0.25]] * 3)}
+    )
     out, _ = native.kernel_connect_follow(mesh, {"base": support}, binding)
     assert out.positions[0, 2] == pytest.approx(0.5)
     assert out.morphs["lift"].positions[0, 2] > 0
@@ -58,9 +60,9 @@ def test_cover_with_explicit_anchor() -> None:
 @pytest.mark.parametrize(("kind", "x"), [("stick", 0.35), ("slide", 0.25)])
 def test_tangential_motion(kind: str, x: float) -> None:
     base = triangle()
-    mesh = base.replace(positions=base.positions + np.array([0.25, 0.25, 0.0]))
+    mesh = native.Part(base.positions + np.array([0.25, 0.25, 0.0]), base.indices, point_ids=base.point_ids)
     binding = native.kernel_connect_bind(mesh, {"base": base}, {"connections": [LINK | {"kind": kind}]})
-    shifted = base.replace(positions=base.positions + np.array([0.1, 0.0, 0.0]))
+    shifted = native.Part(base.positions + np.array([0.1, 0.0, 0.0]), base.indices, point_ids=base.point_ids)
     out, _ = native.kernel_connect_follow(mesh, {"base": shifted}, binding)
     assert out.positions[0, 0] == pytest.approx(x)
 

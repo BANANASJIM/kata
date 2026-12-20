@@ -36,29 +36,8 @@ class Part:
         regions: Mapping[str, ArrayLike] | None = None,
         landmarks: Mapping[str, _Anchor] | None = None,
         material: str | None = None,
-        layer: int | None = None,
         smooth_grazing: bool | None = None,
     ) -> Self: ...
-    def replace(
-        self,
-        *,
-        positions: ArrayLike = ...,
-        indices: ArrayLike = ...,
-        polygon_sizes: ArrayLike | None = ...,
-        point_ids: ArrayLike | None = ...,
-        face_ids: ArrayLike | None = ...,
-        normals: ArrayLike | None = ...,
-        uvs: ArrayLike | None = ...,
-        joints: ArrayLike | None = ...,
-        weights: ArrayLike | None = ...,
-        attributes: Mapping[str, _Attribute] | None = ...,
-        morphs: Mapping[str, Morph] | None = ...,
-        regions: Mapping[str, ArrayLike] | None = ...,
-        landmarks: Mapping[str, _Anchor] | None = ...,
-        material: str | None = ...,
-        layer: int | None = ...,
-        smooth_grazing: bool | None = ...,
-    ) -> Part: ...
     @property
     def positions(self) -> _Floats: ...
     @property
@@ -69,8 +48,6 @@ class Part:
     def point_ids(self) -> NDArray[np.uint64]: ...
     @property
     def face_ids(self) -> NDArray[np.uint64]: ...
-    @property
-    def polygon_corners(self) -> NDArray[np.uint32]: ...
     @property
     def normals(self) -> _Floats | None: ...
     @property
@@ -92,8 +69,6 @@ class Part:
     @property
     def material(self) -> str | None: ...
     @property
-    def layer(self) -> int | None: ...
-    @property
     def smooth_grazing(self) -> bool | None: ...
 
 @final
@@ -107,16 +82,6 @@ class Skeleton:
         scales: ArrayLike,
         inverse_binds: ArrayLike,
     ) -> Self: ...
-    def replace(
-        self,
-        *,
-        names: list[str] = ...,
-        parents: ArrayLike = ...,
-        translations: ArrayLike = ...,
-        rotations: ArrayLike = ...,
-        scales: ArrayLike = ...,
-        inverse_binds: ArrayLike = ...,
-    ) -> Skeleton: ...
     @property
     def names(self) -> list[str]: ...
     @property
@@ -308,7 +273,6 @@ def kernel_expression_bind(
     geometry: Part, iterations: int, controls: Mapping[str, Any]
 ) -> tuple[dict[str, NDArray[np.float32]], dict[str, float]]: ...
 def kernel_reversals(before: Part, after: Part) -> list[tuple[int, float]]: ...
-def kernel_validate_cage(cage: Mapping[str, Any]) -> None: ...
 def kernel_cage_topology(cage: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_topology_edit(cage: Mapping[str, Any], name: str, params: Mapping[str, Any]) -> list[dict[str, Any]]: ...
 def kernel_curve_bind_refine(

@@ -7,7 +7,7 @@ use kata_model::{Column, Mesh};
 use crate::scene::Shown;
 
 #[must_use]
-pub fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
+fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
     let key = |p: [f32; 3]| p.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
     let mut sums = HashMap::new();
     for face in faces {

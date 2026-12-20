@@ -1,40 +1,29 @@
-//! Sew in material space, relax a single skin, then derive a regular editable part.
+//! Assemble panel geometry and prepare cloth in material space.
 mod anchors;
 mod cloth;
-pub use cloth::{Moduli, Sheet};
 mod edit;
-mod fabric;
 mod geometry;
-
 mod guide;
 mod machine;
 mod metric;
 mod pleat;
 mod report;
 mod route;
-mod solve;
-mod stage;
 pub use edit::{align, apply_folds, shell};
 pub use geometry::{measure, seam_anchors};
-pub use stage::Built;
 
-pub use guide::{Fold, Local, Offsets, Region};
-pub use report::Measures;
-pub use solve::{Cloth, Fit, Fitted};
+use cloth::{Moduli, Sheet};
+use guide::Fold;
+use report::Measures;
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
-use kata_lib::panels::station::{self, Grid, Station, Wall};
+use kata_lib::panels::station::{self, Station, Wall};
 use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
 use kata_lib::topology::edge_key;
 use kata_model::{Mesh, SemanticPath as Id};
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    blend::Blend,
-    fit::{Collider, Contact},
-};
 
 type Named<T> = BTreeMap<Id, T>;
 type Point = [f32; 3];
@@ -43,34 +32,19 @@ type Edge = [usize; 2];
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Draft {
-    pub panels: Named<Cut>,
+    panels: Named<Cut>,
     #[serde(default)]
-    fabrics: BTreeMap<String, fabric::Fabric>,
+    interfaces: Named<Interface>,
     #[serde(default)]
-    pub interfaces: Named<Interface>,
+    seams: Named<[Id; 2]>,
     #[serde(default)]
-    pub seams: Named<[Id; 2]>,
-    #[serde(default)]
-    pub folds: Named<Fold>,
-    #[serde(default)]
-    pub pins: Vec<Id>,
-    #[serde(default)]
-    pub solve: Cloth,
-    sew: Option<machine::Sewing>,
-    #[serde(default)]
-    pub contacts: Vec<Contact>,
-    #[serde(default)]
-    pub thickness: f32,
-    pub region: Option<String>,
-    pub blend: Option<Blend>,
+    pins: Vec<Id>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Cut {
+struct Cut {
     rest: Rest,
-    fabric: Option<fabric::Material>,
-    bend_scale: Option<f32>,
     pleat: Option<pleat::Pleat>,
     #[serde(default)]
     grain: f32,
@@ -83,7 +57,6 @@ pub struct Cut {
     pulls: Vec<route::Pull>,
     resolution: Option<[u16; 2]>,
     uv: Option<[f32; 4]>,
-    guide: Option<f32>,
     #[serde(default)]
     pins: Vec<[f32; 2]>,
 }
@@ -111,7 +84,7 @@ struct Perimeter {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Interface {
+struct Interface {
     perimeter: Option<Perimeter>,
     #[serde(default)]
     edges: Vec<Boundary>,
@@ -163,8 +136,8 @@ impl Cut {
             return Err("shape_rest needs top and bottom weights in 0..1".into());
         }
         let dims = self.resolution.unwrap_or(size(&self.placement()?)?);
-        if dims.iter().any(|&n| n < 2) || self.guide.is_some_and(|s| s < 0.0) {
-            return Err("resolution needs at least two rows and columns, guide must be nonnegative".into());
+        if dims.iter().any(|&n| n < 2) {
+            return Err("resolution needs at least two rows and columns".into());
         }
         match &self.rest {
             Rest::Grid(grid) => {
@@ -362,17 +335,17 @@ fn distribute(
     Ok(())
 }
 
-pub struct Assembly {
-    pub layout: Layout,
+struct Assembly {
+    layout: Layout,
     strip: Strip,
     faces: Named<std::ops::Range<usize>>,
     rest: Vec<Vec2>,
     edges: Named<Vec<Edge>>,
     leader: Vec<usize>,
-    pub tracks: Named<Vec<machine::Track>>,
+    tracks: Named<Vec<machine::Track>>,
     hems: Vec<machine::Hem>,
     pinned: Vec<bool>,
-    pub construction: Named<pleat::Construction>,
+    construction: Named<pleat::Construction>,
 }
 
 impl Draft {
@@ -420,51 +393,13 @@ impl Draft {
         Err("cyclic seam refinement: match interface counts with resolution or split the seams".into())
     }
 
-    fn walls(&self) -> impl Iterator<Item = Wall> {
-        std::iter::once(Wall::Outer).chain((self.thickness > 0.).then_some(Wall::Inner))
-    }
-
-    /// Outlines and seams redistributed by arc length need the assembled material coordinates.
-    pub fn grids(&self) -> Result<Option<Vec<Grid>>, String> {
-        let sizes = self.sizes()?;
-        if self.panels.values().any(|cut| matches!(cut.rest, Rest::Shape(_)))
-            || self
-                .seams
-                .values()
-                .flatten()
-                .any(|id| self.interfaces[id].edges.len() > 1)
-        {
-            return Ok(None);
-        }
-        Ok(Some(
-            self.walls()
-                .flat_map(|wall| {
-                    sizes.iter().map(move |(name, &[rows, columns])| Grid {
-                        name: name.clone(),
-                        wall,
-                        segments: None,
-                        steps: rows - 1,
-                        columns,
-                    })
-                })
-                .collect(),
-        ))
-    }
-
-    pub fn assemble(&self) -> Result<Assembly, String> {
-        self.compile(true, !self.sew.as_ref().is_some_and(|s| s.preview))
-    }
-
-    fn compile(&self, physical: bool, weld: bool) -> Result<Assembly, String> {
+    fn compile(&self, weld: bool) -> Result<Assembly, String> {
         let sizes = self.sizes()?;
         let mut strip = Strip::default();
         let mut layout = Layout::new();
         let mut rest = Vec::new();
         let mut faces = Named::new();
         for (id, cut) in &self.panels {
-            if physical {
-                cut.material(self).map_err(|e| format!("{id}: {e}"))?;
-            }
             let start = strip.indices.len();
             layout.insert(
                 id.clone(),
@@ -499,12 +434,7 @@ impl Draft {
         for (id, cut) in &self.panels {
             if let Some(fold) = &cut.pleat {
                 let built = fold
-                    .form(
-                        &layout[id],
-                        &mut strip,
-                        &mut rest,
-                        if physical { cut.material(self)?.thickness } else { 0. },
-                    )
+                    .form(&layout[id], &mut strip, &mut rest)
                     .map_err(|e| format!("panel {id}: {e}"))?;
                 construction.insert(id.clone(), built);
             }
@@ -550,25 +480,6 @@ impl Draft {
         Ok(a)
     }
 
-    fn samples<'a>(&'a self, a: &'a Assembly) -> impl Iterator<Item = u64> + 'a {
-        self.walls().flat_map(move |wall| {
-            a.layout.iter().flat_map(move |(name, c)| {
-                a.strip.uvs[c.start..c.start + c.rows * c.columns]
-                    .iter()
-                    .map(move |&[u, v]| {
-                        Station {
-                            name: name.clone(),
-                            wall,
-                            segment: None,
-                            u,
-                            v,
-                        }
-                        .id()
-                    })
-            })
-        })
-    }
-
     fn sheet(&self, a: &Assembly, xyz: &[Vec3]) -> Result<Mesh, String> {
         if self.panels.is_empty() {
             return Err("give at least one named panel".into());
@@ -598,34 +509,28 @@ impl Draft {
                 kata_lib::panels::face_range(start, strip.indices.len())?,
             );
         }
-        kata_lib::panels::finish(strip, regions, self.thickness)
-    }
-
-    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
-        let mut mesh = self.sheet(a, xyz)?;
-        if body.is_none() && self.region.is_some() {
-            return Err("a region needs a body".into());
-        }
-        let surface = body
-            .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
-            .transpose()?;
-
-        station::identify(&mut mesh, self.samples(a));
-        let count = xyz.len();
-        crate::bind_skin(
-            crate::Binding::Attached,
-            &mut mesh,
-            body.zip(surface.as_ref()),
-            names,
-            self.blend.as_ref(),
-            count,
-            |i| a.leader[i % count],
-        )?;
-        Ok(mesh)
+        kata_lib::panels::finish(strip, regions, 0.)
     }
 }
 
 impl Assembly {
+    fn samples(&self) -> impl Iterator<Item = u64> {
+        self.layout.iter().flat_map(move |(name, c)| {
+            self.strip.uvs[c.start..c.start + c.rows * c.columns]
+                .iter()
+                .map(move |&[u, v]| {
+                    Station {
+                        name: name.clone(),
+                        wall: Wall::Outer,
+                        segment: None,
+                        u,
+                        v,
+                    }
+                    .id()
+                })
+        })
+    }
+
     fn pairs(&self, left: &Id, right: &Id) -> impl Iterator<Item = (usize, usize)> {
         self.edges[left]
             .as_flattened()

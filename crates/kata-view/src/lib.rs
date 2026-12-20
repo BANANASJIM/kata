@@ -1,11 +1,8 @@
 //! Headless rendering: color, depth, normal and ID readback through any camera, with agent-written shading.
 mod bind;
 mod camera;
-mod canvas;
-mod diagnostic;
 mod draw;
 mod gpu;
-mod highlight;
 mod image;
 mod light;
 #[cfg(test)]
@@ -13,42 +10,28 @@ mod material_tests;
 mod pick;
 mod program;
 mod recipe;
-mod review;
 mod scene;
-mod sheet;
 mod structured;
 mod vertices;
-pub use vertices::smooth_normals;
 
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
-use kata_model::Column;
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
-pub use diagnostic::{curvature, heat, zebra};
 pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
-pub use pick::{Crossing, SurfaceHit};
 pub use program::{
     ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Frame, Glow, Highlight, Light, Lighting, LightingChoice, Mark, Options, OutlineScale, Present,
-    Recipe, Rim, Shading, Shadows, Site,
+    Aim, Backend, Bloom, Frame, Glow, Light, Lighting, LightingChoice, Options, OutlineScale, Present, Recipe, Rim,
+    Shading, Shadows,
 };
 
-pub use canvas::{Canvas, Overlay};
-pub use highlight::Tally;
-pub use image::{byte, encode, png_rgba};
-pub use review::{
-    Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
-    selected_faces,
-};
+pub use image::png_rgba;
 pub use scene::PartInput;
-pub use sheet::{Tile, sheet};
 
 use scene::Scene;
 
@@ -58,8 +41,6 @@ pub enum Error {
     Material(String),
     #[error("{pattern:?} matches no part; * matches any text; parts: {known}")]
     Pattern { pattern: String, known: String },
-    #[error("highlight kind {kind:?} has no colour; options.highlight.colors names: {known}")]
-    Highlight { kind: String, known: String },
     #[error("{count} lights are more than the renderer holds, {max}")]
     Lights { count: usize, max: usize },
     #[error("no lighting {name}; options.lighting names: {known}; or give a lighting value")]
@@ -68,12 +49,8 @@ pub enum Error {
     Camera(String),
     #[error("size {0:?} must be at least one pixel each way")]
     Size([u32; 2]),
-    #[error("unknown channel {0}; use {names}", names = Channel::ALL.map(Channel::name).join(", "))]
-    Channel(String),
     #[error("{0}")]
     Png(#[from] ::png::EncodingError),
-    #[error("channel {0} holds unbounded floats and has no PNG; read it as an array, or write color")]
-    NoPng(&'static str),
     #[error("{0}")]
     Gpu(String),
     #[error("no shading program {name}; built-in: {known}; or give a program value")]
@@ -84,58 +61,8 @@ pub enum Error {
     Wgsl(String),
     #[error("program {0}")]
     Pipeline(String),
-    #[error("{0}")]
-    Review(String),
     #[error("image: {0}")]
     Image(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    Color,
-    Present,
-    Linear,
-    Depth,
-    Position,
-    Normal,
-    Id,
-}
-
-impl Channel {
-    pub const ALL: [Self; 7] = [
-        Self::Color,
-        Self::Linear,
-        Self::Depth,
-        Self::Position,
-        Self::Normal,
-        Self::Id,
-        Self::Present,
-    ];
-    pub const DEFAULT: [Self; 5] = [Self::Color, Self::Linear, Self::Depth, Self::Normal, Self::Id];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Color => "color",
-            Self::Present => "present",
-            Self::Linear => "linear",
-            Self::Depth => "depth",
-            Self::Position => "position",
-            Self::Normal => "normal",
-            Self::Id => "id",
-        }
-    }
-}
-
-impl FromStr for Channel {
-    type Err = Error;
-
-    fn from_str(name: &str) -> Result<Self, Error> {
-        Self::ALL
-            .into_iter()
-            .find(|channel| channel.name() == name)
-            .ok_or_else(|| Error::Channel(name.to_owned()))
-    }
 }
 
 /// Geometry, material slots and images for a single scene.
@@ -157,10 +84,7 @@ pub struct Output {
     pub options: Options,
     pub adapter: Adapter,
     pub parts: Vec<String>,
-    surfaces: Vec<pick::Surface>,
-    regions: Vec<BTreeMap<String, Column<u32>>>,
     pub hidden: Vec<String>,
-    pub highlights: Vec<Tally>,
     pub lit: Lit,
     pub program: ProgramSummary,
     pub coverage: Vec<Coverage>,
@@ -192,7 +116,7 @@ fn check_display(recipe: &Recipe) -> Result<(), Error> {
             || bloom.strength < 0.
             || (bloom.redistribute && bloom.strength > 1.))
     {
-        return Err(Error::Review(
+        return Err(Error::Image(
             "present.bloom needs positive sigma in pixels and nonnegative strength and threshold, strength at most 1 with redistribute".into(),
         ));
     }
@@ -276,9 +200,8 @@ fn render_core(
             given.values().aspect
         ));
     }
-    let mut color = display(&mut drawn.linear, options.shading.background);
+    let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
-    let highlights = highlight::apply(&mut color, &drawn.id, size, &parts, recipe, options)?;
 
     let coverage: Vec<_> = visible.coverage(materials, program, options.shading.base);
     let mut losses = prepared.losses;
@@ -301,9 +224,8 @@ fn render_core(
         behind(scene, &camera)
     };
     losses.extend(unseen.clone());
-    let surfaces = pick::surfaces(scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
-    let depth = pick::depths(&camera, size, &surfaces, &id);
+    let depth = pick::depths(&camera, size, scene, &id);
     Ok(Output {
         missing: prepared.missing.into_iter().collect(),
         recipe: recipe.clone(),
@@ -312,9 +234,6 @@ fn render_core(
         camera,
         parts,
         hidden: scene.hidden.clone(),
-        surfaces,
-        regions: scene.shown.iter().map(|part| part.mesh.regions.clone()).collect(),
-        highlights,
         lit,
         program: ProgramSummary {
             name: program.manifest.name.clone(),
@@ -373,69 +292,9 @@ pub fn render_values(
     render_core(&scene, &batches, prepared, &given, recipe, options, frames)
 }
 
-#[derive(Debug, Serialize)]
-pub struct Summary<'a> {
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    pub warnings: &'a [String],
-    pub size: [u32; 2],
-    pub adapter: &'a Adapter,
-    pub recipe: &'a Recipe,
-    pub options: &'a Options,
-    pub camera: &'a Camera,
-    /// The nearest and farthest depth in the picture, which the depth PNG spans.
-    pub depth: [f32; 2],
-    pub parts: Vec<PartPixels<'a>>,
-    pub hidden: &'a [String],
-    pub highlights: &'a [Tally],
-    pub lighting: &'a Lit,
-    pub program: &'a ProgramSummary,
-    pub coverage: &'a [Coverage],
-    pub defaults: &'a [String],
-    pub losses: &'a [String],
-}
-
-#[derive(Debug, Serialize)]
-pub struct PartPixels<'a> {
-    pub path: &'a str,
-    pub pixels: usize,
-}
-
 impl Output {
-    #[must_use]
-    pub fn summary(&self) -> Summary<'_> {
-        Summary {
-            warnings: &self.warnings,
-            size: self.size,
-            adapter: &self.adapter,
-            recipe: &self.recipe,
-            options: &self.options,
-            camera: &self.camera,
-            depth: self.depths(),
-            parts: self
-                .parts
-                .iter()
-                .zip(&self.pixels)
-                .map(|(path, &pixels)| PartPixels { path, pixels })
-                .collect(),
-            hidden: &self.hidden,
-            highlights: &self.highlights,
-            lighting: &self.lit,
-            program: &self.program,
-            coverage: &self.coverage,
-            defaults: &self.defaults,
-            losses: &self.losses,
-        }
-    }
-
     #[must_use]
     pub fn project(&self, points: &[[f32; 3]]) -> Vec<[f32; 3]> {
         self.camera.project(self.size, points)
-    }
-
-    /// The side of a pixel at a depth, in metres.
-    #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
-    pub fn scale(&self, depth: f32) -> f32 {
-        self.camera.pixel(self.size, f64::from(depth)) as f32
     }
 }

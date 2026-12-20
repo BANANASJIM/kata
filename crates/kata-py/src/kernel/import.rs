@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kata_lib::import::{DecodedImage, Options, decode_rgba, image_colorspaces};
-use kata_model::{Level, PartTree, Report};
+use kata_model::{PartTree, Report};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -29,75 +29,6 @@ struct Loaded {
     report: Report,
 }
 
-fn record_dropped(tree: &PartTree, report: &mut Report) {
-    for (path, mesh) in &tree.parts {
-        if !mesh.recipe.is_empty() {
-            report.losses.push(format!(
-                "part {path}: dropped legacy recipe ({} steps)",
-                mesh.recipe.len()
-            ));
-        }
-        if !mesh.regions.is_empty() {
-            let names: Vec<&str> = mesh.regions.keys().map(String::as_str).collect();
-            report
-                .losses
-                .push(format!("part {path}: dropped legacy regions ({})", names.join(", ")));
-        }
-        if !mesh.landmarks.is_empty() {
-            let names: Vec<&str> = mesh.landmarks.keys().map(String::as_str).collect();
-            report
-                .losses
-                .push(format!("part {path}: dropped legacy landmarks ({})", names.join(", ")));
-        }
-        if mesh.layer.is_some() {
-            report.losses.push(format!("part {path}: dropped legacy layer"));
-        }
-        if mesh.smooth_grazing.is_some() {
-            report
-                .losses
-                .push(format!("part {path}: dropped legacy smooth_grazing"));
-        }
-        let part_attrs: Vec<&str> = mesh
-            .attributes
-            .iter()
-            .filter(|(_, attr)| attr.level == Level::Part)
-            .map(|(name, _)| name.as_str())
-            .collect();
-        if !part_attrs.is_empty() {
-            report.losses.push(format!(
-                "part {path}: dropped legacy part-level attributes ({})",
-                part_attrs.join(", ")
-            ));
-        }
-        let morph_normals = mesh.morphs.iter().filter(|(_, morph)| morph.normals.is_some()).count();
-        if morph_normals > 0 {
-            report.losses.push(format!(
-                "part {path}: dropped morph normal deltas on {morph_normals} morphs"
-            ));
-        }
-    }
-    if tree
-        .skeleton
-        .as_ref()
-        .is_some_and(|skeleton| skeleton.bind_reference.is_some())
-    {
-        report.losses.push("skeleton: dropped legacy bind_reference".into());
-    }
-    for (count, what) in [
-        (tree.relations.couplings.len(), "legacy couplings"),
-        (tree.relations.allowed_contacts.len(), "legacy allowed_contacts"),
-        (tree.relations.rigid_attachments.len(), "legacy rigid_attachments"),
-        (tree.relations.attachments.len(), "legacy attachments"),
-    ] {
-        if count > 0 {
-            report.losses.push(format!("dropped {count} {what}"));
-        }
-    }
-    if tree.standard.is_some() {
-        report.losses.push("dropped legacy standard version".into());
-    }
-}
-
 fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadError> {
     let bytes = std::fs::read(file).map_err(|source| ReadError::Io {
         file: file.to_path_buf(),
@@ -115,7 +46,14 @@ fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadEr
         let decoded = decode_rgba(&image.data).map_err(|err| ReadError::Import(format!("image {name:?}: {err}")))?;
         images.insert(name.clone(), (decoded, colorspaces[name]));
     }
-    record_dropped(&tree, &mut report);
+    for (path, mesh) in &tree.parts {
+        let morph_normals = mesh.morphs.iter().filter(|(_, morph)| morph.normals.is_some()).count();
+        if morph_normals > 0 {
+            report.losses.push(format!(
+                "part {path}: dropped morph normal deltas on {morph_normals} morphs"
+            ));
+        }
+    }
     Ok(Loaded { tree, images, report })
 }
 
@@ -142,8 +80,8 @@ pub(super) fn kernel_import(
     let mapping = (!loaded.tree.mapping.is_empty())
         .then(|| to_python(py, &loaded.tree.mapping))
         .transpose()?;
-    let drivers = (!loaded.tree.relations.drivers.is_empty())
-        .then(|| to_python(py, &loaded.tree.relations.drivers))
+    let drivers = (!loaded.tree.drivers.is_empty())
+        .then(|| to_python(py, &loaded.tree.drivers))
         .transpose()?;
     let report = PyDict::new(py);
     report.set_item("losses", loaded.report.losses)?;

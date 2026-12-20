@@ -209,7 +209,6 @@ pub fn rest(
         }
     }
     report.done = !targets.is_empty();
-    report.carried = rested.carried.iter().map(ToString::to_string).collect();
     report.left = rested.left.iter().map(ToString::to_string).collect();
     Ok((rested.tree, report))
 }

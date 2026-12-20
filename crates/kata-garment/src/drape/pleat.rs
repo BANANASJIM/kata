@@ -227,18 +227,12 @@ impl Pleat {
         Ok(())
     }
 
-    pub fn form(
-        &self,
-        c: &Chart,
-        strip: &mut Strip,
-        rest: &mut [Vec2],
-        thickness: f32,
-    ) -> Result<Construction, String> {
+    pub fn form(&self, c: &Chart, strip: &mut Strip, rest: &mut [Vec2]) -> Result<Construction, String> {
         self.validate(c)?;
         let count = usize::from(self.count);
         let cols = c.columns;
         let uniform = u16::try_from((cols - 1) / count).expect("grid column count");
-        let spacing = self.spacing.unwrap_or(thickness);
+        let spacing = self.spacing.unwrap_or_default();
         let mut construction = Construction::default();
         let initial: Vec<_> = strip.positions[c.start..c.start + c.rows * cols]
             .iter()

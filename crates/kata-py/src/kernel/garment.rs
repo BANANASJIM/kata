@@ -5,17 +5,13 @@ use kata_garment::{
 };
 use pyo3::prelude::*;
 
-fn draft(pattern: &Bound<'_, PyAny>) -> PyResult<Draft> {
-    Draft::pattern(from_python(pattern, "pattern")?).map_err(input)
-}
-
 #[pyfunction]
 pub(super) fn kernel_garment_assemble<'py>(
     py: Python<'py>,
     pattern: &Bound<'py, PyAny>,
     weld_seams: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let draft = draft(pattern)?;
+    let draft = from_python::<Draft>(pattern, "pattern")?;
     let (mesh, report) = py.detach(|| draft.assemble_geometry(weld_seams)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
@@ -28,7 +24,7 @@ pub(super) fn kernel_garment_prepare<'py>(
     triangles: Vec<[u32; 3]>,
     moduli: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let d = draft(pattern)?;
+    let d = from_python::<Draft>(pattern, "pattern")?;
     let m = from_python(moduli, "moduli")?;
     let sheet = py.detach(|| d.prepare(&ids, &triangles, &m)).map_err(input)?;
     to_python(py, &sheet)
@@ -73,7 +69,9 @@ pub(super) fn kernel_garment_measure<'py>(
     contacts: &Bound<'py, PyAny>,
     colliders: Parts,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let pattern = (!pattern.is_none()).then(|| draft(pattern)).transpose()?;
+    let pattern = (!pattern.is_none())
+        .then(|| from_python::<Draft>(pattern, "pattern"))
+        .transpose()?;
     let rules: Vec<Contact> = from_python(contacts, "contacts")?;
     let result = py
         .detach(|| {
@@ -100,7 +98,7 @@ pub(super) fn kernel_garment_seam_anchors<'py>(
     seam: &str,
     at: Vec<f32>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let draft = draft(pattern)?;
+    let draft = from_python::<Draft>(pattern, "pattern")?;
     let seam = seam.parse().map_err(input)?;
     let anchors = py
         .detach(|| drape::seam_anchors(&mesh.0, &draft, &seam, &at))

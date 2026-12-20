@@ -6,34 +6,17 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Draft {
-    pub fn pattern(pattern: serde_json::Map<String, Value>) -> Result<Self, String> {
-        for name in pattern.keys() {
-            if !matches!(name.as_str(), "panels" | "interfaces" | "seams" | "pins") {
-                return Err(format!("unknown pattern field {name}"));
-            }
-        }
-        let draft: Self = serde_json::from_value(Value::Object(pattern)).map_err(|e| e.to_string())?;
-        if draft
-            .panels
-            .values()
-            .any(|cut| cut.fabric.is_some() || cut.guide.is_some() || cut.bend_scale.is_some())
-        {
-            return Err("give fabric and guide separately when preparing the membrane".into());
-        }
-        Ok(draft)
-    }
-
     fn surface(&self, a: &Assembly) -> Result<Mesh, String> {
         let mut xyz: Vec<_> = a.strip.positions.iter().copied().map(Vec3::from).collect();
         a.weld(&mut xyz);
         let mut mesh = self.sheet(a, &xyz)?;
-        let ids: Vec<_> = self.samples(a).collect();
+        let ids: Vec<_> = a.samples().collect();
         station::identify(&mut mesh, a.leader.iter().map(|&i| ids[i]));
         Ok(mesh)
     }
 
     pub fn assemble_geometry(&self, weld: bool) -> Result<(Mesh, Value), String> {
-        let a = self.compile(false, weld)?;
+        let a = self.compile(weld)?;
         let mesh = self.surface(&a)?;
         let ids = mesh.point_keys();
         let pinned: BTreeSet<_> = ids
@@ -84,8 +67,8 @@ impl Draft {
             return Err("stretch_n_m and bend_nm must be finite and nonnegative".into());
         }
         let lookup: BTreeMap<_, _> = ids.iter().copied().zip(0_u32..).collect();
-        let a = self.compile(false, true)?;
-        let samples: Vec<_> = self.samples(&a).collect();
+        let a = self.compile(true)?;
+        let samples: Vec<_> = a.samples().collect();
         let welded = samples.len() != ids.len();
         let points: Vec<_> = a
             .leader
@@ -107,7 +90,7 @@ impl Draft {
         {
             return Err("panel topology changed after assembly".into());
         }
-        a.cloth(self, &points, super::cloth::ClothInput::Material(moduli))
+        a.cloth(self, &points, moduli)
     }
 
     // Restore panel-local rows after packing has merged welded stations and split UV islands.
@@ -118,8 +101,8 @@ impl Draft {
             .copied()
             .zip(mesh.positions.iter().copied())
             .collect();
-        let mut a = self.compile(false, true)?;
-        if self.samples(&a).all(|id| points.contains_key(&id)) {
+        let mut a = self.compile(true)?;
+        if a.samples().all(|id| points.contains_key(&id)) {
             a.leader = (0..a.rest.len()).collect();
         }
         let mut sheet = self.surface(&a)?;
@@ -151,7 +134,7 @@ pub fn measure(
     }
     let pattern = if let Some(d) = draft {
         let (a, sheet) = d.stations(mesh)?;
-        Some(a.labels(d, &sheet)?.measures(false))
+        Some(a.labels(d, &sheet)?.measures())
     } else {
         None
     };

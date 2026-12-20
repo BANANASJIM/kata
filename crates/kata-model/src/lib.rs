@@ -5,7 +5,6 @@ mod ids;
 mod material;
 mod normals;
 mod path;
-pub mod recipe;
 mod registry;
 mod skin;
 pub mod source;
@@ -27,13 +26,11 @@ pub use material::{
 };
 pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SHOWN, SemanticPath, closest, glob, within};
-pub use recipe::{Freeze, Read, Recipe, Step, StepFile};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
 pub use stats::{interpolated_percentile, nearest_rank_quantile};
 pub use toon::{
     ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, RampRow, Stop, Toon,
 };
-pub use validate::Field;
 
 pub type Column<T> = Arc<[T]>;
 
@@ -77,7 +74,6 @@ pub struct Mesh {
     /// Keep shading continuous where smoothed normals pass grazing, instead of flipping them toward the viewer.
     /// None is off, and takes the setting of the part it replaces.
     pub smooth_grazing: Option<bool>,
-    pub recipe: Recipe,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,9 +117,8 @@ pub struct PartTree {
     pub skeleton: Option<Skeleton>,
     pub materials: BTreeMap<String, Material>,
     pub images: BTreeMap<String, Image>,
-    pub relations: Relations,
+    pub drivers: BTreeMap<String, driver::Driver>,
     pub mapping: Mapping,
-    pub standard: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -150,28 +145,6 @@ pub struct MorphBind {
     pub weight: f32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Relations {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub drivers: BTreeMap<String, driver::Driver>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub couplings: BTreeMap<String, driver::Coupling>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_contacts: Vec<AllowedContact>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rigid_attachments: Vec<RigidAttachment>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Attachment>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Attachment {
-    pub part: SemanticPath,
-    pub surface: SemanticPath,
-}
-
 pub const ANCHOR: &str = "_ANCHOR";
 pub const OFFSET: &str = "_OFFSET";
 pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
@@ -181,23 +154,6 @@ pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
 pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
 pub const OUTLINE_Z: &str = "_KATA_OUTLINE_Z";
 pub const SHADING_NORMAL: &str = "_KATA_SHADING_NORMAL";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AllowedContact {
-    pub a: SemanticPath,
-    pub b: SemanticPath,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RigidAttachment {
-    pub part: SemanticPath,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    pub joint: String,
-    pub tolerance: f32,
-}
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
@@ -244,89 +200,6 @@ pub const CONVENTION: Convention = Convention {
 pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];
 pub const UP: [f32; 3] = [0.0, 1.0, 0.0];
 pub const FORWARD: [f32; 3] = [0.0, 0.0, 1.0];
-
-pub const EXTRAS_SCHEMA: u32 = 2;
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct Extras {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kata: Option<KataExtras>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct KataExtras {
-    pub schema: u32,
-    pub path: SemanticPath,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub smooth_grazing: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipe: Option<Vec<StepFile>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub regions: BTreeMap<String, Column<u32>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub landmarks: BTreeMap<String, Anchor>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub polygon_sizes: Option<Column<u32>>,
-    /// Buffer view of the little-endian u64 point IDs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub point_ids: Option<usize>,
-    /// Buffer view of the little-endian u64 face IDs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub face_ids: Option<usize>,
-    /// Level and carry of attributes that differ from point and linear, and the values of those glTF vertex
-    /// attributes cannot hold.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub attributes: BTreeMap<String, AttributeExtras>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AttributeExtras {
-    pub level: Level,
-    pub carry: Carry,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stored: Option<StoredAttribute>,
-}
-
-/// Attribute values kept in buffer views, little-endian.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoredAttribute {
-    #[serde(rename = "type")]
-    pub kind: ValueType,
-    pub width: usize,
-    pub values: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edges: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueType {
-    F32,
-    I32,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct FileExtras {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kata: Option<KataFile>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct KataFile {
-    pub schema: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
-    #[serde(default)]
-    pub relations: Relations,
-    #[serde(default, skip_serializing_if = "Mapping::is_empty")]
-    pub mapping: Mapping,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standard: Option<u32>,
-}
 
 impl Skeleton {
     #[must_use]

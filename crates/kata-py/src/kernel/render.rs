@@ -335,7 +335,6 @@ pub(super) fn kernel_render<'py>(
         hide: look.hide,
         only: look.only,
         shading: look.shader,
-        highlight: Vec::new(),
         lighting: look.lighting,
         outline: look.outline,
         msaa: look.msaa,

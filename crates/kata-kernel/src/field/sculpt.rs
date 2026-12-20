@@ -5,7 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{Axes, FieldError, Term, Tools, geodesic, mirror, referenced, smootherstep};
 use crate::curves::Graph;
-use crate::spec::{self, point, round};
+use crate::spec::point;
+
+const MIX_SUM: f32 = 1e-4;
+
+const fn round() -> [f32; 3] {
+    [1.0; 3]
+}
 
 const fn falloff() -> [f32; 2] {
     [0., 1.]
@@ -91,10 +97,7 @@ impl Selection {
     fn term(&self, mesh: &Mesh) -> Result<(Term, Option<u32>), FieldError> {
         let (origin, seed) = if let Some(anchor) = self.anchor {
             let w = Vec3::from(anchor.barycentric);
-            if anchor.face as usize >= mesh.indices.len()
-                || !w.is_finite()
-                || (w.element_sum() - 1.0).abs() > spec::MIX_SUM
-            {
+            if anchor.face as usize >= mesh.indices.len() || !w.is_finite() || (w.element_sum() - 1.0).abs() > MIX_SUM {
                 return Err(FieldError(
                     "give a valid face index and barycentric weights summing to one".into(),
                 ));
@@ -125,9 +128,6 @@ impl Selection {
             shift: Vec3::ZERO,
             scale: Vec3::ONE,
             turn: Mat3::IDENTITY,
-            parts: None,
-            geodesic: Vec::new(),
-            seeds: None,
         };
         term.validate()?;
         Ok((term, seed))
