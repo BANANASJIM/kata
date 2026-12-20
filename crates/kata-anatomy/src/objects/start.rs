@@ -1,16 +1,21 @@
 //! Starts Stark cannot solve from, refused with the cells, points or faces named.
 use super::{Error, Object, audit, weld};
+use glam::DVec3;
 use kata_lib::{
     distance,
     intersect::{intersecting_faces, self_intersecting_faces},
 };
+use std::collections::BTreeSet;
 
 const LISTED: usize = 8;
+const LINK_EPS: f64 = 1e-12;
 
 pub(super) fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],
+    links: &[kata_stark::CrossLink],
+    bodies: &[kata_stark::Body],
     (near_m, min_gap_m): (f64, f64),
     given: bool,
 ) -> Result<(), Error> {
@@ -38,21 +43,8 @@ pub(super) fn check(
         )));
     }
     pinned_flips(names, objects)?;
-    let touching = |i: usize| pairs.iter().flatten().any(|&p| p as usize == i);
-    for (i, (name, object)) in names.iter().zip(objects).enumerate() {
-        if object.pinned() || !touching(i) {
-            continue;
-        }
-        let (count, first) = weld::close_pairs(&object.start[..object.surface], near_m);
-        if let Some([a, b]) = first {
-            let keys = object.mesh.point_keys();
-            return Err(Error::Input(format!(
-                "{name}: {} pairs of surface points lie within {near_m} m of each other (first point IDs {} and {}); \
-                 Stark's contact cannot separate them, weld or move them",
-                count, keys[a], keys[b]
-            )));
-        }
-    }
+    check_links(names, links, bodies)?;
+    check_contact_surfaces(names, objects, pairs, near_m)?;
     for &[a, b] in pairs {
         let (a, b) = (a as usize, b as usize);
         let no_face = |i: usize| format!("{}: no contact face", names[i]);
@@ -92,6 +84,62 @@ pub(super) fn check(
                     names[a], names[b]
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// `KataSegment` divides by `||x_b - x_a||` in its gradient; reject coincident endpoints when `rest_m > 0`.
+fn check_links(names: &[&String], links: &[kata_stark::CrossLink], bodies: &[kata_stark::Body]) -> Result<(), Error> {
+    for (idx, link) in links.iter().enumerate() {
+        if link.rest_m == 0.0 {
+            continue;
+        }
+        let xa = DVec3::from(bodies[link.body_a as usize].start[link.node_a as usize]);
+        let xb = DVec3::from(bodies[link.body_b as usize].start[link.node_b as usize]);
+        if xa.distance(xb) <= LINK_EPS {
+            return Err(Error::Input(format!(
+                "links[{idx}] between {} and {} has rest_m = {} > 0 but coincident endpoints at the start; \
+                 use rest_m = 0 or separate the endpoints",
+                names[link.body_a as usize], names[link.body_b as usize], link.rest_m
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn check_contact_surfaces(names: &[&String], objects: &[Object], pairs: &[[u32; 2]], near_m: f64) -> Result<(), Error> {
+    let touching = |i: usize| pairs.iter().flatten().any(|&p| p as usize == i);
+    for (i, (name, object)) in names.iter().zip(objects).enumerate() {
+        if object.pinned() || !touching(i) {
+            continue;
+        }
+        for (&face, &orig_id) in object.faces.iter().zip(&object.face_ids) {
+            let [a, b, c] = face.map(|v| object.start[v as usize]);
+            if distance::triangle_area(a, b, c) <= 0.0 {
+                return Err(Error::Input(format!(
+                    "{name}: contact face {orig_id} has zero area at the start"
+                )));
+            }
+        }
+        // Scope near-point checks strictly to vertices referenced by the contact subset.
+        let used: Vec<usize> = object
+            .faces
+            .iter()
+            .flatten()
+            .map(|&v| v as usize)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let subset: Vec<DVec3> = used.iter().map(|&v| object.start[v]).collect();
+        let (count, first) = weld::close_pairs(&subset, near_m);
+        if let Some([a, b]) = first {
+            let keys = object.mesh.point_keys();
+            return Err(Error::Input(format!(
+                "{name}: {} pairs of contact surface points lie within {near_m} m of each other (first point IDs {} \
+                 and {}); Stark's contact cannot separate them, weld or move them",
+                count, keys[used[a]], keys[used[b]]
+            )));
         }
     }
     Ok(())

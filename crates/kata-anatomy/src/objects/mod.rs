@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 5;
+const ADAPTER: u32 = 6;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -37,6 +37,93 @@ fn config() -> &'static Config {
     PARSED.get_or_init(|| serde_json::from_str(CONFIG).expect("assets/soft_solve.json is valid"))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolverOverrides {
+    near_m: Option<f64>,
+    min_gap_m: Option<f64>,
+    attempts: Option<u32>,
+    halvings: Option<u32>,
+    timeout_s: Option<f64>,
+    pin_stiffness_n_m: Option<f64>,
+    pin_tolerance_m: Option<f64>,
+    step_reach_m: Option<f64>,
+    min_contact_stiffness: Option<f64>,
+    max_contact_stiffness: Option<f64>,
+    friction_stick_slide_threshold: Option<f64>,
+    triangle_point_enabled: Option<bool>,
+    edge_edge_enabled: Option<bool>,
+}
+
+impl SolverOverrides {
+    fn resolve(
+        &self,
+        threads: Option<u32>,
+    ) -> Result<(f64, f64, kata_stark::Config, kata_stark::ContactParams), Error> {
+        let base = config();
+        let positive = |name: &str, v: f64| -> Result<f64, Error> {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(Error::Input(format!(
+                    "solver.{name} must be positive and finite, got {v}"
+                )));
+            }
+            Ok(v)
+        };
+        let near_m = positive("near_m", self.near_m.unwrap_or(base.near_m))?;
+        let min_gap_m = positive("min_gap_m", self.min_gap_m.unwrap_or(base.min_gap_m))?;
+        let attempts = self.attempts.unwrap_or(base.stark.attempts);
+        let halvings = self.halvings.unwrap_or(base.stark.halvings);
+        if attempts == 0 {
+            return Err(Error::Input("solver.attempts must be positive".into()));
+        }
+        if halvings == 0 {
+            return Err(Error::Input("solver.halvings must be positive".into()));
+        }
+        let stark = kata_stark::Config {
+            threads: threads.unwrap_or(base.stark.threads),
+            attempts,
+            halvings,
+            timeout_s: positive("timeout_s", self.timeout_s.unwrap_or(base.stark.timeout_s))?,
+            drain_s: base.stark.drain_s,
+            pin_stiffness_n_m: positive(
+                "pin_stiffness_n_m",
+                self.pin_stiffness_n_m.unwrap_or(base.stark.pin_stiffness_n_m),
+            )?,
+            pin_tolerance_m: positive(
+                "pin_tolerance_m",
+                self.pin_tolerance_m.unwrap_or(base.stark.pin_tolerance_m),
+            )?,
+            step_reach_m: positive("step_reach_m", self.step_reach_m.unwrap_or(base.stark.step_reach_m))?,
+        };
+        let defaults = kata_stark::ContactParams::default();
+        let min_stiffness = positive(
+            "min_contact_stiffness",
+            self.min_contact_stiffness.unwrap_or(defaults.min_stiffness),
+        )?;
+        let max_stiffness = positive(
+            "max_contact_stiffness",
+            self.max_contact_stiffness.unwrap_or(defaults.max_stiffness),
+        )?;
+        if max_stiffness < min_stiffness {
+            return Err(Error::Input(format!(
+                "solver.max_contact_stiffness ({max_stiffness}) must be >= solver.min_contact_stiffness ({min_stiffness})"
+            )));
+        }
+        let contact = kata_stark::ContactParams {
+            min_stiffness,
+            max_stiffness,
+            friction_stick_slide_threshold: positive(
+                "friction_stick_slide_threshold",
+                self.friction_stick_slide_threshold
+                    .unwrap_or(defaults.friction_stick_slide_threshold),
+            )?,
+            triangle_point_enabled: self.triangle_point_enabled.unwrap_or(defaults.triangle_point_enabled),
+            edge_edge_enabled: self.edge_edge_enabled.unwrap_or(defaults.edge_edge_enabled),
+        };
+        Ok((near_m, min_gap_m, stark, contact))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -49,6 +136,14 @@ pub struct Settings {
     pair_friction: Vec<f64>,
     #[serde(default)]
     seams: Vec<Seam>,
+    #[serde(default)]
+    attachments: Vec<AttachmentSpec>,
+    #[serde(default)]
+    links: Vec<LinkSpec>,
+    #[serde(default)]
+    gravity: [f64; 3],
+    #[serde(default)]
+    solver: SolverOverrides,
     iterations: u32,
     tolerance_n: f64,
     /// Where to start: bodies from a previous solve. Omitted bodies start from their stored
@@ -58,6 +153,44 @@ pub struct Settings {
     /// Stark's thread count. One thread gives the same result on every run; more are faster but differ by
     /// round-off between runs.
     threads: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InteriorRef {
+    interior: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(untagged)]
+enum NodeRef {
+    Surface(u64),
+    Interior(InteriorRef),
+}
+
+fn resolve_node(object: &Object, node: NodeRef, body_name: &str) -> Result<u32, String> {
+    let idx = match node {
+        NodeRef::Surface(id) => object
+            .mesh
+            .point_keys()
+            .iter()
+            .position(|&k| k == id)
+            .ok_or_else(|| format!("{body_name}: unknown surface point ID {id}"))?,
+        NodeRef::Interior(InteriorRef { interior }) => {
+            let count = object.start.len() - object.surface;
+            let local = interior as usize;
+            if local >= count {
+                return Err(format!(
+                    "{body_name}: interior node {interior} out of range (has {count})"
+                ));
+            }
+            object.surface + local
+        }
+    };
+    let solver = object.solver_points[idx].ok_or_else(|| {
+        format!("{body_name}: referenced node {node:?} is not part of any nondegenerate solver element")
+    })?;
+    Ok(u32::try_from(solver).expect("point index fits u32"))
 }
 
 #[derive(Deserialize)]
@@ -70,32 +203,304 @@ struct Seam {
 }
 
 impl Seam {
-    fn group(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::SeamGroup, String> {
-        let mut indices = [0; 2];
-        let mut pairs = vec![[0; 2]; self.pairs.len()];
+    fn group(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::AttachmentGroup, String> {
+        let mut indices = [0u32; 2];
         for (side, name) in self.bodies.iter().enumerate() {
             let i = names
                 .iter()
                 .position(|n| *n == name)
                 .ok_or_else(|| format!("unknown seam body {name}"))?;
             indices[side] = u32::try_from(i).expect("body index");
-            let o = &objects[i];
-            let ids: BTreeMap<_, _> = o.mesh.point_keys().iter().copied().zip(&o.solver_points).collect();
-            for (source, target) in self.pairs.iter().zip(&mut pairs) {
-                let id = source[side];
-                let point = ids
-                    .get(&id)
-                    .and_then(|p| **p)
-                    .ok_or_else(|| format!("unknown seam point {id}"))?;
-                target[side] = u32::try_from(point).expect("point index");
-            }
         }
-        Ok(kata_stark::SeamGroup {
+        let mut points_a = Vec::with_capacity(self.pairs.len());
+        let mut targets_b = Vec::with_capacity(self.pairs.len());
+        let oa = &objects[indices[0] as usize];
+        let ob = &objects[indices[1] as usize];
+        let ids_a: BTreeMap<_, _> = oa.mesh.point_keys().iter().copied().zip(&oa.solver_points).collect();
+        let ids_b: BTreeMap<_, _> = ob.mesh.point_keys().iter().copied().zip(&ob.solver_points).collect();
+        for &[id_a, id_b] in &self.pairs {
+            let pa = ids_a
+                .get(&id_a)
+                .and_then(|p| **p)
+                .ok_or_else(|| format!("unknown seam point {id_a}"))?;
+            let pb = ids_b
+                .get(&id_b)
+                .and_then(|p| **p)
+                .ok_or_else(|| format!("unknown seam point {id_b}"))?;
+            points_a.push(u32::try_from(pa).expect("point index"));
+            targets_b.push(u32::try_from(pb).expect("point index"));
+        }
+        Ok(kata_stark::AttachmentGroup {
             body_a: indices[0],
             body_b: indices[1],
-            pairs,
-            stiffness: self.stiffness,
-            tolerance: self.tolerance,
+            kind: kata_stark::AttachmentKind::PointPoint,
+            points_a,
+            targets_b,
+            bary_b: vec![],
+            stiffness_n_m: self.stiffness,
+            tolerance_m: self.tolerance,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum AttachmentKindSpec {
+    #[serde(rename = "point_point")]
+    Point,
+    #[serde(rename = "point_edge")]
+    Edge,
+    #[serde(rename = "point_triangle")]
+    Triangle,
+}
+
+impl AttachmentKindSpec {
+    const fn arity(self) -> usize {
+        match self {
+            Self::Point => 1,
+            Self::Edge => 2,
+            Self::Triangle => 3,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentSpec {
+    body: String,
+    support: String,
+    kind: AttachmentKindSpec,
+    points: Vec<NodeRef>,
+    targets: Vec<Vec<NodeRef>>,
+    #[serde(default)]
+    bary: Vec<Vec<f64>>,
+    stiffness_n_m: f64,
+    #[serde(default)]
+    tolerance_m: Option<f64>,
+}
+
+fn parse_bary(row_w: &[f64], arity: usize, index: usize) -> Result<Vec<f64>, String> {
+    if row_w.len() != arity {
+        return Err(format!(
+            "attachment bary[{index}] needs {arity} weights, got {}",
+            row_w.len()
+        ));
+    }
+    let sum: f64 = row_w.iter().sum();
+    if row_w.iter().any(|&w| !w.is_finite() || w < -1e-6) || (sum - 1.0).abs() > 1e-4 {
+        return Err(format!(
+            "attachment bary[{index}] must be finite, nonnegative and sum to 1, got {row_w:?}"
+        ));
+    }
+    let clamped: Vec<f64> = row_w.iter().map(|&w| w.max(0.0)).collect();
+    let csum: f64 = clamped.iter().sum();
+    Ok(clamped.into_iter().map(|w| w / csum).collect())
+}
+
+fn fold_targets(
+    ob: &Object,
+    support_name: &str,
+    row_targets: &[NodeRef],
+    weights: &[f64],
+) -> Result<Vec<(u32, f64)>, String> {
+    let mut folded: Vec<(u32, f64)> = Vec::with_capacity(row_targets.len());
+    for (&target_ref, &w) in row_targets.iter().zip(weights) {
+        let node = resolve_node(ob, target_ref, support_name)?;
+        if let Some((_, existing)) = folded.iter_mut().find(|(n_id, _)| *n_id == node) {
+            *existing += w;
+        } else {
+            folded.push((node, w));
+        }
+    }
+    folded.retain(|&(_, w)| w > 1e-12);
+    let sum: f64 = folded.iter().map(|&(_, w)| w).sum();
+    for (_, w) in &mut folded {
+        *w /= sum;
+    }
+    Ok(folded)
+}
+
+#[derive(Default)]
+struct AttachmentBuckets {
+    point_src: Vec<u32>,
+    point_dst: Vec<u32>,
+    edge_src: Vec<u32>,
+    edge_dst: Vec<u32>,
+    edge_bary: Vec<f64>,
+    tri_src: Vec<u32>,
+    tri_dst: Vec<u32>,
+    tri_bary: Vec<f64>,
+}
+
+impl AttachmentBuckets {
+    fn into_groups(
+        self,
+        body_a: u32,
+        body_b: u32,
+        stiffness_n_m: f64,
+        tolerance_m: f64,
+    ) -> Vec<kata_stark::AttachmentGroup> {
+        let mut groups = Vec::new();
+        for (kind, points_a, targets_b, bary_b) in [
+            (
+                kata_stark::AttachmentKind::PointPoint,
+                self.point_src,
+                self.point_dst,
+                vec![],
+            ),
+            (
+                kata_stark::AttachmentKind::PointEdge,
+                self.edge_src,
+                self.edge_dst,
+                self.edge_bary,
+            ),
+            (
+                kata_stark::AttachmentKind::PointTriangle,
+                self.tri_src,
+                self.tri_dst,
+                self.tri_bary,
+            ),
+        ] {
+            if !points_a.is_empty() {
+                groups.push(kata_stark::AttachmentGroup {
+                    body_a,
+                    body_b,
+                    kind,
+                    points_a,
+                    targets_b,
+                    bary_b,
+                    stiffness_n_m,
+                    tolerance_m,
+                });
+            }
+        }
+        groups
+    }
+}
+
+impl AttachmentSpec {
+    fn lower(&self, names: &[&String], objects: &[Object]) -> Result<Vec<kata_stark::AttachmentGroup>, String> {
+        let body_idx = |name: &String, role: &str| -> Result<u32, String> {
+            names
+                .iter()
+                .position(|n| *n == name)
+                .map(|i| u32::try_from(i).expect("body index"))
+                .ok_or_else(|| format!("unknown attachment {role} body {name}"))
+        };
+        let body_a = body_idx(&self.body, "driven")?;
+        let body_b = body_idx(&self.support, "support")?;
+        if !self.stiffness_n_m.is_finite() || self.stiffness_n_m <= 0.0 {
+            return Err(format!(
+                "attachment stiffness_n_m must be positive and finite, got {}",
+                self.stiffness_n_m
+            ));
+        }
+        let tolerance_m = match self.tolerance_m {
+            None => 0.0,
+            Some(t) if t.is_finite() && t > 0.0 => t,
+            Some(t) => return Err(format!("attachment tolerance_m must be positive and finite, got {t}")),
+        };
+        let n = self.points.len();
+        let arity = self.kind.arity();
+        if self.targets.len() != n {
+            return Err(format!("attachment has {n} points but {} targets", self.targets.len()));
+        }
+        let needs_bary = arity > 1;
+        if needs_bary && self.bary.len() != n {
+            return Err(format!("attachment has {n} points but {} bary rows", self.bary.len()));
+        }
+        if !needs_bary && !self.bary.is_empty() {
+            return Err("point_point attachments do not take bary weights".into());
+        }
+
+        let (oa, ob) = (&objects[body_a as usize], &objects[body_b as usize]);
+        let mut buckets = AttachmentBuckets::default();
+        for i in 0..n {
+            let pa = resolve_node(oa, self.points[i], &self.body)?;
+            let row_targets = &self.targets[i];
+            if row_targets.len() != arity {
+                return Err(format!(
+                    "attachment targets[{i}] needs {arity} nodes, got {}",
+                    row_targets.len()
+                ));
+            }
+            let weights = if needs_bary {
+                parse_bary(&self.bary[i], arity, i)?
+            } else {
+                vec![1.0]
+            };
+            let folded = fold_targets(ob, &self.support, row_targets, &weights)?;
+            match folded.as_slice() {
+                [(b0, _)] => {
+                    if body_a == body_b && pa == *b0 {
+                        return Err(format!("attachment[{i}] connects node {pa} on {} to itself", self.body));
+                    }
+                    buckets.point_src.push(pa);
+                    buckets.point_dst.push(*b0);
+                }
+                [(b0, w0), (b1, w1)] => {
+                    buckets.edge_src.push(pa);
+                    buckets.edge_dst.extend([*b0, *b1]);
+                    buckets.edge_bary.extend([*w0, *w1]);
+                }
+                [(b0, w0), (b1, w1), (b2, w2)] => {
+                    buckets.tri_src.push(pa);
+                    buckets.tri_dst.extend([*b0, *b1, *b2]);
+                    buckets.tri_bary.extend([*w0, *w1, *w2]);
+                }
+                _ => return Err(format!("attachment[{i}] collapsed to empty weights")),
+            }
+        }
+        Ok(buckets.into_groups(body_a, body_b, self.stiffness_n_m, tolerance_m))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkSpec {
+    bodies: [String; 2],
+    a: NodeRef,
+    b: NodeRef,
+    rest_m: f64,
+    stiffness_n_m: f64,
+    #[serde(default)]
+    tension_only: bool,
+}
+
+impl LinkSpec {
+    fn build(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::CrossLink, String> {
+        let mut indices = [0u32; 2];
+        for (side, name) in self.bodies.iter().enumerate() {
+            let i = names
+                .iter()
+                .position(|n| *n == name)
+                .ok_or_else(|| format!("unknown link body {name}"))?;
+            indices[side] = u32::try_from(i).expect("body index");
+        }
+        if !self.rest_m.is_finite() || self.rest_m < 0.0 {
+            return Err(format!(
+                "link rest_m must be nonnegative and finite, got {}",
+                self.rest_m
+            ));
+        }
+        if !self.stiffness_n_m.is_finite() || self.stiffness_n_m <= 0.0 {
+            return Err(format!(
+                "link stiffness_n_m must be positive and finite, got {}",
+                self.stiffness_n_m
+            ));
+        }
+        let node_a = resolve_node(&objects[indices[0] as usize], self.a, &self.bodies[0])?;
+        let node_b = resolve_node(&objects[indices[1] as usize], self.b, &self.bodies[1])?;
+        if indices[0] == indices[1] && node_a == node_b {
+            return Err(format!("link connects node {node_a} on {} to itself", self.bodies[0]));
+        }
+        Ok(kata_stark::CrossLink {
+            body_a: indices[0],
+            node_a,
+            body_b: indices[1],
+            node_b,
+            rest_m: self.rest_m,
+            stiffness_n_m: self.stiffness_n_m,
+            tension_only: self.tension_only,
         })
     }
 }
@@ -130,17 +535,47 @@ impl Start {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PinSpec {
+    #[serde(default)]
+    points: Vec<u64>,
+    #[serde(default)]
+    interior: Vec<u32>,
+    #[serde(default)]
+    targets: Vec<[f64; 3]>,
+    stiffness_n_m: f64,
+    #[serde(default)]
+    tolerance_m: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Body {
     #[serde(default)]
     pub fixed: Vec<u64>,
     #[serde(default)]
-    pub attachments: bool,
+    pub fixed_interior: Vec<u32>,
+    #[serde(default)]
+    pins: Vec<PinSpec>,
     #[serde(default)]
     guide_n_m: f64,
+    #[serde(default)]
+    proximal_n_m: f64,
+    #[serde(default)]
+    density_kg_m3: f64,
+    #[serde(default)]
+    density_kg_m2: f64,
     #[serde(default)]
     loads_n: BTreeMap<u64, [f64; 3]>,
     #[serde(default)]
     thickness_m: f64,
+    #[serde(default)]
+    contact_faces: Option<Vec<u32>>,
+    #[serde(default)]
+    exclude_contact_faces: Vec<u32>,
+    #[serde(default)]
+    contact_regions: Option<Vec<String>>,
+    #[serde(default)]
+    exclude_contact_regions: Vec<String>,
     /// Solids only: optional 2D surface membrane shear and area moduli (N/m).
     #[serde(default, deserialize_with = "surface_moduli")]
     surface_moduli_n_m: Option<SurfaceModuli>,
@@ -197,12 +632,13 @@ struct Object {
     mesh: Mesh,
     surface: usize,
     start: Vec<DVec3>,
-    /// Where fixed points are pulled: the stored, posed positions.
+    /// Where hard-pinned points and guide springs are pulled.
     target: Vec<DVec3>,
     fixed: Vec<bool>,
+    /// Hard pin tolerance per node; `None` for free or soft-pinned nodes.
+    pin_tolerance: Vec<Option<f64>>,
     cells: Vec<volume::Cell>,
-    /// For each point, its point in the body Stark solves (pinned parts are welded), and where that solver point
-    /// started.
+    /// For each point, its point in the body Stark solves (pinned parts are welded).
     solver_points: Vec<Option<usize>>,
     /// For a fully fixed part, the welded points' targets.
     pinned_target: Option<Vec<DVec3>>,
@@ -236,15 +672,32 @@ impl From<String> for Error {
 impl Settings {
     pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, Error> {
         self.validate()?;
+        let (near_m, min_gap_m, stark_config, contact_params) = self.solver.resolve(self.threads)?;
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
         let audit_pairs = Self::parse_pairs(&self.audit_contacts, &names, "audit_contact")?;
-        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs, &audit_pairs)?;
+        let default_pin = (stark_config.pin_stiffness_n_m, stark_config.pin_tolerance_m);
+        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs, &audit_pairs, default_pin)?;
+        let mut attachments: Vec<kata_stark::AttachmentGroup> = self
+            .seams
+            .iter()
+            .map(|s| s.group(&names, &objects))
+            .collect::<Result<_, _>>()?;
+        for spec in &self.attachments {
+            attachments.extend(spec.lower(&names, &objects)?);
+        }
+        let links: Vec<kata_stark::CrossLink> = self
+            .links
+            .iter()
+            .map(|l| l.build(&names, &objects))
+            .collect::<Result<_, _>>()?;
         start::check(
             &names,
             &objects,
             &pairs,
-            (config().near_m, config().min_gap_m),
+            &links,
+            &bodies,
+            (near_m, min_gap_m),
             self.start.is_some(),
         )?;
         if objects.iter().all(Object::pinned) {
@@ -253,48 +706,24 @@ impl Settings {
         let request = kata_stark::Request {
             tolerance_n: self.tolerance_n,
             iterations: self.iterations,
+            gravity: self.gravity,
+            contact: contact_params,
             bodies,
             pairs,
             pair_friction: self.pair_friction.clone(),
-            seams: self
-                .seams
-                .iter()
-                .map(|s| s.group(&names, &objects))
-                .collect::<Result<_, _>>()?,
+            attachments,
+            links,
         };
-        let threads = self.threads.unwrap_or_else(|| config().stark.threads);
-        let reply = kata_stark::solve(
-            &request,
-            &kata_stark::Config {
-                threads,
-                ..config().stark.clone()
-            },
-        )?;
-        let x: Vec<Vec<DVec3>> = reply
-            .positions
-            .iter()
-            .zip(&objects)
-            .map(|(solved, object)| {
-                // Pins are stiff springs, so fixed points end slightly off. A fully fixed part is reported at its
-                // targets plus how far Stark left each welded point from its own, so welded copies keep their own
-                // positions and points no contact face uses sit at their targets.
-                (0..object.start.len())
-                    .map(|i| match (&object.pinned_target, object.solver_points[i]) {
-                        (Some(welded), Some(s)) => object.target[i] + DVec3::from(solved[s]) - welded[s],
-                        (Some(_), None) => object.target[i],
-                        (None, s) => s.map_or(object.start[i], |s| DVec3::from(solved[s])),
-                    })
-                    .collect()
-            })
-            .collect();
+        let reply = kata_stark::solve(&request, &stark_config)?;
+        let x = Self::unpack_positions(&reply, &objects);
         let geometry = audit::geometry(&names, &objects, &request, &audit_pairs, &x)?;
         let reached = audit::reached(&objects, &x);
         for (name, miss) in names.iter().zip(&reached) {
-            if let Some((d, id)) = miss
-                && *d > config().stark.pin_tolerance_m
+            if let Some(entry) = miss
+                && let Some((d, label)) = &entry.worst_excess
             {
                 warnings.push(format!(
-                    "{name}: fixed points end up to {d} m from their targets (point ID {id})"
+                    "{name}: fixed points end up to {d} m from their targets ({label})"
                 ));
             }
         }
@@ -309,6 +738,7 @@ impl Settings {
             .zip(objects.iter().zip(&x))
             .map(|(name, (object, x))| (*name, audit::body(object, x)))
             .collect();
+        let reached_map = Self::reached_json(&names, &reached);
         Ok(json!({
             "bodies": parts,
             "progress": {
@@ -318,16 +748,45 @@ impl Settings {
                 "retries": reply.retries,
                 "seconds": reply.seconds,
                 "start": if self.start.is_some() { "given" } else { "stored" },
-                "reached": names
-                    .iter()
-                    .zip(&reached)
-                    .filter_map(|(name, miss)| miss.map(|(d, id)| (*name, json!({"max_m": d, "point_id": id}))))
-                    .collect::<BTreeMap<_, _>>(),
+                "reached": reached_map,
             },
             "geometry": geometry,
-            "solver": {"name": "stark", "commit": kata_stark::COMMIT, "adapter": ADAPTER, "threads": threads},
+            "solver": solver_json(near_m, min_gap_m, &stark_config, contact_params),
             "warnings": warnings,
         }))
+    }
+
+    fn unpack_positions(reply: &kata_stark::Reply, objects: &[Object]) -> Vec<Vec<DVec3>> {
+        reply
+            .positions
+            .iter()
+            .zip(objects)
+            .map(|(solved, object)| {
+                (0..object.start.len())
+                    .map(|i| match (&object.pinned_target, object.solver_points[i]) {
+                        (Some(welded), Some(s)) => object.target[i] + DVec3::from(solved[s]) - welded[s],
+                        (Some(_), None) => object.target[i],
+                        (None, s) => s.map_or(object.start[i], |s| DVec3::from(solved[s])),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn reached_json<'a>(names: &[&'a String], reached: &[Option<audit::Reached>]) -> BTreeMap<&'a String, Value> {
+        names
+            .iter()
+            .zip(reached)
+            .filter_map(|(name, miss)| {
+                miss.as_ref().map(|entry| {
+                    let record = entry.point_id.map_or_else(
+                        || json!({"max_m": entry.max_m, "interior": entry.interior}),
+                        |id| json!({"max_m": entry.max_m, "point_id": id}),
+                    );
+                    (*name, record)
+                })
+            })
+            .collect()
     }
 
     fn validate(&self) -> Result<(), Error> {
@@ -339,6 +798,9 @@ impl Settings {
         }
         if self.tolerance_n.is_nan() || self.tolerance_n <= 0. {
             return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n).into());
+        }
+        if !self.gravity.iter().all(|v| v.is_finite()) {
+            return Err(Error::Input("gravity must be finite".into()));
         }
         if self.threads == Some(0) {
             return Err(Error::Input("threads must be at least 1".into()));
@@ -353,6 +815,7 @@ impl Settings {
         names: &[&String],
         pairs: &[[u32; 2]],
         audit_pairs: &[[u32; 2]],
+        default_pin: (f64, f64),
     ) -> Result<Prepared, Error> {
         if let Some(given) = &self.start
             && let Some(name) = given.keys().find(|n| !names.contains(n))
@@ -368,8 +831,8 @@ impl Settings {
             let touches = includes(pairs);
             let needs_faces = touches || includes(audit_pairs);
             let given = self.start.as_ref().and_then(|all| all.get(name));
-            let (object, solver, note) =
-                prepare::body(mesh, body, touches, needs_faces, given).map_err(|e| format!("{name}: {e}"))?;
+            let (object, solver, note) = prepare::body(mesh, body, touches, needs_faces, given, default_pin)
+                .map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));
             if let Some(old) = given.and_then(|g| g.rest_digest.as_ref())
                 && object.rest_digest.as_ref() != Some(old)
@@ -403,4 +866,31 @@ impl Settings {
         }
         Ok(pairs)
     }
+}
+
+fn solver_json(
+    near_m: f64,
+    min_gap_m: f64,
+    stark_config: &kata_stark::Config,
+    contact: kata_stark::ContactParams,
+) -> Value {
+    json!({
+        "name": "stark",
+        "commit": kata_stark::COMMIT,
+        "adapter": ADAPTER,
+        "threads": stark_config.threads,
+        "near_m": near_m,
+        "min_gap_m": min_gap_m,
+        "attempts": stark_config.attempts,
+        "halvings": stark_config.halvings,
+        "timeout_s": stark_config.timeout_s,
+        "pin_stiffness_n_m": stark_config.pin_stiffness_n_m,
+        "pin_tolerance_m": stark_config.pin_tolerance_m,
+        "step_reach_m": stark_config.step_reach_m,
+        "min_contact_stiffness": contact.min_stiffness,
+        "max_contact_stiffness": contact.max_stiffness,
+        "friction_stick_slide_threshold": contact.friction_stick_slide_threshold,
+        "triangle_point_enabled": contact.triangle_point_enabled,
+        "edge_edge_enabled": contact.edge_edge_enabled,
+    })
 }

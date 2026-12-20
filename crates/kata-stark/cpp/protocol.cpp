@@ -26,6 +26,14 @@ std::vector<Eigen::Vector3d> points(std::FILE* in, uint32_t n) {
     return out;
 }
 
+std::vector<int> ints(std::FILE* in) {
+    std::vector<int> out(count(in));
+    for (auto& i : out) {
+        i = (int)take<uint32_t>(in);
+    }
+    return out;
+}
+
 template <std::size_t N> std::vector<std::array<int, N>> cells(std::FILE* in) {
     std::vector<std::array<int, N>> out(count(in));
     for (auto& c : out) {
@@ -60,8 +68,10 @@ Body body(std::FILE* in) {
     b.start = points(in, n);
     b.target = points(in, n);
     b.triangles = cells<3>(in);
+    b.contact_triangles = cells<3>(in);
     b.surface_points = (int)count(in);
     b.thickness = take<double>(in);
+    b.density = take<double>(in);
     b.mu = take<double>(in);
     b.kappa = take<double>(in);
     b.surface_mu = take<double>(in);
@@ -75,11 +85,15 @@ Body body(std::FILE* in) {
         mu = take<double>(in);
         kappa = take<double>(in);
     }
-    b.fixed.resize(count(in));
-    for (auto& i : b.fixed) {
-        i = (int)take<uint32_t>(in);
+    b.pin_groups.resize(count(in));
+    for (auto& g : b.pin_groups) {
+        g.points = ints(in);
+        g.targets = points(in, count(in));
+        g.stiffness = take<double>(in);
+        g.tolerance = take<double>(in);
     }
     b.guide = take<double>(in);
+    b.proximal = take<double>(in);
     b.loads.resize(count(in));
     for (auto& [i, f] : b.loads) {
         i = (int)take<uint32_t>(in);
@@ -87,17 +101,24 @@ Body body(std::FILE* in) {
     }
     b.tri_rest.resize(count(in));
     for (auto& t : b.tri_rest) {
-        for (auto& v : t.dm_inv)
+        for (auto& v : t.dm_inv) {
             v = take<double>(in);
+        }
         t.area = take<double>(in);
     }
     b.segments.resize(count(in));
-    for (auto& s : b.segments)
-        s = {(int)count(in), (int)count(in), take<double>(in), take<double>(in), take<uint8_t>(in)};
+    for (auto& s : b.segments) {
+        s.a = (int)count(in);
+        s.b = (int)count(in);
+        s.rest_m = take<double>(in);
+        s.stiffness_n_m = take<double>(in);
+        s.tension_only = take<uint8_t>(in);
+    }
     b.hinges.resize(count(in));
     for (auto& h : b.hinges) {
-        for (auto& i : h.verts)
+        for (auto& i : h.verts) {
             i = (int)count(in);
+        }
         h.rest_angle = take<double>(in);
         h.edge_over_height = take<double>(in);
         h.stiffness = take<double>(in);
@@ -118,9 +139,13 @@ Request read_request(std::FILE* in) {
     r.threads = (int)count(in);
     r.attempts = (int)count(in);
     r.halvings = (int)count(in);
-    r.pin_stiffness = take<double>(in);
-    r.pin_tolerance = take<double>(in);
     r.sweep_reach = take<double>(in);
+    r.gravity = points(in, 1)[0];
+    r.contact.min_stiffness = take<double>(in);
+    r.contact.max_stiffness = take<double>(in);
+    r.contact.friction_stick_slide_threshold = take<double>(in);
+    r.contact.triangle_point_enabled = take<uint8_t>(in) != 0;
+    r.contact.edge_edge_enabled = take<uint8_t>(in) != 0;
     r.codegen_directory = text(in);
     r.output_directory = text(in);
     r.bodies.resize(count(in));
@@ -128,10 +153,28 @@ Request read_request(std::FILE* in) {
         b = body(in);
     }
     r.pairs = cells<2>(in);
-    r.seams.resize(count(in));
-    for (auto& s : r.seams)
-        s = {(int)count(in), (int)count(in), cells<2>(in), take<double>(in), take<double>(in)};
     r.pair_friction = floats(in, count(in));
+    r.attachments.resize(count(in));
+    for (auto& a : r.attachments) {
+        a.body_a = (int)count(in);
+        a.body_b = (int)count(in);
+        a.kind = (AttachmentKind)take<uint8_t>(in);
+        a.points_a = ints(in);
+        a.targets_b = ints(in);
+        a.bary_b = floats(in, count(in));
+        a.stiffness = take<double>(in);
+        a.tolerance = take<double>(in);
+    }
+    r.links.resize(count(in));
+    for (auto& l : r.links) {
+        l.body_a = (int)count(in);
+        l.node_a = (int)count(in);
+        l.body_b = (int)count(in);
+        l.node_b = (int)count(in);
+        l.rest_m = take<double>(in);
+        l.stiffness_n_m = take<double>(in);
+        l.tension_only = take<uint8_t>(in);
+    }
     return r;
 }
 

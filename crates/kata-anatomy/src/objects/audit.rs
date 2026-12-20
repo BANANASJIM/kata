@@ -114,17 +114,45 @@ pub(super) fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<
         .ok_or_else(|| "cannot measure the distance between these parts".into())
 }
 
-/// For each body with fixed points: how far the farthest one ended from its target, and its point ID.
-pub(super) fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<(f64, u64)>> {
+pub(super) struct Reached {
+    pub max_m: f64,
+    pub point_id: Option<u64>,
+    pub interior: Option<usize>,
+    pub worst_excess: Option<(f64, String)>,
+}
+
+/// For each body with hard-pinned points (surface or interior): farthest target miss and worst tolerance excess.
+pub(super) fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<Reached>> {
     objects
         .iter()
         .zip(x)
         .map(|(o, x)| {
             let keys = o.mesh.point_keys();
-            (0..o.surface)
-                .filter(|&i| o.fixed[i])
-                .map(|i| (x[i].distance(o.target[i]), keys[i]))
-                .max_by(|a, b| a.0.total_cmp(&b.0))
+            let mut best: Option<(f64, Option<u64>, Option<usize>)> = None;
+            let mut worst_excess: Option<(f64, String)> = None;
+            for (i, tol) in o.pin_tolerance.iter().enumerate() {
+                let Some(&tol) = tol.as_ref() else { continue };
+                let d = x[i].distance(o.target[i]);
+                let (pid, int_idx, label) = if i < o.surface {
+                    let id = keys[i];
+                    (Some(id), None, format!("point ID {id}"))
+                } else {
+                    let idx = i - o.surface;
+                    (None, Some(idx), format!("interior {idx}"))
+                };
+                if best.is_none_or(|(bd, _, _)| d > bd) {
+                    best = Some((d, pid, int_idx));
+                }
+                if d > tol && worst_excess.as_ref().is_none_or(|(ed, _)| d > *ed) {
+                    worst_excess = Some((d, label));
+                }
+            }
+            best.map(|(max_m, point_id, interior)| Reached {
+                max_m,
+                point_id,
+                interior,
+                worst_excess,
+            })
         })
         .collect()
 }

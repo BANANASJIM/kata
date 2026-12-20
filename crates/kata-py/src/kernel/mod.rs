@@ -160,6 +160,8 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_displace,
         deform::kernel_deform_points,
         deform::kernel_deform_skeleton,
+        deform::kernel_cage_bind,
+        deform::kernel_cage_deform,
         rig::kernel_world,
         rig::kernel_frames,
         rig::kernel_coupling,

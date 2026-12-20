@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import shape, simulate, source
+from kata.algorithms import connect, deform, shape, simulate, source
 from kata.core import packing
 from kata.core.value import Data, Geometry
 
@@ -378,3 +378,546 @@ def test_soft_state_continues_recipe_slots(tmp_path: Path) -> None:
         assert isinstance(current, Data)
         assert current.value["peak_m"] < 1e-6 < previous.value["peak_m"]
         np.testing.assert_allclose(current.arrays["interior"], previous.arrays["interior"], atol=1e-6)
+
+
+def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("KATA_STARK", str(tmp_path / "missing-helper"))
+    pad = simulate.soften(_pad(), material=SOLID)
+    sheet = simulate.soften(
+        Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], [0, 1, 2]),
+        material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
+    )
+    rigid = simulate.soften(_pad(), material={"kind": "rigid"})
+
+    # Dead Body.attachments bool is removed and rejected as an unknown field.
+    with pytest.raises(ValueError, match="unknown field `attachments`"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "attachments": True}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+
+    # Invalid contact_faces / contact_regions / empty contact subset rejected.
+    with pytest.raises(ValueError, match="contact_faces"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "contact_faces": [99]}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="unknown region"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "contact_regions": ["missing"]}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="no contact faces remain"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "thickness_m": 0.001, "contact_faces": []}},
+            contacts=[["pad", "pad"]],
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+
+    # Mismatched density units rejected.
+    with pytest.raises(ValueError, match="density_kg_m3"):
+        simulate.soft_solve(
+            bodies={"sheet": {"fixed": [0, 1], "density_kg_m3": 100.0}},
+            iterations=10,
+            tolerance_n=1e-6,
+            sheet=sheet,
+        )
+    with pytest.raises(ValueError, match="density_kg_m2"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "density_kg_m2": 1.0}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="density requires a soft body"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}, "rigid": {"density_kg_m3": 10.0}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+            rigid=rigid,
+        )
+
+    # Overlapping pin assignments rejected.
+    with pytest.raises(ValueError, match="duplicate or overlapping pin"):
+        simulate.soft_solve(
+            bodies={
+                "pad": {
+                    "fixed": [0],
+                    "pins": [{"points": [0], "stiffness_n_m": 100.0}],
+                    "volume": VOLUME,
+                }
+            },
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+
+    # Invalid solver overrides rejected.
+    with pytest.raises(ValueError, match="unknown field"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            solver={"bogus": 1},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="max_contact_stiffness"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            solver={"min_contact_stiffness": 1e8, "max_contact_stiffness": 1e6},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="min_contact_stiffness"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            solver={"min_contact_stiffness": 0.0},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match="friction_stick_slide_threshold"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            solver={"friction_stick_slide_threshold": 0.0},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+
+    # CrossLink with rest_m > 0 and coincident endpoints refused before launching Stark.
+    with pytest.raises(ValueError, match="coincident endpoints"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}, "rigid": {}},
+            links=[{"bodies": ["pad", "rigid"], "a": 3, "b": 3, "rest_m": 0.05, "stiffness_n_m": 100.0}],
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+            rigid=rigid,
+        )
+
+
+def test_soft_bindings_classification_overrides_and_distance_warning() -> None:
+    assert kata.spec("soft_solve")["inputs"]["bindings"]["type"] == ["Data"]
+    assert kata.spec("soft_bindings")["inputs"]["bindings"]["type"] == ["Data"]
+
+    sample_pp = {"anchor": {"face": 0, "barycentric": [1.0, 0.0, 0.0]}, "keys": [10, 11, 12], "distance": 0.0}
+    sample_pe = {"anchor": {"face": 0, "barycentric": [0.4, 0.6, 0.0]}, "keys": [10, 11, 12], "distance": 0.002}
+    sample_pt = {"anchor": {"face": 0, "barycentric": [0.2, 0.3, 0.5]}, "keys": [10, 11, 12], "distance": 0.0005}
+    raw = Data(
+        value={
+            "connections": [
+                {"id": "edge_and_face", "support": "base", "points": [[0, sample_pp], [1, sample_pe], [2, sample_pt]]}
+            ]
+        }
+    )
+    bundle, report = simulate.soft_bindings(
+        stiffness_n_m=5e5,
+        tolerance_m=1e-3,
+        groups={"cloth": {"edge_and_face": {"stiffness_n_m": 2e5}}},
+        cloth=raw,
+    )
+    assert report["count"] == 3
+    assert report["groups"] == 3
+    assert report["max_distance_m"] == pytest.approx(0.002)
+    assert len(report["warnings"]) == 1
+    by_kind = {entry["kind"]: entry for entry in bundle.value["attachments"]}
+    assert set(by_kind) == {"point_point", "point_edge", "point_triangle"}
+    assert by_kind["point_edge"]["stiffness_n_m"] == 2e5
+    assert "bary" not in by_kind["point_point"]
+    np.testing.assert_allclose(by_kind["point_edge"]["bary"][0], [0.4, 0.6])
+    np.testing.assert_allclose(by_kind["point_triangle"]["bary"][0], [0.2, 0.3, 0.5])
+
+    # Soft elastic attachment (tolerance_m=None) produces no distance warning.
+    _, soft_report = simulate.soft_bindings(tolerance_m=None, cloth=raw)
+    assert soft_report["warnings"] == []
+
+    # Unknown per-connection group_id override is rejected with known IDs listed.
+    with pytest.raises(ValueError, match="unknown connection id"):
+        simulate.soft_bindings(groups={"cloth": {"typo_group": {"stiffness_n_m": 1e5}}}, cloth=raw)
+
+
+@pytest.mark.solver
+def test_nonconforming_attachments_pt_pe_and_recipe_flow(tmp_path: Path) -> None:
+    coarse_support = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]],
+        [0, 1, 2],
+        point_ids=[10, 11, 12],
+    )
+    fine_driven = simulate.soften(
+        Geometry.polygons(
+            [[0.05, 0.05, 0.0], [0.1, 0.0, 0.0], [0.12, 0.08, 0.02]],
+            [0, 1, 2],
+            point_ids=[20, 21, 22],
+        ),
+        material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
+    )
+    lib = kata.Library(tmp_path / "lib")
+    sup_a = lib.add("support", coarse_support, kind="geometry", source="test", author="test", license="MIT")
+    drv_a = lib.add("driven", fine_driven, kind="geometry", source="test", author="test", license="MIT")
+
+    # Point 20 lies inside the coarse triangle (PT), point 21 lies on edge 10-11 (PE).
+    moved_support = coarse_support.replace(
+        point={"position": coarse_support.point["position"] + np.array([0.0, 0.0, 0.04], np.float32)}
+    )
+    sup_moved = lib.add("support_moved", moved_support, kind="geometry", source="test", author="test", license="MIT")
+
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "support", value=sup_a)
+        .apply(source.load, "driven", value=drv_a)
+        .apply(
+            connect.bind,
+            "conn",
+            id="conn",
+            driven="driven",
+            support="support",
+            connections=[{"id": "anchor", "support": "support", "point_ids": [20, 21]}],
+        )
+        .apply(simulate.soft_bindings, "bindings", id="bundle", driven="conn", stiffness_n_m=1e5, tolerance_m=1e-4)
+        .apply(source.load, "support", value=sup_moved)
+        .apply(
+            simulate.soft_solve,
+            {"driven": "sim/driven", "support": "sim/support"},
+            id="solve",
+            bodies={"driven": {}, "support": {}},
+            bindings="bindings",
+            iterations=120,
+            tolerance_n=1e-6,
+            driven="driven",
+            support="support",
+        )
+    )
+    solved = ch["sim/driven"]
+    assert isinstance(solved, Data)
+    np.testing.assert_allclose(solved.arrays["position"][0], [0.05, 0.05, 0.04], atol=2e-4)
+    np.testing.assert_allclose(solved.arrays["position"][1], [0.1, 0.0, 0.04], atol=2e-4)
+
+
+@pytest.mark.solver
+def test_cross_body_links_elastic_unilateral_and_zero_rest() -> None:
+    pad = simulate.soften(_pad(), material=SOLID)
+    anchor = Geometry.polygons(
+        [[0.0, 0.0, 0.15], [0.1, 0.0, 0.15], [0.0, 0.1, 0.15]],
+        [0, 1, 2],
+        point_ids=[10, 11, 12],
+    )
+    bodies = {"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED}, "anchor": {}}
+
+    # Slack tension-only link from interior node 0 to anchor point 10 leaves pad untouched.
+    base, _ = simulate.soft_solve(bodies=bodies, iterations=120, tolerance_n=1e-6, pad=pad, anchor=anchor)
+    slack, rep_slack = simulate.soft_solve(
+        bodies=bodies,
+        links=[
+            {
+                "bodies": ["pad", "anchor"],
+                "a": {"interior": 0},
+                "b": 10,
+                "rest_m": 0.25,
+                "stiffness_n_m": 500.0,
+                "tension_only": True,
+            }
+        ],
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+        anchor=anchor,
+    )
+    assert rep_slack["progress"]["converged"]
+    np.testing.assert_allclose(slack["pad"].arrays["interior"], base["pad"].arrays["interior"], atol=1e-6)
+
+    # Taut tension-only link pulls the interior node upward toward anchor point 10.
+    taut, rep_taut = simulate.soft_solve(
+        bodies=bodies,
+        links=[
+            {
+                "bodies": ["pad", "anchor"],
+                "a": {"interior": 0},
+                "b": 10,
+                "rest_m": 0.05,
+                "stiffness_n_m": 500.0,
+                "tension_only": True,
+            }
+        ],
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+        anchor=anchor,
+    )
+    assert rep_taut["progress"]["converged"]
+    assert taut["pad"].arrays["interior"][0, 2] > base["pad"].arrays["interior"][0, 2] + 1e-3
+
+    # Zero-length cross-body link (rest_m = 0) with coincident endpoints converges smoothly without NaN.
+    coincident = Geometry.polygons(
+        [[0.0, 0.0, 0.1], [0.1, 0.0, 0.1], [0.0, 0.1, 0.1]],
+        [0, 1, 2],
+        point_ids=[10, 11, 12],
+    )
+    zero_len, rep_zero = simulate.soft_solve(
+        bodies=bodies,
+        links=[{"bodies": ["pad", "anchor"], "a": 3, "b": 10, "rest_m": 0.0, "stiffness_n_m": 200.0}],
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+        anchor=coincident,
+    )
+    assert rep_zero["progress"]["converged"]
+    assert np.isfinite(zero_len["pad"].arrays["position"]).all()
+
+
+@pytest.mark.solver
+def test_fixed_interior_and_flexible_pin_groups() -> None:
+    pad = simulate.soften(_pad(), material=SOLID)
+    # Pin base hard with custom tight tolerance and tip with soft elastic pin (tolerance_m=None).
+    res_soft, rep_soft = simulate.soft_solve(
+        bodies={
+            "pad": {
+                "fixed_interior": [0],
+                "pins": [
+                    {"points": [0, 1, 2], "stiffness_n_m": 1e6, "tolerance_m": 1e-5},
+                    {"points": [3], "stiffness_n_m": 20.0, "tolerance_m": None},
+                ],
+                "loads_n": {3: [0.0, 0.0, -1.0]},
+                "volume": SUBDIVIDED,
+            }
+        },
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    assert rep_soft["progress"]["converged"]
+    # Interior node 0 stayed held at CENTRE.
+    np.testing.assert_allclose(res_soft["pad"].arrays["interior"][0], CENTRE, atol=1e-5)
+    # Soft-pinned tip deflected downward under load, less than an unpinned tip.
+    res_free, _ = simulate.soft_solve(
+        bodies={
+            "pad": {
+                "fixed": [0, 1, 2],
+                "fixed_interior": [0],
+                "loads_n": {3: [0.0, 0.0, -1.0]},
+                "volume": SUBDIVIDED,
+            }
+        },
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    z_soft = float(res_soft["pad"].arrays["position"][3, 2])
+    z_free = float(res_free["pad"].arrays["position"][3, 2])
+    assert z_free < z_soft < 0.1
+
+
+@pytest.mark.solver
+def test_contact_subset_and_region_exclusion() -> None:
+    # Faces 0..2 ("interface") touch the rigid plate at z=0; face 3 ("free") sits at z=0.01 above the plate.
+    sheet = simulate.soften(
+        Geometry.polygons(
+            [
+                [0.0, 0.0, 0.0],
+                [0.05, 0.0, 0.0],
+                [0.0, 0.05, 0.0],
+                [0.05, 0.05, 0.01],
+                [0.1, 0.05, 0.01],
+                [0.05, 0.1, 0.01],
+            ],
+            [[0, 1, 2], [1, 3, 2], [1, 4, 3], [3, 4, 5]],
+        ).replace(face={"region/interface": np.array([True, True, True, False])}),
+        material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
+    )
+    plate = Geometry.polygons(
+        [[-0.05, -0.05, 0.0], [0.15, -0.05, 0.0], [-0.05, 0.15, 0.0], [0.15, 0.15, 0.0]],
+        [[0, 1, 2], [1, 3, 2]],
+    )
+    # Without exclusion, touching interface faces fail start::check.
+    with pytest.raises(ValueError, match="touch at the start"):
+        simulate.soft_solve(
+            bodies={
+                "sheet": {
+                    "fixed": [0, 1, 2],
+                    "thickness_m": 0.002,
+                    "bending_nm": 5e-3,
+                    "loads_n": {4: [0.0, 0.0, -0.05], 5: [0.0, 0.0, -0.05]},
+                },
+                "plate": {"thickness_m": 0.002},
+            },
+            contacts=[["sheet", "plate"]],
+            iterations=100,
+            tolerance_n=1e-6,
+            sheet=sheet,
+            plate=plate,
+        )
+
+    # Excluding "interface" passes start::check while face 3 still collides with plate and keeps positive gap.
+    res, rep = simulate.soft_solve(
+        bodies={
+            "sheet": {
+                "fixed": [0, 1, 2],
+                "thickness_m": 0.002,
+                "bending_nm": 5e-3,
+                "exclude_contact_regions": ["interface"],
+                "loads_n": {4: [0.0, 0.0, -0.05], 5: [0.0, 0.0, -0.05]},
+            },
+            "plate": {"thickness_m": 0.002},
+        },
+        contacts=[["sheet", "plate"]],
+        iterations=120,
+        tolerance_n=1e-6,
+        sheet=sheet,
+        plate=plate,
+    )
+    assert rep["progress"]["converged"]
+    assert rep["geometry"]["crossing_free"]
+    assert float(res["sheet"].arrays["position"][3:, 2].min()) > 0.001
+    (dist_entry,) = rep["geometry"]["distances"]
+    assert 0 < dist_entry["minimum_m"] < 0.004
+    assert dist_entry["active_pairs"] >= 1
+    assert 3 in dist_entry["witness"]
+
+
+@pytest.mark.solver
+def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
+    pad = simulate.soften(_pad(), material=SOLID)
+    no_g, _ = simulate.soft_solve(
+        bodies={"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED, "density_kg_m3": 2000.0}},
+        gravity=[0.0, 0.0, 0.0],
+        iterations=100,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    with_g, rep_g = simulate.soft_solve(
+        bodies={"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED, "density_kg_m3": 2000.0}},
+        gravity=[0.0, 0.0, -9.81],
+        solver={"pin_stiffness_n_m": 2e6, "min_contact_stiffness": 5e5, "edge_edge_enabled": False},
+        iterations=100,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    assert rep_g["progress"]["converged"]
+    assert with_g["pad"].arrays["position"][3, 2] < no_g["pad"].arrays["position"][3, 2] - 1e-4
+    assert rep_g["solver"]["adapter"] == 6
+    assert rep_g["solver"]["pin_stiffness_n_m"] == 2e6
+    assert rep_g["solver"]["min_contact_stiffness"] == 5e5
+    assert rep_g["solver"]["edge_edge_enabled"] is False
+
+    # Vertical hanging membrane: tri_rest.area sets lumped nodal weight exactly (analytical oracle).
+    sheet = simulate.soften(
+        Geometry.polygons([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.0, -0.1]], [0, 1, 2]),
+        material={"kind": "membrane", "tension_n_m": 5.0, "area_n_m": 10.0},
+    )
+    rest_scale = 0.9
+    rest_edges = rest_scale * np.array([[0.1, 0.0], [0.05, 0.1]])
+    tri_area = 0.5 * rest_scale**2 * 0.01
+    tri_rest = [{"dm_inv": np.linalg.inv(rest_edges.T).ravel().tolist(), "area": tri_area}]
+    density = 50.0
+    g_z = -9.81
+    zero_g, _ = simulate.soft_solve(
+        bodies={"m": {"fixed": [0, 1], "density_kg_m2": 0.0, "tri_rest": tri_rest}},
+        gravity=[0.0, 0.0, g_z],
+        iterations=120,
+        tolerance_n=1e-6,
+        m=sheet,
+    )
+    by_gravity, rep_m = simulate.soft_solve(
+        bodies={"m": {"fixed": [0, 1], "density_kg_m2": density, "tri_rest": tri_rest}},
+        gravity=[0.0, 0.0, g_z],
+        iterations=120,
+        tolerance_n=1e-6,
+        m=sheet,
+    )
+    assert rep_m["progress"]["converged"]
+    lumped_force = density * (tri_area / 3.0) * g_z
+    by_load, rep_load = simulate.soft_solve(
+        bodies={"m": {"fixed": [0, 1], "loads_n": {2: [0.0, 0.0, lumped_force]}, "tri_rest": tri_rest}},
+        gravity=[0.0, 0.0, 0.0],
+        iterations=120,
+        tolerance_n=1e-6,
+        m=sheet,
+    )
+    assert rep_load["progress"]["converged"]
+    assert by_gravity["m"].arrays["position"][2, 2] < zero_g["m"].arrays["position"][2, 2] - 1e-3
+    np.testing.assert_allclose(by_gravity["m"].arrays["position"], by_load["m"].arrays["position"], atol=1e-6)
+
+    # Proximal damping reduces single-step displacement toward start, and continuation converges to equilibrium.
+    target_eq, _ = simulate.soft_solve(
+        bodies={"pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}, "volume": SUBDIVIDED}},
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    damped_body = {
+        "pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}, "proximal_n_m": 100.0, "volume": SUBDIVIDED}
+    }
+    step1, _ = simulate.soft_solve(bodies=damped_body, iterations=120, tolerance_n=1e-6, pad=pad)
+    z_eq = float(target_eq["pad"].arrays["position"][3, 2])
+    z_step1 = float(step1["pad"].arrays["position"][3, 2])
+    assert z_eq < z_step1 < 0.1
+    state = step1["pad"]
+    for _ in range(12):
+        step_next, _ = simulate.soft_solve(bodies=damped_body, iterations=120, tolerance_n=1e-6, start=state, pad=pad)
+        state = step_next["pad"]
+    np.testing.assert_allclose(state.arrays["position"][3], target_eq["pad"].arrays["position"][3], atol=1e-4)
+
+
+@pytest.mark.solver
+def test_end_to_end_soft_solve_driving_quad_mesh_via_cage_deform(tmp_path: Path) -> None:
+    cage = simulate.soften(_pad(), material=SOLID)
+    quad_pts = np.array(
+        [[0.01, 0.01, 0.01], [0.03, 0.01, 0.01], [0.03, 0.03, 0.01], [0.01, 0.03, 0.01]],
+        dtype=np.float32,
+    )
+    render_quad = Geometry.polygons(
+        quad_pts,
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[100, 101, 102, 103],
+    ).replace(
+        point={"rest": quad_pts.copy()},
+        corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]},
+    )
+    lib = kata.Library(tmp_path / "lib")
+    cage_a = lib.add("cage", cage, kind="geometry", source="test", author="test", license="MIT")
+    quad_a = lib.add("quad", render_quad, kind="geometry", source="test", author="test", license="MIT")
+
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "cage", value=cage_a)
+        .apply(source.load, "quad", value=quad_a)
+        .apply(
+            deform.cage_bind,
+            "bind",
+            id="bind",
+            geometry="quad",
+            cage="cage",
+            cells=SUBDIVIDED["cells"],
+            interior=[CENTRE],
+        )
+        .apply(
+            simulate.soft_solve,
+            {"cage": "sim/cage"},
+            id="sim",
+            bodies={"cage": {"fixed": [0, 1, 2], "density_kg_m3": 3000.0, "volume": SUBDIVIDED}},
+            gravity=[0.0, 0.0, -9.81],
+            iterations=120,
+            tolerance_n=1e-6,
+            cage="cage",
+        )
+        .apply(deform.cage_deform, "quad", id="deform", binding="bind", cage="sim/cage")
+    )
+    out = ch["quad"]
+    assert isinstance(out, Geometry)
+    np.testing.assert_array_equal(out.face["size"], render_quad.face["size"])
+    np.testing.assert_array_equal(out.corner["uv"], render_quad.corner["uv"])
+    np.testing.assert_array_equal(out.point["rest"], render_quad.point["rest"])
+    assert float(out.point["position"][:, 2].mean()) < float(render_quad.point["position"][:, 2].mean()) - 1e-5

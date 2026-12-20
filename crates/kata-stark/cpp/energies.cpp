@@ -132,6 +132,15 @@ void Energies::add_auxiliaries(const stark::PointSetHandler& set, const Body& bo
     }
 }
 
+void Energies::add_cross_link(const stark::PointSetHandler& set_a, int node_a, const stark::PointSetHandler& set_b,
+                              int node_b, double rest_m, double stiffness_n_m, uint8_t tension_only) {
+    segments.numbered_push_back({set_a.get_global_index(node_a), set_b.get_global_index(node_b)});
+    length.push_back(rest_m);
+    // KataSegment evaluates 0.5 * spring * (l - rest)^2 / rest, so spring = k * rest yields 0.5 * k * (l - rest)^2.
+    spring.push_back(stiffness_n_m * rest_m);
+    unilateral.push_back(tension_only);
+}
+
 bool Energies::all_cells_positive(double dt) const {
     for (const auto& cell : this->solids.data) {
         const Eigen::Vector3d a = this->dyn->get_x1(cell[1], dt);
