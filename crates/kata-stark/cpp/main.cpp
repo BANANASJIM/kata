@@ -45,10 +45,16 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
         inertia.quasistatic = true;
         if (body.kind == kata::Kind::Solid) {
             deformables.lumped_inertia->add(set, body.tets, inertia);
-            energies.add_solid(set, body.tets, body.shape, body.volume, body.mu, body.kappa);
+            energies.add_solid(set, body);
+            if (body.surface_mu > 0.0) {
+                energies.add_membrane(set, body, body.surface_mu, body.surface_kappa);
+            }
         } else if (body.kind == kata::Kind::Membrane) {
             deformables.lumped_inertia->add(set, body.triangles, inertia);
-            energies.add_membrane(set, body);
+            energies.add_membrane(set, body, body.mu, body.kappa);
+        }
+        if (body.kind != kata::Kind::Pinned) {
+            energies.add_auxiliaries(set, body);
             if (body.hinges.empty() && body.bending > 0.0) {
                 stark::EnergyDiscreteShells::Params shells;
                 shells.stiffness = body.bending;

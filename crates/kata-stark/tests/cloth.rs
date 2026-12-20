@@ -11,10 +11,12 @@ fn panel() -> Body {
         surface_points: 4,
         thickness_m: 0.001,
         moduli: [10., 20.],
+        surface_moduli: [0., 0.],
         bending_nm: 0.,
         tets: vec![],
         shape: vec![],
         volume: vec![],
+        cell_moduli: vec![],
         fixed: vec![0, 1, 2],
         guide_n_m: 0.,
         loads: vec![],
@@ -179,4 +181,65 @@ fn invalid_contact_and_singular_hinges_are_rejected_before_launch() {
     for angle in [std::f64::consts::PI, -std::f64::consts::PI, 4.] {
         rejects(|r| r.bodies[0].hinges[0].rest_angle = angle, "hinge");
     }
+}
+
+#[test]
+fn composite_layers_require_compatible_bodies_and_indices() {
+    rejects(|r| r.bodies[0].kind = Kind::Pinned, "soft body");
+    rejects(|r| r.bodies[0].surface_moduli = [10., 20.], "surface_moduli");
+    rejects(|r| r.bodies[0].cell_moduli = vec![[100., 300.]], "cell_moduli");
+    rejects(
+        |r| {
+            r.bodies[0].segments.push(Segment {
+                a: 0,
+                b: 4,
+                rest_m: 1.,
+                stiffness_n_m: 1.,
+                tension_only: true,
+            });
+        },
+        "segment",
+    );
+}
+
+fn solid() -> Request {
+    let mut request = scene();
+    let body = &mut request.bodies[0];
+    body.kind = Kind::Solid;
+    body.rest[3] = [0., 0., 1.];
+    body.start.clone_from(&body.rest);
+    body.target.clone_from(&body.rest);
+    body.triangles = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+    body.tets = vec![[0, 1, 2, 3]];
+    body.shape = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]];
+    body.volume = vec![1. / 6.];
+    body.tri_rest.clear();
+    body.hinges.clear();
+    request
+}
+
+#[test]
+fn cell_moduli_override_the_uniform_material() {
+    let mut request = solid();
+    request.bodies[0].loads.push((3, [0., 0., -1.]));
+    let soft = equilibrium(&request)[0][3][2];
+    let stiff = [100., 200.];
+    request.bodies[0].cell_moduli = vec![stiff];
+    let overridden = equilibrium(&request)[0][3][2];
+    assert!(overridden > soft);
+    request.bodies[0].cell_moduli.clear();
+    request.bodies[0].moduli = stiff;
+    assert!((equilibrium(&request)[0][3][2] - overridden).abs() < 1e-6);
+}
+
+#[test]
+fn explicit_hinge_bends_a_solid_without_a_membrane() {
+    let mut request = solid();
+    request.bodies[0].hinges.push(Hinge {
+        verts: [0, 1, 2, 3],
+        rest_angle: -1.,
+        edge_over_height: 1.,
+        stiffness: 1.,
+    });
+    assert!(equilibrium(&request)[0][3][1] < -0.01);
 }

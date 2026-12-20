@@ -64,10 +64,17 @@ Body body(std::FILE* in) {
     b.thickness = take<double>(in);
     b.mu = take<double>(in);
     b.kappa = take<double>(in);
+    b.surface_mu = take<double>(in);
+    b.surface_kappa = take<double>(in);
     b.bending = take<double>(in);
     b.tets = cells<4>(in);
     b.shape = floats(in, 9 * b.tets.size());
     b.volume = floats(in, b.tets.size());
+    b.cell_moduli.resize(count(in));
+    for (auto& [mu, kappa] : b.cell_moduli) {
+        mu = take<double>(in);
+        kappa = take<double>(in);
+    }
     b.fixed.resize(count(in));
     for (auto& i : b.fixed) {
         i = (int)take<uint32_t>(in);
@@ -103,7 +110,7 @@ template <typename T> void put(std::FILE* out, T value) { std::fwrite(&value, si
 
 Request read_request(std::FILE* in) {
     if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
-        throw std::runtime_error("request is not a kata-stark version 4 request");
+        throw std::runtime_error("expected kata-stark request version " + std::to_string(VERSION));
     }
     Request r;
     r.tolerance_n = take<double>(in);

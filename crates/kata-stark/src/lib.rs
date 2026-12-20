@@ -2,6 +2,7 @@
 //!
 //! Stark ends its process on many errors, so it runs as the `kata-stark` program and a failure there
 //! becomes an [`Error`] here instead of taking the caller down.
+mod codegen;
 mod process;
 mod wire;
 
@@ -67,11 +68,15 @@ pub struct Body {
     /// Distance this body keeps from others; a pair keeps the sum. Zero outside contact.
     pub thickness_m: f64,
     pub moduli: [f64; 2],
+    /// Optional 2D surface membrane shear and area moduli (N/m) on a `Solid` body; `[0, 0]` disables it.
+    pub surface_moduli: [f64; 2],
     pub bending_nm: f64,
     pub tets: Vec<[u32; 4]>,
     /// Per tet, row-major: the inverse of the rest edge matrix times the inverse active stretch.
     pub shape: Vec<[f64; 9]>,
     pub volume: Vec<f64>,
+    /// Optional per-tet shear and bulk moduli (Pa) on a `Solid` body; empty uses `moduli` uniformly.
+    pub cell_moduli: Vec<[f64; 2]>,
     pub fixed: Vec<u32>,
     pub guide_n_m: f64,
     pub loads: Vec<(u32, [f64; 3])>,
@@ -161,6 +166,29 @@ impl Request {
             ));
         }
         for b in &self.bodies {
+            if b.kind == Kind::Pinned && (!b.segments.is_empty() || !b.hinges.is_empty() || b.bending_nm != 0.) {
+                return Err(Error::Failed("segments, hinges and bending require a soft body".into()));
+            }
+            let has_surface_membrane = b.surface_moduli.iter().any(|&v| v != 0.);
+            if has_surface_membrane && (b.kind != Kind::Solid || !b.surface_moduli.into_iter().all(positive)) {
+                return Err(Error::Failed(
+                    "surface_moduli require a solid body with positive finite shear and area moduli".into(),
+                ));
+            }
+            if !b.cell_moduli.is_empty()
+                && (b.kind != Kind::Solid
+                    || b.cell_moduli.len() != b.tets.len()
+                    || !b.cell_moduli.iter().flatten().copied().all(positive))
+            {
+                return Err(Error::Failed(
+                    "cell_moduli require one positive finite [mu, kappa] pair per tet on a solid body".into(),
+                ));
+            }
+            if !b.tri_rest.is_empty() && b.kind != Kind::Membrane && !has_surface_membrane {
+                return Err(Error::Failed(
+                    "tri_rest requires a membrane or a solid with surface_moduli".into(),
+                ));
+            }
             if (!b.tri_rest.is_empty() && b.tri_rest.len() != b.triangles.len())
                 || b.tri_rest
                     .iter()
@@ -171,8 +199,8 @@ impl Request {
                 ));
             }
             if b.segments.iter().any(|s| {
-                s.a >= b.surface_points
-                    || s.b >= b.surface_points
+                s.a as usize >= b.rest.len()
+                    || s.b as usize >= b.rest.len()
                     || !positive(s.rest_m)
                     || !nonnegative(s.stiffness_n_m)
                     || s.a == s.b

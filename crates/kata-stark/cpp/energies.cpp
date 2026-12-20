@@ -15,21 +15,22 @@ Scalar volumetric(const Scalar& j, const Scalar& kappa) { return 0.5 * kappa * (
 } // namespace
 
 Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn) : dyn(dyn) {
-    stark.global_potential->add_potential("KataSolid", this->solids, [&](MappedWorkspace<double>& mws, Element& conn) {
-        std::vector<Index> tet = conn.slice(2, 6);
-        std::vector<Vector> v1 = mws.make_vectors(this->dyn->v1.data, tet);
-        std::vector<Vector> x0 = mws.make_vectors(this->dyn->x0.data, tet);
-        std::vector<Vector> x1 = stark::time_integration(x0, v1, mws.make_scalar(stark.dt));
-        Matrix shape = mws.make_matrix(this->shape, {3, 3}, conn["idx"]);
-        Scalar volume = mws.make_scalar(this->volume, conn["idx"]);
-        Scalar mu = mws.make_scalar(this->solid_mu, conn["group"]);
-        Scalar kappa = mws.make_scalar(this->solid_kappa, conn["group"]);
+    stark.global_potential->add_potential(
+        "KataSolidCells", this->solids, [&](MappedWorkspace<double>& mws, Element& conn) {
+            std::vector<Index> tet = conn.slice(1, 5);
+            std::vector<Vector> v1 = mws.make_vectors(this->dyn->v1.data, tet);
+            std::vector<Vector> x0 = mws.make_vectors(this->dyn->x0.data, tet);
+            std::vector<Vector> x1 = stark::time_integration(x0, v1, mws.make_scalar(stark.dt));
+            Matrix shape = mws.make_matrix(this->shape, {3, 3}, conn["idx"]);
+            Scalar volume = mws.make_scalar(this->volume, conn["idx"]);
+            Scalar mu = mws.make_scalar(this->solid_mu, conn["idx"]);
+            Scalar kappa = mws.make_scalar(this->solid_kappa, conn["idx"]);
 
-        Matrix F = stark::tet_jacobian(x1) * shape;
-        Scalar j = F.det();
-        Scalar isochoric = exp(log(j) * (-2.0 / 3.0)); // j^(-2/3); SymX differentiates exp and log, not powF
-        return volume * (0.5 * mu * (isochoric * F.frobenius_norm_sq() - 3.0) + volumetric(j, kappa));
-    });
+            Matrix F = stark::tet_jacobian(x1) * shape;
+            Scalar j = F.det();
+            Scalar isochoric = exp(log(j) * (-2.0 / 3.0)); // j^(-2/3); SymX differentiates exp and log, not powF
+            return volume * (0.5 * mu * (isochoric * F.frobenius_norm_sq() - 3.0) + volumetric(j, kappa));
+        });
 
     auto membrane = [this, &stark](bool panel) {
         return [this, &stark, panel](MappedWorkspace<double>& mws, Element& conn) {
@@ -85,27 +86,27 @@ Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn) : dyn(dyn) {
     stark.callbacks->newton->add_is_converged_state_valid(valid);
 }
 
-void Energies::add_solid(const stark::PointSetHandler& set, const std::vector<std::array<int, 4>>& tets,
-                         const std::vector<double>& shape, const std::vector<double>& volume, double mu, double kappa) {
-    const int group = (int)this->solid_mu.size();
-    this->solid_mu.push_back(mu);
-    this->solid_kappa.push_back(kappa);
-    for (std::size_t c = 0; c < tets.size(); c++) {
+void Energies::add_solid(const stark::PointSetHandler& set, const Body& body) {
+    const std::array<double, 2> uniform{body.mu, body.kappa};
+    for (std::size_t c = 0; c < body.tets.size(); c++) {
         std::array<double, 9> m;
-        std::copy_n(shape.begin() + 9 * c, 9, m.begin());
+        std::copy_n(body.shape.begin() + 9 * c, 9, m.begin());
         this->shape.push_back(m);
+        const auto& [mu, kappa] = body.cell_moduli.empty() ? uniform : body.cell_moduli[c];
+        this->solid_mu.push_back(mu);
+        this->solid_kappa.push_back(kappa);
     }
-    this->volume.insert(this->volume.end(), volume.begin(), volume.end());
-    for (const auto& tet : tets) {
+    this->volume.insert(this->volume.end(), body.volume.begin(), body.volume.end());
+    for (const auto& tet : body.tets) {
         const auto g = set.get_global_indices(tet);
-        this->solids.numbered_push_back({group, g[0], g[1], g[2], g[3]});
+        this->solids.numbered_push_back({g[0], g[1], g[2], g[3]});
     }
 }
 
-void Energies::add_membrane(const stark::PointSetHandler& set, const Body& body) {
+void Energies::add_membrane(const stark::PointSetHandler& set, const Body& body, double mu, double kappa) {
     int group = (int)membrane_mu.size();
-    membrane_mu.push_back(body.mu);
-    membrane_kappa.push_back(body.kappa);
+    membrane_mu.push_back(mu);
+    membrane_kappa.push_back(kappa);
     for (const auto& t : body.tri_rest) {
         dm_inv.push_back(t.dm_inv);
         area.push_back(t.area);
@@ -114,6 +115,9 @@ void Energies::add_membrane(const stark::PointSetHandler& set, const Body& body)
         auto g = set.get_global_indices(tri);
         (body.tri_rest.empty() ? membranes : panels).numbered_push_back({group, g[0], g[1], g[2]});
     }
+}
+
+void Energies::add_auxiliaries(const stark::PointSetHandler& set, const Body& body) {
     for (const auto& s : body.segments) {
         segments.numbered_push_back({set.get_global_index(s.a), set.get_global_index(s.b)});
         length.push_back(s.rest_m);
@@ -130,9 +134,9 @@ void Energies::add_membrane(const stark::PointSetHandler& set, const Body& body)
 
 bool Energies::all_cells_positive(double dt) const {
     for (const auto& cell : this->solids.data) {
-        const Eigen::Vector3d a = this->dyn->get_x1(cell[2], dt);
-        const Eigen::Matrix3d edges = (Eigen::Matrix3d() << this->dyn->get_x1(cell[3], dt) - a,
-                                       this->dyn->get_x1(cell[4], dt) - a, this->dyn->get_x1(cell[5], dt) - a)
+        const Eigen::Vector3d a = this->dyn->get_x1(cell[1], dt);
+        const Eigen::Matrix3d edges = (Eigen::Matrix3d() << this->dyn->get_x1(cell[2], dt) - a,
+                                       this->dyn->get_x1(cell[3], dt) - a, this->dyn->get_x1(cell[4], dt) - a)
                                           .finished();
         if (edges.determinant() <= 0.0) {
             return false;
