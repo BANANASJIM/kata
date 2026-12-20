@@ -189,7 +189,9 @@ impl Settings {
             || binding.reach_m.to_bits() != self.reach_m.to_bits()
             || binding.selection != self.selection()
         {
-            return Err("binding selection changed. Call body_cover on the original skin to change supports, reach_m or point_ids".into());
+            return Err(
+                "binding selection changed. Use bind(..., cover=...) to change supports, reach_m or point_ids".into(),
+            );
         }
         if !(self.fat_m >= 0. && self.fat_m.is_finite()) {
             return Err("give nonnegative finite fat_m".into());

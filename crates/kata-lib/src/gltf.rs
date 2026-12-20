@@ -976,9 +976,7 @@ fn material_json(
             .then(|| textures[&(image, sampler)])
             .ok_or_else(|| {
                 let known: Vec<_> = images.keys().collect();
-                Error::Unsupported(format!(
-                    "material {name:?} uses image {image:?}; images: {known:?} (add it with with_image)"
-                ))
+                Error::Unsupported(format!("material {name:?} uses image {image:?}; images: {known:?}"))
             })
     })?;
     if let Some(mut body) = value.as_object_mut().and_then(|map| map.remove("mtoon")) {
@@ -1160,9 +1158,7 @@ fn material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<Option<
         .map(|name| {
             tree.materials.keys().position(|known| known == name).ok_or_else(|| {
                 let known: Vec<_> = tree.materials.keys().collect();
-                Error::Unsupported(format!(
-                    "part {path} uses material {name:?}; materials: {known:?} (add it with with_material)"
-                ))
+                Error::Unsupported(format!("part {path} uses material {name:?}; materials: {known:?}"))
             })
         })
         .transpose()

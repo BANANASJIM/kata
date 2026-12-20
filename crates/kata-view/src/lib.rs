@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
+pub use camera::{Camera, Derived, Hold, Lens, Values, aim, side};
 pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
 pub use material::{

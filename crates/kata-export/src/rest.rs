@@ -91,8 +91,8 @@ pub fn rest(
     let mut notes = Vec::new();
     if !turned.is_empty() {
         notes.push(format!(
-            "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow, as \
-             bake_rest_pose does; each bone keeps its roll",
+            "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow; \
+             each bone keeps its roll",
             profile.name,
             rest.name,
             turned.join(", ")

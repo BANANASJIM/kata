@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 const BUNDLED: &[(&str, &str)] = &[
     ("generic", include_str!("../../../assets/sources/generic.json")),
@@ -29,20 +28,6 @@ pub fn sources() -> &'static [SourceMap] {
 #[must_use]
 pub fn source(name: &str) -> Option<&'static SourceMap> {
     MAPS.iter().find(|map| map.name == name)
-}
-
-#[must_use]
-pub fn raw_sources() -> Value {
-    BUNDLED
-        .iter()
-        .map(|(name, text)| {
-            (
-                (*name).to_owned(),
-                serde_json::from_str(text).expect("bundled source maps parse"),
-            )
-        })
-        .collect::<serde_json::Map<_, _>>()
-        .into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

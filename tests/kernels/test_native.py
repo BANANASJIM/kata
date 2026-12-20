@@ -55,7 +55,7 @@ def test_soft_solve_from_attributes() -> None:
         mesh.indices,
         point_ids=mesh.point_ids,
         attributes={
-            "soft_rest_m": mesh.positions,
+            "rest": mesh.positions,
             "soft_moduli_n_m": {"values": [[2.0, 5.0]], "level": "part"},
         },
     )

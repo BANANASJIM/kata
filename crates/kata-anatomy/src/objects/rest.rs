@@ -56,18 +56,6 @@ pub fn reshape_rest(before: &Mesh, after: &mut Mesh) -> Option<Turned> {
     turned
 }
 
-/// Copy the rest rows of `source` onto `mesh`, as (row in mesh, row in source) pairs.
-pub fn hold_rest(mesh: &mut Mesh, source: &Mesh, pairs: &[(usize, usize)]) {
-    let (Some(kept), Some(rows)) = (rest_rows(source), rest_rows(mesh)) else {
-        return;
-    };
-    let mut values = rows.to_vec();
-    for &(to, from) in pairs {
-        values[3 * to..3 * to + 3].copy_from_slice(&kept[3 * from..3 * from + 3]);
-    }
-    mesh.attributes.insert(REST.into(), Attribute::floats(3, values));
-}
-
 fn points(rows: &[f32]) -> Vec<DVec3> {
     rows.as_chunks::<3>()
         .0

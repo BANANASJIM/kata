@@ -1,6 +1,7 @@
 """The decoupling rules of the core, held by reading its source."""
 
 import ast
+import importlib
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
@@ -90,22 +91,23 @@ def test_every_component_is_listed() -> None:
 
 @pytest.mark.parametrize("component", ORCHESTRATION)
 def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
-    source = _files(component)[0].read_text()
-    words = {node.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Name)}
-    words |= {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
-    strings = [
-        node.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    ]
-    quoted = {
-        word.strip("'\"")
-        for text in strings
-        if not text.startswith(('"""', "The ", "A ", "One "))
-        for word in text.split()
-    }
-    assert not (words | quoted) & ({name for name, _ in kata.algorithm.TABLE} | set(kata.algorithm.QUERIES))
-    assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}
+    for file in _files(component):
+        source = file.read_text()
+        words = {node.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Name)}
+        words |= {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
+        strings = [
+            node.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        quoted = {
+            word.strip("'\"")
+            for text in strings
+            if not text.startswith(('"""', "The ", "A ", "One "))
+            for word in text.split()
+        }
+        assert not (words | quoted) & ({name for name, _ in kata.algorithm.TABLE} | set(kata.algorithm.QUERIES)), file
+        assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}, file
 
 
 def test_every_built_in_algorithm_module_is_imported() -> None:
@@ -164,6 +166,34 @@ def test_only_materialx_kernel_imports_materialx() -> None:
             assert "MaterialX" not in modules, file
 
 
+def test_kata_py_exposure_hygiene() -> None:
+    native = importlib.import_module("kata._kata")
+    public = [name for name in dir(native) if not name.startswith("_")]
+    allowed_classes = {"Part", "Morph", "Skeleton"}
+    unexpected = [name for name in public if name not in allowed_classes and not name.startswith("kernel_")]
+    assert not unexpected, unexpected
+    native_sources = "\n".join(
+        file.read_text(encoding="utf-8") for file in sorted((ROOT / "kernels" / "native").glob("*.py"))
+    )
+    unreferenced = [name for name in public if name.startswith("kernel_") and name not in native_sources]
+    assert not unreferenced, unreferenced
+
+
+def test_board_does_not_import_kata() -> None:
+    board = ROOT.parents[1] / "board"
+    assert board.is_dir()
+    files = sorted(board.rglob("*.py"))
+    assert files
+    for file in files:
+        modules: set[str] = set()
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                modules.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Import):
+                modules |= {alias.name.split(".")[0] for alias in node.names}
+        assert "kata" not in modules, file
+
+
 def test_no_legacy_part_specific_rendering_or_toon_tokens() -> None:
     repo = ROOT.parents[1]
     scan_dirs = [
@@ -174,6 +204,7 @@ def test_no_legacy_part_specific_rendering_or_toon_tokens() -> None:
         repo / "crates" / "kata-export",
         repo / "crates" / "kata-py",
         repo / "assets" / "shading",
+        repo / "python" / "kata",
     ]
     forbidden = (
         "hair_occluder",
@@ -191,11 +222,12 @@ def test_no_legacy_part_specific_rendering_or_toon_tokens() -> None:
         "ctx.crown",
         "kata_host.crown",
         "registry(",
+        "soft_rest_m",
     )
     hits: list[str] = []
     for base in scan_dirs:
         for file in sorted(base.rglob("*")):
-            if not file.is_file() or file.suffix not in {".rs", ".wgsl", ".json"}:
+            if not file.is_file() or file.suffix not in {".rs", ".wgsl", ".json", ".py"}:
                 continue
             text = file.read_text(encoding="utf-8")
             hits.extend(f"{file.relative_to(repo)}: {token}" for token in forbidden if token in text)

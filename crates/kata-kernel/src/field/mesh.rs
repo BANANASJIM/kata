@@ -176,8 +176,8 @@ fn fit_rigid(mesh: &Mesh, local: &Local<'_>, subset: Option<&BTreeSet<u32>>) -> 
     Similarity::fit(&samples)
 }
 
-pub fn carry_rest_key_with(mesh: &mut Mesh, key: &str, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
-    let Some(attr) = mesh.attributes.get_mut(key) else {
+pub fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
+    let Some(attr) = mesh.attributes.get_mut("rest") else {
         return;
     };
     if attr.level != Level::Point || attr.width != 3 {
@@ -201,10 +201,6 @@ pub fn carry_rest_key_with(mesh: &mut Mesh, key: &str, used: &[bool], shift: &dy
             *values = next.into();
         }
     }
-}
-
-fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
-    carry_rest_key_with(mesh, "rest", used, shift);
 }
 
 fn unclosed_mesh(before: &Mesh, after: &Mesh, gap: f32, remap: fn(&[[f32; 3]]) -> Vec<u32>) -> Vec<Unclosed> {

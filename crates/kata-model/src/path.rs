@@ -4,24 +4,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-/// Number of items shown before summarizing the rest in messages and receipts.
-pub const SHOWN: usize = 6;
-
-/// The known name closest to `name`: one containing it or contained in it first, then the fewest edits.
-/// None when even the closest needs edits to more than a third of `name`.
-pub fn closest<'a>(name: &str, known: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let distance = |candidate: &str| {
-        let related = candidate.contains(name) || name.contains(candidate);
-        (!related, strsim::levenshtein(name, candidate))
-    };
-    let best = known
-        .into_iter()
-        .filter(|_| !name.is_empty())
-        .min_by_key(|candidate| distance(candidate))?;
-    let (unrelated, edits) = distance(best);
-    (!unrelated || edits <= name.chars().count() / 3).then_some(best)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SemanticPath(Arc<str>);

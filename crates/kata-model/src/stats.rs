@@ -12,17 +12,6 @@ pub fn interpolated_percentile(values: &[f64], percent: f64) -> f64 {
     })
 }
 
-/// The value at the rank nearest to quantile `q` of a non-empty ascending list.
-#[must_use]
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-pub fn nearest_rank_quantile(sorted: &[f32], q: f32) -> f32 {
-    sorted[((sorted.len() - 1) as f32 * q).round() as usize]
-}
-
 fn real(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }

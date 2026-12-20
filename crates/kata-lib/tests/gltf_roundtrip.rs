@@ -167,7 +167,7 @@ fn dangling_material_names_the_part_and_fix() {
     tree.materials.remove("skin");
     let error = gltf::build(&tree).err().expect("dangling").to_string();
     assert!(
-        error.contains("uses material \"skin\"") && error.contains("with_material"),
+        error.contains("uses material \"skin\"") && error.contains("materials:"),
         "{error}"
     );
 }

@@ -11,7 +11,6 @@ use glam::{DMat2, DMat3, DMat4, DVec2, DVec3, DVec4, Mat4, Vec4};
 
 use crate::Error;
 
-pub use change::FIELDS;
 pub use place::{Hold, Lens, aim, side};
 pub use values::{Derived, Values};
 
