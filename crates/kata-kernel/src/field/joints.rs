@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
+use glam::{DAffine3, DMat4, DQuat, DVec3, Mat4, Vec3};
 use kata_model::{Mesh, Skeleton};
 use serde::Serialize;
 
@@ -65,7 +65,9 @@ pub fn rebind(moved: Skeleton, old: &[DMat4]) -> Skeleton {
             if now == old[j] {
                 moved.inverse_binds[j]
             } else {
-                crate::rows((now.inverse() * DMat4::from_cols_array_2d(&reference[j])).as_mat4())
+                let target = DAffine3::from_mat4(DMat4::from_cols_array_2d(&reference[j]));
+                let bind = DAffine3::from_mat4(now).inverse() * target;
+                crate::rows(DMat4::from(bind).as_mat4())
             }
         })
         .collect();
@@ -227,11 +229,16 @@ mod tests {
             scales: [[1.1, 0.9, 1.], [1.; 3]].into(),
             ..Skeleton::default()
         };
-        s.inverse_binds = worlds(&s).iter().map(|w| crate::rows(w.inverse().as_mat4())).collect();
+        s.inverse_binds = worlds(&s)
+            .iter()
+            .map(|&w| crate::rows(DMat4::from(DAffine3::from_mat4(w).inverse()).as_mat4()))
+            .collect();
+        let affine_last = [0.0_f32, 0.0, 0.0, 1.0].map(f32::to_bits);
         for i in 0..200 {
             let d = if i % 2 == 0 { 0.01 } else { -0.01 };
             s = move_joints(&s, &[Vec3::Y * d, Vec3::X * d]);
             for (w, b) in worlds(&s).iter().zip(s.inverse_binds.iter()) {
+                assert_eq!(b[3].map(f32::to_bits), affine_last);
                 let product = *w * crate::matrix(b).as_dmat4();
                 assert!(product.abs_diff_eq(DMat4::IDENTITY, 3e-7));
             }

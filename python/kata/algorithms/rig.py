@@ -231,8 +231,7 @@ def _pose_from_sample(skeleton: Skeleton, sample: Data, *, bake: bool) -> Skelet
     joint = dict(skeleton.joint) | {"translation": translations, "rotation": rotations}
     posed = Skeleton(skeleton.names, joint)
     if bake and skeleton.names:
-        inv_binds = np.linalg.inv(world_matrices(posed).astype(np.float64)).astype(np.float32)
-        return Skeleton(skeleton.names, joint | {"inverse_bind": inv_binds})
+        return _updated(posed, native.pose_skeleton(_columns(posed), {}, None, None, {}, bake=True))
     return posed
 
 

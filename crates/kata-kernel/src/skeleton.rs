@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use kata_model::{Column, Skeleton};
 
 pub fn append_chains(
@@ -16,12 +16,13 @@ pub fn append_chains(
     let mut scales = skeleton.scales.to_vec();
     let mut binds = skeleton.inverse_binds.to_vec();
     let bind = match parent {
-        Some(id) => crate::matrix(
-            binds
+        Some(id) => {
+            let row = binds
                 .get(usize::from(id))
-                .ok_or_else(|| format!("no parent joint {id}"))?,
-        ),
-        None => Mat4::IDENTITY,
+                .ok_or_else(|| format!("no parent joint {id}"))?;
+            Affine3A::from_mat4(crate::matrix(row))
+        }
+        None => Affine3A::IDENTITY,
     };
     let mut paths = Vec::new();
     for chain in chains {
@@ -39,7 +40,7 @@ pub fn append_chains(
             translations.push((point - last).to_array());
             rotations.push(Quat::IDENTITY.to_array());
             scales.push(Vec3::ONE.to_array());
-            binds.push(crate::rows(Mat4::from_translation(-point) * bind));
+            binds.push(crate::rows(Mat4::from(Affine3A::from_translation(-point) * bind)));
             ids.push(id);
             previous = Some(id);
             last = point;

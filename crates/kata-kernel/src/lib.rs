@@ -214,6 +214,14 @@ pub fn world_matrices(skeleton: &Skeleton) -> Column<[[f32; 4]; 4]> {
 }
 
 #[must_use]
+pub fn inverse_binds(skeleton: &Skeleton) -> Column<[[f32; 4]; 4]> {
+    worlds(skeleton)
+        .into_iter()
+        .map(|world| rows(Mat4::from(Affine3A::from_mat4(world).inverse())))
+        .collect()
+}
+
+#[must_use]
 pub fn joint_positions(skeleton: &Skeleton) -> Vec<Vec3> {
     worlds(skeleton).iter().map(|world| world.w_axis.truncate()).collect()
 }
@@ -425,14 +433,7 @@ pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {
         parts,
         skeleton: tree.skeleton.as_ref().map(|skeleton| Skeleton {
             bind_reference: None,
-            inverse_binds: worlds(skeleton)
-                .into_iter()
-                .map(|world| {
-                    Mat4::from(Affine3A::from_mat4(world).inverse())
-                        .transpose()
-                        .to_cols_array_2d()
-                })
-                .collect(),
+            inverse_binds: inverse_binds(skeleton),
             ..skeleton.clone()
         }),
         ..tree.clone()

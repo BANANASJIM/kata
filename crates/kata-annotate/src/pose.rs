@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use kata_kernel::resample::{Stencil, resample};
 use kata_kernel::{Aimed, facing_sign, joint_positions, matrix, rest_to, rows};
 use kata_model::standard::Standard;
@@ -120,7 +120,7 @@ fn turned(tree: &PartTree, skeleton: &Skeleton, rotation: Quat) -> PartTree {
             (path.clone(), turned)
         })
         .collect();
-    let undo = Mat4::from_quat(rotation.inverse());
+    let undo = Affine3A::from_quat(rotation.inverse());
     let root = |joint: usize| skeleton.parents[joint] < 0;
     let skeleton = Skeleton {
         translations: (0..skeleton.names.len())
@@ -147,7 +147,7 @@ fn turned(tree: &PartTree, skeleton: &Skeleton, rotation: Quat) -> PartTree {
         inverse_binds: skeleton
             .inverse_binds
             .iter()
-            .map(|bind| rows(matrix(bind) * undo))
+            .map(|bind| rows(Mat4::from(Affine3A::from_mat4(matrix(bind)) * undo)))
             .collect(),
         ..skeleton.clone()
     };

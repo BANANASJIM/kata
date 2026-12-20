@@ -1,6 +1,6 @@
 use super::super::{Skeleton, owned, skin_rows, to_python};
 use super::{from_python, from_python_opt, input};
-use kata_kernel::{matrix, rows, world_matrices};
+use kata_kernel::{inverse_binds, world_matrices};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 
@@ -134,7 +134,7 @@ pub(super) fn kernel_pose(
     };
     kata_kernel::driver::apply(model, &mut out, &drivers).map_err(input)?;
     if bake {
-        out.inverse_binds = world_matrices(&out).iter().map(|m| rows(matrix(m).inverse())).collect();
+        out.inverse_binds = inverse_binds(&out);
     }
     Ok(Skeleton::with_meta(out, s))
 }

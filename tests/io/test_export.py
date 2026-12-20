@@ -13,11 +13,13 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import shading, source
+from kata.algorithms import rig, shading, skin, source
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.kernels import materialx, native
 
 if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
     from kata.core.value import Value
 
 TOOLS = Path(__file__).parents[2] / "tools"
@@ -818,3 +820,45 @@ def test_vrm_spring_bone_passes_the_vrm_validator(tmp_path: Path) -> None:
     assert not any("VRMC_springBone" in loss for loss in read_report["losses"])
     assert "spring_bones" in back
     assert "drivers" in back
+
+
+def _glb_inverse_binds(blob: bytes) -> NDArray[np.float32]:
+    (size,) = struct.unpack_from("<I", blob, 12)
+    doc = json.loads(blob[20 : 20 + size])
+    accessor = doc["accessors"][doc["skins"][0]["inverseBindMatrices"]]
+    view = doc["bufferViews"][accessor["bufferView"]]
+    offset = 28 + size + view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    count = int(accessor["count"])
+    raw = np.frombuffer(blob, dtype="<f4", count=count * 16, offset=offset).reshape(count, 16)
+    return np.asarray(raw, dtype=np.float32)
+
+
+def test_glb_export_canonicalizes_drifted_inverse_bind_row_and_rejects_non_affine() -> None:
+    s = rig.append_chains(chains=[[("root", [0, 0, 0]), ("mid", [1, 0, 0])]])
+    s = rig.pose_skeleton(
+        s,
+        turns={
+            "root": {"axis": [1, 2, 3], "degrees": 2},
+            "mid": {"axis": [2, 1, 0], "degrees": 2},
+        },
+        bake=True,
+    )
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    tri = skin.skin_paint(tri, s, rows=[{"point": int(i), "weights": {"mid": 1.0}} for i in tri.point["id"]])
+    blob, _ = kata.export_glb({"skeleton": s, "part/triangle": tri})
+    expected = np.tile(np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32).view(np.uint32), (len(s.names), 1))
+    exported = _glb_inverse_binds(blob).view(np.uint32)[:, [3, 7, 11, 15]]
+    np.testing.assert_array_equal(exported, expected)
+
+    drifted_binds = s.joint["inverse_bind"].copy()
+    drifted_binds[0, 3] = [-0.0, 1e-7, -1e-7, 0.99999988]
+    drifted_binds[1, 3] = [0.0, -0.0, 0.0, 1.0000001]
+    drifted = Skeleton(s.names, dict(s.joint) | {"inverse_bind": drifted_binds})
+    blob_drifted, _ = kata.export_glb({"skeleton": drifted, "part/triangle": tri})
+    np.testing.assert_array_equal(_glb_inverse_binds(blob_drifted).view(np.uint32)[:, [3, 7, 11, 15]], expected)
+
+    corrupt_binds = s.joint["inverse_bind"].copy()
+    corrupt_binds[1, 3] = [0.0, 0.0, 0.5, 1.0]
+    corrupt = Skeleton(s.names, dict(s.joint) | {"inverse_bind": corrupt_binds})
+    with pytest.raises(ValueError, match="non-affine"):
+        kata.export_glb({"skeleton": corrupt, "part/triangle": tri})
