@@ -1,4 +1,4 @@
-"""Mesh algorithms (`weld`, `flip_caps`, `sheets`) and read-only mesh queries."""
+"""Mesh algorithms (`weld`, `flip_caps`, `sheets`, `cap_holes`, `mirror`) and read-only mesh queries."""
 
 from pathlib import Path
 from typing import Any
@@ -69,8 +69,15 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
     catalog = kata.spec()
     registered = set(catalog["steps"])
     queries = set(catalog["queries"])
-    assert {"weld", "flip_caps", "sheets"} <= registered
-    assert {"vertex_normals", "boundary_loops", "intersecting_faces", "ray_hits"} <= queries
+    assert {"weld", "flip_caps", "sheets", "cap_holes", "mirror"} <= registered
+    assert {
+        "vertex_normals",
+        "boundary_loops",
+        "intersecting_faces",
+        "intersecting_faces_diff",
+        "ray_hits",
+        "seam_check",
+    } <= queries
     assert not (queries & registered)
     assert kata.spec("ray_hits")["kind"] == "query"
     assert kata.spec("weld")["kind"] == "step"
@@ -395,3 +402,631 @@ def test_ray_hits_invalid_inputs_explain_why(
 ) -> None:
     with pytest.raises(ValueError, match=says):
         mesh.ray_hits(_strips(), origins, directions, region=region)
+
+
+def _quad_sleeve(
+    sides: int,
+    y0: float,
+    y1: float,
+    *,
+    phase: int = 0,
+    id_base: int = 0,
+) -> kata.Geometry:
+    angles = np.array([2.0 * np.pi * ((k + phase) % sides) / sides for k in range(sides)], dtype=np.float32)
+    xs, zs = np.cos(angles), -np.sin(angles)
+    bottom = np.stack([xs, np.full(sides, y0, dtype=np.float32), zs], axis=1)
+    top = np.stack([xs, np.full(sides, y1, dtype=np.float32), zs], axis=1)
+    positions = np.vstack([bottom, top])
+    faces = [[k, (k + 1) % sides, sides + (k + 1) % sides, sides + k] for k in range(sides)]
+    uvs = []
+    for k in range(sides):
+        u0 = ((k + phase) % sides) / sides
+        u1 = u0 + 1.0 / sides
+        uvs.extend([[u0, y0], [u1, y0], [u1, y1], [u0, y1]])
+    return kata.Geometry.polygons(
+        positions,
+        faces,
+        4,
+        point_ids=np.arange(id_base, id_base + 2 * sides, dtype=np.uint64),
+        face_ids=np.arange(id_base, id_base + sides, dtype=np.uint64),
+    ).replace(corner={"uv": np.array(uvs, dtype=np.float32)})
+
+
+def _signed_volume(geometry: kata.Geometry) -> float:
+    pos = geometry.point["position"].astype(np.float64)
+    tris = packing.triangles(geometry)
+    v0, v1, v2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+    return float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum() / 6.0)
+
+
+def _quad_plane(x_or_y: str, offset: float, *, span: float = 1.0) -> list[list[float]]:
+    if x_or_y == "y":
+        return [[-span, offset, -span], [span, offset, -span], [span, offset, span], [-span, offset, span]]
+    return [[offset, -span, -span], [offset, span, -span], [offset, span, span], [offset, -span, span]]
+
+
+def test_seam_check_compatible_phase_reversed_skin_and_subd() -> None:
+    a = _quad_sleeve(6, 0.0, 1.0, phase=0, id_base=100).replace(
+        point={
+            "skin_joint": np.tile([[1, 2]], (12, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.4, 0.6]], (12, 1)).astype(np.float32),
+        },
+        whole={"joints": ["spine", "neck", "head"]},
+    )
+    b = _quad_sleeve(6, 1.0, 2.0, phase=2, id_base=200).replace(
+        point={
+            "skin_joint": np.tile([[0, 2]], (12, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.6, 0.4]], (12, 1)).astype(np.float32),
+        },
+        whole={"joints": ["head", "spine", "neck"]},
+    )
+    report = mesh.seam_check(a, b, check_subd=True)
+    assert report["compatible"] is True
+    assert report["counts"] == [6, 6]
+    assert report["reversed_b"] is True
+    assert report["position_gap_m"] < 1e-6
+    assert report["normal_angle_deg"] < 1e-4
+    assert report["uv_gap"] < 1e-6
+    assert report["uv_oriented"] is True
+    assert report["skin"] == {"max_weight_diff": pytest.approx(0.0, abs=1e-6), "missing_joints": [], "matched": True}
+    assert report["welded_boundary_loops"] == 2
+    assert report["seam_valences"] == [4] * 6
+    assert report["subd_gap_m"] is not None
+    assert report["subd_gap_m"] < 1e-5
+    assert report["issues"] == []
+
+    # Explicit reversed and shifted loop_b matches the exact same vertex correspondence.
+    loop_a = report["matched_order"][0]
+    loop_b = list(reversed(report["matched_order"][1]))
+    explicit = mesh.seam_check(a, b, loop_a=loop_a, loop_b=loop_b[2:] + loop_b[:2])
+    assert explicit["compatible"] is True
+    assert explicit["matched_order"] == report["matched_order"]
+    assert explicit["reversed_b"] is True
+
+    # Subdivision check catches an unmatched crease meeting the seam.
+    creased_a = a.replace(
+        edge={"point": np.array([[0, 6]], dtype=np.uint32), "crease": np.array([2.0], dtype=np.float32)}
+    )
+    sharp_rep = mesh.seam_check(creased_a, b, check_subd=True)
+    assert sharp_rep["compatible"] is False
+    assert sharp_rep["subd_gap_m"] is not None
+    assert sharp_rep["subd_gap_m"] > 1e-2
+
+
+def test_seam_check_detects_mismatches_and_rejects_closed_meshes() -> None:
+    a = _quad_sleeve(4, 0.0, 1.0, id_base=10)
+    b = _quad_sleeve(4, 1.0, 2.0, id_base=50)
+
+    # Position gap violation.
+    gapped_b = b.replace(point={"position": b.point["position"] + np.array([0.0, 0.01, 0.0], dtype=np.float32)})
+    gap_rep = mesh.seam_check(a, gapped_b)
+    assert gap_rep["compatible"] is False
+    assert gap_rep["position_gap_m"] == pytest.approx(0.01, abs=1e-6)
+    assert any("position gap" in issue for issue in gap_rep["issues"])
+
+    # Vertex count mismatch.
+    count_rep = mesh.seam_check(a, _quad_sleeve(6, 1.0, 2.0, id_base=80))
+    assert count_rep["compatible"] is False
+    assert count_rep["counts"] == [4, 6]
+    assert count_rep["matched_order"] == [[], []]
+    assert any("count mismatch" in issue for issue in count_rep["issues"])
+
+    # Mismatched UV orientation (u reversed on b).
+    flipped_uv = b.corner["uv"].copy()
+    flipped_uv[:, 0] = 1.0 - flipped_uv[:, 0]
+    uv_rep = mesh.seam_check(a, b.replace(corner={"uv": flipped_uv}))
+    assert uv_rep["compatible"] is False
+    assert uv_rep["uv_oriented"] is False
+    assert any("UV" in issue for issue in uv_rep["issues"])
+
+    # Authored normal angle mismatch.
+    norm_a = a.replace(corner={"normal": np.tile([[0.0, 1.0, 0.0]], (len(a.corner["point"]), 1)).astype(np.float32)})
+    norm_b = b.replace(corner={"normal": np.tile([[0.0, -1.0, 0.0]], (len(b.corner["point"]), 1)).astype(np.float32)})
+    norm_rep = mesh.seam_check(norm_a, norm_b)
+    assert norm_rep["compatible"] is False
+    assert norm_rep["normal_angle_deg"] == pytest.approx(180.0, abs=1e-3)
+    assert any("normal angle" in issue for issue in norm_rep["issues"])
+
+    # Missing skin joint / weight mismatch.
+    skin_a = a.replace(
+        point={"skin_joint": np.zeros((8, 1), dtype=np.uint16), "skin_weight": np.ones((8, 1), dtype=np.float32)},
+        whole={"joints": ["neck"]},
+    )
+    skin_b = b.replace(
+        point={"skin_joint": np.zeros((8, 1), dtype=np.uint16), "skin_weight": np.ones((8, 1), dtype=np.float32)},
+        whole={"joints": ["chest"]},
+    )
+    skin_rep = mesh.seam_check(skin_a, skin_b)
+    assert skin_rep["compatible"] is False
+    assert skin_rep["skin"]["matched"] is False
+    assert skin_rep["skin"]["missing_joints"] == ["chest", "neck"]
+
+    # Inside-out reversed winding on b.
+    inv_corners = b.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
+    inv_uv = b.corner["uv"].reshape(-1, 4, 2)[:, ::-1, :].reshape(-1, 2)
+    inv_b = b.replace(corner={"point": inv_corners, "uv": inv_uv})
+    inv_rep = mesh.seam_check(a, inv_b)
+    assert inv_rep["compatible"] is False
+    assert any("reversed face winding" in issue for issue in inv_rep["issues"])
+
+    # Non-open closed mesh rejection.
+    closed_a, _ = mesh.cap_holes(a)
+    with pytest.raises(ValueError, match="no open boundary loop"):
+        mesh.seam_check(closed_a, b)
+    with pytest.raises(ValueError, match="no open boundary loop"):
+        mesh.seam_check(b, closed_a)
+
+
+def test_seam_check_subd_corner_sharpness_tiny_uv_and_non_manifold() -> None:
+    a = _quad_sleeve(6, 0.0, 1.0, id_base=100)
+    b = _quad_sleeve(6, 1.0, 2.0, id_base=200)
+    sharp_vals_a = np.zeros(len(a.point["position"]), dtype=np.float32)
+    sharp_vals_a[6] = 2.0
+    sharp_a = a.replace(point={"corner_sharpness": sharp_vals_a})
+    unmatched = mesh.seam_check(sharp_a, b, check_subd=True)
+    assert unmatched["compatible"] is False
+    assert unmatched["subd_gap_m"] is not None
+    assert unmatched["subd_gap_m"] > 1e-2
+    assert any("subd" in issue for issue in unmatched["issues"])
+
+    sharp_vals_b = np.zeros(len(b.point["position"]), dtype=np.float32)
+    sharp_vals_b[0] = 2.0
+    sharp_b = b.replace(point={"corner_sharpness": sharp_vals_b})
+    matched = mesh.seam_check(sharp_a, sharp_b, check_subd=True)
+    assert matched["compatible"] is True
+    assert matched["subd_gap_m"] is not None
+    assert matched["subd_gap_m"] < 1e-5
+
+    small_a = _quad_sleeve(4, 0.0, 1.0, id_base=10)
+    small_b = _quad_sleeve(4, 1.0, 2.0, id_base=50)
+    tiny_a = small_a.replace(corner={"uv": (small_a.corner["uv"] * np.float32(2e-6)).astype(np.float32)})
+    tiny_b = small_b.replace(corner={"uv": (small_b.corner["uv"] * np.float32(2e-6)).astype(np.float32)})
+    tiny_rep = mesh.seam_check(tiny_a, tiny_b)
+    assert tiny_rep["compatible"] is True
+    assert tiny_rep["uv_oriented"] is True
+    assert tiny_rep["uv_gap"] is not None
+    assert tiny_rep["uv_gap"] < 1e-10
+
+    rev_tiny_uv = tiny_b.corner["uv"].copy()
+    rev_tiny_uv[:, 0] = np.float32(2e-6) - rev_tiny_uv[:, 0]
+    rev_tiny_rep = mesh.seam_check(tiny_a, tiny_b.replace(corner={"uv": rev_tiny_uv}))
+    assert rev_tiny_rep["compatible"] is False
+    assert rev_tiny_rep["uv_oriented"] is False
+
+    non_manifold = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, -1, 0], [0.5, 0, 1]],
+        [[0, 1, 2], [0, 1, 3], [0, 1, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold edge"):
+        mesh.seam_check(non_manifold, small_b)
+
+    pinch = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 3, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold boundary vertex"):
+        mesh.seam_check(pinch, small_b)
+
+    iso_pos = np.vstack([small_a.point["position"], [[0.0, 1.0, 0.0]]]).astype(np.float32)
+    iso_ids = np.concatenate([small_a.point["id"], np.array([99], dtype=np.uint64)])
+    iso_a = small_a.replace(point={"id": iso_ids, "position": iso_pos})
+    with pytest.raises(ValueError, match="no incident corners"):
+        mesh.seam_check(iso_a, small_b, loop_a=[14, 15, 16, 99])
+
+
+def test_intersecting_faces_diff_self_and_cross_with_quads() -> None:
+    # Self-intersection over 4 quad faces (each triangulated into 2 tris).
+    q_base = _quad_plane("y", 0.0, span=2.0)
+    q_keep = _quad_plane("x", -0.5, span=1.0)
+    q_hit_pos = _quad_plane("x", 0.5, span=1.0)
+    q_clear = [[0.5, 2.0, -1.0], [0.5, 4.0, -1.0], [0.5, 4.0, 1.0], [0.5, 2.0, 1.0]]
+    quad_corners = np.arange(16, dtype=np.uint32).reshape(4, 4)
+
+    before_self = kata.Geometry.polygons(
+        [*q_base, *q_keep, *q_hit_pos, *q_clear], quad_corners, 4, face_ids=[100, 200, 300, 400]
+    )
+    after_self = kata.Geometry.polygons(
+        [*q_base, *q_keep, *q_clear, *q_hit_pos], quad_corners, 4, face_ids=[100, 200, 300, 400]
+    )
+    self_diff = mesh.intersecting_faces_diff(before_self, after_self)
+    assert self_diff["crossing"] == {
+        "introduced": [[100, 400]],
+        "resolved": [[100, 300]],
+        "inherited": [[100, 200]],
+    }
+    assert self_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
+    assert self_diff["introduced_face_ids"] == {"a": [100, 400]}
+
+    # Cross-mesh diff with quads.
+    mesh_a = kata.Geometry.polygons(q_base, [0, 1, 2, 3], 4, face_ids=[10])
+    tri_quads = np.arange(12, dtype=np.uint32).reshape(3, 4)
+    before_b = kata.Geometry.polygons([*q_keep, *q_hit_pos, *q_clear], tri_quads, 4, face_ids=[50, 60, 70])
+    after_b = kata.Geometry.polygons([*q_keep, *q_clear, *q_hit_pos], tri_quads, 4, face_ids=[50, 60, 70])
+    cross_diff = mesh.intersecting_faces_diff(mesh_a, mesh_a, before_b, after_b)
+    assert cross_diff["crossing"] == {
+        "introduced": [[10, 70]],
+        "resolved": [[10, 60]],
+        "inherited": [[10, 50]],
+    }
+    assert cross_diff["introduced_face_ids"] == {"a": [10], "b": [70]}
+
+    # Touching-only introduction with touch threshold.
+    flat = [[-1.0, 0.0, -1.0], [1.0, 0.0, -1.0], [0.0, 0.0, 1.0]]
+    disjoint = kata.Geometry.polygons([*flat, [-0.5, 0.5, -0.2], [0.5, 0.5, -0.2], [0.0, 0.5, 0.3]], [0, 1, 2, 3, 4, 5])
+    shallow = kata.Geometry.polygons(
+        [*flat, [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0.0, 0.001, 0.3]], [0, 1, 2, 3, 4, 5]
+    )
+    touch_diff = mesh.intersecting_faces_diff(disjoint, shallow, touch=0.002)
+    assert touch_diff["crossing"]["introduced"] == []
+    assert touch_diff["touching"]["introduced"] == [[0, 1]]
+    assert touch_diff["introduced_face_ids"] == {"a": [0, 1]}
+
+    with pytest.raises(ValueError, match="before_b and after_b"):
+        mesh.intersecting_faces_diff(mesh_a, mesh_a, before_b)
+
+
+def test_intersecting_faces_diff_quad_crossing_excludes_touching() -> None:
+    quad_a = kata.Geometry.polygons(
+        [[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], [-2.0, 0.0, 2.0]],
+        [0, 1, 2, 3],
+        4,
+        face_ids=[10],
+    )
+    clear_pts = [[-1.0, 2.0, -1.0], [1.0, 2.0, -1.0], [1.0, 2.0, 1.0], [-1.0, 2.0, 1.0]]
+    mixed_pts = [[-1.0, 0.5, -1.0], [1.0, -0.5, -1.0], [1.0, 0.5, 1.0], [-1.0, -0.001, 1.0]]
+    clear_b = kata.Geometry.polygons(clear_pts, [0, 1, 2, 3], 4, face_ids=[20])
+    mixed_b = kata.Geometry.polygons(mixed_pts, [0, 1, 2, 3], 4, face_ids=[20])
+
+    raw = mesh.intersecting_faces(quad_a, mixed_b, touch=0.01)
+    assert raw["crossing"].tolist() == [[0, 0]]
+    assert raw["touching"].tolist() == [[1, 1]]
+
+    cross_diff = mesh.intersecting_faces_diff(quad_a, quad_a, clear_b, mixed_b, touch=0.01)
+    assert cross_diff["crossing"] == {"introduced": [[10, 20]], "resolved": [], "inherited": []}
+    assert cross_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
+    assert cross_diff["introduced_face_ids"] == {"a": [10], "b": [20]}
+
+    quad_corners = np.arange(8, dtype=np.uint32).reshape(2, 4)
+    base_pts = quad_a.point["position"].tolist()
+    before_self = kata.Geometry.polygons([*base_pts, *clear_pts], quad_corners, 4, face_ids=[10, 20])
+    after_self = kata.Geometry.polygons([*base_pts, *mixed_pts], quad_corners, 4, face_ids=[10, 20])
+    self_diff = mesh.intersecting_faces_diff(before_self, after_self, touch=0.01)
+    assert self_diff["crossing"] == {"introduced": [[10, 20]], "resolved": [], "inherited": []}
+    assert self_diff["touching"] == {"introduced": [], "resolved": [], "inherited": []}
+    assert self_diff["introduced_face_ids"] == {"a": [10, 20]}
+
+
+def test_cap_holes_closes_quad_cylinder_with_outward_winding_and_attrs(tmp_path: Path) -> None:
+    cyl = _quad_sleeve(6, 0.0, 1.0, id_base=50)
+    n_pts, n_corners = len(cyl.point["position"]), len(cyl.corner["point"])
+    cyl = cyl.replace(
+        point={
+            "rest": cyl.point["position"].copy(),
+            "morph/swell": np.full((n_pts, 3), 0.1, dtype=np.float32),
+            "skin_joint": np.tile([[0, 1]], (n_pts, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.25, 0.75]], (n_pts, 1)).astype(np.float32),
+        },
+        corner={"normal": np.tile([[1.0, 0.0, 0.0]], (n_corners, 1)).astype(np.float32)},
+        face={"region/wall": np.ones(6, dtype=bool)},
+        whole={"joints": ["pelvis", "spine"]},
+    )
+    capped, report = mesh.cap_holes(cyl)
+    assert report["loops"] == 2
+    assert report["added_points"] == 2
+    assert report["added_faces"] == 12
+    assert len(report["cap_face_ids"]) == 12
+    assert len(set(capped.point["id"].tolist())) == len(capped.point["id"]) == n_pts + 2
+    assert len(set(capped.face["id"].tolist())) == len(capped.face["id"]) == 18
+    assert report["cap_face_ids"] == capped.face["id"][6:].tolist()
+    assert mesh.boundary_loops(capped) == []
+    assert _signed_volume(capped) == pytest.approx(3.0 * np.sqrt(3.0) / 2.0, rel=1e-5)
+    assert capped.face["region/cap"].tolist() == [False] * 6 + [True] * 12
+    assert capped.face["region/wall"].tolist() == [True] * 6 + [False] * 12
+    assert capped.whole["joints"] == ("pelvis", "spine")
+    np.testing.assert_allclose(capped.point["skin_weight"][n_pts:].sum(axis=1), [1.0, 1.0], atol=1e-6)
+
+    # New cap normals point +Y on the top cap and -Y on the bottom cap.
+    cap_normals = capped.corner["normal"][n_corners:].reshape(12, 3, 3)[:, 0, :]
+    ys = cap_normals[:, 1]
+    assert int((ys > 0.99).sum()) == 6
+    assert int((ys < -0.99).sum()) == 6
+
+    # Already-closed mesh is a no-op.
+    again, noop = mesh.cap_holes(capped)
+    assert noop == {"loops": 0, "added_points": 0, "added_faces": 0, "cap_face_ids": []}
+    assert again is capped
+
+    # Custom region name and empty region validation.
+    plugged, _ = mesh.cap_holes(cyl, region="plug")
+    assert plugged.face["region/plug"].tolist() == [False] * 6 + [True] * 12
+    with pytest.raises(ValueError, match="empty"):
+        mesh.cap_holes(cyl, region="")
+
+    # Step integration in a recipe.
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("cyl", cyl, kind="geometry", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(kata.algorithms.source.load, "tube", id="load", value=asset)
+    c = c.apply(mesh.cap_holes, "tube", id="cap")
+    assert c.receipt.reports["cap"] == report
+
+
+def test_cap_holes_preserves_edges_region_zeroes_sharpness_and_rejects_bad_topology() -> None:
+    cyl = _quad_sleeve(6, 0.0, 1.0, id_base=50)
+    n_pts = len(cyl.point["position"])
+    pre_cap_region = np.array([True, False, True, False, False, False], dtype=bool)
+    edges = np.array([[0, 6], [1, 7]], dtype=np.uint32)
+    creases = np.array([1.5, 2.5], dtype=np.float32)
+    sharpness = np.full(n_pts, 3.0, dtype=np.float32)
+    cyl = cyl.replace(
+        point={"corner_sharpness": sharpness},
+        face={"region/cap": pre_cap_region},
+        edge={"point": edges, "crease": creases},
+    )
+    capped, report = mesh.cap_holes(cyl)
+    assert report["added_points"] == 2
+    assert report["added_faces"] == 12
+    np.testing.assert_array_equal(capped.edge["point"], edges)
+    np.testing.assert_array_equal(capped.edge["crease"], creases)
+    assert capped.face["region/cap"].tolist() == [*pre_cap_region.tolist(), *([True] * 12)]
+    np.testing.assert_array_equal(capped.point["corner_sharpness"][:n_pts], sharpness)
+    np.testing.assert_array_equal(capped.point["corner_sharpness"][n_pts:], np.zeros(2, dtype=np.float32))
+
+    non_manifold_edge = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, -1, 0], [0.5, 0, 1]],
+        [[0, 1, 2], [0, 1, 3], [0, 1, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold edge"):
+        mesh.cap_holes(non_manifold_edge)
+
+    pinch = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 3, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold boundary vertex"):
+        mesh.cap_holes(pinch)
+
+    degen_size = kata.Geometry(
+        point={"id": [0, 1, 2], "position": [[0, 0, 0], [1, 0, 0], [0, 1, 0]]},
+        corner={"point": [0, 1]},
+        face={"id": [0], "size": [2]},
+    )
+    with pytest.raises(ValueError, match="degenerate face"):
+        mesh.cap_holes(degen_size)
+
+    degen_edge = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 1]], 3)
+    with pytest.raises(ValueError, match="degenerate face edge"):
+        mesh.cap_holes(degen_edge)
+
+
+def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None:
+    open_cyl = _quad_sleeve(4, 0.0, 1.0, id_base=10)
+    shifted = open_cyl.replace(point={"position": open_cyl.point["position"] + np.array([2.0, 0.0, 0.0], np.float32)})
+    closed, _ = mesh.cap_holes(shifted)
+    n_pts = len(closed.point["position"])
+    n_corners = len(closed.corner["point"])
+    rng = np.random.default_rng(11)
+    pt_normals = rng.normal(size=(n_pts, 3)).astype(np.float32)
+    pt_normals /= np.linalg.norm(pt_normals, axis=1, keepdims=True)
+    corner_normals = pt_normals[closed.corner["point"]]
+    joints = [
+        "pelvis",
+        "spine",
+        "upper_arm.L",
+        "upper_arm.R",
+        "finger.L.thumb.01",
+        "hip_l",
+        "hip_r",
+        "left_ear",
+        "RightEye",
+    ]
+    g = closed.replace(
+        point={
+            "rest": closed.point["position"] * np.float32(0.5),
+            "morph/a": np.tile([[0.25, -0.5, 0.75]], (n_pts, 1)).astype(np.float32),
+            "normal": pt_normals,
+        },
+        corner={
+            "normal": corner_normals,
+            "uv": np.stack(
+                [np.linspace(0.0, 0.75, n_corners, dtype=np.float32), np.linspace(0.1, 0.9, n_corners, np.float32)],
+                axis=1,
+            ),
+        },
+        whole={"joints": joints},
+    )
+
+    vol_orig = _signed_volume(g)
+    assert vol_orig > 1.5
+
+    mirrored = mesh.mirror(g)
+    np.testing.assert_array_equal(mirrored.point["position"][:, 0], -g.point["position"][:, 0])
+    np.testing.assert_array_equal(mirrored.point["position"][:, 1:], g.point["position"][:, 1:])
+    np.testing.assert_array_equal(mirrored.point["rest"][:, 0], -g.point["rest"][:, 0])
+    np.testing.assert_array_equal(mirrored.point["morph/a"][:, 0], -g.point["morph/a"][:, 0])
+    np.testing.assert_array_equal(mirrored.point["normal"][:, 0], -g.point["normal"][:, 0])
+    np.testing.assert_array_equal(mirrored.point["id"], g.point["id"])
+    np.testing.assert_array_equal(mirrored.face["id"], g.face["id"])
+    np.testing.assert_array_equal(mirrored.face["size"], g.face["size"])
+    assert _signed_volume(mirrored) == pytest.approx(vol_orig, rel=1e-5)
+    assert mirrored.whole["joints"] == (
+        "pelvis",
+        "spine",
+        "upper_arm.R",
+        "upper_arm.L",
+        "finger.R.thumb.01",
+        "hip_r",
+        "hip_l",
+        "right_ear",
+        "LeftEye",
+    )
+
+    # Double mirror is an exact identity across positions, winding, UVs, normals, morphs and joints.
+    twice = mesh.mirror(mirrored)
+    np.testing.assert_array_equal(twice.point["position"], g.point["position"])
+    np.testing.assert_array_equal(twice.point["rest"], g.point["rest"])
+    np.testing.assert_array_equal(twice.point["morph/a"], g.point["morph/a"])
+    np.testing.assert_array_equal(twice.point["normal"], g.point["normal"])
+    np.testing.assert_array_equal(twice.corner["point"], g.corner["point"])
+    np.testing.assert_array_equal(twice.corner["normal"], g.corner["normal"])
+    np.testing.assert_allclose(twice.corner["uv"], g.corner["uv"], atol=1e-6)
+    assert twice.whole["joints"] == g.whole["joints"]
+
+    # Toggle options and other axes.
+    no_flip = mesh.mirror(g, flip_u=False, swap_sides=False)
+    assert no_flip.whole["joints"] == g.whole["joints"]
+    np.testing.assert_allclose(mesh.mirror(no_flip, flip_u=False, swap_sides=False).corner["uv"], g.corner["uv"])
+    assert not np.allclose(no_flip.corner["uv"][:, 0], mirrored.corner["uv"][:, 0])
+
+    for axis, col in (("y", 1), ("z", 2)):
+        m_axis = mesh.mirror(g, axis=axis)
+        np.testing.assert_array_equal(m_axis.point["position"][:, col], -g.point["position"][:, col])
+        assert _signed_volume(m_axis) == pytest.approx(vol_orig, rel=1e-5)
+
+    with pytest.raises(ValueError, match="axis"):
+        mesh.mirror(g, axis="w")
+
+
+def _landmark_world_pos(geometry: kata.Geometry, name: str) -> np.ndarray:
+    anchor = geometry.whole["landmarks"][name]
+    [tri_info] = packing.anchor_rows(geometry, [anchor])
+    tri = packing.triangles(geometry)[tri_info["face"]]
+    pts = geometry.point["position"][tri].astype(np.float64)
+    weights = np.asarray(tri_info["barycentric"], dtype=np.float64)
+    return np.asarray(weights @ pts, dtype=np.float64)
+
+
+def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None:
+    open_cyl = _quad_sleeve(4, 0.0, 1.0, id_base=10)
+    shifted = open_cyl.replace(point={"position": open_cyl.point["position"] + np.array([2.0, 0.0, 0.0], np.float32)})
+    closed, _ = mesh.cap_holes(shifted)
+    n_pts = len(closed.point["position"])
+    n_corners = len(closed.corner["point"])
+    rng = np.random.default_rng(19)
+    outline_n = rng.normal(size=(n_pts, 3)).astype(np.float32)
+    outline_n /= np.linalg.norm(outline_n, axis=1, keepdims=True)
+    hair_hi = rng.normal(size=(n_corners, 3)).astype(np.float32)
+    hair_hi /= np.linalg.norm(hair_hi, axis=1, keepdims=True)
+    hair_flow = rng.normal(size=(n_corners, 2)).astype(np.float32)
+    custom_tag = np.arange(n_corners, dtype=np.int32)
+    edges = np.array([[0, 1], [1, 5]], dtype=np.uint32)
+    creases = np.array([1.25, 2.75], dtype=np.float32)
+    seams = np.array([True, False], dtype=bool)
+    joints = [
+        "clavicle",
+        "upright",
+        "cleft",
+        "leftover",
+        "copyright",
+        "pelvis",
+        "arm_Left01",
+        "Left01",
+        "arm-L",
+        "L-arm",
+        "arm-R-01",
+    ]
+    g = closed.replace(
+        point={"outline_normal": outline_n},
+        corner={"hair_highlight": hair_hi, "hair_flow": hair_flow, "custom_tag": custom_tag},
+        edge={"point": edges, "crease": creases, "seam": seams},
+        whole={"joints": joints},
+    )
+
+    mirrored = mesh.mirror(g)
+    np.testing.assert_array_equal(mirrored.edge["point"], edges)
+    np.testing.assert_array_equal(mirrored.edge["crease"], creases)
+    np.testing.assert_array_equal(mirrored.edge["seam"], seams)
+    assert mirrored.corner["custom_tag"][:4].tolist() == [0, 3, 2, 1]
+    assert mirrored.corner["custom_tag"][16:19].tolist() == [16, 18, 17]
+    np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 0], -outline_n[:, 0])
+    np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 1:], outline_n[:, 1:])
+    np.testing.assert_array_equal(mirrored.corner["hair_highlight"][:4, 0], -hair_hi[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(mirrored.corner["hair_highlight"][:4, 1:], hair_hi[[0, 3, 2, 1], 1:])
+    np.testing.assert_array_equal(mirrored.corner["hair_flow"][:4, 0], -hair_flow[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(mirrored.corner["hair_flow"][:4, 1], hair_flow[[0, 3, 2, 1], 1])
+
+    no_flip = mesh.mirror(g, flip_u=False)
+    np.testing.assert_array_equal(no_flip.corner["hair_flow"][:4], hair_flow[[0, 3, 2, 1]])
+
+    assert mirrored.whole["joints"] == (
+        "clavicle",
+        "upright",
+        "cleft",
+        "leftover",
+        "copyright",
+        "pelvis",
+        "arm_Right01",
+        "Right01",
+        "arm-R",
+        "R-arm",
+        "arm-L-01",
+    )
+
+    twice = mesh.mirror(mirrored)
+    np.testing.assert_array_equal(twice.point["outline_normal"], outline_n)
+    np.testing.assert_array_equal(twice.corner["hair_highlight"], hair_hi)
+    np.testing.assert_array_equal(twice.corner["hair_flow"], hair_flow)
+    np.testing.assert_array_equal(twice.corner["custom_tag"], custom_tag)
+    assert twice.whole["joints"] == g.whole["joints"]
+
+
+def test_mirror_remaps_landmarks_across_triangles_quads_and_ngons() -> None:
+    positions = np.array(
+        [
+            [1.0, 0.2, 0.3],
+            [2.3, 0.5, -0.4],
+            [1.4, 1.7, 0.8],
+            [0.5, 2.0, -0.5],
+            [1.8, 2.1, -0.2],
+            [2.1, 3.4, 0.9],
+            [0.7, 3.1, 1.2],
+            [1.0, 4.0, 0.0],
+            [2.2, 4.1, -0.6],
+            [2.8, 5.0, 0.2],
+            [2.0, 5.9, 1.1],
+            [0.9, 5.2, 0.7],
+        ],
+        dtype=np.float32,
+    )
+    landmarks = {
+        "nose": {"face": 100, "triangle": 0, "barycentric": [0.2, 0.3, 0.5]},
+        "cheek.L": {"face": 200, "triangle": 0, "barycentric": [0.15, 0.55, 0.3]},
+        "cheek.R": {"face": 200, "triangle": 1, "barycentric": [0.25, 0.35, 0.4]},
+        "brow_Left01": {"face": 300, "triangle": 0, "barycentric": [0.1, 0.2, 0.7]},
+        "temple-L": {"face": 300, "triangle": 1, "barycentric": [0.3, 0.45, 0.25]},
+        "ear_l": {"face": 300, "triangle": 2, "barycentric": [0.5, 0.2, 0.3]},
+    }
+    g = kata.Geometry.polygons(
+        positions,
+        np.arange(12, dtype=np.uint32),
+        [3, 4, 5],
+        face_ids=[100, 200, 300],
+    ).replace(whole={"landmarks": landmarks})
+
+    expected_swap = {
+        "nose": "nose",
+        "cheek.L": "cheek.R",
+        "cheek.R": "cheek.L",
+        "brow_Left01": "brow_Right01",
+        "temple-L": "temple-R",
+        "ear_l": "ear_r",
+    }
+    for axis, col in (("x", 0), ("y", 1), ("z", 2)):
+        mirrored = mesh.mirror(g, axis=axis)
+        assert set(mirrored.whole["landmarks"]) == set(expected_swap.values())
+        for orig_name, swapped_name in expected_swap.items():
+            expected_pos = _landmark_world_pos(g, orig_name)
+            expected_pos[col] = -expected_pos[col]
+            np.testing.assert_allclose(_landmark_world_pos(mirrored, swapped_name), expected_pos, atol=1e-5)
+        twice = mesh.mirror(mirrored, axis=axis)
+        assert twice.whole["landmarks"] == g.whole["landmarks"]
+
+    no_swap = mesh.mirror(g, swap_sides=False)
+    assert set(no_swap.whole["landmarks"]) == set(landmarks)
+    for name in landmarks:
+        expected_pos = _landmark_world_pos(g, name)
+        expected_pos[0] = -expected_pos[0]
+        np.testing.assert_allclose(_landmark_world_pos(no_swap, name), expected_pos, atol=1e-5)
