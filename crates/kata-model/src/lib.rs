@@ -3,15 +3,14 @@ mod attribute;
 pub mod driver;
 mod ids;
 mod material;
+mod mtoon;
 mod normals;
 mod path;
-mod registry;
 mod skin;
 pub mod source;
 pub mod standard;
 mod stats;
 pub use skin::{SkinColumns, SkinRows, skin_columns};
-mod toon;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,15 +21,15 @@ use serde::{Deserialize, Serialize};
 pub use attribute::{Attribute, Carry, Level, Spec, Values};
 pub use ids::element_id;
 pub use material::{
-    AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
+    AlphaMode, ColorSpace, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap,
+    compact,
 };
+pub use mtoon::{MTOON_SPEC_VERSION, MToon, OutlineWidthMode};
 pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SHOWN, SemanticPath, closest, glob, within};
-pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
 pub use stats::{interpolated_percentile, nearest_rank_quantile};
-pub use toon::{
-    ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, RampRow, Stop, Toon,
-};
+
+pub const MM_PER_M: f32 = 1000.0;
 
 pub type Column<T> = Arc<[T]>;
 
@@ -148,8 +147,8 @@ pub struct MorphBind {
 pub const ANCHOR: &str = "_ANCHOR";
 pub const OFFSET: &str = "_OFFSET";
 pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
-pub const HAIR_FLOW: &str = "_HAIR_FLOW";
-pub const HAIR_HIGHLIGHT: &str = "_HAIR_HIGHLIGHT";
+pub const FLOW: &str = "_FLOW";
+pub const TANGENT: &str = "_TANGENT";
 pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
 pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
 pub const OUTLINE_Z: &str = "_KATA_OUTLINE_Z";

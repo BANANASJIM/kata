@@ -1,6 +1,4 @@
-use crate::TextureData;
 use crate::{Camera, Error, Output, Present};
-use kata_model::ColorSpace;
 
 fn present_pixels<'a>(
     color: &'a [[u8; 4]],
@@ -140,52 +138,4 @@ pub fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
 pub fn decode16(code: u16) -> u16 {
     let max = f32::from(u16::MAX);
     (decode(f32::from(code) / max) * max).round() as u16
-}
-
-impl TextureData {
-    pub(crate) fn channel(&self, c: usize) -> Result<([u32; 2], Vec<u16>), Error> {
-        let linear = |value, space| {
-            if c < 3 && space == ColorSpace::Srgb {
-                decode16(value)
-            } else {
-                value
-            }
-        };
-        match self {
-            Self::Rgba8 {
-                size,
-                pixels,
-                color_space,
-            } => {
-                validate_rgba(*size, pixels)?;
-                let pixels = pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| linear(u16::from(p[c]) * 257, *color_space))
-                    .collect();
-                Ok((*size, pixels))
-            }
-            Self::Rgba16 {
-                size,
-                pixels,
-                color_space,
-            } => {
-                validate_rgba(*size, pixels)?;
-                let pixels = pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|p| linear(p[c], *color_space))
-                    .collect();
-                Ok((*size, pixels))
-            }
-            Self::Encoded(bytes) => {
-                let image = ::image::load_from_memory(bytes)
-                    .map_err(|e| Error::Image(e.to_string()))?
-                    .into_rgba16();
-                Ok((image.dimensions().into(), image.pixels().map(|p| p[c]).collect()))
-            }
-        }
-    }
 }

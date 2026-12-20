@@ -2,9 +2,8 @@
 use std::collections::BTreeMap;
 
 use kata_export::{Error as ExportError, Profile};
-use kata_lib::mtoon::MToon;
 use kata_model::driver::Driver;
-use kata_model::{Image, Mapping, Material, Mesh, PartTree, SemanticPath};
+use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath};
 use kata_view::png_rgba;
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};

@@ -1,9 +1,18 @@
 use std::collections::BTreeMap;
 
-use kata_model::OutlineUnit;
 use serde::{Deserialize, Serialize};
 
 use crate::ShadingChoice;
+
+pub const MAX_SHADOW_LAYERS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutlineUnit {
+    #[default]
+    ScreenRatio,
+    WorldMm,
+}
 
 /// How a character is drawn, whatever the camera.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -111,21 +120,49 @@ pub struct Rim {
     pub power: f32,
 }
 
-/// Key-light depth maps. The second follows the head to keep fringe shadows short.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Shadow map configuration: shared texel resolution and up to four selective layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Shadows {
-    /// Side in texels, zero disables both maps.
+    /// Side in texels, zero disables all shadow maps.
     pub resolution: u16,
-    /// Fraction of the key direction in the blend from head forward to the key.
-    pub fringe_follow: f32,
+    /// Selective shadow layers; empty defaults to one key-light layer with `caster_mask = 1`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<ShadowLayer>,
 }
 
 impl Default for Shadows {
     fn default() -> Self {
         Self {
             resolution: 2048,
-            fringe_follow: 0.38,
+            layers: Vec::new(),
+        }
+    }
+}
+
+/// One directional shadow map layer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ShadowLayer {
+    /// Bitmask selecting casters (`(material.draw.cast_shadow & mask) != 0`); defaults to `1 << index`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caster_mask: Option<u32>,
+    /// Optional reference frame whose +forward blends toward the key light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<Frame>,
+    /// Blend in `[0, 1]` from `frame` forward toward the key light.
+    pub follow: f32,
+    /// Fit orthographic XY tightly to this layer's casters instead of the whole scene.
+    pub fit_casters: bool,
+}
+
+impl Default for ShadowLayer {
+    fn default() -> Self {
+        Self {
+            caster_mask: None,
+            frame: None,
+            follow: 1.0,
+            fit_casters: false,
         }
     }
 }

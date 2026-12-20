@@ -1,16 +1,14 @@
-use crate::image::{decode16, validate_rgba};
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{ColorSpace, Column, Encoding, MagFilter, Material, MinFilter, Sampling, TextureRef, Wrap, registry};
+use kata_model::{ColorSpace, Column, MagFilter, MinFilter, Wrap};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 use super::context::{Context, gpu};
 use crate::Error;
-use crate::bind::{base_factor, bind};
+use crate::image::{decode16, validate_rgba};
+use crate::material::{Encoding, Sampling, StructuredMaterial, TextureBinding, bind};
 use crate::program::Program;
-use crate::recipe::Options;
 use crate::scene::Scene;
 
 /// Texture input for GPU upload: encoded PNG/JPEG bytes or decoded RGBA pixels with their color space.
@@ -57,7 +55,10 @@ pub(super) const fn address(wrap: Option<Wrap>) -> wgpu::AddressMode {
 }
 
 /// The sampler a texture asks for; a channel that must not be interpolated is nearest whatever it asks.
-pub(super) fn sampler_descriptor(texture: Option<&TextureRef>, encoding: Encoding) -> wgpu::SamplerDescriptor<'static> {
+pub(super) fn sampler_descriptor(
+    texture: Option<&TextureBinding>,
+    encoding: Encoding,
+) -> wgpu::SamplerDescriptor<'static> {
     let asked = texture.and_then(|texture| texture.sampler).unwrap_or_default();
     let filter = |nearest: bool| {
         if nearest || encoding.sampling == Sampling::Nearest {
@@ -78,35 +79,33 @@ pub(super) fn sampler_descriptor(texture: Option<&TextureRef>, encoding: Encodin
     }
 }
 
-/// Every texture a part samples: its base colour, then each program input, with the encoding it decodes by.
+/// Every texture a part samples: its base colour, then each active program input, with its encoding.
 pub(super) fn textures<'a>(
-    material: Option<&'a Material>,
+    material: Option<&'a StructuredMaterial>,
     program: &Program,
-    options: &Options,
     active: &BTreeSet<String>,
-) -> Vec<(Option<&'a TextureRef>, Encoding, String)> {
-    let base = material.and_then(|material| material.pbr_metallic_roughness.as_ref()?.base_color_texture.as_ref());
-    let factor = base_factor(material, options.shading.base);
-    let mut textures = vec![(
-        base,
-        registry().encoding("base"),
-        "/pbrMetallicRoughness/baseColorTexture".to_owned(),
-    )];
-    textures.extend(
+) -> Vec<(Option<&'a TextureBinding>, Encoding, String)> {
+    let base = material.and_then(|m| m.surface.base_color_texture.as_ref());
+    let base_encoding = Encoding {
+        color_space: ColorSpace::Srgb,
+        sampling: Sampling::Linear,
+    };
+    let mut list = vec![(base, base_encoding, "open_pbr.base_color".to_owned())];
+    list.extend(
         program
             .manifest
             .inputs
-            .values()
-            .filter(|i| active.contains(&i.semantic))
-            .map(|input| {
+            .iter()
+            .filter(|(name, _)| active.contains(*name))
+            .map(|(_, input)| {
                 (
-                    bind(input, material, factor).texture,
+                    bind(input, material).texture,
                     Program::encoding(input),
-                    format!("/toon/channels/{}/texture", input.semantic),
+                    input.path.clone(),
                 )
             }),
     );
-    textures
+    list
 }
 
 pub(super) type Images = BTreeMap<(String, ColorSpace), wgpu::TextureView>;
@@ -218,14 +217,13 @@ pub(super) fn load_images(
     context: &Context,
     images: &BTreeMap<String, TextureData>,
     scene: &Scene,
-    materials: &[Option<&Material>],
+    materials: &[Option<&StructuredMaterial>],
     program: &Program,
-    options: &Options,
     active: &BTreeSet<String>,
 ) -> Result<Images, Error> {
     let mut views: BTreeMap<(String, ColorSpace), wgpu::TextureView> = BTreeMap::new();
     for (part, material) in scene.shown.iter().zip(materials) {
-        for (texture, encoding, pointer) in textures(*material, program, options, active) {
+        for (texture, encoding, pointer) in textures(*material, program, active) {
             let Some(texture) = texture else { continue };
             let name = texture.image.as_str();
             let image = images.get(name).ok_or_else(|| {
@@ -271,49 +269,48 @@ pub(super) const fn texture_descriptor(
 
 #[cfg(test)]
 mod tests {
-    use kata_model::{Sampler, registry};
+    use kata_model::Sampler;
 
     use super::*;
 
     #[test]
-    fn a_texture_is_decoded_by_what_it_means() {
-        let registry = registry();
-        let format = |channel: &str| texture_format(registry.encoding(channel).color_space);
-        assert_eq!(format("base"), wgpu::TextureFormat::Rgba8UnormSrgb);
-        assert_eq!(format("shade"), wgpu::TextureFormat::Rgba8UnormSrgb);
-        for linear in [
-            "normal",
-            "metallic_roughness",
-            "shadow_bias",
-            "face.threshold",
-            "class_id",
-            "studio.mine",
-        ] {
-            assert_eq!(format(linear), wgpu::TextureFormat::Rgba8Unorm, "{linear}");
-        }
-    }
-
-    #[test]
-    fn ids_are_never_interpolated_and_a_texture_may_ask_for_its_wrapping_and_filter() {
-        let registry = registry();
-        let smooth = TextureRef {
+    fn nearest_encoding_overrides_texture_sampler_and_linear_honors_sampler() {
+        let smooth = TextureBinding {
+            image: "image/a".into(),
+            tex_coord: 0,
             sampler: Some(Sampler {
                 mag_filter: Some(MagFilter::Linear),
                 wrap_s: Some(Wrap::ClampToEdge),
                 ..Sampler::default()
             }),
-            ..TextureRef::new("a".into())
+            component: None,
+            scale: None,
+            offset: None,
+            factor: None,
+            transform: None,
         };
-        let id = sampler_descriptor(Some(&smooth), registry.encoding("class_id"));
+        let nearest = sampler_descriptor(
+            Some(&smooth),
+            Encoding {
+                color_space: ColorSpace::Linear,
+                sampling: Sampling::Nearest,
+            },
+        );
         assert_eq!(
-            (id.mag_filter, id.min_filter),
+            (nearest.mag_filter, nearest.min_filter),
             (wgpu::FilterMode::Nearest, wgpu::FilterMode::Nearest)
         );
-        let base = sampler_descriptor(Some(&smooth), registry.encoding("base"));
+        let linear = sampler_descriptor(
+            Some(&smooth),
+            Encoding {
+                color_space: ColorSpace::Srgb,
+                sampling: Sampling::Linear,
+            },
+        );
         assert_eq!(
-            (base.mag_filter, base.address_mode_u),
+            (linear.mag_filter, linear.address_mode_u),
             (wgpu::FilterMode::Linear, wgpu::AddressMode::ClampToEdge)
         );
-        assert_eq!(base.address_mode_v, wgpu::AddressMode::Repeat);
+        assert_eq!(linear.address_mode_v, wgpu::AddressMode::Repeat);
     }
 }

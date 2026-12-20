@@ -162,3 +162,41 @@ def test_only_materialx_kernel_imports_materialx() -> None:
         assert "materialxgltf" not in modules, file
         if adapter not in file.parents:
             assert "MaterialX" not in modules, file
+
+
+def test_no_legacy_part_specific_rendering_or_toon_tokens() -> None:
+    repo = ROOT.parents[1]
+    scan_dirs = [
+        repo / "crates" / "kata-model",
+        repo / "crates" / "kata-hair",
+        repo / "crates" / "kata-view",
+        repo / "crates" / "kata-lib",
+        repo / "crates" / "kata-export",
+        repo / "crates" / "kata-py",
+        repo / "assets" / "shading",
+    ]
+    forbidden = (
+        "hair_occluder",
+        "fringe_follow",
+        "Mode::Cornea",
+        "Mode::Reveal",
+        "eye.layer",
+        "eye.blend",
+        "eye.screen",
+        "eye.see_through_hair",
+        "KATA_materials_toon",
+        "hair_band",
+        "hair_flow",
+        "hair_highlight",
+        "ctx.crown",
+        "kata_host.crown",
+        "registry(",
+    )
+    hits: list[str] = []
+    for base in scan_dirs:
+        for file in sorted(base.rglob("*")):
+            if not file.is_file() or file.suffix not in {".rs", ".wgsl", ".json"}:
+                continue
+            text = file.read_text(encoding="utf-8")
+            hits.extend(f"{file.relative_to(repo)}: {token}" for token in forbidden if token in text)
+    assert not hits, "\n".join(hits)

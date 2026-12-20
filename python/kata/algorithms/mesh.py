@@ -23,7 +23,7 @@ _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
 _SUBD_LEVEL = 1
 _CAP_ZERO_POINT_ATTRS = frozenset({"corner_sharpness"})
-_MIRROR_CORNER_VECTORS = frozenset({"normal", "hair_highlight"})
+_MIRROR_CORNER_VECTORS = frozenset({"normal", "tangent"})
 _MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal"})
 _UNIT_POINT_VECTORS = frozenset({"normal", "outline_normal"})
 _SIDE_SWAP = {
@@ -1094,7 +1094,7 @@ def _mirror_corners(geometry: Geometry, col: int, *, flip_u: bool) -> dict[str, 
             reordered[:, col] = -reordered[:, col]
         elif name == "uv" and flip_u:
             reordered[:, 0] = 1.0 - reordered[:, 0]
-        elif name == "hair_flow" and flip_u:
+        elif name == "flow" and flip_u:
             reordered[:, 0] = -reordered[:, 0]
         corner[name] = reordered
     return corner
@@ -1146,11 +1146,11 @@ def mirror(
     """Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding.
 
     Reflects `point["position"]`, `point["rest"]`, `point["morph/*"]`, `point["normal"]`,
-    `point["outline_normal"]`, `corner["normal"]`, and `corner["hair_highlight"]` along `axis`. Reverses each
+    `point["outline_normal"]`, `corner["normal"]`, and `corner["tangent"]` along `axis`. Reverses each
     polygon keeping corner 0 fixed (`[v0, v_{m-1}, ..., v1]`) so winding stays outward and quad fan diagonals
     stay unchanged, remaps `whole["landmarks"]` accordingly (`triangle = (m - 3) - k`,
     `barycentric = [w0, w2, w1]`), optionally flips `corner["uv"]` u-coordinates to `1 - u` and negates
-    `corner["hair_flow"][:, 0]` when `flip_u=True`, and optionally swaps left/right tokens in `whole["joints"]`
+    `corner["flow"][:, 0]` when `flip_u=True`, and optionally swaps left/right tokens in `whole["joints"]`
     and `whole["landmarks"]` keys when `swap_sides=True`.
 
     >>> from kata.core.value import Geometry

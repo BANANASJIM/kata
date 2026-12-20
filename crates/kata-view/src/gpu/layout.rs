@@ -1,35 +1,23 @@
 use std::collections::BTreeSet;
 
-use kata_model::Material;
-
 use super::shadows;
 use crate::Error;
-use crate::bind::{base_factor, bind};
+use crate::material::{StructuredMaterial, bind};
 use crate::program::Program;
 
 pub(super) fn input_layout(
     device: &wgpu::Device,
     program: &Program,
-    materials: &[Option<&Material>],
-    fallback: [f32; 3],
+    materials: &[Option<&StructuredMaterial>],
 ) -> Result<(BTreeSet<String>, Layouts), Error> {
-    let active: BTreeSet<_> = program
+    let active: BTreeSet<String> = program
         .manifest
         .inputs
-        .values()
-        .filter(|input| {
-            materials
-                .iter()
-                .any(|m| bind(input, *m, base_factor(*m, fallback)).texture.is_some())
-        })
-        .map(|input| input.semantic.clone())
+        .iter()
+        .filter(|(_, input)| materials.iter().any(|m| bind(input, *m).texture.is_some()))
+        .map(|(name, _)| name.clone())
         .collect();
-    let count = program
-        .manifest
-        .inputs
-        .values()
-        .filter(|i| active.contains(&i.semantic))
-        .count();
+    let count = active.len();
     let limits = device.limits();
     let shadows = program.reads.material.contains("shadows");
     let total = count + 1 + usize::from(shadows);

@@ -109,6 +109,33 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
         shading.material_set(draw={"alpha_mode": "invalid"})
 
 
+def test_material_set_generic_draw_validation() -> None:
+    with pytest.raises(ValueError, match="blend_mode"):
+        shading.material_set(draw={"blend_mode": "screen"})
+    with pytest.raises(TypeError, match="stencil"):
+        shading.material_set(draw={"stencil": 1})
+    with pytest.raises(ValueError, match="cast_shadow"):
+        shading.material_set(draw={"cast_shadow": [4]})
+    with pytest.raises(ValueError, match="receive_shadow"):
+        shading.material_set(draw={"receive_shadow": {"layer": 4}})
+
+    generic_draw = shading.material_set(
+        draw={
+            "alpha_mode": "blend",
+            "blend_mode": "multiply",
+            "cast_shadow": [0, 1],
+            "receive_shadow": {"layer": 1, "weight": 0.75, "radius": 2.0, "bias": 1.0},
+            "stencil": {
+                "ref": 2,
+                "write_mask": 2,
+                "pass_op": "replace",
+                "passes": {"see_through": {"enabled": True, "ref": 1, "read_mask": 1, "compare": "equal"}},
+            },
+        }
+    )
+    assert generic_draw.value["draw"]["blend_mode"] == "multiply"
+
+
 def test_assign_material_whole_region_face_ids_zero_hits_and_errors() -> None:
     mesh = _two_face_mesh()
 

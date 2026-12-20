@@ -38,12 +38,22 @@ fn attr<const N: usize>(mesh: &Mesh, name: &str, i: usize) -> Option<[f32; N]> {
     a.as_floats()?.get(i * N..i * N + N)?.try_into().ok()
 }
 
-pub type Vertex = [f32; 23];
+fn tangent_attr(mesh: &Mesh, i: usize) -> [f32; 4] {
+    if let Some(t) = attr::<4>(mesh, "tangent", i) {
+        return t;
+    }
+    if let Some([x, y, z]) = attr::<3>(mesh, "tangent", i) {
+        return [x, y, z, 1.0];
+    }
+    [0.0; 4]
+}
 
-pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
+pub type Vertex = [f32; 24];
+
+pub fn append(out: &mut Vec<Vertex>, part: &Shown, extrude: bool) {
     let mesh = part.mesh;
-    let smooth =
-        (hull && !mesh.attributes.contains_key("outline_normal")).then(|| smooth_normals(part.points, &mesh.indices));
+    let smooth = (extrude && !mesh.attributes.contains_key("outline_normal"))
+        .then(|| smooth_normals(part.points, &mesh.indices));
     for (i, (&p, &n)) in part.points.iter().zip(part.normals.iter()).enumerate() {
         let [x, y, z] = p;
         let [nx, ny, nz] = n;
@@ -52,11 +62,11 @@ pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
         let [dx, dy, dz] = attr(mesh, "outline_normal", i).unwrap_or_else(|| smooth.as_ref().map_or(n, |s| s[i]));
         let [width] = attr(mesh, "outline_width", i).unwrap_or([1.]);
         let [bias] = attr(mesh, "outline_z", i).unwrap_or_default();
-        let [fu, fv] = attr(mesh, "hair_flow", i).unwrap_or_default();
-        let [hx, hy, hz] = attr(mesh, "hair_highlight", i).unwrap_or_default();
+        let [fu, fv] = attr(mesh, "flow", i).unwrap_or_default();
+        let [tx, ty, tz, tw] = tangent_attr(mesh, i);
         let [u1, v1] = attr(mesh, "uv1", i).unwrap_or([u0, v0]);
         out.push([
-            x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, hx, hy, hz, u1, v1,
+            x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1,
         ]);
     }
 }

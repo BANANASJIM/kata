@@ -1,18 +1,19 @@
-use super::{
-    ABI, Error, Manifest, Reads,
-    generation::{fragments, prelude},
-};
-use kata_model::{ChannelType, registry};
-use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
-use naga::{Block, Expression, Function, Handle, Module, Span, Statement, Type, TypeInner};
-use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
+use naga::{Block, Expression, Function, Handle, Module, Span, Statement, Type, TypeInner};
+use serde_json::Value;
+
+use super::generation::{fragments, prelude};
+use super::{ABI, Error, Manifest, PassPhase, Reads, VertexMode};
+use crate::material::ChannelType;
+
 const SIGNATURE: [&str; 4] = ["Geometry", "Surface", "ShadingContext", "ShadeResult"];
-/// Host accessors of material data beyond the channels, and what each reads.
-const HOST_READS: [(&str, &str); 4] = [
+/// Host accessors of material data beyond manifest inputs, and what each reads.
+const HOST_READS: [(&str, &str); 5] = [
     ("cast_shadow", "shadows"),
+    ("shadow_receiver", "shadows"),
     ("ramp_bounds", "ramp"),
     ("regional_ramp", "regional_ramp"),
     ("filtered_ramp", "regional_ramp"),
@@ -82,10 +83,25 @@ fn identifier(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+fn valid_material_path(path: &str) -> bool {
+    let mut segments = path.split('.');
+    let Some(root) = segments.next() else {
+        return false;
+    };
+    if !matches!(root, "open_pbr" | "kata_toon" | "draw") {
+        return false;
+    }
+    let rest: Vec<&str> = segments.collect();
+    !rest.is_empty() && rest.iter().all(|seg| !seg.is_empty())
+}
+
 fn check_passes(manifest: &Manifest) -> Result<(), (String, String)> {
     let fail = |pointer: String, message: String| Err((pointer, message));
     if manifest.abi != ABI {
         return fail("/abi".into(), format!("expected {ABI}, got {:?}", manifest.abi));
+    }
+    if manifest.passes.is_empty() {
+        return fail("/passes".into(), format!("{ABI} requires at least one pass"));
     }
     if manifest.raw && manifest.passes.len() != 1 {
         return fail(
@@ -95,25 +111,28 @@ fn check_passes(manifest: &Manifest) -> Result<(), (String, String)> {
     }
     let mut ids = BTreeSet::new();
     for (index, pass) in manifest.passes.iter().enumerate() {
+        if !identifier(&pass.id) {
+            return fail(
+                format!("/passes/{index}/id"),
+                "a pass id must be a lowercase WGSL identifier".into(),
+            );
+        }
         if !ids.insert(&pass.id) {
             return fail(format!("/passes/{index}/id"), format!("duplicate pass {}", pass.id));
         }
-    }
-    if manifest.passes.is_empty()
-        || (manifest.passes.len() > 1 && manifest.passes[0].id != "surface")
-        || manifest
-            .passes
-            .iter()
-            .skip(1)
-            .any(|p| !matches!(p.id.as_str(), "hull" | "cornea" | "reveal"))
-    {
-        return fail(
-            "/passes".into(),
-            format!(
-                "{ABI} expects surface and optional hull, cornea and reveal passes, got {}",
-                manifest.passes.len()
-            ),
-        );
+        let phase = pass.effective_phase(index);
+        if index == 0 && phase != PassPhase::Surface {
+            return fail(
+                "/passes/0/phase".into(),
+                "the first pass must use phase \"surface\"".into(),
+            );
+        }
+        if index > 0 && phase == PassPhase::Surface {
+            return fail(
+                format!("/passes/{index}/phase"),
+                "only the first pass may use phase \"surface\"".into(),
+            );
+        }
     }
     Ok(())
 }
@@ -121,64 +140,25 @@ fn check_passes(manifest: &Manifest) -> Result<(), (String, String)> {
 pub(super) fn check(manifest: &Manifest) -> Result<(), (String, String)> {
     check_passes(manifest)?;
     let fail = |pointer: String, message: String| Err((pointer, message));
-    let registry = registry();
     for (name, input) in &manifest.inputs {
         let pointer = format!("/inputs/{name}");
         if !identifier(name) {
             return fail(pointer, "an input name is a lowercase WGSL identifier".into());
         }
-        let default = match registry.channels.get(&input.semantic) {
-            Some(def) => {
-                if def.ty != input.ty {
-                    return fail(
-                        format!("{pointer}/type"),
-                        format!(
-                            "{} is {} in the registry, got {}",
-                            input.semantic,
-                            json(def.ty),
-                            json(input.ty)
-                        ),
-                    );
-                }
-                if input.color_space.is_some() || input.component.is_some() || input.sampling.is_some() {
-                    return fail(
-                        pointer,
-                        format!(
-                            "the registry decides how {} decodes; colorSpace, component and sampling are for your own \
-                             channels",
-                            input.semantic
-                        ),
-                    );
-                }
-                input.default.as_ref().or(def.default.as_ref())
-            }
-            None if input.semantic.starts_with(&registry.custom_prefix) => input.default.as_ref(),
-            None => {
-                return fail(
-                    format!("{pointer}/semantic"),
-                    format!(
-                        "no channel {}; channels: {}; your own start with {}",
-                        input.semantic,
-                        registry.channels.keys().cloned().collect::<Vec<_>>().join(", "),
-                        registry.custom_prefix
-                    ),
-                );
-            }
-        };
-        match default {
-            None => {
-                return fail(
-                    format!("{pointer}/default"),
-                    format!("required, as {} has no registry default", input.semantic),
-                );
-            }
-            Some(value) if !input.ty.fits(value) => {
-                return fail(
-                    format!("{pointer}/default"),
-                    format!("expected {}, got {value}", json(input.ty)),
-                );
-            }
-            Some(_) => {}
+        if !valid_material_path(&input.path) {
+            return fail(
+                format!("{pointer}/path"),
+                format!(
+                    "expected a dot path starting with open_pbr., kata_toon., or draw.; got {:?}",
+                    input.path
+                ),
+            );
+        }
+        if !input.ty.fits(&input.default) {
+            return fail(
+                format!("{pointer}/default"),
+                format!("expected {}, got {}", json(input.ty), input.default),
+            );
         }
     }
     for (name, param) in &manifest.params {
@@ -207,15 +187,17 @@ fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
         .iter()
         .find(|(_, ty)| ty.name.as_deref() == Some("Surface"))
         .map(|(handle, _)| handle);
+    let has_extrude = manifest.passes.iter().any(|p| p.vertex == VertexMode::Extrude);
     let mut reached = BTreeSet::new();
     let mut stack: Vec<Handle<Function>> = module
         .functions
         .iter()
         .filter(|(_, function)| {
-            manifest.passes.iter().any(|p| {
-                function.name.as_deref() == Some(&p.entry)
-                    || (p.id == "hull" && function.name.as_deref() == Some("extrude"))
-            })
+            manifest
+                .passes
+                .iter()
+                .any(|p| function.name.as_deref() == Some(&p.entry))
+                || (has_extrude && function.name.as_deref() == Some("extrude"))
         })
         .map(|(handle, _)| handle)
         .collect();

@@ -11,7 +11,6 @@ mod uniforms;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use kata_model::Material;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use context::{Context, with_context};
@@ -23,8 +22,9 @@ use readback::read_images;
 use textures::{load_images, texture_descriptor};
 use uniforms::camera_group;
 
-use crate::draw::{Draw, Mode, crown, schedule};
-use crate::light::{Basis, Lit};
+use crate::draw::{Draw, PipelineKey, schedule};
+use crate::light::{Basis, Frames, Lit};
+use crate::material::StructuredMaterial;
 use crate::program::Program;
 use crate::recipe::Options;
 use crate::scene::Scene;
@@ -45,17 +45,18 @@ pub struct View<'a> {
     pub camera: &'a Camera,
     pub lit: &'a Lit,
     pub head: Basis,
+    pub frames: &'a Frames,
     pub program: &'a Program,
     pub size: [u32; 2],
     /// The camera's matrix with the depth range to draw in.
     pub matrix: glam::Mat4,
     pub outline: Option<crate::OutlineScale>,
-    pub shadows: crate::Shadows,
+    pub shadows: &'a crate::Shadows,
     pub msaa: bool,
 }
 
 pub fn draw(
-    materials: &BTreeMap<String, Material>,
+    materials: &BTreeMap<String, StructuredMaterial>,
     images: &BTreeMap<String, TextureData>,
     scene: &Scene,
     view: &View,
@@ -68,7 +69,7 @@ pub fn draw(
 
 fn draw_with(
     context: &Context,
-    materials: &BTreeMap<String, Material>,
+    materials: &BTreeMap<String, StructuredMaterial>,
     images: &BTreeMap<String, TextureData>,
     scene: &Scene,
     view: &View,
@@ -78,17 +79,19 @@ fn draw_with(
         camera, size, program, ..
     } = *view;
     let device = &context.device;
-    let materials: Vec<Option<&Material>> = scene
+    let materials: Vec<Option<&StructuredMaterial>> = scene
         .shown
         .iter()
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
-    let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
+    let (active, layouts) = input_layout(device, program, &materials)?;
     let clay = program.manifest.name == "clay";
     let surface = clay.then(|| vec![None; materials.len()]);
     let appearance = surface.as_ref().unwrap_or(&materials);
     let commands = schedule(scene, camera, appearance, program);
-    let blend = commands.iter().any(|d| matches!(d.mode, Mode::Layer { .. }));
+    let blend = commands
+        .iter()
+        .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.blend.is_some()));
     let format = if program.manifest.raw && !blend {
         SURFACE
     } else {
@@ -96,23 +99,20 @@ fn draw_with(
     };
     let samples = if view.msaa { 4 } else { 1 };
     let pipelines = pipelines(device, &layouts, program, &active, &commands, format, samples)?;
-    let camera_group = camera_group(
-        device,
-        &layouts.camera,
-        view,
-        crown(scene, &materials, view.head),
-        view.matrix,
-    );
-    let views = load_images(context, images, scene, &materials, program, options, &active)?;
+    let camera_group = camera_group(device, &layouts.camera, view, view.matrix);
+    let views = load_images(context, images, scene, &materials, program, &active)?;
     let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
-    let bind = |values: &[Option<&Material>]| {
+    let bind = |values: &[Option<&StructuredMaterial>]| {
         let parts = smooth.clone().zip(values.iter().copied());
         material_groups(context, &layouts, &views, parts, view, options, &active)
     };
     let clay_groups = surface.as_deref().map(bind);
     let groups = bind(&materials);
     let appearance_groups = clay_groups.as_ref().unwrap_or(&groups);
-    let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
+    let needs_extrude = commands
+        .iter()
+        .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.vertex_extrude));
+    let (vertices, indices, draws) = geometry(device, scene, needs_extrude);
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
             size,
@@ -186,7 +186,11 @@ fn attachment_view(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
+fn geometry(
+    device: &wgpu::Device,
+    scene: &Scene,
+    extrude: bool,
+) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut draws = Vec::new();
@@ -194,7 +198,7 @@ fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, 
     for part in &scene.shown {
         if part.original == offsets.len() {
             offsets.push(i32::try_from(vertices.len()).expect("vertices fit"));
-            vertices::append(&mut vertices, part, hull);
+            vertices::append(&mut vertices, part, extrude);
         }
         let base_vertex = offsets[part.original];
         let first = u32::try_from(indices.len()).expect("indices fit");
@@ -229,7 +233,7 @@ fn measurement_pass(count: usize) -> (Vec<Draw>, wgpu::Color) {
     let geometry: Vec<_> = (0..count)
         .map(|part| Draw {
             part,
-            mode: Mode::Geometry,
+            pipeline: PipelineKey::Geometry,
             reference: 0,
         })
         .collect();

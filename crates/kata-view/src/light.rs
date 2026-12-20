@@ -118,12 +118,22 @@ fn named<'a>(options: &'a Options, name: &str) -> Result<&'a Lighting, Error> {
     })
 }
 
+/// Resolve a frame basis with the same fallback order as directional lights.
+pub fn frame_basis(frames: &Frames, frame: Frame, camera: &Camera) -> Basis {
+    let fallback: &[Frame] = match frame {
+        Frame::Head => &[Frame::Head, Frame::Body],
+        Frame::Body => &[Frame::Body],
+        Frame::Camera => &[],
+    };
+    fallback
+        .iter()
+        .find_map(|candidate| frames.get(candidate).copied())
+        .unwrap_or_else(|| facing(camera))
+}
+
 /// The head frame, else the body's, else the camera's, for programs that orient effects by the head.
 pub fn head(frames: &Frames, camera: &Camera) -> Basis {
-    [Frame::Head, Frame::Body]
-        .iter()
-        .find_map(|frame| frames.get(frame).copied())
-        .unwrap_or_else(|| facing(camera))
+    frame_basis(frames, Frame::Head, camera)
 }
 
 /// The camera's axes as a frame whose forward points at the viewer.

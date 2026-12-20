@@ -390,3 +390,554 @@ fn missing_shade_texture_reports_the_image_slot() {
     .expect("render");
     assert_eq!(out.missing, ["image/gone"]);
 }
+
+fn rect(x0: f32, x1: f32, z: f32) -> Mesh {
+    Mesh {
+        positions: vec![[x0, 0.0, z], [x1, 0.0, z], [x0, 1.0, z], [x1, 1.0, z]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn generic_stencil_overlay_blends_only_behind_occluder() {
+    let mut front_mesh = rect(0.0, 1.0, 0.2);
+    front_mesh.material = Some("material/front".into());
+    let mut back_mesh = rect(0.0, 2.0, 0.0);
+    back_mesh.material = Some("material/back".into());
+    let mut fixture = scene(&[("front", front_mesh), ("back", back_mesh)]);
+    fixture.materials.insert(
+        "material/front".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.0, 1.0]},
+            "draw": {
+                "stencil": {"ref": 1, "write_mask": 1, "pass_op": "replace"}
+            }
+        }),
+    );
+    fixture.materials.insert(
+        "material/back".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0]},
+            "draw": {
+                "stencil": {
+                    "ref": 2,
+                    "write_mask": 2,
+                    "pass_op": "replace",
+                    "passes": {
+                        "see_through": {
+                            "enabled": true,
+                            "ref": 1,
+                            "read_mask": 1,
+                            "write_mask": 0,
+                            "compare": "equal"
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    let shading = json!({
+        "manifest": {
+            "abi": "kata.shading/1",
+            "name": "stencil_probe",
+            "source": "stencil_probe.wgsl",
+            "passes": [
+                {"id": "surface", "entry": "shade", "phase": "surface"},
+                {
+                    "id": "see_through",
+                    "entry": "overlay",
+                    "phase": "overlay",
+                    "depth_compare": "greater",
+                    "depth_write": false,
+                    "blend": "alpha",
+                    "require": "stencil_opt_in"
+                }
+            ]
+        },
+        "source": "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(s.base.rgb, s.base.a); }\n\
+                   fn overlay(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(s.base.rgb, 0.5); }\n"
+    });
+    let recipe: Recipe = serde_json::from_value(json!({"shading": shading, "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let out = render(&fixture, &recipe, &options).expect("render");
+    let overlap = out.linear[3 * 8 + 2];
+    let exposed = out.linear[3 * 8 + 5];
+    assert!(
+        (overlap[0] - 0.5).abs() < 0.02 && overlap[1] < 0.02 && (overlap[2] - 0.5).abs() < 0.02,
+        "overlap should blend 50/50 red+blue: {overlap:?}"
+    );
+    assert!(
+        (exposed[0] - 1.0).abs() < 0.02 && exposed[1] < 0.02 && exposed[2] < 0.02,
+        "exposed back quad must stay pure red with zero bleed: {exposed:?}"
+    );
+}
+
+#[test]
+fn generic_additive_coat_overlay_adds_only_on_visible_stenciled_fragments() {
+    let mut blocker = rect(0.0, 1.0, 0.2);
+    blocker.material = Some("material/blocker".into());
+    let mut coated = rect(0.0, 2.0, 0.0);
+    coated.material = Some("material/coated".into());
+    let mut fixture = scene(&[("blocker", blocker), ("coated", coated)]);
+    fixture.materials.insert(
+        "material/blocker".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.0, 0.4]},
+            "draw": {"stencil": {"ref": 1, "write_mask": 1, "pass_op": "replace"}}
+        }),
+    );
+    fixture.materials.insert(
+        "material/coated".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.4, 0.0]},
+            "draw": {
+                "stencil": {
+                    "ref": 2,
+                    "write_mask": 2,
+                    "pass_op": "replace",
+                    "passes": {
+                        "coat": {
+                            "enabled": true,
+                            "ref": 2,
+                            "read_mask": 2,
+                            "write_mask": 0,
+                            "compare": "equal"
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    let shading = json!({
+        "manifest": {
+            "abi": "kata.shading/1",
+            "name": "coat_probe",
+            "source": "coat_probe.wgsl",
+            "passes": [
+                {"id": "surface", "entry": "shade", "phase": "surface"},
+                {
+                    "id": "coat",
+                    "entry": "coat",
+                    "phase": "overlay",
+                    "depth_compare": "less_equal",
+                    "depth_write": false,
+                    "blend": "add",
+                    "require": "stencil_opt_in"
+                }
+            ]
+        },
+        "source": "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(s.base.rgb, s.base.a); }\n\
+                   fn coat(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(vec3<f32>(0.5, 0.0, 0.0), 1.0); }\n"
+    });
+    let recipe: Recipe = serde_json::from_value(json!({"shading": shading, "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let out = render(&fixture, &recipe, &options).expect("render");
+    let occluded = out.linear[3 * 8 + 2];
+    let visible = out.linear[3 * 8 + 5];
+    assert!(
+        occluded[0] < 0.02 && occluded[1] < 0.02 && (occluded[2] - 0.4).abs() < 0.02,
+        "occluded region must not receive coat: {occluded:?}"
+    );
+    assert!(
+        (visible[0] - 0.5).abs() < 0.02 && (visible[1] - 0.4).abs() < 0.02 && visible[2] < 0.02,
+        "visible region must receive additive coat: {visible:?}"
+    );
+}
+
+#[test]
+fn generic_blend_modes_alpha_multiply_and_add_match_linear_math() {
+    let run = |mode: &str| -> [f32; 4] {
+        let mut back = quad(0.0);
+        back.material = Some("material/back".into());
+        let mut front = quad(0.1);
+        front.material = Some("material/front".into());
+        let mut fixture = scene(&[("back", back), ("front", front)]);
+        fixture.materials.insert(
+            "material/back".into(),
+            json!({"open_pbr": {"base_color": [0.8, 0.6, 0.4]}}),
+        );
+        fixture.materials.insert(
+            "material/front".into(),
+            json!({
+                "open_pbr": {"base_color": [0.5, 0.25, 1.0], "geometry_opacity": 0.5},
+                "draw": {"alpha_mode": "blend", "blend_mode": mode, "depth_write": false}
+            }),
+        );
+        let recipe: Recipe = serde_json::from_value(json!({"shading": "flat", "msaa": false})).expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        render(&fixture, &recipe, &options).expect("render").linear[3 * 8 + 3]
+    };
+    let check = |got: [f32; 4], expected: [f32; 3], label: &str| {
+        for (a, b) in got[..3].iter().zip(expected) {
+            assert!((a - b).abs() < 0.02, "{label}: got {got:?}, expected {expected:?}");
+        }
+    };
+    check(run("alpha"), [0.65, 0.425, 0.7], "alpha");
+    check(run("multiply"), [0.6, 0.375, 0.4], "multiply");
+    check(run("add"), [1.05, 0.725, 0.9], "add");
+}
+
+#[test]
+fn generic_selective_shadow_layers_isolate_caster_and_receiver_masks() {
+    let mut recv0 = rect(0.0, 1.0, 0.0);
+    recv0.material = Some("material/recv0".into());
+    let mut recv1 = rect(1.0, 2.0, 0.0);
+    recv1.material = Some("material/recv1".into());
+    let mut caster = rect(0.1, 1.9, 0.35);
+    caster.material = Some("material/caster".into());
+    let mut fixture = scene(&[("recv0", recv0), ("recv1", recv1), ("caster", caster)]);
+    fixture.materials.insert(
+        "material/recv0".into(),
+        json!({
+            "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+            "kata_toon": {"shade_color": [0.1, 0.1, 0.1]},
+            "draw": {"receive_shadow": {"layer": 0, "weight": 1.0}}
+        }),
+    );
+    fixture.materials.insert(
+        "material/recv1".into(),
+        json!({
+            "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+            "kata_toon": {"shade_color": [0.1, 0.1, 0.1]},
+            "draw": {"receive_shadow": {"layer": 1, "weight": 1.0}}
+        }),
+    );
+    fixture.materials.insert(
+        "material/caster".into(),
+        json!({
+            "open_pbr": {"base_color": [0.5, 0.5, 0.5]},
+            "draw": {"cast_shadow": 2}
+        }),
+    );
+    let mut recipe: Recipe = serde_json::from_value(json!({
+        "shading": "hybrid",
+        "msaa": false,
+        "shadows": {
+            "resolution": 256,
+            "layers": [
+                {"caster_mask": 1},
+                {"caster_mask": 2, "frame": "head", "follow": 0.8, "fit_casters": true}
+            ]
+        }
+    }))
+    .expect("recipe");
+    let mut small_caster = rect(0.2, 1.8, 0.5);
+    small_caster.positions = vec![[0.2, 0.60, 0.5], [1.8, 0.60, 0.5], [0.2, 0.95, 0.5], [1.8, 0.95, 0.5]].into();
+    small_caster.material = Some("material/caster".into());
+    fixture.parts.insert("caster".into(), small_caster);
+
+    let lighting = json!({
+        "lights": [{"frame": "camera", "direction": [0.0, 0.8, 0.6], "color": [1, 1, 1], "intensity": 1.0}],
+        "ambient": {"color": [1, 1, 1], "intensity": 0.0},
+        "time": 0,
+        "seed": 0
+    });
+    recipe.lighting = Some(serde_json::from_value(lighting).expect("lighting"));
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let out = render(&fixture, &recipe, &options).expect("render");
+    let lit_layer0 = out.linear[38 * 64 + 20][0];
+    let shadowed_layer1 = out.linear[38 * 64 + 44][0];
+    assert!(
+        shadowed_layer1 + 0.15 < lit_layer0,
+        "layer 1 receiver must be shadowed while layer 0 receiver stays lit: layer0={lit_layer0}, layer1={shadowed_layer1}"
+    );
+}
+
+#[test]
+fn direct_open_pbr_and_kata_toon_binding_supports_independent_textures_ramp_and_specular_band() {
+    let mut mesh = rect(0.0, 2.0, 0.0);
+    mesh.material = Some("material/m".into());
+    mesh.attributes.insert(
+        "tangent".into(),
+        kata_model::Attribute::floats(3, [1.0, 0.0, 0.0].repeat(4)),
+    );
+    mesh.attributes
+        .insert("flow".into(), kata_model::Attribute::floats(2, [0.0, 1.0].repeat(4)));
+    mesh.attributes.insert(
+        "uv1".into(),
+        kata_model::Attribute::floats(2, vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+    );
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/rough".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![64, 64, 64, 255, 220, 220, 220, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.images.insert(
+        "image/metal".into(),
+        TextureData::Rgba8 {
+            size: [4, 4],
+            pixels: vec![180; 4 * 4 * 4],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/m".into(),
+        json!({
+            "open_pbr": {
+                "base_color": [0.8, 0.5, 0.4],
+                "specular_roughness": {"image": "image/rough", "texcoord": 0, "component": "r"},
+                "base_metalness": {"image": "image/metal", "texcoord": 1, "component": "r"},
+                "coat_weight": 0.4,
+                "coat_roughness": 0.2
+            },
+            "kata_toon": {
+                "shade_color": [0.3, 0.2, 0.25],
+                "ramp": {
+                    "stops": [
+                        {"at": -0.2, "color": "shade"},
+                        {"at": 0.0, "color": "mid"},
+                        {"at": 0.3, "color": "base"}
+                    ],
+                    "interpolation": "smooth"
+                },
+                "specular_band": {
+                    "strength": 0.6,
+                    "width": 0.3,
+                    "shift": 0.0,
+                    "color": [1.0, 0.9, 0.8],
+                    "sharpness": 0.7
+                },
+                "outline": {"mode": "hull", "width": 2.0, "unit": "world_mm"}
+            }
+        }),
+    );
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let hybrid: Recipe = serde_json::from_value(json!({"shading": "hybrid", "msaa": false})).expect("recipe");
+    let clay: Recipe = serde_json::from_value(json!({"shading": "clay", "msaa": false})).expect("recipe");
+    let out = render(&fixture, &hybrid, &options).expect("render");
+    let base = render(&fixture, &clay, &options).expect("clay");
+    assert!(out.losses.is_empty(), "unexpected losses: {:?}", out.losses);
+    assert!(out.missing.is_empty(), "unexpected missing: {:?}", out.missing);
+    assert_eq!(out.id, base.id);
+    assert_eq!(out.depth, base.depth);
+    assert_eq!(out.normal, base.normal);
+}
+
+#[test]
+fn textured_pbr_factors_are_applied_once_without_squaring() {
+    let run = |material: serde_json::Value, lighting: serde_json::Value| -> [f32; 4] {
+        let mut mesh = quad(0.0);
+        mesh.material = Some("material/m".into());
+        let mut fixture = scene(&[("quad", mesh)]);
+        for (name, space) in [
+            ("image/white_srgb", ColorSpace::Srgb),
+            ("image/white_lin", ColorSpace::Linear),
+        ] {
+            fixture.images.insert(
+                name.into(),
+                TextureData::Rgba8 {
+                    size: [2, 2],
+                    pixels: vec![255; 2 * 2 * 4],
+                    color_space: space,
+                },
+            );
+        }
+        fixture.materials.insert("material/m".into(), material);
+        let recipe: Recipe =
+            serde_json::from_value(json!({"shading": "pbr", "lighting": lighting, "msaa": false})).expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        render(&fixture, &recipe, &options).expect("render").linear[3 * 8 + 3]
+    };
+
+    let dark = json!({"lights": [], "ambient": {"color": [0, 0, 0], "intensity": 0.0}, "time": 0, "seed": 0});
+    let emitted = run(
+        json!({"open_pbr": {
+            "base_color": [0.0, 0.0, 0.0],
+            "emission_color": {"image": "image/white_srgb", "factor": [0.5, 0.25, 0.0]},
+            "emission_luminance": 1.0
+        }}),
+        dark,
+    );
+    assert!(
+        (emitted[0] - 0.5).abs() < 0.02 && (emitted[1] - 0.25).abs() < 0.02 && emitted[2] < 0.02,
+        "textured emission factor must apply once, not squared: {emitted:?}"
+    );
+
+    let key = json!({
+        "lights": [{"frame": "camera", "direction": [0.0, 0.0, 1.0], "color": [1, 1, 1], "intensity": 2.0}],
+        "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+        "time": 0,
+        "seed": 0
+    });
+    let rough_mat = |rough: serde_json::Value| json!({"open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_roughness": rough, "base_metalness": 0.0}});
+    let rough_tex = run(
+        rough_mat(json!({"image": "image/white_lin", "factor": 0.5})),
+        key.clone(),
+    );
+    let rough_scalar = run(rough_mat(json!(0.5)), key.clone());
+    let rough_sq = run(rough_mat(json!(0.25)), key.clone());
+    assert!(
+        (rough_tex[0] - rough_scalar[0]).abs() < 0.02 && (rough_tex[0] - rough_sq[0]).abs() > 0.05,
+        "textured roughness must match 0.5 ({rough_scalar:?}), not 0.25 ({rough_sq:?}): got {rough_tex:?}"
+    );
+
+    let metal_mat = |metal: serde_json::Value| json!({"open_pbr": {"base_color": [0.8, 0.4, 0.2], "specular_roughness": 0.5, "base_metalness": metal}});
+    let metal_tex = run(
+        metal_mat(json!({"image": "image/white_lin", "factor": 0.5})),
+        key.clone(),
+    );
+    let metal_scalar = run(metal_mat(json!(0.5)), key.clone());
+    let metal_sq = run(metal_mat(json!(0.25)), key);
+    assert!(
+        (metal_tex[0] - metal_scalar[0]).abs() < 0.02 && (metal_tex[0] - metal_sq[0]).abs() > 0.03,
+        "textured metalness must match 0.5 ({metal_scalar:?}), not 0.25 ({metal_sq:?}): got {metal_tex:?}"
+    );
+}
+
+#[test]
+fn pass_level_multiply_blend_premultiplies_and_stencil_opt_in_inherits_pass_defaults() {
+    let mut masked = rect(0.0, 1.0, 0.0);
+    masked.material = Some("material/masked".into());
+    let mut plain = rect(1.0, 2.0, 0.0);
+    plain.material = Some("material/plain".into());
+    let mut fixture = scene(&[("masked", masked), ("plain", plain)]);
+    fixture.materials.insert(
+        "material/masked".into(),
+        json!({
+            "open_pbr": {"base_color": [0.8, 0.6, 0.4]},
+            "draw": {
+                "stencil": {
+                    "ref": 1,
+                    "write_mask": 1,
+                    "pass_op": "replace",
+                    "passes": {"tint": {"enabled": true}}
+                }
+            }
+        }),
+    );
+    fixture.materials.insert(
+        "material/plain".into(),
+        json!({"open_pbr": {"base_color": [0.8, 0.6, 0.4]}}),
+    );
+    let shading = json!({
+        "manifest": {
+            "abi": "kata.shading/1",
+            "name": "multiply_stencil_probe",
+            "source": "probe.wgsl",
+            "passes": [
+                {"id": "surface", "entry": "shade", "phase": "surface"},
+                {
+                    "id": "tint",
+                    "entry": "tint",
+                    "phase": "overlay",
+                    "depth_compare": "less_equal",
+                    "depth_write": false,
+                    "blend": "multiply",
+                    "require": "stencil_opt_in",
+                    "stencil": {
+                        "ref": 1,
+                        "read_mask": 1,
+                        "write_mask": 0,
+                        "compare": "equal"
+                    }
+                }
+            ]
+        },
+        "source": "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(s.base.rgb, 1.0); }\n\
+                   fn tint(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(vec3<f32>(0.5, 0.25, 1.0), 0.5); }\n"
+    });
+    let recipe: Recipe = serde_json::from_value(json!({"shading": shading, "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let out = render(&fixture, &recipe, &options).expect("render");
+    let tinted = out.linear[3 * 8 + 2];
+    let untouched = out.linear[3 * 8 + 5];
+    for (got, want) in tinted[..3].iter().zip([0.6, 0.375, 0.4]) {
+        assert!(
+            (got - want).abs() < 0.02,
+            "pass-level multiply must premultiply RGB by alpha on stenciled region: got {tinted:?}, want {want}"
+        );
+    }
+    for (got, want) in untouched[..3].iter().zip([0.8, 0.6, 0.4]) {
+        assert!(
+            (got - want).abs() < 0.02,
+            "unmasked region must stay untouched: got {untouched:?}"
+        );
+    }
+}
+
+#[test]
+fn outline_unit_falls_back_to_recipe_when_omitted_in_material() {
+    let box_mesh = Mesh {
+        positions: vec![
+            [-0.4, -0.4, 0.4],
+            [0.4, -0.4, 0.4],
+            [0.4, 0.4, 0.4],
+            [-0.4, 0.4, 0.4],
+            [-0.4, -0.4, -0.4],
+            [0.4, -0.4, -0.4],
+            [0.4, 0.4, -0.4],
+            [-0.4, 0.4, -0.4],
+        ]
+        .into(),
+        indices: vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [5, 4, 7],
+            [5, 7, 6],
+            [4, 0, 3],
+            [4, 3, 7],
+            [1, 5, 6],
+            [1, 6, 2],
+            [3, 2, 6],
+            [3, 6, 7],
+            [4, 5, 1],
+            [4, 1, 0],
+        ]
+        .into(),
+        ..Mesh::default()
+    };
+    let slots = ["material/ink".to_owned()];
+    let assignments = [0usize; 12];
+    let materials = std::collections::BTreeMap::from([(
+        "material/ink".to_owned(),
+        json!({
+            "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+            "kata_toon": {
+                "outline": {"mode": "hull", "width": 0.1, "color": [1.0, 0.0, 0.0], "lighting_mix": 0.0}
+            }
+        }),
+    )]);
+    let images = std::collections::BTreeMap::new();
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let count_red = |unit: &str| {
+        let input = kata_view::SceneInput {
+            parts: vec![kata_view::PartInput {
+                name: "cube",
+                mesh: &box_mesh,
+                positions: &box_mesh.positions,
+                normals: None,
+                slots: &slots,
+                assignments: &assignments,
+            }],
+            materials: &materials,
+            images: &images,
+        };
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "outline": {"scale": 1.0, "unit": unit},
+            "msaa": false
+        }))
+        .expect("recipe");
+        let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+        options.size = [32, 32];
+        kata_view::render_values(&input, &cam, &recipe, &options, &Frames::new())
+            .expect("render")
+            .linear
+            .iter()
+            .filter(|px| px[0] > 0.7 && px[1] < 0.1 && px[2] < 0.1)
+            .count()
+    };
+    let screen_px = count_red("screen_ratio");
+    let world_px = count_red("world_mm");
+    assert!(
+        screen_px > world_px + 20,
+        "recipe outline.unit must apply when material omits unit: screen_px={screen_px}, world_px={world_px}"
+    );
+}

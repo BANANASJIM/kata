@@ -1,24 +1,14 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use kata_lib::gltf::{self, Built, MTOON, TOON};
-use kata_lib::mtoon::{MToon, SPEC_VERSION};
-use kata_model::{PartTree, TextureRef, compact};
+use kata_lib::gltf::{self, Built, MTOON};
+use kata_model::{MTOON_SPEC_VERSION, MToon, PartTree, TextureRef, compact};
 use serde_json::{Value, json};
 
 use crate::{Error, Kind, Manifest, Profile, entry};
 
 pub fn textures(mtoon: &MToon) -> impl Iterator<Item = &TextureRef> {
-    [
-        &mtoon.shade_multiply_texture,
-        &mtoon.shading_shift_texture,
-        &mtoon.matcap_texture,
-        &mtoon.rim_multiply_texture,
-        &mtoon.outline_width_multiply_texture,
-        &mtoon.uv_animation_mask_texture,
-    ]
-    .into_iter()
-    .filter_map(Option::as_ref)
+    mtoon.textures()
 }
 
 pub fn prepare_direct(
@@ -94,7 +84,7 @@ pub fn write_direct(
                 ))
             })
         })?;
-        value["specVersion"] = json!(SPEC_VERSION);
+        value["specVersion"] = json!(MTOON_SPEC_VERSION);
         let extensions = built.root["materials"][index]
             .as_object_mut()
             .expect("material entry is an object")
@@ -102,7 +92,6 @@ pub fn write_direct(
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .expect("material extensions is an object");
-        extensions.remove(TOON);
         extensions.insert(MTOON.into(), value);
         entry(
             manifest,
