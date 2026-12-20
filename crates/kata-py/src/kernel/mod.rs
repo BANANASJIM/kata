@@ -138,6 +138,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         export::kernel_export_vrm,
         mesh::kernel_vertex_normals,
         mesh::kernel_position_remap,
+        mesh::kernel_fair,
         mesh::kernel_flip_caps,
         mesh::kernel_boundary_loops,
         mesh::kernel_intersecting_faces,

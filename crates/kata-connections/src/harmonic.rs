@@ -1,6 +1,7 @@
 //! Harmonic-rotation Poisson solver for mesh-intrinsic soft follow on one connected shell.
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Similarity, curve_edges, polar_rotation};
+use kata_kernel::laplacian::{FreeLaplacian, PcgScratch, half_cot};
 use kata_model::Mesh;
 use std::collections::BTreeMap;
 
@@ -8,12 +9,8 @@ const MIN_EDGE_WEIGHT: f64 = 1e-3;
 const MAX_EDGE_WEIGHT: f64 = 1e3;
 const FRAME_DEDUP_TOL: f64 = 1e-10;
 const CONSTANT_RESIDUAL_TOL: f64 = 1e-11;
-const PCG_REL_TOL_SQ: f64 = 1e-20;
-const MIN_PCG_ITERS: usize = 256;
-const MAX_PCG_ITERS: usize = 4000;
 const DET_FLOOR: f64 = 1e-12;
 const BLEND_DET_FLOOR: f64 = 1e-6;
-const COT_CROSS_TOL: f64 = 1e-12;
 const CURVE_LEN_FLOOR_SCALE: f64 = 1e-6;
 
 /// Weighted undirected graph on one connected shell's local vertices (`0..rows.len()`).
@@ -28,37 +25,6 @@ struct TransformClass {
     scale: f64,
     rot: DMat3,
     gradient: DMat3,
-}
-
-struct FreeLaplacian {
-    n_free: usize,
-    diag: Vec<f64>,
-    inv_diag: Vec<f64>,
-    row_ptr: Vec<usize>,
-    split: Vec<usize>,
-    off_col: Vec<usize>,
-    off_val: Vec<f64>,
-    pin_ptr: Vec<usize>,
-    pin_local: Vec<usize>,
-    pin_val: Vec<f64>,
-}
-
-struct PcgScratch {
-    residual: Vec<f64>,
-    precond: Vec<f64>,
-    dir: Vec<f64>,
-    mat_dir: Vec<f64>,
-}
-
-impl PcgScratch {
-    fn new(size: usize) -> Self {
-        Self {
-            residual: vec![0.0; size],
-            precond: vec![0.0; size],
-            dir: vec![0.0; size],
-            mat_dir: vec![0.0; size],
-        }
-    }
 }
 
 /// Builds deterministic positive-weight shell graphs for every connected component in one pass.
@@ -189,16 +155,6 @@ fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usi
     }
 }
 
-fn half_cot(edge_u: DVec3, edge_v: DVec3) -> f64 {
-    let cross_len = edge_u.cross(edge_v).length();
-    let scale = edge_u.length() * edge_v.length();
-    if cross_len > COT_CROSS_TOL * scale {
-        edge_u.dot(edge_v) / (2.0 * cross_len)
-    } else {
-        0.0
-    }
-}
-
 fn same_frame(scale_a: f64, rot_a: DMat3, scale_b: f64, rot_b: DMat3) -> bool {
     if (scale_a - scale_b).abs() > FRAME_DEDUP_TOL {
         return false;
@@ -226,183 +182,6 @@ fn fit_group_frame(samples: &[(Vec3, Vec3)]) -> (f64, DMat3) {
         return (1.0, DMat3::IDENTITY);
     }
     (scale, rot)
-}
-
-fn dot(lhs: &[f64], rhs: &[f64]) -> f64 {
-    lhs.iter().zip(rhs).fold(0.0, |acc, (&a, &b)| a.mul_add(b, acc))
-}
-
-impl FreeLaplacian {
-    fn build(graph: &ShellGraph, free_of: &[Option<usize>], n_free: usize) -> Self {
-        let mut diag = vec![0.0_f64; n_free];
-        let mut free_counts = vec![0_usize; n_free];
-        let mut pin_counts = vec![0_usize; n_free];
-        for &(first, second, weight) in &graph.edges {
-            match (free_of[first], free_of[second]) {
-                (Some(fi), Some(fj)) => {
-                    diag[fi] += weight;
-                    diag[fj] += weight;
-                    free_counts[fi] += 1;
-                    free_counts[fj] += 1;
-                }
-                (Some(fi), None) => {
-                    diag[fi] += weight;
-                    pin_counts[fi] += 1;
-                }
-                (None, Some(fj)) => {
-                    diag[fj] += weight;
-                    pin_counts[fj] += 1;
-                }
-                (None, None) => {}
-            }
-        }
-        let mut row_ptr = Vec::with_capacity(n_free + 1);
-        let mut pin_ptr = Vec::with_capacity(n_free + 1);
-        row_ptr.push(0);
-        pin_ptr.push(0);
-        for (&fc, &pc) in free_counts.iter().zip(&pin_counts) {
-            row_ptr.push(row_ptr[row_ptr.len() - 1] + fc);
-            pin_ptr.push(pin_ptr[pin_ptr.len() - 1] + pc);
-        }
-        let total_off = row_ptr[n_free];
-        let total_pin = pin_ptr[n_free];
-        let mut off_col = vec![0_usize; total_off];
-        let mut off_val = vec![0.0_f64; total_off];
-        let mut pin_local = vec![0_usize; total_pin];
-        let mut pin_val = vec![0.0_f64; total_pin];
-        let mut free_cursor = row_ptr[..n_free].to_vec();
-        let mut pin_cursor = pin_ptr[..n_free].to_vec();
-        for &(first, second, weight) in &graph.edges {
-            match (free_of[first], free_of[second]) {
-                (Some(fi), Some(fj)) => {
-                    let slot_i = free_cursor[fi];
-                    off_col[slot_i] = fj;
-                    off_val[slot_i] = weight;
-                    free_cursor[fi] += 1;
-                    let slot_j = free_cursor[fj];
-                    off_col[slot_j] = fi;
-                    off_val[slot_j] = weight;
-                    free_cursor[fj] += 1;
-                }
-                (Some(fi), None) => {
-                    let slot = pin_cursor[fi];
-                    pin_local[slot] = second;
-                    pin_val[slot] = weight;
-                    pin_cursor[fi] += 1;
-                }
-                (None, Some(fj)) => {
-                    let slot = pin_cursor[fj];
-                    pin_local[slot] = first;
-                    pin_val[slot] = weight;
-                    pin_cursor[fj] += 1;
-                }
-                (None, None) => {}
-            }
-        }
-        let split = (0..n_free)
-            .map(|row| {
-                let start = row_ptr[row];
-                let end = row_ptr[row + 1];
-                debug_assert!(off_col[start..end].windows(2).all(|pair| pair[0] < pair[1]));
-                start + off_col[start..end].partition_point(|&col| col < row)
-            })
-            .collect();
-        let inv_diag = diag
-            .iter()
-            .map(|&val| if val > 0.0 { val.recip() } else { 0.0 })
-            .collect();
-        Self {
-            n_free,
-            diag,
-            inv_diag,
-            row_ptr,
-            split,
-            off_col,
-            off_val,
-            pin_ptr,
-            pin_local,
-            pin_val,
-        }
-    }
-
-    fn mul(&self, vec: &[f64], out: &mut [f64]) {
-        for (row, (&diag_val, slot)) in self.diag.iter().zip(out.iter_mut()).enumerate() {
-            let mut acc = diag_val * vec[row];
-            let range = self.row_ptr[row]..self.row_ptr[row + 1];
-            for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
-                acc = (-weight).mul_add(vec[col], acc);
-            }
-            *slot = acc;
-        }
-    }
-
-    fn apply_ssor(&self, rhs: &[f64], out: &mut [f64]) {
-        for row in 0..self.n_free {
-            let mut sum = rhs[row];
-            let range = self.row_ptr[row]..self.split[row];
-            for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
-                sum = weight.mul_add(out[col], sum);
-            }
-            out[row] = sum * self.inv_diag[row];
-        }
-        for row in (0..self.n_free).rev() {
-            let mut sum = 0.0;
-            let range = self.split[row]..self.row_ptr[row + 1];
-            for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
-                sum = weight.mul_add(out[col], sum);
-            }
-            out[row] = sum.mul_add(self.inv_diag[row], out[row]);
-        }
-    }
-
-    fn solve_pcg(&self, rhs: &[f64], sol: &mut [f64], scratch: &mut PcgScratch) {
-        sol.fill(0.0);
-        let rhs_norm_sq = dot(rhs, rhs);
-        if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
-            return;
-        }
-        let tol_sq = PCG_REL_TOL_SQ * rhs_norm_sq;
-        scratch.residual.copy_from_slice(rhs);
-        self.apply_ssor(&scratch.residual, &mut scratch.precond);
-        scratch.dir.copy_from_slice(&scratch.precond);
-        let mut rz = dot(&scratch.residual, &scratch.precond);
-        let max_iters = (2 * self.n_free).clamp(MIN_PCG_ITERS, MAX_PCG_ITERS);
-        for _ in 0..max_iters {
-            if rz <= 0.0 || !rz.is_finite() {
-                break;
-            }
-            self.mul(&scratch.dir, &mut scratch.mat_dir);
-            let pap = dot(&scratch.dir, &scratch.mat_dir);
-            if pap <= 0.0 || !pap.is_finite() {
-                break;
-            }
-            let alpha = rz / pap;
-            let mut err_norm_sq = 0.0;
-            for ((sol_i, res_i), (&dir_i, &ap_i)) in sol
-                .iter_mut()
-                .zip(scratch.residual.iter_mut())
-                .zip(scratch.dir.iter().zip(&scratch.mat_dir))
-            {
-                *sol_i = alpha.mul_add(dir_i, *sol_i);
-                let next_res = (-alpha).mul_add(ap_i, *res_i);
-                *res_i = next_res;
-                err_norm_sq = next_res.mul_add(next_res, err_norm_sq);
-            }
-            if err_norm_sq <= tol_sq {
-                break;
-            }
-            self.apply_ssor(&scratch.residual, &mut scratch.precond);
-            let rz_next = dot(&scratch.residual, &scratch.precond);
-            if rz_next <= 0.0 || !rz_next.is_finite() {
-                break;
-            }
-            let beta = rz_next / rz;
-            for (dir_i, &prec_i) in scratch.dir.iter_mut().zip(&scratch.precond) {
-                *dir_i = beta.mul_add(*dir_i, prec_i);
-            }
-            rz = rz_next;
-        }
-    }
 }
 
 /// Solves mesh-intrinsic harmonic-rotation Poisson displacements for one connected shell.
@@ -519,14 +298,13 @@ fn solve_single_class(
     }
 
     let n_free = local_of_free.len();
-    let lap = FreeLaplacian::build(graph, free_of, n_free);
+    let lap = FreeLaplacian::build(&graph.edges, free_of, n_free, None);
     let mut rhs_x = vec![0.0_f64; n_free];
     let mut rhs_y = vec![0.0_f64; n_free];
     let mut rhs_z = vec![0.0_f64; n_free];
     for fi in 0..n_free {
         let mut rhs = DVec3::ZERO;
-        let range = lap.pin_ptr[fi]..lap.pin_ptr[fi + 1];
-        for (&pin_v, &weight) in lap.pin_local[range.clone()].iter().zip(&lap.pin_val[range]) {
+        for (pin_v, weight) in lap.pin_neighbors(fi) {
             let residual = pin_disps[pin_v] - gradient * positions[pin_v];
             rhs += residual * weight;
         }
@@ -560,7 +338,7 @@ fn solve_multi_class(
     classes: &[TransformClass],
 ) -> Vec<DVec3> {
     let n_free = local_of_free.len();
-    let lap = FreeLaplacian::build(graph, free_of, n_free);
+    let lap = FreeLaplacian::build(&graph.edges, free_of, n_free, None);
     let mut scratch = PcgScratch::new(n_free);
     let has_position_only_pins = free_of
         .iter()
@@ -575,7 +353,7 @@ fn solve_multi_class(
                 local_of_weight_free.push(local);
             }
         }
-        let weight_lap = FreeLaplacian::build(graph, &weight_free_of, local_of_weight_free.len());
+        let weight_lap = FreeLaplacian::build(&graph.edges, &weight_free_of, local_of_weight_free.len(), None);
         let mut weight_scratch = PcgScratch::new(local_of_weight_free.len());
         let weights = solve_harmonic_weights(&weight_lap, pin_class, classes.len(), &mut weight_scratch);
         interpolate_gradients(positions.len(), &local_of_weight_free, pin_class, classes, &weights)
@@ -591,14 +369,12 @@ fn solve_multi_class(
         let pos_i = positions[local_i];
         let grad_i = gradients[local_i];
         let mut rhs = DVec3::ZERO;
-        let off_range = lap.row_ptr[fi]..lap.row_ptr[fi + 1];
-        for (&fj, &weight) in lap.off_col[off_range.clone()].iter().zip(&lap.off_val[off_range]) {
+        for (fj, weight) in lap.free_neighbors(fi) {
             let local_j = local_of_free[fj];
             let avg_grad = (grad_i + gradients[local_j]) * 0.5;
             rhs += avg_grad * (pos_i - positions[local_j]) * weight;
         }
-        let pin_range = lap.pin_ptr[fi]..lap.pin_ptr[fi + 1];
-        for (&local_j, &weight) in lap.pin_local[pin_range.clone()].iter().zip(&lap.pin_val[pin_range]) {
+        for (local_j, weight) in lap.pin_neighbors(fi) {
             let avg_grad = (grad_i + gradients[local_j]) * 0.5;
             rhs += (pin_disps[local_j] + avg_grad * (pos_i - positions[local_j])) * weight;
         }
@@ -627,14 +403,13 @@ fn solve_harmonic_weights(
     class_count: usize,
     scratch: &mut PcgScratch,
 ) -> Vec<Vec<f64>> {
-    let n_free = lap.n_free;
+    let n_free = lap.n_free();
     let mut weights = vec![vec![0.0_f64; n_free]; class_count];
     let mut rhs = vec![0.0_f64; n_free];
     for (cls_idx, cls_weights) in weights[..(class_count - 1)].iter_mut().enumerate() {
         for (fi, slot) in rhs.iter_mut().enumerate() {
-            let range = lap.pin_ptr[fi]..lap.pin_ptr[fi + 1];
             let mut sum = 0.0;
-            for (&pin_v, &weight) in lap.pin_local[range.clone()].iter().zip(&lap.pin_val[range]) {
+            for (pin_v, weight) in lap.pin_neighbors(fi) {
                 if pin_class[pin_v] == Some(cls_idx) {
                     sum += weight;
                 }

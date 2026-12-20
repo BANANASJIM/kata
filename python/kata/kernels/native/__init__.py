@@ -35,6 +35,7 @@ from kata.kernels.native.io import export_glb, export_vrm, import_file, render
 from kata.kernels.native.mesh import (
     boundary_loops,
     displace_mesh,
+    fair,
     flip_caps,
     folds,
     intersecting_faces,
@@ -135,6 +136,7 @@ __all__ = [
     "eye_layers",
     "eye_rig",
     "face_measure",
+    "fair",
     "flip_caps",
     "folds",
     "garment_align",
