@@ -8,6 +8,7 @@ mod normals;
 mod path;
 mod skin;
 pub mod source;
+pub mod spring_bone;
 pub mod standard;
 mod stats;
 pub use skin::{SkinColumns, SkinRows, skin_columns};
@@ -27,6 +28,7 @@ pub use material::{
 pub use mtoon::{MTOON_SPEC_VERSION, MToon, OutlineWidthMode};
 pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SemanticPath, glob, within};
+pub use spring_bone::{Collider, ColliderShape, Spring, SpringBones, SpringJoint};
 pub use stats::interpolated_percentile;
 
 pub const MM_PER_M: f32 = 1000.0;
@@ -117,6 +119,7 @@ pub struct PartTree {
     pub materials: BTreeMap<String, Material>,
     pub images: BTreeMap<String, Image>,
     pub drivers: BTreeMap<String, driver::Driver>,
+    pub spring_bones: SpringBones,
     pub mapping: Mapping,
 }
 

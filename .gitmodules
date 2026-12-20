@@ -10,3 +10,6 @@
 [submodule "third_party/geometry-central"]
 	path = third_party/geometry-central
 	url = https://github.com/nmwsharp/geometry-central.git
+[submodule "third_party/dem-bones"]
+	path = third_party/dem-bones
+	url = https://github.com/electronicarts/dem-bones.git

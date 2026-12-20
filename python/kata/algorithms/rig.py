@@ -12,6 +12,8 @@ from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
 type Settings = Mapping[str, Any]
+_MAT_NDIM = 3
+_MAT_SIZE = 4
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -210,20 +212,46 @@ def retarget(
     return geometry.replace(point=skin, whole={"joints": target.names})
 
 
+def _pose_from_sample(skeleton: Skeleton, sample: Data, *, bake: bool) -> Skeleton:
+    if not isinstance(sample.value, Mapping) or "names" not in sample.value or "matrices" not in sample.arrays:
+        message = "sample must supply value['names'] and arrays['matrices']"
+        raise ValueError(message)
+    sample_names = list(sample.value["names"])
+    try:
+        order = [sample_names.index(name) for name in skeleton.names]
+    except ValueError as err:
+        message = f"sample is missing a skeleton joint: {err}"
+        raise ValueError(message) from err
+    raw_matrices = np.asarray(sample.arrays["matrices"])
+    if raw_matrices.ndim != _MAT_NDIM or raw_matrices.shape != (len(sample_names), _MAT_SIZE, _MAT_SIZE):
+        message = f"sample matrices must have shape ({len(sample_names)}, 4, 4); got {raw_matrices.shape}"
+        raise ValueError(message)
+    matrices = raw_matrices[order]
+    translations, rotations = packing.local_rigid_trs(skeleton, matrices)
+    joint = dict(skeleton.joint) | {"translation": translations, "rotation": rotations}
+    posed = Skeleton(skeleton.names, joint)
+    if bake and skeleton.names:
+        inv_binds = np.linalg.inv(world_matrices(posed).astype(np.float64)).astype(np.float32)
+        return Skeleton(skeleton.names, joint | {"inverse_bind": inv_binds})
+    return posed
+
+
 @register(id="pose_skeleton")
 def pose_skeleton(  # noqa: PLR0913
     skeleton: Skeleton,
     *,
     pose: Data | None = None,
+    sample: Data | None = None,
     turns: Settings | None = None,
     transforms: Settings | None = None,
     targets: Sequence[Settings] | None = None,
     drivers: Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
-    """Apply a resolved pose, axis-angle turns or a transform and target solve. Bake resets the bind.
+    """Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind.
 
     Turns use model axes and degrees. Transforms can move and rotate named joints. Scale is unsupported.
+    A sample reconstructs local rigid joint transforms from relative skinning matrices, preserving rest scale.
     A reach target names the middle and end joints and supplies an at point and pole.
     Drivers apply local rest-relative turns after the solve.
 
@@ -232,9 +260,15 @@ def pose_skeleton(  # noqa: PLR0913
     >>> pose_skeleton(s, turns={}, bake=True).names
     ('a',)
     """
-    if sum((pose is not None, turns is not None, transforms is not None or targets is not None)) > 1:
-        message = "Choose one of pose, turns or transforms and targets"
+    sources = (pose is not None, sample is not None, turns is not None, transforms is not None or targets is not None)
+    if sum(sources) > 1:
+        message = "Choose one of pose, sample, turns or transforms and targets"
         raise ValueError(message)
+    if sample is not None:
+        if drivers:
+            message = "pose_skeleton does not support drivers with sample"
+            raise ValueError(message)
+        return _pose_from_sample(skeleton, sample, bake=bake)
     if transforms and any("scale" in transform for transform in transforms.values()):
         message = "pose_skeleton does not support scale transforms"
         raise ValueError(message)

@@ -184,8 +184,23 @@ def kernel_closest_points(mesh: Part, points: ArrayLike, faces: ArrayLike) -> di
 def kernel_transfer_weights(mesh: Part, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]: ...
 def kernel_skin_compress(mesh: Part, limit: int) -> dict[str, Any]: ...
 def kernel_skin_fit(mesh: Part, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def kernel_fit_bone_transforms(
+    rest_positions: ArrayLike,
+    triangles: ArrayLike,
+    frame_positions: ArrayLike,
+    init_matrices: ArrayLike,
+    skin_joints: ArrayLike,
+    skin_weights: ArrayLike,
+    lock_m: ArrayLike,
+    lock_w: ArrayLike,
+    settings: Mapping[str, Any],
+) -> dict[str, Any]: ...
 def kernel_skin_correctives(
-    mesh: Part, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+    mesh: Part,
+    matrices: ArrayLike,
+    positions: ArrayLike,
+    mask: ArrayLike | None = None,
+    base_morphs: Mapping[str, float] | None = None,
 ) -> NDArray[np.float32]: ...
 def kernel_skin_report(mesh: Part, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
@@ -414,6 +429,7 @@ def kernel_export_glb(
     skeleton: Skeleton | None = None,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_export_vrm(
     parts: Mapping[str, Part],
@@ -425,6 +441,7 @@ def kernel_export_vrm(
     skeleton: Skeleton | None = None,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     profile: str = "vrm1",
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(

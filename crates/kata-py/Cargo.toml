@@ -21,6 +21,7 @@ kata-anatomy.workspace = true
 kata-face.workspace = true
 kata-annotate.workspace = true
 kata-connections.workspace = true
+kata-dembones.workspace = true
 kata-export.workspace = true
 kata-garment.workspace = true
 kata-geodesic.workspace = true

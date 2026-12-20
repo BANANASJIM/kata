@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use kata_export::{Error as ExportError, Profile};
 use kata_model::driver::Driver;
-use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath};
+use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath, SpringBones};
 use kata_view::png_rgba;
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -100,7 +100,8 @@ fn load_profile(profile: &str) -> PyResult<Profile> {
     Profile::parse(&text).map_err(|err| PyErr::from(RunError::Export(err)))
 }
 
-#[pyfunction(signature = (parts, materials, images, *, skeleton = None, mapping = None, drivers = None))]
+#[pyfunction(signature = (parts, materials, images, *, skeleton = None, mapping = None, drivers = None, spring_bones = None))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_export_glb<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -109,6 +110,7 @@ pub(super) fn kernel_export_glb<'py>(
     skeleton: Option<PyRef<'_, Skeleton>>,
     mapping: Option<&Bound<'py, PyAny>>,
     drivers: Option<&Bound<'py, PyAny>>,
+    spring_bones: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let parts = parse_parts(parts)?;
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
@@ -116,6 +118,7 @@ pub(super) fn kernel_export_glb<'py>(
     let skeleton = skeleton.map(|rig| rig.inner.clone());
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
+    let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
 
     let (bytes, manifest) = py.detach(|| {
         let encoded = encode_images(&raw_images)?;
@@ -125,6 +128,7 @@ pub(super) fn kernel_export_glb<'py>(
             materials,
             images: encoded,
             drivers,
+            spring_bones,
             mapping,
         };
         kata_export::core(&tree).map_err(RunError::Export)
@@ -134,7 +138,7 @@ pub(super) fn kernel_export_glb<'py>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, profile = "vrm1"))]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1"))]
 pub(super) fn kernel_export_vrm<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -145,6 +149,7 @@ pub(super) fn kernel_export_vrm<'py>(
     skeleton: Option<PyRef<'_, Skeleton>>,
     mapping: Option<&Bound<'py, PyAny>>,
     drivers: Option<&Bound<'py, PyAny>>,
+    spring_bones: Option<&Bound<'py, PyAny>>,
     profile: &str,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let parts = parse_parts(parts)?;
@@ -155,6 +160,7 @@ pub(super) fn kernel_export_vrm<'py>(
     let skeleton = skeleton.map(|rig| rig.inner.clone());
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
+    let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
     let loaded_profile = load_profile(profile)?;
 
     let (bytes, manifest) = py.detach(|| {
@@ -165,6 +171,7 @@ pub(super) fn kernel_export_vrm<'py>(
             materials,
             images: encoded,
             drivers,
+            spring_bones,
             mapping: Mapping::default(),
         };
         kata_export::export_mtoon(&tree, &loaded_profile, &mapping, &meta, &mtoons).map_err(RunError::Export)

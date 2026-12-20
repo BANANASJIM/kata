@@ -1,3 +1,4 @@
+use super::super::{array, column, skin_rows};
 use super::owned;
 use super::{Geometry, Part, input, to_python, vectors};
 use kata_kernel::{
@@ -178,19 +179,169 @@ pub(super) fn kernel_skin_fit<'py>(
     ))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoneFitSettings {
+    iterations: usize,
+    transform_iterations: usize,
+    weight_iterations: usize,
+    limit: usize,
+    fit_weights: bool,
+    weights_smooth: f64,
+    weights_smooth_step: f64,
+    trans_affine: f64,
+    trans_affine_norm: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_bone_fit_input(
+    rest_positions: &Bound<'_, PyAny>,
+    triangles: &Bound<'_, PyAny>,
+    frame_positions: &Bound<'_, PyAny>,
+    init_matrices: &Bound<'_, PyAny>,
+    skin_joints: &Bound<'_, PyAny>,
+    skin_weights: &Bound<'_, PyAny>,
+    lock_m: &Bound<'_, PyAny>,
+    lock_w: &Bound<'_, PyAny>,
+) -> PyResult<kata_dembones::Input> {
+    let rest: Vec<[f64; 3]> = column::<f64, 3>(rest_positions, "rest_positions", "float64")?.to_vec();
+    let tris: Vec<[u32; 3]> = column::<u32, 3>(triangles, "triangles", "uint32")?.to_vec();
+    let n_v = rest.len();
+    let lock_m = array::<bool>(lock_m, "lock_m", "bool", &[])?;
+    let n_b = lock_m.len();
+    if n_v == 0 || n_b == 0 {
+        return Err(input("rest_positions and lock_m must be non-empty"));
+    }
+    let lock_w = array::<f64>(lock_w, "lock_w", "float64", &[])?;
+    let frames_flat = array::<f64>(frame_positions, "frame_positions", "float64", &[n_v, 3])?;
+    let frames: Vec<Vec<[f64; 3]>> = frames_flat
+        .as_chunks::<3>()
+        .0
+        .chunks_exact(n_v)
+        .map(<[[f64; 3]]>::to_vec)
+        .collect();
+    let mats_flat = array::<f64>(init_matrices, "init_matrices", "float64", &[n_b, 4, 4])?;
+    let init_mats: Vec<Vec<[[f64; 4]; 4]>> = mats_flat
+        .chunks_exact(n_b * 16)
+        .map(|frame| frame.as_chunks::<4>().0.as_chunks::<4>().0.to_vec())
+        .collect();
+    let joints = skin_rows::<u16>(skin_joints, "skin_joints", "uint16")?.ok_or_else(|| input("missing skin_joints"))?;
+    let weights =
+        skin_rows::<f32>(skin_weights, "skin_weights", "float32")?.ok_or_else(|| input("missing skin_weights"))?;
+    if joints.len() != n_v || weights.len() != n_v || joints.width != weights.width {
+        return Err(input(
+            "skin_joints and skin_weights must match rest_positions length and width",
+        ));
+    }
+    let mut init_weights = Vec::with_capacity(n_v);
+    for (js, ws) in joints.iter().zip(weights.iter()) {
+        let mut row = Vec::new();
+        for (&j, &w) in js.iter().zip(ws.iter()) {
+            if !w.is_finite() || w < 0.0 {
+                return Err(input("skin_weights must be finite and nonnegative"));
+            }
+            if w > 0.0 {
+                row.push((j, f64::from(w)));
+            }
+        }
+        init_weights.push(row);
+    }
+    Ok(kata_dembones::Input {
+        rest_positions: rest,
+        triangles: tris,
+        frames,
+        init_matrices: init_mats,
+        lock_m,
+        lock_w,
+        weights: init_weights,
+    })
+}
+
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_fit_bone_transforms<'py>(
+    py: Python<'py>,
+    rest_positions: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+    frame_positions: &Bound<'py, PyAny>,
+    init_matrices: &Bound<'py, PyAny>,
+    skin_joints: &Bound<'py, PyAny>,
+    skin_weights: &Bound<'py, PyAny>,
+    lock_m: &Bound<'py, PyAny>,
+    lock_w: &Bound<'py, PyAny>,
+    settings: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let solve_input = extract_bone_fit_input(
+        rest_positions,
+        triangles,
+        frame_positions,
+        init_matrices,
+        skin_joints,
+        skin_weights,
+        lock_m,
+        lock_w,
+    )?;
+    let spec: BoneFitSettings = super::from_python(settings, "fit_bone_transforms")?;
+    let params = kata_dembones::Params {
+        iterations: spec.iterations,
+        transform_iterations: spec.transform_iterations,
+        weight_iterations: spec.weight_iterations,
+        limit: spec.limit,
+        fit_weights: spec.fit_weights,
+        weights_smooth: spec.weights_smooth,
+        weights_smooth_step: spec.weights_smooth_step,
+        trans_affine: spec.trans_affine,
+        trans_affine_norm: spec.trans_affine_norm,
+    };
+    let n_v = solve_input.rest_positions.len();
+    let n_b = solve_input.lock_m.len();
+    let n_f = solve_input.frames.len();
+    let solved = py
+        .detach(|| kata_dembones::solve(&solve_input, &params))
+        .map_err(input)?;
+    let flat_mats: Vec<f64> = solved
+        .matrices
+        .iter()
+        .flat_map(|frame| frame.iter().flat_map(|m| m.as_flattened().iter().copied()))
+        .collect();
+    #[allow(clippy::cast_possible_truncation)]
+    let weights_f32: Vec<f32> = solved.weights.iter().map(|&w| w as f32).collect();
+    let out = PyDict::new(py);
+    out.set_item("matrices", owned(py, &flat_mats, &[n_f, n_b, 4, 4])?)?;
+    out.set_item("skin_joint", owned(py, &solved.joints, &[n_v, solved.weight_width])?)?;
+    out.set_item("skin_weight", owned(py, &weights_f32, &[n_v, solved.weight_width])?)?;
+    out.set_item("initial_rmse_m", solved.initial_rmse_m)?;
+    out.set_item("rmse_m", solved.rmse_m)?;
+    Ok(out)
+}
+
+#[pyfunction(signature = (mesh, matrices, positions, mask = None, base_morphs = None))]
 pub(super) fn kernel_skin_correctives(
     py: Python<'_>,
     mesh: Geometry,
     matrices: Matrices,
     positions: Points,
     mask: Option<Vec<f32>>,
+    base_morphs: Option<BTreeMap<String, f32>>,
 ) -> PyResult<Bound<'_, PyAny>> {
     if positions.len() != mesh.0.positions.len() || mask.as_ref().is_some_and(|v| v.len() != positions.len()) {
         return Err(input("provide one target and mask weight per point"));
     }
-    let delta = kata_kernel::corrective::residual(&transforms(&matrices), &mesh.0, &positions, mask.as_deref())
-        .map_err(input)?;
+    let base = if let Some(weights) = base_morphs {
+        for (name, weight) in &weights {
+            if !mesh.0.morphs.iter().any(|(morph, _)| morph == name) {
+                return Err(input(format!("unknown base morph {name:?}")));
+            }
+            if !weight.is_finite() {
+                return Err(input(format!("base morph {name:?} weight must be finite")));
+            }
+        }
+        kata_kernel::morph_positions(&mesh.0, &weights).map_err(input)?
+    } else {
+        mesh.0
+    };
+    let delta =
+        kata_kernel::corrective::residual(&transforms(&matrices), &base, &positions, mask.as_deref()).map_err(input)?;
     vectors(py, &delta)
 }
 

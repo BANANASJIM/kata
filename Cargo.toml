@@ -24,6 +24,7 @@ kata-anatomy = { path = "crates/kata-anatomy" }
 kata-stark = { path = "crates/kata-stark" }
 kata-gpu = { path = "crates/kata-gpu" }
 kata-connections = { path = "crates/kata-connections" }
+kata-dembones = { path = "crates/kata-dembones" }
 kata-geodesic = { path = "crates/kata-geodesic" }
 kata-view = { path = "crates/kata-view" }
 kata-record = { path = "crates/kata-record" }

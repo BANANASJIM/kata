@@ -48,6 +48,7 @@ def export_glb(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to standard metallic-roughness GLB bytes and a unified loss report."""
     manifest: list[dict[str, Any]] = []
@@ -58,6 +59,7 @@ def export_glb(
         collected,
     )
     resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
+    resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
     materials, _ = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=False)
     data, native_manifest = native.export_glb(
@@ -67,17 +69,19 @@ def export_glb(
         skeleton=None if skeleton is None else packing.from_skeleton(skeleton),
         mapping=resolved_mapping,
         drivers=resolved_drivers,
+        spring_bones=resolved_spring_bones,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, collected.skipped)
 
 
-def export_vrm(
+def export_vrm(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
     meta: Mapping[str, Any],
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a unified report."""
@@ -89,6 +93,7 @@ def export_vrm(
         collected,
     )
     resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
+    resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
     materials, mtoons = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=True)
     data, native_manifest = native.export_vrm(
@@ -100,6 +105,7 @@ def export_vrm(
         skeleton=None if skeleton is None else packing.from_skeleton(skeleton),
         mapping=resolved_mapping,
         drivers=resolved_drivers,
+        spring_bones=resolved_spring_bones,
         profile=profile,
     )
     manifest.extend(native_manifest)

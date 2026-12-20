@@ -1,0 +1,18 @@
+[package]
+name = "kata-dembones"
+description = "Kata L1: Smooth Skinning Decomposition with Rigid Bones via vendored Dem Bones"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+build = "build.rs"
+links = "kata_dembones"
+
+[build-dependencies]
+cmake = "0.1"
+
+[lints]
+workspace = true

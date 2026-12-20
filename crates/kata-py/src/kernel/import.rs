@@ -83,6 +83,9 @@ pub(super) fn kernel_import(
     let drivers = (!loaded.tree.drivers.is_empty())
         .then(|| to_python(py, &loaded.tree.drivers))
         .transpose()?;
+    let spring_bones = (!loaded.tree.spring_bones.is_empty())
+        .then(|| to_python(py, &loaded.tree.spring_bones))
+        .transpose()?;
     let report = PyDict::new(py);
     report.set_item("losses", loaded.report.losses)?;
     report.set_item("defaults", loaded.report.defaults)?;
@@ -94,6 +97,7 @@ pub(super) fn kernel_import(
     out.set_item("images", images)?;
     out.set_item("mapping", mapping)?;
     out.set_item("drivers", drivers)?;
+    out.set_item("spring_bones", spring_bones)?;
     out.set_item("report", report)?;
     Ok(out)
 }

@@ -158,6 +158,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         skin::kernel_transfer_weights,
         skin::kernel_skin_compress,
         skin::kernel_skin_fit,
+        skin::kernel_fit_bone_transforms,
         skin::kernel_skin_correctives,
         skin::kernel_skin_report,
     );

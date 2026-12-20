@@ -311,3 +311,275 @@ def test_transfer_clears_stale_joints_and_partial_writes_reject_palette_mismatch
     sample = skin.skin_sample(stale, s)
     with pytest.raises(ValueError, match="different joint palette"):
         skin.skin_fit(stale, s, joints=["root"], region="right", lift=sample)
+
+
+def _two_block_geometry() -> Geometry:
+    pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [3.0, 1.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 0.0, 1.0],
+        [3.0, 0.0, 1.0],
+        [3.0, 1.0, 1.0],
+        [2.0, 1.0, 1.0],
+    ]
+    cube = [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 6, 5],
+        [4, 7, 6],
+        [0, 4, 5],
+        [0, 5, 1],
+        [2, 6, 7],
+        [2, 7, 3],
+        [0, 3, 7],
+        [0, 7, 4],
+        [1, 5, 6],
+        [1, 6, 2],
+    ]
+    tris = cube + [[a + 8, b + 8, c + 8] for a, b, c in cube]
+    return Geometry.polygons(pts, tris)
+
+
+def _rigid_z(degrees: float, tx: float, ty: float, tz: float) -> np.ndarray:
+    rad = np.radians(degrees)
+    c, s = float(np.cos(rad)), float(np.sin(rad))
+    return np.array(
+        [[c, -s, 0.0, tx], [s, c, 0.0, ty], [0.0, 0.0, 1.0, tz], [0.0, 0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+
+
+def test_fit_bone_transforms_cold_start_and_fit_weights_false() -> None:
+    chain = [("root", [0, 0, 0]), ("primary", [0.5, 0.5, 0.5]), ("helper", [2.5, 0.5, 0.5])]
+    s: Skeleton = rig.append_chains(chains=[chain])
+    s = rig.append_chains(s, parent="root", chains=[[("unused", [0, 2, 0])]])
+    # Initial skin puts 100% weight on primary; helper starts with zero weight.
+    g = _two_block_geometry().replace(
+        point={
+            "skin_joint": np.full((16, 1), 1, dtype=np.uint16),
+            "skin_weight": np.ones((16, 1), dtype=np.float32),
+        },
+        whole={"joints": list(s.names)},
+    )
+    rest_pts = g.point["position"]
+
+    def make_sample(m_primary: np.ndarray, m_helper: np.ndarray, importance: np.ndarray | None = None) -> Data:
+        target = np.empty_like(rest_pts)
+        target[:8] = rest_pts[:8] @ m_primary[:3, :3].T + m_primary[:3, 3]
+        target[8:] = rest_pts[8:] @ m_helper[:3, :3].T + m_helper[:3, 3]
+        mats = {
+            "root": np.eye(4, dtype=np.float32),
+            "primary": m_primary,
+            "helper": m_primary,
+            "unused": np.eye(4, dtype=np.float32),
+        }
+        result: Data = skin.skin_sample(g.replace(point={"position": target}), matrices=mats, importance=importance)
+        return result
+
+    primary_a = _rigid_z(20.0, 0.05, 0.0, 0.0)
+    helper_a = _rigid_z(-35.0, 0.0, 0.25, 0.15)
+    primary_b = _rigid_z(-15.0, -0.05, 0.1, 0.0)
+    helper_b = _rigid_z(30.0, 0.1, -0.2, 0.25)
+    imp = np.ones(16, dtype=np.float32)
+    sample_a = make_sample(primary_a, helper_a, importance=imp)
+    sample_b = make_sample(primary_b, helper_b)
+
+    with pytest.raises(ValueError, match="zero skin weight"):
+        skin.fit_bone_transforms(g, s, joints=["helper"], fit_weights=False, pose_a=sample_a)
+
+    outputs, report = skin.fit_bone_transforms(g, s, joints=["helper"], pose_a=sample_a, pose_b=sample_b)
+    assert report["fitted_joints"] == ["helper"]
+    assert report["seeded_joints"] == ["helper"]
+    assert report["rmse_m"] < 1e-4
+    assert report["rmse_m"] < report["initial_rmse_m"] * 0.05
+    assert set(report["per_sample_rmse_m"]) == {"pose_a", "pose_b"}
+    assert set(report["per_sample_max_m"]) == {"pose_a", "pose_b"}
+    assert "helper" in report["local_transforms"]["pose_a"]
+
+    fitted_geo = outputs["geometry"]
+    fitted_a = outputs["pose_a"]
+    assert isinstance(fitted_geo, Geometry)
+    assert isinstance(fitted_a, Data)
+    assert fitted_geo.whole["joints"] == s.names
+    assert fitted_a.value["fitted_joints"] == ("helper",)
+    assert "importance" in fitted_a.arrays
+    np.testing.assert_allclose(fitted_a.arrays["matrices"][1], primary_a, atol=1e-6)
+    np.testing.assert_allclose(fitted_a.arrays["matrices"][3], np.eye(4), atol=1e-6)
+
+    # Transform-only refit (fit_weights=False) preserves weights bit-for-bit.
+    true_j = np.array([[1]] * 8 + [[2]] * 8, dtype=np.uint16)
+    true_w = np.ones((16, 1), dtype=np.float32)
+    weighted_geo = g.replace(point={"skin_joint": true_j, "skin_weight": true_w})
+    out_t, rep_t = skin.fit_bone_transforms(
+        weighted_geo, s, joints=["helper"], fit_weights=False, pose_a=sample_a, pose_b=sample_b
+    )
+    geo_t = out_t["geometry"]
+    assert isinstance(geo_t, Geometry)
+    assert rep_t["rmse_m"] < 1e-5
+    assert rep_t["seeded_joints"] == []
+    np.testing.assert_array_equal(geo_t.point["skin_joint"], true_j)
+    np.testing.assert_array_equal(geo_t.point["skin_weight"], true_w)
+
+
+def test_fit_bone_transforms_region_preserves_outer_vertices_bit_for_bit() -> None:
+    # A 4-column quad strip split into triangles: x in {0, 1, 2, 3, 4}, y in {0, 1}.
+    pts = [[float(x), float(y), 0.0] for x in range(5) for y in range(2)]
+    tris = []
+    region_right = []
+    for col in range(4):
+        i0, i1, i2, i3 = 2 * col, 2 * col + 1, 2 * (col + 1), 2 * (col + 1) + 1
+        tris.extend([[i0, i2, i3], [i0, i3, i1]])
+        region_right.extend([col == 3, col == 3])
+    chain = [("root", [0, 0.5, 0]), ("primary", [2, 0.5, 0]), ("helper", [3.5, 0.5, 0])]
+    s: Skeleton = rig.append_chains(chains=[chain])
+    orig_j = np.tile([0, 1], (10, 1)).astype(np.uint16)
+    orig_w = np.tile([0.37, 0.63], (10, 1)).astype(np.float32)
+    g = Geometry.polygons(pts, tris).replace(
+        point={"skin_joint": orig_j, "skin_weight": orig_w},
+        face={"region/right": region_right},
+        whole={"joints": list(s.names)},
+    )
+    # Move only the right-most column (verts 6, 7, 8, 9) by a rigid transform.
+    m_help = _rigid_z(25.0, 0.0, 0.2, 0.1)
+    target = g.point["position"].copy()
+    target[6:] = target[6:] @ m_help[:3, :3].T + m_help[:3, 3]
+    sample = skin.skin_sample(g.replace(point={"position": target}), s)
+
+    outputs, report = skin.fit_bone_transforms(g, s, joints=["helper"], region="right", pose=sample)
+    updated = outputs["geometry"]
+    assert isinstance(updated, Geometry)
+    assert report["seeded_joints"] == ["helper"]
+    # Outer vertices (indices 0..5, including 1-ring boundary 4, 5) are untouched bit-for-bit.
+    np.testing.assert_array_equal(updated.point["skin_joint"][:6, :2], orig_j[:6])
+    np.testing.assert_array_equal(updated.point["skin_weight"][:6, :2], orig_w[:6])
+    if updated.point["skin_weight"].shape[1] > 2:
+        np.testing.assert_array_equal(updated.point["skin_weight"][:6, 2:], 0.0)
+
+    stale = g.replace(whole={"joints": ("stale",)})
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.fit_bone_transforms(stale, s, joints=["helper"], region="right", pose=sample)
+
+
+def test_fit_bone_transforms_seeds_multiple_colocated_zero_weight_bones() -> None:
+    s: Skeleton = rig.append_chains(chains=[[("root", [0, 0, 0]), ("primary", [0.5, 0.5, 0.5])]])
+    for name in ("h1", "h2", "h3"):
+        s = rig.append_chains(s, parent="primary", chains=[[(name, [2.5, 0.5, 0.5])]])
+    g = _two_block_geometry().replace(
+        point={
+            "skin_joint": np.full((16, 1), 1, dtype=np.uint16),
+            "skin_weight": np.ones((16, 1), dtype=np.float32),
+        },
+        whole={"joints": list(s.names)},
+    )
+    sample = skin.skin_sample(g, s)
+    outputs, report = skin.fit_bone_transforms(g, s, joints=["h1", "h2", "h3"], iterations=2, rest=sample)
+    fitted_geo = outputs["geometry"]
+    assert isinstance(fitted_geo, Geometry)
+    assert report["seeded_joints"] == ["h1", "h2", "h3"]
+    assert report["rmse_m"] < 1e-5
+    np.testing.assert_allclose(fitted_geo.point["skin_weight"].sum(axis=1), 1.0, atol=1e-5)
+
+
+@pytest.mark.gpu
+def test_fit_bone_transforms_round_trips_through_pose_skeleton_and_pose_skin() -> None:
+    chain = [("root", [0, 0, 0]), ("primary", [0.5, 0.5, 0.5]), ("helper", [2.5, 0.5, 0.5])]
+    s: Skeleton = rig.append_chains(chains=[chain])
+    g = _two_block_geometry().replace(
+        point={
+            "skin_joint": np.full((16, 1), 1, dtype=np.uint16),
+            "skin_weight": np.ones((16, 1), dtype=np.float32),
+        },
+        whole={"joints": list(s.names)},
+    )
+    primary_m = _rigid_z(15.0, 0.1, 0.0, 0.0)
+    helper_m = _rigid_z(-30.0, 0.0, 0.3, 0.1)
+    target = g.point["position"].copy()
+    target[:8] = target[:8] @ primary_m[:3, :3].T + primary_m[:3, 3]
+    target[8:] = target[8:] @ helper_m[:3, :3].T + helper_m[:3, 3]
+    sample = skin.skin_sample(
+        g.replace(point={"position": target}),
+        matrices={"root": np.eye(4, dtype=np.float32), "primary": primary_m, "helper": primary_m},
+    )
+    outputs, report = skin.fit_bone_transforms(g, s, joints=["helper"], lift=sample)
+    assert report["rmse_m"] < 1e-4
+    fitted_geo = outputs["geometry"]
+    fitted_sample = outputs["lift"]
+    assert isinstance(fitted_geo, Geometry)
+    assert isinstance(fitted_sample, Data)
+    posed_rig = rig.pose_skeleton(s, sample=fitted_sample)
+    skinned = skin.pose_skin(fitted_geo, posed_rig)
+    np.testing.assert_allclose(skinned.point["position"], target, atol=1e-4)
+
+
+@pytest.mark.gpu
+def test_skin_correctives_stacked_base_morphs_and_threshold() -> None:
+    s = skeleton()
+    moved = rig.pose_skeleton(s, transforms={"tip": {"move": [0, 0, 0.5]}})
+    posed = rig.pose_skeleton(moved, turns={"tip": {"axis": [0, 0, 1], "degrees": 90}})
+    g = weighted().replace(
+        point={"morph/base": [[0.0, 0.2, 0.0]] * 4},
+        whole={"joints": list(s.names)},
+    )
+    target_a = skin.pose_skin(g, posed, morphs={"base": 0.5}).point["position"] + np.array(
+        [[0.0, 0.0, 0.001], [0.0, 0.0, 0.001], [0.0, 0.0, 0.1], [0.0, 0.0, 0.1]],
+        dtype=np.float32,
+    )
+    target_b = skin.pose_skin(g, posed, morphs={"base": 1.0}).point["position"] + np.array(
+        [[0.05, 0.0, 0.0]] * 4,
+        dtype=np.float32,
+    )
+    sample_a = skin.skin_sample(g.replace(point={"position": target_a}), posed)
+    sample_b = skin.skin_sample(g.replace(point={"position": target_b}), posed)
+
+    # Flat base_morphs (including numpy float32 scalar) + threshold_m zeroing small deltas.
+    corr_flat, rep_flat = skin.skin_correctives(
+        g, s, base_morphs={"base": np.float32(0.5)}, threshold_m=0.01, lift=sample_a
+    )
+    assert rep_flat["morphs"] == ["lift"]
+    assert rep_flat["active_points"]["lift"] == 2
+    assert rep_flat["max_delta_m"]["lift"] == pytest.approx(0.1, abs=1e-5)
+    np.testing.assert_array_equal(corr_flat.point["morph/lift"][:2], 0.0)
+    reconstructed = skin.pose_skin(corr_flat, posed, morphs={"base": 0.5, "lift": 1.0})
+    np.testing.assert_allclose(reconstructed.point["position"][2:], target_a[2:], atol=1e-5)
+
+    # Per-sample base_morphs under rotation prove rest-space pre-LBS stacking.
+    corr_per, rep_per = skin.skin_correctives(
+        g, s, base_morphs={"a": {"base": 0.5}, "b": {"base": 1.0}}, a=sample_a, b=sample_b
+    )
+    assert rep_per["active_points"] == {"a": 4, "b": 4}
+    np.testing.assert_allclose(corr_per.point["morph/b"][2:], [[0.0, -0.05, 0.0]] * 2, atol=1e-5)
+    np.testing.assert_allclose(
+        skin.pose_skin(corr_per, posed, morphs={"base": 0.5, "a": 1.0}).point["position"], target_a, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        skin.pose_skin(corr_per, posed, morphs={"base": 1.0, "b": 1.0}).point["position"], target_b, atol=1e-5
+    )
+
+
+def test_skin_correctives_rejects_invalid_base_morphs_threshold_and_palette() -> None:
+    s = skeleton()
+    g = weighted().replace(point={"morph/base": [[0.0, 0.1, 0.0]] * 4}, whole={"joints": list(s.names)})
+    sample = skin.skin_sample(g, s)
+    with pytest.raises(ValueError, match="mix"):
+        skin.skin_correctives(g, s, base_morphs={"base": 0.5, "lift": {"base": 0.5}}, lift=sample)
+    with pytest.raises(ValueError, match="Unknown sample"):
+        skin.skin_correctives(g, s, base_morphs={"other": {"base": 0.5}}, lift=sample)
+    with pytest.raises(ValueError, match="Unknown base morph"):
+        skin.skin_correctives(g, s, base_morphs={"missing": 0.5}, lift=sample)
+    with pytest.raises(ValueError, match="finite number"):
+        skin.skin_correctives(g, s, base_morphs={"base": np.True_}, lift=sample)
+    with pytest.raises(ValueError, match="threshold_m"):
+        skin.skin_correctives(g, s, threshold_m=-0.01, lift=sample)
+    stale = g.replace(whole={"joints": ("stale",)})
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.skin_correctives(stale, s, lift=sample)
