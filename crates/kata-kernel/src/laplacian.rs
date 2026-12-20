@@ -127,7 +127,7 @@ fn axis_ratios(active: &mut [bool; 3], num: [f64; 3], den: [f64; 3]) -> ([f64; 3
 
 impl FreeLaplacian {
     /// Builds the CSR operator from sorted unique undirected edges `(first, second, weight)`
-    /// (`first < second`) and a monotone `free_of` map into `0..n_free`.
+    /// (`first < second`) and a monotone `free_of` map into `0..n_free`, ignoring non-positive weights.
     #[must_use]
     pub fn build(
         edges: &[(usize, usize, f64)],
@@ -135,11 +135,34 @@ impl FreeLaplacian {
         n_free: usize,
         diag_shift: Option<&[f64]>,
     ) -> Self {
+        Self::build_with(edges, free_of, n_free, diag_shift, false)
+    }
+
+    /// Builds the CSR operator allowing signed off-diagonal weights (e.g. 3D P1 FEM tet stiffness
+    /// with obtuse negative edge weights and strictly positive diagonal).
+    #[must_use]
+    pub fn build_signed(
+        edges: &[(usize, usize, f64)],
+        free_of: &[Option<usize>],
+        n_free: usize,
+        diag_shift: Option<&[f64]>,
+    ) -> Self {
+        Self::build_with(edges, free_of, n_free, diag_shift, true)
+    }
+
+    fn build_with(
+        edges: &[(usize, usize, f64)],
+        free_of: &[Option<usize>],
+        n_free: usize,
+        diag_shift: Option<&[f64]>,
+        allow_negative: bool,
+    ) -> Self {
+        let keep = |w: f64| w.is_finite() && if allow_negative { w != 0.0 } else { w > 0.0 };
         let mut diag = vec![0.0_f64; n_free];
         let mut free_counts = vec![0_usize; n_free];
         let mut pin_counts = vec![0_usize; n_free];
         for &(first, second, weight) in edges {
-            if weight <= 0.0 {
+            if !keep(weight) {
                 continue;
             }
             match (free_of[first], free_of[second]) {
@@ -175,7 +198,7 @@ impl FreeLaplacian {
         let mut free_cursor = row_ptr[..n_free].to_vec();
         let mut pin_cursor = pin_ptr[..n_free].to_vec();
         for &(first, second, weight) in edges {
-            if weight <= 0.0 {
+            if !keep(weight) {
                 continue;
             }
             match (free_of[first], free_of[second]) {
@@ -224,6 +247,23 @@ impl FreeLaplacian {
             pin_local,
             pin_val,
         }
+    }
+
+    #[must_use]
+    pub fn has_positive_diag(&self) -> bool {
+        self.diag.iter().all(|&val| val > 0.0 && val.is_finite())
+    }
+
+    /// Computes harmonic RHS `rhs[row] = sum_{p in pin(row)} weight * boundary[p]` for `solve_pcg_vec3`.
+    #[must_use]
+    pub fn rhs_from_boundary(&self, boundary: &[DVec3]) -> Vec<DVec3> {
+        (0..self.n_free)
+            .map(|row| {
+                self.pin_neighbors(row).fold(DVec3::ZERO, |acc, (pin, weight)| {
+                    mul_add_vec3(boundary[pin], DVec3::splat(weight), acc)
+                })
+            })
+            .collect()
     }
 
     #[must_use]
@@ -470,6 +510,55 @@ mod tests {
             assert!(stats_axis.rel_residual < 1e-9);
             for (v, &expected) in sol_vec.iter().zip(&sol_axis) {
                 assert!((v.to_array()[axis] - expected).abs() < 1e-11);
+            }
+        }
+    }
+
+    #[test]
+    fn build_signed_with_negative_edge_matches_dense_oracle() {
+        // Free nodes 0, 1, 2; pinned nodes 3, 4. Edge (0, 1) has negative weight -0.4 (obtuse).
+        let edges = vec![
+            (0, 1, -0.4),
+            (0, 2, 1.2),
+            (0, 3, 2.0),
+            (1, 2, 1.5),
+            (1, 4, 2.5),
+            (2, 3, 0.8),
+            (2, 4, 0.9),
+        ];
+        let free_of = [Some(0), Some(1), Some(2), None, None];
+        let lap = FreeLaplacian::build_signed(&edges, &free_of, 3, None);
+        assert!(lap.has_positive_diag());
+
+        let boundary = [
+            DVec3::ZERO,
+            DVec3::ZERO,
+            DVec3::ZERO,
+            DVec3::new(1.0, -2.0, 0.5),
+            DVec3::new(-0.5, 3.0, 1.5),
+        ];
+        let rhs = lap.rhs_from_boundary(&boundary);
+        let mut sol = vec![DVec3::ZERO; 3];
+        let mut scratch = Vec3PcgScratch::new(3);
+        let stats = lap.solve_pcg_vec3(&rhs, &mut sol, &mut scratch);
+        assert!(stats.rel_residual < 1e-10);
+
+        // Dense 3x3 oracle: A_ii = sum w_ij, A_ij = -w_ij.
+        let dense = glam::DMat3::from_cols(
+            DVec3::new(-0.4 + 1.2 + 2.0, 0.4, -1.2),
+            DVec3::new(0.4, -0.4 + 1.5 + 2.5, -1.5),
+            DVec3::new(-1.2, -1.5, 1.2 + 1.5 + 0.8 + 0.9),
+        );
+        let inv = dense.inverse();
+        for axis in 0..3 {
+            let b = DVec3::new(
+                rhs[0].to_array()[axis],
+                rhs[1].to_array()[axis],
+                rhs[2].to_array()[axis],
+            );
+            let expected = (inv * b).to_array();
+            for (row, &exp) in expected.iter().enumerate() {
+                assert!((sol[row].to_array()[axis] - exp).abs() < 1e-11);
             }
         }
     }

@@ -20,6 +20,7 @@ mod skin;
 mod surface;
 mod texture;
 mod topology;
+mod volume;
 
 use std::collections::BTreeMap;
 
@@ -213,6 +214,9 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         texture::kernel_uv_mask,
         texture::kernel_uv_bleed,
         texture::kernel_uv_wireframe,
+        volume::kernel_tet_audit,
+        volume::kernel_tet_boundary,
+        volume::kernel_tet_update,
     );
     Ok(())
 }

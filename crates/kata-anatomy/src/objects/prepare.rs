@@ -1,9 +1,6 @@
-use super::{
-    Body, Material, Object, Start, material,
-    volume::{Cell, boundary},
-    weld,
-};
+use super::{Body, BodyVolume, Material, Object, Start, material, volume::Cell, weld};
 use glam::{DVec3, Vec3};
+use kata_kernel::tet::tet_boundary;
 use kata_model::Mesh;
 use kata_stark::{Kind, PinGroup};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn body(
     mesh: &Mesh,
     body: &Body,
+    volume: Option<&BodyVolume>,
     touches: bool,
     needs_faces: bool,
     given: Option<&Start>,
@@ -28,7 +26,7 @@ pub(super) fn body(
     let contact_set = resolve_contact_faces(mesh, body, needs_faces)?;
     let surface = positions.len();
     let mut target = positions.clone();
-    let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut target)?;
+    let (kind, rest, cells, moduli, cell_moduli) = model(mesh, mat, body, volume, positions, &mut target)?;
     let start = given.map_or_else(|| Ok(target.clone()), |g| g.positions(surface, target.len()))?;
     if kind == Kind::Membrane || body.surface_moduli_n_m.is_some() {
         check_triangles(mesh, &rest, &target, &start)?;
@@ -88,6 +86,7 @@ pub(super) fn body(
                 density,
                 moduli,
                 &cells,
+                cell_moduli,
                 pin_groups,
                 loads,
             ),
@@ -106,7 +105,7 @@ pub(super) fn body(
         pinned_target,
         faces,
         face_ids,
-        rest_digest: material::rest_digest(mesh, body),
+        rest_digest: material::rest_digest(mesh, body, volume),
     };
     Ok((object, solver, note))
 }
@@ -135,6 +134,7 @@ fn soft_body(
     density: f64,
     moduli: [f64; 2],
     cells: &[Cell],
+    cell_moduli: Vec<[f64; 2]>,
     pin_groups: Vec<PinGroup>,
     loads: Vec<(u32, [f64; 3])>,
 ) -> kata_stark::Body {
@@ -158,7 +158,7 @@ fn soft_body(
         tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
         shape: cells.iter().map(Cell::row_major).collect(),
         volume: cells.iter().map(|c| c.volume).collect(),
-        cell_moduli: body.volume.as_ref().map_or_else(Vec::new, |v| v.cell_moduli_pa.clone()),
+        cell_moduli,
         pin_groups,
         guide_n_m: body.guide_n_m,
         proximal_n_m: body.proximal_n_m,
@@ -358,6 +358,11 @@ fn check_connected(mesh: &Mesh, cells: &[Cell], anchored: &[bool]) -> Result<(),
 }
 
 fn check_layers(mat: Material, body: &Body) -> Result<(), String> {
+    if !matches!(mat, Material::Solid { .. })
+        && (body.fiber.is_some() || body.stretch.is_some() || body.cell_moduli_pa.is_some())
+    {
+        return Err("fiber, stretch and cell_moduli_pa require a solid body".into());
+    }
     if matches!(mat, Material::Rigid)
         && (body.surface_moduli_n_m.is_some()
             || !body.tri_rest.is_empty()
@@ -602,35 +607,55 @@ fn pinned_body(
     Ok((pinned, note, welded, contact_faces, contact_ids))
 }
 
-type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);
+type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2], Vec<[f64; 2]>);
 
-/// The solver's kind, rest positions, cells and moduli; solids append their interior nodes to `target`.
+/// The solver's kind, rest positions, cells, uniform moduli and per-cell moduli; solids append their
+/// interior nodes to `target`.
 fn model(
     mesh: &Mesh,
     mat: Material,
     body: &Body,
+    volume: Option<&BodyVolume>,
     positions: Vec<DVec3>,
     target: &mut Vec<DVec3>,
 ) -> Result<Model, String> {
-    Ok(match (mat, &body.volume) {
-        (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.]),
-        (Material::Solid { mu_pa, kappa_pa }, Some(volume)) => {
+    Ok(match (mat, volume) {
+        (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.], vec![]),
+        (Material::Solid { mu_pa, kappa_pa }, Some(vol)) => {
+            if vol.interior_rest.len() != vol.interior_position.len() {
+                return Err(format!(
+                    "volume interior_rest ({}) and interior_position ({}) must have the same length",
+                    vol.interior_rest.len(),
+                    vol.interior_position.len()
+                ));
+            }
             let mut rest = material::rest(mesh)?;
-            for &[r, p] in &volume.interior {
+            for (&r, &p) in vol.interior_rest.iter().zip(&vol.interior_position) {
                 rest.push(DVec3::from(r));
                 target.push(DVec3::from(p));
             }
-            let cells = volume.build(&rest)?;
-            check_surface(mesh, &cells)?;
-            (Kind::Solid, rest, cells, [mu_pa.into(), kappa_pa.into()])
+            let fiber = body.fiber.as_ref().unwrap_or(&vol.fiber);
+            let stretch = body.stretch.unwrap_or(vol.stretch);
+            let cell_moduli = body.cell_moduli_pa.as_deref().unwrap_or(&vol.cell_moduli_pa);
+            let cells = vol.build(&rest, fiber, stretch, cell_moduli)?;
+            check_surface(mesh, &vol.cells)?;
+            (
+                Kind::Solid,
+                rest,
+                cells,
+                [mu_pa.into(), kappa_pa.into()],
+                cell_moduli.to_vec(),
+            )
         }
         (Material::Membrane { tension_n_m, area_n_m }, None) => (
             Kind::Membrane,
             material::rest(mesh)?,
             vec![],
             [tension_n_m.into(), area_n_m.into()],
+            vec![],
         ),
-        _ => return Err("supply volume exactly for solid parts".into()),
+        (Material::Solid { .. }, None) => return Err("supply a volume via volumes= for solid parts".into()),
+        (_, Some(_)) => return Err("supply volumes only for solid parts".into()),
     })
 }
 
@@ -638,9 +663,9 @@ fn u32_index(i: usize) -> u32 {
     u32::try_from(i).expect("point counts fit in u32")
 }
 
-fn check_surface(mesh: &Mesh, cells: &[Cell]) -> Result<(), String> {
-    let mut faces = boundary(cells.iter().map(|c| c.ids))?;
-    let mut supplied: Vec<_> = mesh.indices.iter().map(|f| f.map(|i| i as usize)).collect();
+fn check_surface(mesh: &Mesh, cells: &[[u32; 4]]) -> Result<(), String> {
+    let mut faces = tet_boundary(cells)?;
+    let mut supplied: Vec<[u32; 3]> = mesh.indices.to_vec();
     for tris in [&mut faces, &mut supplied] {
         for t in tris.iter_mut() {
             t.sort_unstable();

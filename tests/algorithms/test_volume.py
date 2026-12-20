@@ -1,0 +1,452 @@
+"""Tests for volumetric tetrahedral meshing, explicit volumes, interior updates and quality queries."""
+
+from __future__ import annotations
+
+import shutil
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import deform, simulate, source, volume
+from kata.core import packing
+from kata.core.value import Data, Geometry
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SOLID = {"kind": "solid", "mu_pa": 1200.0, "kappa_pa": 3600.0}
+
+
+def _quad_cube(
+    lo: float = 0.0,
+    hi: float = 0.1,
+    *,
+    inward: bool = False,
+    id_base: int = 0,
+) -> Geometry:
+    verts = np.array(
+        [
+            [lo, lo, lo],
+            [hi, lo, lo],
+            [hi, hi, lo],
+            [lo, hi, lo],
+            [lo, lo, hi],
+            [hi, lo, hi],
+            [hi, hi, hi],
+            [lo, hi, hi],
+        ],
+        dtype=np.float32,
+    )
+    quads = np.array(
+        [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [3, 7, 6, 2],
+            [0, 4, 7, 3],
+            [1, 2, 6, 5],
+        ],
+        dtype=np.uint32,
+    )
+    if inward:
+        quads = quads[:, [0, 3, 2, 1]]
+    return Geometry.polygons(
+        verts,
+        quads,
+        4,
+        point_ids=np.arange(id_base, id_base + 8, dtype=np.uint64),
+    )
+
+
+def _hollow_cube() -> Geometry:
+    outer = _quad_cube(0.0, 0.2, inward=False, id_base=100)
+    inner = _quad_cube(0.06, 0.14, inward=True, id_base=200)
+    positions = np.vstack([outer.point["position"], inner.point["position"]])
+    corners = np.concatenate([outer.corner["point"], inner.corner["point"] + 8])
+    sizes = np.concatenate([outer.face["size"], inner.face["size"]])
+    point_ids = np.concatenate([outer.point["id"], inner.point["id"]])
+    return Geometry.polygons(positions, corners, sizes, point_ids=point_ids)
+
+
+def _star_cube() -> tuple[Geometry, list[list[int]], list[list[float]]]:
+    """Unit cube [0, 0.1]^3 with 6 face centers (14 surface verts) and 1 interior center (24 tets)."""
+    scale = 0.1
+    surf = (
+        np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [0.5, 0.5, 0.0],
+                [0.5, 0.5, 1.0],
+                [0.5, 0.0, 0.5],
+                [0.5, 1.0, 0.5],
+                [0.0, 0.5, 0.5],
+                [1.0, 0.5, 0.5],
+            ],
+            dtype=np.float32,
+        )
+        * scale
+    )
+    faces = [
+        [8, 0, 3],
+        [8, 3, 2],
+        [8, 2, 1],
+        [8, 1, 0],
+        [9, 4, 5],
+        [9, 5, 6],
+        [9, 6, 7],
+        [9, 7, 4],
+        [10, 0, 1],
+        [10, 1, 5],
+        [10, 5, 4],
+        [10, 4, 0],
+        [11, 3, 7],
+        [11, 7, 6],
+        [11, 6, 2],
+        [11, 2, 3],
+        [12, 0, 4],
+        [12, 4, 7],
+        [12, 7, 3],
+        [12, 3, 0],
+        [13, 1, 2],
+        [13, 2, 6],
+        [13, 6, 5],
+        [13, 5, 1],
+    ]
+    geom = Geometry.polygons(surf, faces, 3, point_ids=np.arange(10, 24, dtype=np.uint64))
+    cells = [[14, a, b, c] for a, b, c in faces]
+    interior = [[0.055, 0.045, 0.05]]
+    return geom, cells, interior
+
+
+def test_volume_algorithms_and_query_registered() -> None:
+    catalog = kata.spec()
+    assert {"tet_mesh", "tet_volume", "tet_update", "soft_volumes"} <= set(catalog["steps"])
+    assert "tet_quality" in catalog["queries"]
+    assert kata.spec("tet_quality")["kind"] == "query"
+    update_inputs = kata.spec("tet_update")["inputs"]
+    assert update_inputs["volume"]["read"] == "at"
+    assert update_inputs["geometry"]["read"] == "at"
+
+
+def test_tet_mesh_quad_cage_and_posed_interior_update() -> None:
+    cube = _quad_cube(0.0, 0.1, id_base=100)
+    vol, report = volume.tet_mesh(cube, max_edge_m=0.045)
+    assert vol.value["kind"] == "volume"
+    assert vol.value["surface_count"] == 8
+    assert vol.value["interior_count"] > 0
+    assert vol.value["cell_count"] >= 5
+    assert report["rest_quality"]["inverted"] == []
+    assert report["rest_quality"]["signed_volume_m3"] == pytest.approx(0.001, rel=1e-6)
+    assert report["rest_quality"]["min_radius_ratio"] > 0.0
+    assert report["mesher"]["name"] == "gmsh"
+
+    quality = volume.tet_quality(vol, cube)
+    assert quality["rest"]["inverted"] == []
+    assert quality["position"]["inverted"] == []
+    assert quality["rest_surface_matches"] is True
+
+    # Posed geometry (position != rest) initializes interior_position to match the pose.
+    posed = cube.replace(
+        point={
+            "rest": cube.point["position"].copy(),
+            "position": cube.point["position"] + np.array([0.2, -0.1, 0.05], np.float32),
+        }
+    )
+    posed_vol, posed_rep = volume.tet_mesh(posed, max_edge_m=0.045)
+    assert posed_rep["pose_update"] is not None
+    assert posed_rep["pose_update"]["inverted"] == 0
+    np.testing.assert_allclose(
+        posed_vol.arrays["interior_position"] - posed_vol.arrays["interior_rest"],
+        np.tile([0.2, -0.1, 0.05], (len(posed_vol.arrays["interior_rest"]), 1)),
+        atol=1e-6,
+    )
+
+
+def test_tet_mesh_hollow_shell_with_cavity() -> None:
+    hollow = _hollow_cube()
+    vol, report = volume.tet_mesh(hollow, max_edge_m=0.05)
+    expected_vol = 0.2**3 - 0.08**3
+    assert report["rest_quality"]["inverted"] == []
+    assert report["rest_quality"]["signed_volume_m3"] == pytest.approx(expected_vol, rel=1e-5)
+    assert vol.value["surface_count"] == 16
+    assert volume.tet_quality(vol, hollow)["rest"]["inverted"] == []
+
+
+def test_tet_mesh_validation_rejects_invalid_surfaces_and_params() -> None:
+    cube = _quad_cube()
+    with pytest.raises(ValueError, match="min_edge_m"):
+        volume.tet_mesh(cube, min_edge_m=0.05, max_edge_m=0.02)
+    with pytest.raises(ValueError, match="stretch"):
+        volume.tet_mesh(cube, stretch=0.0)
+    with pytest.raises(ValueError, match="fiber"):
+        volume.tet_mesh(cube, fiber=[0.0, 0.0, 0.0])
+
+    open_mesh = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], [[0, 2, 1], [0, 1, 3]])
+    with pytest.raises(ValueError, match="at least 4"):
+        volume.tet_mesh(open_mesh)
+
+    # Isolated vertex.
+    with_isolated = Geometry.polygons(
+        [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1], [0.5, 0.5, 0.5]],
+        [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    )
+    with pytest.raises(ValueError, match="isolated"):
+        volume.tet_mesh(with_isolated)
+
+    # Self-intersecting pair of overlapping tetrahedra.
+    t1 = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], dtype=np.float32)
+    t2 = t1 + np.array([0.02, 0.02, 0.02], dtype=np.float32)
+    f = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.uint32)
+    crossing = Geometry.polygons(np.vstack([t1, t2]), np.vstack([f, f + 4]), 3)
+    with pytest.raises(ValueError, match="self-intersecting"):
+        volume.tet_mesh(crossing)
+
+
+def test_tet_volume_alignment_and_validation() -> None:
+    geom, cells, interior = _star_cube()
+    per_cell_fiber = np.tile([0.0, 1.0, 0.0], (len(cells), 1))
+    per_cell_moduli = np.tile([1000.0, 3000.0], (len(cells), 1))
+    vol, report = volume.tet_volume(
+        geom,
+        cells=cells,
+        interior_rest=interior,
+        fiber=per_cell_fiber,
+        cell_moduli_pa=per_cell_moduli,
+    )
+    assert report["cell_count"] == 24
+    assert report["rest_quality"]["signed_volume_m3"] == pytest.approx(0.001, rel=1e-6)
+
+    # Reordering geometry point rows with stable IDs preserves alignment via packing.from_volume.
+    rev = np.arange(len(geom.point["id"]) - 1, -1, -1)
+    inv = np.empty_like(rev)
+    inv[rev] = np.arange(len(rev))
+    reordered = Geometry.polygons(
+        geom.point["position"][rev],
+        inv[geom.corner["point"]],
+        3,
+        point_ids=geom.point["id"][rev],
+    )
+    packed = packing.from_volume(vol, reordered)
+    assert packed["rest_surface_matches"] is True
+    assert packed["cells"].shape == (24, 4)
+
+    # Rejects flipped boundary and inverted rest cells.
+    flipped_cells = [[a, b, d, c] for a, b, c, d in cells]
+    with pytest.raises(ValueError, match="non-positive rest"):
+        volume.tet_volume(geom, cells=flipped_cells, interior_rest=interior)
+
+    wrong_boundary = Geometry.polygons(
+        [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+        [[0, 1, 2], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    )
+    with pytest.raises(ValueError, match="boundary must match"):
+        volume.tet_volume(wrong_boundary, cells=[[0, 1, 2, 3]])
+
+
+def test_tet_update_rest_pose_untangle_and_stage3_remesh() -> None:
+    geom, cells, interior = _star_cube()
+    per_cell_fiber = np.tile([0.0, 0.0, 1.0], (len(cells), 1))
+    per_cell_moduli = np.tile([1500.0, 4500.0], (len(cells), 1))
+    vol, _ = volume.tet_volume(
+        geom,
+        cells=cells,
+        interior_rest=interior,
+        fiber=per_cell_fiber,
+        cell_moduli_pa=per_cell_moduli,
+    )
+
+    # 1. Identity update is a no-op.
+    same, rep_same = volume.tet_update(vol, geom)
+    assert rep_same["rest"]["stage"] == "none"
+    assert rep_same["pose"]["stage"] == "none"
+    np.testing.assert_array_equal(same.arrays["interior_rest"], vol.arrays["interior_rest"])
+
+    # 2. Affine rest update reproduces transformed interior exactly.
+    scale_vec = np.array([1.4, 0.8, 1.2], dtype=np.float32)
+    shift = np.array([0.05, -0.02, 0.01], dtype=np.float32)
+    affine_geom = geom.replace(point={"position": geom.point["position"] * scale_vec + shift})
+    aff_vol, aff_rep = volume.tet_update(vol, affine_geom)
+    assert aff_rep["rest"]["stage"] == "harmonic"
+    assert aff_rep["remeshed"] is False
+    expected_int = np.asarray(interior[0], dtype=np.float64) * scale_vec + shift
+    np.testing.assert_allclose(aff_vol.arrays["interior_rest"][0], expected_int, atol=1e-6)
+
+    # 3. Pose update solves directly from (rest, interior_rest) -> position with zero path drift.
+    pose_a = geom.replace(
+        point={
+            "rest": geom.point["position"].copy(),
+            "position": geom.point["position"] * np.array([1.2, 0.9, 1.0], np.float32),
+        }
+    )
+    pose_b = geom.replace(
+        point={
+            "rest": geom.point["position"].copy(),
+            "position": geom.point["position"] + np.array([0.0, 0.03, 0.0], np.float32),
+        }
+    )
+    vol_a, _ = volume.tet_update(vol, pose_a)
+    vol_ab, _ = volume.tet_update(vol_a, pose_b)
+    vol_b, _ = volume.tet_update(vol, pose_b)
+    np.testing.assert_allclose(vol_ab.arrays["interior_position"], vol_b.arrays["interior_position"], atol=1e-12)
+    assert volume.tet_quality(vol, affine_geom)["rest_surface_matches"] is False
+
+    # 4. Extreme boundary poke triggers Stage 2 Garanzha-Kaporin untangling to 0 inversions.
+    poked_pos = geom.point["position"].copy()
+    poked_pos[9] = np.array([0.05, 0.05, 0.015], dtype=np.float32)
+    poked_geom = geom.replace(point={"position": poked_pos})
+
+    untangled_vol, untangle_rep = volume.tet_update(vol, poked_geom, untangle_iters=32, on_inversion="error")
+    assert untangle_rep["rest"]["stage"] == "untangle"
+    assert untangle_rep["rest"]["inverted"] == 0
+    assert untangle_rep["remeshed"] is False
+    assert volume.tet_quality(untangled_vol, poked_geom)["rest"]["inverted"] == []
+
+    # 5. With untangle_iters=0: error raises, warn warns, remesh triggers Stage 3 + field transfer.
+    with pytest.raises(ValueError, match="inverted rest cell"):
+        volume.tet_update(vol, poked_geom, untangle_iters=0, on_inversion="error")
+
+    _, warn_rep = volume.tet_update(vol, poked_geom, untangle_iters=0, on_inversion="warn")
+    assert warn_rep["rest"]["inverted"] > 0
+    assert warn_rep["warnings"]
+
+    remeshed_vol, remesh_rep = volume.tet_update(vol, poked_geom, untangle_iters=0, on_inversion="remesh")
+    assert remesh_rep["remeshed"] is True
+    assert remesh_rep["rest"]["stage"] == "remesh"
+    assert remesh_rep["rest"]["inverted"] == 0
+    new_t = remeshed_vol.value["cell_count"]
+    assert remeshed_vol.arrays["fiber"].shape == (new_t, 3)
+    assert remeshed_vol.arrays["cell_moduli_pa"].shape == (new_t, 2)
+    np.testing.assert_allclose(remeshed_vol.arrays["fiber"], np.tile([0.0, 0.0, 1.0], (new_t, 1)), atol=1e-6)
+    np.testing.assert_allclose(remeshed_vol.arrays["cell_moduli_pa"], np.tile([1500.0, 4500.0], (new_t, 1)))
+
+    # 6. Simultaneous rest inversion + pose shift under on_inversion='warn' skips pose solve cleanly.
+    poked_and_posed = geom.replace(
+        point={
+            "rest": poked_pos,
+            "position": poked_pos + np.array([0.0, 0.02, 0.0], np.float32),
+        }
+    )
+    _, both_rep = volume.tet_update(vol, poked_and_posed, untangle_iters=0, on_inversion="warn")
+    assert both_rep["rest"]["inverted"] > 0
+    assert both_rep["pose"]["stage"] == "skipped"
+    assert any("skipped pose" in w for w in both_rep["warnings"])
+
+
+def test_review_regressions_nonfinite_volume_stale_cage_and_signed_zero_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # P2: -0.0 and +0.0 produce identical surface_positions_digest.
+    ids = np.array([0, 1, 2], dtype=np.uint64)
+    pos_pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    pos_neg = np.array([[-0.0, 0.0, -0.0], [1.0, -0.0, 0.0], [0.0, 1.0, -0.0]], dtype=np.float32)
+    assert packing.surface_positions_digest(ids, pos_pos) == packing.surface_positions_digest(ids, pos_neg)
+
+    # P1 #1: Binary BodyVolume with non-finite interior_position is rejected in Rust before solver launch.
+    monkeypatch.setenv("KATA_STARK", str(tmp_path / "missing-helper"))
+    geom, cells, interior = _star_cube()
+    soft = simulate.soften(geom, material=SOLID)
+    valid_vol, _ = volume.tet_volume(soft, cells=cells, interior_rest=interior)
+    nan_vol = Data(
+        value=dict(valid_vol.value),
+        arrays=dict(valid_vol.arrays) | {"interior_position": np.array([[np.nan, 0.05, 0.05]], dtype=np.float64)},
+    )
+    with pytest.raises(ValueError, match=r"interior_position.*finite"):
+        simulate.soft_solve(
+            bodies={"part": {"fixed": [10, 11, 12]}},
+            volumes=nan_vol,
+            iterations=10,
+            tolerance_n=1e-6,
+            part=soft,
+        )
+
+    # P1 #4: cage_bind warns when Volume interior_position is stale relative to a moved cage surface.
+    moved_cage = geom.replace(point={"position": geom.point["position"] + np.array([0.0, 0.0, 0.02], np.float32)})
+    probe = Geometry.polygons([[0.05, 0.05, 0.05], [0.06, 0.05, 0.05], [0.05, 0.06, 0.05]], [0, 1, 2])
+    _, bind_rep = deform.cage_bind(probe, moved_cage, volume=valid_vol)
+    assert any("stale" in w and "tet_update" in w for w in bind_rep["warnings"])
+
+
+@pytest.mark.solver
+def test_full_character_recipe_tet_mesh_deform_update_soft_solve_cage_deform(tmp_path: Path) -> None:
+    cage = simulate.soften(_quad_cube(0.0, 0.1, id_base=10), material=SOLID)
+    render_pts = np.array(
+        [[0.02, 0.02, 0.06], [0.08, 0.02, 0.06], [0.08, 0.08, 0.06], [0.02, 0.08, 0.06]],
+        dtype=np.float32,
+    )
+    render_quad = Geometry.polygons(render_pts, [[0, 1, 2, 3]], 4, point_ids=[500, 501, 502, 503]).replace(
+        point={"rest": render_pts.copy()},
+        corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]},
+    )
+    lib = kata.Library(tmp_path / "lib")
+    cage_a = lib.add("cage", cage, kind="geometry", source="test", author="test", license="MIT")
+    quad_a = lib.add("quad", render_quad, kind="geometry", source="test", author="test", license="MIT")
+
+    # Full pipeline: tet_mesh -> cage_bind -> deform -> tet_update -> soft_solve -> cage_deform.
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "cage", value=cage_a)
+        .apply(source.load, "quad", value=quad_a)
+        .apply(volume.tet_mesh, "vol", id="mesh", geometry="cage", max_edge_m=0.05)
+        .apply(deform.cage_bind, "bind", id="bind", geometry="quad", cage="cage", volume="vol")
+        .apply(
+            deform.deform_field,
+            "field",
+            id="field",
+            terms=[
+                {
+                    "at": {"point": [0.05, 0.05, 0.05]},
+                    "extent": 1.0,
+                    "falloff": [0.5, 1.0],
+                    "scale": [0.1, 0.0, 0.0],
+                }
+            ],
+        )
+        .apply(deform.deform, "cage", id="edit_cage", field="field")
+        .apply(volume.tet_update, "vol", id="update_vol", volume="vol", geometry="cage")
+        .apply(
+            simulate.soft_solve,
+            {"cage": "sim/cage"},
+            id="sim",
+            bodies={"cage": {"fixed": [10, 11, 12, 13], "density_kg_m3": 500.0}},
+            volumes="vol",
+            gravity=[0.0, 0.0, -9.81],
+            iterations=120,
+            tolerance_n=1e-6,
+            cage="cage",
+        )
+        .apply(deform.cage_deform, "quad", id="follow_sim", binding="bind", cage="sim/cage")
+    )
+
+    out = ch["quad"]
+    assert isinstance(out, Geometry)
+    np.testing.assert_array_equal(out.face["size"], render_quad.face["size"])
+    np.testing.assert_array_equal(out.corner["uv"], render_quad.corner["uv"])
+    # Stretched in X by deform, sagged in -Z by gravity in soft_solve.
+    assert float(out.point["position"][:, 2].mean()) < float(render_quad.point["position"][:, 2].mean()) - 1e-4
+
+    # Also verify cage_deform accepts updated Volume Data directly (without soft_solve).
+    vol_updated = ch["vol"]
+    bind_data = ch["bind"]
+    assert isinstance(vol_updated, Data)
+    assert isinstance(bind_data, Data)
+    direct_out, direct_rep = deform.cage_deform(render_quad, bind_data, vol_updated)
+    assert direct_rep["moved"] == 4
+    assert float(np.ptp(direct_out.point["position"][:, 0])) > float(np.ptp(render_quad.point["position"][:, 0])) + 1e-3
+
+    # Save, wipe cache, reopen -> bit-for-bit identical rebuild.
+    saved = tmp_path / "saved"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)
+    rebuilt_quad = rebuilt["quad"]
+    assert isinstance(rebuilt_quad, Geometry)
+    np.testing.assert_array_equal(rebuilt_quad.point["position"], out.point["position"])

@@ -21,6 +21,7 @@ from kata.algorithms import (
     surface,
     texture,
     topology,
+    volume,
 )
 
 __all__ = [
@@ -44,4 +45,5 @@ __all__ = [
     "surface",
     "texture",
     "topology",
+    "volume",
 ]

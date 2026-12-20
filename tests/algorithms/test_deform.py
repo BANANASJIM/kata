@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, face, shape, source
+from kata.algorithms import connect, deform, face, shape, source, volume
 
 
 def _cylinder(
@@ -558,7 +558,7 @@ def test_deform_field_resolves_canonical_head_surface_landmarks_with_controls_js
     assert max_shift > 0.001
 
 
-def _cube_cage() -> tuple[kata.Geometry, list[list[int]]]:
+def _cube_cage() -> tuple[kata.Geometry, kata.Data]:
     verts = np.array(
         [
             [0, 0, 0],
@@ -574,16 +574,16 @@ def _cube_cage() -> tuple[kata.Geometry, list[list[int]]]:
     )
     tris = np.array(
         [
-            [0, 2, 1],
-            [0, 3, 2],
+            [0, 3, 1],
+            [1, 3, 2],
             [4, 5, 6],
             [4, 6, 7],
-            [0, 1, 5],
-            [0, 5, 4],
-            [2, 3, 7],
-            [2, 7, 6],
-            [0, 4, 7],
-            [0, 7, 3],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 3, 6],
+            [3, 7, 6],
+            [0, 4, 3],
+            [3, 4, 7],
             [1, 2, 6],
             [1, 6, 5],
         ],
@@ -591,7 +591,8 @@ def _cube_cage() -> tuple[kata.Geometry, list[list[int]]]:
     )
     tets = [[0, 1, 3, 4], [1, 2, 3, 6], [1, 4, 5, 6], [3, 4, 6, 7], [1, 3, 4, 6]]
     cage = kata.Geometry.polygons(verts, tris, 3, point_ids=np.arange(100, 108, dtype=np.uint64))
-    return cage, tets
+    vol, _ = volume.tet_volume(cage, cells=tets)
+    return cage, vol
 
 
 def _quad_patch_inside_cube() -> kata.Geometry:
@@ -626,7 +627,7 @@ def _quad_patch_inside_cube() -> kata.Geometry:
 
 
 def test_cage_bind_and_deform_preserves_quads_uvs_normals_morphs_rest_and_regions() -> None:
-    cage, tets = _cube_cage()
+    cage, vol = _cube_cage()
     patch = _quad_patch_inside_cube()
     # 90-degree rotation about Y turns +Z normals into +X normals so normal transport is verified non-trivially.
     rot = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
@@ -634,7 +635,7 @@ def test_cage_bind_and_deform_preserves_quads_uvs_normals_morphs_rest_and_region
     moved_cage = cage.replace(point={"position": cage.point["position"] @ rot.T + shift})
     expected_pos = patch.point["position"] @ rot.T + shift
 
-    for method, extra in [("tet", {"cells": tets}), ("mvc", {}), ("green", {})]:
+    for method, extra in [("tet", {"volume": vol}), ("mvc", {}), ("green", {})]:
         binding, bind_report = deform.cage_bind(patch, cage, method=method, **extra)
         assert bind_report["method"] == method
         assert bind_report["inside"] == 6
@@ -657,7 +658,7 @@ def test_cage_bind_and_deform_preserves_quads_uvs_normals_morphs_rest_and_region
         rest_out, _ = deform.cage_deform(patch, binding, moved_cage, update_rest=True)
         np.testing.assert_allclose(rest_out.point["rest"], expected_pos, atol=1e-4)
 
-    # Interior tet node carried via soft_solve Data cage.
+    # Interior tet node carried via both soft_solve Data and Volume Data.
     tet_cage = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
         [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
@@ -665,8 +666,9 @@ def test_cage_bind_and_deform_preserves_quads_uvs_normals_morphs_rest_and_region
     )
     center = np.array([[0.25, 0.25, 0.25]], dtype=np.float64)
     sub_cells = [[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]]
+    tet_vol, _ = volume.tet_volume(tet_cage, cells=sub_cells, interior_rest=center)
     probe = kata.Geometry.polygons([[0.25, 0.25, 0.25], [0.2, 0.2, 0.2], [0.3, 0.2, 0.2]], [0, 1, 2])
-    binding_int, _ = deform.cage_bind(probe, tet_cage, method="tet", cells=sub_cells, interior=center)
+    binding_int, _ = deform.cage_bind(probe, tet_cage, volume=tet_vol)
     moved_interior = center + np.array([[0.0, 0.0, 0.08]])
     cage_data = kata.Data(
         value={"body": "tet"},
@@ -679,9 +681,15 @@ def test_cage_bind_and_deform_preserves_quads_uvs_normals_morphs_rest_and_region
     out_int, _ = deform.cage_deform(probe, binding_int, cage_data)
     np.testing.assert_allclose(out_int.point["position"][0], moved_interior[0], atol=1e-5)
 
+    # Volume Data passed directly to cage_deform works identically.
+    vol_moved, _ = volume.tet_volume(tet_cage, cells=sub_cells, interior_rest=center, interior_position=moved_interior)
+    out_vol, _ = deform.cage_deform(probe, binding_int, vol_moved)
+    np.testing.assert_allclose(out_vol.point["position"][0], moved_interior[0], atol=1e-5)
+
 
 def test_cage_deform_recipe_live_revise_and_roundtrip(tmp_path: Path) -> None:
-    cage, tets = _cube_cage()
+    cage, _ = _cube_cage()
+    tets = [[0, 1, 3, 4], [1, 2, 3, 6], [1, 4, 5, 6], [3, 4, 6, 7], [1, 3, 4, 6]]
     patch = _quad_patch_inside_cube()
     lib = kata.Library(tmp_path / "lib")
     cage_a = lib.add("cage", cage, kind="geometry", source="test", author="test", license="MIT")
@@ -691,7 +699,8 @@ def test_cage_deform_recipe_live_revise_and_roundtrip(tmp_path: Path) -> None:
         kata.Character(lib)
         .apply(source.load, "cage", value=cage_a)
         .apply(source.load, "patch", value=patch_a)
-        .apply(deform.cage_bind, "bind", id="bind", geometry="patch", cage="cage", cells=tets)
+        .apply(volume.tet_volume, "vol", id="vol", geometry="cage", cells=tets)
+        .apply(deform.cage_bind, "bind", id="bind", geometry="patch", cage="cage", volume="vol")
         .apply(
             deform.deform_field,
             "field",
@@ -725,15 +734,15 @@ def test_cage_deform_recipe_live_revise_and_roundtrip(tmp_path: Path) -> None:
 
 
 def test_cage_bind_and_deform_validation_and_edge_cases() -> None:
-    cage, tets = _cube_cage()
+    cage, vol = _cube_cage()
     patch = _quad_patch_inside_cube()
 
     with pytest.raises(ValueError, match="unknown cage method"):
         deform.cage_bind(patch, cage, method="harmonic")
-    with pytest.raises(ValueError, match="method='tet' requires cells"):
+    with pytest.raises(ValueError, match="method='tet' requires volume"):
         deform.cage_bind(patch, cage, method="tet")
     with pytest.raises(ValueError, match="only valid for method='tet'"):
-        deform.cage_bind(patch, cage, method="mvc", cells=tets)
+        deform.cage_bind(patch, cage, method="mvc", volume=vol)
     with pytest.raises(ValueError, match="only valid for method='tet'"):
         deform.cage_bind(patch, cage, method="mvc", exterior="affine")
 
@@ -748,23 +757,23 @@ def test_cage_bind_and_deform_validation_and_edge_cases() -> None:
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.1, 0.1, 0.001]],
         [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
     )
+    sliver_vol, _ = volume.tet_volume(sliver, cells=[[0, 1, 2, 3]])
     outside = kata.Geometry.polygons([[0.2, 0.2, 0.2], [0.3, 0.2, 0.2], [0.2, 0.3, 0.2]], [0, 1, 2])
-    _, warn_report = deform.cage_bind(outside, sliver, method="tet", cells=[[0, 1, 2, 3]], exterior="affine")
+    _, warn_report = deform.cage_bind(outside, sliver, method="tet", volume=sliver_vol, exterior="affine")
     assert warn_report["warnings"]
 
     # Passing a Geometry when interior nodes exist is rejected.
-    b_int, _ = deform.cage_bind(
-        outside,
+    sliver_int_vol, _ = volume.tet_volume(
         sliver,
-        method="tet",
         cells=[[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]],
-        interior=[[0.1, 0.1, 0.0002]],
+        interior_rest=[[0.1, 0.1, 0.0002]],
     )
+    b_int, _ = deform.cage_bind(outside, sliver, method="tet", volume=sliver_int_vol)
     with pytest.raises(ValueError, match="interior node"):
         deform.cage_deform(outside, b_int, sliver)
 
     # Unbound and missing IDs are reported without failing.
-    binding, _ = deform.cage_bind(patch, cage, cells=tets)
+    binding, _ = deform.cage_bind(patch, cage, volume=vol)
     changed = kata.Geometry.polygons(
         [[0.2, 0.2, 0.5], [0.5, 0.2, 0.5], [0.5, 0.5, 0.5]],
         [0, 1, 2],

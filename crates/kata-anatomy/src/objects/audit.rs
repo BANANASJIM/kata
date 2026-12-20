@@ -104,7 +104,10 @@ pub(super) fn geometry(
 
 pub(super) fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
     (0..object.cells.len())
-        .filter(|&i| object.cells[i].elastic(x).determinant() <= 0.)
+        .filter(|&i| {
+            let det = object.cells[i].elastic(x).determinant();
+            !det.is_finite() || det <= 0.
+        })
         .collect()
 }
 
