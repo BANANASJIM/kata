@@ -955,3 +955,639 @@ fn stabilized_prior_damps_collinear_twist_and_preserves_valid_axial_rotation() {
     let zero = crate::follow::stabilized_prior(&collapsed, DMat3::IDENTITY);
     assert_eq!(zero, DMat3::ZERO);
 }
+
+fn plane_plate(origin: Vec3, axis_u: Vec3, axis_v: Vec3) -> Mesh {
+    Mesh {
+        positions: [origin.into(), (origin + axis_u).into(), (origin + axis_v).into()].into(),
+        indices: [[0, 1, 2]].into(),
+        ..Mesh::default()
+    }
+}
+
+fn transform_mesh(mesh: &Mesh, map: impl Fn(Vec3) -> Vec3) -> Mesh {
+    Mesh {
+        positions: mesh.positions.iter().map(|&pos| map(Vec3::from(pos)).into()).collect(),
+        ..mesh.clone()
+    }
+}
+
+fn curved_ribbon_mesh() -> Mesh {
+    let spine: [[f32; 2]; 10] = [
+        [0.000, 0.000],
+        [0.000, 0.025],
+        [0.020, 0.035],
+        [0.042, 0.042],
+        [0.055, 0.055],
+        [0.050, 0.072],
+        [0.034, 0.078],
+        [0.018, 0.068],
+        [0.012, 0.052],
+        [0.012, 0.038],
+    ];
+    let mut positions = Vec::with_capacity(30);
+    for [px, py] in spine {
+        for row in [-1.0_f32, 0.0, 1.0] {
+            positions.push([px, py, row * 0.015]);
+        }
+    }
+    let mut indices = Vec::new();
+    for col in 0_u32..9 {
+        for row in 0_u32..2 {
+            let v0 = col * 3 + row;
+            let v1 = (col + 1) * 3 + row;
+            indices.push([v0, v1, v1 + 1]);
+            indices.push([v0, v1 + 1, v0 + 1]);
+        }
+    }
+    let ids: Vec<u64> = (100..130).collect();
+    Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(ids.into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn curved_two_bone_muscle_has_no_cliff_or_inversion() -> Result<(), String> {
+    // Curved ribbon wrapping from a fixed 2D scapula sheet (cols 0..2) out and back
+    // to a nearby moving humerus sheet (cols 8..10), so Euclidean 1/r^2 proximity
+    // would otherwise pull the adjacent belly vertex (col 7) back into a cliff.
+    let driven = curved_ribbon_mesh();
+    let scapula = plane_plate(
+        Vec3::new(0.0, -0.02, -0.04),
+        Vec3::new(0.0, 0.10, 0.0),
+        Vec3::new(0.0, 0.05, 0.10),
+    );
+    let humerus = plane_plate(
+        Vec3::new(0.012, 0.01, -0.04),
+        Vec3::new(0.0, 0.10, 0.0),
+        Vec3::new(0.0, 0.05, 0.10),
+    );
+    let pivot = Vec3::new(0.012, 0.045, 0.0);
+    let turn = glam::Quat::from_rotation_z(0.35);
+    let shift = Vec3::new(0.015, 0.010, 0.0);
+    let move_humerus = |pos: Vec3| pivot + shift + turn * (pos - pivot);
+    let humerus_after = transform_mesh(&humerus, move_humerus);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "scapula" { &scapula } else { &humerus });
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"origin","support":"scapula","point_ids":[100,101,102,103,104,105]}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"insert","support":"humerus","point_ids":[124,125,126,127,128,129]}),
+        rest_resolve,
+    )?;
+
+    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
+        Ok(if name == "scapula" { &scapula } else { &humerus_after })
+    })?;
+
+    for idx in 0..6 {
+        assert!(Vec3::from(moved.positions[idx]).distance(Vec3::from(driven.positions[idx])) < 1e-5);
+    }
+    for idx in 24..30 {
+        let want = move_humerus(Vec3::from(driven.positions[idx]));
+        assert!(Vec3::from(moved.positions[idx]).distance(want) < 1e-5);
+    }
+    let col_move = |col: usize| {
+        let idx = col * 3 + 1;
+        Vec3::from(moved.positions[idx]).distance(Vec3::from(driven.positions[idx]))
+    };
+    let end_move = col_move(8);
+    assert!(
+        col_move(7) > 0.65 * end_move,
+        "nearby belly vertex suffered cliff pull-back: col7={} vs col8={end_move}",
+        col_move(7)
+    );
+    for col in 1..8 {
+        let step = (col_move(col + 1) - col_move(col)).abs();
+        assert!(
+            step < 0.35 * end_move,
+            "cliff between col {col} and {}: step {step} vs end {end_move}",
+            col + 1
+        );
+    }
+    for face in driven.indices.iter() {
+        let rest_tri = face.map(|idx| Vec3::from(driven.positions[idx as usize]));
+        let def_tri = face.map(|idx| Vec3::from(moved.positions[idx as usize]));
+        let rest_n = (rest_tri[1] - rest_tri[0]).cross(rest_tri[2] - rest_tri[0]);
+        let def_n = (def_tri[1] - def_tri[0]).cross(def_tri[2] - def_tri[0]);
+        assert!(
+            rest_n.dot(def_n) > 0.0,
+            "inverted triangle {face:?}: rest_n={rest_n:?}, def_n={def_n:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn long_muscle_local_rotation_avoids_lever_arm_fling() -> Result<(), String> {
+    let corners = [[-0.01_f32, -0.01], [0.01, -0.01], [0.01, 0.01], [-0.01, 0.01]];
+    let mut positions = Vec::with_capacity(21 * 4);
+    for ring in 0_u8..21 {
+        let px = 0.02 * f32::from(ring);
+        for [py, pz] in corners {
+            positions.push([px, py, pz]);
+        }
+    }
+    let mut indices = Vec::new();
+    for ring in 0_u32..20 {
+        for side in 0_u32..4 {
+            let next = (side + 1) % 4;
+            let a0 = ring * 4 + side;
+            let a1 = ring * 4 + next;
+            let b0 = (ring + 1) * 4 + side;
+            let b1 = (ring + 1) * 4 + next;
+            indices.push([a0, b0, b1]);
+            indices.push([a0, b1, a1]);
+        }
+    }
+    let ids: Vec<u64> = (200..284).collect();
+    let driven = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(ids.into()),
+        ..Mesh::default()
+    };
+
+    let proximal = plane_plate(
+        Vec3::new(0.03, -0.02, -0.02),
+        Vec3::new(0.04, 0.0, 0.0),
+        Vec3::new(0.0, 0.04, 0.0),
+    );
+    let distal = plane_plate(
+        Vec3::new(0.33, -0.02, -0.02),
+        Vec3::new(0.04, 0.0, 0.0),
+        Vec3::new(0.0, 0.04, 0.0),
+    );
+    let pivot = Vec3::new(0.35, 0.0, 0.0);
+    let turn = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    let rotate_distal = |pos: Vec3| pivot + turn * (pos - pivot);
+    let moved_distal = transform_mesh(&distal, rotate_distal);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "prox" { &proximal } else { &distal });
+    let prox_ids: Vec<u64> = (208..216).collect();
+    let dist_ids: Vec<u64> = (268..276).collect();
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"prox","support":"prox","point_ids":prox_ids}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"dist","support":"dist","point_ids":dist_ids}),
+        rest_resolve,
+    )?;
+
+    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
+        Ok(if name == "prox" { &proximal } else { &moved_distal })
+    })?;
+
+    // Free proximal cantilever follows the fixed proximal bone frame.
+    for idx in 0..4 {
+        let drift = Vec3::from(moved.positions[idx]).distance(Vec3::from(driven.positions[idx]));
+        assert!(drift < 1e-4, "proximal cantilever {idx} drifted {drift} m");
+    }
+    // Free distal cantilever rotates cleanly with the distal bone's 45-degree frame.
+    for idx in 80..84 {
+        let want = rotate_distal(Vec3::from(driven.positions[idx]));
+        let err = Vec3::from(moved.positions[idx]).distance(want);
+        assert!(err < 1e-4, "distal cantilever {idx} missed rotated frame by {err} m");
+    }
+    // Mid-belly stays calm rather than flinging with a global lever arm.
+    for idx in 40..44 {
+        let travel = Vec3::from(moved.positions[idx]).distance(Vec3::from(driven.positions[idx]));
+        assert!(travel < 0.05, "mid-belly vertex {idx} flung {travel} m");
+    }
+    Ok(())
+}
+
+#[test]
+fn two_bone_axial_twist_preserves_mid_section_radius() -> Result<(), String> {
+    let radius = 0.02_f32;
+    let rings = 9_u8;
+    let sides = 12_u8;
+    let mut positions = Vec::with_capacity(usize::from(rings) * usize::from(sides));
+    for ring in 0..rings {
+        let px = 0.025 * f32::from(ring);
+        for side in 0..sides {
+            let angle = std::f32::consts::TAU * f32::from(side) / f32::from(sides);
+            let (sin_a, cos_a) = angle.sin_cos();
+            positions.push([px, radius * cos_a, radius * sin_a]);
+        }
+    }
+    let side_count = u32::from(sides);
+    let mut indices = Vec::new();
+    for ring in 0..u32::from(rings - 1) {
+        for side in 0..side_count {
+            let next = (side + 1) % side_count;
+            let a0 = ring * side_count + side;
+            let a1 = ring * side_count + next;
+            let b0 = (ring + 1) * side_count + side;
+            let b1 = (ring + 1) * side_count + next;
+            indices.push([a0, b0, b1]);
+            indices.push([a0, b1, a1]);
+        }
+    }
+    let total = u64::from(rings) * u64::from(sides);
+    let ids: Vec<u64> = (300..300 + total).collect();
+    let driven = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(ids.into()),
+        ..Mesh::default()
+    };
+
+    let proximal = plane_plate(
+        Vec3::new(0.0, -0.04, -0.04),
+        Vec3::new(0.0, 0.08, 0.0),
+        Vec3::new(0.0, 0.0, 0.08),
+    );
+    let distal = plane_plate(
+        Vec3::new(0.20, -0.04, -0.04),
+        Vec3::new(0.0, 0.08, 0.0),
+        Vec3::new(0.0, 0.0, 0.08),
+    );
+    let twist = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let moved_distal = transform_mesh(&distal, |pos| twist * pos);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "a" { &proximal } else { &distal });
+    let start_ring: Vec<u64> = (300..312).collect();
+    let end_ring: Vec<u64> = (396..408).collect();
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"a","support":"a","point_ids":start_ring}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"b","support":"b","point_ids":end_ring}),
+        rest_resolve,
+    )?;
+
+    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
+        Ok(if name == "a" { &proximal } else { &moved_distal })
+    })?;
+
+    let half_twist = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
+    for side in 0..usize::from(sides) {
+        let idx = 4 * usize::from(sides) + side;
+        let rest_pos = Vec3::from(driven.positions[idx]);
+        let def_pos = Vec3::from(moved.positions[idx]);
+        let actual_r = def_pos.y.hypot(def_pos.z);
+        assert!(
+            actual_r > 0.95 * radius && actual_r < 1.05 * radius,
+            "mid-section ring collapsed at side {side}: radius {actual_r} vs rest {radius}"
+        );
+        let want_dir = (half_twist * Vec3::new(0.0, rest_pos.y, rest_pos.z)).normalize();
+        let got_dir = Vec3::new(0.0, def_pos.y, def_pos.z).normalize();
+        assert!(
+            want_dir.dot(got_dir) > 0.995,
+            "mid-section twist angle drifted at side {side}: dot={}",
+            want_dir.dot(got_dir)
+        );
+    }
+    Ok(())
+}
+
+fn check_non_manifold_and_obtuse(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), String> {
+    let driven = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [0.05, 0.0, 0.0],
+            [0.10, 0.0, 0.0],
+            [0.15, 0.0, 0.0],
+            [0.075, 0.002, 0.0],
+            [0.075, -0.02, 0.01],
+            [0.075, 0.01, -0.02],
+            [-0.02, 0.0, 0.0],
+        ]
+        .into(),
+        indices: [
+            [0, 0, 1],
+            [7, 7, 0],
+            [0, 1, 4],
+            [1, 2, 4],
+            [1, 2, 5],
+            [1, 2, 6],
+            [2, 3, 4],
+        ]
+        .into(),
+        point_ids: Some([400, 401, 402, 403, 404, 405, 406, 407].into()),
+        ..Mesh::default()
+    };
+    let moved_b = transform_mesh(plate_b, |pos| pos + Vec3::new(0.0, 0.02, 0.0));
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "a" { plate_a } else { plate_b });
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"a","support":"a","point_ids":[400]}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"b","support":"b","point_ids":[403]}),
+        rest_resolve,
+    )?;
+    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
+        Ok(if name == "a" { plate_a } else { &moved_b })
+    })?;
+    for (idx, (&after, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {
+        let delta = Vec3::from(after) - Vec3::from(before);
+        assert!(delta.is_finite(), "non-finite displacement at vertex {idx}");
+        assert!(
+            (-1e-5..=0.02 + 1e-5).contains(&delta.y) && delta.x.abs() < 1e-5 && delta.z.abs() < 1e-5,
+            "maximum principle violated at vertex {idx}: {delta:?}"
+        );
+    }
+    assert!(Vec3::from(moved.positions[0]).distance(Vec3::from(driven.positions[0])) < 1e-6);
+    assert!(
+        Vec3::from(moved.positions[3]).distance(Vec3::from(driven.positions[3]) + Vec3::new(0.0, 0.02, 0.0)) < 1e-6
+    );
+    assert!(Vec3::from(moved.positions[7]).distance(Vec3::from(driven.positions[7])) < 1e-5);
+    Ok(())
+}
+
+fn check_curve_mesh(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), String> {
+    let mut attributes = std::collections::BTreeMap::new();
+    attributes.insert(
+        "strand".into(),
+        kata_model::Attribute {
+            level: kata_model::Level::Edge,
+            carry: kata_model::Carry::EdgeSplit,
+            width: 1,
+            values: kata_model::Values::F32(vec![1.0; 4].into()),
+            edges: Some([[500, 501], [501, 502], [502, 503], [503, 504]].into()),
+        },
+    );
+    let curve = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [0.02, 0.0, 0.0],
+            [0.06, 0.0, 0.0],
+            [0.10, 0.0, 0.0],
+            [0.15, 0.0, 0.0],
+        ]
+        .into(),
+        indices: [].into(),
+        point_ids: Some([500, 501, 502, 503, 504].into()),
+        attributes,
+        ..Mesh::default()
+    };
+    let moved_b = transform_mesh(plate_b, |pos| pos + Vec3::new(0.0, 0.03, 0.0));
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "a" { plate_a } else { plate_b });
+    edit(
+        &mut saved,
+        &curve,
+        &curve,
+        &json!({"id":"start","support":"a","point_ids":[500]}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &curve,
+        &curve,
+        &json!({"id":"end","support":"b","point_ids":[504]}),
+        rest_resolve,
+    )?;
+    let (moved, _) = saved.follow(&curve, &rows(&curve), |name| {
+        Ok(if name == "a" { plate_a } else { &moved_b })
+    })?;
+    for (idx, (&after, &before)) in moved.positions.iter().zip(curve.positions.iter()).enumerate() {
+        let delta = Vec3::from(after) - Vec3::from(before);
+        let want_y = (before[0] / 0.15) * 0.03;
+        assert!(delta.is_finite(), "non-finite curve vertex {idx}");
+        assert!(
+            (delta.y - want_y).abs() < 1e-5 && delta.x.abs() < 1e-5 && delta.z.abs() < 1e-5,
+            "curve vertex {idx} moved {delta:?}, expected y={want_y}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn non_manifold_obtuse_and_curve_meshes_stay_finite_and_bounded() -> Result<(), String> {
+    let plate_a = plane_plate(
+        Vec3::new(-0.02, -0.02, 0.0),
+        Vec3::new(0.04, 0.0, 0.0),
+        Vec3::new(0.0, 0.04, 0.0),
+    );
+    let plate_b = plane_plate(
+        Vec3::new(0.13, -0.02, 0.0),
+        Vec3::new(0.04, 0.0, 0.0),
+        Vec3::new(0.0, 0.04, 0.0),
+    );
+    check_non_manifold_and_obtuse(&plate_a, &plate_b)?;
+    check_curve_mesh(&plate_a, &plate_b)
+}
+
+#[test]
+fn rotating_stick_with_passive_slide_preserves_rigid_rotation() -> Result<(), String> {
+    let driven = Mesh {
+        positions: [[-0.5, 0.2, 0.0], [0.5, 0.2, 0.0], [0.0, 1.0, 0.25]].into(),
+        indices: [[0, 1, 2]].into(),
+        point_ids: Some([10, 20, 30].into()),
+        ..Mesh::default()
+    };
+    let support_rest = Mesh {
+        positions: [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 2.0, 0.0]].into(),
+        indices: [[0, 1, 2]].into(),
+        ..Mesh::default()
+    };
+    let turn = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let support_turned = transform_mesh(&support_rest, |pos| turn * pos);
+
+    let mut saved = Connections::default();
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"stick","support":"base","point_ids":[10],"kind":"stick"}),
+        |_| Ok(&support_rest),
+    )?;
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"slide","support":"base","point_ids":[20],"kind":"slide"}),
+        |_| Ok(&support_rest),
+    )?;
+
+    let (moved, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&support_turned))?;
+    assert_eq!(notes["slid"], 1);
+    for (idx, (&actual, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {
+        let want = turn * Vec3::from(before);
+        let err = Vec3::from(actual).distance(want);
+        assert!(
+            err < 1e-5,
+            "vertex {idx} missed exact 90-degree rigid rotation by {err} m: got {actual:?}, want {want:?}"
+        );
+    }
+    Ok(())
+}
+
+fn subdivided_triangle_mesh(c0: Vec3, c1: Vec3, c2: Vec3) -> Mesh {
+    Mesh {
+        positions: [
+            c0.into(),
+            c1.into(),
+            c2.into(),
+            ((c0 + c1) * 0.5).into(),
+            ((c1 + c2) * 0.5).into(),
+            ((c2 + c0) * 0.5).into(),
+            [0.0, 0.0, 0.0],
+        ]
+        .into(),
+        indices: [[0, 3, 5], [1, 4, 3], [2, 5, 4], [3, 4, 6], [4, 5, 6], [5, 3, 6]].into(),
+        point_ids: Some([600, 601, 602, 603, 604, 605, 606].into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn three_class_scale_and_rotation_interpolation_stays_smooth_and_exact() -> Result<(), String> {
+    let c0 = Vec3::new(0.0, 0.1, 0.0);
+    let c1 = Vec3::new(-0.086_602_54, -0.05, 0.0);
+    let c2 = Vec3::new(0.086_602_54, -0.05, 0.0);
+    let driven = subdivided_triangle_mesh(c0, c1, c2);
+
+    let make_local_plate = |center: Vec3| {
+        plane_plate(
+            center + Vec3::new(-0.02, -0.02, 0.0),
+            Vec3::new(0.06, 0.0, 0.0),
+            Vec3::new(0.0, 0.06, 0.0),
+        )
+    };
+    let plate_zero = make_local_plate(c0);
+    let plate_mid = make_local_plate(c1);
+    let plate_hi = make_local_plate(c2);
+    let map_mid = |pos: Vec3| (glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_6) * pos) * 1.5;
+    let map_hi = |pos: Vec3| (glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_3) * pos) * 2.0;
+    let after_mid = transform_mesh(&plate_mid, map_mid);
+    let after_hi = transform_mesh(&plate_hi, map_hi);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| match name {
+        "s0" => Ok(&plate_zero),
+        "s1" => Ok(&plate_mid),
+        _ => Ok(&plate_hi),
+    };
+    for (id, sup, pid) in [("g0", "s0", 600_u64), ("g1", "s1", 601), ("g2", "s2", 602)] {
+        edit(
+            &mut saved,
+            &driven,
+            &driven,
+            &json!({"id":id,"support":sup,"point_ids":[pid]}),
+            rest_resolve,
+        )?;
+    }
+
+    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| match name {
+        "s0" => Ok(&plate_zero),
+        "s1" => Ok(&after_mid),
+        _ => Ok(&after_hi),
+    })?;
+    for (idx, &pos) in moved.positions.iter().enumerate() {
+        assert!(Vec3::from(pos).is_finite(), "non-finite vertex {idx}");
+    }
+    assert!(Vec3::from(moved.positions[0]).distance(c0) < 1e-5);
+    assert!(Vec3::from(moved.positions[1]).distance(map_mid(c1)) < 1e-5);
+    assert!(Vec3::from(moved.positions[2]).distance(map_hi(c2)) < 1e-5);
+    for face in driven.indices.iter() {
+        let rest_tri = face.map(|idx| Vec3::from(driven.positions[idx as usize]));
+        let def_tri = face.map(|idx| Vec3::from(moved.positions[idx as usize]));
+        let rest_n = (rest_tri[1] - rest_tri[0]).cross(rest_tri[2] - rest_tri[0]);
+        let def_n = (def_tri[1] - def_tri[0]).cross(def_tri[2] - def_tri[0]);
+        assert!(rest_n.dot(def_n) > 0.0, "inverted triangle {face:?}");
+    }
+    let tri_area = |pts: &[[f32; 3]]| {
+        (Vec3::from(pts[4]) - Vec3::from(pts[3]))
+            .cross(Vec3::from(pts[5]) - Vec3::from(pts[3]))
+            .length()
+    };
+    let area_ratio = tri_area(&moved.positions) / tri_area(&driven.positions);
+    assert!(
+        (1.5..=3.0).contains(&area_ratio),
+        "3-class geometric-mean scale out of range: area_ratio={area_ratio}"
+    );
+    let rest_edge = Vec3::from(driven.positions[4]) - Vec3::from(driven.positions[3]);
+    let def_edge = Vec3::from(moved.positions[4]) - Vec3::from(moved.positions[3]);
+    assert!(
+        rest_edge.cross(def_edge).z > 0.0,
+        "3-class chordal SO(3) blend did not rotate counter-clockwise"
+    );
+    Ok(())
+}
+
+#[test]
+fn overlapping_shells_report_underconstrained_per_shell() -> Result<(), String> {
+    // Two disconnected shells with overlapping AABBs sharing the same single support face:
+    // shell 1 is a well-constrained 3D tetrahedron, shell 2 is an underconstrained thin
+    // triangle whose pins must not be masked by shell 1.
+    let driven = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.1],
+            [0.03, 0.03, 0.03],
+            [0.02, 0.02, 0.02],
+            [0.024, 0.02, 0.02],
+            [0.022, 0.09, 0.02],
+        ]
+        .into(),
+        indices: [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3], [0, 1, 4], [5, 6, 7]].into(),
+        point_ids: Some([100, 101, 102, 103, 104, 200, 201, 202].into()),
+        ..Mesh::default()
+    };
+    let support = plane_plate(
+        Vec3::new(-0.1, -0.1, 0.0),
+        Vec3::new(0.4, 0.0, 0.0),
+        Vec3::new(0.0, 0.4, 0.0),
+    );
+    let lifted = transform_mesh(&support, |pos| pos + Vec3::new(0.0, 0.0, 0.01));
+
+    let mut saved = Connections::default();
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"both","support":"s","point_ids":[100,101,102,103,200,201]}),
+        |_| Ok(&support),
+    )?;
+    let (moved, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&lifted))?;
+    assert_eq!(notes["components"], 2);
+    assert_eq!(notes["underconstrained_component_ids"], json!([200]));
+    for (idx, (&after, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {
+        let want = Vec3::from(before) + Vec3::new(0.0, 0.0, 0.01);
+        assert!(
+            Vec3::from(after).distance(want) < 1e-5,
+            "vertex {idx} missed translation"
+        );
+    }
+    Ok(())
+}
