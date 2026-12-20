@@ -240,3 +240,25 @@ def test_pose_skeleton_from_sample_preserves_scale_and_bakes() -> None:
     bad_sample = Data({"names": list(scaled.names)}, {"matrices": np.zeros((1, 4, 4), dtype=np.float32)})
     with pytest.raises(ValueError, match="shape"):
         rig.pose_skeleton(scaled, sample=bad_sample)
+
+
+def test_pose_skeleton_bake_keeps_exact_affine_inverse_bind_row() -> None:
+    s = rig.append_chains(chains=[[("root", [0, 0, 0]), ("mid", [1, 0, 0])]])
+    turns = {
+        "root": {"axis": [1, 2, 3], "degrees": 2},
+        "mid": {"axis": [2, 1, 0], "degrees": 2},
+    }
+    affine_bits = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32).view(np.uint32)
+
+    baked = rig.pose_skeleton(s, turns=turns, bake=True)
+    expected = np.tile(affine_bits, (len(s.names), 1))
+    np.testing.assert_array_equal(baked.joint["inverse_bind"].view(np.uint32)[:, 3, :], expected)
+
+    posed = rig.pose_skeleton(s, turns=turns)
+    sample = Data({"names": list(s.names)}, {"matrices": rig.world_matrices(posed) @ s.joint["inverse_bind"]})
+    sample_baked = rig.pose_skeleton(s, sample=sample, bake=True)
+    np.testing.assert_array_equal(sample_baked.joint["inverse_bind"].view(np.uint32)[:, 3, :], expected)
+
+    extended = rig.append_chains(baked, parent="mid", chains=[[("tip", [2, 0, 0])]])
+    expected_ext = np.tile(affine_bits, (len(extended.names), 1))
+    np.testing.assert_array_equal(extended.joint["inverse_bind"].view(np.uint32)[:, 3, :], expected_ext)

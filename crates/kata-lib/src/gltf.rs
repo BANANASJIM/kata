@@ -1074,6 +1074,30 @@ fn used_extensions(tree: &PartTree, extra_textures: &[&TextureRef]) -> BTreeSet<
         .collect()
 }
 
+const AFFINE_ROW: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const AFFINE_ROW_TOLERANCE: f32 = 1e-4;
+
+fn gltf_inverse_bind(joint: &str, mut matrix: [[f32; 4]; 4]) -> Result<[[f32; 4]; 4], Error> {
+    if !matrix.as_flattened().iter().copied().all(f32::is_finite) {
+        return Err(Error::Unsupported(format!(
+            "joint {joint:?} has a non-finite inverse bind matrix"
+        )));
+    }
+    let last = matrix[3];
+    if last
+        .iter()
+        .zip(AFFINE_ROW)
+        .any(|(actual, expected)| (actual - expected).abs() > AFFINE_ROW_TOLERANCE)
+    {
+        return Err(Error::Unsupported(format!(
+            "joint {joint:?} has non-affine inverse bind last row {last:?}; glTF requires [0, 0, 0, 1]"
+        )));
+    }
+    // glTF 2.0 requires an exact [0, 0, 0, 1] bottom row; snap rounding drift from earlier 4x4 inversions.
+    matrix[3] = AFFINE_ROW;
+    Ok(kata_model::transpose(matrix))
+}
+
 pub fn build(tree: &PartTree) -> Result<Built, Error> {
     build_with_textures(tree, &[])
 }
@@ -1101,11 +1125,11 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
             nodes.push(node);
         }
         let matrices: Vec<_> = skeleton
-            .inverse_binds
+            .names
             .iter()
-            .copied()
-            .map(kata_model::transpose)
-            .collect();
+            .zip(skeleton.inverse_binds.iter())
+            .map(|(name, &bind)| gltf_inverse_bind(name, bind))
+            .collect::<Result<_, _>>()?;
         let inverse_binds = out.push(&matrices, matrices.len(), Type::Mat4, ComponentType::F32);
         skins.push(
             json!({"joints": (0..skeleton.names.len()).collect::<Vec<_>>(), "inverseBindMatrices": inverse_binds}),

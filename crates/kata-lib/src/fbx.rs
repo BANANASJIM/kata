@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use glam::{DMat4, DVec3, Mat4};
+use glam::{DAffine3, DMat4, DVec3, Mat4};
 use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 use ufbx::{Matrix, Vec3};
 
@@ -212,7 +212,10 @@ impl Joints {
             inverse_binds: self
                 .world
                 .iter()
-                .map(|world| kata_model::transpose(single_matrix(world.inverse()).to_cols_array_2d()))
+                .map(|world| {
+                    let inverse = DMat4::from(DAffine3::from_mat4(*world).inverse());
+                    kata_model::transpose(single_matrix(inverse).to_cols_array_2d())
+                })
                 .collect(),
         })
     }

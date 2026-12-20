@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Quat};
+use glam::{DAffine3, DMat3, DMat4, DQuat, DVec3, Mat4, Quat};
 use kata_kernel::{matrix, rows, skeleton::append_chains, world_matrices};
 use kata_model::{PartTree, Skeleton};
 
@@ -90,8 +90,9 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 
         };
         let rotation = DQuat::from_rotation_arc(DVec3::Z, (pole - center).normalize());
         world[index] = DMat4::from_scale_rotation_translation(scale, rotation, center);
-        let bind = world[index].inverse() * DMat4::from_cols_array_2d(&reference[index]);
-        Arc::make_mut(&mut rig.inverse_binds)[index] = rows(bind.as_mat4());
+        let target = DAffine3::from_mat4(DMat4::from_cols_array_2d(&reference[index]));
+        let bind = DAffine3::from_mat4(world[index]).inverse() * target;
+        Arc::make_mut(&mut rig.inverse_binds)[index] = rows(DMat4::from(bind).as_mat4());
     }
     // Keep descendants in place by changing the local frame of each immediate child.
     for (index, &parent) in rig.parents.iter().enumerate() {

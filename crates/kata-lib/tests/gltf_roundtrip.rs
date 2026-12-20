@@ -391,3 +391,63 @@ fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
         "{text}"
     );
 }
+
+#[test]
+fn drifted_affine_inverse_binds_serialize_with_exact_affine_last_row() {
+    let mut tree = skinned_character();
+    let skeleton = tree.skeleton.as_mut().expect("skeleton");
+    let mut binds = skeleton.inverse_binds.to_vec();
+    binds[0][3] = [-0.0, 1e-7, -2e-7, f32::from_bits(1.0_f32.to_bits() - 2)];
+    binds[1][3] = [0.0, -0.0, 0.0, 1.000_000_1];
+    skeleton.inverse_binds = binds.into();
+
+    let built = gltf::build(&tree).expect("build");
+    let accessor_index = built.root["skins"][0]["inverseBindMatrices"]
+        .as_u64()
+        .expect("ibm accessor");
+    let accessor = &built.root["accessors"][usize::try_from(accessor_index).expect("accessor index")];
+    let view_index = accessor["bufferView"].as_u64().expect("bufferView");
+    let view = &built.root["bufferViews"][usize::try_from(view_index).expect("view index")];
+    let start = usize::try_from(view["byteOffset"].as_u64().expect("byteOffset")).expect("offset");
+    let len = usize::try_from(view["byteLength"].as_u64().expect("byteLength")).expect("length");
+    let expected = [0.0_f32, 0.0, 0.0, 1.0].map(f32::to_bits);
+    let words: Vec<u32> = built.bin[start..start + len]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect();
+    assert_eq!(words.len(), 3 * 16);
+    for matrix in words.as_chunks::<16>().0 {
+        assert_eq!([matrix[3], matrix[7], matrix[11], matrix[15]], expected);
+    }
+
+    let (back, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+    let back_skeleton = back.skeleton.expect("skeleton");
+    let reference = skinned_character().skeleton.expect("skeleton");
+    for (actual, original) in back_skeleton.inverse_binds.iter().zip(reference.inverse_binds.iter()) {
+        assert_eq!(actual[..3], original[..3]);
+        assert_eq!(actual[3].map(f32::to_bits), expected);
+    }
+}
+
+#[test]
+fn non_affine_or_non_finite_inverse_binds_are_rejected_on_export() {
+    let mut non_affine = skinned_character();
+    let skeleton = non_affine.skeleton.as_mut().expect("skeleton");
+    let mut binds = skeleton.inverse_binds.to_vec();
+    binds[1][3] = [0.0, 0.0, 0.5, 1.0];
+    skeleton.inverse_binds = binds.into();
+    let error = gltf::build(&non_affine).err().expect("non-affine").to_string();
+    assert!(error.contains("spine") && error.contains("non-affine"), "{error}");
+
+    let mut non_finite = skinned_character();
+    let skeleton = non_finite.skeleton.as_mut().expect("skeleton");
+    let mut binds = skeleton.inverse_binds.to_vec();
+    binds[2][0][0] = f32::NAN;
+    skeleton.inverse_binds = binds.into();
+    let error = gltf::build(&non_finite).err().expect("non-finite").to_string();
+    assert!(error.contains("head") && error.contains("non-finite"), "{error}");
+}
