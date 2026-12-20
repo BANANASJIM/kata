@@ -589,16 +589,52 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
     }
 
 
+def _polygon_edges(geometry: Geometry) -> NDArray[np.uint32]:
+    if not _has_faces(geometry):
+        return np.empty((0, 2), dtype=np.uint32)
+    corners = np.asarray(geometry.corner["point"], dtype=np.uint32)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    if len(sizes) == 0:
+        return np.empty((0, 2), dtype=np.uint32)
+    starts = np.cumsum(sizes) - sizes
+    end_idx = np.arange(len(corners), dtype=np.int64)
+    face_starts = np.repeat(starts, sizes)
+    face_sizes = np.repeat(sizes, sizes)
+    next_idx = face_starts + (end_idx - face_starts + 1) % face_sizes
+    return np.column_stack((corners, corners[next_idx])).astype(np.uint32, copy=False)
+
+
+def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None) -> tuple[str, float, float]:
+    if mode not in ("cotangent", "uniform"):
+        message = f"unknown mode {mode!r}; expected 'cotangent' or 'uniform'"
+        raise ValueError(message)
+    if mode == "cotangent":
+        if radius_m is None:
+            message = "radius_m is required when mode='cotangent'"
+            raise ValueError(message)
+        if relax is not None:
+            message = "relax is only valid when mode='uniform'; omit relax for mode='cotangent'"
+            raise ValueError(message)
+        if isinstance(radius_m, bool) or not np.isfinite(radius_m) or radius_m < 0.0:
+            message = "radius_m must be finite and non-negative"
+            raise ValueError(message)
+        return mode, float(radius_m), 0.5
+    if radius_m is not None:
+        message = "radius_m is only valid when mode='cotangent'; omit radius_m for mode='uniform'"
+        raise ValueError(message)
+    relax_val = 0.5 if relax is None else relax
+    if isinstance(relax_val, bool) or not np.isfinite(relax_val) or not (0.0 <= relax_val <= 1.0):
+        message = "relax must be finite and in [0, 1]"
+        raise ValueError(message)
+    return mode, 0.0, float(relax_val)
+
+
 def _parse_fair_params(
-    radius_m: float,
     preserve_volume: float,
     iterations: int,
     boundary: str,
     transport: str,
-) -> tuple[float, float, int, bool]:
-    if isinstance(radius_m, bool) or not np.isfinite(radius_m) or radius_m < 0.0:
-        message = "radius_m must be finite and non-negative"
-        raise ValueError(message)
+) -> tuple[float, int, bool]:
     if isinstance(preserve_volume, bool) or not np.isfinite(preserve_volume) or not (0.0 <= preserve_volume <= 1.0):
         message = "preserve_volume must be finite and in [0, 1]"
         raise ValueError(message)
@@ -611,7 +647,7 @@ def _parse_fair_params(
     if transport not in ("surface", "vertex"):
         message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
         raise ValueError(message)
-    return float(radius_m), float(preserve_volume), int(iterations), boundary == "fixed"
+    return float(preserve_volume), int(iterations), boundary == "fixed"
 
 
 def _check_unit_weights(values: NDArray[np.float64]) -> None:
@@ -684,7 +720,9 @@ def _resolve_fair_weights(
 def fair(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    radius_m: float,
+    radius_m: float | None = None,
+    mode: str = "cotangent",
+    relax: float | None = None,
     ids: Sequence[int] | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: float = 0.6,
@@ -693,7 +731,14 @@ def fair(  # noqa: PLR0913
     transport: str = "surface",
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth high-frequency surface noise over a weighted region while preserving local volume.
+    """Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
+
+    In `mode="cotangent"` (default), `radius_m` sets the implicit smoothing length scale in meters. In
+    `mode="uniform"`, each iteration applies a simultaneous Jacobi step of factor `relax` (default `0.5`, in
+    `[0, 1]`) toward the average of original polygon 1-ring neighbors (without triangulation diagonals).
+    Passing `radius_m` with `mode="uniform"` or `relax` with `mode="cotangent"` raises `ValueError`. When
+    `preserve_volume > 0`, a second pass restores low-frequency volume in both modes. In `mode="uniform"`,
+    `solver_iters` records the explicit iteration count and `solver_residual` is `0.0`.
 
     Give at most one of `ids` (stable point IDs weighted at 1) or `weights` (`{ids, weights}` as returned by
     `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole geometry. Welds UV
@@ -711,25 +756,29 @@ def fair(  # noqa: PLR0913
     >>> bool(0.0 <= out.point["position"][4, 2] < 0.2), report["moved"]
     (True, 1)
     """
-    radius, preserve, iters, fix_boundary = _parse_fair_params(
-        radius_m, preserve_volume, iterations, boundary, transport
-    )
+    fair_mode, radius, relax_f = _parse_fair_operator(mode, radius_m, relax)
+    preserve, iters, fix_boundary = _parse_fair_params(preserve_volume, iterations, boundary, transport)
     dense_w, missing = _resolve_fair_weights(geometry, ids, weights)
     warnings: list[str] = []
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
 
+    edges = _polygon_edges(geometry) if fair_mode == "uniform" else None
     deltas_f32, stats = native.fair(
         geometry.point["position"],
         _triangles(geometry),
         dense_w,
         radius_m=radius,
+        mode=fair_mode,
+        relax=relax_f,
+        edges=edges,
         preserve_volume=preserve,
         iterations=iters,
         fix_boundary=fix_boundary,
     )
     report: dict[str, Any] = {**stats, "missing": missing}
-    if stats["active"] == 0 and radius > 0.0 and iters > 0:
+    active_param = radius if fair_mode == "cotangent" else relax_f
+    if stats["active"] == 0 and active_param > 0.0 and iters > 0:
         warnings.append("fair selected no free vertices")
     if stats["moved"] == 0 or not deltas_f32.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})

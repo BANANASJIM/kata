@@ -392,6 +392,218 @@ def test_fair_character_apply_revise_and_receipt(tmp_path: Path) -> None:
     np.testing.assert_allclose(rebuilt.point["position"], mesh2.point["position"], atol=1e-6)
 
 
+def _quad_grid(side: int = 5, spacing: float = 0.1) -> kata.Geometry:
+    pts = np.array(
+        [[spacing * (i % side), spacing * (i // side), 0.0] for i in range(side * side)],
+        dtype=np.float32,
+    )
+    quads = [
+        [y * side + x, y * side + x + 1, (y + 1) * side + x + 1, (y + 1) * side + x]
+        for y in range(side - 1)
+        for x in range(side - 1)
+    ]
+    return kata.Geometry.polygons(
+        pts,
+        quads,
+        4,
+        point_ids=np.arange(10, 10 + side * side, dtype=np.uint64),
+        face_ids=np.arange(100, 100 + len(quads), dtype=np.uint64),
+    )
+
+
+def test_fair_uniform_quad_uses_four_neighbors_and_respects_weights() -> None:
+    base_q = _quad_grid(side=5, spacing=0.1)
+    base_t = _grid(side=5, spacing=0.1)
+    pos = base_q.point["position"].copy()
+    center = 2 * 5 + 2
+    diag = 5 + 1
+    pos[center, 2] = 0.08
+    pos[diag, 2] = 0.04
+    quads = base_q.replace(point={"position": pos})
+    tris = base_t.replace(point={"position": pos})
+
+    out_q, rep_q = shape.fair(quads, mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0)
+    assert out_q.point["position"][center, 2] == pytest.approx(0.04, abs=1e-6)
+    assert rep_q["solver_iters"] == 1
+    assert rep_q["solver_residual"] == 0.0
+    assert out_q.point["position"][0, 2] == pytest.approx(0.0)
+
+    # Pre-triangulated grid includes the diagonal edge (6, 12), shifting the 1-ring mean above 0.
+    out_t, _ = shape.fair(tris, mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0)
+    expected_tri_z = 0.08 + 0.5 * (0.04 / 6.0 - 0.08)
+    assert out_t.point["position"][center, 2] == pytest.approx(expected_tri_z, abs=1e-6)
+    assert out_t.point["position"][center, 2] > out_q.point["position"][center, 2] + 0.002
+
+    # Weight masking protects a zero-weight apex and scales a partial weight.
+    weights = np.zeros(len(quads.point["id"]), dtype=np.float32)
+    pinned, rep_pin = shape.fair(quads, mode="uniform", relax=0.5, weights=weights, preserve_volume=0.0)
+    assert pinned is quads
+    assert rep_pin["moved"] == 0
+
+    weights[center] = 0.25
+    partial, rep_part = shape.fair(quads, mode="uniform", relax=0.5, weights=weights, preserve_volume=0.0)
+    assert rep_part["active"] == 1
+    assert rep_part["moved"] == 1
+    assert partial.point["position"][center, 2] == pytest.approx(0.07, abs=1e-6)
+    assert partial.point["position"][diag, 2] == pytest.approx(0.04, abs=1e-6)
+
+
+def test_fair_uniform_boundary_and_volume_preservation() -> None:
+    base = _quad_grid(side=5, spacing=0.1)
+    pos = base.point["position"].copy()
+    border_mid = 2
+    pos[border_mid, 2] = 0.05
+    bumped = base.replace(point={"position": pos})
+
+    fixed_out, fixed_rep = shape.fair(
+        bumped, mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0, boundary="fixed"
+    )
+    assert fixed_rep["volume_delta_rel"] is None
+    assert fixed_out.point["position"][border_mid, 2] == pytest.approx(0.05)
+
+    free_out, _ = shape.fair(bumped, mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0, boundary="free")
+    assert free_out.point["position"][border_mid, 2] == pytest.approx(0.025, abs=1e-6)
+    assert free_out.point["position"][border_mid, 1] == pytest.approx(0.05 / 3.0, abs=1e-6)
+
+    sphere = _icosphere(subdivisions=2)
+    _, rep_shrink = shape.fair(sphere, mode="uniform", relax=0.5, preserve_volume=0.0, iterations=2)
+    _, rep_keep = shape.fair(sphere, mode="uniform", relax=0.5, preserve_volume=1.0, iterations=2)
+    assert rep_shrink["volume_delta_rel"] is not None
+    assert rep_keep["volume_delta_rel"] is not None
+    assert rep_shrink["volume_delta_rel"] < -0.1
+    assert abs(rep_keep["volume_delta_rel"]) < abs(rep_shrink["volume_delta_rel"]) * 0.25
+
+
+def test_fair_uniform_high_relax_stays_stable() -> None:
+    base = _quad_grid(side=5, spacing=0.1)
+    pos = base.point["position"].copy()
+    for y in range(1, 4):
+        for x in range(1, 4):
+            pos[y * 5 + x, 2] = 0.05 if (x + y) % 2 == 0 else -0.05
+    checker = base.replace(point={"position": pos})
+
+    sphere = _icosphere(subdivisions=2)
+    spiked_pos = sphere.point["position"].copy()
+    spiked_pos[0] = spiked_pos[0] * 1.15
+    spiked = sphere.replace(point={"position": spiked_pos})
+
+    for preserve_volume in (0.6, 1.0):
+        grid_out, _ = shape.fair(checker, mode="uniform", relax=1.0, preserve_volume=preserve_volume, iterations=10)
+        assert np.isfinite(grid_out.point["position"]).all()
+        assert float(np.max(np.abs(grid_out.point["position"][:, 2]))) < 0.05
+
+        sphere_out, _ = shape.fair(spiked, mode="uniform", relax=1.0, preserve_volume=preserve_volume, iterations=10)
+        assert np.isfinite(sphere_out.point["position"]).all()
+        assert float(np.linalg.norm(sphere_out.point["position"][0])) < 1.15
+
+
+def test_fair_uniform_mixed_ngons_and_selections() -> None:
+    # Pentagon [0, 1, 2, 3, 4] shares edge (0, 1) with quad [5, 6, 1, 0].
+    # Raising vertex 3 exercises fan diagonal exclusion: (0, 3) is a triangulation diagonal, not a polygon edge.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.3, 0.9, 0.0],
+            [0.5, 1.5, 0.6],
+            [-0.3, 0.9, 0.0],
+            [0.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    mixed = kata.Geometry.polygons(
+        pts,
+        [0, 1, 2, 3, 4, 5, 6, 1, 0],
+        [5, 4],
+        point_ids=np.arange(100, 107, dtype=np.uint64),
+        face_ids=np.array([1, 2], dtype=np.uint64),
+    )
+
+    out_all, _ = shape.fair(mixed, mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0, boundary="free")
+    assert out_all.point["position"][0, 2] == pytest.approx(0.0, abs=1e-6)
+    assert out_all.point["position"][3, 2] == pytest.approx(0.3, abs=1e-6)
+
+    out_ids, rep_ids = shape.fair(
+        mixed, mode="uniform", relax=0.5, ids=[103], iterations=1, preserve_volume=0.0, boundary="free"
+    )
+    assert rep_ids["active"] == 1
+    assert rep_ids["moved"] == 1
+    assert out_ids.point["position"][3, 2] == pytest.approx(0.3, abs=1e-6)
+    assert out_ids.point["position"][0, 2] == pytest.approx(0.0, abs=1e-6)
+
+    out_dict, rep_dict = shape.fair(
+        mixed,
+        mode="uniform",
+        relax=0.5,
+        weights={"ids": [103], "weights": [0.5]},
+        iterations=1,
+        preserve_volume=0.0,
+        boundary="free",
+    )
+    assert rep_dict["active"] == 1
+    assert rep_dict["moved"] == 1
+    assert out_dict.point["position"][3, 2] == pytest.approx(0.45, abs=1e-6)
+
+
+def test_fair_uniform_validation_and_recipe_roundtrip(tmp_path: Path) -> None:
+    quads = _quad_grid(side=5, spacing=0.1)
+    with pytest.raises(ValueError, match="mode"):
+        shape.fair(quads, mode="bicubic")
+    with pytest.raises(ValueError, match="radius_m"):
+        shape.fair(quads)
+    with pytest.raises(ValueError, match="radius_m"):
+        shape.fair(quads, mode="uniform", radius_m=0.1)
+    with pytest.raises(ValueError, match="relax"):
+        shape.fair(quads, mode="cotangent", radius_m=0.1, relax=0.5)
+    for bad_relax in (-0.1, 1.5, float("nan"), True):
+        with pytest.raises(ValueError, match="relax"):
+            shape.fair(quads, mode="uniform", relax=bad_relax)
+
+    noop, rep_noop = shape.fair(quads, mode="uniform", relax=0.0)
+    assert noop is quads
+    assert rep_noop["moved"] == 0
+
+    pos = quads.point["position"].copy()
+    center = 2 * 5 + 2
+    pos[center, 2] = 0.08
+    bumped = quads.replace(point={"position": pos})
+
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("quads", bumped, kind="geometry", **toy.ABOUT)
+    c_default = (
+        kata.Character(lib)
+        .apply(source.load, "quads", id="load", value=asset)
+        .apply(shape.fair, "quads", id="relax_default", mode="uniform", iterations=1, preserve_volume=0.0)
+    )
+    m_default = c_default["quads"]
+    assert isinstance(m_default, kata.Geometry)
+    assert m_default.point["position"][center, 2] == pytest.approx(0.04, abs=1e-6)
+
+    c1 = (
+        kata.Character(lib)
+        .apply(source.load, "quads", id="load", value=asset)
+        .apply(shape.fair, "quads", id="relax", mode="uniform", relax=0.5, iterations=1, preserve_volume=0.0)
+    )
+    assert c1.receipt.recomputed == ("relax",)
+    m1 = c1["quads"]
+    assert isinstance(m1, kata.Geometry)
+    assert m1.point["position"][center, 2] == pytest.approx(0.04, abs=1e-6)
+
+    c2 = c1.revise("relax", relax=0.25)
+    assert c2.receipt.recomputed == ("relax",)
+    m2 = c2["quads"]
+    assert isinstance(m2, kata.Geometry)
+    assert m2.point["position"][center, 2] == pytest.approx(0.06, abs=1e-6)
+
+    saved = tmp_path / "saved"
+    kata.save(c2, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)["quads"]
+    assert isinstance(rebuilt, kata.Geometry)
+    np.testing.assert_allclose(rebuilt.point["position"], m2.point["position"], atol=1e-6)
+
+
 def test_transform_updates_normals_morphs_and_optional_rest() -> None:
     normals = [[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 2.0]]
     geom = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
