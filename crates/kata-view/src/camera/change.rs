@@ -10,7 +10,7 @@ use super::{Camera, RIGID, bad, positive};
 use crate::Error;
 
 /// Every field a camera is set by; the matrices come first.
-pub const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 16] = [
     "view",
     "projection",
     "matrix",

@@ -26,8 +26,8 @@ pub use material::{
 };
 pub use mtoon::{MTOON_SPEC_VERSION, MToon, OutlineWidthMode};
 pub use normals::{area_normals, area_sums, area_sums_f64};
-pub use path::{PathError, SHOWN, SemanticPath, closest, glob, within};
-pub use stats::{interpolated_percentile, nearest_rank_quantile};
+pub use path::{PathError, SemanticPath, glob, within};
+pub use stats::interpolated_percentile;
 
 pub const MM_PER_M: f32 = 1000.0;
 
@@ -149,10 +149,6 @@ pub const OFFSET: &str = "_OFFSET";
 pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
 pub const FLOW: &str = "_FLOW";
 pub const TANGENT: &str = "_TANGENT";
-pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
-pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
-pub const OUTLINE_Z: &str = "_KATA_OUTLINE_Z";
-pub const SHADING_NORMAL: &str = "_KATA_SHADING_NORMAL";
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
@@ -161,40 +157,6 @@ pub struct Report {
     pub defaults: Vec<String>,
     pub losses: Vec<String>,
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Diff {
-    pub created: Vec<String>,
-    pub changed: Vec<String>,
-    pub removed: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Convention {
-    pub unit: &'static str,
-    pub up: &'static str,
-    pub forward: &'static str,
-    pub handedness: &'static str,
-    pub angles: &'static str,
-    pub quaternion: &'static str,
-    pub matrix: &'static str,
-    pub part_paths: &'static str,
-    pub joint_names: &'static str,
-}
-
-pub const CONVENTION: Convention = Convention {
-    unit: "meter",
-    up: "+Y",
-    forward: "+Z (the character faces +Z; its left is +X)",
-    handedness: "right",
-    angles: "degrees in parameters, counterclockwise about the axis (right hand); stored rotations are quaternions",
-    quaternion: "x, y, z, w",
-    matrix: "row-major, acting on column vectors (m @ v)",
-    part_paths: "dot-separated segments of letters, digits and _, like hair.bangs.L; load derives them from glTF node \
-                 names (other characters become _) and reports each one that differs",
-    joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are; the character's \
-                  mapping names them in the Kata standard (data('standard'))",
-};
 
 pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];
 pub const UP: [f32; 3] = [0.0, 1.0, 0.0];

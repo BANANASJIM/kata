@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-pub const REST: &str = "soft_rest_m";
+pub const REST: &str = "rest";
 const BULK: &str = "soft_moduli_pa";
 const SHEET: &str = "soft_moduli_n_m";
 const DIGEST_BYTES: usize = 8;
@@ -22,7 +22,7 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
         .get(key)
         .filter(|a| a.level == level && a.width == width)
         .and_then(Attribute::as_floats)
-        .ok_or_else(|| format!("expected {key} on {level:?} of width {width}, set the material with soft_body"))
+        .ok_or_else(|| format!("expected {key} on {level:?} of width {width}, set the material with soften"))
 }
 
 /// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
@@ -75,14 +75,6 @@ pub(super) fn rest(mesh: &Mesh) -> Result<Vec<DVec3>, String> {
 }
 
 impl Material {
-    const fn pair(self) -> Option<(&'static str, [f32; 2])> {
-        match self {
-            Self::Solid { mu_pa, kappa_pa } => Some((BULK, [mu_pa, kappa_pa])),
-            Self::Membrane { tension_n_m, area_n_m } => Some((SHEET, [tension_n_m, area_n_m])),
-            Self::Rigid => None,
-        }
-    }
-
     pub fn check(self) -> Result<Self, String> {
         let moduli = match self {
             Self::Solid { mu_pa, kappa_pa } => [("mu_pa", mu_pa), ("kappa_pa", kappa_pa)],
@@ -117,36 +109,7 @@ impl Material {
                 }
                 .check()
             }
-            _ => Err("incomplete or conflicting soft material, set it again with soft_body".into()),
-        }
-    }
-
-    pub fn apply(self, mesh: &mut Mesh, reset: bool) -> Result<&'static str, String> {
-        self.check()?;
-        mesh.attributes.remove(BULK);
-        mesh.attributes.remove(SHEET);
-        let had_rest = mesh.attributes.contains_key(REST);
-        if let Some((key, pair)) = self.pair() {
-            if reset || !had_rest {
-                mesh.attributes.insert(
-                    REST.into(),
-                    Attribute::floats(3, mesh.positions.as_flattened().to_vec()),
-                );
-            }
-            column(mesh, REST, Level::Point, 3)?;
-            let mut property = Attribute::floats(2, pair.to_vec());
-            property.level = Level::Part;
-            mesh.attributes.insert(key.into(), property);
-            Ok(if !had_rest {
-                "captured"
-            } else if reset {
-                "reset"
-            } else {
-                "kept"
-            })
-        } else {
-            mesh.attributes.remove(REST);
-            Ok(if had_rest { "removed" } else { "absent" })
+            _ => Err("incomplete or conflicting soft material, set it again with soften".into()),
         }
     }
 }

@@ -118,10 +118,9 @@ impl Solution {
             (t.apply(point) - point).as_vec3()
         };
         let mut out = displace_mesh(mesh, &displace).unwrap_or_else(|| mesh.clone());
-        if out.attributes.contains_key("rest") || out.attributes.contains_key(crate::objects::REST) {
+        if out.attributes.contains_key(crate::objects::REST) {
             let used = kata_kernel::field::referenced(&out);
-            kata_kernel::field::carry_rest_key_with(&mut out, "rest", &used, &displace);
-            kata_kernel::field::carry_rest_key_with(&mut out, crate::objects::REST, &used, &displace);
+            kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
         }
         Ok(out)
     }
@@ -512,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_updates_rest_and_soft_rest_m_attributes() -> Result<(), Error> {
+    fn apply_updates_rest_attribute() -> Result<(), Error> {
         let layout = layout();
         let pose = edit(&layout, json!({"length_scale":{"first":1.5}}))?;
         let positions = [[0.125, 0., 0.], [0.5, 0.25, 0.], [0.875, 0., 0.], [0.5, 0., 0.]];
@@ -529,25 +528,23 @@ mod tests {
                 .to_array(),
             rest[3],
         ];
-        for key in ["rest", crate::objects::REST] {
-            let mut mesh = Mesh {
-                positions: positions.into(),
-                point_ids: Some([9, 7, 5, 3].into()),
-                indices: [[0, 1, 2]].into(),
-                ..Mesh::default()
-            };
-            mesh.attributes.insert(
-                key.into(),
-                kata_model::Attribute::floats(3, rest.as_flattened().to_vec()),
-            );
-            let bar = pose.apply("bar", &mesh)?;
-            let got = bar.attributes[key].as_floats().expect("floats").as_chunks::<3>().0;
-            for (actual, wanted) in got.iter().zip(expected_rest.iter()) {
-                assert!(glam::Vec3::from(*actual).abs_diff_eq(glam::Vec3::from(*wanted), 1e-6));
-            }
-            assert_eq!(bar.positions[3], positions[3]);
-            assert_ne!(got[1], bar.positions[1]);
+        let mut mesh = Mesh {
+            positions: positions.into(),
+            point_ids: Some([9, 7, 5, 3].into()),
+            indices: [[0, 1, 2]].into(),
+            ..Mesh::default()
+        };
+        mesh.attributes.insert(
+            "rest".into(),
+            kata_model::Attribute::floats(3, rest.as_flattened().to_vec()),
+        );
+        let bar = pose.apply("bar", &mesh)?;
+        let got = bar.attributes["rest"].as_floats().expect("floats").as_chunks::<3>().0;
+        for (actual, wanted) in got.iter().zip(expected_rest.iter()) {
+            assert!(glam::Vec3::from(*actual).abs_diff_eq(glam::Vec3::from(*wanted), 1e-6));
         }
+        assert_eq!(bar.positions[3], positions[3]);
+        assert_ne!(got[1], bar.positions[1]);
         Ok(())
     }
 }
