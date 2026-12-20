@@ -50,6 +50,7 @@ __all__ = [
     "export",
     "export_glb",
     "export_mtlx",
+    "export_usd",
     "export_vrm",
     "io",
     "map_for_export",
@@ -187,6 +188,17 @@ def export_mtlx(
     return io_export.export_mtlx(_values(target), image_files=image_files)
 
 
+def export_usd(
+    target: Character | Mapping[str, Value],
+    *,
+    path: str | Path | None = None,
+    format: Literal["usd", "usda", "usdc", "usdz"] | None = None,  # noqa: A002
+    image_files: Mapping[str, str] | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report."""
+    return io_export.export_usd(_values(target), path=path, format=format, image_files=image_files)
+
+
 def map_for_export(
     target: Character | Mapping[str, Value],
     format: Literal["gltf", "vrm1"],  # noqa: A002
@@ -204,6 +216,7 @@ def export(
     drivers: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
+    path: str | Path | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -216,6 +229,7 @@ def export(
     drivers: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
+    path: str | Path | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -228,25 +242,45 @@ def export(
     drivers: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
+    path: str | Path | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]: ...
 
 
-def export(  # noqa: PLR0913
+@overload
+def export(
     target: Character | Mapping[str, Value],
-    format: Literal["gltf", "vrm1", "mtlx"] | Path,  # noqa: A002
+    format: Literal["usd", "usda", "usdc", "usdz"],
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
+    path: str | Path | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+
+
+def export(  # noqa: PLR0913
+    target: Character | Mapping[str, Value],
+    format: Literal["gltf", "vrm1", "mtlx", "usd", "usda", "usdc", "usdz"] | Path,  # noqa: A002
+    *,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
+    image_files: Mapping[str, str] | None = None,
+    path: str | Path | None = None,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
-    """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), or `'mtlx'`."""
+    """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
     values = _values(target)
+    if format == "vrm1" or isinstance(format, Path):
+        return io_export.export_vrm(values, meta=meta or {}, mapping=mapping, drivers=drivers, profile=format)
     if format == "gltf":
         return io_export.export_glb(values, mapping=mapping, drivers=drivers)
     if format == "mtlx":
         return io_export.export_mtlx(values, image_files=image_files)
-    if format == "vrm1" or isinstance(format, Path):
-        return io_export.export_vrm(values, meta=meta or {}, mapping=mapping, drivers=drivers, profile=format)
-    message = f"unknown export format {format!r}; expected 'gltf', 'vrm1', 'mtlx', or a profile Path"
+    if format in ("usd", "usda", "usdc", "usdz"):
+        return io_export.export_usd(values, path=path, format=format, image_files=image_files)
+    message = (
+        f"unknown export format {format!r}; "
+        "expected 'gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz', or a profile Path"
+    )
     raise ValueError(message)
