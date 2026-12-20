@@ -176,8 +176,8 @@ fn fit_rigid(mesh: &Mesh, local: &Local<'_>, subset: Option<&BTreeSet<u32>>) -> 
     Similarity::fit(&samples)
 }
 
-fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
-    let Some(attr) = mesh.attributes.get_mut("rest") else {
+pub fn carry_rest_key_with(mesh: &mut Mesh, key: &str, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
+    let Some(attr) = mesh.attributes.get_mut(key) else {
         return;
     };
     if attr.level != Level::Point || attr.width != 3 {
@@ -185,18 +185,26 @@ fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -
     }
     if let Values::F32(values) = &mut attr.values {
         let mut next: Vec<f32> = values.to_vec();
+        let mut changed = false;
         for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            if !used.get(v).copied().unwrap_or(false) {
+            if !used[v] {
                 continue;
             }
             let p = Vec3::from(*chunk);
             let d = shift(v, p);
             if d != Vec3::ZERO {
                 *chunk = (p + d).to_array();
+                changed = true;
             }
         }
-        *values = next.into();
+        if changed {
+            *values = next.into();
+        }
     }
+}
+
+fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
+    carry_rest_key_with(mesh, "rest", used, shift);
 }
 
 fn unclosed_mesh(before: &Mesh, after: &Mesh, gap: f32, remap: fn(&[[f32; 3]]) -> Vec<u32>) -> Vec<Unclosed> {

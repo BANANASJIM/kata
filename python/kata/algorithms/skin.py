@@ -34,7 +34,7 @@ def pose_skin(  # noqa: PLR0913
 ) -> Geometry:
     """Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions.
 
-    The `part` filter matches the `part` key in rig_pose morphs. Expression binds use `slot` instead.
+    The `part` filter matches the `slot` key in pose morphs from `rig_pose` and `expression_mix`.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0,0,0])]])
@@ -50,7 +50,7 @@ def pose_skin(  # noqa: PLR0913
     if pose is not None:
         for bind in pose.value.get("morphs", ()):
             name = bind["morph"]
-            if part is None or bind["part"] == part:
+            if part is None or bind["slot"] == part:
                 active[name] = active.get(name, 0.0) + bind["weight"]
     mesh = native.pose_skin(packing.from_geometry(geometry), _matrices(skeleton, rest), active, bake=bake)
     return packing.to_geometry(mesh, geometry.whole)
@@ -79,16 +79,29 @@ def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None 
     return native.closest_points(_mesh(geometry), points, _faces(geometry, region))
 
 
-def _weighted(g: Geometry, columns: dict[str, Any]) -> tuple[Geometry, dict[str, Any]]:
+def _weighted(
+    g: Geometry, columns: dict[str, Any], *, whole: Mapping[str, Any] | None = None
+) -> tuple[Geometry, dict[str, Any]]:
     point = {name: columns.pop(name) for name in ("skin_joint", "skin_weight")}
-    return g.replace(point=point), {"point_ids": g.point["id"].tolist(), **columns}
+    return g.replace(point=point, whole=whole or {}), {"point_ids": g.point["id"].tolist(), **columns}
+
+
+def _check_joint_palette(geometry: Geometry, skeleton: Skeleton, *, partial: bool) -> None:
+    if (
+        partial
+        and "skin_joint" in geometry.point
+        and "joints" in geometry.whole
+        and tuple(geometry.whole["joints"]) != skeleton.names
+    ):
+        message = "Cannot preserve untouched skin rows from a different joint palette"
+        raise ValueError(message)
 
 
 @register(id="transfer_weights")
 def transfer_weights(
     geometry: Geometry, source: Geometry, *, region: str | None = None, limit: int = 4
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Interpolate the source skin at the closest point of each target vertex.
+    """Interpolate the source skin at the closest point of each target vertex, propagating or clearing whole["joints"].
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
@@ -96,14 +109,17 @@ def transfer_weights(
     >>> transfer_weights(g,source)[1]["dropped"] == [0.0, 0.0, 0.0]
     True
     """
+    whole = {"joints": tuple(source.whole["joints"]) if "joints" in source.whole else None}
     return _weighted(
-        geometry, native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
+        geometry,
+        native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit),
+        whole=whole,
     )
 
 
 @register(id="skin_paint")
 def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
-    """Replace rows by stable ID. Use joint names with a skeleton or indices without one.
+    """Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], [])
@@ -126,6 +142,7 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
             old = geometry.point[name]
             out[:, : old.shape[1]] = old
     seen = set()
+    overwritten = np.zeros(len(ids), dtype=bool)
     for row in rows:
         key = row["point"]
         selected = ids == key
@@ -142,12 +159,17 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
             message = f"Supply each existing point once with nonnegative weights and positive mass: {key}"
             raise ValueError(message)
         seen.add(key)
+        overwritten |= selected
         order = np.lexsort((indices, -w))
         order = order[w[order] > 0]
         joints[selected] = weights[selected] = 0
         joints[selected, : len(order)] = indices[order]
         weights[selected, : len(order)] = w[order] / w[order].sum()
-    return geometry.replace(point={"skin_joint": joints, "skin_weight": weights})
+    whole: dict[str, Any] = {}
+    if skeleton is not None:
+        _check_joint_palette(geometry, skeleton, partial=bool(~overwritten.all()))
+        whole["joints"] = skeleton.names
+    return geometry.replace(point={"skin_joint": joints, "skin_weight": weights}, whole=whole)
 
 
 @register(id="skin_compress")
@@ -256,7 +278,7 @@ def skin_fit(  # noqa: PLR0913
     strain: Mapping[str, Any] | None = None,
     **samples: Data,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit weights to named skin samples, optionally within a face region.
+    """Fit weights to named skin samples (setting whole["joints"]), optionally within a face region.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a",[0,0,0])]])
@@ -280,10 +302,17 @@ def skin_fit(  # noqa: PLR0913
         "strain": dict(strain) if strain else None,
         "seed": None if seed is None else [skeleton.names.index(j) for j in seed],
     }
+    _check_joint_palette(geometry, skeleton, partial=region is not None)
     mesh, report = native.skin_fit(
         _mesh(geometry), [_frame(geometry, skeleton, v, fit=True) for v in samples.values()], settings
     )
-    return geometry.replace(point={"skin_joint": mesh["joints"], "skin_weight": mesh["weights"]}), report
+    return (
+        geometry.replace(
+            point={"skin_joint": mesh["joints"], "skin_weight": mesh["weights"]},
+            whole={"joints": skeleton.names},
+        ),
+        report,
+    )
 
 
 @register(id="skin_correctives")

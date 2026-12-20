@@ -193,3 +193,18 @@ def test_frame_sources_are_exclusive_and_pose_rejects_scale() -> None:
         rig.joint_frames(s, joints={})
     with pytest.raises(ValueError, match="scale"):
         rig.pose_skeleton(s, transforms={"mid": {"scale": 2}})
+
+
+def test_rig_pose_morph_binds_use_slot() -> None:
+    s = rig.append_chains(chains=[CHAIN])
+    rules = {
+        "lift": {
+            "bind": [0, 0],
+            "grid": [[0, 1], [0]],
+            "chain": [{"joint": "root", "axes": np.eye(3).tolist(), "angles": [[0, 0, 0], [0, 0, 90]]}],
+            "shapes": [{"part": "face", "grid": [[0, 1], [0]], "keys": [None, "smile"]}],
+        }
+    }
+    pose = rig.rig_pose(s, couplings=rules, controls={"lift": [0.5, 0]})
+    assert len(pose.value["morphs"]) == 1
+    assert pose.value["morphs"][0] == {"slot": "face", "morph": "smile", "weight": 0.5}

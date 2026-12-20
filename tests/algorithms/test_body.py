@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from kata.algorithms import body
+from kata.algorithms import body, simulate
 from kata.core.value import Geometry, Skeleton
 
 if TYPE_CHECKING:
@@ -379,3 +379,38 @@ def test_shape_welds_uv_seam_and_updates_rest() -> None:
     np.testing.assert_allclose(shaped.point["rest"], expected)
     np.testing.assert_array_equal(shaped.corner["point"], mesh.corner["point"])
     np.testing.assert_array_equal(shaped.corner["uv"], mesh.corner["uv"])
+
+
+def test_proportion_updates_soft_rest_and_measure_rest() -> None:
+    soft = simulate.soften(
+        box([0.0, 0.0, 0.0], [0.2, 1.0, 0.2], n=2),
+        material={"kind": "solid", "mu_pa": 1e4, "kappa_pa": 1e5},
+    )
+    before = simulate.measure_rest(soft)
+    result, _ = body.body_proportion(layout=LAYOUT, controls={"length_scale": {"bar": 2.0}}, bone=soft)
+    proportioned = result["bone"]
+    assert isinstance(proportioned, Geometry)
+    np.testing.assert_array_equal(proportioned.point["rest"], proportioned.point["position"])
+    assert proportioned.whole["soft"] == soft.whole["soft"]
+    after = simulate.measure_rest(proportioned)
+    assert before["volume_m3"] is not None
+    assert after["volume_m3"] is not None
+    assert after["extent_m"][1] == pytest.approx(2.0)
+    assert after["volume_m3"] > before["volume_m3"]
+
+
+@pytest.mark.solver
+def test_proportion_rest_feeds_soft_solve_equilibrium() -> None:
+    soft = simulate.soften(BONE, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
+    result, _ = body.body_proportion(layout=LAYOUT, controls={"length_scale": {"bar": 2.0}}, bone=soft)
+    proportioned = result["bone"]
+    assert isinstance(proportioned, Geometry)
+    np.testing.assert_array_equal(proportioned.point["rest"], proportioned.point["position"])
+    solved, report = simulate.soft_solve(
+        bodies={"bone": {"fixed": [0, 2]}},
+        iterations=50,
+        tolerance_n=1e-6,
+        bone=proportioned,
+    )
+    assert report["progress"]["converged"] is True
+    np.testing.assert_allclose(solved["bone"].arrays["position"], proportioned.point["position"], atol=1e-6)

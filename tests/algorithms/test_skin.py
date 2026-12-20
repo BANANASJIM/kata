@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import rig, simulate, skin, source
+from kata.algorithms import mesh, rig, simulate, skin, source
 from kata.core.value import Data, Geometry, Skeleton
 from tests.core import toy
 
@@ -69,7 +69,7 @@ def test_pose_applies_morph_before_turn_and_bakes_directions() -> None:
     g = weighted().replace(
         point={"morph/lift": [[1, 0, 0]] * 4, "outline_normal": [[1, 0, 0]] * 4}, corner={"normal": [[1, 0, 0]] * 6}
     )
-    pose = Data({"morphs": [{"part": "a", "morph": "lift", "weight": 2}, {"part": "b", "morph": "lift", "weight": 3}]})
+    pose = Data({"morphs": [{"slot": "a", "morph": "lift", "weight": 2}, {"slot": "b", "morph": "lift", "weight": 3}]})
     out = skin.pose_skin(g, posed, pose=pose, part="a", bake=True)
     np.testing.assert_allclose(out.point["position"][0], [0, 2, 0], atol=1e-6)
     for column in (out.point["outline_normal"], out.corner["normal"], out.point["morph/lift"]):
@@ -99,6 +99,7 @@ def test_fit_correct_and_report_reordered_solver_rows() -> None:
     data = Data(arrays={"id": g.point["id"][::-1], "position": target[::-1]})
     sample = skin.skin_sample(data, posed, importance=[1, 2, 3, 4])
     fitted, _ = skin.skin_fit(g, s, joints=["tip"], region="right", lift=sample)
+    assert fitted.whole["joints"] == s.names
     np.testing.assert_array_equal(fitted.point["skin_joint"][:, 0], [0, 1, 1, 1])
     corrected, _ = skin.skin_correctives(fitted, s, lift=sample)
     actual = skin.pose_skin(corrected, posed, morphs={"lift": 1})
@@ -220,3 +221,48 @@ def test_empty_paint_preserves_unskinned_geometry_and_indices_must_fit_uint16() 
             skin.skin_paint(g, rows=[{"point": 40, "weights": {str(index): 1}}])
     painted = skin.skin_paint(g, rows=[{"point": 40, "weights": {"65535": 1}}])
     assert int(painted.point["skin_joint"][0, 0]) == 65535
+
+
+def test_skin_paint_and_transfer_write_whole_joints_for_seam_check() -> None:
+    s = skeleton()
+    lower = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+        [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+        4,
+    )
+    upper = Geometry.polygons(
+        [[0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1], [0, 2, 0], [1, 2, 0], [1, 2, 1], [0, 2, 1]],
+        [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+        4,
+    )
+    rows = [{"point": i, "weights": {"root": 1.0}} for i in range(8)]
+    painted = skin.skin_paint(lower, s, rows=rows)
+    assert painted.whole["joints"] == s.names
+    transferred, _ = skin.transfer_weights(upper, painted)
+    assert transferred.whole["joints"] == s.names
+    seam = mesh.seam_check(painted, transferred)
+    assert seam["skin"] is not None
+    assert seam["skin"]["matched"] is True
+    assert seam["compatible"] is True
+
+
+def test_transfer_clears_stale_joints_and_partial_writes_reject_palette_mismatch() -> None:
+    s = skeleton()
+    stale = sheet().replace(
+        point={"skin_joint": [[0]] * 4, "skin_weight": [[1.0]] * 4},
+        whole={"joints": ("stale",)},
+    )
+    unpaletted_source = weighted()
+    transferred, _ = skin.transfer_weights(stale, unpaletted_source)
+    assert "joints" not in transferred.whole
+
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.skin_paint(stale, s, rows=[{"point": 40, "weights": {"root": 1.0}}])
+
+    all_rows = [{"point": int(pid), "weights": {"root": 1.0}} for pid in stale.point["id"]]
+    repainted = skin.skin_paint(stale, s, rows=all_rows)
+    assert repainted.whole["joints"] == s.names
+
+    sample = skin.skin_sample(stale, s)
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.skin_fit(stale, s, joints=["root"], region="right", lift=sample)
