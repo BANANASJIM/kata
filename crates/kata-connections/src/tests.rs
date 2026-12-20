@@ -579,3 +579,379 @@ fn rebinding_explicit_template_to_nearest_clears_explicit_flag() -> Result<(), S
     assert_eq!(after["patches"][0]["explicit"], false);
     Ok(())
 }
+
+#[test]
+fn nearly_coplanar_pivots_stay_bounded_and_preserve_pin_motion() -> Result<(), String> {
+    // Six pins sit within 0.07 mm of the diagonal plane x = y, while two free belly
+    // vertices sit 14 mm off that plane yet strictly inside the pins' AABB.
+    let input = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [0.03, 0.03, 0.0],
+            [0.06, 0.06, 0.0],
+            [5e-5, -5e-5, 0.01],
+            [0.03 + 5e-5, 0.03 - 5e-5, 0.01],
+            [0.06 + 5e-5, 0.06 - 5e-5, 0.01],
+            [0.04, 0.02, 0.005],
+            [0.02, 0.04, 0.005],
+        ]
+        .into(),
+        indices: [
+            [0, 1, 4],
+            [0, 4, 3],
+            [1, 2, 5],
+            [1, 5, 4],
+            [0, 1, 6],
+            [1, 2, 6],
+            [2, 5, 6],
+            [5, 4, 6],
+            [4, 3, 6],
+            [3, 0, 6],
+            [1, 0, 7],
+            [2, 1, 7],
+            [5, 2, 7],
+            [4, 5, 7],
+            [3, 4, 7],
+            [0, 3, 7],
+        ]
+        .into(),
+        point_ids: Some([10, 11, 12, 13, 14, 15, 16, 17].into()),
+        ..Mesh::default()
+    };
+    let support_a = Mesh {
+        positions: [[-0.01, -0.01, -0.001], [0.07, 0.07, -0.001], [0.03, 0.03, 0.02]].into(),
+        indices: [[0, 1, 2]].into(),
+        ..Mesh::default()
+    };
+    let shift_mesh = |mesh: &Mesh, delta: [f32; 3]| Mesh {
+        positions: mesh
+            .positions
+            .iter()
+            .map(|&pos| [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]])
+            .collect(),
+        ..mesh.clone()
+    };
+    let support_b = shift_mesh(&support_a, [5e-5, -5e-5, 0.0]);
+    let delta_b = [1.4e-4, -1.4e-4, 0.0];
+    let moved_b = shift_mesh(&support_b, delta_b);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| Ok(if name == "a" { &support_a } else { &support_b });
+    edit(
+        &mut saved,
+        &input,
+        &input,
+        &json!({"id":"bone_a","support":"a","point_ids":[10,11,12],"kind":"pivot"}),
+        rest_resolve,
+    )?;
+    edit(
+        &mut saved,
+        &input,
+        &input,
+        &json!({"id":"bone_b","support":"b","point_ids":[13,14,15],"kind":"pivot"}),
+        rest_resolve,
+    )?;
+
+    let (moved, notes) = saved.follow(&input, &rows(&input), |name| {
+        Ok(if name == "a" { &support_a } else { &moved_b })
+    })?;
+    for (idx, (&after, &before)) in moved.positions[..3].iter().zip(&input.positions[..3]).enumerate() {
+        assert!(
+            Vec3::from(after).distance(Vec3::from(before)) < 1e-6,
+            "pinned vertex {idx} drifted"
+        );
+    }
+    let expected_b = Vec3::from(delta_b);
+    for (idx, (&after, &before)) in moved.positions[3..6].iter().zip(&input.positions[3..6]).enumerate() {
+        let actual = Vec3::from(after) - Vec3::from(before);
+        assert!(
+            actual.distance(expected_b) < 1e-6,
+            "pinned vertex {} moved {actual:?}, expected {expected_b:?}",
+            idx + 3
+        );
+    }
+    let peak_move = moved
+        .positions
+        .iter()
+        .zip(input.positions.iter())
+        .map(|(&after, &before)| Vec3::from(after).distance(Vec3::from(before)))
+        .fold(0.0_f32, f32::max);
+    let pin_move = expected_b.length();
+    assert!(
+        peak_move < pin_move * 3.0,
+        "free vertices amplified motion: peak {peak_move} m vs pin move {pin_move} m"
+    );
+    // Belly vertices stay on their original sides of the pin plane (no inversion).
+    assert!(moved.positions[6][0] - moved.positions[6][1] > 0.015);
+    assert!(moved.positions[7][0] - moved.positions[7][1] < -0.015);
+    assert_eq!(notes["underconstrained_component_ids"], json!([10]));
+    Ok(())
+}
+
+#[test]
+fn multi_shell_reports_underconstrained_shell_separately() -> Result<(), String> {
+    let input = Mesh {
+        positions: [
+            // Shell 1: well-constrained 3D tetrahedron (4 non-coplanar pins + 1 interior vertex).
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.1],
+            [0.03, 0.025, 0.025],
+            // Shell 2: underconstrained thin strip (3 nearly-collinear pins + 2 off-plane vertices).
+            [1.0, 0.0, 0.0],
+            [1.06, 0.06, 0.0],
+            [1.03 + 5e-5, 0.03 - 5e-5, 0.0],
+            [1.04, 0.02, 0.01],
+            [1.02, 0.04, 0.01],
+        ]
+        .into(),
+        indices: [
+            [0, 1, 2],
+            [0, 1, 3],
+            [0, 2, 3],
+            [1, 2, 3],
+            [0, 1, 4],
+            [5, 6, 7],
+            [5, 6, 8],
+            [6, 7, 8],
+            [5, 7, 9],
+            [6, 5, 9],
+        ]
+        .into(),
+        point_ids: Some([100, 101, 102, 103, 104, 200, 201, 202, 203, 204].into()),
+        ..Mesh::default()
+    };
+    let make_plate = |offset: [f32; 3]| Mesh {
+        positions: [
+            [offset[0] - 0.1, offset[1] - 0.1, offset[2]],
+            [offset[0] + 0.2, offset[1] - 0.1, offset[2]],
+            [offset[0] + 0.05, offset[1] + 0.2, offset[2]],
+        ]
+        .into(),
+        indices: [[0, 1, 2]].into(),
+        ..Mesh::default()
+    };
+    let plate_a = make_plate([0.0, 0.0, 0.0]);
+    let moved_a = make_plate([0.0, 0.0, 0.01]);
+    let plate_b0 = make_plate([1.0, 0.0, 0.0]);
+    let plate_b1 = make_plate([1.0 + 5e-5, -5e-5, 0.0]);
+    let moved_b1 = make_plate([1.0 + 2.5e-4, -2.5e-4, 0.0]);
+
+    let mut saved = Connections::default();
+    let rest_resolve = |name: &str| match name {
+        "a" => Ok(&plate_a),
+        "b0" => Ok(&plate_b0),
+        _ => Ok(&plate_b1),
+    };
+    for change in [
+        json!({"id":"shell_a","support":"a","point_ids":[100,101,102,103],"kind":"pivot"}),
+        json!({"id":"shell_b0","support":"b0","point_ids":[200,201],"kind":"pivot"}),
+        json!({"id":"shell_b1","support":"b1","point_ids":[202],"kind":"pivot"}),
+    ] {
+        edit(&mut saved, &input, &input, &change, rest_resolve)?;
+    }
+
+    let (moved, notes) = saved.follow(&input, &rows(&input), |name| match name {
+        "a" => Ok(&moved_a),
+        "b0" => Ok(&plate_b0),
+        _ => Ok(&moved_b1),
+    })?;
+    assert_eq!(notes["components"], 2);
+    assert_eq!(notes["unbound_component_ids"], json!([]));
+    assert_eq!(notes["underconstrained_component_ids"], json!([200]));
+    // Well-constrained shell moves cleanly with its support.
+    assert!(
+        Vec3::from(moved.positions[4]).abs_diff_eq(Vec3::from(input.positions[4]) + Vec3::new(0.0, 0.0, 0.01), 1e-5)
+    );
+    // Underconstrained shell stays bounded near its 0.28 mm pin motion.
+    for (idx, (&after, &before)) in moved.positions[5..].iter().zip(&input.positions[5..]).enumerate() {
+        let travel = Vec3::from(after).distance(Vec3::from(before));
+        assert!(travel < 0.001, "shell 2 vertex {} moved {travel} m", idx + 5);
+    }
+    Ok(())
+}
+
+#[test]
+fn well_conditioned_3d_affine_field_interpolates_smoothly() {
+    use glam::{DMat3, DQuat, DVec3};
+
+    let linear = DMat3::from_cols(
+        DVec3::new(0.2, 0.0, 0.0),
+        DVec3::new(0.05, -0.1, 0.0),
+        DVec3::new(0.0, 0.02, 0.15),
+    );
+    let translate = DVec3::new(0.1, -0.2, 0.3);
+    let affine = |point: DVec3| translate + linear * point;
+    let corners: Vec<_> = [-1.0, 1.0]
+        .into_iter()
+        .flat_map(|sx| {
+            [-1.0, 1.0]
+                .into_iter()
+                .flat_map(move |sy| [-1.0, 1.0].into_iter().map(move |sz| DVec3::new(sx, sy, sz)))
+        })
+        .map(|point| (point, affine(point)))
+        .collect();
+    let field = crate::Field::new(corners.iter().copied(), DMat3::ZERO);
+    for query in [DVec3::ZERO, DVec3::new(0.5, 0.2, -0.3), DVec3::new(-0.6, 0.4, 0.1)] {
+        let got = field.shift(query);
+        let want = affine(query);
+        assert!(got.distance(want) < 5e-3, "query {query:?}: got {got:?}, want {want:?}");
+    }
+    assert!(field.shift(DVec3::ONE).distance(affine(DVec3::ONE)) < 1e-12);
+
+    // Exact rigid rotation matching `prior` stays exact even on collinear sites.
+    let rot = DMat3::from_quat(DQuat::from_axis_angle(DVec3::new(1.0, 2.0, -1.0).normalize(), 0.7));
+    let prior = rot - DMat3::IDENTITY;
+    let line = [DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 0.0)]
+        .into_iter()
+        .map(|point| (point, prior * point + translate));
+    let rigid = crate::Field::new(line, prior);
+    let sample = DVec3::new(0.3, 0.8, -0.5);
+    assert!(rigid.shift(sample).distance(prior * sample + translate) < 1e-12);
+
+    // Two-ended stretch preserves longitudinal interpolation along the muscle axis.
+    let mut ends = Vec::new();
+    for sx in [-0.05, 0.05] {
+        for sz in [-0.05, 0.05] {
+            ends.push((DVec3::new(sx, 0.0, sz), DVec3::ZERO));
+            ends.push((DVec3::new(sx, 1.0, sz), DVec3::new(0.0, 0.2, 0.0)));
+        }
+    }
+    let stretched = crate::Field::new(ends.into_iter(), DMat3::ZERO);
+    for (frac, expected) in [(0.25, 0.05), (0.5, 0.1), (0.75, 0.15)] {
+        let got = stretched.shift(DVec3::new(0.0, frac, 0.0));
+        assert!(
+            (got.y - expected).abs() < 1e-3,
+            "at y={frac}: got {got:?}, expected y={expected}"
+        );
+    }
+
+    // Thin well-spanned 3D strap box: directional leverage avoids cross-axis shrinkage.
+    let strap_field = crate::Field::new(
+        [-0.1, 0.1]
+            .into_iter()
+            .flat_map(|x| {
+                [0.0, 1.0]
+                    .into_iter()
+                    .flat_map(move |y| [-0.02, 0.02].into_iter().map(move |z| DVec3::new(x, y, z)))
+            })
+            .map(|point| (point, DVec3::new(0.0, 0.0, 0.5 * point.z))),
+        DMat3::ZERO,
+    );
+    let strap_got = strap_field.shift(DVec3::new(0.0, 0.25, 0.02));
+    assert!(
+        (strap_got.z - 0.01).abs() < 5e-4,
+        "thin 3D box z-shift suffered cross-axis shrinkage: {strap_got:?}"
+    );
+
+    // Unbalanced 25:1 two-ended fan (100 origin pins vs 4 insertion pins) keeps low lag.
+    let mut fan = Vec::new();
+    for ix in 0_u8..10 {
+        for iz in 0_u8..10 {
+            let x = 0.01_f64.mul_add(f64::from(ix), -0.05);
+            let z = 0.01_f64.mul_add(f64::from(iz), -0.05);
+            fan.push((DVec3::new(x, 0.0, z), DVec3::ZERO));
+        }
+    }
+    for sx in [-0.01, 0.01] {
+        for sz in [-0.01, 0.01] {
+            fan.push((DVec3::new(sx, 1.0, sz), DVec3::new(0.0, 0.2, 0.0)));
+        }
+    }
+    let fan_field = crate::Field::new(fan.into_iter(), DMat3::ZERO);
+    let mid = fan_field.shift(DVec3::new(0.0, 0.5, 0.0));
+    assert!(
+        (mid.y - 0.1).abs() < 5e-3,
+        "25:1 unbalanced fan midpoint lagged: {mid:?}"
+    );
+}
+
+#[test]
+fn elevated_flat_planar_shell_is_not_falsely_underconstrained() -> Result<(), String> {
+    // Small tilted 3-pin planar quad away from origin (y ~ 1.6 m): f32 quantization
+    // must not falsely flag coplanar free vertices as underconstrained.
+    let center = Vec3::new(0.12, 1.62, -0.08);
+    let u = Vec3::new(0.8, 0.4, 0.447_213_6).normalize();
+    let v = Vec3::new(-0.5, 0.85, 0.165_831_24).normalize();
+    let p0 = center;
+    let p1 = center + u * 0.02;
+    let p2 = center + v * 0.02;
+    let p3 = center + u * 0.02 + v * 0.02;
+    let support = Mesh {
+        positions: [p0.into(), p1.into(), p2.into(), p3.into()].into(),
+        indices: [[0, 1, 2], [1, 3, 2]].into(),
+        ..Mesh::default()
+    };
+    let driven = Mesh {
+        positions: [p0.into(), p1.into(), p2.into(), p3.into()].into(),
+        indices: [[0, 1, 2], [1, 3, 2]].into(),
+        point_ids: Some([10, 11, 12, 13].into()),
+        ..Mesh::default()
+    };
+    let moved_support = Mesh {
+        positions: [
+            (p0 + Vec3::Y * 0.01).into(),
+            (p1 + Vec3::Y * 0.01).into(),
+            (p2 + Vec3::Y * 0.01).into(),
+            (p3 + Vec3::Y * 0.01).into(),
+        ]
+        .into(),
+        indices: [[0, 1, 2], [1, 3, 2]].into(),
+        ..Mesh::default()
+    };
+    let mut saved = Connections::default();
+    edit(
+        &mut saved,
+        &driven,
+        &driven,
+        &json!({"id":"flat","support":"s","point_ids":[10,11,12],"kind":"stick"}),
+        |_| Ok(&support),
+    )?;
+    let (_, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&moved_support))?;
+    assert_eq!(notes["underconstrained_component_ids"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn stabilized_prior_damps_collinear_twist_and_preserves_valid_axial_rotation() {
+    use glam::{DMat3, DQuat, DVec3};
+
+    let twist = DMat3::from_quat(DQuat::from_axis_angle(DVec3::X, 1.0));
+    let mut collinear = Vec::new();
+    for i in 0_u8..8 {
+        let x = 0.05_f32.mul_add(f32::from(i), -0.2);
+        let tiny_y = if i % 2 == 0 { 1e-5 } else { -1e-5 };
+        let src = Vec3::new(x, tiny_y, 0.0);
+        let dst = (twist * src.as_dvec3()).as_vec3();
+        collinear.push((src, dst - src));
+    }
+    let damped = crate::follow::stabilized_prior(&collinear, twist);
+    assert!(
+        (damped * DVec3::Y).length() < 0.05,
+        "nearly-collinear unobserved twist was not damped: {:?}",
+        damped * DVec3::Y
+    );
+
+    // Legitimate 30:1 two-end bone attachment keeps full axial rotation.
+    let valid: Vec<_> = [
+        Vec3::new(-0.15, 0.005, 0.0),
+        Vec3::new(-0.15, -0.005, 0.005),
+        Vec3::new(0.15, 0.005, 0.0),
+        Vec3::new(0.15, -0.005, 0.005),
+    ]
+    .into_iter()
+    .map(|src| (src, (twist * src.as_dvec3()).as_vec3() - src))
+    .collect();
+    let kept = crate::follow::stabilized_prior(&valid, twist);
+    let want = twist - DMat3::IDENTITY;
+    assert!(
+        ((kept - want) * DVec3::Y).length() < 1e-6,
+        "valid 30:1 axial rotation was wrongly damped"
+    );
+
+    // Collapsed samples stay finite.
+    let collapsed = [(Vec3::ZERO, Vec3::ZERO), (Vec3::ZERO, Vec3::ZERO)];
+    let zero = crate::follow::stabilized_prior(&collapsed, DMat3::IDENTITY);
+    assert_eq!(zero, DMat3::ZERO);
+}

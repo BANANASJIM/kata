@@ -1,6 +1,6 @@
 //! Follow independent support patches, grouped by connected shell.
-use crate::{Contour, Field, Rows, anchors::Sample, components, labels};
-use glam::{DMat3, DVec3, Vec3};
+use crate::{Contour, Field, Rows, anchors::Sample, components, field::symmetric_eigen, labels};
+use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, radial_kernel, referenced};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
@@ -170,6 +170,7 @@ impl<'a> Motion<'a> {
     ) -> Result<(Mesh, Value), String> {
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
         let mut unbound = Vec::new();
+        let mut underconstrained = Vec::new();
         let ids = self.mesh.point_keys();
         let mut peak = 0_f32;
         let mut moved = 0;
@@ -184,8 +185,9 @@ impl<'a> Motion<'a> {
                 continue;
             }
             let fit = Similarity::fit(&self.samples[shell]).map_err(|e| e.to_string())?;
+            let prior = stabilized_prior(&self.samples[shell], fit.matrix());
             let rotation = if contour.rotates() {
-                polar_rotation(fit.matrix())
+                polar_rotation(prior + DMat3::IDENTITY)
             } else {
                 DMat3::IDENTITY
             };
@@ -194,8 +196,11 @@ impl<'a> Motion<'a> {
                 .flat_map(|&s| &self.shells[s])
                 .filter_map(|&i| self.pinned[i].map(|(d, gradient)| (self.mesh.positions[i], d, gradient)))
                 .collect::<Vec<_>>();
+            if self.active[shell] && is_underconstrained(self.mesh, rows, &self.pinned, &bound) {
+                underconstrained.push(ids[rows[0]]);
+            }
             let sites = bound.iter().map(|&(p, d, _)| (Vec3::from(p).as_dvec3(), d));
-            let field = Field::new(sites, fit.matrix() - DMat3::IDENTITY);
+            let field = Field::new(sites, prior);
             let [lo, hi] = kata_model::bounds(bound.iter().map(|x| x.0)).map(Vec3::from);
             for &i in rows {
                 let point = Vec3::from(self.mesh.positions[i]);
@@ -231,10 +236,91 @@ impl<'a> Motion<'a> {
         let out = displace_mesh(self.mesh, &|i, _| shifts[self.twins[i] as usize]).unwrap_or_else(|| self.mesh.clone());
         notes["components"] = json!(self.shells.len());
         notes["unbound_component_ids"] = json!(unbound);
+        notes["underconstrained_component_ids"] = json!(underconstrained);
         notes["moved"] = json!(moved);
         notes["peak_move_m"] = json!(peak);
         Ok((out, notes))
     }
+}
+
+// Maximum free-vertex reach relative to the pins' RMS spread along any principal axis
+// before a shell's attachment layout is reported as underconstrained.
+const UNDERCONSTRAINED_LEVERAGE: f64 = 10.0;
+
+// When support samples lie near a single line, twist around that line is poorly
+// observed and tiny transverse differences can induce large rotations. Damp only
+// the unobserved twist while keeping exact 2D/3D similarities untouched.
+pub fn stabilized_prior(samples: &[(Vec3, Vec3)], matrix: DMat3) -> DMat3 {
+    if samples.len() < 2 {
+        return matrix - DMat3::IDENTITY;
+    }
+    let count = f64::from(u32::try_from(samples.len()).expect("mesh indices fit u32"));
+    let mean = samples.iter().map(|&(pos, _)| pos.as_dvec3()).sum::<DVec3>() / count;
+    let mut cov = DMat3::ZERO;
+    for &(pos, _) in samples {
+        let rel = pos.as_dvec3() - mean;
+        cov += DMat3::from_cols(rel * rel.x, rel * rel.y, rel * rel.z);
+    }
+    let [(e0, axis), (e1, _), _] = symmetric_eigen(cov);
+    let threshold = 1e-4 * e0;
+    if e0 <= 0.0 || e1 >= threshold {
+        return matrix - DMat3::IDENTITY;
+    }
+    let det = matrix.determinant();
+    if det <= 0.0 {
+        return matrix - DMat3::IDENTITY;
+    }
+    let scale = det.cbrt();
+    let rotation = polar_rotation(matrix);
+    let swing = DQuat::from_rotation_arc(axis, (rotation * axis).normalize());
+    let full = DQuat::from_mat3(&rotation);
+    let keep = (e1.max(0.0) / threshold).clamp(0.0, 1.0);
+    DMat3::from_quat(swing.slerp(full, keep)) * scale - DMat3::IDENTITY
+}
+
+fn is_underconstrained(
+    mesh: &Mesh,
+    rows: &[usize],
+    pinned: &[Option<(DVec3, DMat3)>],
+    bound: &[([f32; 3], DVec3, DMat3)],
+) -> bool {
+    if bound.is_empty() || rows.iter().all(|&row| pinned[row].is_some()) {
+        return false;
+    }
+    let count = f64::from(u32::try_from(bound.len()).expect("mesh indices fit u32"));
+    let center = bound
+        .iter()
+        .map(|&(pos, _, _)| Vec3::from(pos).as_dvec3())
+        .sum::<DVec3>()
+        / count;
+    let mut cov = DMat3::ZERO;
+    for &(pos, _, _) in bound {
+        let rel = Vec3::from(pos).as_dvec3() - center;
+        cov += DMat3::from_cols(rel * rel.x, rel * rel.y, rel * rel.z);
+    }
+    let eigen = symmetric_eigen(cov / count);
+    let mut reach = [0.0_f64; 3];
+    let mut max_radius_sq = 0.0_f64;
+    for &row in rows {
+        if pinned[row].is_some() {
+            continue;
+        }
+        let rel = Vec3::from(mesh.positions[row]).as_dvec3() - center;
+        max_radius_sq = max_radius_sq.max(rel.length_squared());
+        for (slot, &(_, axis)) in reach.iter_mut().zip(&eigen) {
+            *slot = slot.max(rel.dot(axis).abs());
+        }
+    }
+    let radius = max_radius_sq.sqrt();
+    if radius == 0.0 {
+        return false;
+    }
+    let min_extent = (1e-5 * radius).max(1e-5 * center.length());
+    let ratio_sq = UNDERCONSTRAINED_LEVERAGE * UNDERCONSTRAINED_LEVERAGE;
+    eigen
+        .iter()
+        .zip(reach)
+        .any(|(&(variance, _), extent)| extent > min_extent && variance.max(0.0) * ratio_sq < extent * extent)
 }
 
 // Where a sheet extends beyond its attachments, an affine fit can amplify
