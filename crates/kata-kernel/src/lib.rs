@@ -22,10 +22,9 @@ pub mod surface;
 pub mod weights;
 
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
-use kata_model::{Attribute, Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
+use kata_model::{Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -160,18 +159,14 @@ pub fn posed_skeleton(tree: &PartTree, pose: &Pose) -> Result<Option<Skeleton>, 
         });
     }
     let mut skeleton = tree.skeleton.as_ref().map(|skeleton| turned(skeleton, &pose.joints));
-    if !tree.relations.drivers.is_empty() {
+    if !tree.drivers.is_empty() {
         let (Some(rest), Some(posed)) = (&tree.skeleton, &mut skeleton) else {
             return Err(PoseError::Driver("joint drivers need a skeleton".into()));
         };
-        if let Some(name) = pose
-            .joints
-            .keys()
-            .find(|name| tree.relations.drivers.contains_key(*name))
-        {
+        if let Some(name) = pose.joints.keys().find(|name| tree.drivers.contains_key(*name)) {
             return Err(PoseError::Driver(format!("turn the source of driven joint {name}")));
         }
-        driver::apply(rest, posed, &tree.relations.drivers).map_err(PoseError::Driver)?;
+        driver::apply(rest, posed, &tree.drivers).map_err(PoseError::Driver)?;
     }
     Ok(skeleton)
 }
@@ -189,17 +184,6 @@ pub fn evaluate(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3
     tree.parts
         .iter()
         .map(|(path, mesh)| Ok((path.clone(), skin_points(mesh, &skinning)?)))
-        .collect()
-}
-
-pub fn evaluate_normals(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3]>>, kata_gpu::Error> {
-    let skinning = skinning(tree);
-    tree.parts
-        .iter()
-        .filter_map(|(path, mesh)| {
-            let normals = mesh.normals.as_ref()?;
-            Some(skinned(mesh, normals, &normal_matrices(&skinning), 0.).map(|skinned| (path.clone(), skinned)))
-        })
         .collect()
 }
 
@@ -241,15 +225,6 @@ pub fn facing_sign(positions: &[Vec3], [left, right]: [usize; 2]) -> f32 {
     } else {
         1.0
     }
-}
-
-#[must_use]
-pub fn carry(points: &[[f32; 3]], from: &[[f32; 4]; 4], to: &[[f32; 4]; 4]) -> Column<[f32; 3]> {
-    let motion = matrix(to) * matrix(from).inverse();
-    points
-        .iter()
-        .map(|&point| motion.transform_point3(point.into()).to_array())
-        .collect()
 }
 
 #[must_use]
@@ -354,18 +329,14 @@ pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])], tolerance: f32)
 pub struct Rested {
     pub tree: PartTree,
     pub results: Vec<Aimed>,
-    pub carried: Vec<SemanticPath>,
     pub left: Vec<SemanticPath>,
 }
 
-/// Aims the skeleton and bakes the result into the meshes. Unskinned parts rigidly attached to a moved joint move
-/// with it; the other unskinned parts are listed in `left`.
 pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f32) -> Result<Rested, kata_gpu::Error> {
     let Some(skeleton) = &tree.skeleton else {
         return Ok(Rested {
             tree: tree.clone(),
             results: Vec::new(),
-            carried: Vec::new(),
             left: Vec::new(),
         });
     };
@@ -373,48 +344,21 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
     let mut rested = Rested {
         tree: tree.clone(),
         results,
-        carried: Vec::new(),
         left: Vec::new(),
     };
     if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
         return Ok(rested);
     }
-    let before = worlds(skeleton);
-    let after = worlds(&aimed);
     rested.tree = bake(&PartTree {
         skeleton: Some(aimed),
         ..tree.clone()
     })?;
-    for (path, mesh) in tree.parts.iter().filter(|(_, mesh)| mesh.joints.is_none()) {
-        let joint = tree
-            .relations
-            .rigid_attachments
-            .iter()
-            .find(|attachment| attachment.part == *path)
-            .and_then(|attachment| skeleton.index(&attachment.joint))
-            .filter(|&joint| before[joint] != after[joint]);
-        let Some(joint) = joint else {
-            rested.left.push(path.clone());
-            continue;
-        };
-        let motion = after[joint] * before[joint].inverse();
-        let moved = Mesh {
-            positions: mesh
-                .positions
-                .iter()
-                .map(|&point| motion.transform_point3(point.into()).to_array())
-                .collect(),
-            normals: mesh.normals.as_ref().map(|normals| {
-                normals
-                    .iter()
-                    .map(|&normal| motion.transform_vector3(normal.into()).normalize_or_zero().to_array())
-                    .collect()
-            }),
-            ..mesh.clone()
-        };
-        rested.tree.parts.insert(path.clone(), moved);
-        rested.carried.push(path.clone());
-    }
+    rested.left = tree
+        .parts
+        .iter()
+        .filter(|(_, mesh)| mesh.joints.is_none())
+        .map(|(path, _)| path.clone())
+        .collect();
     Ok(rested)
 }
 
@@ -452,23 +396,6 @@ fn transformed<E>(
         morphs,
         ..mesh.clone()
     })
-}
-
-#[must_use]
-pub fn affine_mesh(mesh: &Mesh, motion: Mat4) -> Mesh {
-    if motion == Mat4::IDENTITY {
-        return mesh.clone();
-    }
-    let linear = Mat3::from_mat4(motion);
-    let inverse = linear.inverse().transpose();
-    let map = |m: Mat3, values: &[[f32; 3]]| values.iter().map(|&v| (m * Vec3::from(v)).to_array()).collect();
-    let positions = mesh
-        .positions
-        .iter()
-        .map(|&p| motion.transform_point3(p.into()).to_array())
-        .collect();
-    transformed(mesh, positions, |v| Ok(map(linear, v)), |v| Ok(map(inverse, v)))
-        .unwrap_or_else(|never: Infallible| match never {})
 }
 
 pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
@@ -556,31 +483,6 @@ fn blend_mesh(mesh: &Mesh, active: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::E
 
 pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Result<Column<[f32; 3]>, kata_gpu::Error> {
     skinned(mesh, &mesh.positions, matrices, 1.)
-}
-
-/// Carry extra bind-space directions through the same skin as the mesh, leaving scalar and UV data alone.
-pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str]) -> Result<(), kata_gpu::Error> {
-    let matrices = skinning(tree);
-    if matrices.is_empty() {
-        return Ok(());
-    }
-    let inverse = normal_matrices(&matrices);
-    for mesh in tree.parts.values_mut() {
-        for name in normals.iter().chain(tangents) {
-            let Some(floats) = mesh
-                .attributes
-                .get(*name)
-                .filter(|a| a.width == 3)
-                .and_then(Attribute::as_floats)
-            else {
-                continue;
-            };
-            let transforms = if normals.contains(name) { &inverse } else { &matrices };
-            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, 0.)?;
-            mesh.attributes.get_mut(*name).expect("direction").values = Values::F32(values.as_flattened().into());
-        }
-    }
-    Ok(())
 }
 
 pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {

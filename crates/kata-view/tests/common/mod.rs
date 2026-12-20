@@ -14,11 +14,7 @@ pub const OPTIONS: &str = r#"{
         "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
         "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0
     }},
-    "frames": {},
-    "highlight": {
-        "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
-        "legend": {"scale": 1, "margin": 0, "padding": 0, "color": [0, 0, 0], "backdrop": [255, 255, 255]}
-    }
+    "frames": {}
 }"#;
 
 pub fn quad(z: f32) -> Mesh {

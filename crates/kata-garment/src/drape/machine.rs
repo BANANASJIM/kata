@@ -6,14 +6,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Sewing {
-    pub steps: u32,
-    #[serde(default)]
-    pub preview: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Elastic {
     pub ratio: f32,
     pub stiffness: f32,

@@ -81,9 +81,6 @@ fn expand_terms(raw: &[MeshTerm]) -> Result<Vec<ExpandedTerm>, FieldError> {
             shift: Vec3::from(spec.shift),
             scale: Vec3::from(spec.scale),
             turn: Mat3::from_cols_array_2d(&spec.turn),
-            parts: None,
-            geodesic: Vec::new(),
-            seeds: None,
         };
         term.validate()
             .map_err(|error| FieldError(format!("term {index}: {error}")))?;

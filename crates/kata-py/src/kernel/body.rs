@@ -110,7 +110,7 @@ pub(super) fn kernel_muscle_shape<'py>(
     mesh: Geometry,
     shape: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let edit: kata_anatomy::muscle::TwoEnds<Vec<u64>> = from_python(shape, "shape")?;
+    let edit: kata_anatomy::muscle::TwoEnds = from_python(shape, "shape")?;
     let (out, report) = py
         .detach(move || super::rest::edit(mesh.0, |m| edit.edit(m, &super::lookup(m))))
         .map_err(input)?;

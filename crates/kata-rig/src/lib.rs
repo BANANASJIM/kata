@@ -3,47 +3,16 @@ pub mod coupling;
 mod glide;
 pub mod posing;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use glam::Mat4;
 use kata_kernel::weights::merged_row;
 use kata_kernel::{matrix, world_matrices};
-use kata_model::{PartTree, Skeleton, SkinColumns, SkinRows};
+use kata_model::{Skeleton, SkinColumns, SkinRows};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(String);
-
-/// Resolve every target on the same undeformed surface before moving any joint.
-pub fn refit(tree: &mut PartTree, anchors: &BTreeMap<String, kata_kernel::spec::Point>) -> Result<(), Error> {
-    if anchors.is_empty() {
-        return Ok(());
-    }
-    let skeleton = skeleton(tree)?;
-    let bones = &tree.mapping.bones;
-    let rest = kata_kernel::joint_positions(skeleton);
-    let mut shifts = vec![glam::Vec3::ZERO; rest.len()];
-    let mut seen = BTreeSet::new();
-    for (key, anchor) in anchors {
-        let name = bones.get(key).unwrap_or(key);
-        let index = skeleton
-            .index(name)
-            .ok_or_else(|| Error(format!("no bone or joint {key} to refit")))?;
-        if !seen.insert(index) {
-            return Err(Error(format!("give only one anchor for joint {name}")));
-        }
-        let target =
-            kata_kernel::spec::locate(tree, bones, anchor).map_err(|e| Error(format!("anchor for {key}: {e}")))?;
-        shifts[index] = target - rest[index];
-        if !shifts[index].is_finite() {
-            return Err(Error(format!("non-finite shift for {key}, check the anchor")));
-        }
-    }
-    let moved = kata_kernel::field::move_joints(skeleton, &shifts);
-    moved.validate().map_err(Error)?;
-    tree.skeleton = Some(moved);
-    Ok(())
-}
 
 pub fn prune(skeleton: &Skeleton, keep: &[String]) -> Result<Skeleton, Error> {
     known(skeleton, keep.iter())?;
@@ -109,12 +78,6 @@ fn mapping(
         .collect();
     Ok(into)
 }
-fn skeleton(tree: &PartTree) -> Result<&Skeleton, Error> {
-    tree.skeleton
-        .as_ref()
-        .ok_or_else(|| Error("the character has no skeleton; set one with with_skeleton".into()))
-}
-
 fn known<'a>(skeleton: &Skeleton, names: impl Iterator<Item = &'a String>) -> Result<(), Error> {
     let unknown: Vec<&String> = names.filter(|name| !skeleton.names.contains(name)).collect();
     if unknown.is_empty() {

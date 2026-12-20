@@ -13,7 +13,7 @@ mod surface;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
-use kata_model::{Column, PartTree, SemanticPath};
+use kata_model::{Column, SemanticPath};
 use serde::{Deserialize, Serialize};
 
 use openings::Opening;
@@ -431,40 +431,6 @@ pub struct Report {
     pub metrics: BTreeMap<String, Found<Metric>>,
 }
 
-pub fn parts(
-    tree: &PartTree,
-    standard: &Standard,
-    target: &str,
-    parts: Option<&[SemanticPath]>,
-) -> Result<Vec<SemanticPath>, Error> {
-    let spec = self::target(standard, target)?;
-    if let Some(parts) = parts {
-        if let Some(path) = parts.iter().find(|path| !tree.parts.contains_key(*path)) {
-            return Err(Error(tree.missing_part(path.as_str())));
-        }
-        return Ok(parts.to_vec());
-    }
-    let found: Vec<SemanticPath> = tree
-        .parts
-        .keys()
-        // Annotation numbers additional parts of the same role. They can be
-        // overlays with their own boundaries, so prefer the primary surface.
-        .filter(|path| {
-            spec.parts
-                .iter()
-                .any(|prefix| *path == prefix || (!tree.parts.contains_key(prefix) && path.is_within(prefix)))
-        })
-        .cloned()
-        .collect();
-    if found.is_empty() {
-        return Err(Error(format!(
-            "no part at or under {} for target {target}; pass parts, like the face parts of the head",
-            list(spec.parts.iter())
-        )));
-    }
-    Ok(found)
-}
-
 fn list<T: ToString>(items: impl Iterator<Item = T>) -> String {
     items.map(|item| item.to_string()).collect::<Vec<_>>().join(", ")
 }
@@ -476,24 +442,6 @@ fn target<'a>(standard: &'a Standard, name: &str) -> Result<&'a Target, Error> {
         .ok_or_else(|| Error(format!("no target {name}; targets: {}", list(standard.targets.keys()))))
 }
 
-pub fn extract(
-    tree: &PartTree,
-    positions: &Positions,
-    standard: &Standard,
-    target: &str,
-    parts: &[SemanticPath],
-    hints: &Hints,
-) -> Result<Report, Error> {
-    extract_parts(
-        &tree.parts,
-        &tree.mapping.expressions,
-        positions,
-        standard,
-        target,
-        parts,
-        hints,
-    )
-}
 pub fn extract_parts(
     meshes: &BTreeMap<SemanticPath, kata_model::Mesh>,
     expressions: &BTreeMap<String, Vec<kata_model::MorphBind>>,

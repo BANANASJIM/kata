@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{
-    AllowedContact, Anchor, Attachment, Attribute, Carry, Image, Level, Mapping, Material, Mesh, MinFilter, Morph,
-    MorphBind, PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Step, Values, Wrap,
-};
+use kata_model::{Attribute, Image, Material, Mesh, MinFilter, Morph, PartTree, Sampler, SemanticPath, Skeleton, Wrap};
 use serde_json::json;
 
 fn path(text: &str) -> SemanticPath {
@@ -98,15 +95,7 @@ fn skinned_character() -> PartTree {
                 },
             ),
         ],
-        regions: BTreeMap::from([("scalp".into(), [1u32].into())]),
         material: Some("skin".into()),
-        landmarks: BTreeMap::from([(
-            "brow".into(),
-            Anchor {
-                face: 1,
-                barycentric: [0.2, 0.3, 0.5],
-            },
-        )]),
         ..Mesh::default()
     };
     let skeleton = Skeleton {
@@ -148,77 +137,34 @@ fn skinned_character() -> PartTree {
         skeleton: Some(skeleton),
         materials: materials(),
         images: images(),
-        relations: relations(),
-        mapping: mapping(),
-        standard: Some(1),
-    }
-}
-
-fn mapping() -> Mapping {
-    Mapping {
-        bones: BTreeMap::from([("head".into(), "head".into())]),
-        expressions: BTreeMap::from([(
-            "eye.blink".into(),
-            vec![MorphBind {
-                part: path("head.face"),
-                morph: "blink".into(),
-                weight: 1.0,
-            }],
-        )]),
-    }
-}
-
-fn relations() -> Relations {
-    Relations {
-        allowed_contacts: vec![AllowedContact {
-            a: path("hair"),
-            b: path("head.face"),
-        }],
-        rigid_attachments: vec![RigidAttachment {
-            part: path("hair.bangs.L"),
-            region: Some("scalp".into()),
-            joint: "head".into(),
-            tolerance: 0.001,
-        }],
-        attachments: vec![Attachment {
-            part: path("hair.bangs.L"),
-            surface: path("head.face"),
-        }],
-        ..Relations::default()
+        ..PartTree::default()
     }
 }
 
 #[test]
 fn skinned_morphed_mesh_round_trips_bit_identically() {
     let tree = skinned_character();
-    let bytes = gltf::write(&tree).expect("write");
+    let built = gltf::build(&tree).expect("build");
+    assert!(built.root.get("extras").is_none());
+    assert!(
+        built.root["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .all(|node| node.get("extras").is_none())
+    );
+    let bytes = built.to_glb().expect("write");
     let (back, report) = gltf::read(&bytes, None).expect("read");
     assert_eq!(format!("{tree:?}"), format!("{back:?}"));
     assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
-    assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
-}
-
-#[test]
-fn a_polygon_cage_round_trips_bit_identically() {
-    let mut tree = skinned_character();
-    let face = tree.parts.get_mut(&path("head.face")).expect("face");
-    face.indices = [[0, 1, 3], [0, 3, 2]].into();
-    face.polygon_sizes = Some([4].into());
-    face.point_ids = Some([3, 0, u64::MAX, 2].into());
-    face.face_ids = Some([1 << 63].into());
-    face.validate().expect("valid cage");
-    let bytes = gltf::write(&tree).expect("write");
-    let (back, report) = gltf::read(&bytes, None).expect("read");
-    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
-    assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
-    assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
+    assert_eq!(gltf::build(&back).expect("build").to_glb().expect("rewrite"), bytes);
 }
 
 #[test]
 fn dangling_material_names_the_part_and_fix() {
     let mut tree = skinned_character();
     tree.materials.remove("skin");
-    let error = gltf::write(&tree).expect_err("dangling").to_string();
+    let error = gltf::build(&tree).err().expect("dangling").to_string();
     assert!(
         error.contains("uses material \"skin\"") && error.contains("with_material"),
         "{error}"
@@ -228,53 +174,11 @@ fn dangling_material_names_the_part_and_fix() {
 #[test]
 fn material_values_are_kept_as_written() {
     let tree = skinned_character();
-    let bytes = gltf::write(&tree).expect("write");
+    let bytes = gltf::build(&tree).expect("build").to_glb().expect("write");
     let (back, _) = gltf::read(&bytes, None).expect("read");
     assert_eq!(back.materials, tree.materials);
     assert_eq!(back.images, tree.images);
     assert_eq!(back.parts[&path("hair.bangs.L")].material.as_deref(), Some("skin"));
-}
-
-#[test]
-fn attributes_of_every_level_and_type_round_trip_bit_identically() {
-    let mut tree = skinned_character();
-    let part = tree.parts.get_mut(&path("head.face")).expect("part");
-    let typed = |level, carry, width, values| Attribute {
-        level,
-        carry,
-        width,
-        values,
-        edges: None,
-    };
-    part.attributes.extend([
-        ("plain name".into(), Attribute::floats(1, [0.0, -0.0, 1.5, f32::MIN])),
-        (
-            "_CORNER".into(),
-            typed(Level::Corner, Carry::LinearInIsland, 2, Values::F32([0.5; 8].into())),
-        ),
-        (
-            "material_id".into(),
-            typed(Level::Face, Carry::Majority, 1, Values::I32([3, -7].into())),
-        ),
-        ("wide".into(), Attribute::floats(5, [1.0; 20])),
-        (
-            "ring".into(),
-            Attribute {
-                edges: Some([[1, 2], [0, u64::MAX]].into()),
-                ..typed(Level::Edge, Carry::Derive, 1, Values::I32([1, 2].into()))
-            },
-        ),
-        (
-            "style".into(),
-            typed(Level::Part, Carry::Recompute, 2, Values::F32([0.25, 4.0].into())),
-        ),
-    ]);
-    part.validate().expect("valid attributes");
-    let bytes = gltf::write(&tree).expect("write");
-    let (back, report) = gltf::read(&bytes, None).expect("read");
-    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
-    assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
-    assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
 }
 
 fn read_json(value: &serde_json::Value) -> Result<(PartTree, kata_model::Report), gltf::Error> {
@@ -283,7 +187,10 @@ fn read_json(value: &serde_json::Value) -> Result<(PartTree, kata_model::Report)
 
 #[test]
 fn texture_extensions_survive_and_are_declared() {
-    let bytes = gltf::write(&skinned_character()).expect("write");
+    let bytes = gltf::build(&skinned_character())
+        .expect("build")
+        .to_glb()
+        .expect("write");
     let built = gltf::build(&skinned_character()).expect("build");
     assert_eq!(
         built.root["extensionsUsed"],
@@ -344,7 +251,10 @@ fn texture_index_out_of_range_names_material_and_count() {
 
 #[test]
 fn the_toon_extension_is_read_back_whole_and_a_bad_one_is_named() {
-    let bytes = gltf::write(&skinned_character()).expect("write");
+    let bytes = gltf::build(&skinned_character())
+        .expect("build")
+        .to_glb()
+        .expect("write");
     let (tree, report) = gltf::read(&bytes, None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
     assert_eq!(tree.materials["skin"].toon, skinned_character().materials["skin"].toon);
@@ -437,7 +347,7 @@ fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
     let mesh = tree.parts.values_mut().next().expect("part");
     mesh.attributes
         .insert("TEXCOORD_1".into(), Attribute::floats(2, [0.25, 0.75].repeat(4)));
-    let (back, report) = gltf::read(&gltf::write(&tree).expect("write"), None).expect("read");
+    let (back, report) = gltf::read(&gltf::build(&tree).expect("build").to_glb().expect("write"), None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
     assert_eq!(
         back.parts.values().next().expect("part").attributes["TEXCOORD_1"],
@@ -476,24 +386,4 @@ fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
         text.contains("glossinessFactor") && text.contains("specularFactor"),
         "{text}"
     );
-}
-
-#[test]
-fn recipes_save_as_a_step_list() {
-    let mut tree = skinned_character();
-    let face = path("head.face");
-    tree.parts.get_mut(&face).expect("face").recipe = vec![
-        Step::new("agent", json!({})).into(),
-        Step::new("sculpt", json!({"layers": []})).into(),
-    ];
-    let built = gltf::build(&tree).expect("build");
-    let node = built.root["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .find(|node| node["extras"]["kata"]["path"] == "head.face")
-        .expect("face node");
-    assert_eq!(node["extras"]["kata"]["recipe"].as_array().map(Vec::len), Some(2));
-    let (back, _) = gltf::read(&built.to_glb().expect("GLB"), None).expect("read");
-    assert_eq!(back.parts[&face].recipe, tree.parts[&face].recipe);
 }

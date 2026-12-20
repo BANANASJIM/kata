@@ -1,6 +1,6 @@
 //! Surface samples stay on the captured triangle even if another face becomes nearer.
-use crate::{Patch, pin::corners};
-use glam::{DMat3, Vec3};
+use crate::attachment::Target;
+use glam::Vec3;
 use kata_kernel::{field::Similarity, surface};
 use kata_lib::project::Projector;
 use kata_model::{Anchor, Mesh};
@@ -8,15 +8,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sample {
     pub anchor: Anchor,
     pub keys: [u64; 3],
     pub rest: [[f32; 3]; 3],
     pub distance: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shift: Option<[f32; 3]>,
+    pub shift: [f32; 3],
     /// For a sliding point, where it landed on its support when it started sliding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub landed: Option<crate::slide::Reference>,
 }
 
@@ -63,7 +63,15 @@ fn triangle(support: &Mesh, anchor: Anchor) -> [[f32; 3]; 3] {
     support.indices[anchor.face as usize].map(|row| support.positions[row as usize])
 }
 
-impl Patch {
+fn corners(mesh: &Mesh, keys: &[u64], anchor: Anchor) -> Result<[u64; 3], String> {
+    let f = mesh
+        .indices
+        .get(anchor.face as usize)
+        .ok_or_else(|| format!("missing attachment face {}", anchor.face))?;
+    Ok(f.map(|r| keys[r as usize]))
+}
+
+impl Target {
     pub(crate) fn samples(&self, support: &Mesh, positions: &[[f32; 3]]) -> Result<Vec<Sample>, String> {
         let keys = support.point_keys();
         let anchors = match (&self.support_ids, &self.bary) {
@@ -86,7 +94,7 @@ impl Patch {
                     keys: corners(support, &keys, anchor)?,
                     rest: triangle(support, anchor),
                     distance: foot.distance(p.into()),
-                    shift: None,
+                    shift: [0.; 3],
                     landed: None,
                 })
             })
@@ -95,12 +103,15 @@ impl Patch {
 }
 
 impl Sample {
-    pub(crate) fn distance(&self) -> f64 {
-        f64::from(self.distance)
+    pub(super) fn reference(&self) -> Result<&crate::slide::Reference, String> {
+        self.landed.as_ref().ok_or_else(|| "missing sliding reference".into())
     }
 
     pub(crate) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
-        crate::pin::captured_frame(support, keys, self.anchor, self.keys)?;
+        if corners(support, keys, self.anchor)? != self.keys {
+            return Err(format!("attachment face {} changed topology", self.anchor.face));
+        }
+        surface::frame(support, self.anchor)?;
         Ok(triangle(support, self.anchor))
     }
 
@@ -112,18 +123,15 @@ impl Sample {
     }
 
     // Move the barycentric foot exactly. Only the offset follows the local similarity.
-    pub(crate) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<(Vec3, DMat3), String> {
-        let base = Vec3::from(self.shift.unwrap_or_default());
+    pub(crate) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<Vec3, String> {
+        let base = Vec3::from(self.shift);
         if samples.iter().all(|(_, d)| *d == Vec3::ZERO) {
-            return Ok((base, DMat3::ZERO));
+            return Ok(base);
         }
         let fit = Similarity::fit(samples).map_err(|e| e.to_string())?;
         let weights = self.anchor.barycentric;
         let foot = samples.iter().zip(weights).map(|(&(p, _), w)| p * w).sum::<Vec3>();
         let shift = samples.iter().zip(weights).map(|(&(_, d), w)| d * w).sum::<Vec3>();
-        Ok((
-            base + shift + (fit.shift(point + base) - fit.shift(foot)),
-            fit.matrix() - DMat3::IDENTITY,
-        ))
+        Ok(base + shift + (fit.shift(point + base) - fit.shift(foot)))
     }
 }

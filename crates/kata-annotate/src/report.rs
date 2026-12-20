@@ -73,7 +73,6 @@ pub struct Rest {
     pub turned: BTreeMap<String, f32>,
     pub within: Vec<String>,
     pub missing: Vec<String>,
-    pub carried: Vec<String>,
     pub left: Vec<String>,
 }
 

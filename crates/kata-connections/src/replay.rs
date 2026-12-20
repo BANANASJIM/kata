@@ -1,13 +1,15 @@
 use super::{
-    Capture, Channel, Connections, Contour, End, Group, Kind, Placement, Pose, Rows, Source, State, Transfer,
-    components, follow::Motion, labels, slide::Surfaces,
+    Attachment, Channel, Connections, End, Kind, Rows, Sample,
+    follow::Motion,
+    slide::{Reference, Surfaces},
 };
 use glam::Vec3;
-use kata_kernel::field::{displace_mesh, morph_target, spread};
+use kata_kernel::field::{morph_target, spread};
 use kata_model::Mesh;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+type Triangle = [[f32; 3]; 3];
 /// Sliding points with a nearer face elsewhere, that walked over a fold, and past the support's
 /// edge; and supports that could not be traced, with the reason.
 #[derive(Default)]
@@ -19,30 +21,6 @@ struct Slid {
     /// Each sliding point's landing in this placement, by ID: face, foot, normal and where it was
     /// placed, so later measures keep its sheet.
     landings: serde_json::Map<String, Value>,
-}
-
-/// How far a sliding connection holds its points, along its support's normal, from where the
-/// part's other connections and earlier steps alone would put them now: which points, the normal
-/// at each, and the most.
-#[derive(Default)]
-struct Cancelled {
-    support: String,
-    point_ids: Vec<u64>,
-    normals: Vec<[f64; 3]>,
-    count: usize,
-    max_m: f64,
-}
-
-/// A gap below this is rounding, not a held point.
-const CANCELLED_M: f64 = 1e-6;
-
-impl Cancelled {
-    fn hold(&mut self, id: u64, normal: glam::DVec3, gap: f64) {
-        self.count += 1;
-        self.point_ids.push(id);
-        self.normals.push(normal.to_array());
-        self.max_m = self.max_m.max(gap);
-    }
 }
 
 impl Slid {
@@ -79,61 +57,50 @@ impl Connections {
         let poses = self.poses(&resolve, Channel::Rest)?;
         let mut surfaces = Surfaces::default();
         let mut result = Vec::new();
-        for g in self.groups.iter().filter(|g| g.state != State::Detached) {
-            let slides = g.state == State::Active && g.kind == Kind::Slide;
+
+        for g in &self.groups {
             let mut pairs = Vec::new();
-            for &id in &g.point_ids {
+            for &(id, ref sample) in &g.points {
                 let &i = rows
                     .get(&id)
                     .and_then(|v| v.first())
                     .ok_or_else(|| format!("missing point {id}"))?;
                 let start = Vec3::from(mesh.positions[i]).as_dvec3();
-                let point = start + self.baseline(id).as_dvec3();
-                let goal = match (&self.sites[&id].capture, poses[&id]) {
-                    (Capture::Sample(sample), Pose::Triangle(now)) => {
-                        let foot = |triangle: [[f32; 3]; 3]| {
-                            triangle
-                                .into_iter()
-                                .zip(sample.anchor.barycentric)
-                                .map(|(p, w)| Vec3::from(p).as_dvec3() * f64::from(w))
-                                .sum::<glam::DVec3>()
-                        };
-                        let fit =
-                            kata_kernel::field::Similarity::fit(&sample.shifts(now)).map_err(|e| e.to_string())?;
-                        let offset =
-                            point + Vec3::from(sample.shift.unwrap_or_default()).as_dvec3() - foot(sample.rest);
-                        if g.kind == Kind::Pivot {
-                            foot(now) + offset
-                        } else {
-                            foot(now) + kata_kernel::field::polar_rotation(fit.matrix()) * offset
-                        }
-                    }
-                    (Capture::Pin(_), Pose::Pin(p)) => point + Vec3::from(p.delta).as_dvec3(),
-                    (_, Pose::Point(p)) => Vec3::from(p).as_dvec3(),
-                    _ => return Err(format!("wrong pose for {id}")),
-                };
+
                 let share = f64::from(g.rest_share(id));
-                if slides && let Capture::Sample(sample) = &self.sites[&id].capture {
-                    // Where it lands from its reference with no free motion since: a rigid fit
-                    // starts there, so along the surface, where nothing else decides, it keeps
-                    // its place.
-                    let at = point.as_vec3();
-                    let free = crate::slide::reference_free(sample, at);
-                    let landed = surfaces.land(resolve(&g.support)?, sample, at, free).map_or_else(
-                        |_| crate::slide::placed(sample, at, free),
+                if g.kind == Kind::Slide {
+                    let at = start.as_vec3();
+                    let reference = sample.reference()?;
+                    let landed = surfaces.land(resolve(&g.support)?, reference, at).map_or_else(
+                        |_| reference.placed(start),
                         |landing| landing.placed.lerp(landing.target, share),
                     );
                     pairs.push((start, landed));
                     continue;
                 }
+                let now = poses[&id];
+                let foot = |triangle: [[f32; 3]; 3]| {
+                    triangle
+                        .into_iter()
+                        .zip(sample.anchor.barycentric)
+                        .map(|(p, w)| Vec3::from(p).as_dvec3() * f64::from(w))
+                        .sum::<glam::DVec3>()
+                };
+                let fit = kata_kernel::field::Similarity::fit(&sample.shifts(now)).map_err(|e| e.to_string())?;
+                let offset = start + Vec3::from(sample.shift).as_dvec3() - foot(sample.rest);
+
+                let goal = if g.kind == Kind::Pivot {
+                    foot(now) + offset
+                } else {
+                    foot(now) + kata_kernel::field::polar_rotation(fit.matrix()) * offset
+                };
                 pairs.push((start, start.lerp(goal, share)));
             }
-            let kind = if g.state == State::Active { g.kind } else { Kind::Stick };
             result.push(End {
                 name: g.id.clone(),
-                kind,
+                kind: g.kind,
                 support: g.support.clone(),
-                ids: g.point_ids.clone(),
+                ids: g.points.iter().map(|(id, _)| *id).collect(),
                 pairs,
             });
         }
@@ -144,14 +111,10 @@ impl Connections {
         &self,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
         channel: Channel<'_>,
-    ) -> Result<HashMap<u64, Pose>, String> {
-        let mut poses: HashMap<_, _> = self
-            .sites
-            .iter()
-            .filter_map(|(&id, site)| site.held.map(|p| (id, p)))
-            .collect();
+    ) -> Result<HashMap<u64, Triangle>, String> {
+        let mut poses = HashMap::new();
         let mut morphed = HashMap::new();
-        for g in self.groups.iter().filter(|g| g.state == State::Active) {
+        for g in &self.groups {
             let rest = resolve(&g.support)?;
             let support = match channel {
                 Channel::Morph(name) if g.inherits(name) => &*morphed
@@ -160,12 +123,12 @@ impl Connections {
                 _ => rest,
             };
             let keys = support.point_keys();
-            for &id in &g.point_ids {
-                let pose = self.sites[&id]
-                    .capture
-                    .pose(support, &keys)
+
+            for (id, sample) in &g.points {
+                let pose = sample
+                    .position(support, &keys)
                     .map_err(|e| format!("connection {} on {}: {e}", g.id, g.support))?;
-                if poses.insert(id, pose).is_some() {
+                if poses.insert(*id, pose).is_some() {
                     return Err(format!("overlapping point ID {id}"));
                 }
             }
@@ -173,159 +136,51 @@ impl Connections {
         Ok(poses)
     }
 
-    pub fn placements<'a>(
-        &self,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<HashMap<u64, Placement>, String> {
-        let poses = self.poses(resolve, Channel::Rest)?;
-        let mut placements = HashMap::new();
-        for (id, pose) in poses {
-            let Pose::Pin(placement) = pose else {
-                return Err(format!("expected a frame pin at driven point {id}"));
-            };
-            placements.insert(id, placement);
-        }
-        Ok(placements)
-    }
-
-    pub fn follow<'a>(
-        &self,
-        mesh: &Mesh,
-        lookup: &Rows,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<(Mesh, Value), String> {
-        self.follow_fixed(mesh, lookup, &[], resolve, self.contour())
-    }
-
-    pub fn follow_fixed<'a>(
+    pub(super) fn follow_in<'a>(
         &self,
         mesh: &Mesh,
         lookup: &Rows,
         fixed: &[u64],
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-        contour: Contour<'_>,
-    ) -> Result<(Mesh, Value), String> {
-        self.follow_in(mesh, lookup, fixed, resolve, contour, Channel::Rest, false)
-    }
-
-    /// Where the part's other connections put each point, before sliding points land: the free
-    /// placement a sliding point's reference is measured from.
-    pub(crate) fn free_placement<'a>(
-        &self,
-        mesh: &Mesh,
-        lookup: &Rows,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<Mesh, String> {
-        self.follow_in(mesh, lookup, &[], resolve, Contour::default(), Channel::Rest, true)
-            .map(|(free, _)| free)
-    }
-
-    #[allow(clippy::too_many_arguments)] // `free_only` stops before landing for `free_placement`.
-    fn follow_in<'a>(
-        &self,
-        mesh: &Mesh,
-        lookup: &Rows,
-        fixed: &[u64],
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-        contour: Contour<'_>,
         channel: Channel<'_>,
-        free_only: bool,
     ) -> Result<(Mesh, Value), String> {
-        let rest = if self.baseline.is_empty() {
-            None
-        } else {
-            let keys = mesh.point_keys();
-            let anchors: HashSet<_> = fixed.iter().copied().collect();
-            displace_mesh(mesh, &|i, _| {
-                if anchors.contains(&keys[i]) {
-                    Vec3::ZERO
-                } else {
-                    self.baseline(keys[i])
-                }
-            })
-        };
-        let base = rest.as_ref().unwrap_or(mesh);
-        let mut motion = Motion::new(base, lookup, fixed)?;
-        let mut poses = self.poses(&resolve, Channel::Rest)?;
+        let mut motion = Motion::new(mesh, lookup, fixed)?;
+        let poses = self.poses(&resolve, Channel::Rest)?;
         let mut morphed = match channel {
             Channel::Morph(_) => self.poses(&resolve, channel)?,
             Channel::Rest => HashMap::new(),
         };
         let mut slides = Vec::new();
-        let mut supports = HashMap::<u64, (usize, &Group)>::new();
         let mut patches = Vec::new();
         let mut bound = 0;
         for (group_idx, group) in self.groups.iter().enumerate() {
             let mut offsets = Vec::new();
-            for &id in &group.point_ids {
-                supports.insert(id, (group_idx, group));
-                if group.state != State::Detached
-                    && let Capture::Sample(sample) = &self.sites[&id].capture
-                {
-                    offsets.push(sample.distance());
+
+            for &(id, ref sample) in &group.points {
+                offsets.push(f64::from(sample.distance));
+                if group.kind == Kind::Slide {
+                    slides.push((id, sample.reference()?, group.support.as_str(), group.rest_share(id)));
+                    continue;
                 }
+                let corners = Self::corners(id, sample, poses[&id], group, channel, morphed.remove(&id));
+                motion.add_sample(id, group_idx, sample, corners)?;
             }
-            if group.state != State::Detached {
-                if group.state == State::Active {
-                    bound += group.point_ids.len();
-                }
-                let explicit = group.source == Source::Explicit
-                    || (group.source == Source::Template
-                        && self
-                            .template
-                            .iter()
-                            .any(|p| p.bary.is_some() && p.support == group.support && p.point_ids == group.point_ids));
-                patches.push(json!({
-                    "id": group.id,
-                    "support": group.support,
-                    "count": group.point_ids.len(),
-                    "explicit": explicit,
-                    "paused": group.state == State::Paused,
-                    "offset_m": spread(offsets),
-                }));
-            }
-        }
-        // Preserve the original fit order across split patches.
-        for group in self.template.iter().map(|p| &p.point_ids).chain(&self.added) {
-            for &id in group {
-                let Some(&(group_idx, connection)) = supports.get(&id) else {
-                    continue;
-                };
-                if connection.state == State::Detached {
-                    continue;
-                }
-                let pose = poses
-                    .remove(&id)
-                    .ok_or_else(|| format!("missing captured driven point {id}"))?;
-                let active = connection.state == State::Active;
-                if let Pose::Point(held) = pose {
-                    let row = lookup[&id][0];
-                    motion.add_fixed(id, Vec3::from(held) - Vec3::from(base.positions[row]))?;
-                    continue;
-                }
-                let (Capture::Sample(sample), Pose::Triangle(now)) = (&self.sites[&id].capture, pose) else {
-                    return Err(format!("expected a triangle at driven point {id}"));
-                };
-                if active && connection.kind == Kind::Slide {
-                    let share = connection.rest_share(id);
-                    slides.push((id, sample, (connection.id.as_str(), connection.support.as_str()), share));
-                    continue;
-                }
-                let corners = Self::corners(id, sample, now, Some(connection), channel, morphed.remove(&id));
-                motion.add_sample(id, group_idx, sample, corners, active)?;
-            }
-        }
-        if free_only {
-            return motion.finish(mesh, json!({}), Contour::default());
+            bound += group.points.len();
+            patches.push(json!({
+                "id": group.id,
+                "support": group.support,
+                "count": group.points.len(),
+                "offset_m": spread(offsets),
+            }));
         }
         let slid = slides.len();
-        let slid_report = Self::land_all(&mut motion, slides, (mesh, base, lookup), &resolve)?;
+        let slid_report = Self::land_all(&mut motion, slides, (mesh, lookup), &resolve)?;
         let mut notes = json!({"bound":bound, "fixed":fixed,"patches":patches});
         if slid > 0 {
             notes["slid"] = json!(slid);
         }
         report_slides(&mut notes, slid_report);
-        motion.finish(mesh, notes, contour)
+        motion.finish(notes)
     }
 
     // Where a rigid fit should put a sliding point it tries at `now`: free along the surface, at
@@ -339,25 +194,23 @@ impl Connections {
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<glam::DVec3, String> {
         let id = end.ids[k];
-        let Capture::Sample(sample) = &self.sites[&id].capture else {
-            return Ok(end.pairs[k].1);
-        };
-        let start = end.pairs[k].0.as_vec3() + self.baseline(id);
-        let Ok(landing) = surfaces.settle(resolve(&end.support)?, sample, start, now) else {
-            return Ok(now);
-        };
-        let share = self
+
+        let group = self
             .groups
             .iter()
             .find(|g| g.id == end.name)
-            .map_or(1., |g| f64::from(g.rest_share(id)));
-        let rest = crate::slide::rest_place(sample, start);
+            .expect("sliding connection");
+        let reference = group.points[k].1.reference()?;
+        let Ok(landing) = surfaces.settle(resolve(&end.support)?, reference, now) else {
+            return Ok(now);
+        };
+        let rest = reference.placed(end.pairs[k].0);
         Ok(crate::slide::rigid_goal(
             &landing,
             now,
             rest,
-            share,
-            crate::slide::gap(sample, start),
+            f64::from(group.rest_share(id)),
+            reference.gap(),
         ))
     }
 
@@ -382,183 +235,27 @@ impl Connections {
         failure.map_or(Ok(rigid), Err)
     }
 
-    /// Each end's largest miss with its points where `place` puts them: a sliding point against
-    /// its normal distance from where it lands from there, since it is free along the surface.
-    pub fn misses<'a>(
-        &self,
-        ends: &[&End],
-        place: impl Fn(&End, usize) -> glam::DVec3,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<Vec<f64>, String> {
-        let mut surfaces = Surfaces::default();
-        ends.iter()
-            .map(|end| {
-                (0..end.pairs.len()).try_fold(0_f64, |worst, k| {
-                    let moved = place(end, k);
-                    let goal = if end.kind == Kind::Slide {
-                        self.slide_goal(&mut surfaces, end, k, moved, &resolve)?
-                    } else {
-                        end.pairs[k].1
-                    };
-                    Ok(worst.max(goal.distance(moved)))
-                })
-            })
-            .collect()
-    }
-
-    /// Reports, in `notes`, how the sliding points land from where `place` finally puts them,
-    /// replacing what an earlier placement reported: folds, rivals, points past an edge and
-    /// supports that cannot be traced.
-    pub fn report_landings<'a>(
-        &self,
-        ends: &[&End],
-        place: impl Fn(&End, usize) -> glam::DVec3,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-        notes: &mut Value,
-    ) -> Result<(), String> {
-        let mut surfaces = Surfaces::default();
-        let mut report = Slid::default();
-        for end in ends.iter().filter(|e| e.kind == Kind::Slide) {
-            for (k, &id) in end.ids.iter().enumerate() {
-                let Capture::Sample(sample) = &self.sites[&id].capture else {
-                    continue;
-                };
-                let start = end.pairs[k].0.as_vec3() + self.baseline(id);
-                let moved = place(end, k);
-                match surfaces.settle(resolve(&end.support)?, sample, start, moved) {
-                    Ok(landing) => {
-                        report.add(id, &landing);
-                        report.landed(id, &landing, moved);
-                    }
-                    Err(reason) => {
-                        report.untraced.insert(end.support.clone(), reason);
-                    }
-                }
-            }
-        }
-        report_slides(notes, report);
-        Ok(())
-    }
-
-    /// The active sliding connections, by ID.
-    #[must_use]
-    pub fn slide_connections(&self) -> Vec<String> {
-        self.groups
-            .iter()
-            .filter(|g| g.state == State::Active && g.kind == Kind::Slide)
-            .map(|g| g.id.clone())
-            .collect()
-    }
-
-    /// The same connections without one of them: it no longer drives its points, which the
-    /// others and earlier steps place as if it had never been bound. Nothing else changes.
-    pub fn without(&self, id: &str) -> Result<Self, String> {
-        let mut copy = Self::load(&serde_json::to_value(self).map_err(|e| e.to_string())?)?;
-        for g in copy.groups.iter_mut().filter(|g| g.id == id) {
-            g.state = State::Detached;
-        }
-        Ok(copy)
-    }
-
-    /// How far sliding connection `id` holds its points, along its support's normal, from where
-    /// the same part without it puts them (`unslid`): its row for `slide_cancelled`, or None when
-    /// no point is held off. `actual` is the part as placed, `source` its input.
-    pub fn held<'a>(
-        &self,
-        id: &str,
-        (source, actual, unslid): (&Mesh, &Mesh, &Mesh),
-        (lookup, landings): (&Rows, &Value),
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<Option<Value>, String> {
-        let Some(group) = self.groups.iter().find(|g| g.id == id) else {
-            return Ok(None);
-        };
-        let other = actual.point_keys();
-        let place: HashMap<u64, usize> = other.iter().enumerate().map(|(i, &k)| (k, i)).collect();
-        let free_keys = unslid.point_keys();
-        let free: HashMap<u64, usize> = free_keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
-        let mut surfaces = Surfaces::default();
-        let mut row = Cancelled {
-            support: group.support.clone(),
-            ..Cancelled::default()
-        };
-        let vector = |v: &Value| {
-            serde_json::from_value::<[f64; 3]>(v.clone())
-                .ok()
-                .map(glam::DVec3::from)
-        };
-        for &point in &group.point_ids {
-            let (Some(&a), Some(&b), Some(&r)) = (
-                place.get(&point),
-                free.get(&point),
-                lookup.get(&point).and_then(|r| r.first()),
-            ) else {
-                continue;
-            };
-            let Capture::Sample(sample) = &self.sites[&point].capture else {
-                continue;
-            };
-            let start = Vec3::from(source.positions[r]) + self.baseline(point);
-            let at = Vec3::from(actual.positions[a]).as_dvec3();
-            // The normal where it landed in this placement; from that face again if a relation of
-            // the step moved it since.
-            let landed = &landings[point.to_string()];
-            let normal = match (
-                landed["face"].as_u64(),
-                vector(&landed["foot"]),
-                vector(&landed["normal"]),
-                vector(&landed["point"]),
-            ) {
-                (_, _, Some(normal), Some(placed)) if placed.distance(at) <= 1e-6 => Some(normal),
-                (Some(face), Some(foot), _, _) => {
-                    let face = u32::try_from(face).map_err(|e| e.to_string())?;
-                    surfaces
-                        .settle_from(resolve(&group.support)?, sample, (start, at), (face, foot))
-                        .ok()
-                        .map(|l| l.normal)
-                }
-                _ => surfaces
-                    .settle(resolve(&group.support)?, sample, start, at)
-                    .ok()
-                    .map(|l| l.normal),
-            };
-            let Some(normal) = normal else {
-                continue;
-            };
-            let gap = (Vec3::from(unslid.positions[b]).as_dvec3() - at).dot(normal).abs();
-            if gap > CANCELLED_M {
-                row.hold(point, normal, gap);
-            }
-        }
-        Ok((row.count > 0).then(|| {
-            json!({"connection": id, "support": row.support, "count": row.count, "point_ids": row.point_ids,
-                "normals": row.normals, "max_m": row.max_m})
-        }))
-    }
-
-    // Each sliding point lands from where the rest of its part places it, then pins there:
-    // its free motion in full and its support's motion at its share.
     fn land_all<'a>(
         motion: &mut Motion<'_>,
-        slides: Vec<(u64, &crate::anchors::Sample, (&str, &str), f32)>,
-        (mesh, base, lookup): (&Mesh, &Mesh, &Rows),
+        slides: Vec<(u64, &Reference, &str, f32)>,
+        (mesh, lookup): (&Mesh, &Rows),
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<Slid, String> {
         let mut report = Slid::default();
         if slides.is_empty() {
             return Ok(report);
         }
-        let free = motion.clone().finish(mesh, json!({}), Contour::default())?.0;
+        let free = motion.clone().finish(json!({}))?.0;
         let mut surfaces = Surfaces::default();
-        for (id, sample, (_, name), share) in slides {
+        for (id, reference, name, share) in slides {
             let row = lookup[&id][0];
-            let start = Vec3::from(base.positions[row]);
+            let start = Vec3::from(mesh.positions[row]);
             let here = Vec3::from(free.positions[row]);
-            let landing = match surfaces.land(resolve(name)?, sample, start, here) {
+            let landing = match surfaces.land(resolve(name)?, reference, here) {
                 Ok(landing) => landing,
                 Err(reason) => {
                     report.untraced.insert(name.to_owned(), reason);
-                    let placed = crate::slide::placed(sample, start, here);
+                    let placed = reference.placed(here.as_dvec3());
                     motion.add_fixed(id, placed.as_vec3() - start)?;
                     continue;
                 }
@@ -575,23 +272,23 @@ impl Connections {
     // triangle from its current static place, at the morph's own share.
     fn corners(
         id: u64,
-        sample: &crate::anchors::Sample,
+        sample: &Sample,
         now: [[f32; 3]; 3],
-        connection: Option<&Group>,
+        connection: &Attachment,
         channel: Channel<'_>,
-        morphed: Option<Pose>,
+        morphed: Option<Triangle>,
     ) -> [(Vec3, Vec3); 3] {
-        let rest = connection.map_or(1., |g| g.rest_share(id));
+        let rest = connection.rest_share(id);
         let mut corners = sample.shifts(now).map(|(p, d)| (p, d * rest));
-        if let (Channel::Morph(name), Some(g), Some(Pose::Triangle(moved))) = (channel, connection, morphed)
-            && let Some(share) = g.morph_share(name, id)
+        if let (Channel::Morph(name), Some(moved)) = (channel, morphed)
+            && let Some(share) = connection.morph_share(name, id)
         {
             let extra = sample.shifts(moved);
             for (c, (static_, morph)) in corners.iter_mut().zip(sample.shifts(now).iter().zip(extra)) {
                 c.1 += (morph.1 - static_.1) * share;
             }
         }
-        if connection.is_some_and(|g| g.kind == Kind::Pivot) {
+        if connection.kind == Kind::Pivot {
             // Only the foot's travel reaches a pivot, never the support's turning.
             let travel: Vec3 = corners
                 .iter()
@@ -603,123 +300,21 @@ impl Connections {
         corners
     }
 
-    pub fn release<'a>(
-        &mut self,
-        input: &Mesh,
-        output: &Mesh,
-        lookup: &Rows,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<(), String> {
-        self.keep_shape(input, output, lookup, |saved, contour| {
-            saved.follow_fixed(input, lookup, &[], resolve, contour)
-        })
-    }
-
-    pub(super) fn pinned(&self, excluding: Option<&str>) -> HashSet<u64> {
-        self.groups
-            .iter()
-            .filter(|g| g.state != State::Detached && Some(g.id.as_str()) != excluding)
-            .flat_map(|g| g.point_ids.iter().copied())
-            .collect()
-    }
-
-    // Triangle fits are independent on disconnected sheets. A custom frame
-    // deformer owns its own topology, so only reset its complete reference.
-    pub(super) fn free_ids(&self, mesh: &Mesh, lookup: &Rows, pinned: &HashSet<u64>) -> Result<HashSet<u64>, String> {
-        if pinned.is_empty() {
-            return Ok(lookup.keys().copied().collect());
-        }
-        if matches!(self.transfer, Transfer::LocalFrame) {
-            return Ok(HashSet::new());
-        }
-        let (twins, _) = labels(&[], mesh, lookup)?;
-        let ids = mesh.point_keys();
-        Ok(components(mesh, &twins)
-            .into_iter()
-            .filter(|shell| !shell.iter().any(|&i| pinned.contains(&ids[i])))
-            .flatten()
-            .map(|i| ids[i])
-            .collect())
-    }
-
-    #[must_use]
-    pub fn baseline(&self, id: u64) -> Vec3 {
-        self.baseline.get(&id).copied().unwrap_or_default().into()
-    }
-
-    /// What each active connection whose support is present adds to its points' motion: the
-    /// points that follow some share of the support at rest, and per inherited support morph the
-    /// points that inherit it. A sliding connection only holds its points' distance to the
-    /// surface and inherits no morph, so it adds nothing to a motion they already have.
-    pub fn contributions<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Vec<crate::Contribution> {
-        self.groups
-            .iter()
-            .filter(|g| g.state == State::Active && g.kind != Kind::Slide)
-            .filter_map(|g| {
-                let support = resolve(&g.support).ok()?;
-                let rest = g
-                    .point_ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| g.rest_share(id) > 0.)
-                    .collect();
-                let morphs = g.morphs.as_ref().map_or_else(Vec::new, |inherit| {
-                    inherit
-                        .names(support.morphs.iter().map(|(n, _)| n.as_str()))
-                        .into_iter()
-                        .filter(|name| support.morphs.iter().any(|(n, _)| n == name))
-                        .map(|name| {
-                            let ids = g
-                                .point_ids
-                                .iter()
-                                .copied()
-                                .filter(|&id| g.morph_share(name, id).is_some_and(|w| w > 0.));
-                            (name.to_owned(), ids.collect())
-                        })
-                        .collect()
-                });
-                Some(crate::Contribution {
-                    id: g.id.clone(),
-                    support: g.support.clone(),
-                    rest,
-                    morphs,
-                })
-            })
-            .collect()
-    }
-
-    /// The support morphs that active connections inherit, as (support, morph) in first-seen order.
-    pub fn inherited<'a>(
-        &self,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<Vec<(String, String)>, String> {
+    fn inherited<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Result<Vec<String>, String> {
         let mut found = Vec::new();
-        for g in self.groups.iter().filter(|g| g.state == State::Active) {
+        for g in &self.groups {
             let Some(inherit) = &g.morphs else { continue };
             let support = resolve(&g.support)?;
             for name in inherit.names(support.morphs.iter().map(|(n, _)| n.as_str())) {
                 if !support.morphs.iter().any(|(n, _)| n == name) {
                     return Err(format!("connection {}: {} has no morph {name}", g.id, g.support));
                 }
-                let pair = (g.support.clone(), name.to_owned());
-                if !found.contains(&pair) {
-                    found.push(pair);
+                if !found.iter().any(|known| known == name) {
+                    found.push(name.to_owned());
                 }
             }
         }
         Ok(found)
-    }
-
-    /// Rebuilds each inherited support morph on `out`, the part as `follow` left it: the morph it
-    /// brought from `input` plus how far the inherited support morph moves it. Returns the names.
-    pub fn inherit_morphs<'a>(
-        &self,
-        input: &Mesh,
-        lookup: &Rows,
-        resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
-        out: &mut Mesh,
-    ) -> Result<Vec<String>, String> {
-        self.inherit_from(input, lookup, &[], resolve, out, None)
     }
 
     pub(super) fn inherit_from<'a>(
@@ -731,23 +326,10 @@ impl Connections {
         out: &mut Mesh,
         rest: Option<&Mesh>,
     ) -> Result<Vec<String>, String> {
-        let mut names: Vec<String> = Vec::new();
-        for (_, name) in self.inherited(resolve)? {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        let names = self.inherited(resolve)?;
         let base = rest.map_or(&out.positions, |m| &m.positions);
         for name in &names {
-            let (moved, _) = self.follow_in(
-                input,
-                lookup,
-                fixed,
-                resolve,
-                self.contour(),
-                Channel::Morph(name),
-                false,
-            )?;
+            let (moved, _) = self.follow_in(input, lookup, fixed, resolve, Channel::Morph(name))?;
             let kept = out.morphs.iter().position(|(n, _)| n == name);
             let deltas = (0..out.positions.len())
                 .map(|i| {
@@ -779,60 +361,6 @@ fn with_morph(mesh: &Mesh, name: &str) -> Mesh {
     morphed
 }
 
-/// Writes the warnings for the rows in `slide_cancelled` again, replacing the ones there.
-///
-/// Drops the rows and warnings when no point is held off. A row's `earlier_drivers`, when a
-/// caller has filled it with the steps an edit changed that moved the points, names them.
-pub fn rewrite_cancelled(notes: &mut Value) {
-    let rows = notes
-        .get("slide_cancelled")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(map) = notes.as_object_mut() {
-        map.remove("slide_cancelled");
-        if let Some(list) = map.get_mut("warnings").and_then(Value::as_array_mut) {
-            list.retain(|w| w.as_str().is_none_or(|w| !w.contains("See slide_cancelled.")));
-        }
-    }
-    if rows.is_empty() {
-        return;
-    }
-    if notes.get("warnings").and_then(Value::as_array).is_none() {
-        notes["warnings"] = json!([]);
-    }
-    let warnings: Vec<Value> = rows.iter().map(|row| json!(cancelled_warning(row))).collect();
-    notes["warnings"].as_array_mut().expect("warnings").extend(warnings);
-    notes["slide_cancelled"] = json!(rows);
-}
-
-fn cancelled_warning(row: &Value) -> String {
-    let named: Vec<&str> = row["earlier_drivers"]
-        .as_array()
-        .map_or_else(Vec::new, |steps| steps.iter().filter_map(Value::as_str).collect());
-    let moved = if named.is_empty() {
-        String::new()
-    } else {
-        format!(" The change to {} moved them along it in this edit.", named.join(", "))
-    };
-    let count = row["count"].as_u64().unwrap_or(0);
-    let points = if count == 1 {
-        "1 point".to_owned()
-    } else {
-        format!("{count} points")
-    };
-    format!(
-        "connection {} slides on {} and holds {points} up to {:.3} mm along its normal from where the part's other connections and earlier steps alone would put them.{moved} See slide_cancelled.",
-        row["connection"].as_str().unwrap_or_default(),
-        row["support"].as_str().unwrap_or_default(),
-        row["max_m"].as_f64().unwrap_or(0.) * 1000.
-    )
-}
-
-// The keys and warnings a landing report writes, so a later report replaces them.
-const SLIDE_KEYS: [&str; 3] = ["slide_folds", "slide_beyond", "slide_rivals"];
-const UNTRACED: &str = "cannot be traced (";
-
 fn report_slides(notes: &mut Value, slid: Slid) {
     let Slid {
         rivals,
@@ -842,22 +370,10 @@ fn report_slides(notes: &mut Value, slid: Slid) {
         landings,
     } = slid;
     notes["slide_landings"] = Value::Object(landings);
-    if let Some(map) = notes.as_object_mut() {
-        for key in SLIDE_KEYS {
-            map.remove(key);
-        }
-        if let Some(list) = map.get_mut("warnings").and_then(Value::as_array_mut) {
-            list.retain(|w| {
-                w.as_str().is_none_or(|w| {
-                    !w.contains(UNTRACED) && !SLIDE_KEYS.iter().any(|k| w.contains(&format!("See {k}.")))
-                })
-            });
-        }
-    }
     let mut warnings = Vec::new();
     for (support, reason) in &untraced {
         warnings.push(format!(
-            "{support} {UNTRACED}{reason}), so its sliding points hold where the rest of their part puts them"
+            "{support} cannot be traced ({reason}), so its sliding points hold where the rest of their part puts them"
         ));
     }
     if !folds.is_empty() {
@@ -881,19 +397,8 @@ fn report_slides(notes: &mut Value, slid: Slid) {
         ));
         notes["slide_rivals"] = json!(rivals);
     }
-    if warnings.is_empty() {
-        if notes
-            .get("warnings")
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-        {
-            notes.as_object_mut().map(|m| m.remove("warnings"));
-        }
-        return;
+
+    if !warnings.is_empty() {
+        notes["warnings"] = json!(warnings);
     }
-    if notes.get("warnings").and_then(Value::as_array).is_none() {
-        notes["warnings"] = json!([]);
-    }
-    let list = notes["warnings"].as_array_mut().expect("warnings");
-    list.extend(warnings.into_iter().map(Value::from));
 }

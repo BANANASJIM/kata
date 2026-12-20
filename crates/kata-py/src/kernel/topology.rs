@@ -32,11 +32,6 @@ pub(super) fn kernel_cage_topology<'py>(cage: &Bound<'py, PyAny>) -> PyResult<Bo
 }
 
 #[pyfunction]
-pub(super) fn kernel_validate_cage(cage: &Bound<'_, PyAny>) -> PyResult<()> {
-    from_python::<Cage>(cage, "cage")?.validate().map_err(input)
-}
-
-#[pyfunction]
 pub(super) fn kernel_topology_edit<'py>(
     cage: &Bound<'py, PyAny>,
     name: &str,

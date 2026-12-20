@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use kata_export::{Error as ExportError, Profile};
 use kata_lib::mtoon::MToon;
 use kata_model::driver::Driver;
-use kata_model::{Image, Mapping, Material, Mesh, PartTree, Relations, SemanticPath};
+use kata_model::{Image, Mapping, Material, Mesh, PartTree, SemanticPath};
 use kata_view::png_rgba;
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -125,12 +125,8 @@ pub(super) fn kernel_export_glb<'py>(
             skeleton,
             materials,
             images: encoded,
-            relations: Relations {
-                drivers,
-                ..Relations::default()
-            },
+            drivers,
             mapping,
-            standard: None,
         };
         kata_export::core(&tree).map_err(RunError::Export)
     })?;
@@ -169,12 +165,8 @@ pub(super) fn kernel_export_vrm<'py>(
             skeleton,
             materials,
             images: encoded,
-            relations: Relations {
-                drivers,
-                ..Relations::default()
-            },
+            drivers,
             mapping: Mapping::default(),
-            standard: None,
         };
         kata_export::export_mtoon(&tree, &loaded_profile, &mapping, &meta, &mtoons).map_err(RunError::Export)
     })?;

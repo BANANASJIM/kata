@@ -1,8 +1,6 @@
 use crate::TextureData;
-use crate::{Camera, Channel, Error, Output, Present};
+use crate::{Camera, Error, Output, Present};
 use kata_model::ColorSpace;
-
-const HIT: [u8; 2] = u16::MAX.to_be_bytes();
 
 fn present_pixels<'a>(
     color: &'a [[u8; 4]],
@@ -68,10 +66,6 @@ fn position_pixels(camera: &Camera, size: [u32; 2], depth: &[f32]) -> Vec<[f32; 
         .collect()
 }
 
-pub fn png_rgba(size: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
-    encode_png(size, png::ColorType::Rgba, png::BitDepth::Eight, pixels.as_flattened())
-}
-
 impl Output {
     /// Display-transformed pixels when `present` is set, otherwise `color`.
     #[must_use]
@@ -91,138 +85,13 @@ impl Output {
     }
 }
 
-pub fn encode_png(
-    [width, height]: [u32; 2],
-    kind: png::ColorType,
-    depth: png::BitDepth,
-    bytes: &[u8],
-) -> Result<Vec<u8>, Error> {
+pub fn png_rgba([width, height]: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(kind);
-    encoder.set_depth(depth);
-    encoder.write_header()?.write_image_data(bytes)?;
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(pixels.as_flattened())?;
     Ok(out)
-}
-
-impl Output {
-    /// The displayed picture as a PNG, encoded by the call returned here so the drawing thread need not wait.
-    pub fn displayed(&self) -> impl FnOnce() -> Result<Vec<u8>, Error> + Send + use<> {
-        let size = self.size;
-        let pixels = self.present().into_owned();
-        move || encode_png(size, png::ColorType::Rgba, png::BitDepth::Eight, pixels.as_flattened())
-    }
-
-    pub fn channel_png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
-        let (kind, depth, bytes) = match channel {
-            Channel::Color => (
-                png::ColorType::Rgba,
-                png::BitDepth::Eight,
-                self.color.as_flattened().to_vec(),
-            ),
-            Channel::Present => (
-                png::ColorType::Rgba,
-                png::BitDepth::Eight,
-                self.present().as_flattened().to_vec(),
-            ),
-            Channel::Linear | Channel::Position => return Err(Error::NoPng(channel.name())),
-            Channel::Normal => (png::ColorType::Rgba, png::BitDepth::Eight, self.normal_bytes()),
-            Channel::Id => (png::ColorType::Rgba, png::BitDepth::Sixteen, self.id_bytes()),
-            Channel::Depth => (
-                png::ColorType::GrayscaleAlpha,
-                png::BitDepth::Sixteen,
-                self.depth_bytes(),
-            ),
-        };
-        encode_png(self.size, kind, depth, &bytes)
-    }
-
-    #[must_use]
-    pub fn rgb(&self, channel: Channel, palette: &[[u8; 3]]) -> Vec<u8> {
-        let display = (channel == Channel::Present).then(|| self.present());
-        let background = self.options.shading.background.map(byte);
-        let [nearest, farthest] = self.depths();
-        let span = (farthest - nearest).max(f32::MIN_POSITIVE);
-        self.id
-            .iter()
-            .enumerate()
-            .flat_map(|(pixel, id)| {
-                if id[0] < 0 && !matches!(channel, Channel::Color | Channel::Linear | Channel::Present) {
-                    return background;
-                }
-                let part = usize::try_from(id[0]).unwrap_or_default();
-                match channel {
-                    Channel::Color | Channel::Linear | Channel::Present => {
-                        let [red, green, blue, _] = display.as_deref().unwrap_or(&self.color)[pixel];
-                        [red, green, blue]
-                    }
-                    Channel::Depth | Channel::Position => [byte(1.0 - (self.depth[pixel] - nearest) / span); 3],
-                    Channel::Normal => self.normal[pixel].map(|axis| byte(axis.mul_add(0.5, 0.5))),
-                    Channel::Id => palette[part % palette.len()],
-                }
-            })
-            .collect()
-    }
-
-    fn normal_bytes(&self) -> Vec<u8> {
-        self.normal
-            .iter()
-            .zip(&self.id)
-            .flat_map(|(normal, id)| {
-                let [x, y, z] = normal.map(|value| quantize(value.mul_add(0.5, 0.5)).to_be_bytes()[0]);
-                [x, y, z, if id[0] < 0 { 0 } else { u8::MAX }]
-            })
-            .collect()
-    }
-
-    fn id_bytes(&self) -> Vec<u8> {
-        self.id
-            .iter()
-            .flat_map(|&[part, face]| {
-                if part < 0 {
-                    return [u8::MAX, u8::MAX, 0, 0, 0, 0, 0, 0];
-                }
-                let part = u16::try_from(part).expect("part indices fit in 16 bits").to_be_bytes();
-                let [high_a, high_b, low_a, low_b] = face.cast_unsigned().to_be_bytes();
-                [part[0], part[1], low_a, low_b, high_a, high_b, HIT[0], HIT[1]]
-            })
-            .collect()
-    }
-
-    /// The nearest and farthest depth in the picture, which its PNG spans; zeros for an empty one.
-    #[must_use]
-    pub fn depths(&self) -> [f32; 2] {
-        let seen = || self.depth.iter().copied().filter(|depth| depth.is_finite());
-        let nearest = seen().fold(f32::INFINITY, f32::min);
-        if nearest.is_finite() {
-            [nearest, seen().fold(nearest, f32::max)]
-        } else {
-            [0.; 2]
-        }
-    }
-
-    fn depth_bytes(&self) -> Vec<u8> {
-        let [nearest, farthest] = self.depths();
-        let span = (farthest - nearest).max(f32::MIN_POSITIVE);
-        self.depth
-            .iter()
-            .flat_map(|&depth| {
-                let [value, alpha] = if depth.is_finite() {
-                    [quantize((depth - nearest) / span), u16::MAX]
-                } else {
-                    [0, 0]
-                };
-                [value, alpha].map(u16::to_be_bytes).into_iter().flatten()
-            })
-            .collect()
-    }
-}
-
-fn quantize(value: f32) -> u16 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    {
-        (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
-    }
 }
 
 #[must_use]

@@ -6,16 +6,14 @@ pub mod sculpt;
 mod similarity;
 
 pub use carry::{curve_edges, displace_mesh, morph_target, referenced};
-use glam::{DMat3, Mat3, Vec3};
+use glam::{Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
-use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
+use kata_model::{Anchor, FORWARD, LEFT, Mesh, Skeleton, UP};
 pub use mesh::{
     DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, displace_mesh_arrays,
     displace_points_mesh,
 };
-use serde::{Deserialize, Serialize};
 pub use similarity::{Similarity, polar_rotation};
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -65,7 +63,7 @@ fn smootherstep([low, high]: [f32; 2], x: f32) -> f32 {
 }
 
 #[derive(Clone, Debug)]
-pub struct Term {
+struct Term {
     pub group: usize,
     pub axes: Axes,
     pub space: Axes,
@@ -76,9 +74,6 @@ pub struct Term {
     pub shift: Vec3,
     pub scale: Vec3,
     pub turn: Mat3,
-    pub parts: Option<Vec<SemanticPath>>,
-    pub geodesic: Vec<SemanticPath>,
-    pub seeds: Option<(SemanticPath, String)>,
 }
 
 impl Term {
@@ -136,25 +131,6 @@ impl Term {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Rigid {
-    #[serde(default)]
-    pub joint: Option<String>,
-    pub parts: Vec<SemanticPath>,
-    #[serde(skip)]
-    pub(crate) vertices: BTreeMap<SemanticPath, BTreeSet<u32>>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Field {
-    pub terms: Vec<Term>,
-    pub parts: Option<Vec<SemanticPath>>,
-    pub rigid: Vec<Rigid>,
-    pub joints: Option<Vec<String>>,
-    pub tolerance: f32,
-}
-
 pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
     skeleton
         .index(name)
@@ -169,23 +145,14 @@ pub struct Tools {
     pub project: fn(&Mesh) -> Result<Project, String>,
 }
 
-#[derive(Default, Serialize)]
-pub struct Diagnostics {
-    pub unreachable: BTreeMap<SemanticPath, Vec<f64>>,
-    pub joint_skin_mismatch: BTreeMap<String, f32>,
-    /// The fitted motion of each part a rigid group moves.
-    #[serde(skip)]
-    pub rigid: BTreeMap<SemanticPath, DMat3>,
-}
-
 type Distances = Vec<Option<f32>>;
-pub(super) struct Local<'a> {
-    pub(super) terms: Vec<(&'a Term, Option<Distances>)>,
-    pub(super) surface: Option<(&'a Mesh, Project)>,
+struct Local<'a> {
+    terms: Vec<(&'a Term, Option<Distances>)>,
+    surface: Option<(&'a Mesh, Project)>,
 }
 
 impl Local<'_> {
-    pub(super) fn displace(&self, vertex: Option<usize>, p: Vec3) -> Vec3 {
+    fn displace(&self, vertex: Option<usize>, p: Vec3) -> Vec3 {
         let mut anchor = None;
         let detour = |distances: &Distances, anchor: &mut Option<Anchor>| -> Option<f32> {
             let (mesh, project) = self.surface.as_ref()?;
@@ -235,253 +202,6 @@ impl Local<'_> {
         }
         result
     }
-}
-
-impl Field {
-    /// The world field on free points, without per-part masks or geodesics.
-    pub fn ambient(&self) -> impl Fn(Vec3) -> Vec3 + '_ {
-        let local = Local {
-            terms: self.terms.iter().map(|term| (term, None)).collect(),
-            surface: None,
-        };
-        move |p| p + local.displace(None, p)
-    }
-
-    /// Local bind-space response before rigid constraints and transport.
-    pub fn sample(&self, path: &SemanticPath, mesh: &Mesh, tools: Tools) -> Result<Vec<Vec3>, FieldError> {
-        let local = self.local(path, mesh, tools, &mut Diagnostics::default())?;
-        if local.terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(mesh
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, p)| local.displace(Some(i), Vec3::from(*p)))
-            .collect())
-    }
-
-    fn covers(&self, term: &Term, path: &SemanticPath) -> bool {
-        [self.parts.as_ref(), term.parts.as_ref()]
-            .into_iter()
-            .flatten()
-            .all(|parts| parts.iter().any(|prefix| path.is_within(prefix)))
-    }
-
-    fn local<'a>(
-        &'a self,
-        path: &SemanticPath,
-        mesh: &'a Mesh,
-        tools: Tools,
-        info: &mut Diagnostics,
-    ) -> Result<Local<'a>, FieldError> {
-        let mut terms = Vec::new();
-        let mut surface = None;
-        let mut twins = None;
-        let mut unreachable = Vec::new();
-        for term in self.terms.iter().filter(|t| self.covers(t, path)) {
-            let distances = if term.geodesic.iter().any(|prefix| path.is_within(prefix)) && !mesh.indices.is_empty() {
-                if surface.is_none() {
-                    surface = Some((mesh, (tools.project)(mesh).map_err(FieldError)?));
-                }
-                let seeds = term
-                    .seeds
-                    .as_ref()
-                    .filter(|(p, _)| p == path)
-                    .and_then(|(_, name)| mesh.regions.get(name).map(AsRef::as_ref));
-                let twins = twins.get_or_insert_with(|| (tools.remap)(&mesh.positions));
-                let distances = geodesic::detours(mesh, twins, term.origin, seeds);
-                let count = referenced(mesh).into_iter().filter(|v| *v).count();
-                let reached = distances.iter().flatten().count();
-                #[allow(clippy::cast_precision_loss)]
-                let fraction = (count - reached) as f64 / count as f64;
-                unreachable.push(fraction);
-                Some(distances)
-            } else {
-                None
-            };
-            terms.push((term, distances));
-        }
-        if !unreachable.is_empty() {
-            info.unreachable.insert(path.clone(), unreachable);
-        }
-        Ok(Local { terms, surface })
-    }
-
-    fn motion(
-        &self,
-        tree: &PartTree,
-        group: &Rigid,
-        tools: Tools,
-        info: &mut Diagnostics,
-    ) -> Result<Similarity, FieldError> {
-        let mut samples = Vec::new();
-        let mut seen = BTreeSet::new();
-        for path in group.parts.iter().chain(group.vertices.keys()) {
-            let mesh = tree
-                .parts
-                .get(path)
-                .ok_or_else(|| FieldError(format!("no rigid part {path}")))?;
-            let local = self.local(path, mesh, tools, info)?;
-            for &v in mesh.indices.as_flattened() {
-                if !group.parts.contains(path) && !group.vertices[path].contains(&v) {
-                    continue;
-                }
-                let row = mesh.positions[v as usize];
-                if seen.insert(row.map(f32::to_bits)) {
-                    let p = Vec3::from(row);
-                    samples.push((p, local.displace(Some(v as usize), p)));
-                }
-            }
-        }
-        Similarity::fit(&samples)
-    }
-}
-
-pub fn apply(tree: &PartTree, field: &Field, tools: Tools, info: &mut Diagnostics) -> Result<PartTree, FieldError> {
-    let mut edited = tree.clone();
-    if field.terms.is_empty() {
-        return Ok(edited);
-    }
-    let mut overrides = BTreeMap::new();
-    let mut patches = BTreeMap::<&SemanticPath, BTreeMap<u32, Similarity>>::new();
-    for group in &field.rigid {
-        let motion = field.motion(tree, group, tools, info)?;
-        for path in &group.parts {
-            info.rigid.insert(path.clone(), motion.matrix());
-            if let Some(mesh) = displace_mesh(&tree.parts[path], &|_, p| motion.shift(p)) {
-                edited.parts.insert(path.clone(), mesh);
-            }
-        }
-        for (path, vertices) in &group.vertices {
-            let patch = patches.entry(path).or_default();
-            for &v in vertices {
-                patch.insert(v, motion);
-            }
-        }
-        if let Some(name) = &group.joint {
-            if let Some(rig) = &tree.skeleton {
-                joint(rig, name)?;
-            }
-            overrides.insert(name, motion);
-        }
-    }
-    for (path, mesh) in &tree.parts {
-        if field.rigid.iter().any(|g| g.parts.contains(path)) {
-            continue;
-        }
-        let local = field.local(path, mesh, tools, info)?;
-        if local.terms.is_empty() {
-            continue;
-        }
-        let patch = patches.get(path);
-        let shift = |vertex: usize, p: Vec3| {
-            let motion = patch.and_then(|patch| patch.get(&u32::try_from(vertex).expect("vertex index")));
-            motion.map_or_else(|| local.displace(Some(vertex), p), |motion| motion.shift(p))
-        };
-        if let Some(mesh) = displace_mesh(mesh, &shift) {
-            edited.parts.insert(path.clone(), mesh);
-        }
-    }
-    if let Some(skeleton) = &tree.skeleton {
-        let worlds = crate::worlds(skeleton);
-        let skin = joints::skin(tree, &edited, field, &worlds);
-        let mut shifts = vec![Vec3::ZERO; skin.len()];
-        for (j, name) in skeleton.names.iter().enumerate() {
-            let allowed = field.joints.as_ref().is_none_or(|names| names.contains(name));
-            let d = overrides.get(name).map_or_else(
-                || if allowed { skin[j] } else { Vec3::ZERO },
-                |motion| motion.shift(worlds[j].w_axis.truncate()),
-            );
-            if d.length() > field.tolerance {
-                shifts[j] = d;
-            }
-        }
-        let moved = move_joints(skeleton, &shifts);
-        for (j, now) in crate::worlds(&moved).iter().enumerate() {
-            let actual = (now.w_axis - worlds[j].w_axis).truncate();
-            let mismatch = actual.distance(skin[j]);
-            if !mismatch.is_finite() {
-                return Err(FieldError(format!(
-                    "non-finite movement at joint {}",
-                    skeleton.names[j]
-                )));
-            }
-            if mismatch > field.tolerance {
-                info.joint_skin_mismatch.insert(skeleton.names[j].clone(), mismatch);
-            }
-        }
-        edited.skeleton = Some(moved);
-    }
-    Ok(edited)
-}
-
-pub fn displace_points(
-    tree: &PartTree,
-    field: &Field,
-    path: Option<&SemanticPath>,
-    points: &[[f32; 3]],
-    tools: Tools,
-) -> Result<Vec<[f32; 3]>, FieldError> {
-    if points.iter().any(|p| !Vec3::from(*p).is_finite()) {
-        return Err(FieldError("preview points must be finite".into()));
-    }
-    let mut info = Diagnostics::default();
-    let edited = apply(tree, field, tools, &mut info)?;
-    if let Some(path) = path
-        && tree.parts.get(path).is_some_and(|m| m.positions.as_ref() == points)
-    {
-        return Ok(edited.parts[path].positions.to_vec());
-    }
-    let moved = |shift: &dyn Fn(Vec3) -> Vec3| {
-        points
-            .iter()
-            .map(|&row| {
-                let p = Vec3::from(row);
-                (p + shift(p)).to_array()
-            })
-            .collect()
-    };
-    if let Some(path) = path {
-        if let Some(group) = field.rigid.iter().find(|g| g.parts.contains(path)) {
-            let motion = field.motion(tree, group, tools, &mut info)?;
-            return Ok(moved(&|p| motion.shift(p)));
-        }
-        if let Some(mesh) = tree.parts.get(path) {
-            let local = field.local(path, mesh, tools, &mut info)?;
-            let mut patches = Vec::new();
-            for group in &field.rigid {
-                if let Some(rows) = group.vertices.get(path) {
-                    patches.push((rows, field.motion(tree, group, tools, &mut info)?));
-                }
-            }
-            if patches.is_empty() {
-                return Ok(moved(&|p| local.displace(None, p)));
-            }
-            let project = (tools.project)(mesh).map_err(FieldError)?;
-            return Ok(moved(&|p| {
-                let a = project(p);
-                for (rows, motion) in &patches {
-                    if mesh.indices[a.face as usize]
-                        .iter()
-                        .zip(a.barycentric)
-                        .all(|(v, w)| w == 0.0 || rows.contains(v))
-                    {
-                        return motion.shift(p);
-                    }
-                }
-                local.displace(None, p)
-            }));
-        }
-    }
-    let terms = field
-        .terms
-        .iter()
-        .filter(|term| path.is_none_or(|p| field.covers(term, p)))
-        .map(|t| (t, None))
-        .collect();
-    let local = Local { terms, surface: None };
-    Ok(moved(&|p| local.displace(None, p)))
 }
 
 /// Median, 95th percentile and maximum.

@@ -27,7 +27,6 @@ pub(super) struct Thread {
 #[derive(Serialize)]
 pub(super) struct Stack {
     samples: usize,
-    below_thickness: usize,
     reversed: usize,
     min_gap_m: f32,
     worst: Edge,
@@ -93,11 +92,10 @@ impl<'a> Metrics<'a> {
         )
     }
 
-    pub(super) fn stack(&self, id: &Id, thickness: f32) -> Option<Stack> {
+    pub(super) fn stack(&self, id: &Id) -> Option<Stack> {
         let samples = &self.a.construction.get(id)?.returns;
         let mut report = Stack {
             samples: samples.len(),
-            below_thickness: 0,
             reversed: 0,
             min_gap_m: f32::INFINITY,
             worst: [0; 2],
@@ -108,7 +106,6 @@ impl<'a> Metrics<'a> {
                 (d - a).cross(c - a).normalize_or_zero().dot(b - a)
             };
             let distance = gap(&self.mesh.positions) * gap(&self.a.strip.positions).signum();
-            report.below_thickness += usize::from(distance < thickness);
             report.reversed += usize::from(distance < 0.);
             if distance < report.min_gap_m {
                 report.min_gap_m = distance;

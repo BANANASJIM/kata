@@ -1,126 +1,48 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
+use crate::{Mesh, Skeleton};
 
-use crate::{Anchor, Attribute, Mesh, Skeleton, Step, Values};
-
-/// One named field of a part, borrowed.
-pub enum Field<'a> {
-    Points(&'a [[f32; 3]]),
-    Uvs(&'a [[f32; 2]]),
-    Indices(&'a [[u32; 3]]),
-    Joints(&'a crate::SkinRows<u16>),
-    Weights(&'a crate::SkinRows<f32>),
-    Attribute(&'a Attribute),
-    Faces(&'a [u32]),
-    Sizes(&'a [u32]),
-    PointIds(&'a [u64]),
-    FaceIds(&'a [u64]),
-    Anchor(&'a Anchor),
-    Layer(i32),
-    Flag(bool),
-    Material(&'a str),
-    Recipe(&'a [std::sync::Arc<Step>]),
-}
-
-impl Field<'_> {
-    #[must_use]
-    pub fn json(&self) -> Value {
-        match self {
-            Field::Points(rows) => json!(rows),
-            Field::Uvs(rows) => json!(rows),
-            Field::Indices(rows) => json!(rows),
-            Field::Joints(rows) => json!(rows.iter().collect::<Vec<_>>()),
-            Field::Weights(rows) => json!(rows.iter().collect::<Vec<_>>()),
-            Field::Attribute(attribute) => {
-                let width = attribute.width.max(1);
-                let rows = match &attribute.values {
-                    Values::F32(values) => json!(values.chunks(width).collect::<Vec<_>>()),
-                    Values::I32(values) => json!(values.chunks(width).collect::<Vec<_>>()),
-                };
-                json!({"level": attribute.level, "carry": attribute.carry, "rows": rows, "edges": attribute.edges})
-            }
-            Field::Faces(rows) | Field::Sizes(rows) => json!(rows),
-            Field::PointIds(rows) | Field::FaceIds(rows) => json!(rows),
-            Field::Anchor(anchor) => json!(anchor),
-            Field::Layer(layer) => json!(layer),
-            Field::Flag(on) => json!(on),
-            Field::Material(name) => json!(name),
-            Field::Recipe(steps) => crate::recipe::describe(steps),
-        }
+fn finite_positions(name: &str, rows: &[[f32; 3]]) -> Result<(), String> {
+    if let Some(i) = rows.as_flattened().iter().position(|x| !x.is_finite()) {
+        return Err(format!("{name}[{}][{}] must be finite", i / 3, i % 3));
     }
-
-    /// Rows per vertex, for the fields that have one row for each.
-    fn vertex_rows(&self) -> Option<usize> {
-        match self {
-            Field::Points(rows) => Some(rows.len()),
-            Field::Uvs(rows) => Some(rows.len()),
-            Field::Joints(rows) => Some(rows.len()),
-            Field::Weights(rows) => Some(rows.len()),
-            Field::PointIds(rows) => Some(rows.len()),
-            _ => None,
-        }
-    }
+    Ok(())
 }
 
 impl Mesh {
-    /// Every present field under its name, like `morphs.blink.positions`, in a fixed order.
-    #[must_use]
-    pub fn fields(&self) -> Vec<(String, Field<'_>)> {
-        let mut fields = vec![
-            ("positions".to_owned(), Field::Points(&self.positions)),
-            ("indices".to_owned(), Field::Indices(&self.indices)),
-        ];
-        let mut put = |name: String, field| fields.push((name, field));
-        if let Some(c) = &self.polygon_sizes {
-            put("polygon_sizes".into(), Field::Sizes(c));
+    fn validate_rows(&self) -> Result<(), String> {
+        let vertices = self.positions.len();
+        let check = |name: &str, count: usize| {
+            if count != vertices {
+                return Err(format!(
+                    "{name} has {count} rows; positions has {vertices}, so it needs {vertices}"
+                ));
+            }
+            Ok(())
+        };
+        finite_positions("positions", &self.positions)?;
+        if let Some(ids) = &self.point_ids {
+            check("point_ids", ids.len())?;
         }
-        if let Some(c) = &self.point_ids {
-            put("point_ids".into(), Field::PointIds(c));
+        if let Some(normals) = &self.normals {
+            check("normals", normals.len())?;
         }
-        if let Some(c) = &self.face_ids {
-            put("face_ids".into(), Field::FaceIds(c));
+        if let Some(uvs) = &self.uvs {
+            check("uvs", uvs.len())?;
         }
-        if let Some(c) = &self.normals {
-            put("normals".into(), Field::Points(c));
-        }
-        if let Some(c) = &self.uvs {
-            put("uvs".into(), Field::Uvs(c));
-        }
-        if let Some(c) = &self.joints {
-            put("joints".into(), Field::Joints(c));
-        }
-        if let Some(c) = &self.weights {
-            put("weights".into(), Field::Weights(c));
-        }
-        if let Some(name) = &self.material {
-            put("material".into(), Field::Material(name));
-        }
-        if let Some(layer) = self.layer {
-            put("layer".into(), Field::Layer(layer));
-        }
-        if let Some(on) = self.smooth_grazing {
-            put("smooth_grazing".into(), Field::Flag(on));
-        }
-        if !self.recipe.is_empty() {
-            put("recipe".into(), Field::Recipe(&self.recipe));
-        }
-        for (name, attribute) in &self.attributes {
-            put(format!("attributes.{name}"), Field::Attribute(attribute));
+        if let (Some(joints), Some(weights)) = (&self.joints, &self.weights) {
+            check("joints", joints.len())?;
+            check("weights", weights.len())?;
         }
         for (name, morph) in &self.morphs {
-            put(format!("morphs.{name}.positions"), Field::Points(&morph.positions));
-            if let Some(c) = &morph.normals {
-                put(format!("morphs.{name}.normals"), Field::Points(c));
+            let positions = format!("morphs.{name}.positions");
+            finite_positions(&positions, &morph.positions)?;
+            check(&positions, morph.positions.len())?;
+            if let Some(normals) = &morph.normals {
+                check(&format!("morphs.{name}.normals"), normals.len())?;
             }
         }
-        for (name, region) in &self.regions {
-            put(format!("regions.{name}"), Field::Faces(region));
-        }
-        for (name, anchor) in &self.landmarks {
-            put(format!("landmarks.{name}"), Field::Anchor(anchor));
-        }
-        fields
+        Ok(())
     }
 
     /// The first inconsistency between the part's columns, as a message.
@@ -149,19 +71,7 @@ impl Mesh {
         {
             return Err("joints and weights need the same positive row width".into());
         }
-        for (name, field) in self.fields() {
-            if let Field::Points(rows) = &field
-                && name.ends_with("positions")
-                && let Some(i) = rows.as_flattened().iter().position(|x| !x.is_finite())
-            {
-                return Err(format!("{name}[{}][{}] must be finite", i / 3, i % 3));
-            }
-            if let Some(count) = field.vertex_rows().filter(|&count| count != vertices) {
-                return Err(format!(
-                    "{name} has {count} rows; positions has {vertices}, so it needs {vertices}"
-                ));
-            }
-        }
+        self.validate_rows()?;
         if let Some(sizes) = &self.polygon_sizes {
             self.validate_polygons(sizes)?;
         }
@@ -297,14 +207,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fields_name_every_present_column() {
+    fn nonfinite_morph_positions_name_the_coordinate() {
         let mesh = Mesh {
-            material: Some("skin".into()),
-            layer: Some(2),
+            positions: [[0.; 3]].into(),
+            morphs: vec![(
+                "blink".into(),
+                crate::Morph {
+                    positions: [[0., f32::NAN, 0.]].into(),
+                    normals: None,
+                },
+            )],
             ..Mesh::default()
         };
-        let names: Vec<_> = mesh.fields().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["positions", "indices", "material", "layer"]);
+        assert_eq!(
+            mesh.validate().expect_err("invalid morph"),
+            "morphs.blink.positions[0][1] must be finite"
+        );
     }
 
     #[test]

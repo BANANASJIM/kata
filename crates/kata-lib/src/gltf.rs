@@ -1,8 +1,7 @@
 mod morph;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -17,9 +16,8 @@ use gltf::json::validation::Checked;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
-    Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
-    MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, SkinRows, Step, StoredAttribute, TextureRef, ValueType, Values, Wrap, registry,
+    Attribute, Column, Image, MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Report, Sampler,
+    SemanticPath, Skeleton, SkinRows, TextureRef, Wrap, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,10 +88,11 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         images: library.images,
         ..PartTree::default()
     };
-    read_file_extras(&document, &mut tree, &mut report)?;
-    vrm::constraint::read(&root, &parts.joints, &mut tree.relations.drivers, &mut report);
+    vrm::constraint::read(&root, &parts.joints, &mut tree.drivers, &mut report);
     for node in document.nodes() {
-        let extras = read_node_extras(&node, &mut report)?;
+        if node.extras().is_some() {
+            report.losses.push(format!("dropped extras of node {}", label(&node)));
+        }
         if joints.contains(&node.index()) {
             continue;
         }
@@ -110,7 +109,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 .push(format!("dropped the transform of unskinned node {}", label(&node)));
         }
         let mesh_extras = target_names(mesh.extras(), &format!("mesh {:?}", mesh.name()), &mut report)?;
-        let base = node_path(&node, &mesh, extras.as_ref(), &mut report)?;
+        let base = node_path(&node, &mesh, &mut report)?;
         let primitives: Vec<_> = mesh.primitives().collect();
         let (node_index, mesh_index) = (node.index() as u64, mesh.index() as u64);
         parts.meshes.entry(mesh_index).or_default().insert(node_index);
@@ -135,15 +134,6 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             let remap = node.skin().map(|skin| remaps[skin.index()].as_slice());
             remap_skin(&mut part, remap, &path, &mut report)?;
             part.material = primitive.material().index().map(|index| library.names[index].clone());
-            if let Some(kata) = &extras {
-                let stored = Stored {
-                    document: &document,
-                    buffers: &buffers,
-                    materials: &library.names,
-                    remap,
-                };
-                stored.apply(&mut part, &path, kata, &mut report)?;
-            }
             tree.parts.insert(path, part);
         }
     }
@@ -151,16 +141,6 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         tree.mapping = edge.semantics(&parts, &tree, &mut report);
     }
     Ok((tree, report))
-}
-
-fn read_node_extras(node: &Node, report: &mut Report) -> Result<Option<KataExtras>, Error> {
-    let extras = kata_extras(node.extras())?;
-    if extras.is_none() && node.extras().is_some() {
-        report
-            .losses
-            .push(format!("dropped non-Kata extras of node {}", label(node)));
-    }
-    Ok(extras)
 }
 
 fn remap_skin(part: &mut Mesh, remap: Option<&[u16]>, path: &SemanticPath, report: &mut Report) -> Result<(), Error> {
@@ -177,15 +157,7 @@ fn remap_skin(part: &mut Mesh, remap: Option<&[u16]>, path: &SemanticPath, repor
     Ok(())
 }
 
-fn node_path(
-    node: &Node,
-    mesh: &gltf::Mesh,
-    extras: Option<&KataExtras>,
-    report: &mut Report,
-) -> Result<SemanticPath, Error> {
-    if let Some(kata) = extras {
-        return Ok(kata.path.clone());
-    }
+fn node_path(node: &Node, mesh: &gltf::Mesh, report: &mut Report) -> Result<SemanticPath, Error> {
     let name = node.name().map_or_else(
         || {
             let name = mesh
@@ -956,39 +928,8 @@ fn target_names(raw: &gltf::json::Extras, owner: &str, report: &mut Report) -> R
                 .push(format!("dropped extras of {owner} other than targetNames"));
         }
     }
-    parse_extras(raw)
-}
-
-fn parse_extras<T: for<'de> Deserialize<'de> + Default>(raw: &gltf::json::Extras) -> Result<T, Error> {
     raw.as_ref()
-        .map_or_else(|| Ok(T::default()), |raw| Ok(serde_json::from_str(raw.get())?))
-}
-
-fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
-    Ok(parse_extras::<Extras>(raw)?.kata)
-}
-
-fn read_file_extras(document: &Document, tree: &mut PartTree, report: &mut Report) -> Result<(), Error> {
-    let Some(raw) = &document.as_json().extras else {
-        return Ok(());
-    };
-    let mut keys = serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())?;
-    let kata = keys
-        .remove("kata")
-        .map(serde_json::from_value::<KataFile>)
-        .transpose()?;
-    if !keys.is_empty() {
-        report.losses.push("dropped file extras other than kata".into());
-    }
-    if let Some(file) = kata {
-        if let Some(rig) = &mut tree.skeleton {
-            rig.bind_reference = file.bind_reference;
-        }
-        tree.relations = file.relations;
-        tree.mapping = file.mapping;
-        tree.standard = file.standard;
-    }
-    Ok(())
+        .map_or_else(|| Ok(MeshExtras::default()), |raw| Ok(serde_json::from_str(raw.get())?))
 }
 
 fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<String> {
@@ -1011,7 +952,7 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));
     }
-    let extras = std::iter::once(("asset", &root.asset.extras));
+    let extras = [("file", &root.extras), ("asset", &root.asset.extras)].into_iter();
     let scenes = root.scenes.iter().map(|scene| ("scene", &scene.extras));
     warnings.extend(
         extras
@@ -1054,10 +995,6 @@ impl Built {
         glb.to_writer(&mut bytes)?;
         Ok(bytes)
     }
-}
-
-pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
-    build(tree)?.to_glb()
 }
 
 type TextureIndex<'a> = BTreeMap<(&'a str, Option<Sampler>), usize>;
@@ -1206,30 +1143,16 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
     let joint_nodes: Vec<usize> = (0..nodes.len()).collect();
     let mut meshes = Vec::new();
     let mut part_nodes = BTreeMap::new();
-    let mut kept = Vec::new();
     for (path, mesh) in &tree.parts {
-        let outputs = mesh.recipe.iter().any(|step| step.output.is_some());
-        if outputs {
-            out.shared = Some(HashMap::new());
-        }
-        let extras = node_extras(path, mesh, &mut out, &mut |out, step| {
-            let index = tree.parts.len() + kept.len();
-            let mut stored = out.mesh(path, step, material(tree, path, step)?);
-            stored["extras"]["kata"] = serde_json::to_value(kata_extras_of(path, step, out))?;
-            kept.push(stored);
-            Ok(index)
-        })?;
-        let mut node = json!({"name": path, "mesh": meshes.len(), "extras": extras});
+        let mut node = json!({"name": path, "mesh": meshes.len()});
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);
         }
         meshes.push(out.mesh(path, mesh, material(tree, path, mesh)?));
-        out.shared = None;
         scene.push(nodes.len());
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
     }
-    meshes.extend(kept);
     let library = library_json(tree, extra_textures, &mut out)?;
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
@@ -1250,9 +1173,6 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
         if !items.is_empty() {
             root[key] = Value::Array(items);
         }
-    }
-    if let Some(extras) = file_extras(tree) {
-        root["extras"] = serde_json::to_value(extras)?;
     }
     if !out.bin.is_empty() {
         root["buffers"] = json!([{"byteLength": out.bin.len()}]);
@@ -1284,163 +1204,6 @@ fn material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<Option<
         .transpose()
 }
 
-fn file_extras(tree: &PartTree) -> Option<FileExtras> {
-    let bind_reference = tree.skeleton.as_ref().and_then(|s| s.bind_reference.clone());
-    if tree.relations != Relations::default()
-        || !tree.mapping.is_empty()
-        || tree.standard.is_some()
-        || bind_reference.is_some()
-    {
-        Some(FileExtras {
-            kata: Some(KataFile {
-                schema: EXTRAS_SCHEMA,
-                relations: tree.relations.clone(),
-                bind_reference,
-                mapping: tree.mapping.clone(),
-                standard: tree.standard,
-            }),
-        })
-    } else {
-        None
-    }
-}
-
-fn view_words<const N: usize>(
-    document: &Document,
-    buffers: &[gltf::buffer::Data],
-    view: usize,
-) -> Result<Vec<[u8; N]>, Error> {
-    let view = document
-        .views()
-        .nth(view)
-        .ok_or_else(|| Error::Unsupported(format!("Kata extras name buffer view {view}, which does not exist")))?;
-    let bytes = &buffers[view.buffer().index()][view.offset()..view.offset() + view.length()];
-    let (words, rest) = bytes.as_chunks::<N>();
-    if !rest.is_empty() {
-        return Err(Error::Unsupported(format!(
-            "buffer view {} holds {} bytes; its values take {N} each",
-            view.index(),
-            bytes.len()
-        )));
-    }
-    Ok(words.to_vec())
-}
-
-fn ids(document: &Document, buffers: &[gltf::buffer::Data], view: usize) -> Result<Column<u64>, Error> {
-    Ok(view_words(document, buffers, view)?
-        .into_iter()
-        .map(u64::from_le_bytes)
-        .collect())
-}
-
-/// What reading a part's Kata extras needs from the file.
-struct Stored<'a> {
-    document: &'a Document,
-    buffers: &'a [gltf::buffer::Data],
-    materials: &'a [String],
-    remap: Option<&'a [u16]>,
-}
-
-impl Stored<'_> {
-    fn apply(&self, part: &mut Mesh, path: &SemanticPath, kata: &KataExtras, report: &mut Report) -> Result<(), Error> {
-        part.layer = kata.layer;
-        part.smooth_grazing = kata.smooth_grazing;
-        part.regions.clone_from(&kata.regions);
-        part.landmarks.clone_from(&kata.landmarks);
-        part.polygon_sizes.clone_from(&kata.polygon_sizes);
-        part.point_ids = kata
-            .point_ids
-            .map(|view| ids(self.document, self.buffers, view))
-            .transpose()?;
-        part.face_ids = kata
-            .face_ids
-            .map(|view| ids(self.document, self.buffers, view))
-            .transpose()?;
-        apply_attributes(part, path, &kata.attributes, self.document, self.buffers)?;
-        part.recipe = kata
-            .recipe
-            .iter()
-            .flatten()
-            .map(|step| {
-                let output = step.output.map(|mesh| self.output(mesh, path, report)).transpose()?;
-                Ok(Arc::new(Step::from_file(step.clone(), output.map(Arc::new))))
-            })
-            .collect::<Result<_, Error>>()?;
-        Ok(())
-    }
-
-    fn output(&self, index: usize, path: &SemanticPath, report: &mut Report) -> Result<Mesh, Error> {
-        let missing = || Error::Unsupported(format!("part {path}: a step keeps mesh {index}, which does not exist"));
-        let mesh = self.document.meshes().nth(index).ok_or_else(missing)?;
-        let primitive = mesh.primitives().next().ok_or_else(missing)?;
-        let names: MeshExtras = parse_extras(mesh.extras())?;
-        let data = |buffer: gltf::Buffer| Some(&*self.buffers[buffer.index()]);
-        let mut part = read_primitive(&primitive, path, &names, data, report)?;
-        if let Some(remap) = self.remap {
-            remap_joints(&mut part, remap, path)?;
-        }
-        part.material = primitive.material().index().map(|index| self.materials[index].clone());
-        if let Some(kata) = kata_extras(mesh.extras())? {
-            self.apply(&mut part, path, &kata, report)?;
-        }
-        Ok(part)
-    }
-}
-
-fn apply_attributes(
-    part: &mut Mesh,
-    path: &SemanticPath,
-    extras: &BTreeMap<String, AttributeExtras>,
-    document: &Document,
-    buffers: &[gltf::buffer::Data],
-) -> Result<(), Error> {
-    for (name, kept) in extras {
-        let attribute = if let Some(stored) = &kept.stored {
-            Attribute {
-                level: kept.level,
-                carry: kept.carry,
-                width: stored.width,
-                values: match stored.kind {
-                    ValueType::F32 => Values::F32(
-                        view_words(document, buffers, stored.values)?
-                            .into_iter()
-                            .map(f32::from_le_bytes)
-                            .collect(),
-                    ),
-                    ValueType::I32 => Values::I32(
-                        view_words(document, buffers, stored.values)?
-                            .into_iter()
-                            .map(i32::from_le_bytes)
-                            .collect(),
-                    ),
-                },
-                edges: stored
-                    .edges
-                    .map(|view| {
-                        let ids = ids(document, buffers, view)?;
-                        Ok::<_, Error>(ids.as_chunks::<2>().0.into())
-                    })
-                    .transpose()?,
-            }
-        } else {
-            {
-                let Some(attribute) = part.attributes.get(name) else {
-                    return Err(Error::Unsupported(format!(
-                        "part {path}: Kata extras describe attribute {name}, which the primitive does not have"
-                    )));
-                };
-                Attribute {
-                    level: kept.level,
-                    carry: kept.carry,
-                    ..attribute.clone()
-                }
-            }
-        };
-        part.attributes.insert(name.clone(), attribute);
-    }
-    Ok(())
-}
-
 fn semantic(name: &str) -> Option<Semantic> {
     match serde_json::from_value::<Checked<Semantic>>(json!(name)) {
         Ok(Checked::Valid(semantic)) if !core_attribute(&semantic) => Some(semantic),
@@ -1448,70 +1211,9 @@ fn semantic(name: &str) -> Option<Semantic> {
     }
 }
 
-/// Kept as a glTF vertex attribute rather than in Kata extras.
 #[must_use]
 pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
     attribute.is_vertex_floats() && semantic(name).is_some()
-}
-
-type Keep<'a> = dyn FnMut(&mut Out, &Mesh) -> Result<usize, Error> + 'a;
-
-fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out, keep: &mut Keep<'_>) -> Result<Value, Error> {
-    let recipe = if mesh.recipe.is_empty() {
-        None
-    } else {
-        Some(
-            mesh.recipe
-                .iter()
-                .map(|step| Ok(step.file(step.output.as_deref().map(|kept| keep(out, kept)).transpose()?)))
-                .collect::<Result<_, Error>>()?,
-        )
-    };
-    let mut kata = kata_extras_of(path, mesh, out);
-    kata.recipe = recipe;
-    Ok(serde_json::to_value(Extras { kata: Some(kata) })?)
-}
-
-fn kata_extras_of(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> KataExtras {
-    KataExtras {
-        schema: EXTRAS_SCHEMA,
-        path: path.clone(),
-        recipe: None,
-        layer: mesh.layer,
-        smooth_grazing: mesh.smooth_grazing,
-        regions: mesh.regions.clone(),
-        landmarks: mesh.landmarks.clone(),
-        polygon_sizes: mesh.polygon_sizes.clone(),
-        point_ids: mesh.point_ids.as_deref().map(|ids| out.ids(ids)),
-        face_ids: mesh.face_ids.as_deref().map(|ids| out.ids(ids)),
-        attributes: mesh
-            .attributes
-            .iter()
-            .filter_map(|(name, attribute)| {
-                let stored = (!vertex_attribute(name, attribute)).then(|| StoredAttribute {
-                    kind: match attribute.values {
-                        Values::F32(_) => ValueType::F32,
-                        Values::I32(_) => ValueType::I32,
-                    },
-                    width: attribute.width,
-                    values: match &attribute.values {
-                        Values::F32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
-                        Values::I32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
-                    },
-                    edges: attribute.edges.as_deref().map(|edges| out.ids(edges.as_flattened())),
-                });
-                let default = (attribute.level, attribute.carry) == (Level::Point, Carry::Linear);
-                (stored.is_some() || !default).then(|| {
-                    let kept = AttributeExtras {
-                        level: attribute.level,
-                        carry: attribute.carry,
-                        stored,
-                    };
-                    (name.clone(), kept)
-                })
-            })
-            .collect(),
-    }
 }
 
 #[derive(Default)]
@@ -1519,44 +1221,16 @@ struct Out {
     bin: Vec<u8>,
     accessors: Vec<Value>,
     views: Vec<Value>,
-    /// A step and its result may share bytes. Tightly packed vertex accessors each need their own view.
-    shared: Option<HashMap<u64, Vec<usize>>>,
 }
 
 impl Out {
     fn view(&mut self, bytes: &[u8]) -> usize {
-        let start = if let Some(shared) = &mut self.shared {
-            let mut hasher = DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            let offsets = shared.entry(hasher.finish()).or_default();
-            offsets
-                .iter()
-                .copied()
-                .find(|&i| self.bin.get(i..i + bytes.len()) == Some(bytes))
-                .unwrap_or_else(|| {
-                    let i = self.bin.len().next_multiple_of(4);
-                    offsets.push(i);
-                    i
-                })
-        } else {
-            self.bin.len().next_multiple_of(4)
-        };
-        if start >= self.bin.len() {
-            self.bin.resize(start, 0);
-            self.bin.extend_from_slice(bytes);
-        }
+        let start = self.bin.len().next_multiple_of(4);
+        self.bin.resize(start, 0);
+        self.bin.extend_from_slice(bytes);
         self.views
             .push(json!({"buffer": 0, "byteOffset": start, "byteLength": bytes.len()}));
         self.views.len() - 1
-    }
-
-    fn ids(&mut self, ids: &[u64]) -> usize {
-        self.words(ids.iter().map(|id| id.to_le_bytes()))
-    }
-
-    fn words<const N: usize>(&mut self, words: impl Iterator<Item = [u8; N]>) -> usize {
-        let bytes: Vec<u8> = words.flatten().collect();
-        self.view(&bytes)
     }
 
     fn push<T: bytemuck::Pod>(&mut self, items: &[T], count: usize, ty: Type, component: ComponentType) -> usize {

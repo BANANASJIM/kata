@@ -47,7 +47,6 @@ def _gltf_buffer(chunks: list[bytes]) -> tuple[str, list[dict[str, int]]]:
 def _skinned_gltf(
     *,
     vrm: bool = False,
-    legacy_extras: bool = False,
 ) -> dict[str, Any]:
     positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
     normals = np.array([[0, 0, 1], [0, 0, 1], [0, 0, 1]], dtype="<f4")
@@ -58,7 +57,6 @@ def _skinned_gltf(
     morph_pos = np.array([[0, 0.1, 0], [0, 0.2, 0], [0, 0, 0]], dtype="<f4")
     morph_nrm = np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0]], dtype="<f4")
     ibms = np.stack([np.eye(4, dtype="<f4"), np.eye(4, dtype="<f4")])
-    part_attr = np.array([2.0, 5.0], dtype="<f4")
     uri, views = _gltf_buffer(
         [
             positions.tobytes(),
@@ -70,7 +68,6 @@ def _skinned_gltf(
             morph_pos.tobytes(),
             morph_nrm.tobytes(),
             ibms.tobytes(),
-            part_attr.tobytes(),
         ]
     )
     albedo = _png_rgba(200, 120, 80, 255)
@@ -100,25 +97,6 @@ def _skinned_gltf(
             }
         }
     mesh_node: dict[str, Any] = {"name": "body", "mesh": 0, "skin": 0}
-    if legacy_extras:
-        mesh_node["extras"] = {
-            "kata": {
-                "schema": 2,
-                "path": "body",
-                "layer": 1,
-                "smooth_grazing": True,
-                "regions": {"front": [0]},
-                "landmarks": {"tip": {"face": 0, "barycentric": [1.0, 0.0, 0.0]}},
-                "attributes": {
-                    "soft_moduli": {
-                        "level": "part",
-                        "carry": "linear",
-                        "stored": {"type": "f32", "width": 2, "values": 9},
-                    }
-                },
-                "recipe": [{"op": "freeform", "params": {"name": "hand"}}],
-            }
-        }
     doc: dict[str, Any] = {
         "asset": {"version": "2.0"},
         "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
@@ -185,16 +163,6 @@ def _skinned_gltf(
                         "happy": {"morphTargetBinds": [{"node": 2, "index": 0, "weight": 1.0}]},
                     }
                 },
-            }
-        }
-    if legacy_extras:
-        eye4 = np.eye(4).tolist()
-        doc["extras"] = {
-            "kata": {
-                "schema": 2,
-                "standard": 1,
-                "bind_reference": [eye4, eye4],
-                "relations": {"attachments": [{"part": "body", "surface": "body"}]},
             }
         }
     return doc
@@ -350,27 +318,6 @@ def test_read_vrm_keeps_mapping_and_drivers(tmp_path: Path) -> None:
     assert any("VRMC_vrm meta" in note for note in report["losses"])
 
 
-def test_read_legacy_kata_glb_reports_dropped_extras(tmp_path: Path) -> None:
-    file = tmp_path / "legacy.gltf"
-    file.write_text(json.dumps(_skinned_gltf(legacy_extras=True)))
-    values, report = kata.io.external.read(file)
-
-    assert "part/body" in values
-    losses = "\n".join(report["losses"])
-    for expected in (
-        "legacy recipe",
-        "legacy regions",
-        "legacy landmarks",
-        "legacy layer",
-        "legacy smooth_grazing",
-        "legacy part-level attributes (soft_moduli)",
-        "legacy bind_reference",
-        "legacy attachments",
-        "legacy standard",
-    ):
-        assert expected in losses
-
-
 def test_read_fbx(tmp_path: Path) -> None:
     file = tmp_path / "tri.fbx"
     file.write_text(_ascii_fbx())
@@ -446,7 +393,7 @@ def test_read_dual_colorspace_image_warns_and_defaults_to_srgb(tmp_path: Path) -
     assert any("both sRGB and linear" in note for note in report["warnings"])
 
 
-def test_read_polygon_and_empty_face_meshes(tmp_path: Path) -> None:
+def test_read_ignores_kata_extras_and_keeps_empty_face_meshes(tmp_path: Path) -> None:
     positions = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype="<f4")
     quad_indices = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
     short_indices = np.array([0, 1], dtype="<u4")
@@ -466,21 +413,24 @@ def test_read_polygon_and_empty_face_meshes(tmp_path: Path) -> None:
             {"name": "empty", "primitives": [{"attributes": {"POSITION": 0}, "indices": 2, "material": 0}]},
         ],
         "nodes": [
-            {"name": "quad", "mesh": 0, "extras": {"kata": {"schema": 2, "path": "quad", "polygon_sizes": [4]}}},
+            {"name": "quad", "mesh": 0, "extras": {"kata": {"schema": 2, "path": "other", "polygon_sizes": [4]}}},
             {"name": "empty", "mesh": 1},
         ],
         "scenes": [{"nodes": [0, 1]}],
         "scene": 0,
     }
+    doc["extras"] = {"kata": {"schema": 2}}
     file = tmp_path / "poly.gltf"
     file.write_text(json.dumps(doc))
-    values, _ = kata.io.external.read(file)
+    values, report = kata.io.external.read(file)
+    assert "dropped file extras" in report["losses"]
+    assert any("dropped extras of node" in note for note in report["losses"])
 
     quad = values["part/quad"]
     assert isinstance(quad, Geometry)
-    assert quad.face["size"].tolist() == [4]
-    assert quad.corner["point"].tolist() == [0, 1, 2, 3]
-    assert quad.face["material"].tolist() == [0]
+    assert quad.face["size"].tolist() == [3, 3]
+    assert quad.corner["point"].tolist() == quad_indices.tolist()
+    assert quad.face["material"].tolist() == [0, 0]
 
     empty = values["part/empty"]
     assert isinstance(empty, Geometry)

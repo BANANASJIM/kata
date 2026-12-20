@@ -50,11 +50,14 @@ def test_render_preserves_pick_paths() -> None:
 @pytest.mark.solver
 def test_soft_solve_from_attributes() -> None:
     mesh = triangle()
-    film = mesh.replace(
+    film = native.Part(
+        mesh.positions,
+        mesh.indices,
+        point_ids=mesh.point_ids,
         attributes={
             "soft_rest_m": mesh.positions,
             "soft_moduli_n_m": {"values": [[2.0, 5.0]], "level": "part"},
-        }
+        },
     )
     settings = {"bodies": {"film": {"fixed": [17, 42]}}, "iterations": 100, "tolerance_n": 1e-7, "threads": 1}
     result = native.kernel_soft_solve(settings, {"film": film})

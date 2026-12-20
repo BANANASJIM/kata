@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kata_kernel::{Aimed, Pose, PoseError, Turn, aim, bake, carry, evaluate, evaluate_normals, pose, world_matrices};
+use kata_kernel::{Aimed, Pose, PoseError, Turn, aim, bake, evaluate, pose, world_matrices};
 use kata_model::{Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton};
 
 fn path(text: &str) -> SemanticPath {
@@ -104,15 +104,6 @@ fn morphs_apply_before_skinning() {
     let posed = pose(&arm(), &stretched, None).expect("names exist");
     let expected = [[0.0, 1.0, 1.0], [0.0, -0.5, 1.0], [0.1, -0.5, 1.0]];
     assert!(near(&evaluate(&posed).expect("GPU")[&path("arm")], &expected));
-}
-
-#[test]
-fn carry_follows_a_joint_rigidly() {
-    let rest = arm();
-    let posed = pose(&rest, &bend(90.0), None).expect("joints exist");
-    let [from, to] = [&rest, &posed].map(|tree| world_matrices(tree.skeleton.as_ref().expect("skeleton"))[1]);
-    let carried = carry(&rest.parts[&path("arm")].positions, &from, &to);
-    assert!(near(&carried, &evaluate(&posed).expect("GPU")[&path("arm")]));
 }
 
 #[test]
@@ -283,6 +274,9 @@ fn normals_follow_the_inverse_transpose_of_a_stretched_joint() {
         skeleton: Some(skeleton),
         ..PartTree::default()
     };
-    let [x, y, _] = evaluate_normals(&tree).expect("GPU")[&path("plane")][0];
+    let [x, y, _] = bake(&tree).expect("GPU").parts[&path("plane")]
+        .normals
+        .as_ref()
+        .expect("normals")[0];
     assert!((y / x - 2.0).abs() < 1e-5, "{x} {y}");
 }

@@ -70,27 +70,4 @@ impl Mesh {
             },
         )
     }
-
-    /// Drops `point_ids` or `face_ids` that no longer have one row per point or polygon, so they derive again;
-    /// returns the names dropped.
-    pub fn drop_stale_ids(&mut self) -> Vec<&'static str> {
-        let mut dropped = Vec::new();
-        if self
-            .point_ids
-            .as_ref()
-            .is_some_and(|ids| ids.len() != self.positions.len())
-        {
-            self.point_ids = None;
-            dropped.push("point_ids");
-        }
-        if self
-            .face_ids
-            .as_ref()
-            .is_some_and(|ids| ids.len() != self.polygon_count())
-        {
-            self.face_ids = None;
-            dropped.push("face_ids");
-        }
-        dropped
-    }
 }

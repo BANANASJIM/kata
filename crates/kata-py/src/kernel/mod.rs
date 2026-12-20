@@ -195,7 +195,6 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_surface_contact_review,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
-        topology::kernel_validate_cage,
         topology::kernel_curve_bind_refine,
         topology::kernel_curve_bind_fit,
     );

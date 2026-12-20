@@ -1,7 +1,7 @@
 mod common;
 use common::{Fixture, OPTIONS, RECIPE, front, quad, render, scene};
 use kata_model::{ColorSpace, Mesh};
-use kata_view::{Basis, Channel, Frame, Frames, Options, Output, Recipe, TextureData};
+use kata_view::{Basis, Frame, Frames, Options, Output, Recipe, TextureData};
 use serde_json::{Value, json};
 
 fn camera(fields: &str) -> Value {
@@ -69,12 +69,9 @@ fn the_same_input_gives_identical_bytes() {
                 .expect("render")
         };
         let (first, second) = (draw(), draw());
-        for channel in [Channel::Color, Channel::Depth, Channel::Normal, Channel::Id] {
-            assert_eq!(
-                first.channel_png(channel).expect("png"),
-                second.channel_png(channel).expect("png")
-            );
-        }
+        assert_eq!(first.color, second.color);
+        assert_eq!(first.depth, second.depth);
+        assert_eq!(first.normal, second.normal);
         assert_eq!(first.id, second.id);
     }
 }
@@ -234,38 +231,6 @@ fn hiding_by_glob_leaves_the_parts_out_and_a_glob_matching_nothing_is_refused() 
     .expect_err("no coat")
     .to_string();
     assert!(message.contains("coat") && message.contains("hair.bangs"), "{message}");
-}
-
-#[test]
-fn a_highlighted_face_is_coloured_counted_and_listed_in_a_legend() {
-    let mark = r#""highlight": [{"kind": "intersection", "a": {"path": "quad", "faces": [[0, 0]]}}]"#;
-    let image = draw(&[("quad", quad(0.0))], &with(RECIPE, mark), OPTIONS);
-    let plain = draw(&[("quad", quad(0.0))], RECIPE, OPTIONS);
-    let face_pixels = image.id.iter().filter(|id| **id == [0, 0]).count();
-    assert!(face_pixels > 0);
-    assert_eq!(image.highlights.len(), 1);
-    assert_eq!((image.highlights[0].findings, image.highlights[0].faces), (1, 1));
-    assert_eq!(image.highlights[0].pixels, face_pixels);
-    let coloured = image
-        .color
-        .iter()
-        .zip(&image.id)
-        .filter(|(color, id)| **id == [0, 0] && color[..3] == [255, 0, 0])
-        .count();
-    assert!(
-        coloured >= face_pixels - image.size[0] as usize,
-        "{coloured} of {face_pixels}"
-    );
-    assert_eq!(plain.color[0][..3], [128; 3]);
-    assert_eq!(image.color[0][3], u8::MAX);
-    let message = render(
-        &scene(&[("quad", quad(0.0))]),
-        &serde_json::from_str(&with(RECIPE, &mark.replace("intersection", "gap"))).expect("recipe"),
-        &serde_json::from_str(OPTIONS).expect("options"),
-    )
-    .expect_err("no colour for gap")
-    .to_string();
-    assert!(message.contains("intersection"), "{message}");
 }
 
 #[test]

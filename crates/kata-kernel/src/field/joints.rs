@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
-use kata_model::{Mesh, PartTree, Skeleton};
+use kata_model::{Mesh, Skeleton};
 use serde::Serialize;
 
-use super::{Field, FieldError, referenced};
+use super::{FieldError, referenced};
 
 #[must_use]
 pub fn worlds(skeleton: &Skeleton) -> Vec<DMat4> {
@@ -153,21 +153,6 @@ pub(super) fn skin_pairs(pairs: &[(&Mesh, &Mesh)], worlds: &[Mat4], tolerance: f
             }
         })
         .collect())
-}
-
-pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[Mat4]) -> Vec<Vec3> {
-    let pairs: Vec<_> = tree
-        .parts
-        .iter()
-        .filter(|(path, _)| {
-            field
-                .parts
-                .as_ref()
-                .is_none_or(|parts| parts.iter().any(|prefix| path.is_within(prefix)))
-        })
-        .map(|(path, mesh)| (mesh, &edited.parts[path]))
-        .collect();
-    skin_pairs(&pairs, worlds, field.tolerance).expect("tree skin indices validated on load")
 }
 
 /// Move joints to follow nearby skinned mesh edits and update inverse bind matrices.

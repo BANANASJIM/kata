@@ -101,7 +101,6 @@ from kata.kernels.native.surface import (
     surface_settle,
     surface_shell,
     topology_edit,
-    validate_cage,
 )
 
 __all__ = [
@@ -202,7 +201,6 @@ __all__ = [
     "surface_shell",
     "topology_edit",
     "transfer_weights",
-    "validate_cage",
     "vertex_normals",
     "world_matrices",
 ]

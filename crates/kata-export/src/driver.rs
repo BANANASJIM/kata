@@ -3,7 +3,7 @@ use kata_lib::{gltf::Built, vrm::constraint};
 use kata_model::PartTree;
 
 pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
-    let drivers = &tree.relations.drivers;
+    let drivers = &tree.drivers;
     if drivers.is_empty() {
         return Ok(());
     }

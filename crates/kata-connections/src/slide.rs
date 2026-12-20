@@ -11,11 +11,9 @@ use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Where a sliding point sat relative to its support when it started sliding: the face and
-/// weights of its foot, the foot's position and the face normal then, its offset from the foot,
-/// the free position it had (where its part's other connections put it), from which later free
-/// motion is measured, and its part's input then, from which earlier steps' motion is measured.
+/// Surface frame and offset at capture, with the driven point as the origin of free motion.
 #[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reference {
     pub face: u32,
     pub bary: [f64; 3],
@@ -23,18 +21,16 @@ pub struct Reference {
     pub normal: [f64; 3],
     pub offset: [f64; 3],
     pub base: [f64; 3],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input: Option<[f64; 3]>,
 }
 
 impl Reference {
     /// The point where it sat, plus the free motion since.
-    fn placed(&self, free: DVec3) -> DVec3 {
+    pub(super) fn placed(&self, free: DVec3) -> DVec3 {
         DVec3::from(self.foot) + DVec3::from(self.offset) + free - DVec3::from(self.base)
     }
 
-    fn input(&self) -> DVec3 {
-        DVec3::from(self.input.unwrap_or(self.base))
+    pub(super) fn gap(&self) -> f64 {
+        DVec3::from(self.offset).dot(DVec3::from(self.normal))
     }
 }
 
@@ -508,71 +504,26 @@ pub struct Surfaces<'a>(HashMap<*const Mesh, Surface<'a>>);
 
 impl<'a> Surfaces<'a> {
     /// Where a sliding point that the rest of its part places at `free` lands on its support.
-    /// `start` is the point's position before its part followed anything.
-    pub fn land(&mut self, support: &'a Mesh, sample: &Sample, start: Vec3, free: Vec3) -> Result<Landing, String> {
+    pub fn land(&mut self, support: &'a Mesh, reference: &Reference, free: Vec3) -> Result<Landing, String> {
         let surface = self
             .0
             .entry(std::ptr::from_ref(support))
             .or_insert_with(|| Surface::new(support));
-        surface.land(&reference(sample, start), free.as_dvec3())
+        surface.land(reference, free.as_dvec3())
     }
 
     /// Where a sliding point placed at `now` sits over its support, for a rigid fit and its checks.
-    pub fn settle(&mut self, support: &'a Mesh, sample: &Sample, start: Vec3, now: DVec3) -> Result<Landing, String> {
+    pub fn settle(&mut self, support: &'a Mesh, reference: &Reference, now: DVec3) -> Result<Landing, String> {
         let surface = self
             .0
             .entry(std::ptr::from_ref(support))
             .or_insert_with(|| Surface::new(support));
-        surface.settle(&reference(sample, start), now)
-    }
-
-    /// Where a sliding point now at `now` sits over its support, found from the face and foot it
-    /// landed on in this placement (so a relation that moved it afterwards does not lose its
-    /// sheet).
-    pub fn settle_from(
-        &mut self,
-        support: &'a Mesh,
-        sample: &Sample,
-        (start, now): (Vec3, DVec3),
-        (face, foot): (u32, DVec3),
-    ) -> Result<Landing, String> {
-        let surface = self
-            .0
-            .entry(std::ptr::from_ref(support))
-            .or_insert_with(|| Surface::new(support));
-        surface.traced.as_ref().map_err(Clone::clone)?;
-        let r = reference(sample, start);
-        let walk = Walk {
-            face,
-            foot,
-            fold: None,
-            beyond: false,
-        };
-        let landing = surface.landing(&r, now, walk);
-        surface.settle_from(&r, now, landing)
+        surface.settle(reference, now)
     }
 }
 
-/// The reference the point was bound against, or its capture when none was recorded.
-fn reference(sample: &Sample, start: Vec3) -> Reference {
-    sample.landed.unwrap_or_else(|| {
-        let captured = start + Vec3::from(sample.shift.unwrap_or_default());
-        capture_reference(
-            sample,
-            sample.rest,
-            captured.as_dvec3(),
-            (start.as_dvec3(), start.as_dvec3()),
-        )
-    })
-}
-
-fn capture_reference(
-    sample: &Sample,
-    triangle: [[f32; 3]; 3],
-    point: DVec3,
-    (base, input): (DVec3, DVec3),
-) -> Reference {
-    let [a, b, c] = triangle.map(|p| Vec3::from(p).as_dvec3());
+pub fn capture_reference(sample: &Sample, point: DVec3, base: DVec3) -> Reference {
+    let [a, b, c] = sample.rest.map(|p| Vec3::from(p).as_dvec3());
     let bary = sample.anchor.barycentric.map(f64::from);
     let foot = a * bary[0] + b * bary[1] + c * bary[2];
     Reference {
@@ -582,20 +533,7 @@ fn capture_reference(
         normal: (b - a).cross(c - a).normalize_or_zero().to_array(),
         offset: (point - foot).to_array(),
         base: base.to_array(),
-        input: (input != base).then_some(input.to_array()),
     }
-}
-
-/// Records how a point sits on its support's captured triangle `now` when its connection starts
-/// sliding: at `point`, with `free` where its part's other connections put it and `input` where
-/// its part's earlier steps put it.
-pub fn record(sample: &mut Sample, now: [[f32; 3]; 3], point: Vec3, (free, input): (Vec3, Vec3)) {
-    sample.landed = Some(capture_reference(
-        sample,
-        now,
-        point.as_dvec3(),
-        (free.as_dvec3(), input.as_dvec3()),
-    ));
 }
 
 /// Where a rigid fit should put a sliding point it tries at `now`: the same along the surface,
@@ -606,33 +544,4 @@ pub fn rigid_goal(landing: &Landing, now: DVec3, start: DVec3, share: f64, gap: 
     let held = (start - now).dot(n);
     let reached = gap - (now - landing.foot).dot(n);
     now + n * (1. - share).mul_add(held, share * reached)
-}
-
-/// The normal part of a point's offset from its foot.
-#[must_use]
-pub fn gap(sample: &Sample, start: Vec3) -> f64 {
-    let r = reference(sample, start);
-    DVec3::from(r.offset).dot(DVec3::from(r.normal))
-}
-
-/// Where a sliding point starts a rigid fit: its free position at the reference, moved by what
-/// its part's earlier steps have done since. The rigid fit decides what other connections do.
-#[must_use]
-pub fn reference_free(sample: &Sample, start: Vec3) -> Vec3 {
-    let r = reference(sample, start);
-    (DVec3::from(r.base) + start.as_dvec3() - r.input()).as_vec3()
-}
-
-/// Where a sliding point sits with none of its support's motion: its reference place moved by
-/// what its part's earlier steps have done since.
-#[must_use]
-pub fn rest_place(sample: &Sample, start: Vec3) -> DVec3 {
-    let r = reference(sample, start);
-    DVec3::from(r.foot) + DVec3::from(r.offset) + start.as_dvec3() - r.input()
-}
-
-/// Where a sliding point is with only its free motion, as when its support cannot be traced.
-#[must_use]
-pub fn placed(sample: &Sample, start: Vec3, free: Vec3) -> DVec3 {
-    reference(sample, start).placed(free.as_dvec3())
 }

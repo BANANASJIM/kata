@@ -4,7 +4,7 @@ use kata_model::{Anchor, Attribute, Carry, Column, Mesh, Values};
 use kernel::{from_python, input};
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::collections::BTreeMap;
@@ -121,8 +121,7 @@ fn ids<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str) -> 
         .transpose()
 }
 
-/// Bare rows replace the values of an existing column. A dict defines its schema afresh.
-fn attribute(name: &str, item: &Bound<'_, PyAny>, prior: Option<&Attribute>) -> PyResult<Attribute> {
+fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
     let label = format!("attributes[{name:?}]");
     let spec = item.cast::<PyDict>().ok();
     let given = |key: &str| spec.map(|spec| spec.get_item(key)).transpose().map(Option::flatten);
@@ -141,28 +140,16 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>, prior: Option<&Attribute>) -> 
             )));
         }
     };
-    let ints = if spec.is_some() {
-        matches!(
+    let ints = spec.is_some()
+        && matches!(
             values.getattr("dtype")?.getattr("kind")?.extract::<String>()?.as_str(),
             "i" | "u"
-        )
-    } else {
-        prior.is_some_and(|a| matches!(a.values, Values::I32(_)))
-    };
+        );
     let values = if ints {
         Values::I32(array(&values, &label, "int32", &shape[1..])?.into())
     } else {
         Values::F32(array(&values, &label, "float32", &shape[1..])?.into())
     };
-    if spec.is_none()
-        && let Some(previous) = prior
-    {
-        return Ok(Attribute {
-            width,
-            values,
-            ..previous.clone()
-        });
-    }
     let level = given("level")?
         .map(|level| from_python(&level, "level"))
         .transpose()?
@@ -184,91 +171,13 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>, prior: Option<&Attribute>) -> 
     })
 }
 
-fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
-    if value.is_none() {
-        return Ok(Vec::new());
-    }
+fn entries<'py>(value: Option<&Bound<'py, PyAny>>) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let Some(value) = value else { return Ok(Vec::new()) };
     value
         .cast::<PyDict>()?
         .iter()
         .map(|(key, item)| Ok((key.extract()?, item)))
         .collect()
-}
-
-const PART_FIELDS: [&str; 16] = [
-    "positions",
-    "indices",
-    "polygon_sizes",
-    "point_ids",
-    "face_ids",
-    "normals",
-    "uvs",
-    "joints",
-    "weights",
-    "attributes",
-    "morphs",
-    "regions",
-    "landmarks",
-    "material",
-    "layer",
-    "smooth_grazing",
-];
-
-fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    match field {
-        "positions" => mesh.positions = column(value, field, "float32")?,
-        "indices" => mesh.indices = column(value, field, "uint32")?,
-        "polygon_sizes" => mesh.polygon_sizes = ids(value, field, "uint32")?,
-        "point_ids" => mesh.point_ids = ids(value, field, "uint64")?,
-        "face_ids" => mesh.face_ids = ids(value, field, "uint64")?,
-        "normals" => mesh.normals = optional(value, field, "float32")?,
-        "uvs" => mesh.uvs = optional(value, field, "float32")?,
-        "joints" => mesh.joints = skin_rows(value, field, "uint16")?,
-        "weights" => mesh.weights = skin_rows(value, field, "float32")?,
-        "attributes" => {
-            mesh.attributes = entries(value)?
-                .into_iter()
-                .map(|(name, item)| {
-                    let column = attribute(&name, &item, mesh.attributes.get(&name))?;
-                    Ok((name, column))
-                })
-                .collect::<PyResult<_>>()?;
-        }
-        "morphs" => {
-            mesh.morphs = entries(value)?
-                .into_iter()
-                .map(|(name, item)| Ok((name, item.cast::<Morph>()?.get().0.clone())))
-                .collect::<PyResult<_>>()?;
-        }
-        "regions" => {
-            mesh.regions = entries(value)?
-                .into_iter()
-                .map(|(name, item)| {
-                    let faces = array(&item, &format!("regions[{name:?}]"), "uint32", &[])?;
-                    Ok((name, faces.into()))
-                })
-                .collect::<PyResult<_>>()?;
-        }
-        "landmarks" => {
-            mesh.landmarks = entries(value)?
-                .into_iter()
-                .map(|(name, item)| {
-                    let (face, barycentric) = item.extract::<(u32, [f32; 3])>()?;
-                    Ok((name, Anchor { face, barycentric }))
-                })
-                .collect::<PyResult<_>>()?;
-        }
-        "material" => mesh.material = value.extract()?,
-        "layer" => mesh.layer = value.extract()?,
-        "smooth_grazing" => mesh.smooth_grazing = value.extract()?,
-        _ => {
-            return Err(PyTypeError::new_err(format!(
-                "Part has no field {field}; fields: {}",
-                PART_FIELDS.join(", ")
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[pyclass(frozen, module = "kata")]
@@ -277,7 +186,7 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, smooth_grazing=None))]
+    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, smooth_grazing=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
@@ -293,53 +202,54 @@ impl Part {
         morphs: Option<&Bound<'_, PyAny>>,
         regions: Option<&Bound<'_, PyAny>>,
         landmarks: Option<&Bound<'_, PyAny>>,
-        material: Option<&Bound<'_, PyAny>>,
-        layer: Option<&Bound<'_, PyAny>>,
-        smooth_grazing: Option<&Bound<'_, PyAny>>,
+        material: Option<String>,
+        smooth_grazing: Option<bool>,
     ) -> PyResult<Self> {
-        let mut mesh = Mesh::default();
-        let values = [
-            Some(positions),
-            Some(indices),
-            polygon_sizes,
-            point_ids,
-            face_ids,
-            normals,
-            uvs,
-            joints,
-            weights,
-            attributes,
-            morphs,
-            regions,
-            landmarks,
+        let mesh = Mesh {
+            positions: column(positions, "positions", "float32")?,
+            indices: column(indices, "indices", "uint32")?,
+            polygon_sizes: polygon_sizes
+                .map(|v| ids(v, "polygon_sizes", "uint32"))
+                .transpose()?
+                .flatten(),
+            point_ids: point_ids.map(|v| ids(v, "point_ids", "uint64")).transpose()?.flatten(),
+            face_ids: face_ids.map(|v| ids(v, "face_ids", "uint64")).transpose()?.flatten(),
+            normals: normals.map(|v| column(v, "normals", "float32")).transpose()?,
+            uvs: uvs.map(|v| column(v, "uvs", "float32")).transpose()?,
+            joints: joints.map(|v| skin_rows(v, "joints", "uint16")).transpose()?.flatten(),
+            weights: weights
+                .map(|v| skin_rows(v, "weights", "float32"))
+                .transpose()?
+                .flatten(),
+            attributes: entries(attributes)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let column = attribute(&name, &item)?;
+                    Ok((name, column))
+                })
+                .collect::<PyResult<_>>()?,
+            morphs: entries(morphs)?
+                .into_iter()
+                .map(|(name, item)| Ok((name, item.cast::<Morph>()?.get().0.clone())))
+                .collect::<PyResult<_>>()?,
+            regions: entries(regions)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let faces = array(&item, &format!("regions[{name:?}]"), "uint32", &[])?;
+                    Ok((name, faces.into()))
+                })
+                .collect::<PyResult<_>>()?,
+            landmarks: entries(landmarks)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let (face, barycentric) = item.extract::<(u32, [f32; 3])>()?;
+                    Ok((name, Anchor { face, barycentric }))
+                })
+                .collect::<PyResult<_>>()?,
             material,
-            layer,
             smooth_grazing,
-        ];
-        for (field, value) in PART_FIELDS.iter().zip(values) {
-            if let Some(value) = value {
-                set(&mut mesh, field, value)?;
-            }
-        }
-        mesh.validate().map_err(input)?;
-        Ok(Self(mesh))
-    }
-
-    #[pyo3(signature = (**changes))]
-    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let mut mesh = self.0.clone();
-        for (field, value) in changes.into_iter().flatten() {
-            set(&mut mesh, &field.extract::<String>()?, &value)?;
-        }
-        let given = |field: &str| changes.map_or(Ok(false), |fields| fields.contains(field));
-        let ids = (mesh.point_ids.clone(), mesh.face_ids.clone());
-        mesh.drop_stale_ids();
-        if given("point_ids")? {
-            mesh.point_ids = ids.0;
-        }
-        if given("face_ids")? {
-            mesh.face_ids = ids.1;
-        }
+            ..Mesh::default()
+        };
         mesh.validate().map_err(input)?;
         Ok(Self(mesh))
     }
@@ -370,17 +280,6 @@ impl Part {
     fn face_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let ids = self.0.face_keys();
         owned(py, &ids, &[ids.len()])
-    }
-
-    #[getter]
-    fn polygon_corners<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let corners: Vec<u32> = self
-            .0
-            .polygons()
-            .into_iter()
-            .flat_map(|polygon| polygon.corners)
-            .collect();
-        owned(py, &corners, &[corners.len()])
     }
 
     #[getter]
@@ -482,11 +381,6 @@ impl Part {
         self.0.material.clone()
     }
 
-    #[getter]
-    const fn layer(&self) -> Option<i32> {
-        self.0.layer
-    }
-
     /// Keeps shading continuous where smoothed normals pass grazing, as on a head. Otherwise they flip toward the viewer.
     #[getter]
     const fn smooth_grazing(&self) -> Option<bool> {
@@ -533,38 +427,6 @@ impl Morph {
     }
 }
 
-const SKELETON_FIELDS: [&str; 6] = [
-    "names",
-    "parents",
-    "translations",
-    "rotations",
-    "scales",
-    "inverse_binds",
-];
-
-fn set_skeleton(skeleton: &mut kata_model::Skeleton, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
-    match field {
-        "names" => {
-            skeleton.names = value.extract::<Vec<String>>()?.into();
-        }
-        "parents" => skeleton.parents = array(value, field, "int32", &[])?.into(),
-        "translations" => skeleton.translations = column(value, field, "float32")?,
-        "rotations" => skeleton.rotations = column(value, field, "float32")?,
-        "scales" => skeleton.scales = column(value, field, "float32")?,
-        "inverse_binds" => {
-            let flat = array::<f32>(value, field, "float32", &[4, 4])?;
-            skeleton.inverse_binds = flat.as_chunks::<4>().0.as_chunks::<4>().0.into();
-        }
-        _ => {
-            let fields = SKELETON_FIELDS.join(", ");
-            return Err(PyTypeError::new_err(format!(
-                "Skeleton has no field {field}; fields: {fields}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 #[pyclass(frozen, module = "kata")]
 struct Skeleton(kata_model::Skeleton);
 
@@ -579,22 +441,16 @@ impl Skeleton {
         scales: &Bound<'_, PyAny>,
         inverse_binds: &Bound<'_, PyAny>,
     ) -> PyResult<Self> {
-        let mut skeleton = kata_model::Skeleton::default();
-        let values = [names, parents, translations, rotations, scales, inverse_binds];
-        for (field, value) in SKELETON_FIELDS.iter().zip(values) {
-            set_skeleton(&mut skeleton, field, value)?;
-        }
-        skeleton.validate().map_err(input)?;
-        Ok(Self(skeleton))
-    }
-
-    #[pyo3(signature = (**changes))]
-    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let mut skeleton = self.0.clone();
-        for (field, value) in changes.into_iter().flatten() {
-            skeleton.bind_reference = None;
-            set_skeleton(&mut skeleton, &field.extract::<String>()?, &value)?;
-        }
+        let flat = array::<f32>(inverse_binds, "inverse_binds", "float32", &[4, 4])?;
+        let skeleton = kata_model::Skeleton {
+            names: names.extract::<Vec<String>>()?.into(),
+            parents: array(parents, "parents", "int32", &[])?.into(),
+            translations: column(translations, "translations", "float32")?,
+            rotations: column(rotations, "rotations", "float32")?,
+            scales: column(scales, "scales", "float32")?,
+            inverse_binds: flat.as_chunks::<4>().0.as_chunks::<4>().0.into(),
+            bind_reference: None,
+        };
         skeleton.validate().map_err(input)?;
         Ok(Self(skeleton))
     }

@@ -30,10 +30,6 @@ def layer_transfer(
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
 
 
-def validate_cage(cage: Mesh) -> None:
-    _kata.kernel_validate_cage(cage)
-
-
 def cage_topology(cage: Mesh) -> dict[str, Any]:
     return _kata.kernel_cage_topology(cage)
 

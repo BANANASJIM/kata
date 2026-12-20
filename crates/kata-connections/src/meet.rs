@@ -229,27 +229,6 @@ impl Meet {
         miss(a, &a_after, b, &b_after, 1.).max(miss(b, &b_after, a, &a_after, -1.))
     }
 
-    /// The gap error as the part stands now: `open` holds the rest positions from before the
-    /// meets, `closed` the positions now (rest or the morph's target).
-    /// When a line has collapsed to a point, the error names its points.
-    pub fn measure(&self, open: &Mesh, lookup: &Rows, closed: &[Vec3]) -> Result<f32, Lost> {
-        let used = referenced(open);
-        let missing: Vec<u64> = [&self.a, &self.b]
-            .into_iter()
-            .flat_map(|ids| absent(ids, &used, lookup))
-            .collect();
-        if !missing.is_empty() {
-            return Err(Lost {
-                missing,
-                reason: "line points are no longer on the part".into(),
-            });
-        }
-        let rest: Vec<Vec3> = open.positions.iter().copied().map(Vec3::from).collect();
-        let a = Line::new(&self.a, &used, lookup, &rest, closed)?;
-        let b = Line::new(&self.b, &used, lookup, &rest, closed)?;
-        Ok(self.gap_error(&a, &b, &vec![Vec3::ZERO; closed.len()]))
-    }
-
     // Each point near the lines takes the move of the line point it is nearest to across the
     // surface, faded with that distance. Points on other sheets, even coincident ones, are not reached.
     fn fade(

@@ -1,5 +1,7 @@
-use super::{Connections, Mesh, Patch, Rows, Value, bind_patches, json};
+use super::{Channel, Connections, Rows};
 use glam::Vec3;
+use kata_model::Mesh;
+use serde_json::json;
 
 fn tile(width: f32, z: f32) -> Mesh {
     Mesh {
@@ -18,274 +20,15 @@ fn rows(mesh: &Mesh) -> Rows {
         .collect()
 }
 
-fn edit<'a>(
-    saved: &mut Connections,
-    mesh: &Mesh,
-    current: &Mesh,
-    change: &Value,
-    resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-) -> Result<Mesh, String> {
-    let rows = rows(mesh);
-    if saved.prepare_rebind(change, mesh, &rows)? {
-        saved.release(mesh, current, &rows, &resolve)?;
-    }
-    if saved.change(change, mesh, current, &rows, None, &resolve)? {
-        saved.release(mesh, current, &rows, &resolve)?;
-    }
-    *saved = Connections::load(&json!(saved))?;
-    saved.follow(mesh, &rows, resolve).map(|(mesh, _)| mesh)
-}
-
-#[test]
-fn adding_and_removing_a_patch_preserves_the_other_triangle_before_strain() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let stretched = tile(1.5, 0.);
-    let mut saved = Connections::default();
-    edit(
-        &mut saved,
-        &input,
-        &input,
-        &json!({"id":"edge","support":"base","point_ids":[10,20]}),
-        |_| Ok(&rest),
-    )?;
-    let (before, _) = saved.follow(&input, &rows(&input), |_| Ok(&stretched))?;
-    assert_ne!(before.positions, input.positions);
-    let added = edit(
-        &mut saved,
-        &input,
-        &before,
-        &json!({"id":"tip","support":"other","point_ids":[30]}),
-        |name| Ok(if name == "base" { &stretched } else { &rest }),
-    )?;
-    let released = edit(&mut saved, &input, &added, &json!({"id":"tip","detach":true}), |name| {
-        if name == "base" {
-            Ok(&stretched)
-        } else {
-            Err("detached patch was read".into())
-        }
-    })?;
-    assert_eq!(released.positions, before.positions);
-    let (returned, _) = saved.follow(&input, &rows(&input), |_| Ok(&rest))?;
-    assert_eq!(returned.positions, input.positions);
-    Ok(())
-}
-
-#[test]
-fn a_new_support_carries_every_point_after_the_last_connection_is_removed() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let moved = tile(1., 1.);
-    let mut saved = Connections::default();
-    edit(
-        &mut saved,
-        &input,
-        &input,
-        &json!({"id":"edge","support":"a","point_ids":[10,20]}),
-        |_| Ok(&rest),
-    )?;
-    let (before, _) = saved.follow(&input, &rows(&input), |_| Ok(&moved))?;
-    let free = edit(&mut saved, &input, &before, &json!({"detach":true}), |_| {
-        Err("released surface was read".into())
-    })?;
-    assert_eq!(free.positions, before.positions);
-    assert!(saved.sites.is_empty());
-    edit(
-        &mut saved,
-        &input,
-        &free,
-        &json!({"id":"edge","support":"b","point_ids":[30]}),
-        |_| Ok(&rest),
-    )?;
-    let (after, _) = saved.follow(&input, &rows(&input), |_| Ok(&moved))?;
-    for (&actual, &start) in after.positions.iter().zip(free.positions.iter()) {
-        assert!(Vec3::from(actual).abs_diff_eq(Vec3::from(start) + Vec3::Z, 1e-6));
-    }
-    Ok(())
-}
-
-#[test]
-fn switching_the_last_support_preserves_the_turned_contour() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let mut turned = tile(1., 0.);
-    std::sync::Arc::make_mut(&mut turned.positions)[2] = [0., 0., 1.];
-    for detach in [true, false] {
-        let mut saved = Connections::default();
-        edit(
-            &mut saved,
-            &input,
-            &input,
-            &json!({"id":"edge","support":"a","point_ids":[10,20]}),
-            |_| Ok(&rest),
-        )?;
-        let (before, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
-        if detach {
-            edit(&mut saved, &input, &before, &json!({"detach":true}), |_| {
-                Err("released surface was read".into())
-            })?;
-        }
-        let rebound = edit(
-            &mut saved,
-            &input,
-            &before,
-            &json!({"id":"edge","support":"b","point_ids":[30]}),
-            |_| Ok(&rest),
-        )?;
-        let (after, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
-        for (&actual, &[x, y, z]) in after.positions.iter().zip(before.positions.iter()) {
-            assert!(Vec3::from(actual).abs_diff_eq(Vec3::new(x, -z, y), 1e-6));
-        }
-        assert_eq!(rebound.positions, before.positions);
-    }
-    Ok(())
-}
-
-#[test]
-fn switching_a_support_on_one_shell_is_independent_of_the_other() -> Result<(), String> {
-    let input = Mesh {
-        positions: tile(0.5, 0.25)
-            .positions
-            .iter()
-            .chain(tile(0.5, 0.5).positions.iter())
-            .copied()
-            .collect(),
-        indices: [[0, 1, 2], [3, 4, 5]].into(),
-        point_ids: Some([10, 20, 30, 40, 50, 60].into()),
-        ..Mesh::default()
-    };
-    let lookup = rows(&input);
-    let rest = tile(1., 0.);
-    let mut turned = tile(1., 0.);
-    std::sync::Arc::make_mut(&mut turned.positions)[2] = [0., 0., 1.];
-    let patches = [("a", vec![10, 20]), ("other", vec![40])].map(|(name, point_ids)| Patch {
-        support: name.to_owned(),
-        point_ids,
-        support_ids: None,
-        bary: None,
-    });
-    for (template, detach) in [(true, true), (true, false), (false, true), (false, false)] {
-        let mut saved = if template {
-            Connections::from_links(bind_patches(&patches, &input, &[&rest, &rest], &lookup)?)?
-        } else {
-            let mut saved = Connections::default();
-            for (i, patch) in patches.iter().enumerate() {
-                edit(
-                    &mut saved,
-                    &input,
-                    &input,
-                    &json!({"id":format!("patch{i}"),"point_ids":patch.point_ids,"support":patch.support}),
-                    |_| Ok(&rest),
-                )?;
-            }
-            saved
-        };
-        let (before, _) = saved.follow(&input, &lookup, |s| Ok(if s == "a" { &turned } else { &rest }))?;
-        if detach {
-            edit(
-                &mut saved,
-                &input,
-                &before,
-                &json!({"id":"patch0","detach":true}),
-                |_| Ok(&rest),
-            )?;
-        }
-        let rebound = edit(
-            &mut saved,
-            &input,
-            &before,
-            &json!({"id":"patch0","support":"b"}),
-            |_| Ok(&rest),
-        )?;
-        assert_eq!(rebound.positions, before.positions);
-        let (after, _) = saved.follow(&input, &lookup, |s| Ok(if s == "b" { &turned } else { &rest }))?;
-        for (&actual, &[x, y, z]) in after.positions[..3].iter().zip(before.positions.iter()) {
-            assert!(Vec3::from(actual).abs_diff_eq(Vec3::new(x, -z, y), 1e-6));
-        }
-        assert_eq!(after.positions[3..], input.positions[3..]);
-    }
-    Ok(())
-}
-
-#[test]
-fn retargeting_one_split_point_at_a_time_rotates_the_whole_contour() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let turn = |[x, y, z]: [f32; 3]| [0.8_f32.mul_add(-y, 0.6 * x), 0.6_f32.mul_add(y, 0.8 * x), z];
-    let turned = Mesh {
-        positions: rest.positions.iter().copied().map(turn).collect(),
-        ..rest.clone()
-    };
-    for detach in [true, false] {
-        let mut saved = Connections::default();
-        edit(
-            &mut saved,
-            &input,
-            &input,
-            &json!({"id":"edge","support":"a","point_ids":[10,20]}),
-            |_| Ok(&rest),
-        )?;
-        let (before, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
-        let resolve = |name: &str| Ok(if name == "a" { &turned } else { &rest });
-        let split = edit(
-            &mut saved,
-            &input,
-            &before,
-            &json!({"id":"edge","split":"tip","point_ids":[10]}),
-            resolve,
-        )?;
-        let first = edit(&mut saved, &input, &split, &json!({"id":"edge","support":"b"}), resolve)?;
-        let change = if detach {
-            json!({"id":"tip","detach":true})
-        } else {
-            json!({"id":"tip","support":"b"})
-        };
-        let rebound = edit(&mut saved, &input, &first, &change, resolve)?;
-        let (after, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
-        for i in 0..input.positions.len() {
-            assert!(Vec3::from(rebound.positions[i]).abs_diff_eq(before.positions[i].into(), 1e-6));
-            assert!(Vec3::from(after.positions[i]).abs_diff_eq(turn(before.positions[i]).into(), 1e-6));
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn releasing_a_point_measures_the_contour_in_the_surviving_supports_current_frame() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let mut turned = tile(1., 0.);
-    std::sync::Arc::make_mut(&mut turned.positions)[2] = [0., 0., 1.];
-    let mut saved = Connections::default();
-    for change in [
-        json!({"id":"edge","support":"a","point_ids":[10,20]}),
-        json!({"id":"tip","support":"b","point_ids":[30]}),
-    ] {
-        edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
-    }
-    let resolve = |name: &str| Ok(if name == "a" { &turned } else { &rest });
-    let (before, _) = saved.follow(&input, &rows(&input), resolve)?;
-    let released = edit(&mut saved, &input, &before, &json!({"id":"tip","detach":true}), resolve)?;
-    for (&actual, &expected) in released.positions.iter().zip(before.positions.iter()) {
-        assert!(Vec3::from(actual).abs_diff_eq(expected.into(), 1e-6));
-    }
-    let (returned, _) = saved.follow(&input, &rows(&input), |_| Ok(&rest))?;
-    for (&actual, &[x, y, z]) in returned.positions.iter().zip(before.positions.iter()) {
-        assert!(Vec3::from(actual).abs_diff_eq(Vec3::new(x, z, -y), 1e-6));
-    }
-    Ok(())
-}
-
 #[test]
 fn a_weight_passes_on_that_share_of_the_support_motion() -> Result<(), String> {
     let input = tile(0.5, 0.25);
     let rest = tile(1., 0.);
     let lifted = tile(1., 0.1);
     for (weight, rise) in [(0., 0.), (0.25, 0.025), (1., 0.1)] {
-        let mut saved = Connections::default();
         let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"weight":weight});
-        edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
-        let (moved, _) = saved.follow(&input, &rows(&input), |_| Ok(&lifted))?;
+        let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
+        let (moved, _) = saved.follow_in(&input, &rows(&input), &[], |_| Ok(&lifted), Channel::Rest)?;
         for (a, b) in moved.positions.iter().zip(input.positions.iter()) {
             assert!((a[2] - b[2] - rise).abs() < 1e-6, "{weight}: {a:?} from {b:?}");
         }
@@ -304,13 +47,12 @@ fn an_inherited_morph_follows_the_support_morph_by_its_own_weight() -> Result<()
             normals: None,
         },
     ));
-    let mut saved = Connections::default();
     let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"morphs":{"blink":0.5}});
-    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
     let lookup = rows(&input);
-    let (mut out, _) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
+    let (mut out, _) = saved.follow_in(&input, &lookup, &[], |_| Ok(&rest), Channel::Rest)?;
     assert_eq!(
-        saved.inherit_morphs(&input, &lookup, |_| Ok(&rest), &mut out)?,
+        saved.inherit_from(&input, &lookup, &[], |_| Ok(&rest), &mut out, None)?,
         ["blink"]
     );
     let [(name, morph)] = out.morphs.as_slice() else {
@@ -320,9 +62,6 @@ fn an_inherited_morph_follows_the_support_morph_by_its_own_weight() -> Result<()
     for d in morph.positions.iter() {
         assert!((d[2] - 0.1).abs() < 1e-6, "{d:?}");
     }
-    let tune = json!({"id":"edge","morphs":false});
-    edit(&mut saved, &input, &input, &tune, |_| Ok(&rest))?;
-    assert_eq!(saved.inherited(|_| Ok(&rest))?, []);
     Ok(())
 }
 
@@ -450,7 +189,7 @@ fn a_rigid_fit_meets_pivots_exactly_and_turns_about_them() {
     let mut plane = |_: &crate::End, _: usize, now: glam::DVec3| glam::DVec3::new(now.x, now.y, 0.2);
     let slid = crate::fit(&[&slide], false, &mut plane);
     assert!(slid.settled);
-    assert_eq!(slid.stop, crate::Stop::Settled);
+    assert_eq!(slid.stop, crate::kinds::Stop::Settled);
     for (x, _) in along {
         assert!(slid.delta(x.into()).distance(glam::DVec3::new(5., 0., 0.2)) < 1e-9);
     }
@@ -514,18 +253,17 @@ fn under() -> Mesh {
 fn a_sliding_point_keeps_its_distance_moves_along_freely_and_stays_on_its_side_of_a_fold() -> Result<(), String> {
     let input = under();
     let rest = hairpin(0., 0.);
-    let mut saved = Connections::default();
     let change = json!({"id":"s","support":"pin","point_ids":[10,20,30],"kind":"slide"});
-    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
     let lookup = rows(&input);
     let along = hairpin(0., 0.5);
-    let (stayed, notes) = saved.follow(&input, &lookup, |_| Ok(&along))?;
+    let (stayed, notes) = saved.follow_in(&input, &lookup, &[], |_| Ok(&along), Channel::Rest)?;
     assert_eq!(notes["slid"], 3);
     for (a, b) in stayed.positions.iter().zip(input.positions.iter()) {
         assert!(Vec3::from(*a).distance(Vec3::from(*b)) < 1e-5, "{a:?} {b:?}");
     }
     let raised = hairpin(0.5, 0.);
-    let (lifted, _) = saved.follow(&input, &lookup, |_| Ok(&raised))?;
+    let (lifted, _) = saved.follow_in(&input, &lookup, &[], |_| Ok(&raised), Channel::Rest)?;
     for p in lifted.positions.iter() {
         assert!((p[2] - 0.1).abs() < 1e-5, "{p:?}");
     }
@@ -540,10 +278,9 @@ fn a_pivot_follows_its_place_but_not_the_support_turning() -> Result<(), String>
         positions: [[-1., 0., 0.], [1., 0., 0.], [0., 0., 1.]].into(),
         ..tile(1., 0.)
     };
-    let mut saved = Connections::default();
     let change = json!({"id":"p","support":"base","point_ids":[10,20,30],"kind":"pivot"});
-    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
-    let (moved, _) = saved.follow(&input, &rows(&input), |_| Ok(&tilted))?;
+    let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
+    let (moved, _) = saved.follow_in(&input, &rows(&input), &[], |_| Ok(&tilted), Channel::Rest)?;
     for (a, b) in moved
         .positions
         .iter()
@@ -551,32 +288,6 @@ fn a_pivot_follows_its_place_but_not_the_support_turning() -> Result<(), String>
     {
         assert!(Vec3::from(*a).distance(Vec3::from(b)) < 1e-6, "{a:?} {b:?}");
     }
-    Ok(())
-}
-
-#[test]
-fn rebinding_explicit_template_to_nearest_clears_explicit_flag() -> Result<(), String> {
-    let input = tile(0.5, 0.25);
-    let rest = tile(1., 0.);
-    let lookup = rows(&input);
-    let patch = Patch {
-        support: "base".into(),
-        point_ids: vec![10],
-        support_ids: Some(vec![[10, 20, 30]]),
-        bary: Some(vec![[0.5, 0.25, 0.25]]),
-    };
-    let mut saved = Connections::from_links(bind_patches(&[patch], &input, &[&rest], &lookup)?)?;
-    let (_, before) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
-    assert_eq!(before["patches"][0]["explicit"], true);
-    edit(
-        &mut saved,
-        &input,
-        &input,
-        &json!({"id":"patch0","support":"base","point_ids":[10]}),
-        |_| Ok(&rest),
-    )?;
-    let (_, after) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
-    assert_eq!(after["patches"][0]["explicit"], false);
     Ok(())
 }
 
@@ -635,26 +346,24 @@ fn nearly_coplanar_pivots_stay_bounded_and_preserve_pin_motion() -> Result<(), S
     let delta_b = [1.4e-4, -1.4e-4, 0.0];
     let moved_b = shift_mesh(&support_b, delta_b);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "a" { &support_a } else { &support_b });
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &input,
-        &input,
-        &json!({"id":"bone_a","support":"a","point_ids":[10,11,12],"kind":"pivot"}),
-        rest_resolve,
-    )?;
-    edit(
-        &mut saved,
-        &input,
-        &input,
-        &json!({"id":"bone_b","support":"b","point_ids":[13,14,15],"kind":"pivot"}),
+        &rows(&input),
+        vec![
+            json!({"id":"bone_a","support":"a","point_ids":[10,11,12],"kind":"pivot"}),
+            json!({"id":"bone_b","support":"b","point_ids":[13,14,15],"kind":"pivot"}),
+        ],
         rest_resolve,
     )?;
 
-    let (moved, notes) = saved.follow(&input, &rows(&input), |name| {
-        Ok(if name == "a" { &support_a } else { &moved_b })
-    })?;
+    let (moved, notes) = saved.follow_in(
+        &input,
+        &rows(&input),
+        &[],
+        |name| Ok(if name == "a" { &support_a } else { &moved_b }),
+        Channel::Rest,
+    )?;
     for (idx, (&after, &before)) in moved.positions[..3].iter().zip(&input.positions[..3]).enumerate() {
         assert!(
             Vec3::from(after).distance(Vec3::from(before)) < 1e-6,
@@ -738,25 +447,29 @@ fn multi_shell_reports_underconstrained_shell_separately() -> Result<(), String>
     let plate_b1 = make_plate([1.0 + 5e-5, -5e-5, 0.0]);
     let moved_b1 = make_plate([1.0 + 2.5e-4, -2.5e-4, 0.0]);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| match name {
         "a" => Ok(&plate_a),
         "b0" => Ok(&plate_b0),
         _ => Ok(&plate_b1),
     };
-    for change in [
+    let targets = vec![
         json!({"id":"shell_a","support":"a","point_ids":[100,101,102,103],"kind":"pivot"}),
         json!({"id":"shell_b0","support":"b0","point_ids":[200,201],"kind":"pivot"}),
         json!({"id":"shell_b1","support":"b1","point_ids":[202],"kind":"pivot"}),
-    ] {
-        edit(&mut saved, &input, &input, &change, rest_resolve)?;
-    }
+    ];
+    let saved = Connections::capture(&input, &rows(&input), targets, rest_resolve)?;
 
-    let (moved, notes) = saved.follow(&input, &rows(&input), |name| match name {
-        "a" => Ok(&moved_a),
-        "b0" => Ok(&plate_b0),
-        _ => Ok(&moved_b1),
-    })?;
+    let (moved, notes) = saved.follow_in(
+        &input,
+        &rows(&input),
+        &[],
+        |name| match name {
+            "a" => Ok(&moved_a),
+            "b0" => Ok(&plate_b0),
+            _ => Ok(&moved_b1),
+        },
+        Channel::Rest,
+    )?;
     assert_eq!(notes["components"], 2);
     assert_eq!(notes["unbound_component_ids"], json!([]));
     assert_eq!(notes["underconstrained_component_ids"], json!([200]));
@@ -770,101 +483,6 @@ fn multi_shell_reports_underconstrained_shell_separately() -> Result<(), String>
         assert!(travel < 0.001, "shell 2 vertex {} moved {travel} m", idx + 5);
     }
     Ok(())
-}
-
-#[test]
-fn well_conditioned_3d_affine_field_interpolates_smoothly() {
-    use glam::{DMat3, DQuat, DVec3};
-
-    let linear = DMat3::from_cols(
-        DVec3::new(0.2, 0.0, 0.0),
-        DVec3::new(0.05, -0.1, 0.0),
-        DVec3::new(0.0, 0.02, 0.15),
-    );
-    let translate = DVec3::new(0.1, -0.2, 0.3);
-    let affine = |point: DVec3| translate + linear * point;
-    let corners: Vec<_> = [-1.0, 1.0]
-        .into_iter()
-        .flat_map(|sx| {
-            [-1.0, 1.0]
-                .into_iter()
-                .flat_map(move |sy| [-1.0, 1.0].into_iter().map(move |sz| DVec3::new(sx, sy, sz)))
-        })
-        .map(|point| (point, affine(point)))
-        .collect();
-    let field = crate::Field::new(corners.iter().copied(), DMat3::ZERO);
-    for query in [DVec3::ZERO, DVec3::new(0.5, 0.2, -0.3), DVec3::new(-0.6, 0.4, 0.1)] {
-        let got = field.shift(query);
-        let want = affine(query);
-        assert!(got.distance(want) < 5e-3, "query {query:?}: got {got:?}, want {want:?}");
-    }
-    assert!(field.shift(DVec3::ONE).distance(affine(DVec3::ONE)) < 1e-12);
-
-    // Exact rigid rotation matching `prior` stays exact even on collinear sites.
-    let rot = DMat3::from_quat(DQuat::from_axis_angle(DVec3::new(1.0, 2.0, -1.0).normalize(), 0.7));
-    let prior = rot - DMat3::IDENTITY;
-    let line = [DVec3::new(0.0, 0.0, 0.0), DVec3::new(1.0, 0.0, 0.0)]
-        .into_iter()
-        .map(|point| (point, prior * point + translate));
-    let rigid = crate::Field::new(line, prior);
-    let sample = DVec3::new(0.3, 0.8, -0.5);
-    assert!(rigid.shift(sample).distance(prior * sample + translate) < 1e-12);
-
-    // Two-ended stretch preserves longitudinal interpolation along the muscle axis.
-    let mut ends = Vec::new();
-    for sx in [-0.05, 0.05] {
-        for sz in [-0.05, 0.05] {
-            ends.push((DVec3::new(sx, 0.0, sz), DVec3::ZERO));
-            ends.push((DVec3::new(sx, 1.0, sz), DVec3::new(0.0, 0.2, 0.0)));
-        }
-    }
-    let stretched = crate::Field::new(ends.into_iter(), DMat3::ZERO);
-    for (frac, expected) in [(0.25, 0.05), (0.5, 0.1), (0.75, 0.15)] {
-        let got = stretched.shift(DVec3::new(0.0, frac, 0.0));
-        assert!(
-            (got.y - expected).abs() < 1e-3,
-            "at y={frac}: got {got:?}, expected y={expected}"
-        );
-    }
-
-    // Thin well-spanned 3D strap box: directional leverage avoids cross-axis shrinkage.
-    let strap_field = crate::Field::new(
-        [-0.1, 0.1]
-            .into_iter()
-            .flat_map(|x| {
-                [0.0, 1.0]
-                    .into_iter()
-                    .flat_map(move |y| [-0.02, 0.02].into_iter().map(move |z| DVec3::new(x, y, z)))
-            })
-            .map(|point| (point, DVec3::new(0.0, 0.0, 0.5 * point.z))),
-        DMat3::ZERO,
-    );
-    let strap_got = strap_field.shift(DVec3::new(0.0, 0.25, 0.02));
-    assert!(
-        (strap_got.z - 0.01).abs() < 5e-4,
-        "thin 3D box z-shift suffered cross-axis shrinkage: {strap_got:?}"
-    );
-
-    // Unbalanced 25:1 two-ended fan (100 origin pins vs 4 insertion pins) keeps low lag.
-    let mut fan = Vec::new();
-    for x_index in 0_u8..10 {
-        for z_index in 0_u8..10 {
-            let x = 0.01_f64.mul_add(f64::from(x_index), -0.05);
-            let z = 0.01_f64.mul_add(f64::from(z_index), -0.05);
-            fan.push((DVec3::new(x, 0.0, z), DVec3::ZERO));
-        }
-    }
-    for sx in [-0.01, 0.01] {
-        for sz in [-0.01, 0.01] {
-            fan.push((DVec3::new(sx, 1.0, sz), DVec3::new(0.0, 0.2, 0.0)));
-        }
-    }
-    let fan_field = crate::Field::new(fan.into_iter(), DMat3::ZERO);
-    let mid = fan_field.shift(DVec3::new(0.0, 0.5, 0.0));
-    assert!(
-        (mid.y - 0.1).abs() < 5e-3,
-        "25:1 unbalanced fan midpoint lagged: {mid:?}"
-    );
 }
 
 #[test]
@@ -900,15 +518,13 @@ fn elevated_flat_planar_shell_is_not_falsely_underconstrained() -> Result<(), St
         indices: [[0, 1, 2], [1, 3, 2]].into(),
         ..Mesh::default()
     };
-    let mut saved = Connections::default();
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"flat","support":"s","point_ids":[10,11,12],"kind":"stick"}),
+        &rows(&driven),
+        vec![json!({"id":"flat","support":"s","point_ids":[10,11,12],"kind":"stick"})],
         |_| Ok(&support),
     )?;
-    let (_, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&moved_support))?;
+    let (_, notes) = saved.follow_in(&driven, &rows(&driven), &[], |_| Ok(&moved_support), Channel::Rest)?;
     assert_eq!(notes["underconstrained_component_ids"], json!([]));
     Ok(())
 }
@@ -1030,26 +646,24 @@ fn curved_two_bone_muscle_has_no_cliff_or_inversion() -> Result<(), String> {
     let move_humerus = |pos: Vec3| pivot + shift + turn * (pos - pivot);
     let humerus_after = transform_mesh(&humerus, move_humerus);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "scapula" { &scapula } else { &humerus });
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"origin","support":"scapula","point_ids":[100,101,102,103,104,105]}),
-        rest_resolve,
-    )?;
-    edit(
-        &mut saved,
-        &driven,
-        &driven,
-        &json!({"id":"insert","support":"humerus","point_ids":[124,125,126,127,128,129]}),
+        &rows(&driven),
+        vec![
+            json!({"id":"origin","support":"scapula","point_ids":[100,101,102,103,104,105]}),
+            json!({"id":"insert","support":"humerus","point_ids":[124,125,126,127,128,129]}),
+        ],
         rest_resolve,
     )?;
 
-    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
-        Ok(if name == "scapula" { &scapula } else { &humerus_after })
-    })?;
+    let (moved, _) = saved.follow_in(
+        &driven,
+        &rows(&driven),
+        &[],
+        |name| Ok(if name == "scapula" { &scapula } else { &humerus_after }),
+        Channel::Rest,
+    )?;
 
     for idx in 0..6 {
         assert!(Vec3::from(moved.positions[idx]).distance(Vec3::from(driven.positions[idx])) < 1e-5);
@@ -1134,28 +748,26 @@ fn long_muscle_local_rotation_avoids_lever_arm_fling() -> Result<(), String> {
     let rotate_distal = |pos: Vec3| pivot + turn * (pos - pivot);
     let moved_distal = transform_mesh(&distal, rotate_distal);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "prox" { &proximal } else { &distal });
     let prox_ids: Vec<u64> = (208..216).collect();
     let dist_ids: Vec<u64> = (268..276).collect();
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"prox","support":"prox","point_ids":prox_ids}),
-        rest_resolve,
-    )?;
-    edit(
-        &mut saved,
-        &driven,
-        &driven,
-        &json!({"id":"dist","support":"dist","point_ids":dist_ids}),
+        &rows(&driven),
+        vec![
+            json!({"id":"prox","support":"prox","point_ids":prox_ids}),
+            json!({"id":"dist","support":"dist","point_ids":dist_ids}),
+        ],
         rest_resolve,
     )?;
 
-    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
-        Ok(if name == "prox" { &proximal } else { &moved_distal })
-    })?;
+    let (moved, _) = saved.follow_in(
+        &driven,
+        &rows(&driven),
+        &[],
+        |name| Ok(if name == "prox" { &proximal } else { &moved_distal }),
+        Channel::Rest,
+    )?;
 
     // Free proximal cantilever follows the fixed proximal bone frame.
     for idx in 0..4 {
@@ -1225,28 +837,26 @@ fn two_bone_axial_twist_preserves_mid_section_radius() -> Result<(), String> {
     let twist = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let moved_distal = transform_mesh(&distal, |pos| twist * pos);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "a" { &proximal } else { &distal });
     let start_ring: Vec<u64> = (300..312).collect();
     let end_ring: Vec<u64> = (396..408).collect();
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"a","support":"a","point_ids":start_ring}),
-        rest_resolve,
-    )?;
-    edit(
-        &mut saved,
-        &driven,
-        &driven,
-        &json!({"id":"b","support":"b","point_ids":end_ring}),
+        &rows(&driven),
+        vec![
+            json!({"id":"a","support":"a","point_ids":start_ring}),
+            json!({"id":"b","support":"b","point_ids":end_ring}),
+        ],
         rest_resolve,
     )?;
 
-    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
-        Ok(if name == "a" { &proximal } else { &moved_distal })
-    })?;
+    let (moved, _) = saved.follow_in(
+        &driven,
+        &rows(&driven),
+        &[],
+        |name| Ok(if name == "a" { &proximal } else { &moved_distal }),
+        Channel::Rest,
+    )?;
 
     let half_twist = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_4);
     for side in 0..usize::from(sides) {
@@ -1296,25 +906,23 @@ fn check_non_manifold_and_obtuse(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), S
         ..Mesh::default()
     };
     let moved_b = transform_mesh(plate_b, |pos| pos + Vec3::new(0.0, 0.02, 0.0));
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "a" { plate_a } else { plate_b });
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"a","support":"a","point_ids":[400]}),
+        &rows(&driven),
+        vec![
+            json!({"id":"a","support":"a","point_ids":[400]}),
+            json!({"id":"b","support":"b","point_ids":[403]}),
+        ],
         rest_resolve,
     )?;
-    edit(
-        &mut saved,
+    let (moved, _) = saved.follow_in(
         &driven,
-        &driven,
-        &json!({"id":"b","support":"b","point_ids":[403]}),
-        rest_resolve,
+        &rows(&driven),
+        &[],
+        |name| Ok(if name == "a" { plate_a } else { &moved_b }),
+        Channel::Rest,
     )?;
-    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| {
-        Ok(if name == "a" { plate_a } else { &moved_b })
-    })?;
     for (idx, (&after, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {
         let delta = Vec3::from(after) - Vec3::from(before);
         assert!(delta.is_finite(), "non-finite displacement at vertex {idx}");
@@ -1358,25 +966,23 @@ fn check_curve_mesh(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), String> {
         ..Mesh::default()
     };
     let moved_b = transform_mesh(plate_b, |pos| pos + Vec3::new(0.0, 0.03, 0.0));
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| Ok(if name == "a" { plate_a } else { plate_b });
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &curve,
-        &curve,
-        &json!({"id":"start","support":"a","point_ids":[500]}),
+        &rows(&curve),
+        vec![
+            json!({"id":"start","support":"a","point_ids":[500]}),
+            json!({"id":"end","support":"b","point_ids":[504]}),
+        ],
         rest_resolve,
     )?;
-    edit(
-        &mut saved,
+    let (moved, _) = saved.follow_in(
         &curve,
-        &curve,
-        &json!({"id":"end","support":"b","point_ids":[504]}),
-        rest_resolve,
+        &rows(&curve),
+        &[],
+        |name| Ok(if name == "a" { plate_a } else { &moved_b }),
+        Channel::Rest,
     )?;
-    let (moved, _) = saved.follow(&curve, &rows(&curve), |name| {
-        Ok(if name == "a" { plate_a } else { &moved_b })
-    })?;
     for (idx, (&after, &before)) in moved.positions.iter().zip(curve.positions.iter()).enumerate() {
         let delta = Vec3::from(after) - Vec3::from(before);
         let want_y = (before[0] / 0.15) * 0.03;
@@ -1421,23 +1027,17 @@ fn rotating_stick_with_passive_slide_preserves_rigid_rotation() -> Result<(), St
     let turn = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let support_turned = transform_mesh(&support_rest, |pos| turn * pos);
 
-    let mut saved = Connections::default();
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"stick","support":"base","point_ids":[10],"kind":"stick"}),
-        |_| Ok(&support_rest),
-    )?;
-    edit(
-        &mut saved,
-        &driven,
-        &driven,
-        &json!({"id":"slide","support":"base","point_ids":[20],"kind":"slide"}),
+        &rows(&driven),
+        vec![
+            json!({"id":"stick","support":"base","point_ids":[10],"kind":"stick"}),
+            json!({"id":"slide","support":"base","point_ids":[20],"kind":"slide"}),
+        ],
         |_| Ok(&support_rest),
     )?;
 
-    let (moved, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&support_turned))?;
+    let (moved, notes) = saved.follow_in(&driven, &rows(&driven), &[], |_| Ok(&support_turned), Channel::Rest)?;
     assert_eq!(notes["slid"], 1);
     for (idx, (&actual, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {
         let want = turn * Vec3::from(before);
@@ -1490,27 +1090,28 @@ fn three_class_scale_and_rotation_interpolation_stays_smooth_and_exact() -> Resu
     let after_mid = transform_mesh(&plate_mid, map_mid);
     let after_hi = transform_mesh(&plate_hi, map_hi);
 
-    let mut saved = Connections::default();
     let rest_resolve = |name: &str| match name {
         "s0" => Ok(&plate_zero),
         "s1" => Ok(&plate_mid),
         _ => Ok(&plate_hi),
     };
-    for (id, sup, pid) in [("g0", "s0", 600_u64), ("g1", "s1", 601), ("g2", "s2", 602)] {
-        edit(
-            &mut saved,
-            &driven,
-            &driven,
-            &json!({"id":id,"support":sup,"point_ids":[pid]}),
-            rest_resolve,
-        )?;
-    }
+    let targets = [("g0", "s0", 600_u64), ("g1", "s1", 601), ("g2", "s2", 602)]
+        .into_iter()
+        .map(|(id, sup, pid)| json!({"id":id,"support":sup,"point_ids":[pid]}))
+        .collect();
+    let saved = Connections::capture(&driven, &rows(&driven), targets, rest_resolve)?;
 
-    let (moved, _) = saved.follow(&driven, &rows(&driven), |name| match name {
-        "s0" => Ok(&plate_zero),
-        "s1" => Ok(&after_mid),
-        _ => Ok(&after_hi),
-    })?;
+    let (moved, _) = saved.follow_in(
+        &driven,
+        &rows(&driven),
+        &[],
+        |name| match name {
+            "s0" => Ok(&plate_zero),
+            "s1" => Ok(&after_mid),
+            _ => Ok(&after_hi),
+        },
+        Channel::Rest,
+    )?;
     for (idx, &pos) in moved.positions.iter().enumerate() {
         assert!(Vec3::from(pos).is_finite(), "non-finite vertex {idx}");
     }
@@ -1571,15 +1172,13 @@ fn overlapping_shells_report_underconstrained_per_shell() -> Result<(), String> 
     );
     let lifted = transform_mesh(&support, |pos| pos + Vec3::new(0.0, 0.0, 0.01));
 
-    let mut saved = Connections::default();
-    edit(
-        &mut saved,
+    let saved = Connections::capture(
         &driven,
-        &driven,
-        &json!({"id":"both","support":"s","point_ids":[100,101,102,103,200,201]}),
+        &rows(&driven),
+        vec![json!({"id":"both","support":"s","point_ids":[100,101,102,103,200,201]})],
         |_| Ok(&support),
     )?;
-    let (moved, notes) = saved.follow(&driven, &rows(&driven), |_| Ok(&lifted))?;
+    let (moved, notes) = saved.follow_in(&driven, &rows(&driven), &[], |_| Ok(&lifted), Channel::Rest)?;
     assert_eq!(notes["components"], 2);
     assert_eq!(notes["underconstrained_component_ids"], json!([200]));
     for (idx, (&after, &before)) in moved.positions.iter().zip(driven.positions.iter()).enumerate() {

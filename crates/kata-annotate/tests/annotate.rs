@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
-use kata_annotate::{Annotation, Status, annotate};
+use kata_annotate::{Annotated, Annotation, Status, annotate_raw};
 use kata_kernel::{evaluate, world_matrices};
-use kata_model::{Mesh, Morph, PartTree, RigidAttachment, SemanticPath, Skeleton};
+use kata_model::{Mesh, Morph, PartTree, SemanticPath, Skeleton};
 
 type Joint<'a> = (&'a str, Option<&'a str>, [f32; 3]);
 
@@ -110,7 +110,11 @@ fn character(skeleton: Skeleton, parts: Vec<(&str, Mesh)>) -> PartTree {
     }
 }
 
-fn bone<'a>(tree: &'a PartTree, name: &str) -> &'a str {
+fn annotated(tree: PartTree, hint: Option<&str>, rest: bool) -> Annotated {
+    annotate_raw(tree.parts, tree.skeleton, tree.mapping, hint, rest).expect("annotates")
+}
+
+fn bone<'a>(tree: &'a Annotated, name: &str) -> &'a str {
     tree.mapping.bones.get(name).map_or("", String::as_str)
 }
 
@@ -142,7 +146,8 @@ const MIXAMO: [&str; 16] = [
 fn mixamo_upleg_is_the_thigh_and_leg_the_shin() {
     let skeleton = skeleton(&humanoid(MIXAMO, 1.0));
     let body = strip(&skeleton, "mixamorig:Spine", [0.0, 1.0, 0.1], [0.0, 1.4, 0.1], "Body");
-    let (tree, report) = annotate(&character(skeleton, vec![("Body", body)]), None, false).expect("annotates");
+    let tree = annotated(character(skeleton, vec![("Body", body)]), None, false);
+    let report = &tree.report;
     assert_eq!(report.source.name, "mixamo");
     assert_eq!(bone(&tree, "thigh.L"), "mixamorig:LeftUpLeg");
     assert_eq!(bone(&tree, "shin.L"), "mixamorig:LeftLeg");
@@ -172,7 +177,7 @@ fn mmd_english_leg_is_the_thigh_and_knee_the_shin() {
     ];
     let skeleton = skeleton(&humanoid(names, 1.0));
     let body = strip(&skeleton, "Spine_08", [0.0, 1.0, 0.1], [0.0, 1.4, 0.1], "Body");
-    let (tree, _) = annotate(&character(skeleton, vec![("Body", body)]), None, false).expect("annotates");
+    let tree = annotated(character(skeleton, vec![("Body", body)]), None, false);
     assert_eq!(bone(&tree, "thigh.L"), "Left leg_20");
     assert_eq!(bone(&tree, "shin.L"), "Left knee_21");
     assert_eq!(bone(&tree, "forearm.L"), "Left elbow_14");
@@ -209,7 +214,7 @@ fn cjk_names_match_whole_tokens() {
         skeleton.clone(),
         parts.iter().map(|name| (*name, piece(name))).collect(),
     );
-    let (_, report) = annotate(&tree, None, false).expect("annotates");
+    let report = annotated(tree, None, false).report;
     assert_eq!(report.source.name, "mmd");
     for (from, expected) in [
         ("眼镜", "accessory.face"),
@@ -238,7 +243,7 @@ fn a_part_mostly_on_body_joints_is_skin_even_with_a_few_face_vertices() {
         .iter_mut()
         .next()
         .expect("first row")[0] = face;
-    let (_, report) = annotate(&character(skeleton, vec![("Object_1", body)]), Some("mmd"), false).expect("annotates");
+    let report = annotated(character(skeleton, vec![("Object_1", body)]), Some("mmd"), false).report;
     assert_eq!(role(&report, "Object_1"), "body.skin");
 }
 
@@ -274,7 +279,8 @@ fn a_backward_rig_turns_with_its_unskinned_parts() {
     let mut hat = strip(&skeleton, "J_Bip_C_Head", [0.1, 1.6, 0.2], [0.2, 1.6, 0.2], "Hat");
     (hat.joints, hat.weights) = (None, None);
     let tree = character(skeleton, vec![("Body", body), ("Hat", hat.clone())]);
-    let (turned, report) = annotate(&tree, None, false).expect("annotates");
+    let turned = annotated(tree.clone(), None, false);
+    let report = turned.report;
     assert!(report.facing.turned, "{}", report.facing.evidence);
     assert_eq!(report.facing.unskinned, ["accessory.head"]);
     let moved = turned.parts[&path("accessory.head")].positions.clone();
@@ -282,7 +288,12 @@ fn a_backward_rig_turns_with_its_unskinned_parts() {
         assert!((was[0] + now[0]).abs() < 1e-6 && (was[2] + now[2]).abs() < 1e-6 && (was[1] - now[1]).abs() < 1e-6);
     }
     let before = evaluate(&tree).expect("GPU");
-    let after = evaluate(&turned).expect("GPU");
+    let after = evaluate(&PartTree {
+        parts: turned.parts,
+        skeleton: turned.skeleton.clone(),
+        ..PartTree::default()
+    })
+    .expect("GPU");
     for (was, now) in before[&path("Body")].iter().zip(after[&path("body.skin")].iter()) {
         assert!((was[0] + now[0]).abs() < 1e-5 && (was[2] + now[2]).abs() < 1e-5);
     }
@@ -293,7 +304,7 @@ fn a_backward_rig_turns_with_its_unskinned_parts() {
 }
 
 #[test]
-fn the_rest_pose_aims_arms_forty_degrees_down_and_carries_attached_rigid_parts() {
+fn the_rest_pose_aims_arms_forty_degrees_down_and_lists_unskinned_parts() {
     let skeleton = skeleton(&humanoid(VROID, 1.0));
     let body = strip(
         &skeleton,
@@ -304,14 +315,9 @@ fn the_rest_pose_aims_arms_forty_degrees_down_and_carries_attached_rigid_parts()
     );
     let mut ring = strip(&skeleton, "J_Bip_L_Hand", [0.75, 1.4, 0.0], [0.8, 1.4, 0.0], "Ring");
     (ring.joints, ring.weights) = (None, None);
-    let mut tree = character(skeleton, vec![("Body", body), ("Ring", ring)]);
-    tree.relations.rigid_attachments.push(RigidAttachment {
-        part: path("Ring"),
-        region: None,
-        joint: "J_Bip_L_Hand".into(),
-        tolerance: 0.001,
-    });
-    let (posed, report) = annotate(&tree, None, true).expect("annotates");
+    let tree = character(skeleton, vec![("Body", body), ("Ring", ring)]);
+    let posed = annotated(tree, None, true);
+    let report = posed.report;
     assert!(report.rest.turned.contains_key("upper_arm.L"));
     let skeleton = posed.skeleton.as_ref().expect("skeleton");
     let worlds = world_matrices(skeleton);
@@ -322,10 +328,7 @@ fn the_rest_pose_aims_arms_forty_degrees_down_and_carries_attached_rigid_parts()
     let arm = (at("J_Bip_L_LowerArm") - at("J_Bip_L_UpperArm")).normalize();
     let down = 40f32.to_radians();
     assert!(arm.distance(Vec3::new(down.cos(), -down.sin(), 0.0)) < 1e-4, "{arm}");
-    assert_eq!(report.rest.carried, ["accessory.hand"]);
-    let ring = posed.parts[&path("accessory.hand")].positions[0];
-    assert!(Vec3::from(ring).distance(at("J_Bip_L_Hand")) < 0.2);
-    assert!(ring[1] < 1.3, "{ring:?}");
+    assert_eq!(report.rest.left, ["accessory.hand"]);
 }
 
 #[test]
@@ -350,7 +353,8 @@ fn morph_names_give_controls_and_controls_compose_compounds() {
     .iter()
     .map(|name| ((*name).to_owned(), delta.clone()))
     .collect();
-    let (tree, report) = annotate(&character(skeleton, vec![("Face", face)]), None, false).expect("annotates");
+    let tree = annotated(character(skeleton, vec![("Face", face)]), None, false);
+    let report = &tree.report;
     let status = |name: &str| {
         report
             .expressions
@@ -422,7 +426,8 @@ fn face_openings_give_corners_from_inner_to_outer_and_right_to_left() {
         material: Some("Face_00_SKIN".into()),
         ..Mesh::default()
     };
-    let (tree, report) = annotate(&character(skeleton, vec![("Face", face)]), None, false).expect("annotates");
+    let tree = annotated(character(skeleton, vec![("Face", face)]), None, false);
+    let report = &tree.report;
     let mesh = &tree.parts[&path("head.face")];
     let at = |name: &str| {
         let anchor = mesh
@@ -449,8 +454,9 @@ fn annotating_twice_keeps_everything_as_authored() {
         [0.0, 1.4, 0.1],
         "Body_SKIN",
     );
-    let (once, _) = annotate(&character(skeleton, vec![("Body", body)]), None, true).expect("annotates");
-    let (twice, report) = annotate(&once, None, true).expect("annotates");
+    let once = annotated(character(skeleton, vec![("Body", body)]), None, true);
+    let twice = annotate_raw(once.parts.clone(), once.skeleton, once.mapping.clone(), None, true).expect("annotates");
+    let report = twice.report;
     assert_eq!(
         once.parts.keys().collect::<Vec<_>>(),
         twice.parts.keys().collect::<Vec<_>>()

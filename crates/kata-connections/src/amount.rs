@@ -62,12 +62,6 @@ impl Amount {
             Self::Each(each) => each[each.binary_search_by_key(&id, |&(i, _)| i).expect("a share per point")].1,
         }
     }
-
-    pub(crate) fn keep(&mut self, ids: &[u64]) {
-        if let Self::Each(each) = self {
-            each.retain(|(id, _)| ids.contains(id));
-        }
-    }
 }
 
 impl Inherit {
@@ -103,14 +97,6 @@ impl Inherit {
         match self {
             Self::All(_) => available.collect(),
             Self::Named(named) => named.keys().map(String::as_str).collect(),
-        }
-    }
-
-    pub(crate) fn keep(&mut self, ids: &[u64]) {
-        if let Self::Named(named) = self {
-            for w in named.values_mut() {
-                w.keep(ids);
-            }
         }
     }
 }
