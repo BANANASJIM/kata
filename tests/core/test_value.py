@@ -1,9 +1,14 @@
 """Standard attributes and round-trip packing between Kata values and native kernels."""
 
+import dataclasses
+import gc
+import weakref
+
 import numpy as np
 import pytest
 
 from kata import _kata
+from kata.algorithms.skin import pose_skin
 from kata.core import packing, standard, value
 from kata.core.value import Geometry, Skeleton
 from kata.kernels.native import conversion
@@ -245,3 +250,251 @@ def test_skeleton_round_trips_across_native_skeleton() -> None:
     assert np.array_equal(rebuilt.joint["follow"], np.full(4, -1, dtype=np.int32))
     again = packing.to_skeleton(conversion._rig(conversion._skeleton(packing.from_skeleton(rebuilt))))  # noqa: SLF001
     assert value.digest(again) == value.digest(rebuilt)
+
+
+@pytest.mark.parametrize("mode", ["no_corner_attrs", "seamless", "seamed"])
+def test_unordered_ids_round_trip_across_packing_modes(mode: str) -> None:
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    point_ids = np.array([900, 10, 400, 77], dtype=np.uint64)
+    face_ids = np.array([5000, 12], dtype=np.uint64)
+    corners = np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32)
+    geom = Geometry(
+        point={"id": point_ids, "position": positions},
+        corner={"point": corners},
+        face={"id": face_ids, "size": np.array([3, 3], dtype=np.uint32)},
+    )
+    if mode == "seamless":
+        geom = geom.replace(
+            corner={
+                "uv": np.array(
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    dtype=np.float32,
+                )
+            }
+        )
+    elif mode == "seamed":
+        geom = geom.replace(
+            corner={
+                "uv": np.array(
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.25, 0.0], [0.75, 1.0], [0.0, 1.0]],
+                    dtype=np.float32,
+                )
+            }
+        )
+    packed = packing.from_geometry(geom)
+    assert packed["indices"].flags.writeable is False
+    rebuilt_direct = packing.to_geometry(packed, geom.whole)
+    rebuilt_native = packing.to_geometry(conversion._mesh(conversion._part(packed)), geom.whole)  # noqa: SLF001
+    for rebuilt in (rebuilt_direct, rebuilt_native):
+        assert np.array_equal(rebuilt.point["id"], point_ids)
+        assert np.array_equal(rebuilt.face["id"], face_ids)
+        assert value.digest(rebuilt) == value.digest(geom)
+
+
+def test_to_geometry_merges_ordered_duplicate_and_interleaved_point_ids() -> None:
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        dtype=np.float32,
+    )
+    # Non-decreasing with duplicates.
+    sorted_dups = packing.to_geometry(
+        {
+            "positions": positions[:4],
+            "indices": np.array([[0, 1, 2], [0, 3, 2]], dtype=np.uint32),
+            "point_ids": np.array([10, 20, 20, 30], dtype=np.uint64),
+            "face_ids": np.array([1, 2], dtype=np.uint64),
+        }
+    )
+    assert sorted_dups.point["id"].tolist() == [10, 20, 30]
+    assert sorted_dups.corner["point"].tolist() == [0, 1, 1, 0, 2, 1]
+
+    # Interleaved unordered duplicates.
+    interleaved = packing.to_geometry(
+        {
+            "positions": positions,
+            "indices": np.array([[0, 1, 2], [4, 3, 2]], dtype=np.uint32),
+            "point_ids": np.array([40, 10, 20, 10, 40], dtype=np.uint64),
+            "face_ids": np.array([9, 3], dtype=np.uint64),
+        }
+    )
+    assert interleaved.point["id"].tolist() == [40, 10, 20]
+    assert interleaved.corner["point"].tolist() == [0, 1, 2, 0, 1, 2]
+
+
+def test_isolated_points_and_zero_face_point_cloud_round_trip() -> None:
+    # Isolated points at start (0), middle (3), and end (6).
+    positions = np.arange(21, dtype=np.float32).reshape(7, 3)
+    point_ids = np.array([70, 10, 20, 80, 40, 50, 90], dtype=np.uint64)
+    corners = np.array([1, 2, 4, 2, 5, 4], dtype=np.uint32)
+    uvs_seamless = np.array(
+        [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]],
+        dtype=np.float32,
+    )
+    uvs_seamed = uvs_seamless.copy()
+    uvs_seamed[3] = [0.9, 0.1]
+
+    for uvs in (uvs_seamless, uvs_seamed):
+        geom = Geometry(
+            point={"id": point_ids, "position": positions},
+            corner={"point": corners, "uv": uvs},
+            face={"id": np.array([300, 100], dtype=np.uint64), "size": np.array([3, 3], dtype=np.uint32)},
+        )
+        packed = packing.from_geometry(geom)
+        unused_rows = np.isin(packed["point_ids"], [70, 80, 90])
+        assert np.all(packed["uvs"][unused_rows] == 0.0)
+        rebuilt = packing.to_geometry(conversion._mesh(conversion._part(packed)))  # noqa: SLF001
+        assert value.digest(rebuilt) == value.digest(geom)
+
+    # Zero-face point cloud with non-empty points and empty (0, 2) UV column.
+    cloud = Geometry(
+        point={
+            "id": np.array([30, 10, 20], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+        },
+        corner={"point": np.empty(0, dtype=np.uint32), "uv": np.empty((0, 2), dtype=np.float32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    packed_cloud = packing.from_geometry(cloud)
+    assert packed_cloud["indices"].shape == (0, 3)
+    assert packed_cloud["indices"].dtype == np.uint32
+    assert packed_cloud["uvs"].shape == (3, 2)
+    assert np.all(packed_cloud["uvs"] == 0.0)
+    rebuilt_cloud = packing.to_geometry(packed_cloud)
+    assert value.digest(rebuilt_cloud) == value.digest(cloud)
+
+
+def test_float_bitwise_splitting_and_nan_merging() -> None:
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    # Point 0 has +0.0 vs -0.0 (must split); point 1 has identical-bit NaN (must merge).
+    uvs = np.array(
+        [[0.0, 1.0], [np.nan, 2.0], [0.5, 0.5], [-0.0, 1.0], [np.nan, 2.0], [0.8, 0.8]],
+        dtype=np.float32,
+    )
+    geom = Geometry(
+        point={"id": np.array([10, 20, 30, 40], dtype=np.uint64), "position": positions},
+        corner={"point": np.array([0, 1, 2, 0, 1, 3], dtype=np.uint32), "uv": uvs},
+        face={"id": np.array([1, 2], dtype=np.uint64), "size": np.array([3, 3], dtype=np.uint32)},
+    )
+    packed = packing.from_geometry(geom)
+    # 4 points + 1 split at point 0 = 5 vertices; point 1 NaNs merge.
+    assert len(packed["positions"]) == 5
+    rebuilt = packing.to_geometry(packed)
+    assert not bool(np.signbit(rebuilt.corner["uv"][0, 0]))
+    assert bool(np.signbit(rebuilt.corner["uv"][3, 0]))
+    assert np.isnan(rebuilt.corner["uv"][1, 0])
+    assert np.isnan(rebuilt.corner["uv"][4, 0])
+    assert value.digest(rebuilt) == value.digest(geom)
+
+
+def test_mixed_corner_dtypes_and_dimensions_round_trip() -> None:
+    positions = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    corners = np.array([0, 1, 2, 0, 2, 3], dtype=np.uint32)
+    geom = Geometry(
+        point={"id": np.array([4, 2, 8, 6], dtype=np.uint64), "position": positions},
+        corner={
+            "point": corners,
+            "flag": np.array([True, False, True, False, True, False], dtype=bool),
+            "pair_u16": np.array([[1, 2], [3, 4], [5, 6], [1, 2], [5, 7], [8, 9]], dtype=np.uint16),
+            "weight_f64": np.array([0.1, 0.2, 0.3, 0.1, 0.3, 0.4], dtype=np.float64),
+            "mat2": np.arange(24, dtype=np.float32).reshape(6, 2, 2),
+        },
+        face={"id": np.array([10, 20], dtype=np.uint64), "size": np.array([3, 3], dtype=np.uint32)},
+    )
+    packed = packing.from_geometry(geom)
+    # Both shared points 0 and 2 differ across faces -> 4 + 2 = 6 vertices.
+    assert len(packed["positions"]) == 6
+    rebuilt = packing.to_geometry(packed)
+    for name, expected in geom.corner.items():
+        assert rebuilt.corner[name].dtype == expected.dtype
+        assert rebuilt.corner[name].shape == expected.shape
+        assert np.array_equal(rebuilt.corner[name], expected)
+    assert value.digest(rebuilt) == value.digest(geom)
+
+
+def test_all_split_hard_normals_and_mixed_polygons_round_trip() -> None:
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.5, 2.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    # Triangle (3), quad (4), pentagon (5) = 12 corners, 1 + 2 + 3 = 6 triangles; every point appears >= 2 times.
+    corners = np.array([0, 1, 2, 0, 2, 3, 4, 4, 3, 1, 0, 2], dtype=np.uint32)
+    # Distinct normal per corner forces 100% of points to split at every corner.
+    normals = np.arange(36, dtype=np.float32).reshape(12, 3)
+    geom = Geometry(
+        point={"id": np.array([100, 200, 300, 400, 500], dtype=np.uint64), "position": positions},
+        corner={"point": corners, "normal": normals},
+        face={"id": np.array([11, 22, 33], dtype=np.uint64), "size": np.array([3, 4, 5], dtype=np.uint32)},
+    )
+    packed = packing.from_geometry(geom)
+    assert len(packed["positions"]) == 12
+    assert packed["indices"].shape == (6, 3)
+    rebuilt = packing.to_geometry(conversion._mesh(conversion._part(packed)))  # noqa: SLF001
+    assert value.digest(rebuilt) == value.digest(geom)
+
+
+def _pack_ephemeral_geometry() -> weakref.ref[Geometry]:
+    ephemeral = _rich_geometry()
+    packed = packing.from_geometry(ephemeral)
+    assert packed["indices"].flags.writeable is False
+    return weakref.ref(ephemeral)
+
+
+def test_pack_plan_cache_safety_replace_pack_and_gc() -> None:
+    geom = _rich_geometry()
+    skeleton = Skeleton(
+        ("root", "tip"),
+        {
+            "parent": [-1, 0],
+            "translation": [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "rotation": [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]],
+            "scale": [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+            "inherit_scale": [True, True],
+            "follow": [-1, -1],
+            "inverse_bind": np.stack([np.eye(4, dtype=np.float32), np.eye(4, dtype=np.float32)]),
+        },
+    )
+
+    first_pack = packing.from_geometry(geom)
+    assert first_pack["indices"].flags.writeable is False
+
+    posed_a = pose_skin(geom, skeleton, morphs={"smile": 0.5})
+    posed_b = pose_skin(geom, skeleton, morphs={"smile": 0.5})
+    assert value.digest(posed_a) == value.digest(posed_b)
+
+    marked = packing.marked_mesh(geom)
+    marked["attributes"]["injected"] = {"values": np.zeros(1), "level": "face"}
+    marked["positions"] = np.zeros_like(marked["positions"])
+    second_pack = packing.from_geometry(geom)
+    assert "injected" not in second_pack["attributes"]
+    assert np.array_equal(second_pack["positions"], first_pack["positions"])
+    assert "injected" not in packing.marked_mesh(geom)["attributes"]
+
+    shifted = geom.replace(point={"position": geom.point["position"] + 2.0})
+    shifted_pack = packing.from_geometry(shifted)
+    assert np.allclose(shifted_pack["positions"], first_pack["positions"] + 2.0)
+
+    assert [field.name for field in dataclasses.fields(geom)] == ["point", "corner", "face", "edge", "whole"]
+    meta, arrays = value.pack(geom)
+    unpacked = value.unpack(meta, arrays)
+    assert isinstance(unpacked, Geometry)
+    assert value.digest(unpacked) == value.digest(geom)
+    assert np.array_equal(packing.from_geometry(unpacked)["positions"], first_pack["positions"])
+
+    ref = _pack_ephemeral_geometry()
+    gc.collect()
+    assert ref() is None
