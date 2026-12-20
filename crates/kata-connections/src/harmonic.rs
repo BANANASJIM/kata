@@ -20,6 +20,14 @@ pub struct ShellGraph {
     edges: Vec<(usize, usize, f64)>,
 }
 
+impl ShellGraph {
+    /// Sorted unique undirected edges `(first, second, weight)` with `first < second`.
+    #[must_use]
+    pub fn edges(&self) -> &[(usize, usize, f64)] {
+        &self.edges
+    }
+}
+
 #[derive(Clone, Copy)]
 struct TransformClass {
     scale: f64,

@@ -287,6 +287,22 @@ def kernel_cage_deform(
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_conform(
+    mesh: Part,
+    support: Part,
+    *,
+    contact_ids: ArrayLike | None = None,
+    support_region: str | None = None,
+    offsets: ArrayLike | None = None,
+    falloff: str = "arap",
+    falloff_m: float | None = None,
+    iterations: int = 8,
+    enforce_clearance: bool = True,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_measure_rest(mesh: Part) -> dict[str, Any]: ...
 def kernel_muscle_profile(mesh: Part, profile: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_muscle_shape(mesh: Part, shape: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...

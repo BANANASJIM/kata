@@ -865,3 +865,137 @@ def cage_deform(  # noqa: PLR0913
         gap=gap,
     )
     return packing.to_geometry(moved, geometry.whole), report
+
+
+_CONFORM_FALLOFFS = frozenset({"arap", "poisson", "harmonic"})
+
+
+def _resolve_conform_contacts(
+    geometry: Geometry,
+    region: str | None,
+    points: Sequence[int] | None,
+) -> NDArray[np.uint64] | None:
+    if region is not None and points is not None:
+        message = "pass at most one of region and points"
+        raise ValueError(message)
+    if region is not None:
+        tri_idx = _region_triangles(geometry, region)
+        used_rows = np.unique(packing.triangles(geometry)[tri_idx].ravel())
+        if len(used_rows) == 0:
+            message = f"region {region!r} has no vertices"
+            raise ValueError(message)
+        return np.asarray(geometry.point["id"][used_rows], dtype=np.uint64)
+    if points is not None:
+        if len(points) == 0:
+            message = "points must not be empty"
+            raise ValueError(message)
+        raw = np.asarray(points)
+        if raw.ndim != 1 or not np.issubdtype(raw.dtype, np.integer):
+            message = "points must be a 1D sequence of integer point IDs"
+            raise ValueError(message)
+        if bool((raw < 0).any()):
+            message = "points must contain non-negative point IDs"
+            raise ValueError(message)
+        ids = np.asarray(raw, dtype=np.uint64)
+        known = set(geometry.point["id"].tolist())
+        unknown = [int(pid) for pid in ids.tolist() if int(pid) not in known]
+        if unknown:
+            message = f"unknown contact point ID(s): {unknown[:8]}"
+            raise ValueError(message)
+        return ids
+    return None
+
+
+def _resolve_conform_offsets(
+    geometry: Geometry,
+    mesh_point_ids: NDArray[np.uint64],
+    offset_m: float | ArrayLike,
+    points: Sequence[int] | None,
+) -> NDArray[np.float64]:
+    raw = np.asarray(offset_m, dtype=np.float64)
+    if not bool(np.isfinite(raw).all()):
+        message = "offset_m must be finite"
+        raise ValueError(message)
+    if raw.ndim == 0:
+        return np.full(len(mesh_point_ids), float(raw), dtype=np.float64)
+    if raw.ndim != 1:
+        message = f"offset_m must be a scalar or 1D array; got shape {raw.shape}"
+        raise ValueError(message)
+    if points is not None and len(raw) == len(points):
+        by_id = {int(pid): float(val) for pid, val in zip(points, raw.tolist(), strict=True)}
+        return np.array([by_id.get(int(pid), 0.0) for pid in mesh_point_ids.tolist()], dtype=np.float64)
+    n_pts = len(geometry.point["position"])
+    if len(raw) == n_pts:
+        point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+        order = np.argsort(point_ids)
+        rows = order[np.searchsorted(point_ids, mesh_point_ids, sorter=order)]
+        return np.asarray(raw[rows], dtype=np.float64)
+    message = f"offset_m length {len(raw)} does not match point count {n_pts}"
+    raise ValueError(message)
+
+
+@register(id="surface_conform")
+def surface_conform(  # noqa: PLR0913
+    geometry: Geometry,
+    support: Geometry,
+    *,
+    region: str | None = None,
+    points: Sequence[int] | None = None,
+    support_region: str | None = None,
+    offset_m: float | ArrayLike = 0.0,
+    falloff: str = "arap",
+    falloff_m: float | None = None,
+    iterations: int = 8,
+    enforce_clearance: bool = True,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
+
+    Select contacts with `region` or `points` (omitting both conforms all referenced vertices). `support` is
+    read at its current step (`At`) by default so recipes can follow with `connect.bind` and `connect.follow`
+    without cycles. Preserves quads, UV seams, hard normals, `morph/*`, and optional `point["rest"]`.
+
+    >>> from kata.core.value import Geometry
+    >>> patch = Geometry.polygons([[0, 0, 0.1], [1, 0, 0.1], [0, 1, 0.1]], [0, 1, 2])
+    >>> floor = Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [0, 1, 2, 3], 4)
+    >>> out, report = surface_conform(patch, floor, offset_m=0.01)
+    >>> round(float(out.point["position"][0, 2]), 4), report["penetrating"]
+    (0.01, 0)
+    """
+    if falloff not in _CONFORM_FALLOFFS:
+        message = f"unknown falloff {falloff!r}; expected 'arap', 'poisson' or 'harmonic'"
+        raise ValueError(message)
+    if falloff_m is not None:
+        fm = float(falloff_m)
+        if not math.isfinite(fm) or fm <= 0.0:
+            message = "falloff_m must be finite and positive"
+            raise ValueError(message)
+        falloff_m = fm
+    if iterations < 0:
+        message = f"iterations must be non-negative, got {iterations}"
+        raise ValueError(message)
+    contact_ids = _resolve_conform_contacts(geometry, region, points)
+    mesh = packing.from_geometry(geometry)
+    offsets = _resolve_conform_offsets(geometry, mesh["point_ids"], offset_m, points)
+    support_mesh = packing.from_geometry(support)
+    if support_region is not None:
+        support_mesh["regions"] = {support_region: _region_triangles(support, support_region)}
+    moved, report = native.surface_conform(
+        mesh,
+        support_mesh,
+        contact_ids=contact_ids,
+        support_region=support_region,
+        offsets=offsets,
+        falloff=falloff,
+        falloff_m=falloff_m,
+        iterations=iterations,
+        enforce_clearance=enforce_clearance,
+        transport=transport,
+        update_rest=update_rest,
+        folds=_folds_dict(folds),
+        gap=gap,
+    )
+    return packing.to_geometry(moved, geometry.whole), report
