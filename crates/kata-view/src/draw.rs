@@ -1,230 +1,277 @@
-//! Colour passes share a depth/stencil attachment. Only a visible hair fragment
-//! can enable the matching character's eye replay. Geometry has its own depth.
-use crate::{Basis, Camera, Program, gpu::View, scene::Scene};
-use glam::Vec3;
-use kata_model::{AlphaMode, MM_PER_M, Material, OutlineMode, OutlineUnit, Toon, registry};
-use serde_json::Value;
-use wgpu::{BlendFactor, BlendState, CompareFunction, StencilFaceState, StencilOperation, StencilState};
+//! Generic GPU-state pipeline keys and deterministic 4-phase pass scheduler.
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Mode {
+use glam::Vec3;
+use kata_model::{AlphaMode, MM_PER_M};
+use wgpu::{BlendFactor, BlendState, CompareFunction, Face, StencilState};
+
+use crate::Camera;
+use crate::gpu::View;
+use crate::material::{BlendMode, CompareOp, OutlineMode, StencilKey, StructuredMaterial};
+use crate::program::{CullFace, Pass, PassPhase, PassRequire, Program, VertexMode};
+use crate::recipe::OutlineUnit;
+use crate::scene::Scene;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PipelineKey {
     Geometry,
     Shadow,
-    Solid { write: bool, cull: bool },
-    Layer { cull: bool, blend: u32, write: bool },
-    Hull,
-    Cornea,
-    Reveal,
+    Shader(ShaderPipelineKey),
 }
 
-impl Mode {
-    pub const fn entry(self) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ShaderPipelineKey {
+    pub pass_index: usize,
+    pub vertex_extrude: bool,
+    pub cull: Option<CullFace>,
+    pub blend: Option<BlendMode>,
+    pub depth_write: bool,
+    pub depth_compare: CompareOp,
+    pub stencil: StencilKey,
+}
+
+impl PipelineKey {
+    #[must_use]
+    pub fn fragment_entry(self) -> String {
         match self {
-            Self::Shadow => "kata_shadow",
-            Self::Geometry => "kata_geometry",
-            Self::Hull => "kata_hull",
-            Self::Cornea => "kata_cornea",
-            Self::Reveal => "kata_reveal",
-            _ => "kata_surface",
+            Self::Geometry => "kata_geometry".to_owned(),
+            Self::Shadow => "kata_shadow".to_owned(),
+            Self::Shader(key) => format!("kata_pass_{}", key.pass_index),
         }
     }
-    pub const fn writes(self) -> bool {
-        matches!(
-            self,
-            Self::Geometry
-                | Self::Shadow
-                | Self::Solid { write: true, .. }
-                | Self::Hull
-                | Self::Layer { write: true, .. }
-        )
-    }
-    pub const fn depth(self) -> CompareFunction {
+
+    #[must_use]
+    pub const fn vertex_entry(self) -> &'static str {
         match self {
-            Self::Reveal => CompareFunction::Always,
-            Self::Cornea => CompareFunction::LessEqual,
-            _ => CompareFunction::Less,
+            Self::Shader(ShaderPipelineKey {
+                vertex_extrude: true, ..
+            }) => "kata_extrude",
+            _ => "kata_vertex",
         }
     }
+
+    #[must_use]
+    pub const fn depth_write(self) -> bool {
+        match self {
+            Self::Geometry | Self::Shadow => true,
+            Self::Shader(key) => key.depth_write,
+        }
+    }
+
+    #[must_use]
+    pub const fn depth_compare(self) -> CompareFunction {
+        match self {
+            Self::Geometry | Self::Shadow => CompareFunction::Less,
+            Self::Shader(key) => key.depth_compare.to_wgpu(),
+        }
+    }
+
+    #[must_use]
+    pub const fn cull_mode(self) -> Option<Face> {
+        match self {
+            Self::Geometry | Self::Shadow | Self::Shader(ShaderPipelineKey { cull: None, .. }) => None,
+            Self::Shader(ShaderPipelineKey {
+                cull: Some(CullFace::Front),
+                ..
+            }) => Some(Face::Front),
+            Self::Shader(ShaderPipelineKey {
+                cull: Some(CullFace::Back),
+                ..
+            }) => Some(Face::Back),
+        }
+    }
+
+    #[must_use]
     pub const fn stencil(self) -> StencilState {
-        if matches!(self, Self::Geometry | Self::Shadow) {
-            return StencilState::default();
-        }
-        let mut face = StencilFaceState::IGNORE;
-        if matches!(self, Self::Cornea | Self::Reveal) {
-            face.compare = CompareFunction::Equal;
-        } else {
-            face.pass_op = StencilOperation::Replace;
-        }
-        StencilState {
-            front: face,
-            back: face,
-            read_mask: 255,
-            write_mask: 255,
+        match self {
+            Self::Geometry | Self::Shadow => StencilState {
+                front: wgpu::StencilFaceState::IGNORE,
+                back: wgpu::StencilFaceState::IGNORE,
+                read_mask: 0,
+                write_mask: 0,
+            },
+            Self::Shader(key) => key.stencil.to_wgpu(),
         }
     }
+
+    #[must_use]
     pub const fn blend(self) -> Option<BlendState> {
+        let Self::Shader(ShaderPipelineKey { blend: Some(mode), .. }) = self else {
+            return None;
+        };
         let mut state = BlendState::ALPHA_BLENDING;
-        match self {
-            Self::Geometry | Self::Shadow | Self::Solid { .. } => return None,
-            Self::Layer { blend: 1, .. } => state.color.src_factor = BlendFactor::Dst,
-            Self::Layer { blend: 2, .. } | Self::Cornea => state.color.dst_factor = BlendFactor::One,
-            _ => {}
+        match mode {
+            BlendMode::Alpha => {}
+            BlendMode::Multiply => {
+                state.color.src_factor = BlendFactor::Dst;
+                state.color.dst_factor = BlendFactor::OneMinusSrcAlpha;
+            }
+            BlendMode::Add => {
+                state.color.src_factor = BlendFactor::SrcAlpha;
+                state.color.dst_factor = BlendFactor::One;
+            }
+            BlendMode::Premultiplied => {
+                state = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+            }
         }
         Some(state)
     }
 }
-#[derive(Clone, Copy)]
+
+#[derive(Clone, Copy, Debug)]
 pub struct Draw {
     pub part: usize,
-    pub mode: Mode,
+    pub pipeline: PipelineKey,
     pub reference: u32,
 }
 
-pub fn value(toon: Option<&Toon>, name: &str) -> Value {
-    toon.and_then(|t| registry().resolve(t, name)?.channel.value)
-        .unwrap_or_default()
+fn part_cull(material: Option<&StructuredMaterial>) -> Option<CullFace> {
+    let mat = material?;
+    if mat.draw.double_sided {
+        None
+    } else {
+        Some(CullFace::Back)
+    }
 }
 
-pub fn choice(toon: Option<&Toon>, name: &str) -> u32 {
-    let v = value(toon, name);
-    let n = registry().channels[name]
-        .choices
-        .iter()
-        .position(|k| Some(k.as_str()) == v.as_str());
-    n.and_then(|i| u32::try_from(i).ok())
-        .or_else(|| u32::try_from(v.as_u64()?).ok())
-        .unwrap_or_default()
+fn extra_pass_draw(part: usize, pass_index: usize, pass: &Pass, material: Option<&StructuredMaterial>) -> Option<Draw> {
+    let pass_stencil = material
+        .and_then(|m| m.draw.stencil.as_ref())
+        .and_then(|s| s.passes.get(&pass.id));
+    let included = match pass.require {
+        PassRequire::Outline => material
+            .and_then(|m| m.outline.as_ref())
+            .is_some_and(|outline| outline.mode == OutlineMode::Hull),
+        PassRequire::StencilOptIn => pass_stencil.is_some_and(|cfg| cfg.enabled),
+        PassRequire::None => pass_stencil.is_none_or(|cfg| cfg.enabled),
+    };
+    if !included {
+        return None;
+    }
+    let (base_stencil, base_ref) = pass
+        .stencil
+        .map_or_else(|| (StencilKey::default(), 0), |ps| (ps.key(), ps.reference));
+    let (stencil, reference) = pass_stencil.map_or((base_stencil, base_ref), |cfg| cfg.resolve(base_stencil, base_ref));
+    let pipeline = PipelineKey::Shader(ShaderPipelineKey {
+        pass_index,
+        vertex_extrude: pass.vertex == VertexMode::Extrude,
+        cull: pass.cull.or_else(|| part_cull(material)),
+        blend: pass.blend,
+        depth_write: pass.depth_write.unwrap_or_else(|| pass.blend.is_none()),
+        depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
+        stencil,
+    });
+    Some(Draw {
+        part,
+        pipeline,
+        reference,
+    })
 }
 
-pub fn hair(toon: Option<&Toon>) -> bool {
-    value(toon, "hair_occluder") == true
-}
-
-pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>], program: &Program) -> Vec<Draw> {
-    let mut order: Vec<_> = (0..materials.len()).collect();
-    let toon = |i: usize| materials[i].and_then(|m| m.toon.as_ref());
-    let blended = |i: usize| materials[i].is_some_and(|m| m.alpha_mode == Some(AlphaMode::Blend));
+/// Deterministic 4-phase color pass schedule:
+/// 1. `surface` (opaque) sorted by `(render_queue, part_index)`
+/// 2. `post_opaque` extra passes in manifest order
+/// 3. `surface` (transparent) sorted by `(render_queue, back-to-front depth)`
+/// 4. `overlay` extra passes in manifest order
+pub fn schedule(
+    scene: &Scene,
+    camera: &Camera,
+    materials: &[Option<&StructuredMaterial>],
+    program: &Program,
+) -> Vec<Draw> {
+    let is_blend = |i: usize| materials[i].is_some_and(|m| m.draw.alpha_mode == AlphaMode::Blend);
+    let queue = |i: usize| materials[i].map_or(0, |m| m.draw.render_queue);
     let [.., forward] = camera.basis();
     let eye = camera.eye().as_vec3();
     let depth = |i: usize| {
         let [lo, hi] = kata_model::bounds(scene.shown[i].points.iter().copied());
         ((Vec3::from(lo) + Vec3::from(hi)) * 0.5 - eye).dot(forward)
     };
-    order.sort_by_cached_key(|&i| {
-        (
-            blended(i),
-            value(toon(i), "order.queue_offset").as_i64().unwrap_or_default(),
-            if blended(i) { !depth(i).to_bits() } else { 0 },
-        )
-    });
-    let mut draws = vec![];
-    let mut hull = vec![];
-    let mut overlays = vec![];
-    let supports_eye = program.pass("cornea").is_some() || program.pass("reveal").is_some();
-    for part in order {
-        let t = toon(part);
-        let eye = supports_eye && choice(t, "eye.layer") != 0;
-        let bit = 1u32.checked_shl(choice(t, "stencil_bit")).unwrap_or_default();
-        let reference = if eye {
-            255
-        } else if hair(t) {
-            bit
-        } else {
-            0
-        };
 
-        let cull = materials[part].is_some_and(|m| m.double_sided == Some(false));
-        let write = t
-            .and_then(|t| t.channels.get("order.z_write"))
-            .and_then(|c| c.value.as_ref())
-            .and_then(Value::as_bool)
-            .unwrap_or_else(|| !blended(part));
-        let mode = if blended(part) {
-            Mode::Layer {
-                blend: choice(t, "eye.blend"),
-                write,
-                cull,
-            }
+    let mut opaque: Vec<usize> = (0..materials.len()).filter(|&i| !is_blend(i)).collect();
+    opaque.sort_by_key(|&i| (queue(i), i));
+
+    let mut transparent: Vec<usize> = (0..materials.len()).filter(|&i| is_blend(i)).collect();
+    transparent.sort_by_cached_key(|&i| (queue(i), !depth(i).to_bits(), i));
+
+    let surface_pass = &program.manifest.passes[0];
+    let make_surface = |part: usize, blended: bool| -> Draw {
+        let mat = materials[part];
+        let (stencil, reference) = mat
+            .and_then(|m| m.draw.stencil.as_ref())
+            .map_or_else(|| (StencilKey::default(), 0), |s| (s.state, s.reference));
+        let depth_write = surface_pass
+            .depth_write
+            .or_else(|| mat.and_then(|m| m.draw.depth_write))
+            .unwrap_or(!blended);
+        let blend = if blended {
+            surface_pass
+                .blend
+                .or_else(|| Some(mat.map_or(BlendMode::Alpha, |m| m.draw.blend_mode)))
         } else {
-            Mode::Solid { write, cull }
+            surface_pass.blend
         };
-        draws.push(Draw { part, mode, reference });
-        if program.pass("hull").is_some()
-            && !eye
-            && t.and_then(|t| t.outline.as_ref())
-                .is_none_or(|o| o.mode == OutlineMode::Hull)
-        {
-            hull.push(Draw {
-                part,
-                mode: Mode::Hull,
-                reference: 0,
-            });
+        let pipeline = PipelineKey::Shader(ShaderPipelineKey {
+            pass_index: 0,
+            vertex_extrude: surface_pass.vertex == VertexMode::Extrude,
+            cull: surface_pass.cull.or_else(|| part_cull(mat)),
+            blend,
+            depth_write,
+            depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
+            stencil,
+        });
+        Draw {
+            part,
+            pipeline,
+            reference,
         }
-        if eye && program.pass("cornea").is_some() && value(t, "eye.screen").as_f64().unwrap_or_default() > 0. {
-            overlays.push(Draw {
-                part,
-                mode: Mode::Cornea,
-                reference,
-            });
-        }
-        if eye && program.pass("reveal").is_some() && value(t, "eye.see_through_hair").as_f64().unwrap_or_default() > 0.
-        {
-            overlays.push(Draw {
-                part,
-                mode: Mode::Reveal,
-                reference: bit,
-            });
+    };
+
+    let mut draws = Vec::new();
+    for &part in &opaque {
+        draws.push(make_surface(part, false));
+    }
+
+    let ordered: Vec<usize> = opaque.iter().chain(&transparent).copied().collect();
+    for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
+        if pass.effective_phase(pass_index) == PassPhase::PostOpaque {
+            for &part in &ordered {
+                if let Some(cmd) = extra_pass_draw(part, pass_index, pass, materials[part]) {
+                    draws.push(cmd);
+                }
+            }
         }
     }
-    let split = draws.partition_point(|d| matches!(d.mode, Mode::Solid { .. }));
-    draws.splice(split..split, hull);
-    draws.extend(overlays);
+
+    for &part in &transparent {
+        draws.push(make_surface(part, true));
+    }
+
+    for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
+        if pass.effective_phase(pass_index) == PassPhase::Overlay {
+            for &part in &ordered {
+                if let Some(cmd) = extra_pass_draw(part, pass_index, pass, materials[part]) {
+                    draws.push(cmd);
+                }
+            }
+        }
+    }
+
     draws
 }
 
 #[allow(clippy::cast_precision_loss)]
-pub fn width(material: Option<&Material>, view: &View) -> [f32; 4] {
-    let toon = material.and_then(|m| m.toon.as_ref());
-    let outline = toon.and_then(|t| t.outline.as_ref());
-    let empty = Toon::default();
-    let default = registry()
-        .resolve(toon.unwrap_or(&empty), "outline.size")
-        .and_then(|r| r.channel.value)
-        .and_then(|v| serde_json::from_value::<f32>(v).ok())
-        .unwrap_or_default();
-    let width = outline.and_then(|o| o.width).unwrap_or(default) * view.outline.map_or(1., |o| o.scale);
+pub fn width(material: Option<&StructuredMaterial>, view: &View) -> [f32; 4] {
+    let outline = material.and_then(|m| m.outline.as_ref());
+    let default_width = 0.0014_f32;
+    let raw_width = outline.and_then(|o| o.width).unwrap_or(default_width) * view.outline.map_or(1.0, |o| o.scale);
     let unit = outline
-        .map(|o| o.unit)
+        .and_then(|o| o.unit)
         .or_else(|| view.outline.map(|o| o.unit))
         .unwrap_or_default();
-    let explicit = f32::from(u8::from(outline.is_some()));
-    let recess = serde_json::from_value::<f32>(value(toon, "outline.recess")).unwrap_or_default();
+    let explicit = f32::from(u8::from(outline.is_some_and(|o| o.mode == OutlineMode::Hull)));
+    let recess = outline.map_or(0.0, |o| o.recess);
     match unit {
-        OutlineUnit::ScreenRatio => [width * view.size[1] as f32, 0., explicit, recess],
-        OutlineUnit::WorldMm => [0., width / MM_PER_M, explicit, recess],
+        OutlineUnit::ScreenRatio => [raw_width * view.size[1] as f32, 0.0, explicit, recess],
+        OutlineUnit::WorldMm => [0.0, raw_width / MM_PER_M, explicit, recess],
     }
-}
-
-/// Shared crown space avoids a new highlight origin at every UV seam, lock or draw.
-pub fn crown(scene: &Scene, materials: &[Option<&Material>], head: Basis) -> [f32; 4] {
-    let [right, up, forward] = head.map(Vec3::from);
-    let points = scene
-        .shown
-        .iter()
-        .zip(materials)
-        .filter(|(_, m)| hair(m.and_then(|m| m.toon.as_ref())))
-        .flat_map(|(p, _)| p.points.iter())
-        .map(|&p| {
-            let p = Vec3::from(p);
-            [p.dot(right), p.dot(up), p.dot(forward)]
-        });
-    let [lo, hi] = kata_model::bounds(points);
-    let center = (Vec3::from(lo) + Vec3::from(hi)) * 0.5;
-    let radius = (hi[0] - lo[0]) * 0.5;
-    if !radius.is_finite() || radius <= 0. {
-        return [0., 0., 0., 1.];
-    }
-    (right * center.x + up * hi[1] + forward * center.z)
-        .extend(radius)
-        .to_array()
 }

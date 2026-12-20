@@ -911,9 +911,9 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     rng = np.random.default_rng(19)
     outline_n = rng.normal(size=(n_pts, 3)).astype(np.float32)
     outline_n /= np.linalg.norm(outline_n, axis=1, keepdims=True)
-    hair_hi = rng.normal(size=(n_corners, 3)).astype(np.float32)
-    hair_hi /= np.linalg.norm(hair_hi, axis=1, keepdims=True)
-    hair_flow = rng.normal(size=(n_corners, 2)).astype(np.float32)
+    tangent = rng.normal(size=(n_corners, 3)).astype(np.float32)
+    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
+    flow = rng.normal(size=(n_corners, 2)).astype(np.float32)
     custom_tag = np.arange(n_corners, dtype=np.int32)
     edges = np.array([[0, 1], [1, 5]], dtype=np.uint32)
     creases = np.array([1.25, 2.75], dtype=np.float32)
@@ -933,7 +933,7 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     ]
     g = closed.replace(
         point={"outline_normal": outline_n},
-        corner={"hair_highlight": hair_hi, "hair_flow": hair_flow, "custom_tag": custom_tag},
+        corner={"tangent": tangent, "flow": flow, "custom_tag": custom_tag},
         edge={"point": edges, "crease": creases, "seam": seams},
         whole={"joints": joints},
     )
@@ -946,13 +946,13 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     assert mirrored.corner["custom_tag"][16:19].tolist() == [16, 18, 17]
     np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 0], -outline_n[:, 0])
     np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 1:], outline_n[:, 1:])
-    np.testing.assert_array_equal(mirrored.corner["hair_highlight"][:4, 0], -hair_hi[[0, 3, 2, 1], 0])
-    np.testing.assert_array_equal(mirrored.corner["hair_highlight"][:4, 1:], hair_hi[[0, 3, 2, 1], 1:])
-    np.testing.assert_array_equal(mirrored.corner["hair_flow"][:4, 0], -hair_flow[[0, 3, 2, 1], 0])
-    np.testing.assert_array_equal(mirrored.corner["hair_flow"][:4, 1], hair_flow[[0, 3, 2, 1], 1])
+    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 0], -tangent[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 1:], tangent[[0, 3, 2, 1], 1:])
+    np.testing.assert_array_equal(mirrored.corner["flow"][:4, 0], -flow[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(mirrored.corner["flow"][:4, 1], flow[[0, 3, 2, 1], 1])
 
     no_flip = mesh.mirror(g, flip_u=False)
-    np.testing.assert_array_equal(no_flip.corner["hair_flow"][:4], hair_flow[[0, 3, 2, 1]])
+    np.testing.assert_array_equal(no_flip.corner["flow"][:4], flow[[0, 3, 2, 1]])
 
     assert mirrored.whole["joints"] == (
         "clavicle",
@@ -970,8 +970,8 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
 
     twice = mesh.mirror(mirrored)
     np.testing.assert_array_equal(twice.point["outline_normal"], outline_n)
-    np.testing.assert_array_equal(twice.corner["hair_highlight"], hair_hi)
-    np.testing.assert_array_equal(twice.corner["hair_flow"], hair_flow)
+    np.testing.assert_array_equal(twice.corner["tangent"], tangent)
+    np.testing.assert_array_equal(twice.corner["flow"], flow)
     np.testing.assert_array_equal(twice.corner["custom_tag"], custom_tag)
     assert twice.whole["joints"] == g.whole["joints"]
 

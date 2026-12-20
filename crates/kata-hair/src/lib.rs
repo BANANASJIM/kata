@@ -12,7 +12,7 @@ use kata_lib::panels::sheet_normals;
 use kata_lib::polyline::arc_lengths;
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
-use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath, Skeleton};
+use kata_model::{Attribute, Column, FLOW, Mesh, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -296,7 +296,7 @@ pub fn cards(
         ..Mesh::default()
     };
     mesh.attributes.insert(
-        HAIR_FLOW.into(),
+        FLOW.into(),
         Attribute::floats(2, [0.0, 1.0].repeat(mesh.positions.len())),
     );
     if projector.is_some() {

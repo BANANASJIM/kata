@@ -12,7 +12,6 @@ struct KataHost {
     right: vec4<f32>,
     up: vec4<f32>,
     viewport: vec4<f32>,
-    crown: vec4<f32>,
     planes: array<vec4<f32>, 2>,
 }
 
@@ -24,7 +23,12 @@ struct KataMaterial {
     outline: vec4<f32>,
     uv: vec4<f32>,
     transform: vec4<f32>,
-    smooth_grazing: f32,
+    shadow: vec4<f32>,
+    specular: vec4<f32>,
+    coat: vec4<f32>,
+    fuzz: vec4<f32>,
+    subsurface: vec4<f32>,
+    extras: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;
@@ -32,7 +36,7 @@ struct KataMaterial {
 @group(1) @binding(1) var kata_base_texture: texture_2d<f32>;
 @group(1) @binding(2) var kata_base_sampler: sampler;
 
-@group(1) @binding(3) var<storage,read> kata_rows: array<vec4<f32>>;
+@group(1) @binding(3) var<storage, read> kata_rows: array<vec4<f32>>;
 
 struct KataVertex {
     @location(0) position: vec3<f32>,
@@ -42,7 +46,7 @@ struct KataVertex {
     @location(4) hull: vec3<f32>,
     @location(5) width_z: vec2<f32>,
     @location(6) flow: vec2<f32>,
-    @location(7) across: vec3<f32>,
+    @location(7) tangent: vec4<f32>,
     @location(8) uv1: vec2<f32>,
     @builtin(instance_index) part: u32,
 }
@@ -54,7 +58,7 @@ struct KataVarying {
     @location(2) @interpolate(perspective, sample) uv: vec2<f32>,
     @location(4) @interpolate(perspective, sample) art: vec3<f32>,
     @location(5) @interpolate(perspective, sample) flow: vec2<f32>,
-    @location(6) @interpolate(perspective, sample) across: vec3<f32>,
+    @location(6) @interpolate(perspective, sample) tangent: vec4<f32>,
     @location(7) @interpolate(perspective, sample) uv1: vec2<f32>,
     @location(8) width: f32,
     @location(3) @interpolate(flat) part: u32,
@@ -69,7 +73,7 @@ fn kata_varying(vertex: KataVertex) -> KataVarying {
     out.part = vertex.part;
     out.art = vertex.art;
     out.flow = vertex.flow;
-    out.across = vertex.across;
+    out.tangent = vertex.tangent;
     out.uv1 = vertex.uv1;
     out.width = 0.0;
     return out;
@@ -80,15 +84,15 @@ fn kata_vertex(vertex: KataVertex) -> KataVarying { return kata_varying(vertex);
 
 fn kata_uv(uv: vec2<f32>, st: vec4<f32>, tr: vec4<f32>) -> vec2<f32> {
     let v = uv * st.xy;
-    return st.zw + vec2<f32>(tr.x*v.x-tr.y*v.y,tr.y*v.x+tr.x*v.y);
+    return st.zw + vec2<f32>(tr.x * v.x - tr.y * v.y, tr.y * v.x + tr.x * v.y);
 }
 
 fn kata_base_uv(v: KataVarying) -> vec2<f32> {
-    return select(v.uv,v.uv1,kata_material.transform.z == 1.0);
+    return select(v.uv, v.uv1, kata_material.transform.z == 1.0);
 }
 
 fn kata_base(uv: vec2<f32>) -> vec4<f32> {
-    return kata_material.base * textureSampleLevel(kata_base_texture, kata_base_sampler, kata_uv(uv, kata_material.uv,kata_material.transform), 0.0);
+    return kata_material.base * textureSampleLevel(kata_base_texture, kata_base_sampler, kata_uv(uv, kata_material.uv, kata_material.transform), 0.0);
 }
 
 // Whether a point lies beyond the near plane and before the far one.

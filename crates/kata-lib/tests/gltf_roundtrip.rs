@@ -25,19 +25,20 @@ fn materials() -> BTreeMap<String, Material> {
         "alphaMode": "MASK",
         "alphaCutoff": 0.25,
         "doubleSided": true,
-        "toon": {
-            "class": "skin",
-            "channels": {
-                "shade": {"value": [0.9, 0.8, 0.7], "texture": texture("albedo")},
-                "shadow_bias": {"texture": {"image": "normal", "texCoord": 1}, "component": "g", "scale": -0.25},
-                "studio.fuzz": {"value": 0.5},
-                "matcap": {"value": [1.0, 0.9, 0.8], "texture": texture("normal")},
-                "rim.color": {"value": [0.1, 0.1, 0.1], "texture": texture("normal")},
-                "outline.width": {"texture": texture("albedo"), "component": "g"},
-                "order.queue_offset": {"value": -3},
-            },
-            "ramp": {"stops": [{"at": -0.235, "color": "shade"}, {"at": 0.145, "color": "base"}], "interpolation": "smooth"},
-            "outline": {"mode": "hull", "width": 0.0015, "unit": "screen_ratio"},
+        "mtoon": {
+            "shadeColorFactor": [0.9, 0.8, 0.7],
+            "shadeMultiplyTexture": texture("albedo"),
+            "shadingShiftFactor": -0.05,
+            "shadingShiftTexture": {"image": "normal", "texCoord": 1, "scale": -0.25},
+            "shadingToonyFactor": 0.8,
+            "matcapFactor": [1.0, 0.9, 0.8],
+            "matcapTexture": texture("normal"),
+            "parametricRimColorFactor": [0.1, 0.1, 0.1],
+            "rimMultiplyTexture": texture("normal"),
+            "outlineWidthMode": "screenCoordinates",
+            "outlineWidthFactor": 0.0015,
+            "outlineWidthMultiplyTexture": texture("albedo"),
+            "renderQueueOffsetNumber": -3,
         },
     });
     let sparse = json!({"pbrMetallicRoughness": {"roughnessFactor": 0.5}});
@@ -194,7 +195,7 @@ fn texture_extensions_survive_and_are_declared() {
     let built = gltf::build(&skinned_character()).expect("build");
     assert_eq!(
         built.root["extensionsUsed"],
-        json!(["KATA_materials_toon", "KHR_texture_transform"])
+        json!(["KHR_texture_transform", "VRMC_materials_mtoon"])
     );
     assert!(built.root.get("extensionsRequired").is_none());
     let (_, report) = gltf::read(&bytes, None).expect("read");
@@ -222,7 +223,7 @@ fn valid_files_with_unkept_data_load_with_losses_and_renames() {
         "image \"image0\" not read from a.png",
         "extras inside material",
         "material \"m\": dropped pbrMetallicRoughness.baseColorTexture, as image \"image0\" was not read",
-        "material \"m\": dropped toon.channels.shade.texture, as image \"image0\" was not read",
+        "material \"m\": dropped mtoon.shadeMultiplyTexture, as image \"image0\" was not read",
         "specVersion \"1.1\"",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
@@ -250,34 +251,37 @@ fn texture_index_out_of_range_names_material_and_count() {
 }
 
 #[test]
-fn the_toon_extension_is_read_back_whole_and_a_bad_one_is_named() {
+fn the_mtoon_extension_is_read_back_whole_and_a_bad_one_is_named() {
     let bytes = gltf::build(&skinned_character())
         .expect("build")
         .to_glb()
         .expect("write");
     let (tree, report) = gltf::read(&bytes, None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
-    assert_eq!(tree.materials["skin"].toon, skinned_character().materials["skin"].toon);
-    assert!(tree.materials["skin"].toon.is_some());
+    assert_eq!(
+        tree.materials["skin"].mtoon,
+        skinned_character().materials["skin"].mtoon
+    );
+    assert!(tree.materials["skin"].mtoon.is_some());
     let file = json!({
         "asset": {"version": "2.0"},
-        "materials": [{"name": "m", "extensions": {"KATA_materials_toon": {"specVersion": "0.1", "channels": {"shadow_bais": {}}}}}],
+        "materials": [{"name": "m", "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.0", "unknownField": 1}}}],
     });
-    let error = read_json(&file).expect_err("no such channel").to_string();
+    let error = read_json(&file).expect_err("unknown mtoon field").to_string();
     assert!(
-        error.contains("material \"m\"") && error.contains("/channels/shadow_bais"),
+        error.contains("material \"m\"") && error.contains("unknownField"),
         "{error}"
     );
     let file = json!({
         "asset": {"version": "2.0"},
-        "materials": [{"name": "m", "extensions": {"KATA_materials_toon": {"specVersion": "9"}}}],
+        "materials": [{"name": "m", "extensions": {"VRMC_materials_mtoon": {"specVersion": "9"}}}],
     });
     let (_, report) = read_json(&file).expect("reads");
     assert!(
         report
             .losses
             .iter()
-            .any(|loss| loss.contains("specVersion \"9\" is written as 0.1")),
+            .any(|loss| loss.contains("specVersion \"9\" is written as 1.0")),
         "{report:?}"
     );
 }
@@ -353,10 +357,10 @@ fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
         back.parts.values().next().expect("part").attributes["TEXCOORD_1"],
         tree.parts.values().next().expect("part").attributes["TEXCOORD_1"]
     );
-    let toon = back.materials["skin"].toon.as_ref().expect("toon");
+    let mtoon = back.materials["skin"].mtoon.as_ref().expect("mtoon");
     assert_eq!(
-        toon.channels["shadow_bias"]
-            .texture
+        mtoon
+            .shading_shift_texture
             .as_ref()
             .and_then(|texture| texture.tex_coord),
         Some(1)

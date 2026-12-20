@@ -19,8 +19,8 @@
     "corner": {
       "point": {"type": "uint32", "transfer": "topology"},
       "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
-      "hair_flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
-      "hair_highlight": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
+      "tangent": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
       "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"}
     },
     "face": {

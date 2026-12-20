@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
-use kata_lib::mtoon::MToon;
 use kata_lib::vrm::VRM1 as VRM;
-use kata_model::{Mapping, PartTree, SemanticPath, TextureRef};
+use kata_model::{MToon, Mapping, PartTree, SemanticPath, TextureRef};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -127,17 +126,8 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
         );
     }
     for (name, mat) in &mut copy.materials {
-        if let Some(toon) = mat.toon.take() {
-            for semantic in toon
-                .channels
-                .keys()
-                .map(String::as_str)
-                .chain(toon.ramp.is_some().then_some("ramp"))
-                .chain(toon.outline.is_some().then_some("outline"))
-                .chain(toon.class.is_some().then_some("class"))
-            {
-                lost(tree, &mut manifest, name, CORE, semantic, "metallic-roughness");
-            }
+        if mat.mtoon.take().is_some() {
+            lost(tree, &mut manifest, name, CORE, "mtoon", "metallic-roughness");
         }
     }
     if !copy.mapping.is_empty() {
@@ -235,7 +225,6 @@ fn vrm_extensions(root: &mut Value, tree: &PartTree, has_mtoon: bool) {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|name| *name != gltf::TOON)
         .chain([VRM])
         .chain((!tree.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
         .chain(has_mtoon.then_some(gltf::MTOON))

@@ -373,7 +373,7 @@ def test_missing_slots_and_unsupported_inputs() -> None:
                 "geometry_normal": {"image": "image/n"},
                 "coat_weight": 0.7,
             },
-            "draw": {"stencil": 1},
+            "draw": {"stencil": {"ref": 1}},
         }
     )
     result = kata.render({"panel": panel, "material/m": mat}, missing.camera, look={"shader": "flat"}, size=(32, 32))
@@ -439,7 +439,7 @@ def test_draw_culls_back_faces_and_masks_alpha_except_in_clay() -> None:
     )
 
 
-def test_packed_texture_size_mismatch_reports_scalar_fallback() -> None:
+def test_mismatched_roughness_and_metalness_texture_sizes_render_without_loss() -> None:
     mat = kata.Data({"open_pbr": {"base_metalness": {"image": "image/m"}, "specular_roughness": {"image": "image/r"}}})
     panel = _quad(material="material/m", with_uv=True)
 
@@ -456,8 +456,8 @@ def test_packed_texture_size_mismatch_reports_scalar_fallback() -> None:
             size=(32, 32),
         )
 
-    assert any("texture sizes" in loss for loss in picture(2).report.value["losses"])
-    assert not any("texture sizes" in loss for loss in picture(4).report.value["losses"])
+    assert not picture(2).report.value["losses"]
+    assert not picture(4).report.value["losses"]
 
 
 def test_unassigned_faces_stay_grey_and_old_inputs_are_rejected() -> None:

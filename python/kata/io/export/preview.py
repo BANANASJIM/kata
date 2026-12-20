@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core.value import Data, Image
+from kata.io._mtoon import mtoon_to_structured
 from kata.io.export.common import (
     _EPS,
     _IMAGE_PREFIX,
     _MATERIAL_PREFIX,
-    _MM_PER_M,
     _VRM1_MTOON_RANGES,
     _build_report,
     _manifest_entry,
@@ -128,89 +128,6 @@ def _pbr_to_open_pbr_preview(
     return open_pbr
 
 
-def _outline_preview(mtoon: Mapping[str, Any]) -> dict[str, Any] | None:
-    texture = mtoon.get("outlineWidthMultiplyTexture")
-    if texture is None and "outlineWidthMode" not in mtoon and "outlineWidthFactor" not in mtoon:
-        return None
-    mode = mtoon.get("outlineWidthMode")
-    outline: dict[str, Any] = {"mode": "none"}
-    if mode in ("worldCoordinates", "screenCoordinates"):
-        world = mode == "worldCoordinates"
-        outline = {"mode": "hull", "unit": "world_mm" if world else "screen_ratio"}
-        if "outlineWidthFactor" in mtoon:
-            outline["width"] = float(mtoon["outlineWidthFactor"]) * (_MM_PER_M if world else 1.0)
-    if texture is not None:
-        outline["width_texture"] = _tex_ref_to_binding(texture, component="g")
-    return outline
-
-
-def _rim_preview(mtoon: Mapping[str, Any]) -> dict[str, Any] | None:
-    rim: dict[str, Any] = {}
-    if "rimMultiplyTexture" in mtoon:
-        rim["color"] = _tex_ref_to_binding(mtoon["rimMultiplyTexture"])
-    elif "parametricRimColorFactor" in mtoon:
-        rim["color"] = [float(c) for c in mtoon["parametricRimColorFactor"]]
-    for mtoon_key, kata_key in (
-        ("rimLightingMixFactor", "lighting_mix"),
-        ("parametricRimFresnelPowerFactor", "fresnel_power"),
-        ("parametricRimLiftFactor", "lift"),
-    ):
-        if mtoon_key in mtoon:
-            rim[kata_key] = float(mtoon[mtoon_key])
-    return rim or None
-
-
-def _uv_anim_preview(mtoon: Mapping[str, Any]) -> dict[str, Any] | None:
-    uv_anim: dict[str, Any] = {}
-    if "uvAnimationMaskTexture" in mtoon:
-        uv_anim["mask"] = _tex_ref_to_binding(mtoon["uvAnimationMaskTexture"])
-    for mtoon_key, kata_key in (
-        ("uvAnimationScrollXSpeedFactor", "scroll_x"),
-        ("uvAnimationScrollYSpeedFactor", "scroll_y"),
-        ("uvAnimationRotationSpeedFactor", "rotation"),
-    ):
-        if mtoon_key in mtoon:
-            uv_anim[kata_key] = float(mtoon[mtoon_key])
-    return uv_anim or None
-
-
-def _preview_color_or_tex(mtoon: Mapping[str, Any], tex_key: str, factor_key: str) -> Any:
-    if tex_key in mtoon:
-        return _tex_ref_to_binding(mtoon[tex_key])
-    if factor_key in mtoon:
-        return [float(c) for c in mtoon[factor_key]]
-    return None
-
-
-def _mtoon_to_kata_toon_preview(mtoon: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    draw_extra: dict[str, Any] = {}
-    if "transparentWithZWrite" in mtoon:
-        draw_extra["depth_write"] = bool(mtoon["transparentWithZWrite"])
-    if "renderQueueOffsetNumber" in mtoon:
-        draw_extra["render_queue"] = int(mtoon["renderQueueOffsetNumber"])
-    scalar_pairs = (
-        ("shadingShiftFactor", "shading_shift"),
-        ("shadingToonyFactor", "shading_toony"),
-        ("giEqualizationFactor", "gi_equalization"),
-    )
-    toon: dict[str, Any] = {kata_k: float(mtoon[mtoon_k]) for mtoon_k, kata_k in scalar_pairs if mtoon_k in mtoon}
-    if "shadingShiftTexture" in mtoon:
-        texture = mtoon["shadingShiftTexture"]
-        shift = _tex_ref_to_binding(texture, scale=texture.get("scale"))
-        if "shading_shift" in toon:
-            shift["factor"] = toon["shading_shift"]
-        toon["shading_shift"] = shift
-    optional_fields = (
-        ("shade_color", _preview_color_or_tex(mtoon, "shadeMultiplyTexture", "shadeColorFactor")),
-        ("matcap", _preview_color_or_tex(mtoon, "matcapTexture", "matcapFactor")),
-        ("outline", _outline_preview(mtoon)),
-        ("rim", _rim_preview(mtoon)),
-        ("uv_animation", _uv_anim_preview(mtoon)),
-    )
-    toon |= {key: val for key, val in optional_fields if val is not None}
-    return toon, draw_extra
-
-
 def _draw_from_gltf_mat(mat: Mapping[str, Any]) -> dict[str, Any]:
     draw: dict[str, Any] = {}
     if "alphaMode" in mat:
@@ -256,7 +173,7 @@ def map_for_export(
             raw_mtoon = _map_kata_toon_to_mtoon(name, structured["kata_toon"], structured["draw"], images)
             if raw_mtoon is not None:
                 clamped = _clamp_mtoon_preview(name, raw_mtoon, manifest)
-                kata_toon, draw_extra = _mtoon_to_kata_toon_preview(clamped)
+                kata_toon, draw_extra = mtoon_to_structured(clamped)
                 draw |= draw_extra
         mapped[mat_slot] = Data({"open_pbr": open_pbr, "kata_toon": kata_toon, "draw": draw})
     for key, pixels in images.rgba8.items():

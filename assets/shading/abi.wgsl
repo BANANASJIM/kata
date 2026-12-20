@@ -1,6 +1,6 @@
-// kata.shading/1. A program defines its pass entry, fn shade(g: Geometry, s: Surface, ctx: ShadingContext) ->
-// ShadeResult, and reads its manifest inputs with the generated read_<input>(uv) and its params as params.<name>.
-// Names that start with kata_ or Kata are the host's.
+// kata.shading/1. A program defines its pass entries, fn entry(g: Geometry, s: Surface, ctx: ShadingContext) ->
+// ShadeResult, reads its manifest inputs with read_<input>(uv) / has_<input>() / textured_<input>(), and reads its
+// params as params.<name>. Names that start with kata_ or Kata are the host's.
 
 struct Geometry {
     // posed world position and the mesh normal, interpolated and unflipped
@@ -13,7 +13,7 @@ struct Geometry {
     face: u32,
     uv1: vec2<f32>,
     flow: vec2<f32>,
-    across: vec3<f32>,
+    tangent: vec4<f32>,
     base_uv: vec2<f32>,
 }
 
@@ -24,9 +24,19 @@ struct Surface {
     normal: vec3<f32>,
     metallic: f32,
     roughness: f32,
+    specular_weight: f32,
+    specular_color: vec3<f32>,
+    specular_ior: f32,
+    coat_weight: f32,
+    coat_roughness: f32,
+    fuzz_weight: f32,
+    fuzz_color: vec3<f32>,
+    fuzz_roughness: f32,
+    subsurface_weight: f32,
+    subsurface_color: vec3<f32>,
     emissive: vec3<f32>,
-    // whether the material carries KATA_materials_toon
-    toon: bool,
+    // whether the material carries a non-empty kata_toon section
+    has_toon: bool,
 }
 
 struct Light {
@@ -58,8 +68,6 @@ struct ShadingContext {
     time: f32,
     seed: u32,
     cool: f32,
-    // top of the hair in world space and its estimated scalp radius
-    crown: vec4<f32>,
     resolution: vec2<f32>,
 }
 
@@ -78,16 +86,22 @@ fn ramp_bounds() -> vec2<f32> {
 // Whether outline mode is explicit on the material.
 fn has_outline() -> bool { return kata_material.outline.z > 0.5; }
 
+// Normal map tangent-space XY strength from open_pbr.geometry_normal.scale.
+fn normal_scale() -> f32 { return kata_material.coat.w; }
+
+// Receiver shadow settings from draw.receive_shadow: (layer, weight, radius, bias).
+fn shadow_receiver() -> vec4<f32> { return kata_material.shadow; }
+
 // Sample the base again, for displaced UVs. Texture transforms apply after displacement.
 fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }
 
 fn view_space(n: vec3<f32>) -> vec3<f32> {
-    return vec3<f32>(dot(n,kata_host.right.xyz),dot(n,kata_host.up.xyz),-dot(n,kata_host.forward.xyz));
+    return vec3<f32>(dot(n, kata_host.right.xyz), dot(n, kata_host.up.xyz), -dot(n, kata_host.forward.xyz));
 }
 
 fn ramp_color(i: u32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec3<f32> {
     let codes = kata_rows[i].yz;
-    var pair = array<vec3<f32>,2>(kata_rows[i+1].rgb,kata_rows[i+2].rgb);
+    var pair = array<vec3<f32>, 2>(kata_rows[i + 1u].rgb, kata_rows[i + 2u].rgb);
     for (var j = 0u; j < 2u; j++) {
         switch u32(codes[j]) {
             case 1u: { pair[j] = shade; }
@@ -102,7 +116,7 @@ fn ramp_color(i: u32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f
 
 // Returns the colour and the normalized position along the row. Exact ties use the right stop.
 fn regional_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec4<f32> {
-    return filtered_ramp(id,x,base,shade,mid,cool,0.0);
+    return filtered_ramp(id, x, base, shade, mid, cool, 0.0);
 }
 
 // A fragment may pass the pixel footprint of its ramp coordinate to smooth
@@ -119,50 +133,49 @@ fn filtered_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f
     for (var j = 0u; j < last; j++) {
         let i = first + 3u * j;
         let a = kata_rows[i].x;
-        let b = kata_rows[i+3].x;
+        let b = kata_rows[i + 3u].x;
         var t = step(b, x);
         if b > a && row.w != 2.0 {
-            t = saturate((x-a)/(b-a));
-            if row.w == 1.0 { t = t*t*(3.0-2.0*t); }
+            t = saturate((x - a) / (b - a));
+            if row.w == 1.0 { t = t * t * (3.0 - 2.0 * t); }
         } else if footprint > 0.0 {
-            t = saturate(0.5+(x-b)/footprint);
+            t = saturate(0.5 + (x - b) / footprint);
         }
-        c = mix(c, ramp_color(i+3, base, shade, mid, cool), t);
-        weight = mix(weight,f32(j+1u)/f32(last),t);
+        c = mix(c, ramp_color(i + 3u, base, shade, mid, cool), t);
+        weight = mix(weight, f32(j + 1u) / f32(last), t);
         if x < b { break; }
     }
-    return vec4<f32>(c,weight);
+    return vec4<f32>(c, weight);
 }
 
-// Projected occlusion in [0,1]. The key map contains all casters. The second
-// contains hair alone and follows the head. Radius and bias are in texels.
+// Projected occlusion in [0, 1] from one of SHADOW_LAYERS selective depth maps. Radius and bias are in texels.
 struct KataShadow {
     clip: mat4x4<f32>,
     scale: vec4<f32>,
 }
-@group(3) @binding(0) var<uniform> kata_projections: array<KataShadow, 2>;
+@group(3) @binding(0) var<uniform> kata_projections: array<KataShadow, SHADOW_LAYERS>;
 @group(3) @binding(1) var kata_maps: texture_depth_2d_array;
 @group(3) @binding(2) var kata_compare: sampler_comparison;
 
-fn cast_shadow(p: vec3<f32>, normal: vec3<f32>, fringe: bool, radius: f32, bias: f32) -> f32 {
-    let layer = select(0,1,fringe);
+fn cast_shadow(p: vec3<f32>, normal: vec3<f32>, layer: u32, radius: f32, bias: f32) -> f32 {
+    if layer >= SHADOW_LAYERS { return 0.0; }
     let light = kata_projections[layer];
     if light.scale.w == 0.0 { return 0.0; }
     // Shift the receiver along its geometric normal to keep tilted surfaces
     // from shadowing themselves across the filter footprint.
-    let away = (light.clip * vec4<f32>(normal,0.0)).z > 0.0;
-    let offset = select(normal,-normal,away) * light.scale.x * (radius + 1.0) * bias;
-    let q = light.clip * vec4<f32>(p + offset,1.0);
-    if any(abs(q.xy)>vec2<f32>(1.0)) || q.z<0.0 || q.z>1.0 { return 0.0; }
-    let uv = q.xy*vec2<f32>(0.5,-0.5)+0.5;
-    let depth = q.z - bias*light.scale.z*light.scale.y;
+    let away = (light.clip * vec4<f32>(normal, 0.0)).z > 0.0;
+    let offset = select(normal, -normal, away) * light.scale.x * (radius + 1.0) * bias;
+    let q = light.clip * vec4<f32>(p + offset, 1.0);
+    if any(abs(q.xy) > vec2<f32>(1.0)) || q.z < 0.0 || q.z > 1.0 { return 0.0; }
+    let uv = q.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let depth = q.z - bias * light.scale.z * light.scale.y;
     let step_uv = radius / vec2<f32>(textureDimensions(kata_maps));
     var sum = 0.0;
-    for (var y = -1; y<=1; y++) {
-        for (var x = -1; x<=1; x++) {
-            let d = vec2<f32>(f32(x),f32(y))*step_uv;
-            sum += textureSampleCompareLevel(kata_maps,kata_compare,uv+d,layer,depth);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let d = vec2<f32>(f32(x), f32(y)) * step_uv;
+            sum += textureSampleCompareLevel(kata_maps, kata_compare, uv + d, i32(layer), depth);
         }
     }
-    return saturate(1.0-sum/9.0);
+    return saturate(1.0 - sum / 9.0);
 }

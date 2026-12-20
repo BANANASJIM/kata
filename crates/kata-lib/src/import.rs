@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::ImageFormat;
-use kata_model::{AlphaMode, ColorSpace, Image, PartTree, PathError, Report, SemanticPath, registry};
+use kata_model::{AlphaMode, ColorSpace, Image, PartTree, PathError, Report, SemanticPath};
 
 use crate::{fbx, gltf, pmx};
 
@@ -385,10 +385,8 @@ pub fn decode_rgba(data: &[u8]) -> Result<DecodedImage, Error> {
 pub fn image_colorspaces(tree: &PartTree, report: &mut Report) -> BTreeMap<String, &'static str> {
     let mut uses: BTreeMap<&str, BTreeSet<ColorSpace>> = BTreeMap::new();
     for material in tree.materials.values() {
-        for (channel, texture) in material.bindings() {
-            uses.entry(texture.image.as_str())
-                .or_default()
-                .insert(registry().encoding(channel).color_space);
+        for (texture, space) in material.texture_slots() {
+            uses.entry(texture.image.as_str()).or_default().insert(space);
         }
     }
     tree.images

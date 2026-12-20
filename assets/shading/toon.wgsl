@@ -10,10 +10,14 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
         lit_front += max(along, 0.0) * light.color;
     }
     var rgb = s.base.rgb * mix(ctx.ambient, vec3<f32>(1.0), min(lit_front, vec3<f32>(1.0)));
-    if s.toon {
+    if s.has_toon {
         let ramp = ramp_bounds();
-        let step = select(clamp((lit - ramp.x) / (ramp.y - ramp.x), 0.0, 1.0), select(0.0, 1.0, lit >= ramp.x), ramp.y <= ramp.x);
-        rgb = mix(read_shade(g.uv0), s.base.rgb, step);
+        let step_t = select(
+            clamp((lit - ramp.x) / (ramp.y - ramp.x), 0.0, 1.0),
+            select(0.0, 1.0, lit >= ramp.x),
+            ramp.y <= ramp.x,
+        );
+        rgb = mix(read_shade(uv_shade(g)), s.base.rgb, step_t);
     }
     rgb += ctx.rim_color * pow(1.0 - clamp(dot(s.normal, ctx.view_dir), 0.0, 1.0), ctx.rim_power);
     return ShadeResult(rgb, s.base.a);

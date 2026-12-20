@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::draw::{Draw, Mode};
+use crate::draw::{Draw, PipelineKey};
 
 pub(super) struct Buffers<'a> {
-    pub(super) pipelines: &'a BTreeMap<Mode, wgpu::RenderPipeline>,
+    pub(super) pipelines: &'a BTreeMap<PipelineKey, wgpu::RenderPipeline>,
     pub(super) vertices: &'a wgpu::Buffer,
     pub(super) indices: &'a wgpu::Buffer,
     pub(super) draws: &'a [(Range<u32>, i32)],
@@ -66,13 +66,18 @@ pub(super) fn run_pass(
     }
     pass.set_vertex_buffer(0, buffers.vertices.slice(..));
     pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
-    for &Draw { part, mode, reference } in steps {
-        pass.set_pipeline(&buffers.pipelines[&mode]);
+    for &Draw {
+        part,
+        pipeline,
+        reference,
+    } in steps
+    {
+        pass.set_pipeline(&buffers.pipelines[&pipeline]);
         pass.set_stencil_reference(reference);
         let (range, base_vertex) = &buffers.draws[part];
         let [material, own] = &buffers.groups[part];
         pass.set_bind_group(1, material, &[]);
-        if !matches!(mode, Mode::Geometry | Mode::Shadow) {
+        if !matches!(pipeline, PipelineKey::Geometry | PipelineKey::Shadow) {
             pass.set_bind_group(2, own, &[]);
         }
         let instance = u32::try_from(part).expect("parts fit");

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use kata_model::{ColorSpace, Material};
+use kata_model::ColorSpace;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::View;
@@ -8,14 +8,14 @@ use super::context::Context;
 use super::layout::Layouts;
 use super::textures::{Images, sampler_descriptor, texture_format, textures, upload};
 use super::uniforms::{KataMaterial, Transform, uniform};
-use crate::bind::{Source, base_factor, bind, rows};
+use crate::material::{Source, StructuredMaterial, bind, rows};
 use crate::recipe::Options;
 
 pub(super) fn material_groups<'a>(
     context: &Context,
     layouts: &Layouts,
     views: &Images,
-    parts: impl Iterator<Item = (bool, Option<&'a Material>)>,
+    parts: impl Iterator<Item = (bool, Option<&'a StructuredMaterial>)>,
     view: &View,
     options: &Options,
     active: &BTreeSet<String>,
@@ -27,7 +27,7 @@ pub(super) fn material_groups<'a>(
     parts
         .map(|(smooth_grazing, material)| {
             let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
-            let textures = textures(material, program, options, active);
+            let textures = textures(material, program, active);
             let samplers: Vec<wgpu::Sampler> = textures
                 .iter()
                 .map(|(texture, encoding, _)| device.create_sampler(&sampler_descriptor(*texture, *encoding)))
@@ -55,14 +55,12 @@ pub(super) fn material_groups<'a>(
                 entry(1, wgpu::BindingResource::TextureView(bound[0])),
                 entry(2, wgpu::BindingResource::Sampler(&samplers[0])),
             ];
-            let factor = base_factor(material, options.shading.base);
             let mut constants = vec![[0.0f32; 4]; 4 * count];
             for (index, input) in program.manifest.inputs.values().enumerate() {
-                let bound = bind(input, material, factor);
+                let bound = bind(input, material);
                 constants[index] = bound.values;
                 constants[count + index] = bound.decode;
-                let Transform { uv, transform } =
-                    Transform::new(bound.texture, matches!(bound.source, Source::Material | Source::Class));
+                let Transform { uv, transform } = Transform::new(bound.texture, bound.source == Source::Material);
                 constants[2 * count + index] = uv;
                 constants[3 * count + index] = transform;
             }

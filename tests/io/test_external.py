@@ -554,3 +554,49 @@ def test_vrm_texture_channels_keep_sampler_and_scalar_width(tmp_path: Path) -> N
     assert skin.value["open_pbr"]["base_color"]["sampler"] == sampler
     _, mtlx_report = kata.export_mtlx(values)
     assert any("base_color.sampler.wrapS" in loss for loss in mtlx_report["losses"])
+
+
+def test_vrm_shading_shift_factor_preserved_with_texture_and_legacy_kata_toon_dropped(tmp_path: Path) -> None:
+    doc = _skinned_gltf(vrm=True)
+    doc["materials"][0]["extensions"]["VRMC_materials_mtoon"].update(
+        shadingShiftFactor=-0.2,
+        shadingShiftTexture={"index": 0, "scale": 0.4},
+        shadingToonyFactor=0.85,
+        giEqualizationFactor=0.5,
+        matcapFactor=[0.9, 0.8, 0.7],
+        parametricRimColorFactor=[0.2, 0.4, 0.6],
+        rimLightingMixFactor=0.3,
+        parametricRimFresnelPowerFactor=3.0,
+        parametricRimLiftFactor=0.1,
+        uvAnimationScrollXSpeedFactor=0.25,
+        transparentWithZWrite=True,
+        renderQueueOffsetNumber=2,
+    )
+    file = tmp_path / "mtoon_full.vrm"
+    file.write_text(json.dumps(doc))
+    values, _ = kata.io.external.read(file)
+    mat = values["material/skin"]
+    assert isinstance(mat, Data)
+    toon = mat.value["kata_toon"]
+    assert toon["shading_shift"] == {
+        "image": "image/albedo",
+        "scale": pytest.approx(0.4),
+        "factor": pytest.approx(-0.2),
+    }
+    assert toon["shading_toony"] == pytest.approx(0.85)
+    assert toon["gi_equalization"] == pytest.approx(0.5)
+    assert toon["matcap"] == pytest.approx((0.9, 0.8, 0.7))
+    assert toon["rim"]["color"] == pytest.approx((0.2, 0.4, 0.6))
+    assert toon["uv_animation"]["scroll_x"] == pytest.approx(0.25)
+    assert mat.value["draw"]["depth_write"] is True
+    assert mat.value["draw"]["render_queue"] == 2
+
+    # Legacy KATA_materials_toon extension opens cleanly and is listed as a dropped extension.
+    legacy = _skinned_gltf(vrm=False)
+    legacy["extensionsUsed"] = ["KATA_materials_toon"]
+    legacy["materials"][0]["extensions"] = {"KATA_materials_toon": {"specVersion": "0.1", "channels": {}}}
+    legacy_file = tmp_path / "legacy_toon.gltf"
+    legacy_file.write_text(json.dumps(legacy))
+    legacy_values, legacy_report = kata.io.external.read(legacy_file)
+    assert "material/skin" in legacy_values
+    assert any("KATA_materials_toon" in loss for loss in legacy_report["losses"])

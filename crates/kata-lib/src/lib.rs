@@ -8,7 +8,6 @@ pub mod intersect;
 pub mod json;
 pub mod loft;
 pub mod mesh;
-pub mod mtoon;
 pub mod outline;
 pub mod panels;
 mod pmx;

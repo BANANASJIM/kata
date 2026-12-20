@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{Column, Material, Mesh, OutlineMode, glob};
+use kata_model::{Column, Mesh, glob};
 
 use crate::Error;
-use crate::bind::{self, Coverage};
+use crate::material::{self, Coverage, Interpolation, OutlineMode, StructuredMaterial};
 use crate::program::Program;
 use crate::recipe::Recipe;
 
@@ -123,23 +123,18 @@ impl<'a> Scene<'a> {
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.
-    pub fn coverage(
-        &self,
-        materials: &BTreeMap<String, Material>,
-        program: &Program,
-        fallback: [f32; 3],
-    ) -> Vec<Coverage> {
+    pub fn coverage(&self, materials: &BTreeMap<String, StructuredMaterial>, program: &Program) -> Vec<Coverage> {
         self.shown
             .iter()
             .filter_map(|part| part.material)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|name| Some((name, materials.get(name)?)))
-            .map(|(name, material)| bind::coverage(name, material, program, fallback))
+            .map(|(name, material)| material::coverage(name, material, program))
             .collect()
     }
 
-    pub fn losses(&self, materials: &BTreeMap<String, Material>, program: &Program) -> Vec<String> {
+    pub fn losses(&self, materials: &BTreeMap<String, StructuredMaterial>, program: &Program) -> Vec<String> {
         let materials: BTreeMap<_, _> = self
             .shown
             .iter()
@@ -149,36 +144,33 @@ impl<'a> Scene<'a> {
         let mut losses = BTreeSet::new();
         for (name, material) in materials {
             let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
-            for (channel, texture) in material.bindings() {
-                if texture.tex_coord.is_some_and(|n| n > 1) {
-                    note(&format!("{channel}: only TEXCOORD_0 and TEXCOORD_1 are bound"));
+            for (path, texture) in &material.textures {
+                if texture.tex_coord > 1 {
+                    note(&format!("{path}: only TEXCOORD_0 and TEXCOORD_1 are bound"));
                 }
-                if !matches!(channel, "base")
+                if path != "open_pbr.base_color"
                     && !program
                         .reads
                         .inputs
                         .iter()
-                        .any(|key| program.manifest.inputs[key].semantic == channel)
+                        .any(|key| program.manifest.inputs[key].path == *path)
                 {
-                    note(&format!("{channel} texture is not drawn"));
+                    note(&format!("{path} texture is not drawn"));
                 }
             }
-            if let Some(toon) = &material.toon {
-                if !program.reads.material.contains("regional_ramp")
-                    && toon.ramp.as_ref().is_some_and(|ramp| {
-                        ramp.stops.len() > 2 || ramp.interpolation != kata_model::Interpolation::Linear
-                    })
-                {
-                    note("the ramp is drawn linearly between its first and last stops");
-                }
-                if program.pass("hull").is_none()
-                    && toon
-                        .outline
-                        .as_ref()
-                        .is_some_and(|outline| outline.mode != OutlineMode::None)
-                {
-                    note("the outline is not drawn");
-                }
+            if !program.reads.material.contains("regional_ramp")
+                && material.ramp.explicit
+                && (material.ramp.stops.len() > 2 || material.ramp.interpolation != Interpolation::Linear)
+            {
+                note("the ramp is drawn linearly between its first and last stops");
+            }
+            if !program.has_extrude_pass()
+                && material
+                    .outline
+                    .as_ref()
+                    .is_some_and(|outline| outline.mode != OutlineMode::None)
+            {
+                note("the outline is not drawn");
             }
         }
         losses.into_iter().collect()

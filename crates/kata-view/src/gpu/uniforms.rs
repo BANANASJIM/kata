@@ -1,12 +1,14 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use kata_model::{AlphaMode, Material, TextureRef, registry};
+use kata_model::AlphaMode;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::View;
-use crate::bind::{base_factor, ramp};
 use crate::draw;
 use crate::light::LIGHTS;
+use crate::material::{
+    BlendMode, CoreSurface, DrawState, StructuredMaterial, TextureBinding, base_factor, ramp_bounds,
+};
 use crate::recipe::Options;
 
 pub(super) fn uniform(device: &wgpu::Device, contents: &[u8]) -> wgpu::Buffer {
@@ -42,13 +44,12 @@ pub(super) struct KataHost {
     right: [f32; 4],
     up: [f32; 4],
     viewport: [f32; 4],
-    crown: [f32; 4],
     planes: [[f32; 4]; 2],
 }
 
 impl KataHost {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    pub(super) fn new(view: &View, crown: [f32; 4], matrix: Mat4) -> Self {
+    pub(super) fn new(view: &View, matrix: Mat4) -> Self {
         let View {
             camera,
             lit,
@@ -72,10 +73,9 @@ impl KataHost {
             head: head.map(|axis| xyz(axis, 0.0)),
             params: [lit.lights.len() as f32, flag(camera.is_perspective()), 0.0, 0.0],
             clock: [lit.time, lit.seed as f32, lit.cool, flag(view.msaa)],
-            right: xyz(right, camera.pixel(size, 1.) as f32),
+            right: xyz(right, camera.pixel(size, 1.0) as f32),
             up: xyz(up, 0.0),
             viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
-            crown,
             planes: camera.planes().map(|plane| plane.to_array()),
         }
     }
@@ -85,10 +85,9 @@ pub(super) fn camera_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     view: &View,
-    crown: [f32; 4],
     matrix: Mat4,
 ) -> wgpu::BindGroup {
-    let buffer = uniform(device, bytemuck::bytes_of(&KataHost::new(view, crown, matrix)));
+    let buffer = uniform(device, bytemuck::bytes_of(&KataHost::new(view, matrix)));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
@@ -99,7 +98,7 @@ pub(super) fn camera_group(
     })
 }
 
-/// `KataMaterial` in `host.wgsl`; the trailing padding fills the struct to 16 bytes.
+/// `KataMaterial` in `host.wgsl`. Every field is 16-byte aligned.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct KataMaterial {
@@ -110,63 +109,64 @@ pub(super) struct KataMaterial {
     outline: [f32; 4],
     uv: [f32; 4],
     transform: [f32; 4],
-    smooth_grazing: f32,
-    pad: [f32; 3],
+    shadow: [f32; 4],
+    specular: [f32; 4],
+    coat: [f32; 4],
+    fuzz: [f32; 4],
+    subsurface: [f32; 4],
+    extras: [f32; 4],
 }
 
 impl KataMaterial {
-    pub(super) fn new(material: Option<&Material>, options: &Options, view: &View, smooth_grazing: bool) -> Self {
+    #[allow(clippy::cast_precision_loss)]
+    pub(super) fn new(
+        material: Option<&StructuredMaterial>,
+        options: &Options,
+        view: &View,
+        smooth_grazing: bool,
+    ) -> Self {
+        let default_surface = CoreSurface::with_base(options.shading.base);
+        let default_draw = DrawState::default();
+        let surface = material.map_or(&default_surface, |m| &m.surface);
+        let draw_state = material.map_or(&default_draw, |m| &m.draw);
         let base = base_factor(material, options.shading.base);
-        let pbr = material.and_then(|material| material.pbr_metallic_roughness.as_ref());
-        let core = registry()
-            .core
-            .pbr_metallic_roughness
-            .as_ref()
-            .expect("the registry states core PBR");
-        let [metallic, roughness] = [
-            pbr.and_then(|pbr| pbr.metallic_factor).or(core.metallic_factor),
-            pbr.and_then(|pbr| pbr.roughness_factor).or(core.roughness_factor),
-        ]
-        .map(|factor| factor.expect("the registry states the factors"));
-        let [start, end] = ramp(material);
-        let toon = material.is_some_and(|material| material.toon.is_some());
-        let mode = material.and_then(|material| material.alpha_mode.clone());
-        let cutoff = material.and_then(|material| material.alpha_cutoff);
-        let texture = Transform::new(pbr.and_then(|p| p.base_color_texture.as_ref()), toon);
+        let [start, end] = ramp_bounds(material);
+        let has_toon = material.is_some_and(|m| m.has_toon);
+        let texture = Transform::new(surface.base_color_texture.as_ref(), has_toon);
+        let recv = draw_state.receive_shadow;
         Self {
             base,
-            pbr: [metallic, roughness, start, end],
-            emissive: xyz(
-                material
-                    .and_then(|material| material.emissive_factor)
-                    .unwrap_or_default(),
-                flag(toon),
-            ),
+            pbr: [surface.metalness, surface.roughness, start, end],
+            emissive: xyz(surface.emission, flag(has_toon)),
             alpha: [
-                match mode {
-                    None | Some(AlphaMode::Opaque) => 0.0,
-                    Some(AlphaMode::Mask) => 1.0,
-                    Some(AlphaMode::Blend) => 2.0,
+                match draw_state.alpha_mode {
+                    AlphaMode::Opaque => 0.0,
+                    AlphaMode::Mask => 1.0,
+                    AlphaMode::Blend => 2.0,
                 },
-                cutoff.unwrap_or_else(|| {
-                    registry()
-                        .core
-                        .alpha_cutoff
-                        .expect("the registry states the mask cutoff")
-                }),
+                draw_state.alpha_cutoff,
                 options.shading.blend_pick,
-                flag(draw::choice(material.and_then(|m| m.toon.as_ref()), "eye.blend") == 1),
+                flag(draw_state.blend_mode == BlendMode::Multiply),
             ],
             outline: draw::width(material, view),
             uv: texture.uv,
             transform: texture.transform,
-            smooth_grazing: flag(smooth_grazing),
-            pad: [0.0; 3],
+            shadow: [recv.layer as f32, recv.weight, recv.radius, recv.bias],
+            specular: xyz(surface.specular_color, surface.specular_weight),
+            coat: [
+                surface.coat_weight,
+                surface.coat_roughness,
+                surface.specular_ior,
+                surface.normal_scale,
+            ],
+            fuzz: xyz(surface.fuzz_color, surface.fuzz_weight),
+            subsurface: xyz(surface.subsurface_color, surface.subsurface_weight),
+            extras: [surface.fuzz_roughness, flag(smooth_grazing), 0.0, 0.0],
         }
     }
 }
 
-/// A texture's `KHR_texture_transform`: scale and offset, then rotation, texture coordinate set and presence.
+/// A texture's UV transform (`KHR_texture_transform`): scale and offset, then rotation, UV set and presence.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Transform {
@@ -175,8 +175,8 @@ pub(super) struct Transform {
 }
 
 impl Transform {
-    pub(super) fn new(texture: Option<&TextureRef>, present: bool) -> Self {
-        let t = texture.and_then(|t| t.extensions.as_ref()?.get("KHR_texture_transform"));
+    pub(super) fn new(texture: Option<&TextureBinding>, present: bool) -> Self {
+        let t = texture.and_then(|t| t.transform.as_ref());
         let field = |key: &str| t.and_then(|t| t.get(key)).cloned().unwrap_or_default();
         let [sx, sy] = serde_json::from_value(field("scale")).unwrap_or([1.0; 2]);
         let [x, y] = serde_json::from_value(field("offset")).unwrap_or([0.0; 2]);
@@ -185,7 +185,7 @@ impl Transform {
             .sin_cos();
         let coord = field("texCoord")
             .as_u64()
-            .or_else(|| Some(u64::from(texture?.tex_coord?)));
+            .or_else(|| Some(u64::from(texture?.tex_coord)));
         Self {
             uv: [sx, sy, x, y],
             transform: [cos, sin, flag(coord == Some(1)), flag(present)],

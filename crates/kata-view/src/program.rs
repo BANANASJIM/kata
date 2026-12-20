@@ -6,11 +6,12 @@ mod validation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use kata_model::{ChannelType, ColorSpace, Component, Encoding, Sampling, registry};
+use kata_model::ColorSpace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
+use crate::material::{BlendMode, ChannelType, CompareOp, Component, Encoding, Sampling, StencilKey, StencilOp};
 use generation::{fragments, host, prelude};
 use validation::check;
 
@@ -45,13 +46,13 @@ pub const DEBUG: &[&str] = &[
     "rim",
     "diffuse",
     "outline",
-    "row",
     "cast",
-    "scatter",
-    "fiber",
+    "subsurface",
+    "fuzz",
     "ramp",
-    "reflection",
+    "coat",
     "emitted",
+    "anisotropy",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,15 +73,14 @@ pub struct Manifest {
     pub displaced_alpha: bool,
 }
 
-/// A material channel the program reads through `read_<name>(uv)`.
+/// A material input the program reads through `read_<name>(uv)`, addressed by dot path into `{open_pbr, kata_toon, draw}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Input {
-    pub semantic: String,
+    pub path: String,
     #[serde(rename = "type")]
     pub ty: ChannelType,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<Value>,
+    pub default: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -100,11 +100,117 @@ pub struct Param {
     pub default: Value,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassPhase {
+    #[default]
+    Surface,
+    PostOpaque,
+    Overlay,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VertexMode {
+    #[default]
+    Standard,
+    Extrude,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CullFace {
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassRequire {
+    #[default]
+    None,
+    Outline,
+    StencilOptIn,
+}
+
+const fn default_stencil_mask() -> u32 {
+    0xFF
+}
+
+const fn default_compare_always() -> CompareOp {
+    CompareOp::Always
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassStencil {
+    #[serde(default = "default_compare_always")]
+    pub compare: CompareOp,
+    #[serde(default)]
+    pub pass_op: StencilOp,
+    #[serde(default)]
+    pub fail_op: StencilOp,
+    #[serde(default)]
+    pub depth_fail_op: StencilOp,
+    #[serde(default = "default_stencil_mask")]
+    pub read_mask: u32,
+    #[serde(default = "default_stencil_mask")]
+    pub write_mask: u32,
+    #[serde(default, rename = "ref")]
+    pub reference: u32,
+}
+
+impl PassStencil {
+    #[must_use]
+    pub const fn key(self) -> StencilKey {
+        StencilKey {
+            compare: self.compare,
+            pass_op: self.pass_op,
+            fail_op: self.fail_op,
+            depth_fail_op: self.depth_fail_op,
+            read_mask: self.read_mask,
+            write_mask: self.write_mask,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pass {
     pub id: String,
     pub entry: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<PassPhase>,
+    #[serde(default)]
+    pub vertex: VertexMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cull: Option<CullFace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_write: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_compare: Option<CompareOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stencil: Option<PassStencil>,
+    #[serde(default)]
+    pub require: PassRequire,
+}
+
+impl Pass {
+    #[must_use]
+    pub const fn effective_phase(&self, index: usize) -> PassPhase {
+        if let Some(phase) = self.phase {
+            return phase;
+        }
+        if index == 0 {
+            PassPhase::Surface
+        } else if matches!(self.vertex, VertexMode::Extrude) {
+            PassPhase::PostOpaque
+        } else {
+            PassPhase::Overlay
+        }
+    }
 }
 
 /// What the program's entry can reach: `Surface` fields, inputs, and other material data.
@@ -185,8 +291,12 @@ impl Program {
         )
     }
 
-    pub(crate) fn pass(&self, id: &str) -> Option<&Pass> {
-        self.manifest.passes.iter().skip(1).find(|pass| pass.id == id)
+    #[must_use]
+    pub fn has_extrude_pass(&self) -> bool {
+        self.manifest
+            .passes
+            .iter()
+            .any(|pass| pass.vertex == VertexMode::Extrude)
     }
 
     /// # Errors
@@ -216,12 +326,9 @@ impl Program {
         }
     }
 
-    /// The registry's encoding of an input, or for a channel of the agent's own, the manifest's.
+    /// Texture encoding declared by the manifest input.
     #[must_use]
     pub fn encoding(input: &Input) -> Encoding {
-        if registry().channels.contains_key(&input.semantic) {
-            return registry().encoding(&input.semantic);
-        }
         Encoding {
             color_space: input.color_space.unwrap_or(ColorSpace::Linear),
             sampling: input.sampling.unwrap_or_default(),
@@ -248,15 +355,6 @@ pub fn builtins() -> impl Iterator<Item = (Value, &'static str)> {
     list.into_iter().chain(variants)
 }
 
-fn hybrid_debug() -> impl Iterator<Item = &'static str> {
-    let (first, rest) = DEBUG.split_at(5);
-    first
-        .iter()
-        .copied()
-        .chain(["hair_band", "eye"])
-        .chain(rest.iter().copied())
-}
-
 /// A diagnostic is itself a program. Raw mode bypasses f16 rounding and blending.
 fn inspect(key: &str) -> Result<Program, Error> {
     let (mut manifest, source) = builtins().find(|(m, _)| m["name"] == "hybrid").expect("hybrid");
@@ -267,50 +365,54 @@ fn inspect(key: &str) -> Result<Program, Error> {
         .as_array_mut()
         .expect("passes")
         .truncate(if outline { 2 } else { 1 });
-    if let Some(index) = hybrid_debug().position(|name| name == key) {
+    if let Some(index) = DEBUG.iter().position(|name| *name == key) {
         manifest["params"]["debug"]["default"] = index.into();
         return Program::load(&manifest, source);
     }
     let Some((input, definition)) = manifest["inputs"]
         .as_object()
-        .and_then(|inputs| inputs.iter().find(|(_, v)| v["semantic"] == key))
+        .and_then(|inputs| inputs.iter().find(|(name, v)| *name == key || v["path"] == key))
     else {
         return Err(Error::Shading {
             name: key.into(),
-            known: format!(
-                "{} or a hybrid input semantic",
-                hybrid_debug().collect::<Vec<_>>().join(", ")
-            ),
+            known: format!("{} or a hybrid input path", DEBUG.join(", ")),
         });
     };
     let sample = format!("read_{input}(uv_{input}(g))");
     let rgb = match definition["type"].as_str() {
         Some("vec4" | "vec3") => format!("{sample}.rgb"),
-        Some("vec2") => format!("vec3<f32>({sample},0.0)"),
-        Some("bool") => format!("vec3<f32>(select(0.0,1.0,{sample}))"),
+        Some("vec2") => format!("vec3<f32>({sample}, 0.0)"),
+        Some("bool") => format!("vec3<f32>(select(0.0, 1.0, {sample}))"),
         _ => format!("vec3<f32>(f32({sample}))"),
     };
-    manifest["inputs"] = serde_json::json!({input:definition});
+    manifest["inputs"] = serde_json::json!({input: definition});
     Program::load(
         &manifest,
         &format!(
-            "fn shade(g:Geometry,s:Surface,ctx:ShadingContext)->ShadeResult{{return ShadeResult({rgb},s.base.a);}}"
+            "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {{ return ShadeResult({rgb}, s.base.a); }}"
         ),
     )
 }
 
 /// The geometry pass, which no program changes.
+#[must_use]
 pub fn geometry_module() -> String {
     format!("{}\n{GEOMETRY_PASS}", host())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Program, builtins, geometry_module, validation::validate};
+    use super::{DEBUG, Program, builtins, geometry_module, validation::validate};
 
     #[test]
-    fn hybrid_debug_ids_match_the_shader() {
-        for (name, id) in [("hair_band", 5), ("eye", 6), ("diffuse", 7), ("outline", 8)] {
+    fn debug_ids_match_the_shader() {
+        for (name, id) in [
+            ("color", 0),
+            ("shadow", 1),
+            ("diffuse", 5),
+            ("outline", 6),
+            ("anisotropy", 13),
+        ] {
             let program = Program::builtin(&format!("debug.{name}")).expect("debug program");
             assert_eq!(program.manifest.params["debug"].default, id);
         }
@@ -321,7 +423,7 @@ mod tests {
         for (manifest, source) in builtins() {
             Program::load(&manifest, source).expect("built-in program loads");
         }
-        for key in super::hybrid_debug() {
+        for key in DEBUG {
             Program::builtin(&format!("debug.{key}")).expect("debug program loads");
         }
         let module = naga::front::wgsl::parse_str(&geometry_module()).expect("geometry pass parses");

@@ -36,7 +36,7 @@ def test_guides_and_live_cards(tmp_path: Path) -> None:
     c = c.apply(hair.hair_cards, "cards", id="sweep", guides="guides")
     cards = c["cards"]
     assert isinstance(cards, Geometry)
-    assert {"uv", "normal", "hair_flow"} <= cards.corner.keys()
+    assert {"uv", "normal", "flow"} <= cards.corner.keys()
     assert cards.face["region/bang"].sum() == 2
     assert cards.face["region/tail"].sum() == 16
     moved = c.apply(shape.offset, "guides", ids=[1], delta=[0, 0, 1], frame="world")
@@ -98,8 +98,8 @@ def test_live_sheet_stations_and_rails(tmp_path: Path) -> None:
     assert len(set(after.point["id"])) == len(after.point["position"])
     assert after.face["region/side"].all()
     count = len(after.corner["point"])
-    assert after.corner["hair_flow"].shape == (count, 2)
-    assert after.corner["hair_highlight"].shape == (count, 3)
+    assert after.corner["flow"].shape == (count, 2)
+    assert after.corner["tangent"].shape == (count, 3)
     skeleton = rig.append_chains(chains=[[("head", [2, 0, 0])]])
     style = edited["style"]
     assert isinstance(style, kata.Data)

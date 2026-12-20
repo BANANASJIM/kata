@@ -3,12 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::layout::Layouts;
 use super::{ID, STENCIL, SURFACE, ZBUFFER};
 use crate::Error;
-use crate::draw::{Draw, Mode};
+use crate::draw::{Draw, PipelineKey};
 use crate::program::{self, Program};
 use crate::vertices::Vertex;
 
-/// The geometry pass, then the program's colour pass for opaque and for blended parts; a program the device
-/// refuses is an error, not a panic.
+/// Build pipelines for the geometry pass, optional shadow pass, and every unique GPU state needed by `commands`.
 pub(super) fn pipelines(
     device: &wgpu::Device,
     layouts: &Layouts,
@@ -17,37 +16,31 @@ pub(super) fn pipelines(
     commands: &[Draw],
     format: wgpu::TextureFormat,
     samples: u32,
-) -> Result<BTreeMap<Mode, wgpu::RenderPipeline>, Error> {
+) -> Result<BTreeMap<PipelineKey, wgpu::RenderPipeline>, Error> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let geom_module = module(device, &program::geometry_module());
     let geometry = pipeline(
         device,
         &[&layouts.camera, &layouts.material],
-        &module(device, &program::geometry_module()),
+        &geom_module,
         &[ID, SURFACE],
-        Mode::Geometry,
+        PipelineKey::Geometry,
         1,
     );
-    let mut result = BTreeMap::from([(Mode::Geometry, geometry)]);
+    let mut result = BTreeMap::from([(PipelineKey::Geometry, geometry)]);
     let mut groups = vec![&layouts.camera, &layouts.material, &layouts.inputs];
     if let Some(layout) = &layouts.shadows {
         groups.push(layout);
         result.insert(
-            Mode::Shadow,
-            pipeline(
-                device,
-                &groups[..2],
-                &module(device, &program::geometry_module()),
-                &[],
-                Mode::Shadow,
-                1,
-            ),
+            PipelineKey::Shadow,
+            pipeline(device, &groups[..2], &geom_module, &[], PipelineKey::Shadow, 1),
         );
     }
     let shader = module(device, &program.module(active));
     for command in commands {
         result
-            .entry(command.mode)
-            .or_insert_with(|| pipeline(device, &groups, &shader, &[format], command.mode, samples));
+            .entry(command.pipeline)
+            .or_insert_with(|| pipeline(device, &groups, &shader, &[format], command.pipeline, samples));
     }
     if let Some(error) = pollster::block_on(scope.pop()) {
         return Err(Error::Pipeline(format!("{}: {error}", program.manifest.name)));
@@ -67,7 +60,7 @@ pub(super) fn pipeline(
     layouts: &[&wgpu::BindGroupLayout],
     module: &wgpu::ShaderModule,
     formats: &[wgpu::TextureFormat],
-    mode: Mode,
+    key: PipelineKey,
     samples: u32,
 ) -> wgpu::RenderPipeline {
     let layouts: Vec<_> = layouts.iter().copied().map(Some).collect();
@@ -81,46 +74,60 @@ pub(super) fn pipeline(
         .map(|&format| {
             Some(wgpu::ColorTargetState {
                 format,
-                blend: mode.blend(),
+                blend: key.blend(),
                 write_mask: wgpu::ColorWrites::ALL,
             })
         })
         .collect();
+    let fragment_entry = key.fragment_entry();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if mode == Mode::Hull { "kata_extrude" } else { "kata_vertex" }),
+            entry_point: Some(key.vertex_entry()),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2,3=>Float32x3,4=>Float32x3,5=>Float32x2,6=>Float32x2,7=>Float32x3,8=>Float32x2],
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32x3,
+                    2 => Float32x2,
+                    3 => Float32x3,
+                    4 => Float32x3,
+                    5 => Float32x2,
+                    6 => Float32x2,
+                    7 => Float32x4,
+                    8 => Float32x2
+                ],
             })],
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some(mode.entry()),
+            entry_point: Some(&fragment_entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &targets,
         }),
         primitive: wgpu::PrimitiveState {
-            cull_mode: match mode {
-                Mode::Hull => Some(wgpu::Face::Front),
-                Mode::Solid { cull: true, .. } | Mode::Layer { cull: true, .. } => Some(wgpu::Face::Back),
-                _ => None,
-            },
+            cull_mode: key.cull_mode(),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: if matches!(mode, Mode::Geometry | Mode::Shadow) { ZBUFFER } else { STENCIL },
-            depth_write_enabled: Some(mode.writes()),
-            depth_compare: Some(mode.depth()),
-            stencil: mode.stencil(),
+            format: if matches!(key, PipelineKey::Geometry | PipelineKey::Shadow) {
+                ZBUFFER
+            } else {
+                STENCIL
+            },
+            depth_write_enabled: Some(key.depth_write()),
+            depth_compare: Some(key.depth_compare()),
+            stencil: key.stencil(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
         multiview_mask: None,
         cache: None,
     })

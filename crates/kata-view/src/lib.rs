@@ -1,33 +1,35 @@
 //! Headless rendering: color, depth, normal and ID readback through any camera, with agent-written shading.
-mod bind;
 mod camera;
 mod draw;
 mod gpu;
 mod image;
 mod light;
+mod material;
 #[cfg(test)]
 mod material_tests;
 mod pick;
 mod program;
 mod recipe;
 mod scene;
-mod structured;
 mod vertices;
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
 pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
+pub use material::{
+    BlendMode, ChannelType, CompareOp, Component, Coverage, Defaulted, Encoding, Loss, Sampling, Source, StencilOp,
+};
 pub use program::{
-    ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
+    ABI, ABI_SOURCE, CullFace, DEBUG, Input, Manifest, Param, Pass, PassPhase, PassRequire, PassStencil, Program,
+    ProgramValue, Reads, ShadingChoice, VertexMode, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Frame, Glow, Light, Lighting, LightingChoice, Options, OutlineScale, Present, Recipe, Rim,
-    Shading, Shadows,
+    Aim, Backend, Bloom, Frame, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Options, OutlineScale,
+    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
 };
 
 pub use image::png_rgba;
@@ -160,14 +162,15 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
 }
 
 fn render_core(
-    scene: &Scene,
-    visible: &Scene,
-    prepared: structured::Prepared<'_>,
+    scenes: (&Scene, &Scene),
+    prepared: material::Prepared,
+    images: &BTreeMap<String, TextureData>,
     given: &Camera,
     recipe: &Recipe,
     options: &Options,
     frames: &Frames,
 ) -> Result<Output, Error> {
+    let (scene, visible) = scenes;
     let size = options.size;
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, frames, &camera)?;
@@ -179,8 +182,9 @@ fn render_core(
         camera: &camera,
         lit: &lit,
         head: light::head(frames, &camera),
+        frames,
         outline: recipe.outline,
-        shadows: recipe.shadows,
+        shadows: &recipe.shadows,
         msaa: recipe.msaa && !program.manifest.raw,
         program,
         size,
@@ -188,7 +192,7 @@ fn render_core(
     };
 
     let materials = &prepared.materials;
-    let mut drawn = gpu::draw(materials, &prepared.images, visible, &view, options)?;
+    let mut drawn = gpu::draw(materials, images, visible, &view, options)?;
     visible.remap(&mut drawn.id);
     if camera.mirrored() {
         drawn.mirror(size);
@@ -203,7 +207,7 @@ fn render_core(
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
-    let coverage: Vec<_> = visible.coverage(materials, program, options.shading.base);
+    let coverage: Vec<_> = visible.coverage(materials, program);
     let mut losses = prepared.losses;
     for entry in &coverage {
         losses.extend(
@@ -288,8 +292,16 @@ pub fn render_values(
     };
     let given = Camera::from_value(camera, &points, options.size)?;
     let batches = scene.batches()?;
-    let prepared = structured::prepare(input, &batches, options.shading.base)?;
-    render_core(&scene, &batches, prepared, &given, recipe, options, frames)
+    let prepared = material::prepare(input, &batches, options.shading.base)?;
+    render_core(
+        (&scene, &batches),
+        prepared,
+        input.images,
+        &given,
+        recipe,
+        options,
+        frames,
+    )
 }
 
 impl Output {

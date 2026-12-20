@@ -14,7 +14,7 @@ use glam::{Mat4, Vec3};
 use kata_lib::panels::station::{self, Grid, Wall};
 use kata_lib::panels::{Layout, Panel, sheets};
 use kata_lib::polyline::arc_lengths;
-use kata_model::{Attribute, HAIR_HIGHLIGHT, Mesh, SemanticPath as Id, Skeleton};
+use kata_model::{Attribute, Mesh, SemanticPath as Id, Skeleton, TANGENT};
 use serde::{Deserialize, Serialize};
 
 type Point = [f32; 3];
@@ -359,7 +359,7 @@ impl Style {
             panels.insert(id.clone(), chart);
         }
         // Rails are already identical along every shared interval. Keep split UVs.
-        let (mut mesh, charts) = sheets(&panels, &[], None, 0., Some(kata_model::HAIR_FLOW))?;
+        let (mut mesh, charts) = sheets(&panels, &[], None, 0., Some(kata_model::FLOW))?;
         let inner = wall::append(&mut mesh, &charts, &self.locks, self.columns)?;
         let grids: Vec<_> = self.grids().collect();
         station::identify(&mut mesh, grids.iter().flat_map(Grid::samples).map(|p| p.id()));
@@ -369,21 +369,20 @@ impl Style {
         mesh.material.clone_from(&self.material);
         mesh.layer = self.layer;
         let normals = mesh.normals.as_ref().expect("sheet normals");
-        let mut highlights = Vec::with_capacity(3 * n);
+        let mut tangents = Vec::with_capacity(3 * n);
         for (id, chart) in charts.iter().chain(&inner) {
             let (sin, cos) = self.locks[id].tilt.to_radians().sin_cos();
             for (i, a, b) in chart.along() {
                 let p = |index| Vec3::from(mesh.positions[index]);
                 let normal = Vec3::from(normals[i]);
-                let across = normal
-                    .cross(p(b) - p(a))
+                let along = (p(b) - p(a))
+                    .reject_from(normal)
                     .try_normalize()
                     .unwrap_or_else(|| normal.any_orthonormal_vector());
-                highlights.extend((cos * across + sin * across.cross(normal)).to_array());
+                tangents.extend((cos * along + sin * normal.cross(along)).to_array());
             }
         }
-        mesh.attributes
-            .insert(HAIR_HIGHLIGHT.into(), Attribute::floats(3, highlights));
+        mesh.attributes.insert(TANGENT.into(), Attribute::floats(3, tangents));
         Ok(Built {
             mesh,
             charts,
@@ -400,4 +399,74 @@ pub struct Built {
     pub inner: Layout,
     pub requested: BTreeSet<Id>,
     pub rebuilt: BTreeSet<Id>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kata_model::Values;
+
+    #[test]
+    fn tangent_aligns_with_strand_axis_and_rotates_with_tilt() {
+        let make = |tilt: f32| {
+            let mut locks = BTreeMap::new();
+            locks.insert(
+                "strand".parse::<Id>().expect("id"),
+                Lock {
+                    left: vec![[-0.1, 1.0, 0.0], [-0.1, 0.0, 0.0]],
+                    right: vec![[0.1, 1.0, 0.0], [0.1, 0.0, 0.0]],
+                    tip: [0.0, -1.0, 0.0],
+                    tip_span: [0.0, 0.0, 0.0],
+                    thickness: 0.0,
+                    ridge: None,
+                    bulge: 0.0,
+                    tilt,
+                    uv: island(),
+                    frozen: false,
+                },
+            );
+            let style = Style {
+                head: None,
+                material: None,
+                layer: None,
+                scalp: Scalp {
+                    center: [0.0, 0.0, 0.0],
+                    radii: [1.0, 1.0, 1.0],
+                },
+                masses: BTreeMap::new(),
+                locks,
+                forks: Vec::new(),
+                steps: steps(),
+                columns: columns(),
+                fan: None,
+            };
+            style.build(None, None).expect("build")
+        };
+
+        let straight = make(0.0);
+        let tilted = make(90.0);
+        let Values::F32(straight_t) = &straight.mesh.attributes[TANGENT].values else {
+            panic!("expected float tangent");
+        };
+        let Values::F32(tilted_t) = &tilted.mesh.attributes[TANGENT].values else {
+            panic!("expected float tangent");
+        };
+        let mut count = 0usize;
+        for (&a, &b) in straight_t
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(tilted_t.as_chunks::<3>().0.iter())
+        {
+            let va = Vec3::from(a);
+            let vb = Vec3::from(b);
+            assert!(va.y < -0.7, "zero-tilt tangent should follow downward strand: {va:?}");
+            assert!(
+                va.dot(vb).abs() < 0.05,
+                "90-degree tilt should rotate tangent: {va:?} vs {vb:?}"
+            );
+            count += 1;
+        }
+        assert!(count > 0);
+    }
 }

@@ -13,6 +13,7 @@ import numpy as np
 
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image
+from kata.io._mtoon import mtoon_to_structured
 from kata.kernels import native
 
 if TYPE_CHECKING:
@@ -22,12 +23,6 @@ if TYPE_CHECKING:
 
 _EPS = 1e-6
 _RGBA_LEN = 4
-_DRAW_TOON_KEYS = {
-    "order.queue_offset": ("render_queue", int),
-    "order.z_write": ("depth_write", bool),
-    "shadow.cast": ("cast_shadow", bool),
-    "shadow.receive": ("receive_shadow", bool),
-}
 
 
 def _geometry(mesh: Mapping[str, Any], material: str | None, joints: list[str] | None) -> Geometry:
@@ -100,62 +95,6 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
         open_pbr["emission_color"] = [float(c) / lum for c in factor]
 
 
-def _channel_value(chan: Mapping[str, Any], subject: str, losses: list[str]) -> Any:
-    tex = chan.get("texture")
-    if tex is not None:
-        bound = _binding(tex, subject=subject, losses=losses)
-        if chan.get("component") is not None:
-            bound["component"] = str(chan["component"])
-        if chan.get("scale") is not None:
-            bound["scale"] = float(chan["scale"])
-        return bound
-    if chan.get("baseTint") is not None:
-        losses.append(f"{subject}: baseTint")
-    return chan.get("value")
-
-
-_DIRECT_TOON_KEYS = frozenset({"matcap", "shading_shift", "shading_toony", "gi_equalization"})
-_GROUP_TOON_PREFIXES = ("rim.", "outline.", "uv_animation.")
-
-
-def _assign_toon_channel(key: str, val: Any, kata_toon: dict[str, Any], draw: dict[str, Any]) -> bool:
-    if key in _DRAW_TOON_KEYS:
-        draw_key, cast = _DRAW_TOON_KEYS[key]
-        draw[draw_key] = cast(val)
-    elif key == "shade":
-        kata_toon["shade_color"] = val
-    elif key == "shadow_bias":
-        kata_toon["shading_shift"] = val
-    elif key == "outline.width" and isinstance(val, Mapping):
-        kata_toon.setdefault("outline", {})["width_texture"] = val
-    elif key in _DIRECT_TOON_KEYS:
-        kata_toon[key] = val
-    elif key.startswith(_GROUP_TOON_PREFIXES):
-        group, sub = key.split(".", 1)
-        kata_toon.setdefault(group, {})[sub] = val
-    else:
-        return False
-    return True
-
-
-def _translate_toon(
-    toon: Mapping[str, Any], kata_toon: dict[str, Any], draw: dict[str, Any], subject: str, losses: list[str]
-) -> None:
-    if toon.get("class") is not None:
-        losses.append(f"{subject}: toon.class")
-    outline = toon.get("outline")
-    if isinstance(outline, Mapping):
-        kata_toon["outline"] = {k: v for k, v in outline.items() if v is not None}
-    ramp = toon.get("ramp")
-    if isinstance(ramp, Mapping):
-        kata_toon["ramp"] = dict(ramp)
-    for key, chan in (toon.get("channels") or {}).items():
-        if isinstance(chan, Mapping):
-            val = _channel_value(chan, f"{subject}.toon.{key}", losses)
-            if val is not None and not _assign_toon_channel(key, val, kata_toon, draw):
-                losses.append(f"{subject}: toon.channels.{key}")
-
-
 def _translate_draw(raw_mat: Mapping[str, Any], draw: dict[str, Any]) -> None:
     if raw_mat.get("alphaMode") is not None:
         draw["alpha_mode"] = str(raw_mat["alphaMode"]).lower()
@@ -181,9 +120,11 @@ def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]
     _translate_emission(raw_mat, open_pbr, subject, losses)
     _translate_draw(raw_mat, draw)
 
-    toon = raw_mat.get("toon")
-    if isinstance(toon, Mapping):
-        _translate_toon(toon, kata_toon, draw, subject, losses)
+    mtoon = raw_mat.get("mtoon")
+    if isinstance(mtoon, Mapping):
+        toon_fields, draw_extra = mtoon_to_structured(mtoon, subject=f"{subject}.mtoon", losses=losses)
+        kata_toon |= toon_fields
+        draw |= draw_extra
 
     return {k: v for k, v in (("open_pbr", open_pbr), ("kata_toon", kata_toon), ("draw", draw)) if v}
 

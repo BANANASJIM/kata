@@ -3,7 +3,7 @@
   "name": "toon",
   "source": "toon.wgsl",
   "inputs": {
-    "shade": {"semantic": "shade", "type": "vec3"}
+    "shade": {"path": "kata_toon.shade_color", "type": "vec3", "default": [1, 1, 1], "colorSpace": "srgb"}
   },
   "passes": [{"id": "surface", "entry": "shade"}]
 }

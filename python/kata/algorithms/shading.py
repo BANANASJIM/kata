@@ -29,6 +29,7 @@ DRAW_KEYS = frozenset(
     {
         "alpha_mode",
         "alpha_cutoff",
+        "blend_mode",
         "double_sided",
         "render_queue",
         "depth_write",
@@ -38,6 +39,14 @@ DRAW_KEYS = frozenset(
     }
 )
 ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
+BLEND_MODES = frozenset({"alpha", "multiply", "add", "premultiplied"})
+COMPARE_OPS = frozenset({"never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always"})
+STENCIL_OPS = frozenset(
+    {"keep", "zero", "replace", "invert", "increment_clamp", "decrement_clamp", "increment_wrap", "decrement_wrap"}
+)
+STENCIL_STATE_KEYS = frozenset({"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op"})
+SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias"})
+MAX_SHADOW_LAYERS = 4
 MATERIAL_PREFIX = "material/"
 IMAGE_PREFIX = "image/"
 REGION_PREFIX = "region/"
@@ -71,12 +80,83 @@ def _check_open_pbr_image_slots(open_pbr: Mapping[str, Any]) -> None:
                 raise ValueError(message)
 
 
+def _check_stencil_state(label: str, state: Mapping[str, Any], *, extra_keys: frozenset[str] = frozenset()) -> None:
+    _check_keys(label, state, STENCIL_STATE_KEYS | extra_keys)
+    compare = state.get("compare")
+    if compare is not None and compare not in COMPARE_OPS:
+        message = f"{label}.compare must be one of {sorted(COMPARE_OPS)}, got {compare!r}"
+        raise ValueError(message)
+    for op_key in ("pass_op", "fail_op", "depth_fail_op"):
+        op = state.get(op_key)
+        if op is not None and op not in STENCIL_OPS:
+            message = f"{label}.{op_key} must be one of {sorted(STENCIL_OPS)}, got {op!r}"
+            raise ValueError(message)
+
+
+def _check_stencil(stencil: Any) -> None:
+    if not isinstance(stencil, Mapping):
+        message = f"draw.stencil must be a mapping, got {type(stencil).__name__}"
+        raise TypeError(message)
+    _check_stencil_state("draw.stencil", stencil, extra_keys=frozenset({"passes"}))
+    passes = stencil.get("passes")
+    if passes is not None:
+        if not isinstance(passes, Mapping):
+            message = f"draw.stencil.passes must be a mapping, got {type(passes).__name__}"
+            raise TypeError(message)
+        for pass_id, cfg in passes.items():
+            if not isinstance(cfg, Mapping):
+                message = f"draw.stencil.passes.{pass_id} must be a mapping, got {type(cfg).__name__}"
+                raise TypeError(message)
+            _check_stencil_state(f"draw.stencil.passes.{pass_id}", cfg, extra_keys=frozenset({"enabled"}))
+
+
+def _check_cast_shadow(cast_shadow: Any) -> None:
+    if isinstance(cast_shadow, bool):
+        return
+    if isinstance(cast_shadow, int) and cast_shadow >= 0:
+        return
+    if isinstance(cast_shadow, (list, tuple)) and all(
+        isinstance(i, int) and not isinstance(i, bool) and 0 <= i < MAX_SHADOW_LAYERS for i in cast_shadow
+    ):
+        return
+    message = (
+        f"draw.cast_shadow must be a bool, nonnegative int bitmask, or list of layer indices in 0..{MAX_SHADOW_LAYERS}"
+    )
+    raise ValueError(message)
+
+
+def _check_receive_shadow(receive_shadow: Any) -> None:
+    if isinstance(receive_shadow, (bool, int, float)):
+        return
+    if isinstance(receive_shadow, Mapping):
+        _check_keys("draw.receive_shadow", receive_shadow, SHADOW_RECEIVE_KEYS)
+        layer = receive_shadow.get("layer")
+        if layer is not None and (
+            not isinstance(layer, int) or isinstance(layer, bool) or not 0 <= layer < MAX_SHADOW_LAYERS
+        ):
+            message = f"draw.receive_shadow.layer must be an int in 0..{MAX_SHADOW_LAYERS}, got {layer!r}"
+            raise ValueError(message)
+        return
+    message = f"draw.receive_shadow must be a bool, number, or mapping, got {type(receive_shadow).__name__}"
+    raise ValueError(message)
+
+
 def _check_draw(draw: Mapping[str, Any]) -> None:
     _check_keys("draw", draw, DRAW_KEYS)
     alpha_mode = draw.get("alpha_mode")
     if alpha_mode is not None and alpha_mode not in ALPHA_MODES:
         message = f"draw.alpha_mode must be one of {sorted(ALPHA_MODES)}, got {alpha_mode!r}"
         raise ValueError(message)
+    blend_mode = draw.get("blend_mode")
+    if blend_mode is not None and blend_mode not in BLEND_MODES:
+        message = f"draw.blend_mode must be one of {sorted(BLEND_MODES)}, got {blend_mode!r}"
+        raise ValueError(message)
+    if "stencil" in draw:
+        _check_stencil(draw["stencil"])
+    if "cast_shadow" in draw:
+        _check_cast_shadow(draw["cast_shadow"])
+    if "receive_shadow" in draw:
+        _check_receive_shadow(draw["receive_shadow"])
 
 
 def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, list[int]]:
