@@ -149,15 +149,30 @@ class Character:
     def pending(self) -> list[str]:
         return list(self._evaluation.pending())
 
+    def _require_editable(self, op: str) -> None:
+        if self.upto is not None:
+            message = (
+                f"Character.at({self.upto!r}) is a read-only time slice inside a Use (cannot perform {op!r}); "
+                "branch at a top-level step with .at(<step>) or edit the Use's changes"
+            )
+            raise Refused(message)
+
     def at(self, step: str) -> Character:
-        """The character as it was after a step: what running the recipe only that far gives."""
+        """The character as it was after `step`.
+
+        For a top-level `Step`, returns a branched character whose recipe is truncated at `step` so later edits and
+        `kata.save` build from that point. For an expanded step inside a `Use`, returns a read-only time slice.
+        """
         if not any(item.id == step for item in self.steps):
             message = f"no step {step!r} in the recipe; steps are {[item.id for item in self.steps]}"
             raise Refused(message)
+        if any(isinstance(item, Step) and item.id == step for item in self.recipe.entries):
+            return replace(self, recipe=self.recipe.truncate(step), upto=None, receipt=receipts.Receipt())
         return replace(self, upto=step, receipt=receipts.Receipt())
 
     def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
+        self._require_editable(op)
         if not events.has_listeners():
             return self._evaluate(changed)
         token = object()
@@ -274,6 +289,7 @@ class Character:
         **arguments: Any,
     ) -> Character:
         """Append a step; see `step` for the arguments."""
+        self._require_editable("apply")
         made = self.step(found, writes, id=id, note=note, **arguments)
         return self.changed(
             self.recipe.append(made),
@@ -292,6 +308,7 @@ class Character:
         **parameters: Any,
     ) -> Character:
         """Append a use of a shared recipe."""
+        self._require_editable("use")
         if shared.form != "recipe":
             message = f"asset {shared.id} version {shared.version} has form {shared.form!r}, not 'recipe'"
             raise Refused(message)
@@ -337,6 +354,7 @@ class Character:
         parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
         each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
         """
+        self._require_editable("share")
         declared = self._parameter(parameters) if parameters else {}
         content = (self.recipe if recipe is None else recipe).to_json() | {
             "outer": outer or {},
@@ -356,17 +374,21 @@ class Character:
 
     def revise(self, id: str, **parameters: Any) -> Character:
         """Change parameters of a step or a use."""
+        self._require_editable("revise")
         merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}
         return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
 
     def remove(self, id: str) -> Character:
+        self._require_editable("remove")
         return self.changed(self.recipe.remove(id), op="remove", id=id)
 
     def move(self, id: str, *, before: str | None = None) -> Character:
+        self._require_editable("move")
         return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
     def freeze(self, id: str) -> Character:
         """Keep the value a step has now: steps before it can change without it running again."""
+        self._require_editable("freeze")
         entry = self.recipe.get(id)
         if not isinstance(entry, Step):
             message = f"{id!r} is a use; only a step can be frozen"
@@ -376,6 +398,7 @@ class Character:
         return self.changed(self.recipe.revise(id, freeze=fingerprint), op="freeze", id=id)
 
     def unfreeze(self, id: str) -> Character:
+        self._require_editable("unfreeze")
         entry = self.recipe.get(id)
         if not isinstance(entry, Step):
             message = f"{id!r} is a use; only a step can be unfrozen"
@@ -384,6 +407,7 @@ class Character:
 
     def submit(self, id: str, outputs: value.Value | dict[str, value.Value]) -> Character:
         """Hand back the result of a pending step; it stands for the step while its fingerprint stays the same."""
+        self._require_editable("submit")
         if any(isinstance(item, Use) and item.id == id for item in self.recipe.entries):
             message = f"{id!r} is a use; hand back results for the steps inside it"
             raise Refused(message)

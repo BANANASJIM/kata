@@ -97,6 +97,10 @@ class Recipe:
         index = len(rest.entries) if before is None else rest._index(before)  # noqa: SLF001
         return replace(self, entries=(*rest.entries[:index], item, *rest.entries[index:]))
 
+    def truncate(self, id: str) -> Recipe:
+        """The recipe keeping entries up to and including `id`."""
+        return replace(self, entries=self.entries[: self._index(id) + 1])
+
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
 
