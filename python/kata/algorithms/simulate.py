@@ -55,6 +55,49 @@ def measure_rest(geometry: Geometry) -> dict[str, Any]:
     return native.measure_rest(_body(geometry))
 
 
+@register(id="soft_state")
+def soft_state(**states: Data) -> Data:
+    """Bundle named results from `soft_solve` into one `start` value for a later solve.
+
+    Pass each result under its original body name. In a recipe each argument reads a result slot.
+    The bundle keeps the body metadata in `value["bodies"]` and the position and interior arrays
+    under each name.
+
+    >>> from kata.core.value import Data
+    >>> saved = Data(value={"body": "a", "rest_digest": None}, arrays={"position": [[0, 0, 0]], "interior": []})
+    >>> sorted(soft_state(a=saved).arrays)
+    ['a/interior', 'a/position']
+    """
+    bodies = {}
+    arrays = {}
+    for name, state in states.items():
+        body = state.value["body"]
+        if name != body:
+            msg = f"state {name!r} belongs to body {body!r}"
+            raise ValueError(msg)
+        bodies[name] = state.value
+        for key in ("position", "interior"):
+            arrays[f"{name}/{key}"] = state.arrays[key]
+    return Data(value={"bodies": bodies}, arrays=arrays)
+
+
+def _start_payload(start: Data) -> dict[str, dict[str, Any]]:
+    if not isinstance(start, Data):
+        msg = "start must be one solve result or a bundle made with soft_state"
+        raise TypeError(msg)
+    bundled = "bodies" in start.value
+    bodies = start.value["bodies"] if bundled else {start.value["body"]: start.value}
+    payload = {}
+    for name, metadata in bodies.items():
+        prefix = f"{name}/" if bundled else ""
+        payload[name] = {
+            "positions_m": start.arrays[f"{prefix}position"],
+            "interior_m": start.arrays[f"{prefix}interior"],
+            "rest_digest": metadata["rest_digest"],
+        }
+    return payload
+
+
 @register(id="soft_solve")
 def soft_solve(  # noqa: PLR0913
     *,
@@ -62,6 +105,7 @@ def soft_solve(  # noqa: PLR0913
     iterations: int,
     tolerance_n: float,
     contacts: Any = (),
+    audit_contacts: Any = (),
     pair_friction: Any = (),
     seams: Any = (),
     threads: int | None = None,
@@ -70,15 +114,26 @@ def soft_solve(  # noqa: PLR0913
 ) -> tuple[dict[str, Data], dict[str, Any]]:
     """Balance soft bodies in quasi-static equilibrium, with contact between listed pairs.
 
-    Each geometry goes by a name and is soft or rigid as `soften` left it; its points start where they are and
-    its rest shape is its `rest`. `bodies` maps each name to {fixed: stable point IDs held where they are,
-    thickness_m: contact cushion, bending_nm, guide_n_m, loads_n: {point ID: force XYZ}, volume}; `contacts` is
-    pairs of names. Supply one friction coefficient per pair in pair_friction or omit for frictionless contact.
-    Each seam gives bodies (two names), pairs of stable point IDs, stiffness in N/m and tolerance in metres.
-    Gives, per name, a Data with the `id` and resting `position` of each point; `place` writes
-    one back to a geometry. The report tells whether the solve converged.
-    Each result stores interior nodes in arrays and body, volume_ratio, peak_m and rest_digest in value.
-    Pass one result as start to continue that body. Other bodies start at their current positions.
+    Each geometry has a name and the material and rest shape set by `soften`. The `bodies` entry for each
+    name can specify `fixed` (stable point IDs held at their current positions), `guide_n_m`, `loads_n`
+    (point ID to force XYZ) and `thickness_m` (contact cushion). Each seam gives two body names, pairs
+    of stable point IDs, stiffness in N/m and tolerance in metres.
+
+    For a solid, `volume.cell_moduli_pa` can override the material with one [mu_pa, kappa_pa] per cell.
+    Add a surface membrane with `surface_moduli_n_m={"tension_n_m": ..., "area_n_m": ...}`.
+    Membranes can specify `tri_rest` per triangle. On solids and membranes, explicit `hinges` override
+    `bending_nm`. Each entry in `segments` gives a, b, rest_m, stiffness_n_m and tension_only. Segment
+    indices start at zero with surface points followed by interior nodes.
+
+    List colliding name pairs in `contacts`, with one optional `pair_friction` coefficient per pair.
+    Use `audit_contacts` for extra crossing and distance checks without contact forces. The geometry report
+    lists each checked pair in `distances`. Each witness gives the original triangle indices at the
+    minimum gap. Self pairs exclude triangles sharing a corner and can have no minimum or witness.
+    `active_pairs` counts face pairs within the summed cushion for contacts and is zero for audits.
+
+    Each result stores id, position and interior arrays plus body, volume_ratio, peak_m and rest_digest.
+    Use `place` to write positions to a geometry. Pass one result or a `soft_state` bundle as `start`
+    to continue those bodies. Others start at their current positions. Check progress for convergence.
 
     >>> from kata.core.value import Geometry
     >>> from kata.algorithms.simulate import soften
@@ -92,19 +147,14 @@ def soft_solve(  # noqa: PLR0913
     settings: dict[str, Any] = {
         "bodies": bodies,
         "contacts": list(contacts),
+        "audit_contacts": list(audit_contacts),
         "pair_friction": list(pair_friction),
         "seams": list(seams),
         "iterations": iterations,
         "tolerance_n": tolerance_n,
     }
-    if start is not None:
-        settings["start"] = {
-            start.value["body"]: {
-                "positions_m": start.arrays["position"],
-                "interior_m": start.arrays["interior"],
-                "rest_digest": start.value["rest_digest"],
-            }
-        }
+    if start is not None and (payload := _start_payload(start)):
+        settings["start"] = payload
     meshes = {name: _body(part) for name, part in parts.items()}
     solved = native.soft_solve(settings | ({} if threads is None else {"threads": threads}), meshes)
     rested = {

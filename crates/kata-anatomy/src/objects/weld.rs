@@ -32,10 +32,10 @@ pub(super) fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[u
 }
 
 pub(super) struct Welded {
-    /// The points the kept faces use, seam copies merged.
-    pub points: Vec<DVec3>,
+    /// One original point index per welded point used by the kept faces.
+    pub point_ids: Vec<u32>,
     pub faces: Vec<[u32; 3]>,
-    /// For each original point, its point in `points`; `None` when no kept face uses it.
+    /// For each original point, its welded point index; `None` when no kept face uses it.
     pub renumber: Vec<Option<u32>>,
     /// For each kept face, its index among the original triangles.
     pub face_ids: Vec<u32>,
@@ -50,32 +50,27 @@ fn exact_key(v: f64) -> u64 {
 /// repeated corner or no area are dropped, and so are the points only they used.
 pub(super) fn seams(points: &[DVec3], triangles: &[[u32; 3]]) -> Welded {
     let mut first = HashMap::new();
-    let mut merged = vec![];
     let joined: Vec<usize> = points
         .iter()
-        .map(|p| {
-            *first.entry(p.to_array().map(exact_key)).or_insert_with(|| {
-                merged.push(*p);
-                merged.len() - 1
-            })
-        })
+        .enumerate()
+        .map(|(i, p)| *first.entry(p.to_array().map(exact_key)).or_insert(i))
         .collect();
     let (face_ids, kept): (Vec<u32>, Vec<[usize; 3]>) = triangles
         .iter()
         .zip(0_u32..)
         .map(|(t, id)| (id, t.map(|i| joined[i as usize])))
-        .filter(|&(_, [a, b, c])| distance::triangle_area(merged[a], merged[b], merged[c]) > 0.)
+        .filter(|&(_, [a, b, c])| distance::triangle_area(points[a], points[b], points[c]) > 0.)
         .unzip();
-    let mut compact = vec![None; merged.len()];
+    let mut compact = vec![None; points.len()];
     let mut used = vec![];
     for &corner in kept.iter().flatten() {
         compact[corner].get_or_insert_with(|| {
-            used.push(merged[corner]);
+            used.push(u32::try_from(corner).expect("point counts fit in u32"));
             u32::try_from(used.len() - 1).expect("point counts fit in u32")
         });
     }
     Welded {
-        points: used,
+        point_ids: used,
         faces: kept
             .iter()
             .map(|t| t.map(|i| compact[i].expect("kept faces use kept points")))
@@ -100,7 +95,7 @@ mod tests {
             DVec3::new(2., 0., 0.),
         ];
         let welded = seams(&p, &[[0, 1, 2], [3, 1, 2], [0, 3, 1], [0, 4, 2], [0, 1, 5]]);
-        assert_eq!(welded.points.len(), 4);
+        assert_eq!(welded.point_ids, vec![0, 1, 2, 4]);
         assert_eq!(welded.faces, vec![[0, 1, 2], [0, 1, 2], [0, 3, 2]]);
         assert_eq!(welded.face_ids, vec![0, 1, 3]);
         let used = [Some(0), Some(1), Some(2), Some(0), Some(3), None];

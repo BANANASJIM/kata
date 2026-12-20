@@ -3,7 +3,7 @@ use crate::{COMMIT, Config, Error, Kind, Reply, Request};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 struct Writer(Vec<u8>);
 
@@ -68,10 +68,17 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
         w.f64(b.thickness_m);
         w.f64(b.moduli[0]);
         w.f64(b.moduli[1]);
+        w.f64(b.surface_moduli[0]);
+        w.f64(b.surface_moduli[1]);
         w.f64(b.bending_nm);
         w.indices(&b.tets);
         for v in b.shape.iter().flatten().chain(&b.volume) {
             w.f64(*v);
+        }
+        w.len(b.cell_moduli.len());
+        for &[mu, kappa] in &b.cell_moduli {
+            w.f64(mu);
+            w.f64(kappa);
         }
         w.len(b.fixed.len());
         for i in &b.fixed {
@@ -243,10 +250,12 @@ mod tests {
             surface_points: 1,
             thickness_m: 0.,
             moduli: [1., 1.],
+            surface_moduli: [0., 0.],
             bending_nm: 0.,
             tets: vec![],
             shape: vec![],
             volume: vec![],
+            cell_moduli: vec![],
             fixed: vec![],
             guide_n_m: 0.,
             loads: vec![],

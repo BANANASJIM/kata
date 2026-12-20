@@ -1,4 +1,18 @@
-use std::{env, path::PathBuf, process::Command};
+use sha2::{Digest, Sha256};
+use std::{env, fmt::Write, path::PathBuf, process::Command};
+
+fn energies_stamp() -> String {
+    let digest = Sha256::new()
+        .chain_update(include_bytes!("cpp/energies.cpp"))
+        .chain_update([0])
+        .chain_update(include_bytes!("cpp/energies.h"))
+        .finalize();
+    let mut stamp = String::new();
+    for byte in digest {
+        let _ = write!(stamp, "{byte:02x}");
+    }
+    stamp
+}
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
@@ -11,6 +25,7 @@ fn main() {
     };
     let stark = vendored("stark");
     println!("cargo:rerun-if-changed=cpp");
+    println!("cargo:rustc-env=KATA_STARK_ENERGIES_STAMP={}", energies_stamp());
     println!("cargo:rerun-if-changed={}", stark.join("stark").display());
     let (tight, spdlog) = (vendored("tight-inclusion"), vendored("spdlog"));
     let head = Command::new("git")

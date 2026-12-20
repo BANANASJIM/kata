@@ -13,15 +13,12 @@ pub(super) fn body(
     mesh: &Mesh,
     body: &Body,
     touches: bool,
+    needs_faces: bool,
     given: Option<&Start>,
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
-    if !matches!(mat, Material::Membrane { .. })
-        && (!body.tri_rest.is_empty() || !body.segments.is_empty() || !body.hinges.is_empty())
-    {
-        return Err("tri_rest, segments and hinges require a membrane".into());
-    }
+    check_layers(mat, body)?;
     forces(body, rigid, touches)?;
     let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     if positions.is_empty() || mesh.indices.is_empty() {
@@ -31,11 +28,8 @@ pub(super) fn body(
     let mut target = positions.clone();
     let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut target)?;
     let start = given.map_or_else(|| Ok(target.clone()), |g| g.positions(surface, target.len()))?;
-    if let Some(tri) = mesh.indices.iter().find(|t| {
-        let [a, b, c] = t.map(|i| start[i as usize]);
-        kind == Kind::Membrane && (b - a).cross(c - a).length() == 0.
-    }) {
-        return Err(format!("degenerate membrane triangle {tri:?} at the start"));
+    if kind == Kind::Membrane || body.surface_moduli_n_m.is_some() {
+        check_triangles(mesh, &rest, &target, &start)?;
     }
     let ids: BTreeMap<_, _> = mesh.point_keys().iter().copied().zip(0..surface).collect();
     if !rigid && ids.len() != surface {
@@ -52,15 +46,7 @@ pub(super) fn body(
     for (id, load) in &body.loads_n {
         loads.push((u32_index(index(id)?), *load));
     }
-    let used: BTreeSet<usize> = if cells.is_empty() {
-        mesh.indices.iter().flatten().map(|&i| i as usize).collect()
-    } else {
-        cells.iter().flat_map(|c| c.ids).collect()
-    };
-    if let Some(i) = (0..start.len()).find(|i| !fixed[*i] && !used.contains(i)) {
-        return Err(format!("unconnected node {i}"));
-    }
-    let triangles: Vec<[u32; 3]> = mesh.indices.to_vec();
+    check_connected(mesh, &cells, &fixed)?;
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     // A part with every point fixed only takes part in contact, whatever its material.
     let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
@@ -68,11 +54,15 @@ pub(super) fn body(
     let mut faces = mesh.indices.to_vec();
     let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
     let (solver, note) = if pinned {
-        let (pinned, note, welded) = pinned_body(mesh, (&start[..surface], &target[..surface]), body, touches)?;
+        let (pinned, note, welded) = pinned_body(mesh, (&start[..surface], &target[..surface]), body, needs_faces)?;
         solver_points = (0..start.len())
             .map(|i| welded.renumber.get(i).copied().flatten().map(|k| k as usize))
             .collect();
-        faces = welded.face_ids.iter().map(|&f| mesh.indices[f as usize]).collect();
+        faces = welded
+            .faces
+            .iter()
+            .map(|f| f.map(|i| welded.point_ids[i as usize]))
+            .collect();
         face_ids = welded.face_ids;
         pinned_target = Some(pinned.target.iter().map(|p| DVec3::from(*p)).collect());
         (pinned, note)
@@ -85,14 +75,16 @@ pub(super) fn body(
             rest: to_array(&rest),
             start: to_array(&start),
             target: to_array(&target),
-            triangles,
+            triangles: faces.clone(),
             surface_points: u32_index(surface),
             thickness_m: body.thickness_m,
             moduli,
+            surface_moduli: body.surface_moduli_n_m.map_or([0.; 2], super::SurfaceModuli::pair),
             bending_nm: body.bending_nm,
             tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
             shape: cells.iter().map(Cell::row_major).collect(),
             volume: cells.iter().map(|c| c.volume).collect(),
+            cell_moduli: body.volume.as_ref().map_or_else(Vec::new, |v| v.cell_moduli_pa.clone()),
             fixed: (0..start.len()).filter(|i| fixed[*i]).map(u32_index).collect(),
             guide_n_m: body.guide_n_m,
             loads,
@@ -113,6 +105,56 @@ pub(super) fn body(
         rest_digest: material::rest_digest(mesh, body),
     };
     Ok((object, solver, note))
+}
+
+fn check_connected(mesh: &Mesh, cells: &[Cell], fixed: &[bool]) -> Result<(), String> {
+    let used: BTreeSet<usize> = if cells.is_empty() {
+        mesh.indices.iter().flatten().map(|&i| i as usize).collect()
+    } else {
+        cells.iter().flat_map(|c| c.ids).collect()
+    };
+    if let Some(i) = (0..fixed.len()).find(|i| !fixed[*i] && !used.contains(i)) {
+        return Err(format!("unconnected node {i}"));
+    }
+    Ok(())
+}
+
+fn check_layers(mat: Material, body: &Body) -> Result<(), String> {
+    if matches!(mat, Material::Rigid)
+        && (body.surface_moduli_n_m.is_some()
+            || !body.tri_rest.is_empty()
+            || !body.segments.is_empty()
+            || !body.hinges.is_empty())
+    {
+        return Err("surface_moduli_n_m, tri_rest, segments and hinges require a soft body".into());
+    }
+    if let Some(moduli) = body.surface_moduli_n_m {
+        if !matches!(mat, Material::Solid { .. }) {
+            return Err("surface_moduli_n_m requires a solid body".into());
+        }
+        for (key, value) in [("tension_n_m", moduli.tension_n_m), ("area_n_m", moduli.area_n_m)] {
+            if !value.is_finite() || value <= 0. {
+                return Err(format!(
+                    "surface_moduli_n_m.{key} must be positive and finite, got {value}"
+                ));
+            }
+        }
+    } else if matches!(mat, Material::Solid { .. }) && !body.tri_rest.is_empty() {
+        return Err("tri_rest requires a membrane or solid surface_moduli_n_m".into());
+    }
+    Ok(())
+}
+
+fn check_triangles(mesh: &Mesh, rest: &[DVec3], target: &[DVec3], start: &[DVec3]) -> Result<(), String> {
+    for tri in &mesh.indices[..] {
+        for (state, x) in [("rest", rest), ("target", target), ("start", start)] {
+            let [a, b, c] = tri.map(|i| x[i as usize]);
+            if (b - a).cross(c - a).length() == 0. {
+                return Err(format!("degenerate membrane triangle {tri:?} at the {state}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The guide, loads and contact thickness a body asks for, against its material.
@@ -143,8 +185,8 @@ fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), Str
     if bending_nm == 0. {
         return Ok(());
     }
-    if kind != Kind::Membrane {
-        return Err("bending_nm requires a membrane".into());
+    if kind == Kind::Pinned {
+        return Err("bending_nm requires a soft body".into());
     }
     if pinned || !body.hinges.is_empty() {
         Ok(())
@@ -211,44 +253,47 @@ fn pinned_body(
     mesh: &Mesh,
     (start, surface): (&[DVec3], &[DVec3]),
     body: &Body,
-    touches: bool,
+    needs_faces: bool,
 ) -> Result<(kata_stark::Body, Option<String>, weld::Welded), String> {
     let welded = weld::seams(surface, &mesh.indices);
-    if touches && welded.faces.is_empty() {
+    if needs_faces && welded.faces.is_empty() {
         return Err(
             "this part has no face with area left for contact once coincident points are merged; \
-             fix its degenerate faces or leave it out of contacts"
+             fix its degenerate faces or leave it out of contacts and audit_contacts"
                 .into(),
         );
     }
-    let n = u32_index(welded.points.len());
+    let n = u32_index(welded.point_ids.len());
     let dropped = mesh.indices.len() - welded.faces.len();
-    let merged = surface.len() - welded.points.len();
+    let merged = surface.len() - welded.point_ids.len();
     let note = (merged > 0 || dropped > 0)
         .then(|| format!("{merged} points merged or left out and {dropped} faces without area left out for contact"));
-    let points: Vec<[f64; 3]> = welded.points.iter().map(DVec3::to_array).collect();
-    let mut from = vec![[0.; 3]; welded.points.len()];
-    for (i, k) in welded.renumber.iter().enumerate().rev() {
-        if let Some(k) = k {
-            from[*k as usize] = start[i].to_array();
-        }
-    }
+    let gather = |x: &[DVec3]| {
+        welded
+            .point_ids
+            .iter()
+            .map(|&i| x[i as usize].to_array())
+            .collect::<Vec<_>>()
+    };
+    let points = gather(surface);
     let pinned = kata_stark::Body {
         kind: Kind::Pinned,
         tri_rest: vec![],
         segments: vec![],
         hinges: vec![],
         rest: points.clone(),
-        start: from,
+        start: gather(start),
         target: points,
         triangles: welded.faces.clone(),
         surface_points: n,
         thickness_m: body.thickness_m,
         moduli: [0., 0.],
+        surface_moduli: [0., 0.],
         bending_nm: 0.,
         tets: vec![],
         shape: vec![],
         volume: vec![],
+        cell_moduli: vec![],
         fixed: (0..n).collect(),
         guide_n_m: 0.,
         loads: vec![],
@@ -278,19 +323,12 @@ fn model(
             check_surface(mesh, &cells)?;
             (Kind::Solid, rest, cells, [mu_pa.into(), kappa_pa.into()])
         }
-        (Material::Membrane { tension_n_m, area_n_m }, None) => {
-            let rest = material::rest(mesh)?;
-            for tri in &mesh.indices[..] {
-                let area = |x: &[DVec3]| {
-                    let [a, b, c] = tri.map(|i| x[i as usize]);
-                    (b - a).cross(c - a).length()
-                };
-                if area(&rest) == 0. || area(target) == 0. {
-                    return Err(format!("degenerate membrane triangle {tri:?}"));
-                }
-            }
-            (Kind::Membrane, rest, vec![], [tension_n_m.into(), area_n_m.into()])
-        }
+        (Material::Membrane { tension_n_m, area_n_m }, None) => (
+            Kind::Membrane,
+            material::rest(mesh)?,
+            vec![],
+            [tension_n_m.into(), area_n_m.into()],
+        ),
         _ => return Err("supply volume exactly for solid parts".into()),
     })
 }

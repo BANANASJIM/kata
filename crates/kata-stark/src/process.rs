@@ -1,5 +1,5 @@
 //! Finding, starting and watching the helper program.
-use crate::{COMMIT, Config, Error};
+use crate::{COMMIT, Config, Error, codegen};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     env, fs,
@@ -50,6 +50,8 @@ impl Run {
     }
 
     pub fn execute(&self, request: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
+        let cache_error = |e| Error::Unavailable(format!("Stark code cache {}: {e}", self.codegen.display()));
+        let guard = codegen::begin(&self.codegen).map_err(cache_error)?;
         // Its own process group, so stopping it also stops what it started (such as the compiler SymX runs).
         let mut child = Command::new(&self.helper)
             .process_group(0)
@@ -86,6 +88,9 @@ impl Run {
                 "{first} {UNCHANGED} Last output:\n{}",
                 tail(&log)
             )));
+        }
+        if let Some(file) = guard {
+            codegen::finish(&self.codegen, file).map_err(cache_error)?;
         }
         Ok(stdout)
     }

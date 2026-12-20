@@ -3,60 +3,90 @@ use super::Object;
 use glam::DVec3;
 use kata_lib::{
     distance,
-    intersect::{Surface, intersecting_faces, self_intersecting_faces, surface as triangles},
+    intersect::{Surface, intersecting_faces, self_intersecting_faces},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The contact faces at `x`; `None` for a part that has none (a fixed part outside contacts can lose them all).
 pub(super) fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
-    triangles(&points(object, x), &object.faces)
+    mesh(object, x).map(|m| m.search)
 }
 
 /// Face index pairs from a contact surface, as the parts' own triangle indices.
 pub(super) fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u32; 2]> {
-    hits.iter()
-        .map(|&[i, j]| [a.face_ids[i as usize], b.face_ids[j as usize]])
-        .collect()
+    hits.iter().map(|&pair| original_pair(a, b, pair)).collect()
 }
 
-fn points(object: &Object, x: &[DVec3]) -> Vec<[f32; 3]> {
-    x[..object.surface].iter().map(|v| v.as_vec3().to_array()).collect()
+fn original_pair(a: &Object, b: &Object, [i, j]: [u32; 2]) -> [u32; 2] {
+    [a.face_ids[i as usize], b.face_ids[j as usize]]
+}
+
+fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
+    distance::Mesh::new(&x[..object.surface], &object.faces)
 }
 
 pub(super) fn geometry(
     names: &[&String],
     objects: &[Object],
-    pairs: &[[u32; 2]],
+    request: &kata_stark::Request,
+    audit_pairs: &[[u32; 2]],
     x: &[Vec<DVec3>],
 ) -> Result<Value, String> {
-    let surfaces: Vec<Option<Surface>> = objects.iter().zip(x).map(|(o, x)| surface(o, x)).collect();
+    let surfaces: Vec<_> = objects.iter().zip(x).map(|(o, x)| mesh(o, x)).collect();
     let mut issues = vec![];
-    for (i, s) in surfaces.iter().enumerate() {
-        let hits = s
-            .as_ref()
-            .map_or_else(Vec::new, |s| self_intersecting_faces(s, 0.).crossing);
+    let mut self_hits = vec![None; objects.len()];
+    for (i, surface) in surfaces.iter().enumerate() {
+        let Some(s) = surface else { continue };
+        let hits = self_intersecting_faces(&s.search, 0.).crossing;
         if !hits.is_empty() {
+            self_hits[i] = hits.first().copied();
             let faces = original_faces(&objects[i], &objects[i], &hits);
             issues.push(json!({"parts": [names[i], names[i]], "crossing": faces}));
         }
     }
+
+    let contacts = request.pairs.iter().map(|p| (p, true));
+    let passive = audit_pairs
+        .iter()
+        .filter(|p| !request.pairs.contains(p))
+        .map(|p| (p, false));
     let mut distances = vec![];
-    for &[a, b] in pairs.iter().filter(|[a, b]| a != b) {
+    for (&[a, b], is_contact) in contacts.chain(passive) {
         let (a, b) = (a as usize, b as usize);
+        let parts = [names[a], names[b]];
         let (Some(sa), Some(sb)) = (&surfaces[a], &surfaces[b]) else {
             return Err(format!("{} or {} has no contact face", names[a], names[b]));
         };
-        let hits = original_faces(&objects[a], &objects[b], &intersecting_faces(sa, sb, 0.).crossing);
-        let gap = if hits.is_empty() {
-            gap(&objects[a], &x[a], &objects[b], &x[b])?
+        let other = (a != b).then_some(sb);
+        let crossing = if a == b {
+            self_hits[a]
         } else {
-            0.
+            let hits = intersecting_faces(&sa.search, &sb.search, 0.).crossing;
+            if !hits.is_empty() {
+                let faces = original_faces(&objects[a], &objects[b], &hits);
+                issues.push(json!({"parts": parts, "crossing": faces}));
+            }
+            hits.first().copied()
         };
-        if !hits.is_empty() {
-            issues.push(json!({"parts": [names[a], names[b]], "crossing": hits}));
+        let nearest = crossing.map(|pair| (pair, 0.)).or_else(|| sa.nearest(other));
+        if a != b && nearest.is_none() {
+            return Err("cannot measure the distance between these parts".into());
         }
-        distances.push(json!({"parts": [names[a], names[b]], "minimum_m": gap}));
+        let witness = nearest.map(|(pair, _)| original_pair(&objects[a], &objects[b], pair));
+        let active_pairs = if is_contact {
+            let cushion = request.bodies[a].thickness_m + request.bodies[b].thickness_m;
+            sa.within(other, cushion).count()
+        } else {
+            0
+        };
+        distances.push(json!({
+            "parts": parts,
+            "minimum_m": nearest.map(|(_, d)| d),
+            "witness": witness,
+            "active_pairs": active_pairs,
+            "source": if is_contact { "contact" } else { "audit" },
+        }));
     }
     let inverted: BTreeMap<_, _> = names
         .iter()

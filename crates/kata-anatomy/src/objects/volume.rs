@@ -28,6 +28,20 @@ impl Volume {
         {
             return Err("supply one fiber direction per cell".into());
         }
+        if !self.cell_moduli_pa.is_empty() && self.cell_moduli_pa.len() != self.cells.len() {
+            return Err(format!(
+                "volume.cell_moduli_pa has {} entries for {} cells",
+                self.cell_moduli_pa.len(),
+                self.cells.len()
+            ));
+        }
+        for (i, pair) in self.cell_moduli_pa.iter().enumerate() {
+            if pair.iter().any(|v| !v.is_finite() || *v <= 0.) {
+                return Err(format!(
+                    "volume.cell_moduli_pa[{i}] must be positive and finite, got {pair:?}"
+                ));
+            }
+        }
         let s = self.stretch;
         if s.is_nan() || s <= 0. {
             return Err(format!("volume.stretch must be positive, got {s}"));

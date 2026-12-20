@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 4;
+const ADAPTER: u32 = 5;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -42,6 +42,8 @@ pub struct Settings {
     pub bodies: BTreeMap<String, Body>,
     #[serde(default)]
     contacts: Vec<[String; 2]>,
+    #[serde(default)]
+    audit_contacts: Vec<[String; 2]>,
     #[serde(default)]
     pair_friction: Vec<f64>,
     #[serde(default)]
@@ -138,7 +140,10 @@ pub struct Body {
     loads_n: BTreeMap<u64, [f64; 3]>,
     #[serde(default)]
     thickness_m: f64,
-    /// Membranes only: Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles.
+    /// Solids only: optional 2D surface membrane shear and area moduli (N/m).
+    #[serde(default, deserialize_with = "surface_moduli")]
+    surface_moduli_n_m: Option<SurfaceModuli>,
+    /// Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles.
     #[serde(default)]
     bending_nm: f64,
     volume: Option<Volume>,
@@ -150,6 +155,26 @@ pub struct Body {
     hinges: Vec<kata_stark::Hinge>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SurfaceModuli {
+    tension_n_m: f64,
+    area_n_m: f64,
+}
+
+impl SurfaceModuli {
+    const fn pair(self) -> [f64; 2] {
+        [self.tension_n_m, self.area_n_m]
+    }
+}
+
+// Serde also accepts positional arrays for structs. Require the modulus names at this boundary.
+fn surface_moduli<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<SurfaceModuli>, D::Error> {
+    Option::<serde_json::Map<String, Value>>::deserialize(de)?
+        .map(|fields| SurfaceModuli::deserialize(Value::Object(fields)).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Volume {
@@ -158,6 +183,9 @@ struct Volume {
     stretch: f64,
     #[serde(default)]
     interior: Vec<[[f64; 3]; 2]>,
+    /// Optional per-cell shear and bulk moduli (Pa); empty uses the body's uniform moduli.
+    #[serde(default)]
+    cell_moduli_pa: Vec<[f64; 2]>,
 }
 
 /// Bodies as Kata audits them, as Stark solves them, and notes for the receipt.
@@ -206,18 +234,11 @@ impl From<String> for Error {
 
 impl Settings {
     pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, Error> {
-        if self.bodies.is_empty() {
-            return Err(Error::Input("bodies cannot be empty".into()));
-        }
-        if self.iterations == 0 {
-            return Err(Error::Input("iterations must be positive".into()));
-        }
-        if self.tolerance_n.is_nan() || self.tolerance_n <= 0. {
-            return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n).into());
-        }
+        self.validate()?;
         let names: Vec<&String> = self.bodies.keys().collect();
-        let pairs = self.pairs(&names)?;
-        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs)?;
+        let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
+        let audit_pairs = Self::parse_pairs(&self.audit_contacts, &names, "audit_contact")?;
+        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs, &audit_pairs)?;
         start::check(
             &names,
             &objects,
@@ -232,7 +253,7 @@ impl Settings {
             tolerance_n: self.tolerance_n,
             iterations: self.iterations,
             bodies,
-            pairs: pairs.clone(),
+            pairs,
             pair_friction: self.pair_friction.clone(),
             seams: self
                 .seams
@@ -241,9 +262,6 @@ impl Settings {
                 .collect::<Result<_, _>>()?,
         };
         let threads = self.threads.unwrap_or_else(|| config().stark.threads);
-        if threads == 0 {
-            return Err(Error::Input("threads must be at least 1".into()));
-        }
         let reply = kata_stark::solve(
             &request,
             &kata_stark::Config {
@@ -268,7 +286,7 @@ impl Settings {
                     .collect()
             })
             .collect();
-        let geometry = audit::geometry(&names, &objects, &pairs, &x)?;
+        let geometry = audit::geometry(&names, &objects, &request, &audit_pairs, &x)?;
         let reached = audit::reached(&objects, &x);
         for (name, miss) in names.iter().zip(&reached) {
             if let Some((d, id)) = miss
@@ -311,12 +329,29 @@ impl Settings {
         }))
     }
 
+    fn validate(&self) -> Result<(), Error> {
+        if self.bodies.is_empty() {
+            return Err(Error::Input("bodies cannot be empty".into()));
+        }
+        if self.iterations == 0 {
+            return Err(Error::Input("iterations must be positive".into()));
+        }
+        if self.tolerance_n.is_nan() || self.tolerance_n <= 0. {
+            return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n).into());
+        }
+        if self.threads == Some(0) {
+            return Err(Error::Input("threads must be at least 1".into()));
+        }
+        Ok(())
+    }
+
     /// Each body as Kata audits it and as Stark solves it, with notes for the receipt.
     fn prepare(
         &self,
         meshes: &BTreeMap<String, &Mesh>,
         names: &[&String],
         pairs: &[[u32; 2]],
+        audit_pairs: &[[u32; 2]],
     ) -> Result<Prepared, Error> {
         if let Some(given) = &self.start
             && let Some(name) = given.keys().find(|n| !names.contains(n))
@@ -328,10 +363,12 @@ impl Settings {
         let mut warnings = vec![];
         for (index, (name, body)) in self.bodies.iter().enumerate() {
             let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
-            let touches = pairs.iter().flatten().any(|&i| i as usize == index);
+            let includes = |list: &[[u32; 2]]| list.iter().flatten().any(|&i| i as usize == index);
+            let touches = includes(pairs);
+            let needs_faces = touches || includes(audit_pairs);
             let given = self.start.as_ref().and_then(|all| all.get(name));
             let (object, solver, note) =
-                prepare::body(mesh, body, touches, given).map_err(|e| format!("{name}: {e}"))?;
+                prepare::body(mesh, body, touches, needs_faces, given).map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));
             if let Some(old) = given.and_then(|g| g.rest_digest.as_ref())
                 && object.rest_digest.as_ref() != Some(old)
@@ -346,20 +383,20 @@ impl Settings {
         Ok((objects, bodies, warnings))
     }
 
-    fn pairs(&self, names: &[&String]) -> Result<Vec<[u32; 2]>, Error> {
+    fn parse_pairs(list: &[[String; 2]], names: &[&String], label: &str) -> Result<Vec<[u32; 2]>, Error> {
         let index = |name: &String| {
             names
                 .iter()
                 .position(|n| *n == name)
                 .map(|i| u32::try_from(i).expect("bodies are few"))
-                .ok_or_else(|| format!("contact part {name} is missing from bodies"))
+                .ok_or_else(|| format!("{label} part {name} is missing from bodies"))
         };
         let mut pairs = vec![];
-        for [a, b] in &self.contacts {
+        for [a, b] in list {
             let mut pair = [index(a)?, index(b)?];
             pair.sort_unstable();
             if pairs.contains(&pair) {
-                return Err(format!("contact {a} and {b} is listed twice").into());
+                return Err(format!("{label} {a} and {b} is listed twice").into());
             }
             pairs.push(pair);
         }

@@ -42,10 +42,13 @@ struct Body {
     double thickness = 0.0;                    // contact thickness; 0 when the body is in no contact pair
     double mu = 0.0;                           // solid: shear modulus (Pa); membrane: in-plane shear modulus (N/m)
     double kappa = 0.0;                        // solid: bulk modulus (Pa); membrane: in-plane area modulus (N/m)
-    double bending = 0.0;                      // membrane: discrete-shell bending stiffness (N m)
+    double surface_mu = 0.0;                   // solid composite: optional surface shear modulus (N/m)
+    double surface_kappa = 0.0;                // solid composite: optional surface area modulus (N/m)
+    double bending = 0.0;                      // discrete-shell bending stiffness (N m)
     std::vector<std::array<int, 4>> tets;
     std::vector<double> shape;  // per tet: row-major 3x3, rest edges inverse times the inverse active stretch
     std::vector<double> volume; // per tet: rest volume
+    std::vector<std::array<double, 2>> cell_moduli; // optional per-tet shear and bulk moduli (Pa)
     std::vector<int> fixed;
     double guide = 0.0; // N/m per free point toward its start position
     std::vector<std::pair<int, Eigen::Vector3d>> loads;
@@ -79,7 +82,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 4;
+constexpr uint32_t VERSION = 5;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);
