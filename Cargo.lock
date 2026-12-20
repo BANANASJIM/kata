@@ -804,6 +804,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-dembones"
+version = "0.1.0"
+dependencies = [
+ "cmake",
+]
+
+[[package]]
 name = "kata-export"
 version = "0.1.0"
 dependencies = [
@@ -933,6 +940,7 @@ dependencies = [
  "kata-anatomy",
  "kata-annotate",
  "kata-connections",
+ "kata-dembones",
  "kata-export",
  "kata-face",
  "kata-garment",

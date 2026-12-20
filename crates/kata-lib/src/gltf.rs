@@ -87,6 +87,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         ..PartTree::default()
     };
     vrm::constraint::read(&root, &parts.joints, &mut tree.drivers, &mut report);
+    vrm::spring_bone::read(&root, &parts.joints, &mut tree.spring_bones, &mut report);
     for node in document.nodes() {
         if node.extras().is_some() {
             report.losses.push(format!("dropped extras of node {}", label(&node)));
@@ -909,7 +910,15 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
         .extensions_used
         .iter()
         .filter(|name| {
-            ![MTOON, SPEC_GLOSS, vrm::VRM0, vrm::VRM1, vrm::constraint::NAME].contains(&name.as_str())
+            ![
+                MTOON,
+                SPEC_GLOSS,
+                vrm::VRM0,
+                vrm::VRM1,
+                vrm::constraint::NAME,
+                vrm::spring_bone::NAME,
+            ]
+            .contains(&name.as_str())
                 && !kept.contains(*name)
         })
         .collect();

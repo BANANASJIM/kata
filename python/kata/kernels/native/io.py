@@ -42,6 +42,7 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
         "images": raw["images"],
         "mapping": raw["mapping"],
         "drivers": raw["drivers"],
+        "spring_bones": raw["spring_bones"],
         "report": raw["report"],
     }
 
@@ -54,6 +55,7 @@ def export_glb(  # noqa: PLR0913
     skeleton: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, materials, images and optional skeleton to standard metallic-roughness GLB bytes."""
     return _kata.kernel_export_glb(
@@ -63,6 +65,7 @@ def export_glb(  # noqa: PLR0913
         skeleton=_optional_skeleton(skeleton),
         mapping=mapping,
         drivers=drivers,
+        spring_bones=spring_bones,
     )
 
 
@@ -76,6 +79,7 @@ def export_vrm(  # noqa: PLR0913
     skeleton: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
@@ -88,5 +92,6 @@ def export_vrm(  # noqa: PLR0913
         skeleton=_optional_skeleton(skeleton),
         mapping=mapping,
         drivers=drivers,
+        spring_bones=spring_bones,
         profile=str(profile),
     )

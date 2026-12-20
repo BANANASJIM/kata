@@ -691,3 +691,130 @@ def test_gltf_factor_clamping_negative_texcoord_and_kernel_dtype_check() -> None
     bad_images: dict[str, Any] = {"bad": np.zeros((1, 1, 4), dtype=np.float32)}
     with pytest.raises(ValueError, match="uint8"):
         native.export_glb({}, {}, bad_images)
+
+
+def _humanoid_with_spring_chain() -> tuple[dict[str, Value], dict[str, Any]]:
+    joints = {
+        **JOINTS,
+        "chain_a": ("ChainA", "head", [0.0, -0.05, -0.1]),
+        "chain_b": ("ChainB", "chain_a", [0.0, -0.1, 0.0]),
+        "chain_c": ("ChainC", "chain_b", [0.0, -0.1, 0.0]),
+    }
+    values = _humanoid_values()
+    skeleton = _make_skeleton(joints)
+    head_idx = skeleton.names.index("Head")
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    values["skeleton"] = skeleton
+    values["part/head/face"] = face.replace(
+        point={"skin_joint": np.tile([head_idx, 0, 0, 0], (4, 1)).astype(np.uint16)},
+        whole={"joints": list(skeleton.names)},
+    )
+    spring_bones: dict[str, Any] = {
+        "colliders": {
+            "head_sphere": {
+                "joint": "Head",
+                "shape": {"kind": "sphere", "offset": [0.0, 0.05, 0.0], "radius": 0.1},
+            },
+            "torso_capsule": {
+                "joint": "Spine",
+                "shape": {"kind": "capsule", "offset": [0.0, 0.0, 0.0], "radius": 0.12, "tail": [0.0, 0.25, 0.0]},
+            },
+        },
+        "collider_groups": {
+            "body": ["head_sphere", "torso_capsule"],
+        },
+        "springs": [
+            {
+                "name": "strand",
+                "joints": [
+                    {
+                        "joint": "ChainA",
+                        "hit_radius": 0.02,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.2,
+                        "gravity_dir": [0.0, -1.0, 0.0],
+                        "drag_force": 0.4,
+                    },
+                    {
+                        "joint": "ChainB",
+                        "hit_radius": 0.02,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.2,
+                        "gravity_dir": [0.0, -1.0, 0.0],
+                        "drag_force": 0.4,
+                    },
+                    {
+                        "joint": "ChainC",
+                        "hit_radius": 0.02,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.2,
+                        "gravity_dir": [0.0, -1.0, 0.0],
+                        "drag_force": 0.4,
+                    },
+                ],
+                "collider_groups": ["body"],
+                "center": "Hips",
+            }
+        ],
+    }
+    return values, spring_bones
+
+
+def test_vrm_spring_bone_export_round_trip_and_glb_drop(tmp_path: Path) -> None:
+    values, spring_bones = _humanoid_with_spring_chain()
+    values["spring_bones"] = Data(spring_bones)
+
+    vrm, report = kata.export(values, "vrm1", meta=META)
+    assert any("spring_bones: defaulted from values['spring_bones']" in d for d in report["defaults"])
+    assert any(e["kind"] == "converted" and e["subject"] == "spring_bones" for e in report["manifest"])
+    assert not any(e["subject"] == "not written" and "springBone" in e["note"] for e in report["manifest"])
+
+    root = _gltf_json(vrm)
+    assert "VRMC_springBone" in root["extensionsUsed"]
+    sb_ext = root["extensions"]["VRMC_springBone"]
+    assert sb_ext["specVersion"] == "1.0"
+    assert len(sb_ext["colliders"]) == 2
+    assert len(sb_ext["colliderGroups"]) == 1
+    assert len(sb_ext["springs"]) == 1
+    assert sb_ext["springs"][0]["center"] == 0
+
+    vrm_path = tmp_path / "spring.vrm"
+    vrm_path.write_bytes(vrm)
+    back, read_report = kata.io.external.read(vrm_path)
+    assert not any("VRMC_springBone" in loss for loss in read_report["losses"])
+    loaded_sb = back["spring_bones"]
+    assert isinstance(loaded_sb, Data)
+    assert len(loaded_sb.value["colliders"]) == 2
+    assert "body" in loaded_sb.value["collider_groups"]
+    assert loaded_sb.value["springs"][0]["name"] == "strand"
+    assert [j["joint"] for j in loaded_sb.value["springs"][0]["joints"]] == ["ChainA", "ChainB", "ChainC"]
+    assert loaded_sb.value["springs"][0]["center"] == "Hips"
+
+    # GLB export drops spring_bones with Kind::Dropped.
+    glb, glb_report = kata.export(values, "gltf")
+    assert any(e["kind"] == "dropped" and e["subject"] == "spring_bones" for e in glb_report["manifest"])
+    assert "VRMC_springBone" not in _gltf_json(glb).get("extensionsUsed", [])
+
+    # Explicit spring_bones kwarg validation errors.
+    bad_center = {**spring_bones, "springs": [{**spring_bones["springs"][0], "center": "ChainB"}]}
+    with pytest.raises(ValueError, match="center"):
+        kata.export_vrm(values, meta=META, spring_bones=bad_center)
+
+
+@pytest.mark.external
+def test_vrm_spring_bone_passes_the_vrm_validator(tmp_path: Path) -> None:
+    values, spring_bones = _humanoid_with_spring_chain()
+    values["drivers"] = Data({"UpperChest": {"source": "Spine", "weight": 0.5}})
+    values["spring_bones"] = Data(spring_bones)
+
+    data, _ = kata.export(values, "vrm1", meta=META)
+    vrm = tmp_path / "spring_valid.vrm"
+    vrm.write_bytes(data)
+    report = _validate_vrm(vrm)
+    assert report["issues"]["numErrors"] == 0
+
+    back, read_report = kata.io.external.read(vrm)
+    assert not any("VRMC_springBone" in loss for loss in read_report["losses"])
+    assert "spring_bones" in back
+    assert "drivers" in back

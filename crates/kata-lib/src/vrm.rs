@@ -1,4 +1,5 @@
 pub mod constraint;
+pub mod spring_bone;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};

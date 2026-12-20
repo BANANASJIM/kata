@@ -4,6 +4,7 @@ mod humanoid;
 mod mtoon;
 mod profile;
 mod rest;
+mod spring_bone;
 
 use humanoid::{edge, humanoid};
 use rest::{faces_backward, rest};
@@ -125,6 +126,20 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
             "plain glTF stores joints without rotation constraints",
         );
     }
+    if !copy.spring_bones.is_empty() {
+        let dropped = std::mem::take(&mut copy.spring_bones);
+        entry(
+            &mut manifest,
+            Kind::Dropped,
+            "spring_bones",
+            format!(
+                "plain glTF does not store VRMC_springBone ({} springs, {} colliders, {} collider groups)",
+                dropped.springs.len(),
+                dropped.colliders.len(),
+                dropped.collider_groups.len()
+            ),
+        );
+    }
     for (name, mat) in &mut copy.materials {
         if mat.mtoon.take().is_some() {
             lost(tree, &mut manifest, name, CORE, "mtoon", "metallic-roughness");
@@ -214,6 +229,7 @@ pub fn export_mtoon(
         "humanoid": {"humanBones": human_bones},
         "expressions": expressions,
     }});
+    spring_bone::write(&target, &mut built, &mut manifest)?;
     vrm_extensions(&mut built.root, &target, has_mtoon);
     Ok((built.to_glb()?, manifest))
 }
@@ -227,6 +243,7 @@ fn vrm_extensions(root: &mut Value, tree: &PartTree, has_mtoon: bool) {
         .filter_map(Value::as_str)
         .chain([VRM])
         .chain((!tree.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
+        .chain((!tree.spring_bones.is_empty()).then_some(kata_lib::vrm::spring_bone::NAME))
         .chain(has_mtoon.then_some(gltf::MTOON))
         .collect();
     root["extensionsUsed"] = json!(used);

@@ -162,21 +162,30 @@ def export_glb(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report."""
-    return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers)
+    return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers, spring_bones=spring_bones)
 
 
-def export_vrm(
+def export_vrm(  # noqa: PLR0913
     target: Character | Mapping[str, Value],
     *,
     meta: Mapping[str, Any],
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes and a loss report."""
-    return io_export.export_vrm(_values(target), meta=meta, mapping=mapping, drivers=drivers, profile=profile)
+    return io_export.export_vrm(
+        _values(target),
+        meta=meta,
+        mapping=mapping,
+        drivers=drivers,
+        spring_bones=spring_bones,
+        profile=profile,
+    )
 
 
 def export_mtlx(
@@ -214,6 +223,7 @@ def export(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -227,6 +237,7 @@ def export(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -240,6 +251,7 @@ def export(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -253,6 +265,7 @@ def export(
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -265,6 +278,7 @@ def export(  # noqa: PLR0913
     *,
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -272,9 +286,16 @@ def export(  # noqa: PLR0913
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
     values = _values(target)
     if format == "vrm1" or isinstance(format, Path):
-        return io_export.export_vrm(values, meta=meta or {}, mapping=mapping, drivers=drivers, profile=format)
+        return io_export.export_vrm(
+            values,
+            meta=meta or {},
+            mapping=mapping,
+            drivers=drivers,
+            spring_bones=spring_bones,
+            profile=format,
+        )
     if format == "gltf":
-        return io_export.export_glb(values, mapping=mapping, drivers=drivers)
+        return io_export.export_glb(values, mapping=mapping, drivers=drivers, spring_bones=spring_bones)
     if format == "mtlx":
         return io_export.export_mtlx(values, image_files=image_files)
     if format in ("usd", "usda", "usdc", "usdz"):

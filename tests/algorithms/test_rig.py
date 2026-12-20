@@ -208,3 +208,35 @@ def test_rig_pose_morph_binds_use_slot() -> None:
     pose = rig.rig_pose(s, couplings=rules, controls={"lift": [0.5, 0]})
     assert len(pose.value["morphs"]) == 1
     assert pose.value["morphs"][0] == {"slot": "face", "morph": "smile", "weight": 0.5}
+
+
+def test_pose_skeleton_from_sample_preserves_scale_and_bakes() -> None:
+    s = rig.append_chains(chains=[CHAIN])
+    scaled = Skeleton(s.names, dict(s.joint) | {"scale": [[1.0, 1.0, 1.0], [1.0, 2.0, 1.0], [1.0, 1.0, 1.0]]})
+    scaled = rig.pose_skeleton(scaled, bake=True)
+    moved = rig.pose_skeleton(scaled, transforms={"root": {"move": [0.2, 0.3, -0.1]}})
+    posed = rig.pose_skeleton(moved, turns={"mid": {"axis": [0, 0, 1], "degrees": 45}})
+    rel_mats = rig.world_matrices(posed) @ scaled.joint["inverse_bind"]
+    sample = Data({"names": list(scaled.names)}, {"matrices": rel_mats})
+
+    reconstructed = rig.pose_skeleton(scaled, sample=sample)
+    np.testing.assert_allclose(rig.world_matrices(reconstructed), rig.world_matrices(posed), atol=1e-5)
+    np.testing.assert_array_equal(reconstructed.joint["scale"], scaled.joint["scale"])
+    np.testing.assert_array_equal(reconstructed.joint["inverse_bind"], scaled.joint["inverse_bind"])
+
+    baked = rig.pose_skeleton(scaled, sample=sample, bake=True)
+    np.testing.assert_allclose(
+        rig.world_matrices(baked) @ baked.joint["inverse_bind"],
+        np.tile(np.eye(4), (len(scaled.names), 1, 1)),
+        atol=1e-5,
+    )
+
+    with pytest.raises(ValueError, match="Choose"):
+        rig.pose_skeleton(scaled, sample=sample, turns=TURN)
+    with pytest.raises(ValueError, match="Choose"):
+        rig.pose_skeleton(scaled, sample=sample, pose=Data({}))
+    with pytest.raises(ValueError, match="drivers"):
+        rig.pose_skeleton(scaled, sample=sample, drivers={"mid": {"source": "root", "weight": 0.5}})
+    bad_sample = Data({"names": list(scaled.names)}, {"matrices": np.zeros((1, 4, 4), dtype=np.float32)})
+    with pytest.raises(ValueError, match="shape"):
+        rig.pose_skeleton(scaled, sample=bad_sample)

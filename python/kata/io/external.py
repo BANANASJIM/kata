@@ -133,7 +133,7 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """Read an external file into `{name: Value}` and `{"losses", "defaults", "warnings"}`.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
-    `image/<name>` (Image), plus `mapping` and `drivers` (Data) when present.
+    `image/<name>` (Image), plus `mapping`, `drivers` and `spring_bones` (Data) when present.
     """
     raw = native.import_file(file, mmd_unit_meters=mmd_unit_meters)
     report: dict[str, list[str]] = {k: list(v) for k, v in raw["report"].items()}
@@ -149,7 +149,7 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
         for name, material in raw["materials"].items()
     }
     values |= {f"image/{name}": Image(pixels, space) for name, (pixels, space) in raw["images"].items()}
-    for key in ("mapping", "drivers"):
+    for key in ("mapping", "drivers", "spring_bones"):
         if raw[key] is not None:
             values[key] = Data(raw[key])
     return values, report

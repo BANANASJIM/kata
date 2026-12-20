@@ -122,10 +122,39 @@ def skin_fit(mesh: Mesh, frames: Sequence[Any], settings: Mapping[str, Any]) -> 
     return _mesh(part), report
 
 
+def fit_bone_transforms(  # noqa: PLR0913
+    rest_positions: ArrayLike,
+    triangles: ArrayLike,
+    *,
+    frame_positions: ArrayLike,
+    init_matrices: ArrayLike,
+    skin_joints: ArrayLike,
+    skin_weights: ArrayLike,
+    lock_m: ArrayLike,
+    lock_w: ArrayLike,
+    settings: Mapping[str, Any],
+) -> dict[str, Any]:
+    return _kata.kernel_fit_bone_transforms(
+        rest_positions,
+        triangles,
+        frame_positions,
+        init_matrices,
+        skin_joints,
+        skin_weights,
+        lock_m,
+        lock_w,
+        settings,
+    )
+
+
 def skin_correctives(
-    mesh: Mesh, matrices: ArrayLike, positions: ArrayLike, mask: ArrayLike | None
+    mesh: Mesh,
+    matrices: ArrayLike,
+    positions: ArrayLike,
+    mask: ArrayLike | None,
+    base_morphs: Mapping[str, float] | None = None,
 ) -> NDArray[np.float32]:
-    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask)
+    return _kata.kernel_skin_correctives(_part(mesh), matrices, positions, mask, base_morphs)
 
 
 def skin_report(mesh: Mesh, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]:
