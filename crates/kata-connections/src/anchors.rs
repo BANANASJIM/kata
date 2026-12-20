@@ -95,10 +95,6 @@ impl Patch {
 }
 
 impl Sample {
-    pub(crate) const fn face(&self) -> u32 {
-        self.anchor.face
-    }
-
     pub(crate) fn distance(&self) -> f64 {
         f64::from(self.distance)
     }

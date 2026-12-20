@@ -6,6 +6,7 @@ mod change;
 mod contour;
 mod field;
 mod follow;
+mod harmonic;
 mod kinds;
 pub mod layer;
 pub mod meet;

@@ -252,13 +252,13 @@ impl Connections {
             Channel::Rest => HashMap::new(),
         };
         let mut slides = Vec::new();
-        let mut supports = HashMap::<u64, &Group>::new();
+        let mut supports = HashMap::<u64, (usize, &Group)>::new();
         let mut patches = Vec::new();
         let mut bound = 0;
-        for group in &self.groups {
+        for (group_idx, group) in self.groups.iter().enumerate() {
             let mut offsets = Vec::new();
             for &id in &group.point_ids {
-                supports.insert(id, group);
+                supports.insert(id, (group_idx, group));
                 if group.state != State::Detached
                     && let Capture::Sample(sample) = &self.sites[&id].capture
                 {
@@ -285,19 +285,19 @@ impl Connections {
                 }));
             }
         }
-        // Preserve the original fit order and sharing across split patches.
+        // Preserve the original fit order across split patches.
         for group in self.template.iter().map(|p| &p.point_ids).chain(&self.added) {
-            let mut faces = HashMap::new();
             for &id in group {
-                let connection = supports.get(&id);
-                if connection.is_none_or(|g| g.state == State::Detached) {
+                let Some(&(group_idx, connection)) = supports.get(&id) else {
+                    continue;
+                };
+                if connection.state == State::Detached {
                     continue;
                 }
                 let pose = poses
                     .remove(&id)
                     .ok_or_else(|| format!("missing captured driven point {id}"))?;
-                let shared = faces.entry(connection.map(|g| g.support.as_str())).or_default();
-                let active = connection.is_some_and(|g| g.state == State::Active);
+                let active = connection.state == State::Active;
                 if let Pose::Point(held) = pose {
                     let row = lookup[&id][0];
                     motion.add_fixed(id, Vec3::from(held) - Vec3::from(base.positions[row]))?;
@@ -306,15 +306,13 @@ impl Connections {
                 let (Capture::Sample(sample), Pose::Triangle(now)) = (&self.sites[&id].capture, pose) else {
                     return Err(format!("expected a triangle at driven point {id}"));
                 };
-                let kind = connection.map_or(Kind::Stick, |g| g.kind);
-                if active && kind == Kind::Slide {
-                    let share = connection.map_or(1., |g| g.rest_share(id));
-                    let group = connection.expect("an active connection");
-                    slides.push((id, sample, (group.id.as_str(), group.support.as_str()), share));
+                if active && connection.kind == Kind::Slide {
+                    let share = connection.rest_share(id);
+                    slides.push((id, sample, (connection.id.as_str(), connection.support.as_str()), share));
                     continue;
                 }
-                let corners = Self::corners(id, sample, now, connection.copied(), channel, morphed.remove(&id));
-                motion.add_sample(id, sample, corners, active, shared)?;
+                let corners = Self::corners(id, sample, now, Some(connection), channel, morphed.remove(&id));
+                motion.add_sample(id, group_idx, sample, corners, active)?;
             }
         }
         if free_only {

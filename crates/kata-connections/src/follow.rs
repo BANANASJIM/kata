@@ -1,11 +1,11 @@
 //! Follow independent support patches, grouped by connected shell.
-use crate::{Contour, Field, Rows, anchors::Sample, components, field::symmetric_eigen, labels};
+use crate::{Contour, Rows, anchors::Sample, components, field::symmetric_eigen, harmonic, labels};
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, radial_kernel, referenced};
+use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, referenced};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -71,10 +71,9 @@ pub struct Motion<'a> {
     twins: Vec<u32>,
     shells: Vec<Vec<usize>>,
     shell_of: Vec<Option<usize>>,
-    pinned: Vec<Option<(DVec3, DMat3)>>,
+    pinned: Vec<Option<(DVec3, Option<usize>)>>,
     samples: Vec<Vec<(Vec3, Vec3)>>,
-    bounds: Vec<[[f32; 3]; 2]>,
-    neighbors: Vec<Vec<usize>>,
+    group_samples: Vec<BTreeMap<usize, Vec<(Vec3, Vec3)>>>,
 }
 
 impl<'a> Motion<'a> {
@@ -89,18 +88,14 @@ impl<'a> Motion<'a> {
         }
         let pinned = fixed_rows
             .into_iter()
-            .map(|f| f.then_some((DVec3::ZERO, DMat3::ZERO)))
+            .map(|f| f.then_some((DVec3::ZERO, None)))
             .collect();
         Ok(Self {
             mesh,
             lookup,
             active: vec![false; shells.len()],
             samples: vec![vec![]; shells.len()],
-            bounds: shells
-                .iter()
-                .map(|rows| kata_model::bounds(rows.iter().map(|&i| mesh.positions[i])))
-                .collect(),
-            neighbors: (0..shells.len()).map(|i| vec![i]).collect(),
+            group_samples: vec![BTreeMap::new(); shells.len()],
             shells,
             shell_of,
             pinned,
@@ -111,10 +106,10 @@ impl<'a> Motion<'a> {
     pub(super) fn add_sample(
         &mut self,
         id: u64,
+        group: usize,
         sample: &Sample,
         corners: [(Vec3, Vec3); 3],
         active: bool,
-        shared: &mut HashMap<u32, Vec<usize>>,
     ) -> Result<(), String> {
         let missing = || format!("missing or unused attached point ID {id}");
         let i = self.twins[self.lookup.get(&id).ok_or_else(missing)?[0]] as usize;
@@ -122,19 +117,11 @@ impl<'a> Motion<'a> {
         if self.pinned[i].is_some() {
             return Err(format!("repeated or overlapping point ID {id}"));
         }
-        let (motion, gradient) = sample.pin(&corners, self.mesh.positions[i].into())?;
-        self.pinned[i] = Some((motion.as_dvec3(), gradient));
+        let (motion, _) = sample.pin(&corners, self.mesh.positions[i].into())?;
+        self.pinned[i] = Some((motion.as_dvec3(), Some(group)));
         self.samples[shell].extend(corners);
+        self.group_samples[shell].entry(group).or_default().extend(corners);
         self.active[shell] |= active;
-        if self.shells.len() > 1 {
-            let others = shared.entry(sample.face()).or_default();
-            if !others.contains(&shell) {
-                for &other in others.iter() {
-                    self.connect(shell, other);
-                }
-                others.push(shell);
-            }
-        }
         Ok(())
     }
 
@@ -143,23 +130,12 @@ impl<'a> Motion<'a> {
         let missing = || format!("missing or unused attached point ID {id}");
         let i = self.twins[self.lookup.get(&id).ok_or_else(missing)?[0]] as usize;
         let shell = self.shell_of[i].ok_or_else(missing)?;
-        if self.pinned[i].replace((delta.as_dvec3(), DMat3::ZERO)).is_some() {
+        if self.pinned[i].replace((delta.as_dvec3(), None)).is_some() {
             return Err(format!("repeated or overlapping point ID {id}"));
         }
         self.samples[shell].push((Vec3::from(self.mesh.positions[i]), delta));
         self.active[shell] = true;
         Ok(())
-    }
-
-    // Overlapping sheets on the same captured support face can be closer
-    // than their own edge lengths. Keep their displacement field continuous.
-    fn connect(&mut self, a: usize, b: usize) {
-        let [lo, hi] = self.bounds[a];
-        let [low, high] = self.bounds[b];
-        if !self.neighbors[a].contains(&b) && (0..3).all(|k| lo[k] < high[k] && low[k] < hi[k]) {
-            self.neighbors[a].push(b);
-            self.neighbors[b].push(a);
-        }
     }
 
     pub(super) fn finish(
@@ -168,6 +144,7 @@ impl<'a> Motion<'a> {
         mut notes: Value,
         mut contour: Contour<'_>,
     ) -> Result<(Mesh, Value), String> {
+        let graphs = harmonic::build_graphs(self.mesh, &self.twins, &self.shells, &self.shell_of);
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
         let mut unbound = Vec::new();
         let mut underconstrained = Vec::new();
@@ -191,31 +168,23 @@ impl<'a> Motion<'a> {
             } else {
                 DMat3::IDENTITY
             };
-            let bound = self.neighbors[shell]
+            let bound = rows
                 .iter()
-                .flat_map(|&s| &self.shells[s])
-                .filter_map(|&i| self.pinned[i].map(|(d, gradient)| (self.mesh.positions[i], d, gradient)))
+                .filter_map(|&i| self.pinned[i].map(|_| self.mesh.positions[i]))
                 .collect::<Vec<_>>();
             if self.active[shell] && is_underconstrained(self.mesh, rows, &self.pinned, &bound) {
                 underconstrained.push(ids[rows[0]]);
             }
-            let sites = bound.iter().map(|&(p, d, _)| (Vec3::from(p).as_dvec3(), d));
-            let field = Field::new(sites, prior);
-            let [lo, hi] = kata_model::bounds(bound.iter().map(|x| x.0)).map(Vec3::from);
-            for &i in rows {
+            let solved = harmonic::solve_shell(
+                self.mesh,
+                rows,
+                &graphs[shell],
+                &self.pinned,
+                &self.group_samples[shell],
+            );
+            for (&i, delta) in rows.iter().zip(solved) {
                 let point = Vec3::from(self.mesh.positions[i]);
-                shifts[i] = if let Some((delta, _)) = self.pinned[i] {
-                    delta
-                } else {
-                    let affine = field.shift(point.as_dvec3());
-                    let outside = (point - point.clamp(lo, hi)).as_dvec3().length_squared();
-                    if outside > 0. {
-                        exterior(point.as_dvec3(), &bound, outside, affine)
-                    } else {
-                        affine
-                    }
-                }
-                .as_vec3();
+                shifts[i] = delta.as_vec3();
                 if self.pinned[i].is_none() {
                     let correction = contour.shift(ids[i], i, rotation, point + shifts[i]);
                     shifts[i] += correction;
@@ -281,20 +250,16 @@ pub fn stabilized_prior(samples: &[(Vec3, Vec3)], matrix: DMat3) -> DMat3 {
 fn is_underconstrained(
     mesh: &Mesh,
     rows: &[usize],
-    pinned: &[Option<(DVec3, DMat3)>],
-    bound: &[([f32; 3], DVec3, DMat3)],
+    pinned: &[Option<(DVec3, Option<usize>)>],
+    bound: &[[f32; 3]],
 ) -> bool {
     if bound.is_empty() || rows.iter().all(|&row| pinned[row].is_some()) {
         return false;
     }
     let count = f64::from(u32::try_from(bound.len()).expect("mesh indices fit u32"));
-    let center = bound
-        .iter()
-        .map(|&(pos, _, _)| Vec3::from(pos).as_dvec3())
-        .sum::<DVec3>()
-        / count;
+    let center = bound.iter().map(|&pos| Vec3::from(pos).as_dvec3()).sum::<DVec3>() / count;
     let mut cov = DMat3::ZERO;
-    for &(pos, _, _) in bound {
+    for &pos in bound {
         let rel = Vec3::from(pos).as_dvec3() - center;
         cov += DMat3::from_cols(rel * rel.x, rel * rel.y, rel * rel.z);
     }
@@ -321,23 +286,4 @@ fn is_underconstrained(
         .iter()
         .zip(reach)
         .any(|(&(variance, _), extent)| extent > min_extent && variance.max(0.0) * ratio_sq < extent * extent)
-}
-
-// Where a sheet extends beyond its attachments, an affine fit can amplify
-// tiny strains into large excursions. Blend towards the captured similarities
-// as the unsupported fraction of the distance to the nearest pin increases.
-fn exterior(point: DVec3, pins: &[([f32; 3], DVec3, DMat3)], outside: f64, affine: DVec3) -> DVec3 {
-    let mut weight = 0.;
-    let mut sum = DVec3::ZERO;
-    let mut nearest = f64::INFINITY;
-    for &(p, delta, gradient) in pins {
-        let span = point - Vec3::from(p).as_dvec3();
-        let r2 = span.length_squared();
-        nearest = nearest.min(r2);
-        let w = r2.recip().powi(2);
-        sum += (delta + gradient * span) * w;
-        weight += w;
-    }
-    let u = (outside / nearest).min(1.);
-    affine.lerp(sum / weight, radial_kernel((1. - u).powi(2), true))
 }
