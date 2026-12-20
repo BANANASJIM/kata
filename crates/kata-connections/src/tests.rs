@@ -847,10 +847,10 @@ fn well_conditioned_3d_affine_field_interpolates_smoothly() {
 
     // Unbalanced 25:1 two-ended fan (100 origin pins vs 4 insertion pins) keeps low lag.
     let mut fan = Vec::new();
-    for ix in 0_u8..10 {
-        for iz in 0_u8..10 {
-            let x = 0.01_f64.mul_add(f64::from(ix), -0.05);
-            let z = 0.01_f64.mul_add(f64::from(iz), -0.05);
+    for x_index in 0_u8..10 {
+        for z_index in 0_u8..10 {
+            let x = 0.01_f64.mul_add(f64::from(x_index), -0.05);
+            let z = 0.01_f64.mul_add(f64::from(z_index), -0.05);
             fan.push((DVec3::new(x, 0.0, z), DVec3::ZERO));
         }
     }

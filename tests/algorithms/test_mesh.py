@@ -832,7 +832,10 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
         corner={
             "normal": corner_normals,
             "uv": np.stack(
-                [np.linspace(0.0, 0.75, n_corners, dtype=np.float32), np.linspace(0.1, 0.9, n_corners, np.float32)],
+                [
+                    np.linspace(0.0, 0.75, n_corners, dtype=np.float32),
+                    np.linspace(0.1, 0.9, n_corners, dtype=np.float32),
+                ],
                 axis=1,
             ),
         },
