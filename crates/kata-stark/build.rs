@@ -6,6 +6,12 @@ fn energies_stamp() -> String {
         .chain_update(include_bytes!("cpp/energies.cpp"))
         .chain_update([0])
         .chain_update(include_bytes!("cpp/energies.h"))
+        .chain_update([0])
+        .chain_update(include_bytes!("cpp/main.cpp"))
+        .chain_update([0])
+        .chain_update(include_bytes!("cpp/protocol.h"))
+        .chain_update([0])
+        .chain_update(include_bytes!("cpp/protocol.cpp"))
         .finalize();
     let mut stamp = String::new();
     for byte in digest {

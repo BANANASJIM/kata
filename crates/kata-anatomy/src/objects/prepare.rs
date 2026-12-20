@@ -5,7 +5,7 @@ use super::{
 };
 use glam::{DVec3, Vec3};
 use kata_model::Mesh;
-use kata_stark::Kind;
+use kata_stark::{Kind, PinGroup};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The body as Kata audits it, the body as Stark solves it, and a note for the receipt.
@@ -15,15 +15,17 @@ pub(super) fn body(
     touches: bool,
     needs_faces: bool,
     given: Option<&Start>,
+    default_pin: (f64, f64),
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
     check_layers(mat, body)?;
-    forces(body, rigid, touches)?;
+    let density = forces(body, mat, touches)?;
     let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     if positions.is_empty() || mesh.indices.is_empty() {
         return Err("supply a triangle surface".into());
     }
+    let contact_set = resolve_contact_faces(mesh, body, needs_faces)?;
     let surface = positions.len();
     let mut target = positions.clone();
     let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut target)?;
@@ -35,61 +37,62 @@ pub(super) fn body(
     if !rigid && ids.len() != surface {
         return Err("weld seam copies to a single simulation point per point ID".into());
     }
-    let index = |id: &u64| ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"));
-    let mut fixed = vec![rigid; target.len()];
-    for id in &body.fixed {
-        fixed[index(id)?] = true;
-    }
+    let (fixed, pin_tolerance, pin_groups, anchored) =
+        build_pins(body, rigid, surface, &ids, &mut target, default_pin)?;
     let pinned = fixed.iter().all(|f| *f);
     bending(mesh, body, kind, pinned)?;
     let mut loads = vec![];
     for (id, load) in &body.loads_n {
-        loads.push((u32_index(index(id)?), *load));
+        let idx = ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"))?;
+        loads.push((u32_index(idx), *load));
     }
-    check_connected(mesh, &cells, &fixed)?;
-    let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
-    // A part with every point fixed only takes part in contact, whatever its material.
+    check_connected(mesh, &cells, &anchored)?;
+    // A part with every point hard-pinned only takes part in contact and attachments, whatever its material.
     let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
     let mut pinned_target = None;
-    let mut faces = mesh.indices.to_vec();
-    let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
+    let mut face_ids: Vec<u32> = contact_set.iter().copied().collect();
+    let mut faces: Vec<[u32; 3]> = face_ids.iter().map(|&f| mesh.indices[f as usize]).collect();
     let (solver, note) = if pinned {
-        let (pinned, note, welded) = pinned_body(mesh, (&start[..surface], &target[..surface]), body, needs_faces)?;
+        let (pinned_solver, note, welded, contact_faces, contact_ids) = pinned_body(
+            mesh,
+            (&start[..surface], &target[..surface]),
+            body,
+            &contact_set,
+            needs_faces,
+            effective_pinned_pin(&pin_groups, default_pin),
+        )?;
         solver_points = (0..start.len())
             .map(|i| welded.renumber.get(i).copied().flatten().map(|k| k as usize))
             .collect();
-        faces = welded
-            .faces
+        faces = contact_faces
             .iter()
             .map(|f| f.map(|i| welded.point_ids[i as usize]))
             .collect();
-        face_ids = welded.face_ids;
-        pinned_target = Some(pinned.target.iter().map(|p| DVec3::from(*p)).collect());
-        (pinned, note)
+        face_ids = contact_ids;
+        pinned_target = Some(pinned_solver.target.iter().map(|p| DVec3::from(*p)).collect());
+        (pinned_solver, note)
     } else {
-        let soft = kata_stark::Body {
-            kind,
-            tri_rest: body.tri_rest.clone(),
-            segments: body.segments.clone(),
-            hinges: body.hinges.clone(),
-            rest: to_array(&rest),
-            start: to_array(&start),
-            target: to_array(&target),
-            triangles: faces.clone(),
-            surface_points: u32_index(surface),
-            thickness_m: body.thickness_m,
-            moduli,
-            surface_moduli: body.surface_moduli_n_m.map_or([0.; 2], super::SurfaceModuli::pair),
-            bending_nm: body.bending_nm,
-            tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
-            shape: cells.iter().map(Cell::row_major).collect(),
-            volume: cells.iter().map(|c| c.volume).collect(),
-            cell_moduli: body.volume.as_ref().map_or_else(Vec::new, |v| v.cell_moduli_pa.clone()),
-            fixed: (0..start.len()).filter(|i| fixed[*i]).map(u32_index).collect(),
-            guide_n_m: body.guide_n_m,
-            loads,
+        let contact_triangles = if faces.len() == mesh.indices.len() {
+            vec![]
+        } else {
+            faces.clone()
         };
-        (soft, None)
+        (
+            soft_body(
+                mesh,
+                body,
+                kind,
+                (&rest, &start, &target),
+                contact_triangles,
+                surface,
+                density,
+                moduli,
+                &cells,
+                pin_groups,
+                loads,
+            ),
+            None,
+        )
     };
     let object = Object {
         mesh: mesh.clone(),
@@ -97,6 +100,7 @@ pub(super) fn body(
         start,
         target,
         fixed,
+        pin_tolerance,
         cells,
         solver_points,
         pinned_target,
@@ -107,13 +111,247 @@ pub(super) fn body(
     Ok((object, solver, note))
 }
 
-fn check_connected(mesh: &Mesh, cells: &[Cell], fixed: &[bool]) -> Result<(), String> {
+fn effective_pinned_pin(pin_groups: &[PinGroup], default_pin: (f64, f64)) -> (f64, f64) {
+    if pin_groups.is_empty() {
+        return default_pin;
+    }
+    let stiffness = pin_groups.iter().map(|g| g.stiffness_n_m).fold(0.0_f64, f64::max);
+    let tolerance = pin_groups
+        .iter()
+        .filter(|g| g.tolerance_m > 0.0)
+        .map(|g| g.tolerance_m)
+        .fold(f64::INFINITY, f64::min);
+    (stiffness, tolerance)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn soft_body(
+    mesh: &Mesh,
+    body: &Body,
+    kind: Kind,
+    (rest, start, target): (&[DVec3], &[DVec3], &[DVec3]),
+    contact_triangles: Vec<[u32; 3]>,
+    surface: usize,
+    density: f64,
+    moduli: [f64; 2],
+    cells: &[Cell],
+    pin_groups: Vec<PinGroup>,
+    loads: Vec<(u32, [f64; 3])>,
+) -> kata_stark::Body {
+    let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
+    kata_stark::Body {
+        kind,
+        tri_rest: body.tri_rest.clone(),
+        segments: body.segments.clone(),
+        hinges: body.hinges.clone(),
+        rest: to_array(rest),
+        start: to_array(start),
+        target: to_array(target),
+        triangles: mesh.indices.to_vec(),
+        contact_triangles,
+        surface_points: u32_index(surface),
+        thickness_m: body.thickness_m,
+        density,
+        moduli,
+        surface_moduli: body.surface_moduli_n_m.map_or([0.; 2], super::SurfaceModuli::pair),
+        bending_nm: body.bending_nm,
+        tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
+        shape: cells.iter().map(Cell::row_major).collect(),
+        volume: cells.iter().map(|c| c.volume).collect(),
+        cell_moduli: body.volume.as_ref().map_or_else(Vec::new, |v| v.cell_moduli_pa.clone()),
+        pin_groups,
+        guide_n_m: body.guide_n_m,
+        proximal_n_m: body.proximal_n_m,
+        loads,
+    }
+}
+
+fn resolve_contact_faces(mesh: &Mesh, body: &Body, needs_faces: bool) -> Result<BTreeSet<u32>, String> {
+    let total = mesh.indices.len();
+    let check_face = |f: u32, label: &str| -> Result<u32, String> {
+        if f as usize >= total {
+            return Err(format!("{label}: face {f} out of range for {total} triangles"));
+        }
+        Ok(f)
+    };
+    let region_faces = |name: &str, label: &str| -> Result<&[u32], String> {
+        mesh.regions.get(name).map(AsRef::as_ref).ok_or_else(|| {
+            let known: Vec<_> = mesh.regions.keys().cloned().collect();
+            format!("{label}: unknown region {name:?}; regions: {known:?}")
+        })
+    };
+
+    let mut included: BTreeSet<u32> = if body.contact_faces.is_none() && body.contact_regions.is_none() {
+        (0..u32_index(total)).collect()
+    } else {
+        let mut set = BTreeSet::new();
+        if let Some(faces) = &body.contact_faces {
+            for &f in faces {
+                set.insert(check_face(f, "contact_faces")?);
+            }
+        }
+        if let Some(regions) = &body.contact_regions {
+            for name in regions {
+                for &f in region_faces(name, "contact_regions")? {
+                    set.insert(check_face(f, "contact_regions")?);
+                }
+            }
+        }
+        set
+    };
+    for &f in &body.exclude_contact_faces {
+        included.remove(&check_face(f, "exclude_contact_faces")?);
+    }
+    for name in &body.exclude_contact_regions {
+        for &f in region_faces(name, "exclude_contact_regions")? {
+            included.remove(&check_face(f, "exclude_contact_regions")?);
+        }
+    }
+    if needs_faces && included.is_empty() {
+        return Err("no contact faces remain after contact_faces / contact_regions filtering".into());
+    }
+    Ok(included)
+}
+
+type BuiltPins = (Vec<bool>, Vec<Option<f64>>, Vec<PinGroup>, Vec<bool>);
+
+fn validate_pin_spec(g_idx: usize, spec: &super::PinSpec) -> Result<usize, String> {
+    if !spec.stiffness_n_m.is_finite() || spec.stiffness_n_m <= 0.0 {
+        return Err(format!(
+            "pins[{g_idx}].stiffness_n_m must be positive and finite, got {}",
+            spec.stiffness_n_m
+        ));
+    }
+    if let Some(tol) = spec.tolerance_m
+        && (!tol.is_finite() || tol <= 0.0)
+    {
+        return Err(format!(
+            "pins[{g_idx}].tolerance_m must be positive and finite, got {tol}"
+        ));
+    }
+    let count = spec.points.len() + spec.interior.len();
+    if count == 0 {
+        return Err(format!("pins[{g_idx}] must name at least one point or interior node"));
+    }
+    if !spec.targets.is_empty() && spec.targets.len() != count {
+        return Err(format!(
+            "pins[{g_idx}].targets has {} entries for {count} pinned nodes",
+            spec.targets.len()
+        ));
+    }
+    if spec.targets.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(format!("pins[{g_idx}].targets must be finite"));
+    }
+    Ok(count)
+}
+
+fn build_pins(
+    body: &Body,
+    rigid: bool,
+    surface: usize,
+    ids: &BTreeMap<u64, usize>,
+    target: &mut [DVec3],
+    (default_stiffness, default_tolerance): (f64, f64),
+) -> Result<BuiltPins, String> {
+    let total = target.len();
+    let interior_count = total - surface;
+    if rigid {
+        if !body.fixed_interior.is_empty() || !body.pins.is_empty() {
+            return Err("fixed_interior and pins require a soft body".into());
+        }
+        for id in &body.fixed {
+            if !ids.contains_key(id) {
+                return Err(format!("unknown point ID {id}"));
+            }
+        }
+        let fixed = vec![true; total];
+        let pin_tolerance = vec![Some(default_tolerance); total];
+        return Ok((fixed.clone(), pin_tolerance, vec![], fixed));
+    }
+
+    let mut fixed = vec![false; total];
+    let mut pin_tolerance = vec![None; total];
+    let mut assigned = vec![false; total];
+    let mut groups = vec![];
+
+    let surface_idx =
+        |id: u64| -> Result<usize, String> { ids.get(&id).copied().ok_or_else(|| format!("unknown point ID {id}")) };
+    let interior_idx = |idx: u32| -> Result<usize, String> {
+        let local = idx as usize;
+        if local >= interior_count {
+            return Err(format!(
+                "interior node {idx} out of range (body has {interior_count} interior nodes)"
+            ));
+        }
+        Ok(surface + local)
+    };
+    let mut claim = |idx: usize, label: &str| -> Result<u32, String> {
+        if assigned[idx] {
+            return Err(format!("duplicate or overlapping pin assignment on {label}"));
+        }
+        assigned[idx] = true;
+        Ok(u32_index(idx))
+    };
+
+    let mut default_points = Vec::with_capacity(body.fixed.len() + body.fixed_interior.len());
+    for &id in &body.fixed {
+        let idx = surface_idx(id)?;
+        default_points.push(claim(idx, &format!("point ID {id}"))?);
+        fixed[idx] = true;
+        pin_tolerance[idx] = Some(default_tolerance);
+    }
+    for &local in &body.fixed_interior {
+        let idx = interior_idx(local)?;
+        default_points.push(claim(idx, &format!("interior node {local}"))?);
+        fixed[idx] = true;
+        pin_tolerance[idx] = Some(default_tolerance);
+    }
+    if !default_points.is_empty() {
+        groups.push(PinGroup {
+            points: default_points,
+            targets: vec![],
+            stiffness_n_m: default_stiffness,
+            tolerance_m: default_tolerance,
+        });
+    }
+
+    for (g_idx, spec) in body.pins.iter().enumerate() {
+        let count = validate_pin_spec(g_idx, spec)?;
+        let mut pts = Vec::with_capacity(count);
+        for &id in &spec.points {
+            pts.push(claim(surface_idx(id)?, &format!("point ID {id}"))?);
+        }
+        for &local in &spec.interior {
+            pts.push(claim(interior_idx(local)?, &format!("interior node {local}"))?);
+        }
+        if let Some(tol) = spec.tolerance_m {
+            for (j, &p) in pts.iter().enumerate() {
+                let idx = p as usize;
+                fixed[idx] = true;
+                pin_tolerance[idx] = Some(tol);
+                if let Some(&dst) = spec.targets.get(j) {
+                    target[idx] = DVec3::from(dst);
+                }
+            }
+        }
+        groups.push(PinGroup {
+            points: pts,
+            targets: spec.targets.clone(),
+            stiffness_n_m: spec.stiffness_n_m,
+            tolerance_m: spec.tolerance_m.unwrap_or(0.0),
+        });
+    }
+
+    Ok((fixed, pin_tolerance, groups, assigned))
+}
+
+fn check_connected(mesh: &Mesh, cells: &[Cell], anchored: &[bool]) -> Result<(), String> {
     let used: BTreeSet<usize> = if cells.is_empty() {
         mesh.indices.iter().flatten().map(|&i| i as usize).collect()
     } else {
         cells.iter().flat_map(|c| c.ids).collect()
     };
-    if let Some(i) = (0..fixed.len()).find(|i| !fixed[*i] && !used.contains(i)) {
+    if let Some(i) = (0..anchored.len()).find(|i| !anchored[*i] && !used.contains(i)) {
         return Err(format!("unconnected node {i}"));
     }
     Ok(())
@@ -157,24 +395,57 @@ fn check_triangles(mesh: &Mesh, rest: &[DVec3], target: &[DVec3], start: &[DVec3
     Ok(())
 }
 
-/// The guide, loads and contact thickness a body asks for, against its material.
-fn forces(body: &Body, rigid: bool, touches: bool) -> Result<(), String> {
-    if body.guide_n_m.is_nan() || body.guide_n_m < 0. {
+/// The guide, proximal, density, loads and contact thickness a body asks for, against its material.
+fn forces(body: &Body, mat: Material, touches: bool) -> Result<f64, String> {
+    let rigid = matches!(mat, Material::Rigid);
+    if !body.guide_n_m.is_finite() || body.guide_n_m < 0. {
         return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
+    }
+    if !body.proximal_n_m.is_finite() || body.proximal_n_m < 0. {
+        return Err(format!("proximal_n_m must be nonnegative, got {}", body.proximal_n_m));
+    }
+    if !body.density_kg_m3.is_finite() || body.density_kg_m3 < 0. {
+        return Err(format!("density_kg_m3 must be nonnegative, got {}", body.density_kg_m3));
+    }
+    if !body.density_kg_m2.is_finite() || body.density_kg_m2 < 0. {
+        return Err(format!("density_kg_m2 must be nonnegative, got {}", body.density_kg_m2));
     }
     if rigid && body.guide_n_m > 0. {
         return Err("guide_n_m requires a soft object".into());
     }
+    if rigid && body.proximal_n_m > 0. {
+        return Err("proximal_n_m requires a soft object".into());
+    }
     if rigid && !body.loads_n.is_empty() {
         return Err("loads_n requires a soft object".into());
     }
-    if touches && (body.thickness_m.is_nan() || body.thickness_m <= 0.) {
+    let density = match mat {
+        Material::Solid { .. } => {
+            if body.density_kg_m2 > 0. {
+                return Err("density_kg_m2 requires a membrane body; use density_kg_m3 on solids".into());
+            }
+            body.density_kg_m3
+        }
+        Material::Membrane { .. } => {
+            if body.density_kg_m3 > 0. {
+                return Err("density_kg_m3 requires a solid body; use density_kg_m2 on membranes".into());
+            }
+            body.density_kg_m2
+        }
+        Material::Rigid => {
+            if body.density_kg_m3 > 0. || body.density_kg_m2 > 0. {
+                return Err("density requires a soft body".into());
+            }
+            0.0
+        }
+    };
+    if touches && (!body.thickness_m.is_finite() || body.thickness_m <= 0.) {
         return Err(format!(
             "a body in contacts needs a positive thickness_m, got {}",
             body.thickness_m
         ));
     }
-    Ok(())
+    Ok(density)
 }
 
 fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), String> {
@@ -247,16 +518,28 @@ fn hinges(mesh: &Mesh) -> Result<(), String> {
     ))
 }
 
-/// A fully fixed part as Stark sees it: seam copies (coincident at the target) merged, faces without area and the
-/// points only they use left out, every point pinned.
+type PinnedPrepared = (kata_stark::Body, Option<String>, weld::Welded, Vec<[u32; 3]>, Vec<u32>);
+
+/// A fully fixed part as Stark sees it: seam copies (coincident at the target) merged over ALL triangles
+/// so attachments can still target non-contact triangles, while contact triangles reflect the subset filter.
 fn pinned_body(
     mesh: &Mesh,
     (start, surface): (&[DVec3], &[DVec3]),
     body: &Body,
+    contact_set: &BTreeSet<u32>,
     needs_faces: bool,
-) -> Result<(kata_stark::Body, Option<String>, weld::Welded), String> {
+    (pin_stiffness_n_m, pin_tolerance_m): (f64, f64),
+) -> Result<PinnedPrepared, String> {
     let welded = weld::seams(surface, &mesh.indices);
-    if needs_faces && welded.faces.is_empty() {
+    let mut contact_faces = Vec::new();
+    let mut contact_ids = Vec::new();
+    for (&face, &orig_id) in welded.faces.iter().zip(&welded.face_ids) {
+        if contact_set.contains(&orig_id) {
+            contact_faces.push(face);
+            contact_ids.push(orig_id);
+        }
+    }
+    if needs_faces && contact_faces.is_empty() {
         return Err(
             "this part has no face with area left for contact once coincident points are merged; \
              fix its degenerate faces or leave it out of contacts and audit_contacts"
@@ -276,6 +559,21 @@ fn pinned_body(
             .collect::<Vec<_>>()
     };
     let points = gather(surface);
+    let contact_triangles = if contact_faces.len() == welded.faces.len() {
+        vec![]
+    } else {
+        contact_faces.clone()
+    };
+    let pin_groups = if n > 0 {
+        vec![PinGroup {
+            points: (0..n).collect(),
+            targets: vec![],
+            stiffness_n_m: pin_stiffness_n_m,
+            tolerance_m: pin_tolerance_m,
+        }]
+    } else {
+        vec![]
+    };
     let pinned = kata_stark::Body {
         kind: Kind::Pinned,
         tri_rest: vec![],
@@ -285,8 +583,10 @@ fn pinned_body(
         start: gather(start),
         target: points,
         triangles: welded.faces.clone(),
+        contact_triangles,
         surface_points: n,
         thickness_m: body.thickness_m,
+        density: 0.0,
         moduli: [0., 0.],
         surface_moduli: [0., 0.],
         bending_nm: 0.,
@@ -294,11 +594,12 @@ fn pinned_body(
         shape: vec![],
         volume: vec![],
         cell_moduli: vec![],
-        fixed: (0..n).collect(),
+        pin_groups,
         guide_n_m: 0.,
+        proximal_n_m: 0.,
         loads: vec![],
     };
-    Ok((pinned, note, welded))
+    Ok((pinned, note, welded, contact_faces, contact_ids))
 }
 
 type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);

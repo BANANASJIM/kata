@@ -20,6 +20,9 @@ class Energies {
     void add_membrane(const stark::PointSetHandler& set, const Body& body, double mu, double kappa);
     // Optional 1D segments (including tension-only cables) and 4-vertex dihedral hinges.
     void add_auxiliaries(const stark::PointSetHandler& set, const Body& body);
+    // Cross-body elastic or unilateral spring with rest_m > 0 and Hookean stiffness_n_m (N/m).
+    void add_cross_link(const stark::PointSetHandler& set_a, int node_a, const stark::PointSetHandler& set_b,
+                        int node_b, double rest_m, double stiffness_n_m, uint8_t tension_only);
 
   private:
     bool all_cells_positive(double dt) const;

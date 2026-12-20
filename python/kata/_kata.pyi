@@ -259,6 +259,27 @@ def kernel_deform_skeleton(
     joints: Sequence[str] | None = None,
     tolerance: float = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]: ...
+def kernel_cage_bind(
+    targets: ArrayLike,
+    cage_rest: ArrayLike,
+    *,
+    method: str,
+    cage_tris: ArrayLike | None = None,
+    cells: ArrayLike | None = None,
+    exterior: str = "rigid",
+) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]: ...
+def kernel_cage_deform(
+    mesh: Part,
+    method: str,
+    binding_arrays: dict[str, Any],
+    cage_curr: ArrayLike,
+    *,
+    exterior: str = "rigid",
+    transport: str = "surface",
+    update_rest: bool = False,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_measure_rest(mesh: Part) -> dict[str, Any]: ...
 def kernel_muscle_profile(mesh: Part, profile: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_muscle_shape(mesh: Part, shape: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...

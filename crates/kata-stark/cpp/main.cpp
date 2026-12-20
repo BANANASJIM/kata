@@ -26,6 +26,11 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
     stark::EnergyFrictionalContact::GlobalParams global;
     global.friction_enabled =
         std::any_of(r.pair_friction.begin(), r.pair_friction.end(), [](double mu) { return mu > 0.; });
+    global.min_contact_stiffness = r.contact.min_stiffness;
+    global.max_contact_stiffness = r.contact.max_stiffness;
+    global.friction_stick_slide_threshold = r.contact.friction_stick_slide_threshold;
+    global.triangle_point_enabled = r.contact.triangle_point_enabled;
+    global.edge_edge_enabled = r.contact.edge_edge_enabled;
     contact.set_global_params(global);
 
     std::vector<int> surface_of(r.bodies.size(), -1);
@@ -43,6 +48,7 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
 
         stark::EnergyLumpedInertia::Params inertia;
         inertia.quasistatic = true;
+        inertia.density = body.density;
         if (body.kind == kata::Kind::Solid) {
             deformables.lumped_inertia->add(set, body.tets, inertia);
             energies.add_solid(set, body);
@@ -50,7 +56,18 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
                 energies.add_membrane(set, body, body.surface_mu, body.surface_kappa);
             }
         } else if (body.kind == kata::Kind::Membrane) {
-            deformables.lumped_inertia->add(set, body.triangles, inertia);
+            if (body.tri_rest.empty()) {
+                deformables.lumped_inertia->add(set, body.triangles, inertia);
+            } else {
+                std::vector<double> lumped(set.size(), 0.0);
+                for (std::size_t t = 0; t < body.triangles.size(); t++) {
+                    const double share = body.tri_rest[t].area / 3.0;
+                    for (int v : body.triangles[t]) {
+                        lumped[v] += share;
+                    }
+                }
+                deformables.lumped_inertia->add(set, lumped, inertia);
+            }
             energies.add_membrane(set, body, body.mu, body.kappa);
         }
         if (body.kind != kata::Kind::Pinned) {
@@ -62,68 +79,143 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
             }
         }
 
-        // Pins start where the points start and are pulled to their targets.
-        auto aim = [&](stark::EnergyPrescribedPositions::Handler pins, const std::vector<int>& points) {
-            for (int j = 0; j < (int)points.size(); j++) {
-                pins.set_target_position(j, body.target[points[j]]);
+        std::vector<bool> pinned_any(body.start.size(), false);
+        std::vector<bool> hard_pinned(body.start.size(), false);
+        for (const auto& group : body.pin_groups) {
+            if (group.points.empty()) {
+                continue;
             }
-        };
-        if (!body.fixed.empty()) {
             stark::EnergyPrescribedPositions::Params pin;
-            pin.stiffness = r.pin_stiffness;
-            pin.tolerance = r.pin_tolerance;
-            aim(deformables.prescribed_positions->add(set, body.fixed, pin), body.fixed);
+            pin.stiffness = group.stiffness;
+            pin.tolerance = group.tolerance > 0.0 ? group.tolerance : std::numeric_limits<double>::max();
+            auto handler = deformables.prescribed_positions->add(set, group.points, pin);
+            for (int j = 0; j < (int)group.points.size(); j++) {
+                const int p = group.points[j];
+                pinned_any[p] = true;
+                if (group.tolerance > 0.0) {
+                    hard_pinned[p] = true;
+                }
+                const Eigen::Vector3d& dst = group.targets.empty() ? body.target[p] : group.targets[j];
+                handler.set_target_position(j, dst);
+            }
         }
         if (body.guide > 0.0) {
-            std::vector<bool> fixed(body.start.size(), false);
-            for (int i : body.fixed) {
-                fixed[i] = true;
-            }
             std::vector<int> free;
-            for (int i = 0; i < (int)fixed.size(); i++) {
-                if (!fixed[i]) {
+            for (int i = 0; i < (int)pinned_any.size(); i++) {
+                if (!pinned_any[i]) {
                     free.push_back(i);
                 }
             }
-            stark::EnergyPrescribedPositions::Params guide;
-            guide.stiffness = body.guide;
-            aim(deformables.prescribed_positions->add(set, free, guide), free);
+            if (!free.empty()) {
+                stark::EnergyPrescribedPositions::Params guide;
+                guide.stiffness = body.guide;
+                guide.tolerance = std::numeric_limits<double>::max();
+                auto handler = deformables.prescribed_positions->add(set, free, guide);
+                for (int j = 0; j < (int)free.size(); j++) {
+                    handler.set_target_position(j, body.target[free[j]]);
+                }
+            }
+        }
+        if (body.proximal > 0.0) {
+            std::vector<int> free;
+            for (int i = 0; i < (int)hard_pinned.size(); i++) {
+                if (!hard_pinned[i]) {
+                    free.push_back(i);
+                }
+            }
+            if (!free.empty()) {
+                stark::EnergyPrescribedPositions::Params prox;
+                prox.stiffness = body.proximal;
+                prox.tolerance = std::numeric_limits<double>::max();
+                auto handler = deformables.prescribed_positions->add(set, free, prox);
+                for (int j = 0; j < (int)free.size(); j++) {
+                    handler.set_target_position(j, body.start[free[j]]);
+                }
+            }
         }
         for (const auto& [i, f] : body.loads) {
             set.set_force(i, f);
         }
 
         if (surface_of[index] == 0) {
-            std::vector<int> map(body.surface_points);
-            std::vector<int> global_points(body.surface_points);
-            for (int i = 0; i < body.surface_points; i++) {
-                map[i] = i;
-                global_points[i] = set.get_global_index(i);
+            // Compact contact triangles to referenced vertices only so excluded vertices never enter TMCD or Sweep.
+            const auto& tris = body.contact_triangles.empty() ? body.triangles : body.contact_triangles;
+            std::vector<int> remap(body.surface_points, -1);
+            std::vector<int> map;
+            std::vector<int> global_points;
+            std::vector<std::array<int, 3>> compact_tris;
+            compact_tris.reserve(tris.size());
+            for (const auto& t : tris) {
+                std::array<int, 3> ct;
+                for (int k = 0; k < 3; k++) {
+                    const int v = t[k];
+                    if (remap[v] < 0) {
+                        remap[v] = (int)map.size();
+                        map.push_back(v);
+                        global_points.push_back(set.get_global_index(v));
+                    }
+                    ct[k] = remap[v];
+                }
+                compact_tris.push_back(ct);
             }
             stark::EnergyFrictionalContact::Params thickness;
             thickness.contact_thickness = body.thickness;
             surface_of[index] = (int)surfaces.size();
-            surfaces.emplace_back(index, contact.add_triangles(set, body.triangles, map, thickness));
-            out.sweep.add_surface(global_points, body.triangles);
+            surfaces.emplace_back(index, contact.add_triangles(set, compact_tris, map, thickness));
+            out.sweep.add_surface(global_points, compact_tris);
         }
         out.sets.push_back(set);
     }
 
-    for (const auto& seam : r.seams) {
-        stark::EnergyAttachments::Params params;
-        params.stiffness = seam.stiffness;
-        params.tolerance = seam.tolerance;
-        std::vector<int> a, b;
-        for (auto [i, j] : seam.pairs) {
-            a.push_back(i);
-            b.push_back(j);
+    for (const auto& att : r.attachments) {
+        if (att.points_a.empty()) {
+            continue;
         }
-        sim.interactions->attachments->add(out.sets[seam.body_a], out.sets[seam.body_b], a, b, params);
+        stark::EnergyAttachments::Params params;
+        params.stiffness = att.stiffness;
+        params.tolerance = att.tolerance > 0.0 ? att.tolerance : std::numeric_limits<double>::max();
+        const auto& set_a = out.sets[att.body_a];
+        const auto& set_b = out.sets[att.body_b];
+        const std::size_t n = att.points_a.size();
+        if (att.kind == kata::AttachmentKind::PointPoint) {
+            sim.interactions->attachments->add(set_a, set_b, att.points_a, att.targets_b, params);
+        } else if (att.kind == kata::AttachmentKind::PointEdge) {
+            std::vector<std::array<int, 2>> edges(n);
+            std::vector<std::array<double, 2>> bary(n);
+            for (std::size_t i = 0; i < n; i++) {
+                edges[i] = {att.targets_b[2 * i], att.targets_b[2 * i + 1]};
+                bary[i] = {att.bary_b[2 * i], att.bary_b[2 * i + 1]};
+            }
+            sim.interactions->attachments->add(set_a, set_b, att.points_a, edges, bary, params);
+        } else {
+            std::vector<std::array<int, 3>> tris(n);
+            std::vector<std::array<double, 3>> bary(n);
+            for (std::size_t i = 0; i < n; i++) {
+                tris[i] = {att.targets_b[3 * i], att.targets_b[3 * i + 1], att.targets_b[3 * i + 2]};
+                bary[i] = {att.bary_b[3 * i], att.bary_b[3 * i + 1], att.bary_b[3 * i + 2]};
+            }
+            sim.interactions->attachments->add(set_a, set_b, att.points_a, tris, bary, params);
+        }
+    }
+    for (const auto& link : r.links) {
+        const auto& set_a = out.sets[link.body_a];
+        const auto& set_b = out.sets[link.body_b];
+        if (link.rest_m == 0.0) {
+            stark::EnergyAttachments::Params params;
+            params.stiffness = link.stiffness_n_m;
+            params.tolerance = std::numeric_limits<double>::max();
+            sim.interactions->attachments->add(set_a, set_b, std::vector<int>{link.node_a},
+                                               std::vector<int>{link.node_b}, params);
+        } else {
+            energies.add_cross_link(set_a, link.node_a, set_b, link.node_b, link.rest_m, link.stiffness_n_m,
+                                    link.tension_only);
+        }
     }
     for (size_t i = 0; i < r.pair_friction.size(); ++i) {
         auto [a, b] = r.pairs[i];
-        if (r.pair_friction[i] > 0.)
+        if (r.pair_friction[i] > 0.) {
             contact.set_friction(surfaces[surface_of[a]].second, surfaces[surface_of[b]].second, r.pair_friction[i]);
+        }
     }
     // Only the declared pairs collide; a pair of a body with itself turns on its self contact.
     std::vector<std::array<int, 2>> declared;
@@ -159,7 +251,7 @@ int main() {
     settings.output.output_directory = r.output_directory;
     settings.output.codegen_directory = r.codegen_directory;
     settings.output.enable_frame_writes = false;
-    settings.simulation.gravity = Eigen::Vector3d::Zero();
+    settings.simulation.gravity = r.gravity;
     settings.simulation.max_time_step_size = 1.0;
     settings.simulation.use_adaptive_time_step = false;
     settings.execution.n_threads = r.threads;

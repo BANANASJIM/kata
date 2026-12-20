@@ -33,7 +33,10 @@ impl Run {
             )));
         }
         compiler()?;
-        let cache = cache_home()?.join("kata").join("stark").join(COMMIT);
+        let cache = cache_home()?
+            .join("kata")
+            .join("stark")
+            .join(format!("{COMMIT}-{}", &codegen::STAMP[..16]));
         let codegen = cache.join("codegen");
         fs::create_dir_all(&codegen)
             .map_err(|e| Error::Unavailable(format!("cannot create {}: {e}", codegen.display())))?;
@@ -89,9 +92,7 @@ impl Run {
                 tail(&log)
             )));
         }
-        if let Some(file) = guard {
-            codegen::finish(&self.codegen, file).map_err(cache_error)?;
-        }
+        codegen::finish(&self.codegen, guard).map_err(cache_error)?;
         Ok(stdout)
     }
 }

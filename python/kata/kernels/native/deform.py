@@ -82,6 +82,48 @@ def deform_skeleton(
     return _rig(moved), report
 
 
+def cage_bind(  # noqa: PLR0913
+    targets: ArrayLike,
+    cage_rest: ArrayLike,
+    *,
+    method: str,
+    cage_tris: ArrayLike | None = None,
+    cells: ArrayLike | None = None,
+    exterior: str = "rigid",
+) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
+    """Compute cage binding weights for target points against a tetrahedral or closed-surface cage."""
+    return _kata.kernel_cage_bind(
+        targets, cage_rest, method=method, cage_tris=cage_tris, cells=cells, exterior=exterior
+    )
+
+
+def cage_deform(  # noqa: PLR0913
+    mesh: Mesh,
+    method: str,
+    binding_arrays: Mapping[str, Any],
+    cage_curr: ArrayLike,
+    *,
+    exterior: str = "rigid",
+    transport: str = "surface",
+    update_rest: bool = False,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Deform a kernel mesh from a cage binding and current cage node positions."""
+    part, report = _kata.kernel_cage_deform(
+        _part(mesh),
+        method,
+        dict(binding_arrays),
+        cage_curr,
+        exterior=exterior,
+        transport=transport,
+        update_rest=update_rest,
+        folds=folds,
+        gap=gap,
+    )
+    return _mesh(part), report
+
+
 def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
     """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
     return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)

@@ -2,6 +2,8 @@
 
 from kata.kernels.native.conversion import CHANNELS, MESH, SKELETON, Mesh
 from kata.kernels.native.deform import (
+    cage_bind,
+    cage_deform,
     connect_bind,
     connect_follow,
     deform_apply,
@@ -114,6 +116,8 @@ __all__ = [
     "append_chains",
     "body_proportion",
     "boundary_loops",
+    "cage_bind",
+    "cage_deform",
     "cage_topology",
     "closest_points",
     "connect_bind",
