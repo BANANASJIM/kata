@@ -11,6 +11,9 @@ and deformation kernels.
 
 from __future__ import annotations
 
+import threading
+import weakref
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -42,10 +45,33 @@ JOINT_FIELDS = {
 }
 MORPH = "morph/"
 EDGE_PAIR = np.dtype([("a", np.uint64), ("b", np.uint64)])
+_TRIANGLE_SIZE = 3
+_WORD_DTYPES: dict[int, np.dtype[Any]] = {
+    1: np.dtype(np.uint8),
+    2: np.dtype(np.uint16),
+    4: np.dtype(np.uint32),
+    8: np.dtype(np.uint64),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _PackPlan:
+    point_rows: slice | NDArray[np.intp]
+    corner_rows: NDArray[np.intp] | None
+    has_unused: bool
+    indices: NDArray[np.uint32]
+
+
+_PACK_CACHE: weakref.WeakKeyDictionary[Geometry, _PackPlan] = weakref.WeakKeyDictionary()
+_PACK_LOCK = threading.Lock()
 
 
 def _fan(corners: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
     """Each polygon of `sizes` consecutive corners as triangles fanned from its first corner."""
+    if len(sizes) == 0:
+        return np.empty((0, _TRIANGLE_SIZE), dtype=corners.dtype)
+    if bool(np.all(sizes == _TRIANGLE_SIZE)):
+        return corners.reshape(-1, _TRIANGLE_SIZE)
     count = sizes.astype(np.int64) - 2
     first = np.repeat(np.cumsum(sizes, dtype=np.int64) - sizes, count)
     step = np.arange(len(first)) - np.repeat(np.cumsum(count) - count, count)
@@ -54,6 +80,10 @@ def _fan(corners: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
 
 def _unfan(triangles: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
     """The corners `_fan` made the triangles from."""
+    if len(sizes) == 0:
+        return np.empty(0, dtype=triangles.dtype)
+    if bool(np.all(sizes == _TRIANGLE_SIZE)):
+        return triangles.ravel()
     count = sizes.astype(np.int64) - 2
     keep = np.ones(triangles.shape, dtype=bool)
     keep[:, :2] = False
@@ -72,9 +102,180 @@ def triangle_faces(geometry: Geometry) -> NDArray[np.intp]:
     return np.repeat(np.arange(len(sizes), dtype=np.intp), sizes.astype(np.int64) - 2)
 
 
-def _bytes(array: NDArray[Any]) -> NDArray[np.uint8]:
-    width = int(np.prod(array.shape[1:], dtype=int)) * array.dtype.itemsize
-    return np.ascontiguousarray(array).view(np.uint8).reshape(len(array), width)
+def _word_columns(array: NDArray[Any]) -> NDArray[Any]:
+    """View a corner attribute array as 2D unsigned integer words for bitwise equality and sorting."""
+    raw = np.ascontiguousarray(array)
+    if not raw.flags.aligned:
+        raw = raw.copy()
+    word_dtype = _WORD_DTYPES.get(raw.dtype.itemsize, np.dtype(np.uint8))
+    width = int(np.prod(raw.shape[1:], dtype=int)) * (raw.dtype.itemsize // word_dtype.itemsize)
+    return raw.view(word_dtype).reshape(len(raw), width)
+
+
+def _readonly_indices(corners: NDArray[np.uint32], sizes: NDArray[Any]) -> NDArray[np.uint32]:
+    indices: NDArray[np.uint32] = np.asarray(_fan(corners, sizes), dtype=np.uint32)
+    indices.flags.writeable = False
+    return indices
+
+
+def _deduplicate_split_corners(
+    used: NDArray[np.intp],
+    sub_corners: NDArray[np.intp],
+    word_arrays: list[NDArray[Any]],
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.intp]]:
+    """Sort split corners by (point, word columns) and return (ordered_corners, unique_corners, group)."""
+    sub_pts = used[sub_corners]
+    sub_words = [words[sub_corners] for words in word_arrays if words.shape[1]]
+    sort_keys: list[NDArray[Any]] = [
+        words[:, col] for words in reversed(sub_words) for col in range(words.shape[1] - 1, -1, -1)
+    ]
+    sort_keys.append(sub_pts)
+    order: NDArray[np.intp] = np.lexsort(tuple(sort_keys))
+    sorted_pts = sub_pts[order]
+    is_new = np.empty(len(order), dtype=bool)
+    is_new[0] = True
+    is_new[1:] = sorted_pts[1:] != sorted_pts[:-1]
+    for words in sub_words:
+        sorted_w = words[order]
+        is_new[1:] |= np.any(sorted_w[1:] != sorted_w[:-1], axis=1)
+    ordered: NDArray[np.intp] = sub_corners[order]
+    unique_corners: NDArray[np.intp] = ordered[is_new]
+    split_group: NDArray[np.intp] = np.asarray(np.cumsum(is_new, dtype=np.intp) - 1, dtype=np.intp)
+    return ordered, unique_corners, split_group
+
+
+def _build_seamed_plan(
+    used: NDArray[np.intp],
+    sizes: NDArray[Any],
+    rep: NDArray[np.intp],
+    word_arrays: list[NDArray[Any]],
+    diff: NDArray[np.bool_],
+) -> _PackPlan:
+    is_split = np.zeros(len(rep), dtype=bool)
+    is_split[used[diff]] = True
+    ordered, unique_corners, split_group = _deduplicate_split_corners(
+        used,
+        np.flatnonzero(is_split[used]),
+        word_arrays,
+    )
+    counts = np.ones(len(rep), dtype=np.intp)
+    counts[is_split] = np.bincount(used[unique_corners], minlength=len(rep))[is_split]
+    point_rows: NDArray[np.intp] = np.repeat(np.arange(len(rep), dtype=np.intp), counts)
+    split_verts = np.flatnonzero(is_split[point_rows])
+    corner_rows: NDArray[np.intp] = rep[point_rows]
+    corner_rows[split_verts] = unique_corners
+    new_used = (np.cumsum(counts) - counts)[used].astype(np.uint32)
+    new_used[ordered] = split_verts[split_group].astype(np.uint32)
+    point_rows.flags.writeable = False
+    corner_rows.flags.writeable = False
+    return _PackPlan(
+        point_rows=point_rows,
+        corner_rows=corner_rows,
+        has_unused=bool(np.any(rep < 0)),
+        indices=_readonly_indices(new_used, sizes),
+    )
+
+
+def _build_pack_plan(geometry: Geometry) -> _PackPlan:
+    used_u32: NDArray[np.uint32] = np.asarray(geometry.corner["point"], dtype=np.uint32)
+    sizes = geometry.face["size"]
+    extra_corners = [array for name, array in geometry.corner.items() if name != "point"]
+    if not extra_corners:
+        return _PackPlan(
+            point_rows=slice(None),
+            corner_rows=None,
+            has_unused=False,
+            indices=_readonly_indices(used_u32, sizes),
+        )
+
+    n_pts = len(geometry.point["id"])
+    used = np.asarray(used_u32, dtype=np.intp)
+    n_corners = len(used)
+    if n_corners == 0:
+        corner_rows = np.full(n_pts, -1, dtype=np.intp)
+        corner_rows.flags.writeable = False
+        return _PackPlan(
+            point_rows=slice(None),
+            corner_rows=corner_rows,
+            has_unused=n_pts > 0,
+            indices=_readonly_indices(used_u32, sizes),
+        )
+
+    rep = np.full(n_pts, -1, dtype=np.intp)
+    rep[used] = np.arange(n_corners, dtype=np.intp)
+    word_arrays = [_word_columns(array) for array in extra_corners]
+    ref = rep[used]
+    diff = np.zeros(n_corners, dtype=bool)
+    for words in word_arrays:
+        if words.shape[1]:
+            diff |= np.any(words != words[ref], axis=1)
+    if diff.any():
+        return _build_seamed_plan(used, sizes, rep, word_arrays, diff)
+
+    rep.flags.writeable = False
+    return _PackPlan(
+        point_rows=slice(None),
+        corner_rows=rep,
+        has_unused=bool(np.any(rep < 0)),
+        indices=_readonly_indices(used_u32, sizes),
+    )
+
+
+def _pack_plan(geometry: Geometry) -> _PackPlan:
+    with _PACK_LOCK:
+        cached = _PACK_CACHE.get(geometry)
+    if cached is not None:
+        return cached
+    plan = _build_pack_plan(geometry)
+    with _PACK_LOCK:
+        return _PACK_CACHE.setdefault(geometry, plan)
+
+
+def _corner_values(
+    array: NDArray[Any],
+    corner_rows: NDArray[np.intp],
+    *,
+    has_unused: bool,
+) -> NDArray[Any]:
+    if not has_unused:
+        return np.asarray(array[corner_rows])
+    out: NDArray[Any] = np.zeros((len(corner_rows), *array.shape[1:]), dtype=array.dtype)
+    valid = corner_rows >= 0
+    out[valid] = array[corner_rows[valid]]
+    return out
+
+
+def _element_values(element: str, array: NDArray[Any], plan: _PackPlan) -> NDArray[Any]:
+    if element == "point":
+        return array if isinstance(plan.point_rows, slice) else np.asarray(array[plan.point_rows])
+    if element == "corner" and plan.corner_rows is not None:
+        return _corner_values(array, plan.corner_rows, has_unused=plan.has_unused)
+    return array
+
+
+def _pack_attribute(
+    geometry: Geometry,
+    element: str,
+    name: str,
+    values: NDArray[Any],
+) -> dict[str, Any] | None:
+    if (element, name) == ("edge", "point"):
+        # Without faces or edge attributes the native mesh would lose the curves.
+        if len(geometry.corner["point"]):
+            return None
+        return {
+            "values": values.astype(np.int32),
+            "level": element,
+            "carry": "derive",
+            "edges": geometry.point["id"][values],
+        }
+    spec: dict[str, Any] = {"values": values, "level": element}
+    carry = standard.attribute(standard.GEOMETRY[element], name).get("transfer")
+    if carry:
+        spec["carry"] = carry
+    if element == "edge":
+        spec["edges"] = np.sort(geometry.point["id"][geometry.edge["point"]], axis=1)
+    return spec
 
 
 def _first(ids: NDArray[Any]) -> NDArray[Any]:
@@ -88,52 +289,49 @@ def _rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[Any]:
     return order[np.searchsorted(ids, wanted, sorter=order)]
 
 
+def _merge_points(ids: NDArray[Any], corner: NDArray[Any]) -> tuple[slice | NDArray[np.intp], NDArray[Any]]:
+    """First vertex row per unique point ID (in first-seen order) and merged corner point indices."""
+    if len(ids) <= 1 or bool(np.all(ids[:-1] < ids[1:])):
+        return slice(None), corner
+    if bool(np.all(ids[:-1] <= ids[1:])):
+        is_first = np.empty(len(ids), dtype=bool)
+        is_first[0] = True
+        is_first[1:] = ids[1:] != ids[:-1]
+        first: NDArray[np.intp] = np.flatnonzero(is_first)
+        return first, (np.cumsum(is_first, dtype=np.intp) - 1)[corner]
+    _, first_idx, inv = np.unique(ids, return_index=True, return_inverse=True)
+    order = np.argsort(first_idx)
+    first_ordered: NDArray[np.intp] = np.asarray(first_idx[order], dtype=np.intp)
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order), dtype=order.dtype)
+    return first_ordered, rank[inv][corner]
+
+
 def _edge_keys(edges: NDArray[Any]) -> NDArray[Any]:
     return np.ascontiguousarray(edges, dtype=np.uint64).view(EDGE_PAIR).ravel()
 
 
 def from_geometry(geometry: Geometry) -> dict[str, Any]:
     """The kernel mesh of a geometry: the fields `kata._kata.Part` takes, as arrays and plain data."""
-    used = geometry.corner["point"]
-    unused = np.setdiff1d(np.arange(len(geometry.point["id"])), used)
-    point = np.concatenate([used, unused])
-    corner = {
-        name: np.concatenate([array, np.zeros((len(unused), *array.shape[1:]), array.dtype)])
-        for name, array in geometry.corner.items()
-        if name != "point"
-    }
-    key = np.concatenate([_bytes(point.astype(">u4")), *map(_bytes, corner.values())], axis=1)
-    _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    rows: dict[str, Any] = {"point": point[first], "corner": first, "face": slice(None), "edge": slice(None)}
+    plan = _pack_plan(geometry)
     mesh: dict[str, Any] = {
-        "indices": _fan(inverse[: len(used)].astype(np.uint32), geometry.face["size"]),
+        "indices": plan.indices,
         "morphs": {},
         "attributes": {},
     }
     for element in standard.ELEMENTS:
-        source = corner if element == "corner" else getattr(geometry, element)
-        for name, array in source.items():
-            values = array[rows[element]]
+        for name, array in getattr(geometry, element).items():
+            if element == "corner" and name == "point":
+                continue
+            values = _element_values(element, array, plan)
             if (element, name) in FIELDS:
                 mesh[FIELDS[element, name]] = values
             elif element == "point" and name.startswith(MORPH):
                 mesh["morphs"][name.removeprefix(MORPH)] = values
-            elif (element, name) == ("edge", "point"):
-                # Without faces or edge attributes the native mesh would lose the curves.
-                if not len(used):
-                    mesh["attributes"][name] = {
-                        "values": values.astype(np.int32),
-                        "level": element,
-                        "carry": "derive",
-                        "edges": geometry.point["id"][values],
-                    }
             else:
-                spec = {"values": values, "level": element}
-                carry = standard.attribute(standard.GEOMETRY[element], name).get("transfer")
-                spec |= {"carry": carry} if carry else {}
-                if element == "edge":
-                    spec["edges"] = np.sort(geometry.point["id"][geometry.edge["point"]], axis=1)
-                mesh["attributes"][name] = spec
+                spec = _pack_attribute(geometry, element, name, values)
+                if spec is not None:
+                    mesh["attributes"][name] = spec
     return mesh
 
 
@@ -160,14 +358,14 @@ def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any
 def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
     """The geometry of a kernel mesh, its rows merged back into points by stable ID, with `whole` as given."""
     ids = mesh["point_ids"]
-    first = _first(ids)
     sizes = mesh.get("polygon_sizes")
     if sizes is None:
-        sizes = np.full(len(mesh["indices"]), 3, dtype=np.uint32)
+        sizes = np.full(len(mesh["indices"]), _TRIANGLE_SIZE, dtype=np.uint32)
     corner = _unfan(mesh["indices"], sizes)
+    first, corner_point = _merge_points(ids, corner)
     rows: dict[str, Any] = {"point": first, "corner": corner, "face": slice(None), "edge": slice(None)}
     columns: dict[str, dict[str, Any]] = {element: {} for element in standard.ELEMENTS}
-    columns["corner"]["point"] = _rows(ids[first], ids[corner])
+    columns["corner"]["point"] = corner_point
     columns["face"]["size"] = sizes
     for (element, name), field in FIELDS.items():
         if field != "polygon_sizes" and mesh.get(field) is not None:
