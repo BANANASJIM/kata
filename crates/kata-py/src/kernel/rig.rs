@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use std::collections::BTreeMap;
 
 fn rig(s: Option<&Skeleton>) -> kata_model::Skeleton {
-    s.map_or_default(|v| v.0.clone())
+    s.map_or_default(|v| v.inner.clone())
 }
 
 #[pyfunction]
@@ -60,12 +60,12 @@ pub(super) fn kernel_chains(
 ) -> PyResult<Skeleton> {
     let mut out = rig(s);
     kata_kernel::skeleton::append_chains(&mut out, parent, &from_python::<Vec<_>>(chains, "chains")?).map_err(input)?;
-    Ok(Skeleton(out))
+    Ok(Skeleton::from_model(out))
 }
 
 #[pyfunction]
 pub(super) fn kernel_prune(s: Option<&Skeleton>, keep: Vec<String>) -> PyResult<Skeleton> {
-    kata_rig::prune(&rig(s), &keep).map(Skeleton).map_err(input)
+    kata_rig::prune(&rig(s), &keep).map(Skeleton::from_model).map_err(input)
 }
 
 #[pyfunction]
@@ -74,10 +74,10 @@ pub(super) fn kernel_refit(s: Option<&Skeleton>, shifts: Vec<[f32; 3]>) -> PyRes
     if shifts.len() != skeleton.names.len() {
         return Err(input("expected a shift per joint"));
     }
-    Ok(Skeleton(kata_kernel::field::move_joints(
-        &skeleton,
-        &shifts.into_iter().map(glam::Vec3::from).collect::<Vec<_>>(),
-    )))
+    Ok(Skeleton::with_meta(
+        kata_kernel::field::move_joints(&skeleton, &shifts.into_iter().map(glam::Vec3::from).collect::<Vec<_>>()),
+        s,
+    ))
 }
 
 #[pyfunction]
@@ -114,27 +114,27 @@ pub(super) fn kernel_pose(
     drivers: &Bound<'_, PyAny>,
     bake: bool,
 ) -> PyResult<Skeleton> {
-    let s = &rig(s);
+    let model = &rig(s);
     let turns: BTreeMap<String, kata_kernel::Turn> = from_python(turns, "turns")?;
     let drivers: BTreeMap<String, kata_model::driver::Driver> = from_python(drivers, "drivers")?;
     for (name, turn) in &turns {
-        if s.index(name).is_none() || kata_kernel::rotation(turn).is_none() || drivers.contains_key(name) {
+        if model.index(name).is_none() || kata_kernel::rotation(turn).is_none() || drivers.contains_key(name) {
             return Err(input(format!("invalid or driven joint turn {name}")));
         }
     }
     let mut out = if transforms.is_none() && targets.is_none() {
-        kata_kernel::turned(s, &turns)
+        kata_kernel::turned(model, &turns)
     } else {
         kata_rig::posing::solve(
-            s,
+            model,
             &from_python_opt(Some(transforms), "transforms")?.unwrap_or_default(),
             &from_python_opt::<Vec<_>>(Some(targets), "targets")?.unwrap_or_default(),
         )
         .map_err(input)?
     };
-    kata_kernel::driver::apply(s, &mut out, &drivers).map_err(input)?;
+    kata_kernel::driver::apply(model, &mut out, &drivers).map_err(input)?;
     if bake {
         out.inverse_binds = world_matrices(&out).iter().map(|m| rows(matrix(m).inverse())).collect();
     }
-    Ok(Skeleton(out))
+    Ok(Skeleton::with_meta(out, s))
 }

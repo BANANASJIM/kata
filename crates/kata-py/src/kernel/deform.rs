@@ -148,14 +148,14 @@ pub(super) fn kernel_deform_skeleton<'py>(
     joints: Option<Vec<String>>,
     tolerance: f32,
 ) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
-    let rig = skeleton.0.clone();
+    let rig = skeleton.inner.clone();
     let (moved, report) = py
         .detach(|| {
             let refs: Vec<_> = pairs.iter().map(|(a, b)| (&a.0, &b.0)).collect();
             follow_skeleton(&rig, &refs, joints.as_deref(), tolerance)
         })
         .map_err(input)?;
-    Ok((Skeleton(moved), to_python(py, &report)?))
+    Ok((Skeleton::with_meta(moved, Some(skeleton)), to_python(py, &report)?))
 }
 
 fn require_item<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {

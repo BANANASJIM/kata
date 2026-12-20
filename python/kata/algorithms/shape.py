@@ -114,17 +114,46 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
 
 
 @register(id="transform")
-def transform(geometry: Geometry, *, matrix: Any) -> Geometry:
+def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
+
+    Transforms `point["morph/*"]` by the linear part and renormalizes `corner["normal"]`,
+    `corner["shading_normal"]` and `point["outline_normal"]` by the inverse transpose. Set
+    `update_rest=True` to also transform `point["rest"]` (default False preserves pose semantics).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
     """
-    matrix = np.asarray(matrix, dtype=np.float64)
-    position = geometry.point["position"] @ matrix[:3, :3].T + matrix[:3, 3]
-    return geometry.replace(point={"position": position})
+    mat = np.asarray(matrix, dtype=np.float64)
+    linear = mat[:3, :3]
+    offset = mat[:3, 3]
+    point_updates: dict[str, Any] = {
+        "position": (geometry.point["position"].astype(np.float64) @ linear.T + offset).astype(np.float32)
+    }
+    if update_rest and "rest" in geometry.point:
+        point_updates["rest"] = (geometry.point["rest"].astype(np.float64) @ linear.T + offset).astype(np.float32)
+    for key, delta in geometry.point.items():
+        if key.startswith(MORPH_PREFIX):
+            point_updates[key] = (delta.astype(np.float64) @ linear.T).astype(np.float32)
+    corner_updates: dict[str, Any] = {}
+    normal_targets = (
+        (geometry.corner, corner_updates, "normal"),
+        (geometry.corner, corner_updates, "shading_normal"),
+        (geometry.point, point_updates, "outline_normal"),
+    )
+    if any(key in columns for columns, _, key in normal_targets):
+        normal_matrix = np.linalg.inv(linear).T
+        for columns, updates, key in normal_targets:
+            if key in columns:
+                rows = columns[key].astype(np.float64) @ normal_matrix.T
+                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
+    whole_updates: dict[str, Any] = {}
+    if float(np.linalg.det(linear)) < 0.0:
+        corner_updates, whole_updates = packing.flip_winding(geometry, corner_updates)
+    return geometry.replace(point=point_updates, corner=corner_updates, whole=whole_updates)
 
 
 @query(id="capture_offset")
@@ -425,16 +454,136 @@ def offset(  # noqa: PLR0913
     return out, report
 
 
+def _area_normals(positions: NDArray[np.float64], tris: NDArray[np.uint32]) -> NDArray[np.float64]:
+    face_n = np.cross(positions[tris[:, 1]] - positions[tris[:, 0]], positions[tris[:, 2]] - positions[tris[:, 0]])
+    sums = np.zeros_like(positions)
+    for col in range(3):
+        np.add.at(sums, tris[:, col], face_n)
+    return sums
+
+
+def _edge_covariance(
+    before: NDArray[np.float64],
+    after: NDArray[np.float64],
+    tris: NDArray[np.uint32],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
+    n = len(before)
+    cov = np.zeros((n, 3, 3), dtype=np.float64)
+    edge_scale = np.zeros(n, dtype=np.float64)
+    touched = np.zeros(n, dtype=bool)
+    for col_a, col_b in ((0, 1), (1, 2), (2, 0)):
+        u = tris[:, col_a]
+        v = tris[:, col_b]
+        e_old = before[v] - before[u]
+        e_new = after[v] - after[u]
+        diff = np.any(e_new != e_old, axis=1)
+        touched[u[diff]] = True
+        touched[v[diff]] = True
+        outer = e_new[:, :, None] * e_old[:, None, :]
+        scale = np.linalg.norm(e_old, axis=1) * np.linalg.norm(e_new, axis=1)
+        np.add.at(cov, u, outer)
+        np.add.at(cov, v, outer)
+        np.add.at(edge_scale, u, scale)
+        np.add.at(edge_scale, v, scale)
+    return cov, edge_scale, touched
+
+
+def _polar_batch(cov: NDArray[np.float64]) -> NDArray[np.float64]:
+    u_mat, _, vt = np.linalg.svd(cov)
+    rot: NDArray[np.float64] = u_mat @ vt
+    neg = np.linalg.det(rot) < 0.0
+    if np.any(neg):
+        u_fix = u_mat[neg].copy()
+        u_fix[:, :, 2] *= -1.0
+        rot[neg] = u_fix @ vt[neg]
+    return rot
+
+
+def _local_rotations(
+    before: NDArray[np.float64],
+    after: NDArray[np.float64],
+    tris: NDArray[np.uint32],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Per-vertex proper SO(3) polar rotation from incident edges and area normals."""
+    rot = np.broadcast_to(np.eye(3, dtype=np.float64), (len(before), 3, 3)).copy()
+    if len(tris) == 0:
+        return rot, np.zeros(len(before), dtype=bool)
+    cov, edge_scale, touched = _edge_covariance(before, after, tris)
+    old_n = _area_normals(before, tris)
+    new_n = _area_normals(after, tris)
+    old_len = np.linalg.norm(old_n, axis=1, keepdims=True)
+    new_len = np.linalg.norm(new_n, axis=1, keepdims=True)
+    idx = np.flatnonzero((old_len[:, 0] > 0.0) & (new_len[:, 0] > 0.0))
+    if len(idx) > 0:
+        unit_old = old_n[idx] / old_len[idx]
+        unit_new = new_n[idx] / new_len[idx]
+        weight = np.where(edge_scale[idx] > 0.0, edge_scale[idx], 1.0)
+        cov[idx] += (unit_new[:, :, None] * unit_old[:, None, :]) * weight[:, None, None]
+    active = np.flatnonzero(touched & np.any(cov != 0.0, axis=(1, 2)))
+    if len(active) > 0:
+        rot[active] = _polar_batch(cov[active])
+    return rot, touched
+
+
+def _rotate_masked(
+    values: NDArray[Any],
+    rot: NDArray[np.float64],
+    mask: NDArray[np.bool_],
+) -> NDArray[np.float32]:
+    out: NDArray[np.float32] = values.copy()
+    out[mask] = np.asarray(
+        np.einsum("nij,nj->ni", rot, values[mask].astype(np.float64)),
+        dtype=np.float32,
+    )
+    return out
+
+
+def _transport_placed(
+    geometry: Geometry,
+    after: NDArray[np.float32],
+    point_updates: dict[str, Any],
+    corner_updates: dict[str, Any],
+) -> None:
+    normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
+    point_keys = [key for key in geometry.point if key == "outline_normal" or key.startswith(MORPH_PREFIX)]
+    if not normal_corners and not point_keys:
+        return
+    rot, touched = _local_rotations(
+        geometry.point["position"].astype(np.float64),
+        after.astype(np.float64),
+        _triangles(geometry),
+    )
+    if not np.any(touched):
+        return
+    if normal_corners:
+        corner_pts = geometry.corner["point"]
+        c_mask = touched[corner_pts]
+        if np.any(c_mask):
+            c_rot = rot[corner_pts[c_mask]]
+            for key in normal_corners:
+                corner_updates[key] = _rotate_masked(geometry.corner[key], c_rot, c_mask)
+    if point_keys:
+        p_rot = rot[touched]
+        for key in point_keys:
+            point_updates[key] = _rotate_masked(geometry.point[key], p_rot, touched)
+
+
 @register(id="place")
-def place(geometry: Geometry, result: Data) -> tuple[Geometry, dict[str, Any]]:
+def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> tuple[Geometry, dict[str, Any]]:
     """Put points where a result says: `result` holds the stable `id` and the `position` of each point it places.
 
-    IDs the geometry no longer has are left out and listed in the report as `missing`.
+    IDs the geometry no longer has are left out and listed in the report as `missing`. When `update_normals=True`,
+    local SO(3) polar rotations carry `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`
+    and `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
     """
     rows, found = _rows(geometry, result.arrays["id"])
     position = geometry.point["position"].copy()
     position[rows] = result.arrays["position"][found]
-    return geometry.replace(point={"position": position}), {
+    point_updates: dict[str, Any] = {"position": position}
+    corner_updates: dict[str, Any] = {}
+    if update_normals and len(rows) > 0 and _has_faces(geometry):
+        _transport_placed(geometry, position, point_updates, corner_updates)
+    return geometry.replace(point=point_updates, corner=corner_updates), {
         "moved": len(rows),
         "missing": _missing(result.arrays["id"], found),
     }

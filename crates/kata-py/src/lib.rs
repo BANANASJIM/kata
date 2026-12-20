@@ -428,11 +428,38 @@ impl Morph {
 }
 
 #[pyclass(frozen, module = "kata")]
-struct Skeleton(kata_model::Skeleton);
+struct Skeleton {
+    inner: kata_model::Skeleton,
+    inherit_scales: Option<Column<bool>>,
+    follows: Option<Column<i32>>,
+}
+
+impl Skeleton {
+    const fn from_model(inner: kata_model::Skeleton) -> Self {
+        Self {
+            inner,
+            inherit_scales: None,
+            follows: None,
+        }
+    }
+
+    fn with_meta(inner: kata_model::Skeleton, source: Option<&Self>) -> Self {
+        let (inherit_scales, follows) = source
+            .filter(|s| s.inner.names == inner.names)
+            .map_or((None, None), |s| (s.inherit_scales.clone(), s.follows.clone()));
+        Self {
+            inner,
+            inherit_scales,
+            follows,
+        }
+    }
+}
 
 #[pymethods]
 impl Skeleton {
     #[new]
+    #[pyo3(signature = (names, parents, translations, rotations, scales, inverse_binds, *, inherit_scales=None, follows=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         names: &Bound<'_, PyAny>,
         parents: &Bound<'_, PyAny>,
@@ -440,6 +467,8 @@ impl Skeleton {
         rotations: &Bound<'_, PyAny>,
         scales: &Bound<'_, PyAny>,
         inverse_binds: &Bound<'_, PyAny>,
+        inherit_scales: Option<&Bound<'_, PyAny>>,
+        follows: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let flat = array::<f32>(inverse_binds, "inverse_binds", "float32", &[4, 4])?;
         let skeleton = kata_model::Skeleton {
@@ -452,39 +481,93 @@ impl Skeleton {
             bind_reference: None,
         };
         skeleton.validate().map_err(input)?;
-        Ok(Self(skeleton))
+        let joints = skeleton.names.len();
+        let inherit_scales = inherit_scales
+            .map(|v| ids::<bool>(v, "inherit_scales", "bool"))
+            .transpose()?
+            .flatten();
+        if let Some(flags) = &inherit_scales
+            && flags.len() != joints
+        {
+            return Err(input(format!(
+                "skeleton inherit_scales has {} rows; names has {joints}, so it needs {joints}",
+                flags.len()
+            )));
+        }
+        let follows = follows
+            .map(|v| ids::<i32>(v, "follows", "int32"))
+            .transpose()?
+            .flatten();
+        if let Some(rows) = &follows {
+            if rows.len() != joints {
+                return Err(input(format!(
+                    "skeleton follows has {} rows; names has {joints}, so it needs {joints}",
+                    rows.len()
+                )));
+            }
+            if let Some((joint, &target)) = rows.iter().enumerate().find(|&(joint, &target)| {
+                target < -1 || usize::try_from(target).is_ok_and(|target| target >= joints || target == joint)
+            }) {
+                return Err(input(format!(
+                    "joint {joint} follows {target}; valid targets are -1 (none) or another joint 0..{joints}"
+                )));
+            }
+        }
+        Ok(Self {
+            inner: skeleton,
+            inherit_scales,
+            follows,
+        })
     }
 
     #[getter]
     fn names(&self) -> Vec<String> {
-        self.0.names.to_vec()
+        self.inner.names.to_vec()
     }
 
     #[getter]
     fn parents<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        let parents = &slf.get().0.parents;
+        let parents = &slf.get().inner.parents;
         view(slf.as_any(), parents, &[parents.len()])
     }
 
     #[getter]
     fn translations<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        rows(slf.as_any(), &slf.get().0.translations)
+        rows(slf.as_any(), &slf.get().inner.translations)
     }
 
     #[getter]
     fn rotations<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        rows(slf.as_any(), &slf.get().0.rotations)
+        rows(slf.as_any(), &slf.get().inner.rotations)
     }
 
     #[getter]
     fn scales<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        rows(slf.as_any(), &slf.get().0.scales)
+        rows(slf.as_any(), &slf.get().inner.scales)
     }
 
     #[getter]
     fn inverse_binds<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        let binds = &slf.get().0.inverse_binds;
+        let binds = &slf.get().inner.inverse_binds;
         view(slf.as_any(), binds.as_flattened().as_flattened(), &[binds.len(), 4, 4])
+    }
+
+    #[getter]
+    fn inherit_scales<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get()
+            .inherit_scales
+            .as_ref()
+            .map(|flags| view(slf.as_any(), flags, &[flags.len()]))
+            .transpose()
+    }
+
+    #[getter]
+    fn follows<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get()
+            .follows
+            .as_ref()
+            .map(|rows| view(slf.as_any(), rows, &[rows.len()]))
+            .transpose()
     }
 }
 

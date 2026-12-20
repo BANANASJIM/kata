@@ -43,6 +43,10 @@ JOINT_FIELDS = {
     "scale": "scales",
     "inverse_bind": "inverse_binds",
 }
+OPTIONAL_JOINT_FIELDS = {
+    "inherit_scale": "inherit_scales",
+    "follow": "follows",
+}
 MORPH = "morph/"
 EDGE_PAIR = np.dtype([("a", np.uint64), ("b", np.uint64)])
 _TRIANGLE_SIZE = 3
@@ -388,15 +392,25 @@ def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None)
 
 
 def from_skeleton(skeleton: Skeleton) -> dict[str, Any]:
-    """The kernel skeleton: the fields `kata._kata.Skeleton` takes. It does not carry `inherit_scale` or `follow`."""
-    return {"names": list(skeleton.names)} | {field: skeleton.joint[name] for name, field in JOINT_FIELDS.items()}
+    """The kernel skeleton: the fields `kata._kata.Skeleton` takes, including `inherit_scale` and `follow`."""
+    rig: dict[str, Any] = {"names": list(skeleton.names)} | {
+        field: skeleton.joint[name] for name, field in JOINT_FIELDS.items()
+    }
+    for name, field in OPTIONAL_JOINT_FIELDS.items():
+        if name in skeleton.joint:
+            rig[field] = skeleton.joint[name]
+    return rig
 
 
 def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
-    """The skeleton of a kernel skeleton: every joint inherits scale and follows no other joint."""
+    """The skeleton of a kernel skeleton; defaults `inherit_scale` to True and `follow` to -1 when absent."""
     count = len(rig["names"])
     joint = {name: rig[field] for name, field in JOINT_FIELDS.items()}
-    return Skeleton(rig["names"], joint | {"inherit_scale": np.ones(count, bool), "follow": np.full(count, -1)})
+    inherit = rig.get("inherit_scales")
+    follow = rig.get("follows")
+    joint["inherit_scale"] = np.ones(count, bool) if inherit is None else np.asarray(inherit, dtype=bool)
+    joint["follow"] = np.full(count, -1, dtype=np.int32) if follow is None else np.asarray(follow, dtype=np.int32)
+    return Skeleton(rig["names"], joint)
 
 
 def rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
@@ -441,6 +455,48 @@ def appended_skeleton(skeleton: Skeleton | None, rig: Mapping[str, Any]) -> Skel
         if skeleton and key in skeleton.joint:
             joint[key] = np.concatenate((skeleton.joint[key], joint[key][len(skeleton.names) :]))
     return Skeleton(out.names, joint)
+
+
+def flip_winding(
+    geometry: Geometry,
+    corner_updates: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Reverse polygon winding across all corner columns while keeping corner 0 fixed to preserve fan diagonals.
+
+    Returns updated corner and whole dicts (remapping `whole["landmarks"]` triangle indices and swapping
+    barycentric coordinates 1 and 2 so landmarks remain at the same physical point).
+    """
+    flipped = dict(corner_updates)
+    if "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        return flipped, {}
+    sizes = geometry.face["size"].astype(np.int64)
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    perm = np.arange(int(sizes.sum()), dtype=np.int64)
+    face_of = np.repeat(np.arange(len(sizes), dtype=np.int64), sizes)
+    local = perm - starts[face_of]
+    tail = local > 0
+    perm[tail] = starts[face_of[tail]] + sizes[face_of[tail]] - local[tail]
+    for key, values in geometry.corner.items():
+        existing = flipped.get(key)
+        current = values if existing is None else existing
+        flipped[key] = current[perm]
+    landmarks = geometry.whole.get("landmarks")
+    if not landmarks or "id" not in geometry.face:
+        return flipped, {}
+    size_by_face = {int(fid): int(sz) for fid, sz in zip(geometry.face["id"], sizes, strict=True)}
+    remapped: dict[str, Any] = {}
+    for name, anchor in landmarks.items():
+        sz = size_by_face.get(int(anchor["face"]))
+        if sz is None or sz < _TRIANGLE_SIZE:
+            remapped[name] = anchor
+            continue
+        bary = anchor["barycentric"]
+        remapped[name] = {
+            **anchor,
+            "triangle": sz - _TRIANGLE_SIZE - int(anchor["triangle"]),
+            "barycentric": [bary[0], bary[2], bary[1]],
+        }
+    return flipped, {"landmarks": remapped}
 
 
 def triangle_starts(geometry: Geometry) -> NDArray[np.int64]:

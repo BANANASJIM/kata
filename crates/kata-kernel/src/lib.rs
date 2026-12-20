@@ -24,7 +24,7 @@ pub mod weights;
 use std::collections::BTreeMap;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
-use kata_model::{Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
+use kata_model::{Column, Level, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -497,12 +497,15 @@ pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kat
             ..mesh.clone()
         }
     };
-    if let Some(attr) = out.attributes.get_mut("outline_normal")
-        && attr.width == 3
-        && let Some(data) = attr.as_floats()
-    {
-        let values = normal(data.as_chunks::<3>().0)?;
-        attr.values = Values::F32(values.as_flattened().into());
+    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+        if let Some(attr) = out.attributes.get_mut(name)
+            && attr.level == level
+            && attr.width == 3
+            && let Some(data) = attr.as_floats()
+        {
+            let values = normal(data.as_chunks::<3>().0)?;
+            attr.values = Values::F32(values.as_flattened().into());
+        }
     }
     Ok(out)
 }

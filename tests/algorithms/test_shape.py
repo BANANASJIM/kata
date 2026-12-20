@@ -11,6 +11,7 @@ import pytest
 
 import kata
 from kata.algorithms import sculpt, shape, simulate, source
+from kata.core import packing
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -389,3 +390,115 @@ def test_fair_character_apply_revise_and_receipt(tmp_path: Path) -> None:
     rebuilt = kata.open(saved, lib)["patch"]
     assert isinstance(rebuilt, kata.Geometry)
     np.testing.assert_allclose(rebuilt.point["position"], mesh2.point["position"], atol=1e-6)
+
+
+def test_transform_updates_normals_morphs_and_optional_rest() -> None:
+    normals = [[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 2.0]]
+    geom = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        point={
+            "rest": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "outline_normal": normals,
+            "morph/lift": [[1, 0, 0]] * 3,
+        },
+        corner={"normal": normals, "shading_normal": normals},
+    )
+    # 90-deg Z rotation, non-uniform scale (2, 1, 1), and translation (1, 2, 3).
+    matrix = [[0, -2, 0, 1], [1, 0, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]]
+    out = shape.transform(geom, matrix=matrix)
+    expected_pos = [[1.0, 2.0, 3.0], [1.0, 3.0, 3.0], [-1.0, 2.0, 3.0]]
+    expected_n = [[-1.0 / np.sqrt(5.0), 2.0 / np.sqrt(5.0), 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    np.testing.assert_allclose(out.point["position"], expected_pos, atol=1e-6)
+    np.testing.assert_allclose(out.point["morph/lift"], [[0.0, 1.0, 0.0]] * 3, atol=1e-6)
+    for col in (out.corner["normal"], out.corner["shading_normal"], out.point["outline_normal"]):
+        np.testing.assert_allclose(col, expected_n, atol=1e-6)
+    # Default update_rest=False leaves rest untouched (pose semantics).
+    np.testing.assert_array_equal(out.point["rest"], geom.point["rest"])
+
+    out_rest = shape.transform(geom, matrix=matrix, update_rest=True)
+    np.testing.assert_allclose(out_rest.point["rest"], expected_pos, atol=1e-6)
+
+
+def test_place_transports_normals_and_morphs_and_preserves_rest() -> None:
+    geom = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 20, 30]).replace(
+        point={
+            "rest": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+            "outline_normal": [[0, 1, 0]] * 3,
+            "morph/push": [[1, 0, 0]] * 3,
+        },
+        corner={
+            "normal": [[0, 0, 1]] * 3,
+            "shading_normal": [[1, 0, 0]] * 3,
+        },
+    )
+
+    # Rigid 90-deg rotation around X: [x, y, z] -> [x, -z, y].
+    rot_x = kata.Data(arrays={"id": [10, 20, 30], "position": [[0, 0, 0], [1, 0, 0], [0, 0, 1]]})
+    placed_x, rep_x = shape.place(geom, rot_x)
+    assert rep_x == {"moved": 3, "missing": []}
+    np.testing.assert_allclose(placed_x.corner["normal"], [[0, -1, 0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_x.corner["shading_normal"], [[1, 0, 0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_x.point["outline_normal"], [[0, 0, 1]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_x.point["morph/push"], [[1, 0, 0]] * 3, atol=1e-6)
+    np.testing.assert_array_equal(placed_x.point["rest"], geom.point["rest"])
+
+    # In-plane 90-deg rotation around Z: [x, y, z] -> [-y, x, z].
+    rot_z = kata.Data(arrays={"id": [10, 20, 30], "position": [[0, 0, 0], [0, 1, 0], [-1, 0, 0]]})
+    placed_z, _ = shape.place(geom, rot_z)
+    np.testing.assert_allclose(placed_z.corner["normal"], [[0, 0, 1]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_z.corner["shading_normal"], [[0, 1, 0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_z.point["outline_normal"], [[-1, 0, 0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(placed_z.point["morph/push"], [[0, 1, 0]] * 3, atol=1e-6)
+    np.testing.assert_array_equal(placed_z.point["rest"], geom.point["rest"])
+
+    # Opting out via update_normals=False leaves normals and morphs untouched.
+    raw, _ = shape.place(geom, rot_x, update_normals=False)
+    np.testing.assert_array_equal(raw.corner["normal"], geom.corner["normal"])
+    np.testing.assert_array_equal(raw.corner["shading_normal"], geom.corner["shading_normal"])
+    np.testing.assert_array_equal(raw.point["outline_normal"], geom.point["outline_normal"])
+    np.testing.assert_array_equal(raw.point["morph/push"], geom.point["morph/push"])
+    np.testing.assert_array_equal(raw.point["rest"], geom.point["rest"])
+
+    # Pure translation leaves normals and morphs bit-identical.
+    shifted = kata.Data(arrays={"id": [10, 20, 30], "position": geom.point["position"] + [1.0, 2.0, 3.0]})
+    placed_t, _ = shape.place(geom, shifted)
+    np.testing.assert_array_equal(placed_t.corner["normal"], geom.corner["normal"])
+    np.testing.assert_array_equal(placed_t.corner["shading_normal"], geom.corner["shading_normal"])
+    np.testing.assert_array_equal(placed_t.point["outline_normal"], geom.point["outline_normal"])
+    np.testing.assert_array_equal(placed_t.point["morph/push"], geom.point["morph/push"])
+
+
+def test_transform_reflection_flips_winding_and_remaps_landmarks() -> None:
+    # A quad in XY with outward +Z normals, distinct UVs per corner, and a landmark on fan triangle 0.
+    pos = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    uv = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (4, 1))
+    geom = kata.Geometry.polygons(pos, [0, 1, 2, 3], 4, face_ids=[77]).replace(
+        point={"outline_normal": normals, "morph/shift": [[1.0, 0.0, 0.0]] * 4},
+        corner={"normal": normals, "shading_normal": normals, "uv": uv},
+        whole={"landmarks": {"pin": {"face": 77, "triangle": 0, "barycentric": [0.2, 0.5, 0.3]}}},
+    )
+    mirror_x = [[-1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    out = shape.transform(geom, matrix=mirror_x)
+
+    # Geometric face normals on every fanned triangle must agree with transformed shading/outline/corner normals.
+    tris = out.point["position"][packing.triangles(out)]
+    for tri in tris:
+        geo_n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+        geo_n /= np.linalg.norm(geo_n)
+        for col in (out.corner["normal"], out.corner["shading_normal"], out.point["outline_normal"]):
+            assert float(np.dot(geo_n, col[0])) > 0.999
+
+    # Corner 0 stays fixed; tail reverses so UVs travel with their vertices.
+    np.testing.assert_array_equal(out.corner["point"], [0, 3, 2, 1])
+    np.testing.assert_array_equal(out.corner["uv"], uv[[0, 3, 2, 1]])
+    np.testing.assert_allclose(out.point["morph/shift"], [[-1.0, 0.0, 0.0]] * 4, atol=1e-6)
+
+    # Landmark stays at the exact reflected physical point.
+    old_tri = geom.point["position"][packing.triangles(geom)[0]]
+    old_pt = np.asarray(geom.whole["landmarks"]["pin"]["barycentric"]) @ old_tri
+    expected_pt = old_pt * [-1.0, 1.0, 1.0]
+    lm = out.whole["landmarks"]["pin"]
+    assert lm["triangle"] == 1
+    new_tri = out.point["position"][packing.triangles(out)[lm["triangle"]]]
+    actual_pt = np.asarray(lm["barycentric"]) @ new_tri
+    np.testing.assert_allclose(actual_pt, expected_pt, atol=1e-6)

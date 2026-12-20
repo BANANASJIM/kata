@@ -50,7 +50,7 @@ pub(super) fn kernel_annotate<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = kata_annotate::annotate_raw(
         meshes(parts)?,
-        skeleton.map(|s| s.0.clone()),
+        skeleton.map(|s| s.inner.clone()),
         from_python(mapping, "mapping")?,
         source,
         rest,
@@ -62,7 +62,7 @@ pub(super) fn kernel_annotate<'py>(
         parts.set_item(path.as_str(), Part(m))?;
     }
     result.set_item("parts", parts)?;
-    result.set_item("skeleton", out.skeleton.map(Skeleton))?;
+    result.set_item("skeleton", out.skeleton.map(Skeleton::from_model))?;
     result.set_item("mapping", to_python(py, &out.mapping)?)?;
     result.set_item("report", to_python(py, &out.report)?)?;
     Ok(result)

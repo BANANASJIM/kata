@@ -21,7 +21,7 @@ pub(super) fn kernel_head_surface<'py>(
 fn context(skeleton: Option<&Skeleton>, supports: Parts, joints: BTreeMap<String, String>) -> PyResult<build::Context> {
     Ok(build::Context {
         supports: meshes(supports)?,
-        skeleton: skeleton.map(|s| s.0.clone()),
+        skeleton: skeleton.map(|s| s.inner.clone()),
         joints,
     })
 }
@@ -43,7 +43,7 @@ pub(super) fn kernel_eye_rig<'py>(
         &keep_rims,
     )
     .map_err(input)?;
-    Ok((Part(mesh), Skeleton(rig), to_python(py, &report)?))
+    Ok((Part(mesh), Skeleton::from_model(rig), to_python(py, &report)?))
 }
 #[pyfunction]
 pub(super) fn kernel_eye_layers<'py>(
@@ -77,7 +77,7 @@ pub(super) fn kernel_face_measure<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let report = review::read(
         meshes(parts)?,
-        skeleton.map(|s| s.0.clone()),
+        skeleton.map(|s| s.inner.clone()),
         from_python(mapping, "mapping")?,
         from_python(options, "options")?,
     )

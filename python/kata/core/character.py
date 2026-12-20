@@ -38,6 +38,44 @@ class Live:
     slot: str
 
 
+def _dot_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n")
+
+
+def _dot_node(step: Step, *, is_pending: bool) -> str:
+    tags: list[str] = []
+    if step.freeze:
+        tags.append("[frozen]")
+    if is_pending:
+        tags.append("[pending]")
+    writes = ", ".join(sorted(step.writes.values()))
+    parts = [_dot_escape(step.id), _dot_escape(f"{step.algorithm}@{step.version}")]
+    if writes:
+        parts.append(_dot_escape(writes))
+    if tags:
+        parts.append(" ".join(tags))
+    node_label = "\\n".join(parts)
+    attrs = [f'label="{node_label}"']
+    if is_pending:
+        attrs.append('style="filled,dashed",fillcolor="#fee2e2",color="#b91c1c"')
+    elif step.freeze:
+        attrs.append('style="filled,dashed",fillcolor="#e0f2fe",color="#0369a1"')
+    return f'  "{_dot_escape(step.id)}" [{", ".join(attrs)}];'
+
+
+def _dot_edge(step: Step, input_name: str, producer: str) -> str:
+    if input_name in step.live:
+        edge_label = f"{input_name} (live)"
+        edge_attrs = [f'label="{_dot_escape(edge_label)}"', 'style=bold,color="#1d4ed8"']
+    elif input_name in step.at:
+        edge_label = f"{input_name} (at)"
+        edge_attrs = [f'label="{_dot_escape(edge_label)}"', "style=dashed"]
+    else:
+        edge_label = step.previous.get(input_name, input_name)
+        edge_attrs = [f'label="{_dot_escape(edge_label)}"']
+    return f'  "{_dot_escape(producer)}" -> "{_dot_escape(step.id)}" [{", ".join(edge_attrs)}];'
+
+
 def _record_input(
     found: Algorithm,
     fields: dict[str, dict[str, Any]],
@@ -402,3 +440,21 @@ class Character:
         """The attributes of a slot's value: element, type and rows of each."""
         _, arrays = value.pack(self[slot])
         return {name: {"type": str(array.dtype), "shape": list(array.shape)} for name, array in arrays.items()}
+
+    def to_dot(self, *, name: str = "recipe") -> str:
+        """The evaluated recipe graph as read-only Graphviz DOT text."""
+        evaluation = self._evaluation
+        pending = evaluation.pending()
+        lines = [
+            f'digraph "{_dot_escape(name)}" {{',
+            "  rankdir=LR;",
+            "  node [shape=box];",
+        ]
+        for step in evaluation.steps:
+            mark = evaluation.mark(step.id)
+            lines.append(_dot_node(step, is_pending=step.id in pending))
+            for input_name, read in mark.reads.items():
+                if read.step is not None:
+                    lines.append(_dot_edge(step, input_name, evaluation.steps[read.step].id))
+        lines.append("}")
+        return "\n".join(lines) + "\n"

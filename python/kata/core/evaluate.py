@@ -449,10 +449,13 @@ class Evaluation:
             if kind == "step" and mark.pending
         }
 
+    def mark(self, id: str) -> Mark:
+        """The mark of a step with live reads seeing the whole recipe."""
+        return self._drive(self._marks, self._visit, ("step", self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
+
     def fingerprint(self, id: str) -> str:
         """The fingerprint of a step with live reads seeing the whole recipe."""
-        mark: Mark = self._drive(self._marks, self._visit, ("step", self.index[id], len(self.steps) - 1))
-        return mark.fingerprint
+        return self.mark(id).fingerprint
 
     def entry(self, id: str) -> Entry:
         """What a step gives with live reads seeing the whole recipe, running whatever that needs."""

@@ -113,7 +113,7 @@ pub(super) fn kernel_export_glb<'py>(
     let parts = parse_parts(parts)?;
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
     let raw_images = extract_images(images)?;
-    let skeleton = skeleton.map(|rig| rig.0.clone());
+    let skeleton = skeleton.map(|rig| rig.inner.clone());
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
 
@@ -152,7 +152,7 @@ pub(super) fn kernel_export_vrm<'py>(
     let mtoons: BTreeMap<String, MToon> = from_python(mtoons, "mtoons")?;
     let raw_images = extract_images(images)?;
     let meta: Map<String, Value> = from_python(meta, "meta")?;
-    let skeleton = skeleton.map(|rig| rig.0.clone());
+    let skeleton = skeleton.map(|rig| rig.inner.clone());
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let loaded_profile = load_profile(profile)?;

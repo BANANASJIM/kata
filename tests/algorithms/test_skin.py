@@ -67,12 +67,18 @@ def test_pose_applies_morph_before_turn_and_bakes_directions() -> None:
     s = skeleton()
     posed = rig.pose_skeleton(s, turns={"root": {"axis": [0, 0, 1], "degrees": 90}})
     g = weighted().replace(
-        point={"morph/lift": [[1, 0, 0]] * 4, "outline_normal": [[1, 0, 0]] * 4}, corner={"normal": [[1, 0, 0]] * 6}
+        point={"morph/lift": [[1, 0, 0]] * 4, "outline_normal": [[1, 0, 0]] * 4},
+        corner={"normal": [[1, 0, 0]] * 6, "shading_normal": [[1, 0, 0]] * 6},
     )
     pose = Data({"morphs": [{"slot": "a", "morph": "lift", "weight": 2}, {"slot": "b", "morph": "lift", "weight": 3}]})
     out = skin.pose_skin(g, posed, pose=pose, part="a", bake=True)
     np.testing.assert_allclose(out.point["position"][0], [0, 2, 0], atol=1e-6)
-    for column in (out.point["outline_normal"], out.corner["normal"], out.point["morph/lift"]):
+    for column in (
+        out.point["outline_normal"],
+        out.corner["normal"],
+        out.corner["shading_normal"],
+        out.point["morph/lift"],
+    ):
         np.testing.assert_allclose(column, np.tile([0, 1, 0], (len(column), 1)), atol=1e-6)
     unchanged = skin.pose_skin(g, posed, rest=posed)
     np.testing.assert_allclose(unchanged.point["position"], g.point["position"], atol=1e-6)
@@ -180,16 +186,55 @@ def test_blended_normals_stay_unit_across_uv_seam(*, bake: bool) -> None:
     uv = [[0, 0], [1, 0], [0, 1], [0, 0], [1, 1], [0, 1]]
     g = sheet().replace(
         point={"skin_joint": [[0, 1]] * 4, "skin_weight": [[0.5, 0.5]] * 4, "outline_normal": [[1, 0, 0]] * 4},
-        corner={"normal": [[1, 0, 0]] * 6, "uv": uv},
+        corner={"normal": [[1, 0, 0]] * 6, "shading_normal": [[1, 0, 0]] * 6, "uv": uv},
     )
     posed = rig.pose_skeleton(skeleton(), turns={"tip": {"axis": [0, 0, 1], "degrees": 90}})
     out = skin.pose_skin(g, posed, bake=bake)
     np.testing.assert_array_equal(out.corner["uv"], g.corner["uv"])
     np.testing.assert_array_equal(out.corner["point"], g.corner["point"])
     np.testing.assert_array_equal(out.point["id"], g.point["id"])
-    for normals in (out.corner["normal"], out.point["outline_normal"]):
+    for normals in (out.corner["normal"], out.corner["shading_normal"], out.point["outline_normal"]):
         np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-6)
         np.testing.assert_allclose(normals[:, 0], normals[:, 1], atol=1e-6)
+
+
+def test_shading_normal_standard_transfer_and_pose_rigid() -> None:
+    from kata.core import packing, standard, transfer  # noqa: PLC0415
+
+    spec = standard.attribute(standard.GEOMETRY["corner"], "shading_normal")
+    assert spec == {"type": "float32", "width": 3, "transfer": "linear", "unit": True}
+
+    g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        corner={"shading_normal": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
+    )
+    packed = packing.from_geometry(g)
+    assert packed["attributes"]["shading_normal"]["level"] == "corner"
+    assert packed["attributes"]["shading_normal"]["carry"] == "linear"
+    rebuilt = packing.to_geometry(packed, g.whole)
+    np.testing.assert_array_equal(rebuilt.corner["shading_normal"], g.corner["shading_normal"])
+
+    stencil = {
+        "positions": g.point["position"],
+        "corner_points": [0, 1, 2],
+        "face_sizes": [3],
+        "point_ids": g.point["id"],
+        "face_ids": g.face["id"],
+        "face_parents": [[0]],
+        "point_sources": {"offsets": [0, 1, 2, 3], "indices": [0, 1, 2], "weights": [1.0, 1.0, 1.0]},
+        "corner_sources": {"offsets": [0, 2, 3, 4], "indices": [0, 1, 1, 2], "weights": [0.5, 0.5, 1.0, 1.0]},
+        "point_origins": [[0], [1], [2]],
+        "new_region": None,
+    }
+    carried, dropped = transfer.apply(g, stencil)
+    assert dropped == []
+    inv_s2 = 1.0 / np.sqrt(2.0)
+    np.testing.assert_allclose(
+        carried.corner["shading_normal"], [[inv_s2, inv_s2, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], atol=1e-6
+    )
+
+    posed = rig.pose_skeleton(skeleton(), turns={"root": {"axis": [0, 0, 1], "degrees": 90}})
+    rigid = rig.pose_rigid(g, posed, joint="root")
+    np.testing.assert_allclose(rigid.corner["shading_normal"], [[0, 1, 0], [-1, 0, 0], [0, 0, 1]], atol=1e-6)
 
 
 def test_sample_affine_row_allows_one_float32_epsilon() -> None:
