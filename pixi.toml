@@ -30,6 +30,7 @@ prek = "==0.6.1"
 
 [pypi-dependencies]
 MaterialX = "==1.39.6"
+usd-core = ">=26.11, <27"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"

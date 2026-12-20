@@ -11,6 +11,9 @@ license-files = ["LICENSE"]
 dependencies = ["numpy>=2", "MaterialX>=1.39.5"]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+usd = ["usd-core>=26.11,<27"]
+
 [tool.maturin]
 manifest-path = "crates/kata-py/Cargo.toml"
 python-source = "python"
@@ -41,7 +44,7 @@ files = ["python", "tests", "board/kata_board"]
 mypy_path = "python:board"
 
 [[tool.mypy.overrides]]
-module = ["MaterialX", "MaterialX.*"]
+module = ["MaterialX", "MaterialX.*", "pxr", "pxr.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
