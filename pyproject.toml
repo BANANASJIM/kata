@@ -8,7 +8,7 @@ description = "Agent-native toolkit for 3D anime-style humanoid characters"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-dependencies = ["numpy>=2", "MaterialX>=1.39.5"]
+dependencies = ["numpy>=2", "MaterialX>=1.39.5", "gmsh>=4.15.2,<5"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
@@ -44,7 +44,7 @@ files = ["python", "tests", "board/kata_board"]
 mypy_path = "python:board"
 
 [[tool.mypy.overrides]]
-module = ["MaterialX", "MaterialX.*", "pxr", "pxr.*"]
+module = ["MaterialX", "MaterialX.*", "pxr", "pxr.*", "gmsh"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

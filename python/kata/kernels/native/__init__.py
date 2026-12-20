@@ -106,6 +106,7 @@ from kata.kernels.native.surface import (
     topology_edit,
 )
 from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_wireframe
+from kata.kernels.native.volume import tet_audit, tet_boundary, tet_update
 
 __all__ = [
     "CHANNELS",
@@ -208,6 +209,9 @@ __all__ = [
     "surface_settle",
     "surface_shell",
     "svg_raster",
+    "tet_audit",
+    "tet_boundary",
+    "tet_update",
     "topology_edit",
     "transfer_weights",
     "uv_bleed",

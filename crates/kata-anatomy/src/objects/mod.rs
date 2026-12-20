@@ -18,9 +18,10 @@ pub use rest::{Measures, Turned, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
+pub use volume::{BodyVolume, Fiber};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 6;
+const ADAPTER: u32 = 7;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -582,7 +583,15 @@ pub struct Body {
     /// Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles.
     #[serde(default)]
     bending_nm: f64,
-    volume: Option<Volume>,
+    /// Solids only: optional override for the volume's fiber direction(s).
+    #[serde(default)]
+    fiber: Option<Fiber>,
+    /// Solids only: optional override for the volume's active fiber stretch.
+    #[serde(default)]
+    stretch: Option<f64>,
+    /// Solids only: optional per-cell shear and bulk moduli (Pa), overriding the volume's array.
+    #[serde(default)]
+    cell_moduli_pa: Option<Vec<[f64; 2]>>,
     #[serde(default)]
     tri_rest: Vec<kata_stark::TriRest>,
     #[serde(default)]
@@ -609,19 +618,6 @@ fn surface_moduli<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Surf
     Option::<serde_json::Map<String, Value>>::deserialize(de)?
         .map(|fields| SurfaceModuli::deserialize(Value::Object(fields)).map_err(serde::de::Error::custom))
         .transpose()
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Volume {
-    cells: Vec<[usize; 4]>,
-    fiber: volume::Fiber,
-    stretch: f64,
-    #[serde(default)]
-    interior: Vec<[[f64; 3]; 2]>,
-    /// Optional per-cell shear and bulk moduli (Pa); empty uses the body's uniform moduli.
-    #[serde(default)]
-    cell_moduli_pa: Vec<[f64; 2]>,
 }
 
 /// Bodies as Kata audits them, as Stark solves them, and notes for the receipt.
@@ -670,14 +666,19 @@ impl From<String> for Error {
 }
 
 impl Settings {
-    pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, Error> {
+    pub fn solve(
+        &self,
+        meshes: &BTreeMap<String, &Mesh>,
+        volumes: &BTreeMap<String, BodyVolume>,
+    ) -> Result<Value, Error> {
         self.validate()?;
         let (near_m, min_gap_m, stark_config, contact_params) = self.solver.resolve(self.threads)?;
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
         let audit_pairs = Self::parse_pairs(&self.audit_contacts, &names, "audit_contact")?;
         let default_pin = (stark_config.pin_stiffness_n_m, stark_config.pin_tolerance_m);
-        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs, &audit_pairs, default_pin)?;
+        let (objects, bodies, mut warnings) =
+            self.prepare(meshes, volumes, &names, &pairs, &audit_pairs, default_pin)?;
         let mut attachments: Vec<kata_stark::AttachmentGroup> = self
             .seams
             .iter()
@@ -812,6 +813,7 @@ impl Settings {
     fn prepare(
         &self,
         meshes: &BTreeMap<String, &Mesh>,
+        volumes: &BTreeMap<String, BodyVolume>,
         names: &[&String],
         pairs: &[[u32; 2]],
         audit_pairs: &[[u32; 2]],
@@ -822,6 +824,9 @@ impl Settings {
         {
             return Err(format!("start has part {name}, which is not in bodies").into());
         }
+        if let Some(name) = volumes.keys().find(|n| !names.contains(n)) {
+            return Err(format!("volume has part {name}, which is not in bodies").into());
+        }
         let mut objects = vec![];
         let mut bodies = vec![];
         let mut warnings = vec![];
@@ -831,7 +836,8 @@ impl Settings {
             let touches = includes(pairs);
             let needs_faces = touches || includes(audit_pairs);
             let given = self.start.as_ref().and_then(|all| all.get(name));
-            let (object, solver, note) = prepare::body(mesh, body, touches, needs_faces, given, default_pin)
+            let vol = volumes.get(name);
+            let (object, solver, note) = prepare::body(mesh, body, vol, touches, needs_faces, given, default_pin)
                 .map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));
             if let Some(old) = given.and_then(|g| g.rest_digest.as_ref())

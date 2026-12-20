@@ -180,6 +180,21 @@ def test_only_usd_kernel_imports_pxr() -> None:
             assert "pxr" not in modules, file
 
 
+def test_only_tet_kernel_imports_gmsh() -> None:
+    adapter = ROOT / "kernels" / "tet"
+    assert adapter.is_dir()
+    for file in sorted(ROOT.rglob("*.py")):
+        modules: set[str] = set()
+        for node in ast.walk(ast.parse(file.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                modules.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Import):
+                modules |= {alias.name.split(".")[0] for alias in node.names}
+        assert "tetgen" not in modules, file
+        if adapter not in file.parents:
+            assert "gmsh" not in modules, file
+
+
 def test_kata_py_exposure_hygiene() -> None:
     native = importlib.import_module("kata._kata")
     public = [name for name in dir(native) if not name.startswith("_")]

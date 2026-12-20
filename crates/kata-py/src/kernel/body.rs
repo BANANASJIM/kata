@@ -1,7 +1,8 @@
-use super::super::{Part, Skeleton, to_python};
+use super::super::{Part, Skeleton, array, column, to_python};
 use super::{Geometry, Parts, from_python, input};
 use kata_anatomy::{objects, proportion, structure};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -15,15 +16,87 @@ pub(super) fn kernel_soft_material(material: &Bound<'_, PyAny>) -> PyResult<()> 
     Ok(())
 }
 
-#[pyfunction]
+fn require_field<'py>(dict: &Bound<'py, PyDict>, body: &str, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    dict.get_item(key)?
+        .ok_or_else(|| input(format!("volumes[{body:?}] is missing required field {key:?}")))
+}
+
+fn extract_fiber(value: Option<Bound<'_, PyAny>>) -> PyResult<objects::Fiber> {
+    let Some(val) = value.filter(|v| !v.is_none()) else {
+        return Ok(objects::Fiber::Uniform([1.0, 0.0, 0.0]));
+    };
+    let arr = val.py().import("numpy")?.call_method1("asarray", (&val,))?;
+    let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
+    match shape.as_slice() {
+        [3] => {
+            let vals = array::<f64>(&arr, "fiber", "float64", &[])?;
+            Ok(objects::Fiber::Uniform([vals[0], vals[1], vals[2]]))
+        }
+        [_, 3] => Ok(objects::Fiber::Field(
+            column::<f64, 3>(&arr, "fiber", "float64")?.to_vec(),
+        )),
+        _ => Err(input(format!("fiber needs shape (3,) or (T, 3); got {shape:?}"))),
+    }
+}
+
+fn extract_volumes(volumes: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, objects::BodyVolume>> {
+    let mut out = BTreeMap::new();
+    let Some(map) = volumes else {
+        return Ok(out);
+    };
+    for (key, value) in map.iter() {
+        let name: String = key.extract()?;
+        let dict = value
+            .cast::<PyDict>()
+            .map_err(|_| input(format!("volumes[{name:?}] must be a dict")))?;
+        let cells = column::<u32, 4>(&require_field(dict, &name, "cells")?, "cells", "uint32")?.to_vec();
+        let interior_rest = column::<f64, 3>(
+            &require_field(dict, &name, "interior_rest")?,
+            "interior_rest",
+            "float64",
+        )?
+        .to_vec();
+        let interior_position = column::<f64, 3>(
+            &require_field(dict, &name, "interior_position")?,
+            "interior_position",
+            "float64",
+        )?
+        .to_vec();
+        let stretch = match dict.get_item("stretch")?.filter(|v| !v.is_none()) {
+            Some(v) => v.extract::<f64>()?,
+            None => 1.0,
+        };
+        let fiber = extract_fiber(dict.get_item("fiber")?)?;
+        let cell_moduli_pa = match dict.get_item("cell_moduli_pa")?.filter(|v| !v.is_none()) {
+            Some(v) => column::<f64, 2>(&v, "cell_moduli_pa", "float64")?.to_vec(),
+            None => Vec::new(),
+        };
+        out.insert(
+            name,
+            objects::BodyVolume {
+                cells,
+                interior_rest,
+                interior_position,
+                fiber,
+                stretch,
+                cell_moduli_pa,
+            },
+        );
+    }
+    Ok(out)
+}
+
+#[pyfunction(signature=(settings, meshes, volumes=None))]
 pub(super) fn kernel_soft_solve<'py>(
     py: Python<'py>,
     settings: &Bound<'py, PyAny>,
     meshes: Parts,
+    volumes: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let settings: objects::Settings = from_python(settings, "settings")?;
+    let volumes = extract_volumes(volumes)?;
     let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
-    to_python(py, &py.detach(|| settings.solve(&parts)).map_err(input)?)
+    to_python(py, &py.detach(|| settings.solve(&parts, &volumes)).map_err(input)?)
 }
 
 #[pyfunction]

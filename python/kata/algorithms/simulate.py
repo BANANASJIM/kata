@@ -92,6 +92,32 @@ def soft_state(**states: Data) -> Data:
     return Data(value={"bodies": bodies}, arrays=arrays)
 
 
+@register(id="soft_volumes")
+def soft_volumes(**volumes: Data) -> Data:
+    """Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`.
+
+    Pass each solid body's volume (`tet_mesh`, `tet_volume`, or `tet_update`) under its body name.
+
+    >>> from kata.core.value import Data
+    >>> vol = Data(
+    ...     value={"kind": "volume", "surface_count": 4, "interior_count": 0, "cell_count": 1},
+    ...     arrays={"cells": [[0, 1, 2, 3]]},
+    ... )
+    >>> sorted(soft_volumes(pad=vol).arrays)
+    ['pad/cells']
+    """
+    bodies: dict[str, Any] = {}
+    arrays: dict[str, Any] = {}
+    for name, vol in volumes.items():
+        if not isinstance(vol, Data) or not isinstance(vol.value, Mapping) or vol.value.get("kind") != "volume":
+            msg = f"volume {name!r} must be a Volume Data (kind='volume')"
+            raise TypeError(msg)
+        bodies[name] = dict(vol.value)
+        for key, arr in vol.arrays.items():
+            arrays[f"{name}/{key}"] = arr
+    return Data(value={"kind": "volume_bundle", "bodies": bodies}, arrays=arrays)
+
+
 def _validate_binding_params(stiffness_n_m: float, tolerance_m: float | None, label: str) -> tuple[float, float | None]:
     k = float(stiffness_n_m)
     if not math.isfinite(k) or k <= 0.0:
@@ -320,6 +346,60 @@ def _bindings_payload(bindings: Data) -> list[dict[str, Any]]:
     return list(bindings.value["attachments"])
 
 
+def _unpack_volume_bundle(volumes: Data, parts: Mapping[str, Geometry]) -> dict[str, Data]:
+    if not isinstance(volumes, Data):
+        msg = "volumes must be a Volume Data or a bundle made with soft_volumes"
+        raise TypeError(msg)
+    meta = volumes.value
+    if not isinstance(meta, Mapping):
+        msg = "volumes must be a Volume Data (kind='volume') or a soft_volumes bundle (kind='volume_bundle')"
+        raise TypeError(msg)
+    kind = meta.get("kind")
+    if kind == "volume_bundle":
+        out: dict[str, Data] = {}
+        for name, body_meta in meta["bodies"].items():
+            prefix = f"{name}/"
+            body_arrays = {
+                key.removeprefix(prefix): arr for key, arr in volumes.arrays.items() if key.startswith(prefix)
+            }
+            out[name] = Data(value=body_meta, arrays=body_arrays)
+        return out
+    if kind == "volume":
+        solid_names = [name for name, part in parts.items() if part.whole.get("soft", {}).get("kind") == "solid"]
+        if len(solid_names) != 1:
+            msg = "unbundled volume requires exactly one solid body in parts; bundle multiple volumes with soft_volumes"
+            raise ValueError(msg)
+        return {solid_names[0]: volumes}
+    msg = "volumes must be a Volume Data (kind='volume') or a soft_volumes bundle (kind='volume_bundle')"
+    raise ValueError(msg)
+
+
+def _volumes_payload(volumes: Data, parts: Mapping[str, Geometry]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    vol_map = _unpack_volume_bundle(volumes, parts)
+    payload: dict[str, dict[str, Any]] = {}
+    warnings: list[str] = []
+    for name, vol_data in vol_map.items():
+        if name not in parts:
+            msg = f"volume provided for unknown part {name!r}"
+            raise ValueError(msg)
+        packed = packing.from_volume(vol_data, parts[name])
+        if len(packed["interior_rest"]) > 0 and not packed["rest_surface_matches"]:
+            warnings.append(
+                f"{name}: rest surface drifted from volume rest_surface_digest; run tet_update before soft_solve"
+            )
+        entry: dict[str, Any] = {
+            "cells": packed["cells"],
+            "interior_rest": packed["interior_rest"],
+            "interior_position": packed["interior_position"],
+            "fiber": packed["fiber"],
+            "stretch": packed["stretch"],
+        }
+        if packed["cell_moduli_pa"] is not None:
+            entry["cell_moduli_pa"] = packed["cell_moduli_pa"]
+        payload[name] = entry
+    return payload, warnings
+
+
 @register(id="soft_solve")
 def soft_solve(  # noqa: PLR0913
     *,
@@ -337,15 +417,18 @@ def soft_solve(  # noqa: PLR0913
     threads: int | None = None,
     start: Data | None = None,
     bindings: Data | None = None,
+    volumes: Data | None = None,
     **parts: Geometry,
 ) -> tuple[dict[str, Data], dict[str, Any]]:
     """Balance soft bodies in quasi-static equilibrium, with contact between listed pairs.
 
-    Each geometry has a name and the material and rest shape set by `soften`. Per-body entries support
-    `fixed`, `fixed_interior`, `pins` (per-group stiffness, optional targets and tolerance), `guide_n_m`,
-    `proximal_n_m` (regularizes free nodes toward `start`), `density_kg_m3` (solids) / `density_kg_m2`
-    (membranes), `loads_n`, `thickness_m`, and `contact_faces` / `exclude_contact_faces` /
-    `contact_regions` / `exclude_contact_regions`.
+    Each geometry has a name and the material and rest shape set by `soften`. Solid bodies take their
+    tetrahedral mesh via `volumes` (either a single `Volume` `Data` when `parts` has one solid body, or
+    a `soft_volumes` bundle for multiple solids). Per-body entries support `fixed`, `fixed_interior`,
+    `pins` (per-group stiffness, optional targets and tolerance), `guide_n_m`, `proximal_n_m`
+    (regularizes free nodes toward `start`), `density_kg_m3` (solids) / `density_kg_m2` (membranes),
+    `loads_n`, `thickness_m`, optional solid overrides `fiber`, `stretch`, `cell_moduli_pa`, and
+    `contact_faces` / `exclude_contact_faces` / `contact_regions` / `exclude_contact_regions`.
 
     Cross-body coupling supports `seams`, nonconforming barycentric `attachments` (or a `soft_bindings`
     `Data` bundle passed via `bindings`), and cross-body springs `links` (`rest_m >= 0`, `stiffness_n_m`,
@@ -364,6 +447,13 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
+    for name, cfg in bodies.items():
+        if isinstance(cfg, Mapping) and "volume" in cfg:
+            msg = (
+                f"bodies[{name!r}]['volume'] is removed; pass solid volumes via volumes= "
+                "(tet_mesh, tet_volume, or soft_volumes)"
+            )
+            raise ValueError(msg)
     all_attachments = list(attachments)
     if bindings is not None:
         all_attachments = _bindings_payload(bindings) + all_attachments
@@ -388,7 +478,12 @@ def soft_solve(  # noqa: PLR0913
     if start is not None and (payload := _start_payload(start)):
         settings["start"] = payload
     meshes = {name: _body(part) for name, part in parts.items()}
-    solved = native.soft_solve(settings | ({} if threads is None else {"threads": threads}), meshes)
+    native_volumes, volume_warnings = _volumes_payload(volumes, parts) if volumes is not None else ({}, [])
+    solved = native.soft_solve(
+        settings | ({} if threads is None else {"threads": threads}),
+        meshes,
+        volumes=native_volumes or None,
+    )
     rested = {
         name: Data(
             value={"body": name} | {key: body[key] for key in ("volume_ratio", "peak_m", "rest_digest")},
@@ -400,4 +495,7 @@ def soft_solve(  # noqa: PLR0913
         )
         for name, body in solved["bodies"].items()
     }
-    return rested, {key: item for key, item in solved.items() if key != "bodies"}
+    report = {key: item for key, item in solved.items() if key != "bodies"}
+    if volume_warnings:
+        report["warnings"] = volume_warnings + list(report.get("warnings", ()))
+    return rested, report

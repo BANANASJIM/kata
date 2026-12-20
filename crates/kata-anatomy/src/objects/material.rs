@@ -26,11 +26,25 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
 }
 
 /// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
-pub(super) fn rest_digest(mesh: &Mesh, body: &super::Body) -> Option<String> {
+pub(super) fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super::BodyVolume>) -> Option<String> {
     let rows = column(mesh, REST, Level::Point, 3).ok()?;
     let mut hash = Sha256::new();
     for v in rows {
         hash.update(v.to_le_bytes());
+    }
+    if let Some(vol) = volume {
+        hash.update(vol.cells.len().to_le_bytes());
+        for cell in &vol.cells {
+            for idx in cell {
+                hash.update(idx.to_le_bytes());
+            }
+        }
+        hash.update(vol.interior_rest.len().to_le_bytes());
+        for pt in &vol.interior_rest {
+            for coord in pt {
+                hash.update(coord.to_le_bytes());
+            }
+        }
     }
     for t in &body.tri_rest {
         for n in t.dm_inv {

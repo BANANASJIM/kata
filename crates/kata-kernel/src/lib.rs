@@ -19,6 +19,7 @@ pub mod resample;
 pub mod skeleton;
 pub mod spec;
 pub mod surface;
+pub mod tet;
 pub mod weights;
 
 use std::collections::BTreeMap;

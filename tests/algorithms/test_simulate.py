@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, shape, simulate, source
+from kata.algorithms import connect, deform, shape, simulate, source, volume
 from kata.core import packing
 from kata.core.value import Data, Geometry
 
@@ -45,16 +45,29 @@ def test_soft_solve_returns_unique_points_for_seam_split_geometry() -> None:
 
 SOLID = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}
 SURFACE = {"tension_n_m": 40.0, "area_n_m": 80.0}
-VOLUME = {"cells": [[0, 1, 2, 3]], "fiber": [0, 0, 1], "stretch": 1.0}
+CELLS_SINGLE = [[0, 1, 2, 3]]
+CELLS_SUBDIVIDED = [[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]]
 CENTRE = [0.025] * 3
-SUBDIVIDED = VOLUME | {
-    "cells": [[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]],
-    "interior": [[CENTRE, CENTRE]],
-}
 
 
 def _pad() -> Geometry:
     return Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3])
+
+
+def _pad_volume(pad: Geometry, *, subdivided: bool = False, stretch: float = 1.0) -> Data:
+    if subdivided:
+        centre = pad.point["position"].mean(axis=0).tolist()
+        vol, _ = volume.tet_volume(
+            pad,
+            cells=CELLS_SUBDIVIDED,
+            interior_rest=[centre],
+            fiber=[0, 0, 1],
+            stretch=stretch,
+        )
+    else:
+        vol, _ = volume.tet_volume(pad, cells=CELLS_SINGLE, fiber=[0, 0, 1], stretch=stretch)
+    assert isinstance(vol, Data)
+    return vol
 
 
 def test_measure_stored_rest_and_clear_on_rigid() -> None:
@@ -77,18 +90,24 @@ def test_invalid_modulus(mu: float) -> None:
 @pytest.mark.solver
 def test_solid_continuation() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
-    bodies = {"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED | {"stretch": 0.9}}}
-    first, _ = simulate.soft_solve(bodies=bodies, iterations=100, tolerance_n=1e-6, pad=pad)
+    vol = _pad_volume(pad, subdivided=True, stretch=0.9)
+    bodies = {"pad": {"fixed": [0, 1, 2]}}
+    first, _ = simulate.soft_solve(bodies=bodies, volumes=vol, iterations=100, tolerance_n=1e-6, pad=pad)
     state = first["pad"]
     assert state.arrays["interior"].shape == (1, 3)
     assert state.value["rest_digest"]
     assert state.value["volume_ratio"] < 1
     assert state.value["peak_m"] > 0
-    second, report = simulate.soft_solve(bodies=bodies, iterations=100, tolerance_n=1e-6, pad=pad, start=state)
+    second, report = simulate.soft_solve(
+        bodies=bodies, volumes=vol, iterations=100, tolerance_n=1e-6, pad=pad, start=state
+    )
     np.testing.assert_allclose(second["pad"].arrays["position"], state.arrays["position"], atol=1e-6)
     assert report["progress"]["start"] == "given"
     reshaped = pad.replace(point={"rest": pad.point["rest"] * 2})
-    _, changed = simulate.soft_solve(bodies=bodies, iterations=100, tolerance_n=1e-6, pad=reshaped, start=state)
+    _, changed = simulate.soft_solve(
+        bodies=bodies, volumes=vol, iterations=100, tolerance_n=1e-6, pad=reshaped, start=state
+    )
+    assert any("rest surface drifted" in warning for warning in changed["warnings"])
     assert any("rest shape changed" in warning for warning in changed["warnings"])
 
 
@@ -102,21 +121,30 @@ def test_material_rejects_unknown_kind_and_fields() -> None:
 @pytest.mark.solver
 def test_continue_pad_with_moving_rigid_collider() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, stretch=0.9)
     cap = Geometry.polygons([[-0.3, -0.3, 0.12], [0.6, -0.3, 0.12], [-0.3, 0.6, 0.12]], [0, 1, 2])
     bodies = {
         "pad": {
             "fixed": [0, 1, 2],
             "thickness_m": 0.001,
-            "volume": VOLUME | {"stretch": 0.9},
         },
         "cap": {"thickness_m": 0.001},
     }
     contacts = [["pad", "cap"]]
-    first, _ = simulate.soft_solve(bodies=bodies, contacts=contacts, iterations=100, tolerance_n=1e-6, pad=pad, cap=cap)
+    first, _ = simulate.soft_solve(
+        bodies=bodies, volumes=vol, contacts=contacts, iterations=100, tolerance_n=1e-6, pad=pad, cap=cap
+    )
     assert first["pad"].value["body"] == "pad"
     moved = cap.replace(point={"position": cap.point["position"] + [0, 0, 0.01]})
     second, report = simulate.soft_solve(
-        bodies=bodies, contacts=contacts, iterations=100, tolerance_n=1e-6, pad=pad, cap=moved, start=first["pad"]
+        bodies=bodies,
+        volumes=vol,
+        contacts=contacts,
+        iterations=100,
+        tolerance_n=1e-6,
+        pad=pad,
+        cap=moved,
+        start=first["pad"],
     )
     assert report["progress"]["start"] == "given"
     np.testing.assert_allclose(second["cap"].arrays["position"], moved.point["position"])
@@ -148,8 +176,8 @@ def test_composite_fields_rejected_on_rigid(field: str, element: object) -> None
         ({"surface_moduli_n_m": SURFACE | {"area_n_m": 0}}, r"surface_moduli_n_m\.area_n_m"),
         ({"surface_moduli_n_m": [40, 80]}, "surface_moduli_n_m"),
         ({"surface_moduli_n_m": {"tension_n_m": 40}}, "area_n_m"),
-        ({"volume": VOLUME | {"cell_moduli_pa": [[1, 2], [3, 4]]}}, "cell_moduli_pa"),
-        ({"volume": VOLUME | {"cell_moduli_pa": [[1, -1]]}}, "cell_moduli_pa"),
+        ({"cell_moduli_pa": [[1, 2], [3, 4]]}, "cell_moduli_pa"),
+        ({"cell_moduli_pa": [[1, -1], [1, 1], [1, 1], [1, 1]]}, "cell_moduli_pa"),
     ],
 )
 def test_invalid_solid_layers(settings: dict[str, object], message: str) -> None:
@@ -158,10 +186,10 @@ def test_invalid_solid_layers(settings: dict[str, object], message: str) -> None
 
 
 def _loaded_pad(**settings: object) -> Data:
-    body = {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -1.0]}, "volume": SUBDIVIDED} | settings
-    result, report = simulate.soft_solve(
-        bodies={"pad": body}, iterations=120, tolerance_n=1e-6, pad=simulate.soften(_pad(), material=SOLID)
-    )
+    pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
+    body = {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -1.0]}} | settings
+    result, report = simulate.soft_solve(bodies={"pad": body}, volumes=vol, iterations=120, tolerance_n=1e-6, pad=pad)
     assert report["progress"]["converged"]
     assert report["geometry"]["inverted_cells"]["pad"] == []
     state = result["pad"]
@@ -173,8 +201,8 @@ def _loaded_pad(**settings: object) -> Data:
 def test_stiffening_mirrored_cells_mirrors_the_displacement() -> None:
     soft = [SOLID["mu_pa"], SOLID["kappa_pa"]]
     stiff = [8000.0, 24000.0]
-    x = _loaded_pad(volume=SUBDIVIDED | {"cell_moduli_pa": [soft, stiff, soft, soft]})
-    y = _loaded_pad(volume=SUBDIVIDED | {"cell_moduli_pa": [soft, soft, stiff, soft]})
+    x = _loaded_pad(cell_moduli_pa=[soft, stiff, soft, soft])
+    y = _loaded_pad(cell_moduli_pa=[soft, soft, stiff, soft])
     tip = x.arrays["position"][3]
     assert tip[2] > _loaded_pad().arrays["position"][3, 2]
     assert tip[0] > tip[1]
@@ -215,13 +243,14 @@ def test_interior_cable_only_pulls_when_taut() -> None:
 @pytest.mark.solver
 def test_contact_counts_and_passive_crossing_use_original_faces() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad)
     cap = Geometry.polygons([[-0.3, -0.3, 0.102], [0.6, -0.3, 0.102], [-0.3, 0.6, 0.102]], [0, 1, 2])
     # The first face collapses when pinned seam copies are welded.
     plate = Geometry.polygons(
         [[-0.3, -0.3, 0.05], [0.6, -0.3, 0.05], [-0.3, 0.6, 0.05], [-0.3, 0.6, 0.05]], [[0, 2, 3], [0, 1, 2]]
     )
     bodies = {
-        "pad": {"fixed": [0, 1, 2], "volume": VOLUME, "thickness_m": 0.002},
+        "pad": {"fixed": [0, 1, 2], "thickness_m": 0.002},
         "cap": {"thickness_m": 0.002},
         "plate": {},
     }
@@ -229,6 +258,7 @@ def test_contact_counts_and_passive_crossing_use_original_faces() -> None:
     def solve(audit: list[list[str]]) -> tuple[Data, dict[str, Any]]:
         results, report = simulate.soft_solve(
             bodies=bodies,
+            volumes=vol,
             contacts=[["pad", "cap"], ["pad", "pad"]],
             audit_contacts=audit,
             iterations=100,
@@ -292,19 +322,19 @@ def test_continue_multiple_bodies_from_their_own_results() -> None:
     pad = _pad()
     other = pad.replace(point={"position": pad.point["position"] + [0, 0, 0.2]})
     parts = {"a": simulate.soften(pad, material=SOLID), "b": simulate.soften(other, material=SOLID)}
-    bodies = {}
-    for name, part in parts.items():
-        centre = part.point["position"].mean(axis=0).tolist()
-        volume = SUBDIVIDED | {"stretch": 0.9, "interior": [[centre, centre]]}
-        bodies[name] = {"fixed": [0, 1, 2], "volume": volume}
-    first, _ = simulate.soft_solve(bodies=bodies, iterations=100, tolerance_n=1e-6, **parts)
+    vols = simulate.soft_volumes(
+        a=_pad_volume(parts["a"], subdivided=True, stretch=0.9),
+        b=_pad_volume(parts["b"], subdivided=True, stretch=0.9),
+    )
+    bodies = {name: {"fixed": [0, 1, 2]} for name in parts}
+    first, _ = simulate.soft_solve(bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, **parts)
     state = simulate.soft_state(**first)
     for name, result in first.items():
         assert state.value["bodies"][name]["rest_digest"] == result.value["rest_digest"]
         for key in ("position", "interior"):
             np.testing.assert_array_equal(state.arrays[f"{name}/{key}"], result.arrays[key])
     second, report = simulate.soft_solve(
-        bodies=bodies, iterations=100, tolerance_n=1e-6, start=state, audit_contacts=[["a", "b"]], **parts
+        bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start=state, audit_contacts=[["a", "b"]], **parts
     )
     assert report["progress"]["start"] == "given"
     (entry,) = report["geometry"]["distances"]
@@ -318,7 +348,7 @@ def test_continue_multiple_bodies_from_their_own_results() -> None:
     with pytest.raises(ValueError, match="belongs to body"):
         simulate.soft_state(a=first["b"])
     with pytest.raises(TypeError, match="soft_state"):
-        simulate.soft_solve(bodies=bodies, iterations=100, tolerance_n=1e-6, start=first, **parts)
+        simulate.soft_solve(bodies=bodies, volumes=vols, iterations=100, tolerance_n=1e-6, start=first, **parts)
 
 
 @pytest.mark.solver
@@ -326,9 +356,11 @@ def test_welded_seam_is_adjacent_in_self_audit() -> None:
     plate = Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2], [3, 4, 5]]
     )
+    pad = simulate.soften(_pad(), material=SOLID)
     _, report = simulate.soft_solve(
-        bodies={"pad": {"volume": VOLUME, "fixed": [0, 1, 2]}, "plate": {}},
-        pad=simulate.soften(_pad(), material=SOLID),
+        bodies={"pad": {"fixed": [0, 1, 2]}, "plate": {}},
+        volumes=_pad_volume(pad),
+        pad=pad,
         plate=plate,
         audit_contacts=[["plate", "plate"]],
         iterations=50,
@@ -342,10 +374,12 @@ def test_welded_seam_is_adjacent_in_self_audit() -> None:
 def test_audit_requires_faces_before_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("KATA_STARK", str(tmp_path / "missing-helper"))
     flat = Geometry.polygons([[0, 0, 0], [1, 0, 0], [2, 0, 0]], [0, 1, 2])
+    pad = simulate.soften(_pad(), material=SOLID)
     with pytest.raises(ValueError, match=r"flat: .*no face with area"):
         simulate.soft_solve(
-            bodies={"pad": {"volume": VOLUME, "fixed": [0, 1, 2]}, "flat": {}},
-            pad=simulate.soften(_pad(), material=SOLID),
+            bodies={"pad": {"fixed": [0, 1, 2]}, "flat": {}},
+            volumes=_pad_volume(pad),
+            pad=pad,
             flat=flat,
             audit_contacts=[["flat", "pad"]],
             iterations=50,
@@ -356,16 +390,40 @@ def test_audit_requires_faces_before_launch(monkeypatch: pytest.MonkeyPatch, tmp
 @pytest.mark.solver
 def test_soft_state_continues_recipe_slots(tmp_path: Path) -> None:
     assert kata.spec("soft_solve")["inputs"]["start"]["type"] == ["Data"]
+    assert kata.spec("soft_solve")["inputs"]["volumes"]["type"] == ["Data"]
     assert "Mapping" not in kata.spec("soft_solve")["signature"]
     assert kata.spec("soft_state")["inputs"]["states"]["type"] == ["Data"]
+    assert kata.spec("soft_volumes")["inputs"]["volumes"]["type"] == ["Data"]
     lib = kata.Library(tmp_path / "library")
     pad = lib.add("pad", _pad(), kind="geometry", source="test", author="test", license="MIT")
-    character = kata.Character(lib).apply(source.load, "pad", value=pad).apply(simulate.soften, "pad", material=SOLID)
-    bodies = {
-        name: {"fixed": [0, 1, 2], "volume": SUBDIVIDED | {"stretch": stretch}}
-        for name, stretch in [("a", 0.9), ("b", 1.1)]
-    }
-    settings = {"bodies": bodies, "iterations": 100, "tolerance_n": 1e-6, "a": "pad", "b": "pad"}
+    character = (
+        kata.Character(lib)
+        .apply(source.load, "pad", value=pad)
+        .apply(simulate.soften, "pad", material=SOLID)
+        .apply(
+            volume.tet_volume,
+            "vol/a",
+            id="vol_a",
+            geometry="pad",
+            cells=CELLS_SUBDIVIDED,
+            interior_rest=[CENTRE],
+            fiber=[0, 0, 1],
+            stretch=0.9,
+        )
+        .apply(
+            volume.tet_volume,
+            "vol/b",
+            id="vol_b",
+            geometry="pad",
+            cells=CELLS_SUBDIVIDED,
+            interior_rest=[CENTRE],
+            fiber=[0, 0, 1],
+            stretch=1.1,
+        )
+        .apply(simulate.soft_volumes, "vols", id="vols", a="vol/a", b="vol/b")
+    )
+    bodies = {name: {"fixed": [0, 1, 2]} for name in ("a", "b")}
+    settings = {"bodies": bodies, "volumes": "vols", "iterations": 100, "tolerance_n": 1e-6, "a": "pad", "b": "pad"}
     slots = {"a": "first/a", "b": "first/b"}
     first = character.apply(simulate.soft_solve, slots, id="first", **settings)
     bundled = first.apply(simulate.soft_state, "state", **slots)
@@ -385,16 +443,27 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
 ) -> None:
     monkeypatch.setenv("KATA_STARK", str(tmp_path / "missing-helper"))
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad)
     sheet = simulate.soften(
         Geometry.polygons([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]], [0, 1, 2]),
         material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
     )
     rigid = simulate.soften(_pad(), material={"kind": "rigid"})
 
+    # Legacy bodies[name]["volume"] is removed with a clear error pointing to volumes=.
+    with pytest.raises(ValueError, match=r"removed.*volumes="):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": [0, 1, 2], "volume": {"cells": CELLS_SINGLE}}},
+            iterations=10,
+            tolerance_n=1e-6,
+            pad=pad,
+        )
+
     # Dead Body.attachments bool is removed and rejected as an unknown field.
     with pytest.raises(ValueError, match="unknown field `attachments`"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "attachments": True}},
+            bodies={"pad": {"fixed": [0, 1, 2], "attachments": True}},
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
@@ -403,21 +472,24 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
     # Invalid contact_faces / contact_regions / empty contact subset rejected.
     with pytest.raises(ValueError, match="contact_faces"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "contact_faces": [99]}},
+            bodies={"pad": {"fixed": [0, 1, 2], "contact_faces": [99]}},
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
         )
     with pytest.raises(ValueError, match="unknown region"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "contact_regions": ["missing"]}},
+            bodies={"pad": {"fixed": [0, 1, 2], "contact_regions": ["missing"]}},
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
         )
     with pytest.raises(ValueError, match="no contact faces remain"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "thickness_m": 0.001, "contact_faces": []}},
+            bodies={"pad": {"fixed": [0, 1, 2], "thickness_m": 0.001, "contact_faces": []}},
+            volumes=vol,
             contacts=[["pad", "pad"]],
             iterations=10,
             tolerance_n=1e-6,
@@ -434,14 +506,16 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
     with pytest.raises(ValueError, match="density_kg_m2"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME, "density_kg_m2": 1.0}},
+            bodies={"pad": {"fixed": [0, 1, 2], "density_kg_m2": 1.0}},
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
         )
     with pytest.raises(ValueError, match="density requires a soft body"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}, "rigid": {"density_kg_m3": 10.0}},
+            bodies={"pad": {"fixed": [0, 1, 2]}, "rigid": {"density_kg_m3": 10.0}},
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
@@ -455,9 +529,9 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
                 "pad": {
                     "fixed": [0],
                     "pins": [{"points": [0], "stiffness_n_m": 100.0}],
-                    "volume": VOLUME,
                 }
             },
+            volumes=vol,
             iterations=10,
             tolerance_n=1e-6,
             pad=pad,
@@ -466,7 +540,8 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
     # Invalid solver overrides rejected.
     with pytest.raises(ValueError, match="unknown field"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            bodies={"pad": {"fixed": [0, 1, 2]}},
+            volumes=vol,
             solver={"bogus": 1},
             iterations=10,
             tolerance_n=1e-6,
@@ -474,7 +549,8 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
     with pytest.raises(ValueError, match="max_contact_stiffness"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            bodies={"pad": {"fixed": [0, 1, 2]}},
+            volumes=vol,
             solver={"min_contact_stiffness": 1e8, "max_contact_stiffness": 1e6},
             iterations=10,
             tolerance_n=1e-6,
@@ -482,7 +558,8 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
     with pytest.raises(ValueError, match="min_contact_stiffness"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            bodies={"pad": {"fixed": [0, 1, 2]}},
+            volumes=vol,
             solver={"min_contact_stiffness": 0.0},
             iterations=10,
             tolerance_n=1e-6,
@@ -490,7 +567,8 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
         )
     with pytest.raises(ValueError, match="friction_stick_slide_threshold"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}},
+            bodies={"pad": {"fixed": [0, 1, 2]}},
+            volumes=vol,
             solver={"friction_stick_slide_threshold": 0.0},
             iterations=10,
             tolerance_n=1e-6,
@@ -500,7 +578,8 @@ def test_schema_validation_for_dead_fields_regions_density_pins_links_and_solver
     # CrossLink with rest_m > 0 and coincident endpoints refused before launching Stark.
     with pytest.raises(ValueError, match="coincident endpoints"):
         simulate.soft_solve(
-            bodies={"pad": {"fixed": [0, 1, 2], "volume": VOLUME}, "rigid": {}},
+            bodies={"pad": {"fixed": [0, 1, 2]}, "rigid": {}},
+            volumes=vol,
             links=[{"bodies": ["pad", "rigid"], "a": 3, "b": 3, "rest_m": 0.05, "stiffness_n_m": 100.0}],
             iterations=10,
             tolerance_n=1e-6,
@@ -609,17 +688,19 @@ def test_nonconforming_attachments_pt_pe_and_recipe_flow(tmp_path: Path) -> None
 @pytest.mark.solver
 def test_cross_body_links_elastic_unilateral_and_zero_rest() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
     anchor = Geometry.polygons(
         [[0.0, 0.0, 0.15], [0.1, 0.0, 0.15], [0.0, 0.1, 0.15]],
         [0, 1, 2],
         point_ids=[10, 11, 12],
     )
-    bodies = {"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED}, "anchor": {}}
+    bodies = {"pad": {"fixed": [0, 1, 2]}, "anchor": {}}
 
     # Slack tension-only link from interior node 0 to anchor point 10 leaves pad untouched.
-    base, _ = simulate.soft_solve(bodies=bodies, iterations=120, tolerance_n=1e-6, pad=pad, anchor=anchor)
+    base, _ = simulate.soft_solve(bodies=bodies, volumes=vol, iterations=120, tolerance_n=1e-6, pad=pad, anchor=anchor)
     slack, rep_slack = simulate.soft_solve(
         bodies=bodies,
+        volumes=vol,
         links=[
             {
                 "bodies": ["pad", "anchor"],
@@ -641,6 +722,7 @@ def test_cross_body_links_elastic_unilateral_and_zero_rest() -> None:
     # Taut tension-only link pulls the interior node upward toward anchor point 10.
     taut, rep_taut = simulate.soft_solve(
         bodies=bodies,
+        volumes=vol,
         links=[
             {
                 "bodies": ["pad", "anchor"],
@@ -667,6 +749,7 @@ def test_cross_body_links_elastic_unilateral_and_zero_rest() -> None:
     )
     zero_len, rep_zero = simulate.soft_solve(
         bodies=bodies,
+        volumes=vol,
         links=[{"bodies": ["pad", "anchor"], "a": 3, "b": 10, "rest_m": 0.0, "stiffness_n_m": 200.0}],
         iterations=120,
         tolerance_n=1e-6,
@@ -680,6 +763,7 @@ def test_cross_body_links_elastic_unilateral_and_zero_rest() -> None:
 @pytest.mark.solver
 def test_fixed_interior_and_flexible_pin_groups() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
     # Pin base hard with custom tight tolerance and tip with soft elastic pin (tolerance_m=None).
     res_soft, rep_soft = simulate.soft_solve(
         bodies={
@@ -690,9 +774,9 @@ def test_fixed_interior_and_flexible_pin_groups() -> None:
                     {"points": [3], "stiffness_n_m": 20.0, "tolerance_m": None},
                 ],
                 "loads_n": {3: [0.0, 0.0, -1.0]},
-                "volume": SUBDIVIDED,
             }
         },
+        volumes=vol,
         iterations=120,
         tolerance_n=1e-6,
         pad=pad,
@@ -707,9 +791,9 @@ def test_fixed_interior_and_flexible_pin_groups() -> None:
                 "fixed": [0, 1, 2],
                 "fixed_interior": [0],
                 "loads_n": {3: [0.0, 0.0, -1.0]},
-                "volume": SUBDIVIDED,
             }
         },
+        volumes=vol,
         iterations=120,
         tolerance_n=1e-6,
         pad=pad,
@@ -789,15 +873,18 @@ def test_contact_subset_and_region_exclusion() -> None:
 @pytest.mark.solver
 def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
     pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
     no_g, _ = simulate.soft_solve(
-        bodies={"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED, "density_kg_m3": 2000.0}},
+        bodies={"pad": {"fixed": [0, 1, 2], "density_kg_m3": 2000.0}},
+        volumes=vol,
         gravity=[0.0, 0.0, 0.0],
         iterations=100,
         tolerance_n=1e-6,
         pad=pad,
     )
     with_g, rep_g = simulate.soft_solve(
-        bodies={"pad": {"fixed": [0, 1, 2], "volume": SUBDIVIDED, "density_kg_m3": 2000.0}},
+        bodies={"pad": {"fixed": [0, 1, 2], "density_kg_m3": 2000.0}},
+        volumes=vol,
         gravity=[0.0, 0.0, -9.81],
         solver={"pin_stiffness_n_m": 2e6, "min_contact_stiffness": 5e5, "edge_edge_enabled": False},
         iterations=100,
@@ -806,7 +893,7 @@ def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
     )
     assert rep_g["progress"]["converged"]
     assert with_g["pad"].arrays["position"][3, 2] < no_g["pad"].arrays["position"][3, 2] - 1e-4
-    assert rep_g["solver"]["adapter"] == 6
+    assert rep_g["solver"]["adapter"] == 7
     assert rep_g["solver"]["pin_stiffness_n_m"] == 2e6
     assert rep_g["solver"]["min_contact_stiffness"] == 5e5
     assert rep_g["solver"]["edge_edge_enabled"] is False
@@ -851,21 +938,22 @@ def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
 
     # Proximal damping reduces single-step displacement toward start, and continuation converges to equilibrium.
     target_eq, _ = simulate.soft_solve(
-        bodies={"pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}, "volume": SUBDIVIDED}},
+        bodies={"pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}}},
+        volumes=vol,
         iterations=120,
         tolerance_n=1e-6,
         pad=pad,
     )
-    damped_body = {
-        "pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}, "proximal_n_m": 100.0, "volume": SUBDIVIDED}
-    }
-    step1, _ = simulate.soft_solve(bodies=damped_body, iterations=120, tolerance_n=1e-6, pad=pad)
+    damped_body = {"pad": {"fixed": [0, 1, 2], "loads_n": {3: [0.0, 0.0, -0.5]}, "proximal_n_m": 100.0}}
+    step1, _ = simulate.soft_solve(bodies=damped_body, volumes=vol, iterations=120, tolerance_n=1e-6, pad=pad)
     z_eq = float(target_eq["pad"].arrays["position"][3, 2])
     z_step1 = float(step1["pad"].arrays["position"][3, 2])
     assert z_eq < z_step1 < 0.1
     state = step1["pad"]
     for _ in range(12):
-        step_next, _ = simulate.soft_solve(bodies=damped_body, iterations=120, tolerance_n=1e-6, start=state, pad=pad)
+        step_next, _ = simulate.soft_solve(
+            bodies=damped_body, volumes=vol, iterations=120, tolerance_n=1e-6, start=state, pad=pad
+        )
         state = step_next["pad"]
     np.testing.assert_allclose(state.arrays["position"][3], target_eq["pad"].arrays["position"][3], atol=1e-4)
 
@@ -895,19 +983,28 @@ def test_end_to_end_soft_solve_driving_quad_mesh_via_cage_deform(tmp_path: Path)
         .apply(source.load, "cage", value=cage_a)
         .apply(source.load, "quad", value=quad_a)
         .apply(
+            volume.tet_volume,
+            "vol",
+            id="vol",
+            geometry="cage",
+            cells=CELLS_SUBDIVIDED,
+            interior_rest=[CENTRE],
+            fiber=[0, 0, 1],
+        )
+        .apply(
             deform.cage_bind,
             "bind",
             id="bind",
             geometry="quad",
             cage="cage",
-            cells=SUBDIVIDED["cells"],
-            interior=[CENTRE],
+            volume="vol",
         )
         .apply(
             simulate.soft_solve,
             {"cage": "sim/cage"},
             id="sim",
-            bodies={"cage": {"fixed": [0, 1, 2], "density_kg_m3": 3000.0, "volume": SUBDIVIDED}},
+            bodies={"cage": {"fixed": [0, 1, 2], "density_kg_m3": 3000.0}},
+            volumes="vol",
             gravity=[0.0, 0.0, -9.81],
             iterations=120,
             tolerance_n=1e-6,

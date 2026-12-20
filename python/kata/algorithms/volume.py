@@ -1,0 +1,707 @@
+"""Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries."""
+
+import math
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Data, Geometry
+from kata.kernels import native, tet
+
+_DIM = 3
+_TET_VERTS = 4
+_MODULI_COLS = 2
+_FIBER_EPS = 1e-12
+_ON_INVERSION_MODES = frozenset({"remesh", "error", "warn"})
+_TRANSFER_PAIR_BUDGET = 1_000_000
+
+
+def _validate_positive(name: str, value: float) -> float:
+    val = float(value)
+    if not math.isfinite(val) or val <= 0.0:
+        msg = f"{name} must be positive and finite, got {value}"
+        raise ValueError(msg)
+    return val
+
+
+def _validate_fiber(fiber: Any, n_cells: int | None) -> NDArray[np.float64]:
+    arr = np.ascontiguousarray(fiber, dtype=np.float64)
+    if arr.ndim == 1 and arr.shape == (_DIM,):
+        if not bool(np.isfinite(arr).all()) or float(np.linalg.norm(arr)) <= _FIBER_EPS:
+            msg = "fiber must be finite and nonzero"
+            raise ValueError(msg)
+        return arr
+    if n_cells is not None and arr.ndim == 2 and arr.shape == (n_cells, _DIM):  # noqa: PLR2004
+        norms = np.linalg.norm(arr, axis=1)
+        if not bool(np.isfinite(arr).all()) or bool(np.any(norms <= _FIBER_EPS)):
+            msg = "every per-cell fiber direction must be finite and nonzero"
+            raise ValueError(msg)
+        return arr
+    expected = "(3,)" if n_cells is None else f"(3,) or ({n_cells}, 3)"
+    msg = f"fiber must have shape {expected}; got {arr.shape}"
+    raise ValueError(msg)
+
+
+def _validate_cell_moduli(cell_moduli_pa: Any, n_cells: int) -> NDArray[np.float64] | None:
+    if cell_moduli_pa is None:
+        return None
+    arr = np.ascontiguousarray(cell_moduli_pa, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape != (n_cells, _MODULI_COLS):  # noqa: PLR2004
+        msg = f"cell_moduli_pa must have shape ({n_cells}, 2); got {arr.shape}"
+        raise ValueError(msg)
+    if not bool(np.isfinite(arr).all()) or bool(np.any(arr <= 0.0)):
+        msg = "cell_moduli_pa entries must be positive and finite"
+        raise ValueError(msg)
+    return arr
+
+
+def _canonical_tris(tris: NDArray[np.uint32]) -> NDArray[np.uint32]:
+    arr = np.asarray(tris, dtype=np.uint32).reshape(-1, _DIM)
+    if len(arr) == 0:
+        return arr
+    min_col = np.argmin(arr, axis=1)
+    rows = np.arange(len(arr))
+    rot = np.stack([arr[rows, min_col], arr[rows, (min_col + 1) % 3], arr[rows, (min_col + 2) % 3]], axis=1)
+    order = np.lexsort((rot[:, 2], rot[:, 1], rot[:, 0]))
+    return np.ascontiguousarray(rot[order], dtype=np.uint32)
+
+
+def _check_surface_for_meshing(
+    geometry: Geometry,
+) -> tuple[NDArray[np.uint64], NDArray[np.float64], NDArray[np.float64], NDArray[np.uint32]]:
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if len(np.unique(point_ids)) != len(point_ids):
+        msg = "geometry has duplicate point IDs; solid volumes require unique surface point IDs"
+        raise ValueError(msg)
+    rest_pos = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+    curr_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+    if not bool(np.isfinite(rest_pos).all()) or not bool(np.isfinite(curr_pos).all()):
+        msg = "geometry positions and rest must be finite"
+        raise ValueError(msg)
+    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
+    if len(rest_pos) < _TET_VERTS or len(tris) < _TET_VERTS:
+        msg = "tet_mesh requires a closed surface with at least 4 vertices and 4 triangles"
+        raise ValueError(msg)
+    if len(np.unique(tris)) != len(rest_pos):
+        msg = "geometry has isolated vertices not referenced by any face"
+        raise ValueError(msg)
+    hits = native.intersecting_faces(rest_pos.astype(np.float32), tris)["crossing"]
+    if len(hits) > 0:
+        msg = f"surface has {len(hits)} self-intersecting triangle pair(s) (first {hits[0].tolist()})"
+        raise ValueError(msg)
+    return point_ids, rest_pos, curr_pos, tris
+
+
+def _pack_volume_data(  # noqa: PLR0913
+    *,
+    point_ids: NDArray[np.uint64],
+    tris: NDArray[np.uint32],
+    surface_rest: NDArray[np.float64],
+    surface_position: NDArray[np.float64],
+    cells: NDArray[np.uint32],
+    interior_rest: NDArray[np.float64],
+    interior_position: NDArray[np.float64],
+    fiber: NDArray[np.float64],
+    stretch: float,
+    mesher: Mapping[str, Any],
+    cell_moduli_pa: NDArray[np.float64] | None = None,
+) -> Data:
+    arrays: dict[str, Any] = {
+        "surface_point_id": point_ids,
+        "surface_rest": surface_rest,
+        "surface_position": surface_position,
+        "cells": cells,
+        "interior_rest": interior_rest,
+        "interior_position": interior_position,
+        "fiber": fiber,
+    }
+    if cell_moduli_pa is not None:
+        arrays["cell_moduli_pa"] = cell_moduli_pa
+    meta = {
+        "kind": "volume",
+        "surface_count": len(point_ids),
+        "interior_count": len(interior_rest),
+        "cell_count": len(cells),
+        "surface_topology_digest": packing.surface_topology_digest(point_ids, tris),
+        "rest_surface_digest": packing.surface_positions_digest(point_ids, surface_rest),
+        "stretch": float(stretch),
+        "mesher": dict(mesher),
+    }
+    return Data(value=meta, arrays=arrays)
+
+
+def _stack_points(surface: NDArray[np.float64], interior: NDArray[np.float64]) -> NDArray[np.float64]:
+    return np.vstack([surface, interior]) if len(interior) else surface
+
+
+def _transfer_cell_fields(  # noqa: PLR0913
+    *,
+    old_pts: NDArray[np.float64],
+    old_cells: NDArray[np.uint32],
+    new_pts: NDArray[np.float64],
+    new_cells: NDArray[np.uint32],
+    fiber: NDArray[np.float64],
+    cell_moduli_pa: NDArray[np.float64] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64] | None]:
+    need_fiber = fiber.ndim == 2  # noqa: PLR2004
+    if not need_fiber and cell_moduli_pa is None:
+        return fiber, None
+    old_c = old_pts[old_cells].mean(axis=1)
+    new_c = new_pts[new_cells].mean(axis=1)
+    nearest = np.empty(len(new_c), dtype=np.intp)
+    chunk = max(1, _TRANSFER_PAIR_BUDGET // max(1, len(old_c)))
+    for start in range(0, len(new_c), chunk):
+        stop = min(start + chunk, len(new_c))
+        diff = new_c[start:stop, None, :] - old_c[None, :, :]
+        nearest[start:stop] = np.argmin(np.einsum("ijk,ijk->ij", diff, diff), axis=1)
+    out_fiber = fiber
+    if need_fiber:
+        transferred = fiber[nearest]
+        norms = np.linalg.norm(transferred, axis=1, keepdims=True)
+        out_fiber = np.ascontiguousarray(transferred / np.maximum(norms, _FIBER_EPS), dtype=np.float64)
+    out_moduli = None if cell_moduli_pa is None else np.ascontiguousarray(cell_moduli_pa[nearest], dtype=np.float64)
+    return out_fiber, out_moduli
+
+
+@register(id="tet_mesh")
+def tet_mesh(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    max_edge_m: float | None = None,
+    min_edge_m: float | None = None,
+    size_factor: float = 1.0,
+    optimize: bool = True,
+    fiber: Any = (1.0, 0.0, 0.0),
+    stretch: float = 1.0,
+) -> tuple[Data, dict[str, Any]]:
+    """Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`.
+
+    Accepts triangle or polygon (e.g. quad) closed manifold surfaces, including multi-shell solids with
+    enclosed cavities, and rejects open, non-manifold, isolated-vertex or self-intersecting surfaces.
+    When `geometry.point["position"]` differs from `geometry.point["rest"]`, interior node positions are
+    updated automatically to match the posed surface.
+
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> vol, report = tet_mesh(box)
+    >>> vol.value["kind"], report["rest_quality"]["inverted"]
+    ('volume', [])
+    """
+    max_e = None if max_edge_m is None else _validate_positive("max_edge_m", max_edge_m)
+    min_e = None if min_edge_m is None else _validate_positive("min_edge_m", min_edge_m)
+    if max_e is not None and min_e is not None and min_e > max_e:
+        msg = f"min_edge_m ({min_e}) must be <= max_edge_m ({max_e})"
+        raise ValueError(msg)
+    factor = _validate_positive("size_factor", size_factor)
+    stretch_val = _validate_positive("stretch", stretch)
+    fiber_arr = _validate_fiber(fiber, None)
+    point_ids, rest_pos, curr_pos, tris = _check_surface_for_meshing(geometry)
+
+    meshed = tet.tetrahedralize(
+        rest_pos,
+        tris,
+        max_edge_m=max_e,
+        min_edge_m=min_e,
+        size_factor=factor,
+        optimize=optimize,
+    )
+    cells = np.ascontiguousarray(meshed["cells"], dtype=np.uint32)
+    interior_rest = np.ascontiguousarray(meshed["interior"], dtype=np.float64).reshape(-1, _DIM)
+    all_rest = _stack_points(rest_pos, interior_rest)
+    rest_audit = native.tet_audit(all_rest, cells)
+    if rest_audit["inverted"]:
+        msg = f"mesher produced {len(rest_audit['inverted'])} inverted rest tetrahedron(s)"
+        raise RuntimeError(msg)
+
+    pose_stats: dict[str, Any] | None = None
+    if not np.array_equal(curr_pos, rest_pos) and len(interior_rest) > 0:
+        interior_position, pose_stats = native.tet_update(all_rest, cells, len(rest_pos), curr_pos, 32)
+    else:
+        interior_position = interior_rest.copy()
+
+    mesher_meta = {
+        **meshed["backend"],
+        "max_edge_m": max_e,
+        "min_edge_m": min_e,
+        "size_factor": factor,
+        "optimize": bool(optimize),
+    }
+    volume = _pack_volume_data(
+        point_ids=point_ids,
+        tris=tris,
+        surface_rest=rest_pos,
+        surface_position=curr_pos,
+        cells=cells,
+        interior_rest=interior_rest,
+        interior_position=interior_position,
+        fiber=fiber_arr,
+        stretch=stretch_val,
+        mesher=mesher_meta,
+    )
+    report = {
+        "surface_count": len(rest_pos),
+        "interior_count": len(interior_rest),
+        "cell_count": len(cells),
+        "rest_quality": rest_audit,
+        "pose_update": pose_stats,
+        "mesher": meshed["backend"],
+    }
+    return volume, report
+
+
+def _parse_explicit_cells_and_interior(
+    cells: Any,
+    interior_rest: Any,
+) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
+    cells_arr = np.ascontiguousarray(cells)
+    if (
+        cells_arr.dtype.kind not in {"i", "u"}
+        or cells_arr.ndim != 2  # noqa: PLR2004
+        or cells_arr.shape[1] != _TET_VERTS
+    ):
+        msg = f"cells must be an integer array of shape (T, 4); got {cells_arr.shape} ({cells_arr.dtype})"
+        raise ValueError(msg)
+    if len(cells_arr) == 0 or int(cells_arr.min()) < 0:
+        msg = "cells must be non-empty with nonnegative vertex indices"
+        raise ValueError(msg)
+    cells_u32 = np.ascontiguousarray(cells_arr, dtype=np.uint32)
+
+    if interior_rest is None:
+        return cells_u32, np.empty((0, _DIM), dtype=np.float64)
+    int_rest = np.ascontiguousarray(interior_rest, dtype=np.float64)
+    if int_rest.size == 0:
+        return cells_u32, np.empty((0, _DIM), dtype=np.float64)
+    if int_rest.ndim != 2 or int_rest.shape[1] != _DIM:  # noqa: PLR2004
+        msg = f"interior_rest must have shape (M, 3); got {int_rest.shape}"
+        raise ValueError(msg)
+    if not bool(np.isfinite(int_rest).all()):
+        msg = "interior_rest must be finite"
+        raise ValueError(msg)
+    return cells_u32, int_rest
+
+
+def _resolve_explicit_interior_position(  # noqa: PLR0913
+    *,
+    all_rest: NDArray[np.float64],
+    cells: NDArray[np.uint32],
+    rest_pos: NDArray[np.float64],
+    curr_pos: NDArray[np.float64],
+    int_rest: NDArray[np.float64],
+    interior_position: Any,
+) -> NDArray[np.float64]:
+    if interior_position is None:
+        if len(int_rest) > 0 and not np.array_equal(curr_pos, rest_pos):
+            int_pos, _ = native.tet_update(all_rest, cells, len(rest_pos), curr_pos, 32)
+            return int_pos
+        return int_rest.copy()
+    int_pos = np.ascontiguousarray(interior_position, dtype=np.float64)
+    if int_pos.size == 0:
+        int_pos = np.empty((0, _DIM), dtype=np.float64)
+    if int_pos.shape != int_rest.shape:
+        msg = f"interior_position shape {int_pos.shape} must match interior_rest shape {int_rest.shape}"
+        raise ValueError(msg)
+    if not bool(np.isfinite(int_pos).all()):
+        msg = "interior_position must be finite"
+        raise ValueError(msg)
+    return int_pos
+
+
+@register(id="tet_volume")
+def tet_volume(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    cells: Any,
+    interior_rest: Any = None,
+    interior_position: Any = None,
+    fiber: Any = (1.0, 0.0, 0.0),
+    stretch: float = 1.0,
+    cell_moduli_pa: Any = None,
+) -> tuple[Data, dict[str, Any]]:
+    """Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes.
+
+    Validates positive rest volume on every cell and exact oriented boundary conformance against
+    `packing.triangles(geometry)`.
+
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> vol, report = tet_volume(box, cells=[[0, 1, 2, 3]])
+    >>> vol.value["kind"], report["cell_count"]
+    ('volume', 1)
+    """
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if len(np.unique(point_ids)) != len(point_ids):
+        msg = "geometry has duplicate point IDs; solid volumes require unique surface point IDs"
+        raise ValueError(msg)
+    rest_pos = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+    curr_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
+
+    cells_u32, int_rest = _parse_explicit_cells_and_interior(cells, interior_rest)
+    stretch_val = _validate_positive("stretch", stretch)
+    fiber_arr = _validate_fiber(fiber, len(cells_u32))
+    moduli_arr = _validate_cell_moduli(cell_moduli_pa, len(cells_u32))
+
+    all_rest = _stack_points(rest_pos, int_rest)
+    rest_audit = native.tet_audit(all_rest, cells_u32)
+    if rest_audit["inverted"]:
+        msg = (
+            f"cells contain {len(rest_audit['inverted'])} non-positive rest tetrahedron(s) "
+            f"(first {rest_audit['inverted'][:8]})"
+        )
+        raise ValueError(msg)
+
+    boundary = native.tet_boundary(cells_u32)
+    if not np.array_equal(_canonical_tris(boundary), _canonical_tris(tris)):
+        msg = "tet_volume cell boundary must match geometry triangles with outward orientation"
+        raise ValueError(msg)
+
+    int_pos = _resolve_explicit_interior_position(
+        all_rest=all_rest,
+        cells=cells_u32,
+        rest_pos=rest_pos,
+        curr_pos=curr_pos,
+        int_rest=int_rest,
+        interior_position=interior_position,
+    )
+    volume = _pack_volume_data(
+        point_ids=point_ids,
+        tris=tris,
+        surface_rest=rest_pos,
+        surface_position=curr_pos,
+        cells=cells_u32,
+        interior_rest=int_rest,
+        interior_position=int_pos,
+        fiber=fiber_arr,
+        stretch=stretch_val,
+        mesher={"name": "explicit"},
+        cell_moduli_pa=moduli_arr,
+    )
+    report = {
+        "surface_count": len(rest_pos),
+        "interior_count": len(int_rest),
+        "cell_count": len(cells_u32),
+        "rest_quality": rest_audit,
+    }
+    return volume, report
+
+
+def _remesh_rest(  # noqa: PLR0913
+    *,
+    new_rest: NDArray[np.float64],
+    tris: NDArray[np.uint32],
+    old_rest_pts: NDArray[np.float64],
+    old_cells: NDArray[np.uint32],
+    fiber: NDArray[np.float64],
+    cell_moduli_pa: NDArray[np.float64] | None,
+    mesher_cfg: Mapping[str, Any],
+) -> tuple[
+    NDArray[np.uint32],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+    dict[str, Any],
+    dict[str, Any],
+]:
+    hits = native.intersecting_faces(new_rest.astype(np.float32), tris)["crossing"]
+    if len(hits) > 0:
+        msg = f"cannot remesh self-intersecting rest surface ({len(hits)} crossing triangle pair(s))"
+        raise ValueError(msg)
+    max_e = mesher_cfg.get("max_edge_m")
+    min_e = mesher_cfg.get("min_edge_m")
+    factor = float(mesher_cfg.get("size_factor", 1.0))
+    opt = bool(mesher_cfg.get("optimize", True))
+    meshed = tet.tetrahedralize(new_rest, tris, max_edge_m=max_e, min_edge_m=min_e, size_factor=factor, optimize=opt)
+    new_cells = np.ascontiguousarray(meshed["cells"], dtype=np.uint32)
+    new_int = np.ascontiguousarray(meshed["interior"], dtype=np.float64).reshape(-1, _DIM)
+    new_all = _stack_points(new_rest, new_int)
+    audit = native.tet_audit(new_all, new_cells)
+    new_fiber, new_moduli = _transfer_cell_fields(
+        old_pts=old_rest_pts,
+        old_cells=old_cells,
+        new_pts=new_all,
+        new_cells=new_cells,
+        fiber=fiber,
+        cell_moduli_pa=cell_moduli_pa,
+    )
+    stats = {
+        "stage": "remesh",
+        "pcg_iters": 0,
+        "untangle_iters": 0,
+        "inverted": len(audit["inverted"]),
+        "min_radius_ratio": audit["min_radius_ratio"],
+        "max_shift_m": 0.0,
+        "boundary_locked": True,
+    }
+    mesher_meta = {
+        **meshed["backend"],
+        "max_edge_m": max_e,
+        "min_edge_m": min_e,
+        "size_factor": factor,
+        "optimize": opt,
+    }
+    return new_cells, new_int, new_fiber, new_moduli, stats, mesher_meta
+
+
+def _noop_stats(inverted: int, min_radius_ratio: float) -> dict[str, Any]:
+    return {
+        "stage": "none",
+        "pcg_iters": 0,
+        "untangle_iters": 0,
+        "inverted": inverted,
+        "min_radius_ratio": min_radius_ratio,
+        "max_shift_m": 0.0,
+        "boundary_locked": True,
+    }
+
+
+def _update_rest_state(  # noqa: PLR0913
+    *,
+    old_surf_rest: NDArray[np.float64],
+    new_rest: NDArray[np.float64],
+    tris: NDArray[np.uint32],
+    cells: NDArray[np.uint32],
+    int_rest: NDArray[np.float64],
+    fiber: NDArray[np.float64],
+    cell_moduli: NDArray[np.float64] | None,
+    mesher_meta: Mapping[str, Any],
+    untangle_iters: int,
+    on_inversion: str,
+) -> tuple[
+    NDArray[np.uint32],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+    Mapping[str, Any],
+    dict[str, Any],
+    bool,
+    list[str],
+]:
+    if np.array_equal(new_rest, old_surf_rest):
+        audit = native.tet_audit(_stack_points(new_rest, int_rest), cells)
+        return (
+            cells,
+            int_rest,
+            fiber,
+            cell_moduli,
+            mesher_meta,
+            _noop_stats(len(audit["inverted"]), audit["min_radius_ratio"]),
+            False,
+            [],
+        )
+    old_all_rest = _stack_points(old_surf_rest, int_rest)
+    next_int, rest_stats = native.tet_update(old_all_rest, cells, len(new_rest), new_rest, untangle_iters)
+    if rest_stats["inverted"] == 0:
+        return cells, next_int, fiber, cell_moduli, mesher_meta, rest_stats, False, []
+    if on_inversion == "error":
+        msg = f"tet_update left {rest_stats['inverted']} inverted rest cell(s)"
+        raise ValueError(msg)
+    if on_inversion == "remesh":
+        r_cells, r_int, r_fiber, r_mod, r_stats, r_meta = _remesh_rest(
+            new_rest=new_rest,
+            tris=tris,
+            old_rest_pts=old_all_rest,
+            old_cells=cells,
+            fiber=fiber,
+            cell_moduli_pa=cell_moduli,
+            mesher_cfg=mesher_meta,
+        )
+        return r_cells, r_int, r_fiber, r_mod, r_meta, r_stats, True, []
+    return (
+        cells,
+        next_int,
+        fiber,
+        cell_moduli,
+        mesher_meta,
+        rest_stats,
+        False,
+        [f"tet_update left {rest_stats['inverted']} inverted rest cell(s)"],
+    )
+
+
+def _update_pose_state(  # noqa: PLR0913
+    *,
+    new_rest: NDArray[np.float64],
+    new_pos: NDArray[np.float64],
+    cells: NDArray[np.uint32],
+    int_rest: NDArray[np.float64],
+    rest_stats: Mapping[str, Any],
+    untangle_iters: int,
+    on_inversion: str,
+) -> tuple[NDArray[np.float64], dict[str, Any], list[str]]:
+    if np.array_equal(new_pos, new_rest):
+        return (
+            int_rest.copy(),
+            _noop_stats(int(rest_stats["inverted"]), float(rest_stats["min_radius_ratio"])),
+            [],
+        )
+    if int(rest_stats["inverted"]) > 0:
+        audit = native.tet_audit(_stack_points(new_pos, int_rest), cells)
+        skipped_stats = {
+            "stage": "skipped",
+            "pcg_iters": 0,
+            "untangle_iters": 0,
+            "inverted": len(audit["inverted"]),
+            "min_radius_ratio": audit["min_radius_ratio"],
+            "max_shift_m": 0.0,
+            "boundary_locked": True,
+        }
+        return (
+            int_rest.copy(),
+            skipped_stats,
+            ["tet_update skipped pose interior solve because rest shape has inverted cell(s)"],
+        )
+    new_all_rest = _stack_points(new_rest, int_rest)
+    int_pos, pose_stats = native.tet_update(new_all_rest, cells, len(new_rest), new_pos, untangle_iters)
+    if pose_stats["inverted"] == 0:
+        return int_pos, pose_stats, []
+    if on_inversion == "error":
+        msg = f"tet_update left {pose_stats['inverted']} inverted posed cell(s)"
+        raise ValueError(msg)
+    return int_pos, pose_stats, [f"tet_update left {pose_stats['inverted']} inverted posed cell(s)"]
+
+
+@register(id="tet_update")
+def tet_update(
+    volume: Data,
+    geometry: Geometry,
+    *,
+    untangle_iters: int = 32,
+    on_inversion: str = "remesh",
+) -> tuple[Data, dict[str, Any]]:
+    """Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes.
+
+    Rest edits run Stage 1 (3D P1 FEM harmonic solve), Stage 2 (Garanzha-Kaporin barrier untangling if
+    inverted), and optionally Stage 3 (`on_inversion='remesh'`) remesh + cell-field transfer. Pose
+    edits always solve directly from the updated `(rest, interior_rest)` to `position` with zero drift.
+
+    >>> from kata.algorithms.volume import tet_volume
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> cells = [[4, 1, 2, 3], [0, 4, 2, 3], [0, 1, 4, 3], [0, 1, 2, 4]]
+    >>> vol, _ = tet_volume(box, cells=cells, interior_rest=[[0.025, 0.025, 0.025]])
+    >>> scaled = box.replace(point={"position": box.point["position"] * 2.0})
+    >>> updated, report = tet_update(vol, scaled)
+    >>> report["rest"]["stage"], round(float(updated.arrays["interior_rest"][0, 0]), 4)
+    ('harmonic', 0.05)
+    """
+    if on_inversion not in _ON_INVERSION_MODES:
+        msg = f"unknown on_inversion {on_inversion!r}; expected 'remesh', 'error' or 'warn'"
+        raise ValueError(msg)
+    if untangle_iters < 0:
+        msg = f"untangle_iters must be nonnegative, got {untangle_iters}"
+        raise ValueError(msg)
+
+    packed = packing.from_volume(volume, geometry)
+    old_surf_rest = packed["surface_rest"]
+    if old_surf_rest is None:
+        msg = "volume Data is missing 'surface_rest' array required for tet_update"
+        raise ValueError(msg)
+
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
+    new_rest = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+    new_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+
+    cells, int_rest, fiber, cell_moduli, mesher_meta, rest_stats, remeshed, rest_warns = _update_rest_state(
+        old_surf_rest=old_surf_rest,
+        new_rest=new_rest,
+        tris=tris,
+        cells=packed["cells"],
+        int_rest=packed["interior_rest"],
+        fiber=packed["fiber"],
+        cell_moduli=packed["cell_moduli_pa"],
+        mesher_meta=dict(volume.value.get("mesher", {})),
+        untangle_iters=untangle_iters,
+        on_inversion=on_inversion,
+    )
+    int_pos, pose_stats, pose_warns = _update_pose_state(
+        new_rest=new_rest,
+        new_pos=new_pos,
+        cells=cells,
+        int_rest=int_rest,
+        rest_stats=rest_stats,
+        untangle_iters=untangle_iters,
+        on_inversion=on_inversion,
+    )
+    updated = _pack_volume_data(
+        point_ids=point_ids,
+        tris=tris,
+        surface_rest=new_rest,
+        surface_position=new_pos,
+        cells=cells,
+        interior_rest=int_rest,
+        interior_position=int_pos,
+        fiber=fiber,
+        stretch=packed["stretch"],
+        mesher=mesher_meta,
+        cell_moduli_pa=cell_moduli,
+    )
+    report = {
+        "rest": rest_stats,
+        "pose": pose_stats,
+        "remeshed": remeshed,
+        "warnings": rest_warns + pose_warns,
+    }
+    return updated, report
+
+
+@query(id="tet_quality")
+def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any]:
+    """Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`.
+
+    When `geometry` is provided, checks topology conformance, aligns surface IDs, and reports whether
+    `geometry`'s rest surface still matches the volume's stored `rest_surface_digest`.
+
+    >>> from kata.algorithms.volume import tet_volume
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> vol, _ = tet_volume(box, cells=[[0, 1, 2, 3]])
+    >>> tet_quality(vol)["rest"]["inverted"]
+    []
+    """
+    if not isinstance(volume, Data) or not isinstance(volume.value, Mapping) or volume.value.get("kind") != "volume":
+        msg = "tet_quality requires a volume Data (kind='volume')"
+        raise ValueError(msg)
+    if geometry is not None:
+        packed = packing.from_volume(volume, geometry)
+        surf_rest = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+        surf_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+        cells = packed["cells"]
+        int_rest = packed["interior_rest"]
+        int_pos = packed["interior_position"]
+        rest_matches = bool(packed["rest_surface_matches"])
+    else:
+        if "surface_rest" not in volume.arrays or "surface_position" not in volume.arrays:
+            msg = "volume Data is missing 'surface_rest' or 'surface_position'; pass geometry explicitly"
+            raise ValueError(msg)
+        surf_rest = np.ascontiguousarray(volume.arrays["surface_rest"], dtype=np.float64)
+        surf_pos = np.ascontiguousarray(volume.arrays["surface_position"], dtype=np.float64)
+        cells = np.ascontiguousarray(volume.arrays["cells"], dtype=np.uint32)
+        int_rest = np.ascontiguousarray(volume.arrays["interior_rest"], dtype=np.float64).reshape(-1, _DIM)
+        int_pos = np.ascontiguousarray(volume.arrays["interior_position"], dtype=np.float64).reshape(-1, _DIM)
+        rest_matches = True
+
+    return {
+        "surface_count": int(volume.value["surface_count"]),
+        "interior_count": int(volume.value["interior_count"]),
+        "cell_count": int(volume.value["cell_count"]),
+        "rest": native.tet_audit(_stack_points(surf_rest, int_rest), cells),
+        "position": native.tet_audit(_stack_points(surf_pos, int_pos), cells),
+        "rest_surface_matches": rest_matches,
+    }

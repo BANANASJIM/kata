@@ -1,13 +1,22 @@
-use super::Volume;
 use glam::{DMat3, DVec3};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum Fiber {
+pub enum Fiber {
     Uniform([f64; 3]),
     Field(Vec<[f64; 3]>),
+}
+
+/// Binary volumetric mesh payload passed per solid body from Python to Stark.
+#[derive(Clone, Debug)]
+pub struct BodyVolume {
+    pub cells: Vec<[u32; 4]>,
+    pub interior_rest: Vec<[f64; 3]>,
+    pub interior_position: Vec<[f64; 3]>,
+    pub fiber: Fiber,
+    pub stretch: f64,
+    pub cell_moduli_pa: Vec<[f64; 2]>,
 }
 
 pub(super) struct Cell {
@@ -21,30 +30,56 @@ fn edges([a, b, c, d]: [DVec3; 4]) -> DMat3 {
     DMat3::from_cols(b - a, c - a, d - a)
 }
 
-impl Volume {
-    pub(super) fn build(&self, rest: &[DVec3]) -> Result<Vec<Cell>, String> {
-        if let Fiber::Field(rows) = &self.fiber
+impl BodyVolume {
+    pub(super) fn build(
+        &self,
+        rest: &[DVec3],
+        fiber: &Fiber,
+        stretch: f64,
+        cell_moduli_pa: &[[f64; 2]],
+    ) -> Result<Vec<Cell>, String> {
+        if self.interior_rest.len() != self.interior_position.len() {
+            return Err(format!(
+                "volume interior_rest ({}) and interior_position ({}) must have the same length",
+                self.interior_rest.len(),
+                self.interior_position.len()
+            ));
+        }
+        if let Some((i, _)) = self
+            .interior_rest
+            .iter()
+            .enumerate()
+            .find(|(_, pt)| pt.iter().any(|v| !v.is_finite()))
+        {
+            return Err(format!("volume.interior_rest[{i}] must be finite"));
+        }
+        if let Some((i, _)) = self
+            .interior_position
+            .iter()
+            .enumerate()
+            .find(|(_, pt)| pt.iter().any(|v| !v.is_finite()))
+        {
+            return Err(format!("volume.interior_position[{i}] must be finite"));
+        }
+        if let Fiber::Field(rows) = fiber
             && rows.len() != self.cells.len()
         {
             return Err("supply one fiber direction per cell".into());
         }
-        if !self.cell_moduli_pa.is_empty() && self.cell_moduli_pa.len() != self.cells.len() {
+        if !cell_moduli_pa.is_empty() && cell_moduli_pa.len() != self.cells.len() {
             return Err(format!(
-                "volume.cell_moduli_pa has {} entries for {} cells",
-                self.cell_moduli_pa.len(),
+                "cell_moduli_pa has {} entries for {} cells",
+                cell_moduli_pa.len(),
                 self.cells.len()
             ));
         }
-        for (i, pair) in self.cell_moduli_pa.iter().enumerate() {
+        for (i, pair) in cell_moduli_pa.iter().enumerate() {
             if pair.iter().any(|v| !v.is_finite() || *v <= 0.) {
-                return Err(format!(
-                    "volume.cell_moduli_pa[{i}] must be positive and finite, got {pair:?}"
-                ));
+                return Err(format!("cell_moduli_pa[{i}] must be positive and finite, got {pair:?}"));
             }
         }
-        let s = self.stretch;
-        if s.is_nan() || s <= 0. {
-            return Err(format!("volume.stretch must be positive, got {s}"));
+        if !stretch.is_finite() || stretch <= 0. {
+            return Err(format!("stretch must be positive and finite, got {stretch}"));
         }
         if self.cells.is_empty() {
             return Err("volume.cells cannot be empty".into());
@@ -52,21 +87,23 @@ impl Volume {
         self.cells
             .iter()
             .enumerate()
-            .map(|(index, &ids)| {
-                let dir = match &self.fiber {
+            .map(|(index, &raw_ids)| {
+                let ids = raw_ids.map(|i| i as usize);
+                let dir = match fiber {
                     Fiber::Uniform(v) => *v,
                     Fiber::Field(v) => v[index],
                 };
-                let fiber = DVec3::from(dir).try_normalize().ok_or("supply a nonzero fiber")?;
-                // Shortens by s along the fibre and widens across it, keeping volume.
-                let active = DMat3::IDENTITY * s.sqrt()
-                    + DMat3::from_cols(fiber * fiber.x, fiber * fiber.y, fiber * fiber.z) * (s.recip() - s.sqrt());
+                let axis = DVec3::from(dir).try_normalize().ok_or("supply a nonzero fiber")?;
+                // Shortens by stretch along the fiber and widens across it, preserving volume.
+                let active = DMat3::IDENTITY * stretch.sqrt()
+                    + DMat3::from_cols(axis * axis.x, axis * axis.y, axis * axis.z)
+                        * (stretch.recip() - stretch.sqrt());
                 if ids.iter().any(|&i| i >= rest.len()) {
                     return Err(format!("invalid node in {ids:?}"));
                 }
                 let reference = edges(ids.map(|i| rest[i]));
                 let volume = reference.determinant() / 6.;
-                if volume <= 0. {
+                if !volume.is_finite() || volume <= 0. {
                     return Err(format!("cell {ids:?} needs positive reference volume, got {volume}"));
                 }
                 Ok(Cell {
@@ -87,36 +124,4 @@ impl Cell {
     pub(super) fn row_major(&self) -> [f64; 9] {
         self.shape.transpose().to_cols_array()
     }
-}
-
-type Face = [usize; 3];
-
-pub(super) fn boundary(cells: impl Iterator<Item = [usize; 4]>) -> Result<Vec<Face>, String> {
-    let mut sides = BTreeMap::new();
-    for cell in cells {
-        let [a, b, c, d] = cell;
-        for mut face in [[a, c, b], [a, b, d], [a, d, c], [b, c, d]] {
-            let [first, second, third] = face;
-            let winding = (first < second) ^ (second < third) ^ (third < first);
-            face.sort_unstable();
-            if let Some(previous) = sides.insert(face, Some(winding)) {
-                if previous != Some(!winding) {
-                    return Err(format!("multiple cells on the same side of face {face:?}"));
-                }
-                sides.insert(face, None);
-            }
-        }
-    }
-    Ok(sides
-        .into_iter()
-        .filter_map(|([first, second, third], side)| {
-            side.map(|odd| {
-                if odd {
-                    [first, third, second]
-                } else {
-                    [first, second, third]
-                }
-            })
-        })
-        .collect())
 }
