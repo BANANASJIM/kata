@@ -10,8 +10,8 @@ use glam::{Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, Skeleton, UP};
 pub use mesh::{
-    DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, displace_mesh_arrays,
-    displace_points_mesh,
+    DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, carry_rest_key_with,
+    displace_mesh_arrays, displace_points_mesh,
 };
 pub use similarity::{Similarity, polar_rotation};
 

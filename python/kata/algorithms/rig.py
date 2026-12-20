@@ -65,13 +65,21 @@ def rig_pose(skeleton: Skeleton, *, couplings: Settings, controls: Settings) -> 
     Each control supplies a pair of coordinates. Its coupling defines the bind pair, two
     grids and a chain of joint names, axes and angle triples in degrees, first axis varying
     fastest. The result holds joint turns and any driven morph weights.
-    Each driven morph identifies its geometry with `part`, as expected by `pose_skin`.
+    Each driven morph identifies its geometry with `slot`, as expected by `pose_skin`.
 
     >>> from kata.algorithms.rig import append_chains
     >>> rig_pose(append_chains(chains=[[("a", [0, 0, 0])]]), couplings={}, controls={}).value["name"]
     ''
     """
-    return Data(native.coupling(_columns(skeleton), couplings, controls))
+    raw = native.coupling(_columns(skeleton), couplings, controls)
+    if "morphs" in raw:
+        raw = {
+            **raw,
+            "morphs": [
+                {"slot": bind["part"], "morph": bind["morph"], "weight": bind["weight"]} for bind in raw["morphs"]
+            ],
+        }
+    return Data(raw)
 
 
 @register(id="append_chains")

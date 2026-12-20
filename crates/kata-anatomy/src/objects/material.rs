@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-pub(super) const REST: &str = "soft_rest_m";
+pub const REST: &str = "soft_rest_m";
 const BULK: &str = "soft_moduli_pa";
 const SHEET: &str = "soft_moduli_n_m";
 const DIGEST_BYTES: usize = 8;
