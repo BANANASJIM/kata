@@ -89,7 +89,7 @@ pub(super) fn kernel_import(
     report.set_item("warnings", loaded.report.warnings)?;
     let out = PyDict::new(py);
     out.set_item("parts", parts)?;
-    out.set_item("skeleton", loaded.tree.skeleton.map(Skeleton))?;
+    out.set_item("skeleton", loaded.tree.skeleton.map(Skeleton::from_model))?;
     out.set_item("materials", materials)?;
     out.set_item("images", images)?;
     out.set_item("mapping", mapping)?;

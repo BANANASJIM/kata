@@ -14,6 +14,7 @@ type Mesh = Mapping[str, Any]
 CHANNELS = ("color", "depth", "normal", "position")
 MESH = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs", "joints", "weights")
 SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_binds")
+SKELETON_OPTIONAL = ("inherit_scales", "follows")
 
 
 def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -50,7 +51,12 @@ def _skeleton(rig: Mapping[str, Any]) -> Any:
 
 def _rig(skeleton: Any) -> dict[str, Any]:
     """The fields of a native skeleton as a dict that `_skeleton` takes back."""
-    return {name: getattr(skeleton, name) for name in SKELETON}
+    data = {name: getattr(skeleton, name) for name in SKELETON}
+    for name in SKELETON_OPTIONAL:
+        val = getattr(skeleton, name)
+        if val is not None:
+            data[name] = val
+    return data
 
 
 def _optional_skeleton(rig: Mapping[str, Any] | None) -> _kata.Skeleton | None:

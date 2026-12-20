@@ -267,11 +267,18 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     point = {key: delta @ linear.T for key, delta in geometry.point.items() if key.startswith(packing.MORPH)}
     point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]
     corner: dict[str, Any] = {}
-    if "normal" in geometry.corner or "outline_normal" in geometry.point:
+    if "normal" in geometry.corner or "shading_normal" in geometry.corner or "outline_normal" in geometry.point:
         normal_matrix = np.linalg.inv(linear).T
-        for columns, updates, key in ((geometry.corner, corner, "normal"), (geometry.point, point, "outline_normal")):
+        for columns, updates, key in (
+            (geometry.corner, corner, "normal"),
+            (geometry.corner, corner, "shading_normal"),
+            (geometry.point, point, "outline_normal"),
+        ):
             if key in columns:
                 rows = columns[key] @ normal_matrix.T
                 lengths = np.linalg.norm(rows, axis=1, keepdims=True)
                 updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
-    return geometry.replace(point=point, corner=corner)
+    whole: dict[str, Any] = {}
+    if float(np.linalg.det(linear)) < 0.0:
+        corner, whole = packing.flip_winding(geometry, corner)
+    return geometry.replace(point=point, corner=corner, whole=whole)

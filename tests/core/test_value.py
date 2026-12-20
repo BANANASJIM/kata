@@ -240,16 +240,24 @@ def test_skeleton_round_trips_across_native_skeleton() -> None:
             "inverse_bind": binds,
         },
     )
-    native_rig = conversion._skeleton(packing.from_skeleton(skeleton))  # noqa: SLF001
+    packed = packing.from_skeleton(skeleton)
+    assert "inherit_scales" in packed
+    assert "follows" in packed
+    native_rig = conversion._skeleton(packed)  # noqa: SLF001
     rebuilt = packing.to_skeleton(conversion._rig(native_rig))  # noqa: SLF001
     assert rebuilt.names == skeleton.names
-    for name in ("parent", "translation", "rotation", "scale", "inverse_bind"):
+    for name in ("parent", "translation", "rotation", "scale", "inherit_scale", "follow", "inverse_bind"):
         assert rebuilt.joint[name].dtype == skeleton.joint[name].dtype
         assert np.array_equal(rebuilt.joint[name], skeleton.joint[name]), name
-    assert np.array_equal(rebuilt.joint["inherit_scale"], np.ones(4, dtype=bool))
-    assert np.array_equal(rebuilt.joint["follow"], np.full(4, -1, dtype=np.int32))
+    assert value.digest(rebuilt) == value.digest(skeleton)
     again = packing.to_skeleton(conversion._rig(conversion._skeleton(packing.from_skeleton(rebuilt))))  # noqa: SLF001
     assert value.digest(again) == value.digest(rebuilt)
+
+    # Omitting optional fields still defaults inherit_scale to True and follow to -1.
+    bare_dict = {k: v for k, v in packed.items() if k not in ("inherit_scales", "follows")}
+    bare = packing.to_skeleton(conversion._rig(conversion._skeleton(bare_dict)))  # noqa: SLF001
+    assert np.array_equal(bare.joint["inherit_scale"], np.ones(4, dtype=bool))
+    assert np.array_equal(bare.joint["follow"], np.full(4, -1, dtype=np.int32))
 
 
 @pytest.mark.parametrize("mode", ["no_corner_attrs", "seamless", "seamed"])

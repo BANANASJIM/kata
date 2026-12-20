@@ -70,12 +70,15 @@ pub(super) fn kernel_body_proportion<'py>(
     let (moved, rig) = py
         .detach(|| {
             let rig = skeleton.map(|s| {
-                Skeleton(proportion::carry(
-                    &s.0,
-                    meshes.values().map(|v| &v.0),
-                    &layout.landmarks,
-                    &solved.joints,
-                ))
+                Skeleton::with_meta(
+                    proportion::carry(
+                        &s.inner,
+                        meshes.values().map(|v| &v.0),
+                        &layout.landmarks,
+                        &solved.joints,
+                    ),
+                    Some(s),
+                )
             });
             let moved = meshes
                 .into_iter()

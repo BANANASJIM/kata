@@ -11,8 +11,8 @@ pub(super) fn kernel_hair_cards(
     chain_prefix: &str,
 ) -> PyResult<(Part, Option<Skeleton>)> {
     let group = from_python(group, "group")?;
-    let (mesh, rig) = kata_hair::cards(chain_prefix, &group, skeleton.map(|s| &s.0), None).map_err(input)?;
-    Ok((Part(mesh), rig.map(Skeleton)))
+    let (mesh, rig) = kata_hair::cards(chain_prefix, &group, skeleton.map(|s| &s.inner), None).map_err(input)?;
+    Ok((Part(mesh), rig.map(Skeleton::from_model)))
 }
 
 #[pyfunction]
@@ -43,7 +43,7 @@ pub(super) fn kernel_hair_sheet_build<'py>(
     skeleton: Option<&Skeleton>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let style: Style = from_python(style, "style")?;
-    let built = style.build(skeleton.map(|s| &s.0), None).map_err(input)?;
+    let built = style.build(skeleton.map(|s| &s.inner), None).map_err(input)?;
     let report = serde_json::json!({"charts": built.charts, "inner": built.inner, "joins": style.joins()});
     Ok((Part(built.mesh), to_python(py, &report)?))
 }

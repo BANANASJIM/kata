@@ -145,11 +145,15 @@ def test_fold_uses_live_normals_after_place() -> None:
     rotation = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])
     result = Data(arrays={"id": g.point["id"], "position": g.point["position"] @ rotation.T})
     placed, _ = shape.place(g, result)
-    np.testing.assert_array_equal(placed.corner["normal"], g.corner["normal"])
+    np.testing.assert_allclose(placed.corner["normal"], g.corner["normal"] @ rotation.T, atol=1e-6)
     fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
     moved = garment.garment_fold(placed, folds={"crease": fold})
     delta = moved.point["position"] - placed.point["position"]
     np.testing.assert_allclose(delta[0], 0.05 * (g.corner["normal"][0] @ rotation.T), atol=1e-7)
+    stale, _ = shape.place(g, result, update_normals=False)
+    np.testing.assert_array_equal(stale.corner["normal"], g.corner["normal"])
+    moved_stale = garment.garment_fold(stale, folds={"crease": fold})
+    np.testing.assert_allclose(moved_stale.point["position"] - stale.point["position"], delta, atol=1e-7)
 
 
 def test_alignment_rejects_collapsed_targets_and_unknown_ids() -> None:
