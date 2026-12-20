@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use kata_kernel::fair::{FairParams, fair_mesh};
 use kata_lib::intersect::{self, Hits};
 use kata_lib::mesh;
 use kata_lib::panels::{Sheet, build_sheets};
@@ -62,6 +63,44 @@ pub(super) fn kernel_position_remap<'py>(
     let positions = column::<f32, 3>(positions, "positions", "float32")?;
     let remap = py.detach(|| mesh::position_remap(&positions));
     owned(py, &remap, &[remap.len()])
+}
+
+#[pyfunction(signature=(positions, faces, weights, *, radius_m, preserve_volume=0.6, iterations=1, fix_boundary=true))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_fair<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    radius_m: f64,
+    preserve_volume: f64,
+    iterations: usize,
+    fix_boundary: bool,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let weights = array::<f32>(weights, "weights", "float32", &[])?;
+    check_faces("faces", &positions, &faces)?;
+    if weights.len() != positions.len() {
+        return Err(input(format!(
+            "weights has {} entries; positions has {} vertices",
+            weights.len(),
+            positions.len()
+        )));
+    }
+    let params = FairParams {
+        radius_m,
+        preserve_volume,
+        iterations,
+        fix_boundary,
+    };
+    let result = py
+        .detach(|| {
+            let twins = mesh::position_remap(&positions);
+            fair_mesh(&positions, &faces, &twins, &weights, params)
+        })
+        .map_err(input)?;
+    Ok((vectors(py, &result.deltas)?, to_python(py, &result.stats)?))
 }
 
 #[pyfunction]

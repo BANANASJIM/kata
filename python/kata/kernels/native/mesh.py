@@ -22,6 +22,28 @@ def position_remap(positions: ArrayLike) -> NDArray[np.uint32]:
     return _kata.kernel_position_remap(positions)
 
 
+def fair(  # noqa: PLR0913
+    positions: ArrayLike,
+    triangles: ArrayLike,
+    weights: ArrayLike,
+    *,
+    radius_m: float,
+    preserve_volume: float = 0.6,
+    iterations: int = 1,
+    fix_boundary: bool = True,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Volume-preserving local mesh fairing returning `(deltas, stats)`."""
+    return _kata.kernel_fair(
+        positions,
+        triangles,
+        weights,
+        radius_m=radius_m,
+        preserve_volume=preserve_volume,
+        iterations=iterations,
+        fix_boundary=fix_boundary,
+    )
+
+
 def flip_caps(positions: ArrayLike, triangles: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]:
     """Open three-face interior caps by edge flips; returns updated triangles and raw flip report."""
     return _kata.kernel_flip_caps(positions, triangles)

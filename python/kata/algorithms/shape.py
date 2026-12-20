@@ -1,11 +1,11 @@
 """Changing where points are."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing
 from kata.core.algorithm import query, register
@@ -438,3 +438,155 @@ def place(geometry: Geometry, result: Data) -> tuple[Geometry, dict[str, Any]]:
         "moved": len(rows),
         "missing": _missing(result.arrays["id"], found),
     }
+
+
+def _parse_fair_params(
+    radius_m: float,
+    preserve_volume: float,
+    iterations: int,
+    boundary: str,
+    transport: str,
+) -> tuple[float, float, int, bool]:
+    if isinstance(radius_m, bool) or not np.isfinite(radius_m) or radius_m < 0.0:
+        message = "radius_m must be finite and non-negative"
+        raise ValueError(message)
+    if isinstance(preserve_volume, bool) or not np.isfinite(preserve_volume) or not (0.0 <= preserve_volume <= 1.0):
+        message = "preserve_volume must be finite and in [0, 1]"
+        raise ValueError(message)
+    if isinstance(iterations, bool) or not isinstance(iterations, int | np.integer) or iterations < 0:
+        message = "iterations must be a non-negative integer"
+        raise ValueError(message)
+    if boundary not in ("fixed", "free"):
+        message = f"unknown boundary {boundary!r}; expected 'fixed' or 'free'"
+        raise ValueError(message)
+    if transport not in ("surface", "vertex"):
+        message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
+        raise ValueError(message)
+    return float(radius_m), float(preserve_volume), int(iterations), boundary == "fixed"
+
+
+def _check_unit_weights(values: NDArray[np.float64]) -> None:
+    if not (np.isfinite(values).all() and (values >= 0.0).all() and (values <= 1.0).all()):
+        message = "weights must be finite and in [0, 1]"
+        raise ValueError(message)
+
+
+def _parse_uint64_ids(raw: Any, name: str) -> NDArray[np.uint64]:
+    arr = np.asarray(raw).reshape(-1)
+    if len(arr) == 0:
+        return np.empty(0, dtype=np.uint64)
+    if arr.dtype.kind not in ("i", "u") or bool((arr < 0).any()):
+        message = f"{name} must be non-negative integers"
+        raise ValueError(message)
+    return arr.astype(np.uint64)
+
+
+def _scatter_id_weights(
+    geometry: Geometry, ids_arr: NDArray[np.uint64], vals: NDArray[np.float64]
+) -> tuple[NDArray[np.float32], list[int]]:
+    dense = np.zeros(len(geometry.point["id"]), dtype=np.float32)
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
+    missing: list[int] = []
+    for pid_val, w_val in zip(ids_arr, vals, strict=True):
+        pid = int(pid_val)
+        rows = rows_by_id.get(pid)
+        if rows is None:
+            missing.append(pid)
+            continue
+        for row in rows:
+            dense[row] = float(w_val)
+    return dense, missing
+
+
+def _resolve_fair_weights(
+    geometry: Geometry,
+    ids: Sequence[int] | None,
+    weights: Mapping[str, Any] | ArrayLike | None,
+) -> tuple[NDArray[np.float32], list[int]]:
+    if ids is not None and weights is not None:
+        message = "give ids or weights, not both"
+        raise ValueError(message)
+    count = len(geometry.point["id"])
+    if ids is None and weights is None:
+        return np.ones(count, dtype=np.float32), []
+    if ids is not None:
+        ids_arr = _parse_uint64_ids(ids, "ids")
+        return _scatter_id_weights(geometry, ids_arr, np.ones(len(ids_arr), dtype=np.float64))
+    if isinstance(weights, Mapping):
+        if "ids" not in weights or "weights" not in weights:
+            message = "weights mapping must contain 'ids' and 'weights'"
+            raise ValueError(message)
+        ids_arr = _parse_uint64_ids(weights["ids"], "weights['ids']")
+        vals = np.asarray(weights["weights"], dtype=np.float64).reshape(-1)
+        if len(ids_arr) != len(vals):
+            message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
+            raise ValueError(message)
+        _check_unit_weights(vals)
+        return _scatter_id_weights(geometry, ids_arr, vals)
+    arr = np.asarray(weights, dtype=np.float64)
+    if arr.shape != (count,):
+        message = f"weights must have shape ({count},), got {arr.shape}"
+        raise ValueError(message)
+    _check_unit_weights(arr)
+    return arr.astype(np.float32), []
+
+
+@register(id="fair")
+def fair(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    radius_m: float,
+    ids: Sequence[int] | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    preserve_volume: float = 0.6,
+    iterations: int = 1,
+    boundary: str = "fixed",
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Smooth high-frequency surface noise over a weighted region while preserving local volume.
+
+    Give at most one of `ids` (stable point IDs weighted at 1) or `weights` (`{ids, weights}` as returned by
+    `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole geometry. Welds UV
+    seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and soft-body
+    `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0.5, 0.5, 0.2]],
+    ...     [[0, 1, 4], [1, 3, 4], [3, 2, 4], [2, 0, 4]],
+    ...     3,
+    ...     point_ids=[10, 11, 12, 13, 14],
+    ... )
+    >>> out, report = fair(g, radius_m=0.5, ids=[14], preserve_volume=0.0)
+    >>> bool(0.0 <= out.point["position"][4, 2] < 0.2), report["moved"]
+    (True, 1)
+    """
+    radius, preserve, iters, fix_boundary = _parse_fair_params(
+        radius_m, preserve_volume, iterations, boundary, transport
+    )
+    dense_w, missing = _resolve_fair_weights(geometry, ids, weights)
+    warnings: list[str] = []
+    if missing:
+        warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
+
+    deltas_f32, stats = native.fair(
+        geometry.point["position"],
+        _triangles(geometry),
+        dense_w,
+        radius_m=radius,
+        preserve_volume=preserve,
+        iterations=iters,
+        fix_boundary=fix_boundary,
+    )
+    report: dict[str, Any] = {**stats, "missing": missing}
+    if stats["active"] == 0 and radius > 0.0 and iters > 0:
+        warnings.append("fair selected no free vertices")
+    if stats["moved"] == 0 or not deltas_f32.any():
+        return geometry, report | ({"warnings": warnings} if warnings else {})
+
+    out, notes = _apply_deltas(geometry, deltas_f32.astype(np.float64), transport)
+    fold_report, fold_warnings = _check_folds(geometry, out, folds)
+    warnings.extend(fold_warnings)
+    report |= {"folds": fold_report} | notes | ({"warnings": warnings} if warnings else {})
+    return out, report

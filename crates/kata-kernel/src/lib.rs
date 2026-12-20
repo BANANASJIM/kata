@@ -2,6 +2,7 @@
 pub mod corrective;
 pub mod curves;
 pub mod driver;
+pub mod fair;
 pub mod field;
 pub mod fit;
 pub mod fold;
@@ -9,6 +10,7 @@ pub mod gpu;
 pub mod graph;
 pub mod hinge;
 pub mod joints;
+pub mod laplacian;
 mod lbs;
 use lbs::skinned;
 pub mod least_squares;
