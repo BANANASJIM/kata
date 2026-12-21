@@ -1,6 +1,6 @@
 //! Solver-neutral quasi-static equilibrium IR and backend [`Solver`] contract.
 //!
-//! Domain crates (`kata-garment`, `kata-anatomy`) build and audit problems using only these types;
+//! Simulation and domain crates (`kata-simulate`, `kata-garment`) build and audit problems using only these types;
 //! concrete solver backends implement [`Solver`] to translate [`Problem`] into their own
 //! representation.
 use serde::{Deserialize, Serialize};

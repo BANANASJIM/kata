@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 /// How many pairs of distinct points lie within `tolerance` of each other, and the smallest such pair (lower
 /// index first), without storing the pairs.
-pub(super) fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2]>) {
+pub fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2]>) {
     distance::close_pairs(points, tolerance)
 }
 
-pub(super) struct Welded {
+pub struct Welded {
     /// One original point index per welded point used by the kept faces.
     pub point_ids: Vec<u32>,
     pub faces: Vec<[u32; 3]>,
@@ -27,7 +27,7 @@ fn exact_key(v: f64) -> u64 {
 
 /// Merges only points at exactly the same position (seam copies), so no surface moves. Triangles left with a
 /// repeated corner or no area are dropped, and so are the points only they used.
-pub(super) fn seams(points: &[DVec3], triangles: &[[u32; 3]]) -> Welded {
+pub fn seams(points: &[DVec3], triangles: &[[u32; 3]]) -> Welded {
     let mut first = HashMap::new();
     let joined: Vec<usize> = points
         .iter()

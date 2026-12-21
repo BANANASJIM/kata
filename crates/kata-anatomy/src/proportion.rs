@@ -118,7 +118,7 @@ impl Solution {
             (t.apply(point) - point).as_vec3()
         };
         let mut out = displace_mesh(mesh, &displace).unwrap_or_else(|| mesh.clone());
-        if out.attributes.contains_key(crate::objects::REST) {
+        if out.attributes.contains_key("rest") {
             let used = kata_kernel::field::referenced(&out);
             kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
         }

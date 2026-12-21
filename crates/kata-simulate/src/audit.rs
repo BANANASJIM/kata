@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// The contact faces at `x`; `None` for a part that has none (a fixed part outside contacts can lose them all).
-pub(super) fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
+pub fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
     mesh(object, x).map(|m| m.search)
 }
 
 /// Face index pairs from a contact surface, as the parts' own triangle indices.
-pub(super) fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u32; 2]> {
+pub fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u32; 2]> {
     hits.iter().map(|&pair| original_pair(a, b, pair)).collect()
 }
 
@@ -26,7 +26,7 @@ fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
     distance::Mesh::new(&x[..object.surface], &object.faces)
 }
 
-pub(super) fn geometry(
+pub fn geometry(
     names: &[&String],
     objects: &[Object],
     problem: &kata_physics::Problem,
@@ -102,7 +102,7 @@ pub(super) fn geometry(
     }))
 }
 
-pub(super) fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
+pub fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
     (0..object.cells.len())
         .filter(|&i| {
             let det = object.cells[i].elastic(x).determinant();
@@ -112,12 +112,12 @@ pub(super) fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
 }
 
 /// The smallest distance between two surfaces, triangle against triangle in f64.
-pub(super) fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<f64, String> {
+pub fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<f64, String> {
     distance::gap(&xa[..a.surface], &a.faces, &xb[..b.surface], &b.faces)
         .ok_or_else(|| "cannot measure the distance between these parts".into())
 }
 
-pub(super) struct Reached {
+pub struct Reached {
     pub max_m: f64,
     pub point_id: Option<u64>,
     pub interior: Option<usize>,
@@ -125,7 +125,7 @@ pub(super) struct Reached {
 }
 
 /// For each body with hard-pinned points (surface or interior): farthest target miss and worst tolerance excess.
-pub(super) fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<Reached>> {
+pub fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<Reached>> {
     objects
         .iter()
         .zip(x)
@@ -160,7 +160,7 @@ pub(super) fn reached(objects: &[Object], x: &[Vec<DVec3>]) -> Vec<Option<Reache
         .collect()
 }
 
-pub(super) fn body(object: &Object, x: &[DVec3]) -> Value {
+pub fn body(object: &Object, x: &[DVec3]) -> Value {
     let xyz = |range: &[DVec3]| range.iter().map(DVec3::to_array).collect::<Vec<_>>();
     let peak = (0..object.surface)
         .map(|i| x[i].distance(object.start[i]))

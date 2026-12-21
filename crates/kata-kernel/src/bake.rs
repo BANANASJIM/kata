@@ -145,12 +145,14 @@ pub fn bake_mesh_with_normals(
             ))
         })
         .collect::<Result<_, kata_gpu::Error>>()?;
-    Ok(Mesh {
+    let mut out = Mesh {
         positions,
         normals: Some(base_normals),
         morphs,
         ..mesh.clone()
-    })
+    };
+    transform_normal_attributes(mesh, &mut out, skinning, turning)?;
+    Ok(out)
 }
 
 pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {

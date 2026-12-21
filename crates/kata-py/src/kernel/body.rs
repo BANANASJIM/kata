@@ -1,6 +1,7 @@
 use super::super::{Part, Skeleton, array, column, to_python};
 use super::{Geometry, Parts, from_python, input};
-use kata_anatomy::{objects, proportion, structure};
+use kata_anatomy::{proportion, structure};
+use kata_simulate as simulate;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::json;
@@ -11,7 +12,7 @@ type Proportions<'py> = (Output, Option<Skeleton>, Bound<'py, PyAny>);
 
 #[pyfunction]
 pub(super) fn kernel_soft_material(material: &Bound<'_, PyAny>) -> PyResult<()> {
-    let material: objects::Material = from_python(material, "material")?;
+    let material: simulate::Material = from_python(material, "material")?;
     material.check().map_err(input)?;
     Ok(())
 }
@@ -21,25 +22,25 @@ fn require_field<'py>(dict: &Bound<'py, PyDict>, body: &str, key: &str) -> PyRes
         .ok_or_else(|| input(format!("volumes[{body:?}] is missing required field {key:?}")))
 }
 
-fn extract_fiber(value: Option<Bound<'_, PyAny>>) -> PyResult<objects::Fiber> {
+fn extract_fiber(value: Option<Bound<'_, PyAny>>) -> PyResult<simulate::Fiber> {
     let Some(val) = value.filter(|v| !v.is_none()) else {
-        return Ok(objects::Fiber::Uniform([1.0, 0.0, 0.0]));
+        return Ok(simulate::Fiber::Uniform([1.0, 0.0, 0.0]));
     };
     let arr = val.py().import("numpy")?.call_method1("asarray", (&val,))?;
     let shape: Vec<usize> = arr.getattr("shape")?.extract()?;
     match shape.as_slice() {
         [3] => {
             let vals = array::<f64>(&arr, "fiber", "float64", &[])?;
-            Ok(objects::Fiber::Uniform([vals[0], vals[1], vals[2]]))
+            Ok(simulate::Fiber::Uniform([vals[0], vals[1], vals[2]]))
         }
-        [_, 3] => Ok(objects::Fiber::Field(
+        [_, 3] => Ok(simulate::Fiber::Field(
             column::<f64, 3>(&arr, "fiber", "float64")?.to_vec(),
         )),
         _ => Err(input(format!("fiber needs shape (3,) or (T, 3); got {shape:?}"))),
     }
 }
 
-fn extract_volumes(volumes: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, objects::BodyVolume>> {
+fn extract_volumes(volumes: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<String, simulate::BodyVolume>> {
     let mut out = BTreeMap::new();
     let Some(map) = volumes else {
         return Ok(out);
@@ -73,7 +74,7 @@ fn extract_volumes(volumes: Option<&Bound<'_, PyDict>>) -> PyResult<BTreeMap<Str
         };
         out.insert(
             name,
-            objects::BodyVolume {
+            simulate::BodyVolume {
                 cells,
                 interior_rest,
                 interior_position,
@@ -93,7 +94,7 @@ pub(super) fn kernel_soft_solve<'py>(
     meshes: Parts,
     volumes: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let settings: objects::Settings = from_python(settings, "settings")?;
+    let settings: simulate::Settings = from_python(settings, "settings")?;
     let volumes = extract_volumes(volumes)?;
     let parts = meshes.iter().map(|(k, v)| (k.clone(), &v.0)).collect();
     to_python(py, &py.detach(|| settings.solve(&parts, &volumes)).map_err(input)?)
@@ -101,7 +102,7 @@ pub(super) fn kernel_soft_solve<'py>(
 
 #[pyfunction]
 pub(super) fn kernel_measure_rest(py: Python<'_>, mesh: Geometry) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &objects::measure(&mesh.0))
+    to_python(py, &simulate::measure(&mesh.0))
 }
 
 #[pyfunction]

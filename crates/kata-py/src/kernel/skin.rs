@@ -203,7 +203,7 @@ fn extract_bone_fit_input(
     skin_weights: &Bound<'_, PyAny>,
     lock_m: &Bound<'_, PyAny>,
     lock_w: &Bound<'_, PyAny>,
-) -> PyResult<kata_dembones::Input> {
+) -> PyResult<kata_rig::bone_fit::Input> {
     let rest: Vec<[f64; 3]> = column::<f64, 3>(rest_positions, "rest_positions", "float64")?.to_vec();
     let tris: Vec<[u32; 3]> = column::<u32, 3>(triangles, "triangles", "uint32")?.to_vec();
     let n_v = rest.len();
@@ -246,7 +246,7 @@ fn extract_bone_fit_input(
         }
         init_weights.push(row);
     }
-    Ok(kata_dembones::Input {
+    Ok(kata_rig::bone_fit::Input {
         rest_positions: rest,
         triangles: tris,
         frames,
@@ -282,7 +282,7 @@ pub(super) fn kernel_fit_bone_transforms<'py>(
         lock_w,
     )?;
     let spec: BoneFitSettings = super::from_python(settings, "fit_bone_transforms")?;
-    let params = kata_dembones::Params {
+    let params = kata_rig::bone_fit::Params {
         iterations: spec.iterations,
         transform_iterations: spec.transform_iterations,
         weight_iterations: spec.weight_iterations,
@@ -297,7 +297,7 @@ pub(super) fn kernel_fit_bone_transforms<'py>(
     let n_b = solve_input.lock_m.len();
     let n_f = solve_input.frames.len();
     let solved = py
-        .detach(|| kata_dembones::solve(&solve_input, &params))
+        .detach(|| kata_rig::bone_fit::solve(&solve_input, &params))
         .map_err(input)?;
     let flat_mats: Vec<f64> = solved
         .matrices

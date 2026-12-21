@@ -16,6 +16,7 @@ LAYERS = {
     "kata-geodesic": 1,
     "kata-dembones": 1,
     "kata-connections": 2,
+    "kata-simulate": 2,
     "kata-hair": 3,
     "kata-garment": 3,
     "kata-face": 3,
@@ -27,11 +28,13 @@ LAYERS = {
     "kata-py": 4,
 }
 
+SOLVER_CRATES = frozenset({"kata-stark", "kata-dembones", "kata-geodesic"})
+
 # B3 adapter allowlist: each solver, GPU, or heavy external library is confined to its designated adapter crate(s).
 ADAPTER_ALLOWLIST: dict[str, set[str]] = {
-    "kata-stark": {"kata-anatomy"},
-    "kata-dembones": {"kata-py"},
-    "kata-geodesic": {"kata-connections", "kata-py"},
+    "kata-stark": {"kata-simulate"},
+    "kata-dembones": {"kata-rig"},
+    "kata-geodesic": {"kata-connections"},
     "wgpu": {"kata-gpu", "kata-view"},
     "naga": {"kata-gpu"},
     "pollster": {"kata-gpu"},
@@ -86,21 +89,33 @@ def test_external_and_solver_crate_boundaries() -> None:
         actual = dependents.get(crate, set())
         assert actual <= allowed, f"{crate} must only be used by {sorted(allowed)}, found {sorted(actual)}"
 
+    # L4 kata-py must not depend directly on any solver crate; route through L2/L3 owners.
+    py_pkg = next(pkg for pkg in packages if pkg["name"] == "kata-py")
+    py_solvers = {dep["name"] for dep in py_pkg["dependencies"] if dep["name"] in SOLVER_CRATES}
+    assert not py_solvers, f"kata-py must have zero direct solver dependencies, found {sorted(py_solvers)}"
+
     # L0 kata-physics must remain strictly solver-free with zero workspace crate dependencies.
     physics_pkg = next(pkg for pkg in packages if pkg["name"] == "kata-physics")
     physics_internal = {dep["name"] for dep in physics_pkg["dependencies"] if dep["name"] in LAYERS}
     assert not physics_internal, f"kata-physics must have zero internal dependencies, found {sorted(physics_internal)}"
 
-    # Inside kata-anatomy, kata_stark must be confined strictly to objects/backend.rs.
-    anatomy_src = REPO_ROOT / "crates" / "kata-anatomy" / "src"
-    allowed_file = anatomy_src / "objects" / "backend.rs"
+    # kata_stark must be confined strictly to crates/kata-simulate/src/backend.rs (zero references in kata-anatomy).
+    simulate_src = REPO_ROOT / "crates" / "kata-simulate" / "src"
+    allowed_file = simulate_src / "backend.rs"
     assert allowed_file.is_file()
-    leaks = [
+    simulate_leaks = [
         str(path.relative_to(REPO_ROOT))
-        for path in sorted(anatomy_src.rglob("*.rs"))
+        for path in sorted(simulate_src.rglob("*.rs"))
         if path != allowed_file and "kata_stark" in path.read_text(encoding="utf-8")
     ]
-    assert not leaks, f"kata_stark referenced outside objects/backend.rs: {leaks}"
+    assert not simulate_leaks, f"kata_stark referenced outside kata-simulate/src/backend.rs: {simulate_leaks}"
+    anatomy_src = REPO_ROOT / "crates" / "kata-anatomy" / "src"
+    anatomy_leaks = [
+        str(path.relative_to(REPO_ROOT))
+        for path in sorted(anatomy_src.rglob("*.rs"))
+        if "kata_stark" in path.read_text(encoding="utf-8")
+    ]
+    assert not anatomy_leaks, f"kata_stark must not be referenced inside kata-anatomy: {anatomy_leaks}"
 
 
 def test_solver_build_scripts_do_not_reference_stark() -> None:

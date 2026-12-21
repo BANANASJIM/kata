@@ -767,11 +767,8 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "kata-physics",
- "kata-stark",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
 ]
 
@@ -944,17 +941,16 @@ dependencies = [
  "kata-anatomy",
  "kata-annotate",
  "kata-connections",
- "kata-dembones",
  "kata-export",
  "kata-face",
  "kata-garment",
- "kata-geodesic",
  "kata-hair",
  "kata-kernel",
  "kata-lib",
  "kata-model",
  "kata-record",
  "kata-rig",
+ "kata-simulate",
  "kata-view",
  "numpy",
  "pyo3",
@@ -981,10 +977,27 @@ name = "kata-rig"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.12",
+ "kata-dembones",
  "kata-gpu",
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "thiserror",
+]
+
+[[package]]
+name = "kata-simulate"
+version = "0.1.0"
+dependencies = [
+ "glam 0.33.12",
+ "kata-kernel",
+ "kata-lib",
+ "kata-model",
+ "kata-physics",
+ "kata-stark",
+ "serde",
+ "serde_json",
+ "sha2",
  "thiserror",
 ]
 

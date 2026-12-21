@@ -26,7 +26,7 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
 }
 
 /// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
-pub(super) fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super::BodyVolume>) -> Option<String> {
+pub fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super::BodyVolume>) -> Option<String> {
     let rows = column(mesh, REST, Level::Point, 3).ok()?;
     let mut hash = Sha256::new();
     for v in rows {
@@ -79,7 +79,7 @@ pub(super) fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super
     )
 }
 
-pub(super) fn rest(mesh: &Mesh) -> Result<Vec<DVec3>, String> {
+pub fn rest(mesh: &Mesh) -> Result<Vec<DVec3>, String> {
     Ok(column(mesh, REST, Level::Point, 3)?
         .as_chunks::<3>()
         .0

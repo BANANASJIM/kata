@@ -43,6 +43,7 @@ class MeshTopo:
     n_points: int
     n_faces: int
     raw_face_count: int
+    raw_corner_count: int
     face_counts: NDArray[np.uint32]
     face_indices: NDArray[np.uint32]
     face_keep: NDArray[np.intp] | None
@@ -68,6 +69,8 @@ def flip_corner_perm(face_counts: NDArray[np.uint32]) -> NDArray[np.intp]:
 def _expand_to_corners(values: NDArray[Any], interp: str, topo: MeshTopo) -> NDArray[Any] | None:
     out: NDArray[Any] | None = None
     if interp == "faceVarying":
+        if len(values) != topo.raw_corner_count:
+            return None
         arr = values if topo.corner_keep is None else values[topo.corner_keep]
         if len(arr) == len(topo.face_indices):
             out = arr[topo.corner_perm] if topo.corner_perm is not None else arr

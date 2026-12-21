@@ -149,4 +149,82 @@ mod tests {
         let tan4 = baked.attributes["TANGENT"].as_floats().expect("floats");
         assert!((tan4[0] + 1.0).abs() < 1e-5 && (tan4[1]).abs() < 1e-5 && (tan4[3] + 1.0).abs() < 1e-5);
     }
+
+    #[test]
+    fn bake_mesh_with_normals_recompute_rotates_tangent_outline_and_shading_normals() {
+        let mut mesh = Mesh {
+            positions: vec![[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 0.0, 1.0]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            normals: Some(vec![[0.0, -1.0, 0.0]; 3].into()),
+            ..Mesh::default()
+        };
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 3], 1);
+        mesh.joints = Some(joints);
+        mesh.weights = Some(weights);
+        mesh.attributes.insert(
+            "outline_normal".into(),
+            Attribute {
+                level: Level::Point,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into()),
+                edges: None,
+            },
+        );
+        mesh.attributes.insert(
+            "shading_normal".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0].into()),
+                edges: None,
+            },
+        );
+        mesh.attributes.insert(
+            "tangent".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 4,
+                values: Values::F32(vec![1.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0].into()),
+                edges: None,
+            },
+        );
+        mesh.attributes.insert(
+            "TANGENT".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 4,
+                values: Values::F32(vec![0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0].into()),
+                edges: None,
+            },
+        );
+        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let turning = normal_matrices(&[rot]);
+        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Recompute) else {
+            return;
+        };
+        let base_normals = baked.normals.as_deref().expect("recomputed normals");
+        assert!((base_normals[0][0] - 1.0).abs() < 1e-5 && base_normals[0][1].abs() < 1e-5);
+        let outline = baked.attributes["outline_normal"].as_floats().expect("floats");
+        assert!(outline[0].abs() < 1e-5 && (outline[1] - 1.0).abs() < 1e-5 && outline[2].abs() < 1e-5);
+        let shading = baked.attributes["shading_normal"].as_floats().expect("floats");
+        assert!((shading[0] + 1.0).abs() < 1e-5 && shading[1].abs() < 1e-5 && shading[2].abs() < 1e-5);
+        let tan = baked.attributes["tangent"].as_floats().expect("floats");
+        for (i, expected_w) in [-1.0_f32, 1.0, -1.0].into_iter().enumerate() {
+            let row = &tan[i * 4..(i + 1) * 4];
+            assert!(row.iter().all(|v| v.is_finite()));
+            assert!(row[0].abs() < 1e-5 && (row[1] - 1.0).abs() < 1e-5 && row[2].abs() < 1e-5);
+            assert!((row[3] - expected_w).abs() < 1e-5);
+        }
+        let tan_upper = baked.attributes["TANGENT"].as_floats().expect("floats");
+        assert!(
+            (tan_upper[0] + 1.0).abs() < 1e-5
+                && tan_upper[1].abs() < 1e-5
+                && tan_upper[2].abs() < 1e-5
+                && (tan_upper[3] + 1.0).abs() < 1e-5
+        );
+    }
 }

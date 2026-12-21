@@ -1,5 +1,5 @@
-use kata_anatomy::objects::reshape_rest;
 use kata_model::Mesh;
+use kata_simulate::reshape_rest;
 use serde_json::{Value, json};
 
 pub(super) fn edit(

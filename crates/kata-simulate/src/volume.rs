@@ -19,7 +19,7 @@ pub struct BodyVolume {
     pub cell_moduli_pa: Vec<[f64; 2]>,
 }
 
-pub(super) struct Cell {
+pub struct Cell {
     pub ids: [usize; 4],
     pub volume: f64,
     /// Rest edges inverted, then the inverse active stretch; the elastic deformation is edges(x) * shape.
