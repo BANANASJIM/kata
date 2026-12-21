@@ -1,5 +1,5 @@
-use crate::gpu::{self, Program};
 use glam::Mat4;
+use kata_gpu::compute::{self as gpu, Program};
 use kata_model::{Column, Mesh};
 use std::sync::OnceLock;
 
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn wgsl_is_valid() {
-        crate::gpu::validate(&super::source()).expect("WGSL validates");
+        kata_gpu::validate_wgsl(&super::source()).expect("WGSL validates");
     }
 
     #[test]

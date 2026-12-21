@@ -2,7 +2,6 @@
 
 use glam::Vec3;
 use kata_model::{AlphaMode, MM_PER_M};
-use wgpu::{BlendFactor, BlendState, CompareFunction, Face, StencilState};
 
 use crate::Camera;
 use crate::gpu::View;
@@ -55,65 +54,6 @@ impl PipelineKey {
             Self::Geometry | Self::Shadow => true,
             Self::Shader(key) => key.depth_write,
         }
-    }
-
-    #[must_use]
-    pub const fn depth_compare(self) -> CompareFunction {
-        match self {
-            Self::Geometry | Self::Shadow => CompareFunction::Less,
-            Self::Shader(key) => key.depth_compare.to_wgpu(),
-        }
-    }
-
-    #[must_use]
-    pub const fn cull_mode(self) -> Option<Face> {
-        match self {
-            Self::Geometry | Self::Shadow | Self::Shader(ShaderPipelineKey { cull: None, .. }) => None,
-            Self::Shader(ShaderPipelineKey {
-                cull: Some(CullFace::Front),
-                ..
-            }) => Some(Face::Front),
-            Self::Shader(ShaderPipelineKey {
-                cull: Some(CullFace::Back),
-                ..
-            }) => Some(Face::Back),
-        }
-    }
-
-    #[must_use]
-    pub const fn stencil(self) -> StencilState {
-        match self {
-            Self::Geometry | Self::Shadow => StencilState {
-                front: wgpu::StencilFaceState::IGNORE,
-                back: wgpu::StencilFaceState::IGNORE,
-                read_mask: 0,
-                write_mask: 0,
-            },
-            Self::Shader(key) => key.stencil.to_wgpu(),
-        }
-    }
-
-    #[must_use]
-    pub const fn blend(self) -> Option<BlendState> {
-        let Self::Shader(ShaderPipelineKey { blend: Some(mode), .. }) = self else {
-            return None;
-        };
-        let mut state = BlendState::ALPHA_BLENDING;
-        match mode {
-            BlendMode::Alpha => {}
-            BlendMode::Multiply => {
-                state.color.src_factor = BlendFactor::Dst;
-                state.color.dst_factor = BlendFactor::OneMinusSrcAlpha;
-            }
-            BlendMode::Add => {
-                state.color.src_factor = BlendFactor::SrcAlpha;
-                state.color.dst_factor = BlendFactor::One;
-            }
-            BlendMode::Premultiplied => {
-                state = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-            }
-        }
-        Some(state)
     }
 }
 

@@ -12,10 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 bytemuck.workspace = true
-pollster.workspace = true
-wgpu.workspace = true
 kata-gpu.workspace = true
-naga.workspace = true
 glam.workspace = true
 nalgebra = { version = "0.34", default-features = false, features = ["std"] }
 serde.workspace = true

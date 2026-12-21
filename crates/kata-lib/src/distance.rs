@@ -2,7 +2,12 @@
 //! coarse for micrometre gaps on parts tens of centimetres across.
 use crate::intersect::{Sides, Surface, sides, surface};
 use glam::DVec3;
-use parry3d_f64::{query::PointQuery, shape::Triangle};
+use parry3d_f64::{
+    bounding_volume::Aabb,
+    partitioning::{Bvh, BvhBuildStrategy},
+    query::PointQuery,
+    shape::Triangle,
+};
 use robust::Coord3D;
 
 /// Widens the f32 search past its rounding: absolute (metres) and relative.
@@ -178,6 +183,36 @@ pub fn self_touching(points: &[DVec3], faces: &[[u32; 3]], limit: f64) -> Option
     mesh.within(None, limit).next()
 }
 
+/// How many pairs of distinct points lie within `tolerance` of each other, and the smallest such pair (lower
+/// index first), without storing the pairs.
+#[must_use]
+pub fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2]>) {
+    if points.len() < 2 || tolerance.is_nan() || tolerance < 0.0 {
+        return (0, None);
+    }
+    let leaves: Vec<Aabb> = points.iter().map(|&p| Aabb::new(p, p)).collect();
+    let bvh = Bvh::from_leaves(BvhBuildStrategy::Binned, &leaves);
+    let tol_sq = tolerance * tolerance;
+    let mut count = 0_usize;
+    let mut first: Option<[usize; 2]> = None;
+    for (i, j) in bvh.leaf_pairs(&bvh, |a, b| {
+        let (a, b) = (a.aabb(), b.aabb());
+        (a.mins - b.maxs).max(b.mins - a.maxs).max_element() <= tolerance
+    }) {
+        if i < j {
+            let (a, b) = (i as usize, j as usize);
+            if points[a].distance_squared(points[b]) <= tol_sq {
+                count += 1;
+                let pair = [a, b];
+                if first.is_none_or(|best| pair < best) {
+                    first = Some(pair);
+                }
+            }
+        }
+    }
+    (count, first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +378,78 @@ mod tests {
             &Triangle::new(other_line[0], other_line[1], other_line[2]),
         );
         assert!(d.is_finite() && (d - 0.2).abs() < 1e-12, "unexpected line gap {d}");
+    }
+
+    fn brute_force_close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2]>) {
+        if points.len() < 2 || tolerance.is_nan() || tolerance < 0.0 {
+            return (0, None);
+        }
+        let tol_sq = tolerance * tolerance;
+        let mut count = 0;
+        let mut first = None;
+        for a in 0..points.len() {
+            for b in (a + 1)..points.len() {
+                if points[a].distance_squared(points[b]) <= tol_sq {
+                    count += 1;
+                    if first.is_none() {
+                        first = Some([a, b]);
+                    }
+                }
+            }
+        }
+        (count, first)
+    }
+
+    #[test]
+    fn close_pairs_handles_empty_coincident_and_boundary_cases() {
+        assert_eq!(close_pairs(&[], 1e-3), (0, None));
+        assert_eq!(close_pairs(&[DVec3::ZERO], 1e-3), (0, None));
+        assert_eq!(close_pairs(&[DVec3::ZERO, DVec3::ZERO], -1e-6), (0, None));
+        assert_eq!(close_pairs(&[DVec3::ZERO, DVec3::ZERO], f64::NAN), (0, None));
+
+        // Coincident points including -0.0 vs +0.0 at zero tolerance.
+        let coincident = [
+            DVec3::new(1.0, 2.0, 3.0),
+            DVec3::new(0.0, -0.0, 0.0),
+            DVec3::new(-0.0, 0.0, -0.0),
+            DVec3::new(1.0, 2.0, 3.0),
+        ];
+        assert_eq!(close_pairs(&coincident, 0.0), (2, Some([0, 3])));
+
+        // Exact boundary radius: distance 0.5 is included at 0.5, excluded just below.
+        let boundary = [
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.3, 0.4, 0.0),
+            DVec3::new(0.0, 0.0, 0.5),
+        ];
+        assert_eq!(close_pairs(&boundary, 0.5), (2, Some([0, 1])));
+        assert_eq!(close_pairs(&boundary, 0.5 - 1e-12), (0, None));
+    }
+
+    #[test]
+    fn close_pairs_matches_brute_force_and_is_deterministic() {
+        let mut state: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            #[expect(clippy::cast_precision_loss, reason = "deterministic test coordinates")]
+            let unit = (state >> 11) as f64 / ((1_u64 << 53) as f64);
+            unit
+        };
+        let mut pts: Vec<DVec3> = (0..180)
+            .map(|_| DVec3::new(next() * 0.25, next() * 0.25, next() * 0.25))
+            .collect();
+        // Add tight clusters and exact duplicates at non-zero offsets.
+        pts.push(pts[42]);
+        pts.push(pts[42] + DVec3::new(1e-6, 0.0, 0.0));
+        pts.push(pts[7] + DVec3::new(0.0, 5e-6, 0.0));
+        pts.push(DVec3::new(1000.0, -500.0, 250.0));
+        pts.push(DVec3::new(1000.0 + 4e-6, -500.0, 250.0));
+
+        for tolerance in [0.0, 1e-6, 5e-6, 0.02, 0.06] {
+            let expected = brute_force_close_pairs(&pts, tolerance);
+            let got = close_pairs(&pts, tolerance);
+            assert_eq!(got, expected, "mismatch at tolerance {tolerance}");
+            assert_eq!(close_pairs(&pts, tolerance), got, "non-deterministic at {tolerance}");
+        }
     }
 }

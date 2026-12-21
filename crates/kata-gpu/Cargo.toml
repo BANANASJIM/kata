@@ -10,6 +10,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
+naga.workspace = true
 pollster.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true

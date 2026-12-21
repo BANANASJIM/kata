@@ -1,4 +1,4 @@
-//! Shading programs: a manifest and WGSL written against the `kata.shading/1` ABI, checked with naga.
+//! Shading programs: a manifest and WGSL written against the `kata.shading/1` ABI, checked via `kata-gpu`.
 
 mod generation;
 mod validation;
@@ -402,7 +402,7 @@ pub fn geometry_module() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEBUG, Program, builtins, geometry_module, validation::validate};
+    use super::{DEBUG, Program, builtins, geometry_module};
 
     #[test]
     fn debug_ids_match_the_shader() {
@@ -426,7 +426,6 @@ mod tests {
         for key in DEBUG {
             Program::builtin(&format!("debug.{key}")).expect("debug program loads");
         }
-        let module = naga::front::wgsl::parse_str(&geometry_module()).expect("geometry pass parses");
-        validate(&module).expect("geometry pass validates");
+        kata_gpu::wgsl::validate_render(&geometry_module()).expect("geometry pass validates");
     }
 }

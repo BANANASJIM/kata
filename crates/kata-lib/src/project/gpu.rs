@@ -4,48 +4,18 @@
 use std::sync::OnceLock;
 
 use glam::Vec3;
+use kata_gpu::compute::{self as gpu, Buffer, Context, Program};
 use kata_model::Mesh;
-use wgpu::{Buffer, BufferUsages as Usage, util::DeviceExt};
 
 use super::Projector;
 
-const THREADS: u32 = 64;
-
-struct Context {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    pipeline: wgpu::ComputePipeline,
-    adapter: wgpu::AdapterInfo,
-}
-
 fn source() -> String {
-    [super::TRIANGLE_WGSL, include_str!("nearest.wgsl")].concat()
+    gpu::wgsl(&[super::TRIANGLE_WGSL, include_str!("nearest.wgsl")])
 }
 
-fn init() -> Result<Context, String> {
-    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
-    let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("region projection"),
-        source: wgpu::ShaderSource::Wgsl(source().into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("project"),
-        compilation_options: wgpu::PipelineCompilationOptions {
-            constants: &[("threads", f64::from(THREADS))],
-            ..Default::default()
-        },
-        cache: None,
-    });
-    Ok(Context {
-        device,
-        queue,
-        pipeline,
-        adapter: gpu.adapter.clone(),
-    })
+fn program() -> Result<&'static Program, String> {
+    static CACHE: OnceLock<Program> = OnceLock::new();
+    Program::shared(&CACHE, source, &["project"])
 }
 
 type Packed = [f32; 4];
@@ -83,31 +53,18 @@ fn node(tris: &[Triangle], ids: &mut [u32], tree: &mut Vec<[Packed; 2]>) -> Resu
 }
 
 pub struct Batch {
-    ctx: &'static Context,
+    ctx: Context,
+    program: &'static Program,
     trees: Buffer,
     triangles: Buffer,
     normals: Vec<Vec3>,
     roots: Vec<u32>,
 }
 
-impl Context {
-    fn upload<T: bytemuck::Pod>(&self, data: &[T]) -> Result<Buffer, String> {
-        let contents = bytemuck::cast_slice(data);
-        if contents.len() as u64 > self.device.limits().max_storage_buffer_binding_size {
-            return Err("projection buffer exceeds GPU limit, split target or use cpu".into());
-        }
-        Ok(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents,
-            usage: Usage::STORAGE,
-        }))
-    }
-}
-
 impl Batch {
     pub(crate) fn new(mesh: &Mesh, targets: &[Projector]) -> Result<Self, String> {
-        static CTX: OnceLock<Context> = OnceLock::new();
-        let ctx = kata_gpu::kept(&CTX, init)?;
+        let program = program()?;
+        let ctx = gpu::context()?;
         let tris: Vec<_> = mesh
             .indices
             .iter()
@@ -134,6 +91,7 @@ impl Batch {
         }
         Ok(Self {
             ctx,
+            program,
             trees: ctx.upload(&tree)?,
             triangles: ctx.upload(&tris)?,
             normals,
@@ -141,8 +99,8 @@ impl Batch {
         })
     }
 
-    pub(crate) fn name(&self) -> &str {
-        &self.ctx.adapter.name
+    pub(crate) const fn name(&self) -> &str {
+        self.ctx.name
     }
 
     pub(crate) fn project(
@@ -150,56 +108,21 @@ impl Batch {
         queries: impl Iterator<Item = ([f32; 3], usize)>,
     ) -> Result<Vec<([f32; 3], Vec3, usize)>, String> {
         let data: Vec<_> = queries.map(|(p, i)| pack(p, self.roots[i])).collect();
-        let ctx = self.ctx;
-        let device = &ctx.device;
-        let count = u32::try_from(data.len()).map_err(|e| e.to_string())?.div_ceil(THREADS);
-        if count > device.limits().max_compute_workgroups_per_dimension {
-            return Err("too many samples for GPU dispatch".into());
+        if data.is_empty() {
+            return Ok(Vec::new());
         }
-        let input = ctx.upload(&data)?;
-        let buffer = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: input.size(),
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let output = buffer(Usage::STORAGE | Usage::COPY_SRC);
-        let read = buffer(Usage::MAP_READ | Usage::COPY_DST);
-        let entries: Vec<_> = (0..)
-            .zip([&self.trees, &self.triangles, &input, &output])
-            .map(|(binding, b)| wgpu::BindGroupEntry {
-                binding,
-                resource: b.as_entire_binding(),
-            })
-            .collect();
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &ctx.pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            pass.set_pipeline(&ctx.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(count, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, input.size());
-        ctx.queue.submit([encoder.finish()]);
-        let (tx, rx) = std::sync::mpsc::channel();
-        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| e.to_string())?;
-        rx.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        let bytes = read.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
-        bytemuck::cast_slice::<_, Packed>(&bytes)
-            .iter()
-            .map(|&[x, y, z, id]| {
+        let input = self.ctx.upload(&data)?;
+        let output = self.ctx.array::<Packed>(data.len())?;
+        let dispatch = self.program.bind(
+            "project",
+            data.len(),
+            &[(0, &self.trees), (1, &self.triangles), (2, &input), (3, &output)],
+        );
+        self.ctx.run(&[dispatch], 1);
+        self.ctx
+            .read::<Packed>(&output)?
+            .into_iter()
+            .map(|[x, y, z, id]| {
                 let i = id.to_bits() as usize;
                 let n = self.normals.get(i).ok_or("GPU projection missed target")?;
                 Ok(([x, y, z], *n, i))
@@ -212,12 +135,6 @@ impl Batch {
 mod tests {
     #[test]
     fn wgsl_is_valid() {
-        let module = naga::front::wgsl::parse_str(&super::source()).expect("WGSL parses");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("WGSL validates");
+        kata_gpu::validate_wgsl(&super::source()).expect("WGSL validates");
     }
 }

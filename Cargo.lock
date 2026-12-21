@@ -768,7 +768,6 @@ dependencies = [
  "kata-lib",
  "kata-model",
  "kata-stark",
- "rstar",
  "serde",
  "serde_json",
  "sha2",
@@ -861,6 +860,8 @@ dependencies = [
 name = "kata-gpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
+ "naga",
  "pollster",
  "thiserror",
  "wgpu",
@@ -885,12 +886,9 @@ dependencies = [
  "glam 0.33.12",
  "kata-gpu",
  "kata-model",
- "naga",
  "nalgebra",
- "pollster",
  "serde",
  "thiserror",
- "wgpu",
 ]
 
 [[package]]
@@ -906,10 +904,8 @@ dependencies = [
  "kata-gpu",
  "kata-model",
  "meshopt",
- "naga",
  "parry3d",
  "parry3d-f64",
- "pollster",
  "rayon",
  "resvg",
  "robust",
@@ -919,7 +915,6 @@ dependencies = [
  "thiserror",
  "ufbx",
  "urlencoding",
- "wgpu",
 ]
 
 [[package]]
@@ -977,6 +972,7 @@ name = "kata-rig"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.12",
+ "kata-gpu",
  "kata-kernel",
  "kata-lib",
  "kata-model",
@@ -1006,9 +1002,7 @@ dependencies = [
  "image",
  "kata-gpu",
  "kata-model",
- "naga",
  "png 0.18.1",
- "pollster",
  "rayon",
  "serde",
  "serde_json",

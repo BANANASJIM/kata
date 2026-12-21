@@ -11,11 +11,11 @@ fn boxDist(p: vec3f, i: u32) -> f32 {
     return dot(d,d);
 }
 
-override threads: u32;
-@compute @workgroup_size(threads)
-fn project(@builtin(global_invocation_id) id: vec3u) {
-    if (id.x>=arrayLength(&queries)) { return; }
-    let query = queries[id.x];
+@compute @workgroup_size(LANES)
+fn project(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) size: vec3u) {
+    let idx = linear(id, size);
+    if (idx>=arrayLength(&queries)) { return; }
+    let query = queries[idx];
     let p = query.p;
     var best = 3.4e38;
     var hit = Record(p,0xffffffffu);
@@ -48,5 +48,5 @@ fn project(@builtin(global_invocation_id) id: vec3u) {
             }
         }
     }
-    results[id.x] = hit;
+    results[idx] = hit;
 }

@@ -6,7 +6,6 @@ pub mod fair;
 pub mod field;
 pub mod fit;
 pub mod fold;
-pub mod gpu;
 pub mod graph;
 pub mod hinge;
 pub mod joints;
