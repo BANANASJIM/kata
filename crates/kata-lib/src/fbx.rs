@@ -488,18 +488,37 @@ fn corner_key(mesh: &ufbx::Mesh, ix: usize) -> (u32, u32, u32) {
     )
 }
 
-fn triangulate(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Result<(Corners, Vec<[u32; 3]>), Error> {
-    let mut scratch = vec![0u32; mesh.max_face_triangles * 3];
+struct PolygonMesh {
+    corners: Corners,
+    indices: Vec<[u32; 3]>,
+    polygon_sizes: Option<Column<u32>>,
+}
+
+fn build_polygons(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Result<PolygonMesh, Error> {
     let mut found: BTreeMap<(u32, u32, u32), usize> = BTreeMap::new();
-    let mut triangles = Vec::new();
+    let mut polygons: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(faces.len());
+    let mut sizes: Vec<u32> = Vec::with_capacity(faces.len());
     for &face in faces {
-        let count = ufbx::triangulate_face(&mut scratch, mesh, face) as usize;
-        for corner in scratch[..count * 3].as_chunks::<3>().0 {
-            triangles.push(corner.map(|ix| {
-                let ix = ix as usize;
-                *found.entry(corner_key(mesh, ix)).or_insert(ix)
-            }));
+        let begin = face.index_begin as usize;
+        let len = face.num_indices as usize;
+        if len < 3 {
+            continue;
         }
+        let end = begin
+            .checked_add(len)
+            .filter(|&end| end <= mesh.vertex_indices.len())
+            .ok_or_else(|| input(FORMAT, "face corner range exceeds vertex_indices"))?;
+        let mut poly: Vec<(u32, u32, u32)> = Vec::with_capacity(len);
+        for ix in begin..end {
+            let key = corner_key(mesh, ix);
+            found.entry(key).or_insert(ix);
+            poly.push(key);
+        }
+        if flipped {
+            poly[1..].reverse();
+        }
+        sizes.push(u32::try_from(len).map_err(|_| input(FORMAT, "polygon size exceeds u32"))?);
+        polygons.push(poly);
     }
     let order: Vec<((u32, u32, u32), usize)> = found.into_iter().collect();
     let slots: HashMap<(u32, u32, u32), u32> = order
@@ -508,18 +527,20 @@ fn triangulate(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Result
         .map(|(slot, &(key, _))| u32::try_from(slot).map(|slot| (key, slot)))
         .collect::<Result<_, _>>()
         .map_err(|_| input(FORMAT, "mesh has over 2^32 vertices"))?;
-    let indices = triangles
-        .into_iter()
-        .map(|corner| {
-            let mut triangle = corner.map(|ix| slots[&corner_key(mesh, ix)]);
-            if flipped {
-                triangle.swap(1, 2);
-            }
-            triangle
-        })
-        .collect();
+    let mut indices = Vec::with_capacity(sizes.iter().map(|&size| size as usize - 2).sum());
+    for poly in &polygons {
+        let first = slots[&poly[0]];
+        for pair in poly[1..].windows(2) {
+            indices.push([first, slots[&pair[0]], slots[&pair[1]]]);
+        }
+    }
+    let polygon_sizes = sizes.iter().any(|&size| size != 3).then(|| sizes.into());
     let keys = order.into_iter().map(|((point, _, _), ix)| (point, ix)).collect();
-    Ok((Corners { keys }, indices))
+    Ok(PolygonMesh {
+        corners: Corners { keys },
+        indices,
+        polygon_sizes,
+    })
 }
 
 fn rigid_joint(node: &ufbx::Node, joints: &Joints, report: &mut Report) -> Option<u16> {
@@ -681,13 +702,18 @@ fn read_mesh(
             (Some(material), true) => format!("{}.{material}", node.element.name),
             _ => node.element.name.to_string(),
         };
-        let (corners, indices) = triangulate(mesh, &faces, to_world.determinant() < 0.0)?;
+        let PolygonMesh {
+            corners,
+            indices,
+            polygon_sizes,
+        } = build_polygons(mesh, &faces, to_world.determinant() < 0.0)?;
         let path = unique_path(tree, &name, &format!("mesh{}", tree.parts.len()), report)?;
         let positions: Column<[f32; 3]> = corners
             .keys
             .iter()
             .map(|&(point, _)| single(to_world.transform_point3(dvec(mesh.vertices[point as usize]))))
             .collect();
+        let point_ids: Column<u64> = corners.keys.iter().map(|&(point, _)| u64::from(point)).collect();
         let normals = read_corner_normals(mesh, &corners, normal_matrix, &path, report);
         let uvs = read_corner_uvs(mesh, &corners, &path, report);
         let skinned = skin
@@ -700,6 +726,8 @@ fn read_mesh(
             Mesh {
                 positions,
                 indices: indices.into(),
+                polygon_sizes,
+                point_ids: Some(point_ids),
                 normals,
                 uvs,
                 joints: joint_slots,
@@ -906,5 +934,102 @@ mod tests {
         assert!((uv0[0] - 0.25).abs() < 1e-6 && (uv0[1] - 0.25).abs() < 1e-6);
         assert!(guarded_uv(&indices, &uvs, 1).is_none());
         assert!(guarded_uv(&indices, &uvs, 2).is_none());
+    }
+
+    #[test]
+    fn quad_fbx_preserves_polygons_normals_uvs_and_skinning() {
+        let fbx = r#"; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 100, "Geometry::quad_strip", "Mesh" {
+        Vertices: *18 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0, 2,0,0, 2,1,0 }
+        PolygonVertexIndex: *8 { a: 0,1,2,-4, 1,4,5,-3 }
+        LayerElementNormal: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Normals: *24 {
+                a: 0,0,1, 0,0,1, 0,0,1, 0,0,1,
+                   0,1,0, 0,1,0, 0,1,0, 0,1,0
+            }
+        }
+        LayerElementUV: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "IndexToDirect"
+            UV: *12 { a: 0,0, 0.5,0, 0.5,1, 0,1, 1,0, 1,1 }
+            UVIndex: *8 { a: 0,1,2,3, 1,4,5,2 }
+        }
+        Layer: 0 {
+            Version: 100
+            LayerElement: { Type: "LayerElementNormal", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementUV", TypedIndex: 0 }
+        }
+    }
+    Model: 200, "Model::quad_strip", "Mesh" {
+        Version: 232
+        Properties70: {}
+    }
+    NodeAttribute: 300, "NodeAttribute::root", "LimbNode" {}
+    Model: 301, "Model::root", "LimbNode" {
+        Version: 232
+        Properties70: {}
+    }
+    Deformer: 400, "Deformer::skin", "Skin" {
+        Version: 101
+    }
+    Deformer: 401, "SubDeformer::cluster", "Cluster" {
+        Version: 100
+        Indexes: *6 { a: 0,1,2,3,4,5 }
+        Weights: *6 { a: 1,1,1,1,1,1 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+    }
+}
+Connections: {
+    C: "OO", 100, 200
+    C: "OO", 200, 0
+    C: "OO", 300, 301
+    C: "OO", 301, 0
+    C: "OO", 400, 100
+    C: "OO", 401, 400
+    C: "OO", 301, 401
+}
+"#;
+        let (tree, _report) = super::read(fbx.as_bytes(), None).expect("read quad fbx");
+        let mesh = tree.parts.values().next().expect("quad_strip part");
+        assert_eq!(mesh.validate(), Ok(()));
+        assert_eq!(mesh.polygon_sizes.as_deref(), Some(&[4, 4][..]));
+        assert_eq!(mesh.polygons().len(), 2);
+        assert_eq!(mesh.polygons()[0].corners.len(), 4);
+        assert_eq!(mesh.polygons()[1].corners.len(), 4);
+
+        let normals = mesh.normals.as_ref().expect("normals");
+        let uvs = mesh.uvs.as_ref().expect("uvs");
+        let joints = mesh.joints.as_ref().expect("skin joints");
+        let weights = mesh.weights.as_ref().expect("skin weights");
+        for &c in &mesh.polygons()[0].corners {
+            assert!((normals[c as usize][2] - 1.0).abs() < 1e-5);
+            assert_eq!(joints.quartet(c as usize, 0)[0], 0);
+            assert!((weights.quartet(c as usize, 0)[0] - 1.0).abs() < 1e-5);
+        }
+        for &c in &mesh.polygons()[1].corners {
+            assert!((normals[c as usize][1] - 1.0).abs() < 1e-5);
+        }
+        // Corner 3 of quad 0 has FBX UV (0, 1) -> V-flipped to (0, 0).
+        let c3 = mesh.polygons()[0].corners[3] as usize;
+        assert!((uvs[c3][0] - 0.0).abs() < 1e-5 && (uvs[c3][1] - 0.0).abs() < 1e-5);
+        // Corner 1 of quad 1 has FBX UV (1, 0) -> V-flipped to (1, 1).
+        let q1c1 = mesh.polygons()[1].corners[1] as usize;
+        assert!((uvs[q1c1][0] - 1.0).abs() < 1e-5 && (uvs[q1c1][1] - 1.0).abs() < 1e-5);
     }
 }

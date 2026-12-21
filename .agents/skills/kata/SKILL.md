@@ -38,7 +38,9 @@ kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docst
 | `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`. |
 | `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, shared recipe, `'api'`, or filter the built-in catalog. |
 | `kata.note` | `note(text: 'str', *, detail: 'str \| None' = None, images: 'Sequence[str \| Path] \| None' = None, ask: 'bool' = False, done: 'bool' = False) -> 'None'` | Mark the current model on the timeline, optionally attaching images or asking for review. |
-| `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file into `{name: Value}` and `{"losses", "defaults", "warnings"}`. |
+| `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP or TGA) into an `Image` value. |
+| `kata.write_image` | `write_image(image: 'Image', path: 'str \| Path') -> 'None'` | Write an `Image` value to `.png` (8-bit or 16-bit; float quantized to 16-bit) or `.jpg`/`.jpeg`. |
+| `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report. |
 | `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step; see `step` for the arguments. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |
 | `Character.revise` | `revise(id: 'str', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use. |
@@ -314,6 +316,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
 | `image_from_svg` | step | Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image. |
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |

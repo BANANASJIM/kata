@@ -22,6 +22,7 @@ from kata.core.receipt import Receipt
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.io import export as io_export
 from kata.io import native
+from kata.io.image import read_image, write_image
 from kata.record import note
 from kata.view import Picture, render
 
@@ -59,9 +60,11 @@ __all__ = [
     "map_for_export",
     "note",
     "open",
+    "read_image",
     "render",
     "save",
     "spec",
+    "write_image",
 ]
 
 
@@ -131,6 +134,8 @@ def _spec_api() -> dict[str, list[dict[str, str]]]:
         ("kata.map_for_export", map_for_export),
         ("kata.spec", spec),
         ("kata.note", note),
+        ("kata.read_image", read_image),
+        ("kata.write_image", write_image),
         ("kata.io.external.read", io.external.read),
     )
     return {

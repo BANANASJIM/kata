@@ -276,9 +276,76 @@ fn semantic(name: &str) -> Option<Semantic> {
     }
 }
 
+fn gltf_semantic(name: &str, width: usize) -> Option<Semantic> {
+    match name {
+        "tangent" if matches!(width, 3 | 4) => Some(Semantic::Tangents),
+        "color" if matches!(width, 3 | 4) => Some(Semantic::Colors(0)),
+        _ => {
+            if let Some(rest) = name.strip_prefix("uv")
+                && !rest.is_empty()
+                && !rest.starts_with('0')
+                && rest.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(set) = rest.parse::<u32>()
+                && width == 2
+            {
+                return Some(Semantic::TexCoords(set));
+            }
+            let sem = semantic(name)?;
+            let valid_width = match sem {
+                Semantic::Tangents => width == 4,
+                Semantic::TexCoords(_) => width == 2,
+                Semantic::Colors(_) => matches!(width, 3 | 4),
+                Semantic::Extras(_) => (1..=4).contains(&width),
+                _ => false,
+            };
+            valid_width.then_some(sem)
+        }
+    }
+}
+
+fn normalized_tangents(values: &[f32], width: usize) -> Vec<[f32; 4]> {
+    let unit = |x: f32, y: f32, z: f32| {
+        let v = glam::Vec3::new(x, y, z);
+        if v.is_finite() {
+            v.try_normalize().unwrap_or(glam::Vec3::X)
+        } else {
+            glam::Vec3::X
+        }
+    };
+    if width == 3 {
+        values
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[x, y, z]| {
+                let n = unit(x, y, z);
+                [n.x, n.y, n.z, 1.0]
+            })
+            .collect()
+    } else {
+        values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[x, y, z, w]| {
+                let n = unit(x, y, z);
+                let sign = if w < 0.0 { -1.0 } else { 1.0 };
+                [n.x, n.y, n.z, sign]
+            })
+            .collect()
+    }
+}
+
+fn clamped_colors(values: &[f32]) -> Vec<f32> {
+    values
+        .iter()
+        .map(|&v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
+        .collect()
+}
+
 #[must_use]
 pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
-    attribute.is_vertex_floats() && semantic(name).is_some()
+    attribute.is_vertex_floats() && gltf_semantic(name, attribute.width).is_some()
 }
 
 #[derive(Default)]
@@ -349,14 +416,32 @@ impl Out {
             }
         }
         for (name, attribute) in &mesh.attributes {
-            let (Some(semantic), Some(values)) = (semantic(name), attribute.as_floats()) else {
+            let (Some(semantic), Some(values)) = (gltf_semantic(name, attribute.width), attribute.as_floats()) else {
                 continue;
             };
             if !vertex_attribute(name, attribute) {
                 continue;
             }
-            let ty = [Type::Scalar, Type::Vec2, Type::Vec3, Type::Vec4][attribute.width - 1];
-            put(&semantic, self.push(values, attribute.rows(), ty, ComponentType::F32));
+            let key = semantic.to_string();
+            if attributes.contains_key(&key) {
+                continue;
+            }
+            let accessor = match semantic {
+                Semantic::Tangents => {
+                    let tangents = normalized_tangents(values, attribute.width);
+                    self.push(&tangents, tangents.len(), Type::Vec4, ComponentType::F32)
+                }
+                Semantic::Colors(_) => {
+                    let colors = clamped_colors(values);
+                    let ty = if attribute.width == 3 { Type::Vec3 } else { Type::Vec4 };
+                    self.push(&colors, attribute.rows(), ty, ComponentType::F32)
+                }
+                _ => {
+                    let ty = [Type::Scalar, Type::Vec2, Type::Vec3, Type::Vec4][attribute.width - 1];
+                    self.push(values, attribute.rows(), ty, ComponentType::F32)
+                }
+            };
+            attributes.insert(key, json!(accessor));
         }
         let mut primitive = json!({"attributes": attributes, "indices": self.push(&mesh.indices, mesh.indices.len() * 3, Type::Scalar, ComponentType::U32)});
         if let Some(material) = material {

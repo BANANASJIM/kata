@@ -1,0 +1,516 @@
+"""OpenUSD `UsdShade` material and texture extraction (zero Kata types)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from kata.kernels.usd.paths import escape_identifier
+
+if TYPE_CHECKING:
+    from kata.kernels.usd._pxr import PxrModules
+
+_SAMPLER_INPUTS = ("uaddressmode", "vaddressmode", "filtertype")
+_PREVIEW_WRAP_TO_MTLX = {"repeat": "periodic", "clamp": "clamp", "mirror": "mirror", "black": "constant"}
+_INDEX_TO_COMPONENT = {0: "r", 1: "g", 2: "b", 3: "a"}
+_COLORSPACE_LINEAR = frozenset({"lin_rec709", "raw", "linear", "lin_srgb", "acescg"})
+_COLORSPACE_SRGB = frozenset({"srgb_texture", "srgb"})
+_DRAW_TYPED_KEYS = ("alpha_mode", "alpha_cutoff", "blend_mode", "double_sided", "render_queue", "depth_write")
+_DRAW_JSON_KEYS = ("stencil", "cast_shadow", "receive_shadow")
+_MAPPED_PREVIEW_INPUTS = frozenset(
+    {
+        "diffuseColor",
+        "roughness",
+        "metallic",
+        "opacity",
+        "clearcoat",
+        "clearcoatRoughness",
+        "ior",
+        "normal",
+        "emissiveColor",
+        "opacityThreshold",
+    }
+)
+_RGB_LEN = 3
+_EPS = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class _MatReadCtx:
+    pxr: PxrModules
+    collector: TextureCollector
+    subject: str
+    report: dict[str, list[str]]
+
+
+def _to_plain_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        return value
+    if hasattr(value, "__len__"):
+        return [float(x) for x in value]
+    return value
+
+
+def _map_colorspace(raw: str | None, *, default: str) -> str:
+    if not raw:
+        return default
+    low = str(raw).strip().lower()
+    if low in _COLORSPACE_SRGB:
+        return "srgb"
+    if low in _COLORSPACE_LINEAR:
+        return "linear"
+    return default
+
+
+def _unique_name(raw: str, taken: set[str], fallback: str) -> str:
+    base = raw or fallback
+    name = base
+    suffix = 2
+    while name in taken:
+        name = f"{base}_{suffix}"
+        suffix += 1
+    taken.add(name)
+    return name
+
+
+class TextureCollector:
+    """Resolves and reads USD/USDZ texture assets once per resolved path."""
+
+    def __init__(self, pxr: PxrModules, stage_dir: Path | None, report: dict[str, list[str]]) -> None:
+        self._pxr = pxr
+        self._stage_dir = stage_dir
+        self._report = report
+        self._resolver = pxr.ar.GetResolver()
+        self._by_resolved: dict[str, str] = {}
+        self._taken: set[str] = set()
+        self.textures: dict[str, tuple[bytes, str]] = {}
+
+    def _read_asset_bytes(self, asset_path: Any) -> tuple[str, bytes] | None:
+        raw_path = str(getattr(asset_path, "path", "") or "")
+        resolved_str = str(getattr(asset_path, "resolvedPath", "") or "")
+        candidates: list[str] = []
+        if resolved_str:
+            candidates.append(resolved_str)
+        if self._stage_dir is not None and raw_path and not Path(raw_path).is_absolute():
+            candidates.append(str((self._stage_dir / raw_path).resolve()))
+        if raw_path:
+            candidates.append(raw_path)
+
+        for cand in candidates:
+            resolved = self._resolver.Resolve(cand)
+            resolved_key = str(resolved) if resolved else cand
+            asset = self._resolver.OpenAsset(resolved) if resolved else None
+            if asset is not None:
+                buf = asset.GetBuffer()
+                if buf is not None:
+                    return resolved_key, bytes(buf)
+            disk = Path(resolved_key)
+            if disk.is_file():
+                return str(disk), disk.read_bytes()
+        return None
+
+    def collect(
+        self,
+        asset_path: Any,
+        *,
+        colorspace: str,
+        preferred_name: str | None = None,
+        subject: str,
+    ) -> str | None:
+        loaded = self._read_asset_bytes(asset_path)
+        if loaded is None:
+            raw_path = str(getattr(asset_path, "path", "") or asset_path)
+            self._report["losses"].append(f"{subject}: could not read texture asset {raw_path!r}")
+            return None
+        resolved_key, raw_bytes = loaded
+        if resolved_key in self._by_resolved:
+            existing_name = self._by_resolved[resolved_key]
+            prev_bytes, prev_space = self.textures[existing_name]
+            if prev_space != colorspace:
+                self.textures[existing_name] = (prev_bytes, "srgb")
+                self._report["warnings"].append(
+                    f"image {existing_name!r} is referenced as both srgb and linear; marked as srgb"
+                )
+            return existing_name
+
+        raw_path = str(getattr(asset_path, "path", "") or "")
+        stem = Path(raw_path).stem if raw_path else "texture"
+        name = _unique_name(preferred_name or stem, self._taken, "texture")
+        self._by_resolved[resolved_key] = name
+        self.textures[name] = (raw_bytes, colorspace)
+        return name
+
+
+def _connected_shader(pxr: PxrModules, inp: Any) -> tuple[Any, str] | None:
+    if not inp or not inp.HasConnectedSource():
+        return None
+    source_info = inp.GetConnectedSource()
+    if not source_info:
+        return None
+    connectable, source_name, _ = source_info
+    prim = connectable.GetPrim()
+    if not prim or not prim.IsValid():
+        return None
+    return pxr.usd_shade.Shader(prim), str(source_name)
+
+
+def _read_mtlx_texcoord(pxr: PxrModules, img_shader: Any) -> int | None:
+    conn = _connected_shader(pxr, img_shader.GetInput("texcoord"))
+    if conn is None:
+        return None
+    uv_shader, _ = conn
+    if str(uv_shader.GetIdAttr().Get() or "") != "ND_texcoord_vector2":
+        return None
+    idx_inp = uv_shader.GetInput("index")
+    val = idx_inp.Get() if idx_inp else None
+    return int(val) if val is not None else None
+
+
+def _unwrap_mtlx_chain(
+    pxr: PxrModules,
+    inp: Any,
+) -> tuple[Any | None, str, float | list[float] | None, str | None]:
+    conn = _connected_shader(pxr, inp)
+    if conn is None:
+        return None, "", None, None
+    shader, _ = conn
+    shader_id = str(shader.GetIdAttr().Get() or "")
+    scale: float | list[float] | None = None
+    component: str | None = None
+
+    if shader_id in ("ND_normalmap", "ND_normalmap_vector2"):
+        scale_inp = shader.GetInput("scale")
+        if scale_inp and scale_inp.GetAttr().HasAuthoredValue():
+            raw_scale = scale_inp.Get()
+            scale = [float(raw_scale[0]), float(raw_scale[1])] if hasattr(raw_scale, "__len__") else float(raw_scale)
+        nxt = _connected_shader(pxr, shader.GetInput("in"))
+        if nxt is None:
+            return None, shader_id, scale, component
+        shader, shader_id = nxt[0], str(nxt[0].GetIdAttr().Get() or "")
+
+    if shader_id == "ND_extract_color4":
+        idx_inp = shader.GetInput("index")
+        if idx_inp and idx_inp.GetAttr().HasAuthoredValue():
+            component = _INDEX_TO_COMPONENT.get(int(idx_inp.Get()))
+        nxt = _connected_shader(pxr, shader.GetInput("in"))
+        if nxt is None:
+            return None, shader_id, scale, component
+        shader, shader_id = nxt[0], str(nxt[0].GetIdAttr().Get() or "")
+
+    return shader, shader_id, scale, component
+
+
+def _read_mtlx_sampler(shader: Any) -> dict[str, str]:
+    sampler: dict[str, str] = {}
+    for prop in _SAMPLER_INPUTS:
+        s_inp = shader.GetInput(prop)
+        if s_inp and s_inp.GetAttr().HasAuthoredValue():
+            sampler[prop] = str(s_inp.Get())
+    return sampler
+
+
+def _read_mtlx_texture(ctx: _MatReadCtx, inp: Any, key: str) -> dict[str, Any] | None:
+    shader, shader_id, scale, component = _unwrap_mtlx_chain(ctx.pxr, inp)
+    if shader is None or not shader_id.startswith("ND_image"):
+        label = shader_id or "unknown"
+        ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unsupported MaterialX node {label!r}")
+        return None
+    file_inp = shader.GetInput("file")
+    if not file_inp or not file_inp.GetAttr().HasAuthoredValue():
+        ctx.report["losses"].append(f"{ctx.subject}.{key}: MaterialX image node missing 'file' asset")
+        return None
+    default_space = "srgb" if "color" in shader_id and component is None else "linear"
+    colorspace = _map_colorspace(file_inp.GetAttr().GetColorSpace(), default=default_space)
+    tex_name = ctx.collector.collect(file_inp.Get(), colorspace=colorspace, subject=f"{ctx.subject}.{key}")
+    if tex_name is None:
+        return None
+
+    binding: dict[str, Any] = {"image": f"image/{tex_name}"}
+    if component is not None:
+        binding["component"] = component
+    if scale is not None:
+        binding["scale"] = scale
+    texcoord = _read_mtlx_texcoord(ctx.pxr, shader)
+    if texcoord is not None and texcoord != 0:
+        binding["texcoord"] = texcoord
+    sampler = _read_mtlx_sampler(shader)
+    if sampler:
+        binding["sampler"] = sampler
+    return binding
+
+
+def _read_mtlx_open_pbr(ctx: _MatReadCtx, mat: Any) -> dict[str, Any] | None:
+    conn = _connected_shader(ctx.pxr, mat.GetSurfaceOutput("mtlx"))
+    if conn is None:
+        return None
+    shader, _ = conn
+    shader_id = str(shader.GetIdAttr().Get() or "")
+    if shader_id != "ND_open_pbr_surface_surfaceshader":
+        ctx.report["losses"].append(f"{ctx.subject}: unsupported MaterialX surface shader {shader_id!r}")
+        return None
+
+    open_pbr: dict[str, Any] = {}
+    for inp in shader.GetInputs():
+        key = inp.GetBaseName()
+        if inp.HasConnectedSource():
+            binding = _read_mtlx_texture(ctx, inp, key)
+            if binding is not None:
+                open_pbr[key] = binding
+        elif inp.GetAttr().HasAuthoredValue():
+            open_pbr[key] = _to_plain_value(inp.Get())
+    return open_pbr
+
+
+def _read_preview_texcoord(pxr: PxrModules, tex_shader: Any) -> int | None:
+    conn = _connected_shader(pxr, tex_shader.GetInput("st"))
+    if conn is None:
+        return None
+    reader, _ = conn
+    var_inp = reader.GetInput("varname")
+    if not var_inp or not var_inp.GetAttr().HasAuthoredValue():
+        return None
+    varname = str(var_inp.Get())
+    if varname in ("st", "st0"):
+        return 0
+    if varname.startswith("st") and varname[2:].isdigit():
+        return int(varname[2:])
+    return None
+
+
+def _read_preview_sampler(tex_shader: Any) -> dict[str, str]:
+    sampler: dict[str, str] = {}
+    for usd_key, mtlx_key in (("wrapS", "uaddressmode"), ("wrapT", "vaddressmode")):
+        w_inp = tex_shader.GetInput(usd_key)
+        if w_inp and w_inp.GetAttr().HasAuthoredValue():
+            mapped = _PREVIEW_WRAP_TO_MTLX.get(str(w_inp.Get()))
+            if mapped:
+                sampler[mtlx_key] = mapped
+    return sampler
+
+
+def _read_preview_scale(tex_shader: Any) -> tuple[float, float, float] | None:
+    scale_inp = tex_shader.GetInput("scale")
+    if not scale_inp or not scale_inp.GetAttr().HasAuthoredValue():
+        return None
+    raw_s = scale_inp.Get()
+    if hasattr(raw_s, "__len__") and len(raw_s) >= _RGB_LEN:
+        return (float(raw_s[0]), float(raw_s[1]), float(raw_s[2]))
+    return None
+
+
+def _read_preview_texture(
+    ctx: _MatReadCtx,
+    inp: Any,
+    key: str,
+    *,
+    is_color: bool,
+    want_component: bool,
+) -> tuple[dict[str, Any], tuple[float, float, float] | None] | None:
+    conn = _connected_shader(ctx.pxr, inp)
+    if conn is None:
+        ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unresolved shader connection")
+        return None
+    tex_shader, out_name = conn
+    shader_id = str(tex_shader.GetIdAttr().Get() or "")
+    if shader_id != "UsdUVTexture":
+        ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unsupported connected shader {shader_id!r}")
+        return None
+    file_inp = tex_shader.GetInput("file")
+    if not file_inp or not file_inp.GetAttr().HasAuthoredValue():
+        ctx.report["losses"].append(f"{ctx.subject}.{key}: UsdUVTexture missing 'file' asset")
+        return None
+    cs_inp = tex_shader.GetInput("sourceColorSpace")
+    cs_raw = str(cs_inp.Get()) if cs_inp and cs_inp.GetAttr().HasAuthoredValue() else ""
+    colorspace = _map_colorspace(cs_raw, default="srgb" if is_color else "linear")
+    tex_name = ctx.collector.collect(file_inp.Get(), colorspace=colorspace, subject=f"{ctx.subject}.{key}")
+    if tex_name is None:
+        return None
+
+    binding: dict[str, Any] = {"image": f"image/{tex_name}"}
+    if want_component and out_name in ("r", "g", "b", "a"):
+        binding["component"] = out_name
+    texcoord = _read_preview_texcoord(ctx.pxr, tex_shader)
+    if texcoord is not None and texcoord != 0:
+        binding["texcoord"] = texcoord
+    sampler = _read_preview_sampler(tex_shader)
+    if sampler:
+        binding["sampler"] = sampler
+    return binding, _read_preview_scale(tex_shader)
+
+
+def _read_preview_scalars(ctx: _MatReadCtx, shader: Any, open_pbr: dict[str, Any]) -> None:
+    scalar_map = (
+        ("roughness", "specular_roughness"),
+        ("metallic", "base_metalness"),
+        ("opacity", "geometry_opacity"),
+        ("clearcoat", "coat_weight"),
+        ("clearcoatRoughness", "coat_roughness"),
+    )
+    for src, dst in scalar_map:
+        inp = shader.GetInput(src)
+        if not inp:
+            continue
+        if inp.HasConnectedSource():
+            tex_res = _read_preview_texture(ctx, inp, dst, is_color=False, want_component=True)
+            if tex_res is not None:
+                open_pbr[dst] = tex_res[0]
+        elif inp.GetAttr().HasAuthoredValue():
+            open_pbr[dst] = float(inp.Get())
+    ior = shader.GetInput("ior")
+    if ior and ior.GetAttr().HasAuthoredValue():
+        open_pbr["specular_ior"] = float(ior.Get())
+
+
+def _read_preview_emissive(ctx: _MatReadCtx, shader: Any, open_pbr: dict[str, Any]) -> None:
+    emissive = shader.GetInput("emissiveColor")
+    if not emissive:
+        return
+    if emissive.HasConnectedSource():
+        tex_res = _read_preview_texture(ctx, emissive, "emission_color", is_color=True, want_component=False)
+        if tex_res is not None:
+            binding, scale_vec = tex_res
+            open_pbr["emission_color"] = binding
+            open_pbr["emission_luminance"] = float(max(scale_vec) if scale_vec is not None else 1.0)
+    elif emissive.GetAttr().HasAuthoredValue():
+        vec = _to_plain_value(emissive.Get())
+        lum = float(max(vec)) if vec else 0.0
+        if lum > _EPS:
+            open_pbr["emission_luminance"] = lum
+            open_pbr["emission_color"] = [float(c) / lum for c in vec]
+
+
+def _report_unmapped_preview_inputs(ctx: _MatReadCtx, shader: Any) -> None:
+    for inp in shader.GetInputs():
+        name = inp.GetBaseName()
+        if name not in _MAPPED_PREVIEW_INPUTS and (inp.HasConnectedSource() or inp.GetAttr().HasAuthoredValue()):
+            ctx.report["losses"].append(f"{ctx.subject}: dropped unmapped UsdPreviewSurface input {name!r}")
+
+
+def _read_preview_surface(ctx: _MatReadCtx, mat: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    open_pbr: dict[str, Any] = {}
+    draw: dict[str, Any] = {}
+    conn = _connected_shader(ctx.pxr, mat.GetSurfaceOutput())
+    if conn is None:
+        return open_pbr, draw
+    shader = conn[0]
+    shader_id = str(shader.GetIdAttr().Get() or "")
+    if shader_id != "UsdPreviewSurface":
+        ctx.report["losses"].append(f"{ctx.subject}: unsupported surface shader {shader_id!r}")
+        return open_pbr, draw
+    ctx.report["defaults"].append(f"{ctx.subject}: converted UsdPreviewSurface to open_pbr")
+
+    diff = shader.GetInput("diffuseColor")
+    if diff and diff.HasConnectedSource():
+        tex_res = _read_preview_texture(ctx, diff, "base_color", is_color=True, want_component=False)
+        if tex_res is not None:
+            open_pbr["base_color"] = tex_res[0]
+    elif diff and diff.GetAttr().HasAuthoredValue():
+        open_pbr["base_color"] = _to_plain_value(diff.Get())
+
+    _read_preview_scalars(ctx, shader, open_pbr)
+    normal = shader.GetInput("normal")
+    if normal and normal.HasConnectedSource():
+        tex_res = _read_preview_texture(ctx, normal, "geometry_normal", is_color=False, want_component=False)
+        if tex_res is not None:
+            open_pbr["geometry_normal"] = tex_res[0]
+    _read_preview_emissive(ctx, shader, open_pbr)
+    _report_unmapped_preview_inputs(ctx, shader)
+
+    threshold = shader.GetInput("opacityThreshold")
+    if threshold and threshold.GetAttr().HasAuthoredValue() and float(threshold.Get()) > 0.0:
+        draw["alpha_mode"] = "mask"
+        draw["alpha_cutoff"] = float(threshold.Get())
+    return open_pbr, draw
+
+
+def _read_draw_attributes(prim: Any) -> dict[str, Any]:
+    draw: dict[str, Any] = {}
+    for key in _DRAW_TYPED_KEYS:
+        attr = prim.GetAttribute(f"kata:draw:{key}")
+        if attr and attr.HasAuthoredValue():
+            val = attr.Get()
+            if key in ("alpha_mode", "blend_mode"):
+                draw[key] = str(val)
+            elif key in ("double_sided", "depth_write"):
+                draw[key] = bool(val)
+            elif key == "render_queue":
+                draw[key] = int(val)
+            else:
+                draw[key] = float(val)
+    for key in _DRAW_JSON_KEYS:
+        attr = prim.GetAttribute(f"kata:draw:{key}")
+        if attr and attr.HasAuthoredValue():
+            draw[key] = json.loads(str(attr.Get()))
+    return draw
+
+
+def _resolve_toon_textures(
+    node: Any,
+    prim: Any,
+    collector: TextureCollector,
+    subject: str,
+    prefix: tuple[str, ...] = (),
+) -> Any:
+    if isinstance(node, Mapping):
+        if isinstance(node.get("image"), str) and node["image"]:
+            attr_path = ":".join(escape_identifier(seg) for seg in prefix)
+            attr_name = f"kata:toon:{attr_path}:file" if attr_path else "kata:toon:file"
+            attr = prim.GetAttribute(attr_name)
+            updated = dict(node)
+            if attr and attr.HasAuthoredValue():
+                preferred = str(node["image"]).removeprefix("image/")
+                colorspace = _map_colorspace(attr.GetColorSpace(), default="srgb")
+                tex_name = collector.collect(
+                    attr.Get(),
+                    colorspace=colorspace,
+                    preferred_name=preferred,
+                    subject=f"{subject}.toon.{attr_path}",
+                )
+                if tex_name is not None:
+                    updated["image"] = f"image/{tex_name}"
+            return updated
+        return {k: _resolve_toon_textures(v, prim, collector, subject, (*prefix, str(k))) for k, v in node.items()}
+    if isinstance(node, list):
+        return [
+            _resolve_toon_textures(item, prim, collector, subject, (*prefix, str(i))) for i, item in enumerate(node)
+        ]
+    return node
+
+
+def _read_toon_attributes(prim: Any, collector: TextureCollector, subject: str) -> dict[str, Any]:
+    data_attr = prim.GetAttribute("kata:toon:data")
+    if not data_attr or not data_attr.HasAuthoredValue():
+        return {}
+    raw = json.loads(str(data_attr.Get()))
+    if not isinstance(raw, dict):
+        return {}
+    resolved = _resolve_toon_textures(raw, prim, collector, subject)
+    return resolved if isinstance(resolved, dict) else {}
+
+
+def read_material(
+    pxr: PxrModules,
+    mat_prim: Any,
+    mat_name: str,
+    collector: TextureCollector,
+    report: dict[str, list[str]],
+) -> dict[str, Any]:
+    """Read a `UsdShade.Material` prim into a plain Kata material dict (`open_pbr`, `kata_toon`, `draw`)."""
+    mat = pxr.usd_shade.Material(mat_prim)
+    ctx = _MatReadCtx(pxr=pxr, collector=collector, subject=f"material/{mat_name}", report=report)
+
+    open_pbr = _read_mtlx_open_pbr(ctx, mat)
+    draw_preview: dict[str, Any] = {}
+    if open_pbr is None:
+        open_pbr, draw_preview = _read_preview_surface(ctx, mat)
+
+    draw = draw_preview | _read_draw_attributes(mat_prim)
+    kata_toon = _read_toon_attributes(mat_prim, collector, ctx.subject)
+    return {k: v for k, v in (("open_pbr", open_pbr), ("kata_toon", kata_toon), ("draw", draw)) if v}

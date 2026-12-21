@@ -162,19 +162,92 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
     return geometry.replace(point=point_updates, corner=corner_updates, whole=whole_updates)
 
 
+_MATCH_MODES = frozenset({"auto", "id", "topology"})
+
+
+def _topology_mismatch(before: Geometry, after: Geometry) -> str | None:
+    if len(before.point["position"]) != len(after.point["position"]):
+        return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
+    has_before = _has_faces(before)
+    has_after = _has_faces(after)
+    if has_before != has_after:
+        return "one geometry has faces and the other does not"
+    if has_before:
+        if len(before.face["size"]) != len(after.face["size"]):
+            return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
+        if not np.array_equal(before.face["size"], after.face["size"]):
+            return "polygon face sizes differ"
+        if not np.array_equal(before.corner["point"], after.corner["point"]):
+            return "corner vertex indices or polygon winding differ"
+    return None
+
+
+def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[int, int, int]]:
+    if match not in _MATCH_MODES:
+        message = f"unknown match mode {match!r}; expected 'auto', 'id', or 'topology'"
+        raise ValueError(message)
+
+    before_ids = before.point["id"]
+    before_rows = packing.rows_by_id(before_ids)
+
+    def _topology_pairs() -> list[tuple[int, int, int]]:
+        mismatch = _topology_mismatch(before, after)
+        if mismatch is not None:
+            message = f"capture_offset (match={match!r}) requires identical topology: {mismatch}"
+            raise ValueError(message)
+        seen: set[int] = set()
+        pairs: list[tuple[int, int, int]] = []
+        for row, pid_val in enumerate(before_ids):
+            pid = int(pid_val)
+            if pid not in seen:
+                seen.add(pid)
+                pairs.append((pid, row, row))
+        pairs.sort(key=lambda item: item[0])
+        return pairs
+
+    if match == "topology":
+        return _topology_pairs()
+
+    has_after_ids = "id" in after.point
+    after_rows = packing.rows_by_id(after.point["id"]) if has_after_ids else {}
+    common = sorted(before_rows.keys() & after_rows.keys())
+
+    if match == "id":
+        return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
+
+    # match == "auto": prefer stable ID match unless IDs do not overlap or look like stripped sequential 0..N-1 IDs
+    # on an identical-topology external mesh whose upstream `before` carries custom stable IDs.
+    if has_after_ids:
+        after_ids = after.point["id"]
+        stripped_sequential = (
+            len(after_ids) == len(before_ids)
+            and bool(np.array_equal(after_ids, np.arange(len(after_ids), dtype=np.uint64)))
+            and not bool(np.array_equal(before_ids, after_ids))
+            and _topology_mismatch(before, after) is None
+        )
+        if common and not stripped_sequential:
+            return [(pid, before_rows[pid][0], after_rows[pid][0]) for pid in common]
+    return _topology_pairs()
+
+
 @query(id="capture_offset")
-def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
+def capture_offset(before: Geometry, after: Geometry, *, match: str = "auto") -> dict[str, Any]:
     """Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
+
+    Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
+    row-for-row matching on identical topology (`match="topology"` or `"auto"` when an external tool stripped
+    custom point IDs), rejecting mismatched topology cleanly.
 
     >>> from kata.core.value import Geometry
     >>> base = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
     >>> hand = base.replace(point={"position": [[0, 0, 0.5], [1, 0, 0], [0, 1, 0]]})
     >>> capture_offset(base, hand)["ids"].tolist()
     [10]
+    >>> stripped = Geometry.polygons([[0, 0, 0.5], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> capture_offset(base, stripped)["ids"].tolist()
+    [10]
     """
-    before_rows = packing.rows_by_id(before.point["id"])
-    after_rows = packing.rows_by_id(after.point["id"])
-    common = sorted(before_rows.keys() & after_rows.keys())
+    pairs = _capture_pairs(before, after, match)
     before_pos = before.point["position"].astype(np.float64)
     after_pos = after.point["position"].astype(np.float64)
     has_faces = _has_faces(before)
@@ -195,9 +268,8 @@ def capture_offset(before: Geometry, after: Geometry) -> dict[str, Any]:
     tris: list[int] = []
     bary: list[NDArray[np.float32]] = []
     tri_local: list[NDArray[np.float64]] = []
-    for pid in common:
-        b_row = before_rows[pid][0]
-        shift = after_pos[after_rows[pid][0]] - before_pos[b_row]
+    for pid, b_row, a_row in pairs:
+        shift = after_pos[a_row] - before_pos[b_row]
         if not shift.any():
             continue
         ids.append(pid)

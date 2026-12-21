@@ -619,3 +619,252 @@ def uv_template(  # noqa: PLR0913
         fill_color=fill_u8 if fill_mask is not None else None,
     )
     return Image(rgba, "srgb")
+
+
+_UV_MATCH_MODES = frozenset({"auto", "id", "topology"})
+
+
+def _uv_columns(geometry: Geometry) -> list[str]:
+    cols = [
+        name
+        for name in sorted(geometry.corner)
+        if name == "uv" or (name.startswith("uv") and len(name) > len("uv") and name[2:].isdigit())
+    ]
+    if "uv" in cols:
+        cols.remove("uv")
+        cols.insert(0, "uv")
+    return cols
+
+
+def _cyclic_corner_offset(dst_pids: list[int], src_pids: list[int]) -> int | None:
+    size = len(dst_pids)
+    if len(src_pids) != size or size == 0:
+        return None
+    first = dst_pids[0]
+    for shift in range(size):
+        if src_pids[shift] == first and all(src_pids[(shift + k) % size] == dst_pids[k] for k in range(size)):
+            return shift
+    return None
+
+
+def _unique_face_row_map(face_ids: NDArray[np.uint64]) -> tuple[dict[int, int] | None, str | None]:
+    row_map: dict[int, int] = {}
+    for row, fid in enumerate(face_ids):
+        key = int(fid)
+        if key in row_map:
+            return None, f"duplicate face ID {key} in uv_source"
+        row_map[key] = row
+    return row_map, None
+
+
+def _map_face_corners_by_id(
+    geometry: Geometry,
+    uv_source: Geometry,
+    src_face_row: dict[int, int],
+) -> tuple[NDArray[np.intp] | None, dict[int, int] | None, str | None]:
+    dst_fids = np.asarray(geometry.face["id"], dtype=np.uint64)
+    dst_sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    src_sizes = np.asarray(uv_source.face["size"], dtype=np.int64)
+    dst_corners = np.asarray(geometry.corner["point"], dtype=np.int64)
+    src_corners = np.asarray(uv_source.corner["point"], dtype=np.int64)
+    dst_pids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    src_pids = np.asarray(uv_source.point["id"], dtype=np.uint64)
+    dst_starts = np.cumsum(dst_sizes) - dst_sizes
+    src_starts = np.cumsum(src_sizes) - src_sizes
+
+    corner_map = np.empty(len(dst_corners), dtype=np.intp)
+    src_pt_to_dst_pt: dict[int, int] = {}
+    for df in range(len(dst_fids)):
+        sf = src_face_row.get(int(dst_fids[df]))
+        if sf is None or int(dst_sizes[df]) != int(src_sizes[sf]):
+            return None, None, f"face ID {int(dst_fids[df])} missing or size differs in uv_source"
+        d_sz = int(dst_sizes[df])
+        d0, s0 = int(dst_starts[df]), int(src_starts[sf])
+        d_pts = dst_corners[d0 : d0 + d_sz]
+        s_pts = src_corners[s0 : s0 + d_sz]
+        shift = _cyclic_corner_offset([int(dst_pids[p]) for p in d_pts], [int(src_pids[p]) for p in s_pts])
+        if shift is None:
+            return None, None, f"face ID {int(dst_fids[df])} corner point IDs or winding differ"
+        for k in range(d_sz):
+            src_local = (shift + k) % d_sz
+            corner_map[d0 + k] = s0 + src_local
+            src_pt_to_dst_pt[int(s_pts[src_local])] = int(d_pts[k])
+    return corner_map, src_pt_to_dst_pt, None
+
+
+def _match_corners_by_id(
+    geometry: Geometry,
+    uv_source: Geometry,
+) -> tuple[NDArray[np.intp] | None, dict[int, int] | None, str | None]:
+    has_ids = all("id" in table for table in (geometry.face, uv_source.face, geometry.point, uv_source.point))
+    if not has_ids:
+        return None, None, "missing stable point['id'] or face['id'] columns"
+    if len(geometry.face["id"]) != len(uv_source.face["id"]):
+        return None, None, f"face count differs ({len(geometry.face['id'])} vs {len(uv_source.face['id'])})"
+    if len(geometry.corner["point"]) != len(uv_source.corner["point"]):
+        return None, None, f"corner count differs ({len(geometry.corner['point'])} vs {len(uv_source.corner['point'])})"
+    src_face_row, dup_err = _unique_face_row_map(np.asarray(uv_source.face["id"], dtype=np.uint64))
+    if src_face_row is None:
+        return None, None, dup_err
+    return _map_face_corners_by_id(geometry, uv_source, src_face_row)
+
+
+def _topology_mismatch_reason(geometry: Geometry, uv_source: Geometry) -> str | None:
+    dst_pts = len(geometry.point["position"])
+    src_pts = len(uv_source.point["position"])
+    if dst_pts != src_pts:
+        return f"point count differs ({dst_pts} vs {src_pts})"
+    dst_sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    src_sizes = np.asarray(uv_source.face["size"], dtype=np.int64)
+    if len(dst_sizes) != len(src_sizes):
+        return f"face count differs ({len(dst_sizes)} vs {len(src_sizes)})"
+    if not np.array_equal(dst_sizes, src_sizes):
+        return "polygon face sizes differ"
+    dst_corners = np.asarray(geometry.corner["point"], dtype=np.int64)
+    src_corners = np.asarray(uv_source.corner["point"], dtype=np.int64)
+    if not np.array_equal(dst_corners, src_corners):
+        return "corner vertex indices or polygon winding differ"
+    return None
+
+
+def _extract_seam_pairs(
+    uv_source: Geometry,
+    src_pt_to_dst_pt: dict[int, int] | None,
+) -> set[tuple[int, int]]:
+    src_edges = np.asarray(uv_source.edge["point"], dtype=np.int64)
+    src_seams = np.asarray(uv_source.edge["seam"], dtype=bool)
+    seam_pairs: set[tuple[int, int]] = set()
+    for (u_raw, v_raw), is_seam in zip(src_edges, src_seams, strict=True):
+        if not bool(is_seam):
+            continue
+        u = src_pt_to_dst_pt.get(int(u_raw)) if src_pt_to_dst_pt is not None else int(u_raw)
+        v = src_pt_to_dst_pt.get(int(v_raw)) if src_pt_to_dst_pt is not None else int(v_raw)
+        if u is not None and v is not None:
+            seam_pairs.add((u, v) if u <= v else (v, u))
+    return seam_pairs
+
+
+def _merge_seams(
+    geometry: Geometry,
+    uv_source: Geometry,
+    src_pt_to_dst_pt: dict[int, int] | None,
+) -> tuple[dict[str, Any], int]:
+    if "seam" not in uv_source.edge or "point" not in uv_source.edge:
+        return {}, 0
+    seam_pairs = _extract_seam_pairs(uv_source, src_pt_to_dst_pt)
+    if "point" not in geometry.edge or len(geometry.edge["point"]) == 0:
+        if not seam_pairs:
+            return {}, 0
+        ordered = sorted(seam_pairs)
+        return {"point": np.asarray(ordered, dtype=np.uint32), "seam": np.ones(len(ordered), dtype=bool)}, len(ordered)
+
+    existing_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
+    existing_keys = [(int(u), int(v)) if u <= v else (int(v), int(u)) for u, v in existing_pts]
+    added = sorted(seam_pairs - set(existing_keys))
+    all_pts = (
+        np.concatenate([existing_pts, np.asarray(added, dtype=np.int64)], axis=0).astype(np.uint32)
+        if added
+        else existing_pts.astype(np.uint32)
+    )
+    out_edges: dict[str, Any] = {
+        "point": all_pts,
+        "seam": np.array([key in seam_pairs for key in existing_keys + added], dtype=bool),
+    }
+    for col, arr in geometry.edge.items():
+        if col not in ("point", "seam"):
+            out_edges[col] = (
+                np.concatenate([arr, np.zeros((len(added), *arr.shape[1:]), dtype=arr.dtype)], axis=0) if added else arr
+            )
+    return out_edges, len(seam_pairs)
+
+
+def _validate_uv_source_columns(uv_source: Geometry) -> list[str]:
+    uv_cols = _uv_columns(uv_source)
+    if not uv_cols:
+        message = "uv_source has no corner UV columns ('uv', 'uv1', ...)"
+        raise ValueError(message)
+    for col in uv_cols:
+        arr = np.asarray(uv_source.corner[col], dtype=np.float32)
+        if arr.ndim != _NDIM_2D or arr.shape[1] != _UV_COMPONENTS or not bool(np.all(np.isfinite(arr))):
+            message = f"uv_source corner[{col!r}] must be finite with shape (C, 2); got {arr.shape}"
+            raise ValueError(message)
+    return uv_cols
+
+
+def _resolve_uv_match(
+    geometry: Geometry,
+    uv_source: Geometry,
+    match: str,
+) -> tuple[str, NDArray[np.intp] | None, dict[int, int] | None]:
+    if match == "id":
+        corner_map, src_pt_to_dst_pt, err = _match_corners_by_id(geometry, uv_source)
+        if corner_map is None:
+            message = f"apply_uv (match='id') failed: {err}"
+            raise ValueError(message)
+        return "id", corner_map, src_pt_to_dst_pt
+    if match == "topology":
+        err = _topology_mismatch_reason(geometry, uv_source)
+        if err is not None:
+            message = f"apply_uv (match='topology') failed: {err}"
+            raise ValueError(message)
+        return "topology", None, None
+
+    corner_map, src_pt_to_dst_pt, id_err = _match_corners_by_id(geometry, uv_source)
+    if corner_map is not None:
+        return "id", corner_map, src_pt_to_dst_pt
+    topo_err = _topology_mismatch_reason(geometry, uv_source)
+    if topo_err is not None:
+        message = (
+            f"apply_uv could not match uv_source to geometry: ID match failed ({id_err}) "
+            f"and topology match failed ({topo_err})"
+        )
+        raise ValueError(message)
+    return "topology", None, None
+
+
+@register(id="apply_uv")
+def apply_uv(
+    geometry: Geometry,
+    uv_source: Geometry,
+    *,
+    match: str = "auto",
+    copy_seams: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively.
+
+    Matches polygons by stable `(face["id"], point["id"])` when preserved (for example across USD round-trips),
+    or by exact polygon topology/winding when an external tool stripped custom IDs. Preserves all upstream
+    positions, IDs, skin weights, morphs, regions, normals, and metadata bit-for-bit.
+
+    >>> from kata.core.value import Geometry
+    >>> base = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[10, 11, 12, 13], face_ids=[5]
+    ... )
+    >>> unwrapped = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+    ...     corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]}
+    ... )
+    >>> out, report = apply_uv(base, unwrapped)
+    >>> report["matched_by"], report["uv_sets"], out.point["id"].tolist()
+    ('topology', ['uv'], [10, 11, 12, 13])
+    """
+    if match not in _UV_MATCH_MODES:
+        message = f"unknown match mode {match!r}; expected 'auto', 'id', or 'topology'"
+        raise ValueError(message)
+    uv_cols = _validate_uv_source_columns(uv_source)
+    matched_by, corner_map, src_pt_to_dst_pt = _resolve_uv_match(geometry, uv_source, match)
+
+    corner_updates = {
+        col: (
+            np.asarray(uv_source.corner[col], dtype=np.float32)[corner_map]
+            if corner_map is not None
+            else np.asarray(uv_source.corner[col], dtype=np.float32)
+        )
+        for col in uv_cols
+    }
+    edge_updates, copied_seams = _merge_seams(geometry, uv_source, src_pt_to_dst_pt) if copy_seams else ({}, 0)
+    out = (
+        geometry.replace(corner=corner_updates, edge=edge_updates)
+        if edge_updates
+        else geometry.replace(corner=corner_updates)
+    )
+    return out, {"matched_by": matched_by, "uv_sets": uv_cols, "copied_seams": copied_seams}

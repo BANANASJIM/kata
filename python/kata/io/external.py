@@ -1,4 +1,4 @@
-"""Reading external 3D formats (glTF/GLB, VRM, FBX, PMX) as Kata values and a loss report.
+"""Reading external 3D formats (OpenUSD, glTF/GLB, VRM, FBX, PMX) as Kata values and a loss report.
 
 External files produce plain values, not a Character. To bring them into a character, add them to a Library and
 load them with a `load` step.
@@ -7,22 +7,23 @@ load them with a `load` step.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image
 from kata.io._mtoon import mtoon_to_structured
-from kata.kernels import native
+from kata.io.image import decode_image_bytes
+from kata.kernels import native, usd
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from kata.core.value import Value
 
 _EPS = 1e-6
 _RGBA_LEN = 4
+_USD_EXTS = frozenset({".usd", ".usda", ".usdc", ".usdz"})
 
 
 def _geometry(mesh: Mapping[str, Any], material: str | None, joints: list[str] | None) -> Geometry:
@@ -129,12 +130,83 @@ def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]
     return {k: v for k, v in (("open_pbr", open_pbr), ("kata_toon", kata_toon), ("draw", draw)) if v}
 
 
+_USD_POINT_COLS = (
+    ("rest", "rest"),
+    ("outline_normal", "outline_normal"),
+    ("outline_width", "outline_width"),
+    ("corner_sharpness", "corner_sharpness"),
+    ("color", "point_color"),
+    ("skin_joint", "skin_joints"),
+    ("skin_weight", "skin_weights"),
+)
+_USD_CORNER_COLS = (
+    ("normal", "normals"),
+    ("shading_normal", "shading_normal"),
+    ("tangent", "tangents"),
+    ("flow", "flow"),
+    ("color", "corner_color"),
+)
+
+
+def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
+    points = part["points"]
+    face_counts = part["face_counts"]
+    point_ids = part["point_ids"] if part["point_ids"] is not None else np.arange(len(points), dtype=np.uint64)
+    face_ids = part["face_ids"] if part["face_ids"] is not None else np.arange(len(face_counts), dtype=np.uint64)
+
+    point_cols: dict[str, Any] = (
+        {"id": point_ids, "position": points}
+        | {col: part[key] for col, key in _USD_POINT_COLS if part.get(key) is not None}
+        | {f"morph/{name}": deltas for name, deltas in (part.get("morphs") or {}).items()}
+    )
+    corner_cols: dict[str, Any] = (
+        {"point": part["face_indices"]}
+        | {col: part[key] for col, key in _USD_CORNER_COLS if part.get(key) is not None}
+        | dict(part.get("uvs") or {})
+    )
+    face_cols: dict[str, Any] = (
+        {"id": face_ids, "size": face_counts}
+        | ({"material": part["face_materials"]} if part.get("face_materials") is not None else {})
+        | {f"region/{name}": mask for name, mask in (part.get("regions") or {}).items()}
+    )
+    edge_cols: dict[str, Any] = (
+        {"point": part["crease_edges"], "crease": part["crease_sharpness"]}
+        if part.get("crease_edges") is not None and part.get("crease_sharpness") is not None
+        else {}
+    )
+    whole: dict[str, Any] = ({"joints": list(part["joints"])} if part.get("joints") is not None else {}) | (
+        {"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {}
+    )
+    return Geometry(point=point_cols, corner=corner_cols, face=face_cols, edge=edge_cols, whole=whole)
+
+
+def _read_usd(file: str | Path) -> tuple[dict[str, Value], dict[str, list[str]]]:
+    raw = usd.read_stage(file)
+    report: dict[str, list[str]] = {k: list(v) for k, v in raw["report"].items()}
+    values: dict[str, Value] = {}
+    if raw["skeleton"] is not None:
+        values["skeleton"] = packing.to_skeleton(raw["skeleton"])
+    for name, part in raw["parts"].items():
+        values[f"part/{name}"] = _usd_geometry(part)
+    for name, mat in raw["materials"].items():
+        values[f"material/{name}"] = Data(mat)
+    for name, (img_bytes, colorspace) in raw["textures"].items():
+        space: Literal["srgb", "linear"] = "linear" if colorspace == "linear" else "srgb"
+        try:
+            values[f"image/{name}"] = decode_image_bytes(img_bytes, colorspace=space)
+        except ValueError as err:
+            report["losses"].append(f"image/{name}: failed to decode texture ({err})")
+    return values, report
+
+
 def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dict[str, Value], dict[str, list[str]]]:
-    """Read an external file into `{name: Value}` and `{"losses", "defaults", "warnings"}`.
+    """Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
     `image/<name>` (Image), plus `mapping`, `drivers` and `spring_bones` (Data) when present.
     """
+    if Path(file).suffix.lower() in _USD_EXTS:
+        return _read_usd(file)
     raw = native.import_file(file, mmd_unit_meters=mmd_unit_meters)
     report: dict[str, list[str]] = {k: list(v) for k, v in raw["report"].items()}
     values: dict[str, Value] = {}

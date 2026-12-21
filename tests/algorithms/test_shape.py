@@ -1136,3 +1136,38 @@ def test_symmetrize_recipe_cold_replay(tmp_path: Path) -> None:
     rebuilt = kata.open(saved, lib)["patch"]
     assert isinstance(rebuilt, kata.Geometry)
     np.testing.assert_array_equal(rebuilt.point["position"], m2.point["position"])
+
+
+def test_capture_offset_topology_fallback_when_external_dcc_strips_ids() -> None:
+    pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    # Non-zero custom IDs that partially overlap default 0..3 ([2, 3] overlap!) to verify stripped-ID detection.
+    base = kata.Geometry.polygons(pts, [0, 1, 2, 3], 4, point_ids=[2, 3, 4, 5], face_ids=[100])
+    sculpted_pos = pts.copy()
+    sculpted_pos[1] += np.array([0.02, -0.01, 0.05], dtype=np.float32)
+    stripped_sculpt = kata.Geometry.polygons(sculpted_pos, [0, 1, 2, 3], 4)
+
+    # Auto mode detects stripped sequential IDs on identical topology and maps into base's stable point ID 3.
+    captured = shape.capture_offset(base, stripped_sculpt)
+    assert captured["ids"].tolist() == [3]
+    replayed, rep = shape.offset(base, **captured)
+    assert rep["moved"] == 1
+    np.testing.assert_allclose(replayed.point["position"], sculpted_pos, atol=1e-6)
+
+    # Explicit match="topology" gives the same exact capture.
+    captured_topo = shape.capture_offset(base, stripped_sculpt, match="topology")
+    assert captured_topo["ids"].tolist() == [3]
+    np.testing.assert_allclose(captured_topo["delta"], captured["delta"], atol=1e-6)
+
+    # Explicit match="id" only matches overlapping IDs when requested.
+    captured_id = shape.capture_offset(base, base.replace(point={"position": sculpted_pos}), match="id")
+    assert captured_id["ids"].tolist() == [3]
+
+    # Mismatched topology raises a clear P1 error.
+    wrong_topo = kata.Geometry.polygons(sculpted_pos[:3], [0, 1, 2], 3)
+    with pytest.raises(ValueError, match="point count differs"):
+        shape.capture_offset(base, wrong_topo, match="topology")
+    with pytest.raises(ValueError, match="identical topology"):
+        shape.capture_offset(
+            kata.Geometry.polygons(pts, [0, 1, 2, 3], 4, point_ids=[10, 11, 12, 13]),
+            wrong_topo,
+        )

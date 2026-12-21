@@ -60,7 +60,7 @@ _HANDLED_POINT_COLS = frozenset(
         "color",
     }
 )
-_HANDLED_CORNER_COLS = frozenset({"point", "normal", "uv", "tangent", "flow", "color"})
+_HANDLED_CORNER_COLS = frozenset({"point", "normal", "shading_normal", "uv", "tangent", "flow", "color"})
 _HANDLED_FACE_COLS = frozenset({"id", "size", "material"})
 _HANDLED_EDGE_COLS = frozenset({"point", "crease", "seam"})
 
@@ -414,6 +414,7 @@ def _pack_part_for_usd(
         "point_ids": geo.point.get("id"),
         "face_ids": geo.face.get("id"),
         "normals": geo.corner.get("normal"),
+        "shading_normals": geo.corner.get("shading_normal"),
         "uvs": uvs,
         "corner_color": geo.corner.get("color"),
         "point_color": geo.point.get("color"),
@@ -449,7 +450,7 @@ def _record_skeleton_and_top_level_losses(
         follow = skeleton.joint.get("follow")
         if follow is not None and bool((np.asarray(follow, dtype=np.int32) >= 0).any()):
             _manifest_entry(manifest, "dropped", "skeleton", "joint.follow constraints unsupported in UsdSkel")
-    for key in ("mapping", "drivers"):
+    for key in ("mapping", "drivers", "spring_bones"):
         held = values.get(key)
         if isinstance(held, Data) and held.value is not None:
             _manifest_entry(manifest, "dropped", key, f"{key} omitted from USD")

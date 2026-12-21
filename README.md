@@ -58,7 +58,8 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | `kata.spec(...)` | Inspect `api`, filter built-ins by `module`/`search`/`input_type`, or inspect one step/query |
 | `kata.Character(lib)` | Immutable recipe DAG: `apply`, `apply_steps`, `revise`, `remove`, `move`, `at`, `trace`, `plan`, `to_dot`, `freeze`, `unfreeze`, `submit`, `share`, `use`, `writers` |
 | `kata.save(c, dir)` / `kata.open(dir, lib)` | Persist and reopen recipe + content-addressed store |
-| `kata.io.external.read(path)` | Read external GLB/glTF, VRM, FBX, or PMX into plain values + loss report |
+| `kata.io.external.read(path)` | Read external OpenUSD, GLB/glTF, VRM, FBX, or PMX into plain values + loss report |
+| `kata.read_image(path)` / `kata.write_image(img, path)` | Read and write standalone image files (8/16-bit PNG, JPEG) as `Image` values |
 | `kata.render(c, camera, look=...)` | Headless render returning `Picture` (`images`, `camera`, `pick`, `save`) |
 | `kata.export` / `export_glb` / `export_vrm` / `export_mtlx` / `export_usd` | Export to glTF/GLB, VRM 1.0, MaterialX, or OpenUSD with loss reports |
 | `kata.map_for_export(c, format)` | Preview target-format material/texture approximations via `kata.render` |

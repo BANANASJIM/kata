@@ -7,6 +7,7 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class PxrModules:
+    ar: Any
     usd: Any
     usd_geom: Any
     usd_shade: Any
@@ -22,14 +23,15 @@ class PxrModules:
 def load_pxr() -> PxrModules:
     """Lazily import OpenUSD (`pxr`) modules, raising an actionable ImportError if `usd-core` is missing."""
     try:
-        from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils, Vt  # noqa: PLC0415
+        from pxr import Ar, Gf, Kind, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils, Vt  # noqa: PLC0415
     except ImportError as error:
         message = (
-            "OpenUSD Python bindings ('pxr') are required for USD export; "
+            "OpenUSD Python bindings ('pxr') are required for USD read/export; "
             "install 'usd-core' (for example `pixi add --pypi usd-core` or `pip install usd-core`)."
         )
         raise ImportError(message) from error
     return PxrModules(
+        ar=Ar,
         usd=Usd,
         usd_geom=UsdGeom,
         usd_shade=UsdShade,

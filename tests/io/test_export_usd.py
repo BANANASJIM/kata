@@ -757,3 +757,378 @@ def test_export_usd_empty_geometry_texture_slot_collision_and_zero_quat(tmp_path
     expected_rest = np.eye(4, dtype=np.float64)
     expected_rest[3, :3] = [0.0, 0.5, 0.0]
     assert np.allclose(rest_mat, expected_rest, atol=1e-6)
+
+
+def _assert_roundtrip_body(
+    back_body: Geometry,
+    expected: dict[str, Any],
+    shading_n: NDArray[np.float32],
+    corner_col: NDArray[np.float32],
+) -> None:
+    np.testing.assert_array_equal(back_body.face["size"], [3, 4, 5])
+    np.testing.assert_array_equal(back_body.corner["point"], expected["corners"])
+    np.testing.assert_array_equal(back_body.point["id"], np.arange(100, 108, dtype=np.uint64))
+    np.testing.assert_array_equal(back_body.face["id"], np.array([10, 20, 30], dtype=np.uint64))
+    np.testing.assert_allclose(back_body.corner["uv"], expected["uv0"], atol=1e-6)
+    np.testing.assert_allclose(back_body.corner["uv1"], expected["uv1"], atol=1e-6)
+    np.testing.assert_allclose(back_body.corner["shading_normal"], shading_n, atol=1e-5)
+    np.testing.assert_allclose(back_body.corner["color"], corner_col, atol=1e-5)
+    np.testing.assert_allclose(back_body.corner["tangent"], expected["tangents"], atol=1e-5)
+    np.testing.assert_allclose(back_body.corner["flow"], expected["flow"], atol=1e-6)
+    np.testing.assert_allclose(back_body.point["rest"], expected["rest"], atol=1e-6)
+    np.testing.assert_allclose(back_body.point["outline_normal"], expected["outline_n"], atol=1e-5)
+    np.testing.assert_allclose(back_body.point["outline_width"], expected["outline_w"], atol=1e-6)
+    np.testing.assert_allclose(back_body.point["corner_sharpness"][[1, 6]], [2.0, 3.0], atol=1e-6)
+    np.testing.assert_array_equal(back_body.edge["point"], [[0, 1]])
+    np.testing.assert_allclose(back_body.edge["crease"], [1.5], atol=1e-6)
+    np.testing.assert_array_equal(back_body.face["region/skin"], [True, True, False])
+    np.testing.assert_array_equal(back_body.face["region/overlap"], [False, True, True])
+    assert set(back_body.whole["materials"]) == {"material/skin", "material/cloth"}
+    mats_by_face = [back_body.whole["materials"][int(i)] for i in back_body.face["material"]]
+    assert mats_by_face == ["material/skin", "material/cloth", "material/skin"]
+
+
+def _assert_roundtrip_rig_and_materials(back: dict[str, Value], rig_expected: dict[str, Any]) -> None:
+    back_skel = back["skeleton"]
+    assert isinstance(back_skel, Skeleton)
+    assert set(back_skel.names) == set(rig_expected["names"])
+    u_idx = back_skel.names.index("upper_arm.L")
+    assert back_skel.names[int(back_skel.joint["parent"][u_idx])] == "pelvis"
+    np.testing.assert_allclose(back_skel.joint["translation"][u_idx], rig_expected["translations"][2], atol=1e-5)
+    np.testing.assert_allclose(back_skel.joint["scale"][u_idx], rig_expected["scales"][2], atol=1e-5)
+    np.testing.assert_allclose(back_skel.joint["inverse_bind"][u_idx], rig_expected["inv_binds"][2], atol=1e-4)
+
+    back_arm = back["part/arm"]
+    assert isinstance(back_arm, Geometry)
+    np.testing.assert_array_equal(back_arm.face["size"], [4])
+    assert back_arm.point["skin_joint"].shape == (4, 6)
+    np.testing.assert_allclose(back_arm.point["skin_weight"].sum(axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(back_arm.point["morph/smile"], rig_expected["morph_delta"], atol=1e-6)
+
+    # OpenPBR, kata_toon, draw, and textures (8-bit and 16-bit PNG files).
+    back_hero_mat = back["material/hero"]
+    assert isinstance(back_hero_mat, Data)
+    open_pbr = back_hero_mat.value["open_pbr"]
+    assert open_pbr["base_metalness"] == pytest.approx(0.2, abs=1e-5)
+    assert open_pbr["specular_roughness"]["component"] == "g"
+    assert open_pbr["specular_roughness"]["texcoord"] == 1
+    assert open_pbr["geometry_normal"]["scale"] == pytest.approx((0.8, 0.6), abs=1e-5)
+    assert back_hero_mat.value["kata_toon"]["shading_toony"] == pytest.approx(0.85)
+    assert back_hero_mat.value["draw"]["alpha_mode"] == "mask"
+    assert back_hero_mat.value["draw"]["double_sided"] is True
+
+    albedo_img = back[open_pbr["base_color"]["image"]]
+    rough_img = back[open_pbr["specular_roughness"]["image"]]
+    assert isinstance(albedo_img, Image)
+    assert isinstance(rough_img, Image)
+    assert albedo_img.colorspace == "srgb"
+    assert albedo_img.pixels.dtype == np.uint8
+    assert rough_img.colorspace == "linear"
+    assert rough_img.pixels.dtype == np.uint16
+
+
+@pytest.mark.parametrize("ext", ["usdz", "usda", "usdc", "usd"])
+def test_usd_roundtrip_preserves_geometry_rig_morphs_shading_normals_and_materials(
+    tmp_path: Path, ext: Literal["usdz", "usda", "usdc", "usd"]
+) -> None:
+    poly_values, expected = _build_mixed_polygon_fixture()
+    rig_values, rig_expected = _build_out_of_order_rig()
+    mat_values, _ = _build_rich_material_fixture()
+
+    body = poly_values["part/body/torso"]
+    assert isinstance(body, Geometry)
+    shading_n = np.tile([0.0, 0.6, 0.8], (len(body.corner["point"]), 1)).astype(np.float32)
+    corner_col = np.tile([0.2, 0.4, 0.6, 0.9], (len(body.corner["point"]), 1)).astype(np.float32)
+    body = body.replace(corner={"shading_normal": shading_n, "color": corner_col})
+
+    combined: dict[str, Value] = {
+        **poly_values,
+        "part/body/torso": body,
+        "skeleton": rig_values["skeleton"],
+        "part/arm": rig_values["part/arm"],
+        "part/hero_quad": mat_values["part/quad"] if "part/quad" in mat_values else mat_values["part/hero"],
+        "material/hero": mat_values["material/hero"],
+        "image/albedo": mat_values["image/albedo"],
+        "image/rough": mat_values["image/rough"],
+        "image/normal": mat_values["image/normal"],
+        "image/toon_shade": mat_values["image/toon_shade"],
+    }
+    out_path = tmp_path / f"roundtrip.{ext}"
+    _, export_rep = kata.export_usd(combined, path=out_path)
+    assert not any("shading_normal" in loss for loss in export_rep["losses"])
+
+    back, read_rep = kata.io.external.read(out_path)
+    assert not read_rep["losses"], read_rep["losses"]
+
+    back_body = back["part/body_torso"]
+    assert isinstance(back_body, Geometry)
+    _assert_roundtrip_body(back_body, expected, shading_n, corner_col)
+    _assert_roundtrip_rig_and_materials(back, rig_expected)
+
+
+def test_usd_export_reports_spring_bones_in_losses(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    values: dict[str, Value] = {
+        "part/tri": tri,
+        "spring_bones": Data({"springs": [{"name": "hair", "joints": []}]}),
+    }
+    _, report = kata.export_usd(values, path=tmp_path / "sb.usda")
+    assert any("spring_bones" in loss for loss in report["losses"])
+
+
+def _write_z_up_preview_stage(usda_path: Path) -> None:
+    stage = Usd.Stage.CreateNew(str(usda_path))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Scene/QuadMesh")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(100, 0, 0), Gf.Vec3f(100, 0, 200), Gf.Vec3f(0, 0, 200)])
+    mesh.CreateFaceVertexCountsAttr([4])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+    mesh.CreateNormalsAttr([Gf.Vec3f(0, -1, 0)] * 4)
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+
+    pv = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+    pv.Set([Gf.Vec2f(0.0, 0.2), Gf.Vec2f(1.0, 0.8)])
+    pv.SetIndices([0, 1, 1, 0])
+
+    mat = UsdShade.Material.Define(stage, "/Scene/PreviewMat")
+    shader = UsdShade.Shader.Define(stage, "/Scene/PreviewMat/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    mat.CreateSurfaceOutput().ConnectToSource(shader.CreateOutput("surface", Sdf.ValueTypeNames.Token))
+    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.35)
+    shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.1)
+    shader.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(0.5)
+
+    uv_reader = UsdShade.Shader.Define(stage, "/Scene/PreviewMat/UV")
+    uv_reader.CreateIdAttr("UsdPrimvarReader_float2")
+    uv_reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
+
+    tex = UsdShade.Shader.Define(stage, "/Scene/PreviewMat/AlbedoTex")
+    tex.CreateIdAttr("UsdUVTexture")
+    tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath("./albedo.png"))
+    tex.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+    tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(
+        uv_reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+    )
+    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+    )
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    UsdGeom.Camera.Define(stage, "/Scene/MainCam")
+    stage.GetRootLayer().Save()
+
+
+def test_usd_read_z_up_cm_preview_surface_and_indexed_uvs(tmp_path: Path) -> None:
+    tex_path = tmp_path / "albedo.png"
+    kata.io.write_image(Image(np.full((2, 2, 3), [180, 90, 45], dtype=np.uint8), "srgb"), tex_path)
+    usda_path = tmp_path / "external_dcc.usda"
+    _write_z_up_preview_stage(usda_path)
+
+    values, report = kata.io.external.read(usda_path)
+    assert any("upAxis from Z to Y" in d for d in report["defaults"])
+    assert any("metersPerUnit=0.01" in d for d in report["defaults"])
+    assert any("UsdPreviewSurface" in d for d in report["defaults"])
+    assert any("Camera" in loss for loss in report["losses"])
+
+    part = values["part/QuadMesh"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_array_equal(part.face["size"], [4])
+    np.testing.assert_allclose(part.point["position"][2], [1.0, 2.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(part.corner["normal"][0], [0.0, 0.0, 1.0], atol=1e-5)
+    np.testing.assert_allclose(part.corner["uv"], [[0.0, 0.8], [1.0, 0.2], [1.0, 0.2], [0.0, 0.8]], atol=1e-6)
+
+    mat_val = values["material/PreviewMat"]
+    assert isinstance(mat_val, Data)
+    assert mat_val.value["open_pbr"]["specular_roughness"] == pytest.approx(0.35)
+    assert mat_val.value["open_pbr"]["base_metalness"] == pytest.approx(0.1)
+    assert mat_val.value["draw"]["alpha_mode"] == "mask"
+    img = values[mat_val.value["open_pbr"]["base_color"]["image"]]
+    assert isinstance(img, Image)
+    assert img.colorspace == "srgb"
+    np.testing.assert_array_equal(img.pixels[0, 0], [180, 90, 45])
+
+
+def test_usd_read_degenerate_face_with_uniform_normals_face_ids_and_varying_uvs(tmp_path: Path) -> None:
+    usda = tmp_path / "degen.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Mesh")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0), Gf.Vec3f(1, 1, 0)])
+    # Face 0 is a degenerate 2-vertex line; face 1 is a valid triangle.
+    mesh.CreateFaceVertexCountsAttr([2, 3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 0, 1, 2])
+    mesh.CreateNormalsAttr([Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 0, 1)])
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.uniform)
+    pv_api = UsdGeom.PrimvarsAPI(mesh)
+    pv_api.CreatePrimvar("kata:faceId", Sdf.ValueTypeNames.UInt64Array, UsdGeom.Tokens.uniform).Set([10, 20])
+    pv_api.CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.varying).Set(
+        [Gf.Vec2f(0.0, 0.25), Gf.Vec2f(1.0, 0.25), Gf.Vec2f(0.0, 0.75), Gf.Vec2f(1.0, 0.75)]
+    )
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    assert any("degenerate face" in loss for loss in report["losses"])
+    part = values["part/Mesh"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_array_equal(part.face["size"], [3])
+    np.testing.assert_array_equal(part.face["id"], [20])
+    np.testing.assert_allclose(part.corner["normal"], np.tile([0.0, 0.0, 1.0], (3, 1)), atol=1e-5)
+    np.testing.assert_allclose(part.corner["uv"], [[0.0, 0.75], [1.0, 0.75], [0.0, 0.25]], atol=1e-6)
+
+
+def test_usd_read_rejects_negative_and_oob_topology(tmp_path: Path) -> None:
+    usda = tmp_path / "bad_topo.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    neg = UsdGeom.Mesh.Define(stage, "/NegCount")
+    neg.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    neg.CreateFaceVertexCountsAttr([-1, 3])
+    neg.CreateFaceVertexIndicesAttr([0, 1, 2])
+
+    mismatch = UsdGeom.Mesh.Define(stage, "/MismatchSum")
+    mismatch.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    mismatch.CreateFaceVertexCountsAttr([3])
+    mismatch.CreateFaceVertexIndicesAttr([0, 1])
+
+    oob = UsdGeom.Mesh.Define(stage, "/OobFace")
+    oob.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    oob.CreateFaceVertexCountsAttr([3, 3, 3])
+    oob.CreateFaceVertexIndicesAttr([0, 1, 2, -1, 0, 1, 0, 1, 99])
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    assert "part/NegCount" not in values
+    assert "part/MismatchSum" not in values
+    assert any("negative faceVertexCounts" in loss for loss in report["losses"])
+    assert any("faceVertexCounts sum" in loss for loss in report["losses"])
+    assert any("out-of-range vertex indices" in loss for loss in report["losses"])
+    part = values["part/OobFace"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_array_equal(part.face["size"], [3])
+    np.testing.assert_array_equal(part.corner["point"], [0, 1, 2])
+
+
+def test_usd_read_skin_sanitizes_oob_unknown_override_and_unnormalized_weights(tmp_path: Path) -> None:
+    usda = tmp_path / "skin_edges.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    root = UsdSkel.Root.Define(stage, "/Root")
+    skel = UsdSkel.Skeleton.Define(stage, "/Root/Skel")
+    skel.CreateJointsAttr(["pelvis", "pelvis/spine"])
+    skel.CreateBindTransformsAttr([Gf.Matrix4d(1.0), Gf.Matrix4d(1.0)])
+    skel.CreateRestTransformsAttr([Gf.Matrix4d(1.0), Gf.Matrix4d(1.0)])
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Root/Body")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    mesh.CreateFaceVertexCountsAttr([3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+    binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+    binding.CreateSkeletonRel().SetTargets([skel.GetPath()])
+    # Override includes an unknown joint token ("pelvis/missing") at local index 0, valid "pelvis/spine" at 1.
+    binding.CreateJointsAttr(["pelvis/missing", "pelvis/spine"])
+    binding.CreateJointIndicesPrimvar(constant=False, elementSize=2).Set([0, 1, 5, 1, 1, 1])
+    binding.CreateJointWeightsPrimvar(constant=False, elementSize=2).Set([0.5, 0.25, 0.4, 0.2, 2.0, -0.5])
+    assert root.GetPrim().IsValid()
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    part = values["part/Body"]
+    assert isinstance(part, Geometry)
+    # Unknown override token & OOB local index zeroed (NOT bound to joint 0!), remaining valid joint 1 renormalized.
+    np.testing.assert_array_equal(part.point["skin_joint"][:, 1], [1, 1, 0])
+    np.testing.assert_allclose(part.point["skin_weight"].sum(axis=1), [1.0, 1.0, 1.0], atol=1e-5)
+    np.testing.assert_allclose(part.point["skin_weight"][0], [0.0, 1.0], atol=1e-5)
+    np.testing.assert_allclose(part.point["skin_weight"][1], [0.0, 1.0], atol=1e-5)
+    np.testing.assert_allclose(part.point["skin_weight"][2], [1.0, 0.0], atol=1e-5)
+    assert any("negative skin weight" in loss for loss in report["losses"])
+    assert any("unknown/OOB override joint" in loss for loss in report["losses"])
+    assert any("renormalized skin weights" in loss for loss in report["losses"])
+
+
+def test_usd_roundtrip_toon_list_texture_paths(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/layered",)},
+    )
+    layer_img = Image(np.full((2, 2, 4), [30, 140, 210, 255], dtype=np.uint8), "srgb")
+    values: dict[str, Value] = {
+        "part/tri": tri,
+        "material/layered": Data(
+            {
+                "open_pbr": {"base_color": [0.9, 0.8, 0.7]},
+                "kata_toon": {"layers": [{"image": "image/layer0"}]},
+                "draw": {},
+            }
+        ),
+        "image/layer0": layer_img,
+    }
+    usdz_path = tmp_path / "toon_list.usdz"
+    kata.export_usd(values, path=usdz_path)
+    back, read_rep = kata.io.external.read(usdz_path)
+    assert not read_rep["losses"], read_rep["losses"]
+    mat = back["material/layered"]
+    assert isinstance(mat, Data)
+    slot = mat.value["kata_toon"]["layers"][0]["image"]
+    restored = back[slot]
+    assert isinstance(restored, Image)
+    np.testing.assert_array_equal(restored.pixels, layer_img.pixels)
+
+
+def test_usd_read_reports_material_morph_and_crease_losses(tmp_path: Path) -> None:
+    usda = tmp_path / "losses.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Mesh")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    mesh.CreateFaceVertexCountsAttr([3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+    mesh.CreateCreaseIndicesAttr([0, 1, 0, 99])
+    mesh.CreateCreaseLengthsAttr([2, 2])
+    mesh.CreateCreaseSharpnessesAttr([2.0, 3.0])
+
+    # BlendShape with mismatched sparse length + another valid one with an inbetween.
+    binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+    bs_bad = UsdSkel.BlendShape.Define(stage, "/Mesh/BadMorph")
+    bs_bad.CreatePointIndicesAttr([0, 1])
+    bs_bad.CreateOffsetsAttr([Gf.Vec3f(0, 0.1, 0)])
+    bs_ib = UsdSkel.BlendShape.Define(stage, "/Mesh/InbetweenMorph")
+    bs_ib.CreatePointIndicesAttr([0])
+    bs_ib.CreateOffsetsAttr([Gf.Vec3f(0, 0.2, 0)])
+    ib = bs_ib.CreateInbetween("half")
+    ib.SetWeight(0.5)
+    ib.SetOffsets([Gf.Vec3f(0, 0.1, 0)])
+    binding.CreateBlendShapesAttr(["bad", "ib"])
+    binding.CreateBlendShapeTargetsRel().SetTargets([bs_bad.GetPath(), bs_ib.GetPath()])
+
+    # UsdPreviewSurface with unmapped occlusion/specularColor inputs.
+    mat = UsdShade.Material.Define(stage, "/PreviewMat")
+    shader = UsdShade.Shader.Define(stage, "/PreviewMat/Surface")
+    shader.CreateIdAttr("UsdPreviewSurface")
+    mat.CreateSurfaceOutput().ConnectToSource(shader.CreateOutput("surface", Sdf.ValueTypeNames.Token))
+    shader.CreateInput("occlusion", Sdf.ValueTypeNames.Float).Set(0.5)
+    shader.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(1, 1, 1))
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    losses = "\n".join(report["losses"])
+    assert "crease edge(s) with out-of-range" in losses
+    assert "skipped morph 'bad'" in losses
+    assert "in-between blendshape" in losses
+    assert "occlusion" in losses
+    assert "specularColor" in losses
+    part = values["part/Mesh"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_array_equal(part.edge["point"], [[0, 1]])
+    assert "morph/bad" not in part.point
+    assert "morph/ib" in part.point

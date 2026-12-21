@@ -451,3 +451,38 @@ fn non_affine_or_non_finite_inverse_binds_are_rejected_on_export() {
     let error = gltf::build(&non_finite).err().expect("non-finite").to_string();
     assert!(error.contains("head") && error.contains("non-finite"), "{error}");
 }
+
+#[test]
+fn lowercase_kata_corner_attributes_map_to_gltf_semantics() {
+    let mut tree = skinned_character();
+    let mesh = tree.parts.values_mut().next().expect("part");
+    mesh.attributes
+        .insert("tangent".into(), Attribute::floats(3, [2.0, 0.0, 0.0].repeat(4)));
+    mesh.attributes
+        .insert("uv1".into(), Attribute::floats(2, [0.25, 0.75].repeat(4)));
+    mesh.attributes
+        .insert("color".into(), Attribute::floats(4, [0.5, 0.25, 1.0, 0.8].repeat(4)));
+
+    let built = gltf::build(&tree).expect("build");
+    let prim_attrs = &built.root["meshes"][0]["primitives"][0]["attributes"];
+    assert!(prim_attrs.get("TANGENT").is_some(), "{prim_attrs}");
+    assert!(prim_attrs.get("TEXCOORD_1").is_some(), "{prim_attrs}");
+    assert!(prim_attrs.get("COLOR_0").is_some(), "{prim_attrs}");
+
+    let (back, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+    let back_mesh = back.parts.values().next().expect("part");
+    assert_eq!(back_mesh.attributes["TANGENT"].width, 4);
+    assert_eq!(
+        back_mesh.attributes["TANGENT"].as_floats().expect("floats"),
+        &[1.0, 0.0, 0.0, 1.0].repeat(4)[..]
+    );
+    assert_eq!(
+        back_mesh.attributes["TEXCOORD_1"].as_floats().expect("floats"),
+        &[0.25, 0.75].repeat(4)[..]
+    );
+    assert_eq!(
+        back_mesh.attributes["COLOR_0"].as_floats().expect("floats"),
+        &[0.5, 0.25, 1.0, 0.8].repeat(4)[..]
+    );
+}

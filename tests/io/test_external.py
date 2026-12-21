@@ -600,3 +600,136 @@ def test_vrm_shading_shift_factor_preserved_with_texture_and_legacy_kata_toon_dr
     legacy_values, legacy_report = kata.io.external.read(legacy_file)
     assert "material/skin" in legacy_values
     assert any("KATA_materials_toon" in loss for loss in legacy_report["losses"])
+
+
+def test_read_quad_fbx_preserves_quads_normals_uvs_and_skinning(tmp_path: Path) -> None:
+    fbx_text = """\
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 100, "Geometry::quad_mesh", "Mesh" {
+        Vertices: *18 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0, 2,0,0, 2,1,0 }
+        PolygonVertexIndex: *8 { a: 0,1,2,-4, 1,4,5,-3 }
+        LayerElementNormal: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Normals: *24 {
+                a: 0,0,1, 0,0,1, 0,0,1, 0,0,1,
+                   0,1,0, 0,1,0, 0,1,0, 0,1,0
+            }
+        }
+        LayerElementUV: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "IndexToDirect"
+            UV: *12 { a: 0,0, 0.5,0, 0.5,1, 0,1, 1,0, 1,1 }
+            UVIndex: *8 { a: 0,1,2,3, 1,4,5,2 }
+        }
+        Layer: 0 {
+            Version: 100
+            LayerElement: { Type: "LayerElementNormal", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementUV", TypedIndex: 0 }
+        }
+    }
+    Model: 200, "Model::quad_mesh", "Mesh" {
+        Version: 232
+        Properties70: {}
+    }
+    NodeAttribute: 300, "NodeAttribute::root", "LimbNode" {}
+    Model: 301, "Model::root", "LimbNode" {
+        Version: 232
+        Properties70: {}
+    }
+    Deformer: 400, "Deformer::skin", "Skin" {
+        Version: 101
+    }
+    Deformer: 401, "SubDeformer::cluster", "Cluster" {
+        Version: 100
+        Indexes: *6 { a: 0,1,2,3,4,5 }
+        Weights: *6 { a: 1,1,1,1,1,1 }
+        Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+        TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 }
+    }
+}
+Connections: {
+    C: "OO", 100, 200
+    C: "OO", 200, 0
+    C: "OO", 300, 301
+    C: "OO", 301, 0
+    C: "OO", 400, 100
+    C: "OO", 401, 400
+    C: "OO", 301, 401
+}
+"""
+    file = tmp_path / "quad.fbx"
+    file.write_text(fbx_text)
+    values, _ = kata.io.external.read(file)
+    part = values["part/quad_mesh"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_array_equal(part.face["size"], [4, 4])
+    assert len(part.point["position"]) == 6
+    assert len(part.corner["point"]) == 8
+    np.testing.assert_allclose(part.corner["normal"][:4], np.tile([0.0, 0.0, 1.0], (4, 1)), atol=1e-5)
+    np.testing.assert_allclose(part.corner["normal"][4:], np.tile([0.0, 1.0, 0.0], (4, 1)), atol=1e-5)
+    np.testing.assert_allclose(part.corner["uv"][3], [0.0, 0.0], atol=1e-5)
+    np.testing.assert_allclose(part.corner["uv"][5], [1.0, 1.0], atol=1e-5)
+    np.testing.assert_array_equal(part.point["skin_joint"][:, 0], np.zeros(6, dtype=np.uint16))
+    np.testing.assert_allclose(part.point["skin_weight"][:, 0], np.ones(6, dtype=np.float32), atol=1e-5)
+
+
+def test_standalone_read_image_and_write_image(tmp_path: Path) -> None:
+    # 8-bit RGBA PNG round-trip
+    rgba8 = Image(np.array([[[10, 20, 30, 255], [40, 50, 60, 128]]], dtype=np.uint8), "srgb")
+    png8_path = tmp_path / "nested" / "rgba8.png"
+    kata.write_image(rgba8, png8_path)
+    back8 = kata.read_image(png8_path, colorspace="srgb")
+    assert back8.colorspace == "srgb"
+    assert back8.pixels.dtype == np.uint8
+    np.testing.assert_array_equal(back8.pixels, rgba8.pixels)
+
+    # 16-bit grayscale PNG round-trip
+    gray16 = Image(np.array([[0, 12345], [54321, 65535]], dtype=np.uint16), "linear")
+    png16_path = tmp_path / "gray16.png"
+    kata.io.write_image(gray16, png16_path)
+    back16 = kata.io.read_image(png16_path, colorspace="linear")
+    assert back16.colorspace == "linear"
+    assert back16.pixels.dtype == np.uint16
+    np.testing.assert_array_equal(back16.pixels, gray16.pixels)
+
+    # Float32 linear -> 16-bit PNG quantization
+    f32 = Image(np.array([[[0.0, 0.5, 1.0]]], dtype=np.float32), "linear")
+    png_f32_path = tmp_path / "float_map.png"
+    kata.io.write_image(f32, png_f32_path)
+    back_f32 = kata.io.read_image(png_f32_path, colorspace="linear")
+    assert back_f32.pixels.dtype == np.uint16
+    np.testing.assert_allclose(back_f32.pixels.astype(np.float32) / 65535.0, f32.pixels, atol=1e-4)
+
+    # JPEG RGB round-trip and error guards
+    rgb8 = Image(np.full((4, 4, 3), [200, 100, 50], dtype=np.uint8), "srgb")
+    jpg_path = tmp_path / "rgb.jpg"
+    kata.io.write_image(rgb8, jpg_path)
+    back_jpg = kata.io.read_image(jpg_path)
+    assert back_jpg.pixels.shape == (4, 4, 3)
+    assert back_jpg.pixels.dtype == np.uint8
+
+    with pytest.raises(ValueError, match="alpha"):
+        kata.io.write_image(rgba8, tmp_path / "bad_alpha.jpg")
+    with pytest.raises(ValueError, match="16-bit"):
+        kata.io.write_image(gray16, tmp_path / "bad_u16.jpeg")
+    with pytest.raises(ValueError, match="colorspace"):
+        kata.io.read_image(png8_path, colorspace="lab")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unsupported image extension"):
+        kata.io.write_image(rgb8, tmp_path / "bad.webp")
+
+    api_names = {entry["name"] for entry in kata.spec("api")["functions"]}
+    assert {"kata.read_image", "kata.write_image"} <= api_names
