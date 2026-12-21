@@ -172,7 +172,7 @@ pub fn refine(cage: &Cage, spec: &CurveBindSpec) -> Result<(Option<Stencil>, Cur
             vertex
         })
         .collect();
-    row::rebuild(&mut plan, edges, samples, spec.closed, None)?;
+    row::rebuild(&mut plan, edges, samples, spec.closed, None, false)?;
     let (stencil, _) = plan.finish()?;
     stencil.cage.validate()?;
     Ok((Some(stencil), refined))

@@ -211,6 +211,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_surface_clearance,
         surface::kernel_surface_settle,
         surface::kernel_surface_contact_review,
+        topology::kernel_quad_patch,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,
         topology::kernel_curve_bind_refine,

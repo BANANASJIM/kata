@@ -5,6 +5,7 @@ from itertools import batched
 from typing import Any
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from kata.core import packing, transfer
 from kata.core.algorithm import query, register
@@ -79,18 +80,59 @@ def ring_remove(cage: Geometry, *, vertices: Sequence[int], closed: bool = False
     return _edit(cage, "ring_remove", vertices=_rows(cage, vertices), closed=closed)
 
 
+@register(id="quad_patch")
+def quad_patch(sides: Sequence[ArrayLike]) -> tuple[Geometry, dict[str, Any]]:
+    """Fill a closed loop of 2..6 ordered XYZ point chains with an all-quad pattern mesh.
+
+    Each entry in `sides` is an ordered `(k + 1, 3)` polyline (`k >= 1`) whose last point meets
+    the first point of the next side around the closed boundary loop. The total perimeter edge
+    count must be even and at least 4. Interior positions are solved harmonically from the
+    boundary using valence 3..5 patterns (never emitting triangles, ngons or valence >= 6 poles).
+
+    >>> sides = [
+    ...     [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]],
+    ...     [[3, 0, 0], [3, 1, 0]],
+    ...     [[3, 1, 0], [0, 1, 0]],
+    ...     [[0, 1, 0], [0, 0, 0]],
+    ... ]
+    >>> mesh, report = quad_patch(sides)
+    >>> report["quad_ratio"], all(s == 4 for s in mesh.face["size"])
+    (1.0, True)
+    """
+    mesh, report = native.quad_patch(sides)
+    return packing.to_geometry(mesh), report
+
+
 @register(id="resample")
-def resample(
-    cage: Geometry, *, vertices: Sequence[int], count: int, closed: bool = False, transition: int | None = None
+def resample(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    vertices: Sequence[int],
+    count: int,
+    closed: bool = False,
+    transition: int | None = None,
+    all_quad: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Space samples by arc length. A closed loop can place a two-edge transition at an offset on the shorter ring.
+    """Space samples by arc length, with optional closed transitions or all-quad step-down strips.
+
+    A closed loop can place a two-edge transition at an offset on the shorter ring. Set
+    `all_quad=True` to emit pure-quad `3:1` step-down transitions for any even edge-count delta
+    on open chains or closed loops (rejecting odd-parity mismatches).
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
     >>> len(resample(g,vertices=[0,1],count=3)[1]["row"])
     3
     """
-    return _edit(cage, "resample", vertices=_rows(cage, vertices), count=count, closed=closed, transition=transition)
+    return _edit(
+        cage,
+        "resample",
+        vertices=_rows(cage, vertices),
+        count=count,
+        closed=closed,
+        transition=transition,
+        all_quad=all_quad,
+    )
 
 
 @register(id="densify")
@@ -148,8 +190,14 @@ def roll_in(
 
 
 @register(id="patch_replace")
-def patch_replace(cage: Geometry, *, faces: Sequence[int], patch: Geometry) -> tuple[Geometry, dict[str, Any]]:
+def patch_replace(
+    cage: Geometry, *, faces: Sequence[int], patch: Geometry, all_quad: bool = True
+) -> tuple[Geometry, dict[str, Any]]:
     """Replace selected face IDs with the patch polygons and bridge the two boundaries.
+
+    With `all_quad=True` (default), even-parity unequal boundary counts bridge with pure-quad
+    `3:1` step-down transitions and odd-parity mismatches raise `ValueError`. Pass
+    `all_quad=False` to allow triangle transitions in the bridge.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[3,0,0],[3,3,0],[0,3,0]],range(4),4)
@@ -159,7 +207,12 @@ def patch_replace(cage: Geometry, *, faces: Sequence[int], patch: Geometry) -> t
     """
     polygons = np.split(patch.corner["point"], np.cumsum(patch.face["size"])[:-1])
     result, report = _edit(
-        cage, "patch_replace", polygons=_rows(cage, faces, "face"), positions=patch.point["position"], faces=polygons
+        cage,
+        "patch_replace",
+        polygons=_rows(cage, faces, "face"),
+        positions=patch.point["position"],
+        faces=polygons,
+        all_quad=all_quad,
     )
     report["replaced_faces"] = list(map(int, faces))
     return result, report

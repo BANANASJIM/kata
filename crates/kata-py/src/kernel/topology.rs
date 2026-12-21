@@ -5,9 +5,12 @@ use kata_lib::{
         curve::Curve,
         guide::{Guide, Plane},
     },
-    topology::cage::{
-        Cage,
-        guide::{self, CurveBindSpec},
+    topology::{
+        cage::{
+            Cage,
+            guide::{self, CurveBindSpec},
+        },
+        patch,
     },
 };
 use pyo3::prelude::*;
@@ -24,6 +27,16 @@ struct CurveBindFitSpec {
     plane: Option<Plane>,
     level: u32,
     tolerance_m: Option<f64>,
+}
+
+#[pyfunction]
+pub(super) fn kernel_quad_patch<'py>(
+    py: Python<'py>,
+    sides: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let sides: Vec<Vec<[f32; 3]>> = from_python(sides, "sides")?;
+    let (mesh, report) = py.detach(|| patch::quad_patch(&sides)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
 }
 
 #[pyfunction]

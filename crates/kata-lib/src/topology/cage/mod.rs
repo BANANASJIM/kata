@@ -122,7 +122,8 @@ impl Cage {
                 closed,
                 count,
                 transition,
-            } => row::resample(&mut p, &vertices, count, closed, transition)?,
+                all_quad,
+            } => row::resample(&mut p, &vertices, count, closed, transition, all_quad)?,
             Action::Densify { edges, stops } => strip::insert(&mut p, &edges, 0.5, &stops)?,
             Action::Reroute { edge, to } => rotate::reroute(&mut p, edge, to)?,
             Action::PoleMove { pole, toward } => rotate::move_pole(&mut p, pole, toward)?,
@@ -138,7 +139,8 @@ impl Cage {
                 polygons,
                 positions,
                 faces,
-            } => bridge::replace(&mut p, &polygons, &positions, &faces)?,
+                all_quad,
+            } => bridge::replace(&mut p, &polygons, &positions, &faces, all_quad)?,
             Action::SurfaceLayer {
                 polygons,
                 offset,
@@ -154,6 +156,10 @@ impl Cage {
         report["after"] = stencil.cage.metrics()?;
         Ok((stencil, report))
     }
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -172,6 +178,8 @@ enum Action {
         closed: bool,
         count: usize,
         transition: Option<usize>,
+        #[serde(default)]
+        all_quad: bool,
     },
     Densify {
         edges: Vec<Edge>,
@@ -194,6 +202,8 @@ enum Action {
         polygons: Vec<usize>,
         positions: Vec<[f32; 3]>,
         faces: Vec<Vec<u32>>,
+        #[serde(default = "default_true")]
+        all_quad: bool,
     },
     SurfaceLayer {
         polygons: Vec<usize>,

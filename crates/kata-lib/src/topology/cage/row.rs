@@ -1,4 +1,4 @@
-use super::bridge::bridge;
+use super::bridge::{bridge, bridge_quad, non_adjacent_slots};
 use super::plan::{Edge, Plan, sides};
 use super::strip::{chain, transition};
 use glam::Vec3;
@@ -138,6 +138,7 @@ pub fn resample(
     count: usize,
     closed: bool,
     transition: Option<usize>,
+    all_quad: bool,
 ) -> Result<(), String> {
     if !closed && transition.is_some() {
         return Err("transition requires a closed ring".into());
@@ -147,21 +148,142 @@ pub fn resample(
         return Err("too few samples for this row".into());
     }
     let samples = sample_points(plan, row, &edges, count, closed)?;
-    rebuild(plan, edges, samples, closed, transition)
+    rebuild(plan, edges, samples, closed, transition, all_quad)
+}
+
+fn closed_slot_vertices(len: usize, count: usize, offset: Option<usize>) -> Vec<bool> {
+    let slots = non_adjacent_slots(len, count, true, offset);
+    let mut used = vec![false; len];
+    for (i, &is_trans) in slots.iter().enumerate() {
+        if is_trans {
+            used[i] = true;
+            used[(i + 1) % len] = true;
+        }
+    }
+    used
+}
+
+// Find a closed-loop side-2 offset whose transition slots share no vertices with side 1.
+// On side 2, `samples[1..]` was reversed, so slot `j` covers original vertices `(len - j) % len`
+// and `(len - 1 - j) % len`. Falls back to `buffer_short = true` when no disjoint shift exists.
+fn closed_side2_plan(
+    len: usize,
+    diff_pairs: usize,
+    side1_verts: &[bool],
+    preferred_rev: usize,
+) -> (Option<usize>, bool) {
+    let t = diff_pairs.min(len / 2);
+    if t == 0 {
+        return (None, false);
+    }
+    for delta in 0..len {
+        let cand = (preferred_rev + delta) % len;
+        let slots = non_adjacent_slots(len, t, true, Some(cand));
+        let disjoint = slots
+            .iter()
+            .enumerate()
+            .all(|(j, &is_trans)| !is_trans || (!side1_verts[(len - j) % len] && !side1_verts[(len - 1 - j) % len]));
+        if disjoint {
+            return (Some(cand), false);
+        }
+    }
+    (None, true)
+}
+
+const fn open_all_quad_plan(
+    sample_edges: usize,
+    neighbor_edges: usize,
+    opposite: bool,
+    endpoint_crowded: bool,
+) -> (Option<usize>, bool) {
+    let shrinking = sample_edges < neighbor_edges;
+    let diff_pairs = sample_edges.abs_diff(neighbor_edges) / 2;
+    if !shrinking || diff_pairs == 0 {
+        return (None, false);
+    }
+    if endpoint_crowded {
+        return (None, true);
+    }
+    if diff_pairs == 1 && sample_edges >= 3 {
+        // On reversed samples, slot 0 maps to the opposite end from side 1's slot 0.
+        return (Some(0), false);
+    }
+    if !opposite {
+        return (None, false);
+    }
+    (None, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_transition_side(
+    plan: &mut Plan<'_>,
+    side_samples: &[u32],
+    neighbor: &[u32],
+    sources: &[usize],
+    k: usize,
+    reverse: bool,
+    opposite: bool,
+    all_quad: bool,
+    side1_verts: &mut Option<Vec<bool>>,
+) -> Result<(), String> {
+    let count = side_samples.len();
+    let len = count.min(neighbor.len());
+    if k >= len {
+        return Err("transition needs an index on the shorter ring".into());
+    }
+    let shrinking = count < neighbor.len();
+    let single_step = count.abs_diff(neighbor.len()) == 2;
+    if !all_quad {
+        // A shrinking row would put both transitions on the same two
+        // vertices, turning a pair of 5-poles into 6-poles.
+        let shifted = if opposite && shrinking { (k + len / 2) % len } else { k };
+        let offset = if reverse { len - 1 - shifted } else { shifted };
+        return transition_ring(plan, side_samples, neighbor, offset, sources);
+    }
+
+    let diff_pairs = count.abs_diff(neighbor.len()) / 2;
+    let (slot_offset, buffer_short) = if !opposite {
+        let offset = if reverse { len - 1 - k } else { k };
+        if shrinking && diff_pairs > 0 {
+            let t = if single_step { 1 } else { diff_pairs.min(len / 2) };
+            *side1_verts = Some(closed_slot_vertices(len, t, Some(offset)));
+        }
+        (Some(offset), false)
+    } else if shrinking
+        && diff_pairs > 0
+        && let Some(used) = side1_verts.as_deref()
+    {
+        let t = diff_pairs.min(len / 2);
+        let shift = (len / (2 * t)).max(2);
+        let preferred_rev = (len - 1 - (k + shift) % len) % len;
+        closed_side2_plan(len, diff_pairs, used, preferred_rev)
+    } else {
+        let offset = if reverse { len - 1 - k } else { k };
+        (Some(offset), false)
+    };
+
+    if single_step && !buffer_short {
+        let offset = slot_offset.unwrap_or((len - 1 - (k + len / 2) % len) % len);
+        transition_ring(plan, side_samples, neighbor, offset, sources)
+    } else {
+        bridge_quad(plan, side_samples, neighbor, true, sources, slot_offset, buffer_short)
+    }
 }
 
 pub(super) fn rebuild(
     plan: &mut Plan<'_>,
-    edges: Vec<Edge>,
+    mut edges: Vec<Edge>,
     mut samples: Vec<u32>,
     closed: bool,
     transition: Option<usize>,
+    all_quad: bool,
 ) -> Result<(), String> {
     let count = samples.len();
     let n = count - usize::from(!closed);
     plan.row.clone_from(&samples);
-    let mut edges = edges;
-    let mut opposite = false;
+
+    // Remove both adjacent strips first so `plan.remaining_faces` reflects external valence accurately.
+    let mut sides_data = Vec::with_capacity(2);
     for reverse in [false, true] {
         if reverse {
             edges.reverse();
@@ -171,31 +293,77 @@ pub(super) fn rebuild(
             samples[usize::from(closed)..].reverse();
         }
         let (neighbor, parents) = adjacent(plan, &edges, closed)?;
-        if neighbor.is_empty() {
-            continue;
+        if !neighbor.is_empty() {
+            sides_data.push((reverse, samples.clone(), neighbor, parents));
         }
+    }
+
+    let endpoint_crowded = !closed
+        && (plan.remaining_faces(plan.row[0]) >= 2
+            || plan.remaining_faces(*plan.row.last().expect("open endpoint")) >= 2);
+    let mut side1_verts: Option<Vec<bool>> = None;
+    let mut opposite = false;
+
+    for (reverse, side_samples, neighbor, parents) in sides_data {
         let sources: Vec<_> = (0..n).map(|i| parents[i * parents.len() / n]).collect();
         if let Some(k) = transition {
-            let len = count.min(neighbor.len());
-            if k >= len {
-                return Err("transition needs an index on the shorter ring".into());
+            rebuild_transition_side(
+                plan,
+                &side_samples,
+                &neighbor,
+                &sources,
+                k,
+                reverse,
+                opposite,
+                all_quad,
+                &mut side1_verts,
+            )?;
+            opposite = true;
+        } else if all_quad {
+            if neighbor.len() == 1 {
+                return Err("all_quad resample cannot bridge to a single apex vertex".into());
             }
-            // A shrinking row would put both transitions on the same two
-            // vertices, turning a pair of 5-poles into 6-poles.
-            let k = if opposite && count < neighbor.len() {
-                (k + len / 2) % len
+            let neighbor_edges = neighbor.len() - usize::from(!closed);
+            let (slot_offset, buffer_short) = if closed {
+                let shrinking = n < neighbor_edges;
+                let diff_pairs = n.abs_diff(neighbor_edges) / 2;
+                if !opposite {
+                    if shrinking && diff_pairs > 0 {
+                        side1_verts = Some(closed_slot_vertices(n, diff_pairs.min(n / 2), Some(0)));
+                        (Some(0), false)
+                    } else {
+                        (None, false)
+                    }
+                } else if shrinking
+                    && diff_pairs > 0
+                    && let Some(used) = &side1_verts
+                {
+                    let t = diff_pairs.min(n / 2);
+                    let shift = (n / (2 * t)).max(2);
+                    let preferred_rev = (n - 1 - shift % n) % n;
+                    closed_side2_plan(n, diff_pairs, used, preferred_rev)
+                } else {
+                    (None, false)
+                }
             } else {
-                k
+                open_all_quad_plan(n, neighbor_edges, opposite, endpoint_crowded)
             };
-            let k = if reverse { len - 1 - k } else { k };
-            transition_ring(plan, &samples, &neighbor, k, &sources)?;
+            bridge_quad(
+                plan,
+                &side_samples,
+                &neighbor,
+                closed,
+                &sources,
+                slot_offset,
+                buffer_short,
+            )?;
             opposite = true;
         } else if neighbor.len() == 1 {
-            for (i, [a, b]) in sides(&samples).take(n).enumerate() {
+            for (i, [a, b]) in sides(&side_samples).take(n).enumerate() {
                 plan.add(vec![a, b, neighbor[0]], &[sources[i]]);
             }
         } else {
-            bridge(plan, &samples, &neighbor, closed, &sources);
+            bridge(plan, &side_samples, &neighbor, closed, &sources);
         }
     }
     Ok(())

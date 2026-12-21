@@ -30,6 +30,11 @@ def layer_transfer(
     return _mesh(_kata.kernel_layer_transfer(_part(mesh), _part(driver), keep_skin, anchors, region))
 
 
+def quad_patch(sides: Sequence[ArrayLike]) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_quad_patch(sides)
+    return _mesh(part), report
+
+
 def cage_topology(cage: Mesh) -> dict[str, Any]:
     return _kata.kernel_cage_topology(cage)
 

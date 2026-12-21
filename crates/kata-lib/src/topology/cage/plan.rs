@@ -78,6 +78,21 @@ impl<'a> Plan<'a> {
         i
     }
 
+    pub fn blend(&mut self, weights: &[(u32, f32)], id: u64) -> u32 {
+        let pos: Vec3 = weights
+            .iter()
+            .map(|&(row, w)| Vec3::from(self.positions[row as usize]) * w)
+            .sum();
+        let mut sources = BTreeMap::new();
+        for &(row, w) in weights {
+            for &(parent, factor) in &self.rows[row as usize] {
+                let total = sources.entry(parent).or_default();
+                *total = w.mul_add(factor, *total);
+            }
+        }
+        self.point(sources.into_iter().collect(), id, pos.to_array())
+    }
+
     pub fn split(&mut self, [a, b]: Edge, t: f32, ordinal: u64) -> u32 {
         let (a, b, t) = if self.ids[a as usize] < self.ids[b as usize] {
             (a, b, t)
@@ -98,6 +113,14 @@ impl<'a> Plan<'a> {
             return Err(format!("strips overlap at polygon {}", self.old.face_ids[i]));
         }
         Ok(())
+    }
+
+    pub fn remaining_faces(&self, vertex: u32) -> usize {
+        self.faces
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !self.removed.contains(i) && f.corners.contains(&vertex))
+            .count()
     }
 
     pub fn add(&mut self, corners: Vec<u32>, parents: &[usize]) {

@@ -1,4 +1,5 @@
 pub mod cage;
+pub mod patch;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
