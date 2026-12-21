@@ -207,7 +207,8 @@ def weld_parts(
             if ambiguous:
                 warnings.append(
                     f"seam {slices[pa].name}<->{slices[pb].name}: "
-                    f"skipped {ambiguous} non-mutual boundary weld candidate(s)"
+                    f"skipped {ambiguous} non-mutual boundary weld candidate(s); "
+                    "inspect with mesh.seam_check or align loop counts with topology.resample"
                 )
             kept_matches, pair_gap, skipped = _apply_pair_matches(uf, slices, (pa, pb), matches, matched_verts)
             if skipped:
@@ -323,7 +324,7 @@ def validate_combine_pair(
         "subd_gap_m": subd_gap,
         "issues": issues,
     }
-    pair_warnings = [f"seam {part_a.name}<->{part_b.name}: {issue}" for issue in issues]
+    pair_warnings = [f"seam {part_a.name}<->{part_b.name}: {issue} (inspect with mesh.seam_check)" for issue in issues]
     return seam_report, pair_warnings
 
 

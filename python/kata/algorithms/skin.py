@@ -49,7 +49,10 @@ def _with_skin(geometry: Geometry, skeleton: Skeleton, joints: Any, weights: Any
 def _check_joint_palette(geometry: Geometry, skeleton: Skeleton, *, partial: bool) -> None:
     joints = geometry.whole.get("joints")
     if partial and "skin_joint" in geometry.point and joints is not None and tuple(joints) != skeleton.names:
-        message = "Cannot preserve untouched skin rows from a different joint palette"
+        message = (
+            "Cannot preserve untouched skin rows from a different joint palette; "
+            "call skin.extend_joints(geometry, skeleton) or rig.retarget(...) first"
+        )
         raise ValueError(message)
 
 
@@ -62,7 +65,7 @@ def _frame(
     g: Geometry, s: Skeleton, sample: Data, *, fit: bool
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any] | None]:
     order, arrays = _order(g, sample), sample.arrays
-    joints = [sample.value["names"].index(name) for name in s.names]
+    joints = [skin_kernel.joint_index(sample.value["names"], name, label="sample") for name in s.names]
     imp = arrays["importance"][order] if fit and "importance" in arrays else None
     return arrays["matrices"][joints], arrays["position"][order], imp
 

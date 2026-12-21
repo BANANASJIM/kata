@@ -356,7 +356,11 @@ def seam_subd_check(
     sla = _closest_loop_to_points(subd_pos_a, loops_a, side_a.positions[list(side_a.rows)])
     slb = _closest_loop_to_points(subd_pos_b, loops_b, side_b.positions[list(side_b.rows)])
     if len(sla) != len(slb):
-        return None, f"subd boundary loop count mismatch: {len(sla)} vs {len(slb)}"
+        message = (
+            f"subd boundary loop count mismatch: {len(sla)} vs {len(slb)}; "
+            "inspect with mesh.seam_check or align loop counts with topology.resample"
+        )
+        return None, message
     _, _, gap = match_loop_order(subd_pos_a, sla, subd_pos_b, slb)
     if gap > tolerance_m:
         return gap, f"subd boundary gap {gap:.6g} m exceeds tolerance {tolerance_m:.6g} m"
@@ -399,7 +403,7 @@ def _seam_count_mismatch_report(counts: list[int], gap: float) -> dict[str, Any]
         "welded_boundary_loops": None,
         "seam_valences": None,
         "subd_gap_m": None,
-        "issues": [f"vertex count mismatch: {counts[0]} vs {counts[1]}"],
+        "issues": [f"vertex count mismatch: {counts[0]} vs {counts[1]}; match loop counts with topology.resample"],
     }
 
 

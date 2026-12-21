@@ -194,6 +194,8 @@ def garment_fold(geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], 
 def garment_shell(geometry: Geometry, *, thickness_m: float) -> Geometry:
     """Add a lining and rim. The outer sheet keeps its point and face IDs.
 
+    See also: `surface.surface_shell`, `surface.surface_offset`, `shape.offset`.
+
     >>> from kata.algorithms.garment import garment_assemble
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
     >>> g, _ = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})

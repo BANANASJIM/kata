@@ -553,9 +553,12 @@ def displace(
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
+    """Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape.
 
-    `transport` is `surface` (morph targets interpolate shifts at their closest rest point) or `vertex`.
+    Applies fixed vertex-row deltas that do not adapt to upstream topology or proportion changes; for parametric
+    edits prefer `deform.surface_conform`, `deform.resolve_clearance`, `deform.deform_field`,
+    `shape.offset(frame="surface")`, or `sculpt.sculpt`. `transport` is `surface` (morph targets interpolate
+    shifts at their closest rest point) or `vertex`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
@@ -1110,6 +1113,7 @@ def surface_conform(  # noqa: PLR0913
     Select contacts with `region` or `points` (omitting both conforms all referenced vertices). `support` is
     read at its current step (`At`) by default so recipes can follow with `connect.bind` and `connect.follow`
     without cycles. Preserves quads, UV seams, hard normals, `morph/*`, and optional `point["rest"]`.
+    See also: `deform.resolve_clearance`, `surface.clearance`, `surface.surface_settle`.
 
     >>> from kata.core.value import Geometry
     >>> patch = Geometry.polygons([[0, 0, 0.1], [1, 0, 0.1], [0, 1, 0.1]], [0, 1, 2])
@@ -1255,6 +1259,7 @@ def resolve_clearance(  # noqa: PLR0913
     BVHs to resolve all obstacles simultaneously without double-pushing, propagates smooth harmonic falloff
     across `falloff_m` with `smooth_iters` clearance-guarded smoothing passes, carries normals, morphs and
     optional `rest`, and preserves zero-weight vertices bit-for-bit.
+    See also: `surface.clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata.core.value import Geometry
     >>> patch = Geometry.polygons(

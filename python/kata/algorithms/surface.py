@@ -209,6 +209,7 @@ def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) ->
     """Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples.
 
     Both vertices and the chains in keep take stable cage point IDs.
+    See also: `shape.fair`, `sculpt.sculpt`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x,y,0] for x in range(3)] for y in range(3)])
@@ -379,6 +380,7 @@ def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = Non
     Optional `scale` names a scalar point attribute multiplying `distance_m`. Preserves topology,
     stable IDs, attributes and `whole` data, recomputes corner normals and reports separation,
     flipped or collapsed triangles and crossings by stable ID.
+    See also: `shape.offset`, `surface.surface_shell`, `garment.garment_shell`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
@@ -403,6 +405,7 @@ def surface_shell(
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
     lists undirected boundary edge pairs of stable point IDs to close (omit to close all boundary edges).
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
+    See also: `garment.garment_shell`, `surface.surface_offset`, `shape.offset`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
@@ -427,6 +430,7 @@ def clearance(
 
     Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
     Optional `ids` restricts the push to a subset of stable point IDs. Transports normals and morphs.
+    See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata import Geometry
     >>> sheet = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
@@ -535,6 +539,7 @@ def surface_settle(  # noqa: PLR0913
     (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`. `mobility` accepts a scalar,
     a per-point `(N,)` array or `{point_id: float}` (unspecified points default to `1.0`). Recomputes
     corner normals on displacement and reports `max_move_m`, `before` and `after` contact reviews.
+    See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.clearance`.
 
     >>> from kata import Geometry
     >>> body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])

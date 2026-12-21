@@ -36,7 +36,7 @@ c = c.apply(shape.transform, "body/bone", id="longer", matrix=longer)  # the mus
 print(c.receipt.recomputed)  # ('longer', 'follow')
 other = [[1, 0, 0, 0], [0, 1.4, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
 print(c.plan(c.recipe.revise("longer", parameters={"matrix": other})))  # ['follow', 'longer']
-kata.render(c.values, [20, 0]).save("look.png")
+kata.render(c, [20, 0]).save("look.png")
 kata.save(c, "arm.kata")
 ```
 
@@ -44,12 +44,50 @@ The recipe and value model live in `python/kata/core/`. Use `kata.io.external.re
 
 ## Working with a recipe
 
-- Use `kata.spec()` to list step algorithms and read-only queries. Use `kata.spec(id)` to inspect one. For a custom step, put its function in a file of its own and call `kata.algorithm.publish(lib, function, id=..., source=..., author=..., license=...)`.
+- Discover capabilities in one call: `kata.spec("api")` for top-level and `Character` signatures, `kata.spec(summary=True)` for all step algorithms and read-only queries with module paths and 1-line summaries, or filter with `kata.spec(module="shading")`, `kata.spec(search="clearance")`, or `kata.spec(input_type="Skeleton")`. Call `kata.spec(id)` for full parameter details. For a custom step, put its function in a file of its own and call `kata.algorithm.publish(lib, function, id=..., source=..., author=..., license=...)`.
 - Use `kata.At(slot, step)` for the value at a particular step and `kata.Live(slot)` for the latest value. Before applying a revised recipe, call `c.plan(recipe)` to see which steps would run. A step can reuse its cached result when its input fingerprint matches.
 - Compare renders from the same camera. Pass a previous picture's `camera` to `kata.render` and use `picture.pick` to inspect a pixel.
 - Reopen the saved recipe and store with `kata.open("arm.kata", lib)`. For delivery, `kata.export_glb(c)` and `kata.export_vrm(c, meta=...)` return bytes and a loss report.
 
 The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local source model before fitting.
+
+## Core & IO quick reference
+
+| API | Purpose |
+| --- | --- |
+| `kata.spec(...)` | Inspect `api`, filter built-ins by `module`/`search`/`input_type`, or inspect one step/query |
+| `kata.Character(lib)` | Immutable recipe DAG: `apply`, `apply_steps`, `revise`, `remove`, `move`, `at`, `trace`, `plan`, `to_dot`, `freeze`, `unfreeze`, `submit`, `share`, `use`, `writers` |
+| `kata.save(c, dir)` / `kata.open(dir, lib)` | Persist and reopen recipe + content-addressed store |
+| `kata.io.external.read(path)` | Read external GLB/glTF, VRM, FBX, or PMX into plain values + loss report |
+| `kata.render(c, camera, look=...)` | Headless render returning `Picture` (`images`, `camera`, `pick`, `save`) |
+| `kata.export` / `export_glb` / `export_vrm` / `export_mtlx` / `export_usd` | Export to glTF/GLB, VRM 1.0, MaterialX, or OpenUSD with loss reports |
+| `kata.map_for_export(c, format)` | Preview target-format material/texture approximations via `kata.render` |
+
+## Algorithm modules
+
+| Module (`kata.algorithms.<mod>`) | Scope |
+| --- | --- |
+| `anatomy` | Read anatomy and standardize imported parts |
+| `body` | Fit segment anatomy and edit body proportions |
+| `connect` | Make one geometry follow supports (`bind`, `follow`) |
+| `deform` | Deformation fields, volumetric/surface cages, contact conform, multi-obstacle clearance, displacement |
+| `expression` | Bake expression controls, compose named poses, audit surface motion |
+| `face` | Head construction, eye fitting, and facial measurements |
+| `garment` | Pattern assembly, membrane soft setup, alignment, folds, shells, and inspection |
+| `hair` | Editable hair guides, cards, and sheet builds |
+| `layer` | Build, seat, and transfer motion to surface layers |
+| `mesh` | Welding, combining, mirroring, face extraction, hole capping, region tagging, and geometric queries |
+| `rig` | Skeleton construction, refit, pruning, renaming, retargeting, and posing |
+| `sculpt` | Soft selection, sculpt brushes, and partial point holds |
+| `shading` | OpenPBR/toon/draw materials, face material assignment, corner/proxy/outline normals |
+| `shape` | Transforms, surface-frame offsets, fairing, and symmetrization |
+| `simulate` | Soft-body material setup and Stark physics solver |
+| `skin` | Skin weights, painting, smoothing, transfer, SSDR bone-transform fitting, and correctives |
+| `source` | Ingest assets into character slots (`load`) |
+| `surface` | Curves, subdivision cages, lofts/sweeps, panels, offsets/shells, clearance, and settle |
+| `texture` | Solid fills, SVG rasterization, 2D noise, compositing, channel packing, and UV tools |
+| `topology` | Polygon cage queries and edits by stable point and face IDs |
+| `volume` | Tetrahedral meshing, explicit volumes, interior updates, enclosing cages, and quality queries |
 
 ## Watching work as it happens
 

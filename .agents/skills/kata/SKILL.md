@@ -1,0 +1,355 @@
+---
+name: kata
+description: Build, deform, rig, skin, shade, render, and export 3D anime character models using Kata's immutable recipe DAG and built-in algorithms.
+---
+
+# Kata
+
+## Mental Model
+
+- **Four immutable values**: `Geometry`, `Skeleton`, `Image`, and `Data` (every edit returns a new value).
+- **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt`.
+- **`Library` and `Store`**: `Library` holds versioned immutable assets; `Store` caches step outputs and large arrays by content fingerprint.
+- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:
+
+```python
+import kata
+
+kata.spec("api")  # top-level and Character signatures
+kata.spec(summary=True)  # all built-in steps and queries
+kata.spec(module="shading")  # filter by algorithm module
+kata.spec(search="clearance")  # case-insensitive keyword search
+kata.spec(input_type="Skeleton")  # filter by accepted value type
+kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docstring
+```
+
+## Core & IO API
+
+| Name | Signature | Summary |
+| --- | --- | --- |
+| `kata.save` | `save(character: 'Character', folder: 'str \| Path', *, cache: "Literal['reachable', 'all', 'none']" = 'reachable') -> 'None'` | Write a character in the native format: its recipe and its store. |
+| `kata.open` | `open(folder: 'str \| Path', library: 'Library') -> 'Character'` | Read a character saved by `save`. Steps whose fingerprint the saved cache holds do not run again. |
+| `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
+| `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
+| `kata.export_glb` | `export_glb(target: 'Character \| Mapping[str, Value]', *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report. |
+| `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes and a loss report. |
+| `kata.export_mtlx` | `export_mtlx(target: 'Character \| Mapping[str, Value]', *, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[dict[str, str], dict[str, Any]]'` | Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML. |
+| `kata.export_usd` | `export_usd(target: 'Character \| Mapping[str, Value]', *, path: 'str \| Path \| None' = None, format: "Literal['usd', 'usda', 'usdc', 'usdz'] \| None" = None, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report. |
+| `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`. |
+| `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, shared recipe, `'api'`, or filter the built-in catalog. |
+| `kata.note` | `note(text: 'str', *, detail: 'str \| None' = None, images: 'Sequence[str \| Path] \| None' = None, ask: 'bool' = False, done: 'bool' = False) -> 'None'` | Mark the current model on the timeline, optionally attaching images or asking for review. |
+| `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file into `{name: Value}` and `{"losses", "defaults", "warnings"}`. |
+| `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step; see `step` for the arguments. |
+| `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |
+| `Character.revise` | `revise(id: 'str', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use. |
+| `Character.remove` | `remove(id: 'str') -> 'Character'` | The character with the named entry deleted from its recipe. |
+| `Character.move` | `move(id: 'str', *, before: 'str \| None' = None) -> 'Character'` | The character with the named entry moved before another entry (or to the end). |
+| `Character.at` | `at(step: 'str') -> 'Character'` | The character as it was after `step`. |
+| `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
+| `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
+| `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
+| `Character.freeze` | `freeze(id: 'str') -> 'Character'` | Keep the value a step has now: steps before it can change without it running again. |
+| `Character.unfreeze` | `unfreeze(id: 'str') -> 'Character'` | The character with a frozen step unfrozen so it recomputes normally. |
+| `Character.submit` | `submit(id: 'str', outputs: 'value.Value \| dict[str, value.Value]') -> 'Character'` | Hand back the result of a pending step; it stands for the step while its fingerprint stays the same. |
+| `Character.share` | `share(id: 'str', recipe: 'Recipe \| None' = None, *, outer: 'Mapping[str, Mapping[str, Any]] \| None' = None, parameters: 'Mapping[str, Mapping[str, Any]] \| None' = None, **about: 'Any') -> 'asset.Asset'` | Store a recipe, this character's unless another is given, in the Library as a shared recipe. |
+| `Character.use` | `use(shared: 'asset.Asset', *, id: 'str \| None' = None, prefix: 'str' = '', outer: 'Mapping[str, str] \| None' = None, **parameters: 'Any') -> 'Character'` | Append a use of a shared recipe. |
+| `Character.writers` | `writers(slot: 'str') -> 'list[str]'` | The steps that write a slot, in order. |
+
+## Algorithms & Queries by Module
+
+Each built-in algorithm or query is imported directly from its module and can be inspected with `kata.spec(id)`.
+
+### `kata.algorithms.anatomy`
+
+Read anatomy and standardize imported parts. Import via `from kata.algorithms.anatomy import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `anatomy` | query | Read landmarks, curves and measurements on the supplied parts in rest space. |
+| `annotate` | query | Standardize imported parts and return external-read keys plus the annotation report. |
+
+### `kata.algorithms.body`
+
+Fit anatomy and edit body proportions. Import via `from kata.algorithms.body import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `body_proportion` | step | Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`. |
+| `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed point IDs. |
+| `muscle_shape` | step | Taper a muscle between two patches of stable point IDs by relative surface distance. |
+| `structure_align` | step | Fit segment bones under closed skin and carry their muscles to target joints in metres. |
+
+### `kata.algorithms.connect`
+
+Making one geometry follow others. Import via `from kata.algorithms.connect import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. |
+| `follow` | step | Carry `driven` with its supports from where the binding captured them. |
+
+### `kata.algorithms.deform`
+
+Deforming geometries and skeletons with smooth fields and per-vertex displacements. Import via `from kata.algorithms.deform import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `cage_bind` | step | Bind target `geometry` points to a tetrahedral or closed-surface `cage`. |
+| `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. |
+| `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. |
+| `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. |
+| `deform_residual` | step | Add only the deformation that following supports did not already give a driven geometry. |
+| `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. |
+| `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. |
+| `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
+| `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
+| `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
+
+### `kata.algorithms.expression`
+
+Bake expression controls, compose named poses and audit surface motion. Import via `from kata.algorithms.expression import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `expression_bind` | step | Bake named controls from basis morphs, landmark curves, regions and point offsets. |
+| `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. |
+| `expression_mix` | step | Replace named poses with binds, then expand weighted recipes in dependency order. |
+
+### `kata.algorithms.face`
+
+Head construction, eye fitting and facial measurements. Import via `from kata.algorithms.face import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `eye_fit` | query | Normalize inner-to-outer pixel traces and boxes by opening width. A prior produces a fitted design. |
+| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point. Include available lid and yaw controls. |
+| `eye_layers` | step | Build groups or individual roles. Disabled roles keep their output keys and appear in empty. |
+| `eye_rig` | step | Fit lids and pivots. Preserve the named L or R rims and report expression binds separately. |
+| `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
+| `head_spec` | query | Read the structural head, skull and ear tables and available controls. |
+| `head_surface` | step | Build a quad head from a versioned design. Request derivatives for the control basis. |
+
+### `kata.algorithms.garment`
+
+Pattern geometry, membrane preparation and garment inspection. Import via `from kata.algorithms.garment import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `garment_align` | step | Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error. |
+| `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. |
+| `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs. |
+| `garment_measure` | query | Inspect strain and self crossings. Supply the pattern for panel and sewing metrics. |
+| `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics and grain springs. |
+| `garment_seam_anchors` | query | Sample a seam or interface by fractional material arc length as stable face anchors. |
+| `garment_shell` | step | Add a lining and rim. The outer sheet keeps its point and face IDs. |
+
+### `kata.algorithms.hair`
+
+Hair built from editable guides or paired lock rails. Import via `from kata.algorithms.hair import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `hair_cards` | step | Sweep strips or thick tubes. Each chain lists guides and joints under head and adds a skeleton output. |
+| `hair_guides` | step | Build named edge curves. Width, thickness and twist (degrees) are scalars or samples per point. |
+| `hair_sheet` | step | Loft lock rails into station-identified sheets. Return outer and inner charts and shared point ID pairs. |
+| `hair_style` | step | Resolve strokes, a fan and explicit lock rails. Forks share the first lock's right edge with the next left. |
+| `hair_style_edit` | step | Apply set, delta and freeze edits by lock ID before replacing unfrozen controls. |
+| `hair_style_rails` | query | Inspect left and right control polylines through their tip endpoints in model space. |
+
+### `kata.algorithms.layer`
+
+Build, seat and transfer motion to surface layers. Import via `from kata.algorithms.layer import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. |
+| `layer_strip` | step | Join landmark curves into a UV strip. Each row gives curve, one or per-mark offsets and v. |
+| `layer_transfer` | step | Sample skin and selected morphs at stable face anchors or nearest points in a driver region. |
+
+### `kata.algorithms.mesh`
+
+Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries. Import via `from kata.algorithms.mesh import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `boundary_loops` | query | Closed loops of single-face edges after merging equal positions, so UV seams are not boundaries. |
+| `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
+| `combine` | step | Combine two or more polygon geometries into one mesh with deterministic stable IDs and optional seam welding. |
+| `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
+| `flip_caps` | step | Flip outer edges of interior three-face caps using geometry-central until none remain or caps repeat. |
+| `intersecting_faces` | query | Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`. |
+| `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
+| `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
+| `mirror` | step | Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding. |
+| `ray_hits` | query | Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`). |
+| `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
+| `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
+| `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
+| `tag_region` | step | Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`. |
+| `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. |
+| `weld` | step | Merge points with equal positions into the first of them. |
+
+### `kata.algorithms.rig`
+
+Skeleton construction, binding and posing. Import via `from kata.algorithms.rig import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `append_chains` | step | Append chains of named model-space pivots under a common parent. |
+| `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
+| `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
+| `pose_skeleton` | step | Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind. |
+| `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
+| `rename_joints` | step | Rename joints without changing the rows. |
+| `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
+| `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. |
+| `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. |
+| `world_matrices` | query | Return model matrices in joint order. |
+
+### `kata.algorithms.sculpt`
+
+Soft selection, sculpt brushes and partial point holds. Import via `from kata.algorithms.sculpt import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. |
+| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, or `flatten`) over weighted vertices. |
+| `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. |
+
+### `kata.algorithms.shading`
+
+Materials, per-face assignment, corner normals and outline normals. Import via `from kata.algorithms.shading import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region. |
+| `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. |
+| `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
+| `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. |
+| `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. |
+| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface or internal Laplacian proxy. |
+
+### `kata.algorithms.shape`
+
+Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. |
+| `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. |
+| `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
+| `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. |
+| `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. |
+| `transform` | step | Move every point by a 4 by 4 matrix (row-major, applied to column vectors). |
+
+### `kata.algorithms.simulate`
+
+Solving for where soft bodies rest. Import via `from kata.algorithms.simulate import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. |
+| `soft_bindings` | step | Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`. |
+| `soft_solve` | step | Balance soft bodies in quasi-static equilibrium, with contact between listed pairs. |
+| `soft_state` | step | Bundle named results from `soft_solve` into one `start` value for a later solve. |
+| `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
+| `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. |
+
+### `kata.algorithms.skin`
+
+Skin weights, posed samples and surface errors. Import via `from kata.algorithms.skin import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `closest_points` | query | Closest points and barycentric coordinates. Triangle rows index packing.triangles. |
+| `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
+| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse weights via Dem Bones SSDR. |
+| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. |
+| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. |
+| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. |
+| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. |
+| `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. |
+| `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. |
+| `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. |
+| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. |
+| `transfer_weights` | step | Interpolate the source skin at the closest point of each target vertex, propagating or clearing whole["joints"]. |
+
+### `kata.algorithms.source`
+
+Bringing an asset into a character. Import via `from kata.algorithms.source import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `load` | step | Ingest an initial Library or external value into a slot at branch start; returns `value` unchanged. |
+
+### `kata.algorithms.surface`
+
+Curve queries, surface construction and subdivision cages. Import via `from kata.algorithms.surface import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
+| `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
+| `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
+| `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
+| `subd_evaluate` | step | Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian. |
+| `subd_fair` | step | Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples. |
+| `subd_fit` | step | Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices. |
+| `subd_measure` | query | Measure distances from limit samples to a target, with optional region, curve and coverage settings. |
+| `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
+| `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |
+| `surface_loft` | step | Loft named sections at v stations with optional guides at u stations. Use cage or limit space. |
+| `surface_loft_grid` | step | Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u. |
+| `surface_offset` | step | Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres. |
+| `surface_panels` | step | Sew named 3D panels into one surface with face regions, UV islands and optional inward lining. |
+| `surface_relief` | query | Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates. |
+| `surface_section` | query | Intersect a plane (origin, normal, optional region and rays) with triangles. |
+| `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. |
+| `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. |
+| `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. |
+
+### `kata.algorithms.texture`
+
+Procedural texture authoring: solid fills, SVG rasterization, 2D noise, compositing, packing and UV tools. Import via `from kata.algorithms.texture import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
+| `image_from_svg` | step | Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image. |
+| `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |
+| `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
+| `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |
+| `uv_bleed` | step | Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy. |
+| `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. |
+| `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. |
+
+### `kata.algorithms.topology`
+
+Polygon cage queries and edits addressed by stable point and face IDs. Import via `from kata.algorithms.topology import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `cage_topology` | query | Inspect boundary loops, quad coverage and interior valences by stable ID. |
+| `crease` | step | Set subdivision sharpness on edges and point corners, using zero to clear it. |
+| `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
+| `densify` | step | Cut nonoverlapping strips, optionally terminating at specified face IDs. |
+| `patch_replace` | step | Replace selected face IDs with the patch polygons and bridge the two boundaries. |
+| `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
+| `reroute` | step | Rotate a shared edge to a new endpoint on a triangle or quad pair. |
+| `resample` | step | Space samples by arc length. A closed loop can place a two-edge transition at an offset on the shorter ring. |
+| `ring_insert` | step | Split a quad strip at a fraction along the directed seed edge. |
+| `ring_remove` | step | Dissolve an ordered point chain between two quad strips. |
+| `roll_in` | step | Extend a boundary loop by rows of offsets from the original points, one vector per row or point. |
+| `surface_layer` | step | Copy selected faces into a new region translated by offset. |
+
+### `kata.algorithms.volume`
+
+Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries. Import via `from kata.algorithms.volume import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. |
+| `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. |
+| `tet_quality` | query | Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`. |
+| `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. |
+| `tet_volume` | step | Construct a validated `Volume` `Data` from explicit tetrahedral `cells` and optional interior nodes. |

@@ -37,6 +37,7 @@ from kata.kernels.skin.samples import (
 from kata.kernels.skin.weights import (
     SmoothParams,
     clean_unpaletted_joints,
+    joint_index,
     order_by_id,
     paint_indices,
     paint_weights,
@@ -66,6 +67,7 @@ __all__ = [
     "extract_submesh",
     "format_local_transforms",
     "importance_uniformity_warning",
+    "joint_index",
     "merge_region_weights",
     "order_by_id",
     "paint_indices",

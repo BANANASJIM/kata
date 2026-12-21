@@ -134,7 +134,10 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
 
 @query(id="vertex_normals")
 def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
-    """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams."""
+    """Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams.
+
+    See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
+    """
     return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
 
 
@@ -356,6 +359,7 @@ def mirror(
     `barycentric = [w0, w2, w1]`), optionally flips `corner["uv"]` u-coordinates to `1 - u` and negates
     `corner["flow"][:, 0]` when `flip_u=True`, and optionally swaps left/right tokens in `whole["joints"]`
     and `whole["landmarks"]` keys when `swap_sides=True`.
+    See also: `mesh.symmetry_map`, `shape.symmetrize`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[1, 0, 0], [2, 0, 0], [1, 1, 0]], [0, 1, 2])
@@ -536,6 +540,7 @@ def symmetry_map(
     `(K, 2)` `uint64` array of `(positive_id, negative_id)` sorted by `positive_id`, and `midline` and `unmatched`
     are sorted 1D `uint64` arrays. Matching enforces a strict 1-to-1 mutual nearest-neighbor bijection within
     `tolerance_m`, breaking numerical ties by polygon-edge topological consistency and then stable `uint64` ID.
+    See also: `shape.symmetrize`, `mesh.mirror`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(

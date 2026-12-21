@@ -384,6 +384,7 @@ def offset(  # noqa: PLR0913
     (`{face_ids, triangles, barycentric, delta?, at?}`) are given, a lost point falls back to its polygon's
     triangle and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans`
     and `missing` with a warning.
+    See also: `surface.surface_offset`, `surface.surface_shell`, `garment.garment_shell`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
@@ -731,6 +732,7 @@ def fair(  # noqa: PLR0913
     `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole geometry. Welds UV
     seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and soft-body
     `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
+    See also: `surface.subd_fair`, `sculpt.sculpt`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1053,6 +1055,7 @@ def symmetrize(  # noqa: PLR0913
     array/sequence of `(positive_id, negative_id)` IDs to symmetrize an already-asymmetric geometry by stable ID.
     Mask with at most one of `ids`, `region`, or `weights` (dense 1D array in `[0, 1]` or `{ids, weights}`):
     vertices with weight `0` stay bit-for-bit identical across `position`, normals, `morph/*`, and `rest`.
+    See also: `mesh.symmetry_map`, `mesh.mirror`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(

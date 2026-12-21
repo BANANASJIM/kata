@@ -6,5 +6,8 @@ from kata.core.value import Data, Geometry, Image, Skeleton
 
 @register(id="load")
 def load(value: Geometry | Skeleton | Image | Data) -> Geometry | Skeleton | Image | Data:
-    """Give back the value as it is. A step that loads an asset names the asset as `value`."""
+    """Ingest an initial Library or external value into a slot at branch start; returns `value` unchanged.
+
+    Pass an `Asset` as `value` in a recipe; prefer live downstream steps over re-importing snapshots mid-recipe.
+    """
     return value

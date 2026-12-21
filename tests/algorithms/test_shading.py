@@ -612,3 +612,253 @@ def test_material_set_enforces_image_prefix_on_kata_toon_bindings() -> None:
     for bad in invalid_toons:
         with pytest.raises(ValueError, match="image/<name>"):
             shading.material_set(kata_toon=bad)
+
+
+def _bumpy_grid() -> Geometry:
+    pts = [[float(x), float(y), 0.35 if (x == 1 and y == 1) else 0.0] for y in range(3) for x in range(3)]
+    quads = [
+        [0, 1, 4, 3],
+        [1, 2, 5, 4],
+        [3, 4, 7, 6],
+        [4, 5, 8, 7],
+    ]
+    return Geometry.polygons(
+        pts,
+        quads,
+        4,
+        point_ids=np.array([10 + i for i in range(9)], dtype=np.uint64),
+        face_ids=np.array([100 + i for i in range(4)], dtype=np.uint64),
+    ).replace(face={"region/left": [True, False, True, False]})
+
+
+def test_transfer_proxy_normals_internal_laplacian_and_preserves_attributes() -> None:
+    assert "transfer_proxy_normals" in kata.spec()["steps"]
+    spec = kata.spec("transfer_proxy_normals")
+    assert spec["module"] == "kata.algorithms.shading"
+    assert spec["summary"]
+    assert "Geometry" in spec["returns"]
+
+    grid = shading.recompute_normals(_bumpy_grid()).replace(
+        point={
+            "morph/puff": np.full((9, 3), 0.1, dtype=np.float32),
+            "skin_joint": np.zeros((9, 2), dtype=np.uint16),
+            "skin_weight": np.tile([[1.0, 0.0]], (9, 1)).astype(np.float32),
+        },
+        corner={"uv": np.linspace(0.0, 1.0, 32, dtype=np.float32).reshape(16, 2)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "crease": np.array([1.25], dtype=np.float32)},
+        whole={"joints": ["root"], "materials": ["material/face"]},
+    )
+    out, report = shading.transfer_proxy_normals(grid, blend=1.0, smooth_iters=8)
+    sn = out.corner["shading_normal"]
+    assert sn.dtype == np.float32
+    assert sn.shape == (16, 3)
+    assert np.isfinite(sn).all()
+    np.testing.assert_allclose(np.linalg.norm(sn, axis=1), 1.0, atol=1e-6)
+    assert report["updated_corners"] == 16
+    assert report["mean_angle_deg"] > 0.0
+    assert report["max_angle_deg"] >= report["mean_angle_deg"]
+    assert report["wrote_outline"] is False
+    # Smoothed proxy flattens the center bump so shading normals align closer to +Z than raw geometric normals.
+    assert float(sn[:, 2].mean()) > float(grid.corner["normal"][:, 2].mean())
+
+    # Geometry, IDs, UVs, skin, morphs, raw corner normal, edges, and whole are preserved bit-for-bit.
+    np.testing.assert_array_equal(out.point["position"], grid.point["position"])
+    np.testing.assert_array_equal(out.point["id"], grid.point["id"])
+    np.testing.assert_array_equal(out.point["morph/puff"], grid.point["morph/puff"])
+    np.testing.assert_array_equal(out.point["skin_joint"], grid.point["skin_joint"])
+    np.testing.assert_array_equal(out.point["skin_weight"], grid.point["skin_weight"])
+    np.testing.assert_array_equal(out.corner["uv"], grid.corner["uv"])
+    np.testing.assert_array_equal(out.corner["normal"], grid.corner["normal"])
+    np.testing.assert_array_equal(out.face["id"], grid.face["id"])
+    np.testing.assert_array_equal(out.edge["crease"], grid.edge["crease"])
+    assert out.whole == grid.whole
+    assert "outline_normal" not in out.point
+
+
+def test_transfer_proxy_normals_external_proxy_id_matched_nearest_and_antipodal() -> None:
+    # Matching point count & IDs (both same order and permuted order): direct transfer from flat XY proxy (+Z).
+    grid = shading.recompute_normals(_bumpy_grid())
+    flat_pts = grid.point["position"].copy()
+    flat_pts[:, 2] = 0.0
+    proxy_same = grid.replace(point={"position": flat_pts})
+    out_same, rep_same = shading.transfer_proxy_normals(grid, proxy_same, blend=1.0)
+    np.testing.assert_allclose(out_same.corner["shading_normal"], [[0.0, 0.0, 1.0]] * 16, atol=1e-6)
+    assert rep_same["updated_corners"] == 16
+
+    perm = np.arange(8, -1, -1)
+    inv_perm = np.empty_like(perm)
+    inv_perm[perm] = np.arange(9)
+    proxy_perm = Geometry.polygons(
+        flat_pts[perm],
+        inv_perm[grid.corner["point"]],
+        grid.face["size"],
+        point_ids=grid.point["id"][perm],
+    )
+    out_perm, _ = shading.transfer_proxy_normals(grid, proxy_perm, blend=1.0)
+    np.testing.assert_allclose(out_perm.corner["shading_normal"], out_same.corner["shading_normal"], atol=1e-6)
+
+    # Different topology/IDs: nearest-surface smooth normal transfer from a single tilted plane proxy.
+    tilted_proxy = Geometry.polygons(
+        [[-1.0, -1.0, 0.0], [3.0, -1.0, 4.0], [3.0, 3.0, 4.0], [-1.0, 3.0, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=np.array([900, 901, 902, 903], dtype=np.uint64),
+    )
+    expected_n = np.array([-1.0, 0.0, 1.0], dtype=np.float32) / np.sqrt(2.0, dtype=np.float32)
+    out_near, rep_near = shading.transfer_proxy_normals(grid, tilted_proxy, blend=1.0)
+    np.testing.assert_allclose(out_near.corner["shading_normal"], np.tile(expected_n, (16, 1)), atol=1e-5)
+    assert rep_near["updated_corners"] == 16
+
+    # Partial blend and exact antipodal cancellation stay finite and unit-length.
+    quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+        corner={"normal": [[0.0, 0.0, 1.0]] * 4}
+    )
+    flipped_proxy = Geometry.polygons(
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]],
+        [0, 1, 2, 3],
+        4,
+        point_ids=[50, 51, 52, 53],
+    )
+    out_anti, rep_anti = shading.transfer_proxy_normals(quad, flipped_proxy, blend=0.5)
+    assert np.isfinite(out_anti.corner["shading_normal"]).all()
+    np.testing.assert_allclose(np.linalg.norm(out_anti.corner["shading_normal"], axis=1), 1.0, atol=1e-6)
+    assert rep_anti["updated_corners"] == 4
+
+    # Non-unit and NaN base normals normalize before blending; w == 0 rows stay bit-for-bit intact.
+    non_unit_base = np.array(
+        [[0.0, 5.0, 0.0], [float("nan"), 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 0.0]],
+        dtype=np.float32,
+    )
+    quad_nu = quad.replace(corner={"shading_normal": non_unit_base})
+    flat_up = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        [0, 1, 2, 3],
+        4,
+        point_ids=[60, 61, 62, 63],
+    )
+    out_nu, _ = shading.transfer_proxy_normals(quad_nu, flat_up, weights=[0.5, 0.5, 0.0, 0.5])
+    inv_s2 = 1.0 / np.sqrt(2.0)
+    np.testing.assert_allclose(out_nu.corner["shading_normal"][0], [0.0, inv_s2, inv_s2], atol=1e-6)
+    np.testing.assert_allclose(out_nu.corner["shading_normal"][1], [0.0, 0.0, 1.0], atol=1e-6)
+    np.testing.assert_array_equal(out_nu.corner["shading_normal"][2], non_unit_base[2])
+    np.testing.assert_allclose(out_nu.corner["shading_normal"][3], [0.0, 0.0, 1.0], atol=1e-6)
+
+
+def test_transfer_proxy_normals_masks_zero_weight_bit_exact_and_outline() -> None:
+    big_ids = np.array([(1 << 63) + i for i in range(9)], dtype=np.uint64)
+    grid = _bumpy_grid().replace(point={"id": big_ids})
+    base_sn = np.tile([[0.0, 1.0, 0.0]], (16, 1)).astype(np.float32)
+    base_out = np.tile([[1.0, 0.0, 0.0]], (9, 1)).astype(np.float32)
+    grid = grid.replace(point={"outline_normal": base_out}, corner={"shading_normal": base_sn})
+    flat_pts = grid.point["position"].copy()
+    flat_pts[:, 2] = 0.0
+    proxy = grid.replace(point={"position": flat_pts})
+
+    # Mask by uint64 ids: unselected vertices stay bit-for-bit equal on both shading_normal and outline_normal.
+    out_ids, rep_ids = shading.transfer_proxy_normals(grid, proxy, ids=[int(big_ids[4])], write_outline=True)
+    assert rep_ids["wrote_outline"] is True
+    corner_pts = grid.corner["point"]
+    is_center = corner_pts == 4
+    assert rep_ids["updated_corners"] == int(is_center.sum())
+    np.testing.assert_array_equal(out_ids.corner["shading_normal"][~is_center], base_sn[~is_center])
+    np.testing.assert_allclose(out_ids.corner["shading_normal"][is_center], [[0.0, 0.0, 1.0]] * 4, atol=1e-6)
+    np.testing.assert_array_equal(out_ids.point["outline_normal"][np.arange(9) != 4], base_out[np.arange(9) != 4])
+    np.testing.assert_allclose(out_ids.point["outline_normal"][4], [0.0, 0.0, 1.0], atol=1e-6)
+
+    # Mask by region, weight mapping, dense weights, and blend=0.0.
+    out_reg, _ = shading.transfer_proxy_normals(grid, proxy, region="left")
+    left_pts = np.unique(corner_pts[:4].tolist() + corner_pts[8:12].tolist())
+    outside_left = ~np.isin(corner_pts, left_pts)
+    np.testing.assert_array_equal(out_reg.corner["shading_normal"][outside_left], base_sn[outside_left])
+
+    out_map, rep_map = shading.transfer_proxy_normals(
+        grid, proxy, weights={"ids": [int(big_ids[4]), int(big_ids[0])], "weights": [1.0, 0.0]}
+    )
+    assert rep_map["updated_corners"] == 4
+    np.testing.assert_array_equal(out_map.corner["shading_normal"][~is_center], base_sn[~is_center])
+
+    dense_w = np.zeros(9, dtype=np.float32)
+    dense_w[4] = 0.5
+    out_dense, rep_dense = shading.transfer_proxy_normals(grid, proxy, weights=dense_w)
+    assert rep_dense["updated_corners"] == 4
+    np.testing.assert_array_equal(out_dense.corner["shading_normal"][~is_center], base_sn[~is_center])
+    inv_s2 = 1.0 / np.sqrt(2.0)
+    np.testing.assert_allclose(out_dense.corner["shading_normal"][is_center], [[0.0, inv_s2, inv_s2]] * 4, atol=1e-6)
+
+    out_zero, rep_zero = shading.transfer_proxy_normals(grid, proxy, blend=0.0)
+    assert rep_zero == {"updated_corners": 0, "mean_angle_deg": 0.0, "max_angle_deg": 0.0, "wrote_outline": False}
+    np.testing.assert_array_equal(out_zero.corner["shading_normal"], base_sn)
+
+
+def test_transfer_proxy_normals_validation_empty_and_cold_replay(tmp_path: Path) -> None:
+    grid = _bumpy_grid()
+    empty = Geometry(
+        point={"id": np.empty(0, dtype=np.uint64), "position": np.empty((0, 3), dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    out_empty, rep_empty = shading.transfer_proxy_normals(empty, write_outline=True)
+    assert out_empty.corner["shading_normal"].shape == (0, 3)
+    assert out_empty.point["outline_normal"].shape == (0, 3)
+    assert rep_empty == {"updated_corners": 0, "mean_angle_deg": 0.0, "max_angle_deg": 0.0, "wrote_outline": True}
+
+    for bad_blend in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="blend"):
+            shading.transfer_proxy_normals(grid, blend=bad_blend)
+    with pytest.raises(TypeError, match="blend"):
+        shading.transfer_proxy_normals(grid, blend=True)
+    with pytest.raises(TypeError, match="smooth_iters"):
+        shading.transfer_proxy_normals(grid, smooth_iters=True)
+    with pytest.raises(ValueError, match="smooth_iters"):
+        shading.transfer_proxy_normals(grid, smooth_iters=-1)
+    with pytest.raises(TypeError, match="write_outline"):
+        shading.transfer_proxy_normals(grid, write_outline=1)
+    with pytest.raises(TypeError, match="proxy"):
+        shading.transfer_proxy_normals(grid, proxy="bad")
+    with pytest.raises(ValueError, match="at least one face"):
+        shading.transfer_proxy_normals(grid, proxy=empty)
+    with pytest.raises(ValueError, match="at most one"):
+        shading.transfer_proxy_normals(grid, ids=[10], region="left")
+    with pytest.raises(ValueError, match="duplicate"):
+        shading.transfer_proxy_normals(grid, ids=[10, 10])
+    with pytest.raises(ValueError, match="unknown ids"):
+        shading.transfer_proxy_normals(grid, ids=[999])
+    with pytest.raises(ValueError, match="no region"):
+        shading.transfer_proxy_normals(grid, region="missing")
+    with pytest.raises(TypeError, match="bool"):
+        shading.transfer_proxy_normals(grid, weights=np.ones(9, dtype=bool))
+    with pytest.raises(ValueError, match="finite and in"):
+        shading.transfer_proxy_normals(grid, weights=[float("nan")] * 9)
+
+    # Cold recipe replay with cache="none" is bit-for-bit identical.
+    lib = kata.Library(tmp_path / "lib")
+    mesh_asset = lib.add("part/grid", grid, kind="geometry", source="test", author="test", license="MIT")
+    flat_pts = grid.point["position"].copy()
+    flat_pts[:, 2] = 0.0
+    proxy_asset = lib.add(
+        "part/proxy",
+        grid.replace(point={"position": flat_pts}),
+        kind="geometry",
+        source="test",
+        author="test",
+        license="MIT",
+    )
+    c = kata.Character(lib).apply_steps(
+        [
+            (source.load, "part/grid", {"id": "load_grid", "value": mesh_asset}),
+            (source.load, "part/proxy", {"id": "load_proxy", "value": proxy_asset}),
+            (
+                shading.transfer_proxy_normals,
+                "part/grid",
+                {"id": "xfer", "proxy": "part/proxy", "blend": 0.75, "write_outline": True},
+            ),
+        ]
+    )
+    kata.save(c, tmp_path / "saved", cache="none")
+    replayed = kata.open(tmp_path / "saved", lib)
+    live_g = c["part/grid"]
+    cold_g = replayed["part/grid"]
+    assert isinstance(live_g, Geometry)
+    assert isinstance(cold_g, Geometry)
+    np.testing.assert_array_equal(cold_g.corner["shading_normal"], live_g.corner["shading_normal"])
+    np.testing.assert_array_equal(cold_g.point["outline_normal"], live_g.point["outline_normal"])

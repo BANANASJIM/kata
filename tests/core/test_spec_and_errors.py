@@ -1,0 +1,181 @@
+"""Tests for upgraded `kata.spec()` discoverability and actionable P1 error messages."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import mesh, rig, skin, volume
+from kata.core.value import Geometry
+from tests.core import toy
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_spec_entry_includes_module_summary_and_returns() -> None:
+    step_spec = kata.spec("recompute_normals")
+    assert step_spec["kind"] == "step"
+    assert step_spec["module"] == "kata.algorithms.shading"
+    assert step_spec["summary"].startswith("Recompute unit")
+    assert "Geometry" in step_spec["returns"]
+
+    query_spec = kata.spec("ray_hits")
+    assert query_spec["kind"] == "query"
+    assert query_spec["module"] == "kata.algorithms.mesh"
+    assert query_spec["summary"].startswith("Intersections of rays")
+    assert "dict" in query_spec["returns"]
+
+
+def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
+    api = kata.spec("api")
+    fn_names = [entry["name"] for entry in api["functions"]]
+    char_names = [entry["name"] for entry in api["character"]]
+    assert {
+        "kata.save",
+        "kata.open",
+        "kata.render",
+        "kata.export",
+        "kata.export_glb",
+        "kata.export_vrm",
+        "kata.export_mtlx",
+        "kata.export_usd",
+        "kata.map_for_export",
+        "kata.spec",
+        "kata.note",
+        "kata.io.external.read",
+    } <= set(fn_names)
+    assert {
+        "Character.apply",
+        "Character.apply_steps",
+        "Character.revise",
+        "Character.remove",
+        "Character.move",
+        "Character.at",
+        "Character.trace",
+        "Character.to_dot",
+        "Character.plan",
+        "Character.freeze",
+        "Character.unfreeze",
+        "Character.submit",
+        "Character.share",
+        "Character.use",
+        "Character.writers",
+    } <= set(char_names)
+    for group in ("functions", "character"):
+        for entry in api[group]:
+            assert "(" in entry["signature"]
+            assert entry["summary"]
+
+    with pytest.raises(kata.Refused, match="not versioned"):
+        kata.spec("api", version=1)
+
+
+def test_spec_summary_and_filters() -> None:
+    default = kata.spec()
+    assert isinstance(default["steps"][0], str)
+    assert isinstance(default["queries"][0], str)
+
+    full = kata.spec(summary=True)
+    assert len(full["steps"]) == len(default["steps"])
+    assert len(full["queries"]) == len(default["queries"])
+    for item in (*full["steps"], *full["queries"]):
+        assert set(item) == {"id", "module", "fn", "summary"}
+        assert isinstance(item["summary"], str)
+        if item["module"].startswith("kata.algorithms."):
+            assert item["summary"]
+
+    short_mod = kata.spec(module="shading")
+    full_mod = kata.spec(module="kata.algorithms.shading")
+    assert short_mod == full_mod
+    assert {item["id"] for item in short_mod["steps"]} >= {
+        "material_from_mtlx",
+        "material_set",
+        "assign_material",
+        "outline_normals",
+        "recompute_normals",
+        "transfer_proxy_normals",
+    }
+
+    hits = kata.spec(search="CLEARANCE")
+    hit_ids = {item["id"] for item in (*hits["steps"], *hits["queries"])}
+    assert {"clearance", "resolve_clearance"} <= hit_ids
+
+    skel = kata.spec(input_type="Skeleton")
+    skel_step_ids = {item["id"] for item in skel["steps"]}
+    skel_query_ids = {item["id"] for item in skel["queries"]}
+    assert {"pose_skeleton", "rig_refit", "skin_fit"} <= skel_step_ids
+    assert {"world_matrices", "joint_frames"} <= skel_query_ids
+    assert "weld" not in skel_step_ids
+
+    with pytest.raises(kata.Refused, match="unknown input_type"):
+        kata.spec(input_type="Mesh")
+    with pytest.raises(kata.Refused, match="summary must be a bool"):
+        kata.spec("weld", summary="yes")  # type: ignore[arg-type]
+    with pytest.raises(kata.Refused, match="only be used when id is None"):
+        kata.spec("weld", summary=True)
+    with pytest.raises(kata.Refused, match="only be used when id is None"):
+        kata.spec("api", module="mesh")
+
+
+def test_actionable_p1_error_hints(tmp_path: Path) -> None:
+    character = toy.bone_and_muscle(tmp_path)
+
+    # String passed instead of Algorithm object.
+    with pytest.raises(kata.Refused, match=r"imported Algorithm object.*kata\.spec\(search="):
+        character.apply("weld", "M")  # type: ignore[arg-type]
+
+    # Wrong slot type names the offending slot path.
+    with pytest.raises(kata.Refused, match=r"given a Data from slot 'bind/c1'"):
+        character.apply(toy.bind, "bind/x", driven="M", support="bind/c1")
+
+    # Missing joint in rig & skin names the missing joint and available joints.
+    skel = rig.append_chains(chains=[[("root", [0, 0, 0]), ("tip", [1, 0, 0])]])
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match=r"unknown joint 'nope'.*available joints: \['root', 'tip'\]"):
+        rig.rig_refit(skel, anchors={"nope": {"point": [0, 0, 0]}})
+    with pytest.raises(ValueError, match=r"unknown joint 'nope'.*available joints: \['root', 'tip'\]"):
+        rig.pose_rigid(tri, skel, joint="nope")
+    sample = skin.skin_sample(tri, skel)
+    with pytest.raises(ValueError, match=r"unknown joint 'nope'.*available joints: \['root', 'tip'\]"):
+        skin.skin_fit(tri, skel, joints=["nope"], pose=sample)
+    with pytest.raises(ValueError, match=r"unknown joint 'nope'.*available joints: \['root', 'tip'\]"):
+        skin.fit_bone_transforms(tri, skel, joints=["nope"], pose=sample)
+
+    # Palette mismatch points to skin.extend_joints and rig.retarget.
+    stale = tri.replace(
+        point={"skin_joint": [[0]] * 3, "skin_weight": [[1.0]] * 3},
+        whole={"joints": ("stale",)},
+    )
+    with pytest.raises(ValueError, match=r"skin\.extend_joints\(geometry, skeleton\) or rig\.retarget"):
+        skin.skin_paint(stale, skel, rows=[{"point": 0, "weights": {"root": 1.0}}])
+    with pytest.raises(ValueError, match=r"skin\.extend_joints\(geometry, skeleton\) or rig\.retarget"):
+        skin.extend_joints(stale, skel)
+
+    # Volume isolated vertices & self-intersection point to mesh/volume tools.
+    with_iso = Geometry.polygons(
+        [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1], [1, 1, 1]],
+        [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    )
+    with pytest.raises(ValueError, match=r"mesh\.extract_faces.*volume\.enclosing_cage"):
+        volume.tet_mesh(with_iso)
+    t1 = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], dtype=np.float32)
+    t2 = t1 + np.array([0.02, 0.02, 0.02], dtype=np.float32)
+    f = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.uint32)
+    crossing = Geometry.polygons(np.vstack([t1, t2]), np.vstack([f, f + 4]), 3)
+    with pytest.raises(ValueError, match=r"mesh\.intersecting_faces.*volume\.enclosing_cage"):
+        volume.tet_mesh(crossing)
+
+    # Seam mismatch points to topology.resample.
+    def sleeve(sides: int, y0: float, y1: float) -> Geometry:
+        ang = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False, dtype=np.float32)
+        bot = np.stack([np.cos(ang), np.full(sides, y0, dtype=np.float32), -np.sin(ang)], axis=1)
+        top = np.stack([np.cos(ang), np.full(sides, y1, dtype=np.float32), -np.sin(ang)], axis=1)
+        faces = [[k, (k + 1) % sides, sides + (k + 1) % sides, sides + k] for k in range(sides)]
+        return Geometry.polygons(np.vstack([bot, top]), faces, 4)
+
+    rep = mesh.seam_check(sleeve(4, 0.0, 1.0), sleeve(6, 1.0, 2.0))
+    assert any("topology.resample" in issue for issue in rep["issues"])

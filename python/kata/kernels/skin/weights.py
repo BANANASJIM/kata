@@ -48,6 +48,15 @@ class _SmoothSubgraph:
     w_init: NDArray[np.float64]
 
 
+def joint_index(names: Sequence[str], name: str, *, label: str = "skeleton") -> int:
+    """Resolve `name` in `names` or raise ValueError listing the available joints."""
+    try:
+        return names.index(name)
+    except ValueError as err:
+        message = f"unknown joint {name!r} in {label}; available joints: {list(names)}"
+        raise ValueError(message) from err
+
+
 def paint_indices(
     values: Mapping[str, Any], joint_index: Mapping[str, int] | None, max_joint: int
 ) -> NDArray[np.int64]:
