@@ -217,7 +217,9 @@ def _prepare_textures(
     unwritten_fmt: UsdFormat | None,
 ) -> tuple[dict[str, bytes], dict[str, str], dict[str, str]]:
     to_encode = sorted(slot for slot in image_slots if slot not in image_files)
-    namer = usd.ScopeNamer((slot.removeprefix(_IMAGE_PREFIX) for slot in to_encode), fallback="texture")
+    encoded_names = usd.ScopeNamer(fallback="texture").assign_keyed(
+        (slot, slot.removeprefix(_IMAGE_PREFIX)) for slot in to_encode
+    )
     textures: dict[str, bytes] = {}
     texture_assets: dict[str, str] = {}
     texture_spaces: dict[str, str] = {}
@@ -229,7 +231,7 @@ def _prepare_textures(
             texture_spaces[slot] = held.colorspace if isinstance(held, Image) else "srgb"
             continue
         image = _lookup_image(values, slot)
-        rel_path = f"textures/{namer[slot.removeprefix(_IMAGE_PREFIX)]}.png"
+        rel_path = f"textures/{encoded_names[slot]}.png"
         textures[rel_path] = _encode_png(image, slot, manifest)
         texture_assets[slot] = f"./{rel_path}"
         texture_spaces[slot] = image.colorspace
@@ -465,7 +467,7 @@ def _collect_delivered_geometries(
         if not isinstance(val, Geometry):
             continue
         mats = _geometry_material_slots(val)
-        if val.whole.get("deliver") is False:
+        if val.whole.get("deliver") is False or "position" not in val.point:
             skipped.append(slot)
             skipped_mats |= mats
             continue

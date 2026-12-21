@@ -262,3 +262,50 @@ def test_pose_skeleton_bake_keeps_exact_affine_inverse_bind_row() -> None:
     extended = rig.append_chains(baked, parent="mid", chains=[[("tip", [2, 0, 0])]])
     expected_ext = np.tile(affine_bits, (len(extended.names), 1))
     np.testing.assert_array_equal(extended.joint["inverse_bind"].view(np.uint32)[:, 3, :], expected_ext)
+
+
+def test_pose_rigid_transforms_tangents_and_refit_uses_anchor_rows() -> None:
+    rest = rig.append_chains(chains=[[("root", [0, 0, 0])]])
+    # Positive-det transform: 90-deg Z rotation + non-uniform scale [2, 1, 1] re-normalizes tangent xyz and keeps w.
+    rotated = rig.pose_skeleton(rest, turns=TURN, bake=True)
+    rotated = Skeleton(rotated.names, dict(rotated.joint) | {"scale": [[2, 1, 1]]})
+    tangents_4 = np.array([[1, 1, 0, 1], [0, 1, 0, -1], [0, 0, 0, 1]], dtype=np.float32)
+    g4 = triangle().replace(corner={"tangent": tangents_4})
+    out4 = rig.pose_rigid(g4, rotated, joint="root", rest=rest)
+    # linear = R_z(90) @ diag(2, 1, 1) -> [1, 1, 0] maps to [-1, 2, 0] (normalized), [0, 1, 0] maps to [-1, 0, 0].
+    expected_pos_det = np.array(
+        [[-1 / np.sqrt(5), 2 / np.sqrt(5), 0.0, 1.0], [-1.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(out4.corner["tangent"], expected_pos_det, atol=1e-6)
+
+    # Negative-det reflection flips tangent handedness w and reverses corner winding.
+    mirrored = Skeleton(rest.names, dict(rest.joint) | {"scale": [[-1, 1, 1]]})
+    out_mirror = rig.pose_rigid(g4, mirrored, joint="root", rest=rest)
+    # Winding flips corners [0, 1, 2] -> [0, 2, 1]; X is negated and w is negated.
+    expected_mirror = np.array(
+        [[-1 / np.sqrt(2), 1 / np.sqrt(2), 0.0, -1.0], [0.0, 0.0, 0.0, -1.0], [0.0, 1.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(out_mirror.corner["tangent"], expected_mirror, atol=1e-6)
+
+    # 3-component tangents re-normalize cleanly without crashing on missing w.
+    g3 = triangle().replace(corner={"tangent": np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float32)})
+    out3 = rig.pose_rigid(g3, mirrored, joint="root", rest=rest)
+    np.testing.assert_allclose(out3.corner["tangent"], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]], atol=1e-6)
+
+    # rig_refit landmark resolution handles quad meshes with large uint64 face IDs and rejects invalid anchors.
+    big_face = (1 << 63) + 7
+    quad = Geometry.polygons(
+        [[0, 0, 0], [2, 0, 0], [2, 4, 0], [0, 4, 0]],
+        [0, 1, 2, 3],
+        4,
+        face_ids=[big_face],
+    ).replace(whole={"landmarks": {"corner_top": {"face": big_face, "triangle": 1, "barycentric": [0, 0, 1]}}})
+    s = rig.append_chains(chains=[CHAIN])
+    refit_out = rig.rig_refit(s, anchors={"mid": {"landmark": ["body", "corner_top"]}}, body=quad)
+    np.testing.assert_allclose(rig.world_matrices(refit_out)[1, :3, 3], [0.0, 4.0, 0.0], atol=1e-6)
+
+    bad_quad = quad.replace(whole={"landmarks": {"bad": {"face": big_face, "triangle": 5, "barycentric": [1, 0, 0]}}})
+    with pytest.raises(ValueError, match="unknown face"):
+        rig.rig_refit(s, anchors={"mid": {"landmark": ["body", "bad"]}}, body=bad_quad)

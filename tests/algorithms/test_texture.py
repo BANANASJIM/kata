@@ -313,6 +313,12 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     with pytest.raises(ValueError, match="unsupported dtype"):
         texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mask, radius=2)
 
+    for bad_val in (np.nan, np.inf, -np.inf):
+        bad_px = px_f32.copy()
+        bad_px[0, 0, 0] = bad_val
+        with pytest.raises(ValueError, match="non-finite"):
+            texture.uv_bleed(Image(bad_px, "linear"), mask, radius=2)
+
 
 def test_uv_template_query_wireframe_and_fill() -> None:
     spec = kata.spec("uv_template")

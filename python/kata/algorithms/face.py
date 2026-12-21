@@ -1,5 +1,6 @@
 """Head construction, eye fitting and facial measurements."""
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -99,7 +100,7 @@ def eye_layers(  # noqa: PLR0913
         packing.marked_mesh(face), packing.from_skeleton(skeleton), design, selection, joints or {}, _parts(supports)
     )
     layers = {name: packing.marked_geometry(mesh, {"joints": skeleton.names}) for name, mesh in meshes.items()}
-    layers.update({role: Geometry() for role in report["empty"]})
+    layers.update({role: Geometry(whole={"deliver": False}) for role in report["empty"]})
     return layers, report
 
 
@@ -139,16 +140,35 @@ def face_measure(  # noqa: PLR0913
 
 
 def _unit(vector: NDArray[Any]) -> NDArray[Any]:
-    length = np.linalg.norm(vector)
-    if not length:
-        message = "gaze needs a nonzero forward axis and a target distinct from the eye pivot"
+    arr = np.asarray(vector, dtype=float)
+    length = float(np.linalg.norm(arr))
+    if not np.isfinite(arr).all() or not math.isfinite(length) or length <= 0.0:
+        message = "gaze needs a finite nonzero forward axis and a finite target distinct from the eye pivot"
         raise ValueError(message)
-    return np.asarray(vector / length)
+    return np.asarray(arr / length)
 
 
 def _angles(vector: NDArray[Any]) -> tuple[float, float]:
     x, y, z = vector
     return float(np.arctan2(x, z)), float(np.arctan2(y, np.hypot(x, z)))
+
+
+def _validate_gaze_params(
+    yaw: float,
+    pitch: float,
+    blink: float,
+    target: Sequence[float] | None,
+    pitch_scale_deg: float,
+) -> None:
+    if not (math.isfinite(yaw) and math.isfinite(pitch)):
+        message = "yaw and pitch must be finite"
+        raise ValueError(message)
+    if target is not None and (yaw or pitch):
+        message = "choose either target or yaw and pitch"
+        raise ValueError(message)
+    if not (0 <= blink <= 1 and math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
+        message = "blink must be in [0, 1] and pitch_scale_deg must be finite and positive"
+        raise ValueError(message)
 
 
 @register(id="eye_gaze")
@@ -171,12 +191,7 @@ def eye_gaze(  # noqa: PLR0913
     >>> sorted(eye_gaze(s,yaw=10).value["joints"])
     ['eye.L', 'eye.R']
     """
-    if target is not None and (yaw or pitch):
-        message = "choose either target or yaw and pitch"
-        raise ValueError(message)
-    if not 0 <= blink <= 1 or pitch_scale_deg <= 0:
-        message = "blink must be in [0, 1] and pitch_scale_deg must be positive"
-        raise ValueError(message)
+    _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
     world = native.world_matrices(packing.from_skeleton(skeleton))
     turns = {}
     vertical = []
@@ -217,36 +232,70 @@ def eye_gaze(  # noqa: PLR0913
     )
 
 
+def _rim_recess(profile: Mapping[str, Any], rim: Mapping[str, Any], contour: dict[str, Any]) -> dict[str, list[float]]:
+    if "corner_px" in profile or "spacing_px" in profile:
+        message = "rim_px replaces corner_px and spacing_px"
+        raise ValueError(message)
+    width = float(profile.get("width_px", 0))
+    if not (math.isfinite(width) and width > 0) or any(len(rim[side]) != len(contour[side]) for side in contour):
+        message = "rim_px needs positive finite width_px and one depth per contour point"
+        raise ValueError(message)
+    rim_arrays = {side: np.asarray(rim[side], dtype=float) for side in contour}
+    if any(not np.isfinite(arr).all() for arr in rim_arrays.values()):
+        message = "rim_px depths must be finite"
+        raise ValueError(message)
+    if any(rim_arrays["upper"][i] != rim_arrays["lower"][i] for i in (0, -1)):
+        message = "rim depths must agree at both corners"
+        raise ValueError(message)
+    origin = rim_arrays["upper"][0]
+    return {side: ((arr - origin) / width).tolist() for side, arr in rim_arrays.items()}
+
+
 def _depths(profile: Mapping[str, Any], contour: dict[str, Any]) -> dict[str, float]:
     depths = {}
     rim = profile.get("rim_px")
     if rim is not None:
-        if "corner_px" in profile or "spacing_px" in profile:
-            message = "rim_px replaces corner_px and spacing_px"
-            raise ValueError(message)
-        width = profile.get("width_px", 0)
-        if width <= 0 or any(len(rim[side]) != len(contour[side]) for side in contour):
-            message = "rim_px needs width_px and one depth per contour point"
-            raise ValueError(message)
-        if any(rim["upper"][i] != rim["lower"][i] for i in (0, -1)):
-            message = "rim depths must agree at both corners"
-            raise ValueError(message)
-        contour["recess"] = {side: ((np.asarray(rim[side]) - rim["upper"][0]) / width).tolist() for side in contour}
+        contour["recess"] = _rim_recess(profile, rim, contour)
     for key, scale, name in (("socket_px", "width_px", "socket_depth"), ("corner_px", "spacing_px", "corner_recess")):
         if key in profile:
-            if profile.get(scale, 0) <= 0:
-                message = f"{key} needs positive {scale} calibration"
+            scale_val = float(profile.get(scale, 0))
+            val = float(profile[key])
+            if not (math.isfinite(scale_val) and scale_val > 0 and math.isfinite(val)):
+                message = f"{key} needs finite value and positive finite {scale} calibration"
                 raise ValueError(message)
-            depths[name] = profile[key] / profile[scale]
+            depths[name] = val / scale_val
     return depths
 
 
 def _box(rect: Sequence[float], center: NDArray[Any], scale: NDArray[Any]) -> dict[str, Any]:
     lo, hi = np.asarray(rect, float).reshape(2, 2)
-    if not np.all(hi > lo):
-        message = "expected a nonempty pixel box"
+    if not (np.isfinite(lo).all() and np.isfinite(hi).all() and np.all(hi > lo)):
+        message = "expected a finite nonempty pixel box"
         raise ValueError(message)
     return {"center": (((lo + hi) / 2 - center) * scale).tolist(), "size": ((hi - lo) * abs(scale)).tolist()}
+
+
+def _fit_glints(
+    glints: Sequence[Mapping[str, Any]],
+    design: Mapping[str, Any],
+    origin: NDArray[Any],
+    scale: NDArray[Any],
+) -> list[dict[str, float]]:
+    if not glints:
+        return []
+    if not {"iris_width", "iris_height"} <= design.keys():
+        message = "fitting glints needs an iris size in the trace or prior"
+        raise ValueError(message)
+    diameter = np.array([design["iris_width"], design["iris_height"]], dtype=float)
+    if not (np.isfinite(diameter).all() and np.all(diameter > 0)):
+        message = "fitting glints needs positive finite iris_width and iris_height"
+        raise ValueError(message)
+    lights = []
+    for glint in glints:
+        x, y = 2 * (glint["center"] - origin) / diameter * np.array([np.sign(scale[0]), 1])
+        rx, ry = glint["size"] / diameter
+        lights.append({"x": float(x), "y": float(y), "rx": float(rx), "ry": float(ry)})
+    return lights
 
 
 def _optics(
@@ -266,19 +315,13 @@ def _optics(
         if "glints" in trace:
             patch["glints"] = []
         return
-    origin = np.array([design["iris_out"], design["iris_up"]])
+    origin = np.array([design["iris_out"], design["iris_up"]], dtype=float)
+    if not np.isfinite(origin).all():
+        message = "iris center must be finite"
+        raise ValueError(message)
     frame.update(center_source=source, iris_center_px=(frame["center_px"] + origin / scale).tolist())
     if "glints" in trace:
-        if trace["glints"] and not {"iris_width", "iris_height"} <= design.keys():
-            message = "fitting glints needs an iris size in the trace or prior"
-            raise ValueError(message)
-        lights = []
-        for glint in trace["glints"]:
-            diameter = np.array([design["iris_width"], design["iris_height"]])
-            x, y = 2 * (glint["center"] - origin) / diameter * np.array([np.sign(scale[0]), 1])
-            rx, ry = glint["size"] / diameter
-            lights.append({"x": float(x), "y": float(y), "rx": float(rx), "ry": float(ry)})
-        patch["glints"] = lights
+        patch["glints"] = _fit_glints(trace["glints"], design, origin, scale)
 
 
 MIN_LID_POINTS = 3
@@ -298,8 +341,8 @@ def _contour(
             raise ValueError(message)
     width = float(np.ptp(points[:, 0]))
     sign = np.sign(upper[-1][0] - upper[0][0])
-    if not sign:
-        message = "eye corners need distinct horizontal coordinates"
+    if not sign or not (math.isfinite(width) and width > 0):
+        message = "eye corners need distinct finite horizontal coordinates"
         raise ValueError(message)
     center = (points.max(axis=0) + points.min(axis=0)) / 2
     scale = np.array([sign, -1]) / width

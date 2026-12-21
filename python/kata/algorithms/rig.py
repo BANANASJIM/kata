@@ -126,11 +126,9 @@ def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> N
         return np.asarray(g.point["position"][np.unique(triangles)], float).mean(axis=0)
     ref, key = spec["landmark"]
     g = refs[ref]
-    mark = g.whole["landmarks"][key]
-    faces = g.face["id"][packing.triangle_faces(g)]
-    row = np.flatnonzero(faces == mark["face"])[mark["triangle"]]
-    corners = np.asarray(g.point["position"][packing.triangles(g)[row]], float)
-    return np.asarray(mark["barycentric"], float) @ corners
+    (anchor,) = packing.anchor_rows(g, [g.whole["landmarks"][key]])
+    corners = np.asarray(g.point["position"][packing.triangles(g)[anchor["face"]]], float)
+    return np.asarray(anchor["barycentric"], float) @ corners
 
 
 @register(id="rig_refit")
@@ -278,6 +276,21 @@ def pose_skeleton(  # noqa: PLR0913
     )
 
 
+def _transform_tangents(
+    raw: NDArray[Any],
+    linear: NDArray[Any],
+    det_linear: float,
+) -> NDArray[np.float32]:
+    tangents = np.asarray(raw, dtype=np.float64)
+    xyz = tangents[:, :3] @ linear.T
+    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
+    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0)
+    if tangents.shape[1] == _MAT_SIZE:
+        handed = -tangents[:, 3:4] if det_linear < 0.0 else tangents[:, 3:4]
+        return np.concatenate([unit_xyz, handed], axis=1).astype(np.float32)
+    return np.asarray(unit_xyz, dtype=np.float32)
+
+
 @register(id="pose_rigid", live=("skeleton",))
 def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skeleton | None = None) -> Geometry:
     """Move a rigid geometry from a rest frame or the joint's bind frame.
@@ -311,7 +324,10 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
                 rows = columns[key] @ normal_matrix.T
                 lengths = np.linalg.norm(rows, axis=1, keepdims=True)
                 updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
+    det_linear = float(np.linalg.det(linear))
+    if "tangent" in geometry.corner:
+        corner["tangent"] = _transform_tangents(geometry.corner["tangent"], linear, det_linear)
     whole: dict[str, Any] = {}
-    if float(np.linalg.det(linear)) < 0.0:
+    if det_linear < 0.0:
         corner, whole = packing.flip_winding(geometry, corner)
     return geometry.replace(point=point, corner=corner, whole=whole)

@@ -289,3 +289,26 @@ def test_step_and_apply_refuse_non_algorithm(lib: kata.Library) -> None:
         c.step("load", "part")  # type: ignore[arg-type]
     with pytest.raises(kata.Refused, match="expects an Algorithm"):
         c.apply("load", "part")  # type: ignore[arg-type]
+
+
+def test_duplicate_expanded_step_ids_across_use_boundaries_refused(lib: kata.Library) -> None:
+    from kata.core import evaluate  # noqa: PLC0415
+
+    part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    leaf = kata.Character(lib).apply(load, "S", id="c", value=part).share("leaf", **toy.ABOUT)
+    mid = kata.Character(lib).use(leaf, id="b").share("mid", **toy.ABOUT)
+
+    # Top-level step "u/c" collides with Use "u" expanding inner step "c".
+    top = kata.Character(lib).apply(load, "A", id="u/c", value=part)
+    with pytest.raises(kata.Refused, match=r"duplicate expanded step id.*u/c"):
+        top.use(leaf, id="u", prefix="p")
+
+    # Nested Use "a" -> "b" -> "c" collides with sibling Use "a/b" -> "c".
+    outer = kata.Character(lib).use(mid, id="a", prefix="p1")
+    with pytest.raises(kata.Refused, match=r"duplicate expanded step id.*a/b/c"):
+        outer.use(leaf, id="a/b", prefix="p2")
+
+    # Direct Evaluation construction also refuses duplicate step IDs.
+    step = top.steps[0]
+    with pytest.raises(kata.Refused, match=r"duplicate expanded step id.*u/c"):
+        evaluate.Evaluation((step, step), lib, top.store)
