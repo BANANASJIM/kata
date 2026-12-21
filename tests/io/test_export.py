@@ -1073,3 +1073,49 @@ def test_export_glb_and_vrm_zero_weight_joints_buffer_view_targets_and_pbr_gatin
     codes = {msg["code"] for msg in vrm_report["issues"]["messages"]}
     assert "ACCESSOR_JOINTS_USED_ZERO_WEIGHT" not in codes
     assert "BUFFER_VIEW_TARGET_MISSING" not in codes
+
+
+def test_remap_skin_joints_validates_shapes_and_preserves_1d() -> None:
+    from kata.io.export.geometry import _remap_skin_joints  # noqa: PLC0415
+
+    values = _humanoid_values()
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
+
+    # 1D skin_joint with matching 1D or (N, 1) skin_weight preserves 1D shape without broadcasting to (N, N).
+    for weights in (
+        np.array([1.0, 0.0, 1.0], dtype=np.float32),
+        np.array([[1.0], [0.0], [1.0]], dtype=np.float32),
+    ):
+        g_1d = tri.replace(point={"skin_joint": np.array([2, 3, 1], dtype=np.uint16), "skin_weight": weights})
+        cleaned = _remap_skin_joints(g_1d, skeleton, "part/tri")
+        assert cleaned.point["skin_joint"].shape == (3,)
+        np.testing.assert_array_equal(cleaned.point["skin_joint"], np.array([2, 0, 1], dtype=np.uint16))
+
+        # Remapping against a local joint palette also preserves 1D shape.
+        g_local = g_1d.replace(whole={"joints": (skeleton.names[1], skeleton.names[0], skeleton.names[2], "unused")})
+        remapped = _remap_skin_joints(g_local, skeleton, "part/tri")
+        assert remapped.point["skin_joint"].shape == (3,)
+        np.testing.assert_array_equal(remapped.point["skin_joint"], np.array([2, 0, 0], dtype=np.uint16))
+
+    # (N, 1) skin_joint with 1D (N,) skin_weight preserves (N, 1) without broadcasting to (N, N).
+    g_col = tri.replace(
+        point={
+            "skin_joint": np.array([[2], [3], [1]], dtype=np.uint16),
+            "skin_weight": np.array([1.0, 0.0, 1.0], dtype=np.float32),
+        }
+    )
+    cleaned_col = _remap_skin_joints(g_col, skeleton, "part/tri")
+    assert cleaned_col.point["skin_joint"].shape == (3, 1)
+    np.testing.assert_array_equal(cleaned_col.point["skin_joint"], np.array([[2], [0], [1]], dtype=np.uint16))
+
+    # Mismatched influence counts raise a clear ValueError instead of broadcasting.
+    for bad_j, bad_w in (
+        (np.zeros((3, 2), dtype=np.uint16), np.ones((3, 1), dtype=np.float32)),
+        (np.zeros((3, 2), dtype=np.uint16), np.ones((3,), dtype=np.float32)),
+        (np.zeros((3,), dtype=np.uint16), np.ones((3, 2), dtype=np.float32)),
+    ):
+        bad_geo = tri.replace(point={"skin_joint": bad_j, "skin_weight": bad_w})
+        with pytest.raises(ValueError, match="skin_joint shape"):
+            _remap_skin_joints(bad_geo, skeleton, "part/bad")

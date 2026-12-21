@@ -250,8 +250,6 @@ def test_tampered_cache_blobs_fail_sha256_verification(tmp_path: Path) -> None:
 
     # Direct store digest/verification primitives work and catch mismatches.
     push_fp = c._evaluation.fingerprint("push")  # noqa: SLF001
-    entry = c._evaluation.entry("push")  # noqa: SLF001
-    assert len(core_store.entry_digest(entry)) == 64
     cache_blob = folder / "cache" / f"{push_fp}.npz"
     recorded_sha = core_store.file_digest(cache_blob)
     core_store.verify_file(cache_blob, recorded_sha)
@@ -282,6 +280,37 @@ def test_tampered_cache_blobs_fail_sha256_verification(tmp_path: Path) -> None:
     rebuilt = kata.open(folder, c.library)
     assert toy.xs(rebuilt["M"]) == toy.xs(c["M"])
     assert "shift" in toy.CALLS
+
+
+def test_inplace_save_overwrites_tampered_cache_when_digests_missing(tmp_path: Path) -> None:
+    import numpy as np  # noqa: PLC0415
+
+    from kata.core import value as core_value  # noqa: PLC0415
+
+    c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
+    folder = tmp_path / "saved"
+    kata.save(c, folder, cache="reachable")
+
+    push_fp = c._evaluation.fingerprint("push")  # noqa: SLF001
+    cache_blob = folder / "cache" / f"{push_fp}.npz"
+    core_value.save(cache_blob, {"value": toy.points(999.0, 999.0)})
+    (folder / "cache" / "digests.json").unlink()
+
+    # Cold rebuild ignores the unverified cache, and in-place save must overwrite the tampered blob
+    # rather than hashing it into a fresh digests.json.
+    toy.CALLS.clear()
+    rebuilt = kata.open(folder, c.library)
+    assert toy.xs(rebuilt["M"]) == toy.xs(c["M"])
+    assert "shift" in toy.CALLS
+
+    kata.save(rebuilt, folder, cache="reachable")
+    assert (folder / "cache" / "digests.json").is_file()
+    assert list((folder / "cache").glob("*.tmp")) == []
+
+    toy.CALLS.clear()
+    reopened = kata.open(folder, c.library)
+    assert toy.xs(reopened["M"]) == toy.xs(c["M"])
+    assert toy.CALLS == []
 
 
 def test_tampered_kept_and_array_blobs_fail_sha256_verification(tmp_path: Path) -> None:

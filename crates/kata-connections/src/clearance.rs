@@ -309,7 +309,7 @@ pub fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool])
             *out_n = next_n.into();
         }
     }
-    for name in ["rest", "outline_normal", "shading_normal", "tangent"] {
+    for name in ["rest", "outline_normal", "shading_normal", "tangent", "TANGENT"] {
         if let (Some(orig_attr), Some(out_attr)) = (original.attributes.get(name), out.attributes.get_mut(name))
             && matches!(orig_attr.width, 3 | 4)
             && out_attr.width == orig_attr.width

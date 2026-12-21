@@ -36,16 +36,31 @@ def _extract_skeleton(values: Mapping[str, Value]) -> Skeleton | None:
     raise ValueError(message)
 
 
+_SKIN_NDIM = 2
+
+
 def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton | None, slot: str) -> Geometry:
     if "skin_joint" not in geometry.point or skeleton is None:
         return geometry
-    joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
-    weights = np.asarray(geometry.point.get("skin_weight", np.ones_like(joints, dtype=np.float32)))
+    raw_joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+    raw_weights = np.asarray(geometry.point.get("skin_weight", np.ones_like(raw_joints, dtype=np.float32)))
+    joints = raw_joints[:, np.newaxis] if raw_joints.ndim == 1 else raw_joints
+    weights = raw_weights[:, np.newaxis] if raw_weights.ndim == 1 else raw_weights
+    if joints.ndim != _SKIN_NDIM or joints.shape != weights.shape:
+        message = (
+            f"geometry {slot!r} skin_joint shape {raw_joints.shape} "
+            f"does not match skin_weight shape {raw_weights.shape}"
+        )
+        raise ValueError(message)
     geo_joints = geometry.whole.get("joints")
     if geo_joints is None or tuple(geo_joints) == skeleton.names:
         cleaned = np.where(weights > 0, joints, np.uint16(0)).astype(np.uint16)
-        return geometry if np.array_equal(cleaned, joints) else geometry.replace(point={"skin_joint": cleaned})
+        if raw_joints.ndim == 1:
+            cleaned = cleaned[:, 0]
+        return geometry if np.array_equal(cleaned, raw_joints) else geometry.replace(point={"skin_joint": cleaned})
     remapped = packing.remap_skin_joints(joints, weights, tuple(geo_joints), skeleton.names, f"geometry {slot!r}")
+    if raw_joints.ndim == 1:
+        remapped = remapped[:, 0]
     return geometry.replace(point={"skin_joint": remapped})
 
 

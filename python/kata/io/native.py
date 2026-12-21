@@ -8,6 +8,7 @@ import importlib.util
 import json
 import shutil
 import sys
+import tempfile
 from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from importlib import metadata
 from pathlib import Path
@@ -181,6 +182,27 @@ def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> Mu
     return {k: v for k, v in cache.items() if k in wanted}
 
 
+def _write_digests(folder: Path, digests: Mapping[str, str]) -> None:
+    payload = json.dumps(digests, sort_keys=True, indent=1, allow_nan=False)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=f".{DIGESTS}.",
+            suffix=".tmp",
+            dir=folder,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(payload)
+        tmp_path.replace(folder / DIGESTS)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _write(folder: Path, entries: Mapping[str, Entry], *, prune: bool = False, overwrite: bool = False) -> None:
     folder.mkdir(exist_ok=True)
     digests = {} if overwrite else (_read_digests(folder) or {})
@@ -188,7 +210,7 @@ def _write(folder: Path, entries: Mapping[str, Entry], *, prune: bool = False, o
     for fingerprint in entries:
         kept_stems.add(fingerprint)
         file = folder / f"{fingerprint}.npz"
-        if overwrite or not file.exists():
+        if overwrite or not file.exists() or fingerprint not in digests:
             source = entries.source_file(fingerprint) if isinstance(entries, _LazyCache) else None
             if source is not None:
                 if not (file.exists() and source.samefile(file)):
@@ -197,14 +219,12 @@ def _write(folder: Path, entries: Mapping[str, Entry], *, prune: bool = False, o
                 entry = entries[fingerprint]
                 value.save(file, entry.outputs, entry.report)
             digests[fingerprint] = file_digest(file)
-        elif fingerprint not in digests:
-            digests[fingerprint] = file_digest(file)
     if prune:
         for existing in folder.glob("*.npz"):
             if existing.stem not in kept_stems:
                 existing.unlink()
         digests = {k: v for k, v in digests.items() if k in kept_stems}
-    (folder / DIGESTS).write_text(json.dumps(digests, sort_keys=True, indent=1, allow_nan=False))
+    _write_digests(folder, digests)
 
 
 def _read(folder: Path) -> dict[str, Entry]:
@@ -239,7 +259,7 @@ def write(folder: Path, recipe: Recipe, store: Store) -> None:
     cache_dir = folder / "cache"
     stamp_file = cache_dir / STAMP
     current_stamp = _native_stamp()
-    stale = not (stamp_file.exists() and stamp_file.read_text() == current_stamp)
+    stale = not (stamp_file.exists() and stamp_file.read_text() == current_stamp and (cache_dir / DIGESTS).is_file())
     _write(cache_dir, store.cache, prune=True, overwrite=stale)
     stamp_file.write_text(current_stamp)
 
