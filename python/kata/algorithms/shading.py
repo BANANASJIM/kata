@@ -218,25 +218,42 @@ def _proxy_vertex_normals(
     proxy_inv = normals_kernel.position_groups(proxy_pos_f32)
     proxy_smooth = normals_kernel.welded_unit_vertex_normals(proxy_pos, proxy_corners, proxy_sizes, proxy_inv)
 
+    authored_col = (
+        "shading_normal" if "shading_normal" in proxy.corner else ("normal" if "normal" in proxy.corner else None)
+    )
+    authored_corners = (
+        normals_kernel.sanitize_corner_normals(
+            np.asarray(proxy.corner[authored_col], dtype=np.float64), proxy_corners, proxy_smooth
+        )
+        if authored_col is not None
+        else None
+    )
+    proxy_vert_normals = (
+        normals_kernel.authored_vertex_normals(authored_corners, proxy_corners, len(proxy_pos), proxy_smooth)
+        if authored_corners is not None
+        else proxy_smooth
+    )
+
     geom_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
     proxy_ids = np.asarray(proxy.point["id"], dtype=np.uint64)
     if len(proxy_ids) == len(geom_ids):
         if np.array_equal(proxy_ids, geom_ids):
-            return proxy_smooth
+            return proxy_vert_normals
         if len(np.unique(proxy_ids)) == len(proxy_ids) and np.array_equal(np.sort(proxy_ids), np.sort(geom_ids)):
-            return np.asarray(proxy_smooth[packing.id_rows(proxy_ids, geom_ids)], dtype=np.float64)
+            return np.asarray(proxy_vert_normals[packing.id_rows(proxy_ids, geom_ids)], dtype=np.float64)
 
     proxy_tris = np.ascontiguousarray(packing.triangles(proxy), dtype=np.uint32)
     proxy_mesh = {"positions": np.ascontiguousarray(proxy_pos_f32, dtype=np.float32), "indices": proxy_tris}
     query_pts = np.ascontiguousarray(geometry.point["position"], dtype=np.float32)
     hits = native.closest_points(proxy_mesh, query_pts, np.arange(len(proxy_tris), dtype=np.uint32))
-    return normals_kernel.interpolate_proxy_normals(
-        proxy_pos,
-        proxy_tris,
-        proxy_smooth,
-        np.asarray(hits["triangle"], dtype=np.intp),
-        np.asarray(hits["barycentric"], dtype=np.float64),
-    )
+    tri_idx = np.asarray(hits["triangle"], dtype=np.intp)
+    bary = np.asarray(hits["barycentric"], dtype=np.float64)
+    if authored_corners is not None:
+        tri_corner_idx = packing.fan(np.arange(len(authored_corners), dtype=np.intp), proxy.face["size"])
+        return normals_kernel.interpolate_proxy_corner_normals(
+            proxy_pos, proxy_tris, authored_corners[tri_corner_idx], tri_idx, bary
+        )
+    return normals_kernel.interpolate_proxy_normals(proxy_pos, proxy_tris, proxy_smooth, tri_idx, bary)
 
 
 @register(id="material_from_mtlx")
@@ -487,8 +504,9 @@ def transfer_proxy_normals(  # noqa: PLR0913
     Writes blended unit `float32` normals to `corner["shading_normal"]` (and smooth welded
     `point["outline_normal"]` when `write_outline=True`) while leaving positions, IDs, UVs, skin weights,
     morphs, and `whole` untouched. When `proxy` is None, relaxes welded polygon 1-rings for `smooth_iters`
-    passes to build an internal low-frequency proxy; otherwise transfers directly by matching vertex IDs or
-    nearest-surface barycentric interpolation. `weights` accepts a dense 1D array in `[0, 1]` or a
+    passes to build an internal low-frequency proxy; otherwise samples authored `proxy.corner["shading_normal"]`
+    or `proxy.corner["normal"]` when present (falling back to smooth geometric normals) by matching vertex IDs
+    or nearest-surface barycentric interpolation. `weights` accepts a dense 1D array in `[0, 1]` or a
     `{"ids", "weights"}` mapping directly from `sculpt.soft_select()`. Zero-weight vertices keep their base normal
     bit-for-bit (including existing `point["outline_normal"]` on partial masks when `write_outline=True`).
     See also: `shading.recompute_normals`, `shading.outline_normals`, `mesh.vertex_normals`.

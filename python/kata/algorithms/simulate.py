@@ -447,8 +447,10 @@ def soft_solve(  # noqa: PLR0913
       toward `start`).
     - Solid overrides: `fiber`, `stretch: float`, `cell_moduli_pa: [[mu_pa, kappa_pa], ...]`.
     - Explicit constitutive lists (e.g. from `garment_prepare_soft`): `tri_rest: [{"dm_inv": [f64; 4], "area": f64}]`,
-      `segments: [{"a": u32, "b": u32, "rest_m": f64, "stiffness_n_m": f64, "tension_only": bool}]` (0-based vertex
-      indices), `hinges: [{"verts": [u32; 4], "rest_angle": f64, "edge_over_height": f64, "stiffness": f64}]`.
+      `segments: [{"a": NodeRef, "b": NodeRef, "rest_m": f64, "stiffness_n_m": f64, "tension_only": bool}]` (each
+      endpoint is a stable `uint64` surface point ID or `{"interior": idx}`),
+      `hinges: [{"verts": [u64; 4], "rest_angle": f64, "edge_over_height": f64, "stiffness": f64}]` (stable surface
+      point IDs).
     - Contact filtering: `contact_faces`, `exclude_contact_faces`, `contact_regions`, `exclude_contact_regions`.
 
     Top-level coupling & solver settings:

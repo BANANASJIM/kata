@@ -229,7 +229,7 @@ def test_surface_membrane_shell_and_explicit_metric_on_one_solid() -> None:
 
 @pytest.mark.solver
 def test_interior_cable_only_pulls_when_taut() -> None:
-    cable = {"a": 3, "b": 4, "stiffness_n_m": 200.0, "tension_only": True}
+    cable = {"a": 3, "b": {"interior": 0}, "stiffness_n_m": 200.0, "tension_only": True}
     layers = {"surface_moduli_n_m": SURFACE, "bending_nm": 1e-3}
     plain = _loaded_pad(**layers)
     slack = _loaded_pad(**layers, segments=[cable | {"rest_m": 0.09}])
@@ -238,6 +238,49 @@ def test_interior_cable_only_pulls_when_taut() -> None:
         np.testing.assert_allclose(slack.arrays[key], plain.arrays[key], atol=1e-6)
     assert taut.arrays["position"][3, 2] < plain.arrays["position"][3, 2]
     assert taut.arrays["interior"][0, 0] > plain.arrays["interior"][0, 0]
+
+
+@pytest.mark.solver
+def test_segments_and_hinges_resolve_high_uint64_and_reversed_point_ids() -> None:
+    # Two triangles forming a quad along the diagonal (1, 2) with reversed high uint64 point IDs.
+    high_ids = np.array([(1 << 63) + 40, (1 << 63) + 30, (1 << 63) + 20, (1 << 63) + 10], dtype=np.uint64)
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.1, 0.1, 0.0]],
+        [[0, 1, 2], [1, 3, 2]],
+        3,
+        point_ids=high_ids,
+    )
+    soft_quad = simulate.soften(quad, material={"kind": "membrane", "tension_n_m": 10.0, "area_n_m": 20.0})
+    id0, id1, id2, id3 = (int(v) for v in high_ids)
+    body = {
+        "fixed": [id0, id1, id2],
+        "loads_n": {id3: [0.0, 0.0, -0.05]},
+        "segments": [{"a": id0, "b": id3, "rest_m": 0.12, "stiffness_n_m": 80.0, "tension_only": True}],
+        "hinges": [{"verts": [id1, id2, id0, id3], "rest_angle": 0.0, "edge_over_height": 1.0, "stiffness": 1.0}],
+        "bending_nm": 1e-3,
+    }
+    res, rep = simulate.soft_solve(bodies={"cloth": body}, iterations=80, tolerance_n=1e-6, cloth=soft_quad)
+    assert rep["progress"]["converged"]
+    assert res["cloth"].arrays["position"][3, 2] < 0.0
+
+    # Unknown surface IDs in segments and hinges are cleanly rejected.
+    bad_seg = body | {
+        "segments": [{"a": id0, "b": (1 << 63) + 999, "rest_m": 0.1, "stiffness_n_m": 10.0, "tension_only": False}]
+    }
+    with pytest.raises(ValueError, match="unknown point ID"):
+        simulate.soft_solve(bodies={"cloth": bad_seg}, iterations=10, tolerance_n=1e-5, cloth=soft_quad)
+    bad_hinge = body | {
+        "hinges": [
+            {"verts": [id1, id2, id0, (1 << 63) + 999], "rest_angle": 0.0, "edge_over_height": 1.0, "stiffness": 1.0}
+        ]
+    }
+    with pytest.raises(ValueError, match="unknown point ID"):
+        simulate.soft_solve(bodies={"cloth": bad_hinge}, iterations=10, tolerance_n=1e-5, cloth=soft_quad)
+    bad_int = body | {
+        "segments": [{"a": id0, "b": {"interior": 0}, "rest_m": 0.1, "stiffness_n_m": 10.0, "tension_only": False}]
+    }
+    with pytest.raises(ValueError, match="interior node"):
+        simulate.soft_solve(bodies={"cloth": bad_int}, iterations=10, tolerance_n=1e-5, cloth=soft_quad)
 
 
 @pytest.mark.solver

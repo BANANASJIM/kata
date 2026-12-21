@@ -13,6 +13,8 @@ from kata.core.value import Geometry
 
 type Array = NDArray[Any]
 type Sources = tuple[Array, Array, Array]
+_NDIM_2D = 2
+_TANGENT4_WIDTH = 4
 
 
 def _sources(csr: Mapping[str, Any]) -> Sources:
@@ -29,7 +31,13 @@ def _sample(values: Array, sources: Sources, spec: Mapping[str, Any]) -> Array:
     if rule in ("linear", "linear_in_island"):
         scale = weights.reshape((-1,) + (1,) * (values.ndim - 1))
         out = np.add.reduceat(values[indices] * scale, offsets[:-1], axis=0)
-        if spec.get("unit"):
+        unit = spec.get("unit")
+        if unit == "xyz" and out.ndim == _NDIM_2D and out.shape[1] >= _TANGENT4_WIDTH:
+            xyz = out[:, :3]
+            lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
+            np.divide(xyz, lengths, out=xyz, where=lengths != 0)
+            out[:, 3] = np.where(out[:, 3] < 0.0, -1.0, 1.0)
+        elif unit:
             lengths = np.linalg.norm(out, axis=1, keepdims=True)
             np.divide(out, lengths, out=out, where=lengths != 0)
         return out

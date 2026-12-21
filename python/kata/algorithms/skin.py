@@ -180,7 +180,9 @@ def extend_joints(geometry: Geometry, skeleton: Skeleton) -> Geometry:
         local_names = tuple(geometry.whole["joints"])
         skin_kernel.validate_unique_palette(local_names)
         remapped = packing.remap_skin_joints(joints, weights, local_names, skeleton.names, "geometry")
-        return geometry if local_names == skeleton.names else geometry.replace(point={"skin_joint": remapped}, whole=w)
+        if local_names == skeleton.names and np.array_equal(remapped, joints):
+            return geometry
+        return geometry.replace(point={"skin_joint": remapped}, whole=w)
     cleaned = skin_kernel.clean_unpaletted_joints(joints, weights, len(skeleton.names))
     return geometry.replace(whole=w) if cleaned is None else geometry.replace(point={"skin_joint": cleaned}, whole=w)
 

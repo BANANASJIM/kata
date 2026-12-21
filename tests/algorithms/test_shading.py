@@ -578,10 +578,16 @@ def test_recompute_normals_recipe_cold_replay(tmp_path: Path) -> None:
 
 def test_recompute_normals_nan_face_does_not_poison_adjacent_valid_face() -> None:
     # Face 0 is valid in XY (+Z normal); face 1 shares vertices 0 and 1 and has a NaN vertex 3.
-    mesh = Geometry.polygons(
-        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [float("nan"), 0.0, 1.0]],
-        [[0, 1, 2], [0, 3, 1]],
-        3,
+    mesh = Geometry(
+        point={
+            "id": np.arange(4, dtype=np.uint64),
+            "position": np.array(
+                [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [float("nan"), 0.0, 1.0]],
+                dtype=np.float32,
+            ),
+        },
+        corner={"point": np.array([0, 1, 2, 0, 3, 1], dtype=np.uint32)},
+        face={"id": np.arange(2, dtype=np.uint64), "size": np.array([3, 3], dtype=np.uint32)},
     )
     for angle in (None, 45.0):
         for weld in (True, False):
@@ -680,10 +686,30 @@ def test_transfer_proxy_normals_external_proxy_id_matched_nearest_and_antipodal(
     grid = shading.recompute_normals(_bumpy_grid())
     flat_pts = grid.point["position"].copy()
     flat_pts[:, 2] = 0.0
-    proxy_same = grid.replace(point={"position": flat_pts})
+    proxy_same = grid.replace(point={"position": flat_pts}, corner={"normal": None, "shading_normal": None})
     out_same, rep_same = shading.transfer_proxy_normals(grid, proxy_same, blend=1.0)
     np.testing.assert_allclose(out_same.corner["shading_normal"], [[0.0, 0.0, 1.0]] * 16, atol=1e-6)
     assert rep_same["updated_corners"] == 16
+
+    # External proxy with authored shading_normal (preferred over normal) and authored normal (ID-matched & nearest).
+    custom_sn = np.tile([[0.0, 1.0, 0.0]], (16, 1)).astype(np.float32)
+    custom_n = np.tile([[1.0, 0.0, 0.0]], (16, 1)).astype(np.float32)
+    proxy_authored_both = proxy_same.replace(corner={"normal": custom_n, "shading_normal": custom_sn})
+    out_sn, _ = shading.transfer_proxy_normals(grid, proxy_authored_both, blend=1.0)
+    np.testing.assert_allclose(out_sn.corner["shading_normal"], custom_sn, atol=1e-6)
+
+    proxy_authored_n = proxy_same.replace(corner={"normal": custom_n})
+    out_n, _ = shading.transfer_proxy_normals(grid, proxy_authored_n, blend=1.0)
+    np.testing.assert_allclose(out_n.corner["shading_normal"], custom_n, atol=1e-6)
+
+    proxy_diff_ids = Geometry.polygons(
+        flat_pts,
+        grid.corner["point"],
+        grid.face["size"],
+        point_ids=np.arange(900, 909, dtype=np.uint64),
+    ).replace(corner={"shading_normal": custom_sn})
+    out_near_authored, _ = shading.transfer_proxy_normals(grid, proxy_diff_ids, blend=1.0)
+    np.testing.assert_allclose(out_near_authored.corner["shading_normal"], custom_sn, atol=1e-6)
 
     perm = np.arange(8, -1, -1)
     inv_perm = np.empty_like(perm)
@@ -752,7 +778,7 @@ def test_transfer_proxy_normals_masks_zero_weight_bit_exact_and_outline() -> Non
     grid = grid.replace(point={"outline_normal": base_out}, corner={"shading_normal": base_sn})
     flat_pts = grid.point["position"].copy()
     flat_pts[:, 2] = 0.0
-    proxy = grid.replace(point={"position": flat_pts})
+    proxy = grid.replace(point={"position": flat_pts}, corner={"normal": None, "shading_normal": None})
 
     # Mask by uint64 ids: unselected vertices stay bit-for-bit equal on both shading_normal and outline_normal.
     out_ids, rep_ids = shading.transfer_proxy_normals(grid, proxy, ids=[int(big_ids[4])], write_outline=True)

@@ -41,6 +41,12 @@ def _freeze_plain(item: Any) -> Any:
         return MappingProxyType({key: _freeze_plain(val) for key, val in item.items()})
     if isinstance(item, (list, tuple)):
         return tuple(_freeze_plain(val) for val in item)
+    if isinstance(item, (set, frozenset)):
+        message = f"{type(item).__name__} is not allowed in plain data; convert to a sorted list or tuple"
+        raise TypeError(message)
+    if isinstance(item, (bytes, bytearray, memoryview)):
+        message = f"{type(item).__name__} is not allowed in plain data; store binary data in Data.arrays"
+        raise TypeError(message)
     if isinstance(item, np.ndarray):
         message = "NumPy arrays are not allowed in plain data; store them in Data.arrays or convert via .tolist()"
         raise TypeError(message)
@@ -96,6 +102,11 @@ class Geometry:
         `point_ids` and `face_ids` default to `0..N-1` `uint64` row numbers.
         """
         positions = np.asarray(positions)
+        if positions.size > 0:
+            pos_f32 = np.asarray(positions, dtype=np.float32)
+            if not bool(np.isfinite(pos_f32).all()):
+                message = "positions must be finite"
+                raise ValueError(message)
         corners = np.asarray(corners).reshape(-1)
         sizes = np.asarray(sizes)
         if sizes.ndim == 0:
@@ -212,7 +223,7 @@ def unpack(meta: Mapping[str, Any], arrays: Arrays) -> Value:
 def digest(value: Value) -> str:
     """The content check of a value: SHA-256 over its plain data and arrays."""
     meta, arrays = pack(value)
-    sha = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    sha = hashlib.sha256(json.dumps(meta, sort_keys=True, allow_nan=False).encode())
     for name in sorted(arrays):
         array = arrays[name]
         sha.update(f"{name}:{array.dtype.str}:{array.shape}".encode())
@@ -227,7 +238,7 @@ def save(file: Path, values: Mapping[str, Value], extra: Any = None) -> None:
     for name, item in values.items():
         metas[name], arrays = pack(item)
         columns |= {f"{name}|{key}": array for key, array in arrays.items()}
-    columns["|"] = np.array(json.dumps({"values": metas, "extra": extra}))
+    columns["|"] = np.array(json.dumps({"values": metas, "extra": extra}, allow_nan=False))
     np.savez(file, **columns)
 
 

@@ -17,8 +17,10 @@ if TYPE_CHECKING:
     from kata.kernels.mesh.topology import MeshTables
 
 AXES = {"x": 0, "y": 1, "z": 2}
+_NDIM_2D = 2
+_TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "tangent"})
-_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal"})
+_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "tangent"})
 _SIDE_SWAP = {
     "L": "R",
     "R": "L",
@@ -62,6 +64,8 @@ def _mirror_points(point_table: Mapping[str, Any], col: int) -> dict[str, Any]:
         if name in _MIRROR_POINT_VECTORS or name.startswith("morph/"):
             reflected = array.copy()
             reflected[:, col] = -reflected[:, col]
+            if name == "tangent" and reflected.ndim == _NDIM_2D and reflected.shape[1] == _TANGENT4_DIM:
+                reflected[:, 3] = -reflected[:, 3]
             point[name] = reflected
     return point
 
@@ -81,6 +85,8 @@ def _mirror_corners(
         reordered = array[order].copy()
         if name in _MIRROR_CORNER_VECTORS:
             reordered[:, col] = -reordered[:, col]
+            if name == "tangent" and reordered.ndim == _NDIM_2D and reordered.shape[1] == _TANGENT4_DIM:
+                reordered[:, 3] = -reordered[:, 3]
         elif name == "uv" and flip_u:
             reordered[:, 0] = 1.0 - reordered[:, 0]
         elif name == "flow" and flip_u:

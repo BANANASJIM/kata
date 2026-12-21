@@ -733,3 +733,37 @@ def test_standalone_read_image_and_write_image(tmp_path: Path) -> None:
 
     api_names = {entry["name"] for entry in kata.spec("api")["functions"]}
     assert {"kata.read_image", "kata.write_image"} <= api_names
+
+
+def test_read_gltf_maps_tangent_texcoord1_and_color0_to_canonical_corner_attrs(tmp_path: Path) -> None:
+    tri = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2],
+        3,
+    ).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+            "uv1": np.array([[0.25, 0.25], [0.75, 0.25], [0.25, 0.75]], dtype=np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, -1.0]], (3, 1)).astype(np.float32),
+            "color": np.tile([[0.8, 0.4, 0.2, 1.0]], (3, 1)).astype(np.float32),
+        }
+    )
+    glb_bytes, _ = kata.export_glb({"part/tri": tri})
+    glb_path = tmp_path / "attrs.glb"
+    glb_path.write_bytes(glb_bytes)
+
+    back, _ = kata.io.external.read(glb_path)
+    part = back["part/tri"]
+    assert isinstance(part, Geometry)
+    assert {"normal", "uv", "uv1", "tangent", "color"} <= set(part.corner)
+    assert not ({"TANGENT", "TEXCOORD_1", "COLOR_0"} & set(part.point))
+    np.testing.assert_allclose(part.corner["tangent"], tri.corner["tangent"], atol=1e-5)
+    np.testing.assert_allclose(part.corner["uv1"], tri.corner["uv1"], atol=1e-5)
+    np.testing.assert_allclose(part.corner["color"], tri.corner["color"], atol=1e-5)
+
+    usd_path = tmp_path / "roundtrip.usdz"
+    _, usd_rep = kata.export_usd(back, path=usd_path)
+    assert not any(
+        "tangent" in loss.lower() or "uv1" in loss.lower() or "color" in loss.lower() for loss in usd_rep["losses"]
+    )

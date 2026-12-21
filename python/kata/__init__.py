@@ -710,7 +710,15 @@ def export(  # noqa: PLR0913
     if format == "mtlx":
         return io_export.export_mtlx(values, image_files=image_files)
     if format in ("usd", "usda", "usdc", "usdz"):
-        return io_export.export_usd(values, path=path, format=format, image_files=image_files)
+        return io_export.export_usd(
+            values,
+            path=path,
+            format=format,
+            image_files=image_files,
+            mapping=mapping,
+            drivers=drivers,
+            spring_bones=spring_bones,
+        )
     message = (
         f"unknown export format {format!r}; "
         "expected 'gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz', or a profile Path"

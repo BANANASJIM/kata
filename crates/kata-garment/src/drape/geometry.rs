@@ -90,7 +90,8 @@ impl Draft {
         {
             return Err("panel topology changed after assembly".into());
         }
-        a.cloth(self, &points, moduli)
+        let point_ids: Vec<u64> = points.iter().map(|&r| ids[r as usize]).collect();
+        a.cloth(self, &point_ids, moduli)
     }
 
     // Restore panel-local rows after packing has merged welded stations and split UV islands.

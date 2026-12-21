@@ -1,7 +1,7 @@
 //! Material coordinates stay panel-local even when several corners share a solver point.
 use super::{Assembly, Draft, Vec2, Vec3, edge_key};
 use kata_kernel::hinge;
-use kata_physics::{Hinge, Segment, TriRest};
+use kata_physics::TriRest;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -11,11 +11,28 @@ pub struct Moduli {
     pub bend_nm: [f32; 2],
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ClothSegment {
+    pub a: u64,
+    pub b: u64,
+    pub rest_m: f64,
+    pub stiffness_n_m: f64,
+    pub tension_only: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ClothHinge {
+    pub verts: [u64; 4],
+    pub rest_angle: f64,
+    pub edge_over_height: f64,
+    pub stiffness: f64,
+}
+
 #[derive(Default, Serialize)]
 pub struct Sheet {
     pub tri_rest: Vec<TriRest>,
-    pub segments: Vec<Segment>,
-    pub hinges: Vec<Hinge>,
+    pub segments: Vec<ClothSegment>,
+    pub hinges: Vec<ClothHinge>,
 }
 
 // Orient the first material edge along +X. The membrane law is invariant under in-plane rotation.
@@ -63,7 +80,7 @@ impl Assembly {
         result
     }
 
-    pub(super) fn cloth(&self, draft: &Draft, points: &[u32], moduli: &Moduli) -> Result<Sheet, String> {
+    pub(super) fn cloth(&self, draft: &Draft, points: &[u64], moduli: &Moduli) -> Result<Sheet, String> {
         let gathered = self.gathered(draft);
         let presses = self.presses(draft);
         let mut sheet = Sheet::default();
@@ -99,7 +116,7 @@ impl Assembly {
                     }
                     let span = length(i, j);
                     let factor = area / (span * span);
-                    let spring = springs.entry(edge_key(i, j)).or_insert(Segment {
+                    let spring = springs.entry(edge_key(i, j)).or_insert(ClothSegment {
                         a: points[i],
                         b: points[j],
                         rest_m: span,
@@ -123,7 +140,7 @@ impl Assembly {
                     let xyz = pair.points.map(|v| Vec3::from(self.strip.positions[v]));
                     hinge::measure(xyz).ok_or("degenerate crease")?.0 * memory
                 };
-                sheet.hinges.push(Hinge {
+                sheet.hinges.push(ClothHinge {
                     verts: pair.points.map(|v| points[v]),
                     rest_angle: f64::from(angle),
                     edge_over_height: l * l / area,
@@ -138,7 +155,7 @@ impl Assembly {
                 let [a, b] = span.ends.map(|i| points[i]);
                 let mut cord = |rest: f32, k: f32| {
                     if a != b && k > 0. {
-                        sheet.segments.push(Segment {
+                        sheet.segments.push(ClothSegment {
                             a,
                             b,
                             rest_m: f64::from(rest),
@@ -213,7 +230,7 @@ mod tests {
         }))
         .expect("valid draft");
         let assembly = draft.compile(false).expect("compiled");
-        let points: Vec<u32> = (0..u32::try_from(assembly.rest.len()).expect("small")).collect();
+        let points: Vec<u64> = (0..u64::try_from(assembly.rest.len()).expect("small")).collect();
         let moduli = Moduli {
             stretch_n_m: [0.0, 0.0],
             bend_nm: [0.0, 0.0],

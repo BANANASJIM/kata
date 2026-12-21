@@ -1473,6 +1473,17 @@ def test_resolve_clearance_inward_obstacle_zero_smooth_falloff_and_open_rim_guar
     past_rim = (np.abs(pos_xy[:, 0]) >= 0.06) | (np.abs(pos_xy[:, 1]) >= 0.06)
     np.testing.assert_array_equal(out_open.point["position"][past_rim], skin.point["position"][past_rim])
 
-    # 4. Non-bool update_rest raises TypeError (consistent with cage_deform and surface_conform).
+    # 4. Open-surface obstacle back-half-space guard: an un-intersecting cube 2 cm behind an open sheet
+    #    extending down to 18 cm behind it must NOT be treated as penetrating or teleported across the sheet.
+    deep_cube = _closed_box_obstacle((-0.02, -0.02, -0.18), (0.02, 0.02, -0.02))
+    out_deep, rep_deep = deform.resolve_clearance(
+        deep_cube, open_plate, clearance_m=0.002, falloff_m=0.0, smooth_iters=0
+    )
+    assert rep_deep["penetrating_before"] == 0
+    assert rep_deep["penetrating_after"] == 0
+    assert rep_deep["moved_points"] == 0
+    np.testing.assert_array_equal(out_deep.point["position"], deep_cube.point["position"])
+
+    # 5. Non-bool update_rest raises TypeError (consistent with cage_deform and surface_conform).
     with pytest.raises(TypeError):
         deform.resolve_clearance(skin, outward_box, update_rest="yes")

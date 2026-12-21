@@ -1772,3 +1772,41 @@ def test_symmetry_map_empty_and_invalid_arguments() -> None:
             mesh.symmetry_map(g, tolerance_m=bad_tol)
     with pytest.raises(TypeError, match="tolerance_m"):
         mesh.symmetry_map(g, tolerance_m=True)
+
+
+def test_mirror_flips_tangent_handedness_and_combine_zeroes_unused_skin_and_rejects_bool() -> None:
+    tri = kata.Geometry.polygons(
+        [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        [0, 1, 2],
+        3,
+    ).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+        }
+    )
+    mirrored = mesh.mirror(tri, axis="x")
+    n_mir = mirrored.corner["normal"]
+    t_mir = mirrored.corner["tangent"]
+    np.testing.assert_allclose(n_mir, np.tile([[0.0, 0.0, 1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(t_mir[:, :3], np.tile([[-1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(t_mir[:, 3], -1.0, atol=1e-6)
+    # Reflected bitangent of +Y across X=0 is still +Y, matching w * (N x T).
+    bitangent = t_mir[:, 3:4] * np.cross(n_mir, t_mir[:, :3])
+    np.testing.assert_allclose(bitangent, np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
+
+    # mesh.combine rejects bool weld_tolerance_m and zeroes zero-weight skin_joint slots on remap.
+    a = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        point={"skin_joint": [[0, 0]] * 3, "skin_weight": [[1.0, 0.0]] * 3},
+        whole={"joints": ("a_root",)},
+    )
+    b = kata.Geometry.polygons([[2, 0, 0], [3, 0, 0], [2, 1, 0]], [0, 1, 2]).replace(
+        point={"skin_joint": [[0, 0]] * 3, "skin_weight": [[1.0, 0.0]] * 3},
+        whole={"joints": ("b_root",)},
+    )
+    with pytest.raises(TypeError, match="weld_tolerance_m"):
+        mesh.combine(a=a, b=b, weld_tolerance_m=True)
+    combined, _ = mesh.combine(a=a, b=b)
+    assert combined.whole["joints"] == ("a_root", "b_root")
+    # Part b remaps b_root -> 1 on weighted slot 0, while zero-weight slot 1 MUST stay 0 (not 1!).
+    np.testing.assert_array_equal(combined.point["skin_joint"][3:], [[1, 0]] * 3)

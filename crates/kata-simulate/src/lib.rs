@@ -158,15 +158,34 @@ pub struct Settings {
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InteriorRef {
-    interior: u32,
+pub(crate) struct InteriorRef {
+    pub(crate) interior: u32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(untagged)]
-enum NodeRef {
+pub(crate) enum NodeRef {
     Surface(u64),
     Interior(InteriorRef),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SegmentSpec {
+    pub(crate) a: NodeRef,
+    pub(crate) b: NodeRef,
+    pub(crate) rest_m: f64,
+    pub(crate) stiffness_n_m: f64,
+    pub(crate) tension_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HingeSpec {
+    pub(crate) verts: [u64; 4],
+    pub(crate) rest_angle: f64,
+    pub(crate) edge_over_height: f64,
+    pub(crate) stiffness: f64,
 }
 
 fn resolve_node(object: &Object, node: NodeRef, body_name: &str) -> Result<u32, String> {
@@ -599,9 +618,9 @@ pub struct Body {
     #[serde(default)]
     tri_rest: Vec<kata_physics::TriRest>,
     #[serde(default)]
-    segments: Vec<kata_physics::Segment>,
+    segments: Vec<SegmentSpec>,
     #[serde(default)]
-    hinges: Vec<kata_physics::Hinge>,
+    hinges: Vec<HingeSpec>,
 }
 
 #[derive(Clone, Copy, Deserialize)]

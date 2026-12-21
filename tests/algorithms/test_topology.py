@@ -353,3 +353,34 @@ def test_curve_bind_recipe_revision(tmp_path: Path) -> None:
     panel = revised["panel"]
     assert isinstance(panel, kata.Geometry)
     assert len(panel.point["id"]) == 11
+
+
+def test_crease_preserves_uv1_color_and_4d_tangent_handedness() -> None:
+    g = _grid(3)
+    n_pts = len(g.point["id"])
+    n_corners = len(g.corner["point"])
+    uv0 = g.point["position"][g.corner["point"], :2].astype(np.float32) * 0.5
+    uv1 = uv0 + np.array([0.25, 0.5], dtype=np.float32)
+    c_color = np.tile([[0.8, 0.4, 0.2, 1.0]], (n_corners, 1)).astype(np.float32)
+    p_color = np.tile([[0.1, 0.2, 0.3, 1.0]], (n_pts, 1)).astype(np.float32)
+    tangent = np.tile([[1.0, 0.0, 0.0, -1.0]], (n_corners, 1)).astype(np.float32)
+    rich = g.replace(
+        point={"color": p_color},
+        corner={"uv": uv0, "uv1": uv1, "color": c_color, "tangent": tangent},
+    )
+    out, report = topo.crease(rich, sharpness=2.0, edges=[(101, 104), (104, 107)], vertices=[104])
+    assert report["dropped_attributes"] == []
+    assert {"uv", "uv1", "color", "tangent"} <= set(out.corner)
+    assert "color" in out.point
+    np.testing.assert_allclose(
+        out.corner["color"], np.tile([[0.8, 0.4, 0.2, 1.0]], (len(out.corner["point"]), 1)), atol=1e-5
+    )
+    np.testing.assert_allclose(
+        out.point["color"], np.tile([[0.1, 0.2, 0.3, 1.0]], (len(out.point["id"]), 1)), atol=1e-5
+    )
+    t_out = out.corner["tangent"]
+    assert t_out.shape == (len(out.corner["point"]), 4)
+    np.testing.assert_allclose(np.linalg.norm(t_out[:, :3], axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(t_out[:, 3], -1.0, atol=1e-6)
+    assert np.all(out.corner["uv1"][:, 0] >= 0.24)
+    assert np.all(out.corner["uv1"][:, 1] >= 0.49)

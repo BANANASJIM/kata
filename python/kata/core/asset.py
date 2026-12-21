@@ -96,7 +96,7 @@ def _form(content: Any) -> str:
 def _digest(form: str, content: Any) -> str:
     if form == "value":
         return value.digest(content)
-    text = content if form == "code" else json.dumps(content, sort_keys=True)
+    text = content if form == "code" else json.dumps(content, sort_keys=True, allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -158,10 +158,10 @@ class Library:
         elif form == "code":
             (folder / FILES[form]).write_text(content)
         else:
-            recipe_text = json.dumps(content, indent=1)
+            recipe_text = json.dumps(content, indent=1, allow_nan=False)
             (folder / FILES[form]).write_text(recipe_text)
         described = {key: item for key, item in asdict(replace(asset, content=None)).items() if key != "content"}
-        (folder / "asset.json").write_text(json.dumps(described, indent=1))
+        (folder / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False))
         sig = _disk_sig((folder,), form)
         if sig is not None:
             cached_content = json.loads(recipe_text) if form == "recipe" else content

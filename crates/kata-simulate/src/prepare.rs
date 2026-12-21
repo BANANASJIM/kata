@@ -1,8 +1,8 @@
-use super::{Body, BodyVolume, Material, Object, Start, material, volume::Cell, weld};
+use super::{Body, BodyVolume, InteriorRef, Material, NodeRef, Object, Start, material, volume::Cell, weld};
 use glam::{DVec3, Vec3};
 use kata_kernel::tet::tet_boundary;
 use kata_model::Mesh;
-use kata_physics::{Kind, PinGroup};
+use kata_physics::{Hinge, Kind, PinGroup, Segment};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The body as Kata audits it, the body as the solver sees it, and a note for the receipt.
@@ -45,6 +45,9 @@ pub fn body(
         let idx = ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"))?;
         loads.push((u32_index(idx), *load));
     }
+    let interior_count = target.len() - surface;
+    let segments = resolve_segments(body, surface, interior_count, &ids)?;
+    let hinges = resolve_hinges(body, &ids)?;
     check_connected(mesh, &cells, &anchored)?;
     // A part with every point hard-pinned only takes part in contact and attachments, whatever its material.
     let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
@@ -90,6 +93,8 @@ pub fn body(
                 cell_moduli,
                 pin_groups,
                 loads,
+                segments,
+                hinges,
             ),
             None,
         )
@@ -138,13 +143,15 @@ fn soft_body(
     cell_moduli: Vec<[f64; 2]>,
     pin_groups: Vec<PinGroup>,
     loads: Vec<(u32, [f64; 3])>,
+    segments: Vec<Segment>,
+    hinges: Vec<Hinge>,
 ) -> kata_physics::Body {
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     kata_physics::Body {
         kind,
         tri_rest: body.tri_rest.clone(),
-        segments: body.segments.clone(),
-        hinges: body.hinges.clone(),
+        segments,
+        hinges,
         rest: to_array(rest),
         start: to_array(start),
         target: to_array(target),
@@ -673,6 +680,66 @@ fn model(
         (Material::Solid { .. }, None) => return Err("supply a volume via volumes= for solid parts".into()),
         (_, Some(_)) => return Err("supply volumes only for solid parts".into()),
     })
+}
+
+fn resolve_body_node(
+    node: NodeRef,
+    surface: usize,
+    interior_count: usize,
+    ids: &BTreeMap<u64, usize>,
+) -> Result<u32, String> {
+    let idx = match node {
+        NodeRef::Surface(id) => ids.get(&id).copied().ok_or_else(|| format!("unknown point ID {id}"))?,
+        NodeRef::Interior(InteriorRef { interior }) => {
+            let local = interior as usize;
+            if local >= interior_count {
+                return Err(format!(
+                    "interior node {interior} out of range (body has {interior_count} interior nodes)"
+                ));
+            }
+            surface + local
+        }
+    };
+    Ok(u32_index(idx))
+}
+
+fn resolve_segments(
+    body: &Body,
+    surface: usize,
+    interior_count: usize,
+    ids: &BTreeMap<u64, usize>,
+) -> Result<Vec<Segment>, String> {
+    body.segments
+        .iter()
+        .map(|s| {
+            Ok(Segment {
+                a: resolve_body_node(s.a, surface, interior_count, ids)?,
+                b: resolve_body_node(s.b, surface, interior_count, ids)?,
+                rest_m: s.rest_m,
+                stiffness_n_m: s.stiffness_n_m,
+                tension_only: s.tension_only,
+            })
+        })
+        .collect()
+}
+
+fn resolve_hinges(body: &Body, ids: &BTreeMap<u64, usize>) -> Result<Vec<Hinge>, String> {
+    body.hinges
+        .iter()
+        .map(|h| {
+            let mut verts = [0u32; 4];
+            for (slot, &id) in verts.iter_mut().zip(&h.verts) {
+                let idx = ids.get(&id).copied().ok_or_else(|| format!("unknown point ID {id}"))?;
+                *slot = u32_index(idx);
+            }
+            Ok(Hinge {
+                verts,
+                rest_angle: h.rest_angle,
+                edge_over_height: h.edge_over_height,
+                stiffness: h.stiffness,
+            })
+        })
+        .collect()
 }
 
 fn u32_index(i: usize) -> u32 {

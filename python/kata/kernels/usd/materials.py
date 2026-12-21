@@ -372,7 +372,7 @@ def _author_draw_attributes(pxr: PxrModules, prim: Any, draw: Mapping[str, Any])
             sdf_type, cast = typed_fields[key]
             prim.CreateAttribute(f"kata:draw:{key}", sdf_type, custom=True).Set(cast(val))
         elif key in _DRAW_JSON_KEYS:
-            encoded = json.dumps(val, sort_keys=True, separators=(",", ":"))
+            encoded = json.dumps(val, sort_keys=True, separators=(",", ":"), allow_nan=False)
             prim.CreateAttribute(f"kata:draw:{key}", pxr.sdf.ValueTypeNames.String, custom=True).Set(encoded)
 
 
@@ -389,7 +389,7 @@ def _author_toon_attributes(ctx: _MaterialContext, prim: Any, kata_toon: Mapping
         attr = prim.CreateAttribute(attr_name, pxr.sdf.ValueTypeNames.Asset, custom=True)
         attr.Set(pxr.sdf.AssetPath(asset_path))
         attr.SetColorSpace(_toon_color_space(ref, slot_space))
-    canonical = json.dumps(kata_toon, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(kata_toon, sort_keys=True, separators=(",", ":"), allow_nan=False)
     prim.CreateAttribute("kata:toon:data", pxr.sdf.ValueTypeNames.String, custom=True).Set(canonical)
 
 

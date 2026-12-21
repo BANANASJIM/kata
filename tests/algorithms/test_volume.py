@@ -708,3 +708,58 @@ def test_gmsh_tetrahedralize_validates_sizing_params() -> None:
             tet.tetrahedralize(pts, tris, size_factor=bad_factor)
     with pytest.raises(TypeError, match="max_edge_m"):
         tet.tetrahedralize(pts, tris, max_edge_m=True)
+
+
+def _closed_cylinder(n_ring: int = 12, radius: float = 0.05, height: float = 0.2) -> Geometry:
+    angles = np.linspace(0.0, 2.0 * np.pi, n_ring, endpoint=False)
+    bottom = np.column_stack([radius * np.cos(angles), np.zeros(n_ring), radius * np.sin(angles)])
+    top = np.column_stack([radius * np.cos(angles), np.full(n_ring, height), radius * np.sin(angles)])
+    centers = np.array([[0.0, 0.0, 0.0], [0.0, height, 0.0]])
+    pts = np.vstack([bottom, top, centers]).astype(np.float32)
+    bot_c = 2 * n_ring
+    top_c = 2 * n_ring + 1
+    tris: list[list[int]] = []
+    for i in range(n_ring):
+        j = (i + 1) % n_ring
+        tris.append([i, n_ring + j, j])
+        tris.append([i, n_ring + i, n_ring + j])
+        tris.append([bot_c, i, j])
+        tris.append([top_c, n_ring + j, n_ring + i])
+    return Geometry.polygons(pts, tris, 3)
+
+
+def test_tet_mesh_is_deterministic_silent_and_cold_replays_bit_identical(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cyl = _closed_cylinder()
+    first_vol, first_rep = volume.tet_mesh(cyl, max_edge_m=0.05)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert first_rep["interior_count"] > 0
+    assert first_rep["cell_count"] > 0
+
+    for _ in range(4):
+        vol_i, rep_i = volume.tet_mesh(cyl, max_edge_m=0.05)
+        assert rep_i["interior_count"] == first_rep["interior_count"]
+        assert rep_i["cell_count"] == first_rep["cell_count"]
+        np.testing.assert_array_equal(vol_i.arrays["cells"], first_vol.arrays["cells"])
+        np.testing.assert_array_equal(vol_i.arrays["interior_rest"], first_vol.arrays["interior_rest"])
+    assert capsys.readouterr().out == ""
+
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("cyl", cyl, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "cyl", id="load", value=asset)
+        .apply(volume.tet_mesh, "vol", id="tet", geometry="cyl", max_edge_m=0.05)
+    )
+    saved = tmp_path / "saved"
+    kata.save(ch, saved, cache="none")
+    rebuilt = kata.open(saved, lib)
+    orig_v = ch["vol"]
+    rebuilt_v = rebuilt["vol"]
+    assert isinstance(orig_v, Data)
+    assert isinstance(rebuilt_v, Data)
+    np.testing.assert_array_equal(rebuilt_v.arrays["cells"], orig_v.arrays["cells"])
+    np.testing.assert_array_equal(rebuilt_v.arrays["interior_rest"], orig_v.arrays["interior_rest"])

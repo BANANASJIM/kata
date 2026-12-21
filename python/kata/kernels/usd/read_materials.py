@@ -430,7 +430,7 @@ def _read_preview_surface(ctx: _MatReadCtx, mat: Any) -> tuple[dict[str, Any], d
     return open_pbr, draw
 
 
-def _read_draw_attributes(prim: Any) -> dict[str, Any]:
+def _read_draw_attributes(prim: Any, subject: str, report: dict[str, list[str]]) -> dict[str, Any]:
     draw: dict[str, Any] = {}
     for key in _DRAW_TYPED_KEYS:
         attr = prim.GetAttribute(f"kata:draw:{key}")
@@ -447,7 +447,10 @@ def _read_draw_attributes(prim: Any) -> dict[str, Any]:
     for key in _DRAW_JSON_KEYS:
         attr = prim.GetAttribute(f"kata:draw:{key}")
         if attr and attr.HasAuthoredValue():
-            draw[key] = json.loads(str(attr.Get()))
+            try:
+                draw[key] = json.loads(str(attr.Get()))
+            except json.JSONDecodeError as err:
+                report["losses"].append(f"{subject}: dropped malformed JSON in kata:draw:{key} ({err.msg})")
     return draw
 
 
@@ -484,12 +487,22 @@ def _resolve_toon_textures(
     return node
 
 
-def _read_toon_attributes(prim: Any, collector: TextureCollector, subject: str) -> dict[str, Any]:
+def _read_toon_attributes(
+    prim: Any,
+    collector: TextureCollector,
+    subject: str,
+    report: dict[str, list[str]],
+) -> dict[str, Any]:
     data_attr = prim.GetAttribute("kata:toon:data")
     if not data_attr or not data_attr.HasAuthoredValue():
         return {}
-    raw = json.loads(str(data_attr.Get()))
+    try:
+        raw = json.loads(str(data_attr.Get()))
+    except json.JSONDecodeError as err:
+        report["losses"].append(f"{subject}: dropped malformed JSON in kata:toon:data ({err.msg})")
+        return {}
     if not isinstance(raw, dict):
+        report["losses"].append(f"{subject}: dropped non-object JSON in kata:toon:data")
         return {}
     resolved = _resolve_toon_textures(raw, prim, collector, subject)
     return resolved if isinstance(resolved, dict) else {}
@@ -511,6 +524,6 @@ def read_material(
     if open_pbr is None:
         open_pbr, draw_preview = _read_preview_surface(ctx, mat)
 
-    draw = draw_preview | _read_draw_attributes(mat_prim)
-    kata_toon = _read_toon_attributes(mat_prim, collector, ctx.subject)
+    draw = draw_preview | _read_draw_attributes(mat_prim, ctx.subject, report)
+    kata_toon = _read_toon_attributes(mat_prim, collector, ctx.subject, report)
     return {k: v for k, v in (("open_pbr", open_pbr), ("kata_toon", kata_toon), ("draw", draw)) if v}

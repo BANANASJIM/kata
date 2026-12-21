@@ -397,9 +397,19 @@ def read_mesh_primvars(  # noqa: PLR0913
         if pv_name not in _KNOWN_PRIMVARS and pv_name not in consumed_uvs and pv.HasAuthoredValue():
             report["losses"].append(f"{subject}: dropped unsupported primvar {pv_name!r}")
 
+    point_ids = _read_vertex_primvar(pv_api, "kata:pointId", topo.n_points, np.uint64)
+    if point_ids is not None and len(np.unique(point_ids)) != len(point_ids):
+        report["losses"].append(f"{subject}: duplicate kata:pointId values; synthesized unique point IDs")
+        point_ids = None
+
+    face_ids = _read_face_ids(pv_api, topo)
+    if face_ids is not None and len(np.unique(face_ids)) != len(face_ids):
+        report["losses"].append(f"{subject}: duplicate kata:faceId values; synthesized unique face IDs")
+        face_ids = None
+
     return {
-        "point_ids": _read_vertex_primvar(pv_api, "kata:pointId", topo.n_points, np.uint64),
-        "face_ids": _read_face_ids(pv_api, topo),
+        "point_ids": point_ids,
+        "face_ids": face_ids,
         "normals": normals,
         "shading_normal": shading_normal,
         "uvs": uvs,

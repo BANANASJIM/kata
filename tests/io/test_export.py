@@ -1014,3 +1014,62 @@ def test_export_glb_and_vrm_map_lowercase_tangent_uv1_and_color(tmp_path: Path) 
     vrm_path = tmp_path / "attrs.vrm"
     vrm_path.write_bytes(vrm_bytes)
     _validate_vrm(vrm_path)
+
+
+def test_export_glb_and_vrm_zero_weight_joints_buffer_view_targets_and_pbr_gating(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_pts = len(face.point["id"])
+    # Deliberately place nonzero joint indices in zero-weight slots; export must zero them (glTF 2.0 3.7.3.1).
+    joints = np.tile([[3, 2, 1, 4]], (n_pts, 1)).astype(np.uint16)
+    weights = np.tile([[1.0, 0.0, 0.0, 0.0]], (n_pts, 1)).astype(np.float32)
+    values["part/head/face"] = face.replace(point={"skin_joint": joints, "skin_weight": weights})
+
+    # Plain OpenPBR material must NOT emit spurious iridescence_thickness or thickness losses.
+    values["material/skin"] = shading.material_set(open_pbr={"base_color": [0.7, 0.6, 0.5], "specular_roughness": 0.4})
+    glb_bytes, glb_rep = kata.export_glb(values)
+    assert not any("iridescence_thickness" in loss or "gltf_pbr.thickness" in loss for loss in glb_rep["losses"]), (
+        glb_rep["losses"]
+    )
+
+    # Enabling thin_film_weight / transmission_weight still reports iridescence / transmission losses.
+    values_ext = dict(values)
+    values_ext["material/skin"] = shading.material_set(
+        open_pbr={"base_color": [0.7, 0.6, 0.5], "thin_film_weight": 0.5, "transmission_weight": 0.5}
+    )
+    _, ext_rep = kata.export_glb(values_ext)
+    assert any("gltf_pbr.iridescence" in loss for loss in ext_rep["losses"])
+    assert any("gltf_pbr.transmission" in loss for loss in ext_rep["losses"])
+
+    # Verify bufferView.target: 34962 on vertex/morph attribute views, 34963 on index views, omitted on IBM/image views.
+    root = _gltf_json(glb_bytes)
+    accessors = root["accessors"]
+    views = root["bufferViews"]
+    attr_views: set[int] = set()
+    index_views: set[int] = set()
+    for mesh_obj in root["meshes"]:
+        for prim in mesh_obj["primitives"]:
+            for acc_idx in prim["attributes"].values():
+                attr_views.add(accessors[acc_idx]["bufferView"])
+            for target in prim.get("targets", ()):
+                for acc_idx in target.values():
+                    attr_views.add(accessors[acc_idx]["bufferView"])
+            if "indices" in prim:
+                index_views.add(accessors[prim["indices"]]["bufferView"])
+    ibm_views = {accessors[s["inverseBindMatrices"]]["bufferView"] for s in root.get("skins", ())}
+    for idx in attr_views:
+        assert views[idx].get("target") == 34962
+    for idx in index_views:
+        assert views[idx].get("target") == 34963
+    for idx in ibm_views:
+        assert "target" not in views[idx]
+
+    # VRM validation must report 0 ACCESSOR_JOINTS_USED_ZERO_WEIGHT and 0 BUFFER_VIEW_TARGET_MISSING messages.
+    vrm_bytes, _ = kata.export_vrm(values, meta=META)
+    vrm_path = tmp_path / "clean_targets.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    vrm_report = _validate_vrm(vrm_path)
+    codes = {msg["code"] for msg in vrm_report["issues"]["messages"]}
+    assert "ACCESSOR_JOINTS_USED_ZERO_WEIGHT" not in codes
+    assert "BUFFER_VIEW_TARGET_MISSING" not in codes

@@ -442,6 +442,8 @@ def _record_skeleton_and_top_level_losses(
     values: Mapping[str, Value],
     skeleton: Skeleton | None,
     manifest: list[dict[str, Any]],
+    *,
+    explicit_dropped: Mapping[str, Any] | None = None,
 ) -> None:
     if skeleton is not None:
         inherit = skeleton.joint.get("inherit_scale")
@@ -450,9 +452,11 @@ def _record_skeleton_and_top_level_losses(
         follow = skeleton.joint.get("follow")
         if follow is not None and bool((np.asarray(follow, dtype=np.int32) >= 0).any()):
             _manifest_entry(manifest, "dropped", "skeleton", "joint.follow constraints unsupported in UsdSkel")
+    extras = explicit_dropped or {}
     for key in ("mapping", "drivers", "spring_bones"):
         held = values.get(key)
-        if isinstance(held, Data) and held.value is not None:
+        has_slot = isinstance(held, Data) and held.value is not None
+        if has_slot or extras.get(key) is not None:
             _manifest_entry(manifest, "dropped", key, f"{key} omitted from USD")
 
 
@@ -482,12 +486,15 @@ def _collect_delivered_geometries(
     return delivered, skipped, referenced_mats, skipped_mats
 
 
-def export_usd(
+def export_usd(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
     path: str | Path | None = None,
     format: UsdFormat | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    drivers: Mapping[str, Any] | None = None,
+    spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
 
@@ -499,7 +506,12 @@ def export_usd(
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
-    _record_skeleton_and_top_level_losses(values, skeleton, manifest)
+    _record_skeleton_and_top_level_losses(
+        values,
+        skeleton,
+        manifest,
+        explicit_dropped={"mapping": mapping, "drivers": drivers, "spring_bones": spring_bones},
+    )
 
     delivered, skipped, referenced_mats, skipped_mats = _collect_delivered_geometries(values)
     materials, image_slots = _collect_materials(values, referenced_mats, skipped_mats - referenced_mats, manifest)
