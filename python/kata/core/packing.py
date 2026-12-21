@@ -376,10 +376,12 @@ def _first(ids: NDArray[Any]) -> NDArray[Any]:
     return np.sort(np.unique(ids, return_index=True)[1])
 
 
-def _rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[Any]:
-    """The row in `ids` of each wanted ID."""
+def id_rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[np.intp]:
+    """The row index in `ids` of each ID in `wanted` (every wanted ID must exist in `ids`)."""
+    if wanted.size == 0:
+        return np.empty(wanted.shape, dtype=np.intp)
     order = np.argsort(ids)
-    return order[np.searchsorted(ids, wanted, sorter=order)]
+    return np.asarray(order[np.searchsorted(ids, wanted, sorter=order)], dtype=np.intp)
 
 
 def _merge_points(ids: NDArray[Any], corner: NDArray[Any]) -> tuple[slice | NDArray[np.intp], NDArray[Any]]:
@@ -435,7 +437,7 @@ def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any
     else:
         all_edges = np.concatenate(list(canonical.values()))
         pairs = all_edges[_first(_edge_keys(all_edges))]
-    columns: dict[str, Any] = {"point": _rows(point_ids, pairs)}
+    columns: dict[str, Any] = {"point": id_rows(point_ids, pairs)}
     keys = _edge_keys(np.sort(pairs, axis=1))
     for name, spec in edges.items():
         if name == "point":
@@ -443,7 +445,7 @@ def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any
         values = spec["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
         out = np.zeros((len(pairs), *values.shape[1:]), dtype=values.dtype)
-        out[_rows(keys, _edge_keys(canonical[name]))] = values
+        out[id_rows(keys, _edge_keys(canonical[name]))] = values
         columns[name] = out
     return columns
 
@@ -659,14 +661,15 @@ def triangle_starts(geometry: Geometry) -> NDArray[np.int64]:
 def anchor_rows(geometry: Geometry, anchors: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Convert stable polygon anchors to native fan triangle rows."""
     starts = triangle_starts(geometry)
-    rows = {int(face): i for i, face in enumerate(geometry.face["id"])}
+    rows = rows_by_id(geometry.face["id"])
     result = []
     for anchor in anchors:
         face, k = anchor["face"], anchor["triangle"]
-        if face not in rows or not 0 <= k < int(geometry.face["size"][rows[face]]) - 2:
+        found = rows.get(face)
+        if found is None or not 0 <= k < int(geometry.face["size"][found[-1]]) - 2:
             message = f"unknown face {face} or triangle {k}"
             raise ValueError(message)
-        result.append({"face": int(starts[rows[face]] + k), "barycentric": anchor["barycentric"]})
+        result.append({"face": int(starts[found[-1]] + k), "barycentric": anchor["barycentric"]})
     return result
 
 
@@ -797,11 +800,11 @@ def _align_volume_arrays(
         msg = "volume surface_point_id does not match geometry point IDs"
         raise ValueError(msg)
     n_surf = len(vol_ids)
-    perm = _rows(geom_ids, vol_ids).astype(np.uint32)
+    perm = id_rows(geom_ids, vol_ids).astype(np.uint32)
     aligned_cells = cells.copy()
     surf_mask = aligned_cells < n_surf
     aligned_cells[surf_mask] = perm[aligned_cells[surf_mask]]
-    inv_perm = _rows(vol_ids, geom_ids)
+    inv_perm = id_rows(vol_ids, geom_ids)
     aligned_rest = None if surface_rest is None else np.ascontiguousarray(surface_rest[inv_perm], dtype=np.float64)
     aligned_pos = (
         None if surface_position is None else np.ascontiguousarray(surface_position[inv_perm], dtype=np.float64)

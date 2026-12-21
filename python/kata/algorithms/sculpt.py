@@ -321,9 +321,7 @@ def sculpt(  # noqa: PLR0913
         out = geometry.replace(point={"position": geometry.point["position"] + deltas})
     else:
         mesh = packing.from_geometry(geometry)
-        point_ids = geometry.point["id"]
-        order = np.argsort(point_ids)
-        point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+        point_rows = packing.id_rows(geometry.point["id"], mesh["point_ids"])
         out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows], transport=transport)
         out = packing.to_geometry(out_mesh, whole=geometry.whole)
 

@@ -140,11 +140,11 @@ def _constraint_rows(cage: Geometry, settings: Mapping[str, Any] | None) -> dict
     result = dict(settings or {})
     if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves")):
         return result
-    by_id = {int(pid): row for row, pid in enumerate(cage.point["id"])}
+    by_id = packing.rows_by_id(cage.point["id"])
 
     def rows(ids: Iterable[int]) -> list[int]:
         try:
-            return [by_id[pid] for pid in ids]
+            return [by_id[pid][-1] for pid in ids]
         except KeyError as exc:
             message = f"unknown cage point ID {exc.args[0]}"
             raise ValueError(message) from exc
@@ -446,18 +446,17 @@ def clearance(
         raise ValueError(message)
 
     mesh = packing.from_geometry(geometry)
-    order = np.argsort(point_ids)
-    rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+    rows = packing.id_rows(point_ids, mesh["point_ids"])
     mask: list[bool] | None = None
     if ids is not None:
-        by_id = {int(pid): row for row, pid in enumerate(point_ids)}
+        by_id = packing.rows_by_id(point_ids)
         selected = np.zeros(point_count, dtype=bool)
         for pid in ids:
-            key = int(pid)
-            if key not in by_id:
+            found = by_id.get(int(pid))
+            if found is None:
                 message = f"unknown point ID {pid}"
                 raise ValueError(message)
-            selected[by_id[key]] = True
+            selected[found[-1]] = True
         mask = [bool(v) for v in selected[rows]]
 
     wanted = [float(v) for v in per_point[rows]]
@@ -496,14 +495,14 @@ def _resolve_mobility(
         return None
     if isinstance(mobility, Mapping):
         point_ids = geometry.point["id"]
-        by_id = {int(pid): row for row, pid in enumerate(point_ids)}
+        by_id = packing.rows_by_id(point_ids)
         values = np.ones(len(point_ids), dtype=np.float32)
         for pid, weight in mobility.items():
-            key = int(pid)
-            if key not in by_id:
+            found = by_id.get(int(pid))
+            if found is None:
                 message = f"unknown point ID {pid}"
                 raise ValueError(message)
-            values[by_id[key]] = float(weight)
+            values[found[-1]] = float(weight)
         return [float(v) for v in values]
     raw = np.asarray(mobility, dtype=np.float32)
     if raw.ndim == 0:

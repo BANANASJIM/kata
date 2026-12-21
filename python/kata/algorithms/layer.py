@@ -52,12 +52,13 @@ def layer_seat(  # noqa: PLR0913
     """
     pin_rows = {}
     if pins:
-        rows = {int(point_id): row for row, point_id in enumerate(geometry.point["id"])}
+        rows = packing.rows_by_id(geometry.point["id"])
         for name, point_id in pins.items():
-            if point_id not in rows:
+            found = rows.get(point_id)
+            if found is None:
                 message = f"pin {name} references unknown point ID {point_id}"
                 raise ValueError(message)
-            pin_rows[name] = rows[point_id]
+            pin_rows[name] = found[-1]
     settings = {"axis": axis, "clearance": clearance, "base": base, "pins": pin_rows, "tolerance": tolerance}
     positions, report = native.layer_seat(packing.surface(geometry), packing.surface(driver), settings, region)
     corner = {}

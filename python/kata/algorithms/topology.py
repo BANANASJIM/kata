@@ -29,9 +29,9 @@ def _arrays(cage: Geometry) -> dict[str, Any]:
 
 
 def _rows(cage: Geometry, ids: Iterable[int], level: str = "point") -> list[int]:
-    lookup = {int(v): i for i, v in enumerate(getattr(cage, level)["id"])}
+    lookup = packing.rows_by_id(getattr(cage, level)["id"])
     try:
-        return [lookup[int(v)] for v in ids]
+        return [lookup[int(v)][-1] for v in ids]
     except KeyError as error:
         msg = f"unknown {level} ID {error.args[0]}"
         raise ValueError(msg) from error
