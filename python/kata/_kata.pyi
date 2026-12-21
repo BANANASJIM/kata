@@ -313,6 +313,17 @@ def kernel_cage_deform(
     weights: ArrayLike | None = None,
     allow_unbound: bool = False,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_resolve_clearance(
+    mesh: Part,
+    obstacles: Sequence[Part],
+    *,
+    clearance_m: float = 0.002,
+    falloff_m: float = 0.015,
+    weights: ArrayLike | None = None,
+    smooth_iters: int = 3,
+    max_shift_m: float | None = None,
+    update_rest: bool = False,
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_surface_conform(
     mesh: Part,
     support: Part,

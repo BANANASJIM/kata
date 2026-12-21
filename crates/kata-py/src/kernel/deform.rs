@@ -1,16 +1,18 @@
 use std::collections::{BTreeSet, HashMap};
 
 use glam::{DVec3, Vec3};
+use kata_connections::clearance::{
+    Options as ClearanceOptions, resolve as resolve_clearance_mesh, restore_frozen_vertices, shift_isolated_vertices,
+};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
 use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Tools, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
-    follow_skeleton, referenced,
+    follow_skeleton,
 };
 use kata_kernel::fold::Policy;
 use kata_lib::cage::{ExteriorMode, bind_green, bind_mvc, bind_tet, eval_green, eval_mvc, eval_tet};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
-use kata_model::{Level, Mesh, Values};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::json;
@@ -314,40 +316,6 @@ fn eval_cage_targets(
     }
 }
 
-fn shift_isolated_vertices(out: &mut Mesh, mesh: &Mesh, displacements: &[[f32; 3]], update_rest: bool) {
-    let used = referenced(mesh);
-    if used.iter().all(|&u| u) {
-        return;
-    }
-    let mut positions = out.positions.to_vec();
-    let mut moved_any = false;
-    let nonzero = |d: [f32; 3]| d.iter().any(|&c| c.to_bits() != 0);
-    for (v, &is_used) in used.iter().enumerate() {
-        if !is_used && nonzero(displacements[v]) {
-            positions[v] = (Vec3::from(positions[v]) + Vec3::from(displacements[v])).to_array();
-            moved_any = true;
-        }
-    }
-    if !moved_any {
-        return;
-    }
-    out.positions = positions.into();
-    if update_rest
-        && let Some(attr) = out.attributes.get_mut("rest")
-        && attr.level == Level::Point
-        && attr.width == 3
-        && let Values::F32(values) = &mut attr.values
-    {
-        let mut next = values.to_vec();
-        for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            if !used[v] && nonzero(displacements[v]) {
-                *chunk = (Vec3::from(*chunk) + Vec3::from(displacements[v])).to_array();
-            }
-        }
-        *values = next.into();
-    }
-}
-
 fn parse_blend_weights(weights: Option<&Bound<'_, PyAny>>, expected_len: usize) -> PyResult<Option<Vec<f64>>> {
     let blend_weights = weights
         .filter(|v| !v.is_none())
@@ -365,69 +333,6 @@ fn parse_blend_weights(weights: Option<&Bound<'_, PyAny>>, expected_len: usize) 
         }
     }
     Ok(blend_weights)
-}
-
-fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool]) {
-    if !frozen.iter().any(|&f| f) {
-        return;
-    }
-    let mut positions = out.positions.to_vec();
-    for (v, &is_frozen) in frozen.iter().enumerate() {
-        if is_frozen {
-            positions[v] = original.positions[v];
-        }
-    }
-    out.positions = positions.into();
-    if let (Some(orig_normals), Some(out_normals)) = (&original.normals, &mut out.normals) {
-        let mut next = out_normals.to_vec();
-        for (v, &is_frozen) in frozen.iter().enumerate() {
-            if is_frozen {
-                next[v] = orig_normals[v];
-            }
-        }
-        *out_normals = next.into();
-    }
-    for ((_, orig_morph), (_, out_morph)) in original.morphs.iter().zip(out.morphs.iter_mut()) {
-        let mut next_pos = out_morph.positions.to_vec();
-        for (v, &is_frozen) in frozen.iter().enumerate() {
-            if is_frozen {
-                next_pos[v] = orig_morph.positions[v];
-            }
-        }
-        out_morph.positions = next_pos.into();
-        if let (Some(orig_n), Some(out_n)) = (&orig_morph.normals, &mut out_morph.normals) {
-            let mut next_n = out_n.to_vec();
-            for (v, &is_frozen) in frozen.iter().enumerate() {
-                if is_frozen {
-                    next_n[v] = orig_n[v];
-                }
-            }
-            *out_n = next_n.into();
-        }
-    }
-    for name in ["rest", "outline_normal", "shading_normal"] {
-        if let (Some(orig_attr), Some(out_attr)) = (original.attributes.get(name), out.attributes.get_mut(name))
-            && orig_attr.width == 3
-            && out_attr.width == 3
-            && let (Values::F32(orig_vals), Values::F32(out_vals)) = (&orig_attr.values, &mut out_attr.values)
-            && orig_vals.len() == frozen.len() * 3
-            && out_vals.len() == frozen.len() * 3
-        {
-            let mut next = out_vals.to_vec();
-            for (v, (dst, src)) in next
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(orig_vals.as_chunks::<3>().0.iter())
-                .enumerate()
-            {
-                if frozen[v] {
-                    *dst = *src;
-                }
-            }
-            *out_vals = next.into();
-        }
-    }
 }
 
 fn reject_active_unbound(
@@ -603,6 +508,36 @@ pub(super) fn kernel_surface_conform<'py>(
                 &offsets,
                 opts,
             )
+        })
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(mesh, obstacles, *, clearance_m=0.002, falloff_m=0.015, weights=None, smooth_iters=3, max_shift_m=None, update_rest=false))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_resolve_clearance<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    obstacles: Vec<Geometry>,
+    clearance_m: f64,
+    falloff_m: f64,
+    weights: Option<&Bound<'py, PyAny>>,
+    smooth_iters: usize,
+    max_shift_m: Option<f64>,
+    update_rest: bool,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let blend_weights = parse_blend_weights(weights, mesh.0.positions.len())?;
+    let opts = ClearanceOptions {
+        clearance_m,
+        falloff_m,
+        smooth_iters,
+        max_shift_m,
+        update_rest,
+    };
+    let (out, report) = py
+        .detach(|| {
+            let obs_refs: Vec<_> = obstacles.iter().map(|g| &g.0).collect();
+            resolve_clearance_mesh(&mesh.0, &obs_refs, blend_weights.as_deref(), opts)
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
