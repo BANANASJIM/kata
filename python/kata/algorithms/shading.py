@@ -470,8 +470,9 @@ def transfer_proxy_normals(  # noqa: PLR0913
     `point["outline_normal"]` when `write_outline=True`) while leaving positions, IDs, UVs, skin weights,
     morphs, and `whole` untouched. When `proxy` is None, relaxes welded polygon 1-rings for `smooth_iters`
     passes to build an internal low-frequency proxy; otherwise transfers directly by matching vertex IDs or
-    nearest-surface barycentric interpolation. Zero-weight vertices keep their base normal bit-for-bit
-    (including existing `point["outline_normal"]` on partial masks when `write_outline=True`).
+    nearest-surface barycentric interpolation. `weights` accepts a dense 1D array in `[0, 1]` or a
+    `{"ids", "weights"}` mapping directly from `sculpt.soft_select()`. Zero-weight vertices keep their base normal
+    bit-for-bit (including existing `point["outline_normal"]` on partial masks when `write_outline=True`).
     See also: `shading.recompute_normals`, `shading.outline_normals`, `mesh.vertex_normals`.
 
     >>> from kata.core.value import Geometry

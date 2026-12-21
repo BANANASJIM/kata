@@ -1168,7 +1168,8 @@ def resolve_clearance(  # noqa: PLR0913
     obstacle slots via keyword arguments (for multi-obstacle `Character` recipes). Uses per-obstacle Parry3D
     BVHs to resolve all obstacles simultaneously without double-pushing, propagates smooth harmonic falloff
     across `falloff_m` with `smooth_iters` clearance-guarded smoothing passes, carries normals, morphs and
-    optional `rest`, and preserves zero-weight vertices bit-for-bit.
+    optional `rest`, and preserves zero-weight vertices bit-for-bit. `weights` accepts a dense 1D array in `[0, 1]`
+    or a `{"ids", "weights"}` mapping directly from `sculpt.soft_select()`.
     See also: `surface.clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata.core.value import Geometry

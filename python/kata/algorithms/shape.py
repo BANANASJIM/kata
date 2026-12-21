@@ -223,7 +223,8 @@ def capture_offset(before: Geometry, after: Geometry, *, match: str = "auto") ->
 
     Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
     row-for-row matching on identical topology (`match="topology"` or `"auto"` when an external tool stripped
-    custom point IDs), rejecting mismatched topology cleanly.
+    custom point IDs), rejecting mismatched topology cleanly. Returns a dict with keys `ids`, `delta`, `world`,
+    `anchors`, and `frame` that replays directly via `shape.offset(geometry, **captured)`.
 
     >>> from kata.core.value import Geometry
     >>> base = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
@@ -443,7 +444,7 @@ def offset(  # noqa: PLR0913
     (`{face_ids, triangles, barycentric, delta?, at?}`) are given, a lost point falls back to its polygon's
     triangle and is listed in `transported`. Unmatched edits stay out of the mesh and are reported in `orphans`
     and `missing` with a warning.
-    See also: `surface.surface_offset`, `surface.surface_shell`, `garment.garment_shell`.
+    See also: `shape.capture_offset`, `surface.surface_offset`, `surface.surface_shell`, `garment.garment_shell`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])

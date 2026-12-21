@@ -50,7 +50,12 @@ def export_glb(
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export evaluated Kata values to standard metallic-roughness GLB bytes and a unified loss report."""
+    """Export evaluated Kata values to standard metallic-roughness GLB bytes and a loss report.
+
+    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone`) default to matching `Data` slots in `values`
+    (such as those returned by `kata.io.external.read`) when not passed explicitly.
+    Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    """
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
     collected = _collect_parts(values, skeleton, manifest)
@@ -85,7 +90,14 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a unified report."""
+    """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
+
+    `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
+    `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
+    `values` (such as from `kata.io.external.read`). `normals` is `"transform"` (preserve authored normals) or
+    `"recompute"` (regenerate smooth unit normals). Returns `(vrm_bytes, report)` with keys `losses`, `defaults`,
+    `warnings`, `skipped`, and `manifest`.
+    """
     if normals not in ("transform", "recompute"):
         message = f"unknown normals policy {normals!r}; expected 'transform' or 'recompute'"
         raise ValueError(message)

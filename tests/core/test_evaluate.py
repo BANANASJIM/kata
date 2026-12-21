@@ -436,7 +436,7 @@ def test_submit_inside_use_and_output_freeze_at_and_spec_contracts(character: ka
         character.at("nope")
 
     # kata.spec error contracts.
-    with pytest.raises(kata.Refused, match="unknown algorithm or query"):
+    with pytest.raises(kata.Refused, match="unknown algorithm, query, or API"):
         kata.spec("typo")
     with pytest.raises(kata.Refused, match="positive integer"):
         kata.spec("weld", version=0)
