@@ -983,8 +983,39 @@ def test_moduli_from_pins_validation() -> None:
         volume.moduli_from_pins(vol, geom, pins=[10], **(valid | {"core_moduli_pa": [1000.0, float("inf")]}))
 
 
+def _uipc_cuda_available() -> bool:
+    import ctypes  # noqa: PLC0415
+    import importlib  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    explicit = os.environ.get("KATA_UIPC_PYTHON")
+    if explicit:
+        probe = (
+            "import ctypes, sys, uipc;"
+            "lib = ctypes.CDLL('nvcuda.dll' if sys.platform == 'win32' else 'libcuda.so.1');"
+            "assert lib.cuInit(0) == 0;"
+            "c = ctypes.c_int(0);"
+            "assert lib.cuDeviceGetCount(ctypes.byref(c)) == 0 and c.value > 0"
+        )
+        ok = subprocess.run([explicit, "-c", probe], check=False, capture_output=True).returncode == 0  # noqa: S603
+    else:
+        try:
+            importlib.import_module("uipc")
+            lib = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+            count = ctypes.c_int(0)
+            ok = bool(lib.cuInit(0) == 0 and lib.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value > 0)
+        except Exception:  # noqa: BLE001
+            ok = False
+    if os.environ.get("KATA_REQUIRE_UIPC") and not ok:
+        msg = "KATA_REQUIRE_UIPC is set but pyuipc/CUDA is unavailable"
+        raise AssertionError(msg)
+    return ok
+
+
 @pytest.mark.solver
-def test_moduli_from_pins_stiffens_soft_solve_deflection() -> None:
+def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.MonkeyPatch) -> None:
     geom, cells, interior = _star_cube()
     soft = simulate.soften(geom, material={"kind": "solid", "mu_pa": 1200.0, "kappa_pa": 3600.0})
     base_vol, _ = volume.tet_volume(soft, cells=cells, interior_rest=interior)
@@ -997,6 +1028,9 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection() -> None:
         core_moduli_pa=[1200.0, 3600.0],
         transition_m=0.08,
     )
+
+    # Stark solves exact quasi-static equilibrium on the heavy 1200 Pa cube to 1e-6 N.
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "stark")
     bodies = {"part": {"fixed": bottom_ids, "density_kg_m3": 1000.0}}
     soft_res, soft_rep = simulate.soft_solve(
         bodies=bodies, volumes=base_vol, gravity=[9.81, 0.0, 0.0], iterations=120, tolerance_n=1e-6, part=soft
@@ -1004,7 +1038,37 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection() -> None:
     stiff_res, stiff_rep = simulate.soft_solve(
         bodies=bodies, volumes=stiff_vol, gravity=[9.81, 0.0, 0.0], iterations=120, tolerance_n=1e-6, part=soft
     )
+    assert soft_rep["solver"]["name"] == "stark"
     assert soft_rep["progress"]["converged"]
     assert stiff_rep["progress"]["converged"]
     # Top face center (row 9) deflects less in +X when pinned zone is stiffened.
     assert float(stiff_res["part"].arrays["position"][9, 0]) < float(soft_res["part"].arrays["position"][9, 0]) - 1e-4
+
+    if _uipc_cuda_available():
+        # uipc advances dynamic BDF1 steps; lower density keeps settling within 120 frames at 1e-6 N.
+        monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
+        uipc_bodies = {"part": {"fixed": bottom_ids, "density_kg_m3": 300.0}}
+        u_soft_res, u_soft_rep = simulate.soft_solve(
+            bodies=uipc_bodies,
+            volumes=base_vol,
+            gravity=[9.81, 0.0, 0.0],
+            iterations=120,
+            tolerance_n=1e-6,
+            part=soft,
+        )
+        u_stiff_res, u_stiff_rep = simulate.soft_solve(
+            bodies=uipc_bodies,
+            volumes=stiff_vol,
+            gravity=[9.81, 0.0, 0.0],
+            iterations=120,
+            tolerance_n=1e-6,
+            part=soft,
+        )
+        assert u_soft_rep["solver"]["name"] == "uipc"
+        assert u_stiff_rep["solver"]["name"] == "uipc"
+        assert u_soft_rep["progress"]["converged"]
+        assert u_stiff_rep["progress"]["converged"]
+        assert (
+            float(u_stiff_res["part"].arrays["position"][9, 0])
+            < float(u_soft_res["part"].arrays["position"][9, 0]) - 1e-4
+        )
