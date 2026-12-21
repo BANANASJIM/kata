@@ -226,6 +226,53 @@ pub(super) fn kernel_intersecting_faces<'py>(
     Ok(out)
 }
 
+#[pyfunction(signature=(meshes, pairs, *, touch=None))]
+pub(super) fn kernel_intersecting_pairs<'py>(
+    py: Python<'py>,
+    meshes: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    pairs: Vec<(usize, usize)>,
+    touch: Option<f32>,
+) -> PyResult<Vec<(usize, usize, Bound<'py, PyDict>)>> {
+    let mut parsed = Vec::with_capacity(meshes.len());
+    for (idx, (positions, faces)) in meshes.into_iter().enumerate() {
+        let positions = column::<f32, 3>(&positions, &format!("meshes[{idx}][0]"), "float32")?;
+        let faces = column::<u32, 3>(&faces, &format!("meshes[{idx}][1]"), "uint32")?;
+        check_faces(&format!("meshes[{idx}][1]"), &positions, &faces)?;
+        parsed.push((positions, faces));
+    }
+    for &(i, j) in &pairs {
+        if i >= parsed.len() || j >= parsed.len() {
+            return Err(input(format!(
+                "pair ({i}, {j}) out of range for {} meshes",
+                parsed.len()
+            )));
+        }
+    }
+    let touch = touch.unwrap_or(*DEFAULT_TOUCH);
+    let results = py.detach(|| {
+        let slices: Vec<intersect::MeshSlices<'_>> = parsed
+            .iter()
+            .map(|(pos, faces)| (pos.as_ref(), faces.as_ref()))
+            .collect();
+        intersect::intersecting_pairs(&slices, &pairs, touch)
+    });
+    results
+        .into_iter()
+        .map(|(i, j, hits)| {
+            let entry = PyDict::new(py);
+            entry.set_item(
+                "crossing",
+                owned(py, hits.crossing.as_flattened(), &[hits.crossing.len(), 2])?,
+            )?;
+            entry.set_item(
+                "touching",
+                owned(py, hits.touching.as_flattened(), &[hits.touching.len(), 2])?,
+            )?;
+            Ok((i, j, entry))
+        })
+        .collect()
+}
+
 #[pyfunction(signature=(positions, faces, origins, directions, *, subset=None, all_hits=false))]
 pub(super) fn kernel_ray_hits<'py>(
     py: Python<'py>,

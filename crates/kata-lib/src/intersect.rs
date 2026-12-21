@@ -1,6 +1,8 @@
+use parry3d::bounding_volume::BoundingVolume;
 use parry3d::math::Vector;
 use parry3d::partitioning::BvhNode;
 use parry3d::shape::TriMesh;
+use rayon::prelude::*;
 use robust::{Coord3D, orient3d};
 use serde::Serialize;
 
@@ -36,6 +38,55 @@ pub fn self_intersecting_faces(a: &Surface, touch: f32) -> Hits {
             .leaf_pairs(a.0.bvh(), BvhNode::intersects)
             .filter(|&(i, j)| i < j);
     classify(a, a, pairs, touch)
+}
+
+pub type MeshSlices<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
+/// Evaluate intersecting triangle pairs across a batch of meshes.
+///
+/// Builds each referenced `Parry3D` BVH once, pre-culls disjoint pairs by AABB, and evaluates overlapping
+/// pairs in parallel. Returns `(i, j, hits)` in the order of `pairs`, omitting pairs with no hits.
+#[must_use]
+pub fn intersecting_pairs(
+    meshes: &[MeshSlices<'_>],
+    pairs: &[(usize, usize)],
+    touch: f32,
+) -> Vec<(usize, usize, Hits)> {
+    let mut needed = vec![false; meshes.len()];
+    for &(i, j) in pairs {
+        if i < meshes.len() {
+            needed[i] = true;
+        }
+        if j < meshes.len() {
+            needed[j] = true;
+        }
+    }
+    let surfaces: Vec<Option<Surface>> = meshes
+        .par_iter()
+        .enumerate()
+        .map(|(idx, &(positions, faces))| needed[idx].then(|| surface(positions, faces)).flatten())
+        .collect();
+
+    pairs
+        .par_iter()
+        .filter_map(|&(i, j)| {
+            let a = surfaces.get(i)?.as_ref()?;
+            let hits = if i == j {
+                self_intersecting_faces(a, touch)
+            } else {
+                let b = surfaces.get(j)?.as_ref()?;
+                if !a.0.local_aabb().intersects(&b.0.local_aabb()) {
+                    return None;
+                }
+                intersecting_faces(a, b, touch)
+            };
+            if hits.crossing.is_empty() && hits.touching.is_empty() {
+                None
+            } else {
+                Some((i, j, hits))
+            }
+        })
+        .collect()
 }
 
 fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, touch: f32) -> Hits {
@@ -121,5 +172,58 @@ impl Surface {
             (a.mins - b.maxs).max(b.mins - a.maxs).max_element() <= radius
         })
         .filter(move |&(i, j)| other.is_some() || i < j)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intersecting_pairs_matches_single_pair_queries() {
+        let a_pos = [[0.0, 0.0, 0.0], [2.0, 0.0, -1.0], [2.0, 0.0, 1.0]];
+        let a_tri = [[0, 1, 2]];
+        let b_pos = [[0.0, 0.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0]];
+        let b_tri = [[0, 1, 2]];
+        let far_pos = [[10.0, 10.0, 10.0], [11.0, 10.0, 10.0], [10.0, 11.0, 10.0]];
+        let far_tri = [[0, 1, 2]];
+        let self_pos = [
+            [-1.0, 0.0, -1.0],
+            [1.0, 0.0, -1.0],
+            [0.0, 0.0, 1.0],
+            [-0.5, -0.001, -0.2],
+            [0.5, 0.001, -0.2],
+            [0.0, 0.001, 0.3],
+        ];
+        let self_tri = [[0, 1, 2], [3, 4, 5]];
+        let empty_pos: [[f32; 3]; 0] = [];
+        let empty_tri: [[u32; 3]; 0] = [];
+
+        let meshes: Vec<MeshSlices<'_>> = vec![
+            (&a_pos, &a_tri),
+            (&b_pos, &b_tri),
+            (&far_pos, &far_tri),
+            (&self_pos, &self_tri),
+            (&empty_pos, &empty_tri),
+        ];
+        let pairs = [(0, 1), (0, 2), (1, 2), (3, 3), (0, 4), (4, 4)];
+        let touch = 0.002;
+        let batch = intersecting_pairs(&meshes, &pairs, touch);
+
+        let sa = surface(&a_pos, &a_tri).expect("a");
+        let sb = surface(&b_pos, &b_tri).expect("b");
+        let ss = surface(&self_pos, &self_tri).expect("self");
+
+        assert_eq!(
+            batch,
+            vec![
+                (0, 1, intersecting_faces(&sa, &sb, touch)),
+                (3, 3, self_intersecting_faces(&ss, touch)),
+            ]
+        );
+        assert_eq!(batch[0].2.crossing, vec![[0, 0]]);
+        assert_eq!(batch[0].2.touching, Vec::<[u32; 2]>::new());
+        assert_eq!(batch[1].2.crossing, Vec::<[u32; 2]>::new());
+        assert_eq!(batch[1].2.touching, vec![[0, 1]]);
     }
 }

@@ -216,6 +216,12 @@ def kernel_intersecting_faces(
     *,
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
+def kernel_intersecting_pairs(
+    meshes: Sequence[tuple[ArrayLike, ArrayLike]],
+    pairs: Sequence[tuple[int, int]],
+    *,
+    touch: float | None = None,
+) -> list[tuple[int, int, dict[str, NDArray[np.uint32]]]]: ...
 def kernel_ray_hits(
     positions: ArrayLike,
     faces: ArrayLike,
@@ -304,6 +310,8 @@ def kernel_cage_deform(
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    weights: ArrayLike | None = None,
+    allow_unbound: bool = False,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_surface_conform(
     mesh: Part,
@@ -446,6 +454,7 @@ def kernel_export_vrm(
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
     profile: str = "vrm1",
+    normals: str = "transform",
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],

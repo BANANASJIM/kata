@@ -22,9 +22,9 @@ pub mod surface;
 pub mod tet;
 pub mod weights;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
+use glam::{Affine3A, DVec3, Mat3, Mat4, Quat, Vec3};
 use kata_model::{Column, Level, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
 use serde::{Deserialize, Serialize};
 
@@ -334,6 +334,13 @@ pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])], tolerance: f32)
     (skeleton, aimed)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NormalPolicy {
+    #[default]
+    Transform,
+    Recompute,
+}
+
 #[derive(Clone, Debug)]
 pub struct Rested {
     pub tree: PartTree,
@@ -341,7 +348,12 @@ pub struct Rested {
     pub left: Vec<SemanticPath>,
 }
 
-pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f32) -> Result<Rested, kata_gpu::Error> {
+pub fn rest_to(
+    tree: &PartTree,
+    targets: &[([usize; 2], [f32; 3])],
+    tolerance: f32,
+    normals: NormalPolicy,
+) -> Result<Rested, kata_gpu::Error> {
     let Some(skeleton) = &tree.skeleton else {
         return Ok(Rested {
             tree: tree.clone(),
@@ -358,10 +370,13 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
     if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
         return Ok(rested);
     }
-    rested.tree = bake(&PartTree {
-        skeleton: Some(aimed),
-        ..tree.clone()
-    })?;
+    rested.tree = bake_with_normals(
+        &PartTree {
+            skeleton: Some(aimed),
+            ..tree.clone()
+        },
+        normals,
+    )?;
     rested.left = tree
         .parts
         .iter()
@@ -375,6 +390,65 @@ fn unit_normals(values: &[[f32; 3]]) -> Column<[f32; 3]> {
     values
         .iter()
         .map(|&v| Vec3::from(v).normalize_or_zero().to_array())
+        .collect()
+}
+
+/// Angle-weighted smooth unit vertex normals over polygons, welded across equal 3D positions.
+#[must_use]
+pub fn smooth_vertex_normals(mesh: &Mesh) -> Column<[f32; 3]> {
+    let n = mesh.positions.len();
+    if n == 0 {
+        return Column::from([]);
+    }
+    let key = |p: [f32; 3]| p.map(|c| (c + 0.0_f32).to_bits());
+    let mut groups: HashMap<[u32; 3], usize> = HashMap::with_capacity(n);
+    let mut group_of = Vec::with_capacity(n);
+    for &p in mesh.positions.iter() {
+        let next = groups.len();
+        group_of.push(*groups.entry(key(p)).or_insert(next));
+    }
+    let mut sums = vec![DVec3::ZERO; groups.len()];
+    let mut fallback: Vec<Option<DVec3>> = vec![None; n];
+    for poly in mesh.polygons() {
+        let corners = &poly.corners;
+        let k = corners.len();
+        if k < 3 {
+            continue;
+        }
+        let p0 = Vec3::from(mesh.positions[corners[0] as usize]).as_dvec3();
+        let mut face_cross = DVec3::ZERO;
+        for i in 0..k {
+            let p_cur = Vec3::from(mesh.positions[corners[i] as usize]).as_dvec3();
+            let p_next = Vec3::from(mesh.positions[corners[(i + 1) % k] as usize]).as_dvec3();
+            face_cross += (p_cur - p0).cross(p_next - p0);
+        }
+        let Some(face_normal) = face_cross.try_normalize() else {
+            continue;
+        };
+        for i in 0..k {
+            let prev = corners[(i + k - 1) % k] as usize;
+            let cur = corners[i] as usize;
+            let next = corners[(i + 1) % k] as usize;
+            let p_prev = Vec3::from(mesh.positions[prev]).as_dvec3();
+            let p_cur = Vec3::from(mesh.positions[cur]).as_dvec3();
+            let p_next = Vec3::from(mesh.positions[next]).as_dvec3();
+            let e_next = p_next - p_cur;
+            let e_prev = p_prev - p_cur;
+            let angle = e_next.cross(e_prev).length().atan2(e_next.dot(e_prev));
+            sums[group_of[cur]] += face_normal * angle;
+            fallback[cur].get_or_insert(face_normal);
+        }
+    }
+    (0..n)
+        .map(|v| {
+            sums[group_of[v]]
+                .try_normalize()
+                .or(fallback[v])
+                .map(DVec3::as_vec3)
+                .or_else(|| mesh.normals.as_deref().and_then(|ns| Vec3::from(ns[v]).try_normalize()))
+                .unwrap_or(Vec3::Z)
+                .to_array()
+        })
         .collect()
 }
 
@@ -408,15 +482,75 @@ fn transformed<E>(
 }
 
 pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
-    transformed(
-        mesh,
-        skin_points(mesh, skinning)?,
-        |values| skinned(mesh, values, skinning, 0.),
-        |values| skinned(mesh, values, turning, 0.),
-    )
+    bake_mesh_with_normals(mesh, skinning, turning, NormalPolicy::Transform)
+}
+
+pub fn bake_mesh_with_normals(
+    mesh: &Mesh,
+    skinning: &[Mat4],
+    turning: &[Mat4],
+    normals: NormalPolicy,
+) -> Result<Mesh, kata_gpu::Error> {
+    if normals == NormalPolicy::Transform || mesh.indices.is_empty() {
+        return transformed(
+            mesh,
+            skin_points(mesh, skinning)?,
+            |values| skinned(mesh, values, skinning, 0.),
+            |values| skinned(mesh, values, turning, 0.),
+        );
+    }
+    let positions = skin_points(mesh, skinning)?;
+    let base_mesh = Mesh {
+        positions: positions.clone(),
+        ..mesh.clone()
+    };
+    let base_normals = smooth_vertex_normals(&base_mesh);
+    let morphs = mesh
+        .morphs
+        .iter()
+        .map(|(name, morph)| {
+            let morph_positions = skinned(mesh, &morph.positions, skinning, 0.)?;
+            let morph_normals = morph.normals.is_some().then(|| {
+                let morphed_positions: Column<[f32; 3]> = positions
+                    .iter()
+                    .zip(morph_positions.iter())
+                    .map(|(&p, &d)| (Vec3::from(p) + Vec3::from(d)).to_array())
+                    .collect();
+                let morphed_mesh = Mesh {
+                    positions: morphed_positions,
+                    indices: mesh.indices.clone(),
+                    polygon_sizes: mesh.polygon_sizes.clone(),
+                    ..Mesh::default()
+                };
+                let morphed_normals = smooth_vertex_normals(&morphed_mesh);
+                morphed_normals
+                    .iter()
+                    .zip(base_normals.iter())
+                    .map(|(&mn, &bn)| (Vec3::from(mn) - Vec3::from(bn)).to_array())
+                    .collect()
+            });
+            Ok((
+                name.clone(),
+                Morph {
+                    positions: morph_positions,
+                    normals: morph_normals,
+                },
+            ))
+        })
+        .collect::<Result<_, kata_gpu::Error>>()?;
+    Ok(Mesh {
+        positions,
+        normals: Some(base_normals),
+        morphs,
+        ..mesh.clone()
+    })
 }
 
 pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {
+    bake_with_normals(tree, NormalPolicy::Transform)
+}
+
+pub fn bake_with_normals(tree: &PartTree, normals: NormalPolicy) -> Result<PartTree, kata_gpu::Error> {
     let skinning = skinning(tree);
     let turning = normal_matrices(&skinning);
     let parts = tree
@@ -426,7 +560,10 @@ pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {
             if mesh.joints.is_none() || mesh.weights.is_none() {
                 return Ok((path.clone(), mesh.clone()));
             }
-            Ok((path.clone(), bake_mesh(mesh, &skinning, &turning)?))
+            Ok((
+                path.clone(),
+                bake_mesh_with_normals(mesh, &skinning, &turning, normals)?,
+            ))
         })
         .collect::<Result<_, kata_gpu::Error>>()?;
     Ok(PartTree {

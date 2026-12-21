@@ -843,3 +843,279 @@ def test_surface_conform_uint64_point_ids_and_validation() -> None:
     for bad_value in bad_values:
         with pytest.raises(ValueError, match="points must"):
             deform.surface_conform(g, floor, points=bad_value, offset_m=0.001, falloff="arap")
+
+
+def test_cage_bind_localized_ids_and_region_avoid_exterior_extrapolation() -> None:
+    cage, vol = _cube_cage()
+    # Two disconnected quads: quad 0 sits inside the unit cube cage; quad 1 sits far away at x=10..11.
+    id_base = (1 << 63) + 1000
+    pids = np.arange(id_base, id_base + 8, dtype=np.uint64)
+    positions = np.array(
+        [
+            [0.2, 0.2, 0.5],
+            [0.8, 0.2, 0.5],
+            [0.8, 0.8, 0.5],
+            [0.2, 0.8, 0.5],
+            [10.0, 0.2, 0.5],
+            [11.0, 0.2, 0.5],
+            [11.0, 0.8, 0.5],
+            [10.0, 0.8, 0.5],
+        ],
+        dtype=np.float32,
+    )
+    quads = np.array([[0, 1, 2, 3], [4, 5, 6, 7]], dtype=np.uint32)
+    normals = np.tile([0.0, 0.0, 1.0], (8, 1)).astype(np.float32)
+    target = kata.Geometry.polygons(positions, quads, 4, point_ids=pids).replace(
+        corner={"normal": normals},
+        face={"region/local": np.array([True, False]), "region/empty": np.array([False, False])},
+    )
+    rot = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
+    shift = np.array([0.0, 0.25, 0.0], dtype=np.float32)
+    moved_cage = cage.replace(point={"position": cage.point["position"] @ rot.T + shift})
+    expected_local = positions[:4] @ rot.T + shift
+
+    for bind_kwargs in ({"region": "local"}, {"ids": pids[:4]}):
+        binding, bind_report = deform.cage_bind(target, cage, volume=vol, **bind_kwargs)
+        assert bind_report["bound"] == 4
+        assert bind_report["inside"] == 4
+        assert bind_report["exterior"] == 0
+        assert binding.value["localized"] is True
+
+        out, rep = deform.cage_deform(target, binding, moved_cage)
+        assert rep["moved"] == 4
+        assert rep["warnings"] == []
+        np.testing.assert_allclose(out.point["position"][:4], expected_local, atol=1e-4)
+        np.testing.assert_allclose(out.corner["normal"][:4], np.tile([1.0, 0.0, 0.0], (4, 1)), atol=1e-4)
+        # Unselected distant vertices stay bit-for-bit identical in position and normal.
+        np.testing.assert_array_equal(out.point["position"][4:], target.point["position"][4:])
+        np.testing.assert_array_equal(out.corner["normal"][4:], target.corner["normal"][4:])
+
+    # Validation errors for localized cage_bind.
+    with pytest.raises(ValueError, match="at most one"):
+        deform.cage_bind(target, cage, volume=vol, ids=pids[:4], region="local")
+    with pytest.raises(ValueError, match="no vertices"):
+        deform.cage_bind(target, cage, volume=vol, region="empty")
+    with pytest.raises(ValueError, match="unknown point ID"):
+        deform.cage_bind(target, cage, volume=vol, ids=[int(pids[0]), int(pids[0]) + 999])
+
+
+def test_cage_deform_weight_blending() -> None:
+    cage, vol = _cube_cage()
+    patch = _quad_patch_inside_cube()
+    # Translate +Y by 0.4 m so linear blend p_out = p_in + w * (p_deformed - p_in) is exact to verify.
+    moved_cage = cage.replace(point={"position": cage.point["position"] + [0.0, 0.4, 0.0]})
+    binding, _ = deform.cage_bind(patch, cage, volume=vol)
+
+    # Dense 1D weights in [0, 1]: vertices 0,3 at w=0.0; 1,4 at w=0.5; 2,5 at w=1.0.
+    dense = np.array([0.0, 0.5, 1.0, 0.0, 0.5, 1.0], dtype=np.float64)
+    out_dense, rep_dense = deform.cage_deform(patch, binding, moved_cage, weights=dense)
+    assert rep_dense["moved"] == 4
+    np.testing.assert_array_equal(out_dense.point["position"][[0, 3]], patch.point["position"][[0, 3]])
+    expected_pos = patch.point["position"].copy()
+    expected_pos[:, 1] += (dense * 0.4).astype(np.float32)
+    np.testing.assert_allclose(out_dense.point["position"], expected_pos, atol=1e-5)
+    np.testing.assert_array_equal(out_dense.corner["uv"], patch.corner["uv"])
+
+    # Dict {ids, weights} matching shape.fair / sculpt.sculpt gives bit-identical output to dense array.
+    w_dict = {"ids": patch.point["id"][[1, 2, 4, 5]], "weights": [0.5, 1.0, 0.5, 1.0]}
+    out_dict, rep_dict = deform.cage_deform(patch, binding, moved_cage, weights=w_dict)
+    assert rep_dict["moved"] == 4
+    np.testing.assert_array_equal(out_dict.point["position"], out_dense.point["position"])
+    np.testing.assert_array_equal(out_dict.corner["normal"], out_dense.corner["normal"])
+
+    # Rotation with partial weight tilts normals proportionally and keeps zero-weight island bit-identical.
+    two_quads = kata.Geometry.polygons(
+        [
+            [0.2, 0.2, 0.5],
+            [0.5, 0.2, 0.5],
+            [0.5, 0.5, 0.5],
+            [0.2, 0.5, 0.5],
+            [0.6, 0.2, 0.5],
+            [0.8, 0.2, 0.5],
+            [0.8, 0.5, 0.5],
+            [0.6, 0.5, 0.5],
+        ],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+        point_ids=np.arange(700, 708, dtype=np.uint64),
+    ).replace(
+        corner={"normal": np.tile([0.0, 0.0, 1.0], (8, 1)).astype(np.float32)},
+        face={"region/left": np.array([True, False])},
+    )
+    b_two, _ = deform.cage_bind(two_quads, cage, volume=vol)
+    rot_y = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
+    rot_cage = cage.replace(point={"position": cage.point["position"] @ rot_y.T})
+    out_reg, rep_reg = deform.cage_deform(two_quads, b_two, rot_cage, region="left")
+    assert rep_reg["moved"] == 4
+    np.testing.assert_array_equal(out_reg.point["position"][4:], two_quads.point["position"][4:])
+    np.testing.assert_array_equal(out_reg.corner["normal"][4:], two_quads.corner["normal"][4:])
+    np.testing.assert_allclose(out_reg.corner["normal"][:4], np.tile([1.0, 0.0, 0.0], (4, 1)), atol=1e-4)
+
+    out_half, _ = deform.cage_deform(two_quads, b_two, rot_cage, weights=[0.5, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(out_half.point["position"][4:], two_quads.point["position"][4:])
+    np.testing.assert_array_equal(out_half.corner["normal"][4:], two_quads.corner["normal"][4:])
+    n0 = out_half.corner["normal"][0]
+    assert n0[0] > 0.3
+    assert n0[2] > 0.3
+
+    out_ids, rep_ids = deform.cage_deform(two_quads, b_two, rot_cage, ids=[700, 701, 702, 703])
+    assert rep_ids["moved"] == 4
+    np.testing.assert_array_equal(out_ids.point["position"], out_reg.point["position"])
+    np.testing.assert_array_equal(out_ids.corner["normal"], out_reg.corner["normal"])
+
+
+def test_cage_deform_weights_validation_and_cold_replay(tmp_path: Path) -> None:
+    cage, vol = _cube_cage()
+    patch = _quad_patch_inside_cube()
+    moved_cage = cage.replace(point={"position": cage.point["position"] + [0.0, 0.4, 0.0]})
+    binding, _ = deform.cage_bind(patch, cage, volume=vol)
+    dense = np.array([0.0, 0.5, 1.0, 0.0, 0.5, 1.0], dtype=np.float64)
+
+    out_zero, rep_zero = deform.cage_deform(patch, binding, moved_cage, weights={"ids": [], "weights": []})
+    assert rep_zero["moved"] == 0
+    np.testing.assert_array_equal(out_zero.point["position"], patch.point["position"])
+    _, rep_miss = deform.cage_deform(patch, binding, moved_cage, weights={"ids": [9999], "weights": [1.0]})
+    assert any("no longer exist" in w for w in rep_miss["warnings"])
+
+    with pytest.raises(ValueError, match="at most one"):
+        deform.cage_deform(patch, binding, moved_cage, weights=dense, region="patch")
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        deform.cage_deform(patch, binding, moved_cage, weights=[0.0, 1.2, 0.0, 0.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        deform.cage_deform(patch, binding, moved_cage, weights=[np.nan, 0.0, 0.0, 0.0, 0.0, 0.0])
+    with pytest.raises(ValueError, match="shape"):
+        deform.cage_deform(patch, binding, moved_cage, weights=[0.5, 0.5])
+    with pytest.raises(ValueError, match="unknown point ID"):
+        deform.cage_deform(patch, binding, moved_cage, ids=[9999])
+
+    lib = kata.Library(tmp_path / "lib")
+    cage_a = lib.add("cage", cage, kind="geometry", source="test", author="test", license="MIT")
+    patch_a = lib.add("patch", patch, kind="geometry", source="test", author="test", license="MIT")
+    tets = [[0, 1, 3, 4], [1, 2, 3, 6], [1, 4, 5, 6], [3, 4, 6, 7], [1, 3, 4, 6]]
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "cage", value=cage_a)
+        .apply(source.load, "patch", value=patch_a)
+        .apply(volume.tet_volume, "vol", id="vol", geometry="cage", cells=tets)
+        .apply(deform.cage_bind, "bind", id="bind", geometry="patch", cage="cage", volume="vol", region="patch")
+        .apply(
+            deform.deform_field,
+            "field",
+            id="field",
+            terms=[{"at": {"point": [0.5, 0.5, 0.5]}, "extent": 5.0, "falloff": [2.0, 4.0], "move": [0, 0.4, 0]}],
+        )
+        .apply(deform.deform, "cage", id="move_cage", field="field")
+        .apply(
+            deform.cage_deform,
+            "patch",
+            id="follow_cage",
+            binding="bind",
+            cage="cage",
+            weights={"ids": patch.point["id"][[0, 1, 3, 4]].tolist(), "weights": [1.0, 0.5, 1.0, 0.5]},
+        )
+    )
+    saved = tmp_path / "saved_weighted"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    reopened = kata.open(saved, lib)
+    out_r = reopened["patch"]
+    assert isinstance(out_r, kata.Geometry)
+    np.testing.assert_array_equal(out_r.point["position"], ch["patch"].point["position"])  # type: ignore[union-attr]
+    np.testing.assert_array_equal(out_r.point["position"][[2, 5]], patch.point["position"][[2, 5]])
+
+
+def test_cage_deform_active_unbound_rejected_and_zero_masked_unbound_clean() -> None:
+    cage, vol = _cube_cage()
+    patch = _quad_patch_inside_cube().replace(
+        face={"region/patch": np.array([True, False]), "region/other": np.array([False, True])}
+    )
+    moved_cage = cage.replace(point={"position": cage.point["position"] + [0.0, 0.3, 0.0]})
+    # Bind only quad 0 (IDs 500, 501, 503, 504); points 502 and 505 remain unbound.
+    local_bind, _ = deform.cage_bind(patch, cage, volume=vol, region="patch")
+
+    # Positive weight on any unbound vertex via dense weights, dict weights, region, or ids must raise ValueError.
+    with pytest.raises(ValueError, match="unbound point ID"):
+        deform.cage_deform(patch, local_bind, moved_cage, weights=[1.0, 1.0, 0.5, 1.0, 1.0, 0.0])
+    with pytest.raises(ValueError, match="unbound point ID"):
+        deform.cage_deform(patch, local_bind, moved_cage, weights={"ids": [500, 502], "weights": [1.0, 0.25]})
+    with pytest.raises(ValueError, match="unbound point ID"):
+        deform.cage_deform(patch, local_bind, moved_cage, region="other")
+    with pytest.raises(ValueError, match="unbound point ID"):
+        deform.cage_deform(patch, local_bind, moved_cage, ids=[500, 505])
+
+    # Explicit masks setting w == 0 on unbound points succeed cleanly with zero warnings.
+    valid_cases: tuple[dict[str, Any], ...] = (
+        {"weights": [1.0, 0.5, 0.0, 1.0, 0.5, 0.0]},
+        {"weights": {"ids": [500, 501, 503, 504], "weights": [1.0, 0.5, 1.0, 0.5]}},
+        {"region": "patch"},
+        {"ids": [500, 501, 503, 504]},
+    )
+    for kwargs in valid_cases:
+        out, rep = deform.cage_deform(patch, local_bind, moved_cage, **kwargs)
+        assert rep["warnings"] == []
+        np.testing.assert_array_equal(out.point["position"][[2, 5]], patch.point["position"][[2, 5]])
+
+
+def test_cage_deform_frozen_connected_boundary_preserves_normals_morphs_and_rest() -> None:
+    cage, vol = _cube_cage()
+    base = _quad_patch_inside_cube()
+    # Connected 2-quad strip where quad 0 [0,1,4,3] and quad 1 [1,2,5,4] share boundary vertices 1 and 4,
+    # with rest != position, nonzero morph/bump, and explicit corner normals.
+    shifted_rest = (base.point["position"] + np.array([0.02, -0.01, 0.03], dtype=np.float32)).astype(np.float32)
+    patch = base.replace(point={"rest": shifted_rest})
+    rot_y = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float32)
+    moved_cage = cage.replace(point={"position": cage.point["position"] @ rot_y.T + [0.1, 0.2, 0.0]})
+
+    full_bind, _ = deform.cage_bind(patch, cage, volume=vol)
+    local_bind, _ = deform.cage_bind(patch, cage, volume=vol, ids=[502, 505])
+    frozen_pts = [0, 1, 3, 4]
+    frozen_corners = np.isin(patch.corner["point"], frozen_pts)
+
+    cases: tuple[tuple[kata.Data, dict[str, Any], bool], ...] = (
+        (full_bind, {"weights": [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]}, False),
+        (full_bind, {"weights": [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]}, True),
+        (local_bind, {}, False),
+        (local_bind, {}, True),
+    )
+    for binding, kwargs, update_rest in cases:
+        out, rep = deform.cage_deform(patch, binding, moved_cage, update_rest=update_rest, **kwargs)
+        assert rep["moved"] == 2
+        assert rep["warnings"] == []
+        np.testing.assert_array_equal(out.point["position"][frozen_pts], patch.point["position"][frozen_pts])
+        np.testing.assert_array_equal(out.point["morph/bump"][frozen_pts], patch.point["morph/bump"][frozen_pts])
+        np.testing.assert_array_equal(out.point["rest"][frozen_pts], patch.point["rest"][frozen_pts])
+        np.testing.assert_array_equal(out.corner["normal"][frozen_corners], patch.corner["normal"][frozen_corners])
+        assert float(np.linalg.norm(out.point["position"][[2, 5]] - patch.point["position"][[2, 5]])) > 0.1
+        if update_rest:
+            assert float(np.linalg.norm(out.point["rest"][[2, 5]] - patch.point["rest"][[2, 5]])) > 0.1
+        else:
+            np.testing.assert_array_equal(out.point["rest"][[2, 5]], patch.point["rest"][[2, 5]])
+
+
+def test_cage_deform_weights_strict_dtype_ndim_and_duplicate_id_validation() -> None:
+    cage, vol = _cube_cage()
+    patch = _quad_patch_inside_cube()
+    moved_cage = cage.replace(point={"position": cage.point["position"] + [0.0, 0.2, 0.0]})
+    binding, _ = deform.cage_bind(patch, cage, volume=vol)
+
+    with pytest.raises(ValueError, match="1D"):
+        deform.cage_deform(patch, binding, moved_cage, weights=np.ones((2, 3), dtype=np.float64))
+    with pytest.raises(ValueError, match="1D"):
+        deform.cage_deform(patch, binding, moved_cage, weights={"ids": [500, 501], "weights": [[0.5, 1.0]]})
+    with pytest.raises(ValueError, match="duplicate"):
+        deform.cage_deform(patch, binding, moved_cage, weights={"ids": [500, 500], "weights": [0.2, 0.8]})
+
+    bad_dense_cases: tuple[Any, ...] = (
+        [True, False, True, False, True, False],
+        ["0.5", "0.5", "0.5", "0.5", "0.5", "0.5"],
+        "0.5",
+        np.array([0.5 + 0j] * 6),
+    )
+    for bad_dense in bad_dense_cases:
+        with pytest.raises(TypeError, match="numeric"):
+            deform.cage_deform(patch, binding, moved_cage, weights=bad_dense)
+
+    bad_dict_cases: tuple[Any, ...] = ([True, False], ["0.5", "1.0"], "0.5", np.array([0.5 + 0j, 1.0 + 0j]))
+    for bad_dict_weights in bad_dict_cases:
+        with pytest.raises(TypeError, match="numeric"):
+            deform.cage_deform(patch, binding, moved_cage, weights={"ids": [500, 501], "weights": bad_dict_weights})

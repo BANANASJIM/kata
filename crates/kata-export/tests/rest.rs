@@ -1,7 +1,8 @@
 use glam::Vec3;
-use kata_export::{Profile, export_mtoon};
+use kata_export::{Kind, NormalPolicy, Profile, export_mtoon};
+use kata_kernel::smooth_vertex_normals;
 use kata_lib::gltf;
-use kata_model::{Mapping, Mesh, PartTree, Skeleton};
+use kata_model::{Mapping, Mesh, Morph, PartTree, Skeleton, skin_columns};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -82,6 +83,7 @@ fn the_rest_pose_leaves_unskinned_parts_in_place() {
         &mapping,
         meta.as_object().expect("object"),
         &BTreeMap::new(),
+        NormalPolicy::Transform,
     )
     .expect("exports");
     let (back, _) = gltf::read(&bytes, None).expect("reads");
@@ -90,4 +92,197 @@ fn the_rest_pose_leaves_unskinned_parts_in_place() {
     let hand = world(skeleton, "hand.L");
     assert_eq!(ring.to_array(), original);
     assert!(hand.y > 1.55, "{hand}");
+}
+
+fn skinned_arm_tree() -> (PartTree, Mapping) {
+    let skeleton = skeleton();
+    let spine = u16::try_from(skeleton.index("spine").expect("spine")).expect("u16");
+    let upper = u16::try_from(skeleton.index("upper_arm.L").expect("upper_arm.L")).expect("u16");
+    let shoulder = world(&skeleton, "upper_arm.L");
+    let elbow = world(&skeleton, "forearm.L");
+    let axis = (elbow - shoulder).normalize();
+    let up = axis.cross(Vec3::Z).normalize();
+    let (p0, p1) = (shoulder - up * 0.05, shoulder + up * 0.05);
+    let (p2, p3) = (elbow - up * 0.05, elbow + up * 0.05);
+    let positions = vec![
+        p0.to_array(),
+        p1.to_array(),
+        p2.to_array(),
+        p3.to_array(),
+        p0.to_array(),
+        (shoulder - axis * 0.1 - up * 0.05).to_array(),
+        (shoulder - axis * 0.1 + up * 0.05).to_array(),
+    ];
+    let (joints, weights) = skin_columns(
+        vec![
+            vec![(spine, 0.5), (upper, 0.5)],
+            vec![(spine, 0.5), (upper, 0.5)],
+            vec![(upper, 1.0)],
+            vec![(upper, 1.0)],
+            vec![(spine, 0.5), (upper, 0.5)],
+            vec![(spine, 1.0)],
+            vec![(spine, 1.0)],
+        ],
+        4,
+    );
+    let arm = Mesh {
+        positions: positions.into(),
+        indices: vec![[0, 2, 1], [1, 2, 3], [4, 1, 5], [5, 1, 6]].into(),
+        normals: Some(vec![Vec3::new(0.6, 0.0, 0.8).normalize().to_array(); 7].into()),
+        joints: Some(joints),
+        weights: Some(weights),
+        ..Mesh::default()
+    };
+    let tree = PartTree {
+        parts: std::iter::once(("body.arm".parse().expect("path"), arm)).collect(),
+        skeleton: Some(skeleton),
+        ..PartTree::default()
+    };
+    let mapping = Mapping {
+        bones: JOINTS
+            .iter()
+            .map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned()))
+            .collect(),
+        ..Mapping::default()
+    };
+    (tree, mapping)
+}
+
+#[test]
+fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
+    let (tree, mapping) = skinned_arm_tree();
+    let meta = json!({"name": "Synthetic", "authors": ["tests"]});
+    let profile = Profile::builtin("vrm1").expect("profile");
+
+    let (bytes_tf, manifest_tf) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+    )
+    .expect("transform export");
+    let (bytes_rc, manifest_rc) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Recompute,
+    )
+    .expect("recompute export");
+
+    assert!(
+        !manifest_tf
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.subject == "rest pose normals")
+    );
+    assert!(manifest_rc.iter().any(|e| {
+        matches!(e.kind, Kind::Converted)
+            && e.subject == "rest pose normals"
+            && e.note.contains("recomputed smooth unit vertex normals")
+    }));
+
+    let (back_tf, _) = gltf::read(&bytes_tf, None).expect("read transform");
+    let (back_rc, _) = gltf::read(&bytes_rc, None).expect("read recompute");
+    let part_tf = back_tf.parts.values().next().expect("part");
+    let part_rc = back_rc.parts.values().next().expect("part");
+    assert_eq!(part_tf.positions, part_rc.positions);
+
+    let expected = smooth_vertex_normals(part_rc);
+    let normals_rc = part_rc.normals.as_ref().expect("recomputed normals");
+    let normals_tf = part_tf.normals.as_ref().expect("transformed normals");
+    for (actual, want) in normals_rc.iter().zip(expected.iter()) {
+        assert!((Vec3::from(*actual) - Vec3::from(*want)).length() < 1e-5);
+        assert!((Vec3::from(*actual).length() - 1.0).abs() < 1e-5);
+    }
+    assert!((Vec3::from(normals_rc[0]) - Vec3::from(normals_rc[4])).length() < 1e-6);
+    let max_diff = normals_rc
+        .iter()
+        .zip(normals_tf.iter())
+        .map(|(a, b)| (Vec3::from(*a) - Vec3::from(*b)).length())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff > 0.2,
+        "expected transform vs recompute divergence, got {max_diff}"
+    );
+}
+
+#[test]
+fn recompute_normals_also_recomputes_morph_normal_deltas() {
+    let (mut tree, mapping) = skinned_arm_tree();
+    let arm = tree.parts.values_mut().next().expect("arm");
+    let mut morph_pos = vec![[0.0, 0.0, 0.0]; arm.positions.len()];
+    morph_pos[2] = [0.0, 0.0, 0.08];
+    morph_pos[3] = [0.0, 0.0, 0.08];
+    let stale_deltas = vec![[0.4, -0.3, 0.1]; arm.positions.len()];
+    arm.morphs.push((
+        "bend".into(),
+        Morph {
+            positions: morph_pos.into(),
+            normals: Some(stale_deltas.into()),
+        },
+    ));
+
+    let meta = json!({"name": "Synthetic", "authors": ["tests"]});
+    let profile = Profile::builtin("vrm1").expect("profile");
+    let (bytes_tf, _) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+    )
+    .expect("transform export");
+    let (bytes_rc, _) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Recompute,
+    )
+    .expect("recompute export");
+
+    let (back_tf, _) = gltf::read(&bytes_tf, None).expect("read transform");
+    let (back_rc, _) = gltf::read(&bytes_rc, None).expect("read recompute");
+    let part_tf = back_tf.parts.values().next().expect("part");
+    let part_rc = back_rc.parts.values().next().expect("part");
+    let base_rc = part_rc.normals.as_ref().expect("recomputed base normals");
+    let morph_rc = &part_rc.morphs[0].1;
+    let morph_tf = &part_tf.morphs[0].1;
+    let morph_n_rc = morph_rc.normals.as_ref().expect("recomputed morph normals");
+    let morph_n_tf = morph_tf.normals.as_ref().expect("transformed morph normals");
+
+    let morphed_positions: Vec<[f32; 3]> = part_rc
+        .positions
+        .iter()
+        .zip(morph_rc.positions.iter())
+        .map(|(&p, &d)| (Vec3::from(p) + Vec3::from(d)).to_array())
+        .collect();
+    let morphed_mesh = Mesh {
+        positions: morphed_positions.into(),
+        indices: part_rc.indices.clone(),
+        polygon_sizes: part_rc.polygon_sizes.clone(),
+        ..Mesh::default()
+    };
+    let expected_morphed = smooth_vertex_normals(&morphed_mesh);
+    for (v, expected) in expected_morphed.iter().enumerate() {
+        let actual = Vec3::from(base_rc[v]) + Vec3::from(morph_n_rc[v]);
+        assert!(
+            (actual - Vec3::from(*expected)).length() < 1e-5,
+            "vertex {v}: actual {actual:?} != expected {expected:?}"
+        );
+    }
+    let max_delta_diff = morph_n_rc
+        .iter()
+        .zip(morph_n_tf.iter())
+        .map(|(a, b)| (Vec3::from(*a) - Vec3::from(*b)).length())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_delta_diff > 0.2,
+        "expected morph normal delta divergence, got {max_delta_diff}"
+    );
 }

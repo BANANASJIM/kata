@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import packing
 from kata.core.value import Data
@@ -83,8 +83,12 @@ def export_vrm(  # noqa: PLR0913
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
+    normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a unified report."""
+    if normals not in ("transform", "recompute"):
+        message = f"unknown normals policy {normals!r}; expected 'transform' or 'recompute'"
+        raise ValueError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
     collected = _collect_parts(values, skeleton, manifest)
@@ -107,6 +111,7 @@ def export_vrm(  # noqa: PLR0913
         drivers=resolved_drivers,
         spring_bones=resolved_spring_bones,
         profile=profile,
+        normals=normals,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, collected.skipped)

@@ -348,7 +348,115 @@ fn shift_isolated_vertices(out: &mut Mesh, mesh: &Mesh, displacements: &[[f32; 3
     }
 }
 
-#[pyfunction(signature=(mesh, method, binding_arrays, cage_curr, *, exterior="rigid", transport="surface", update_rest=false, folds=None, gap=None))]
+fn parse_blend_weights(weights: Option<&Bound<'_, PyAny>>, expected_len: usize) -> PyResult<Option<Vec<f64>>> {
+    let blend_weights = weights
+        .filter(|v| !v.is_none())
+        .map(|v| array::<f64>(v, "weights", "float64", &[]))
+        .transpose()?;
+    if let Some(ws) = &blend_weights {
+        if ws.len() != expected_len {
+            return Err(input(format!(
+                "weights length {} does not match mesh vertex count {expected_len}",
+                ws.len()
+            )));
+        }
+        if !ws.iter().all(|&w| w.is_finite() && (0.0..=1.0).contains(&w)) {
+            return Err(input("weights must be finite and in [0, 1]"));
+        }
+    }
+    Ok(blend_weights)
+}
+
+fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool]) {
+    if !frozen.iter().any(|&f| f) {
+        return;
+    }
+    let mut positions = out.positions.to_vec();
+    for (v, &is_frozen) in frozen.iter().enumerate() {
+        if is_frozen {
+            positions[v] = original.positions[v];
+        }
+    }
+    out.positions = positions.into();
+    if let (Some(orig_normals), Some(out_normals)) = (&original.normals, &mut out.normals) {
+        let mut next = out_normals.to_vec();
+        for (v, &is_frozen) in frozen.iter().enumerate() {
+            if is_frozen {
+                next[v] = orig_normals[v];
+            }
+        }
+        *out_normals = next.into();
+    }
+    for ((_, orig_morph), (_, out_morph)) in original.morphs.iter().zip(out.morphs.iter_mut()) {
+        let mut next_pos = out_morph.positions.to_vec();
+        for (v, &is_frozen) in frozen.iter().enumerate() {
+            if is_frozen {
+                next_pos[v] = orig_morph.positions[v];
+            }
+        }
+        out_morph.positions = next_pos.into();
+        if let (Some(orig_n), Some(out_n)) = (&orig_morph.normals, &mut out_morph.normals) {
+            let mut next_n = out_n.to_vec();
+            for (v, &is_frozen) in frozen.iter().enumerate() {
+                if is_frozen {
+                    next_n[v] = orig_n[v];
+                }
+            }
+            *out_n = next_n.into();
+        }
+    }
+    for name in ["rest", "outline_normal", "shading_normal"] {
+        if let (Some(orig_attr), Some(out_attr)) = (original.attributes.get(name), out.attributes.get_mut(name))
+            && orig_attr.width == 3
+            && out_attr.width == 3
+            && let (Values::F32(orig_vals), Values::F32(out_vals)) = (&orig_attr.values, &mut out_attr.values)
+            && orig_vals.len() == frozen.len() * 3
+            && out_vals.len() == frozen.len() * 3
+        {
+            let mut next = out_vals.to_vec();
+            for (v, (dst, src)) in next
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(orig_vals.as_chunks::<3>().0.iter())
+                .enumerate()
+            {
+                if frozen[v] {
+                    *dst = *src;
+                }
+            }
+            *out_vals = next.into();
+        }
+    }
+}
+
+fn reject_active_unbound(
+    mesh_keys: &[u64],
+    bound_map: &HashMap<u64, usize>,
+    blend_weights: Option<&[f64]>,
+) -> PyResult<()> {
+    let Some(ws) = blend_weights else {
+        return Ok(());
+    };
+    let active_unbound: Vec<u64> = mesh_keys
+        .iter()
+        .enumerate()
+        .filter(|&(idx, id)| ws[idx] > 0.0 && !bound_map.contains_key(id))
+        .map(|(_, &id)| id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !active_unbound.is_empty() {
+        let preview = &active_unbound[..active_unbound.len().min(8)];
+        return Err(input(format!(
+            "cage_deform received positive weight for {} unbound point ID(s) (first {preview:?})",
+            active_unbound.len()
+        )));
+    }
+    Ok(())
+}
+
+#[pyfunction(signature=(mesh, method, binding_arrays, cage_curr, *, exterior="rigid", transport="surface", update_rest=false, folds=None, gap=None, weights=None, allow_unbound=false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cage_deform<'py>(
     py: Python<'py>,
@@ -361,6 +469,8 @@ pub(super) fn kernel_cage_deform<'py>(
     update_rest: bool,
     folds: Option<&Bound<'py, PyAny>>,
     gap: Option<f32>,
+    weights: Option<&Bound<'py, PyAny>>,
+    allow_unbound: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let point_ids = array::<u64>(&require_item(binding_arrays, "point_id")?, "point_id", "uint64", &[])?;
     let cage_curr = column::<f64, 3>(cage_curr, "cage_curr", "float64")?;
@@ -368,10 +478,13 @@ pub(super) fn kernel_cage_deform<'py>(
     let policy_transport = parse_transport(transport)?;
     let policy_folds: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
+    let blend_weights = parse_blend_weights(weights, mesh.0.positions.len())?;
 
-    let deformed = eval_cage_targets(py, method, binding_arrays, &cage_curr, point_ids.len(), ext_mode)?;
     let bound_map: HashMap<u64, usize> = point_ids.iter().copied().enumerate().map(|(i, id)| (id, i)).collect();
     let mesh_keys = mesh.0.point_keys();
+    reject_active_unbound(&mesh_keys, &bound_map, blend_weights.as_deref())?;
+
+    let deformed = eval_cage_targets(py, method, binding_arrays, &cage_curr, point_ids.len(), ext_mode)?;
     let mesh_set: BTreeSet<u64> = mesh_keys.iter().copied().collect();
     let unbound_ids: Vec<u64> = mesh_set
         .iter()
@@ -385,19 +498,34 @@ pub(super) fn kernel_cage_deform<'py>(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let moved = mesh_set.len() - unbound_ids.len();
 
+    let mut frozen = vec![false; mesh_keys.len()];
+    let mut moved_ids = BTreeSet::new();
     let displacements: Vec<[f32; 3]> = mesh_keys
         .iter()
         .zip(mesh.0.positions.iter())
-        .map(|(&id, &pos)| {
-            bound_map.get(&id).map_or([0.0; 3], |&row| {
-                (DVec3::from(deformed[row]) - Vec3::from(pos).as_dvec3())
-                    .as_vec3()
-                    .to_array()
-            })
+        .enumerate()
+        .map(|(idx, (&id, &pos))| {
+            let w = blend_weights.as_deref().map_or(1.0, |ws| ws[idx]);
+            if w == 0.0 {
+                frozen[idx] = true;
+                return [0.0; 3];
+            }
+            bound_map.get(&id).map_or_else(
+                || {
+                    frozen[idx] = true;
+                    [0.0; 3]
+                },
+                |&row| {
+                    moved_ids.insert(id);
+                    ((DVec3::from(deformed[row]) - Vec3::from(pos).as_dvec3()) * w)
+                        .as_vec3()
+                        .to_array()
+                },
+            )
         })
         .collect();
+    let moved = moved_ids.len();
 
     // Strip `rest` before displacement when `update_rest=false` so `displace_mesh_arrays` skips rest projection.
     let saved_rest = (!update_rest).then(|| mesh.0.attributes.remove("rest")).flatten();
@@ -405,10 +533,11 @@ pub(super) fn kernel_cage_deform<'py>(
         .detach(|| displace_mesh_arrays(&mesh.0, &displacements, policy_transport, policy_folds, gap, TOOLS))
         .map_err(input)?;
     shift_isolated_vertices(&mut out, &mesh.0, &displacements, update_rest);
+    restore_frozen_vertices(&mut out, &mesh.0, &frozen);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);
     }
-    if !unbound_ids.is_empty() {
+    if blend_weights.is_none() && !allow_unbound && !unbound_ids.is_empty() {
         report.warnings.push(format!(
             "cage_deform left {} unbound target point ID(s) unmoved",
             unbound_ids.len()

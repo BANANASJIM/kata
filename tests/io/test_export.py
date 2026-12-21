@@ -862,3 +862,115 @@ def test_glb_export_canonicalizes_drifted_inverse_bind_row_and_rejects_non_affin
     corrupt = Skeleton(s.names, dict(s.joint) | {"inverse_bind": corrupt_binds})
     with pytest.raises(ValueError, match="non-affine"):
         kata.export_glb({"skeleton": corrupt, "part/triangle": tri})
+
+
+def _apose_arm_values() -> dict[str, Value]:
+    apose_joints = dict(JOINTS)
+    apose_joints["forearm.L"] = ("LowerArm.L", "upper_arm.L", [0.23, -0.19, 0.0])
+    apose_joints["hand.L"] = ("Hand.L", "forearm.L", [0.23, -0.19, 0.0])
+    apose_joints["forearm.R"] = ("LowerArm.R", "upper_arm.R", [-0.23, -0.19, 0.0])
+    apose_joints["hand.R"] = ("Hand.R", "forearm.R", [-0.23, -0.19, 0.0])
+    skeleton = _make_skeleton(apose_joints)
+
+    spine_idx = skeleton.names.index("Spine")
+    upper_idx = skeleton.names.index("UpperArm.L")
+    shoulder = np.array([0.2, 1.6, 0.0], dtype=np.float32)
+    elbow = np.array([0.43, 1.41, 0.0], dtype=np.float32)
+    axis = (elbow - shoulder) / float(np.linalg.norm(elbow - shoulder))
+    up = np.cross(axis, np.array([0.0, 0.0, 1.0], dtype=np.float32))
+    up /= float(np.linalg.norm(up))
+    pts = np.array(
+        [
+            shoulder - axis * 0.1 - up * 0.05,
+            shoulder - axis * 0.1 + up * 0.05,
+            shoulder - up * 0.05,
+            shoulder + up * 0.05,
+            elbow - up * 0.05,
+            elbow + up * 0.05,
+        ],
+        dtype=np.float32,
+    )
+    quads = np.array([[0, 2, 3, 1], [2, 4, 5, 3]], dtype=np.uint32)
+    skin_j = np.array(
+        [
+            [spine_idx, 0, 0, 0],
+            [spine_idx, 0, 0, 0],
+            [spine_idx, upper_idx, 0, 0],
+            [spine_idx, upper_idx, 0, 0],
+            [upper_idx, 0, 0, 0],
+            [upper_idx, 0, 0, 0],
+        ],
+        dtype=np.uint16,
+    )
+    skin_w = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.0, 0.0],
+            [0.5, 0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    skewed_n = np.array([0.6, 0.0, 0.8], dtype=np.float32)
+    skewed_n /= float(np.linalg.norm(skewed_n))
+    arm = Geometry.polygons(pts, quads, 4).replace(
+        point={"skin_joint": skin_j, "skin_weight": skin_w},
+        corner={
+            "normal": np.tile(skewed_n, (8, 1)).astype(np.float32),
+            "uv": np.array([[0, 0], [0.5, 0], [0.5, 1], [0, 1], [0.5, 0], [1, 0], [1, 1], [0.5, 1]], dtype=np.float32),
+        },
+        face={"material": np.array([0, 0], dtype=np.uint16)},
+        whole={"joints": list(skeleton.names), "materials": ("material/skin",)},
+    )
+    return {
+        "skeleton": skeleton,
+        "part/body/arm": arm,
+        "material/skin": Data({"open_pbr": {"base_color": [0.9, 0.8, 0.7]}, "kata_toon": {}, "draw": {}}),
+        "mapping": Data({"bones": BONES}),
+    }
+
+
+def test_export_vrm_normals_recompute_policy_and_validation(tmp_path: Path) -> None:
+    values = _apose_arm_values()
+    vrm_tf, report_tf = kata.export_vrm(values, meta=META)
+    vrm_rc, report_rc = kata.export_vrm(values, meta=META, normals="recompute")
+    vrm_via_export, report_via_export = kata.export(values, "vrm1", meta=META, normals="recompute")
+    assert vrm_rc == vrm_via_export
+    assert report_rc == report_via_export
+
+    assert not any(e["subject"] == "rest pose normals" for e in report_tf["manifest"])
+    assert any(
+        e["kind"] == "converted"
+        and e["subject"] == "rest pose normals"
+        and "recomputed smooth unit vertex normals" in e["note"]
+        for e in report_rc["manifest"]
+    )
+
+    p_tf = tmp_path / "tf.vrm"
+    p_rc = tmp_path / "rc.vrm"
+    p_tf.write_bytes(vrm_tf)
+    p_rc.write_bytes(vrm_rc)
+    back_tf, _ = kata.io.external.read(p_tf)
+    back_rc, _ = kata.io.external.read(p_rc)
+    g_tf = back_tf["part/body.arm"]
+    g_rc = back_rc["part/body.arm"]
+    assert isinstance(g_tf, Geometry)
+    assert isinstance(g_rc, Geometry)
+    np.testing.assert_allclose(g_tf.point["position"], g_rc.point["position"], atol=1e-6)
+
+    expected = shading.recompute_normals(g_rc, weld=True).corner["normal"]
+    actual_rc = g_rc.corner["normal"]
+    np.testing.assert_allclose(actual_rc, expected, atol=1e-5)
+    np.testing.assert_allclose(np.linalg.norm(actual_rc, axis=1), 1.0, atol=1e-5)
+    assert float(np.linalg.norm(actual_rc - g_tf.corner["normal"], axis=1).max()) > 0.2
+
+    tpose_values = _humanoid_values()
+    _, tpose_report = kata.export_vrm(tpose_values, meta=META, normals="recompute")
+    assert not any(e["subject"] == "rest pose normals" for e in tpose_report["manifest"])
+
+    with pytest.raises(ValueError, match="unknown normals policy"):
+        kata.export_vrm(values, meta=META, normals="smooth")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown normals policy"):
+        native.export_vrm({}, {}, {}, {}, META, normals="bad")

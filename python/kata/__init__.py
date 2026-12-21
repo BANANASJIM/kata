@@ -177,6 +177,7 @@ def export_vrm(  # noqa: PLR0913
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
+    normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes and a loss report."""
     return io_export.export_vrm(
@@ -186,6 +187,7 @@ def export_vrm(  # noqa: PLR0913
         drivers=drivers,
         spring_bones=spring_bones,
         profile=profile,
+        normals=normals,
     )
 
 
@@ -242,6 +244,7 @@ def export(
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
+    normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -283,6 +286,7 @@ def export(  # noqa: PLR0913
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
+    normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
     values = _values(target)
@@ -294,6 +298,7 @@ def export(  # noqa: PLR0913
             drivers=drivers,
             spring_bones=spring_bones,
             profile=format,
+            normals=normals,
         )
     if format == "gltf":
         return io_export.export_glb(values, mapping=mapping, drivers=drivers, spring_bones=spring_bones)

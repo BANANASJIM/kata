@@ -1,4 +1,4 @@
-"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces) and read-only queries."""
+"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries."""
 
 import math
 import re
@@ -21,6 +21,7 @@ _DEGREES_HALF_TURN = 180.0
 _EPS = 1e-12
 _EXPECTED_WELD_LOOP_DROP = 2
 _MANIFOLD_EDGE_FACES = 2
+_PAIR_ARITY = 2
 _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
 _SUBD_LEVEL = 1
@@ -240,6 +241,99 @@ def intersecting_faces(
     return native.intersecting_faces(
         a.point["position"], packing.triangles(a), b.point["position"], packing.triangles(b), touch=touch
     )
+
+
+def _explicit_pair_indices(
+    names: Sequence[str],
+    index_by_name: Mapping[str, int],
+    pairs: Sequence[tuple[str, str]],
+) -> tuple[list[tuple[int, int]], set[tuple[int, int]]]:
+    resolved: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    for entry in pairs:
+        if isinstance(entry, str | bytes) or len(entry) != _PAIR_ARITY:
+            message = f"each pair must be a 2-tuple of geometry names; got {entry!r}"
+            raise ValueError(message)
+        a_name, b_name = entry
+        for name in (a_name, b_name):
+            if name not in index_by_name:
+                message = f"unknown geometry {name!r}; available: {list(names)}"
+                raise ValueError(message)
+        key = (index_by_name[a_name], index_by_name[b_name])
+        if key not in seen:
+            seen.add(key)
+            resolved.append(key)
+    return resolved, seen
+
+
+def _resolve_intersecting_pair_indices(
+    names: Sequence[str],
+    index_by_name: Mapping[str, int],
+    pairs: Sequence[tuple[str, str]] | None,
+    *,
+    self_check: bool,
+) -> list[tuple[int, int]]:
+    if pairs is None:
+        resolved: list[tuple[int, int]] = []
+        for i in range(len(names)):
+            if self_check:
+                resolved.append((i, i))
+            resolved.extend((i, j) for j in range(i + 1, len(names)))
+        return resolved
+    resolved, seen = _explicit_pair_indices(names, index_by_name, pairs)
+    if self_check:
+        resolved.extend((i, i) for i in range(len(names)) if (i, i) not in seen)
+    return resolved
+
+
+@query(id="intersecting_pairs")
+def intersecting_pairs(
+    geometries: Mapping[str, Geometry],
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+    self_check: bool = False,
+    touch: float | None = None,
+) -> dict[str, Any]:
+    """Batched triangle intersection checks across named geometries, building each BVH once in parallel.
+
+    When `pairs` is None, checks every unique unordered pair `(a, b)` in sorted key order (plus `(a, a)` for each
+    geometry when `self_check=True`). Explicit `pairs` may also include self-pairs `(a, a)`. Returns only pairs
+    with at least one crossing or touching hit, with the same `crossing` / `touching` triangle index semantics as
+    `intersecting_faces`.
+
+    >>> from kata.core.value import Geometry
+    >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2])
+    >>> b = Geometry.polygons([[0, 0, 0], [1, -1, 0], [1, 1, 0]], [0, 1, 2])
+    >>> c = Geometry.polygons([[5, 0, 0], [6, 0, 0], [5, 1, 0]], [0, 1, 2])
+    >>> res = intersecting_pairs({"a": a, "b": b, "c": c}, touch=0.01)
+    >>> list(res["pairs"]), res["pairs"][("a", "b")]["crossing"].tolist()
+    ([('a', 'b')], [[0, 0]])
+    """
+    names = sorted(geometries)
+    for name in names:
+        geom = geometries[name]
+        if not isinstance(geom, Geometry):
+            message = f"geometries[{name!r}] must be a Geometry, got {type(geom).__name__}"
+            raise TypeError(message)
+    index_by_name = {name: idx for idx, name in enumerate(names)}
+    pair_indices = _resolve_intersecting_pair_indices(names, index_by_name, pairs, self_check=self_check)
+    if not pair_indices:
+        return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
+    mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
+    raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
+    hits_by_pair: dict[tuple[str, str], dict[str, NDArray[np.uint32]]] = {}
+    total_crossing = 0
+    total_touching = 0
+    for i, j, hits in raw_hits:
+        hits_by_pair[(names[i], names[j])] = hits
+        total_crossing += len(hits["crossing"])
+        total_touching += len(hits["touching"])
+    return {
+        "pairs": hits_by_pair,
+        "checked": len(pair_indices),
+        "crossing": total_crossing,
+        "touching": total_touching,
+    }
 
 
 @query(id="ray_hits")
@@ -2457,3 +2551,96 @@ def extract_faces(
         "boundary_edges": boundary_edges,
     }
     return out, report
+
+
+def _validate_region_name(name: str) -> str:
+    if not isinstance(name, str):
+        message = f"region name must be a str, got {type(name).__name__}"
+        raise TypeError(message)
+    if not name or not name.strip():
+        message = "region name must be a non-empty string"
+        raise ValueError(message)
+    if name != name.strip():
+        message = f"region name {name!r} must not have leading or trailing whitespace"
+        raise ValueError(message)
+    if name.startswith("region/"):
+        message = f"region name {name!r} must not include the 'region/' prefix"
+        raise ValueError(message)
+    return name
+
+
+def _tag_mask_by_points(
+    geometry: Geometry,
+    points: Sequence[int] | NDArray[np.uint64],
+    *,
+    all_points: bool,
+) -> NDArray[np.bool_]:
+    wanted = packing.parse_uint64_ids(points, name="points", allow_empty=True)
+    n_faces = len(geometry.face["size"])
+    if len(wanted) == 0:
+        return np.zeros(n_faces, dtype=bool)
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    rows = _lookup_uint64_rows(point_ids, wanted, "point")
+    if n_faces == 0:
+        return np.zeros(0, dtype=bool)
+    point_mask = np.zeros(len(point_ids), dtype=bool)
+    point_mask[rows] = True
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    corner_hit = point_mask[geometry.corner["point"]]
+    if all_points:
+        return np.asarray(np.logical_and.reduceat(corner_hit, starts), dtype=bool)
+    return np.asarray(np.logical_or.reduceat(corner_hit, starts), dtype=bool)
+
+
+@register(id="tag_region")
+def tag_region(  # noqa: PLR0913
+    geometry: Geometry,
+    name: str,
+    *,
+    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    points: Sequence[int] | NDArray[np.uint64] | None = None,
+    all_points: bool = False,
+    replace: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`.
+
+    Give exactly one of `faces` or `points`. When tagging by `points`, `all_points=False` (default) tags any face
+    touching at least one selected point, while `all_points=True` requires every vertex of the face to be selected.
+    Set `replace=False` to union into an existing `face["region/<name>"]` mask instead of overwriting it.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]],
+    ...     [[0, 1, 2, 3], [1, 4, 5, 2]],
+    ...     4,
+    ...     face_ids=[10, 20],
+    ... )
+    >>> tagged, report = tag_region(g, "left", faces=[10])
+    >>> tagged.face["region/left"].tolist(), report
+    ([True, False], {'region': 'left', 'faces': 1})
+    """
+    region_name = _validate_region_name(name)
+    if (faces is None) == (points is None):
+        message = "give exactly one of faces or points"
+        raise ValueError(message)
+    if all_points and points is None:
+        message = "all_points is only valid when tagging by points"
+        raise ValueError(message)
+
+    if faces is not None:
+        wanted = packing.parse_uint64_ids(faces, name="faces", allow_empty=True)
+        face_ids = np.asarray(geometry.face["id"], dtype=np.uint64)
+        selected = np.zeros(len(face_ids), dtype=bool)
+        if len(wanted) > 0:
+            selected[_lookup_uint64_rows(face_ids, wanted, "face")] = True
+    elif points is not None:
+        selected = _tag_mask_by_points(geometry, points, all_points=all_points)
+    else:
+        message = "give exactly one of faces or points"
+        raise ValueError(message)
+
+    key = f"region/{region_name}"
+    mask = np.asarray(geometry.face[key], dtype=bool) | selected if not replace and key in geometry.face else selected
+    out = geometry.replace(face={key: mask})
+    return out, {"region": region_name, "faces": int(mask.sum())}
