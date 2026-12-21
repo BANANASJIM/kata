@@ -9,9 +9,10 @@ fn rotate(q:vec4f,v:vec3f)->vec3f {
 }
 
 fn angles(q:vec4f)->vec3f {
-    let s=length(q.xyz);
+    let u=select(q,-q,q.w<0.);
+    let s=length(u.xyz);
     if(s==0.){return vec3f(0.);}
-    return q.xyz*(2.*atan2(s,q.w)/s);
+    return u.xyz*(2.*atan2(s,u.w)/s);
 }
 
 fn correct(q:vec4f,axis:vec3f)->vec4f{

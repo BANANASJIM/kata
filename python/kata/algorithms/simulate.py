@@ -126,8 +126,8 @@ def _validate_binding_params(stiffness_n_m: float, tolerance_m: float | None, la
     if tolerance_m is None:
         return k, None
     tol = float(tolerance_m)
-    if not math.isfinite(tol) or tol <= 0.0:
-        msg = f"{label}: tolerance_m must be positive and finite, got {tolerance_m}"
+    if not math.isfinite(tol) or tol < 0.0:
+        msg = f"{label}: tolerance_m must be nonnegative and finite, got {tolerance_m}"
         raise ValueError(msg)
     return k, tol
 
@@ -241,7 +241,7 @@ def _connection_attachments(
 
     warning = (
         f"{body_name} ({group_id} -> {support}): bind distance {group_max_dist:.6g} m exceeds tolerance_m {tol:.6g} m"
-        if tol is not None and group_max_dist > tol
+        if tol is not None and tol > 0.0 and group_max_dist > tol
         else None
     )
     entries: list[dict[str, Any]] = []
@@ -274,7 +274,7 @@ def soft_bindings(
     """Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`.
 
     Pass each `connect.bind` `Data` under its driven body name. Barycentric anchors are classified into
-    `point_point`, `point_edge`, and `point_triangle` attachment groups. Set `tolerance_m=None` for soft
+    `point_point`, `point_edge`, and `point_triangle` attachment groups. Set `tolerance_m=None` or `0.0` for soft
     elastic attachments without penalty hardening, or override per body / connection id via `groups`.
 
     >>> from kata.core.value import Data

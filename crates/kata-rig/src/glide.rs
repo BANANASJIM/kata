@@ -13,11 +13,17 @@ pub fn apply(skeleton: &Skeleton, frames: &mut [(usize, Quat)], spec: &Glide) ->
     };
     if spec.markers.is_empty()
         || spec.iterations == 0
-        || spec.prior_m.is_some_and(|r| r <= 0.)
-        || spec.minimum_gap_m.is_some_and(|g| g < 0.)
+        || spec.prior_m.is_some_and(|r| !r.is_finite() || r <= 0.)
+        || spec.minimum_gap_m.is_some_and(|g| !g.is_finite() || g < 0.)
         || (spec.prior_m.is_none() && spec.minimum_gap_m.is_none())
     {
-        return Err("glide needs markers, iterations and a positive prior_m or nonnegative minimum_gap_m".into());
+        return Err(
+            "glide needs markers, iterations and a finite positive prior_m or nonnegative minimum_gap_m".into(),
+        );
+    }
+    if spec.markers.iter().flatten().any(|v| !v.is_finite()) || spec.positions.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err("glide markers and support positions must be finite".into());
     }
     if spec.indices.is_empty()
         || spec
@@ -105,8 +111,38 @@ fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
+    use kata_model::{Skeleton, driver::Glide};
+
     #[test]
     fn wgsl_is_valid() {
         kata_kernel::gpu::validate(&super::source()).expect("WGSL validates");
+    }
+
+    #[test]
+    fn apply_rejects_nonfinite_glide_parameters_and_geometry() {
+        let skeleton = Skeleton::default();
+        let mut frames = [(0_usize, Quat::IDENTITY), (1, Quat::IDENTITY)];
+        let mut bad = Glide {
+            markers: vec![[0.0, 0.0, 1.0]],
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![[0, 1, 2]],
+            iterations: 4,
+            prior_m: Some(f32::NAN),
+            minimum_gap_m: None,
+        };
+        assert!(super::apply(&skeleton, &mut frames, &bad).is_err());
+
+        bad.prior_m = Some(0.1);
+        bad.minimum_gap_m = Some(f32::INFINITY);
+        assert!(super::apply(&skeleton, &mut frames, &bad).is_err());
+
+        bad.minimum_gap_m = Some(0.01);
+        bad.markers = vec![[f32::NAN, 0.0, 1.0]];
+        assert!(super::apply(&skeleton, &mut frames, &bad).is_err());
+
+        bad.markers = vec![[0.0, 0.0, 1.0]];
+        bad.positions[0][0] = f32::INFINITY;
+        assert!(super::apply(&skeleton, &mut frames, &bad).is_err());
     }
 }

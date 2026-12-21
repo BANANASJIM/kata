@@ -55,6 +55,7 @@ pub fn apply(s: &Skeleton, turns: &[DQuat], centers: &[DVec3]) -> Skeleton {
                 .to_array()
         })
         .collect();
+    moved.bind_reference = None;
     moved
 }
 
@@ -67,4 +68,39 @@ pub fn solve(
     let turns: Vec<_> = s.names.iter().map(|n| DQuat::from_array(result.rotations[n])).collect();
     let centers: Vec<_> = s.names.iter().map(|n| DVec3::from(result.positions_m[n])).collect();
     Ok(apply(s, &turns, &centers))
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::{DQuat, DVec3};
+    use kata_model::Skeleton;
+
+    use super::apply;
+
+    #[test]
+    fn apply_clears_bind_reference() {
+        let identity_f32 = [
+            [1.0_f32, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let identity_f64 = [
+            [1.0_f64, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let skeleton = Skeleton {
+            names: vec!["root".into()].into(),
+            parents: vec![-1].into(),
+            translations: vec![[0.0; 3]].into(),
+            rotations: vec![[0.0, 0.0, 0.0, 1.0]].into(),
+            scales: vec![[1.0; 3]].into(),
+            inverse_binds: vec![identity_f32].into(),
+            bind_reference: Some(vec![identity_f64].into()),
+        };
+        let moved = apply(&skeleton, &[DQuat::from_rotation_y(0.5)], &[DVec3::new(0.0, 1.0, 0.0)]);
+        assert!(moved.bind_reference.is_none());
+    }
 }

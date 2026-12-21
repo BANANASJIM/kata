@@ -181,11 +181,15 @@ int32_t kata_dembones_solve(const KataDemBonesInput* in, const KataDemBonesParam
             for (size_t s = 0; s < count; ++s) {
                 sum += row[s].second;
             }
+            if (!(sum > 0.0) || !std::isfinite(sum)) {
+                copy_error("Dem Bones produced a vertex with zero total skin weight", error, error_length);
+                return 1;
+            }
             uint32_t* dst_bones = out->out_weight_bones + static_cast<size_t>(i) * stride;
             double* dst_vals = out->out_weight_values + static_cast<size_t>(i) * stride;
             for (size_t s = 0; s < count; ++s) {
                 dst_bones[s] = row[s].first;
-                dst_vals[s] = sum > 0.0 ? row[s].second / sum : 0.0;
+                dst_vals[s] = row[s].second / sum;
             }
             for (size_t s = count; s < stride; ++s) {
                 dst_bones[s] = 0;

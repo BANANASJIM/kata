@@ -64,6 +64,7 @@
   "mtoonRanges": {
     "renderQueueOffsetNumber": [-9, 9],
     "shadeColorFactor": [0, 1],
+    "shadingShiftFactor": [-1, 1],
     "shadingToonyFactor": [0, 1],
     "giEqualizationFactor": [0, 1],
     "matcapFactor": [0, 1],

@@ -230,6 +230,37 @@ struct PackedInput {
     weights: PackedWeights,
 }
 
+const AFFINE_ROW: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const AFFINE_ROW_TOLERANCE: f64 = 1e-6;
+
+fn check_rest_variance(rest_positions: &[[f64; 3]]) -> Result<(), String> {
+    if rest_positions.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("rest_positions contains non-finite values".into());
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let inv_n = 1.0 / (rest_positions.len() as f64);
+    let mut centroid = [0.0_f64; 3];
+    for p in rest_positions {
+        for a in 0..3 {
+            centroid[a] = p[a].mul_add(inv_n, centroid[a]);
+        }
+    }
+    let variance: f64 = rest_positions
+        .iter()
+        .map(|p| {
+            let dx = p[0] - centroid[0];
+            let dy = p[1] - centroid[1];
+            let dz = p[2] - centroid[2];
+            dx.mul_add(dx, dy.mul_add(dy, dz * dz))
+        })
+        .sum();
+    let rms = (variance * inv_n).sqrt();
+    if !rms.is_finite() || rms <= 0.0 {
+        return Err("rest_positions must have non-zero spatial variance (points cannot all coincide)".into());
+    }
+    Ok(())
+}
+
 fn validate_and_pack(input: &Input) -> Result<PackedInput, String> {
     let n_vertices = input.rest_positions.len();
     let n_bones = input.lock_m.len();
@@ -243,13 +274,16 @@ fn validate_and_pack(input: &Input) -> Result<PackedInput, String> {
     if n_bones > usize::from(u16::MAX) + 1 {
         return Err(format!("active bone count ({n_bones}) exceeds u16 range"));
     }
-    if input.rest_positions.iter().flatten().any(|v| !v.is_finite()) {
-        return Err("rest_positions contains non-finite values".into());
-    }
-    for (f, tri) in input.triangles.iter().enumerate() {
-        if tri.iter().any(|&idx| idx as usize >= n_vertices) {
+    check_rest_variance(&input.rest_positions)?;
+    for (f, &[a, b, c]) in input.triangles.iter().enumerate() {
+        if a as usize >= n_vertices || b as usize >= n_vertices || c as usize >= n_vertices {
             return Err(format!(
                 "triangle {f} references out-of-range vertex; vertex count is {n_vertices}"
+            ));
+        }
+        if a == b || b == c || a == c {
+            return Err(format!(
+                "triangle {f} contains duplicate vertex indices [{a}, {b}, {c}]"
             ));
         }
     }
@@ -289,11 +323,22 @@ fn validate_and_pack(input: &Input) -> Result<PackedInput, String> {
             ));
         }
         for (j, mat) in frame.iter().enumerate() {
-            let flat = mat.as_flattened();
-            if flat.iter().any(|v| !v.is_finite()) {
+            let mut canonical = *mat;
+            if canonical.as_flattened().iter().any(|v| !v.is_finite()) {
                 return Err(format!("init_matrices[{k}][{j}] contains non-finite values"));
             }
-            matrices_flat.extend_from_slice(flat);
+            let last = canonical[3];
+            if last
+                .iter()
+                .zip(AFFINE_ROW)
+                .any(|(actual, expected)| (actual - expected).abs() > AFFINE_ROW_TOLERANCE)
+            {
+                return Err(format!(
+                    "init_matrices[{k}][{j}] has non-affine last row {last:?}; expected [0, 0, 0, 1]"
+                ));
+            }
+            canonical[3] = AFFINE_ROW;
+            matrices_flat.extend_from_slice(canonical.as_flattened());
         }
     }
     let weights = pack_weights(&input.weights, n_vertices, n_bones)?;
@@ -322,10 +367,11 @@ fn unpack_matrices(flat: &[f64], n_frames: usize, n_bones: usize) -> Vec<Vec<[[f
 pub fn solve(input: &Input, params: &Params) -> Result<Output, String> {
     let raw_params = validate_params(params)?;
     let packed = validate_and_pack(input)?;
-    let weight_width = if params.fit_weights {
-        params.limit
-    } else {
+    let preserve_weights = !params.fit_weights || params.iterations == 0 || params.weight_iterations == 0;
+    let weight_width = if preserve_weights {
         params.limit.max(packed.weights.max_row_nnz)
+    } else {
+        params.limit
     };
     let mut out_matrices = vec![0.0_f64; packed.n_frames * packed.n_bones * 16];
     let mut out_weight_bones = vec![0_u32; packed.n_vertices * weight_width];
@@ -375,6 +421,12 @@ pub fn solve(input: &Input, params: &Params) -> Result<Output, String> {
         || out_weight_values.iter().any(|v| !v.is_finite())
     {
         return Err("Dem Bones produced non-finite output".into());
+    }
+    if out_weight_values.chunks_exact(weight_width).any(|row| {
+        let sum: f64 = row.iter().sum();
+        !sum.is_finite() || sum <= 0.0
+    }) {
+        return Err("Dem Bones produced a vertex with zero total skin weight".into());
     }
     let joints = out_weight_bones
         .into_iter()
@@ -621,5 +673,76 @@ mod tests {
             ..Params::default()
         };
         assert!(solve(&valid, &bad_params).is_err());
+
+        let mut coincident_rest = valid.clone();
+        coincident_rest.rest_positions = vec![[1.0, 2.0, 3.0]; 16];
+        assert!(solve(&coincident_rest, &Params::default()).is_err());
+
+        let mut dup_tri = valid.clone();
+        dup_tri.triangles.push([0, 0, 1]);
+        assert!(solve(&dup_tri, &Params::default()).is_err());
+
+        let mut non_affine = valid.clone();
+        non_affine.init_matrices[0][0][3] = [0.0, 0.0, 0.1, 1.0];
+        assert!(solve(&non_affine, &Params::default()).is_err());
+
+        // Tiny affine-row drift within 1e-6 is canonicalized to exact [0, 0, 0, 1].
+        let mut drifted = valid;
+        drifted.init_matrices[0][0][3] = [1e-8, -1e-8, 0.0, 1.0 - 1e-8];
+        drifted.lock_m = vec![true, true];
+        let out = solve(
+            &drifted,
+            &Params {
+                iterations: 0,
+                ..Params::default()
+            },
+        )
+        .expect("tiny affine drift canonicalizes");
+        assert!(same_matrix(&out.matrices[0][0], &IDENTITY));
+    }
+
+    #[test]
+    fn zero_iterations_preserves_input_weights_wider_than_limit() {
+        let (rest, tris, _) = two_block_mesh();
+        let weights: Vec<Vec<(u16, f64)>> = (0..16)
+            .map(|i| {
+                if i == 0 {
+                    vec![(0, 0.5), (1, 0.3), (2, 0.2)]
+                } else {
+                    vec![(u16::from(i >= 8), 1.0)]
+                }
+            })
+            .collect();
+        let input = Input {
+            frames: vec![rest.clone()],
+            rest_positions: rest,
+            triangles: tris,
+            init_matrices: vec![vec![IDENTITY; 3]],
+            lock_m: vec![true, true, true],
+            lock_w: vec![0.0; 16],
+            weights,
+        };
+        for params in [
+            Params {
+                iterations: 0,
+                limit: 2,
+                fit_weights: true,
+                ..Params::default()
+            },
+            Params {
+                iterations: 1,
+                weight_iterations: 0,
+                limit: 2,
+                fit_weights: true,
+                ..Params::default()
+            },
+        ] {
+            let out = solve(&input, &params).expect("preserves weights wider than limit");
+            assert_eq!(out.weight_width, 3);
+            assert_eq!(&out.joints[0..3], &[0, 1, 2]);
+            assert!((out.weights[0] - 0.5).abs() < 1e-12);
+            assert!((out.weights[1] - 0.3).abs() < 1e-12);
+            assert!((out.weights[2] - 0.2).abs() < 1e-12);
+        }
     }
 }

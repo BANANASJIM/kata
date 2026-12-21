@@ -11,9 +11,15 @@ use kata_model::{
 type Blend = [(usize, f32); 4];
 
 fn interval(x: f32, knots: &[f32]) -> Result<[(usize, f32); 2], String> {
-    if knots.is_empty() || knots.windows(2).any(|k| k[1] <= k[0]) || x < knots[0] || x > knots[knots.len() - 1] {
+    if !x.is_finite()
+        || knots.is_empty()
+        || knots.iter().any(|k| !k.is_finite())
+        || knots.windows(2).any(|k| k[1] <= k[0])
+        || x < knots[0]
+        || x > knots[knots.len() - 1]
+    {
         return Err(format!(
-            "coordinate {x} needs an increasing grid spanning it, got {knots:?}"
+            "coordinate {x} needs a finite increasing grid spanning it, got {knots:?}"
         ));
     }
     if knots.len() == 1 {
@@ -113,4 +119,18 @@ pub fn pose(
         }
     }
     Ok(pose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::interval;
+
+    #[test]
+    fn interval_rejects_nonfinite_coordinate_and_knots() {
+        assert!(interval(f32::NAN, &[0.0, 1.0]).is_err());
+        assert!(interval(f32::INFINITY, &[0.0, 1.0]).is_err());
+        assert!(interval(0.5, &[0.0, f32::NAN, 1.0]).is_err());
+        assert!(interval(0.5, &[0.0, f32::INFINITY]).is_err());
+        assert!(interval(0.5, &[0.0, 1.0]).is_ok());
+    }
 }

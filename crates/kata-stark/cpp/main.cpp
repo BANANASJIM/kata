@@ -229,7 +229,7 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
             }
         }
     }
-    out.sweep.finish(declared, r.threads, r.sweep_reach);
+    out.sweep.finish(declared, r.threads, r.sweep_reach, r.contact.triangle_point_enabled, r.contact.edge_edge_enabled);
 }
 } // namespace
 

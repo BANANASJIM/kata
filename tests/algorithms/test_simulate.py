@@ -619,9 +619,14 @@ def test_soft_bindings_classification_overrides_and_distance_warning() -> None:
     np.testing.assert_allclose(by_kind["point_edge"]["bary"][0], [0.4, 0.6])
     np.testing.assert_allclose(by_kind["point_triangle"]["bary"][0], [0.2, 0.3, 0.5])
 
-    # Soft elastic attachment (tolerance_m=None) produces no distance warning.
+    # Soft elastic attachment (tolerance_m=None or 0.0) produces no distance warning.
     _, soft_report = simulate.soft_bindings(tolerance_m=None, cloth=raw)
     assert soft_report["warnings"] == []
+    zero_bundle, zero_report = simulate.soft_bindings(tolerance_m=0.0, cloth=raw)
+    assert zero_report["warnings"] == []
+    assert all(entry["tolerance_m"] == 0.0 for entry in zero_bundle.value["attachments"])
+    with pytest.raises(ValueError, match="tolerance_m"):
+        simulate.soft_bindings(tolerance_m=-1e-4, cloth=raw)
 
     # Unknown per-connection group_id override is rejected with known IDs listed.
     with pytest.raises(ValueError, match="unknown connection id"):

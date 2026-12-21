@@ -98,7 +98,7 @@ impl Assembly {
                         continue;
                     }
                     let span = length(i, j);
-                    let width = area / span;
+                    let factor = area / (span * span);
                     let spring = springs.entry(edge_key(i, j)).or_insert(Segment {
                         a: points[i],
                         b: points[j],
@@ -106,7 +106,7 @@ impl Assembly {
                         stiffness_n_m: 0.,
                         tension_only: false,
                     });
-                    spring.stiffness_n_m = width.mul_add(f64::from(modulus), spring.stiffness_n_m);
+                    spring.stiffness_n_m = factor.mul_add(f64::from(modulus), spring.stiffness_n_m);
                 }
             }
             let faces = range.clone().map(|f| (f, self.strip.indices[f].map(|i| i as usize)));
@@ -141,8 +141,8 @@ impl Assembly {
                         sheet.segments.push(Segment {
                             a,
                             b,
-                            rest_m: rest.into(),
-                            stiffness_n_m: k.into(),
+                            rest_m: f64::from(rest),
+                            stiffness_n_m: f64::from(k) / f64::from(rest),
                             tension_only: true,
                         });
                     }
@@ -179,5 +179,63 @@ impl Assembly {
             }
         }
         gathered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Moduli;
+    use crate::drape::Draft;
+
+    #[test]
+    fn machine_stitch_and_elastic_cords_scale_stiffness_by_rest_length() {
+        let draft: Draft = serde_json::from_value(serde_json::json!({
+            "panels": {
+                "a": {
+                    "rest": [1.0, 1.0],
+                    "resolution": [2, 5],
+                    "rows": [
+                        [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+                        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+                    ]
+                }
+            },
+            "interfaces": {
+                "top": {
+                    "edges": [{"panel": "a", "edge": "top"}],
+                    "machine": {
+                        "pitch": 0.25,
+                        "tension": 50.0,
+                        "elastic": {"ratio": 0.8, "stiffness": 12.0}
+                    }
+                }
+            }
+        }))
+        .expect("valid draft");
+        let assembly = draft.compile(false).expect("compiled");
+        let points: Vec<u32> = (0..u32::try_from(assembly.rest.len()).expect("small")).collect();
+        let moduli = Moduli {
+            stretch_n_m: [0.0, 0.0],
+            bend_nm: [0.0, 0.0],
+        };
+        let sheet = assembly.cloth(&draft, &points, &moduli).expect("cloth");
+        assert_eq!(sheet.segments.len(), 8);
+        let mut stitch_count = 0;
+        let mut elastic_count = 0;
+        for seg in &sheet.segments {
+            assert!(seg.tension_only);
+            let axial_ea = seg.stiffness_n_m * seg.rest_m;
+            if (seg.rest_m - 0.25).abs() < 1e-6 {
+                assert!((axial_ea - 50.0).abs() < 1e-5, "stitch EA was {axial_ea}");
+                assert!((seg.stiffness_n_m - 200.0).abs() < 1e-5);
+                stitch_count += 1;
+            } else {
+                assert!((seg.rest_m - 0.20).abs() < 1e-6);
+                assert!((axial_ea - 12.0).abs() < 1e-5, "elastic EA was {axial_ea}");
+                assert!((seg.stiffness_n_m - 60.0).abs() < 1e-5);
+                elastic_count += 1;
+            }
+        }
+        assert_eq!((stitch_count, elastic_count), (4, 4));
     }
 }

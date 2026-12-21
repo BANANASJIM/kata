@@ -53,6 +53,7 @@ impl Run {
     }
 
     pub fn execute(&self, request: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
+        config.validate()?;
         let cache_error = |e| Error::Unavailable(format!("Stark code cache {}: {e}", self.codegen.display()));
         let guard = codegen::begin(&self.codegen).map_err(cache_error)?;
         // Its own process group, so stopping it also stops what it started (such as the compiler SymX runs).
@@ -210,5 +211,22 @@ mod tests {
         let begin = Instant::now();
         assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));
         assert!(begin.elapsed() < Duration::from_secs(2));
+
+        for (timeout_s, drain_s) in [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (1.0, -0.1),
+            (1.0, f64::NAN),
+            (1.0, f64::INFINITY),
+        ] {
+            let bad = Config {
+                timeout_s,
+                drain_s,
+                ..config.clone()
+            };
+            assert!(matches!(run.execute(b"", &bad), Err(Error::Failed(_))));
+        }
     }
 }

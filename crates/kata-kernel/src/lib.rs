@@ -293,7 +293,8 @@ pub fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
 
 fn local(skeleton: &Skeleton, worlds: &[Mat4], joint: usize, turn: Quat) -> [f32; 4] {
     let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
-        worlds[parent].to_scale_rotation_translation().1
+        let rot = field::polar_rotation(glam::DMat3::from_mat4(worlds[parent].as_dmat4()));
+        glam::DQuat::from_mat3(&rot).normalize().as_quat()
     });
     (parent.inverse() * turn * parent * Quat::from_array(skeleton.rotations[joint]))
         .normalize()
@@ -481,6 +482,21 @@ fn transformed<E>(
     })
 }
 
+fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, turning: &[Mat4]) -> Result<(), kata_gpu::Error> {
+    let normal = |values: &[[f32; 3]]| skinned(mesh, values, turning, 0.).map(|n| unit_normals(&n));
+    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+        if let Some(attr) = out.attributes.get_mut(name)
+            && attr.level == level
+            && attr.width == 3
+            && let Some(data) = attr.as_floats()
+        {
+            let values = normal(data.as_chunks::<3>().0)?;
+            attr.values = Values::F32(values.as_flattened().into());
+        }
+    }
+    Ok(())
+}
+
 pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
     bake_mesh_with_normals(mesh, skinning, turning, NormalPolicy::Transform)
 }
@@ -492,12 +508,14 @@ pub fn bake_mesh_with_normals(
     normals: NormalPolicy,
 ) -> Result<Mesh, kata_gpu::Error> {
     if normals == NormalPolicy::Transform || mesh.indices.is_empty() {
-        return transformed(
+        let mut out = transformed(
             mesh,
             skin_points(mesh, skinning)?,
             |values| skinned(mesh, values, skinning, 0.),
             |values| skinned(mesh, values, turning, 0.),
-        );
+        )?;
+        transform_normal_attributes(mesh, &mut out, turning)?;
+        return Ok(out);
     }
     let positions = skin_points(mesh, skinning)?;
     let base_mesh = Mesh {
@@ -626,25 +644,92 @@ pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Result<Column<[f32; 3]>, k
 
 pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {
     let turning = normal_matrices(matrices);
+    if bake {
+        return bake_mesh(mesh, matrices, &turning);
+    }
     let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.).map(|n| unit_normals(&n));
-    let mut out = if bake {
-        bake_mesh(mesh, matrices, &turning)?
-    } else {
-        Mesh {
-            positions: skin_points(mesh, matrices)?,
-            normals: mesh.normals.as_deref().map(normal).transpose()?,
-            ..mesh.clone()
-        }
+    let mut out = Mesh {
+        positions: skin_points(mesh, matrices)?,
+        normals: mesh.normals.as_deref().map(normal).transpose()?,
+        ..mesh.clone()
     };
-    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
-        if let Some(attr) = out.attributes.get_mut(name)
-            && attr.level == level
-            && attr.width == 3
-            && let Some(data) = attr.as_floats()
-        {
-            let values = normal(data.as_chunks::<3>().0)?;
-            attr.values = Values::F32(values.as_flattened().into());
+    transform_normal_attributes(mesh, &mut out, &turning)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use glam::{Mat4, Quat};
+    use kata_model::{Attribute, Carry, Level, Mesh, Skeleton, Values};
+
+    use super::{NormalPolicy, Turn, bake_mesh_with_normals, normal_matrices, turned};
+
+    #[test]
+    fn turned_handles_mirrored_and_zero_scale_parent_without_panicking() {
+        for parent_scale in [[-1.0, 1.0, 1.0], [0.0, 1.0, 1.0]] {
+            let skeleton = Skeleton {
+                names: vec!["root".into(), "child".into()].into(),
+                parents: vec![-1, 0].into(),
+                translations: vec![[0.0; 3], [0.0, 1.0, 0.0]].into(),
+                rotations: vec![[0.0, 0.0, 0.0, 1.0]; 2].into(),
+                scales: vec![parent_scale, [1.0; 3]].into(),
+                inverse_binds: vec![Mat4::IDENTITY.to_cols_array_2d(); 2].into(),
+                bind_reference: None,
+            };
+            let turns = BTreeMap::from([(
+                "child".to_owned(),
+                Turn {
+                    axis: [0.0, 0.0, 1.0],
+                    degrees: 45.0,
+                },
+            )]);
+            let out = turned(&skeleton, &turns);
+            assert!(out.rotations[1].iter().all(|v| v.is_finite()));
+            assert!((Quat::from_array(out.rotations[1]).length() - 1.0).abs() < 1e-5);
         }
     }
-    Ok(out)
+
+    #[test]
+    fn bake_mesh_with_normals_rotates_shading_and_outline_normals_on_transform_policy() {
+        let mut mesh = Mesh {
+            positions: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            normals: Some(vec![[1.0, 0.0, 0.0]; 3].into()),
+            ..Mesh::default()
+        };
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 3], 1);
+        mesh.joints = Some(joints);
+        mesh.weights = Some(weights);
+        mesh.attributes.insert(
+            "outline_normal".into(),
+            Attribute {
+                level: Level::Point,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into()),
+                edges: None,
+            },
+        );
+        mesh.attributes.insert(
+            "shading_normal".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0].into()),
+                edges: None,
+            },
+        );
+        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let turning = normal_matrices(&[rot]);
+        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+            return; // skip GPU execution on headless builds without a wgpu adapter
+        };
+        let outline = baked.attributes["outline_normal"].as_floats().expect("floats");
+        let shading = baked.attributes["shading_normal"].as_floats().expect("floats");
+        assert!((outline[0]).abs() < 1e-5 && (outline[1] - 1.0).abs() < 1e-5);
+        assert!((shading[0] + 1.0).abs() < 1e-5 && (shading[1]).abs() < 1e-5);
+    }
 }

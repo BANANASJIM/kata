@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use glam::{DAffine3, DMat4, DVec3, Mat4};
+use glam::{DAffine3, DMat3, DMat4, DQuat, DVec3, Mat4};
 use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 use ufbx::{Matrix, Vec3};
 
@@ -28,6 +28,94 @@ const fn dvec(vector: Vec3) -> DVec3 {
 #[allow(clippy::cast_possible_truncation)]
 const fn single(vector: DVec3) -> [f32; 3] {
     [vector.x as f32, vector.y as f32, vector.z as f32]
+}
+
+fn invertible_mat4(matrix: DMat4) -> Option<DMat4> {
+    if !matrix.is_finite() {
+        return None;
+    }
+    let det = DMat3::from_mat4(matrix).determinant();
+    if !det.is_finite() || det.abs() <= 1e-30 {
+        return None;
+    }
+    let inverse = matrix.inverse();
+    inverse.is_finite().then_some(inverse)
+}
+
+fn orthonormal_right_handed(c0: DVec3, c1: DVec3, c2: DVec3) -> DMat3 {
+    let pick_ortho = |u: DVec3| {
+        let seed = if u.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+        (seed - u * seed.dot(u)).normalize()
+    };
+    if let Some(u0) = c0.try_normalize() {
+        let u1 = (c1 - u0 * c1.dot(u0))
+            .try_normalize()
+            .or_else(|| {
+                let v = (c2 - u0 * c2.dot(u0)).try_normalize()?;
+                Some(v.cross(u0).normalize())
+            })
+            .unwrap_or_else(|| pick_ortho(u0));
+        return DMat3::from_cols(u0, u1, u0.cross(u1).normalize());
+    }
+    if let Some(u1) = c1.try_normalize() {
+        let u2 = (c2 - u1 * c2.dot(u1)).try_normalize().unwrap_or_else(|| pick_ortho(u1));
+        return DMat3::from_cols(u1.cross(u2).normalize(), u1, u2);
+    }
+    if let Some(u2) = c2.try_normalize() {
+        let u0 = pick_ortho(u2);
+        return DMat3::from_cols(u0, u2.cross(u0).normalize(), u2);
+    }
+    DMat3::IDENTITY
+}
+
+/// Decompose a local 4x4 bone matrix into finite TRS without panicking on reflection, shear, or singularity.
+/// Returns `(translation, rotation, scale, approximate)`.
+fn decompose_local(local: DMat4) -> ([f32; 3], [f32; 4], [f32; 3], bool) {
+    if !local.is_finite() {
+        return ([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3], true);
+    }
+    let translation = single(local.w_axis.truncate());
+    let c0 = local.x_axis.truncate();
+    let c1 = local.y_axis.truncate();
+    let c2 = local.z_axis.truncate();
+    let linear = DMat3::from_cols(c0, c1, c2);
+    let det = linear.determinant();
+    let basis = if det < 0.0 {
+        orthonormal_right_handed(-c0, c1, c2)
+    } else {
+        orthonormal_right_handed(c0, c1, c2)
+    };
+    let rotation = DQuat::from_mat3(&basis).normalize().as_quat().to_array();
+    let scale = DVec3::new(basis.x_axis.dot(c0), basis.y_axis.dot(c1), basis.z_axis.dot(c2));
+    let reconstructed = DMat3::from_cols(basis.x_axis * scale.x, basis.y_axis * scale.y, basis.z_axis * scale.z);
+    let norm = c0.length().max(c1.length()).max(c2.length()).max(1.0);
+    let err = (reconstructed.x_axis - c0)
+        .length()
+        .max((reconstructed.y_axis - c1).length())
+        .max((reconstructed.z_axis - c2).length());
+    let approximate = err > 1e-4 * norm || det.abs() <= 1e-30;
+    (translation, rotation, single(scale), approximate)
+}
+
+const UFBX_NO_INDEX: u32 = u32::MAX;
+
+fn guarded_normal(normal_matrix: DMat4, indices: &[u32], values: &[Vec3], ix: usize) -> Option<[f32; 3]> {
+    let idx = *indices.get(ix)?;
+    if idx == UFBX_NO_INDEX {
+        return None;
+    }
+    let &raw = values.get(idx as usize)?;
+    Some(single(normal_matrix.transform_vector3(dvec(raw)).normalize_or_zero()))
+}
+
+fn guarded_uv(indices: &[u32], values: &[ufbx::Vec2], ix: usize) -> Option<[f32; 2]> {
+    let idx = *indices.get(ix)?;
+    if idx == UFBX_NO_INDEX {
+        return None;
+    }
+    let &uv = values.get(idx as usize)?;
+    #[allow(clippy::cast_possible_truncation)]
+    Some([uv.x as f32, (1.0 - uv.y) as f32])
 }
 
 fn single_matrix(matrix: DMat4) -> Mat4 {
@@ -190,17 +278,46 @@ impl Joints {
         let mut translations = Vec::new();
         let mut rotations = Vec::new();
         let mut scales = Vec::new();
+        let mut non_trs = 0usize;
         for (slot, world) in self.world.iter().enumerate() {
-            let local =
-                usize::try_from(self.parents[slot]).map_or(*world, |parent| self.world[parent].inverse() * *world);
-            let (scale, rotation, translation) = single_matrix(local).to_scale_rotation_translation();
-            translations.push(translation.to_array());
-            rotations.push(rotation.to_array());
-            scales.push(scale.to_array());
+            let (local, bad_parent) = usize::try_from(self.parents[slot]).map_or((*world, false), |parent| {
+                invertible_mat4(self.world[parent]).map_or((*world, true), |inv| (inv * *world, false))
+            });
+            let (translation, rotation, scale, approximate) = decompose_local(local);
+            if bad_parent || approximate {
+                non_trs += 1;
+            }
+            translations.push(translation);
+            rotations.push(rotation);
+            scales.push(scale);
         }
+        count_loss(
+            report,
+            non_trs,
+            "joints with singular or sheared bind transforms (approximated local TRS)",
+        );
         report.defaults.push(
             "skeleton: rest transforms are the bind pose (cluster bind matrices, else the bind pose, else the nodes)"
                 .into(),
+        );
+        let mut singular_binds = 0usize;
+        let inverse_binds = self
+            .world
+            .iter()
+            .map(|world| {
+                let inverse = if invertible_mat4(*world).is_some() {
+                    DMat4::from(DAffine3::from_mat4(*world).inverse())
+                } else {
+                    singular_binds += 1;
+                    DMat4::IDENTITY
+                };
+                kata_model::transpose(single_matrix(inverse).to_cols_array_2d())
+            })
+            .collect();
+        count_loss(
+            report,
+            singular_binds,
+            "joints with singular bind matrices (replaced inverse bind with identity)",
         );
         Some(Skeleton {
             names: self.names.clone().into(),
@@ -209,14 +326,7 @@ impl Joints {
             rotations: rotations.into(),
             scales: scales.into(),
             bind_reference: None,
-            inverse_binds: self
-                .world
-                .iter()
-                .map(|world| {
-                    let inverse = DMat4::from(DAffine3::from_mat4(*world).inverse());
-                    kata_model::transpose(single_matrix(inverse).to_cols_array_2d())
-                })
-                .collect(),
+            inverse_binds,
         })
     }
 }
@@ -468,6 +578,69 @@ fn skin_columns(
     kata_model::skin_columns(rows, 4)
 }
 
+fn read_corner_normals(
+    mesh: &ufbx::Mesh,
+    corners: &Corners,
+    normal_matrix: DMat4,
+    path: &kata_model::SemanticPath,
+    report: &mut Report,
+) -> Option<Column<[f32; 3]>> {
+    if !mesh.vertex_normal.exists {
+        return None;
+    }
+    let mut missing = 0usize;
+    let normals = corners
+        .keys
+        .iter()
+        .map(|&(_, ix)| {
+            guarded_normal(
+                normal_matrix,
+                &mesh.vertex_normal.indices,
+                &mesh.vertex_normal.values,
+                ix,
+            )
+            .unwrap_or_else(|| {
+                missing += 1;
+                [0.0; 3]
+            })
+        })
+        .collect();
+    count_loss(
+        report,
+        missing,
+        &format!("missing or unindexed corner normals on part {path} (zeroed)"),
+    );
+    Some(normals)
+}
+
+fn read_corner_uvs(
+    mesh: &ufbx::Mesh,
+    corners: &Corners,
+    path: &kata_model::SemanticPath,
+    report: &mut Report,
+) -> Option<Column<[f32; 2]>> {
+    if !mesh.vertex_uv.exists {
+        return None;
+    }
+    let mut missing = 0usize;
+    let uvs = corners
+        .keys
+        .iter()
+        .map(|&(_, ix)| {
+            guarded_uv(&mesh.vertex_uv.indices, &mesh.vertex_uv.values, ix).unwrap_or_else(|| {
+                missing += 1;
+                [0.0; 2]
+            })
+        })
+        .collect();
+    count_loss(
+        report,
+        missing,
+        &format!("missing or unindexed corner UVs on part {path} (zeroed)"),
+    );
+    Some(uvs)
+}
+
 fn read_mesh(
     node: &ufbx::Node,
     mesh: &ufbx::Mesh,
@@ -478,7 +651,7 @@ fn read_mesh(
     report: &mut Report,
 ) -> Result<(), Error> {
     let skin = mesh.skin_deformers.first();
-    let cluster = skin.and_then(|skin| skin.clusters.first());
+    let cluster = skin.and_then(|skin| skin.clusters.iter().find(|cluster| cluster.bone_node.is_some()));
     let to_world = cluster.map_or_else(
         || dmat(&node.geometry_to_world),
         |cluster| dmat(&cluster.bind_to_world) * dmat(&cluster.geometry_to_bone),
@@ -515,27 +688,8 @@ fn read_mesh(
             .iter()
             .map(|&(point, _)| single(to_world.transform_point3(dvec(mesh.vertices[point as usize]))))
             .collect();
-        let normals = mesh.vertex_normal.exists.then(|| {
-            corners
-                .keys
-                .iter()
-                .map(|&(_, ix)| {
-                    let normal = dvec(mesh.vertex_normal.values[mesh.vertex_normal.indices[ix] as usize]);
-                    single(normal_matrix.transform_vector3(normal).normalize_or_zero())
-                })
-                .collect()
-        });
-        let uvs = mesh.vertex_uv.exists.then(|| {
-            corners
-                .keys
-                .iter()
-                .map(|&(_, ix)| {
-                    let uv = mesh.vertex_uv.values[mesh.vertex_uv.indices[ix] as usize];
-                    #[allow(clippy::cast_possible_truncation)]
-                    [uv.x as f32, (1.0 - uv.y) as f32]
-                })
-                .collect()
-        });
+        let normals = read_corner_normals(mesh, &corners, normal_matrix, &path, report);
+        let uvs = read_corner_uvs(mesh, &corners, &path, report);
         let skinned = skin
             .map(|skin| skin_columns(skin, &corners, joints, tally))
             .or_else(|| rigid.map(|joint| rigid_columns(joint, corners.keys.len())));
@@ -673,5 +827,84 @@ fn report_dropped(scene: &ufbx::Scene, joints: &Joints, report: &mut Report) {
         (scene.constraints.len(), "constraints"),
     ] {
         count_loss(report, count, what);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use glam::{DMat4, DQuat, DVec3, Mat4, Quat, Vec3};
+    use kata_model::Report;
+
+    use super::{Joints, decompose_local, guarded_normal, guarded_uv};
+
+    #[test]
+    fn decompose_local_handles_mirrored_sheared_and_singular_matrices() {
+        let mirrored = DMat4::from_scale_rotation_translation(
+            DVec3::new(-1.0, 2.0, 3.0),
+            DQuat::from_rotation_y(0.5),
+            DVec3::new(1.0, 2.0, 3.0),
+        );
+        let (t, r, s, approx) = decompose_local(mirrored);
+        assert!(!approx);
+        let rebuilt = Mat4::from_scale_rotation_translation(Vec3::from(s), Quat::from_array(r), Vec3::from(t));
+        for (a, b) in rebuilt
+            .to_cols_array()
+            .into_iter()
+            .zip(mirrored.as_mat4().to_cols_array())
+        {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
+
+        let singular = DMat4::from_scale(DVec3::new(0.0, 1.0, 1.0));
+        let (t, r, s, approx) = decompose_local(singular);
+        assert!(approx);
+        assert!(t.into_iter().chain(r).chain(s).all(f32::is_finite));
+        assert!((Quat::from_array(r).length() - 1.0).abs() < 1e-5);
+
+        let sheared = DMat4::from_cols_array(&[
+            1.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        let (_, r, s, approx) = decompose_local(sheared);
+        assert!(approx);
+        assert!(r.into_iter().chain(s).all(f32::is_finite));
+    }
+
+    #[test]
+    fn skeleton_handles_singular_parent_and_mirrored_child_without_panicking() {
+        let joints = Joints {
+            order: vec![0, 1],
+            names: vec!["root".into(), "child".into()],
+            parents: vec![-1, 0],
+            world: vec![
+                DMat4::from_scale(DVec3::new(0.0, 1.0, 1.0)),
+                DMat4::from_scale(DVec3::new(-1.0, 1.0, 1.0)),
+            ],
+            rest: vec![DMat4::IDENTITY, DMat4::IDENTITY],
+            index: HashMap::from([(0, 0), (1, 1)]),
+        };
+        let mut report = Report::default();
+        let skeleton = joints.skeleton(&mut report).expect("skeleton built");
+        assert!(skeleton.translations.as_flattened().iter().all(|v| v.is_finite()));
+        assert!(skeleton.rotations.as_flattened().iter().all(|v| v.is_finite()));
+        assert!(skeleton.scales.as_flattened().iter().all(|v| v.is_finite()));
+        assert!(skeleton.inverse_binds.iter().flatten().flatten().all(|v| v.is_finite()));
+        assert!(report.losses.iter().any(|loss| loss.contains("singular")));
+    }
+
+    #[test]
+    fn guarded_corner_lookups_handle_no_index_and_oob() {
+        let normals = [ufbx::Vec3 { x: 0.0, y: 1.0, z: 0.0 }];
+        let uvs = [ufbx::Vec2 { x: 0.25, y: 0.75 }];
+        let indices = [0_u32, super::UFBX_NO_INDEX, 9];
+        let n0 = guarded_normal(DMat4::IDENTITY, &indices, &normals, 0).expect("valid normal");
+        assert!((n0[0]).abs() < 1e-6 && (n0[1] - 1.0).abs() < 1e-6 && (n0[2]).abs() < 1e-6);
+        assert!(guarded_normal(DMat4::IDENTITY, &indices, &normals, 1).is_none());
+        assert!(guarded_normal(DMat4::IDENTITY, &indices, &normals, 2).is_none());
+        let uv0 = guarded_uv(&indices, &uvs, 0).expect("valid uv");
+        assert!((uv0[0] - 0.25).abs() < 1e-6 && (uv0[1] - 0.25).abs() < 1e-6);
+        assert!(guarded_uv(&indices, &uvs, 1).is_none());
+        assert!(guarded_uv(&indices, &uvs, 2).is_none());
     }
 }

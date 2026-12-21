@@ -19,7 +19,9 @@ pub fn average_by_leader(points: &mut [Vec3], leader: &[usize], counted: impl Fn
         }
     }
     for (point, &root) in points.iter_mut().zip(leader) {
-        *point = sums[root].0 / sums[root].1;
+        if sums[root].1 > 0.0 {
+            *point = sums[root].0 / sums[root].1;
+        }
     }
 }
 
@@ -102,7 +104,23 @@ pub fn caps(triangles: &[[u32; 3]]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{caps, hinge_faults};
+    use glam::Vec3;
+
+    use super::{average_by_leader, caps, hinge_faults};
+
+    #[test]
+    fn average_by_leader_leaves_uncounted_groups_finite() {
+        let mut points = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(5.0, 2.0, 0.0),
+        ];
+        let leader = [0, 0, 2];
+        average_by_leader(&mut points, &leader, |i| i < 2);
+        assert_eq!(points[0], Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(points[1], Vec3::new(2.0, 0.0, 0.0));
+        assert_eq!(points[2], Vec3::new(5.0, 2.0, 0.0));
+    }
 
     #[test]
     fn a_split_triangle_faults_its_outer_edges_and_a_fan_does_not() {

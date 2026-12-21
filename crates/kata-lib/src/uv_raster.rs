@@ -45,9 +45,12 @@ pub fn uv_mask(uvs: &[[f32; 2]], tris: &[[u32; 3]], width: u32, height: u32) -> 
     }
     let width_usize = width as usize;
     let height_usize = height as usize;
+    let Some(pixel_count) = width_usize.checked_mul(height_usize) else {
+        return Vec::new();
+    };
     let wf = f64::from(width);
     let hf = f64::from(height);
-    let mut mask = vec![0_u8; width_usize * height_usize];
+    let mut mask = vec![0_u8; pixel_count];
 
     for &[i0, i1, i2] in tris {
         let Some(&p0) = uvs.get(i0 as usize) else { continue };
@@ -388,8 +391,13 @@ pub fn uv_wireframe(
     }
     let width_usize = width as usize;
     let height_usize = height as usize;
-    let pixel_count = width_usize * height_usize;
-    let mut out = Vec::with_capacity(pixel_count * 4);
+    let Some(pixel_count) = width_usize.checked_mul(height_usize) else {
+        return Vec::new();
+    };
+    let Some(byte_count) = pixel_count.checked_mul(4) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(byte_count);
     for _ in 0..pixel_count {
         out.extend_from_slice(&background);
     }
@@ -405,13 +413,19 @@ pub fn uv_wireframe(
             }
         }
     }
-    let scale_x = f64::from(width.saturating_sub(1));
-    let scale_y = f64::from(height.saturating_sub(1));
+    let scale_x = f64::from(width);
+    let scale_y = f64::from(height);
     for &[i0, i1] in edges {
         let Some(&p0) = uvs.get(i0 as usize) else { continue };
         let Some(&p1) = uvs.get(i1 as usize) else { continue };
-        let start = (f64::from(p0[0]) * scale_x, f64::from(p0[1]) * scale_y);
-        let end = (f64::from(p1[0]) * scale_x, f64::from(p1[1]) * scale_y);
+        let start = (
+            f64::from(p0[0]).mul_add(scale_x, -0.5),
+            f64::from(p0[1]).mul_add(scale_y, -0.5),
+        );
+        let end = (
+            f64::from(p1[0]).mul_add(scale_x, -0.5),
+            f64::from(p1[1]).mul_add(scale_y, -0.5),
+        );
         if start.0.is_finite() && start.1.is_finite() && end.0.is_finite() && end.1.is_finite() {
             draw_aa_segment(&mut out, width_usize, height_usize, start, end, line_color);
         }
@@ -505,9 +519,17 @@ mod tests {
 
     #[test]
     fn uv_wireframe_draws_edges_over_fill_and_clips_out_of_range() {
-        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1e6, 1e6]];
+        let uvs = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [1e6, 1e6],
+            [0.0, 4.5 / 16.0],
+            [1.0, 4.5 / 16.0],
+        ];
         let tris = [[0, 1, 2], [0, 2, 3]];
-        let edges = [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4]];
+        let edges = [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [5, 6]];
         let mask = uv_mask(&uvs[..4], &tris, 16, 16);
         let rgba = uv_wireframe(
             &uvs,
@@ -520,15 +542,32 @@ mod tests {
             Some([200, 210, 220, 255]),
         );
         assert_eq!(rgba.len(), 16 * 16 * 4);
+        // Horizontal edge through pixel-row-4 center (v = 4.5/16 -> y = 4.0) draws with full coverage.
+        let center_edge = (4 * 16 + 8) * 4;
+        assert_eq!(&rgba[center_edge..center_edge + 4], &[20, 30, 40, 255]);
+        // Boundary edge at v = 0.0 (y = -0.5) straddles pixel row 0 at 50% coverage over fill.
         let top_mid = 8 * 4;
-        assert_eq!(&rgba[top_mid..top_mid + 4], &[20, 30, 40, 255]);
-        let interior = (4 * 16 + 10) * 4;
+        assert_eq!(&rgba[top_mid..top_mid + 4], &[110, 120, 130, 255]);
+        let interior = (8 * 16 + 10) * 4;
         assert_eq!(&rgba[interior..interior + 4], &[200, 210, 220, 255]);
     }
 
     #[test]
+    fn uv_wireframe_aligns_with_uv_mask_boundary() {
+        // Left half island u in [0, 0.5] covers cols 0..8; its right edge u=0.5 sits at x = 7.5,
+        // splitting coverage symmetrically between col 7 (inside) and col 8 (outside).
+        let uvs = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]];
+        let rgba = uv_wireframe(&uvs, &[[1, 2]], 16, 16, [255, 255, 255, 255], [0, 0, 0, 0], None, None);
+        let left_a = rgba[(8 * 16 + 7) * 4 + 3];
+        let right_a = rgba[(8 * 16 + 8) * 4 + 3];
+        assert_eq!(left_a, right_a);
+        assert!((i16::from(left_a) - 128).abs() <= 1);
+    }
+
+    #[test]
     fn uv_wireframe_subpixel_segment_does_not_double_plot() {
-        let uvs = [[4.1 / 15.0, 4.0 / 15.0], [4.35 / 15.0, 4.0 / 15.0]];
+        // Pixel (4, 4) center is at (4.5 / 16, 4.5 / 16); [4.6/16, 4.85/16] maps to x in [4.1, 4.35].
+        let uvs = [[4.6 / 16.0, 4.5 / 16.0], [4.85 / 16.0, 4.5 / 16.0]];
         let edges = [[0, 1]];
         let rgba = uv_wireframe(&uvs, &edges, 16, 16, [255, 255, 255, 255], [0, 0, 0, 0], None, None);
         let alpha = rgba[(4 * 16 + 4) * 4 + 3];
