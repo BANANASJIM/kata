@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -349,3 +349,228 @@ def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
 
     with pytest.raises(ValueError, match="faces must"):
         shading.assign_material(mesh, material="material/trim", faces=np.array([face_ids[:2]], dtype=np.uint64))
+
+
+def _unit_quad_cube() -> Geometry:
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    quads = [
+        [0, 3, 2, 1],  # -Z
+        [4, 5, 6, 7],  # +Z
+        [0, 1, 5, 4],  # -Y
+        [3, 7, 6, 2],  # +Y
+        [0, 4, 7, 3],  # -X
+        [1, 2, 6, 5],  # +X
+    ]
+    return Geometry.polygons(positions, quads, 4)
+
+
+def _octagonal_prism() -> Geometry:
+    sides = 8
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False, dtype=np.float64)
+    xs, zs = np.cos(angles), -np.sin(angles)
+    bottom = np.stack([xs, np.zeros(sides), zs], axis=1)
+    top = np.stack([xs, np.ones(sides), zs], axis=1)
+    positions = np.vstack([bottom, top]).astype(np.float32)
+    side_faces = [[k, (k + 1) % sides, sides + (k + 1) % sides, sides + k] for k in range(sides)]
+    bottom_cap = list(reversed(range(sides)))
+    top_cap = [sides + k for k in range(sides)]
+    corners = [v for face in (*side_faces, bottom_cap, top_cap) for v in face]
+    sizes = [*([4] * sides), sides, sides]
+    return Geometry.polygons(positions, corners, sizes)
+
+
+def test_recompute_normals_smooth_tri_quad_ngon_and_preserves_attributes() -> None:
+    assert "recompute_normals" in kata.spec()["steps"]
+
+    # Corner-angle weighting check: at origin (0,0,0), a 90-deg quad in XY (+Z normal) meets a
+    # 30-deg triangle in XZ (+Y normal); angle-weighted normal must be proportional to (pi/2)*Z + (pi/6)*Y.
+    positions = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [float(np.cos(np.pi / 6.0)), 0.0, float(np.sin(np.pi / 6.0))],
+        ],
+        dtype=np.float32,
+    )
+    mixed = Geometry.polygons(
+        positions,
+        [0, 1, 2, 3, 0, 4, 1],
+        [4, 3],
+        point_ids=[10, 11, 12, 13, 14],
+        face_ids=[100, 200],
+    ).replace(
+        point={
+            "morph/puff": np.full((5, 3), 0.2, dtype=np.float32),
+            "skin_joint": np.zeros((5, 2), dtype=np.uint16),
+            "skin_weight": np.tile([[1.0, 0.0]], (5, 1)).astype(np.float32),
+        },
+        corner={
+            "uv": np.linspace(0.0, 1.0, 14, dtype=np.float32).reshape(7, 2),
+            "shading_normal": np.tile([[0.0, 1.0, 0.0]], (7, 1)).astype(np.float32),
+        },
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "crease": np.array([1.5], dtype=np.float32)},
+        whole={"joints": ["root"], "materials": ["material/body"]},
+    )
+    out = shading.recompute_normals(mixed)
+    normals = out.corner["normal"]
+    assert normals.dtype == np.float32
+    assert normals.shape == (7, 3)
+    np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-6)
+
+    expected_origin = np.array([0.0, np.pi / 6.0, np.pi / 2.0], dtype=np.float64)
+    expected_origin /= np.linalg.norm(expected_origin)
+    np.testing.assert_allclose(normals[0], expected_origin, atol=1e-5)
+    np.testing.assert_allclose(normals[4], expected_origin, atol=1e-5)
+
+    # All non-normal attributes stay untouched.
+    np.testing.assert_array_equal(out.point["id"], mixed.point["id"])
+    np.testing.assert_array_equal(out.point["morph/puff"], mixed.point["morph/puff"])
+    np.testing.assert_array_equal(out.point["skin_weight"], mixed.point["skin_weight"])
+    np.testing.assert_array_equal(out.face["id"], mixed.face["id"])
+    np.testing.assert_array_equal(out.corner["uv"], mixed.corner["uv"])
+    np.testing.assert_array_equal(out.corner["shading_normal"], mixed.corner["shading_normal"])
+    np.testing.assert_array_equal(out.edge["crease"], mixed.edge["crease"])
+    assert out.whole == mixed.whole
+
+    # Regular 5-gon in XY plane gets exact +Z normal on every corner.
+    theta = np.linspace(0.0, 2.0 * np.pi, 5, endpoint=False)
+    pent = Geometry.polygons(np.stack([np.cos(theta), np.sin(theta), np.zeros(5)], axis=1), [0, 1, 2, 3, 4], 5)
+    pent_out = shading.recompute_normals(pent)
+    np.testing.assert_allclose(pent_out.corner["normal"], np.tile([[0.0, 0.0, 1.0]], (5, 1)), atol=1e-6)
+
+
+def test_recompute_normals_weld_crease_angles_and_edge_cases() -> None:
+    # Two orthogonal triangles split along a UV seam (duplicate 3D positions in separate point rows).
+    seamed = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        [0, 1, 2, 3, 4, 5],
+    )
+    welded = shading.recompute_normals(seamed, weld=True).corner["normal"]
+    unwelded = shading.recompute_normals(seamed, weld=False).corner["normal"]
+    diag = np.array([1.0, 0.0, 1.0], dtype=np.float32) / np.sqrt(2.0, dtype=np.float32)
+    np.testing.assert_allclose(welded[0], diag, atol=1e-5)
+    np.testing.assert_allclose(welded[3], diag, atol=1e-5)
+    np.testing.assert_allclose(unwelded[:3], [[0.0, 0.0, 1.0]] * 3, atol=1e-6)
+    np.testing.assert_allclose(unwelded[3:], [[1.0, 0.0, 0.0]] * 3, atol=1e-6)
+
+    # Cube: angle_deg=0 and angle_deg=45 yield flat per-face normals; angle_deg=90 and 180 yield smooth.
+    cube = _unit_quad_cube()
+    expected_face = np.repeat(
+        np.array([[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0]], dtype=np.float32),
+        4,
+        axis=0,
+    )
+    n_flat = shading.recompute_normals(cube, angle_deg=0.0).corner["normal"]
+    n_45 = shading.recompute_normals(cube, angle_deg=45.0).corner["normal"]
+    n_90 = shading.recompute_normals(cube, angle_deg=90.0).corner["normal"]
+    n_180 = shading.recompute_normals(cube, angle_deg=180.0).corner["normal"]
+    n_smooth = shading.recompute_normals(cube).corner["normal"]
+    np.testing.assert_allclose(n_flat, expected_face, atol=1e-6)
+    np.testing.assert_allclose(n_45, expected_face, atol=1e-6)
+    np.testing.assert_allclose(n_180, n_smooth, atol=1e-6)
+    np.testing.assert_allclose(n_90, n_smooth, atol=1e-6)
+    cube_corner_dirs = cube.point["position"][cube.corner["point"]] - np.float32(0.5)
+    cube_corner_dirs /= np.linalg.norm(cube_corner_dirs, axis=1, keepdims=True)
+    np.testing.assert_allclose(n_smooth, cube_corner_dirs, atol=1e-6)
+
+    # Octagonal prism with 8-gon caps: 45-deg side walls smooth radially while 90-deg caps stay crisp.
+    prism = _octagonal_prism()
+    n_prism = shading.recompute_normals(prism, angle_deg=60.0).corner["normal"]
+    side_normals = n_prism[:32]
+    np.testing.assert_allclose(side_normals[:, 1], 0.0, atol=1e-6)
+    side_pts = prism.point["position"][prism.corner["point"][:32]]
+    radial = np.stack([side_pts[:, 0], np.zeros(32, dtype=np.float32), side_pts[:, 2]], axis=1)
+    np.testing.assert_allclose(side_normals, radial, atol=1e-5)
+    np.testing.assert_allclose(n_prism[32:40], [[0.0, -1.0, 0.0]] * 8, atol=1e-6)
+    np.testing.assert_allclose(n_prism[40:48], [[0.0, 1.0, 0.0]] * 8, atol=1e-6)
+
+    # Degenerate face gets a finite unit fallback; empty geometry gets shape (0, 3) float32.
+    degen = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], [0, 1, 2])
+    for ang in (None, 0.0, 45.0):
+        degen_n = shading.recompute_normals(degen, angle_deg=ang).corner["normal"]
+        assert degen_n.dtype == np.float32
+        np.testing.assert_allclose(np.linalg.norm(degen_n, axis=1), 1.0, atol=1e-6)
+
+    empty = Geometry(
+        point={"id": np.empty(0, dtype=np.uint64), "position": np.empty((0, 3), dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    empty_n = shading.recompute_normals(empty).corner["normal"]
+    assert empty_n.shape == (0, 3)
+    assert empty_n.dtype == np.float32
+
+    for bad in (-0.1, 180.1, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="angle_deg"):
+            shading.recompute_normals(cube, angle_deg=bad)
+
+    bad_types: tuple[Any, ...] = (True, np.bool_(1), "45", 1 + 2j)
+    for bad_type in bad_types:
+        with pytest.raises(TypeError, match="angle_deg"):
+            shading.recompute_normals(cube, angle_deg=bad_type)
+
+
+def test_recompute_normals_nonplanar_and_degenerate_quads() -> None:
+    # Non-planar quad normals are invariant to cyclic corner permutation (independent of fan diagonal choice).
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.2], [1.0, 1.0, -0.1], [0.0, 1.0, 0.3]],
+        dtype=np.float32,
+    )
+    q0 = Geometry.polygons(pts, [0, 1, 2, 3], 4)
+    q1 = Geometry.polygons(pts, [1, 2, 3, 0], 4)
+    n0 = shading.recompute_normals(q0).corner["normal"]
+    n1 = shading.recompute_normals(q1).corner["normal"]
+    np.testing.assert_allclose(n0[[1, 2, 3, 0]], n1, atol=1e-6)
+    np.testing.assert_allclose(np.linalg.norm(n0, axis=1), 1.0, atol=1e-6)
+
+    # Quad with a zero-length repeated edge [A, B, C, C] preserves exact finite unit normal across all modes.
+    collapsed = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 2], 4)
+    for ang in (None, 0.0, 45.0):
+        cn = shading.recompute_normals(collapsed, angle_deg=ang).corner["normal"]
+        assert cn.dtype == np.float32
+        assert np.isfinite(cn).all()
+        np.testing.assert_allclose(cn, [[0.0, 0.0, 1.0]] * 4, atol=1e-6)
+
+    # Fully collapsed zero-area quad [A, A, A, A] returns finite unit fallback normals.
+    zero_quad = Geometry.polygons([[0.5, 0.5, 0.5]], [0, 0, 0, 0], 4)
+    zn = shading.recompute_normals(zero_quad, angle_deg=45.0).corner["normal"]
+    assert np.isfinite(zn).all()
+    np.testing.assert_allclose(np.linalg.norm(zn, axis=1), 1.0, atol=1e-6)
+
+
+def test_recompute_normals_recipe_cold_replay(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    cube_asset = lib.add("part/cube", _unit_quad_cube(), kind="geometry", source="test", author="test", license="MIT")
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "part/cube", id="load", value=cube_asset)
+        .apply(shading.recompute_normals, "part/cube", id="normals", angle_deg=45.0, weld=True)
+    )
+    kata.save(c, tmp_path / "saved")
+    replayed = kata.open(tmp_path / "saved", lib)
+    expected = c["part/cube"]
+    actual = replayed["part/cube"]
+    assert isinstance(expected, Geometry)
+    assert isinstance(actual, Geometry)
+    np.testing.assert_array_equal(actual.corner["normal"], expected.corner["normal"])
