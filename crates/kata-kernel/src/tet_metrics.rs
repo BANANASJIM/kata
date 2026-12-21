@@ -10,7 +10,8 @@ use serde::Serialize;
 use crate::tet::tet_audit;
 
 const DEGEN_DET_EPS: f64 = 1e-30;
-const SAFE_BISECT_ITERS: usize = 28;
+const SAFE_BISECT_ITERS: usize = 60;
+const SAFE_SHRINK_ITERS: usize = 8;
 const SAFE_MARGIN: f64 = 0.9;
 const MAX_CONTINUATION_STEPS: usize = 1_000_000;
 
@@ -209,10 +210,15 @@ pub fn tet_moduli_from_pins(
 
     let adj = build_tet_graph(points, cells);
     let distances = multi_source_dijkstra(&adj, &is_pin);
-    let inv_width = transition_m.recip();
     let vertex_blend: Vec<f64> = distances
         .iter()
-        .map(|&d| if d.is_finite() { smoothstep(d * inv_width) } else { 1.0 })
+        .map(|&d| {
+            if d.is_finite() {
+                smoothstep(d / transition_m)
+            } else {
+                1.0
+            }
+        })
         .collect();
     let max_distance_m = distances
         .iter()
@@ -313,56 +319,123 @@ fn continuation_steps(safe_fraction: f64) -> Option<usize> {
     Some(lo)
 }
 
+fn det3(u: DVec3, v: DVec3, w: DVec3) -> f64 {
+    u.dot(v.cross(w))
+}
+
+const fn eval_cubic(c: [f64; 4], alpha: f64) -> f64 {
+    c[3].mul_add(alpha, c[2]).mul_add(alpha, c[1]).mul_add(alpha, c[0])
+}
+
+/// Finds the smallest `alpha` in `[0, 1]` where `det(dm + alpha * (ds - dm)) <= 0`,
+/// or `None` when the cell remains strictly positive on `(0, 1]`.
+fn first_cell_inversion_alpha(dm: DMat3, ds: DMat3) -> Option<f64> {
+    let diff = ds - dm;
+    let (a0, a1, a2) = (dm.x_axis, dm.y_axis, dm.z_axis);
+    let (b0, b1, b2) = (diff.x_axis, diff.y_axis, diff.z_axis);
+
+    let c0 = det3(a0, a1, a2);
+    if !c0.is_finite() || c0 <= 0.0 {
+        return Some(0.0);
+    }
+    let c1 = det3(b0, a1, a2) + det3(a0, b1, a2) + det3(a0, a1, b2);
+    let c2 = det3(b0, b1, a2) + det3(b0, a1, b2) + det3(a0, b1, b2);
+    let c3 = det3(b0, b1, b2);
+    let scale = c0.abs().max(c1.abs()).max(c2.abs()).max(c3.abs());
+    if !scale.is_finite() || scale == 0.0 {
+        return Some(0.0);
+    }
+    let d = [c0 / scale, c1 / scale, c2 / scale, c3 / scale];
+    let det_ds_norm = ds.determinant() / scale;
+    if !det_ds_norm.is_finite() {
+        return Some(0.0);
+    }
+
+    // Partition [0, 1] by real critical points of p'(alpha) = 3*d3*alpha^2 + 2*d2*alpha + d1 = 0.
+    let mut breaks = [0.0_f64; 4];
+    let mut n_breaks = 1_usize;
+    let disc = d[2].mul_add(d[2], -3.0 * d[3] * d[1]);
+    if disc >= 0.0 {
+        let sqrt_disc = disc.sqrt();
+        let q = -(d[2] + sqrt_disc.copysign(d[2]));
+        if q != 0.0 {
+            if d[3] != 0.0 {
+                let r1 = q / (3.0 * d[3]);
+                if r1 > 0.0 && r1 < 1.0 {
+                    breaks[n_breaks] = r1;
+                    n_breaks += 1;
+                }
+            }
+            let r2 = d[1] / q;
+            if r2 > 0.0 && r2 < 1.0 {
+                breaks[n_breaks] = r2;
+                n_breaks += 1;
+            }
+        }
+    }
+    if n_breaks == 3 && breaks[1] > breaks[2] {
+        breaks.swap(1, 2);
+    }
+    breaks[n_breaks] = 1.0;
+    n_breaks += 1;
+
+    for pair in 0..(n_breaks - 1) {
+        let t_lo = breaks[pair];
+        let t_hi = breaks[pair + 1];
+        let p_hi = if pair + 2 == n_breaks {
+            eval_cubic(d, 1.0).min(det_ds_norm)
+        } else {
+            eval_cubic(d, t_hi)
+        };
+        if p_hi <= 0.0 {
+            let mut lo = t_lo;
+            let mut hi = t_hi;
+            for _ in 0..SAFE_BISECT_ITERS {
+                let mid = f64::midpoint(lo, hi);
+                if eval_cubic(d, mid) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return Some(lo);
+        }
+    }
+    None
+}
+
 fn safe_continuation_fraction(
     rest: &[[f64; 3]],
     live: &[[f64; 3]],
     cells: &[[u32; 4]],
     rest_inverted: bool,
-    live_inverted: bool,
 ) -> (f64, Option<usize>) {
     if rest_inverted {
         return (0.0, None);
     }
-    if !live_inverted {
+    let mut alpha_star: Option<f64> = None;
+    for &cell in cells {
+        let dm = edge_matrix(cell.map(|v| DVec3::from(rest[v as usize])));
+        let ds = edge_matrix(cell.map(|v| DVec3::from(live[v as usize])));
+        if let Some(root) = first_cell_inversion_alpha(dm, ds) {
+            alpha_star = Some(alpha_star.map_or(root, |cur| cur.min(root)));
+        }
+    }
+    let Some(first_root) = alpha_star else {
         return (1.0, Some(1));
-    }
-    let mut lo = 0.0_f64;
-    let mut hi = 1.0_f64;
-    for _ in 0..SAFE_BISECT_ITERS {
-        let mid = f64::midpoint(lo, hi);
-        if all_cells_positive_at(rest, live, cells, mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    // Guard against a non-monotonic cubic dip in (0, lo) by probing sub-intervals.
-    let mut ceiling = lo;
-    for k in 1_u32..8 {
-        let probe = lo * (f64::from(k) / 8.0);
-        if !all_cells_positive_at(rest, live, cells, probe) {
-            ceiling = probe;
-            break;
-        }
-    }
-    if ceiling < lo {
-        lo = 0.0;
-        hi = ceiling;
-        for _ in 0..SAFE_BISECT_ITERS {
-            let mid = f64::midpoint(lo, hi);
-            if all_cells_positive_at(rest, live, cells, mid) {
-                lo = mid;
-            } else {
-                hi = mid;
+    };
+    let mut safe = SAFE_MARGIN * first_root;
+    if safe > 0.0 && !all_cells_positive_at(rest, live, cells, safe) {
+        for _ in 0..SAFE_SHRINK_ITERS {
+            safe *= 0.5;
+            if safe <= 0.0 || all_cells_positive_at(rest, live, cells, safe) {
+                break;
             }
         }
+        if !all_cells_positive_at(rest, live, cells, safe) {
+            safe = 0.0;
+        }
     }
-    let candidate = SAFE_MARGIN * lo;
-    let safe = if candidate > 0.0 && all_cells_positive_at(rest, live, cells, candidate) {
-        candidate
-    } else {
-        lo
-    };
     (safe, continuation_steps(safe))
 }
 
@@ -399,6 +472,9 @@ pub fn tet_deformation_diagnostics(
         let ds = edge_matrix(cell.map(|v| DVec3::from(live_points[v as usize])));
         let def_grad = ds * dm.inverse();
         let det_f = def_grad.determinant();
+        if !def_grad.is_finite() || !det_f.is_finite() {
+            return Err(format!("cell {ci} has non-finite deformation gradient"));
+        }
         let f_mat = Matrix3::new(
             def_grad.x_axis.x,
             def_grad.y_axis.x,
@@ -427,13 +503,8 @@ pub fn tet_deformation_diagnostics(
     let volume_ratio = (rest_audit.signed_volume_m3 > DEGEN_DET_EPS)
         .then(|| live_audit.signed_volume_m3 / rest_audit.signed_volume_m3);
 
-    let (safe_fraction, recommended_continuation_steps) = safe_continuation_fraction(
-        rest_points,
-        live_points,
-        cells,
-        !rest_audit.inverted.is_empty(),
-        !live_audit.inverted.is_empty(),
-    );
+    let (safe_fraction, recommended_continuation_steps) =
+        safe_continuation_fraction(rest_points, live_points, cells, !rest_audit.inverted.is_empty());
 
     Ok(TetDeformationDiagnostics {
         cell_count: cells.len(),
@@ -549,5 +620,76 @@ mod tests {
         assert!(inv_diag.safe_fraction > 0.4 && inv_diag.safe_fraction < 0.5);
         assert!(all_cells_positive_at(&rest, &inverted, &cells, inv_diag.safe_fraction));
         assert_eq!(inv_diag.recommended_continuation_steps, Some(3));
+    }
+
+    #[test]
+    fn moduli_from_pins_subnormal_transition_produces_no_nans() {
+        let (pts, cells) = chain_of_cubes();
+        let pins = [0, 1, 2, 3];
+        let pin_m = [20_000.0, 60_000.0];
+        let core_m = [2_000.0, 6_000.0];
+        let (moduli, stats) = tet_moduli_from_pins(&pts, &cells, &pins, pin_m, core_m, 1e-320).expect("valid");
+        assert!(moduli.iter().all(|m| m[0].is_finite() && m[1].is_finite()));
+        assert!(stats.min_mu_pa.is_finite() && stats.max_mu_pa.is_finite());
+        assert!(stats.min_kappa_pa.is_finite() && stats.max_kappa_pa.is_finite());
+        assert!((stats.min_mu_pa - core_m[0]).abs() < 1e-9);
+        assert!(stats.max_mu_pa > core_m[0]);
+    }
+
+    #[test]
+    fn safe_continuation_fraction_exact_cubic_roots() {
+        let rest = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let cells = [[0, 1, 2, 3]];
+
+        // Positive at both endpoints (det = +1) yet inverted on (1/3, 2/3): D_s = diag(-2, -0.5, 1).
+        let intermediate_inv = [[0.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, -0.5, 0.0], [0.0, 0.0, 1.0]];
+        let diag_mid = tet_deformation_diagnostics(&rest, &intermediate_inv, &cells).expect("valid");
+        assert_eq!(diag_mid.inverted_count, 0);
+        assert!(diag_mid.safe_fraction < 1.0 / 3.0);
+        assert!((diag_mid.safe_fraction - 0.3).abs() < 1e-9);
+        assert!(all_cells_positive_at(
+            &rest,
+            &intermediate_inv,
+            &cells,
+            diag_mid.safe_fraction
+        ));
+        assert_eq!(diag_mid.recommended_continuation_steps, Some(4));
+
+        // Narrow non-monotonic cubic dip on (0.58, 0.64) before re-entering positive then inverting at 0.90.
+        let narrow_dip = [
+            [0.0, 0.0, 0.0],
+            [1.0 - 1.0 / 0.58, 0.0, 0.0],
+            [0.0, 1.0 - 1.0 / 0.64, 0.0],
+            [0.0, 0.0, 1.0 - 1.0 / 0.90],
+        ];
+        let diag_dip = tet_deformation_diagnostics(&rest, &narrow_dip, &cells).expect("valid");
+        assert_eq!(diag_dip.inverted_count, 1);
+        assert!(diag_dip.safe_fraction < 0.58);
+        assert!((diag_dip.safe_fraction - 0.522).abs() < 1e-9);
+        assert!(all_cells_positive_at(
+            &rest,
+            &narrow_dip,
+            &cells,
+            diag_dip.safe_fraction
+        ));
+        assert_eq!(diag_dip.recommended_continuation_steps, Some(2));
+
+        // Tiny first root at 1e-10 must not collapse prematurely to 0.0.
+        let tiny_root = [
+            [0.0, 0.0, 0.0],
+            [1.0 - 1e10, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let diag_tiny = tet_deformation_diagnostics(&rest, &tiny_root, &cells).expect("valid");
+        assert!(diag_tiny.safe_fraction > 0.0 && diag_tiny.safe_fraction < 1e-10);
+        assert!((diag_tiny.safe_fraction - 0.9e-10).abs() < 1e-16);
+        assert!(all_cells_positive_at(
+            &rest,
+            &tiny_root,
+            &cells,
+            diag_tiny.safe_fraction
+        ));
+        assert!(diag_tiny.recommended_continuation_steps.is_some());
     }
 }

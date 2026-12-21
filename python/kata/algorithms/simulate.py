@@ -588,6 +588,18 @@ def _parse_id_target_mapping(
     return rows, geom_ids[rows], _parse_target_xyz(raw_xyz, len(rows), name)
 
 
+def _parse_pin_group_seq(raw: Any, label: str) -> Sequence[Any] | NDArray[Any]:
+    if raw is None:
+        return ()
+    if isinstance(raw, str | bytes | bytearray) or not isinstance(raw, Sequence | np.ndarray):
+        msg = f"{label} must be a sequence"
+        raise TypeError(msg)
+    if isinstance(raw, np.ndarray) and raw.ndim != 1:
+        msg = f"{label} must be 1D; got shape {raw.shape}"
+        raise ValueError(msg)
+    return raw
+
+
 def _parse_pin_groups(
     geom_ids: NDArray[np.uint64],
     geom_pos: NDArray[np.float64],
@@ -596,21 +608,38 @@ def _parse_pin_groups(
     all_ids: list[int] = []
     all_xyz: list[NDArray[np.float64]] = []
     for idx, group in enumerate(groups):
-        if not isinstance(group, Mapping) or "points" not in group:
-            msg = f"pins[{idx}] must be a mapping containing 'points'"
+        if not isinstance(group, Mapping):
+            msg = f"pins[{idx}] must be a mapping"
             raise TypeError(msg)
+        pts_seq = _parse_pin_group_seq(group.get("points"), f"pins[{idx}]['points']")
+        int_seq = _parse_pin_group_seq(group.get("interior"), f"pins[{idx}]['interior']")
+        n_pts = len(pts_seq)
+        n_int = len(int_seq)
+        if n_pts + n_int == 0:
+            msg = f"pins[{idx}] must name at least one point or interior node"
+            raise ValueError(msg)
+        raw_targets = group.get("targets")
+        has_targets = raw_targets is not None and not (
+            isinstance(raw_targets, Sequence | np.ndarray)
+            and not isinstance(raw_targets, str | bytes | bytearray)
+            and len(raw_targets) == 0
+        )
+        parsed_targets = (
+            _parse_target_xyz(raw_targets, n_pts + n_int, f"pins[{idx}]['targets']") if has_targets else None
+        )
+        if n_pts == 0:
+            continue
         rows, _ = selection.lookup_ids(
             geom_ids,
-            group["points"],
+            pts_seq,
             name=f"pins[{idx}]['points']",
             label="point",
             allow_empty=False,
         )
         all_ids.extend(int(v) for v in geom_ids[rows])
-        if group.get("targets") is None:
-            all_xyz.append(geom_pos[rows])
-        else:
-            all_xyz.append(_parse_target_xyz(group["targets"], len(rows), f"pins[{idx}]['targets']"))
+        all_xyz.append(geom_pos[rows] if parsed_targets is None else parsed_targets[:n_pts])
+    if not all_ids:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.uint64), np.empty((0, 3), dtype=np.float64)
     rows, _ = selection.lookup_ids(
         geom_ids, all_ids, name="pins", label="point", allow_empty=False, require_unique=True
     )
@@ -754,27 +783,24 @@ def _surface_edge_ratio_stats(
     rest_surf: NDArray[np.float64],
     live_surf: NDArray[np.float64],
 ) -> dict[str, Any]:
+    empty = {
+        "edge_count": 0,
+        "edge_ratio_min": None,
+        "edge_ratio_p01": None,
+        "edge_ratio_p99": None,
+        "edge_ratio_max": None,
+    }
+    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        return empty
     tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.intp)
     if len(tris) == 0:
-        return {
-            "edge_count": 0,
-            "edge_ratio_min": None,
-            "edge_ratio_p01": None,
-            "edge_ratio_p99": None,
-            "edge_ratio_max": None,
-        }
+        return empty
     edges = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0)
     unique_edges = np.unique(np.sort(edges, axis=1), axis=0)
     rest_len = np.linalg.norm(rest_surf[unique_edges[:, 1]] - rest_surf[unique_edges[:, 0]], axis=1)
     keep = rest_len >= _MIN_DIAG_EDGE_M
     if not bool(keep.any()):
-        return {
-            "edge_count": 0,
-            "edge_ratio_min": None,
-            "edge_ratio_p01": None,
-            "edge_ratio_p99": None,
-            "edge_ratio_max": None,
-        }
+        return empty
     live_len = np.linalg.norm(live_surf[unique_edges[keep, 1]] - live_surf[unique_edges[keep, 0]], axis=1)
     ratios = live_len / rest_len[keep]
     return {
@@ -885,8 +911,8 @@ def soft_diagnostics(  # noqa: PLR0913
     `geometry.point["position"]` and `volume` interior positions otherwise). When `volume` is provided,
     reports rest/live volume ratio, Jacobian `det(F)` quantiles, signed-SVD principal stretches
     (`stretch_min`/`stretch_p05` over per-cell minimum stretch and `stretch_p95`/`stretch_max` over per-cell
-    maximum stretch), radius ratios, inverted cells, blamed moved pins/surface vertices and a binary-searched
-    `safe_fraction` in `(0, 1]` where linear interpolation from rest has zero inversions.
+    maximum stretch), radius ratios, inverted cells, blamed moved pins/surface vertices and an exact
+    `safe_fraction` in `[0, 1]` where linear interpolation from rest has zero inversions.
 
     >>> from kata.algorithms.volume import tet_volume
     >>> from kata.core.value import Geometry

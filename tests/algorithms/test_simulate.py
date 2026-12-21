@@ -1559,6 +1559,38 @@ def test_soft_diagnostics_anchor_drift_and_pin_formats() -> None:
     assert diag_groups["worst_pin_id"] == id1
     assert diag_groups["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
 
+    # PinSpec dicts with empty targets, mixed points + interior, and interior-only groups.
+    diag_empty_targets = simulate.soft_diagnostics(
+        pad,
+        volume=vol,
+        state=state,
+        pins=[{"points": [id0, id1, id2], "targets": []}],
+    )
+    assert diag_empty_targets["pin_count"] == 3
+    assert diag_empty_targets["worst_pin_id"] == id1
+    assert diag_empty_targets["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+
+    mixed_targets = [*pad.point["position"][:2].tolist(), list(CENTRE)]
+    diag_mixed = simulate.soft_diagnostics(
+        pad,
+        volume=vol,
+        state=state,
+        pins=[{"points": [id0, id1], "interior": [0], "targets": mixed_targets}, {"points": [id2], "targets": []}],
+    )
+    assert diag_mixed["pin_count"] == 3
+    assert diag_mixed["worst_pin_id"] == id1
+    assert diag_mixed["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+
+    diag_interior_only = simulate.soft_diagnostics(
+        pad,
+        volume=vol,
+        state=state,
+        pins=[{"interior": [0], "targets": [list(CENTRE)]}],
+    )
+    assert diag_interior_only["pin_count"] == 0
+    assert diag_interior_only["anchor_drift_max_m"] is None
+    assert diag_interior_only["worst_pin_id"] is None
+
     # Explicit targets array overrides geometry position.
     custom_targets = pad.point["position"][:3].astype(np.float64).copy()
     custom_targets[2] += np.array([0.0, 0.0, 0.01])
@@ -1647,6 +1679,24 @@ def test_soft_diagnostics_validation() -> None:
     )
     with pytest.raises(ValueError, match="do not match geometry"):
         simulate.soft_diagnostics(pad, volume=vol, state=bad_state)
+    with pytest.raises(ValueError, match="at least one point or interior node"):
+        simulate.soft_diagnostics(pad, volume=vol, pins=[{"points": [], "interior": []}])
+    with pytest.raises(ValueError, match="shape"):
+        simulate.soft_diagnostics(pad, volume=vol, pins=[{"points": [0], "interior": [0], "targets": [[0, 0, 0]]}])
+
+    # Face-less Geometry returns zero-edge stats cleanly instead of raising KeyError.
+    point_cloud = Geometry(
+        point={
+            "id": np.array([0, 1, 2], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]], dtype=np.float32),
+        }
+    )
+    cloud_diag = simulate.soft_diagnostics(point_cloud)
+    assert cloud_diag["edge_count"] == 0
+    assert cloud_diag["edge_ratio_min"] is None
+    assert cloud_diag["edge_ratio_p01"] is None
+    assert cloud_diag["edge_ratio_p99"] is None
+    assert cloud_diag["edge_ratio_max"] is None
 
 
 @pytest.mark.solver
