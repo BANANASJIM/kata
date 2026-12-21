@@ -292,7 +292,7 @@ def _transform_tangents(
     return np.asarray(unit_xyz, dtype=np.float32)
 
 
-@register(id="pose_rigid", live=("skeleton",))
+@register(id="pose_rigid", live=("skeleton",), parallel=True)
 def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skeleton | None = None) -> Geometry:
     """Move a rigid geometry from a rest frame or the joint's bind frame.
 

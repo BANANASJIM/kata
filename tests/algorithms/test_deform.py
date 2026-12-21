@@ -1522,6 +1522,47 @@ def test_resolve_clearance_inward_obstacle_zero_smooth_falloff_and_open_rim_guar
         deform.resolve_clearance(skin, outward_box, update_rest="yes")
 
 
+def test_resolve_clearance_thin_sheet_near_slender_rod_preserves_same_side() -> None:
+    # Closed slender rod along X, centered at y=0, z=0 with radius 8 mm.
+    segs = 24
+    radius = 0.008
+    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False)
+    pts = [[x, float(radius * np.cos(ang)), float(radius * np.sin(ang))] for x in (-0.12, 0.12) for ang in angles]
+    cap0, cap1 = len(pts), len(pts) + 1
+    pts.extend(([-0.12, 0.0, 0.0], [0.12, 0.0, 0.0]))
+    tris: list[list[int]] = []
+    for s in range(segs):
+        nxt = (s + 1) % segs
+        a0, a1, b0, b1 = s, nxt, segs + s, segs + nxt
+        tris.extend(([a0, b1, b0], [a0, a1, b1], [cap0, a1, a0], [cap1, b0, b1]))
+    rod = kata.Geometry.polygons(np.asarray(pts, dtype=np.float32), np.asarray(tris, dtype=np.uint32), 3)
+
+    # Thin quad sheet lying on +Z (z = +0.014) dipping to z = -0.003 past the rod centerline at y = 0.
+    base = _xy_skin_grid(13, 17, span=0.07, z=0.014)
+    pos = base.point["position"].copy()
+    dip = np.exp(-(pos[:, 1] ** 2) / (2.0 * 0.012**2))
+    pos[:, 2] = (0.014 - 0.017 * dip).astype(np.float32)
+    sheet = base.replace(point={"position": pos})
+
+    out, rep = deform.resolve_clearance(sheet, rod, clearance_m=0.002, falloff_m=0.025, smooth_iters=3)
+    assert rep["penetrating_before"] > 0
+    assert rep["penetrating_after"] == 0
+    out_pos = out.point["position"].astype(np.float64)
+    assert float(out_pos[:, 2].min()) > -0.001
+    crest = np.abs(pos[:, 1]) < 1e-4
+    assert float(out_pos[crest, 2].min()) >= radius + 0.002 - 2e-4
+    # No quad edge cuts across the slender rod shaft.
+    quads = out.corner["point"].reshape(-1, 4)
+    for c0, c1 in ((0, 1), (1, 2), (2, 3), (3, 0)):
+        mids = 0.5 * (out_pos[quads[:, c0]] + out_pos[quads[:, c1]])
+        assert float(np.hypot(mids[:, 1], mids[:, 2]).min()) >= radius - 2e-4
+
+    # Repeated clearance call against the same obstacle hits the SignedSurface cache bit-identically.
+    out_repeat, rep_repeat = deform.resolve_clearance(sheet, rod, clearance_m=0.002, falloff_m=0.025, smooth_iters=3)
+    np.testing.assert_array_equal(out_repeat.point["position"], out.point["position"])
+    assert rep_repeat == rep
+
+
 def _dome_quad_mesh(
     nx: int,
     ny: int,

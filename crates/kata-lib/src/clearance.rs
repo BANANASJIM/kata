@@ -5,6 +5,7 @@ use crate::signed_surface::SignedSurface;
 use glam::DVec3;
 use kata_model::Mesh;
 use rayon::prelude::*;
+use std::sync::Arc;
 
 const AABB_PAD: f64 = 1e-4;
 const CLEARANCE_EPS: f64 = 1e-6;
@@ -20,18 +21,69 @@ fn open_back_depth(clearance_m: f64) -> f64 {
     (clearance_m * OPEN_BACK_DEPTH_FACTOR).max(OPEN_BACK_DEPTH_MIN)
 }
 
+fn push_from_clearance(
+    cur: DVec3,
+    signed: f64,
+    foot: DVec3,
+    n_smooth: DVec3,
+    target_clearance: f64,
+) -> Option<(DVec3, f64)> {
+    if signed < 0.0 {
+        let full_push = (foot - cur) + n_smooth * target_clearance;
+        let len = full_push.length();
+        (len > PUSH_LEN_EPS).then(|| (full_push / len, len))
+    } else {
+        let dir = if signed > 0.0 {
+            (cur - foot).try_normalize().unwrap_or(n_smooth)
+        } else {
+            n_smooth
+        };
+        let amount = (target_clearance - signed).max(0.0);
+        (amount > PUSH_LEN_EPS).then_some((dir, amount))
+    }
+}
+
+fn combine_pushes(pushes: &mut [(DVec3, f64)]) -> DVec3 {
+    pushes.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut step = DVec3::ZERO;
+    for &(unit_dir, amount) in pushes.iter() {
+        let rem = amount - step.dot(unit_dir).max(0.0);
+        if rem > 0.0 {
+            step += unit_dir * rem;
+        }
+    }
+    step
+}
+
+struct PointAudit {
+    penetrating: bool,
+    below: bool,
+    push: DVec3,
+    closed_pens: Vec<(usize, DVec3)>,
+}
+
+/// Combined single-pass audit and initial clearance resolution result.
+pub struct AuditResolve {
+    pub penetrating: usize,
+    pub below_clearance: usize,
+    pub pushes: Vec<DVec3>,
+    pub below_mask: Vec<bool>,
+    /// `(point_index, obstacle_index, smooth_normal)` for each penetration against a closed obstacle.
+    pub closed_penetrations: Vec<(usize, usize, DVec3)>,
+}
+
 /// BVH-accelerated collection of closed or open obstacle surfaces for fast multi-obstacle clearance queries.
 pub struct ObstacleSet {
-    obstacles: Vec<SignedSurface>,
+    obstacles: Vec<Arc<SignedSurface>>,
     bvh: AabbBvh,
 }
 
 impl ObstacleSet {
-    /// Builds per-obstacle `Parry3D` BVHs in parallel and indexes them in an obstacle-level AABB BVH.
+    /// Builds or reuses cached per-obstacle `Parry3D` BVHs in parallel and indexes them in an obstacle-level AABB BVH.
     pub fn new(meshes: &[&Mesh]) -> Result<Self, String> {
-        let built: Vec<Option<(SignedSurface, Aabb)>> = meshes
+        let built: Vec<Option<(Arc<SignedSurface>, Aabb)>> = meshes
             .par_iter()
-            .map(|mesh| SignedSurface::from_obstacle(mesh, AABB_PAD))
+            .map(|mesh| SignedSurface::from_obstacle_cached(mesh, AABB_PAD))
             .collect::<Result<Vec<_>, _>>()?;
         let mut obstacles = Vec::with_capacity(built.len());
         let mut aabbs = Vec::with_capacity(built.len());
@@ -53,6 +105,18 @@ impl ObstacleSet {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.obstacles.is_empty()
+    }
+
+    /// Returns `(signed_distance, outward_unit_dir)` for `point` relative to obstacle `obs_idx`.
+    #[must_use]
+    pub fn obstacle_side_dir(&self, obs_idx: usize, point: DVec3) -> Option<(f64, DVec3)> {
+        let (signed, foot, n_smooth) = self.obstacles[obs_idx].signed_clearance(point)?;
+        let dir = if signed > 0.0 {
+            (point - foot).try_normalize().unwrap_or(n_smooth)
+        } else {
+            n_smooth
+        };
+        Some((signed, dir))
     }
 
     /// Counts `(penetrating, below_clearance)` across active points in parallel.
@@ -97,14 +161,67 @@ impl ObstacleSet {
         (penetrating, below_clearance)
     }
 
-    /// Computes the minimum outward push vector needed for `start` to clear all obstacles by `clearance_m`.
-    fn resolve_single(&self, start: DVec3, clearance_m: f64, candidates: &mut Vec<usize>) -> DVec3 {
+    fn audit_and_resolve_point(
+        &self,
+        pt: DVec3,
+        clearance_m: f64,
+        candidates: &mut Vec<usize>,
+        pushes: &mut Vec<(DVec3, f64)>,
+    ) -> PointAudit {
         let target_clearance = clearance_m + CLEARANCE_MARGIN;
         let max_open_depth = open_back_depth(clearance_m);
         let query_pad = max_open_depth.max(target_clearance) + AABB_PAD;
-        let mut cur = start;
-        let mut pushes: Vec<(DVec3, f64)> = Vec::new();
-        for _ in 0..MAX_RESOLVE_ITERS {
+        self.bvh.query(pt, query_pad, candidates);
+        if candidates.is_empty() {
+            return PointAudit {
+                penetrating: false,
+                below: false,
+                push: DVec3::ZERO,
+                closed_pens: Vec::new(),
+            };
+        }
+        pushes.clear();
+        let mut penetrating = false;
+        let mut below = false;
+        let mut closed_pens = Vec::new();
+        for &obs_idx in candidates.iter() {
+            let obs = &self.obstacles[obs_idx];
+            let Some((signed, foot, n_smooth)) = obs.signed_clearance_bounded(pt, max_open_depth) else {
+                continue;
+            };
+            if signed < -PENETRATION_EPS {
+                penetrating = true;
+            }
+            if signed < 0.0 && obs.is_closed() {
+                closed_pens.push((obs_idx, n_smooth));
+            }
+            if signed >= clearance_m - CLEARANCE_EPS {
+                continue;
+            }
+            below = true;
+            if let Some(push) = push_from_clearance(pt, signed, foot, n_smooth, target_clearance) {
+                pushes.push(push);
+            }
+        }
+        if pushes.is_empty() {
+            return PointAudit {
+                penetrating,
+                below,
+                push: DVec3::ZERO,
+                closed_pens,
+            };
+        }
+        let step0 = combine_pushes(pushes);
+        if step0.length_squared() <= STEP_SQ_EPS {
+            return PointAudit {
+                penetrating,
+                below,
+                push: DVec3::ZERO,
+                closed_pens,
+            };
+        }
+        let mut cur = pt + step0;
+        for _ in 1..MAX_RESOLVE_ITERS {
             self.bvh.query(cur, query_pad, candidates);
             pushes.clear();
             for &obs_idx in candidates.iter() {
@@ -116,35 +233,118 @@ impl ObstacleSet {
                 if signed >= clearance_m - CLEARANCE_EPS {
                     continue;
                 }
-                if signed < 0.0 {
-                    let full_push = (foot - cur) + n_smooth * target_clearance;
-                    let len = full_push.length();
-                    if len > PUSH_LEN_EPS {
-                        pushes.push((full_push / len, len));
-                    }
-                } else {
-                    let dir = if signed > 0.0 {
-                        (cur - foot).try_normalize().unwrap_or(n_smooth)
-                    } else {
-                        n_smooth
-                    };
-                    let amount = (target_clearance - signed).max(0.0);
-                    if amount > PUSH_LEN_EPS {
-                        pushes.push((dir, amount));
-                    }
+                if let Some(push) = push_from_clearance(cur, signed, foot, n_smooth, target_clearance) {
+                    pushes.push(push);
                 }
             }
             if pushes.is_empty() {
                 break;
             }
-            pushes.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let mut step = DVec3::ZERO;
-            for &(unit_dir, amount) in &pushes {
-                let rem = amount - step.dot(unit_dir).max(0.0);
-                if rem > 0.0 {
-                    step += unit_dir * rem;
+            let step = combine_pushes(pushes);
+            if step.length_squared() <= STEP_SQ_EPS {
+                break;
+            }
+            cur += step;
+        }
+        PointAudit {
+            penetrating,
+            below,
+            push: cur - pt,
+            closed_pens,
+        }
+    }
+
+    /// Audits active points and computes initial outward clearance pushes in a single BVH pass.
+    #[must_use]
+    pub fn audit_and_resolve(&self, points: &[DVec3], active: &[bool], clearance_m: f64) -> AuditResolve {
+        if self.is_empty() {
+            return AuditResolve {
+                penetrating: 0,
+                below_clearance: 0,
+                pushes: vec![DVec3::ZERO; points.len()],
+                below_mask: vec![false; points.len()],
+                closed_penetrations: Vec::new(),
+            };
+        }
+        let rows: Vec<PointAudit> = points
+            .par_iter()
+            .zip(active.par_iter())
+            .map_init(
+                || (Vec::new(), Vec::new()),
+                |(candidates, pushes), (&pt, &is_active)| {
+                    if !is_active {
+                        return PointAudit {
+                            penetrating: false,
+                            below: false,
+                            push: DVec3::ZERO,
+                            closed_pens: Vec::new(),
+                        };
+                    }
+                    self.audit_and_resolve_point(pt, clearance_m, candidates, pushes)
+                },
+            )
+            .collect();
+
+        let mut penetrating = 0_usize;
+        let mut below_clearance = 0_usize;
+        let mut pushes = Vec::with_capacity(points.len());
+        let mut below_mask = Vec::with_capacity(points.len());
+        let mut closed_penetrations = Vec::new();
+        for (idx, row) in rows.into_iter().enumerate() {
+            penetrating += usize::from(row.penetrating);
+            below_clearance += usize::from(row.below);
+            pushes.push(row.push);
+            below_mask.push(row.below);
+            for (obs_idx, n_smooth) in row.closed_pens {
+                closed_penetrations.push((idx, obs_idx, n_smooth));
+            }
+        }
+        AuditResolve {
+            penetrating,
+            below_clearance,
+            pushes,
+            below_mask,
+            closed_penetrations,
+        }
+    }
+
+    /// Computes the minimum outward push vector needed for `start` to clear all obstacles by `clearance_m`,
+    /// optionally enforcing same-side projections for closed obstacles via `hint_for_obs`.
+    fn resolve_single_inner(
+        &self,
+        start: DVec3,
+        clearance_m: f64,
+        candidates: &mut Vec<usize>,
+        hint_for_obs: impl Fn(usize) -> Option<DVec3>,
+    ) -> DVec3 {
+        let target_clearance = clearance_m + CLEARANCE_MARGIN;
+        let max_open_depth = open_back_depth(clearance_m);
+        let query_pad = max_open_depth.max(target_clearance) + AABB_PAD;
+        let mut cur = start;
+        let mut pushes: Vec<(DVec3, f64)> = Vec::new();
+        for _ in 0..MAX_RESOLVE_ITERS {
+            self.bvh.query(cur, query_pad, candidates);
+            pushes.clear();
+            for &obs_idx in candidates.iter() {
+                let obs = &self.obstacles[obs_idx];
+                let cleared = hint_for_obs(obs_idx).map_or_else(
+                    || obs.signed_clearance_bounded(cur, max_open_depth),
+                    |ref_dir| obs.signed_clearance_aligned(cur, ref_dir, max_open_depth),
+                );
+                let Some((signed, foot, n_smooth)) = cleared else {
+                    continue;
+                };
+                if signed >= clearance_m - CLEARANCE_EPS {
+                    continue;
+                }
+                if let Some(push) = push_from_clearance(cur, signed, foot, n_smooth, target_clearance) {
+                    pushes.push(push);
                 }
             }
+            if pushes.is_empty() {
+                break;
+            }
+            let step = combine_pushes(&mut pushes);
             if step.length_squared() <= STEP_SQ_EPS {
                 break;
             }
@@ -153,21 +353,49 @@ impl ObstacleSet {
         cur - start
     }
 
+    /// Computes a single point's outward push vector using per-obstacle same-side reference hints.
+    #[must_use]
+    pub fn resolve_point_with_hints(&self, start: DVec3, clearance_m: f64, hints: &[(usize, DVec3)]) -> DVec3 {
+        if self.is_empty() {
+            return DVec3::ZERO;
+        }
+        let mut candidates = Vec::new();
+        self.resolve_single_inner(start, clearance_m, &mut candidates, |obs_idx| {
+            hints.iter().find_map(|&(idx, dir)| (idx == obs_idx).then_some(dir))
+        })
+    }
+
     /// Computes per-point outward clearance push vectors in parallel for all active points.
     #[must_use]
     pub fn resolve_points(&self, points: &[DVec3], active: &[bool], clearance_m: f64) -> Vec<DVec3> {
+        self.resolve_points_with_hints(points, active, clearance_m, &[])
+    }
+
+    /// Computes per-point outward clearance push vectors in parallel, applying optional per-obstacle side hints.
+    #[must_use]
+    pub fn resolve_points_with_hints(
+        &self,
+        points: &[DVec3],
+        active: &[bool],
+        clearance_m: f64,
+        side_hints: &[(usize, Vec<Option<DVec3>>)],
+    ) -> Vec<DVec3> {
         if self.is_empty() {
             return vec![DVec3::ZERO; points.len()];
         }
         points
             .par_iter()
             .zip(active.par_iter())
-            .map_init(Vec::new, |candidates, (&pt, &is_active)| {
-                if is_active {
-                    self.resolve_single(pt, clearance_m, candidates)
-                } else {
-                    DVec3::ZERO
+            .enumerate()
+            .map_init(Vec::new, |candidates, (pt_idx, (&pt, &is_active))| {
+                if !is_active {
+                    return DVec3::ZERO;
                 }
+                self.resolve_single_inner(pt, clearance_m, candidates, |obs_idx| {
+                    side_hints
+                        .iter()
+                        .find_map(|(idx, per_pt)| (*idx == obs_idx).then(|| per_pt[pt_idx]).flatten())
+                })
             })
             .collect()
     }

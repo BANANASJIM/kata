@@ -1,19 +1,26 @@
 //! Multi-obstacle clearance resolution with harmonic falloff, Laplacian smoothing, and frozen-vertex preservation.
 
 use crate::{
-    FIELD_TOOLS, components,
-    harmonic::{self, ShellGraph, intrinsic_distances},
+    FIELD_TOOLS,
+    harmonic::{ShellGraph, intrinsic_distances},
     labels,
 };
 use glam::{DVec3, Vec3};
-use kata_kernel::field::{DEFAULT_GAP, Transport, displace_mesh_arrays, referenced};
+use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays, referenced};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::Policy;
 use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
-use kata_lib::clearance::ObstacleSet;
+use kata_lib::bvh::Aabb;
+use kata_lib::clearance::{AuditResolve, ObstacleSet};
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+const NEIGHBORHOOD_PAD_EPS: f64 = 1e-6;
+const SIDE_FLIP_DOT: f64 = 0.1;
+const REF_VEC_MIN_LEN: f64 = 0.05;
+const MAJORITY_MIN_RATIO: f64 = 0.1;
+const SHEET_NORMAL_MIN_LEN: f64 = 0.5;
 
 /// Solver and transport options for [`resolve`].
 #[derive(Clone, Copy, Debug)]
@@ -126,11 +133,12 @@ fn enforce_movable_clearance(
     positions: &[DVec3],
     movable: &[bool],
     obstacles: &ObstacleSet,
+    side_hints: &[(usize, Vec<Option<DVec3>>)],
     opts: Options,
     disp: &mut [DVec3],
 ) {
     let cand_pos: Vec<DVec3> = positions.iter().zip(disp.iter()).map(|(&p, &d)| p + d).collect();
-    let extra = obstacles.resolve_points(&cand_pos, movable, opts.clearance_m);
+    let extra = obstacles.resolve_points_with_hints(&cand_pos, movable, opts.clearance_m, side_hints);
     for ((slot, &delta), &is_movable) in disp.iter_mut().zip(&extra).zip(movable) {
         if is_movable {
             *slot = clamp_shift(*slot + delta, opts.max_shift_m);
@@ -143,6 +151,7 @@ fn smooth_and_enforce(
     adj: &[Vec<usize>],
     movable: &[bool],
     obstacles: &ObstacleSet,
+    side_hints: &[(usize, Vec<Option<DVec3>>)],
     opts: Options,
     disp: &mut Vec<DVec3>,
 ) {
@@ -151,7 +160,7 @@ fn smooth_and_enforce(
     }
     if opts.smooth_iters == 0 {
         if opts.falloff_m > 0.0 {
-            enforce_movable_clearance(positions, movable, obstacles, opts, disp);
+            enforce_movable_clearance(positions, movable, obstacles, side_hints, opts, disp);
         }
         return;
     }
@@ -167,31 +176,386 @@ fn smooth_and_enforce(
                 cur
             };
         }
-        enforce_movable_clearance(positions, movable, obstacles, opts, &mut next);
+        enforce_movable_clearance(positions, movable, obstacles, side_hints, opts, &mut next);
         std::mem::swap(disp, &mut next);
     }
 }
 
-fn solve_shell_clearance(
+struct LocalShell {
+    globals: Vec<usize>,
+    positions: Vec<DVec3>,
+    faces: Vec<[usize; 3]>,
+    graph: ShellGraph,
+}
+
+fn split_local_components(n_verts: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; n_verts];
+    let mut comps = Vec::new();
+    for seed in 0..n_verts {
+        if visited[seed] {
+            continue;
+        }
+        visited[seed] = true;
+        let mut comp = Vec::new();
+        let mut stack = vec![seed];
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            for &v in &adj[u] {
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        comp.sort_unstable();
+        comps.push(comp);
+    }
+    comps
+}
+
+fn intern_local(g: usize, map: &mut [Option<usize>], globals: &mut Vec<usize>) -> usize {
+    map[g].unwrap_or_else(|| {
+        let id = globals.len();
+        map[g] = Some(id);
+        globals.push(g);
+        id
+    })
+}
+
+fn component_maps(comps: &[Vec<usize>], n_verts: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut comp_of = vec![0_usize; n_verts];
+    let mut local_of = vec![0_usize; n_verts];
+    for (c_idx, comp) in comps.iter().enumerate() {
+        for (loc, &sub_v) in comp.iter().enumerate() {
+            comp_of[sub_v] = c_idx;
+            local_of[sub_v] = loc;
+        }
+    }
+    (comp_of, local_of)
+}
+
+fn build_local_curve_shells(
+    mesh: &Mesh,
+    twins: &[u32],
     positions: &[DVec3],
-    graph: &ShellGraph,
-    raw_pushes: &[DVec3],
+    in_ball: &[bool],
+) -> (Vec<LocalShell>, Vec<bool>) {
+    let mut global_to_sub: Vec<Option<usize>> = vec![None; twins.len()];
+    let mut sub_globals: Vec<usize> = Vec::new();
+    let mut kept_edges: Vec<(usize, usize)> = Vec::new();
+    for [raw_a, raw_b] in curve_edges(mesh) {
+        let ga = twins[raw_a] as usize;
+        let gb = twins[raw_b] as usize;
+        if ga != gb && (in_ball[ga] || in_ball[gb]) {
+            let sa = intern_local(ga, &mut global_to_sub, &mut sub_globals);
+            let sb = intern_local(gb, &mut global_to_sub, &mut sub_globals);
+            kept_edges.push((sa.min(sb), sa.max(sb)));
+        }
+    }
+    let mut sub_adj = vec![Vec::new(); sub_globals.len()];
+    for &(a, b) in &kept_edges {
+        sub_adj[a].push(b);
+        sub_adj[b].push(a);
+    }
+    let comps = split_local_components(sub_globals.len(), &sub_adj);
+    let (comp_of, local_of) = component_maps(&comps, sub_globals.len());
+    let mut per_comp_edges: Vec<Vec<(usize, usize)>> = vec![Vec::new(); comps.len()];
+    for (a, b) in kept_edges {
+        let la = local_of[a];
+        let lb = local_of[b];
+        per_comp_edges[comp_of[a]].push((la.min(lb), la.max(lb)));
+    }
+    let in_shell: Vec<bool> = global_to_sub.iter().map(Option::is_some).collect();
+    let shells = comps
+        .into_iter()
+        .zip(per_comp_edges)
+        .map(|(comp, pairs)| {
+            let globals: Vec<usize> = comp.iter().map(|&sv| sub_globals[sv]).collect();
+            let local_pos: Vec<DVec3> = globals.iter().map(|&g| positions[g]).collect();
+            let graph = ShellGraph::from_local_curves(&local_pos, pairs);
+            LocalShell {
+                globals,
+                positions: local_pos,
+                faces: Vec::new(),
+                graph,
+            }
+        })
+        .collect();
+    (shells, in_shell)
+}
+
+fn build_local_triangle_shells(
+    mesh: &Mesh,
+    twins: &[u32],
+    positions: &[DVec3],
+    in_ball: &[bool],
+) -> (Vec<LocalShell>, Vec<bool>) {
+    let mut global_to_sub: Vec<Option<usize>> = vec![None; twins.len()];
+    let mut sub_globals: Vec<usize> = Vec::new();
+    let mut kept_faces: Vec<[usize; 3]> = Vec::new();
+    for face in mesh.indices.iter() {
+        let [ga, gb, gc] = face.map(|idx| twins[idx as usize] as usize);
+        if in_ball[ga] || in_ball[gb] || in_ball[gc] {
+            let sa = intern_local(ga, &mut global_to_sub, &mut sub_globals);
+            let sb = intern_local(gb, &mut global_to_sub, &mut sub_globals);
+            let sc = intern_local(gc, &mut global_to_sub, &mut sub_globals);
+            kept_faces.push([sa, sb, sc]);
+        }
+    }
+    let mut sub_adj = vec![Vec::new(); sub_globals.len()];
+    for &[a, b, c] in &kept_faces {
+        for [u, v] in [[a, b], [b, c], [c, a]] {
+            sub_adj[u].push(v);
+            sub_adj[v].push(u);
+        }
+    }
+    let comps = split_local_components(sub_globals.len(), &sub_adj);
+    let (comp_of, local_of) = component_maps(&comps, sub_globals.len());
+    let mut per_comp_faces: Vec<Vec<[usize; 3]>> = vec![Vec::new(); comps.len()];
+    for [a, b, c] in kept_faces {
+        per_comp_faces[comp_of[a]].push([local_of[a], local_of[b], local_of[c]]);
+    }
+    let in_shell: Vec<bool> = global_to_sub.iter().map(Option::is_some).collect();
+    let shells = comps
+        .into_iter()
+        .zip(per_comp_faces)
+        .map(|(comp, faces)| {
+            let globals: Vec<usize> = comp.iter().map(|&sv| sub_globals[sv]).collect();
+            let local_pos: Vec<DVec3> = globals.iter().map(|&g| positions[g]).collect();
+            let graph = ShellGraph::from_local_triangles(&local_pos, &faces);
+            LocalShell {
+                globals,
+                positions: local_pos,
+                faces,
+                graph,
+            }
+        })
+        .collect();
+    (shells, in_shell)
+}
+
+fn build_local_shells(
+    mesh: &Mesh,
+    twins: &[u32],
+    positions: &[DVec3],
+    seeds: &[usize],
+    falloff_m: f64,
+) -> (Vec<LocalShell>, Vec<bool>) {
+    let seed_aabb = Aabb::from_points(seeds.iter().map(|&u| positions[u]));
+    let pad = falloff_m + NEIGHBORHOOD_PAD_EPS;
+    let in_ball: Vec<bool> = positions.iter().map(|&p| seed_aabb.contains(p, pad)).collect();
+    if mesh.indices.is_empty() {
+        build_local_curve_shells(mesh, twins, positions, &in_ball)
+    } else {
+        build_local_triangle_shells(mesh, twins, positions, &in_ball)
+    }
+}
+
+fn component_average_normal(positions: &[DVec3], faces: &[[usize; 3]], in_comp: &[bool]) -> Option<DVec3> {
+    let mut sum = DVec3::ZERO;
+    let mut count = 0_u32;
+    for &[a, b, c] in faces {
+        if in_comp[a] || in_comp[b] || in_comp[c] {
+            let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+            if let Some(unit) = n.try_normalize() {
+                sum += unit;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    let avg = sum / f64::from(count);
+    (avg.length() >= SHEET_NORMAL_MIN_LEN).then(|| avg.normalize())
+}
+
+fn apply_symmetric_fallback(
+    shell: &LocalShell,
+    adj: &[Vec<usize>],
+    pen_raw_n: &[Option<DVec3>],
+    patches: &[Vec<usize>],
+    hints: &mut [Option<DVec3>],
+) {
+    let mut in_patch = vec![false; shell.positions.len()];
+    for patch in patches {
+        if patch.iter().all(|&u| hints[u].is_some()) {
+            continue;
+        }
+        for &u in patch {
+            in_patch[u] = true;
+        }
+        let has_flip_edge = patch.iter().any(|&u| {
+            let Some(nu) = pen_raw_n[u] else {
+                return false;
+            };
+            adj[u]
+                .iter()
+                .any(|&v| in_patch[v] && pen_raw_n[v].is_some_and(|nv| nu.dot(nv) < -SIDE_FLIP_DOT))
+        });
+        if has_flip_edge {
+            let sum = patch
+                .iter()
+                .filter_map(|&u| pen_raw_n[u])
+                .fold(DVec3::ZERO, |acc, n| acc + n);
+            let count = f64::from(u32::try_from(patch.len()).unwrap_or(u32::MAX));
+            let fallback = if sum.length() >= MAJORITY_MIN_RATIO * count {
+                sum.try_normalize()
+            } else {
+                component_average_normal(&shell.positions, &shell.faces, &in_patch)
+            };
+            if let Some(dir) = fallback {
+                for &u in patch {
+                    hints[u].get_or_insert(dir);
+                }
+            }
+        }
+        for &u in patch {
+            in_patch[u] = false;
+        }
+    }
+}
+
+fn compute_obstacle_side_hints(
+    shell: &LocalShell,
+    adj: &[Vec<usize>],
+    obs_idx: usize,
+    pen_raw_n: &[Option<DVec3>],
+    obstacles: &ObstacleSet,
+) -> Vec<Option<DVec3>> {
+    let n_verts = shell.positions.len();
+    let mut hints: Vec<Option<DVec3>> = vec![None; n_verts];
+    let mut boundary_dir: Vec<Option<DVec3>> = vec![None; n_verts];
+    for (u, raw) in pen_raw_n.iter().enumerate() {
+        if raw.is_none() {
+            continue;
+        }
+        for &v in &adj[u] {
+            if pen_raw_n[v].is_none()
+                && boundary_dir[v].is_none()
+                && let Some((signed, dir)) = obstacles.obstacle_side_dir(obs_idx, shell.positions[v])
+                && signed >= 0.0
+            {
+                boundary_dir[v] = Some(dir);
+                hints[v] = Some(dir);
+            }
+        }
+    }
+
+    let mut visited = vec![false; n_verts];
+    let mut boundary_rhs = vec![DVec3::ZERO; n_verts];
+    for (v, dir) in boundary_dir.iter().enumerate() {
+        if let Some(d) = dir {
+            boundary_rhs[v] = *d;
+        }
+    }
+    let mut is_free = vec![false; n_verts];
+    let mut patches: Vec<Vec<usize>> = Vec::new();
+    for seed in 0..n_verts {
+        if visited[seed] || pen_raw_n[seed].is_none() {
+            continue;
+        }
+        visited[seed] = true;
+        let mut patch = Vec::new();
+        let mut has_boundary = false;
+        let mut stack = vec![seed];
+        while let Some(u) = stack.pop() {
+            patch.push(u);
+            for &v in &adj[u] {
+                if boundary_dir[v].is_some() {
+                    has_boundary = true;
+                } else if pen_raw_n[v].is_some() && !visited[v] {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        if has_boundary {
+            for &u in &patch {
+                is_free[u] = true;
+            }
+        }
+        patches.push(patch);
+    }
+
+    let mut free_of = vec![None; n_verts];
+    let mut local_of_free = Vec::new();
+    for (u, &free) in is_free.iter().enumerate() {
+        if free {
+            free_of[u] = Some(local_of_free.len());
+            local_of_free.push(u);
+        }
+    }
+    if !local_of_free.is_empty() {
+        let lap = FreeLaplacian::build(shell.graph.edges(), &free_of, local_of_free.len(), None);
+        let rhs = lap.rhs_from_boundary(&boundary_rhs);
+        let mut sol = vec![DVec3::ZERO; local_of_free.len()];
+        let mut scratch = Vec3PcgScratch::new(local_of_free.len());
+        lap.solve_pcg_vec3(&rhs, &mut sol, &mut scratch);
+        for (fi, &u) in local_of_free.iter().enumerate() {
+            if sol[fi].length() >= REF_VEC_MIN_LEN {
+                hints[u] = Some(sol[fi].normalize());
+            }
+        }
+    }
+    apply_symmetric_fallback(shell, adj, pen_raw_n, &patches, &mut hints);
+    hints
+}
+
+fn solve_shell_clearance(
+    shell: &LocalShell,
+    adj: &[Vec<usize>],
+    raw_pushes: &mut [DVec3],
     local_weights: &[f64],
+    pen_by_obs: &BTreeMap<usize, Vec<(usize, DVec3)>>,
     obstacles: &ObstacleSet,
     opts: Options,
 ) -> Vec<DVec3> {
+    let n_verts = shell.positions.len();
+    let mut side_hints: Vec<(usize, Vec<Option<DVec3>>)> = Vec::with_capacity(pen_by_obs.len());
+    let mut flipped_verts: Vec<bool> = vec![false; n_verts];
+    for (&obs_idx, entries) in pen_by_obs {
+        let mut pen_raw_n: Vec<Option<DVec3>> = vec![None; n_verts];
+        for &(local_u, n_smooth) in entries {
+            pen_raw_n[local_u] = Some(n_smooth);
+        }
+        let hints = compute_obstacle_side_hints(shell, adj, obs_idx, &pen_raw_n, obstacles);
+        for &(local_u, n_smooth) in entries {
+            if hints[local_u].is_some_and(|ref_dir| n_smooth.dot(ref_dir) < -SIDE_FLIP_DOT) {
+                flipped_verts[local_u] = true;
+            }
+        }
+        side_hints.push((obs_idx, hints));
+    }
+
+    if flipped_verts.iter().any(|&f| f) {
+        let mut vert_hints = Vec::with_capacity(side_hints.len());
+        for (u, &is_flipped) in flipped_verts.iter().enumerate() {
+            if !is_flipped {
+                continue;
+            }
+            vert_hints.clear();
+            for (obs_idx, per_v) in &side_hints {
+                if let Some(dir) = per_v[u] {
+                    vert_hints.push((*obs_idx, dir));
+                }
+            }
+            let push = obstacles.resolve_point_with_hints(shell.positions[u], opts.clearance_m, &vert_hints);
+            raw_pushes[u] = clamp_shift(push, opts.max_shift_m);
+        }
+    }
+
     let seeds: Vec<usize> = raw_pushes
         .iter()
         .enumerate()
         .filter_map(|(u, push)| (push.length_squared() > 0.0).then_some(u))
         .collect();
     if seeds.is_empty() {
-        return vec![DVec3::ZERO; positions.len()];
+        return vec![DVec3::ZERO; n_verts];
     }
 
-    let adj = build_unweighted_adjacency(positions.len(), graph.edges());
     let dists = if opts.falloff_m > 0.0 {
-        intrinsic_distances(positions, &adj, |&v| v, &seeds, opts.falloff_m)
+        intrinsic_distances(&shell.positions, adj, |&v| v, &seeds, opts.falloff_m)
     } else {
         raw_pushes
             .iter()
@@ -205,11 +569,11 @@ fn solve_shell_clearance(
             .collect()
     };
 
-    let mut disp = harmonic_falloff(graph, raw_pushes, &dists, local_weights, opts);
+    let mut disp = harmonic_falloff(&shell.graph, raw_pushes, &dists, local_weights, opts);
     let movable: Vec<bool> = local_weights
         .iter()
         .zip(&dists)
-        .zip(raw_pushes)
+        .zip(raw_pushes.iter())
         .map(|((&w, &d), &raw)| {
             w > 0.0
                 && if opts.falloff_m > 0.0 {
@@ -220,7 +584,7 @@ fn solve_shell_clearance(
         })
         .collect();
 
-    smooth_and_enforce(positions, &adj, &movable, obstacles, opts, &mut disp);
+    smooth_and_enforce(&shell.positions, adj, &movable, obstacles, &side_hints, opts, &mut disp);
 
     for (slot, &w) in disp.iter_mut().zip(local_weights) {
         if w <= 0.0 {
@@ -348,43 +712,66 @@ fn canonical_weights(twins: &[u32], weights: Option<&[f64]>) -> Vec<f64> {
     canon
 }
 
+struct CanonicalMesh<'a> {
+    mesh: &'a Mesh,
+    twins: &'a [u32],
+    positions: &'a [DVec3],
+    canon_w: &'a [f64],
+    active_canon: &'a [bool],
+}
+
 fn compute_canonical_displacements(
-    mesh: &Mesh,
-    twins: &[u32],
-    positions: &[DVec3],
-    canon_w: &[f64],
-    active_canon: &[bool],
+    canon: &CanonicalMesh<'_>,
+    initial: &AuditResolve,
     obstacle_set: &ObstacleSet,
     opts: Options,
 ) -> Vec<DVec3> {
-    let raw_pushes: Vec<DVec3> = obstacle_set
-        .resolve_points(positions, active_canon, opts.clearance_m)
-        .into_iter()
-        .map(|delta| clamp_shift(delta, opts.max_shift_m))
+    let raw_pushes: Vec<DVec3> = initial
+        .pushes
+        .iter()
+        .map(|&delta| clamp_shift(delta, opts.max_shift_m))
         .collect();
-
-    let shells = components(mesh, twins);
-    let mut shell_of = vec![None; twins.len()];
-    for (s, rows) in shells.iter().enumerate() {
-        for &global in rows {
-            shell_of[global] = Some(s);
-        }
+    let seeds: Vec<usize> = raw_pushes
+        .iter()
+        .enumerate()
+        .filter_map(|(u, push)| (push.length_squared() > 0.0).then_some(u))
+        .collect();
+    if seeds.is_empty() {
+        return vec![DVec3::ZERO; canon.twins.len()];
     }
-    let graphs = harmonic::build_graphs(mesh, twins, &shells, &shell_of);
 
-    let mut canon_disp = vec![DVec3::ZERO; twins.len()];
-    let isolated_iter = raw_pushes.iter().zip(active_canon).zip(canon_w).zip(&shell_of);
-    for (slot, (((&raw, &is_active), &w), &shell)) in canon_disp.iter_mut().zip(isolated_iter) {
-        if is_active && shell.is_none() {
+    let (local_shells, in_shell) = build_local_shells(canon.mesh, canon.twins, canon.positions, &seeds, opts.falloff_m);
+    let mut canon_disp = vec![DVec3::ZERO; canon.twins.len()];
+    let isolated_iter = raw_pushes
+        .iter()
+        .zip(canon.active_canon)
+        .zip(canon.canon_w)
+        .zip(&in_shell);
+    for (slot, (((&raw, &is_active), &w), &on_shell)) in canon_disp.iter_mut().zip(isolated_iter) {
+        if is_active && !on_shell {
             *slot = clamp_shift(raw * w, opts.max_shift_m);
         }
     }
-    for (shell_idx, rows) in shells.iter().enumerate() {
-        let local_pos: Vec<DVec3> = rows.iter().map(|&g| positions[g]).collect();
-        let local_raw: Vec<DVec3> = rows.iter().map(|&g| raw_pushes[g]).collect();
-        let local_w: Vec<f64> = rows.iter().map(|&g| canon_w[g]).collect();
-        let solved = solve_shell_clearance(&local_pos, &graphs[shell_idx], &local_raw, &local_w, obstacle_set, opts);
-        for (&global, delta) in rows.iter().zip(solved) {
+
+    let mut global_to_shell: Vec<Option<(usize, usize)>> = vec![None; canon.twins.len()];
+    for (s_idx, shell) in local_shells.iter().enumerate() {
+        for (loc_u, &g) in shell.globals.iter().enumerate() {
+            global_to_shell[g] = Some((s_idx, loc_u));
+        }
+    }
+    let mut shell_pens: Vec<BTreeMap<usize, Vec<(usize, DVec3)>>> = vec![BTreeMap::new(); local_shells.len()];
+    for &(global_u, obs_idx, n_smooth) in &initial.closed_penetrations {
+        if let Some((s_idx, loc_u)) = global_to_shell[global_u] {
+            shell_pens[s_idx].entry(obs_idx).or_default().push((loc_u, n_smooth));
+        }
+    }
+
+    for (shell, pen_by_obs) in local_shells.iter().zip(&shell_pens) {
+        let mut local_raw: Vec<DVec3> = shell.globals.iter().map(|&g| raw_pushes[g]).collect();
+        let local_w: Vec<f64> = shell.globals.iter().map(|&g| canon.canon_w[g]).collect();
+        let adj = build_unweighted_adjacency(shell.positions.len(), shell.graph.edges());
+        let solved = solve_shell_clearance(shell, &adj, &mut local_raw, &local_w, pen_by_obs, obstacle_set, opts);
+        for (&global, delta) in shell.globals.iter().zip(solved) {
             canon_disp[global] = delta;
         }
     }
@@ -454,14 +841,21 @@ pub fn resolve(
         .map(|(i, (&twin, &w))| twin as usize == i && w > 0.0)
         .collect();
 
-    let (penetrating_before, below_clearance_before) =
-        obstacle_set.audit_points(&positions, &active_canon, opts.clearance_m);
+    let initial = obstacle_set.audit_and_resolve(&positions, &active_canon, opts.clearance_m);
+    let penetrating_before = initial.penetrating;
+    let below_clearance_before = initial.below_clearance;
     if below_clearance_before == 0 {
         return Ok((mesh.clone(), empty_report(obstacle_set.len())));
     }
 
-    let canon_disp =
-        compute_canonical_displacements(mesh, &twins, &positions, &canon_w, &active_canon, &obstacle_set, opts);
+    let canon = CanonicalMesh {
+        mesh,
+        twins: &twins,
+        positions: &positions,
+        canon_w: &canon_w,
+        active_canon: &active_canon,
+    };
+    let canon_disp = compute_canonical_displacements(&canon, &initial, &obstacle_set, opts);
     let frozen: Vec<bool> =
         weights.map_or_else(|| vec![false; twins.len()], |ws| ws.iter().map(|&w| w <= 0.0).collect());
     let keys = mesh.point_keys();
@@ -499,7 +893,13 @@ pub fn resolve(
     }
 
     let after_pos: Vec<DVec3> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
-    let (penetrating_after, _) = obstacle_set.audit_points(&after_pos, &active_canon, opts.clearance_m);
+    let post_active: Vec<bool> = active_canon
+        .iter()
+        .zip(&initial.below_mask)
+        .zip(&canon_disp)
+        .map(|((&is_active, &was_below), &disp)| is_active && (was_below || disp.length_squared() > 0.0))
+        .collect();
+    let (penetrating_after, _) = obstacle_set.audit_points(&after_pos, &post_active, opts.clearance_m);
     let mut warnings = mesh_report.warnings;
     if penetrating_after > 0 {
         warnings.push(format!(
@@ -651,6 +1051,114 @@ mod tests {
                     out.morphs[0].1.positions[i].map(f32::to_bits),
                     skin.morphs[0].1.positions[i].map(f32::to_bits)
                 );
+            }
+        }
+    }
+
+    fn cylinder_x(x_range: [f64; 2], radius: f64, segs: usize) -> Mesh {
+        let mut positions = Vec::with_capacity(segs * 2 + 2);
+        let mut indices = Vec::with_capacity(segs * 4);
+        for &x in &x_range {
+            for s in 0..segs {
+                let angle = std::f64::consts::TAU * f64::from(u32::try_from(s).expect("s"))
+                    / f64::from(u32::try_from(segs).expect("segs"));
+                positions.push(
+                    DVec3::new(x, radius * angle.cos(), radius * angle.sin())
+                        .as_vec3()
+                        .to_array(),
+                );
+            }
+        }
+        let cap0 = u32::try_from(positions.len()).expect("cap0");
+        positions.push(DVec3::new(x_range[0], 0.0, 0.0).as_vec3().to_array());
+        let cap1 = u32::try_from(positions.len()).expect("cap1");
+        positions.push(DVec3::new(x_range[1], 0.0, 0.0).as_vec3().to_array());
+        let segs_u32 = u32::try_from(segs).expect("segs");
+        for s in 0..segs_u32 {
+            let next = (s + 1) % segs_u32;
+            let a0 = s;
+            let a1 = next;
+            let b0 = segs_u32 + s;
+            let b1 = segs_u32 + next;
+            // Outward winding for cylinder along +X.
+            indices.push([a0, b1, b0]);
+            indices.push([a0, a1, b1]);
+            indices.push([cap0, a1, a0]);
+            indices.push([cap1, b0, b1]);
+        }
+        Mesh {
+            point_ids: Some((0..).take(positions.len()).collect()),
+            face_ids: Some((0..).take(indices.len()).collect()),
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn thin_sheet_near_slender_rod_stays_on_same_anatomical_side() {
+        // Horizontal slender rod along X, centered at y=0, z=0 with radius 8 mm.
+        let rod = cylinder_x([-0.12, 0.12], 0.008, 24);
+        // Thin sheet lying primarily on the +Z side (z = +0.014 away from rod), dipping down to
+        // z = -0.003 at y = 0 (3 mm past the rod centerline!).
+        let mut sheet = plane_grid(13, 17, [-0.08, 0.08], [-0.06, 0.06], 0.014);
+        let mut pos = sheet.positions.to_vec();
+        for p in &mut pos {
+            let y = f64::from(p[1]);
+            let dip = (-y * y / (2.0 * 0.012 * 0.012)).exp();
+            p[2] = DVec3::new(0.0, 0.0, 0.017_f64.mul_add(-dip, 0.014)).as_vec3().z;
+        }
+        sheet.positions = pos.into();
+
+        let opts = Options {
+            clearance_m: 0.002,
+            falloff_m: 0.025,
+            smooth_iters: 3,
+            max_shift_m: None,
+            update_rest: false,
+        };
+        let (out, report) = resolve(&sheet, &[&rod], None, opts).expect("resolve thin sheet");
+        assert!(report.penetrating_before > 0);
+        assert_eq!(report.penetrating_after, 0);
+
+        // Every vertex stays on the +Z side of the rod; dipped center vertices clear the +Z crest
+        // rather than flipping across to -Z, and no triangle edge cuts across the rod shaft.
+        for (orig, moved) in sheet.positions.iter().zip(out.positions.iter()) {
+            let z = f64::from(moved[2]);
+            assert!(z > -0.001, "vertex flipped across slender rod to -Z side: {moved:?}");
+            if f64::from(orig[1]).abs() < 1e-4 {
+                assert!(z >= 0.0098, "dipped center vertex did not clear +Z crest: {moved:?}");
+            }
+        }
+        for &[a, b, c] in out.indices.iter() {
+            for [u, v] in [[a, b], [b, c], [c, a]] {
+                let mid = (Vec3::from(out.positions[u as usize]).as_dvec3()
+                    + Vec3::from(out.positions[v as usize]).as_dvec3())
+                    * 0.5;
+                let radial = mid.y.hypot(mid.z);
+                assert!(radial >= 0.0079, "edge midpoint cut through rod shaft: {mid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn local_neighborhood_matches_large_mesh_without_touching_distant_vertices() {
+        let grid = plane_grid(41, 41, [-0.5, 0.5], [-0.5, 0.5], 0.0);
+        let small_obs = box_mesh(DVec3::new(-0.02, -0.02, -0.05), DVec3::new(0.02, 0.02, 0.01));
+        let opts = Options {
+            clearance_m: 0.003,
+            falloff_m: 0.05,
+            smooth_iters: 2,
+            max_shift_m: None,
+            update_rest: false,
+        };
+        let (out, report) = resolve(&grid, &[&small_obs], None, opts).expect("resolve large grid");
+        assert!(report.penetrating_before > 0);
+        assert_eq!(report.penetrating_after, 0);
+        assert!(report.moved_points < 100, "moved = {}", report.moved_points);
+        for (orig, moved) in grid.positions.iter().zip(out.positions.iter()) {
+            if orig[0].abs() > 0.15 || orig[1].abs() > 0.15 {
+                assert_eq!(moved.map(f32::to_bits), orig.map(f32::to_bits));
             }
         }
     }

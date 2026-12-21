@@ -2,7 +2,7 @@ pub(crate) mod gpu;
 pub const TRIANGLE_WGSL: &str = include_str!("project/triangle.wgsl");
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
-use parry3d::query::PointQueryWithLocation;
+use parry3d::query::{PointQueryWithLocation, Ray, RayCast};
 use parry3d::shape::{TriMesh, TriMeshFlags};
 use serde::Serialize;
 
@@ -88,6 +88,27 @@ impl Projector {
         let tri = self.surface.triangle(id);
         let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| glam::Vec3::from_array(p.to_array()));
         (hit, (b - a).cross(c - a).try_normalize())
+    }
+
+    /// Casts a non-solid ray from `origin` along `direction` to find the exit hit on the surface.
+    #[must_use]
+    pub fn cast_exit_ray(
+        &self,
+        origin: [f32; 3],
+        direction: glam::Vec3,
+    ) -> Option<(Projection, Option<glam::Vec3>, f32)> {
+        if origin.iter().any(|c| !c.is_finite()) {
+            return None;
+        }
+        let unit = direction.try_normalize()?;
+        let ray = Ray::new(Vector::from(origin), Vector::from(unit.to_array()));
+        let hit = self.surface.cast_local_ray_and_get_normal(&ray, f32::MAX, false)?;
+        if !hit.time_of_impact.is_finite() || hit.time_of_impact < 0.0 {
+            return None;
+        }
+        let exit = glam::Vec3::from(origin) + unit * hit.time_of_impact;
+        let (proj, face_n) = self.oriented(exit.to_array());
+        Some((proj, face_n, hit.time_of_impact))
     }
 
     /// Closest surface hit within `max_distance` whose geometric face normal satisfies

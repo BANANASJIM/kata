@@ -149,7 +149,7 @@ def _transform_tangents(raw: NDArray[Any], linear: NDArray[np.float64], *, det_n
     return unit_xyz.astype(np.float32)
 
 
-@register(id="transform")
+@register(id="transform", parallel=True)
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 

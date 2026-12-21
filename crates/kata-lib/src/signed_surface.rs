@@ -1,6 +1,8 @@
 //! Smooth-normal surface projection and signed clearance queries for closed or open triangle meshes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use glam::{DVec3, Vec3};
 use kata_model::{Column, Mesh};
@@ -11,6 +13,134 @@ use crate::project::{Projection, Projector, selection};
 
 const OPEN_RIM_TANGENT_TOL: f64 = 1e-4;
 const BARY_EDGE_EPS: f32 = 1e-5;
+const OBSTACLE_CACHE_CAPACITY: usize = 256;
+const SAME_SIDE_FLIP_DOT: f64 = 0.1;
+const SAME_SIDE_ALIGN_DOT: f32 = 0.5;
+
+struct CachedObstacle {
+    positions: Column<[f32; 3]>,
+    indices: Column<[u32; 3]>,
+    surface: Arc<SignedSurface>,
+    bounds: Aabb,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct ObstacleCache {
+    buckets: HashMap<u64, Vec<CachedObstacle>>,
+    entries: usize,
+    tick: u64,
+}
+
+impl ObstacleCache {
+    const fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get(
+        &mut self,
+        hash: u64,
+        positions: &Column<[f32; 3]>,
+        indices: &Column<[u32; 3]>,
+    ) -> Option<(Arc<SignedSurface>, Aabb)> {
+        let tick = self.next_tick();
+        let bucket = self.buckets.get_mut(&hash)?;
+        for entry in bucket.iter_mut() {
+            if exact_mesh_match(&entry.positions, &entry.indices, positions, indices) {
+                entry.last_used = tick;
+                return Some((Arc::clone(&entry.surface), entry.bounds));
+            }
+        }
+        None
+    }
+
+    fn insert_or_get(
+        &mut self,
+        hash: u64,
+        positions: Column<[f32; 3]>,
+        indices: Column<[u32; 3]>,
+        surface: Arc<SignedSurface>,
+        bounds: Aabb,
+    ) -> (Arc<SignedSurface>, Aabb) {
+        let tick = self.next_tick();
+        if let Some(bucket) = self.buckets.get_mut(&hash) {
+            for entry in bucket.iter_mut() {
+                if exact_mesh_match(&entry.positions, &entry.indices, &positions, &indices) {
+                    entry.last_used = tick;
+                    return (Arc::clone(&entry.surface), entry.bounds);
+                }
+            }
+        }
+        if self.entries >= OBSTACLE_CACHE_CAPACITY {
+            self.evict_lru();
+        }
+        let result = (Arc::clone(&surface), bounds);
+        self.buckets.entry(hash).or_default().push(CachedObstacle {
+            positions,
+            indices,
+            surface,
+            bounds,
+            last_used: tick,
+        });
+        self.entries += 1;
+        result
+    }
+
+    fn evict_lru(&mut self) {
+        let mut oldest: Option<(u64, usize, u64)> = None;
+        for (&hash, bucket) in &self.buckets {
+            for (idx, entry) in bucket.iter().enumerate() {
+                if oldest.is_none_or(|(_, _, tick)| entry.last_used < tick) {
+                    oldest = Some((hash, idx, entry.last_used));
+                }
+            }
+        }
+        if let Some((hash, idx, _)) = oldest {
+            let remove_bucket = if let Some(bucket) = self.buckets.get_mut(&hash) {
+                bucket.swap_remove(idx);
+                self.entries -= 1;
+                bucket.is_empty()
+            } else {
+                false
+            };
+            if remove_bucket {
+                self.buckets.remove(&hash);
+            }
+        }
+    }
+}
+
+fn obstacle_cache() -> &'static Mutex<ObstacleCache> {
+    static CACHE: OnceLock<Mutex<ObstacleCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ObstacleCache::default()))
+}
+
+fn obstacle_content_hash(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    positions.len().hash(&mut hasher);
+    indices.len().hash(&mut hasher);
+    bytemuck::cast_slice::<[f32; 3], u8>(positions).hash(&mut hasher);
+    bytemuck::cast_slice::<[u32; 3], u8>(indices).hash(&mut hasher);
+    hasher.finish()
+}
+
+fn exact_mesh_match(
+    cached_pos: &Column<[f32; 3]>,
+    cached_idx: &Column<[u32; 3]>,
+    positions: &Column<[f32; 3]>,
+    indices: &Column<[u32; 3]>,
+) -> bool {
+    let pos_eq = Arc::ptr_eq(cached_pos, positions)
+        || (cached_pos.len() == positions.len()
+            && bytemuck::cast_slice::<[f32; 3], u8>(cached_pos) == bytemuck::cast_slice::<[f32; 3], u8>(positions));
+    if !pos_eq {
+        return false;
+    }
+    Arc::ptr_eq(cached_idx, indices)
+        || (cached_idx.len() == indices.len()
+            && bytemuck::cast_slice::<[u32; 3], u8>(cached_idx) == bytemuck::cast_slice::<[u32; 3], u8>(indices))
+}
 
 fn closed_signed_volume(positions: &[[f32; 3]], indices: &[[u32; 3]], origin: DVec3) -> f64 {
     indices.iter().fold(0.0_f64, |acc, &[a, b, c]| {
@@ -75,8 +205,8 @@ pub struct RegionSurface {
 }
 
 impl SignedSurface {
-    /// Builds an obstacle surface from `mesh`, flipping inward-wound closed meshes and returning its padded query AABB.
-    pub(crate) fn from_obstacle(mesh: &Mesh, aabb_pad: f64) -> Result<Option<(Self, Aabb)>, String> {
+    /// Builds an uncached obstacle surface and its tight AABB from `mesh`, flipping inward-wound closed meshes.
+    fn build_obstacle(mesh: &Mesh) -> Result<Option<(Self, Aabb)>, String> {
         if mesh.positions.is_empty() || mesh.indices.is_empty() {
             return Ok(None);
         }
@@ -109,7 +239,6 @@ impl SignedSurface {
         let (remap, smooth_normals) = welded_smooth_normals(&mesh.positions, &indices);
         let open_region = !projector.is_closed();
         let (boundary_edges, boundary_verts) = open_boundary(&indices, &remap, open_region);
-        let query_aabb = bounds.padded(aabb_pad);
 
         Ok(Some((
             Self {
@@ -121,8 +250,46 @@ impl SignedSurface {
                 boundary_verts,
                 open_region,
             },
-            query_aabb,
+            bounds,
         )))
+    }
+
+    /// Returns a cached obstacle surface and its padded query AABB, building outside the cache lock on miss.
+    pub(crate) fn from_obstacle_cached(mesh: &Mesh, aabb_pad: f64) -> Result<Option<(Arc<Self>, Aabb)>, String> {
+        if mesh.positions.is_empty() || mesh.indices.is_empty() {
+            return Ok(None);
+        }
+        let hash = obstacle_content_hash(&mesh.positions, &mesh.indices);
+        {
+            let mut cache = obstacle_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((surface, bounds)) = cache.get(hash, &mesh.positions, &mesh.indices) {
+                return Ok(Some((surface, bounds.padded(aabb_pad))));
+            }
+        }
+        let Some((surface, bounds)) = Self::build_obstacle(mesh)? else {
+            return Ok(None);
+        };
+        let (cached_surface, cached_bounds) = {
+            let mut cache = obstacle_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.insert_or_get(
+                hash,
+                Arc::clone(&mesh.positions),
+                Arc::clone(&mesh.indices),
+                Arc::new(surface),
+                bounds,
+            )
+        };
+        Ok(Some((cached_surface, cached_bounds.padded(aabb_pad))))
+    }
+
+    /// Returns `true` when the obstacle surface is watertight/closed.
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        !self.open_region
     }
 
     /// Builds a signed surface over `mesh` (or its named `region`), preserving full-mesh smooth normals.
@@ -233,5 +400,127 @@ impl SignedSurface {
             return None;
         }
         Some((signed, foot, n_smooth))
+    }
+
+    /// Like [`Self::signed_clearance_bounded`], but when `point` penetrates a closed surface and its nearest
+    /// outward normal opposes `ref_dir`, re-projects onto the nearest face aligned with `ref_dir`.
+    #[must_use]
+    pub fn signed_clearance_aligned(
+        &self,
+        point: DVec3,
+        ref_dir: DVec3,
+        max_open_depth: f64,
+    ) -> Option<(f64, DVec3, DVec3)> {
+        let (signed, foot, n_smooth) = self.signed_clearance_bounded(point, max_open_depth)?;
+        if signed < 0.0 && !self.open_region && n_smooth.dot(ref_dir) < -SAME_SIDE_FLIP_DOT {
+            let p32 = point.as_vec3().to_array();
+            let dir32 = ref_dir.as_vec3();
+            if let Some((exit_hit, face_n, dist)) = self.projector.cast_exit_ray(p32, dir32) {
+                let exit_n = self.smooth_normal_at(&exit_hit, face_n);
+                if exit_n.dot(ref_dir) > 0.0 {
+                    return Some((-f64::from(dist), Vec3::from(exit_hit.point).as_dvec3(), exit_n));
+                }
+            }
+            if let Some((aligned_hit, face_n)) =
+                self.projector
+                    .closest_aligned(p32, dir32, SAME_SIDE_ALIGN_DOT, f32::INFINITY)
+            {
+                let aligned_foot = Vec3::from(aligned_hit.point).as_dvec3();
+                let aligned_n = self.smooth_normal_at(&aligned_hit, face_n);
+                return Some((-f64::from(aligned_hit.distance), aligned_foot, aligned_n));
+            }
+        }
+        Some((signed, foot, n_smooth))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rayon::prelude::*;
+
+    fn unit_box(offset_x: f32) -> Mesh {
+        let positions = vec![
+            [offset_x - 0.1, -0.1, -0.1],
+            [offset_x + 0.1, -0.1, -0.1],
+            [offset_x + 0.1, 0.1, -0.1],
+            [offset_x - 0.1, 0.1, -0.1],
+            [offset_x - 0.1, -0.1, 0.1],
+            [offset_x + 0.1, -0.1, 0.1],
+            [offset_x + 0.1, 0.1, 0.1],
+            [offset_x - 0.1, 0.1, 0.1],
+        ];
+        let indices = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 4, 7],
+            [0, 7, 3],
+            [1, 2, 6],
+            [1, 6, 5],
+        ];
+        Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn obstacle_cache_hits_exact_content_and_misses_on_single_bit_change() {
+        let box_a = unit_box(10.0);
+        let box_copy = unit_box(10.0);
+        let (surf_a, _) = SignedSurface::from_obstacle_cached(&box_a, 1e-4)
+            .expect("build a")
+            .expect("non-empty a");
+        let (surf_copy, _) = SignedSurface::from_obstacle_cached(&box_copy, 1e-4)
+            .expect("build copy")
+            .expect("non-empty copy");
+        assert!(Arc::ptr_eq(&surf_a, &surf_copy));
+
+        let mut nudged = unit_box(10.0);
+        let mut pos = nudged.positions.to_vec();
+        pos[0][0] = f32::from_bits(pos[0][0].to_bits() + 1);
+        nudged.positions = pos.into();
+        let (surf_nudged, _) = SignedSurface::from_obstacle_cached(&nudged, 1e-4)
+            .expect("build nudged")
+            .expect("non-empty nudged");
+        assert!(!Arc::ptr_eq(&surf_a, &surf_nudged));
+
+        let mut flipped = unit_box(10.0);
+        let mut idx = flipped.indices.to_vec();
+        idx[0].swap(1, 2);
+        flipped.indices = idx.into();
+        let (surf_flipped, _) = SignedSurface::from_obstacle_cached(&flipped, 1e-4)
+            .expect("build flipped")
+            .expect("non-empty flipped");
+        assert!(!Arc::ptr_eq(&surf_a, &surf_flipped));
+    }
+
+    #[test]
+    fn obstacle_cache_bounds_capacity_and_is_thread_safe() {
+        let meshes: Vec<Mesh> = (0..300_u32)
+            .map(|i| unit_box(1000.0 + f32::from(u16::try_from(i).expect("idx"))))
+            .collect();
+        let results: Vec<Arc<SignedSurface>> = meshes
+            .par_iter()
+            .map(|m| {
+                SignedSurface::from_obstacle_cached(m, 1e-4)
+                    .expect("build")
+                    .expect("non-empty")
+                    .0
+            })
+            .collect();
+        assert_eq!(results.len(), 300);
+        let entries = obstacle_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries;
+        assert!(entries <= OBSTACLE_CACHE_CAPACITY, "entries = {entries}");
     }
 }

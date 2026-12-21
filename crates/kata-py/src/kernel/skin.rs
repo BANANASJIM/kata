@@ -19,15 +19,18 @@ fn transforms(rows: &[[[f32; 4]; 4]]) -> Vec<glam::Mat4> {
 
 #[pyfunction]
 pub(super) fn kernel_pose_skin(
+    py: Python<'_>,
     mesh: Geometry,
     matrices: Matrices,
     morphs: BTreeMap<String, f32>,
     bake: bool,
 ) -> PyResult<Part> {
-    let morphed = kata_kernel::morph_positions(&mesh.0, &morphs).map_err(input)?;
-    kata_kernel::skin_mesh(&morphed, &transforms(&matrices), bake)
-        .map(Part)
-        .map_err(input)
+    py.detach(|| {
+        let morphed = kata_kernel::morph_positions(&mesh.0, &morphs)?;
+        kata_kernel::skin_mesh(&morphed, &transforms(&matrices), bake)
+    })
+    .map(Part)
+    .map_err(input)
 }
 
 fn projector(mesh: &kata_model::Mesh, faces: Vec<u32>) -> PyResult<Projector> {

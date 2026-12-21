@@ -125,6 +125,7 @@ class Algorithm:
     function: Callable[..., Any]
     sha256: str
     live: frozenset[str] = frozenset()
+    parallel: bool = False
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
@@ -221,13 +222,13 @@ class Algorithm:
 
 
 def register[F: Callable[..., Any]](
-    *, id: str, version: int = 1, live: tuple[str, ...] = ()
+    *, id: str, version: int = 1, live: tuple[str, ...] = (), parallel: bool = False
 ) -> Callable[[F], Algorithm]:
     """Register a built-in step algorithm under an id and version."""
 
     def registered(function: F) -> Algorithm:
         code = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
-        made = TABLE[id, version] = Algorithm(id, version, function, code, frozenset(live))
+        made = TABLE[id, version] = Algorithm(id, version, function, code, frozenset(live), parallel=parallel)
         return made
 
     return registered

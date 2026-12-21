@@ -29,14 +29,16 @@ impl Aabb {
         }
     }
 
-    fn union(self, other: Self) -> Self {
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
             max: self.max.max(other.max),
         }
     }
 
-    const fn contains(&self, p: DVec3, pad: f64) -> bool {
+    #[must_use]
+    pub const fn contains(&self, p: DVec3, pad: f64) -> bool {
         p.x >= self.min.x - pad
             && p.y >= self.min.y - pad
             && p.z >= self.min.z - pad
@@ -61,6 +63,7 @@ pub struct AabbBvh {
 }
 
 impl AabbBvh {
+    #[must_use]
     pub fn build(aabbs: &[Aabb]) -> Self {
         let mut order: Vec<usize> = (0..aabbs.len()).collect();
         let mut nodes = Vec::with_capacity(aabbs.len().max(1) * 2);
