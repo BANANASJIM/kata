@@ -1,7 +1,6 @@
 //! Cage binding and deformation in f64: tetrahedral barycentric (with rigid polar or affine
 //! exterior), closed-surface Mean Value Coordinates, and Lipman 3D Green Coordinates.
 
-mod bvh;
 mod green;
 mod mvc;
 #[cfg(test)]

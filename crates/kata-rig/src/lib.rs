@@ -5,58 +5,14 @@ pub mod posing;
 
 use std::collections::BTreeMap;
 
-use glam::{DMat3, DMat4, DQuat, DVec3};
+use glam::{DMat3, DMat4};
 use kata_kernel::weights::merged_row;
 use kata_kernel::{matrix, world_matrices};
-use kata_model::{Skeleton, SkinColumns, SkinRows};
+use kata_model::{Skeleton, SkinColumns, SkinRows, decompose_local};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(String);
-
-fn orthonormal_right_handed(c0: DVec3, c1: DVec3, c2: DVec3) -> DMat3 {
-    let pick_ortho = |u: DVec3| {
-        let seed = if u.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
-        (seed - u * seed.dot(u)).normalize()
-    };
-    if let Some(u0) = c0.try_normalize() {
-        let u1 = (c1 - u0 * c1.dot(u0))
-            .try_normalize()
-            .or_else(|| {
-                let v = (c2 - u0 * c2.dot(u0)).try_normalize()?;
-                Some(v.cross(u0).normalize())
-            })
-            .unwrap_or_else(|| pick_ortho(u0));
-        return DMat3::from_cols(u0, u1, u0.cross(u1).normalize());
-    }
-    if let Some(u1) = c1.try_normalize() {
-        let u2 = (c2 - u1 * c2.dot(u1)).try_normalize().unwrap_or_else(|| pick_ortho(u1));
-        return DMat3::from_cols(u1.cross(u2).normalize(), u1, u2);
-    }
-    if let Some(u2) = c2.try_normalize() {
-        let u0 = pick_ortho(u2);
-        return DMat3::from_cols(u0, u2.cross(u0).normalize(), u2);
-    }
-    DMat3::IDENTITY
-}
-
-fn decompose_local(local: DMat4) -> ([f32; 3], [f32; 4], [f32; 3]) {
-    let translation = local.w_axis.truncate().as_vec3().to_array();
-    let c0 = local.x_axis.truncate();
-    let c1 = local.y_axis.truncate();
-    let c2 = local.z_axis.truncate();
-    let det = DMat3::from_cols(c0, c1, c2).determinant();
-    let basis = if det < 0.0 {
-        orthonormal_right_handed(-c0, c1, c2)
-    } else {
-        orthonormal_right_handed(c0, c1, c2)
-    };
-    let rotation = DQuat::from_mat3(&basis).normalize().as_quat().to_array();
-    let scale = DVec3::new(basis.x_axis.dot(c0), basis.y_axis.dot(c1), basis.z_axis.dot(c2))
-        .as_vec3()
-        .to_array();
-    (translation, rotation, scale)
-}
 
 pub fn prune(skeleton: &Skeleton, keep: &[String]) -> Result<Skeleton, Error> {
     known(skeleton, keep.iter())?;
@@ -102,7 +58,7 @@ pub fn prune(skeleton: &Skeleton, keep: &[String]) -> Result<Skeleton, Error> {
                 }
             };
             let local = inv_parent * worlds[joint];
-            let (translation, rotation, scale) = decompose_local(local);
+            let (translation, rotation, scale, _) = decompose_local(local);
             translations.push(translation);
             rotations.push(rotation);
             scales.push(scale);

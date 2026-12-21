@@ -7,55 +7,27 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import register
+from kata.core.material_schema import (
+    ALPHA_MODES,
+    BLEND_MODES,
+    COMPARE_OPS,
+    DRAW_KEYS,
+    IMAGE_PREFIX,
+    KATA_TOON_KEYS,
+    MATERIAL_PREFIX,
+    MAX_SHADOW_LAYERS,
+    SHADOW_RECEIVE_KEYS,
+    STENCIL_OPS,
+    STENCIL_STATE_KEYS,
+)
 from kata.core.value import Data, Geometry
 from kata.kernels import materialx, native
 from kata.kernels import normals as normals_kernel
 
-KATA_TOON_KEYS = frozenset(
-    {
-        "shade_color",
-        "shading_shift",
-        "shading_toony",
-        "gi_equalization",
-        "matcap",
-        "rim",
-        "outline",
-        "uv_animation",
-        "ramp",
-        "shadow_threshold",
-        "specular_band",
-    }
-)
-DRAW_KEYS = frozenset(
-    {
-        "alpha_mode",
-        "alpha_cutoff",
-        "blend_mode",
-        "double_sided",
-        "render_queue",
-        "depth_write",
-        "stencil",
-        "cast_shadow",
-        "receive_shadow",
-    }
-)
-ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
-BLEND_MODES = frozenset({"alpha", "multiply", "add", "premultiplied"})
-COMPARE_OPS = frozenset({"never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always"})
-STENCIL_OPS = frozenset(
-    {"keep", "zero", "replace", "invert", "increment_clamp", "decrement_clamp", "increment_wrap", "decrement_wrap"}
-)
-STENCIL_STATE_KEYS = frozenset({"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op"})
-SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias"})
-MAX_SHADOW_LAYERS = 4
-MATERIAL_PREFIX = "material/"
-IMAGE_PREFIX = "image/"
-REGION_PREFIX = "region/"
 _MAX_CREASE_ANGLE_DEG = 180.0
 _VEC3_DIM = 3
-_MISSING_PREVIEW = 8
 
 
 def _merge_section(base: Mapping[str, Any], updates: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -180,22 +152,6 @@ def _check_draw(draw: Mapping[str, Any]) -> None:
         _check_receive_shadow(draw["receive_shadow"])
 
 
-def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, list[int]]:
-    raw, in_range, pos_ids = packing.split_uint64_ids(ids, name="faces", allow_scalar=True)
-    face_ids = geometry.face["id"]
-    if len(raw) == 0:
-        return np.empty(0, dtype=np.int64), []
-    if len(face_ids) == 0 or not bool(in_range.any()):
-        return np.empty(0, dtype=np.int64), [int(item) for item in raw]
-    order = np.argsort(face_ids)
-    rows = order[np.searchsorted(face_ids, pos_ids, sorter=order).clip(max=len(order) - 1)]
-    matched = face_ids[rows] == pos_ids
-    found = np.zeros(len(raw), dtype=bool)
-    found[in_range] = matched
-    missing = [int(item) for item in raw[~found]]
-    return rows[matched], missing
-
-
 def _polygon_corner_data(geometry: Geometry) -> normals_kernel.CornerData:
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
     sizes = np.asarray(geometry.face.get("size", ()), dtype=np.int64)
@@ -225,17 +181,6 @@ def _smooth_outline_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> ND
     return np.asarray(unit[inverse], dtype=np.float32)
 
 
-def _validate_unit_float(value: Any, name: str) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    result = float(value)
-    if not math.isfinite(result) or not (0.0 <= result <= 1.0):
-        message = f"{name} must be finite and in [0.0, 1.0], got {value!r}"
-        raise ValueError(message)
-    return result
-
-
 def _validate_nonneg_int(value: Any, name: str) -> int:
     if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
         message = f"{name} must be a non-negative integer, got {type(value).__name__}"
@@ -245,117 +190,6 @@ def _validate_nonneg_int(value: Any, name: str) -> int:
         message = f"{name} must be a non-negative integer, got {value!r}"
         raise ValueError(message)
     return result
-
-
-def _lookup_point_rows(geometry: Geometry, wanted: NDArray[np.uint64], label: str) -> NDArray[np.intp]:
-    if len(wanted) == 0:
-        return np.empty(0, dtype=np.intp)
-    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
-    if len(point_ids) == 0:
-        missing = [int(pid) for pid in wanted[:_MISSING_PREVIEW]]
-        message = f"unknown {label} point ID(s): {missing}"
-        raise ValueError(message)
-    order = np.argsort(point_ids)
-    pos = np.searchsorted(point_ids, wanted, sorter=order).clip(max=len(order) - 1)
-    rows = order[pos]
-    matched = point_ids[rows] == wanted
-    if not bool(matched.all()):
-        missing = [int(pid) for pid in wanted[~matched][:_MISSING_PREVIEW]]
-        message = f"unknown {label} point ID(s): {missing}"
-        raise ValueError(message)
-    return np.asarray(rows, dtype=np.intp)
-
-
-def _require_unique_ids(ids_arr: NDArray[np.uint64], name: str) -> None:
-    if len(np.unique(ids_arr)) != len(ids_arr):
-        message = f"{name} contains duplicate point IDs"
-        raise ValueError(message)
-
-
-def _ndarray_unit_weights(raw: NDArray[Any], name: str, expected_len: int) -> NDArray[np.float64]:
-    if raw.ndim != 1:
-        message = f"{name} must be 1D with shape ({expected_len},), got {raw.shape}"
-        raise ValueError(message)
-    if raw.dtype == np.dtype(bool):
-        message = f"{name} must be numeric, not bool"
-        raise TypeError(message)
-    if raw.dtype == np.dtype(object):
-        return np.array([_validate_unit_float(item, name) for item in raw.tolist()], dtype=np.float64)
-    if np.issubdtype(raw.dtype, np.number) and not np.issubdtype(raw.dtype, np.complexfloating):
-        return np.asarray(raw, dtype=np.float64)
-    message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-    raise TypeError(message)
-
-
-def _parse_unit_weights_1d(raw: Any, name: str, expected_len: int) -> NDArray[np.float64]:
-    if isinstance(raw, str | bytes | bytearray):
-        message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-        raise TypeError(message)
-    if isinstance(raw, np.ndarray):
-        arr = _ndarray_unit_weights(raw, name, expected_len)
-    elif isinstance(raw, Sequence):
-        arr = np.array([_validate_unit_float(item, name) for item in raw], dtype=np.float64)
-    else:
-        message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-        raise TypeError(message)
-    if arr.shape != (expected_len,):
-        message = f"{name} must have shape ({expected_len},), got {arr.shape}"
-        raise ValueError(message)
-    if not (np.isfinite(arr).all() and (arr >= 0.0).all() and (arr <= 1.0).all()):
-        message = f"{name} must be finite and in [0, 1]"
-        raise ValueError(message)
-    return arr
-
-
-def _region_point_weights(geometry: Geometry, region: str) -> NDArray[np.float64]:
-    if not isinstance(region, str):
-        message = f"region must be a str, got {type(region).__name__}"
-        raise TypeError(message)
-    key = f"{REGION_PREFIX}{region}"
-    if key not in geometry.face:
-        known = sorted(name.removeprefix(REGION_PREFIX) for name in geometry.face if name.startswith(REGION_PREFIX))
-        message = f"no region {region!r} in geometry; available: {known}"
-        raise ValueError(message)
-    dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
-    if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
-        corner_mask = np.repeat(np.asarray(geometry.face[key], dtype=bool), geometry.face["size"])
-        dense[geometry.corner["point"][corner_mask]] = 1.0
-    return dense
-
-
-def _resolve_proxy_weights(
-    geometry: Geometry,
-    ids: Sequence[int] | NDArray[np.uint64] | None,
-    region: str | None,
-    weights: Mapping[str, Any] | ArrayLike | None,
-) -> NDArray[np.float64]:
-    if sum(item is not None for item in (ids, region, weights)) > 1:
-        message = "give at most one of ids, region, or weights"
-        raise ValueError(message)
-    count = len(geometry.point["id"])
-    if ids is None and region is None and weights is None:
-        return np.ones(count, dtype=np.float64)
-    if ids is not None:
-        ids_arr = packing.parse_uint64_ids(ids, name="ids")
-        _require_unique_ids(ids_arr, "ids")
-        rows = _lookup_point_rows(geometry, ids_arr, "ids")
-        dense = np.zeros(count, dtype=np.float64)
-        dense[rows] = 1.0
-        return dense
-    if region is not None:
-        return _region_point_weights(geometry, region)
-    if isinstance(weights, Mapping):
-        if "ids" not in weights or "weights" not in weights:
-            message = "weights mapping must contain 'ids' and 'weights'"
-            raise ValueError(message)
-        ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
-        _require_unique_ids(ids_arr, "weights['ids']")
-        vals = _parse_unit_weights_1d(weights["weights"], "weights['weights']", len(ids_arr))
-        rows = _lookup_point_rows(geometry, ids_arr, "weights['ids']")
-        dense = np.zeros(count, dtype=np.float64)
-        dense[rows] = vals
-        return dense
-    return _parse_unit_weights_1d(weights, "weights", count)
 
 
 def _proxy_vertex_normals(
@@ -501,14 +335,11 @@ def assign_material(
             "missing": missing,
         }
     if region is not None:
-        key = f"{REGION_PREFIX}{region}"
-        if key not in geometry.face:
-            known = sorted(name.removeprefix(REGION_PREFIX) for name in geometry.face if name.startswith(REGION_PREFIX))
-            message = f"no region {region!r} in geometry; available: {known}"
-            raise ValueError(message)
-        mask = np.asarray(geometry.face[key], dtype=bool)
+        mask = selection.region_face_mask(geometry, region)
     else:
-        rows, missing = _face_rows(geometry, faces)
+        rows, missing = selection.lookup_ids(
+            geometry.face["id"], faces, name="faces", allow_missing=True, allow_out_of_range=True, allow_scalar=True
+        )
         mask = np.zeros(face_count, dtype=bool)
         mask[rows] = True
     if not bool(mask.any()):
@@ -552,27 +383,14 @@ def outline_normals(
     if widths is not None:
         if len(positions) == 0:
             for name in widths:
-                key = f"{REGION_PREFIX}{name}"
-                if key not in geometry.face:
-                    known = sorted(
-                        col.removeprefix(REGION_PREFIX) for col in geometry.face if col.startswith(REGION_PREFIX)
-                    )
-                    message = f"no region {name!r} in geometry; available: {known}"
-                    raise ValueError(message)
+                selection.region_face_mask(geometry, name)
             updates["outline_width"] = np.empty(0, dtype=np.float32)
             return geometry.replace(point=updates)
         group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
         face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
         corner_points = geometry.corner["point"]
         for name, width in widths.items():
-            key = f"{REGION_PREFIX}{name}"
-            if key not in geometry.face:
-                known = sorted(
-                    col.removeprefix(REGION_PREFIX) for col in geometry.face if col.startswith(REGION_PREFIX)
-                )
-                message = f"no region {name!r} in geometry; available: {known}"
-                raise ValueError(message)
-            region_mask = np.asarray(geometry.face[key], dtype=bool)
+            region_mask = selection.region_face_mask(geometry, name)
             pts = corner_points[region_mask[face_of_corner]]
             np.minimum.at(group_widths, inverse[pts], np.float32(width))
         group_widths[np.isinf(group_widths)] = np.float32(1.0)
@@ -662,7 +480,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     >>> out.corner["shading_normal"][0].tolist(), report["updated_corners"], report["wrote_outline"]
     ([0.0, 0.0, 1.0], 4, False)
     """
-    blend_val = _validate_unit_float(blend, "blend")
+    blend_val = selection.validate_unit_float(blend, "blend")
     iters_val = _validate_nonneg_int(smooth_iters, "smooth_iters")
     if not isinstance(write_outline, bool | np.bool_):
         message = f"write_outline must be a bool, got {type(write_outline).__name__}"
@@ -676,7 +494,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
             message = "proxy geometry must have at least one face"
             raise ValueError(message)
 
-    vert_weights = _resolve_proxy_weights(geometry, ids, region, weights)
+    vert_weights, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
     eff_vert_w = blend_val * vert_weights
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
     if len(corner_pts) == 0:

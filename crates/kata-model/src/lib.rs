@@ -11,6 +11,7 @@ pub mod source;
 pub mod spring_bone;
 pub mod standard;
 mod stats;
+mod transform;
 pub use skin::{SkinColumns, SkinRows, skin_columns};
 mod validate;
 
@@ -26,10 +27,11 @@ pub use material::{
     compact,
 };
 pub use mtoon::{MTOON_SPEC_VERSION, MToon, OutlineWidthMode};
-pub use normals::{area_normals, area_sums, area_sums_f64};
+pub use normals::{area_normals, area_sums, area_sums_f64, smooth_normals, smooth_vertex_normals};
 pub use path::{PathError, SemanticPath, glob, within};
 pub use spring_bone::{Collider, ColliderShape, Spring, SpringBones, SpringJoint};
 pub use stats::interpolated_percentile;
+pub use transform::{decompose_local, orthonormal_right_handed};
 
 pub const MM_PER_M: f32 = 1000.0;
 

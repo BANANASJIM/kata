@@ -1,37 +1,7 @@
 //! Evaluated shading data. A weld is local to one part and never changes mesh topology.
-use std::collections::HashMap;
-
-use glam::Vec3;
-use kata_model::{Column, Mesh};
+use kata_model::{Mesh, smooth_normals};
 
 use crate::scene::Shown;
-
-#[must_use]
-fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
-    let key = |p: [f32; 3]| p.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
-    let mut sums = HashMap::new();
-    for face in faces {
-        let p = face.map(|i| Vec3::from(points[i as usize]));
-        let Some(n) = (p[1] - p[0]).cross(p[2] - p[0]).try_normalize() else {
-            continue;
-        };
-        for i in 0..3 {
-            let a = p[(i + 1) % 3] - p[i];
-            let b = p[(i + 2) % 3] - p[i];
-            *sums.entry(key(p[i].to_array())).or_insert(Vec3::ZERO) += n * a.cross(b).length().atan2(a.dot(b));
-        }
-    }
-    points
-        .iter()
-        .map(|&p| {
-            sums.get(&key(p))
-                .copied()
-                .unwrap_or_default()
-                .normalize_or_zero()
-                .to_array()
-        })
-        .collect()
-}
 
 fn attr<const N: usize>(mesh: &Mesh, name: &str, i: usize) -> Option<[f32; N]> {
     let a = mesh.attributes.get(name).filter(|a| a.width == N)?;

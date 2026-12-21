@@ -1,6 +1,10 @@
 //! Sparse tensor-product interpolation between nonuniform cross sections.
 
+use glam::DVec3;
+use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
+
+use crate::subd::{self, patch::identify};
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -136,4 +140,43 @@ pub fn periodic(t: f64, n: usize) -> [(usize, f64); 4] {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let start = phase as usize + n - 1;
     std::array::from_fn(|i| ((start + i) % n, weights[i] / 6.))
+}
+
+/// Control-pole grid evaluated on explicit `(columns, rows)` stations into a subdivision cage.
+#[derive(Deserialize)]
+pub struct GridPatch {
+    pub grid: Grid,
+    pub poles: Vec<Vec<[f64; 3]>>,
+    pub columns: Vec<f64>,
+    pub rows: Vec<f64>,
+}
+
+/// Evaluates `patch` on its `(columns, rows)` stations and returns an identified subdivision cage mesh.
+pub fn loft_grid(patch: &GridPatch) -> Result<Mesh, String> {
+    patch.grid.validate()?;
+    let width = patch.grid.width();
+    if patch.poles.len() != patch.grid.v.len() || patch.poles.iter().any(|r| r.len() != width) {
+        return Err(format!("expected poles [{}, {width}, 3] in meters", patch.grid.v.len()));
+    }
+    check(&patch.columns, "columns")?;
+    check(&patch.rows, "rows")?;
+    let closed = matches!(patch.grid.u, Axis::Ring(_));
+    if closed && patch.columns[patch.columns.len() - 1] - patch.columns[0] >= 1. {
+        return Err("closed columns must span less than one turn".into());
+    }
+    let mut points = Vec::with_capacity(patch.rows.len() * patch.columns.len());
+    for &v in &patch.rows {
+        for &u in &patch.columns {
+            let point: DVec3 = patch
+                .grid
+                .row([u, v])
+                .into_iter()
+                .map(|(k, w)| DVec3::from_array(patch.poles[k / width][k % width]) * w)
+                .sum();
+            points.push(point.as_vec3().to_array());
+        }
+    }
+    let mut mesh = subd::cage(&points, patch.columns.len(), closed)?;
+    identify(&mut mesh, &patch.columns, &patch.rows);
+    Ok(mesh)
 }

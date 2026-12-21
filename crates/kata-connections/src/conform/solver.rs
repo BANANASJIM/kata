@@ -3,47 +3,16 @@ use super::rotations::{
 };
 use super::support::SupportSurface;
 use super::{Falloff, Options};
-use crate::harmonic::ShellGraph;
+use crate::harmonic::{ShellGraph, intrinsic_distances};
 use glam::{DMat3, DVec3, Vec3};
 use kata_kernel::field::polar_rotation;
 use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_model::Mesh;
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 
 const ARAP_CONVERGENCE_M: f64 = 1e-6;
 const MAX_CLEARANCE_ROUNDS: usize = 3;
 const CLEARANCE_EPS: f64 = 1e-6;
 const PRIOR_ROT_EPS: f64 = 1e-9;
-
-#[derive(Clone, Copy)]
-struct HeapNode {
-    dist: f64,
-    node: usize,
-}
-
-impl PartialEq for HeapNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.node == other.node
-    }
-}
-
-impl Eq for HeapNode {}
-
-impl Ord for HeapNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.node.cmp(&self.node))
-    }
-}
-
-impl PartialOrd for HeapNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 pub(super) fn build_adjacency(n_verts: usize, edges: &[(usize, usize, f64)]) -> Vec<Vec<(usize, f64)>> {
     let mut adj = vec![Vec::new(); n_verts];
@@ -52,30 +21,6 @@ pub(super) fn build_adjacency(n_verts: usize, edges: &[(usize, usize, f64)]) -> 
         adj[v].push((u, w));
     }
     adj
-}
-
-fn intrinsic_distances(positions: &[DVec3], adj: &[Vec<(usize, f64)>], seeds: &[usize], limit_m: f64) -> Vec<f64> {
-    let mut dist = vec![f64::INFINITY; positions.len()];
-    let mut heap = BinaryHeap::new();
-    for &seed in seeds {
-        dist[seed] = 0.0;
-        heap.push(HeapNode { dist: 0.0, node: seed });
-    }
-    while let Some(HeapNode { dist: d, node: u }) = heap.pop() {
-        if d > dist[u] || d >= limit_m {
-            continue;
-        }
-        for &(v, _) in &adj[u] {
-            let next = d + positions[u].distance(positions[v]);
-            if next < dist[v] {
-                dist[v] = next;
-                if next < limit_m {
-                    heap.push(HeapNode { dist: next, node: v });
-                }
-            }
-        }
-    }
-    dist
 }
 
 fn solve_poisson_step(
@@ -328,7 +273,7 @@ pub(super) fn solve_shell(inputs: &ShellSolveInputs<'_>) -> ShellResult {
     let mut rot_pinned: Vec<Option<DMat3>> = (0..n_verts).map(|u| is_contact[u].then_some(local_rots[u])).collect();
 
     if let Some(falloff_m) = inputs.opts.falloff_m {
-        let dists = intrinsic_distances(&positions, &adj, &contact_locals, falloff_m);
+        let dists = intrinsic_distances(&positions, &adj, |&(v, _)| v, &contact_locals, falloff_m);
         for (u, &d) in dists.iter().enumerate() {
             if !is_contact[u] && d >= falloff_m {
                 pinned[u] = Some(DVec3::ZERO);

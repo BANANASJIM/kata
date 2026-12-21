@@ -7,27 +7,18 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use crate::{components, harmonic, labels};
-use audit::{MoveSummary, assemble_report, audit_conformed, shift_isolated_vertices};
+use crate::clearance::shift_isolated_vertices;
+use crate::{FIELD_TOOLS, components, harmonic, labels};
+use audit::{MoveSummary, assemble_report, audit_conformed};
 use glam::DVec3;
-use kata_kernel::field::{Tools, Transport, Unclosed, displace_mesh_arrays};
+use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::{MeshFolds, Policy};
-use kata_lib::mesh::position_remap;
-use kata_lib::project::Projector;
 use kata_model::Mesh;
 use rotations::contact_surface_normals;
 use serde::{Deserialize, Serialize};
 use solver::{ShellSolveInputs, solve_shell};
 use support::SupportSurface;
-
-const TOOLS: Tools = Tools {
-    project: |mesh| {
-        let projector = Projector::new(mesh, None)?;
-        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
-    },
-    remap: position_remap,
-};
 
 /// Deformation falloff model away from the conformed contact vertices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -205,8 +196,9 @@ pub fn conform(
         .collect();
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mesh_report) = displace_mesh_arrays(&working, &shifts, opts.transport, opts.folds, opts.gap, TOOLS)
-        .map_err(|e| e.to_string())?;
+    let (mut out, mesh_report) =
+        displace_mesh_arrays(&working, &shifts, opts.transport, opts.folds, opts.gap, FIELD_TOOLS)
+            .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);

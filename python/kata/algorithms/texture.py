@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry, Image
 from kata.kernels import native
@@ -15,7 +15,6 @@ from kata.kernels import native
 _COLORSPACES = frozenset({"srgb", "linear"})
 _BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
 _BLEED_DTYPES = frozenset({np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.float32)})
-_REGION_PREFIX = "region/"
 _MAX_U8 = 255.0
 _MAX_U16 = 65535.0
 _SRGB_SLOPE = 12.92
@@ -265,15 +264,7 @@ def _restore_bleed_dtype(bled: NDArray[np.float32], dtype: np.dtype[Any]) -> NDA
 
 
 def _region_face_mask(geometry: Geometry, region: str | None) -> NDArray[np.bool_] | None:
-    if region is None:
-        return None
-    normalized = region.removeprefix(_REGION_PREFIX)
-    key = f"{_REGION_PREFIX}{normalized}"
-    if key not in geometry.face:
-        known = sorted(name.removeprefix(_REGION_PREFIX) for name in geometry.face if name.startswith(_REGION_PREFIX))
-        message = f"no region {region!r} in geometry; available: {known}"
-        raise ValueError(message)
-    return np.asarray(geometry.face[key], dtype=bool)
+    return None if region is None else selection.region_face_mask(geometry, region, strip_prefix=True)
 
 
 def _uv_array(geometry: Geometry, uv: str) -> NDArray[np.float32]:

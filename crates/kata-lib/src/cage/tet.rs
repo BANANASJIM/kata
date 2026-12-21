@@ -5,8 +5,8 @@ use parry3d_f64::query::PointQueryWithLocation;
 use parry3d_f64::shape::TriMesh;
 use rayon::prelude::*;
 
-use super::bvh::{Aabb, TetBvh};
 use super::{AREA_EPS, BindStats, DEGEN_EPS, ExteriorMode, TetBinding, as_dvecs, build_trimesh};
+use crate::bvh::{Aabb, AabbBvh};
 
 const BARY_EPS: f64 = 1e-9;
 
@@ -143,7 +143,7 @@ struct TetCageQuery<'a> {
     cage_pts: &'a [DVec3],
     tets: &'a [[u32; 4]],
     inv_dms: &'a [DMat3],
-    bvh: &'a TetBvh,
+    bvh: &'a AabbBvh,
     boundary: &'a [BoundaryFace],
     boundary_mesh: &'a TriMesh,
     exterior: ExteriorMode,
@@ -238,7 +238,7 @@ pub fn bind_tet(
         inv_dms.push(dm.inverse());
         aabbs.push(Aabb::from_points(tet.map(|v| cage_pts[v as usize])));
     }
-    let bvh = TetBvh::build(&aabbs);
+    let bvh = AabbBvh::build(&aabbs);
     let boundary = extract_tet_boundary(tets);
     if boundary.is_empty() {
         return Err("tet cage has no boundary faces".into());

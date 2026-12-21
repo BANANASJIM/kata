@@ -1,0 +1,46 @@
+"""Shared material schema constants used by shading validation, exporters, and cross-language sync tests."""
+
+from __future__ import annotations
+
+MATERIAL_PREFIX = "material/"
+IMAGE_PREFIX = "image/"
+MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
+
+KATA_TOON_KEYS = frozenset(
+    {
+        "shade_color",
+        "shading_shift",
+        "shading_toony",
+        "gi_equalization",
+        "matcap",
+        "rim",
+        "outline",
+        "uv_animation",
+        "ramp",
+        "shadow_threshold",
+        "specular_band",
+    }
+)
+DRAW_KEYS = frozenset(
+    {
+        "alpha_mode",
+        "alpha_cutoff",
+        "blend_mode",
+        "double_sided",
+        "render_queue",
+        "depth_write",
+        "stencil",
+        "cast_shadow",
+        "receive_shadow",
+    }
+)
+ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
+ALPHA_MODE_GLTF = {"opaque": "OPAQUE", "mask": "MASK", "blend": "BLEND"}
+BLEND_MODES = frozenset({"alpha", "multiply", "add", "premultiplied"})
+COMPARE_OPS = frozenset({"never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always"})
+STENCIL_OPS = frozenset(
+    {"keep", "zero", "replace", "invert", "increment_clamp", "decrement_clamp", "increment_wrap", "decrement_wrap"}
+)
+STENCIL_STATE_KEYS = frozenset({"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op"})
+SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias"})
+MAX_SHADOW_LAYERS = 4

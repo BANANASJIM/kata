@@ -1,30 +1,19 @@
 //! Multi-obstacle clearance resolution with harmonic falloff, Laplacian smoothing, and frozen-vertex preservation.
 
 use crate::{
-    components,
-    harmonic::{self, ShellGraph},
+    FIELD_TOOLS, components,
+    harmonic::{self, ShellGraph, intrinsic_distances},
     labels,
 };
 use glam::{DVec3, Vec3};
-use kata_kernel::field::{DEFAULT_GAP, Tools, Transport, displace_mesh_arrays, referenced};
+use kata_kernel::field::{DEFAULT_GAP, Transport, displace_mesh_arrays, referenced};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::Policy;
 use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::mesh::position_remap;
-use kata_lib::project::Projector;
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
-use std::cmp::Ordering;
-use std::collections::{BTreeSet, BinaryHeap};
-
-const TOOLS: Tools = Tools {
-    project: |mesh| {
-        let projector = Projector::new(mesh, None)?;
-        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
-    },
-    remap: position_remap,
-};
+use std::collections::BTreeSet;
 
 /// Solver and transport options for [`resolve`].
 #[derive(Clone, Copy, Debug)]
@@ -48,35 +37,6 @@ pub struct ClearanceReport {
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
-struct HeapNode {
-    dist: f64,
-    node: usize,
-}
-
-impl PartialEq for HeapNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.node == other.node
-    }
-}
-
-impl Eq for HeapNode {}
-
-impl Ord for HeapNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.node.cmp(&self.node))
-    }
-}
-
-impl PartialOrd for HeapNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 fn clamp_shift(delta: DVec3, max_shift_m: Option<f64>) -> DVec3 {
     if let Some(cap) = max_shift_m {
         let len = delta.length();
@@ -94,30 +54,6 @@ fn build_unweighted_adjacency(n_verts: usize, edges: &[(usize, usize, f64)]) -> 
         adj[v].push(u);
     }
     adj
-}
-
-fn intrinsic_distances(positions: &[DVec3], adj: &[Vec<usize>], seeds: &[usize], limit_m: f64) -> Vec<f64> {
-    let mut dist = vec![f64::INFINITY; positions.len()];
-    let mut heap = BinaryHeap::new();
-    for &seed in seeds {
-        dist[seed] = 0.0;
-        heap.push(HeapNode { dist: 0.0, node: seed });
-    }
-    while let Some(HeapNode { dist: d, node: u }) = heap.pop() {
-        if d > dist[u] || d >= limit_m {
-            continue;
-        }
-        for &v in &adj[u] {
-            let next = d + positions[u].distance(positions[v]);
-            if next < dist[v] {
-                dist[v] = next;
-                if next < limit_m {
-                    heap.push(HeapNode { dist: next, node: v });
-                }
-            }
-        }
-    }
-    dist
 }
 
 fn validate_inputs(mesh: &Mesh, weights: Option<&[f64]>, opts: Options) -> Result<(), String> {
@@ -255,7 +191,7 @@ fn solve_shell_clearance(
 
     let adj = build_unweighted_adjacency(positions.len(), graph.edges());
     let dists = if opts.falloff_m > 0.0 {
-        intrinsic_distances(positions, &adj, &seeds, opts.falloff_m)
+        intrinsic_distances(positions, &adj, |&v| v, &seeds, opts.falloff_m)
     } else {
         raw_pushes
             .iter()
@@ -558,7 +494,7 @@ pub fn resolve(
         Transport::Surface,
         Policy::default(),
         DEFAULT_GAP,
-        TOOLS,
+        FIELD_TOOLS,
     )
     .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);

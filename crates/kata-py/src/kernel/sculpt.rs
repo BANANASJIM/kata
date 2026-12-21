@@ -1,8 +1,9 @@
 use std::sync::LazyLock;
 
 use glam::{DMat3, Vec3};
+use kata_connections::FIELD_TOOLS;
+use kata_kernel::field::displace_mesh;
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
-use kata_kernel::field::{Tools, displace_mesh};
 use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
@@ -26,14 +27,6 @@ static DEFAULT_FOLDS: LazyLock<Policy> = LazyLock::new(|| {
         .folds
 });
 
-const TOOLS: Tools = Tools {
-    project: |mesh| {
-        let projector = Projector::new(mesh, None)?;
-        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
-    },
-    remap: position_remap,
-};
-
 #[pyfunction]
 pub(super) fn kernel_soft_select<'py>(
     py: Python<'py>,
@@ -41,7 +34,7 @@ pub(super) fn kernel_soft_select<'py>(
     selection: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let selection: Selection = from_python(selection, "selection")?;
-    let (weights, share) = py.detach(|| selection.select(&mesh.0, TOOLS)).map_err(input)?;
+    let (weights, share) = py.detach(|| selection.select(&mesh.0, FIELD_TOOLS)).map_err(input)?;
     Ok((
         owned(py, &weights, &[weights.len()])?,
         owned(py, &share, &[share.len()])?,

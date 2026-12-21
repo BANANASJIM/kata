@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import geometry as geom_kernel
@@ -19,20 +19,7 @@ SAME_FRAME = 1e-9
 MORPH_PREFIX = "morph/"
 _PAIR_COLS = 2
 _PAIR_NDIM = 2
-_MISSING_PREVIEW = 8
 _CENTER_MATCH_TOL = 1e-9
-
-
-def _rows(geometry: Geometry, ids: Any) -> tuple[Any, Any]:
-    """The rows of the points with these stable IDs, and which of the IDs the geometry has."""
-    ids = np.asarray(ids, dtype=np.uint64)
-    point_ids = geometry.point["id"]
-    if len(point_ids) == 0 or len(ids) == 0:
-        return np.empty(0, dtype=np.intp), np.zeros(len(ids), dtype=bool)
-    order = np.argsort(point_ids)
-    rows = order[np.searchsorted(point_ids, ids, sorter=order).clip(max=len(order) - 1)]
-    found = point_ids[rows] == ids
-    return rows[found], found
 
 
 def _has_faces(geometry: Geometry) -> bool:
@@ -655,7 +642,7 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
     local SO(3) polar rotations carry `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`
     and `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
     """
-    rows, found = _rows(geometry, result.arrays["id"])
+    rows, found = selection.match_ids(geometry.point["id"], result.arrays["id"])
     position = geometry.point["position"].copy()
     position[rows] = result.arrays["position"][found]
     point_updates: dict[str, Any] = {"position": position}
@@ -720,29 +707,6 @@ def _parse_fair_params(
     return float(preserve_volume), int(iterations), boundary == "fixed"
 
 
-def _check_unit_weights(values: NDArray[np.float64]) -> None:
-    if not (np.isfinite(values).all() and (values >= 0.0).all() and (values <= 1.0).all()):
-        message = "weights must be finite and in [0, 1]"
-        raise ValueError(message)
-
-
-def _scatter_id_weights(
-    geometry: Geometry, ids_arr: NDArray[np.uint64], vals: NDArray[np.float64]
-) -> tuple[NDArray[np.float32], list[int]]:
-    dense = np.zeros(len(geometry.point["id"]), dtype=np.float32)
-    rows_by_id = packing.rows_by_id(geometry.point["id"])
-    missing: list[int] = []
-    for pid_val, w_val in zip(ids_arr, vals, strict=True):
-        pid = int(pid_val)
-        rows = rows_by_id.get(pid)
-        if rows is None:
-            missing.append(pid)
-            continue
-        for row in rows:
-            dense[row] = float(w_val)
-    return dense, missing
-
-
 def _resolve_fair_weights(
     geometry: Geometry,
     ids: Sequence[int] | None,
@@ -751,29 +715,16 @@ def _resolve_fair_weights(
     if ids is not None and weights is not None:
         message = "give ids or weights, not both"
         raise ValueError(message)
-    count = len(geometry.point["id"])
-    if ids is None and weights is None:
-        return np.ones(count, dtype=np.float32), []
-    if ids is not None:
-        ids_arr = packing.parse_uint64_ids(ids, name="ids")
-        return _scatter_id_weights(geometry, ids_arr, np.ones(len(ids_arr), dtype=np.float64))
-    if isinstance(weights, Mapping):
-        if "ids" not in weights or "weights" not in weights:
-            message = "weights mapping must contain 'ids' and 'weights'"
-            raise ValueError(message)
-        ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
-        vals = np.asarray(weights["weights"], dtype=np.float64).reshape(-1)
-        if len(ids_arr) != len(vals):
-            message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
-            raise ValueError(message)
-        _check_unit_weights(vals)
-        return _scatter_id_weights(geometry, ids_arr, vals)
-    arr = np.asarray(weights, dtype=np.float64)
-    if arr.shape != (count,):
-        message = f"weights must have shape ({count},), got {arr.shape}"
-        raise ValueError(message)
-    _check_unit_weights(arr)
-    return arr.astype(np.float32), []
+    dense, missing = selection.resolve_point_weights(
+        geometry,
+        ids=ids,
+        weights=weights,
+        default_all=True,
+        allow_missing_ids=True,
+        allow_missing_mapping=True,
+        require_unique=False,
+    )
+    return dense.astype(np.float32), missing
 
 
 @register(id="fair")
@@ -849,123 +800,6 @@ def fair(  # noqa: PLR0913
     warnings.extend(fold_warnings)
     report |= {"folds": fold_report} | notes | ({"warnings": warnings} if warnings else {})
     return out, report
-
-
-def _lookup_point_rows(geometry: Geometry, wanted: NDArray[np.uint64], label: str) -> NDArray[np.intp]:
-    if len(wanted) == 0:
-        return np.empty(0, dtype=np.intp)
-    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
-    if len(point_ids) == 0:
-        missing = [int(pid) for pid in wanted[:_MISSING_PREVIEW]]
-        message = f"unknown {label} point ID(s): {missing}"
-        raise ValueError(message)
-    order = np.argsort(point_ids)
-    pos = np.searchsorted(point_ids, wanted, sorter=order).clip(max=len(order) - 1)
-    rows = order[pos]
-    matched = point_ids[rows] == wanted
-    if not bool(matched.all()):
-        missing = [int(pid) for pid in wanted[~matched][:_MISSING_PREVIEW]]
-        message = f"unknown {label} point ID(s): {missing}"
-        raise ValueError(message)
-    return np.asarray(rows, dtype=np.intp)
-
-
-def _checked_real_scalar(item: Any, name: str) -> float:
-    if isinstance(item, bool | np.bool_) or not isinstance(item, int | float | np.integer | np.floating):
-        message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-        raise TypeError(message)
-    return float(item)
-
-
-def _weights_from_ndarray(raw: NDArray[Any], name: str, expected_len: int) -> NDArray[np.float64]:
-    if raw.ndim != 1:
-        message = f"{name} must be 1D with shape ({expected_len},), got {raw.shape}"
-        raise ValueError(message)
-    if raw.dtype == np.dtype(bool):
-        message = f"{name} must be numeric, not bool"
-        raise TypeError(message)
-    if raw.dtype == np.dtype(object):
-        return np.array([_checked_real_scalar(item, name) for item in raw.tolist()], dtype=np.float64)
-    if np.issubdtype(raw.dtype, np.number) and not np.issubdtype(raw.dtype, np.complexfloating):
-        return np.asarray(raw, dtype=np.float64)
-    message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-    raise TypeError(message)
-
-
-def _parse_unit_weights_1d(raw: Any, name: str, expected_len: int) -> NDArray[np.float64]:
-    if isinstance(raw, str | bytes | bytearray):
-        message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-        raise TypeError(message)
-    if isinstance(raw, np.ndarray):
-        arr = _weights_from_ndarray(raw, name, expected_len)
-    elif isinstance(raw, Sequence):
-        arr = np.array([_checked_real_scalar(item, name) for item in raw], dtype=np.float64)
-    else:
-        message = f"{name} must be a 1D sequence of real numbers in [0, 1]"
-        raise TypeError(message)
-    if arr.shape != (expected_len,):
-        message = f"{name} must have shape ({expected_len},), got {arr.shape}"
-        raise ValueError(message)
-    _check_unit_weights(arr)
-    return arr
-
-
-def _region_point_weights(geometry: Geometry, region: str) -> NDArray[np.float64]:
-    if not isinstance(region, str):
-        message = f"region must be a str, got {type(region).__name__}"
-        raise TypeError(message)
-    key = f"region/{region}"
-    if key not in geometry.face:
-        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
-        message = f"no region {region!r} in geometry; available: {known}"
-        raise ValueError(message)
-    dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
-    if _has_faces(geometry):
-        face_mask = np.asarray(geometry.face[key], dtype=bool)
-        corner_mask = np.repeat(face_mask, geometry.face["size"])
-        dense[geometry.corner["point"][corner_mask]] = 1.0
-    return dense
-
-
-def _require_unique_ids(ids_arr: NDArray[np.uint64], name: str) -> None:
-    if len(np.unique(ids_arr)) != len(ids_arr):
-        message = f"{name} contains duplicate point IDs"
-        raise ValueError(message)
-
-
-def _resolve_symmetrize_weights(
-    geometry: Geometry,
-    ids: Sequence[int] | None,
-    region: str | None,
-    weights: Mapping[str, Any] | ArrayLike | None,
-) -> NDArray[np.float64]:
-    if sum(item is not None for item in (ids, region, weights)) > 1:
-        message = "give at most one of ids, region, or weights"
-        raise ValueError(message)
-    count = len(geometry.point["id"])
-    if ids is None and region is None and weights is None:
-        return np.ones(count, dtype=np.float64)
-    if ids is not None:
-        ids_arr = packing.parse_uint64_ids(ids, name="ids")
-        _require_unique_ids(ids_arr, "ids")
-        rows = _lookup_point_rows(geometry, ids_arr, "ids")
-        dense = np.zeros(count, dtype=np.float64)
-        dense[rows] = 1.0
-        return dense
-    if region is not None:
-        return _region_point_weights(geometry, region)
-    if isinstance(weights, Mapping):
-        if "ids" not in weights or "weights" not in weights:
-            message = "weights mapping must contain 'ids' and 'weights'"
-            raise ValueError(message)
-        ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
-        _require_unique_ids(ids_arr, "weights['ids']")
-        vals = _parse_unit_weights_1d(weights["weights"], "weights['weights']", len(ids_arr))
-        rows = _lookup_point_rows(geometry, ids_arr, "weights['ids']")
-        dense = np.zeros(count, dtype=np.float64)
-        dense[rows] = vals
-        return dense
-    return _parse_unit_weights_1d(weights, "weights", count)
 
 
 def _parse_pair_ndarray(raw: NDArray[Any]) -> NDArray[np.uint64]:
@@ -1052,21 +886,25 @@ def _resolve_symmetry_rows(
             tolerance_m=tol_val,
             edges=_polygon_edges(geometry) if _has_faces(geometry) else None,
         )
-        pair_rows = _lookup_point_rows(geometry, sym["pairs"].reshape(-1), "pairs").reshape(-1, _PAIR_COLS)
-        mid_rows = _lookup_point_rows(geometry, sym["midline"], "midline")
-        return pair_rows, mid_rows
+        pair_rows, _ = selection.lookup_ids(
+            geometry.point["id"], sym["pairs"].reshape(-1), name="pairs", label="pairs point"
+        )
+        mid_rows, _ = selection.lookup_ids(geometry.point["id"], sym["midline"], name="midline", label="midline point")
+        return pair_rows.reshape(-1, _PAIR_COLS), mid_rows
 
     pair_ids, mid_ids = _extract_pair_and_mid_ids(pairs, axis, center_val)
     flat_pairs = pair_ids.reshape(-1)
     if len(np.unique(flat_pairs)) != len(flat_pairs):
         message = "pairs contains duplicate or self-paired point IDs"
         raise ValueError(message)
-    pair_rows = _lookup_point_rows(geometry, flat_pairs, "pairs").reshape(-1, _PAIR_COLS)
+    pair_rows_flat, _ = selection.lookup_ids(geometry.point["id"], flat_pairs, name="pairs", label="pairs point")
+    pair_rows = pair_rows_flat.reshape(-1, _PAIR_COLS)
     paired_mask = np.zeros(len(geometry.point["id"]), dtype=bool)
     paired_mask[pair_rows.reshape(-1)] = True
     if mid_ids is not None:
-        _require_unique_ids(mid_ids, "pairs['midline']")
-        mid_rows = _lookup_point_rows(geometry, mid_ids, "pairs['midline']")
+        mid_rows, _ = selection.lookup_ids(
+            geometry.point["id"], mid_ids, name="pairs['midline']", label="pairs['midline'] point", require_unique=True
+        )
         if bool(paired_mask[mid_rows].any()):
             message = "pairs and midline point IDs must be disjoint"
             raise ValueError(message)
@@ -1148,7 +986,7 @@ def symmetrize(  # noqa: PLR0913
         message = f"update_rest must be a bool, got {type(update_rest).__name__}"
         raise TypeError(message)
 
-    dense_w = _resolve_symmetrize_weights(geometry, ids, region, weights)
+    dense_w, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
     pair_rows, midline_rows = _resolve_symmetry_rows(geometry, pairs, (axis, col, center_val, tol_val))
     n_pts = len(geometry.point["id"])
     unmatched_count = n_pts - _PAIR_COLS * len(pair_rows) - len(midline_rows)

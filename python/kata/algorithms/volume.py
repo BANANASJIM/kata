@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import cage as cage_kernel
@@ -722,22 +722,6 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
     }
 
 
-def _lookup_uint64_rows(ids: NDArray[np.uint64], wanted: NDArray[np.uint64], label: str) -> NDArray[np.intp]:
-    if len(ids) == 0:
-        missing = [int(item) for item in wanted]
-        msg = f"unknown {label} ID(s): {missing[:8]}"
-        raise ValueError(msg)
-    order = np.argsort(ids)
-    pos = np.searchsorted(ids, wanted, sorter=order).clip(max=len(order) - 1)
-    rows = order[pos]
-    matched = ids[rows] == wanted
-    if not bool(matched.all()):
-        missing = [int(item) for item in wanted[~matched]]
-        msg = f"unknown {label} ID(s): {missing[:8]}"
-        raise ValueError(msg)
-    return np.asarray(rows, dtype=np.intp)
-
-
 def _select_by_region(
     geometry: Geometry,
     positions: NDArray[np.float64],
@@ -745,12 +729,7 @@ def _select_by_region(
     tri_faces: NDArray[np.intp],
     region: str,
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    key = f"region/{region}"
-    if key not in geometry.face:
-        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
-        msg = f"no region {region!r}; regions: {known}"
-        raise ValueError(msg)
-    face_mask = np.asarray(geometry.face[key], dtype=bool)
+    face_mask = selection.region_face_mask(geometry, region)
     if not bool(face_mask.any()):
         msg = f"region {region!r} selects no faces"
         raise ValueError(msg)
@@ -765,8 +744,7 @@ def _select_by_faces(
     tri_faces: NDArray[np.intp],
     faces: Sequence[int] | NDArray[np.uint64],
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    wanted_faces = packing.parse_uint64_ids(faces, name="faces", allow_empty=False)
-    face_rows = _lookup_uint64_rows(np.asarray(geometry.face["id"], dtype=np.uint64), wanted_faces, "face")
+    face_rows, _ = selection.lookup_ids(geometry.face["id"], faces, name="faces", label="face", allow_empty=False)
     face_mask = np.zeros(len(geometry.face["size"]), dtype=bool)
     face_mask[face_rows] = True
     sel_tris = all_tris[face_mask[tri_faces]]
@@ -780,8 +758,7 @@ def _select_by_ids(
     tri_faces: NDArray[np.intp],
     ids: Sequence[int] | NDArray[np.uint64],
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    wanted_ids = packing.parse_uint64_ids(ids, name="ids", allow_empty=False)
-    point_rows = _lookup_uint64_rows(np.asarray(geometry.point["id"], dtype=np.uint64), wanted_ids, "point")
+    point_rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="ids", label="point", allow_empty=False)
     point_mask = np.zeros(len(positions), dtype=bool)
     point_mask[point_rows] = True
     sizes = np.asarray(geometry.face["size"], dtype=np.int64)

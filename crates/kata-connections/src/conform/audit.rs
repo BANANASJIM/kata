@@ -1,10 +1,10 @@
 use super::support::SupportSurface;
 use super::{ConformReport, Options};
 use glam::{DVec3, Vec3};
-use kata_kernel::field::{MeshReport, referenced};
+use kata_kernel::field::MeshReport;
 use kata_lib::distance::gap as surface_gap;
 use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface as intersect_surface};
-use kata_model::{Level, Mesh, Values};
+use kata_model::Mesh;
 use std::collections::BTreeSet;
 
 const PENETRATION_EPS: f64 = 1e-5;
@@ -27,40 +27,6 @@ pub(super) struct MoveSummary {
     pub(super) unbound_component_ids: Vec<u64>,
 }
 
-pub(super) fn shift_isolated_vertices(out: &mut Mesh, mesh: &Mesh, displacements: &[[f32; 3]], update_rest: bool) {
-    let used = referenced(mesh);
-    if used.iter().all(|&u| u) {
-        return;
-    }
-    let mut positions = out.positions.to_vec();
-    let mut moved_any = false;
-    let nonzero = |d: [f32; 3]| d.iter().any(|&c| c.to_bits() != 0);
-    for (v, &is_used) in used.iter().enumerate() {
-        if !is_used && nonzero(displacements[v]) {
-            positions[v] = (Vec3::from(positions[v]) + Vec3::from(displacements[v])).to_array();
-            moved_any = true;
-        }
-    }
-    if !moved_any {
-        return;
-    }
-    out.positions = positions.into();
-    if update_rest
-        && let Some(attr) = out.attributes.get_mut("rest")
-        && attr.level == Level::Point
-        && attr.width == 3
-        && let Values::F32(values) = &mut attr.values
-    {
-        let mut next = values.to_vec();
-        for (v, chunk) in next.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            if !used[v] && nonzero(displacements[v]) {
-                *chunk = (Vec3::from(*chunk) + Vec3::from(displacements[v])).to_array();
-            }
-        }
-        *values = next.into();
-    }
-}
-
 pub(super) fn audit_conformed(
     out: &Mesh,
     shells: &[Vec<usize>],
@@ -76,7 +42,7 @@ pub(super) fn audit_conformed(
     for &global in shells.iter().flatten() {
         let point = Vec3::from(out.positions[global]).as_dvec3();
         if is_contact[global] {
-            let (hit, face_n) = support.projector.oriented(out.positions[global]);
+            let (hit, face_n) = support.projector().oriented(out.positions[global]);
             let foot = Vec3::from(hit.point).as_dvec3();
             let n_smooth = support.smooth_normal_at(&hit, face_n);
             let actual = hit

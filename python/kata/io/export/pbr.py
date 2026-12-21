@@ -9,11 +9,11 @@ from kata.io.export.common import (
     _ALPHA_MODE_GLTF,
     _EPS,
     _GLTF_EXTENSION_DEFAULTS,
-    _GLTF_UNSUPPORTED_DRAW,
     _MATERIAL_SECTIONS,
     _RGB_CHANNELS,
     _TWO_STOPS,
-    _VRM_UNSUPPORTED_DRAW,
+    GLTF_UNSUPPORTED_DRAW,
+    VRM_UNSUPPORTED_DRAW,
     _is_number,
     _manifest_entry,
 )
@@ -196,7 +196,7 @@ def _apply_draw_core(  # noqa: PLR0913
     _apply_alpha_draw(draw, gltf_pbr, mat, subject, manifest)
     if "double_sided" in draw:
         mat["doubleSided"] = bool(draw["double_sided"])
-    unsupported = _VRM_UNSUPPORTED_DRAW if for_vrm else _GLTF_UNSUPPORTED_DRAW
+    unsupported = VRM_UNSUPPORTED_DRAW if for_vrm else GLTF_UNSUPPORTED_DRAW
     for key in unsupported:
         if key in draw:
             target = "VRM 1.0" if for_vrm else "plain glTF"

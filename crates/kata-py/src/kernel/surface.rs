@@ -1,25 +1,24 @@
 use super::{Geometry, Part, Parts, from_python, from_python_opt, input, to_python};
-use glam::{DVec3, Vec3};
+use glam::Vec3;
+use kata_connections::surface as surface_ops;
 use kata_garment::{
     PanelSpec,
     fit::{self, Collider, Contact, Solve},
 };
-use kata_kernel::resample::{Placement, Stencil, resample};
 use kata_lib::{
-    loft::{self, Axis, Grid},
+    loft::{self, Grid, GridPatch},
     section::section,
     subd::{
         self,
         curve::{self, Curve},
-        offset,
-        patch::{Patch, identify},
+        patch::Patch,
         relief::{self, Ridge, RidgeSpec},
     },
 };
-use kata_model::{Attribute, Carry, Level, Mesh, Values};
+use kata_model::{Mesh, Values};
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 #[pyfunction]
@@ -148,46 +147,10 @@ pub(super) fn kernel_subd_cage(rows: Vec<Vec<[f32; 3]>>, closed: bool) -> PyResu
         .map_err(input)
 }
 
-#[derive(Deserialize)]
-struct GridPatch {
-    grid: Grid,
-    poles: Vec<Vec<[f64; 3]>>,
-    columns: Vec<f64>,
-    rows: Vec<f64>,
-}
-
 #[pyfunction]
-pub(super) fn kernel_surface_loft_grid(patch: &Bound<'_, PyAny>) -> PyResult<Part> {
+pub(super) fn kernel_surface_loft_grid(py: Python<'_>, patch: &Bound<'_, PyAny>) -> PyResult<Part> {
     let patch: GridPatch = from_python(patch, "patch")?;
-    patch.grid.validate().map_err(input)?;
-    let width = patch.grid.width();
-    if patch.poles.len() != patch.grid.v.len() || patch.poles.iter().any(|r| r.len() != width) {
-        return Err(input(format!(
-            "expected poles [{}, {width}, 3] in meters",
-            patch.grid.v.len()
-        )));
-    }
-    loft::check(&patch.columns, "columns").map_err(input)?;
-    loft::check(&patch.rows, "rows").map_err(input)?;
-    let closed = matches!(patch.grid.u, Axis::Ring(_));
-    if closed && patch.columns[patch.columns.len() - 1] - patch.columns[0] >= 1. {
-        return Err(input("closed columns must span less than one turn"));
-    }
-    let mut points = Vec::new();
-    for &v in &patch.rows {
-        for &u in &patch.columns {
-            let point: DVec3 = patch
-                .grid
-                .row([u, v])
-                .into_iter()
-                .map(|(k, w)| DVec3::from_array(patch.poles[k / width][k % width]) * w)
-                .sum();
-            points.push(point.as_vec3().to_array());
-        }
-    }
-    let mut mesh = subd::cage(&points, patch.columns.len(), closed).map_err(input)?;
-    identify(&mut mesh, &patch.columns, &patch.rows);
-
+    let mesh = py.detach(|| loft::loft_grid(&patch)).map_err(input)?;
     Ok(Part(mesh))
 }
 
@@ -196,7 +159,7 @@ type Edit<'py> = (Part, Bound<'py, PyAny>);
 #[pyfunction]
 pub(super) fn kernel_surface_patch<'py>(py: Python<'py>, patch: &Bound<'py, PyAny>) -> PyResult<Edit<'py>> {
     let patch: Patch = from_python(patch, "patch")?;
-    let (mesh, report) = patch.build().map_err(input)?;
+    let (mesh, report) = py.detach(|| patch.build()).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
@@ -225,35 +188,9 @@ pub(super) fn kernel_subd_evaluate(
     level: u32,
     derivatives: bool,
 ) -> PyResult<Edit<'_>> {
-    let mesh = &geometry.0;
-    let eval = subd::evaluate(mesh, level).map_err(input)?;
-    let stencil = Stencil {
-        placement: None,
-        step: u64::from_le_bytes(*b"subdview"),
-        origins: Some(
-            eval.corners
-                .iter()
-                .map(|row| row.iter().map(|&(i, _)| i).collect())
-                .collect(),
-        ),
-        rows: eval.rows,
-        corners: Some(eval.corners),
-        polygon_sizes: Some(vec![4; eval.indices.len() / 2].into()),
-        indices: eval.indices,
-        parents: eval.parents,
-    };
-    let sampled = resample(mesh, &stencil).map_err(input)?;
-    let mut view = sampled.mesh;
-    // Round the f64 limit evaluation only once, exactly as in the fit audit.
-    view.positions = eval.positions;
-    for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
-        view.attributes.remove(name);
-    }
-
-    view.normals = Some(kata_lib::mesh::vertex_normals(&view.positions, &view.indices));
-
-    let mut info = eval.basis.point_info(mesh, derivatives);
-    info["omitted_attributes"] = json!(sampled.dropped);
+    let (view, info) = py
+        .detach(|| surface_ops::subd_evaluate(&geometry.0, level, derivatives))
+        .map_err(input)?;
     Ok((Part(view), to_python(py, &info)?))
 }
 
@@ -270,9 +207,14 @@ pub(super) fn kernel_subd_fit<'py>(
 ) -> PyResult<Edit<'py>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
-    let (mut result, mut report) = subd::fit(&mesh, &target.0, &settings).map_err(input)?;
-    result.attributes.remove(subd::LEVEL_KEY);
-    report["constraints"] = settings.constraints(&mesh).map_err(input)?.check(&result);
+    let (result, report) = py
+        .detach(|| {
+            let (mut result, mut report) = subd::fit(&mesh, &target.0, &settings)?;
+            result.attributes.remove(subd::LEVEL_KEY);
+            report["constraints"] = settings.constraints(&mesh)?.check(&result);
+            Ok::<_, String>((result, report))
+        })
+        .map_err(input)?;
     Ok((Part(result), to_python(py, &report)?))
 }
 
@@ -284,10 +226,12 @@ pub(super) fn kernel_subd_measure<'py>(
     level: u32,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    to_python(
-        py,
-        &subd::measure(&cage(geometry), &target.0, &settings(options)?, level).map_err(input)?,
-    )
+    let mesh = cage(geometry);
+    let settings = settings(options)?;
+    let report = py
+        .detach(|| subd::measure(&mesh, &target.0, &settings, level))
+        .map_err(input)?;
+    to_python(py, &report)
 }
 
 #[pyfunction]
@@ -297,8 +241,10 @@ pub(super) fn kernel_subd_fair<'py>(
     settings: &Bound<'py, PyAny>,
     level: u32,
 ) -> PyResult<Edit<'py>> {
-    let (mesh, report) = subd::fair(&cage(geometry), &from_python(settings, "settings")?, level).map_err(input)?;
-    Ok((Part(mesh), to_python(py, &report)?))
+    let mesh = cage(geometry);
+    let fair_settings = from_python(settings, "settings")?;
+    let (out, report) = py.detach(|| subd::fair(&mesh, &fair_settings, level)).map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
 }
 
 #[pyfunction]
@@ -311,7 +257,9 @@ pub(super) fn kernel_surface_panels<'py>(
 ) -> PyResult<Edit<'py>> {
     let spec: PanelSpec = from_python(spec, "spec")?;
     let names = names.unwrap_or_default();
-    let (mesh, layout) = kata_garment::build_panels(body.as_ref().map(|g| &g.0), &names, &spec).map_err(input)?;
+    let (mesh, layout) = py
+        .detach(|| kata_garment::build_panels(body.as_ref().map(|g| &g.0), &names, &spec))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &layout)?))
 }
 
@@ -323,12 +271,9 @@ pub(super) fn kernel_surface_offset<'py>(
     distance_m: f64,
     scale: Option<&str>,
 ) -> PyResult<Edit<'py>> {
-    let front = &geometry.0;
-    subd::validate_cage(front).map_err(input)?;
-    let (mut back, offsets) = offset::displaced(front, distance_m, scale).map_err(input)?;
-    back.normals = Some(kata_lib::mesh::vertex_normals(&back.positions, &back.indices));
-    subd::validate_cage(&back).map_err(input)?;
-    let report = offset::offset_report(front, &back, &offsets, &back).map_err(input)?;
+    let (back, report) = py
+        .detach(|| surface_ops::surface_offset(&geometry.0, distance_m, scale))
+        .map_err(input)?;
     Ok((Part(back), to_python(py, &report)?))
 }
 
@@ -341,69 +286,10 @@ pub(super) fn kernel_surface_shell<'py>(
     scale: Option<&str>,
     rim: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Edit<'py>> {
-    if !thickness_m.is_finite() || thickness_m <= 0.0 {
-        return Err(input("shell thickness_m must be finite and positive"));
-    }
-    let front = &geometry.0;
-    for label in ["front", "lining", "rim"] {
-        if front.regions.contains_key(label) || front.attributes.contains_key(&format!("region/{label}")) {
-            return Err(input(format!("shell needs a free region named {label}")));
-        }
-    }
-    subd::validate_cage(front).map_err(input)?;
     let rim: Option<Vec<[u64; 2]>> = from_python_opt(rim, "rim")?;
-    let (back, offsets) = offset::displaced(front, -thickness_m, scale).map_err(input)?;
-    if offsets.iter().any(|&d| d >= 0.0) {
-        return Err(input("shell thickness must be positive at every point"));
-    }
-    let plan = offset::shell_plan(front, &back, rim).map_err(input)?;
-    let front_tris = plan.front_triangles;
-    let front_polys = plan.front_polygons;
-    let n = plan.front_vertices;
-    let stencil = Stencil {
-        step: u64::from_le_bytes(*b"shell_in"),
-        rows: (0..n).chain(0..n).map(|i| vec![(i, 1.0)]).collect(),
-        indices: plan.indices.into(),
-        parents: plan.parents,
-        placement: Some(Placement {
-            point_ids: plan.point_ids.into(),
-            positions: plan.positions.into(),
-        }),
-        polygon_sizes: Some(plan.polygon_sizes.into()),
-        ..Stencil::default()
-    };
-    let sampled = resample(front, &stencil).map_err(input)?;
-    let mut mesh = sampled.mesh;
-    mesh.face_ids = Some(plan.face_ids.into());
-    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
-    let total_polys = mesh.polygon_count();
-    let total_tris = mesh.indices.len();
-    for (label, poly_begin, poly_end, tri_begin, tri_end) in [
-        ("front", 0, front_polys, 0, front_tris),
-        ("lining", front_polys, 2 * front_polys, front_tris, 2 * front_tris),
-        ("rim", 2 * front_polys, total_polys, 2 * front_tris, total_tris),
-    ] {
-        let mut mask = vec![0_i32; total_polys];
-        mask[poly_begin..poly_end].fill(1);
-        mesh.attributes.insert(
-            format!("region/{label}"),
-            Attribute {
-                level: Level::Face,
-                carry: Carry::Majority,
-                width: 1,
-                values: Values::I32(mask.into()),
-                edges: None,
-            },
-        );
-        mesh.regions.insert(
-            label.into(),
-            kata_lib::panels::face_range(tri_begin, tri_end).map_err(input)?,
-        );
-    }
-    subd::validate_cage(&mesh).map_err(input)?;
-    let mut report = offset::offset_report(front, &back, &offsets, &mesh).map_err(input)?;
-    report["omitted_attributes"] = json!(sampled.dropped);
-    report["limit"] = offset::limit_thickness(&mesh).map_err(input)?;
+    let (mesh, report) = py
+        .detach(|| surface_ops::surface_shell(&geometry.0, thickness_m, scale, rim))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
@@ -417,35 +303,13 @@ pub(super) fn kernel_surface_clearance<'py>(
     region: Option<&str>,
     mask: Option<Vec<bool>>,
 ) -> PyResult<Edit<'py>> {
-    let mesh = &geometry.0;
-    let shifts = kata_lib::project::clearance_shifts(&mesh.positions, &surface.0, &wanted, region, mask.as_deref())
+    let (cleared, report) = py
+        .detach(|| surface_ops::surface_clearance(&geometry.0, &surface.0, &wanted, region, mask.as_deref()))
         .map_err(input)?;
-    let Some(cleared) = kata_kernel::field::displace_mesh(mesh, &|vertex, _| shifts[vertex]) else {
-        let report = json!({"moved": 0, "max_m": 0.0, "worst": Value::Null});
-        return Ok((Part(geometry.0), to_python(py, &report)?));
-    };
-    let keys = mesh.point_keys();
-    let mut moved_by_id = BTreeMap::<u64, f64>::new();
-    for (i, (&old, &new)) in mesh.positions.iter().zip(cleared.positions.iter()).enumerate() {
-        if old.iter().zip(new).any(|(a, b)| a.to_bits() != b.to_bits()) {
-            let dist = DVec3::from(new.map(f64::from)).distance(DVec3::from(old.map(f64::from)));
-            moved_by_id
-                .entry(keys[i])
-                .and_modify(|best| *best = best.max(dist))
-                .or_insert(dist);
-        }
-    }
-    let moved = moved_by_id.len();
-    let worst = moved_by_id
-        .iter()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(&point_id, &move_m)| json!({"point_id": point_id, "move_m": move_m}));
-    let max_m = moved_by_id.values().copied().fold(0.0_f64, f64::max);
-    let report = json!({"moved": moved, "max_m": max_m, "worst": worst});
     Ok((Part(cleared), to_python(py, &report)?))
 }
 
-fn build_colliders<'a>(contacts: &'a [Contact], colliders: &'a Parts) -> PyResult<Vec<Collider<'a>>> {
+fn build_colliders<'a>(contacts: &'a [Contact], colliders: &'a Parts) -> Result<Vec<Collider<'a>>, String> {
     contacts
         .iter()
         .map(|rule| {
@@ -454,12 +318,10 @@ fn build_colliders<'a>(contacts: &'a [Contact], colliders: &'a Parts) -> PyResul
                 .get(name)
                 .ok_or_else(|| {
                     let known: Vec<_> = colliders.keys().map(String::as_str).collect();
-                    input(format!(
-                        "contact references missing collider {name:?}; given: {known:?}"
-                    ))
+                    format!("contact references missing collider {name:?}; given: {known:?}")
                 })?
                 .0;
-            Collider::new(rule, mesh).map_err(input)
+            Collider::new(rule, mesh)
         })
         .collect()
 }
@@ -482,34 +344,41 @@ pub(super) fn kernel_surface_settle<'py>(
     colliders: Parts,
 ) -> PyResult<Edit<'py>> {
     let solve: Solve = from_python(solve, "solve")?;
-    let active = build_colliders(&solve.contacts, &colliders)?;
-    let before = fit::review_report(&rest.0, &geometry.0, &active).map_err(input)?;
-    let mut settled = fit::settle(&rest.0, &geometry.0, &active, &solve).map_err(input)?;
-    let max_move_m = settled
-        .positions
-        .iter()
-        .zip(geometry.0.positions.iter())
-        .map(|(&a, &b)| Vec3::from(a).distance(Vec3::from(b)))
-        .fold(0.0_f32, f32::max);
-    if max_move_m > 0.0 {
-        settled.normals = Some(
-            kata_lib::panels::sheet_normals(&settled.positions, &settled.indices)
-                .0
-                .into(),
-        );
-    }
-    let after = fit::review_report(&rest.0, &settled, &active).map_err(input)?;
-    let warnings = if after.unresolved {
-        vec!["inspect after for residual crossings, gaps or unknown samples"]
-    } else {
-        Vec::new()
-    };
-    let report = SettleReport {
-        max_move_m,
-        before,
-        after,
-        warnings,
-    };
+    let (settled, report) = py
+        .detach(|| {
+            let active = build_colliders(&solve.contacts, &colliders)?;
+            let before = fit::review_report(&rest.0, &geometry.0, &active)?;
+            let mut settled = fit::settle(&rest.0, &geometry.0, &active, &solve)?;
+            let max_move_m = settled
+                .positions
+                .iter()
+                .zip(geometry.0.positions.iter())
+                .map(|(&a, &b)| Vec3::from(a).distance(Vec3::from(b)))
+                .fold(0.0_f32, f32::max);
+            if max_move_m > 0.0 {
+                settled.normals = Some(
+                    kata_lib::panels::sheet_normals(&settled.positions, &settled.indices)
+                        .0
+                        .into(),
+                );
+            }
+            let after = fit::review_report(&rest.0, &settled, &active)?;
+            let warnings = if after.unresolved {
+                vec!["inspect after for residual crossings, gaps or unknown samples"]
+            } else {
+                Vec::new()
+            };
+            Ok::<_, String>((
+                settled,
+                SettleReport {
+                    max_move_m,
+                    before,
+                    after,
+                    warnings,
+                },
+            ))
+        })
+        .map_err(input)?;
     Ok((Part(settled), to_python(py, &report)?))
 }
 
@@ -522,7 +391,11 @@ pub(super) fn kernel_surface_contact_review<'py>(
     colliders: Parts,
 ) -> PyResult<Bound<'py, PyAny>> {
     let contacts: Vec<Contact> = from_python(contacts, "contacts")?;
-    let active = build_colliders(&contacts, &colliders)?;
-    let report = fit::review_report(&rest.0, &geometry.0, &active).map_err(input)?;
+    let report = py
+        .detach(|| {
+            let active = build_colliders(&contacts, &colliders)?;
+            fit::review_report(&rest.0, &geometry.0, &active)
+        })
+        .map_err(input)?;
     to_python(py, &report)
 }
