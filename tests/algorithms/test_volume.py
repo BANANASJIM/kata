@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -129,7 +129,7 @@ def _star_cube() -> tuple[Geometry, list[list[int]], list[list[float]]]:
 
 def test_volume_algorithms_and_query_registered() -> None:
     catalog = kata.spec()
-    assert {"tet_mesh", "tet_volume", "tet_update", "soft_volumes"} <= set(catalog["steps"])
+    assert {"enclosing_cage", "tet_mesh", "tet_volume", "tet_update", "soft_volumes"} <= set(catalog["steps"])
     assert "tet_quality" in catalog["queries"]
     assert kata.spec("tet_quality")["kind"] == "query"
     update_inputs = kata.spec("tet_update")["inputs"]
@@ -450,3 +450,240 @@ def test_full_character_recipe_tet_mesh_deform_update_soft_solve_cage_deform(tmp
     rebuilt_quad = rebuilt["quad"]
     assert isinstance(rebuilt_quad, Geometry)
     np.testing.assert_array_equal(rebuilt_quad.point["position"], out.point["position"])
+
+
+def _curved_torso_cylinder(
+    *,
+    radius: float = 0.14,
+    rings: int = 9,
+    sides: int = 16,
+    id_base: int = (1 << 63) + 100,
+) -> Geometry:
+    """Open curved torso cylinder along Y with a tagged front-chest region and high uint64 IDs."""
+    ys = np.linspace(-0.2, 0.2, rings, dtype=np.float32)
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False, dtype=np.float32)
+    positions = np.array(
+        [[radius * np.cos(a), y, radius * np.sin(a)] for y in ys for a in angles],
+        dtype=np.float32,
+    )
+    quads: list[list[int]] = []
+    chest_mask: list[bool] = []
+    for r in range(rings - 1):
+        for s in range(sides):
+            sn = (s + 1) % sides
+            a, b = r * sides + s, r * sides + sn
+            c, d = (r + 1) * sides + s, (r + 1) * sides + sn
+            quads.append([a, c, d, b])
+            in_y = 2 <= r <= rings - 4
+            in_front = s < sides // 4 or s >= sides - sides // 4
+            chest_mask.append(in_y and in_front)
+    point_ids = np.arange(id_base, id_base + len(positions), dtype=np.uint64)
+    face_ids = np.arange(id_base + 10_000, id_base + 10_000 + len(quads), dtype=np.uint64)
+    return Geometry.polygons(positions, quads, 4, point_ids=point_ids, face_ids=face_ids).replace(
+        face={"region/chest": np.array(chest_mask, dtype=bool), "region/empty": np.zeros(len(quads), dtype=bool)}
+    )
+
+
+def test_enclosing_cage_closed_surface_tet_mesh_and_cage_bind_full_coverage() -> None:
+    cube = _quad_cube(-0.05, 0.05, id_base=(1 << 63) + 50)
+    cage, report = volume.enclosing_cage(cube, outer_margin_m=0.01, smooth_iters=2)
+    assert report["watertight"] is True
+    assert report["open_edges"] == 0
+    assert report["enclosed_points"] == 8
+    assert report["total_selected_points"] == 8
+    assert report["coverage"] == pytest.approx(1.0)
+    assert report["min_clearance_m"] > 0.002
+    assert report["points"] == len(cage.point["position"])
+    assert report["faces"] == len(cage.face["size"])
+
+    vol, tet_rep = volume.tet_mesh(cage, max_edge_m=0.05)
+    assert tet_rep["rest_quality"]["inverted"] == []
+    _, bind_rep = deform.cage_bind(cube, cage, volume=vol)
+    assert bind_rep["bound"] == 8
+    assert bind_rep["inside"] == 8
+    assert bind_rep["exterior"] == 0
+
+    refined, ref_rep = volume.enclosing_cage(cube, outer_margin_m=0.01, smooth_iters=1, target_edge_m=0.04)
+    assert ref_rep["watertight"] is True
+    assert ref_rep["open_edges"] == 0
+    assert ref_rep["coverage"] == pytest.approx(1.0)
+    assert ref_rep["faces"] > report["faces"]
+    ref_tris = packing.triangles(refined)
+    ref_pos = refined.point["position"].astype(np.float64)
+    edges = np.concatenate([ref_tris[:, [0, 1]], ref_tris[:, [1, 2]], ref_tris[:, [2, 0]]], axis=0)
+    max_edge = float(np.linalg.norm(ref_pos[edges[:, 1]] - ref_pos[edges[:, 0]], axis=1).max())
+    assert max_edge <= 0.042
+
+
+def test_enclosing_cage_open_curved_patch_selectors_and_full_pipeline() -> None:
+    torso = _curved_torso_cylinder()
+    chest_face_mask = torso.face["region/chest"]
+    chest_face_ids = torso.face["id"][chest_face_mask]
+    chest_tris = packing.triangles(torso)[chest_face_mask[packing.triangle_faces(torso)]]
+    chest_point_ids = torso.point["id"][np.unique(chest_tris.ravel())]
+
+    selectors: tuple[dict[str, Any], ...] = (
+        {"region": "chest"},
+        {"faces": chest_face_ids},
+        {"ids": chest_point_ids},
+    )
+    for selector in selectors:
+        _cage, rep = volume.enclosing_cage(
+            torso,
+            outer_margin_m=0.008,
+            inner_margin_m=0.008,
+            smooth_iters=2,
+            **selector,
+        )
+        assert rep["watertight"] is True
+        assert rep["open_edges"] == 0
+        assert rep["coverage"] == pytest.approx(1.0)
+        assert rep["enclosed_points"] == rep["total_selected_points"]
+        assert rep["min_clearance_m"] > 0.001
+
+    # Full pipeline: enclosing_cage -> tet_mesh -> cage_bind(region="chest") -> cage_deform.
+    chest_cage, chest_rep = volume.enclosing_cage(torso, region="chest", outer_margin_m=0.01, inner_margin_m=0.01)
+    assert chest_rep["watertight"] is True
+    assert chest_rep["coverage"] == pytest.approx(1.0)
+
+    vol, tet_rep = volume.tet_mesh(chest_cage, max_edge_m=0.04)
+    assert tet_rep["rest_quality"]["inverted"] == []
+    binding, bind_rep = deform.cage_bind(torso, chest_cage, volume=vol, region="chest")
+    assert bind_rep["bound"] == len(chest_point_ids)
+    assert bind_rep["inside"] == bind_rep["bound"]
+    assert bind_rep["exterior"] == 0
+
+    shifted_cage = chest_cage.replace(
+        point={"position": chest_cage.point["position"] + np.array([0.02, 0.0, 0.0], dtype=np.float32)}
+    )
+    shifted_vol, _ = volume.tet_update(vol, shifted_cage)
+    deformed, def_rep = deform.cage_deform(torso, binding, shifted_vol)
+    assert def_rep["moved"] == len(chest_point_ids)
+    assert def_rep["warnings"] == []
+    chest_rows = np.unique(chest_tris.ravel())
+    unselected = np.setdiff1d(np.arange(len(torso.point["position"])), chest_rows)
+    np.testing.assert_allclose(
+        deformed.point["position"][chest_rows] - torso.point["position"][chest_rows],
+        np.tile([0.02, 0.0, 0.0], (len(chest_rows), 1)),
+        atol=1e-4,
+    )
+    np.testing.assert_array_equal(deformed.point["position"][unselected], torso.point["position"][unselected])
+
+
+def test_enclosing_cage_validation() -> None:
+    torso = _curved_torso_cylinder()
+    chest_fids = torso.face["id"][torso.face["region/chest"]]
+    first_pid = int(torso.point["id"][0])
+
+    with pytest.raises(ValueError, match="at most one"):
+        volume.enclosing_cage(torso, region="chest", faces=chest_fids)
+    with pytest.raises(ValueError, match="at most one"):
+        volume.enclosing_cage(torso, region="chest", ids=[first_pid])
+    with pytest.raises(ValueError, match="outer_margin_m"):
+        volume.enclosing_cage(torso, outer_margin_m=0.0)
+    with pytest.raises(ValueError, match="inner_margin_m"):
+        volume.enclosing_cage(torso, inner_margin_m=-0.01)
+    with pytest.raises(ValueError, match="target_edge_m"):
+        volume.enclosing_cage(torso, target_edge_m=np.nan)
+    with pytest.raises(ValueError, match="smooth_iters"):
+        volume.enclosing_cage(torso, smooth_iters=-1)
+    with pytest.raises(ValueError, match="smooth_iters"):
+        volume.enclosing_cage(torso, smooth_iters=True)
+    with pytest.raises(TypeError, match="bool"):
+        volume.enclosing_cage(torso, outer_margin_m=True)
+    with pytest.raises(ValueError, match="no region"):
+        volume.enclosing_cage(torso, region="missing")
+    with pytest.raises(ValueError, match="selects no faces"):
+        volume.enclosing_cage(torso, region="empty")
+    with pytest.raises(ValueError, match="unknown point ID"):
+        volume.enclosing_cage(torso, ids=[first_pid - 1])
+    with pytest.raises(ValueError, match="unknown face ID"):
+        volume.enclosing_cage(torso, faces=[int(torso.face["id"][0]) - 1])
+    with pytest.raises(ValueError, match="unknown face ID"):
+        volume.enclosing_cage(torso, faces=[int(torso.face["id"][-1]) + 1])
+    with pytest.raises(ValueError, match="must not be empty"):
+        volume.enclosing_cage(torso, ids=[])
+    with pytest.raises(TypeError, match="integer IDs"):
+        volume.enclosing_cage(torso, ids=[True])
+
+
+def test_enclosing_cage_cold_replay(tmp_path: Path) -> None:
+    torso = _curved_torso_cylinder()
+    lib = kata.Library(tmp_path / "lib")
+    torso_a = lib.add("torso", torso, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "torso", value=torso_a)
+        .apply(
+            volume.enclosing_cage,
+            "cage",
+            id="make_cage",
+            geometry="torso",
+            region="chest",
+            outer_margin_m=0.01,
+            inner_margin_m=0.01,
+            smooth_iters=2,
+        )
+        .apply(volume.tet_mesh, "vol", id="mesh_cage", geometry="cage", max_edge_m=0.04)
+        .apply(deform.cage_bind, "bind", id="bind_chest", geometry="torso", cage="cage", volume="vol", region="chest")
+    )
+    saved = tmp_path / "saved_enclosing"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)
+    cage_a = ch["cage"]
+    cage_b = rebuilt["cage"]
+    assert isinstance(cage_a, Geometry)
+    assert isinstance(cage_b, Geometry)
+    np.testing.assert_array_equal(cage_a.point["position"], cage_b.point["position"])
+    bind_a = ch["bind"]
+    bind_b = rebuilt["bind"]
+    assert isinstance(bind_a, Data)
+    assert isinstance(bind_b, Data)
+    np.testing.assert_array_equal(bind_a.arrays["weights"], bind_b.arrays["weights"])
+
+
+def test_enclosing_cage_rejects_bowtie_pinch_and_inconsistent_winding() -> None:
+    # Bowtie open surface: two triangles sharing a single pinch boundary vertex 0.
+    bowtie = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.1, 0.0], [-0.1, 0.0, 0.0], [-0.05, -0.1, 0.0]],
+        [[0, 1, 2], [0, 3, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold pinch"):
+        volume.enclosing_cage(bowtie)
+
+    # Interior pinch vertex: two closed tetrahedra sharing only vertex 0.
+    pinched_tets = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.0, 0.1, 0.0],
+            [0.0, 0.0, 0.1],
+            [-0.1, 0.0, 0.0],
+            [0.0, -0.1, 0.0],
+            [0.0, 0.0, -0.1],
+        ],
+        [
+            [0, 2, 1],
+            [0, 1, 3],
+            [0, 3, 2],
+            [1, 2, 3],
+            [0, 4, 5],
+            [0, 5, 6],
+            [0, 6, 4],
+            [4, 6, 5],
+        ],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold pinch"):
+        volume.enclosing_cage(pinched_tets)
+
+    # Inconsistent winding: adjacent triangles traversing shared edge (0, 1) in the same direction.
+    bad_winding = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.05, 0.1, 0.0], [0.05, -0.1, 0.0]],
+        [[0, 1, 2], [0, 1, 3]],
+        3,
+    )
+    with pytest.raises(ValueError, match="inconsistent winding"):
+        volume.enclosing_cage(bad_winding)

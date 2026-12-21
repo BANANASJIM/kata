@@ -88,6 +88,7 @@ def test_only_modifying_and_field_ops_are_registered() -> None:
         "deform_skeleton",
         "cage_bind",
         "cage_deform",
+        "resolve_clearance",
     } <= steps
     cage_input = kata.spec("cage_deform")["inputs"]["cage"]
     assert cage_input["type"] == ["Geometry", "Data"]
@@ -1119,3 +1120,359 @@ def test_cage_deform_weights_strict_dtype_ndim_and_duplicate_id_validation() -> 
     for bad_dict_weights in bad_dict_cases:
         with pytest.raises(TypeError, match="numeric"):
             deform.cage_deform(patch, binding, moved_cage, weights={"ids": [500, 501], "weights": bad_dict_weights})
+
+
+def _xy_skin_grid(
+    nx: int = 11,
+    ny: int = 11,
+    *,
+    span: float = 0.1,
+    z: float = 0.0,
+    id_base: int = (1 << 63) + 5000,
+) -> kata.Geometry:
+    xs = np.linspace(-span, span, nx, dtype=np.float32)
+    ys = np.linspace(-span, span, ny, dtype=np.float32)
+    positions = np.array([[x, y, z] for y in ys for x in xs], dtype=np.float32)
+    quads = [
+        [r * nx + c, r * nx + c + 1, (r + 1) * nx + c + 1, (r + 1) * nx + c]
+        for r in range(ny - 1)
+        for c in range(nx - 1)
+    ]
+    point_ids = np.arange(id_base, id_base + len(positions), dtype=np.uint64)
+    face_ids = np.arange(id_base + 10_000, id_base + 10_000 + len(quads), dtype=np.uint64)
+    n_corners = len(quads) * 4
+    normals = np.tile([0.0, 0.0, 1.0], (n_corners, 1)).astype(np.float32)
+    return kata.Geometry.polygons(positions, quads, 4, point_ids=point_ids, face_ids=face_ids).replace(
+        point={
+            "rest": (positions + np.array([0.0, 0.0, -0.005], dtype=np.float32)).astype(np.float32),
+            "morph/bump": np.tile([0.0, 0.0, 0.01], (len(positions), 1)).astype(np.float32),
+            "outline_normal": np.tile([0.0, 0.0, 1.0], (len(positions), 1)).astype(np.float32),
+        },
+        corner={
+            "normal": normals,
+            "shading_normal": normals.copy(),
+        },
+    )
+
+
+def _closed_box_obstacle(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> kata.Geometry:
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float32,
+    )
+    quads = np.array(
+        [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [3, 7, 6, 2],
+            [0, 4, 7, 3],
+            [1, 2, 6, 5],
+        ],
+        dtype=np.uint32,
+    )
+    return kata.Geometry.polygons(verts, quads, 4)
+
+
+def _min_box_sdf(
+    geom: kata.Geometry,
+    lo: tuple[float, float, float],
+    hi: tuple[float, float, float],
+) -> float:
+    pts = geom.point["position"].astype(np.float64)
+    center = 0.5 * (np.asarray(lo, dtype=np.float64) + np.asarray(hi, dtype=np.float64))
+    half = 0.5 * (np.asarray(hi, dtype=np.float64) - np.asarray(lo, dtype=np.float64))
+    q = np.abs(pts - center) - half
+    outside = np.linalg.norm(np.maximum(q, 0.0), axis=1)
+    inside = np.minimum(np.max(q, axis=1), 0.0)
+    return float(np.min(outside + inside))
+
+
+def test_resolve_clearance_single_and_multi_overlapping_obstacles() -> None:
+    skin = _xy_skin_grid(11, 11, span=0.1, z=0.0)
+    lo_a, hi_a = (-0.04, -0.04, -0.05), (0.02, 0.04, 0.012)
+    lo_b, hi_b = (-0.02, -0.04, -0.05), (0.04, 0.04, 0.015)
+    obs_a = _closed_box_obstacle(lo_a, hi_a)
+    obs_b = _closed_box_obstacle(lo_b, hi_b)
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty(0, dtype=np.uint32), 3)
+
+    # Single obstacle clearance with smooth falloff.
+    out_single, rep_single = deform.resolve_clearance(skin, obs_a, clearance_m=0.003, falloff_m=0.04, smooth_iters=3)
+    assert rep_single["obstacles_checked"] == 1
+    assert rep_single["penetrating_before"] > 0
+    assert rep_single["below_clearance_before"] >= rep_single["penetrating_before"]
+    assert rep_single["penetrating_after"] == 0
+    assert rep_single["moved_points"] > rep_single["penetrating_before"]
+    assert rep_single["max_shift_m"] >= 0.0149
+    # Interior top-face vertices (-0.02, 0) [row 59] and (0, 0) [row 60] clear top of obs_a (0.012 + 0.003 = 0.015).
+    assert float(out_single.point["position"][59, 2]) >= 0.0149
+    assert float(out_single.point["position"][60, 2]) >= 0.0149
+    # Every vertex maintains >= clearance_m from obs_a after smoothing.
+    assert _min_box_sdf(out_single, lo_a, hi_a) >= 0.003 - 1e-4
+    # Far corner vertex stays untouched beyond falloff_m.
+    np.testing.assert_array_equal(out_single.point["position"][0], skin.point["position"][0])
+
+    # Multiple overlapping obstacles as list vs mapping vs kwargs give bit-identical results; empty skipped.
+    out_list, rep_list = deform.resolve_clearance(
+        skin, [obs_a, obs_b, empty], clearance_m=0.003, falloff_m=0.04, smooth_iters=3
+    )
+    out_dict, rep_dict = deform.resolve_clearance(
+        skin, {"a": obs_a, "b": obs_b, "empty": empty}, clearance_m=0.003, falloff_m=0.04, smooth_iters=3
+    )
+    out_kw, rep_kw = deform.resolve_clearance(skin, a=obs_a, b=obs_b, clearance_m=0.003, falloff_m=0.04, smooth_iters=3)
+    assert rep_list["obstacles_checked"] == 2
+    assert rep_dict["obstacles_checked"] == 2
+    assert rep_kw["obstacles_checked"] == 2
+    assert rep_list["penetrating_after"] == 0
+    assert float(out_list.point["position"][60, 2]) >= 0.0179
+    assert _min_box_sdf(out_list, lo_a, hi_a) >= 0.003 - 1e-4
+    assert _min_box_sdf(out_list, lo_b, hi_b) >= 0.003 - 1e-4
+    np.testing.assert_array_equal(out_list.point["position"], out_dict.point["position"])
+    np.testing.assert_array_equal(out_list.point["position"], out_kw.point["position"])
+
+    # Coincident duplicate obstacles must not double-push.
+    out_dup, rep_dup = deform.resolve_clearance(skin, [obs_a, obs_a], clearance_m=0.003, falloff_m=0.04, smooth_iters=3)
+    assert rep_dup["obstacles_checked"] == 2
+    np.testing.assert_allclose(out_dup.point["position"], out_single.point["position"], atol=1e-5)
+
+    # max_shift_m caps every vertex shift.
+    out_cap, rep_cap = deform.resolve_clearance(
+        skin, obs_b, clearance_m=0.003, falloff_m=0.03, smooth_iters=2, max_shift_m=0.005
+    )
+    shifts = np.linalg.norm(out_cap.point["position"] - skin.point["position"], axis=1)
+    assert float(shifts.max()) <= 0.005 + 1e-5
+    assert rep_cap["max_shift_m"] <= 0.005 + 1e-5
+
+    # Distant obstacle is a clean no-op.
+    far_obs = _closed_box_obstacle((1.0, 1.0, 1.0), (1.1, 1.1, 1.1))
+    out_far, rep_far = deform.resolve_clearance(skin, far_obs, clearance_m=0.003)
+    assert rep_far["moved_points"] == 0
+    assert rep_far["penetrating_before"] == 0
+    assert rep_far["penetrating_after"] == 0
+    assert rep_far["max_shift_m"] == 0.0
+    np.testing.assert_array_equal(out_far.point["position"], skin.point["position"])
+
+
+def test_resolve_clearance_frozen_boundary_preserves_normals_morphs_and_rest() -> None:
+    base = _xy_skin_grid(7, 7, span=0.06, z=0.0)
+    # Tag right half (x >= 0) as region/right; left half faces stay outside and share the x=0 boundary vertices.
+    quad_pts = base.corner["point"].reshape(-1, 4)
+    face_centers_x = base.point["position"][quad_pts, 0].mean(axis=1)
+    skin = base.replace(face={"region/right": face_centers_x > 0.0})
+    obs = _closed_box_obstacle((-0.05, -0.05, -0.05), (0.05, 0.05, 0.01))
+
+    # Dense weights freezing x <= -0.01 (adjacent to moved x >= 0.0 vertices).
+    dense_w = (skin.point["position"][:, 0] > -0.01).astype(np.float64)
+    frozen_pts = np.flatnonzero(dense_w == 0.0)
+    active_pts = np.flatnonzero(dense_w > 0.0)
+    frozen_corners = np.isin(skin.corner["point"], frozen_pts)
+
+    for update_rest in (False, True):
+        out, rep = deform.resolve_clearance(
+            skin,
+            obs,
+            clearance_m=0.003,
+            falloff_m=0.03,
+            weights=dense_w,
+            smooth_iters=2,
+            update_rest=update_rest,
+        )
+        assert rep["penetrating_after"] == 0
+        assert rep["moved_points"] > 0
+        # Zero-weight connected boundary vertices remain bit-for-bit identical across all attributes.
+        np.testing.assert_array_equal(out.point["position"][frozen_pts], skin.point["position"][frozen_pts])
+        np.testing.assert_array_equal(out.point["rest"][frozen_pts], skin.point["rest"][frozen_pts])
+        np.testing.assert_array_equal(out.point["morph/bump"][frozen_pts], skin.point["morph/bump"][frozen_pts])
+        np.testing.assert_array_equal(out.point["outline_normal"][frozen_pts], skin.point["outline_normal"][frozen_pts])
+        np.testing.assert_array_equal(out.corner["normal"][frozen_corners], skin.corner["normal"][frozen_corners])
+        np.testing.assert_array_equal(
+            out.corner["shading_normal"][frozen_corners], skin.corner["shading_normal"][frozen_corners]
+        )
+        if update_rest:
+            rest_shift = np.linalg.norm(out.point["rest"][active_pts] - skin.point["rest"][active_pts], axis=1)
+            assert float(rest_shift.max()) > 0.005
+        else:
+            np.testing.assert_array_equal(out.point["rest"], skin.point["rest"])
+
+    # Dict weights, ids, and region selectors work with high uint64 IDs.
+    active_ids = skin.point["id"][active_pts]
+    out_dict, _ = deform.resolve_clearance(
+        skin, obs, clearance_m=0.003, weights={"ids": active_ids, "weights": np.ones(len(active_ids))}
+    )
+    out_ids, _ = deform.resolve_clearance(skin, obs, clearance_m=0.003, ids=active_ids)
+    np.testing.assert_array_equal(out_dict.point["position"], out_ids.point["position"])
+
+    out_reg, rep_reg = deform.resolve_clearance(skin, obs, clearance_m=0.003, region="right")
+    assert rep_reg["penetrating_after"] == 0
+    right_verts = np.unique(quad_pts[skin.face["region/right"]].ravel())
+    left_only = np.setdiff1d(np.arange(len(skin.point["position"])), right_verts)
+    np.testing.assert_array_equal(out_reg.point["position"][left_only], skin.point["position"][left_only])
+
+
+def test_resolve_clearance_validation() -> None:
+    skin = _xy_skin_grid(5, 5, span=0.05, z=0.0)
+    obs_a = _closed_box_obstacle((-0.03, -0.03, -0.05), (0.01, 0.03, 0.01))
+    first_pid = int(skin.point["id"][0])
+
+    with pytest.raises(ValueError, match="at least one obstacle"):
+        deform.resolve_clearance(skin)
+    with pytest.raises(ValueError, match="at least one obstacle"):
+        deform.resolve_clearance(skin, [])
+    with pytest.raises(ValueError, match="at least one obstacle"):
+        deform.resolve_clearance(skin, {})
+    with pytest.raises(TypeError, match="Geometry"):
+        deform.resolve_clearance(skin, "obs")
+    with pytest.raises(TypeError, match="Geometry"):
+        deform.resolve_clearance(skin, [123])
+    with pytest.raises(ValueError, match="clearance_m"):
+        deform.resolve_clearance(skin, obs_a, clearance_m=-0.001)
+    with pytest.raises(ValueError, match="clearance_m"):
+        deform.resolve_clearance(skin, obs_a, clearance_m=np.nan)
+    with pytest.raises(TypeError, match="bool"):
+        deform.resolve_clearance(skin, obs_a, clearance_m=True)
+    with pytest.raises(ValueError, match="falloff_m"):
+        deform.resolve_clearance(skin, obs_a, falloff_m=-0.01)
+    with pytest.raises(ValueError, match="smooth_iters"):
+        deform.resolve_clearance(skin, obs_a, smooth_iters=-1)
+    with pytest.raises(ValueError, match="smooth_iters"):
+        deform.resolve_clearance(skin, obs_a, smooth_iters=True)
+    with pytest.raises(ValueError, match="max_shift_m"):
+        deform.resolve_clearance(skin, obs_a, max_shift_m=0.0)
+    with pytest.raises(ValueError, match="at most one"):
+        deform.resolve_clearance(skin, obs_a, ids=[first_pid], weights=np.ones(len(skin.point["id"])))
+    with pytest.raises(ValueError, match="unknown point ID"):
+        deform.resolve_clearance(skin, obs_a, ids=[first_pid - 1])
+    with pytest.raises(ValueError, match="duplicate"):
+        deform.resolve_clearance(skin, obs_a, weights={"ids": [first_pid, first_pid], "weights": [0.5, 1.0]})
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        deform.resolve_clearance(skin, obs_a, weights=np.full(len(skin.point["id"]), 1.5))
+    with pytest.raises(TypeError, match="numeric"):
+        deform.resolve_clearance(skin, obs_a, weights=[True] * len(skin.point["id"]))
+
+
+def test_resolve_clearance_recipe_cold_replay(tmp_path: Path) -> None:
+    skin = _xy_skin_grid(5, 5, span=0.05, z=0.0)
+    obs_a = _closed_box_obstacle((-0.03, -0.03, -0.05), (0.01, 0.03, 0.01))
+    obs_b = _closed_box_obstacle((-0.01, -0.03, -0.05), (0.03, 0.03, 0.012))
+
+    # Recipe cold replay covering both single-obstacle (`obstacles=`) and multi-obstacle (`**more_obstacles`) steps.
+    lib = kata.Library(tmp_path / "lib")
+    skin_a = lib.add("skin", skin, kind="geometry", source="test", author="test", license="MIT")
+    oa_asset = lib.add("obs_a", obs_a, kind="geometry", source="test", author="test", license="MIT")
+    ob_asset = lib.add("obs_b", obs_b, kind="geometry", source="test", author="test", license="MIT")
+
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "skin", value=skin_a)
+        .apply(source.load, "obs_a", value=oa_asset)
+        .apply(source.load, "obs_b", value=ob_asset)
+        .apply(
+            deform.resolve_clearance,
+            "skin_one",
+            id="clear_one",
+            geometry="skin",
+            obstacles="obs_a",
+            clearance_m=0.003,
+        )
+        .apply(
+            deform.resolve_clearance,
+            "skin",
+            id="clear_both",
+            obs_a="obs_a",
+            obs_b="obs_b",
+            clearance_m=0.003,
+            falloff_m=0.03,
+            smooth_iters=3,
+        )
+    )
+    saved = tmp_path / "saved_clearance"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)
+    out_orig = ch["skin"]
+    out_rebuilt = rebuilt["skin"]
+    assert isinstance(out_orig, kata.Geometry)
+    assert isinstance(out_rebuilt, kata.Geometry)
+    np.testing.assert_array_equal(out_rebuilt.point["position"], out_orig.point["position"])
+    assert float(out_rebuilt.point["position"][12, 2]) >= 0.0149
+
+    # Also verify Character.apply_steps cold replay produces bit-identical output.
+    ch_batch = kata.Character(lib).apply_steps(
+        [
+            (source.load, "skin", {"value": skin_a}),
+            (source.load, "obs_a", {"value": oa_asset}),
+            (source.load, "obs_b", {"value": ob_asset}),
+            (
+                deform.resolve_clearance,
+                "skin",
+                {
+                    "id": "clear_both",
+                    "obs_a": "obs_a",
+                    "obs_b": "obs_b",
+                    "clearance_m": 0.003,
+                    "falloff_m": 0.03,
+                    "smooth_iters": 3,
+                },
+            ),
+        ]
+    )
+    saved_batch = tmp_path / "saved_clearance_batch"
+    kata.save(ch_batch, saved_batch)
+    shutil.rmtree(saved_batch / "cache")
+    rebuilt_batch = kata.open(saved_batch, lib)
+    batch_geom = rebuilt_batch["skin"]
+    assert isinstance(batch_geom, kata.Geometry)
+    np.testing.assert_array_equal(batch_geom.point["position"], out_orig.point["position"])
+
+
+def test_resolve_clearance_inward_obstacle_zero_smooth_falloff_and_open_rim_guard() -> None:
+    skin = _xy_skin_grid(11, 11, span=0.1, z=0.0)
+
+    # 1. Inward-wound closed obstacle must be flipped internally and push skin strictly outward.
+    outward_box = _closed_box_obstacle((-0.03, -0.03, -0.05), (0.03, 0.03, 0.012))
+    inward_quads = outward_box.corner["point"].reshape(-1, 4)[:, [0, 3, 2, 1]]
+    inward_box = kata.Geometry.polygons(outward_box.point["position"], inward_quads, 4)
+    out_inward, rep_inward = deform.resolve_clearance(
+        skin, inward_box, clearance_m=0.003, falloff_m=0.04, smooth_iters=2
+    )
+    assert rep_inward["penetrating_before"] > 0
+    assert rep_inward["penetrating_after"] == 0
+    assert float(out_inward.point["position"][60, 2]) >= 0.0149
+
+    # 2. smooth_iters=0 with falloff_m > 0 enforces clearance if harmonic falloff pulls neighbors into a 2nd obstacle.
+    grid9 = _xy_skin_grid(9, 9, span=0.08, z=0.0)
+    obs_low = _closed_box_obstacle((-0.05, -0.04, -0.05), (-0.01, 0.04, 0.02))
+    obs_overhang = _closed_box_obstacle((0.005, -0.04, 0.004), (0.05, 0.04, 0.04))
+    _, rep_zero_smooth = deform.resolve_clearance(
+        grid9, [obs_low, obs_overhang], clearance_m=0.002, falloff_m=0.06, smooth_iters=0
+    )
+    assert rep_zero_smooth["penetrating_before"] > 0
+    assert rep_zero_smooth["penetrating_after"] == 0
+
+    # 3. Open-surface obstacle rim guard: vertices laterally past the open patch rim stay untouched.
+    open_plate = kata.Geometry.polygons(
+        [[-0.03, -0.03, 0.01], [0.03, -0.03, 0.01], [0.03, 0.03, 0.01], [-0.03, 0.03, 0.01]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    out_open, rep_open = deform.resolve_clearance(skin, open_plate, clearance_m=0.002, falloff_m=0.0, smooth_iters=0)
+    assert rep_open["penetrating_after"] == 0
+    assert float(out_open.point["position"][60, 2]) >= 0.0119
+    pos_xy = skin.point["position"][:, :2]
+    past_rim = (np.abs(pos_xy[:, 0]) >= 0.06) | (np.abs(pos_xy[:, 1]) >= 0.06)
+    np.testing.assert_array_equal(out_open.point["position"][past_rim], skin.point["position"][past_rim])
+
+    # 4. Non-bool update_rest raises TypeError (consistent with cage_deform and surface_conform).
+    with pytest.raises(TypeError):
+        deform.resolve_clearance(skin, outward_box, update_rest="yes")

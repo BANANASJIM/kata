@@ -128,6 +128,31 @@ def cage_deform(  # noqa: PLR0913
     return _mesh(part), report
 
 
+def resolve_clearance(  # noqa: PLR0913
+    mesh: Mesh,
+    obstacles: Sequence[Mesh],
+    *,
+    clearance_m: float = 0.002,
+    falloff_m: float = 0.015,
+    weights: ArrayLike | None = None,
+    smooth_iters: int = 3,
+    max_shift_m: float | None = None,
+    update_rest: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve clearance of a kernel mesh against one or more obstacle meshes with smooth falloff."""
+    part, report = _kata.kernel_resolve_clearance(
+        _part(mesh),
+        [_part(obs) for obs in obstacles],
+        clearance_m=clearance_m,
+        falloff_m=falloff_m,
+        weights=weights,
+        smooth_iters=smooth_iters,
+        max_shift_m=max_shift_m,
+        update_rest=update_rest,
+    )
+    return _mesh(part), report
+
+
 def surface_conform(  # noqa: PLR0913
     mesh: Mesh,
     support: Mesh,

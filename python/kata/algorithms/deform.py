@@ -1152,3 +1152,154 @@ def surface_conform(  # noqa: PLR0913
         gap=gap,
     )
     return packing.to_geometry(moved, geometry.whole), report
+
+
+def _validate_nonnegative_float(name: str, value: float) -> float:
+    if isinstance(value, bool | np.bool_):
+        message = f"{name} must be a real number, not bool"
+        raise TypeError(message)
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        message = f"{name} must be finite and non-negative, got {value}"
+        raise ValueError(message)
+    return val
+
+
+def _validate_clearance_params(
+    clearance_m: float,
+    falloff_m: float,
+    smooth_iters: int,
+    max_shift_m: float | None,
+) -> tuple[float, float, int, float | None]:
+    c_val = _validate_nonnegative_float("clearance_m", clearance_m)
+    f_val = _validate_nonnegative_float("falloff_m", falloff_m)
+    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
+        message = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
+        raise ValueError(message)
+    cap_val: float | None = None
+    if max_shift_m is not None:
+        if isinstance(max_shift_m, bool | np.bool_):
+            message = "max_shift_m must be a real number, not bool"
+            raise TypeError(message)
+        cap = float(max_shift_m)
+        if not math.isfinite(cap) or cap <= 0.0:
+            message = f"max_shift_m must be finite and positive, got {max_shift_m}"
+            raise ValueError(message)
+        cap_val = cap
+    return c_val, f_val, int(smooth_iters), cap_val
+
+
+def _require_geometry(val: Any, label: str) -> Geometry:
+    if not isinstance(val, Geometry):
+        message = f"{label} must be a Geometry, got {type(val).__name__}"
+        raise TypeError(message)
+    return val
+
+
+def _collect_obstacle_arg(
+    obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
+) -> list[Geometry]:
+    if obstacles is None:
+        return []
+    if isinstance(obstacles, Geometry):
+        return [obstacles]
+    if isinstance(obstacles, Mapping):
+        return [_require_geometry(obstacles[key], f"obstacles[{key!r}]") for key in sorted(obstacles)]
+    if isinstance(obstacles, Sequence) and not isinstance(obstacles, str | bytes | bytearray):
+        return [_require_geometry(val, f"obstacles[{idx}]") for idx, val in enumerate(obstacles)]
+    message = f"obstacles must be a Geometry, sequence, or mapping of Geometry; got {type(obstacles).__name__}"
+    raise TypeError(message)
+
+
+def _collect_obstacles(
+    obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
+    more_obstacles: Mapping[str, Geometry],
+) -> list[Geometry]:
+    collected = _collect_obstacle_arg(obstacles)
+    collected.extend(_require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles))
+    if not collected:
+        message = "resolve_clearance requires at least one obstacle geometry"
+        raise ValueError(message)
+    return collected
+
+
+def _pack_obstacle_meshes(obstacles: Sequence[Geometry]) -> list[dict[str, Any]]:
+    packed: list[dict[str, Any]] = []
+    for obs in obstacles:
+        if "point" not in obs.corner or "size" not in obs.face or len(obs.face["size"]) == 0:
+            continue
+        unsplit = obs.replace(corner={name: None for name in obs.corner if name != "point"})
+        packed.append(packing.from_geometry(unsplit))
+    return packed
+
+
+@register(id="resolve_clearance")
+def resolve_clearance(  # noqa: PLR0913
+    geometry: Geometry,
+    obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,
+    *,
+    clearance_m: float = 0.002,
+    falloff_m: float = 0.015,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    smooth_iters: int = 3,
+    max_shift_m: float | None = None,
+    update_rest: bool = False,
+    **more_obstacles: Geometry,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries.
+
+    Accepts a single `Geometry`, a sequence or mapping of `Geometry` objects via `obstacles`, and/or named
+    obstacle slots via keyword arguments (for multi-obstacle `Character` recipes). Uses per-obstacle Parry3D
+    BVHs to resolve all obstacles simultaneously without double-pushing, propagates smooth harmonic falloff
+    across `falloff_m` with `smooth_iters` clearance-guarded smoothing passes, carries normals, morphs and
+    optional `rest`, and preserves zero-weight vertices bit-for-bit.
+
+    >>> from kata.core.value import Geometry
+    >>> patch = Geometry.polygons(
+    ...     [[-0.05, -0.05, 0.0], [0.05, -0.05, 0.0], [0.05, 0.05, 0.0], [-0.05, 0.05, 0.0]],
+    ...     [[0, 1, 2, 3]],
+    ...     4,
+    ... )
+    >>> floor = Geometry.polygons(
+    ...     [[-1, -1, 0.01], [1, -1, 0.01], [1, 1, 0.01], [-1, 1, 0.01]],
+    ...     [[0, 1, 2, 3]],
+    ...     4,
+    ... )
+    >>> out, report = resolve_clearance(patch, floor, clearance_m=0.002)
+    >>> report["penetrating_after"], round(float(out.point["position"][0, 2]), 3)
+    (0, 0.012)
+    """
+    c_val, f_val, s_iters, cap_val = _validate_clearance_params(clearance_m, falloff_m, smooth_iters, max_shift_m)
+    obstacle_list = _collect_obstacles(obstacles, more_obstacles)
+    dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
+
+    mesh = packing.from_geometry(geometry)
+    mesh_weights: NDArray[np.float64] | None = None
+    if dense_w is not None:
+        point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+        if len(point_ids) == 0:
+            mesh_weights = np.empty(0, dtype=np.float64)
+        else:
+            order = np.argsort(point_ids)
+            rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+            mesh_weights = np.asarray(dense_w[rows], dtype=np.float64)
+
+    obs_meshes = _pack_obstacle_meshes(obstacle_list)
+    moved, report = native.resolve_clearance(
+        mesh,
+        obs_meshes,
+        clearance_m=c_val,
+        falloff_m=f_val,
+        weights=mesh_weights,
+        smooth_iters=s_iters,
+        max_shift_m=cap_val,
+        update_rest=update_rest,
+    )
+    if missing_w:
+        report = {
+            **report,
+            "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
+        }
+    return packing.to_geometry(moved, geometry.whole), report

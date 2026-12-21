@@ -2,6 +2,7 @@
 mod amount;
 mod anchors;
 mod attachment;
+pub mod clearance;
 pub mod conform;
 mod field;
 mod follow;

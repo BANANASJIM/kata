@@ -1,7 +1,7 @@
 """Volumetric tetrahedral meshing, explicit volume construction, interior updates and quality queries."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -10,17 +10,23 @@ from numpy.typing import NDArray
 from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
+from kata.kernels import cage as cage_kernel
 from kata.kernels import native, tet
 
 _DIM = 3
 _TET_VERTS = 4
 _MODULI_COLS = 2
 _FIBER_EPS = 1e-12
+_ENCLOSE_MAX_EXPAND_ROUNDS = 6
+_ENCLOSE_PAD_FRACTION = 0.25
 _ON_INVERSION_MODES = frozenset({"remesh", "error", "warn"})
 _TRANSFER_PAIR_BUDGET = 1_000_000
 
 
 def _validate_positive(name: str, value: float) -> float:
+    if isinstance(value, bool | np.bool_):
+        msg = f"{name} must be a positive finite number, not bool"
+        raise TypeError(msg)
     val = float(value)
     if not math.isfinite(val) or val <= 0.0:
         msg = f"{name} must be positive and finite, got {value}"
@@ -705,3 +711,267 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
         "position": native.tet_audit(_stack_points(surf_pos, int_pos), cells),
         "rest_surface_matches": rest_matches,
     }
+
+
+def _lookup_uint64_rows(ids: NDArray[np.uint64], wanted: NDArray[np.uint64], label: str) -> NDArray[np.intp]:
+    if len(ids) == 0:
+        missing = [int(item) for item in wanted]
+        msg = f"unknown {label} ID(s): {missing[:8]}"
+        raise ValueError(msg)
+    order = np.argsort(ids)
+    pos = np.searchsorted(ids, wanted, sorter=order).clip(max=len(order) - 1)
+    rows = order[pos]
+    matched = ids[rows] == wanted
+    if not bool(matched.all()):
+        missing = [int(item) for item in wanted[~matched]]
+        msg = f"unknown {label} ID(s): {missing[:8]}"
+        raise ValueError(msg)
+    return np.asarray(rows, dtype=np.intp)
+
+
+def _select_by_region(
+    geometry: Geometry,
+    positions: NDArray[np.float64],
+    all_tris: NDArray[np.uint32],
+    tri_faces: NDArray[np.intp],
+    region: str,
+) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
+    key = f"region/{region}"
+    if key not in geometry.face:
+        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
+        msg = f"no region {region!r}; regions: {known}"
+        raise ValueError(msg)
+    face_mask = np.asarray(geometry.face[key], dtype=bool)
+    if not bool(face_mask.any()):
+        msg = f"region {region!r} selects no faces"
+        raise ValueError(msg)
+    sel_tris = all_tris[face_mask[tri_faces]]
+    return sel_tris, positions[np.unique(sel_tris.ravel())]
+
+
+def _select_by_faces(
+    geometry: Geometry,
+    positions: NDArray[np.float64],
+    all_tris: NDArray[np.uint32],
+    tri_faces: NDArray[np.intp],
+    faces: Sequence[int] | NDArray[np.uint64],
+) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
+    wanted_faces = packing.parse_uint64_ids(faces, name="faces", allow_empty=False)
+    face_rows = _lookup_uint64_rows(np.asarray(geometry.face["id"], dtype=np.uint64), wanted_faces, "face")
+    face_mask = np.zeros(len(geometry.face["size"]), dtype=bool)
+    face_mask[face_rows] = True
+    sel_tris = all_tris[face_mask[tri_faces]]
+    return sel_tris, positions[np.unique(sel_tris.ravel())]
+
+
+def _select_by_ids(
+    geometry: Geometry,
+    positions: NDArray[np.float64],
+    all_tris: NDArray[np.uint32],
+    tri_faces: NDArray[np.intp],
+    ids: Sequence[int] | NDArray[np.uint64],
+) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
+    wanted_ids = packing.parse_uint64_ids(ids, name="ids", allow_empty=False)
+    point_rows = _lookup_uint64_rows(np.asarray(geometry.point["id"], dtype=np.uint64), wanted_ids, "point")
+    point_mask = np.zeros(len(positions), dtype=bool)
+    point_mask[point_rows] = True
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    face_mask = np.asarray(np.logical_or.reduceat(point_mask[geometry.corner["point"]], starts), dtype=bool)
+    if not bool(face_mask.any()):
+        msg = "selected ids do not belong to any face"
+        raise ValueError(msg)
+    sel_tris = all_tris[face_mask[tri_faces]]
+    return sel_tris, positions[np.unique(point_rows)]
+
+
+def _select_enclosing_surface(
+    geometry: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None,
+    region: str | None,
+    faces: Sequence[int] | NDArray[np.uint64] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.uint32], NDArray[np.float64]]:
+    if sum(item is not None for item in (ids, region, faces)) > 1:
+        msg = "pass at most one of ids, region, and faces"
+        raise ValueError(msg)
+    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        msg = "enclosing_cage requires a geometry with at least one face"
+        raise ValueError(msg)
+    positions = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+    if not bool(np.isfinite(positions).all()):
+        msg = "geometry positions must be finite"
+        raise ValueError(msg)
+
+    all_tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
+    tri_faces = packing.triangle_faces(geometry)
+    if region is not None:
+        sel_tris, target_pts = _select_by_region(geometry, positions, all_tris, tri_faces, region)
+    elif faces is not None:
+        sel_tris, target_pts = _select_by_faces(geometry, positions, all_tris, tri_faces, faces)
+    elif ids is not None:
+        sel_tris, target_pts = _select_by_ids(geometry, positions, all_tris, tri_faces, ids)
+    else:
+        sel_tris, target_pts = all_tris, positions[np.unique(all_tris.ravel())]
+    return positions, sel_tris, target_pts
+
+
+def _query_enclosure(
+    shell_verts: NDArray[np.float64],
+    shell_tris: NDArray[np.uint32],
+    query_points: NDArray[np.float64],
+) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+    mesh = {"positions": np.ascontiguousarray(shell_verts, dtype=np.float32), "indices": shell_tris}
+    face_idx = np.arange(len(shell_tris), dtype=np.uint32)
+    hits = native.closest_points(mesh, np.ascontiguousarray(query_points, dtype=np.float32).tolist(), face_idx.tolist())
+    closest_tri = np.asarray(hits["triangle"], dtype=np.intp)
+    signed = np.asarray(hits["signed_distance"], dtype=np.float64)
+    return closest_tri, signed
+
+
+def _build_component_cage(  # noqa: PLR0913
+    comp_pos: NDArray[np.float64],
+    comp_tris: NDArray[np.uint32],
+    *,
+    outer_m: float,
+    inner_m: float,
+    smooth_iters: int,
+    target_edge: float | None,
+) -> tuple[NDArray[np.float64], NDArray[np.uint32]]:
+    faired_v, shell_t, raw_v = cage_kernel.build_component_shell(
+        comp_pos,
+        comp_tris,
+        outer_margin_m=outer_m,
+        inner_margin_m=inner_m,
+        smooth_iters=smooth_iters,
+    )
+    chosen_v = faired_v
+    if smooth_iters > 0:
+        faired_t = cage_kernel.ensure_outward_winding(faired_v, shell_t)
+        faired_hits = native.intersecting_faces(np.ascontiguousarray(faired_v, dtype=np.float32), faired_t)["crossing"]
+        faired_flipped = cage_kernel.signed_volume(faired_v, shell_t) <= 0.0
+        if len(faired_hits) > 0 or faired_flipped:
+            raw_t = cage_kernel.ensure_outward_winding(raw_v, shell_t)
+            raw_hits = native.intersecting_faces(np.ascontiguousarray(raw_v, dtype=np.float32), raw_t)["crossing"]
+            if len(raw_hits) == 0 and cage_kernel.signed_volume(raw_v, raw_t) > 0.0:
+                chosen_v = raw_v
+    shell_t = cage_kernel.ensure_outward_winding(chosen_v, shell_t)
+    if target_edge is not None:
+        chosen_v, shell_t = cage_kernel.refine_edges(chosen_v, shell_t, target_edge)
+    min_pad = _ENCLOSE_PAD_FRACTION * min(outer_m, inner_m)
+    for _ in range(_ENCLOSE_MAX_EXPAND_ROUNDS):
+        closest_tri, signed = _query_enclosure(chosen_v, shell_t, comp_pos)
+        chosen_v, changed = cage_kernel.expand_for_enclosure(chosen_v, shell_t, closest_tri, signed, min_pad)
+        if not changed:
+            break
+    return chosen_v, shell_t
+
+
+def _enclosing_receipt(
+    cage_verts: NDArray[np.float64],
+    cage_tris: NDArray[np.uint32],
+    target_pts: NDArray[np.float64],
+) -> dict[str, Any]:
+    open_edges, nonmanifold_edges = cage_kernel.shell_edge_stats(cage_tris)
+    watertight = open_edges == 0 and nonmanifold_edges == 0
+    _, signed = _query_enclosure(cage_verts, cage_tris, target_pts)
+    enclosed_points = int((np.isfinite(signed) & (signed < 0.0)).sum())
+    total_selected = len(target_pts)
+    coverage = float(enclosed_points / total_selected) if total_selected > 0 else 0.0
+    clearances = -signed
+    min_clearance = float(np.min(clearances)) if len(clearances) > 0 and bool(np.isfinite(clearances).all()) else 0.0
+
+    warnings: list[str] = []
+    if open_edges > 0:
+        warnings.append(f"enclosing_cage shell has {open_edges} open edge(s)")
+    if nonmanifold_edges > 0:
+        warnings.append(f"enclosing_cage shell has {nonmanifold_edges} non-manifold edge(s)")
+    if enclosed_points < total_selected:
+        warnings.append(f"enclosing_cage enclosed {enclosed_points}/{total_selected} selected points")
+    crossings = native.intersecting_faces(np.ascontiguousarray(cage_verts, dtype=np.float32), cage_tris)["crossing"]
+    if len(crossings) > 0:
+        warnings.append(f"enclosing_cage shell has {len(crossings)} self-intersecting triangle pair(s)")
+
+    receipt: dict[str, Any] = {
+        "points": len(cage_verts),
+        "faces": len(cage_tris),
+        "open_edges": open_edges,
+        "enclosed_points": enclosed_points,
+        "total_selected_points": total_selected,
+        "coverage": coverage,
+        "min_clearance_m": min_clearance,
+        "watertight": watertight,
+    }
+    if warnings:
+        receipt["warnings"] = warnings
+    return receipt
+
+
+@register(id="enclosing_cage")
+def enclosing_cage(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    outer_margin_m: float = 0.008,
+    inner_margin_m: float = 0.008,
+    smooth_iters: int = 2,
+    target_edge_m: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface.
+
+    Selects all faces or at most one of `ids`, `region`, or `faces`. Closed components are offset outward by
+    `outer_margin_m`; open surface patches are thickened into watertight slabs (`+outer_margin_m` outer sheet,
+    `-inner_margin_m` inner sheet, flared rims, and outward boundary stitch walls). Optionally applies light
+    Taubin fairing (`smooth_iters`) and conformal edge refinement (`target_edge_m`) while verifying strict
+    enclosure so the result can be passed directly into `tet_mesh` and `cage_bind`.
+
+    >>> from kata.core.value import Geometry
+    >>> patch = Geometry.polygons(
+    ...     [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]],
+    ...     [[0, 1, 2, 3]],
+    ...     4,
+    ... )
+    >>> cage, report = enclosing_cage(patch, outer_margin_m=0.01, inner_margin_m=0.01)
+    >>> report["watertight"], report["open_edges"], report["coverage"]
+    (True, 0, 1.0)
+    """
+    outer_m = _validate_positive("outer_margin_m", outer_margin_m)
+    inner_m = _validate_positive("inner_margin_m", inner_margin_m)
+    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
+        msg = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
+        raise ValueError(msg)
+    s_iters = int(smooth_iters)
+    target_edge = None if target_edge_m is None else _validate_positive("target_edge_m", target_edge_m)
+
+    positions, sel_tris, target_pts = _select_enclosing_surface(geometry, ids=ids, region=region, faces=faces)
+    welded_pos, welded_tris = cage_kernel.weld_triangles(positions, sel_tris)
+    components = cage_kernel.split_components(len(welded_pos), welded_tris)
+
+    shell_vert_parts: list[NDArray[np.float64]] = []
+    shell_tri_parts: list[NDArray[np.uint32]] = []
+    vert_offset = 0
+    for comp_verts, comp_tris in components:
+        chosen_v, shell_t = _build_component_cage(
+            welded_pos[comp_verts],
+            comp_tris,
+            outer_m=outer_m,
+            inner_m=inner_m,
+            smooth_iters=s_iters,
+            target_edge=target_edge,
+        )
+        shell_vert_parts.append(chosen_v)
+        shell_tri_parts.append(shell_t + np.uint32(vert_offset))
+        vert_offset += len(chosen_v)
+
+    cage_verts = np.ascontiguousarray(np.vstack(shell_vert_parts), dtype=np.float64)
+    cage_tris = np.ascontiguousarray(np.vstack(shell_tri_parts), dtype=np.uint32)
+    cage_geom = Geometry.polygons(
+        np.ascontiguousarray(cage_verts, dtype=np.float32),
+        cage_tris,
+        _DIM,
+        point_ids=np.arange(len(cage_verts), dtype=np.uint64),
+        face_ids=np.arange(len(cage_tris), dtype=np.uint64),
+    )
+    return cage_geom, _enclosing_receipt(cage_verts, cage_tris, target_pts)
