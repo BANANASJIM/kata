@@ -1448,3 +1448,223 @@ def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: py
     if "uipc" in rigid_pos:
         np.testing.assert_allclose(rigid_pos["uipc"], rigid_pos["stark"], atol=3e-4)
         np.testing.assert_allclose(ff_pos["uipc"], ff_pos["stark"], atol=3e-4)
+
+
+def test_soft_diagnostics_registered_exact_volume_svd_stretch_and_edge_filter() -> None:
+    assert "soft_diagnostics" in kata.spec()["queries"]
+    assert kata.spec("soft_diagnostics")["kind"] == "query"
+
+    # Anisotropic scaling F = diag(1.5, 0.8, 1.0): J = V/V0 = 1.2, stretches = (1.5, 1.0, 0.8).
+    rest_pad = _pad()
+    scaled_pos = rest_pad.point["position"] * np.array([1.5, 0.8, 1.0], dtype=np.float32)
+    scaled_pad = rest_pad.replace(point={"rest": rest_pad.point["position"].copy(), "position": scaled_pos})
+    vol, _ = volume.tet_volume(scaled_pad, cells=CELLS_SINGLE)
+    diag = simulate.soft_diagnostics(scaled_pad, volume=vol)
+    assert diag["cell_count"] == 1
+    assert diag["inverted_count"] == 0
+    assert diag["inverted_cells"] == []
+    assert diag["rest_volume_m3"] == pytest.approx(0.001 / 6.0, rel=1e-6)
+    assert diag["live_volume_m3"] == pytest.approx(1.2 * 0.001 / 6.0, rel=1e-6)
+    assert diag["volume_ratio"] == pytest.approx(1.2, rel=1e-6)
+    assert diag["j_min"] == pytest.approx(1.2, rel=1e-6)
+    assert diag["j_max"] == pytest.approx(1.2, rel=1e-6)
+    assert diag["stretch_min"] == pytest.approx(0.8, rel=1e-6)
+    assert diag["stretch_p05"] == pytest.approx(0.8, rel=1e-6)
+    assert diag["stretch_p95"] == pytest.approx(1.5, rel=1e-6)
+    assert diag["stretch_max"] == pytest.approx(1.5, rel=1e-6)
+    assert diag["min_radius_ratio"]["rest"] > 0.0
+    assert diag["min_radius_ratio"]["live"] > 0.0
+    assert diag["edge_count"] == 6
+    assert diag["edge_ratio_min"] == pytest.approx(0.8, rel=1e-5)
+    assert diag["edge_ratio_max"] == pytest.approx(1.5, rel=1e-5)
+    assert diag["safe_fraction"] == pytest.approx(1.0)
+    assert diag["recommended_continuation_steps"] == 1
+    assert diag["blamed_pins"] == []
+    assert diag["blamed_pin_ids"] == []
+
+    # Pure shear F = [[1, 1, 0], [0, 1, 0], [0, 0, 1]]: J = 1, principal stretches = (phi, 1, 1/phi).
+    p = rest_pad.point["position"].copy()
+    shear_pos = np.column_stack([p[:, 0] + p[:, 1], p[:, 1], p[:, 2]]).astype(np.float32)
+    sheared = rest_pad.replace(point={"rest": p, "position": shear_pos})
+    shear_vol, _ = volume.tet_volume(sheared, cells=CELLS_SINGLE)
+    shear_diag = simulate.soft_diagnostics(sheared, volume=shear_vol)
+    phi = 0.5 * (1.0 + np.sqrt(5.0))
+    assert shear_diag["volume_ratio"] == pytest.approx(1.0, rel=1e-6)
+    assert shear_diag["j_min"] == pytest.approx(1.0, rel=1e-6)
+    assert shear_diag["stretch_max"] == pytest.approx(phi, rel=1e-5)
+    assert shear_diag["stretch_min"] == pytest.approx(1.0 / phi, rel=1e-5)
+
+    # Surface-only diagnostics (volume=None) omits rest edges shorter than 5e-4 m.
+    tiny_and_normal = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [2e-4, 0.0, 0.0], [0.0, 0.1, 0.0]],
+        [[0, 1, 2]],
+        3,
+    )
+    stretched_tiny = tiny_and_normal.replace(
+        point={
+            "rest": tiny_and_normal.point["position"].copy(),
+            "position": np.array([[0.0, 0.0, 0.0], [2e-3, 0.0, 0.0], [0.0, 0.1, 0.0]], dtype=np.float32),
+        }
+    )
+    surf_diag = simulate.soft_diagnostics(stretched_tiny)
+    assert surf_diag["cell_count"] is None
+    assert surf_diag["inverted_count"] is None
+    assert surf_diag["edge_count"] == 2
+    assert surf_diag["edge_ratio_max"] < 1.05
+
+
+def test_soft_diagnostics_anchor_drift_and_pin_formats() -> None:
+    high_ids = np.array([(1 << 63) + 10, (1 << 63) + 20, (1 << 63) + 30, (1 << 63) + 40], dtype=np.uint64)
+    pad = _pad().replace(point={"id": high_ids, "rest": _pad().point["position"].copy()})
+    vol, _ = volume.tet_volume(pad, cells=CELLS_SUBDIVIDED, interior_rest=[CENTRE])
+
+    # Simulated state with reversed point ID order and known drift at each pin.
+    drifted = pad.point["position"].astype(np.float32).copy()
+    drifted[0] += np.array([0.001, 0.0, 0.0], dtype=np.float32)
+    drifted[1] += np.array([0.0, 0.004, 0.0], dtype=np.float32)
+    drifted[2] += np.array([0.0, 0.0, 0.002], dtype=np.float32)
+    rev = np.array([3, 2, 1, 0])
+    state = Data(
+        value={"body": "pad"},
+        arrays={
+            "id": high_ids[rev],
+            "position": drifted[rev],
+            "interior": np.asarray([CENTRE], dtype=np.float64),
+        },
+    )
+    id0, id1, id2 = (int(high_ids[0]), int(high_ids[1]), int(high_ids[2]))
+
+    diag_list = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[id0, id1, id2])
+    assert diag_list["pin_count"] == 3
+    assert diag_list["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+    assert diag_list["anchor_drift_p95_m"] == pytest.approx(np.percentile([0.001, 0.004, 0.002], 95.0), abs=1e-6)
+    assert diag_list["worst_pin_id"] == id1
+
+    # Nested groups, dict mapping, and soft_solve pin-group dicts all produce identical drift.
+    diag_nested = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[[id0], [id1, id2]])
+    assert diag_nested["worst_pin_id"] == id1
+    assert diag_nested["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+
+    pin_map = {
+        str(id0): pad.point["position"][0].tolist(),
+        id1: pad.point["position"][1].tolist(),
+        id2: pad.point["position"][2].tolist(),
+    }
+    diag_map = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=pin_map)
+    assert diag_map["worst_pin_id"] == id1
+    assert diag_map["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+
+    pin_groups = [{"points": [id0, id1], "targets": pad.point["position"][:2].tolist()}, {"points": [id2]}]
+    diag_groups = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=pin_groups)
+    assert diag_groups["worst_pin_id"] == id1
+    assert diag_groups["anchor_drift_max_m"] == pytest.approx(0.004, abs=1e-6)
+
+    # Explicit targets array overrides geometry position.
+    custom_targets = pad.point["position"][:3].astype(np.float64).copy()
+    custom_targets[2] += np.array([0.0, 0.0, 0.01])
+    diag_targets = simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[id0, id1, id2], targets=custom_targets)
+    assert diag_targets["worst_pin_id"] == id2
+    assert diag_targets["anchor_drift_max_m"] == pytest.approx(0.008, abs=1e-6)
+
+
+def test_soft_diagnostics_pose_preflight_inversion_pin_blame_and_safe_fraction() -> None:
+    high_ids = np.array([(1 << 63) + 1, (1 << 63) + 2, (1 << 63) + 3, (1 << 63) + 4], dtype=np.uint64)
+    rest_geom = _pad().replace(point={"id": high_ids})
+    vol, _ = volume.tet_volume(rest_geom, cells=CELLS_SUBDIVIDED, interior_rest=[CENTRE])
+
+    # Move apex (point 3, id +4) down across z=0 from z=+0.1 to z=-0.05 while interior stays at rest [0.025]*3.
+    posed_pos = rest_geom.point["position"].copy()
+    posed_pos[3] = np.array([0.0, 0.0, -0.05], dtype=np.float32)
+    posed_geom = rest_geom.replace(point={"rest": rest_geom.point["position"].copy(), "position": posed_pos})
+
+    all_ids = [int(v) for v in high_ids]
+    culprit_id = all_ids[3]
+    diag = simulate.soft_diagnostics(posed_geom, volume=vol, pins=all_ids)
+    assert diag["inverted_count"] > 0
+    assert len(diag["inverted_cells"]) == diag["inverted_count"]
+    assert diag["j_min"] < 0.0
+    assert diag["stretch_min"] < 0.0
+    assert diag["blamed_pin_ids"][0] == culprit_id
+    assert diag["blamed_pins"][0]["point_id"] == culprit_id
+    assert diag["blamed_pins"][0]["is_pin"] is True
+    assert diag["blamed_pins"][0]["incident_inverted_cells"] > 0
+    assert diag["blamed_pins"][0]["distance_m"] == 0.0
+    assert diag["blamed_pins"][0]["displacement_m"] == pytest.approx(0.15, abs=1e-5)
+
+    # Verify safe_fraction strictly eliminates all inversions under linear interpolation from rest.
+    alpha = diag["safe_fraction"]
+    assert 0.0 < alpha < 1.0
+    assert diag["recommended_continuation_steps"] >= 2
+    interp_surf = rest_geom.point["position"] + np.float32(alpha) * (posed_pos - rest_geom.point["position"])
+    interp_geom = rest_geom.replace(point={"rest": rest_geom.point["position"].copy(), "position": interp_surf})
+    safe_diag = simulate.soft_diagnostics(interp_geom, volume=vol, pins=all_ids)
+    assert safe_diag["inverted_count"] == 0
+    assert safe_diag["j_min"] > 0.0
+
+    # Without pins, moved surface vertex culprit is still blamed with is_pin=False.
+    no_pin_diag = simulate.soft_diagnostics(posed_geom, volume=vol)
+    assert no_pin_diag["blamed_pin_ids"][0] == culprit_id
+    assert no_pin_diag["blamed_pins"][0]["is_pin"] is False
+
+    # Purely indirect blame: invert only cell 0 ([4, 1, 2, 3]) via interior node 4 while pinning only vertex 0.
+    interior_inv_state = Data(
+        value={"body": "pad"},
+        arrays={
+            "id": high_ids,
+            "position": rest_geom.point["position"].copy(),
+            "interior": np.array([[0.06, 0.06, 0.06]], dtype=np.float64),
+        },
+    )
+    diag_indirect = simulate.soft_diagnostics(rest_geom, volume=vol, state=interior_inv_state, pins=[all_ids[0]])
+    assert diag_indirect["inverted_cells"] == [0]
+    assert diag_indirect["blamed_pin_ids"] == [all_ids[0]]
+    assert diag_indirect["blamed_pins"][0]["is_pin"] is True
+    assert diag_indirect["blamed_pins"][0]["incident_inverted_cells"] == 0
+    assert diag_indirect["blamed_pins"][0]["distance_m"] > 0.0
+
+    # max_inverted_cells caps the returned list while preserving exact inverted_count.
+    capped = simulate.soft_diagnostics(posed_geom, volume=vol, max_inverted_cells=1)
+    assert capped["inverted_count"] == diag["inverted_count"]
+    assert len(capped["inverted_cells"]) == 1
+
+
+def test_soft_diagnostics_validation() -> None:
+    pad = _pad()
+    vol = _pad_volume(pad, subdivided=True)
+    with pytest.raises(ValueError, match="max_inverted_cells"):
+        simulate.soft_diagnostics(pad, volume=vol, max_inverted_cells=-1)
+    with pytest.raises(ValueError, match="max_inverted_cells"):
+        simulate.soft_diagnostics(pad, volume=vol, max_inverted_cells=True)
+    with pytest.raises(ValueError, match="targets array requires pins"):
+        simulate.soft_diagnostics(pad, volume=vol, targets=[[0.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="unknown point ID"):
+        simulate.soft_diagnostics(pad, volume=vol, pins=[999])
+    with pytest.raises(ValueError, match="must be finite"):
+        simulate.soft_diagnostics(pad, volume=vol, pins=[0], targets=[[float("nan"), 0.0, 0.0]])
+    bad_state = Data(
+        value={"body": "pad"},
+        arrays={"id": [0, 1], "position": [[0, 0, 0], [1, 0, 0]], "interior": [CENTRE]},
+    )
+    with pytest.raises(ValueError, match="do not match geometry"):
+        simulate.soft_diagnostics(pad, volume=vol, state=bad_state)
+
+
+@pytest.mark.solver
+def test_soft_diagnostics_post_soft_solve_agreement() -> None:
+    pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
+    fixed = [0, 1, 2]
+    results, report = simulate.soft_solve(
+        bodies={"pad": {"fixed": fixed, "loads_n": {3: [0.0, 0.0, -0.5]}}},
+        volumes=vol,
+        iterations=120,
+        tolerance_n=1e-6,
+        pad=pad,
+    )
+    assert report["progress"]["converged"]
+    diag = simulate.soft_diagnostics(pad, volume=vol, state=results["pad"], pins=fixed)
+    assert diag["inverted_count"] == 0
+    assert diag["volume_ratio"] == pytest.approx(results["pad"].value["volume_ratio"], rel=1e-5)
+    assert diag["anchor_drift_max_m"] < 1e-6
+    assert diag["stretch_min"] < 1.0
+    assert diag["safe_fraction"] == pytest.approx(1.0)

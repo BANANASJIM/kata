@@ -283,6 +283,7 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | --- | --- | --- |
 | `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. |
 | `soft_bindings` | step | Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`. |
+| `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. |
 | `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. |
 | `soft_state` | step | Bundle named results from `soft_solve` into one `start` value for a later solve. |
 | `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
@@ -384,6 +385,7 @@ Volumetric tetrahedral meshing, explicit volume construction, interior updates a
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `enclosing_cage` | step | Construct a watertight outward-oriented enclosing surface shell around a geometry or sub-surface. |
+| `moduli_from_pins` | step | Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes. |
 | `tet_mesh` | step | Generate a boundary-conforming tetrahedral `Volume` `Data` inside a closed surface `geometry`. |
 | `tet_quality` | query | Audit rest and current-pose tetrahedral quality metrics for a `Volume` `Data`. |
 | `tet_update` | step | Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes. |

@@ -1,12 +1,13 @@
 """Solving for where soft bodies rest."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
@@ -14,6 +15,12 @@ from kata.kernels import native
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
 _BARY_ZERO_EPS = 1e-7
 _BINDING_PARAM_KEYS = frozenset({"stiffness_n_m", "tolerance_m"})
+_MIN_DIAG_EDGE_M = 5e-4
+_DISP_EPS_M = 1e-9
+_NDIM_2D = 2
+_MAX_DIRECT_BLAME = 16
+_MAX_INDIRECT_BLAME = 8
+_BLAME_PAIR_BUDGET = 1_000_000
 
 
 @register(id="soften")
@@ -537,3 +544,466 @@ def soft_solve(  # noqa: PLR0913
     if volume_warnings:
         report["warnings"] = volume_warnings + list(report.get("warnings", ()))
     return rested, report
+
+
+def _parse_target_xyz(raw: Any, expected_len: int, label: str) -> NDArray[np.float64]:
+    arr = np.ascontiguousarray(raw, dtype=np.float64)
+    if arr.ndim != _NDIM_2D or arr.shape != (expected_len, 3):
+        msg = f"{label} must have shape ({expected_len}, 3); got {arr.shape}"
+        raise ValueError(msg)
+    if not bool(np.isfinite(arr).all()):
+        msg = f"{label} must be finite"
+        raise ValueError(msg)
+    return arr
+
+
+def _parse_id_target_mapping(
+    geom_ids: NDArray[np.uint64],
+    mapping: Mapping[Any, Any],
+    name: str,
+) -> tuple[NDArray[np.intp], NDArray[np.uint64], NDArray[np.float64]]:
+    if not mapping:
+        msg = f"{name} must not be empty"
+        raise ValueError(msg)
+    raw_ids: list[int] = []
+    raw_xyz: list[Any] = []
+    for key, xyz in mapping.items():
+        if isinstance(key, bool | np.bool_):
+            msg = f"{name} keys must be integer point IDs, not bool"
+            raise TypeError(msg)
+        if isinstance(key, str):
+            try:
+                pid = int(key)
+            except ValueError as err:
+                msg = f"{name} key {key!r} is not an integer point ID"
+                raise ValueError(msg) from err
+        elif isinstance(key, int | np.integer):
+            pid = int(key)
+        else:
+            msg = f"{name} keys must be integer point IDs, got {type(key).__name__}"
+            raise TypeError(msg)
+        raw_ids.append(pid)
+        raw_xyz.append(xyz)
+    rows, _ = selection.lookup_ids(geom_ids, raw_ids, name=name, label="point", allow_empty=False, require_unique=True)
+    return rows, geom_ids[rows], _parse_target_xyz(raw_xyz, len(rows), name)
+
+
+def _parse_pin_groups(
+    geom_ids: NDArray[np.uint64],
+    geom_pos: NDArray[np.float64],
+    groups: Sequence[Mapping[str, Any]],
+) -> tuple[NDArray[np.intp], NDArray[np.uint64], NDArray[np.float64]]:
+    all_ids: list[int] = []
+    all_xyz: list[NDArray[np.float64]] = []
+    for idx, group in enumerate(groups):
+        if not isinstance(group, Mapping) or "points" not in group:
+            msg = f"pins[{idx}] must be a mapping containing 'points'"
+            raise TypeError(msg)
+        rows, _ = selection.lookup_ids(
+            geom_ids,
+            group["points"],
+            name=f"pins[{idx}]['points']",
+            label="point",
+            allow_empty=False,
+        )
+        all_ids.extend(int(v) for v in geom_ids[rows])
+        if group.get("targets") is None:
+            all_xyz.append(geom_pos[rows])
+        else:
+            all_xyz.append(_parse_target_xyz(group["targets"], len(rows), f"pins[{idx}]['targets']"))
+    rows, _ = selection.lookup_ids(
+        geom_ids, all_ids, name="pins", label="point", allow_empty=False, require_unique=True
+    )
+    return rows, geom_ids[rows], np.ascontiguousarray(np.vstack(all_xyz), dtype=np.float64)
+
+
+def _flatten_diag_pin_ids(pins: Any) -> Any:
+    if isinstance(pins, str | bytes | bytearray):
+        msg = "pins must be a sequence of point IDs, pin groups, or an id-to-target mapping"
+        raise TypeError(msg)
+    if isinstance(pins, np.ndarray):
+        return pins.ravel() if pins.ndim == _NDIM_2D else pins
+    if not isinstance(pins, Sequence):
+        msg = "pins must be a sequence of point IDs, pin groups, or an id-to-target mapping"
+        raise TypeError(msg)
+    if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins):
+        flat: list[Any] = []
+        for group in pins:
+            if isinstance(group, str | bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
+                msg = "pins groups must be sequences of integer point IDs"
+                raise TypeError(msg)
+            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
+        return flat
+    return pins
+
+
+def _resolve_targets_for_pins(
+    geom_pos: NDArray[np.float64],
+    rows: NDArray[np.intp],
+    pin_ids: NDArray[np.uint64],
+    targets: Any,
+) -> NDArray[np.float64]:
+    if targets is None:
+        return np.ascontiguousarray(geom_pos[rows], dtype=np.float64)
+    if isinstance(targets, Mapping):
+        ordered = []
+        for pid in pin_ids.tolist():
+            if pid in targets:
+                ordered.append(targets[pid])
+            elif str(pid) in targets:
+                ordered.append(targets[str(pid)])
+            else:
+                msg = f"targets mapping is missing pin point ID {pid}"
+                raise ValueError(msg)
+        return _parse_target_xyz(ordered, len(rows), "targets")
+    return _parse_target_xyz(targets, len(rows), "targets")
+
+
+def _is_pin_group_sequence(pins: Any) -> bool:
+    return (
+        isinstance(pins, Sequence)
+        and not isinstance(pins, str | bytes | bytearray)
+        and bool(pins)
+        and isinstance(pins[0], Mapping)
+    )
+
+
+def _resolve_diag_pins(
+    geom_ids: NDArray[np.uint64],
+    geom_pos: NDArray[np.float64],
+    pins: Any,
+    targets: Any,
+) -> tuple[NDArray[np.intp], NDArray[np.uint64], NDArray[np.float64]]:
+    if pins is None and targets is None:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.uint64), np.empty((0, 3), dtype=np.float64)
+    if pins is None:
+        if isinstance(targets, Mapping):
+            return _parse_id_target_mapping(geom_ids, targets, "targets")
+        msg = "targets array requires pins"
+        raise ValueError(msg)
+    if isinstance(pins, Mapping) or _is_pin_group_sequence(pins):
+        if targets is not None:
+            msg = "pass targets either inside pins or separately, not both"
+            raise ValueError(msg)
+        if isinstance(pins, Mapping):
+            return _parse_id_target_mapping(geom_ids, pins, "pins")
+        return _parse_pin_groups(geom_ids, geom_pos, pins)
+    rows, _ = selection.lookup_ids(
+        geom_ids,
+        _flatten_diag_pin_ids(pins),
+        name="pins",
+        label="point",
+        allow_empty=False,
+        require_unique=True,
+    )
+    pin_ids = geom_ids[rows]
+    return rows, pin_ids, _resolve_targets_for_pins(geom_pos, rows, pin_ids, targets)
+
+
+def _resolve_live_coords(
+    geometry: Geometry,
+    state: Data | None,
+    packed_volume: dict[str, Any] | None,
+) -> tuple[
+    NDArray[np.uint64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64] | None,
+]:
+    geom_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if len(np.unique(geom_ids)) != len(geom_ids):
+        msg = "geometry has duplicate point IDs"
+        raise ValueError(msg)
+    rest_surf = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+    geom_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+    if not bool(np.isfinite(rest_surf).all()) or not bool(np.isfinite(geom_pos).all()):
+        msg = "geometry rest and position must be finite"
+        raise ValueError(msg)
+    if state is None:
+        live_int = None if packed_volume is None else packed_volume["interior_position"]
+        return geom_ids, rest_surf, geom_pos, geom_pos, live_int
+    if not isinstance(state, Data) or "id" not in state.arrays or "position" not in state.arrays:
+        msg = "state must be a soft_solve result Data containing 'id' and 'position' arrays"
+        raise TypeError(msg)
+    state_ids = np.asarray(state.arrays["id"], dtype=np.uint64)
+    state_pos = _parse_target_xyz(state.arrays["position"], len(state_ids), "state['position']")
+    if len(state_ids) != len(geom_ids) or not np.array_equal(np.sort(state_ids), np.sort(geom_ids)):
+        msg = "state point IDs do not match geometry point IDs"
+        raise ValueError(msg)
+    perm = packing.id_rows(state_ids, geom_ids)
+    live_surf = np.ascontiguousarray(state_pos[perm], dtype=np.float64)
+    if packed_volume is None:
+        return geom_ids, rest_surf, geom_pos, live_surf, None
+    if "interior" not in state.arrays:
+        msg = "state is missing 'interior' array required when volume is provided"
+        raise ValueError(msg)
+    live_int = np.ascontiguousarray(state.arrays["interior"], dtype=np.float64).reshape(-1, 3)
+    if live_int.shape != packed_volume["interior_rest"].shape:
+        exp_shape = packed_volume["interior_rest"].shape
+        msg = f"state interior shape {live_int.shape} does not match volume interior_rest {exp_shape}"
+        raise ValueError(msg)
+    if not bool(np.isfinite(live_int).all()):
+        msg = "state interior positions must be finite"
+        raise ValueError(msg)
+    return geom_ids, rest_surf, geom_pos, live_surf, live_int
+
+
+def _surface_edge_ratio_stats(
+    geometry: Geometry,
+    rest_surf: NDArray[np.float64],
+    live_surf: NDArray[np.float64],
+) -> dict[str, Any]:
+    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.intp)
+    if len(tris) == 0:
+        return {
+            "edge_count": 0,
+            "edge_ratio_min": None,
+            "edge_ratio_p01": None,
+            "edge_ratio_p99": None,
+            "edge_ratio_max": None,
+        }
+    edges = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]], axis=0)
+    unique_edges = np.unique(np.sort(edges, axis=1), axis=0)
+    rest_len = np.linalg.norm(rest_surf[unique_edges[:, 1]] - rest_surf[unique_edges[:, 0]], axis=1)
+    keep = rest_len >= _MIN_DIAG_EDGE_M
+    if not bool(keep.any()):
+        return {
+            "edge_count": 0,
+            "edge_ratio_min": None,
+            "edge_ratio_p01": None,
+            "edge_ratio_p99": None,
+            "edge_ratio_max": None,
+        }
+    live_len = np.linalg.norm(live_surf[unique_edges[keep, 1]] - live_surf[unique_edges[keep, 0]], axis=1)
+    ratios = live_len / rest_len[keep]
+    return {
+        "edge_count": len(ratios),
+        "edge_ratio_min": float(np.min(ratios)),
+        "edge_ratio_p01": float(np.percentile(ratios, 1.0)),
+        "edge_ratio_p99": float(np.percentile(ratios, 99.0)),
+        "edge_ratio_max": float(np.max(ratios)),
+    }
+
+
+def _nearest_distances_to_centroids(
+    query_pts: NDArray[np.float64],
+    centroids: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    min_sq = np.full(len(query_pts), np.inf, dtype=np.float64)
+    chunk = max(1, _BLAME_PAIR_BUDGET // max(1, len(centroids)))
+    for start in range(0, len(query_pts), chunk):
+        stop = min(start + chunk, len(query_pts))
+        diff = query_pts[start:stop, None, :] - centroids[None, :, :]
+        min_sq[start:stop] = np.min(np.einsum("ijk,ijk->ij", diff, diff), axis=1)
+    return np.sqrt(min_sq)
+
+
+def _blame_entries(  # noqa: PLR0913
+    rows: NDArray[np.intp],
+    geom_ids: NDArray[np.uint64],
+    surf_inc: NDArray[np.int64],
+    surf_disp: NDArray[np.float64],
+    dists: NDArray[np.float64] | None,
+    *,
+    is_pin: bool,
+    limit: int,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    entries: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows.tolist()):
+        entries.append(
+            {
+                "point_id": int(geom_ids[row]),
+                "incident_inverted_cells": int(surf_inc[row]),
+                "displacement_m": float(surf_disp[row]),
+                "distance_m": 0.0 if dists is None else float(dists[idx]),
+                "is_pin": is_pin,
+            }
+        )
+    if dists is None:
+        entries.sort(key=lambda e: (-e["incident_inverted_cells"], -e["displacement_m"], e["point_id"]))
+    else:
+        entries.sort(key=lambda e: (e["distance_m"], -e["displacement_m"], e["point_id"]))
+    blamed = entries[:limit]
+    return blamed, [int(e["point_id"]) for e in blamed]
+
+
+def _inverted_pin_blame(  # noqa: PLR0913
+    *,
+    geom_ids: NDArray[np.uint64],
+    rest_surf: NDArray[np.float64],
+    live_surf: NDArray[np.float64],
+    all_live: NDArray[np.float64],
+    cells: NDArray[np.uint32],
+    inverted_cells: Sequence[int],
+    pin_rows: NDArray[np.intp],
+) -> tuple[list[dict[str, Any]], list[int]]:
+    if not inverted_cells:
+        return [], []
+    n_surf = len(geom_ids)
+    inv_verts = cells[np.asarray(inverted_cells, dtype=np.intp)]
+    surf_inc = np.zeros(n_surf, dtype=np.int64)
+    flat_surf = inv_verts[inv_verts < n_surf]
+    if len(flat_surf) > 0:
+        np.add.at(surf_inc, flat_surf, 1)
+    surf_disp = np.linalg.norm(live_surf - rest_surf, axis=1)
+    inv_centroids = all_live[inv_verts].mean(axis=1)
+
+    if len(pin_rows) > 0:
+        direct = pin_rows[surf_inc[pin_rows] > 0]
+        if len(direct) > 0:
+            return _blame_entries(direct, geom_ids, surf_inc, surf_disp, None, is_pin=True, limit=_MAX_DIRECT_BLAME)
+        moved_pins = pin_rows[surf_disp[pin_rows] > _DISP_EPS_M]
+        pool = moved_pins if len(moved_pins) > 0 else pin_rows
+        dists = _nearest_distances_to_centroids(live_surf[pool], inv_centroids)
+        return _blame_entries(pool, geom_ids, surf_inc, surf_disp, dists, is_pin=True, limit=_MAX_INDIRECT_BLAME)
+
+    moved_direct = np.flatnonzero((surf_inc > 0) & (surf_disp > _DISP_EPS_M))
+    direct_rows = moved_direct if len(moved_direct) > 0 else np.flatnonzero(surf_inc > 0)
+    if len(direct_rows) > 0:
+        return _blame_entries(direct_rows, geom_ids, surf_inc, surf_disp, None, is_pin=False, limit=_MAX_DIRECT_BLAME)
+
+    moved_all = np.flatnonzero(surf_disp > _DISP_EPS_M)
+    pool = moved_all if len(moved_all) > 0 else np.arange(n_surf, dtype=np.intp)
+    dists = _nearest_distances_to_centroids(live_surf[pool], inv_centroids)
+    return _blame_entries(pool, geom_ids, surf_inc, surf_disp, dists, is_pin=False, limit=_MAX_INDIRECT_BLAME)
+
+
+@query(id="soft_diagnostics")
+def soft_diagnostics(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    volume: Data | None = None,
+    state: Data | None = None,
+    pins: Any = None,
+    targets: Any = None,
+    max_inverted_cells: int = 32,
+) -> dict[str, Any]:
+    """Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics.
+
+    Compares `geometry` rest coordinates against live positions (from `state` when supplied, or from
+    `geometry.point["position"]` and `volume` interior positions otherwise). When `volume` is provided,
+    reports rest/live volume ratio, Jacobian `det(F)` quantiles, signed-SVD principal stretches
+    (`stretch_min`/`stretch_p05` over per-cell minimum stretch and `stretch_p95`/`stretch_max` over per-cell
+    maximum stretch), radius ratios, inverted cells, blamed moved pins/surface vertices and a binary-searched
+    `safe_fraction` in `(0, 1]` where linear interpolation from rest has zero inversions.
+
+    >>> from kata.algorithms.volume import tet_volume
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> vol, _ = tet_volume(box, cells=[[0, 1, 2, 3]])
+    >>> diag = soft_diagnostics(box, volume=vol)
+    >>> diag["inverted_count"], round(diag["volume_ratio"], 6), diag["safe_fraction"]
+    (0, 1.0, 1.0)
+    """
+    if (
+        isinstance(max_inverted_cells, bool | np.bool_)
+        or not isinstance(max_inverted_cells, int | np.integer)
+        or max_inverted_cells < 0
+    ):
+        msg = f"max_inverted_cells must be a non-negative integer, got {max_inverted_cells!r}"
+        raise ValueError(msg)
+    cap_inv = int(max_inverted_cells)
+
+    packed = None if volume is None else packing.from_volume(volume, geometry)
+    geom_ids, rest_surf, geom_pos, live_surf, live_int = _resolve_live_coords(geometry, state, packed)
+    pin_rows, pin_ids, target_xyz = _resolve_diag_pins(geom_ids, geom_pos, pins, targets)
+
+    report: dict[str, Any] = _surface_edge_ratio_stats(geometry, rest_surf, live_surf)
+    if len(pin_rows) > 0:
+        drifts = np.linalg.norm(live_surf[pin_rows] - target_xyz, axis=1)
+        worst = int(np.argmax(drifts))
+        report.update(
+            {
+                "pin_count": len(pin_rows),
+                "anchor_drift_max_m": float(drifts[worst]),
+                "anchor_drift_p95_m": float(np.percentile(drifts, 95.0)),
+                "worst_pin_id": int(pin_ids[worst]),
+            }
+        )
+    else:
+        report.update(
+            {
+                "pin_count": 0,
+                "anchor_drift_max_m": None,
+                "anchor_drift_p95_m": None,
+                "worst_pin_id": None,
+            }
+        )
+
+    if packed is None:
+        report.update(
+            {
+                "cell_count": None,
+                "rest_volume_m3": None,
+                "live_volume_m3": None,
+                "volume_ratio": None,
+                "rest_inverted_count": None,
+                "inverted_count": None,
+                "inverted_cells": None,
+                "j_min": None,
+                "j_p05": None,
+                "j_p95": None,
+                "j_max": None,
+                "min_radius_ratio": None,
+                "stretch_min": None,
+                "stretch_p05": None,
+                "stretch_p95": None,
+                "stretch_max": None,
+                "blamed_pins": [],
+                "blamed_pin_ids": [],
+                "safe_fraction": None,
+                "recommended_continuation_steps": None,
+                "rest_surface_matches": None,
+            }
+        )
+        return report
+
+    int_rest = packed["interior_rest"]
+    int_live = int_rest if live_int is None else live_int
+    all_rest = np.vstack([rest_surf, int_rest]) if len(int_rest) else rest_surf
+    all_live = np.vstack([live_surf, int_live]) if len(int_live) else live_surf
+    cells = packed["cells"]
+    tet_diag = native.tet_diagnostics(all_rest, all_live, cells)
+    all_inv = tet_diag["inverted_cells"]
+    blamed_pins, blamed_pin_ids = _inverted_pin_blame(
+        geom_ids=geom_ids,
+        rest_surf=rest_surf,
+        live_surf=live_surf,
+        all_live=all_live,
+        cells=cells,
+        inverted_cells=all_inv,
+        pin_rows=pin_rows,
+    )
+    report.update(
+        {
+            "cell_count": int(tet_diag["cell_count"]),
+            "rest_volume_m3": float(tet_diag["rest_volume_m3"]),
+            "live_volume_m3": float(tet_diag["live_volume_m3"]),
+            "volume_ratio": tet_diag["volume_ratio"],
+            "rest_inverted_count": int(tet_diag["rest_inverted_count"]),
+            "inverted_count": int(tet_diag["inverted_count"]),
+            "inverted_cells": [int(c) for c in all_inv[:cap_inv]],
+            "j_min": float(tet_diag["j_min"]),
+            "j_p05": float(tet_diag["j_p05"]),
+            "j_p95": float(tet_diag["j_p95"]),
+            "j_max": float(tet_diag["j_max"]),
+            "min_radius_ratio": {
+                "rest": float(tet_diag["rest_min_radius_ratio"]),
+                "live": float(tet_diag["live_min_radius_ratio"]),
+            },
+            "stretch_min": float(tet_diag["stretch_min"]),
+            "stretch_p05": float(tet_diag["stretch_p05"]),
+            "stretch_p95": float(tet_diag["stretch_p95"]),
+            "stretch_max": float(tet_diag["stretch_max"]),
+            "blamed_pins": blamed_pins,
+            "blamed_pin_ids": blamed_pin_ids,
+            "safe_fraction": float(tet_diag["safe_fraction"]),
+            "recommended_continuation_steps": tet_diag["recommended_continuation_steps"],
+            "rest_surface_matches": bool(packed["rest_surface_matches"]),
+        }
+    )
+    return report
