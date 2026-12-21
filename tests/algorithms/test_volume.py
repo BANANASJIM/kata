@@ -763,3 +763,41 @@ def test_tet_mesh_is_deterministic_silent_and_cold_replays_bit_identical(
     assert isinstance(rebuilt_v, Data)
     np.testing.assert_array_equal(rebuilt_v.arrays["cells"], orig_v.arrays["cells"])
     np.testing.assert_array_equal(rebuilt_v.arrays["interior_rest"], orig_v.arrays["interior_rest"])
+
+
+def test_hand_edited_volume_data_without_digests_is_accepted_and_bounds_checked() -> None:
+    geom, cells, interior = _star_cube()
+    surf_pos = geom.point["position"].astype(np.float64)
+    hand_vol = Data(
+        value={"kind": "volume"},
+        arrays={
+            "surface_point_id": geom.point["id"],
+            "surface_rest": surf_pos,
+            "surface_position": surf_pos,
+            "cells": np.asarray(cells, dtype=np.uint32),
+            "interior_rest": np.asarray(interior, dtype=np.float64),
+            "interior_position": np.asarray(interior, dtype=np.float64),
+            "fiber": np.array([1.0, 0.0, 0.0], dtype=np.float64),
+        },
+    )
+
+    packed = packing.from_volume(hand_vol, geom)
+    assert packed["cells"].shape == (24, 4)
+    assert packed["rest_surface_matches"] is True
+    qual = volume.tet_quality(hand_vol, geom)
+    assert qual["surface_count"] == len(geom.point["id"])
+    assert qual["interior_count"] == 1
+    assert qual["cell_count"] == 24
+    assert qual["rest"]["inverted"] == []
+
+    # Out-of-bounds cell index on a hand-edited volume is rejected clearly.
+    bad_cells = np.asarray(cells, dtype=np.uint32).copy()
+    bad_cells[0, 0] = 999
+    bad_vol = Data(value={"kind": "volume"}, arrays=dict(hand_vol.arrays) | {"cells": bad_cells})
+    with pytest.raises(ValueError, match="out of range"):
+        packing.from_volume(bad_vol, geom)
+
+    # Explicit mismatched surface_topology_digest is still rejected.
+    stale_vol = Data(value={"kind": "volume", "surface_topology_digest": "0" * 16}, arrays=dict(hand_vol.arrays))
+    with pytest.raises(ValueError, match="surface topology does not match"):
+        packing.from_volume(stale_vol, geom)

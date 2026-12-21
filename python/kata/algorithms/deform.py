@@ -1,6 +1,5 @@
 """Deforming geometries and skeletons with smooth fields and per-vertex displacements."""
 
-import hashlib
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -796,15 +795,9 @@ def cage_bind(  # noqa: PLR0913
                     "run tet_update before cage_bind"
                 )
         cage_rest = np.concatenate([cage_surface, interior_arr], axis=0) if interior_count else cage_surface
-        topo_bytes = cells_arr.tobytes()
     else:
         cage_rest, interior_count = cage_surface, 0
         cage_tris = np.asarray(packing.triangles(cage), dtype=np.uint32)
-        topo_bytes = cage_tris.tobytes()
-
-    hasher = hashlib.sha256()
-    for chunk in (resolved.encode(), cage_point_id.tobytes(), cage_rest.tobytes(), topo_bytes):
-        hasher.update(chunk)
 
     arrays, report = native.cage_bind(
         targets,
@@ -823,7 +816,6 @@ def cage_bind(  # noqa: PLR0913
         "exterior": exterior,
         "cage_surface_count": len(cage_surface),
         "cage_interior_count": interior_count,
-        "cage_digest": hasher.hexdigest()[:16],
         "localized": selected_rows is not None,
     }
     return Data(value=meta, arrays=arrays), report

@@ -6,31 +6,9 @@ use serde_json::Value;
 use crate::{Error, bundled, input};
 
 const DATA: &str = include_str!("../../../../assets/eyes.json");
-const PRESETS: &[(&str, &str)] = &[
-    ("eyes/start", include_str!("../../../../assets/presets/eyes/start.json")),
-    (
-        "eyes/moving",
-        include_str!("../../../../assets/presets/eyes/moving.json"),
-    ),
-];
 
 pub fn data() -> Result<Data, Error> {
     bundled("bundled eyes", DATA)
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Preset {
-    pub description: String,
-    pub design: Value,
-}
-
-/// The bundled eye presets by name. Each is data a caller passes as a design.
-pub fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
-    PRESETS
-        .iter()
-        .map(|&(name, text)| Ok((name, bundled("bundled eye preset", text)?)))
-        .collect()
 }
 
 #[derive(Deserialize)]

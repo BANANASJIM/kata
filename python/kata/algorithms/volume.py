@@ -713,9 +713,9 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
         rest_matches = True
 
     return {
-        "surface_count": int(volume.value["surface_count"]),
-        "interior_count": int(volume.value["interior_count"]),
-        "cell_count": int(volume.value["cell_count"]),
+        "surface_count": len(surf_rest),
+        "interior_count": len(int_rest),
+        "cell_count": len(cells),
         "rest": native.tet_audit(_stack_points(surf_rest, int_rest), cells),
         "position": native.tet_audit(_stack_points(surf_pos, int_pos), cells),
         "rest_surface_matches": rest_matches,

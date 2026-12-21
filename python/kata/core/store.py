@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.core import value
+
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from numpy.typing import NDArray
 
     from kata.core.value import Value
@@ -24,6 +29,37 @@ def array_digest(array: NDArray[Any]) -> str:
         raise TypeError(message)
     contiguous = np.ascontiguousarray(array)
     return hashlib.sha256(f"{contiguous.dtype.str}:{contiguous.shape}".encode() + contiguous.tobytes()).hexdigest()
+
+
+def file_digest(path: Path) -> str:
+    """The content check of one file on disk: SHA-256 over its raw bytes."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def verify_file(path: Path, expected: str) -> None:
+    """Verify a blob file on disk matches its recorded SHA-256 content digest."""
+    actual = file_digest(path)
+    if actual != expected:
+        message = f"corrupt store blob {path.name}: expected SHA-256 {expected}, got {actual}"
+        raise ValueError(message)
+
+
+def verify_array(expected: str, array: NDArray[Any]) -> None:
+    """Verify a deserialized store array matches its expected SHA-256 content digest."""
+    actual = array_digest(array)
+    if actual != expected:
+        message = f"corrupt store array {expected}: expected SHA-256 {expected}, got {actual}"
+        raise ValueError(message)
+
+
+def entry_digest(entry: Entry) -> str:
+    """The content check of one store entry: SHA-256 over its output values and report."""
+    hasher = hashlib.sha256()
+    for name in sorted(entry.outputs):
+        hasher.update(f"{name}:{value.digest(entry.outputs[name])}\n".encode())
+    hasher.update(json.dumps(entry.report, sort_keys=True, allow_nan=False).encode())
+    return hasher.hexdigest()
 
 
 def is_ref(item: Any) -> bool:

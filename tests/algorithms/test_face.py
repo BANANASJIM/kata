@@ -1,5 +1,4 @@
-import json
-from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -8,9 +7,119 @@ from kata.algorithms import face, rig
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry
 
-ASSETS = Path(__file__).parents[2] / "assets"
-EYES = json.loads((ASSETS / "presets/eyes/start.json").read_text())["design"]
-RIG = json.loads((ASSETS / "face.json").read_text())
+EYES: dict[str, Any] = {
+    "iris_width": 0.60,
+    "iris_height": 0.625,
+    "iris_out": -0.05,
+    "iris_up": 0.072,
+    "socket_depth": 0.085,
+    "iris_depth": 0.071,
+    "iris_recess": 0.016,
+    "pupil_width": 0.14,
+    "pupil_height": 0.205,
+    "blink_arc": 0.035,
+    "lower_blink_arc": -0.01,
+    "blink_corners": [-0.024, -0.046],
+    "brow": {"height": 0.53, "width": 1.08, "thickness": 0.066, "arch": 0.086, "tilt": 0.046},
+    "lid_poses": {
+        "wide": [0.16, -0.08, 0.0],
+        "squint": [-0.18, 0.30, 0.0],
+        "angry": [-0.21, 0.06, 0.52],
+        "sad": [-0.13, 0.08, -0.41],
+        "smile": 0.4,
+        "wink": 0.34,
+    },
+    "lid_follow": {"upper": 0.48, "lower": 0.48},
+    "anatomy": {
+        "lid_radius": 1.0,
+        "lid_pitch": 6.0,
+        "iris_flatten": 1.0,
+        "iris_side_wrap": [0.0, 0.55],
+        "corner_forward": 0.05,
+        "lid_flare": 2.0,
+        "iris_slope": [0.0, 0.0],
+    },
+    "sclera_depth": 0.091,
+    "contour": {
+        "upper": [
+            [-0.5, -0.035714],
+            [-0.492404, -0.02],
+            [-0.469846, 0.019],
+            [-0.433013, 0.069],
+            [-0.383022, 0.128],
+            [-0.321394, 0.1748],
+            [-0.25, 0.203886],
+            [-0.17101, 0.226383],
+            [-0.086824, 0.241835],
+            [0, 0.25],
+            [0.086824, 0.250817],
+            [0.17101, 0.243],
+            [0.25, 0.223],
+            [0.321394, 0.197],
+            [0.383022, 0.162],
+            [0.433013, 0.122],
+            [0.469846, 0.081],
+            [0.492404, 0.048],
+            [0.5, 0.035714],
+        ],
+        "lower": [
+            [-0.5, -0.035714],
+            [-0.492404, -0.048],
+            [-0.469846, -0.086],
+            [-0.433013, -0.133],
+            [-0.383022, -0.174],
+            [-0.321394, -0.206],
+            [-0.25, -0.2396],
+            [-0.17101, -0.250813],
+            [-0.086824, -0.254238],
+            [0, -0.25],
+            [0.086824, -0.238414],
+            [0.17101, -0.219954],
+            [0.25, -0.195224],
+            [0.321394, -0.161],
+            [0.383022, -0.124],
+            [0.433013, -0.077],
+            [0.469846, -0.021],
+            [0.492404, 0.02],
+            [0.5, 0.035714],
+        ],
+    },
+    "lid_inset": 0.011,
+    "lid_depth": 0.012,
+    "concavity": 0.0,
+    "lid_overhang": 0.0,
+    "sclera_flare": 1.035,
+}
+RIG: dict[str, Any] = {
+    "part": "head.face",
+    "features": {
+        "eye.L": {"marks": ["eye.L.upper", "eye.L.lower"], "iris": "eye.L.iris"},
+        "eye.R": {"marks": ["eye.R.upper", "eye.R.lower"], "iris": "eye.R.iris"},
+        "mouth": {"marks": ["mouth.upper", "mouth.lower"]},
+        "brow.L": {"regions": [["brow", "brow.L"]], "frame": "eye.L"},
+        "brow.R": {"regions": [["brow", "brow.R"]], "frame": "eye.R"},
+        "nose": {"marks": ["nose.tip"], "frame": "mouth"},
+    },
+    "measured": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R", "nose"],
+    "spans": {"eye_gap": ["eye.L", "eye.R"]},
+    "expressions": {
+        "neutral": {},
+        "eye.half": {"eye.half": 1},
+        "eye.blink": {"eye.blink": 1},
+        "eye.blink.L": {"eye.blink.L": 1},
+        "eye.blink.R": {"eye.blink.R": 1},
+        "eye.smile": {"eye.smile": 1},
+        "mouth.aa": {"mouth.aa": 1},
+    },
+    "closures": {
+        "eye.blink": ["eye.L", "eye.R"],
+        "eye.blink.L": ["eye.L"],
+        "eye.blink.R": ["eye.R"],
+        "eye.smile": ["eye.L", "eye.R"],
+    },
+    "closure": 0.25,
+    "iterations": 32,
+}
 
 
 @pytest.fixture(scope="module")

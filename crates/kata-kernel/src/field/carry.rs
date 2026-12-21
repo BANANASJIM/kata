@@ -1,5 +1,5 @@
-use glam::{DQuat, Vec3};
-use kata_model::{Column, Mesh, Morph, area_sums_f64};
+use glam::{DQuat, DVec3, Vec3};
+use kata_model::{Column, Level, Mesh, Morph, Values, area_sums_f64};
 
 use crate::surface::shifted;
 
@@ -73,6 +73,71 @@ pub fn morph_target(mesh: &Mesh, positions: Vec<[f32; 3]>) -> Morph {
     Morph {
         positions: positions.into(),
         normals,
+    }
+}
+
+fn rotate_dir(old: DVec3, new: DVec3, dir: [f32; 3]) -> [f32; 3] {
+    if old == new {
+        return dir;
+    }
+    let v = Vec3::from(dir);
+    let moved = match (old.try_normalize(), new.try_normalize()) {
+        (Some(a), Some(b)) => (DQuat::from_rotation_arc(a, b) * v.as_dvec3()).as_vec3(),
+        _ => v,
+    };
+    if moved == v {
+        dir
+    } else {
+        moved.normalize_or_zero().to_array()
+    }
+}
+
+fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
+    let has_vectors = ["outline_normal", "shading_normal", "tangent", "TANGENT"]
+        .iter()
+        .any(|name| out.attributes.contains_key(*name));
+    if !has_vectors || out.indices.is_empty() {
+        return;
+    }
+    let old = area_sums_f64(&mesh.indices, &mesh.positions);
+    let new = area_sums_f64(&out.indices, &out.positions);
+    let n = out.positions.len();
+    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+        if let Some(attr) = out.attributes.get_mut(name)
+            && attr.level == level
+            && attr.width == 3
+            && let Values::F32(vals) = &mut attr.values
+            && vals.len() == n * 3
+        {
+            let mut next = vals.to_vec();
+            for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old).zip(&new) {
+                *chunk = rotate_dir(o, nw, *chunk);
+            }
+            *vals = next.into();
+        }
+    }
+    for name in ["tangent", "TANGENT"] {
+        if let Some(attr) = out.attributes.get_mut(name)
+            && matches!(attr.level, Level::Corner | Level::Point)
+            && let Values::F32(vals) = &mut attr.values
+        {
+            if attr.width == 3 && vals.len() == n * 3 {
+                let mut next = vals.to_vec();
+                for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old).zip(&new) {
+                    *chunk = rotate_dir(o, nw, *chunk);
+                }
+                *vals = next.into();
+            } else if attr.width == 4 && vals.len() == n * 4 {
+                let mut next = vals.to_vec();
+                for ((chunk, &o), &nw) in next.as_chunks_mut::<4>().0.iter_mut().zip(&old).zip(&new) {
+                    let [x, y, z] = rotate_dir(o, nw, [chunk[0], chunk[1], chunk[2]]);
+                    chunk[0] = x;
+                    chunk[1] = y;
+                    chunk[2] = z;
+                }
+                *vals = next.into();
+            }
+        }
     }
 }
 
@@ -153,11 +218,17 @@ pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Opt
             )
         })
         .collect();
-    changed.then(|| Mesh {
-        positions,
-        normals,
-        morphs,
-        ..mesh.clone()
+    changed.then(|| {
+        let mut out = Mesh {
+            positions,
+            normals,
+            morphs,
+            ..mesh.clone()
+        };
+        if moved {
+            transport_vector_attributes(mesh, &mut out);
+        }
+        out
     })
 }
 

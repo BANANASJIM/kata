@@ -39,11 +39,12 @@ def _extract_skeleton(values: Mapping[str, Value]) -> Skeleton | None:
 def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton | None, slot: str) -> Geometry:
     if "skin_joint" not in geometry.point or skeleton is None:
         return geometry
-    geo_joints = geometry.whole.get("joints")
-    if geo_joints is None or tuple(geo_joints) == skeleton.names:
-        return geometry
     joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
     weights = np.asarray(geometry.point.get("skin_weight", np.ones_like(joints, dtype=np.float32)))
+    geo_joints = geometry.whole.get("joints")
+    if geo_joints is None or tuple(geo_joints) == skeleton.names:
+        cleaned = np.where(weights > 0, joints, np.uint16(0)).astype(np.uint16)
+        return geometry if np.array_equal(cleaned, joints) else geometry.replace(point={"skin_joint": cleaned})
     remapped = packing.remap_skin_joints(joints, weights, tuple(geo_joints), skeleton.names, f"geometry {slot!r}")
     return geometry.replace(point={"skin_joint": remapped})
 

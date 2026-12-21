@@ -42,7 +42,10 @@
       "materials": {"type": "names", "transfer": "keep"},
       "landmarks": {"type": "landmarks", "transfer": "derive"},
       "deliver": {"type": "bool", "transfer": "keep"},
-      "soft": {"type": "data", "transfer": "keep"}
+      "soft": {"type": "data", "transfer": "keep"},
+      "hair_guides": {"type": "data", "transfer": "keep"},
+      "pattern": {"type": "data", "transfer": "keep"},
+      "smooth_grazing": {"type": "bool", "transfer": "keep"}
     }
   },
   "skeleton": {

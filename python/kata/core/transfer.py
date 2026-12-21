@@ -62,7 +62,9 @@ def _skin(point: Mapping[str, Any], sources: Sources) -> dict[str, Array]:
         totals: defaultdict[int, float] = defaultdict(float)
         for i, w in zip(indices[a:b], weights[a:b], strict=True):
             for j, t in zip(point["skin_joint"][i], point["skin_weight"][i], strict=True):
-                totals[int(j)] += w * t
+                contrib = float(w) * float(t)
+                if contrib > 0.0:
+                    totals[int(j)] += contrib
         for k, (joint, weight) in enumerate(sorted(totals.items(), key=lambda pair: -pair[1])[:width]):
             joints[row, k] = joint
             amounts[row, k] = weight

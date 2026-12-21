@@ -91,13 +91,20 @@ def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
     if len(np.unique(geom_ids)) != len(geom_ids):
         msg = "geometry has duplicate point IDs; solid volumes require unique surface point IDs"
         raise ValueError(msg)
-    actual_topo = surface_topology_digest(geom_ids, triangles(geometry))
-    if actual_topo != meta.get("surface_topology_digest"):
-        msg = "volume surface topology does not match geometry; rebuild with tet_mesh or tet_volume"
-        raise ValueError(msg)
+    expected_topo = meta.get("surface_topology_digest")
+    if expected_topo is not None:
+        actual_topo = surface_topology_digest(geom_ids, triangles(geometry))
+        if actual_topo != expected_topo:
+            msg = "volume surface topology does not match geometry; rebuild with tet_mesh or tet_volume"
+            raise ValueError(msg)
 
     vol_ids = np.asarray(volume.arrays["surface_point_id"], dtype=np.uint64)
     raw_cells = np.asarray(volume.arrays["cells"], dtype=np.uint32).reshape(-1, 4)
+    interior_rest = np.ascontiguousarray(volume.arrays["interior_rest"], dtype=np.float64).reshape(-1, 3)
+    total_nodes = len(vol_ids) + len(interior_rest)
+    if len(raw_cells) > 0 and int(raw_cells.max()) >= total_nodes:
+        msg = f"volume cell vertex index {int(raw_cells.max())} out of range for {total_nodes} nodes"
+        raise ValueError(msg)
     raw_rest = (
         np.asarray(volume.arrays["surface_rest"], dtype=np.float64).reshape(-1, 3)
         if "surface_rest" in volume.arrays
@@ -110,10 +117,13 @@ def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
     )
     cells, surface_rest, surface_position = _align_volume_arrays(vol_ids, geom_ids, raw_cells, raw_rest, raw_pos)
     geom_rest = geometry.point.get("rest", geometry.point["position"])
-    rest_matches = surface_positions_digest(geom_ids, geom_rest) == meta.get("rest_surface_digest")
+    expected_rest_digest = meta.get("rest_surface_digest")
+    rest_matches = (
+        True if expected_rest_digest is None else surface_positions_digest(geom_ids, geom_rest) == expected_rest_digest
+    )
     return {
         "cells": np.ascontiguousarray(cells, dtype=np.uint32),
-        "interior_rest": np.ascontiguousarray(volume.arrays["interior_rest"], dtype=np.float64).reshape(-1, 3),
+        "interior_rest": interior_rest,
         "interior_position": np.ascontiguousarray(volume.arrays["interior_position"], dtype=np.float64).reshape(-1, 3),
         "fiber": np.ascontiguousarray(volume.arrays["fiber"], dtype=np.float64),
         "stretch": float(meta.get("stretch", 1.0)),
