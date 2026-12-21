@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import sculpt, shape, simulate, source
+from kata.algorithms import mesh, sculpt, shape, simulate, source
 from kata.core import packing
 from tests.core import toy
 
@@ -779,3 +779,360 @@ def test_fair_and_place_preserve_uint64_ids_straddling_int64_max() -> None:
     moved, place_rep = shape.place(quad, placed, update_normals=False)
     assert place_rep == {"moved": 1, "missing": [17224402621524736312]}
     np.testing.assert_allclose(moved.point["position"][1], [2.0, 0.0, 0.0])
+
+
+def _sym_quad_mesh(*, id_base: int = (1 << 63) + 10) -> kata.Geometry:
+    pts = np.array(
+        [
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 1.0, 0.25],
+            [0.0, 1.0, 0.25],
+            [1.0, 1.0, 0.25],
+        ],
+        dtype=np.float32,
+    )
+    pids = np.array([id_base + i for i in range(len(pts))], dtype=np.uint64)
+    fids = np.array([id_base + 100, id_base + 101], dtype=np.uint64)
+    return kata.Geometry.polygons(pts, [[0, 1, 4, 3], [1, 2, 5, 4]], 4, point_ids=pids, face_ids=fids)
+
+
+def test_symmetrize_is_registered_in_catalog() -> None:
+    catalog = kata.spec()
+    assert "symmetrize" in catalog["steps"]
+    assert "symmetrize" not in catalog["queries"]
+    assert kata.spec("symmetrize")["kind"] == "step"
+
+
+def test_symmetrize_sources_and_blend() -> None:
+    rest = _sym_quad_mesh()
+    sym = mesh.symmetry_map(rest)
+
+    # Large asymmetric deformation exceeding tolerance_m on paired AND midline points.
+    deformed_pos = rest.point["position"].copy()
+    deformed_pos[2] = np.array([1.25, 0.125, 0.5], dtype=np.float32)  # +X bottom
+    deformed_pos[0] = np.array([-0.75, 0.0, 0.0], dtype=np.float32)  # -X bottom
+    deformed_pos[1] = np.array([0.0625, 0.0, 0.0], dtype=np.float32)  # midline bottom drifted off x=0
+    deformed = rest.replace(point={"position": deformed_pos})
+
+    # source='average' moves both sides to mirrored midpoint and snaps midline to x=0.
+    avg_out, avg_rep = shape.symmetrize(deformed, source="average", pairs=sym)
+    assert avg_rep["paired"] == 2
+    assert avg_rep["midline"] == 2
+    assert avg_rep["unmatched"] == 0
+    assert avg_rep["moved"] == 3
+    assert avg_rep["residual_error_m"] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(avg_out.point["position"][2], [1.0, 0.0625, 0.25], atol=1e-6)
+    np.testing.assert_allclose(avg_out.point["position"][0], [-1.0, 0.0625, 0.25], atol=1e-6)
+    np.testing.assert_allclose(avg_out.point["position"][1], [0.0, 0.0, 0.0], atol=1e-6)
+
+    # source='positive' keeps +X fixed and mirrors it onto -X.
+    pos_out, pos_rep = shape.symmetrize(deformed, source="positive", pairs=sym)
+    assert pos_rep["residual_error_m"] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_array_equal(pos_out.point["position"][2], deformed.point["position"][2])
+    np.testing.assert_allclose(pos_out.point["position"][0], [-1.25, 0.125, 0.5], atol=1e-6)
+    np.testing.assert_allclose(pos_out.point["position"][1, 0], 0.0, atol=1e-6)
+
+    # source='negative' keeps -X fixed and mirrors it onto +X.
+    neg_out, neg_rep = shape.symmetrize(deformed, source="negative", pairs=sym)
+    assert neg_rep["residual_error_m"] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_array_equal(neg_out.point["position"][0], deformed.point["position"][0])
+    np.testing.assert_allclose(neg_out.point["position"][2], [0.75, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(neg_out.point["position"][1, 0], 0.0, atol=1e-6)
+
+    # Partial blend=0.5 halves residual; blend=0.0 is an exact no-op.
+    half_out, half_rep = shape.symmetrize(deformed, source="positive", blend=0.5, pairs=sym)
+    np.testing.assert_allclose(half_out.point["position"][0], [-1.0, 0.0625, 0.25], atol=1e-6)
+    np.testing.assert_allclose(half_out.point["position"][1, 0], 0.03125, atol=1e-6)
+    assert half_rep["residual_error_m"] > 0.0
+
+    noop_out, noop_rep = shape.symmetrize(deformed, source="average", blend=0.0, pairs=sym)
+    assert noop_out is deformed
+    assert noop_rep["moved"] == 0
+    assert noop_rep["max_delta_m"] == 0.0
+    assert noop_rep["residual_error_m"] > 0.5
+
+
+def test_symmetrize_axes_explicit_pairs_and_hard_corner_normals() -> None:
+    rest = _sym_quad_mesh()
+    sym = mesh.symmetry_map(rest)
+    deformed_pos = rest.point["position"].copy()
+    deformed_pos[2] = np.array([1.25, 0.125, 0.5], dtype=np.float32)
+    deformed_pos[1] = np.array([0.0625, 0.0, 0.0], dtype=np.float32)
+    deformed = rest.replace(point={"position": deformed_pos})
+
+    # Explicit list of 1D ndarray rows (`list(sym["pairs"])`) is accepted identically to nested lists.
+    raw_out, raw_rep = shape.symmetrize(deformed, source="positive", pairs=list(sym["pairs"]))
+    assert raw_rep["paired"] == 2
+    assert raw_rep["midline"] == 1
+    assert raw_rep["unmatched"] == 1
+    np.testing.assert_array_equal(raw_out.point["position"][1], deformed.point["position"][1])
+    np.testing.assert_allclose(raw_out.point["position"][0], [-1.25, 0.125, 0.5], atol=1e-6)
+
+    # Auto-matching (pairs=None) on non-zero center along axis='y' with slight drift inside tolerance_m.
+    y_pts = rest.point["position"][:, [1, 0, 2]].copy()
+    y_pts[:, 1] += np.float32(0.5)
+    y_pts[0, 2] += np.float32(5e-5)
+    y_pts[1, 1] += np.float32(5e-5)
+    y_geom = rest.replace(point={"position": y_pts})
+    y_out, y_rep = shape.symmetrize(y_geom, axis="y", center=0.5, source="average", tolerance_m=2e-4)
+    assert y_rep["paired"] == 2
+    assert y_rep["midline"] == 2
+    assert y_rep["residual_error_m"] == pytest.approx(0.0, abs=1e-6)
+    assert y_out.point["position"][1, 1] == pytest.approx(0.5, abs=1e-6)
+
+    # Split/hard corner normals along a midline crease with reversed winding and shifted corner phase.
+    # Face 0 (-X): [0, 1, 4, 3]; Face 1 (+X): [1, 2, 5, 4].
+    hard_normals = np.array(
+        [
+            [0.0, 0.0, 1.0],  # face 0, v0 (mirrors v2 -> corner 5)
+            [0.0, 0.0, 1.0],  # face 0, v1 midline (mirrors face 1 v1 -> corner 4)
+            [0.0, 0.0, 1.0],  # face 0, v4 midline (mirrors face 1 v4 -> corner 7)
+            [0.0, 0.0, 1.0],  # face 0, v3 (mirrors v5 -> corner 6)
+            [0.6, 0.0, 0.8],  # face 1, v1 midline (+X crease)
+            [0.8, 0.0, 0.6],  # face 1, v2 (+X outer)
+            [0.6, 0.0, 0.8],  # face 1, v5
+            [0.6, 0.0, 0.8],  # face 1, v4 midline (+X crease)
+        ],
+        dtype=np.float32,
+    )
+    ridge = rest.replace(corner={"normal": hard_normals})
+    ridge_out, _ = shape.symmetrize(ridge, source="positive", pairs=sym)
+    expected_normals = np.array(
+        [
+            [-0.8, 0.0, 0.6],
+            [-0.6, 0.0, 0.8],
+            [-0.6, 0.0, 0.8],
+            [-0.6, 0.0, 0.8],
+            [0.6, 0.0, 0.8],
+            [0.8, 0.0, 0.6],
+            [0.6, 0.0, 0.8],
+            [0.6, 0.0, 0.8],
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(ridge_out.corner["normal"], expected_normals, atol=1e-6)
+
+
+def _attributed_sym_quad() -> tuple[kata.Geometry, dict[str, object]]:
+    base = _sym_quad_mesh(id_base=10)
+    sym = mesh.symmetry_map(base)
+    n_pts = len(base.point["id"])
+    n_corners = len(base.corner["point"])
+
+    pos = base.point["position"].copy()
+    pos[0] = np.array([-0.8, 0.0, 0.1], dtype=np.float32)
+    pos[3] = np.array([-0.8, 1.0, 0.35], dtype=np.float32)
+    pos[1] = np.array([0.05, 0.0, 0.0], dtype=np.float32)
+    morph = np.array(
+        [
+            [-0.1, 0.2, 0.0],
+            [0.08, 0.1, 0.0],
+            [0.2, 0.4, 0.0],
+            [-0.1, 0.2, 0.0],
+            [0.0, 0.1, 0.0],
+            [0.3, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    # Antiparallel pair (row 0 vs row 2) and axis-aligned midline normal (row 1) test zero-NaN normalization.
+    pt_normals = np.array(
+        [
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-0.6, 0.0, 0.8],
+            [0.0, 0.0, 1.0],
+            [0.6, 0.0, 0.8],
+        ],
+        dtype=np.float32,
+    )
+    corner_normals = pt_normals[base.corner["point"]].copy()
+    uvs = np.linspace(0.0, 1.0, n_corners * 2, dtype=np.float32).reshape(n_corners, 2)
+    geom = base.replace(
+        point={
+            "position": pos,
+            "rest": pos.copy(),
+            "morph/swell": morph,
+            "normal": pt_normals,
+            "outline_normal": pt_normals,
+            "skin_joint": np.tile([[0, 1]], (n_pts, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.25, 0.75]], (n_pts, 1)).astype(np.float32),
+        },
+        corner={"normal": corner_normals, "shading_normal": corner_normals, "uv": uvs},
+        face={"region/neg_quad": np.array([True, False], dtype=bool)},
+        edge={
+            "point": np.array([[0, 1], [1, 2]], dtype=np.uint32),
+            "crease": np.array([1.5, 2.5], dtype=np.float32),
+        },
+        whole={"joints": ["pelvis", "spine"], "materials": ["material/skin"]},
+    )
+    return geom, sym
+
+
+def test_symmetrize_masks_preserve_zero_weight_vertices_and_attributes() -> None:
+    geom, sym = _attributed_sym_quad()
+
+    # Mask only bottom row [0, 1, 2] via ids; top row [3, 4, 5] has w == 0 and must stay bit-for-bit identical.
+    out_ids, rep_ids = shape.symmetrize(geom, source="positive", pairs=sym, ids=[10, 11, 12], update_rest=False)
+    assert rep_ids["moved"] == 2
+    unmasked_rows = [3, 4, 5]
+    for col in ("position", "rest", "morph/swell", "normal", "outline_normal"):
+        np.testing.assert_array_equal(out_ids.point[col][unmasked_rows], geom.point[col][unmasked_rows])
+    np.testing.assert_array_equal(out_ids.point["rest"], geom.point["rest"])
+    unmasked_c = np.isin(geom.corner["point"], unmasked_rows)
+    for col in ("normal", "shading_normal"):
+        np.testing.assert_array_equal(out_ids.corner[col][unmasked_c], geom.corner[col][unmasked_c])
+        assert np.isfinite(out_ids.corner[col]).all()
+        np.testing.assert_allclose(np.linalg.norm(out_ids.corner[col], axis=1), 1.0, atol=1e-5)
+    for col in ("normal", "outline_normal"):
+        assert np.isfinite(out_ids.point[col]).all()
+        np.testing.assert_allclose(np.linalg.norm(out_ids.point[col], axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(out_ids.point["morph/swell"][0], [-0.2, 0.4, 0.0], atol=1e-6)
+    np.testing.assert_allclose(out_ids.point["morph/swell"][1], [0.0, 0.1, 0.0], atol=1e-6)
+    for col in ("id", "skin_joint", "skin_weight"):
+        np.testing.assert_array_equal(out_ids.point[col], geom.point[col])
+    np.testing.assert_array_equal(out_ids.face["id"], geom.face["id"])
+    np.testing.assert_array_equal(out_ids.corner["uv"], geom.corner["uv"])
+    np.testing.assert_array_equal(out_ids.edge["crease"], geom.edge["crease"])
+    assert out_ids.whole == geom.whole
+
+    # update_rest=True symmetrizes rest on active vertices while preserving w == 0 rest rows bit-for-bit.
+    out_rest, _ = shape.symmetrize(geom, source="positive", pairs=sym, ids=[10, 11, 12], update_rest=True)
+    np.testing.assert_allclose(out_rest.point["rest"][0], [-1.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(out_rest.point["rest"][1], [0.0, 0.0, 0.0], atol=1e-6)
+    np.testing.assert_array_equal(out_rest.point["rest"][unmasked_rows], geom.point["rest"][unmasked_rows])
+
+
+def test_symmetrize_region_and_weights_masks() -> None:
+    geom, sym = _attributed_sym_quad()
+
+    # region='neg_quad' activates rows {0, 1, 3, 4} and leaves {2, 5} bit-for-bit identical.
+    out_reg, _ = shape.symmetrize(geom, source="average", pairs=sym, region="neg_quad", update_rest=True)
+    for col in ("position", "rest", "morph/swell", "normal", "outline_normal"):
+        np.testing.assert_array_equal(out_reg.point[col][[2, 5]], geom.point[col][[2, 5]])
+    assert out_reg.point["position"][0, 0] == pytest.approx(-0.9, abs=1e-6)
+    assert np.isfinite(out_reg.point["normal"]).all()
+    np.testing.assert_allclose(np.linalg.norm(out_reg.point["normal"], axis=1), 1.0, atol=1e-5)
+    assert np.isfinite(out_reg.corner["normal"]).all()
+    np.testing.assert_allclose(np.linalg.norm(out_reg.corner["normal"], axis=1), 1.0, atol=1e-5)
+
+    # Dense weights and MappingProxyType {ids, weights} agree bit-for-bit.
+    dense_w = np.array([0.5, 1.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    out_dense, _ = shape.symmetrize(geom, source="positive", pairs=sym, weights=dense_w)
+    out_map, _ = shape.symmetrize(
+        geom,
+        source="positive",
+        pairs=sym,
+        weights=MappingProxyType({"ids": [10, 11], "weights": [0.5, 1.0]}),
+    )
+    for col in ("position", "morph/swell", "normal"):
+        np.testing.assert_array_equal(out_dense.point[col], out_map.point[col])
+    np.testing.assert_allclose(out_dense.point["position"][0], [-0.9, 0.0, 0.05], atol=1e-6)
+    np.testing.assert_array_equal(out_dense.point["position"][[2, 3, 4, 5]], geom.point["position"][[2, 3, 4, 5]])
+
+
+def test_symmetrize_invalid_scalar_and_mask_arguments() -> None:
+    rest = _sym_quad_mesh()
+    n_pts = len(rest.point["id"])
+    pid0 = int(rest.point["id"][0])
+
+    with pytest.raises(ValueError, match="axis"):
+        shape.symmetrize(rest, axis="w")
+    for bad_center in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="center"):
+            shape.symmetrize(rest, center=bad_center)
+    with pytest.raises(TypeError, match="center"):
+        shape.symmetrize(rest, center=True)
+    for bad_tol in (0.0, -0.1, float("nan")):
+        with pytest.raises(ValueError, match="tolerance_m"):
+            shape.symmetrize(rest, tolerance_m=bad_tol)
+    with pytest.raises(TypeError, match="tolerance_m"):
+        shape.symmetrize(rest, tolerance_m=True)
+    with pytest.raises(ValueError, match="source"):
+        shape.symmetrize(rest, source="left")
+    for bad_blend in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError, match="blend"):
+            shape.symmetrize(rest, blend=bad_blend)
+    with pytest.raises(TypeError, match="blend"):
+        shape.symmetrize(rest, blend=True)
+    with pytest.raises(TypeError, match="update_rest"):
+        shape.symmetrize(rest, update_rest=1)
+
+    with pytest.raises(ValueError, match="at most one"):
+        shape.symmetrize(rest, ids=[pid0], weights=[1.0] * n_pts)
+    with pytest.raises(ValueError, match="no region"):
+        shape.symmetrize(rest, region="missing")
+    with pytest.raises(ValueError, match="unknown ids"):
+        shape.symmetrize(rest, ids=[999])
+    with pytest.raises(ValueError, match="duplicate"):
+        shape.symmetrize(rest, ids=[pid0, pid0])
+    with pytest.raises(ValueError, match="unknown weights"):
+        shape.symmetrize(rest, weights={"ids": [999], "weights": [1.0]})
+    with pytest.raises(ValueError, match="duplicate"):
+        shape.symmetrize(rest, weights={"ids": [pid0, pid0], "weights": [0.5, 1.0]})
+    for bad_w in ([True] + [0.0] * (n_pts - 1), np.ones(n_pts, dtype=bool), "abc"):
+        with pytest.raises(TypeError, match="weights must"):
+            shape.symmetrize(rest, weights=bad_w)
+    for bad_w_val in ([1.5] + [0.0] * (n_pts - 1), [-0.1] + [0.0] * (n_pts - 1), [1.0, 0.5], np.ones((2, 3))):
+        with pytest.raises(ValueError, match="weights must"):
+            shape.symmetrize(rest, weights=bad_w_val)
+
+
+def test_symmetrize_invalid_pairs_arguments() -> None:
+    rest = _sym_quad_mesh()
+    sym = mesh.symmetry_map(rest)
+    pid0 = int(rest.point["id"][0])
+
+    with pytest.raises(ValueError, match="does not match axis"):
+        shape.symmetrize(rest, axis="y", pairs=sym)
+    with pytest.raises(ValueError, match="does not match center"):
+        shape.symmetrize(rest, center=0.5, pairs=sym)
+    with pytest.raises(ValueError, match="duplicate or self-paired"):
+        shape.symmetrize(rest, pairs=[[pid0, pid0]])
+    with pytest.raises(ValueError, match="unknown pairs"):
+        shape.symmetrize(rest, pairs=[[pid0, 42]])
+    with pytest.raises(ValueError, match="disjoint"):
+        shape.symmetrize(rest, pairs={"pairs": sym["pairs"], "midline": [int(sym["pairs"][0, 0])]})
+    with pytest.raises(ValueError, match="shape"):
+        shape.symmetrize(rest, pairs=np.array([1, 2, 3], dtype=np.uint64))
+
+
+def test_symmetrize_recipe_cold_replay(tmp_path: Path) -> None:
+    rest = _sym_quad_mesh()
+    sym = mesh.symmetry_map(rest)
+    deformed_pos = rest.point["position"].copy()
+    deformed_pos[0, 2] = 0.75
+    deformed_pos[1, 0] = 0.05
+    deformed = rest.replace(point={"position": deformed_pos})
+
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("patch", deformed, kind="geometry", **toy.ABOUT)
+    c1 = (
+        kata.Character(lib)
+        .apply(source.load, "patch", id="load", value=asset)
+        .apply(shape.symmetrize, "patch", id="sym", source="positive", blend=1.0, pairs=sym)
+    )
+    assert c1.receipt.recomputed == ("sym",)
+    rep1 = c1.receipt.reports["sym"]
+    assert rep1["paired"] == 2
+    assert rep1["midline"] == 2
+    assert rep1["moved"] == 2
+    assert rep1["residual_error_m"] == pytest.approx(0.0, abs=1e-6)
+    m1 = c1["patch"]
+    assert isinstance(m1, kata.Geometry)
+    np.testing.assert_allclose(m1.point["position"][0], [-1.0, 0.0, 0.0], atol=1e-6)
+
+    c2 = c1.revise("sym", blend=0.5)
+    assert c2.receipt.recomputed == ("sym",)
+    m2 = c2["patch"]
+    assert isinstance(m2, kata.Geometry)
+    np.testing.assert_allclose(m2.point["position"][0, 2], 0.375, atol=1e-6)
+
+    saved = tmp_path / "saved"
+    kata.save(c2, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)["patch"]
+    assert isinstance(rebuilt, kata.Geometry)
+    np.testing.assert_array_equal(rebuilt.point["position"], m2.point["position"])

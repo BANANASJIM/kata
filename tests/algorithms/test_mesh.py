@@ -87,9 +87,11 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
         "intersecting_pairs",
         "ray_hits",
         "seam_check",
+        "symmetry_map",
     } <= queries
     assert not (queries & registered)
     assert kata.spec("ray_hits")["kind"] == "query"
+    assert kata.spec("symmetry_map")["kind"] == "query"
     assert kata.spec("weld")["kind"] == "step"
 
 
@@ -1579,3 +1581,194 @@ def test_intersecting_pairs_rejects_malformed_pair_entries() -> None:
     for bad_pair in bad_pairs:
         with pytest.raises(ValueError, match="2-tuple"):
             mesh.intersecting_pairs(geoms, pairs=[bad_pair])
+
+
+def _symmetric_quad_patch(
+    *,
+    axis: str = "x",
+    center: float = 0.0,
+    id_base: int = 10,
+) -> kata.Geometry:
+    pts_x = np.array(
+        [
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [-1.0, 1.0, 0.25],
+            [0.0, 1.0, 0.25],
+            [1.0, 1.0, 0.25],
+        ],
+        dtype=np.float32,
+    )
+    if axis == "y":
+        pts = pts_x[:, [1, 0, 2]].copy()
+    elif axis == "z":
+        pts = pts_x[:, [2, 1, 0]].copy()
+    else:
+        pts = pts_x.copy()
+    col = {"x": 0, "y": 1, "z": 2}[axis]
+    pts[:, col] += np.float32(center)
+    pids = np.array([id_base + i for i in range(len(pts))], dtype=np.uint64)
+    return kata.Geometry.polygons(pts, [[0, 1, 4, 3], [1, 2, 5, 4]], 4, point_ids=pids)
+
+
+def test_symmetry_map_quad_mesh_axes_center_and_uint64_ids() -> None:
+    high_base = (1 << 63) + 100
+    g = _symmetric_quad_patch(axis="x", center=0.0, id_base=high_base)
+    sym = mesh.symmetry_map(g)
+    assert sym["axis"] == "x"
+    assert sym["center"] == 0.0
+    assert sym["tolerance_m"] == 1e-4
+    assert sym["pairs"].dtype == np.uint64
+    assert sym["midline"].dtype == np.uint64
+    assert sym["unmatched"].dtype == np.uint64
+    assert sym["pairs"].tolist() == [[high_base + 2, high_base + 0], [high_base + 5, high_base + 3]]
+    assert sym["midline"].tolist() == [high_base + 1, high_base + 4]
+    assert sym["unmatched"].tolist() == []
+    assert sym["max_error_m"] == 0.0
+    assert sym["coverage"] == 1.0
+
+    # Non-zero center and alternate axes ('y' and 'z').
+    for axis, center in (("x", 0.5), ("y", -0.25), ("z", 1.25)):
+        shifted = _symmetric_quad_patch(axis=axis, center=center, id_base=high_base)
+        s = mesh.symmetry_map(shifted, axis=axis, center=center)
+        assert s["axis"] == axis
+        assert s["center"] == center
+        assert s["pairs"].tolist() == [[high_base + 2, high_base + 0], [high_base + 5, high_base + 3]]
+        assert s["midline"].tolist() == [high_base + 1, high_base + 4]
+        assert s["unmatched"].tolist() == []
+        assert s["max_error_m"] == pytest.approx(0.0, abs=1e-6)
+        assert s["coverage"] == 1.0
+
+
+def test_symmetry_map_unmatched_mutual_bijection_and_topological_tiebreak() -> None:
+    # Extra asymmetric vertex lands in unmatched; coverage reflects matched + midline fraction.
+    pts = np.array(
+        [
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.4, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    g = kata.Geometry.polygons(pts, [0, 1, 2], 3, point_ids=[10, 20, 30, 40])
+    sym = mesh.symmetry_map(g)
+    assert sym["pairs"].tolist() == [[30, 10]]
+    assert sym["midline"].tolist() == [20]
+    assert sym["unmatched"].tolist() == [40]
+    assert sym["coverage"] == pytest.approx(0.75)
+
+    # Strict 1-to-1 mutual nearest neighbor: two positive candidates contending for one negative point.
+    contend = kata.Geometry(
+        point={
+            "id": np.array([100, 200, 300], dtype=np.uint64),
+            "position": np.array(
+                [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 2e-5, 0.0]],
+                dtype=np.float32,
+            ),
+        }
+    )
+    c_sym = mesh.symmetry_map(contend, tolerance_m=1e-4)
+    assert c_sym["pairs"].tolist() == [[200, 100]]
+    assert c_sym["midline"].tolist() == []
+    assert c_sym["unmatched"].tolist() == [300]
+    assert c_sym["max_error_m"] == 0.0
+
+    # Exact-position tie with coincident vertices resolved by polygon-edge topological consistency.
+    # Positive coincident points 10 and 20 sit at (+1, 0, 0); negative 30 and 40 sit at (-1, 0, 0).
+    # Edges connect 10->50 (+2, 1, 0) with 40->60 (-2, 1, 0), and 20->70 (+2, -1, 0) with 30->80 (-2, -1, 0).
+    # Topological consistency must pair (10, 40) and (20, 30) rather than ID order (10, 30) and (20, 40).
+    tie_pts = np.array(
+        [
+            [1.0, 0.0, 0.0],  # 0: id 10
+            [1.0, 0.0, 0.0],  # 1: id 20
+            [-1.0, 0.0, 0.0],  # 2: id 30
+            [-1.0, 0.0, 0.0],  # 3: id 40
+            [2.0, 1.0, 0.0],  # 4: id 50
+            [-2.0, 1.0, 0.0],  # 5: id 60
+            [2.0, -1.0, 0.0],  # 6: id 70
+            [-2.0, -1.0, 0.0],  # 7: id 80
+            [0.0, 2.0, 0.0],  # 8: id 90 (midline)
+            [0.0, -2.0, 0.0],  # 9: id 91 (midline)
+        ],
+        dtype=np.float32,
+    )
+    tie_geom = kata.Geometry.polygons(
+        tie_pts,
+        [[0, 4, 8], [3, 8, 5], [1, 9, 6], [2, 7, 9]],
+        3,
+        point_ids=[10, 20, 30, 40, 50, 60, 70, 80, 90, 91],
+    )
+    tie_sym = mesh.symmetry_map(tie_geom)
+    pair_map = {int(p): int(n) for p, n in tie_sym["pairs"].tolist()}
+    assert pair_map[10] == 40
+    assert pair_map[20] == 30
+    assert pair_map[50] == 60
+    assert pair_map[70] == 80
+    assert tie_sym["midline"].tolist() == [90, 91]
+    assert tie_sym["unmatched"].tolist() == []
+
+    # Close mirror pair within tolerance_m stays paired (not midline), while a lone drifted vertex is midline.
+    near_mid = kata.Geometry(
+        point={
+            "id": np.array([1, 2, 3], dtype=np.uint64),
+            "position": np.array(
+                [[5e-5, 0.0, 0.0], [-5e-5, 0.0, 0.0], [4e-5, 1.0, 0.0]],
+                dtype=np.float32,
+            ),
+        }
+    )
+    nm_sym = mesh.symmetry_map(near_mid, tolerance_m=1e-4)
+    assert nm_sym["pairs"].tolist() == [[1, 2]]
+    assert nm_sym["midline"].tolist() == [3]
+    assert nm_sym["unmatched"].tolist() == []
+
+
+def test_symmetry_map_empty_and_invalid_arguments() -> None:
+    empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
+    sym = mesh.symmetry_map(empty)
+    assert sym["pairs"].shape == (0, 2)
+    assert sym["pairs"].dtype == np.uint64
+    assert sym["midline"].shape == (0,)
+    assert sym["unmatched"].shape == (0,)
+    assert sym["max_error_m"] == 0.0
+    assert sym["coverage"] == 1.0
+
+    # Distant unmatched outlier does not distort grid indexing for the overlapping symmetric pair.
+    outlier = kata.Geometry(
+        point={
+            "id": np.array([10, 20, 30], dtype=np.uint64),
+            "position": np.array(
+                [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1e12, 1e12, 1e12]],
+                dtype=np.float32,
+            ),
+        }
+    )
+    out_sym = mesh.symmetry_map(outlier, tolerance_m=1e-4)
+    assert out_sym["pairs"].tolist() == [[20, 10]]
+    assert out_sym["unmatched"].tolist() == [30]
+
+    # Non-finite positions are rejected.
+    nan_geom = kata.Geometry(
+        point={
+            "id": np.array([1, 2], dtype=np.uint64),
+            "position": np.array([[float("nan"), 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32),
+        }
+    )
+    with pytest.raises(ValueError, match="finite"):
+        mesh.symmetry_map(nan_geom)
+
+    g = _symmetric_quad_patch()
+    with pytest.raises(ValueError, match="axis"):
+        mesh.symmetry_map(g, axis="w")
+    for bad_center in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="center"):
+            mesh.symmetry_map(g, center=bad_center)
+    with pytest.raises(TypeError, match="center"):
+        mesh.symmetry_map(g, center=True)
+    for bad_tol in (0.0, -1e-4, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="tolerance_m"):
+            mesh.symmetry_map(g, tolerance_m=bad_tol)
+    with pytest.raises(TypeError, match="tolerance_m"):
+        mesh.symmetry_map(g, tolerance_m=True)
