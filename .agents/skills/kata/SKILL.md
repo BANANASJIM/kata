@@ -8,14 +8,14 @@ description: Build, deform, rig, skin, shade, render, and export 3D anime charac
 ## Mental Model
 
 - **Four immutable values**: `Geometry`, `Skeleton`, `Image`, and `Data` (every edit returns a new value).
-- **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt`.
-- **`Library` and `Store`**: `Library` holds versioned immutable assets; `Store` caches step outputs and large arrays by content fingerprint.
+- **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt` (overwrite a slot in place with `At(slot, prev_step)` rather than `Live(slot)`).
+- **`Library` and persistence**: `Library` holds versioned immutable assets added via `Library.add` (keyword-only `kind`, `source`, `author`, `license`); `kata.save` and `kata.open` persist a `Character` with content-fingerprinted caching.
 - **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:
 
 ```python
 import kata
 
-kata.spec("api")  # top-level and Character signatures
+kata.spec("api")  # top-level, types, and Character signatures
 kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API
 kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup
 kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api
@@ -51,7 +51,27 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value. |
 | `kata.write_image` | `write_image(image: 'Image', path: 'str \| Path') -> 'None'` | Write an `Image` value to `.png` (8-bit or 16-bit, 1-4 channels) or `.jpg`/`.jpeg` (8-bit, 1 or 3 channels). |
 | `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report. |
-| `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step; see `step` for the arguments. |
+| `kata.algorithm.register` | `register(*, id: 'str', version: 'int' = 1, live: 'tuple[str, ...]' = ()) -> 'Callable[[F], Algorithm]'` | Register a built-in step algorithm under an id and version. |
+| `kata.algorithm.query` | `query(*, id: 'str') -> 'Callable[[F], F]'` | Register a read-only query function so `kata.spec()` discovers it without making it a recipe step. |
+| `kata.Character` | `Character(library: 'asset.Library', recipe: 'Recipe' = <factory>, store: 'Store' = <factory>, receipt: 'receipts.Receipt' = <factory>, upto: 'str \| None' = None) -> None` | Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character. |
+| `kata.Library` | `Library(root: 'str \| Path', *more: 'str \| Path') -> 'None'` | Assets under the folders the agent names, searched in order. Versions are only ever added, to the first. |
+| `Library.add` | `add(id: 'str', content: 'Any', *, kind: 'str', source: 'str', author: 'str', license: 'str', public: 'bool' = False, uses: 'tuple[tuple[str, int], ...]' = (), extra: 'Mapping[str, Any] \| None' = None) -> 'Asset'` | Store content as the next version of `id` (requires keyword-only `kind`, `source`, `author`, `license`). |
+| `Library.get` | `get(id: 'str', version: 'int \| None' = None) -> 'Asset'` | One version of an asset, the latest when none is named, from the first folder that holds it. |
+| `kata.Geometry` | `Geometry(point: 'Arrays' = <factory>, corner: 'Arrays' = <factory>, face: 'Arrays' = <factory>, edge: 'Arrays' = <factory>, whole: 'Mapping[str, Any]' = <factory>) -> None` | Points, corners, faces and edges, each with named attribute columns, and attributes of the whole. |
+| `Geometry.polygons` | `polygons(positions: 'Any', corners: 'Any', sizes: 'Any' = 3, *, point_ids: 'Any' = None, face_ids: 'Any' = None) -> 'Geometry'` | Build a polygon `Geometry` from `(N, 3)` `positions`, flat or nested `corners` indices, and `sizes`. |
+| `Geometry.replace` | `replace(**changes: 'Mapping[str, Any]') -> 'Geometry'` | A geometry with some attributes set; an attribute given as None is removed. |
+| `kata.Skeleton` | `Skeleton(names: 'tuple[str, ...]' = (), joint: 'Arrays' = <factory>) -> None` | A table of joints: names, and a column per property, as the standard's `joint` table lists them. |
+| `kata.Image` | `Image(pixels: 'NDArray[Any]', colorspace: 'str' = 'srgb') -> None` | Pixels as height by width by channels, in a named color space. |
+| `kata.Data` | `Data(value: 'Any' = None, arrays: 'Arrays' = <factory>) -> None` | Plain data that JSON can hold, with named arrays beside it. |
+| `kata.Picture` | `Picture(images: 'Mapping[str, Image]', camera: 'Data', look: 'Data', shown: 'Mapping[str, Geometry]', png: 'bytes', report: 'Data') -> None` | One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report. |
+| `Picture.save` | `save(file: 'str \| Path') -> 'None'` | Write the displayed image (`present` when configured, else `color`) as a PNG. |
+| `Picture.pick` | `pick(x: 'int', y: 'int') -> 'dict[str, Any] \| None'` | What the pixel shows: its slot, the stable IDs of the face and its points, and the position. |
+| `kata.At` | `At(slot: 'str', step: 'str \| None' = None) -> None` | Read a slot as it was after `step`; with no step, as it was just before the reading step. |
+| `kata.Live` | `Live(slot: 'str') -> None` | Read a slot as it is now: the reading step runs again whenever the slot changes. |
+| `kata.core.recipe.Recipe` | `Recipe(standard: 'int', entries: 'tuple[Entry, ...]' = ()) -> None` | The ordered sequence of steps and shared-recipe uses that defines a character build. |
+| `kata.core.recipe.Step` | `Step(id: 'str', algorithm: 'str', version: 'int', sha256: 'str', writes: 'dict[str, str]', parameters: 'dict[str, Any]' = <factory>, previous: 'dict[str, str]' = <factory>, at: 'dict[str, tuple[str, str \| None]]' = <factory>, live: 'dict[str, str]' = <factory>, freeze: 'str \| None' = None, note: 'Any' = None) -> None` | One call of an algorithm. |
+| `Character.step` | `step(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Step'` | A step that calls an algorithm, not yet in the recipe. |
+| `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step calling `found` to the recipe and return the updated character with a receipt. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |
 | `Character.revise` | `revise(id: 'str', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use. |
 | `Character.remove` | `remove(id: 'str') -> 'Character'` | The character with the named entry deleted from its recipe. |
@@ -151,7 +171,7 @@ Pattern geometry, membrane preparation and garment inspection. Import via `from 
 | `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. |
 | `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs. |
 | `garment_measure` | query | Inspect strain and self crossings. Supply the pattern for panel and sewing metrics. |
-| `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics and grain springs. |
+| `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords. |
 | `garment_seam_anchors` | query | Sample a seam or interface by fractional material arc length as stable face anchors. |
 | `garment_shell` | step | Add a lining and rim. The outer sheet keeps its point and face IDs. |
 
@@ -262,7 +282,7 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | --- | --- | --- |
 | `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. |
 | `soft_bindings` | step | Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`. |
-| `soft_solve` | step | Balance soft bodies in quasi-static equilibrium, with contact between listed pairs. |
+| `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. |
 | `soft_state` | step | Bundle named results from `soft_solve` into one `start` value for a later solve. |
 | `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
 | `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. |

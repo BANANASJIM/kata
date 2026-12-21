@@ -45,6 +45,24 @@ def garment_assemble(
     shape for the 3D rest field. Cloth strain and mass use each panel's own flat cut.
     With weld_seams=False, pass report["seams"][name] as the point pairs of a soft_solve seam.
 
+    `pattern` nested dict schema:
+    - `panels`: `{name: {...}}` (required, non-empty). Each panel takes:
+      - `rest`: `[width_m, height_m]`, a 2D material grid `[[[u, v], ...], ...]`, or `{"outline": [[u, v], ...]}`.
+      - `rows`: 3D placement grid `[[[x, y, z], ...], ...]` (>=2x2), OR `route`: `{"path": [[x, y, z], ...],
+        "across": [x, y, z], "twist": deg_or_list, "width": m_or_list}` (rectangular strip).
+      - Optional: `resolution: [rows, cols]` (>=2), `grain: float` (deg, default 0), `shape_rest: [top, bottom]`
+        (weights in `[0, 1]`), `uv: [u0, v0, u1, v1]`, `pins: [[u, v], ...]`, `pulls: [{"uv", "to", "stiffness"}]`.
+      - Optional `pleat`: `{"kind": "knife"|"box"|"accordion"|"gather"|"ruffle", "count": int, "intervals": [int],
+        "press": float, "release": [start_m, end_m], "heading": float, "stitch": float, "spacing": float,
+        "reverse": bool, "memory": float}` (`memory` in `[0, 1]`, default `1.0`; `spacing > 0` for knife/box).
+    - `interfaces`: `{name: {...}}` (optional). Each interface takes `edges: [{"panel": name,
+      "edge": "left"|"right"|"top"|"bottom", "range": [start, end]}]` (or `perimeter: {"panel", "range"}` for
+      outlines), optional `gather: float` (>0, default 1.0), `allowance: float` (>=0), and optional `machine`:
+      `{"pitch": float, "tension": float, "feed": float, "rows": [inset_m, ...], "elastic": {"ratio": float,
+      "stiffness": float}, "foot": float, "lift": float, "turn": deg, "press": float}` (`pitch > 0`, `tension >= 0`,
+      `elastic` ratio & stiffness > 0, `press` requires `turn` in `(-180, 180)`).
+    - `seams`: `{name: [interface_a, interface_b]}` (optional); `pins`: `[interface_name, ...]` (optional).
+
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
     >>> g, report = garment_assemble(pattern={"panels":{"front":{"rows":rows,"rest":[1,1]}}})
     >>> len(report["panel_point_ids"]["front"])
@@ -71,13 +89,16 @@ def garment_prepare_soft(  # noqa: PLR0913
     guide_n_m: float = 0.0,
     thickness_m: float | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Prepare a membrane with panel-local rest metrics and grain springs.
+    """Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords.
 
-    Pass body.value to soft_solve under the part name.
+    Pass `parts["body"].value` to `soft_solve` under the part name (`bodies={name: parts["body"].value}`).
 
-    Use shear for tension and mean stretch for area. Panel interiors use directional hinges.
-    Calibration entries tension_n_m, area_n_m and bending_nm multiply the respective moduli.
-    Loads in newtons use each point's share of the rest area.
+    `fabric` is a `Data` dict with `stretch_n_m: [warp, weft]`, `shear_n_m: float`, `bend_nm: float | [warp, weft]`,
+    `density_kg_m2: float` (> 0), and `thickness_m: float` (overridable via `thickness_m=`). Uses shear for tension
+    and mean stretch for area. When `geometry.whole["pattern"]` is present, compiles panel-local `tri_rest`,
+    directional warp/weft `segments`, `pleat` and hem `hinges`, and `machine` stitch / `elastic` tension-only cords.
+    Optional `calibration` multipliers (`tension_n_m`, `area_n_m`, `bending_nm`) scale the respective moduli.
+    `loads_n` in newtons use each point's share of the rest area under `gravity`.
 
     >>> from kata import Geometry, Data
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])

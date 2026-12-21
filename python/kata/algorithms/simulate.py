@@ -20,8 +20,10 @@ _BINDING_PARAM_KEYS = frozenset({"stiffness_n_m", "tolerance_m"})
 def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometry:
     """Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none.
 
-    `material` is {kind: membrane, tension_n_m, area_n_m} (in-plane shear and area moduli), {kind: solid, mu_pa,
-    kappa_pa} (shear and bulk moduli) or {kind: rigid}. `reset` takes the shape now as a new rest shape.
+    `material` is `{"kind": "membrane", "tension_n_m": float, "area_n_m": float}` (2D in-plane shear and area moduli
+    in N/m), `{"kind": "solid", "mu_pa": float, "kappa_pa": float}` (3D shear and bulk moduli in Pa; pair with
+    `volumes=` and optional `surface_moduli_n_m` for composite solid+membrane shells in `soft_solve`), or
+    `{"kind": "rigid"}`. `reset=True` takes the current positions as a new rest shape.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
@@ -420,23 +422,49 @@ def soft_solve(  # noqa: PLR0913
     volumes: Data | None = None,
     **parts: Geometry,
 ) -> tuple[dict[str, Data], dict[str, Any]]:
-    """Balance soft bodies in quasi-static equilibrium, with contact between listed pairs.
+    """Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact.
 
-    Each geometry has a name and the material and rest shape set by `soften`. Solid bodies take their
-    tetrahedral mesh via `volumes` (either a single `Volume` `Data` when `parts` has one solid body, or
-    a `soft_volumes` bundle for multiple solids). Per-body entries support `fixed`, `fixed_interior`,
-    `pins` (per-group stiffness, optional targets and tolerance), `guide_n_m`, `proximal_n_m`
-    (regularizes free nodes toward `start`), `density_kg_m3` (solids) / `density_kg_m2` (membranes),
-    `loads_n`, `thickness_m`, optional solid overrides `fiber`, `stretch`, `cell_moduli_pa`, and
-    `contact_faces` / `exclude_contact_faces` / `contact_regions` / `exclude_contact_regions`.
+    Each part passed via `**parts` has its material `kind` (`solid` with `mu_pa`/`kappa_pa`, `membrane` with
+    `tension_n_m`/`area_n_m`, or `rigid`) and `rest` set by `soften`. Solid bodies take their tetrahedral mesh via
+    `volumes` (one `Volume` `Data` when `parts` has one solid, or a `soft_volumes` bundle for multiple solids).
 
-    Cross-body coupling supports `seams`, nonconforming barycentric `attachments` (or a `soft_bindings`
-    `Data` bundle passed via `bindings`), and cross-body springs `links` (`rest_m >= 0`, `stiffness_n_m`,
-    `tension_only`) referencing surface IDs or `{"interior": idx}`. Set `gravity` in m/s^2 and optional
-    per-call `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`,
-    `pin_stiffness_n_m`, `pin_tolerance_m`, `step_reach_m`, `min_contact_stiffness`,
-    `max_contact_stiffness`, `friction_stick_slide_threshold`, `triangle_point_enabled`,
-    `edge_edge_enabled`).
+    Per-body schema (`bodies[name]`):
+    - `thickness_m: float`: contact barrier offset in metres (**every body appearing in `contacts` — including solids
+      and rigid bodies — requires `thickness_m > 0`**).
+    - `fixed: [point_id, ...]`, `fixed_interior: [interior_idx, ...]`: hard-pinned surface point IDs or tet interior
+      indices (soft bodies only for `fixed_interior`).
+    - `pins: [{"points": [point_id, ...], "interior": [idx, ...], "targets": [[x, y, z], ...], "stiffness_n_m": float,
+      "tolerance_m": float | None}, ...]`: per-group pins (`targets` optional, defaults to stored positions;
+      `tolerance_m=0.0` or `None` is a pure soft elastic spring without penalty hardening; `tolerance_m > 0`
+      hard-pins within tolerance).
+    - `surface_moduli_n_m: {"tension_n_m": float, "area_n_m": float}`: solids only; adds a 2D composite membrane skin
+      over surface triangles (dict with both positive keys required).
+    - `bending_nm: float`: discrete-shell bending stiffness (N*m) about rest fold angles.
+    - `density_kg_m3: float` (volume density for solids), `density_kg_m2: float` (surface density for membranes or
+      composite solids with `surface_moduli_n_m`).
+    - `loads_n: {"<point_id>": [fx, fy, fz]}` (stringified point IDs, required for recipe step parameters; external
+      forces in N), `guide_n_m: float` (toward stored targets), `proximal_n_m: float` (regularizes free nodes
+      toward `start`).
+    - Solid overrides: `fiber`, `stretch: float`, `cell_moduli_pa: [[mu_pa, kappa_pa], ...]`.
+    - Explicit constitutive lists (e.g. from `garment_prepare_soft`): `tri_rest: [{"dm_inv": [f64; 4], "area": f64}]`,
+      `segments: [{"a": u32, "b": u32, "rest_m": f64, "stiffness_n_m": f64, "tension_only": bool}]` (0-based vertex
+      indices), `hinges: [{"verts": [u32; 4], "rest_angle": f64, "edge_over_height": f64, "stiffness": f64}]`.
+    - Contact filtering: `contact_faces`, `exclude_contact_faces`, `contact_regions`, `exclude_contact_regions`.
+
+    Top-level coupling & solver settings:
+    - `contacts: [[body_a, body_b], ...]` (self-contact via `[name, name]`; every listed body needs `thickness_m > 0`),
+      `audit_contacts: [[body_a, body_b], ...]`, `pair_friction: [float, ...]` (empty or 1:1 length with `contacts`).
+    - `seams: [{"bodies": [body_a, body_b], "pairs": [[id_a, id_b], ...], "stiffness": float, "tolerance": float}]`.
+    - `attachments: [{"body", "support", "kind": "point_point"|"point_edge"|"point_triangle", "points": [NodeRef],
+      "targets": [[NodeRef]], "bary": [[w]], "stiffness_n_m": float, "tolerance_m": float | None}]` (or pass a
+      `soft_bindings` bundle via `bindings=`). `NodeRef` is a surface `uint64` point ID or `{"interior": idx}`.
+    - `links: [{"bodies": [body_a, body_b], "a": NodeRef, "b": NodeRef, "rest_m": float, "stiffness_n_m": float,
+      "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
+      1D cables addressed by stable point IDs or `{"interior": idx}`).
+    - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`), `threads: int`, and
+      optional `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`, `pin_stiffness_n_m`,
+      `pin_tolerance_m`, `step_reach_m`, `min_contact_stiffness`, `max_contact_stiffness`,
+      `friction_stick_slide_threshold`, `triangle_point_enabled`, `edge_edge_enabled`).
 
     >>> from kata.core.value import Geometry
     >>> from kata.algorithms.simulate import soften

@@ -129,7 +129,12 @@ class Library:
         uses: tuple[tuple[str, int], ...] = (),
         extra: Mapping[str, Any] | None = None,
     ) -> Asset:
-        """Store content as the next version of `id`."""
+        """Store content as the next version of `id` (requires keyword-only `kind`, `source`, `author`, `license`).
+
+        `content` may be a Kata value (`Geometry`, `Skeleton`, `Image`, `Data`), a recipe `dict`, or algorithm
+        source `str`. Metadata `kind`, `source`, `author`, and `license` are required keyword-only arguments;
+        optional `public`, `uses`, and `extra` record provenance and dependencies.
+        """
         form = _form(content)
         asset = Asset(
             id,

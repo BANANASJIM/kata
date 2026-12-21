@@ -19,6 +19,7 @@ from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
 from kata.core.error import Failed, Refused
 from kata.core.receipt import Receipt
+from kata.core.recipe import Recipe, Step
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.io import export as io_export
 from kata.io import native
@@ -92,6 +93,7 @@ def _spec_asset(asset: Asset, version: int | None) -> dict[str, Any]:
 
 
 _CHARACTER_API_METHODS: tuple[str, ...] = (
+    "step",
     "apply",
     "apply_steps",
     "revise",
@@ -121,7 +123,7 @@ def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = Fal
     }
     if full:
         entry["doc"] = inspect.getdoc(obj)
-        entry["returns"] = algorithm.format_annotation(sig.return_annotation)
+        entry["returns"] = obj.__name__ if inspect.isclass(obj) else algorithm.format_annotation(sig.return_annotation)
     return entry
 
 
@@ -141,11 +143,36 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.read_image", read_image),
         ("kata.write_image", write_image),
         ("kata.io.external.read", io.external.read),
+        ("kata.algorithm.register", algorithm.register),
+        ("kata.algorithm.query", algorithm.query),
+    )
+
+
+def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
+    return (
+        ("kata.Character", Character, False),
+        ("kata.Library", Library, False),
+        ("Library.add", Library.add, True),
+        ("Library.get", Library.get, True),
+        ("kata.Geometry", Geometry, False),
+        ("Geometry.polygons", Geometry.polygons, False),
+        ("Geometry.replace", Geometry.replace, True),
+        ("kata.Skeleton", Skeleton, False),
+        ("kata.Image", Image, False),
+        ("kata.Data", Data, False),
+        ("kata.Picture", Picture, False),
+        ("Picture.save", Picture.save, True),
+        ("Picture.pick", Picture.pick, True),
+        ("kata.At", At, False),
+        ("kata.Live", Live, False),
+        ("kata.core.recipe.Recipe", Recipe, False),
+        ("kata.core.recipe.Step", Step, False),
     )
 
 
 def _all_api_targets() -> list[tuple[str, Any, bool]]:
     targets: list[tuple[str, Any, bool]] = [(name, obj, False) for name, obj in _top_level_api()]
+    targets.extend(_core_type_api())
     targets.extend((f"Character.{name}", getattr(Character, name), True) for name in _CHARACTER_API_METHODS)
     return targets
 
@@ -153,6 +180,7 @@ def _all_api_targets() -> list[tuple[str, Any, bool]]:
 def _spec_api() -> dict[str, list[dict[str, Any]]]:
     return {
         "functions": [_api_entry(name, obj) for name, obj in _top_level_api()],
+        "types": [_api_entry(name, obj, drop_self=drop_self) for name, obj, drop_self in _core_type_api()],
         "character": [
             _api_entry(f"Character.{name}", getattr(Character, name), drop_self=True) for name in _CHARACTER_API_METHODS
         ],
@@ -316,19 +344,25 @@ def _spec_catalog(
     return result
 
 
+def _api_aliases(canonical: str) -> set[str]:
+    if not canonical.startswith("kata."):
+        return {canonical, f"kata.{canonical}"}
+    parts = canonical.split(".")
+    return {".".join(parts[i:]) for i in range(len(parts))}
+
+
 def _spec_api_item(id: str, version: int | None) -> dict[str, Any] | None:
-    for canonical, obj, drop_self in _all_api_targets():
-        aliases = {canonical}
-        if canonical.startswith("kata."):
-            aliases.add(canonical.removeprefix("kata."))
-        if canonical.startswith("kata.io."):
-            aliases.add(canonical.removeprefix("kata.io."))
-        if id in aliases:
-            if version is not None:
-                message = f"API entry {id!r} is not versioned; omit version"
-                raise Refused(message)
-            return _api_entry(canonical, obj, drop_self=drop_self, full=True)
-    return None
+    targets = _all_api_targets()
+    matches = [target for target in targets if target[0] == id]
+    if not matches:
+        matches = [target for target in targets if id in _api_aliases(target[0])]
+    if len(matches) != 1:
+        return None
+    canonical, obj, drop_self = matches[0]
+    if version is not None:
+        message = f"API entry {id!r} is not versioned; omit version"
+        raise Refused(message)
+    return _api_entry(canonical, obj, drop_self=drop_self, full=True)
 
 
 def _spec_qualified(id: str, version: int | None) -> dict[str, Any] | None:
@@ -420,8 +454,8 @@ def spec(  # noqa: PLR0913
     - `kata.spec(search=...)`: relevance-ranked `{"steps", "queries", "api"}` entries (id/name > summary > doc).
 
     Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
-    an API name (`"export_vrm"`, `"kata.io.external.read"`, `"Character.apply"`), `"api"`, or an `Algorithm`/`Asset`
-    (pass `library=` to look up Library assets by id).
+    an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
+    `"register"`), `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id).
     """
     _check_version(version)
     if not isinstance(summary, bool):
@@ -500,8 +534,17 @@ def export_glb(
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
 
-    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone`) default to matching `Data` slots in `target`
+    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone` 1.0) default to matching `Data` slots in `target`
     (such as those returned by `kata.io.external.read`) when not passed explicitly.
+    - `mapping`: `{"bones": {kata_joint: skeleton_joint}, "expressions": {kata_expr: [{"part", "morph", "weight"}]}}`
+      using **Kata canonical names** (`pelvis`, `upper_arm.L`, `thigh.L`, `eye.blink`), NOT VRM camelCase.
+    - `drivers`: `{driven_joint: {"source": source_joint, "weight": float, "roll": "X"|"Y"|"Z"|None}}`.
+    - `spring_bones`: `{"colliders": {name: {"joint": str, "shape": {"kind": "sphere", "offset": [x,y,z],
+      "radius": float} | {"kind": "capsule", "offset": [x,y,z], "radius": float, "tail": [x,y,z]}}},
+      "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
+      "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
+      "collider_groups": [group, ...], "center": joint|None}]}`.
+
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers, spring_bones=spring_bones)
@@ -521,9 +564,20 @@ def export_vrm(  # noqa: PLR0913
 
     `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
     `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
-    `target` (such as from `kata.io.external.read`). `normals` is `"transform"` (preserve authored normals) or
-    `"recompute"` (regenerate smooth unit normals). Returns `(vrm_bytes, report)` with keys `losses`, `defaults`,
-    `warnings`, `skipped`, and `manifest`.
+    `target` (such as from `kata.io.external.read`):
+    - `mapping`: `{"bones": {kata_joint: skeleton_joint}, "expressions": {kata_expr: [{"part", "morph", "weight"}]}}`.
+      Keys MUST use **Kata canonical bone names** (`pelvis`, `spine`, `chest`, `head`, `upper_arm.L`, `forearm.L`,
+      `hand.L`, `thigh.L`, `shin.L`, `foot.L`) and canonical expression names (`eye.blink`, `mouth.aa`, `happy`),
+      NOT VRM camelCase names (`hips`, `leftUpperArm`, `blink`).
+    - `drivers`: `{driven_joint: {"source": source_joint, "weight": float, "roll": "X"|"Y"|"Z"|None}}`.
+    - `spring_bones` (`VRMC_springBone` 1.0): `{"colliders": {name: {"joint": str, "shape": {"kind": "sphere",
+      "offset": [x,y,z], "radius": float} | {"kind": "capsule", "offset": [x,y,z], "radius": float, "tail": [x,y,z]}}},
+      "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
+      "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
+      "collider_groups": [group, ...], "center": joint|None}]}` (strict descendant chains, exclusive across springs).
+
+    `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
+    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     return io_export.export_vrm(
         _values(target),

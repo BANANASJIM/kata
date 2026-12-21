@@ -46,7 +46,7 @@ def _render_api_section(api: dict[str, list[dict[str, str]]]) -> list[str]:
         "| Name | Signature | Summary |",
         "| --- | --- | --- |",
     ]
-    for group in ("functions", "character"):
+    for group in ("functions", "types", "character"):
         for entry in api[group]:
             sig = entry["signature"].replace("|", r"\|")
             summary = _cell(entry["summary"])
@@ -107,18 +107,20 @@ def render_skill() -> str:
         "- **Four immutable values**: `Geometry`, `Skeleton`, `Image`, and `Data` (every edit returns a new value).",
         (
             "- **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` "
-            "and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt`."
+            "and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt` "
+            "(overwrite a slot in place with `At(slot, prev_step)` rather than `Live(slot)`)."
         ),
         (
-            "- **`Library` and `Store`**: `Library` holds versioned immutable assets; "
-            "`Store` caches step outputs and large arrays by content fingerprint."
+            "- **`Library` and persistence**: `Library` holds versioned immutable assets added via `Library.add` "
+            "(keyword-only `kind`, `source`, `author`, `license`); `kata.save` and `kata.open` persist a "
+            "`Character` with content-fingerprinted caching."
         ),
         "- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:",
         "",
         "```python",
         "import kata",
         "",
-        'kata.spec("api")  # top-level and Character signatures',
+        'kata.spec("api")  # top-level, types, and Character signatures',
         'kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API',
         'kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup',
         'kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api',

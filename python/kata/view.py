@@ -114,6 +114,10 @@ def render(
     everything drawn), `[yaw, pitch]` in degrees, a direction vector, or camera fields (such as an earlier
     `picture.camera`). `look` is a `Data` or dict holding any of `only`, `hide`, `shader`, `lighting`, `outline`,
     `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
+    continuity diagnostic), hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`,
+    `specular`, `matcap`, `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`,
+    `anisotropy`). Built-in `look["lighting"]` presets: `"studio"` (default) and `"character"`.
     Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
     collected automatically and can be overridden in `look`.
     """

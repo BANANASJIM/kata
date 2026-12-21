@@ -90,7 +90,11 @@ class Geometry:
         point_ids: Any = None,
         face_ids: Any = None,
     ) -> Geometry:
-        """A polygon mesh. IDs default to row numbers."""
+        """Build a polygon `Geometry` from `(N, 3)` `positions`, flat or nested `corners` indices, and `sizes`.
+
+        `sizes` may be a scalar (default `3` for triangles, `4` for quads) or a per-face corner-count sequence.
+        `point_ids` and `face_ids` default to `0..N-1` `uint64` row numbers.
+        """
         positions = np.asarray(positions)
         corners = np.asarray(corners).reshape(-1)
         sizes = np.asarray(sizes)

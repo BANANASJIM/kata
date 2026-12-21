@@ -52,8 +52,17 @@ def export_glb(
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to standard metallic-roughness GLB bytes and a loss report.
 
-    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone`) default to matching `Data` slots in `values`
+    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone` 1.0) default to matching `Data` slots in `values`
     (such as those returned by `kata.io.external.read`) when not passed explicitly.
+    - `mapping`: `{"bones": {kata_joint: skeleton_joint}, "expressions": {kata_expr: [{"part", "morph", "weight"}]}}`
+      using **Kata canonical names** (`pelvis`, `upper_arm.L`, `thigh.L`, `eye.blink`), NOT VRM camelCase.
+    - `drivers`: `{driven_joint: {"source": source_joint, "weight": float, "roll": "X"|"Y"|"Z"|None}}`.
+    - `spring_bones`: `{"colliders": {name: {"joint": str, "shape": {"kind": "sphere", "offset": [x,y,z],
+      "radius": float} | {"kind": "capsule", "offset": [x,y,z], "radius": float, "tail": [x,y,z]}}},
+      "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
+      "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
+      "collider_groups": [group, ...], "center": joint|None}]}`.
+
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     manifest: list[dict[str, Any]] = []
@@ -94,9 +103,20 @@ def export_vrm(  # noqa: PLR0913
 
     `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
     `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
-    `values` (such as from `kata.io.external.read`). `normals` is `"transform"` (preserve authored normals) or
-    `"recompute"` (regenerate smooth unit normals). Returns `(vrm_bytes, report)` with keys `losses`, `defaults`,
-    `warnings`, `skipped`, and `manifest`.
+    `values` (such as from `kata.io.external.read`):
+    - `mapping`: `{"bones": {kata_joint: skeleton_joint}, "expressions": {kata_expr: [{"part", "morph", "weight"}]}}`.
+      Keys MUST use **Kata canonical bone names** (`pelvis`, `spine`, `chest`, `head`, `upper_arm.L`, `forearm.L`,
+      `hand.L`, `thigh.L`, `shin.L`, `foot.L`) and canonical expression names (`eye.blink`, `mouth.aa`, `happy`),
+      NOT VRM camelCase names (`hips`, `leftUpperArm`, `blink`).
+    - `drivers`: `{driven_joint: {"source": source_joint, "weight": float, "roll": "X"|"Y"|"Z"|None}}`.
+    - `spring_bones` (`VRMC_springBone` 1.0): `{"colliders": {name: {"joint": str, "shape": {"kind": "sphere",
+      "offset": [x,y,z], "radius": float} | {"kind": "capsule", "offset": [x,y,z], "radius": float, "tail": [x,y,z]}}},
+      "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
+      "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
+      "collider_groups": [group, ...], "center": joint|None}]}` (strict descendant chains, exclusive across springs).
+
+    `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
+    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     if normals not in ("transform", "recompute"):
         message = f"unknown normals policy {normals!r}; expected 'transform' or 'recompute'"
