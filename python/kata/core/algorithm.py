@@ -7,6 +7,7 @@ import inspect
 import types
 import typing
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -64,22 +65,37 @@ class Algorithm:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
 
-    @property
+    @cached_property
+    def signature(self) -> inspect.Signature:
+        """Cached signature of the underlying function."""
+        return inspect.signature(self.function)
+
+    @cached_property
+    def _type_hints(self) -> dict[str, Any]:
+        return typing.get_type_hints(self.function)
+
+    @cached_property
+    def _var_keyword(self) -> str | None:
+        return next(
+            (key for key, parameter in self.signature.parameters.items() if parameter.kind is parameter.VAR_KEYWORD),
+            None,
+        )
+
+    @cached_property
     def inputs(self) -> dict[str, tuple[type, ...]]:
         """Each data input and the value types it takes. A `**name` input takes any number of values, each by a name."""
-        hints = typing.get_type_hints(self.function)
+        hints = self._type_hints
         found = {}
-        for name in inspect.signature(self.function).parameters:
+        for name in self.signature.parameters:
             kinds = tuple(kind for kind in typing.get_args(hints.get(name)) or (hints.get(name),) if kind in VALUES)
             if kinds:
                 found[name] = kinds
         return found
 
     def _parameter_name(self, name: str) -> str:
-        parameters = inspect.signature(self.function).parameters
-        if name in parameters:
+        if name in self.signature.parameters:
             return name
-        return next((key for key, parameter in parameters.items() if parameter.kind is parameter.VAR_KEYWORD), name)
+        return self._var_keyword if self._var_keyword is not None else name
 
     def takes(self, name: str) -> tuple[tuple[type, ...], bool] | None:
         """For an argument that is a data input: the value types it takes and whether it reads live by default."""
@@ -89,20 +105,18 @@ class Algorithm:
 
     def allows_none(self, name: str) -> bool:
         """Whether a parameter accepts None (by annotation or default)."""
-        parameters = inspect.signature(self.function).parameters
         key = self._parameter_name(name)
-        parameter = parameters.get(key)
+        parameter = self.signature.parameters.get(key)
         if parameter is None:
             return False
         if parameter.default is None:
             return True
-        hints = typing.get_type_hints(self.function)
-        return types.NoneType in typing.get_args(hints.get(key))
+        return types.NoneType in typing.get_args(self._type_hints.get(key))
 
     @property
     def spec(self) -> dict[str, Any]:
         """Everything an agent needs to call it, read from the function itself."""
-        signature = inspect.signature(self.function)
+        signature = self.signature
         inputs = self.inputs
         return {
             "id": self.id,

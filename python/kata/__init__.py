@@ -7,6 +7,7 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -137,10 +138,31 @@ def spec(
     raise Refused(message)
 
 
-def save(character: Character, folder: str | Path) -> None:
-    """Write a character in the native format: its recipe and its store."""
+def save(
+    character: Character,
+    folder: str | Path,
+    *,
+    cache: Literal["reachable", "all", "none"] = "reachable",
+) -> None:
+    """Write a character in the native format: its recipe and its store.
+
+    `cache` controls which cached step entries are persisted:
+    - `"reachable"` (default): only entries reachable from the character's current recipe evaluation;
+    - `"all"`: every entry currently in `character.store.cache`;
+    - `"none"`: an empty cache.
+    """
+    if cache not in ("reachable", "all", "none"):
+        message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
+        raise ValueError(message)
     character._require_editable("save")  # noqa: SLF001
-    native.write(Path(folder), character.recipe, character.store)
+    if cache == "all":
+        store = character.store
+    elif cache == "none":
+        store = replace(character.store, cache={})
+    else:
+        reachable = character._evaluation.reachable_fingerprints()  # noqa: SLF001
+        store = replace(character.store, cache=native.filter_cache(character.store.cache, reachable))
+    native.write(Path(folder), character.recipe, store)
     if events.has_listeners():
         events.emit("native.saved", {"folder": Path(folder).name, "character": character})
 

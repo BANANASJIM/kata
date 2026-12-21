@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Mapping
@@ -15,6 +16,29 @@ from kata.core.error import Refused
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})
 FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt"}
+type _FileSig = tuple[int, int, int, int, int]
+type _DiskSig = tuple[tuple[Path, ...], tuple[_FileSig, ...], _FileSig]
+
+
+def _file_sig(path: Path) -> _FileSig | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
+    meta_sigs: list[_FileSig] = []
+    for folder in folders:
+        sig = _file_sig(folder / "asset.json")
+        if sig is None:
+            return None
+        meta_sigs.append(sig)
+    content_sig = _file_sig(folders[0] / FILES[form])
+    if content_sig is None:
+        return None
+    return (folders, tuple(meta_sigs), content_sig)
 
 
 def is_ref(item: Any) -> bool:
@@ -81,9 +105,11 @@ class Library:
     """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
 
     roots: tuple[Path, ...]
+    _cache: dict[tuple[str, int], tuple[_DiskSig, Asset]] = field(init=False, repr=False, compare=False, hash=False)
 
     def __init__(self, root: str | Path, *more: str | Path) -> None:
         object.__setattr__(self, "roots", tuple(Path(folder) for folder in (root, *more)))
+        object.__setattr__(self, "_cache", {})
 
     def versions(self, id: str) -> list[int]:
         """The versions of `id` across every folder."""
@@ -121,28 +147,48 @@ class Library:
         )
         folder = self.roots[0] / id / str(asset.version)
         folder.mkdir(parents=True)
+        recipe_text = ""
         if form == "value":
             value.save(folder / FILES[form], {"": content})
+        elif form == "code":
+            (folder / FILES[form]).write_text(content)
         else:
-            (folder / FILES[form]).write_text(content if form == "code" else json.dumps(content, indent=1))
+            recipe_text = json.dumps(content, indent=1)
+            (folder / FILES[form]).write_text(recipe_text)
         described = {key: item for key, item in asdict(replace(asset, content=None)).items() if key != "content"}
         (folder / "asset.json").write_text(json.dumps(described, indent=1))
+        sig = _disk_sig((folder,), form)
+        if sig is not None:
+            cached_content = json.loads(recipe_text) if form == "recipe" else content
+            cached = replace(asset, extra=copy.deepcopy(dict(asset.extra)), content=cached_content)
+            self._cache[id, asset.version] = (sig, cached)
         return asset
 
-    def get(self, id: str, version: int | None = None) -> Asset:
-        """One version of an asset, the latest when none is named, from the first folder that holds it.
-
-        Its content must match its recorded check, and every folder that holds it must record the same check.
-        """
-        versions = self.versions(id)
-        version = versions[-1] if version is None and versions else version
-        if version not in versions:
+    def _resolve_folders(self, id: str, version: int | None) -> tuple[int, tuple[Path, ...]]:
+        if version is None:
+            versions = self.versions(id)
+            if not versions:
+                message = f"asset {id} version None is not in the Library at {self.roots}; it has versions []"
+                raise Refused(message)
+            version = versions[-1]
+        valid = isinstance(version, int) and not isinstance(version, bool) and version >= 0
+        folders = (
+            tuple(root / id / str(version) for root in self.roots if (root / id / str(version)).is_dir())
+            if valid
+            else ()
+        )
+        if not folders:
+            if valid:
+                self._cache.pop((id, version), None)
+            versions = self.versions(id)
             message = f"asset {id} version {version} is not in the Library at {self.roots}; it has versions {versions}"
             raise Refused(message)
-        folders = [root / id / str(version) for root in self.roots if (root / id / str(version)).is_dir()]
+        return version, folders
+
+    def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
         found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
         if len({described["sha256"] for described in found}) > 1:
-            message = f"asset {id} version {version} has different content in {folders}"
+            message = f"asset {id} version {version} has different content in {list(folders)}"
             raise Refused(message)
         folder, described = folders[0], found[0]
         form = described["form"]
@@ -156,6 +202,33 @@ class Library:
             raise Refused(message)
         described["uses"] = tuple(tuple(use) for use in described["uses"])
         return Asset(**described, content=content)
+
+    def get(self, id: str, version: int | None = None) -> Asset:
+        """One version of an asset, the latest when none is named, from the first folder that holds it.
+
+        Its content must match its recorded check, and every folder that holds it must record the same check.
+        """
+        resolved, folders = self._resolve_folders(id, version)
+        key = (id, resolved)
+        cached = self._cache.get(key)
+        if cached is not None:
+            sig, cached_asset = cached
+            if _disk_sig(folders, cached_asset.form) == sig:
+                extra_copy = copy.deepcopy(dict(cached_asset.extra))
+                if cached_asset.form == "recipe":
+                    return replace(cached_asset, extra=extra_copy, content=copy.deepcopy(cached_asset.content))
+                return replace(cached_asset, extra=extra_copy)
+            self._cache.pop(key, None)
+        loaded = self._load_asset(id, resolved, folders)
+        fresh_sig = _disk_sig(folders, loaded.form)
+        if fresh_sig is not None:
+            stored = replace(
+                loaded,
+                extra=copy.deepcopy(dict(loaded.extra)),
+                content=copy.deepcopy(loaded.content) if loaded.form == "recipe" else loaded.content,
+            )
+            self._cache[key] = (fresh_sig, stored)
+        return loaded
 
     def missing(self, parameter: Any) -> list[tuple[str, int]]:
         """The id and version of each asset the parameter names that the Library does not hold."""

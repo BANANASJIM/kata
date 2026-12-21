@@ -16,6 +16,7 @@ _ZERO_WEIGHT_EPS = 1e-8
 _SIGMA_EPS = 1e-6
 _MIN_SIGMA = 1e-3
 _RMSE_WARN_TOL = 1e-7
+_MIN_POLY_EDGES = 2
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -123,6 +124,28 @@ def transfer_weights(
     )
 
 
+def _paint_indices(
+    values: Mapping[str, Any], joint_index: Mapping[str, int] | None, max_joint: int
+) -> NDArray[np.int64]:
+    if joint_index is not None:
+        resolved: list[int] = []
+        for name in values:
+            idx = joint_index.get(name)
+            if idx is None:
+                message = f"Unknown joint {name!r}"
+                raise ValueError(message)
+            resolved.append(idx)
+        return np.asarray(resolved, dtype=np.int64)
+    resolved_idx: list[int] = []
+    for j in values:
+        idx = int(j)
+        if idx < 0 or idx > max_joint:
+            message = "Supply joint indices that fit uint16"
+            raise ValueError(message)
+        resolved_idx.append(idx)
+    return np.asarray(resolved_idx, dtype=np.int64)
+
+
 @register(id="skin_paint")
 def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
     """Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
@@ -147,35 +170,395 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
         if name in geometry.point:
             old = geometry.point[name]
             out[:, : old.shape[1]] = old
-    seen = set()
+    row_by_id: dict[int, int] = {int(pid): i for i, pid in enumerate(ids)}
+    dup_rows = packing.rows_by_id(ids) if len(row_by_id) != len(ids) else None
+    joint_index = {name: i for i, name in enumerate(skeleton.names)} if skeleton is not None else None
+    max_joint = np.iinfo(joints.dtype).max
+    seen: set[int] = set()
     overwritten = np.zeros(len(ids), dtype=bool)
     for row in rows:
         key = row["point"]
-        selected = ids == key
+        pid = int(key) if isinstance(key, (int, np.integer)) and not isinstance(key, (bool, np.bool_)) else None
+        row_sel: int | list[int] | None = (
+            None if pid is None else (dup_rows.get(pid) if dup_rows is not None else row_by_id.get(pid))
+        )
         values = row["weights"]
-        if skeleton is not None:
-            indices = np.array([skeleton.names.index(j) for j in values])
-        else:
-            indices = np.array([int(j) for j in values])
-            if (indices < 0).any() or (indices > np.iinfo(joints.dtype).max).any():
-                message = "Supply joint indices that fit uint16"
-                raise ValueError(message)
+        indices = _paint_indices(values, joint_index, max_joint)
         w = np.asarray(list(values.values()), np.float32)
-        if key in seen or not selected.any() or not np.isfinite(w).all() or (w < 0).any() or w.sum() <= 0:
+        if pid is None or pid in seen or row_sel is None or not np.isfinite(w).all() or (w < 0).any() or w.sum() <= 0:
             message = f"Supply each existing point once with nonnegative weights and positive mass: {key}"
             raise ValueError(message)
-        seen.add(key)
-        overwritten |= selected
+        seen.add(pid)
+        overwritten[row_sel] = True
         order = np.lexsort((indices, -w))
         order = order[w[order] > 0]
-        joints[selected] = weights[selected] = 0
-        joints[selected, : len(order)] = indices[order]
-        weights[selected, : len(order)] = w[order] / w[order].sum()
+        w_pos = w[order]
+        joints[row_sel] = 0
+        weights[row_sel] = 0.0
+        joints[row_sel, : len(order)] = indices[order]
+        weights[row_sel, : len(order)] = w_pos / w_pos.sum()
     whole: dict[str, Any] = {}
     if skeleton is not None:
         _check_joint_palette(geometry, skeleton, partial=bool(~overwritten.all()))
         whole["joints"] = skeleton.names
     return geometry.replace(point={"skin_joint": joints, "skin_weight": weights}, whole=whole)
+
+
+def _clean_unpaletted_joints(
+    joints: NDArray[np.uint16], weights: NDArray[np.float32], n_joints: int
+) -> NDArray[np.uint16] | None:
+    oob = joints >= n_joints
+    if bool((oob & (weights > 0)).any()):
+        bad = np.unique(joints[oob & (weights > 0)]).tolist()
+        message = f"geometry has weighted skin_joint indices {bad} out of range for {n_joints} joints"
+        raise ValueError(message)
+    if not bool(oob.any()):
+        return None
+    cleaned = joints.copy()
+    cleaned[oob] = 0
+    return cleaned
+
+
+@register(id="extend_joints")
+def extend_joints(geometry: Geometry, skeleton: Skeleton) -> Geometry:
+    """Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s1 = append_chains(chains=[[("root", [0, 0, 0])]])
+    >>> s2 = append_chains(chains=[[("extra", [0, 1, 0]), ("root", [0, 0, 0])]])
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0]], []).replace(
+    ...     point={"skin_joint": [[0]], "skin_weight": [[1.0]]}, whole={"joints": s1.names}
+    ... )
+    >>> out = extend_joints(g, s2)
+    >>> out.whole["joints"], out.point["skin_joint"].tolist()
+    (('extra', 'root'), [[1]])
+    """
+    has_joint = "skin_joint" in geometry.point
+    has_weight = "skin_weight" in geometry.point
+    if has_joint != has_weight:
+        message = "geometry must carry both skin_joint and skin_weight, or neither"
+        raise ValueError(message)
+    if len(set(skeleton.names)) != len(skeleton.names):
+        message = "Skeleton joint names must be unique"
+        raise ValueError(message)
+    if len(skeleton.names) > np.iinfo(np.uint16).max + 1:
+        message = "Skeleton joint count exceeds uint16 capacity"
+        raise ValueError(message)
+    if not has_joint:
+        return (
+            geometry
+            if geometry.whole.get("joints") == skeleton.names
+            else geometry.replace(whole={"joints": skeleton.names})
+        )
+    joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+    weights = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
+    if "joints" in geometry.whole:
+        local_names = tuple(geometry.whole["joints"])
+        if len(set(local_names)) != len(local_names):
+            message = "geometry whole['joints'] must contain unique joint names"
+            raise ValueError(message)
+        remapped = packing.remap_skin_joints(joints, weights, local_names, skeleton.names, "geometry")
+        if local_names == skeleton.names:
+            return geometry
+        return geometry.replace(point={"skin_joint": remapped}, whole={"joints": skeleton.names})
+    cleaned = _clean_unpaletted_joints(joints, weights, len(skeleton.names))
+    if cleaned is not None:
+        return geometry.replace(point={"skin_joint": cleaned}, whole={"joints": skeleton.names})
+    return geometry.replace(whole={"joints": skeleton.names})
+
+
+def _polygon_edges(geometry: Geometry) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """Unique undirected original polygon edges `(u, v)` excluding fan triangulation diagonals."""
+    if "size" not in geometry.face or len(geometry.face["size"]) == 0 or "point" not in geometry.corner:
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    corners = np.asarray(geometry.corner["point"], dtype=np.intp)
+    valid = sizes >= _MIN_POLY_EDGES
+    if not bool(valid.any()):
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    starts = np.cumsum(sizes) - sizes
+    ends = starts + sizes
+    nxt = np.arange(len(corners), dtype=np.int64) + 1
+    nxt[ends[valid] - 1] = starts[valid]
+    if bool(valid.all()):
+        u_raw = corners
+        v_raw = corners[nxt]
+    else:
+        keep = np.repeat(valid, sizes)
+        u_raw = corners[keep]
+        v_raw = corners[nxt[keep]]
+    non_self = u_raw != v_raw
+    u_raw = u_raw[non_self]
+    v_raw = v_raw[non_self]
+    if len(u_raw) == 0:
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty
+    lo = np.minimum(u_raw, v_raw)
+    hi = np.maximum(u_raw, v_raw)
+    pairs = np.stack([lo.astype(np.uint64), hi.astype(np.uint64)], axis=1)
+    keys = np.ascontiguousarray(pairs).view(packing.EDGE_PAIR).ravel()
+    _, unique_idx = np.unique(keys, return_index=True)
+    return lo[unique_idx], hi[unique_idx]
+
+
+def _select_point_ids(geometry: Geometry, ids: ArrayLike) -> NDArray[np.bool_]:
+    n_pts = len(geometry.point["id"])
+    selected = np.zeros(n_pts, dtype=bool)
+    wanted = packing.parse_uint64_ids(ids, name="ids", allow_empty=True)
+    if len(wanted) == 0:
+        return selected
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
+    missing = [int(pid) for pid in wanted if int(pid) not in rows_by_id]
+    if missing:
+        message = f"Unknown point IDs: {missing}"
+        raise ValueError(message)
+    for pid in wanted:
+        selected[rows_by_id[int(pid)]] = True
+    return selected
+
+
+def _smooth_selection(geometry: Geometry, ids: ArrayLike | None, region: str | None) -> NDArray[np.bool_]:
+    if ids is not None and region is not None:
+        message = "Choose ids or region"
+        raise ValueError(message)
+    if ids is not None:
+        return _select_point_ids(geometry, ids)
+    if region is None:
+        return np.ones(len(geometry.point["id"]), dtype=bool)
+    key = f"region/{region}"
+    if key not in geometry.face:
+        message = f"Unknown face region {region!r}"
+        raise ValueError(message)
+    selected = np.zeros(len(geometry.point["id"]), dtype=bool)
+    face_mask = np.asarray(geometry.face[key], dtype=bool)
+    if bool(face_mask.any()):
+        sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+        corner_mask = np.repeat(face_mask, sizes)
+        selected[np.asarray(geometry.corner["point"], dtype=np.intp)[corner_mask]] = True
+    return selected
+
+
+def _validate_smooth_args(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    iterations: int,
+    relax: float,
+    limit: int,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
+        message = "geometry must carry skin_joint and skin_weight"
+        raise ValueError(message)
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
+        message = "iterations must be a nonnegative integer"
+        raise ValueError(message)
+    if isinstance(relax, bool) or not np.isfinite(relax) or not 0.0 <= float(relax) <= 1.0:
+        message = "relax must be finite and in [0, 1]"
+        raise ValueError(message)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        message = "limit must be an integer >= 1"
+        raise ValueError(message)
+    _check_joint_palette(geometry, skeleton, partial=True)
+    joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+    weights = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
+    if bool(((joints >= len(skeleton.names)) & (weights > 0)).any()):
+        message = "skin_joint index out of range for skeleton"
+        raise ValueError(message)
+    return joints, weights
+
+
+def _prune_one_row(
+    row_w: NDArray[np.float64], active_joints: NDArray[np.uint16], limit: int
+) -> tuple[NDArray[np.uint16], NDArray[np.float32], float]:
+    pos_idx = np.flatnonzero(row_w > 0.0)
+    if len(pos_idx) == 0:
+        return np.empty(0, dtype=np.uint16), np.empty(0, dtype=np.float32), 0.0
+    pos_w = row_w[pos_idx]
+    pos_j = active_joints[pos_idx]
+    order = np.lexsort((pos_j, -pos_w))[:limit]
+    kept_j = pos_j[order]
+    kept_w = pos_w[order]
+    kept_sum = float(kept_w.sum())
+    if kept_sum <= 0.0:
+        return np.empty(0, dtype=np.uint16), np.empty(0, dtype=np.float32), 0.0
+    dropped = max(0.0, float(pos_w.sum()) - kept_sum)
+    norm_w = (kept_w / kept_sum).astype(np.float32)
+    nz = norm_w > 0.0
+    kept_j = kept_j[nz]
+    norm_w = norm_w[nz]
+    return kept_j, norm_w / norm_w.sum(), dropped
+
+
+def _prune_smoothed_rows(  # noqa: PLR0913
+    orig_j: NDArray[np.uint16],
+    orig_w: NDArray[np.float32],
+    *,
+    sub_pts: NDArray[np.intp],
+    sub_selected: NDArray[np.bool_],
+    active_joints: NDArray[np.uint16],
+    w_init: NDArray[np.float64],
+    w_smooth: NDArray[np.float64],
+    limit: int,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32], float, float, float]:
+    sel_local = np.flatnonzero(sub_selected)
+    chosen_j: list[NDArray[np.uint16]] = []
+    chosen_w: list[NDArray[np.float32]] = []
+    max_delta = 0.0
+    sum_delta = 0.0
+    max_dropped = 0.0
+    act_index = {int(j): col for col, j in enumerate(active_joints)}
+    for local_v in sel_local:
+        kept_j, norm_w, dropped = _prune_one_row(w_smooth[local_v], active_joints, limit)
+        chosen_j.append(kept_j)
+        chosen_w.append(norm_w)
+        max_dropped = max(max_dropped, dropped)
+        final_dense = np.zeros(len(active_joints), dtype=np.float64)
+        for j_idx, weight_val in zip(kept_j, norm_w, strict=True):
+            final_dense[act_index[int(j_idx)]] = float(weight_val)
+        delta = float(np.max(np.abs(final_dense - w_init[local_v])))
+        max_delta = max(max_delta, delta)
+        sum_delta += delta
+
+    max_k = max((len(arr) for arr in chosen_j), default=0)
+    full_selection = len(sel_local) == len(orig_j)
+    width = max(1, max_k) if full_selection else max(orig_j.shape[1], max_k)
+    out_j = np.zeros((len(orig_j), width), dtype=np.uint16)
+    out_w = np.zeros((len(orig_j), width), dtype=np.float32)
+    if not full_selection:
+        out_j[:, : orig_j.shape[1]] = orig_j
+        out_w[:, : orig_w.shape[1]] = orig_w
+    for local_v, kj, kw in zip(sel_local, chosen_j, chosen_w, strict=True):
+        global_v = int(sub_pts[local_v])
+        out_j[global_v] = 0
+        out_w[global_v] = 0.0
+        if len(kj):
+            out_j[global_v, : len(kj)] = kj
+            out_w[global_v, : len(kj)] = kw
+    mean_delta = sum_delta / len(sel_local) if len(sel_local) else 0.0
+    return out_j, out_w, max_delta, mean_delta, max_dropped
+
+
+def _laplacian_smooth(  # noqa: PLR0913
+    n_pts: int,
+    sub_pts: NDArray[np.intp],
+    sub_selected: NDArray[np.bool_],
+    *,
+    edge_u: NDArray[np.intp],
+    edge_v: NDArray[np.intp],
+    w_dense: NDArray[np.float64],
+    iterations: int,
+    relax: float,
+) -> NDArray[np.float64]:
+    n_sub = len(sub_pts)
+    remap = np.full(n_pts, -1, dtype=np.intp)
+    remap[sub_pts] = np.arange(n_sub, dtype=np.intp)
+    u_sub = remap[edge_u]
+    v_sub = remap[edge_v]
+    u_sel = sub_selected[u_sub]
+    v_sel = sub_selected[v_sub]
+    src = np.concatenate([v_sub[u_sel], u_sub[v_sel]])
+    dst = np.concatenate([u_sub[u_sel], v_sub[v_sel]])
+    deg = np.bincount(dst, minlength=n_sub)
+    has_nb = sub_selected & (deg > 0)
+    inv_deg = np.zeros(n_sub, dtype=np.float64)
+    inv_deg[has_nb] = 1.0 / deg[has_nb]
+    out = w_dense.copy()
+    alpha = float(relax)
+    for _ in range(iterations):
+        neighbor_sum = np.zeros_like(out)
+        np.add.at(neighbor_sum, dst, out[src])
+        out[has_nb] = (1.0 - alpha) * out[has_nb] + alpha * (neighbor_sum[has_nb] * inv_deg[has_nb, None])
+    return out
+
+
+@register(id="smooth_weights")
+def smooth_weights(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    ids: ArrayLike | None = None,
+    region: str | None = None,
+    iterations: int = 3,
+    relax: float = 0.5,
+    limit: int = 4,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("a", [0, 0, 0]), ("b", [1, 0, 0])]])
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4).replace(
+    ...     point={"skin_joint": [[0], [1], [0], [1]], "skin_weight": [[1.0]] * 4}, whole={"joints": s.names}
+    ... )
+    >>> out, report = smooth_weights(g, s, ids=[0], iterations=1, relax=0.5)
+    >>> out.point["skin_weight"][0].tolist()
+    [0.5, 0.5]
+    """
+    orig_j, orig_w = _validate_smooth_args(geometry, skeleton, iterations=iterations, relax=relax, limit=limit)
+    selected = _smooth_selection(geometry, ids, region)
+    n_selected = int(np.count_nonzero(selected))
+    base_report: dict[str, Any] = {
+        "smoothed_points": n_selected,
+        "iterations": iterations,
+        "relax": float(relax),
+        "limit": limit,
+        "max_weight_delta": 0.0,
+        "mean_weight_delta": 0.0,
+        "max_dropped_weight": 0.0,
+    }
+    whole_update = {"joints": skeleton.names} if "joints" not in geometry.whole else {}
+    if n_selected == 0 or iterations == 0 or relax == 0.0:
+        return (geometry.replace(whole=whole_update) if whole_update else geometry), base_report
+
+    edge_u, edge_v = _polygon_edges(geometry)
+    touch = selected[edge_u] | selected[edge_v]
+    sub_mask = selected.copy()
+    sub_mask[edge_u[touch]] = True
+    sub_mask[edge_v[touch]] = True
+    sub_pts = np.flatnonzero(sub_mask)
+    sub_selected = selected[sub_pts]
+
+    sub_j, sub_w = orig_j[sub_pts], orig_w[sub_pts]
+    active_joints = np.unique(sub_j[sub_w > 0]).astype(np.uint16)
+    if len(active_joints) == 0:
+        return (geometry.replace(whole=whole_update) if whole_update else geometry), base_report
+
+    w_init = np.zeros((len(sub_pts), len(active_joints)), dtype=np.float64)
+    pos_rows, pos_cols = np.nonzero(sub_w > 0)
+    np.add.at(
+        w_init,
+        (pos_rows, np.searchsorted(active_joints, sub_j[pos_rows, pos_cols])),
+        sub_w[pos_rows, pos_cols].astype(np.float64),
+    )
+    w_smooth = _laplacian_smooth(
+        len(orig_j),
+        sub_pts,
+        sub_selected,
+        edge_u=edge_u[touch],
+        edge_v=edge_v[touch],
+        w_dense=w_init,
+        iterations=iterations,
+        relax=relax,
+    )
+    out_j, out_w, max_delta, mean_delta, max_dropped = _prune_smoothed_rows(
+        orig_j,
+        orig_w,
+        sub_pts=sub_pts,
+        sub_selected=sub_selected,
+        active_joints=active_joints,
+        w_init=w_init,
+        w_smooth=w_smooth,
+        limit=limit,
+    )
+    updated = geometry.replace(point={"skin_joint": out_j, "skin_weight": out_w}, whole={"joints": skeleton.names})
+    return updated, base_report | {
+        "max_weight_delta": max_delta,
+        "mean_weight_delta": mean_delta,
+        "max_dropped_weight": max_dropped,
+    }
 
 
 @register(id="skin_compress")

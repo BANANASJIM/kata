@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 
     from kata.core.algorithm import Algorithm
 
+type StepSpec = (
+    Step | tuple[Algorithm, str | Mapping[str, str]] | tuple[Algorithm, str | Mapping[str, str], Mapping[str, Any]]
+)
+
 
 @dataclass(frozen=True)
 class At:
@@ -88,7 +92,7 @@ def _record_input(
         if not found.allows_none(name):
             message = f"input {name!r} of {found.id!r} is required and cannot be None"
             raise Refused(message)
-        parameter = inspect.signature(found.function).parameters.get(name)
+        parameter = found.signature.parameters.get(name)
         if parameter is None or parameter.default is not None:
             fields["parameters"][name] = None
         return
@@ -199,10 +203,10 @@ class Character:
         """The steps another recipe would run, by fingerprint alone."""
         return replace(self, recipe=changed, upto=None)._evaluation.plan()  # noqa: SLF001
 
-    def _id(self, wanted: str) -> str:
-        taken = {item.id for item in self.recipe.entries}
-        names = (wanted, *(f"{wanted}.{count}" for count in range(2, len(taken) + 3)))
-        return next(name for name in names if name not in taken)
+    def _id(self, wanted: str, *, taken: set[str] | None = None) -> str:
+        used = {item.id for item in self.recipe.entries} if taken is None else taken
+        names = (wanted, *(f"{wanted}.{count}" for count in range(2, len(used) + 3)))
+        return next(name for name in names if name not in used)
 
     def _parameter(self, given: Any) -> Any:
         if isinstance(given, asset.Asset):
@@ -213,17 +217,24 @@ class Character:
             return [self._parameter(item) for item in given]
         return self.store.intern(given)
 
-    def _reads(self, found: Algorithm, writes: Mapping[str, str], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    def _reads(
+        self,
+        found: Algorithm,
+        writes: Mapping[str, str],
+        arguments: Mapping[str, Any],
+        *,
+        written: set[str] | None = None,
+    ) -> dict[str, Any]:
         """The fields of a step that say what it reads, from arguments given by parameter name."""
         fields: dict[str, dict[str, Any]] = {"parameters": {}, "previous": {}, "at": {}, "live": {}}
-        parameters = inspect.signature(found.function).parameters
+        parameters = found.signature.parameters
         for name, given in arguments.items():
             taken = found.takes(name)
             if isinstance(given, asset.Asset) or taken is None:
                 fields["parameters"][name] = self._parameter(given)
             else:
                 _record_input(found, fields, name, given, default_live=taken[1])
-        written = {slot for step in self.steps for slot in step.writes.values()}
+        available = {slot for step in self.steps for slot in step.writes.values()} if written is None else written
         required = [
             name
             for name in found.inputs
@@ -239,7 +250,7 @@ class Character:
             if slot is None:
                 message = f"{found.id!r} requires input {name!r}; pass it explicitly"
                 raise Refused(message)
-            if slot not in written:
+            if slot not in available:
                 message = (
                     f"{found.id!r} requires input {name!r}; "
                     f"pass it explicitly or write slot {slot!r} in an earlier step"
@@ -247,6 +258,62 @@ class Character:
                 raise Refused(message)
             fields["previous"][name] = slot
         return fields
+
+    def _make_step(  # noqa: PLR0913
+        self,
+        found: Algorithm,
+        writes: str | Mapping[str, str],
+        *,
+        id: str | None = None,
+        note: Any = None,
+        arguments: Mapping[str, Any],
+        taken: set[str] | None = None,
+        written: set[str] | None = None,
+    ) -> Step:
+        if not isinstance(found, algorithm.Algorithm):
+            message = f"step expects an Algorithm, got {type(found).__name__} ({found!r})"
+            raise Refused(message)
+        mapped = {"value": writes} if isinstance(writes, str) else dict(writes)
+        return Step(
+            self._id(id or found.id, taken=taken),
+            found.id,
+            found.version,
+            found.sha256,
+            mapped,
+            note=note,
+            **self._reads(found, mapped, arguments, written=written),
+        )
+
+    def _spec_to_step(self, item: StepSpec, *, taken: set[str], written: set[str]) -> Step:
+        if isinstance(item, Step):
+            return item
+        if isinstance(item, tuple):
+            match item:
+                case (found, writes):
+                    raw_args: Any = {}
+                case (found, writes, raw_args):
+                    pass
+                case _:
+                    message = (
+                        "apply_steps expects Step items or (algorithm, writes[, arguments]) tuples, "
+                        f"got tuple of length {len(item)}"
+                    )
+                    raise Refused(message)
+        else:
+            message = (
+                f"apply_steps expects Step items or (algorithm, writes[, arguments]) tuples, got {type(item).__name__}"
+            )
+            raise Refused(message)
+        if not isinstance(raw_args, Mapping):
+            message = f"apply_steps tuple arguments must be a mapping, got {type(raw_args).__name__}"
+            raise Refused(message)
+        args = dict(raw_args)
+        step_id = args.pop("id", None)
+        if step_id is not None and not isinstance(step_id, str):
+            message = f"step id must be a str or None, got {type(step_id).__name__}"
+            raise Refused(message)
+        note = args.pop("note", None)
+        return self._make_step(found, writes, id=step_id, note=note, arguments=args, taken=taken, written=written)
 
     def step(
         self,
@@ -265,19 +332,7 @@ class Character:
         the written slot as it was before the step; an optional one keeps its default. Every other argument is a
         parameter.
         """
-        if not isinstance(found, algorithm.Algorithm):
-            message = f"step expects an Algorithm, got {type(found).__name__} ({found!r})"
-            raise Refused(message)
-        writes = {"value": writes} if isinstance(writes, str) else dict(writes)
-        return Step(
-            self._id(id or found.id),
-            found.id,
-            found.version,
-            found.sha256,
-            writes,
-            note=note,
-            **self._reads(found, writes, arguments),
-        )
+        return self._make_step(found, writes, id=id, note=note, arguments=arguments)
 
     def apply(
         self,
@@ -297,6 +352,36 @@ class Character:
             algorithm=made.algorithm,
             writes=writes,
         )
+
+    def apply_steps(self, steps: Iterable[StepSpec]) -> Character:
+        """The character with several steps appended in a single evaluation and receipt.
+
+        Each item is a `Step` (from `step()`) or an `(algorithm, writes[, arguments])` tuple where `arguments` is
+        a mapping of `id`, `note` and algorithm inputs or parameters. In-flight step IDs and written slots are
+        tracked across the batch so later tuples infer implicit `previous` reads and distinct IDs without
+        intermediate evaluations.
+
+        >>> import tempfile
+        >>> from kata import Character, Geometry, Library
+        >>> from kata.algorithms.source import load
+        >>> with tempfile.TemporaryDirectory() as root:
+        ...     lib = Library(root)
+        ...     tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+        ...     mesh = lib.add("tri", tri, kind="geometry", source="test", author="test", license="MIT")
+        ...     c = Character(lib).apply_steps([(load, "a", {"value": mesh}), (load, "b", {"value": mesh})])
+        ...     [step.id for step in c.steps]
+        ['load', 'load.2']
+        """
+        self._require_editable("apply_steps")
+        taken = {item.id for item in self.recipe.entries}
+        written = {slot for step in self.steps for slot in step.writes.values()}
+        built: list[Step] = []
+        for item in steps:
+            step = self._spec_to_step(item, taken=taken, written=written)
+            taken.add(step.id)
+            written.update(step.writes.values())
+            built.append(step)
+        return self.changed(self.recipe.extend(built), op="apply_steps", count=len(built))
 
     def use(
         self,

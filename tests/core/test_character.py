@@ -195,3 +195,113 @@ def test_character_at_inside_use_is_read_only_and_refuses_edits_and_save(tmp_pat
         with pytest.raises(kata.Refused, match="read-only time slice"):
             call()
     assert not forbidden_dir.exists()
+
+
+def test_algorithm_caches_signature_and_type_hints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import inspect  # noqa: PLC0415
+    import typing  # noqa: PLC0415
+
+    from kata.core.algorithm import Algorithm  # noqa: PLC0415
+
+    sig_calls = 0
+    hint_calls = 0
+    real_signature = inspect.signature
+    real_hints = typing.get_type_hints
+
+    def counting_sig(obj: Callable[..., object], **kwargs: object) -> inspect.Signature:
+        nonlocal sig_calls
+        if obj is toy.shift.function:
+            sig_calls += 1
+        return real_signature(obj, **kwargs)  # type: ignore[arg-type]
+
+    def counting_hints(obj: Callable[..., object], **kwargs: object) -> dict[str, object]:
+        nonlocal hint_calls
+        if obj is toy.shift.function:
+            hint_calls += 1
+        return real_hints(obj, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(inspect, "signature", counting_sig)
+    monkeypatch.setattr(typing, "get_type_hints", counting_hints)
+
+    alg = Algorithm("toy.shift.cached", 1, toy.shift.function, toy.shift.sha256)
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "M", id="load", value=part)
+    for idx in range(5):
+        _ = alg.signature
+        _ = alg.inputs
+        _ = alg.takes("geometry")
+        _ = alg.allows_none("geometry")
+        _ = alg.spec
+        c.step(alg, "M", id=f"s{idx}", delta=idx)
+    assert sig_calls == 1
+    assert hint_calls == 1
+
+
+def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:
+    from kata.core import events  # noqa: PLC0415
+
+    lib = toy.library(tmp_path)
+    base = lib.add("base", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+
+    # Recipe.extend appends in order, returns self on empty, and rejects duplicate ids.
+    c0 = kata.Character(lib).apply(load, "M", id="load", value=base)
+    s1 = c0.step(toy.shift, "M", id="a", delta=1)
+    s2 = c0.step(toy.shift, "M", id="b", delta=2)
+    assert c0.recipe.extend([]) is c0.recipe
+    extended = c0.recipe.extend([s1, s2])
+    assert [entry.id for entry in extended.entries] == ["load", "a", "b"]
+    with pytest.raises(kata.Refused, match="already has an entry 'load'"):
+        c0.recipe.extend([c0.recipe.entries[0]])
+    with pytest.raises(kata.Refused, match="already has an entry 'a'"):
+        c0.recipe.extend([s1, s1])
+
+    # Character.apply_steps tracks in-flight written slots and step IDs in a single commit.
+    seen_events: list[str] = []
+    unsubscribe = events.subscribe(lambda kind, _payload: seen_events.append(kind))
+    try:
+        batched = kata.Character(lib).apply_steps(
+            [
+                (load, "M", {"id": "load", "value": base}),
+                (toy.shift, "M", {"delta": 1.0}),
+                (toy.shift, "M", {"delta": 2.0}),
+                (toy.scale, "M", {"id": "double", "factor": 2.0}),
+            ]
+        )
+    finally:
+        unsubscribe()
+
+    assert [step.id for step in batched.steps] == ["load", "toy.shift", "toy.shift.2", "double"]
+    assert batched.steps[1].previous == {"geometry": "M"}
+    assert batched.steps[2].previous == {"geometry": "M"}
+    assert batched.steps[3].previous == {"geometry": "M"}
+    assert toy.xs(batched["M"]) == [8.0, 28.0]
+    assert batched.receipt.recomputed == ("load", "toy.shift", "toy.shift.2", "double")
+    assert seen_events == ["change.started", "change.ended"]
+
+    # Batched upstream edits trigger a downstream live follower only once.
+    bm = toy.bone_and_muscle(tmp_path)
+    toy.CALLS.clear()
+    pushed = bm.apply_steps(
+        [
+            bm.step(toy.shift, "B", id="b1", delta=1.0),
+            (toy.shift, "B", {"id": "b2", "delta": 2.0}),
+            (toy.shift, "B", {"id": "b3", "delta": 3.0}),
+        ]
+    )
+    assert toy.CALLS.count("follow") == 1
+    assert toy.xs(pushed["B"]) == [6.0, 16.0]
+    assert toy.xs(pushed["M"]) == [6.8, 16.8]
+
+    # Validation rejects malformed specs and read-only time slices without mutating the character.
+    with pytest.raises(kata.Refused, match="apply_steps expects"):
+        c0.apply_steps(["bad"])  # type: ignore[list-item]
+    with pytest.raises(kata.Refused, match="must be a mapping"):
+        c0.apply_steps([(toy.shift, "M", ["not-a-mapping"])])  # type: ignore[list-item]
+    with pytest.raises(kata.Refused, match="step id must be a str"):
+        c0.apply_steps([(toy.shift, "M", {"id": 123, "delta": 1})])
+
+    shared = c0.share("s", **toy.ABOUT)
+    used = kata.Character(lib).use(shared, id="u", prefix="p")
+    with pytest.raises(kata.Refused, match="read-only time slice"):
+        used.at("u/load").apply_steps([(toy.shift, "p/M", {"delta": 1})])

@@ -372,7 +372,7 @@ class Evaluation:
         """Why a step cannot run and the store has no result for it, or "" when it can give a value."""
         if empty:
             return f"it reads {empty}, left empty by an earlier pending step"
-        if self.store.entry(fingerprint) is not None:
+        if self.store.has_entry(fingerprint):
             return ""
         step, supply = self.steps[index], "or hand back this step's result with submit"
         if self.algorithms[index] is None:
@@ -430,13 +430,28 @@ class Evaluation:
             if read.step is None or (read.step, read.horizon) in seen:
                 continue
             mark = seen[read.step, read.horizon] = self._marks["step", read.step, read.horizon]
-            if self.store.entry(mark.fingerprint) is None:
+            if not self.store.has_entry(mark.fingerprint):
                 todo += mark.reads.values()
         return sorted(((index, mark) for (index, _), mark in seen.items()), key=lambda item: item[0])
 
+    def reachable_fingerprints(self) -> set[str]:
+        """The fingerprints of every step reachable from the final slots of this recipe, by mark graph alone."""
+        seen: set[tuple[int, int]] = set()
+        fingerprints: set[str] = set()
+        todo = [read for slot in self.writers if (read := self._final(slot))]
+        while todo:
+            read = todo.pop()
+            if read.step is None or (read.step, read.horizon) in seen:
+                continue
+            seen.add((read.step, read.horizon))
+            mark: Mark = self._marks["step", read.step, read.horizon]
+            fingerprints.add(mark.fingerprint)
+            todo += mark.reads.values()
+        return fingerprints
+
     def plan(self) -> list[str]:
         """The steps that would run, found by fingerprint alone."""
-        ids = [self.steps[index].id for index, mark in self._reached() if self.store.entry(mark.fingerprint) is None]
+        ids = [self.steps[index].id for index, mark in self._reached() if not self.store.has_entry(mark.fingerprint)]
         return list(dict.fromkeys(ids))
 
     def pending(self) -> dict[str, str]:
