@@ -21,7 +21,7 @@ fn oriented(plan: &Plan<'_>, face: usize, edge: Edge) -> Result<[u32; 4], String
 
 pub(super) fn transition(plan: &mut Plan<'_>, face: usize, [a, b, c, d]: [u32; 4], u: u32, v: u32) {
     let [p, q] = [([a, b, c, d], u, v), ([b, a, d, c], v, u)].map(|([i, j, k, l], m, n)| {
-        let weights = [(i, 1. / 3.), (j, 1. / 6.), (k, 1. / 6.), (l, 1. / 3.)];
+        let weights = [(m, 0.5), (l, 1. / 3.), (k, 1. / 6.)];
         let id = element_id(&[
             plan.step,
             plan.old.face_ids[face],

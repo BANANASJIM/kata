@@ -709,37 +709,47 @@ fn solve_harmonic(num_verts: usize, boundary_count: usize, quads: &[[usize; 4]],
         return positions;
     }
 
-    let mut neighbors: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); num_verts];
+    let mut neighbors: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); num_verts];
+    let mut seen_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
     for &[a, b, c, d] in quads {
         for [u, v] in [[a, b], [b, c], [c, d], [d, a]] {
-            neighbors[u].insert(v);
-            neighbors[v].insert(u);
+            if seen_edges.insert(edge_key(u, v)) {
+                *neighbors[u].entry(v).or_insert(0.0) += 1.0;
+                *neighbors[v].entry(u).or_insert(0.0) += 1.0;
+            }
+        }
+        // Symmetric quad-diagonal coupling prevents interior collapse onto collinear sides (e.g. pattern 3-2).
+        for [u, v] in [[a, c], [b, d]] {
+            *neighbors[u].entry(v).or_insert(0.0) += 0.25;
+            *neighbors[v].entry(u).or_insert(0.0) += 0.25;
         }
     }
 
-    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(inner_count);
+    let mut adj: Vec<Vec<(usize, f64)>> = Vec::with_capacity(inner_count);
     let mut deg: Vec<f64> = Vec::with_capacity(inner_count);
     let mut rhs: Vec<DVec3> = vec![DVec3::ZERO; inner_count];
     for (u, rhs_u) in rhs.iter_mut().enumerate() {
         let v = boundary_count + u;
         let nb = &neighbors[v];
-        deg.push(nb.len() as f64);
+        let mut weight_sum = 0.0;
         let mut inner = Vec::new();
-        for &w in nb {
+        for (&w, &weight) in nb {
+            weight_sum += weight;
             if w < boundary_count {
-                *rhs_u += boundary_pos[w];
+                *rhs_u += boundary_pos[w] * weight;
             } else {
-                inner.push(w - boundary_count);
+                inner.push((w - boundary_count, weight));
             }
         }
+        deg.push(weight_sum);
         adj.push(inner);
     }
 
-    // Jacobi-preconditioned Conjugate Gradient for the SPD graph Laplacian system.
+    // Jacobi-preconditioned Conjugate Gradient for the SPD weighted Laplacian system.
     let apply_a = |vals: &[DVec3]| -> Vec<DVec3> {
         (0..inner_count)
             .map(|u| {
-                let sum: DVec3 = adj[u].iter().map(|&w| vals[w]).sum();
+                let sum: DVec3 = adj[u].iter().map(|&(w, weight)| vals[w] * weight).sum();
                 vals[u] * deg[u] - sum
             })
             .collect()
@@ -982,6 +992,23 @@ mod tests {
             assert!(
                 r <= 1.0 + 1e-4,
                 "interior point escaped convex hull on {lengths:?}: {p:?}"
+            );
+        }
+        // Every quad on a planar convex polygon must have strictly positive signed area.
+        for poly in &polys {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| mesh.positions[poly.corners[k] as usize]);
+            let cross2 = |p: [f32; 3], q: [f32; 3], r: [f32; 3]| -> f64 {
+                let ux = f64::from(q[0]) - f64::from(p[0]);
+                let uy = f64::from(q[1]) - f64::from(p[1]);
+                let vx = f64::from(r[0]) - f64::from(p[0]);
+                let vy = f64::from(r[1]) - f64::from(p[1]);
+                ux.mul_add(vy, -(uy * vx))
+            };
+            let area = f64::midpoint(cross2(a, b, c), cross2(a, c, d));
+            assert!(
+                area > 1e-6,
+                "collapsed or inverted quad (area={area:.3e}) on {lengths:?} (pattern {})",
+                report.pattern
             );
         }
         report

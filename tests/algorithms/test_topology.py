@@ -423,6 +423,16 @@ def _rect_patch(bounds: tuple[float, float, float, float], nx: int, ny: int) -> 
     return kata.Geometry.polygons(points, faces, 4)
 
 
+def _assert_positive_quad_areas_xy(mesh: kata.Geometry) -> None:
+    assert np.all(mesh.face["size"] == 4)
+    quads = mesh.point["position"][mesh.corner["point"].reshape(-1, 4)]
+    a, b, c, d = quads[:, 0], quads[:, 1], quads[:, 2], quads[:, 3]
+    cross1 = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    cross2 = (c[:, 0] - a[:, 0]) * (d[:, 1] - a[:, 1]) - (c[:, 1] - a[:, 1]) * (d[:, 0] - a[:, 0])
+    areas = 0.5 * (cross1 + cross2)
+    assert np.all(areas > 1e-6), f"collapsed or inverted quad (min signed area {float(areas.min()):.3e})"
+
+
 @pytest.mark.parametrize(
     "lengths",
     [
@@ -462,7 +472,7 @@ def test_quad_patch_2_to_6_sides_all_quad_and_low_valence(lengths: tuple[int, ..
     assert report["quad_ratio"] == 1.0
     assert report["sides"] == list(lengths)
     assert report["perimeter"] == sum(lengths)
-    assert np.all(mesh.face["size"] == 4)
+    _assert_positive_quad_areas_xy(mesh)
 
     metrics = topo.cage_topology(mesh)
     assert metrics["quad_ratio"] == pytest.approx(1.0)
@@ -513,6 +523,8 @@ def test_quad_patch_harmonic_3d_interior_and_validation() -> None:
         (7, 3, 3, 2, 1),  # 12 -> 6
         (7, 3, 3, 1, 1),  # 12 -> 4 (multi-layer step-down)
         (7, 2, 2, 3, 3),  # 8 -> 12 (denser patch)
+        (7, 3, 3, 4, 4),  # 12 -> 16 (symmetric denser patch)
+        (8, 3, 4, 1, 1),  # 14 -> 4 (asymmetric multi-layer step-down)
     ],
 )
 def test_patch_replace_unequal_even_counts_all_quad(
@@ -523,7 +535,7 @@ def test_patch_replace_unequal_even_counts_all_quad(
     selected = [700 + j * cols + i for j in range(1, 1 + hole_h) for i in range(1, 1 + hole_w)]
     patch = _rect_patch((1.3, 1.3, 1.0 + hole_w - 0.3, 1.0 + hole_h - 0.3), patch_nx, patch_ny)
     out, report = topo.patch_replace(g, faces=selected, patch=patch)
-    assert np.all(out.face["size"] == 4)
+    _assert_positive_quad_areas_xy(out)
     assert report["after"]["quad_ratio"] == pytest.approx(1.0)
     assert len(report["after"]["loops"]) == 1
     assert report["after"]["loops"][0]["point_ids"] == report["before"]["loops"][0]["point_ids"]
@@ -537,7 +549,7 @@ def test_patch_replace_with_quad_patch_and_odd_parity_guard() -> None:
     sides = [[[2.5 + 0.8 * x, 2.5 + 0.8 * y, 0.0] for x, y, _ in side] for side in _polygon_sides((2, 2, 2, 2, 2))]
     patch, _ = topo.quad_patch(sides)
     out, report = topo.patch_replace(g, faces=selected, patch=patch)
-    assert np.all(out.face["size"] == 4)
+    _assert_positive_quad_areas_xy(out)
     assert report["after"]["quad_ratio"] == pytest.approx(1.0)
     assert all(3 <= v <= 5 for v in report["after"]["valence_set"])
 
@@ -551,22 +563,32 @@ def test_patch_replace_with_quad_patch_and_odd_parity_guard() -> None:
 
 
 @pytest.mark.parametrize(
-    ("tube_n", "ring_start", "target"),
+    ("tube_n", "ring_start", "target", "transition"),
     [
-        (12, 112, 10),  # 12 -> 10 interior
-        (12, 112, 8),  # 12 -> 8 interior
-        (12, 112, 6),  # 12 -> 6 interior
-        (12, 112, 14),  # 12 -> 14 interior
-        (12, 112, 16),  # 12 -> 16 interior
-        (8, 108, 4),  # 8 -> 4 interior (uses buffer ring)
-        (12, 100, 8),  # 12 -> 8 boundary
-        (12, 100, 6),  # 12 -> 6 boundary
+        (12, 112, 10, None),  # 12 -> 10 interior
+        (12, 112, 8, None),  # 12 -> 8 interior
+        (12, 112, 6, None),  # 12 -> 6 interior
+        (12, 112, 14, None),  # 12 -> 14 interior
+        (12, 112, 16, None),  # 12 -> 16 interior
+        (8, 108, 4, None),  # 8 -> 4 interior (uses buffer ring)
+        (12, 100, 8, None),  # 12 -> 8 boundary
+        (12, 100, 6, None),  # 12 -> 6 boundary
+        (19, 119, 13, None),  # 19 -> 13 vertex-disjoint side-2 shift
+        (25, 125, 17, None),  # 25 -> 17 vertex-disjoint side-2 shift
+        (12, 112, 8, 0),  # 12 -> 8 with transition=0
+        (14, 114, 10, 0),  # 14 -> 10 with transition=0
+        (16, 116, 12, 0),  # 16 -> 12 with transition=0
     ],
 )
-def test_resample_all_quad_closed_loops(tube_n: int, ring_start: int, target: int) -> None:
+def test_resample_all_quad_closed_loops(tube_n: int, ring_start: int, target: int, transition: int | None) -> None:
     g = _tube(tube_n)
     out, report = topo.resample(
-        g, vertices=range(ring_start, ring_start + tube_n), count=target, closed=True, all_quad=True
+        g,
+        vertices=range(ring_start, ring_start + tube_n),
+        count=target,
+        closed=True,
+        transition=transition,
+        all_quad=True,
     )
     assert len(report["row"]) == target
     assert np.all(out.face["size"] == 4)
@@ -576,22 +598,25 @@ def test_resample_all_quad_closed_loops(tube_n: int, ring_start: int, target: in
 
 
 @pytest.mark.parametrize(
-    ("vertices", "target"),
+    ("grid_n", "vertices", "target"),
     [
-        (list(range(107, 114)), 9),  # full interior row: 6 -> 8 edges (+2)
-        (list(range(107, 114)), 11),  # full interior row: 6 -> 10 edges (+4)
-        (list(range(107, 114)), 5),  # full interior row: 6 -> 4 edges (-2)
-        (list(range(107, 114)), 3),  # full interior row: 6 -> 2 edges (-4, arch)
-        (list(range(100, 107)), 9),  # boundary row: 6 -> 8 edges (+2)
-        (list(range(108, 113)), 7),  # partial interior chain: 4 -> 6 edges (+2, zero T-junctions)
-        (list(range(108, 113)), 9),  # partial interior chain: 4 -> 8 edges (+4, zero T-junctions)
+        (7, list(range(107, 114)), 9),  # full interior row: 6 -> 8 edges (+2)
+        (7, list(range(107, 114)), 11),  # full interior row: 6 -> 10 edges (+4)
+        (7, list(range(107, 114)), 5),  # full interior row: 6 -> 4 edges (-2)
+        (7, list(range(107, 114)), 3),  # full interior row: 6 -> 2 edges (-4, arch)
+        (7, list(range(100, 107)), 9),  # boundary row: 6 -> 8 edges (+2)
+        (7, list(range(108, 113)), 7),  # partial interior chain: 4 -> 6 edges (+2, zero T-junctions)
+        (7, list(range(108, 113)), 9),  # partial interior chain: 4 -> 8 edges (+4, zero T-junctions)
+        (9, list(range(137, 144)), 3),  # 9x9 partial interior shrink: 7 -> 3 vertices (6 -> 2 edges)
+        (9, list(range(137, 144)), 5),  # 9x9 partial interior shrink: 7 -> 5 vertices (6 -> 4 edges)
+        (9, list(range(138, 143)), 3),  # 9x9 partial interior shrink: 5 -> 3 vertices (4 -> 2 edges)
     ],
 )
-def test_resample_all_quad_open_chains(vertices: list[int], target: int) -> None:
-    g = _grid(7)
+def test_resample_all_quad_open_chains(grid_n: int, vertices: list[int], target: int) -> None:
+    g = _grid(grid_n)
     out, report = topo.resample(g, vertices=vertices, count=target, closed=False, all_quad=True)
     assert len(report["row"]) == target
-    assert np.all(out.face["size"] == 4)
+    _assert_positive_quad_areas_xy(out)
     assert report["after"]["quad_ratio"] == pytest.approx(1.0)
     assert len(report["after"]["loops"]) == 1
     assert all(3 <= v <= 5 for v in report["after"]["valence_set"])
