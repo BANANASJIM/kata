@@ -100,6 +100,17 @@ def _digest(form: str, content: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _format_recipe(content: Mapping[str, Any]) -> str:
+    entries = content.get("entries")
+    if not isinstance(entries, (list, tuple)) or not entries:
+        return json.dumps(content, separators=(",", ":"), allow_nan=False) + "\n"
+    meta = {key: item for key, item in content.items() if key != "entries"}
+    prefix = json.dumps(meta, separators=(",", ":"), allow_nan=False)[:-1]
+    sep = "," if meta else ""
+    lines = ",\n".join(json.dumps(item, separators=(",", ":"), allow_nan=False) for item in entries)
+    return f'{prefix}{sep}"entries":[\n{lines}\n]}}\n'
+
+
 @dataclass(frozen=True, init=False)
 class Library:
     """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
@@ -158,7 +169,7 @@ class Library:
         elif form == "code":
             (folder / FILES[form]).write_text(content)
         else:
-            recipe_text = json.dumps(content, indent=1, allow_nan=False)
+            recipe_text = _format_recipe(content)
             (folder / FILES[form]).write_text(recipe_text)
         described = {key: item for key, item in asdict(replace(asset, content=None)).items() if key != "content"}
         (folder / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False))

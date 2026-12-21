@@ -191,8 +191,9 @@ def _inside_with_arrays(
     use: recipe.Use | None = None,
     trail: tuple[tuple[str, int], ...] = (),
 ) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]]]:
-    entries = [recipe.entry(data) for data in shared["entries"]]
-    entries = _changed(entries, use) if use else entries
+    algorithms = shared.get("algorithms")
+    entries = [recipe.entry(data, algorithms=algorithms) for data in shared["entries"]]
+    entries = _changed(entries, use, algorithms=algorithms) if use else entries
     ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
     declared = shared.get("parameters", {})
     if use is not None and (unknown := sorted(chosen.keys() - declared.keys())):
@@ -212,7 +213,12 @@ def _inside_with_arrays(
     return steps, arrays
 
 
-def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]:
+def _changed(
+    entries: list[recipe.Entry],
+    use: recipe.Use,
+    *,
+    algorithms: Mapping[str, str] | None = None,
+) -> list[recipe.Entry]:
     def where(target: str) -> int:
         for index, inner in enumerate(entries):
             if inner.id == target:
@@ -227,10 +233,11 @@ def _changed(entries: list[recipe.Entry], use: recipe.Use) -> list[recipe.Entry]
         elif "remove" in change:
             del entries[where(change["remove"])]
         elif "replace" in change:
-            entries[where(change["replace"])] = recipe.entry(change["step"])
+            entries[where(change["replace"])] = recipe.entry(change["step"], algorithms=algorithms)
         else:
             entries.insert(
-                where(change["after"]) + 1 if "after" in change else len(entries), recipe.entry(change["add"])
+                where(change["after"]) + 1 if "after" in change else len(entries),
+                recipe.entry(change["add"], algorithms=algorithms),
             )
     return entries
 

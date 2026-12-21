@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, MutableMapping
+import math
+from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,72 @@ if TYPE_CHECKING:
     from kata.core.value import Value
 
 MARK = "store"
+AS = "as"
+AS_LIST = "list"
+_REF_KEYS = frozenset({MARK})
+_LIST_REF_KEYS = frozenset({MARK, AS})
+LIST_OFFLOAD_MIN = 64
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = (1 << 63) - 1
+_UINT64_MAX = (1 << 64) - 1
+_FLOAT64_EXACT_INT_MAX = 1 << 53
+
+
+def _scan_numeric(items: Iterable[Any]) -> tuple[bool, int | None, int | None] | None:
+    has_float = False
+    lo: int | None = None
+    hi: int | None = None
+    for item in items:
+        if isinstance(item, (bool, np.bool_)):
+            return None
+        if isinstance(item, (int, np.integer)):
+            num = int(item)
+            lo = num if lo is None or num < lo else lo
+            hi = num if hi is None or num > hi else hi
+        elif isinstance(item, (float, np.floating)):
+            if not math.isfinite(float(item)):
+                return None
+            has_float = True
+        else:
+            return None
+    return has_float, lo, hi
+
+
+def _numeric_dtype(*, has_float: bool, lo: int | None, hi: int | None) -> Any | None:
+    if has_float:
+        exact = lo is None or hi is None or (lo >= -_FLOAT64_EXACT_INT_MAX and hi <= _FLOAT64_EXACT_INT_MAX)
+        return np.float64 if exact else None
+    if lo is None or hi is None:
+        return None
+    if lo >= _INT64_MIN and hi <= _INT64_MAX:
+        return np.int64
+    return np.uint64 if lo >= 0 and hi <= _UINT64_MAX else None
+
+
+def _numeric_items(seq: list[Any] | tuple[Any, ...]) -> Iterable[Any] | None:
+    if not seq:
+        return None
+    first = seq[0]
+    if isinstance(first, (list, tuple)):
+        cols = len(first)
+        if cols == 0 or len(seq) * cols < LIST_OFFLOAD_MIN:
+            return None
+        if any(not isinstance(row, (list, tuple)) or len(row) != cols for row in seq):
+            return None
+        return (item for row in seq for item in row)
+    return seq if len(seq) >= LIST_OFFLOAD_MIN else None
+
+
+def _numeric_array(seq: list[Any] | tuple[Any, ...]) -> NDArray[Any] | None:
+    items = _numeric_items(seq)
+    if items is None:
+        return None
+    scanned = _scan_numeric(items)
+    if scanned is None:
+        return None
+    has_float, lo, hi = scanned
+    dtype = _numeric_dtype(has_float=has_float, lo=lo, hi=hi)
+    return None if dtype is None else np.ascontiguousarray(np.asarray(seq, dtype=dtype))
 
 
 def array_digest(array: NDArray[Any]) -> str:
@@ -52,7 +119,10 @@ def verify_array(expected: str, array: NDArray[Any]) -> None:
 
 def is_ref(item: Any) -> bool:
     """A check for whether `item` is a store array reference produced by `Store.intern`."""
-    return isinstance(item, Mapping) and item.keys() == {MARK} and isinstance(item[MARK], str)
+    if not isinstance(item, Mapping) or MARK not in item or not isinstance(item[MARK], str):
+        return False
+    keys = item.keys()
+    return keys == _REF_KEYS or (keys == _LIST_REF_KEYS and item[AS] == AS_LIST)
 
 
 def refs(parameter: Any) -> list[str]:
@@ -95,19 +165,23 @@ class Store:
     def entry(self, fingerprint: str) -> Entry | None:
         return self.kept.get(fingerprint) or self.cache.get(fingerprint)
 
+    def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:
+        contiguous = np.ascontiguousarray(array)
+        if contiguous.flags.writeable:
+            if copy_if_writeable:
+                contiguous = contiguous.copy()
+            contiguous.flags.writeable = False
+        sha = array_digest(contiguous)
+        self.arrays[sha] = contiguous
+        return sha
+
     def intern(self, parameter: Any) -> Any:
-        """The parameter as JSON can hold it: each array moves into the store and leaves its check behind."""
+        """The parameter as JSON can hold it: arrays and large numeric lists move into the store by digest."""
         if isinstance(parameter, np.ndarray):
             if parameter.dtype.hasobject:
                 message = "object-dtype NumPy arrays cannot be stored in Store"
                 raise TypeError(message)
-            array = np.ascontiguousarray(parameter)
-            if array.flags.writeable:
-                array = array.copy()
-                array.flags.writeable = False
-            sha = array_digest(array)
-            self.arrays[sha] = array
-            return {MARK: sha}
+            return {MARK: self._put_array(parameter)}
         if isinstance(parameter, np.generic):
             return parameter.item()
         if isinstance(parameter, Mapping):
@@ -119,7 +193,12 @@ class Store:
                 out[key] = self.intern(item)
             return out
         if isinstance(parameter, (list, tuple)):
-            return [self.intern(item) for item in parameter]
+            array = _numeric_array(parameter)
+            return (
+                {MARK: self._put_array(array, copy_if_writeable=False), AS: AS_LIST}
+                if array is not None
+                else [self.intern(item) for item in parameter]
+            )
         return parameter
 
     def missing(self, parameter: Any, *, extra: Mapping[str, NDArray[Any]] | None = None) -> list[str]:
@@ -132,10 +211,12 @@ class Store:
             if is_ref(parameter):
                 sha = parameter[MARK]
                 if sha in self.arrays:
-                    return self.arrays[sha]
-                if extra is not None and sha in extra:
-                    return extra[sha]
-                raise KeyError(sha)
+                    found = self.arrays[sha]
+                elif extra is not None and sha in extra:
+                    found = extra[sha]
+                else:
+                    raise KeyError(sha)
+                return found.tolist() if parameter.get(AS) == AS_LIST else found
             return {key: self.resolve(item, extra=extra) for key, item in parameter.items()}
         if isinstance(parameter, (list, tuple)):
             return [self.resolve(item, extra=extra) for item in parameter]

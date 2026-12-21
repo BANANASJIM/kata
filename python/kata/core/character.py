@@ -115,6 +115,22 @@ def _record_input(
     raise Refused(message)
 
 
+def _prepare_parameter(given: Any) -> Any:
+    if isinstance(given, asset.Asset):
+        return given.ref
+    if isinstance(given, Mapping):
+        out: dict[str, Any] = {}
+        for key, item in given.items():
+            if not isinstance(key, str):
+                message = f"step parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
+                raise Refused(message)
+            out[key] = _prepare_parameter(item)
+        return out
+    if isinstance(given, (list, tuple)):
+        return [_prepare_parameter(item) for item in given]
+    return given
+
+
 @dataclass(frozen=True, eq=False)
 class Character:
     """Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
@@ -225,19 +241,7 @@ class Character:
         return next(name for name in names if name not in used)
 
     def _parameter(self, given: Any) -> Any:
-        if isinstance(given, asset.Asset):
-            return given.ref
-        if isinstance(given, Mapping):
-            out: dict[str, Any] = {}
-            for key, item in given.items():
-                if not isinstance(key, str):
-                    message = f"step parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
-                    raise Refused(message)
-                out[key] = self._parameter(item)
-            return out
-        if isinstance(given, (list, tuple)):
-            return [self._parameter(item) for item in given]
-        return self.store.intern(given)
+        return self.store.intern(_prepare_parameter(given))
 
     def _reads(
         self,
