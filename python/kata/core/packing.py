@@ -595,7 +595,10 @@ def remap_skin_joints(
         if name in index:
             remapped[mask] = index[name]
         elif weighted[mask].any():
-            message = f"{subject} skin joint {name!r} is not in skeleton"
+            message = (
+                f"{subject} skin joint {name!r} is not in skeleton; "
+                "call skin.extend_joints(geometry, skeleton) or rig.retarget(...) first"
+            )
             raise ValueError(message)
     return remapped
 

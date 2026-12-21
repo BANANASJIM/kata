@@ -7,6 +7,7 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -27,6 +28,7 @@ from kata.view import Picture, render
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from kata.core.algorithm import Query
     from kata.core.value import Value
 
 record.install()
@@ -86,7 +88,161 @@ def _spec_asset(asset: Asset, version: int | None) -> dict[str, Any]:
     raise Refused(message)
 
 
+_CHARACTER_API_METHODS: tuple[str, ...] = (
+    "apply",
+    "apply_steps",
+    "revise",
+    "remove",
+    "move",
+    "at",
+    "trace",
+    "to_dot",
+    "plan",
+    "freeze",
+    "unfreeze",
+    "submit",
+    "share",
+    "use",
+    "writers",
+)
+
+
+def _api_entry(name: str, obj: Any, *, drop_self: bool = False) -> dict[str, str]:
+    sig = inspect.signature(obj)
+    if drop_self and "self" in sig.parameters:
+        sig = sig.replace(parameters=[param for key, param in sig.parameters.items() if key != "self"])
+    return {
+        "name": name,
+        "signature": f"{obj.__name__}{sig}",
+        "summary": algorithm.doc_summary(obj),
+    }
+
+
+def _spec_api() -> dict[str, list[dict[str, str]]]:
+    top_level: tuple[tuple[str, Any], ...] = (
+        ("kata.save", save),
+        ("kata.open", open),
+        ("kata.render", render),
+        ("kata.export", export),
+        ("kata.export_glb", export_glb),
+        ("kata.export_vrm", export_vrm),
+        ("kata.export_mtlx", export_mtlx),
+        ("kata.export_usd", export_usd),
+        ("kata.map_for_export", map_for_export),
+        ("kata.spec", spec),
+        ("kata.note", note),
+        ("kata.io.external.read", io.external.read),
+    )
+    return {
+        "functions": [_api_entry(name, obj) for name, obj in top_level],
+        "character": [
+            _api_entry(f"Character.{name}", getattr(Character, name), drop_self=True) for name in _CHARACTER_API_METHODS
+        ],
+    }
+
+
+def _resolve_input_type(input_type: str | None) -> type | None:
+    if input_type is None:
+        return None
+    if not isinstance(input_type, str):
+        message = f"input_type must be a str or None, got {type(input_type).__name__}"
+        raise Refused(message)
+    by_name = {cls.__name__.lower(): cls for cls in algorithm.VALUES}
+    found = by_name.get(input_type.lower())
+    if found is None:
+        allowed = sorted(cls.__name__ for cls in algorithm.VALUES)
+        message = f"unknown input_type {input_type!r}; expected one of {allowed}"
+        raise Refused(message)
+    return found
+
+
+def _latest_algorithms() -> list[Algorithm]:
+    latest: dict[str, Algorithm] = {}
+    for (name, version), entry in TABLE.items():
+        current = latest.get(name)
+        if current is None or version > current.version:
+            latest[name] = entry
+    return [latest[name] for name in sorted(latest)]
+
+
+def _matches_spec_filters(
+    entry: Algorithm | Query,
+    *,
+    module: str | None,
+    needle: str | None,
+    value_cls: type | None,
+) -> bool:
+    mod = entry.function.__module__
+    if module is not None and mod != module and mod.rsplit(".", 1)[-1] != module:
+        return False
+    if value_cls is not None and value_cls not in entry.input_types:
+        return False
+    if needle is not None:
+        doc = inspect.getdoc(entry.function) or ""
+        haystack = f"{entry.id}\n{mod}\n{entry.function.__name__}\n{entry.summary}\n{doc}".lower()
+        if needle not in haystack:
+            return False
+    return True
+
+
+def _summary_entry(entry: Algorithm | Query) -> dict[str, str]:
+    return {
+        "id": entry.id,
+        "module": entry.function.__module__,
+        "fn": entry.function.__name__,
+        "summary": entry.summary,
+    }
+
+
+def _spec_catalog(
+    *,
+    module: str | None,
+    search: str | None,
+    input_type: str | None,
+    summary: bool,
+) -> dict[str, Any]:
+    if not isinstance(summary, bool):
+        message = f"summary must be a bool, got {type(summary).__name__}"
+        raise Refused(message)
+    if module is not None and not isinstance(module, str):
+        message = f"module must be a str or None, got {type(module).__name__}"
+        raise Refused(message)
+    if search is not None and not isinstance(search, str):
+        message = f"search must be a str or None, got {type(search).__name__}"
+        raise Refused(message)
+    if not summary and module is None and search is None and input_type is None:
+        return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
+    value_cls = _resolve_input_type(input_type)
+    needle = None if search is None else search.lower()
+    steps = [
+        _summary_entry(entry)
+        for entry in _latest_algorithms()
+        if _matches_spec_filters(entry, module=module, needle=needle, value_cls=value_cls)
+    ]
+    queries = [
+        _summary_entry(QUERIES[name])
+        for name in sorted(QUERIES)
+        if _matches_spec_filters(QUERIES[name], module=module, needle=needle, value_cls=value_cls)
+    ]
+    return {"steps": steps, "queries": queries}
+
+
+def _spec_library_id(id: str, version: int | None, library: Library | None) -> dict[str, Any] | None:
+    if library is None or not (lib_versions := library.versions(id)):
+        return None
+    chosen = lib_versions[-1] if version is None else version
+    if chosen not in lib_versions:
+        message = f"asset {id!r} has no version {chosen}; available versions: {lib_versions}"
+        raise Refused(message)
+    return _spec_asset(library.get(id, chosen), None)
+
+
 def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
+    if id == "api":
+        if version is not None:
+            message = "spec('api') is not versioned; omit version"
+            raise Refused(message)
+        return _spec_api()
     if versions := sorted(number for name, number in TABLE if name == id):
         chosen = versions[-1] if version is None else version
         if chosen not in versions:
@@ -98,28 +254,36 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
             message = f"query {id!r} is not versioned; omit version"
             raise Refused(message)
         return QUERIES[id].spec
-    if library is not None and (lib_versions := library.versions(id)):
-        chosen = lib_versions[-1] if version is None else version
-        if chosen not in lib_versions:
-            message = f"asset {id!r} has no version {chosen}; available versions: {lib_versions}"
-            raise Refused(message)
-        return _spec_asset(library.get(id, chosen), None)
+    if found := _spec_library_id(id, version, library):
+        return found
     message = f"unknown algorithm or query {id!r}; call kata.spec() to list built-ins or pass library=..."
     raise Refused(message)
 
 
-def spec(
+def spec(  # noqa: PLR0913
     id: str | Algorithm | Asset | None = None,
     version: int | None = None,
     *,
     library: Library | None = None,
+    module: str | None = None,
+    search: str | None = None,
+    input_type: str | None = None,
+    summary: bool = False,
 ) -> Any:
-    """The spec of one step algorithm, read-only query or shared recipe, or all built-in step and query ids.
+    """Inspect one algorithm, query, shared recipe, `'api'`, or filter the built-in catalog.
 
-    Pass `library` to look up an algorithm or shared recipe asset by id in a Library, or pass an `Algorithm` or
-    `Asset` directly.
+    Call `kata.spec()` for all step/query IDs, `kata.spec("api")` for top-level and `Character` signatures,
+    or filter with `module=`, `search=`, `input_type=`, or `summary=True` for compact `{id, module, fn, summary}`
+    entries. Pass `library` to look up a Library algorithm or shared recipe asset, or pass an `Algorithm`/`Asset`.
     """
     _check_version(version)
+    if not isinstance(summary, bool):
+        message = f"summary must be a bool, got {type(summary).__name__}"
+        raise Refused(message)
+    has_filters = summary or module is not None or search is not None or input_type is not None
+    if id is not None and has_filters:
+        message = "module, search, input_type, and summary filters can only be used when id is None"
+        raise Refused(message)
     if isinstance(id, Algorithm):
         if version is not None and version != id.version:
             message = f"algorithm {id.id!r} is version {id.version}, not {version}"
@@ -131,7 +295,7 @@ def spec(
         if version is not None:
             message = "pass an algorithm id when naming a version"
             raise Refused(message)
-        return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
+        return _spec_catalog(module=module, search=search, input_type=input_type, summary=summary)
     if isinstance(id, str):
         return _spec_id(id, version, library)
     message = f"expected an algorithm id, query id, Algorithm, Asset or None, got {type(id).__name__}"

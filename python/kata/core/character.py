@@ -288,7 +288,10 @@ class Character:
         written: set[str] | None = None,
     ) -> Step:
         if not isinstance(found, algorithm.Algorithm):
-            message = f"step expects an Algorithm, got {type(found).__name__} ({found!r})"
+            message = (
+                f"step expects an Algorithm, got {type(found).__name__} ({found!r}); "
+                "pass the imported Algorithm object (inspect via kata.spec(search=...))"
+            )
             raise Refused(message)
         mapped = {"value": writes} if isinstance(writes, str) else dict(writes)
         return Step(
@@ -509,10 +512,12 @@ class Character:
         return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
 
     def remove(self, id: str) -> Character:
+        """The character with the named entry deleted from its recipe."""
         self._require_editable("remove")
         return self.changed(self.recipe.remove(id), op="remove", id=id)
 
     def move(self, id: str, *, before: str | None = None) -> Character:
+        """The character with the named entry moved before another entry (or to the end)."""
         self._require_editable("move")
         return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
@@ -531,6 +536,7 @@ class Character:
         )
 
     def unfreeze(self, id: str) -> Character:
+        """The character with a frozen step unfrozen so it recomputes normally."""
         self._require_editable("unfreeze")
         entry = self.recipe.get(id)
         if not isinstance(entry, Step):

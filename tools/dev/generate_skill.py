@@ -1,0 +1,173 @@
+"""Generate `.agents/skills/kata/SKILL.md` directly from live Kata code and `kata.spec()`."""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import inspect
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import kata
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUTPUT = ROOT / ".agents" / "skills" / "kata" / "SKILL.md"
+_BARE_ANGLE_TAG = re.compile(r"<([A-Za-z][A-Za-z0-9_./-]*)>")
+
+
+def _escape_outside_code(text: str) -> str:
+    parts = text.split("`")
+    for idx in range(0, len(parts), 2):
+        parts[idx] = _BARE_ANGLE_TAG.sub(r"`<\1>`", parts[idx])
+    return "`".join(parts)
+
+
+def _cell(text: str) -> str:
+    collapsed = " ".join(text.split())
+    return _escape_outside_code(collapsed).replace("|", r"\|")
+
+
+def _module_summary(module_name: str) -> str:
+    mod = importlib.import_module(module_name)
+    doc = inspect.getdoc(mod) or ""
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return _escape_outside_code(stripped)
+    return ""
+
+
+def _render_api_section(api: dict[str, list[dict[str, str]]]) -> list[str]:
+    lines = [
+        "## Core & IO API",
+        "",
+        "| Name | Signature | Summary |",
+        "| --- | --- | --- |",
+    ]
+    for group in ("functions", "character"):
+        for entry in api[group]:
+            sig = entry["signature"].replace("|", r"\|")
+            summary = _cell(entry["summary"])
+            lines.append(f"| `{entry['name']}` | `{sig}` | {summary} |")
+    return lines
+
+
+def _group_catalog(catalog: dict[str, list[dict[str, str]]]) -> dict[str, list[tuple[str, dict[str, str]]]]:
+    grouped: dict[str, list[tuple[str, dict[str, str]]]] = defaultdict(list)
+    for kind, key in (("step", "steps"), ("query", "queries")):
+        for entry in catalog[key]:
+            if entry["module"].startswith("kata.algorithms."):
+                grouped[entry["module"]].append((kind, entry))
+    for entries in grouped.values():
+        entries.sort(key=lambda item: (item[1]["fn"], item[0], item[1]["id"]))
+    return dict(sorted(grouped.items()))
+
+
+def _render_modules_section(catalog: dict[str, list[dict[str, str]]]) -> list[str]:
+    lines = [
+        "## Algorithms & Queries by Module",
+        "",
+        (
+            "Each built-in algorithm or query is imported directly from its module "
+            "and can be inspected with `kata.spec(id)`."
+        ),
+    ]
+    grouped = _group_catalog(catalog)
+    for module_name, entries in grouped.items():
+        mod_doc = _module_summary(module_name)
+        lines.extend(["", f"### `{module_name}`", ""])
+        import_hint = f"Import via `from {module_name} import <fn>`."
+        lines.append(f"{mod_doc} {import_hint}" if mod_doc else import_hint)
+        lines.extend(["", "| Function | Kind | Summary |", "| --- | --- | --- |"])
+        for kind, entry in entries:
+            fn_label = f"`{entry['fn']}`" if entry["fn"] == entry["id"] else f"`{entry['fn']}` (`{entry['id']}`)"
+            lines.append(f"| {fn_label} | {kind} | {_cell(entry['summary'])} |")
+    return lines
+
+
+def render_skill() -> str:
+    """Render `.agents/skills/kata/SKILL.md` from live `kata.spec()` metadata."""
+    api: dict[str, list[dict[str, str]]] = kata.spec("api")
+    catalog: dict[str, list[dict[str, str]]] = kata.spec(summary=True)
+    lines = [
+        "---",
+        "name: kata",
+        (
+            "description: Build, deform, rig, skin, shade, render, and export 3D anime character models "
+            "using Kata's immutable recipe DAG and built-in algorithms."
+        ),
+        "---",
+        "",
+        "# Kata",
+        "",
+        "## Mental Model",
+        "",
+        "- **Four immutable values**: `Geometry`, `Skeleton`, `Image`, and `Data` (every edit returns a new value).",
+        (
+            "- **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` "
+            "and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt`."
+        ),
+        (
+            "- **`Library` and `Store`**: `Library` holds versioned immutable assets; "
+            "`Store` caches step outputs and large arrays by content fingerprint."
+        ),
+        "- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:",
+        "",
+        "```python",
+        "import kata",
+        "",
+        'kata.spec("api")  # top-level and Character signatures',
+        "kata.spec(summary=True)  # all built-in steps and queries",
+        'kata.spec(module="shading")  # filter by algorithm module',
+        'kata.spec(search="clearance")  # case-insensitive keyword search',
+        'kata.spec(input_type="Skeleton")  # filter by accepted value type',
+        'kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docstring',
+        "```",
+        "",
+        *_render_api_section(api),
+        "",
+        *_render_modules_section(catalog),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Generate or check .agents/skills/kata/SKILL.md from live Kata code.")
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="Destination markdown file (default: .agents/skills/kata/SKILL.md).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify the output file matches the live generated skill without writing.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    output = Path(args.output)
+    generated = render_skill()
+    if args.check:
+        if not output.exists():
+            sys.stderr.write(f"Missing generated skill file: {output}; run 'pixi run generate-skill'\n")
+            return 1
+        existing = output.read_text(encoding="utf-8")
+        if existing != generated:
+            sys.stderr.write(f"Skill file out of date: {output}; run 'pixi run generate-skill'\n")
+            return 1
+        return 0
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(generated, encoding="utf-8")
+    sys.stdout.write(f"Wrote {output}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

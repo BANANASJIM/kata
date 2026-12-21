@@ -75,6 +75,7 @@ check-static = { depends-on = [
     "test-wgsl",
 ] }
 check = { depends-on = ["check-static", "test-rs", "test", "style"] }
+generate-skill = { cmd = "python tools/dev/generate_skill.py", depends-on = ["develop"] }
 style = "python tools/dev/style/report.py"
 wheel = "maturin build --release --locked --out dist"
 

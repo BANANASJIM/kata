@@ -10,6 +10,7 @@ from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels import skin as skin_kernel
 
 type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
@@ -97,7 +98,7 @@ def append_chains(
     ('root',)
     """
     names = () if skeleton is None else skeleton.names
-    index = None if parent is None else names.index(parent)
+    index = None if parent is None else skin_kernel.joint_index(names, parent)
     return packing.appended_skeleton(
         skeleton, native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains)
     )
@@ -144,7 +145,7 @@ def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Ske
     pivots = dict(zip(skeleton.names, rest, strict=True))
     shifts = np.zeros_like(rest)
     for name, spec in anchors.items():
-        i = skeleton.names.index(name)
+        i = skin_kernel.joint_index(skeleton.names, name)
         shifts[i] = _anchor(spec, refs, pivots) - rest[i]
     return _updated(skeleton, native.refit(_columns(skeleton), shifts))
 
@@ -302,11 +303,11 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     >>> pose_rigid(g, s, joint="a").point["position"].shape
     (3, 3)
     """
-    i = skeleton.names.index(joint)
+    i = skin_kernel.joint_index(skeleton.names, joint)
     inverse = (
         skeleton.joint["inverse_bind"][i]
         if rest is None
-        else np.linalg.inv(world_matrices(rest)[rest.names.index(joint)])
+        else np.linalg.inv(world_matrices(rest)[skin_kernel.joint_index(rest.names, joint, label="rest skeleton")])
     )
     m = world_matrices(skeleton)[i] @ inverse
     linear = m[:3, :3]

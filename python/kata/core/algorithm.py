@@ -33,6 +33,35 @@ def _flatten_hint(hint: Any) -> tuple[Any, ...]:
     return (hint,)
 
 
+def _collect_value_types(hint: Any) -> tuple[type, ...]:
+    if isinstance(hint, typing.TypeAliasType):
+        return _collect_value_types(hint.__value__)
+    if hint in VALUES:
+        return (hint,)
+    args = typing.get_args(hint)
+    if args:
+        return tuple(dict.fromkeys(kind for arg in args for kind in _collect_value_types(arg)))
+    return ()
+
+
+def doc_summary(function: Callable[..., Any]) -> str:
+    """First non-empty line of a callable's docstring, or an empty string."""
+    doc = inspect.getdoc(function) or ""
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+def _format_annotation(annotation: Any) -> str:
+    if annotation is inspect.Signature.empty:
+        return ""
+    if isinstance(annotation, str):
+        return annotation
+    return inspect.formatannotation(annotation)
+
+
 @dataclass(frozen=True)
 class Query:
     """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
@@ -40,13 +69,36 @@ class Query:
     id: str
     function: Callable[..., Any]
 
+    @cached_property
+    def signature(self) -> inspect.Signature:
+        """Cached signature of the underlying function."""
+        return inspect.signature(self.function)
+
+    @cached_property
+    def _type_hints(self) -> dict[str, Any]:
+        return typing.get_type_hints(self.function)
+
+    @cached_property
+    def summary(self) -> str:
+        """First non-empty docstring line of the query."""
+        return doc_summary(self.function)
+
+    @cached_property
+    def input_types(self) -> frozenset[type]:
+        """Value types accepted by any parameter of the query."""
+        hints = self._type_hints
+        return frozenset(kind for name in self.signature.parameters for kind in _collect_value_types(hints.get(name)))
+
     @property
     def spec(self) -> dict[str, Any]:
-        signature = inspect.signature(self.function)
+        signature = self.signature
         return {
             "id": self.id,
             "kind": "query",
+            "module": self.function.__module__,
+            "summary": self.summary,
             "signature": f"{self.function.__name__}{signature}",
+            "returns": _format_annotation(signature.return_annotation),
             "doc": inspect.getdoc(self.function),
             "parameters": {
                 name: {"type": str(parameter.annotation)}
@@ -121,6 +173,17 @@ class Algorithm:
             return True
         return types.NoneType in _flatten_hint(self._type_hints.get(key))
 
+    @cached_property
+    def summary(self) -> str:
+        """First non-empty docstring line of the algorithm."""
+        return doc_summary(self.function)
+
+    @cached_property
+    def input_types(self) -> frozenset[type]:
+        """Value types accepted by any parameter of the algorithm."""
+        hints = self._type_hints
+        return frozenset(kind for name in self.signature.parameters for kind in _collect_value_types(hints.get(name)))
+
     @property
     def spec(self) -> dict[str, Any]:
         """Everything an agent needs to call it, read from the function itself."""
@@ -130,7 +193,10 @@ class Algorithm:
             "id": self.id,
             "kind": "step",
             "version": self.version,
+            "module": self.function.__module__,
+            "summary": self.summary,
             "signature": f"{self.function.__name__}{signature}",
+            "returns": _format_annotation(signature.return_annotation),
             "doc": inspect.getdoc(self.function),
             "inputs": {
                 name: {"type": [kind.__name__ for kind in kinds], "read": "live" if name in self.live else "at"}

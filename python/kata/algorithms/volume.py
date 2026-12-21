@@ -93,11 +93,17 @@ def _check_surface_for_meshing(
         msg = "tet_mesh requires a closed surface with at least 4 vertices and 4 triangles"
         raise ValueError(msg)
     if len(np.unique(tris)) != len(rest_pos):
-        msg = "geometry has isolated vertices not referenced by any face"
+        msg = (
+            "geometry has isolated vertices not referenced by any face; "
+            "compact active faces with mesh.extract_faces or wrap with volume.enclosing_cage"
+        )
         raise ValueError(msg)
     hits = native.intersecting_faces(rest_pos.astype(np.float32), tris)["crossing"]
     if len(hits) > 0:
-        msg = f"surface has {len(hits)} self-intersecting triangle pair(s) (first {hits[0].tolist()})"
+        msg = (
+            f"surface has {len(hits)} self-intersecting triangle pair(s) (first {hits[0].tolist()}); "
+            "inspect with mesh.intersecting_faces or wrap with volume.enclosing_cage"
+        )
         raise ValueError(msg)
     return point_ids, rest_pos, curr_pos, tris
 
@@ -420,7 +426,10 @@ def _remesh_rest(  # noqa: PLR0913
 ]:
     hits = native.intersecting_faces(new_rest.astype(np.float32), tris)["crossing"]
     if len(hits) > 0:
-        msg = f"cannot remesh self-intersecting rest surface ({len(hits)} crossing triangle pair(s))"
+        msg = (
+            f"cannot remesh self-intersecting rest surface ({len(hits)} crossing triangle pair(s)); "
+            "inspect with mesh.intersecting_faces or wrap with volume.enclosing_cage"
+        )
         raise ValueError(msg)
     max_e = mesher_cfg.get("max_edge_m")
     min_e = mesher_cfg.get("min_edge_m")

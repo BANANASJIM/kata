@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels import native
+from kata.kernels.skin.weights import joint_index
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -123,8 +124,8 @@ def validate_bone_fit_args(
         message = "Supply distinct candidate joints"
         raise ValueError(message)
     _validate_bone_fit_params(params)
-    free_indices = [joint_names.index(name) for name in joints]
-    cand_indices = [] if candidates is None else [joint_names.index(name) for name in candidates]
+    free_indices = [joint_index(joint_names, name) for name in joints]
+    cand_indices = [] if candidates is None else [joint_index(joint_names, name) for name in candidates]
     return free_indices, cand_indices
 
 

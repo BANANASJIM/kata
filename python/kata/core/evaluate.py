@@ -418,8 +418,11 @@ class Evaluation:
             taken = found.takes(name)
             if taken and not isinstance(arguments[name], taken[0]):
                 wanted = " or ".join(kind.__name__ for kind in taken[0])
+                slot = _read_slot(step, name)
+                from_slot = "" if slot is None else f" from slot {slot!r}"
                 message = (
-                    f"step {step.id!r} takes a {wanted} as {name!r} and was given a {type(arguments[name]).__name__}"
+                    f"step {step.id!r} takes a {wanted} as {name!r} and was given a "
+                    f"{type(arguments[name]).__name__}{from_slot}"
                 )
                 raise Refused(message)
         try:
@@ -530,6 +533,16 @@ def check_outputs(
         message = f"step {step.id!r} writes {sorted(step.writes)} and {source} {_described(outputs)}"
         raise Refused(message)
     return outputs
+
+
+def _read_slot(step: recipe.Step, name: str) -> str | None:
+    if name in step.previous:
+        return step.previous[name]
+    if name in step.live:
+        return step.live[name]
+    if name in step.at:
+        return step.at[name][0]
+    return None
 
 
 def _described(outputs: Any) -> str:

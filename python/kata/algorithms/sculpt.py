@@ -288,6 +288,7 @@ def sculpt(  # noqa: PLR0913
     protects vertices from moving (point IDs, `{region, scale?}`, `{ids, weights?, scale?}`, or `soft_select`
     output); `point["sculpt_pin"]`, when present, also protects vertices. Transports morphs and normals, updates
     `rest` on soft bodies, and reports folded triangles.
+    See also: `shape.fair`, `surface.subd_fair`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])

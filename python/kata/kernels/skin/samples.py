@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels import native
+from kata.kernels.skin.weights import joint_index
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sequence
@@ -45,7 +46,7 @@ def skin_matrices(rig: Mapping[str, Any], rest: Mapping[str, Any] | None = None)
     inverse: NDArray[Any] = np.asarray(rig["inverse_binds"])
     if rest is not None:
         rest_names = list(rest["names"])
-        order = [rest_names.index(name) for name in rig["names"]]
+        order = [joint_index(rest_names, name, label="rest skeleton") for name in rig["names"]]
         inverse = np.linalg.inv(native.world_matrices(rest)[order])
     return np.asarray(world @ inverse)
 
@@ -102,12 +103,12 @@ def prepare_skin_fit_settings(
         raise ValueError(message)
     seed = options.strain.get("seed") if options.strain else None
     return {
-        "candidates": [joint_names.index(j) for j in joints],
+        "candidates": [joint_index(joint_names, j) for j in joints],
         "limit": options.limit,
         "prior_m": options.prior_m,
         "selection": options.selection,
         "strain": dict(options.strain) if options.strain else None,
-        "seed": None if seed is None else [joint_names.index(j) for j in seed],
+        "seed": None if seed is None else [joint_index(joint_names, j) for j in seed],
     }
 
 
