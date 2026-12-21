@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use glam::{Affine3A, Mat4, Quat, Vec3};
 use kata_kernel::resample::{Stencil, resample};
-use kata_kernel::{Aimed, facing_sign, joint_positions, matrix, rest_to, rows};
+use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, matrix, rest_to, rows};
 use kata_model::standard::Standard;
 use kata_model::{Column, Mesh, Morph, PartTree, Skeleton};
 
@@ -198,7 +198,7 @@ pub fn rest(
         targets.push(([joint, toward], direction));
         aimed_names.push(aim.joint.clone());
     }
-    let rested = rest_to(tree, &targets, rule.tolerance)?;
+    let rested = rest_to(tree, &targets, rule.tolerance, NormalPolicy::Transform)?;
     for (name, result) in aimed_names.iter().zip(&rested.results) {
         match result {
             Aimed::Turned(degrees) => {

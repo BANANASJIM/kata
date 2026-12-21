@@ -69,12 +69,22 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
     catalog = kata.spec()
     registered = set(catalog["steps"])
     queries = set(catalog["queries"])
-    assert {"weld", "flip_caps", "sheets", "cap_holes", "mirror", "combine", "extract_faces"} <= registered
+    assert {
+        "weld",
+        "flip_caps",
+        "sheets",
+        "cap_holes",
+        "mirror",
+        "combine",
+        "extract_faces",
+        "tag_region",
+    } <= registered
     assert {
         "vertex_normals",
         "boundary_loops",
         "intersecting_faces",
         "intersecting_faces_diff",
+        "intersecting_pairs",
         "ray_hits",
         "seam_check",
     } <= queries
@@ -1383,3 +1393,189 @@ def test_extract_faces_validation_errors() -> None:
     )
     with pytest.raises(ValueError, match="does not partition"):
         mesh.extract_faces(two_tets, seam=[0, 1, 2], keep_point=7)
+
+
+def _two_quad_strip_uint64() -> tuple[kata.Geometry, np.ndarray, np.ndarray]:
+    id_base = (1 << 63) + 777
+    pids = np.arange(id_base, id_base + 6, dtype=np.uint64)
+    fids = np.array([id_base + 100, id_base + 101], dtype=np.uint64)
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]],
+        [[0, 1, 2, 3], [1, 4, 5, 2]],
+        4,
+        point_ids=pids,
+        face_ids=fids,
+    ).replace(
+        point={"morph/swell": np.ones((6, 3), dtype=np.float32)},
+        corner={"uv": np.zeros((8, 2), dtype=np.float32)},
+        face={"region/existing": np.array([False, True])},
+        whole={"tag_keep": "preserved"},
+    )
+    return g, pids, fids
+
+
+def test_tag_region_by_faces_and_points_uint64() -> None:
+    g, pids, fids = _two_quad_strip_uint64()
+
+    by_face, rep_f = mesh.tag_region(g, "left", faces=[int(fids[0])])
+    assert rep_f == {"region": "left", "faces": 1}
+    assert by_face.face["region/left"].tolist() == [True, False]
+    assert by_face.face["region/existing"].tolist() == [False, True]
+    np.testing.assert_array_equal(by_face.point["id"], pids)
+    np.testing.assert_array_equal(by_face.face["id"], fids)
+    np.testing.assert_array_equal(by_face.point["morph/swell"], g.point["morph/swell"])
+    assert by_face.whole["tag_keep"] == "preserved"
+
+    unioned, rep_u = mesh.tag_region(by_face, "left", faces=[int(fids[1])], replace=False)
+    assert rep_u == {"region": "left", "faces": 2}
+    assert unioned.face["region/left"].tolist() == [True, True]
+    replaced, rep_r = mesh.tag_region(unioned, "left", faces=[int(fids[1])], replace=True)
+    assert rep_r == {"region": "left", "faces": 1}
+    assert replaced.face["region/left"].tolist() == [False, True]
+
+    any_pt, rep_any = mesh.tag_region(g, "shared", points=[int(pids[1])])
+    assert rep_any == {"region": "shared", "faces": 2}
+    assert any_pt.face["region/shared"].tolist() == [True, True]
+
+    all_pt, rep_all = mesh.tag_region(g, "strict_left", points=pids[:4], all_points=True)
+    assert rep_all == {"region": "strict_left", "faces": 1}
+    assert all_pt.face["region/strict_left"].tolist() == [True, False]
+
+    cleared, rep_empty = mesh.tag_region(by_face, "left", faces=[])
+    assert rep_empty == {"region": "left", "faces": 0}
+    assert cleared.face["region/left"].tolist() == [False, False]
+
+    slashed, _ = mesh.tag_region(g, "sleeve/L", faces=[int(fids[0])])
+    assert slashed.face["region/sleeve/L"].tolist() == [True, False]
+
+
+def test_tag_region_validation_and_cold_replay(tmp_path: Path) -> None:
+    g, pids, fids = _two_quad_strip_uint64()
+
+    with pytest.raises(ValueError, match="non-empty"):
+        mesh.tag_region(g, "", faces=[int(fids[0])])
+    with pytest.raises(ValueError, match="non-empty"):
+        mesh.tag_region(g, "   ", faces=[int(fids[0])])
+    with pytest.raises(ValueError, match="whitespace"):
+        mesh.tag_region(g, " left ", faces=[int(fids[0])])
+    with pytest.raises(ValueError, match="whitespace"):
+        mesh.tag_region(g, " region/left", faces=[int(fids[0])])
+    with pytest.raises(ValueError, match="prefix"):
+        mesh.tag_region(g, "region/left", faces=[int(fids[0])])
+    with pytest.raises(TypeError, match="str"):
+        mesh.tag_region(g, 123, faces=[int(fids[0])])
+    with pytest.raises(ValueError, match="exactly one"):
+        mesh.tag_region(g, "bad")
+    with pytest.raises(ValueError, match="exactly one"):
+        mesh.tag_region(g, "bad", faces=[int(fids[0])], points=[int(pids[0])])
+    with pytest.raises(ValueError, match="all_points"):
+        mesh.tag_region(g, "bad", faces=[int(fids[0])], all_points=True)
+    with pytest.raises(ValueError, match="unknown face IDs"):
+        mesh.tag_region(g, "bad", faces=[int(fids[1]) + 1])
+    with pytest.raises(ValueError, match="unknown point IDs"):
+        mesh.tag_region(g, "bad", points=[int(pids[5]) + 1])
+
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("part/strip", g, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(kata.algorithms.source.load, "part/strip", id="load", value=asset)
+        .apply(mesh.tag_region, "part/strip", id="tag_f", name="torso", faces=[int(fids[0])])
+    )
+    assert ch.receipt.reports["tag_f"] == {"region": "torso", "faces": 1}
+    ch = ch.apply(mesh.tag_region, "part/strip", id="tag_p", name="belt", points=[int(pids[1]), int(pids[2])])
+    assert ch.receipt.reports["tag_p"] == {"region": "belt", "faces": 2}
+    saved = tmp_path / "saved_tag"
+    kata.save(ch, saved)
+    for item in (saved / "cache").iterdir():
+        item.unlink()
+    replayed = kata.open(saved, lib)
+    out = replayed["part/strip"]
+    assert isinstance(out, kata.Geometry)
+    assert out.face["region/torso"].tolist() == [True, False]
+    assert out.face["region/belt"].tolist() == [True, True]
+
+
+def test_intersecting_pairs_matches_single_pair_across_disjoint_touching_crossing_and_self() -> None:
+    cross_a = kata.Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2])
+    cross_b = kata.Geometry.polygons([[0, 0, 0], [1, -1, 0], [1, 1, 0]], [0, 1, 2])
+    far_c = kata.Geometry.polygons([[10, 10, 10], [11, 10, 10], [10, 11, 10]], [0, 1, 2])
+    shallow_self = kata.Geometry.polygons(
+        [[-1, 0, -1], [1, 0, -1], [0, 0, 1], [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0, 0.001, 0.3]],
+        [0, 1, 2, 3, 4, 5],
+    )
+    # Shallow cross between two separate meshes at x=4..6.
+    touch_d = kata.Geometry.polygons([[4, 0, -1], [6, 0, -1], [5, 0, 1]], [0, 1, 2])
+    touch_e = kata.Geometry.polygons([[4.5, -0.001, -0.2], [5.5, 0.001, -0.2], [5.0, 0.001, 0.3]], [0, 1, 2])
+    empty_f = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
+
+    geoms = {
+        "a": cross_a,
+        "b": cross_b,
+        "c": far_c,
+        "d": touch_d,
+        "e": touch_e,
+        "f": empty_f,
+        "s": shallow_self,
+    }
+    touch = 0.002
+
+    # Default pairs=None checks all 7*6/2 = 21 unique unordered pairs in sorted order (no self-check).
+    res = mesh.intersecting_pairs(geoms, touch=touch)
+    assert res["checked"] == 21
+    sorted_keys = sorted(geoms)
+    expected_pairs = {}
+    for i, ka in enumerate(sorted_keys):
+        for kb in sorted_keys[i + 1 :]:
+            single = mesh.intersecting_faces(geoms[ka], geoms[kb], touch=touch)
+            if len(single["crossing"]) or len(single["touching"]):
+                expected_pairs[(ka, kb)] = single
+    assert list(res["pairs"]) == list(expected_pairs)
+    for pair_key, single in expected_pairs.items():
+        np.testing.assert_array_equal(res["pairs"][pair_key]["crossing"], single["crossing"])
+        np.testing.assert_array_equal(res["pairs"][pair_key]["touching"], single["touching"])
+    assert res["pairs"][("a", "b")]["crossing"].tolist() == [[0, 0]]
+    assert res["pairs"][("d", "e")]["touching"].tolist() == [[0, 0]]
+    assert res["pairs"][("d", "e")]["crossing"].tolist() == []
+    assert res["crossing"] == sum(len(h["crossing"]) for h in res["pairs"].values())
+    assert res["touching"] == sum(len(h["touching"]) for h in res["pairs"].values())
+
+    # self_check=True includes (s, s) and matches single-mesh intersecting_faces(s).
+    res_self = mesh.intersecting_pairs(geoms, self_check=True, touch=touch)
+    assert res_self["checked"] == 21 + 7
+    assert ("s", "s") in res_self["pairs"]
+    single_s = mesh.intersecting_faces(shallow_self, touch=touch)
+    np.testing.assert_array_equal(res_self["pairs"][("s", "s")]["crossing"], single_s["crossing"])
+    np.testing.assert_array_equal(res_self["pairs"][("s", "s")]["touching"], single_s["touching"])
+
+    # Explicit pairs including self-pair (s, s), disjoint pair (a, c), and duplicate pair deduplication.
+    res_explicit = mesh.intersecting_pairs(
+        geoms,
+        pairs=[("b", "a"), ("a", "c"), ("s", "s"), ("b", "a")],
+        touch=touch,
+    )
+    assert res_explicit["checked"] == 3
+    assert list(res_explicit["pairs"]) == [("b", "a"), ("s", "s")]
+    single_rev = mesh.intersecting_faces(cross_b, cross_a, touch=touch)
+    np.testing.assert_array_equal(res_explicit["pairs"][("b", "a")]["crossing"], single_rev["crossing"])
+    np.testing.assert_array_equal(res_explicit["pairs"][("b", "a")]["touching"], single_rev["touching"])
+
+    # Empty input returns zero hits cleanly.
+    assert mesh.intersecting_pairs({}) == {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
+
+    # Validation errors.
+    with pytest.raises(ValueError, match="unknown geometry 'missing'"):
+        mesh.intersecting_pairs(geoms, pairs=[("a", "missing")])
+    with pytest.raises(TypeError, match="Geometry"):
+        mesh.intersecting_pairs({"a": "not_a_geometry"})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="out of range"):
+        native.intersecting_pairs([(cross_a.point["position"], packing.triangles(cross_a))], [(0, 2)])
+
+
+def test_intersecting_pairs_rejects_malformed_pair_entries() -> None:
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    geoms = {"a": tri, "b": tri}
+    bad_pairs: tuple[Any, ...] = ("ab", b"ab", ("a",), ("a", "b", "a"))
+    for bad_pair in bad_pairs:
+        with pytest.raises(ValueError, match="2-tuple"):
+            mesh.intersecting_pairs(geoms, pairs=[bad_pair])

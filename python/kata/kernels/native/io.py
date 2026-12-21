@@ -81,6 +81,7 @@ def export_vrm(  # noqa: PLR0913
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
+    normals: str = "transform",
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
     return _kata.kernel_export_vrm(
@@ -94,4 +95,5 @@ def export_vrm(  # noqa: PLR0913
         drivers=drivers,
         spring_bones=spring_bones,
         profile=str(profile),
+        normals=normals,
     )

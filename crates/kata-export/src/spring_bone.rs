@@ -43,7 +43,7 @@ mod tests {
     };
     use serde_json::{Map, Value, json};
 
-    use crate::{Kind, Profile, core, export_mtoon};
+    use crate::{Kind, NormalPolicy, Profile, core, export_mtoon};
 
     fn humanoid_skeleton() -> (Skeleton, BTreeMap<String, String>) {
         let defs: &[(&str, &str, Option<usize>, [f32; 3])] = &[
@@ -192,7 +192,15 @@ mod tests {
         meta.insert("name".into(), json!("Synthetic"));
         meta.insert("authors".into(), json!(["tests"]));
 
-        let (vrm_bytes, manifest) = export_mtoon(&tree, &profile, &mapping, &meta, &BTreeMap::new()).expect("vrm");
+        let (vrm_bytes, manifest) = export_mtoon(
+            &tree,
+            &profile,
+            &mapping,
+            &meta,
+            &BTreeMap::new(),
+            NormalPolicy::Transform,
+        )
+        .expect("vrm");
         assert!(
             manifest
                 .iter()

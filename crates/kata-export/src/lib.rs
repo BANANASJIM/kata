@@ -10,6 +10,7 @@ use humanoid::{edge, humanoid};
 use rest::{faces_backward, rest};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use kata_kernel::NormalPolicy;
 use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
@@ -168,6 +169,7 @@ pub fn export_mtoon(
     mapping: &Mapping,
     meta: &Map<String, Value>,
     mtoons: &BTreeMap<String, MToon>,
+    normals: NormalPolicy,
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
@@ -183,7 +185,7 @@ pub fn export_mtoon(
         ),
     );
     let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest)?;
+    let tree = &rest(tree, profile, &humanoid, backward, normals, &mut manifest)?;
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {

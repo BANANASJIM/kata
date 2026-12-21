@@ -174,6 +174,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_flip_caps,
         mesh::kernel_boundary_loops,
         mesh::kernel_intersecting_faces,
+        mesh::kernel_intersecting_pairs,
         mesh::kernel_ray_hits,
         mesh::kernel_sheets,
         sculpt::kernel_soft_select,

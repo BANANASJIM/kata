@@ -108,6 +108,8 @@ def cage_deform(  # noqa: PLR0913
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    weights: ArrayLike | None = None,
+    allow_unbound: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Deform a kernel mesh from a cage binding and current cage node positions."""
     part, report = _kata.kernel_cage_deform(
@@ -120,6 +122,8 @@ def cage_deform(  # noqa: PLR0913
         update_rest=update_rest,
         folds=folds,
         gap=gap,
+        weights=weights,
+        allow_unbound=allow_unbound,
     )
     return _mesh(part), report
 

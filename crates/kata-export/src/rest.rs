@@ -4,7 +4,7 @@ use crate::{
     profile::Aim,
 };
 use glam::Vec3;
-use kata_kernel::{Aimed, facing_sign, joint_positions, rest_to};
+use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, rest_to};
 use kata_model::PartTree;
 use kata_model::standard::standard;
 use std::collections::BTreeMap;
@@ -51,6 +51,7 @@ pub fn rest(
     profile: &Profile,
     humanoid: &BTreeMap<String, usize>,
     backward: bool,
+    normals: NormalPolicy,
     manifest: &mut Manifest,
 ) -> Result<PartTree, kata_gpu::Error> {
     if tree.skeleton.is_none() {
@@ -71,7 +72,7 @@ pub fn rest(
             )
         })
         .collect();
-    let rested = rest_to(tree, &targets, rest.tolerance)?;
+    let rested = rest_to(tree, &targets, rest.tolerance, normals)?;
     let results = &rested.results;
     let turned: Vec<String> = aims
         .iter()
@@ -90,9 +91,12 @@ pub fn rest(
     let unmapped: Vec<&str> = unmapped.iter().map(|aim| kata(profile, &aim.bone)).collect();
     let mut notes = Vec::new();
     if !turned.is_empty() {
+        let carried = match normals {
+            NormalPolicy::Transform => "positions, normals, morph deltas and inverse binds follow",
+            NormalPolicy::Recompute => "positions, morph deltas and inverse binds follow",
+        };
         notes.push(format!(
-            "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow; \
-             each bone keeps its roll",
+            "turned to the {} {} (degrees): {}; {carried}; each bone keeps its roll",
             profile.name,
             rest.name,
             turned.join(", ")
@@ -117,6 +121,25 @@ pub fn rest(
             Kind::Converted
         };
         entry(manifest, kind, "rest pose", notes.join("; "));
+    }
+    if !turned.is_empty() && normals == NormalPolicy::Recompute {
+        let recomputed_parts = rested
+            .tree
+            .parts
+            .values()
+            .filter(|mesh| mesh.joints.is_some() && mesh.weights.is_some() && !mesh.indices.is_empty())
+            .count();
+        if recomputed_parts > 0 {
+            entry(
+                manifest,
+                Kind::Converted,
+                "rest pose normals",
+                format!(
+                    "recomputed smooth unit vertex normals on {recomputed_parts} baked part(s) after {} {} bake",
+                    profile.name, rest.name
+                ),
+            );
+        }
     }
     plane_notes(&rested.tree, profile, humanoid, backward, manifest);
     Ok(rested.tree)

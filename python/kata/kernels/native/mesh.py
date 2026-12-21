@@ -6,7 +6,7 @@ from kata import _kata
 from kata.kernels.native.conversion import Mesh, _mesh, _part
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     import numpy as np
     from numpy.typing import ArrayLike, NDArray
@@ -70,6 +70,16 @@ def intersecting_faces(
 ) -> dict[str, NDArray[np.uint32]]:
     """Pairs of crossing and touching triangles within one mesh or between two meshes."""
     return _kata.kernel_intersecting_faces(a_positions, a_triangles, b_positions, b_triangles, touch=touch)
+
+
+def intersecting_pairs(
+    meshes: Sequence[tuple[ArrayLike, ArrayLike]],
+    pairs: Sequence[tuple[int, int]],
+    *,
+    touch: float | None = None,
+) -> list[tuple[int, int, dict[str, NDArray[np.uint32]]]]:
+    """Batched crossing/touching triangle queries with reused BVHs and parallel pair evaluation."""
+    return _kata.kernel_intersecting_pairs(meshes, pairs, touch=touch)
 
 
 def ray_hits(  # noqa: PLR0913

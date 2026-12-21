@@ -706,21 +706,138 @@ def _resolve_cage_options(method: str, volume: Data | None, exterior: str) -> st
     return resolved
 
 
+def _resolve_cage_bind_rows(
+    geometry: Geometry,
+    ids: Sequence[int] | NDArray[np.uint64] | None,
+    region: str | None,
+) -> NDArray[np.intp] | None:
+    if ids is not None and region is not None:
+        message = "pass at most one of ids and region"
+        raise ValueError(message)
+    if region is not None:
+        tri_idx = _region_triangles(geometry, region)
+        used_rows = np.unique(packing.triangles(geometry)[tri_idx].ravel())
+        if len(used_rows) == 0:
+            message = f"region {region!r} has no vertices"
+            raise ValueError(message)
+        return np.asarray(used_rows, dtype=np.intp)
+    if ids is not None:
+        wanted = packing.parse_uint64_ids(ids, name="ids", allow_empty=False)
+        rows_by_id = packing.rows_by_id(geometry.point["id"])
+        selected: set[int] = set()
+        unknown: list[int] = []
+        for pid in wanted.tolist():
+            rows = rows_by_id.get(int(pid))
+            if rows is None:
+                unknown.append(int(pid))
+            else:
+                selected.update(rows)
+        if unknown:
+            message = f"unknown point ID(s): {unknown[:8]}"
+            raise ValueError(message)
+        return np.asarray(sorted(selected), dtype=np.intp)
+    return None
+
+
+def _check_cage_unit_weights(values: NDArray[np.float64]) -> None:
+    if not (np.isfinite(values).all() and (values >= 0.0).all() and (values <= 1.0).all()):
+        message = "weights must be finite and in [0, 1]"
+        raise ValueError(message)
+
+
+def _as_cage_weight_array(raw_weights: Any, label: str) -> NDArray[np.float64]:
+    if isinstance(raw_weights, str | bytes | bytearray):
+        message = f"{label} must be a 1D real numeric array"
+        raise TypeError(message)
+    raw = np.asarray(raw_weights)
+    if raw.ndim != 1:
+        message = f"{label} must be a 1D array; got shape {raw.shape}"
+        raise ValueError(message)
+    if (
+        not np.issubdtype(raw.dtype, np.number)
+        or np.issubdtype(raw.dtype, np.bool_)
+        or np.issubdtype(raw.dtype, np.complexfloating)
+    ):
+        message = f"{label} must have a real numeric dtype, got {raw.dtype}"
+        raise TypeError(message)
+    values = np.asarray(raw, dtype=np.float64)
+    _check_cage_unit_weights(values)
+    return values
+
+
+def _scatter_cage_weight_mapping(
+    geometry: Geometry,
+    weights: Mapping[str, Any],
+) -> tuple[NDArray[np.float64], list[int]]:
+    if "ids" not in weights or "weights" not in weights:
+        message = "weights mapping must contain 'ids' and 'weights'"
+        raise ValueError(message)
+    ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
+    if len(np.unique(ids_arr)) != len(ids_arr):
+        message = "weights['ids'] contains duplicate point IDs"
+        raise ValueError(message)
+    vals = _as_cage_weight_array(weights["weights"], "weights['weights']")
+    if len(ids_arr) != len(vals):
+        message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
+        raise ValueError(message)
+    dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
+    missing: list[int] = []
+    for pid_val, w_val in zip(ids_arr.tolist(), vals.tolist(), strict=True):
+        rows = rows_by_id.get(int(pid_val))
+        if rows is None:
+            missing.append(int(pid_val))
+            continue
+        for row in rows:
+            dense[row] = float(w_val)
+    return dense, missing
+
+
+def _resolve_cage_deform_weights(
+    geometry: Geometry,
+    weights: Mapping[str, Any] | ArrayLike | None,
+    region: str | None,
+    ids: Sequence[int] | NDArray[np.uint64] | None,
+) -> tuple[NDArray[np.float64] | None, list[int]]:
+    if sum(item is not None for item in (weights, region, ids)) > 1:
+        message = "pass at most one of weights, region, and ids"
+        raise ValueError(message)
+    if weights is None and region is None and ids is None:
+        return None, []
+    count = len(geometry.point["id"])
+    if region is not None or ids is not None:
+        selected_rows = _resolve_cage_bind_rows(geometry, ids, region)
+        dense = np.zeros(count, dtype=np.float64)
+        if selected_rows is not None:
+            dense[selected_rows] = 1.0
+        return dense, []
+    if isinstance(weights, Mapping):
+        return _scatter_cage_weight_mapping(geometry, weights)
+    arr = _as_cage_weight_array(weights, "weights")
+    if arr.shape != (count,):
+        message = f"weights must have shape ({count},), got {arr.shape}"
+        raise ValueError(message)
+    return arr, []
+
+
 @register(id="cage_bind")
-def cage_bind(
+def cage_bind(  # noqa: PLR0913
     geometry: Geometry,
     cage: Geometry,
     *,
     volume: Data | None = None,
     method: str = "auto",
     exterior: str = "rigid",
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Bind target `geometry` points to a tetrahedral or closed-surface `cage`.
 
     `method` is `auto` (`tet` when `volume` is supplied, else `mvc`), `tet`, `mvc` or `green`.
     For `tet`, pass a `Volume` `Data` (`tet_mesh`, `tet_volume`, or `tet_update`) whose surface
     matches `cage`. `exterior` is `rigid` (default; clamped foot with SO(3) polar rotation) or
-    `affine` (`tet` only).
+    `affine` (`tet` only). Pass `ids` or `region` to bind only a localized subset so unselected
+    vertices remain unmoved with zero extrapolation.
 
     >>> from kata.algorithms.volume import tet_volume
     >>> from kata.core.value import Geometry
@@ -735,8 +852,13 @@ def cage_bind(
     ('tet', 3)
     """
     resolved = _resolve_cage_options(method, volume, exterior)
-    targets = np.asarray(geometry.point["position"], dtype=np.float64)
-    point_id = np.asarray(geometry.point["id"], dtype=np.uint64)
+    selected_rows = _resolve_cage_bind_rows(geometry, ids, region)
+    if selected_rows is None:
+        targets = np.asarray(geometry.point["position"], dtype=np.float64)
+        point_id = np.asarray(geometry.point["id"], dtype=np.uint64)
+    else:
+        targets = np.asarray(geometry.point["position"][selected_rows], dtype=np.float64)
+        point_id = np.asarray(geometry.point["id"][selected_rows], dtype=np.uint64)
     cage_surface = np.asarray(cage.point["position"], dtype=np.float64)
     cage_point_id = np.asarray(cage.point["id"], dtype=np.uint64)
 
@@ -785,6 +907,7 @@ def cage_bind(
         "cage_surface_count": len(cage_surface),
         "cage_interior_count": interior_count,
         "cage_digest": hasher.hexdigest()[:16],
+        "localized": selected_rows is not None,
     }
     return Data(value=meta, arrays=arrays), report
 
@@ -830,11 +953,17 @@ def cage_deform(  # noqa: PLR0913
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    region: str | None = None,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
     Preserves quads, UV seams, hard normals, `morph/*` targets and `region/*` masks. `update_rest=False`
     (default) keeps `point["rest"]` intact for simulation/posing; set `update_rest=True` for rest-shape FFD.
+    Pass at most one of `weights` (dense 1D `(N,)` array in `[0, 1]` or `{ids, weights}` dict), `region`, or
+    `ids` to blend displacements smoothly (`p_out = p_in + w * (p_deformed - p_in)`); vertices with weight `0`
+    remain bit-for-bit identical.
 
     >>> from kata.algorithms.deform import cage_bind
     >>> from kata.algorithms.volume import tet_volume
@@ -871,8 +1000,17 @@ def cage_deform(  # noqa: PLR0913
         message = f"cage must be a Geometry or Data, got {type(cage).__name__}"
         raise TypeError(message)
 
+    dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
+    mesh = packing.from_geometry(geometry)
+    mesh_weights: NDArray[np.float64] | None = None
+    if dense_w is not None:
+        point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+        order = np.argsort(point_ids)
+        rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
+        mesh_weights = np.asarray(dense_w[rows], dtype=np.float64)
+
     moved, report = native.cage_deform(
-        packing.from_geometry(geometry),
+        mesh,
         method,
         binding.arrays,
         cage_curr,
@@ -881,7 +1019,14 @@ def cage_deform(  # noqa: PLR0913
         update_rest=update_rest,
         folds=_folds_dict(folds),
         gap=gap,
+        weights=mesh_weights,
+        allow_unbound=bool(meta.get("localized", False)),
     )
+    if missing_w:
+        report = {
+            **report,
+            "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
+        }
     return packing.to_geometry(moved, geometry.whole), report
 
 

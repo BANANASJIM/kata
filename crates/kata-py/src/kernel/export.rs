@@ -1,7 +1,7 @@
 //! Value-based export kernels: GLB and VRM 1.0 via `kata-export`.
 use std::collections::BTreeMap;
 
-use kata_export::{Error as ExportError, Profile};
+use kata_export::{Error as ExportError, NormalPolicy, Profile};
 use kata_model::driver::Driver;
 use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath, SpringBones};
 use kata_view::png_rgba;
@@ -137,8 +137,18 @@ pub(super) fn kernel_export_glb<'py>(
     Ok((PyBytes::new(py, &bytes), to_python(py, &manifest)?))
 }
 
+fn parse_normal_policy(normals: &str) -> PyResult<NormalPolicy> {
+    match normals {
+        "transform" => Ok(NormalPolicy::Transform),
+        "recompute" => Ok(NormalPolicy::Recompute),
+        other => Err(input(format!(
+            "unknown normals policy {other:?}; expected 'transform' or 'recompute'"
+        ))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1"))]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform"))]
 pub(super) fn kernel_export_vrm<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -151,6 +161,7 @@ pub(super) fn kernel_export_vrm<'py>(
     drivers: Option<&Bound<'py, PyAny>>,
     spring_bones: Option<&Bound<'py, PyAny>>,
     profile: &str,
+    normals: &str,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let parts = parse_parts(parts)?;
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
@@ -162,6 +173,7 @@ pub(super) fn kernel_export_vrm<'py>(
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
     let loaded_profile = load_profile(profile)?;
+    let normal_policy = parse_normal_policy(normals)?;
 
     let (bytes, manifest) = py.detach(|| {
         let encoded = encode_images(&raw_images)?;
@@ -174,7 +186,8 @@ pub(super) fn kernel_export_vrm<'py>(
             spring_bones,
             mapping: Mapping::default(),
         };
-        kata_export::export_mtoon(&tree, &loaded_profile, &mapping, &meta, &mtoons).map_err(RunError::Export)
+        kata_export::export_mtoon(&tree, &loaded_profile, &mapping, &meta, &mtoons, normal_policy)
+            .map_err(RunError::Export)
     })?;
 
     Ok((PyBytes::new(py, &bytes), to_python(py, &manifest)?))
