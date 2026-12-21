@@ -2,6 +2,7 @@ use kata_connections::FIELD_TOOLS;
 use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform as deform_cage_mesh};
 use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
+use kata_connections::relax::{BoundaryMode, Options as RelaxOptions, SlideConstraint, relax as surface_relax_mesh};
 use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
     follow_skeleton,
@@ -50,6 +51,17 @@ fn parse_falloff(falloff: &str) -> PyResult<Falloff> {
         "harmonic" => Ok(Falloff::Harmonic),
         other => Err(input(format!(
             "unknown falloff {other}; expected 'arap', 'poisson' or 'harmonic'"
+        ))),
+    }
+}
+
+fn parse_boundary_mode(mode: &str) -> PyResult<BoundaryMode> {
+    match mode {
+        "fix" => Ok(BoundaryMode::Fix),
+        "slide" => Ok(BoundaryMode::Slide),
+        "free" => Ok(BoundaryMode::Free),
+        other => Err(input(format!(
+            "unknown boundary {other}; expected 'fix', 'slide' or 'free'"
         ))),
     }
 }
@@ -504,6 +516,59 @@ pub(super) fn kernel_resolve_clearance<'py>(
         .detach(|| {
             let obs_refs: Vec<_> = obstacles.iter().map(|g| &g.0).collect();
             resolve_clearance_mesh(&mesh.0, &obs_refs, blend_weights.as_deref(), opts)
+        })
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, fixed=None, slides=None, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_surface_relax<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    target: Geometry,
+    target_region: Option<&str>,
+    iterations: usize,
+    step: f64,
+    fixed: Option<&Bound<'py, PyAny>>,
+    slides: Option<&Bound<'py, PyAny>>,
+    boundary: &str,
+    max_slide_m: Option<f64>,
+    min_normal_dot: f64,
+    weights: Option<&Bound<'py, PyAny>>,
+    transport: &str,
+    update_rest: bool,
+    folds: Option<&Bound<'py, PyAny>>,
+    gap: Option<f32>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let fixed_ids = match fixed.filter(|v| !v.is_none()) {
+        Some(v) => array::<u64>(v, "fixed", "uint64", &[])?,
+        None => Vec::new(),
+    };
+    let slides_vec: Vec<SlideConstraint> = from_python_opt(slides, "slides")?.unwrap_or_default();
+    let blend_weights = optional_weights(weights)?;
+    let opts = RelaxOptions {
+        iterations,
+        step,
+        boundary: parse_boundary_mode(boundary)?,
+        max_slide_m,
+        min_normal_dot,
+        transport: parse_transport(transport)?,
+        update_rest,
+        folds: from_python_opt(folds, "folds")?.unwrap_or_default(),
+        gap: gap.unwrap_or(DEFAULT_GAP),
+    };
+    let (out, report) = py
+        .detach(|| {
+            surface_relax_mesh(
+                &mesh.0,
+                &target.0,
+                target_region,
+                &fixed_ids,
+                &slides_vec,
+                blend_weights.as_deref(),
+                opts,
+            )
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))

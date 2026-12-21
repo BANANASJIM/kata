@@ -12,6 +12,7 @@ mod kinds;
 pub mod layer;
 mod meet;
 pub mod placement;
+pub mod relax;
 mod replay;
 mod shells;
 mod slide;

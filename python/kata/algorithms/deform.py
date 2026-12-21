@@ -1211,3 +1211,286 @@ def resolve_clearance(  # noqa: PLR0913
             "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
         }
     return packing.to_geometry(moved, geometry.whole), report
+
+
+_RELAX_BOUNDARIES = frozenset({"fix", "slide", "free"})
+_RELAX_TRANSPORTS = frozenset({"surface", "vertex"})
+_SLIDE_KEYS = frozenset({"ids", "plane", "curve", "closed"})
+_PLANE_SHAPE = (2, 3)
+_CURVE_NDIM = 2
+_MIN_CURVE_POINTS = 2
+_COORD_COLS = 3
+
+
+def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
+    arr = np.asarray(raw)
+    if arr.dtype == np.bool_ or arr.dtype.kind not in ("i", "u", "f"):
+        message = f"{label} must be a numeric array, got dtype {arr.dtype}"
+        raise TypeError(message)
+    return arr.astype(np.float64, copy=False)
+
+
+def _validate_relax_params(  # noqa: PLR0913
+    *,
+    iterations: int,
+    step: float,
+    boundary: str,
+    max_slide_m: float | None,
+    min_normal_dot: float,
+    transport: str,
+    update_rest: bool,
+) -> tuple[int, float, float | None, float, bool]:
+    if isinstance(iterations, bool | np.bool_) or not isinstance(iterations, int | np.integer) or iterations < 0:
+        message = f"iterations must be a non-negative integer, got {iterations!r}"
+        raise ValueError(message)
+    step_val = selection.validate_unit_float(step, "step")
+    if boundary not in _RELAX_BOUNDARIES:
+        message = f"unknown boundary {boundary!r}; expected 'fix', 'slide' or 'free'"
+        raise ValueError(message)
+    cap_val: float | None = None
+    if max_slide_m is not None:
+        if isinstance(max_slide_m, bool | np.bool_) or not isinstance(
+            max_slide_m, int | float | np.integer | np.floating
+        ):
+            message = f"max_slide_m must be a real number, got {type(max_slide_m).__name__}"
+            raise TypeError(message)
+        cap = float(max_slide_m)
+        if not math.isfinite(cap) or cap <= 0.0:
+            message = f"max_slide_m must be finite and positive, got {max_slide_m}"
+            raise ValueError(message)
+        cap_val = cap
+    if isinstance(min_normal_dot, bool | np.bool_) or not isinstance(
+        min_normal_dot, int | float | np.integer | np.floating
+    ):
+        message = f"min_normal_dot must be a real number, got {type(min_normal_dot).__name__}"
+        raise TypeError(message)
+    dot_val = float(min_normal_dot)
+    if not math.isfinite(dot_val) or not (-1.0 <= dot_val <= 1.0):
+        message = f"min_normal_dot must be finite and in [-1, 1], got {min_normal_dot!r}"
+        raise ValueError(message)
+    if transport not in _RELAX_TRANSPORTS:
+        message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
+        raise ValueError(message)
+    if not isinstance(update_rest, bool | np.bool_):
+        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
+        raise TypeError(message)
+    return int(iterations), step_val, cap_val, dot_val, bool(update_rest)
+
+
+def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
+    if "closed" in entry:
+        message = f"slides[{idx}]: 'closed' is only valid for 'curve' constraints"
+        raise ValueError(message)
+    plane = _as_real_array(entry["plane"], f"slides[{idx}]['plane']")
+    if plane.shape != _PLANE_SHAPE or not bool(np.isfinite(plane).all()):
+        message = f"slides[{idx}]['plane'] must be finite [origin, normal] with shape (2, 3)"
+        raise ValueError(message)
+    norm = float(np.linalg.norm(plane[1]))
+    if norm <= UNIT_EPS:
+        message = f"slides[{idx}]['plane'] normal must be nonzero"
+        raise ValueError(message)
+    return {
+        "kind": "plane",
+        "ids": resolved_ids,
+        "origin": plane[0].tolist(),
+        "normal": (plane[1] / norm).tolist(),
+    }
+
+
+def _parse_curve_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
+    raw_closed = entry.get("closed", False)
+    if not isinstance(raw_closed, bool | np.bool_):
+        message = f"slides[{idx}]['closed'] must be a bool"
+        raise TypeError(message)
+    closed = bool(raw_closed)
+    curve = _as_real_array(entry["curve"], f"slides[{idx}]['curve']")
+    if curve.ndim != _CURVE_NDIM or curve.shape[0] < _MIN_CURVE_POINTS or curve.shape[1] != _COORD_COLS:
+        message = f"slides[{idx}]['curve'] must have shape (K, 3) with K >= 2, got {curve.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(curve).all()):
+        message = f"slides[{idx}]['curve'] points must be finite"
+        raise ValueError(message)
+    diffs = np.diff(curve, axis=0)
+    total_len = float(np.linalg.norm(diffs, axis=1).sum())
+    if closed:
+        total_len += float(np.linalg.norm(curve[0] - curve[-1]))
+    if total_len <= UNIT_EPS:
+        message = f"slides[{idx}]['curve'] must have positive total length"
+        raise ValueError(message)
+    return {
+        "kind": "curve",
+        "ids": resolved_ids,
+        "points": curve.tolist(),
+        "closed": closed,
+    }
+
+
+def _parse_slide_entry(
+    geometry: Geometry,
+    idx: int,
+    entry: Any,
+    seen_ids: set[int],
+) -> dict[str, Any]:
+    if not isinstance(entry, Mapping):
+        message = f"slides[{idx}] must be a mapping, got {type(entry).__name__}"
+        raise TypeError(message)
+    unknown = sorted(set(entry) - _SLIDE_KEYS)
+    if unknown:
+        message = f"slides[{idx}] has unknown key(s): {unknown}"
+        raise ValueError(message)
+    if "ids" not in entry:
+        message = f"slides[{idx}] must contain 'ids'"
+        raise ValueError(message)
+    has_plane = "plane" in entry
+    if has_plane == ("curve" in entry):
+        message = f"slides[{idx}] must specify exactly one of 'plane' or 'curve'"
+        raise ValueError(message)
+    rows, _ = selection.lookup_ids(
+        geometry.point["id"],
+        entry["ids"],
+        name=f"slides[{idx}]['ids']",
+        label="slide point",
+        allow_empty=True,
+        require_unique=True,
+    )
+    resolved_ids = [int(pid) for pid in geometry.point["id"][rows].tolist()]
+    overlap = seen_ids.intersection(resolved_ids)
+    if overlap:
+        message = f"point ID(s) appear in multiple slide constraints: {sorted(overlap)[:8]}"
+        raise ValueError(message)
+    seen_ids.update(resolved_ids)
+    if has_plane:
+        return _parse_plane_slide(idx, entry, resolved_ids)
+    return _parse_curve_slide(idx, entry, resolved_ids)
+
+
+def _resolve_relax_slides(
+    geometry: Geometry,
+    slides: Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    if slides is None:
+        return None
+    if isinstance(slides, str | bytes | bytearray) or not isinstance(slides, Sequence):
+        message = f"slides must be a sequence of constraint mappings, got {type(slides).__name__}"
+        raise TypeError(message)
+    seen_ids: set[int] = set()
+    return [_parse_slide_entry(geometry, idx, entry, seen_ids) for idx, entry in enumerate(slides)]
+
+
+def _mesh_weights_for_rows(
+    geometry: Geometry,
+    mesh_point_ids: NDArray[np.uint64],
+    dense_w: NDArray[np.float64] | None,
+) -> NDArray[np.float64] | None:
+    if dense_w is None:
+        return None
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if len(point_ids) == 0:
+        return np.empty(0, dtype=np.float64)
+    order = np.argsort(point_ids)
+    rows = order[np.searchsorted(point_ids, mesh_point_ids, sorter=order)]
+    return np.asarray(dense_w[rows], dtype=np.float64)
+
+
+@register(id="surface_relax")
+def surface_relax(  # noqa: PLR0913
+    geometry: Geometry,
+    target: Geometry,
+    *,
+    target_region: str | None = None,
+    iterations: int = 10,
+    step: float = 0.4,
+    fixed: Sequence[int] | NDArray[np.uint64] | None = None,
+    slides: Sequence[Mapping[str, Any]] | None = None,
+    boundary: str = "fix",
+    max_slide_m: float | None = None,
+    min_normal_dot: float = 0.2,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Relax `geometry` tangentially along `target` while preserving connectivity, topology, and attributes.
+
+    Iteratively applies polygon 1-ring uniform Laplacian relaxation (excluding triangulation diagonals on quads
+    and n-gons) projected into each vertex's local tangent plane, then re-projects onto `target` with a
+    normal-alignment cone guard (`min_normal_dot`, preventing opposite-side snaps on thin slabs or adjacent
+    parts) and per-step triangle fold backtracking.
+
+    Pin vertices bit-for-bit with `fixed` (stable point IDs; takes precedence over `slides` and `boundary`).
+    Constrain subsets to slide along planes or target polylines via `slides`, a list of mappings with:
+    - plane slide: `{"ids": [...], "plane": [origin, normal]}` (e.g. `[[0, 0, 0], [1, 0, 0]]` for `X=0` midline)
+    - curve slide: `{"ids": [...], "curve": [[x, y, z], ...], "closed": False}`
+    `boundary` controls open polygon boundary loops not in `fixed` or `slides`: `"fix"` (default, pins loops),
+    `"slide"` (slides along boundary tangent and re-projects onto target boundary/surface), or `"free"`.
+    Optionally localize with at most one of `ids`, `region`, or `weights` (dense 1D array in `[0, 1]` or
+    `{"ids", "weights"}`). Preserves quads, UV seams, `normal`, `shading_normal`, `outline_normal`, `tangent`
+    (keeping `.w`), `uv*`, `color`, `morph/*`, `skin_*`, and optional `rest`.
+    See also: `deform.surface_conform`, `shape.fair`.
+
+    >>> from kata.core.value import Geometry
+    >>> xs = [0.0, 0.1, 0.6, 1.0]
+    >>> pts = [[x, y, 0.0] for y in xs for x in xs]
+    >>> quads = [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)]
+    >>> grid = Geometry.polygons(pts, quads, 4)
+    >>> plane = Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+    >>> out, report = surface_relax(grid, plane, iterations=15, step=0.4)
+    >>> report["edge_length_cv_after"] < report["edge_length_cv_before"]
+    True
+    """
+    _require_geometry(target, "target")
+    iters, step_val, cap_val, dot_val, upd_rest = _validate_relax_params(
+        iterations=iterations,
+        step=step,
+        boundary=boundary,
+        max_slide_m=max_slide_m,
+        min_normal_dot=min_normal_dot,
+        transport=transport,
+        update_rest=update_rest,
+    )
+    fixed_ids: NDArray[np.uint64] | None = None
+    if fixed is not None:
+        fixed_rows, _ = selection.lookup_ids(
+            geometry.point["id"],
+            fixed,
+            name="fixed",
+            label="fixed point",
+            allow_empty=True,
+            require_unique=True,
+        )
+        fixed_ids = np.asarray(geometry.point["id"][fixed_rows], dtype=np.uint64)
+    resolved_slides = _resolve_relax_slides(geometry, slides)
+    dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
+
+    mesh = packing.from_geometry(geometry)
+    mesh_weights = _mesh_weights_for_rows(geometry, mesh["point_ids"], dense_w)
+    target_mesh = packing.from_geometry(target)
+    if target_region is not None:
+        target_mesh["regions"] = {target_region: selection.region_triangles(target, target_region)}
+
+    moved, report = native.surface_relax(
+        mesh,
+        target_mesh,
+        target_region=target_region,
+        iterations=iters,
+        step=step_val,
+        fixed=fixed_ids,
+        slides=resolved_slides,
+        boundary=boundary,
+        max_slide_m=cap_val,
+        min_normal_dot=dot_val,
+        weights=mesh_weights,
+        transport=transport,
+        update_rest=upd_rest,
+        folds=_folds_dict(folds),
+        gap=gap,
+    )
+    if missing_w:
+        report = {
+            **report,
+            "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
+        }
+    return packing.to_geometry(moved, geometry.whole), report

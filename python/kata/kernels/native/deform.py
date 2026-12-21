@@ -188,6 +188,45 @@ def surface_conform(  # noqa: PLR0913
     return _mesh(part), report
 
 
+def surface_relax(  # noqa: PLR0913
+    mesh: Mesh,
+    target: Mesh,
+    *,
+    target_region: str | None = None,
+    iterations: int = 10,
+    step: float = 0.4,
+    fixed: ArrayLike | None = None,
+    slides: Sequence[Mapping[str, Any]] | None = None,
+    boundary: str = "fix",
+    max_slide_m: float | None = None,
+    min_normal_dot: float = 0.2,
+    weights: ArrayLike | None = None,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Relax a kernel mesh tangentially along a target surface with optional plane/curve slides."""
+    part, report = _kata.kernel_surface_relax(
+        _part(mesh),
+        _part(target),
+        target_region=target_region,
+        iterations=iterations,
+        step=step,
+        fixed=fixed,
+        slides=slides,
+        boundary=boundary,
+        max_slide_m=max_slide_m,
+        min_normal_dot=min_normal_dot,
+        weights=weights,
+        transport=transport,
+        update_rest=update_rest,
+        folds=folds,
+        gap=gap,
+    )
+    return _mesh(part), report
+
+
 def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, Any]) -> dict[str, Any]:
     """Capture how `driven` sits on named supports; the result goes back to `connect_follow` as it is."""
     return _kata.kernel_connect_bind(_part(driven), {name: _part(mesh) for name, mesh in supports.items()}, spec)

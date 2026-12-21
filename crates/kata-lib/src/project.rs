@@ -89,6 +89,87 @@ impl Projector {
         let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| glam::Vec3::from_array(p.to_array()));
         (hit, (b - a).cross(c - a).try_normalize())
     }
+
+    /// Closest surface hit within `max_distance` whose geometric face normal satisfies
+    /// `face_normal.dot(normal) >= min_normal_dot`.
+    ///
+    /// Uses the unconstrained BVH query first and falls back to a normal-filtered best-first BVH
+    /// traversal only when the nearest face fails the normal-alignment cone guard.
+    #[must_use]
+    pub fn closest_aligned(
+        &self,
+        point: [f32; 3],
+        normal: glam::Vec3,
+        min_normal_dot: f32,
+        max_distance: f32,
+    ) -> Option<(Projection, Option<glam::Vec3>)> {
+        if point.iter().any(|c| !c.is_finite())
+            || max_distance.is_nan()
+            || max_distance < 0.0
+            || min_normal_dot.is_nan()
+        {
+            return None;
+        }
+        let n_ref = if min_normal_dot <= -1.0 {
+            None
+        } else {
+            Some(normal.try_normalize()?)
+        };
+        let (fast_hit, fast_normal) = self.oriented(point);
+        if fast_hit.distance > max_distance {
+            return None;
+        }
+        let Some(n_ref) = n_ref else {
+            return Some((fast_hit, fast_normal));
+        };
+        if fast_normal.is_some_and(|n| n.dot(n_ref) >= min_normal_dot) {
+            return Some((fast_hit, fast_normal));
+        }
+
+        let p = Vector::from(point);
+        let max_cost = if max_distance.is_finite() {
+            max_distance.mul_add(1.0 + 1e-6, 1e-6)
+        } else {
+            f32::MAX
+        };
+        let (id, (distance, (hit_point, barycentric, face_normal))) = self.surface.bvh().find_best(
+            max_cost,
+            |node, _| p.clamp(node.mins(), node.maxs()).distance(p),
+            |tri_id, best_cost| {
+                let tri = self.surface.triangle(tri_id);
+                let [a, b, c] = [tri.a, tri.b, tri.c].map(|q| glam::Vec3::from_array(q.to_array()));
+                let fnorm = (b - a).cross(c - a).try_normalize()?;
+                if fnorm.dot(n_ref) < min_normal_dot {
+                    return None;
+                }
+                let (proj, loc) = tri.project_local_point_and_get_location(p, false);
+                let dist = p.distance(proj.point);
+                if dist >= best_cost {
+                    return None;
+                }
+                let bary = loc.barycentric_coordinates()?;
+                Some((dist, (proj.point, bary, fnorm)))
+            },
+        )?;
+        if distance > max_distance {
+            return None;
+        }
+        let behind = (p - hit_point).dot(Vector::from(face_normal.to_array())) < 0.0;
+        let signed_distance = fast_hit
+            .signed_distance
+            .map(|sd| if sd.is_sign_negative() { -distance } else { distance });
+        let projection = Projection {
+            point: hit_point.into(),
+            anchor: Anchor {
+                face: self.faces.as_ref().map_or(id, |faces| faces[id as usize]),
+                barycentric,
+            },
+            distance,
+            signed_distance,
+            behind,
+        };
+        Some((projection, Some(face_normal)))
+    }
 }
 
 /// Triangles, and the original face of each when a region picks them.
@@ -226,4 +307,150 @@ pub fn clearance_shifts(
             Ok(if push > 0.0 { outward * push } else { glam::Vec3::ZERO })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closest_aligned_rejects_opposite_face_on_thin_double_sided_slab() {
+        // Two parallel quads: top at z=+0.002 (+Z normal), bottom at z=-0.002 (-Z normal).
+        let positions = vec![
+            [-1.0, -1.0, 0.002],
+            [1.0, -1.0, 0.002],
+            [1.0, 1.0, 0.002],
+            [-1.0, 1.0, 0.002],
+            [-1.0, -1.0, -0.002],
+            [1.0, -1.0, -0.002],
+            [1.0, 1.0, -0.002],
+            [-1.0, 1.0, -0.002],
+        ];
+        let indices = vec![
+            [0, 1, 2],
+            [0, 2, 3], // +Z
+            [4, 6, 5],
+            [4, 7, 6], // -Z
+        ];
+        let projector = Projector::from_triangles(&positions, indices, None).expect("projector");
+
+        // Query sits at z=-0.0005 (closer to bottom sheet than top sheet), with +Z normal.
+        let (unconstrained, un_n) = projector.oriented([0.0, 0.0, -0.0005]);
+        assert!((unconstrained.point[2] + 0.002).abs() < 1e-5);
+        assert!(un_n.expect("normal").z < -0.9);
+
+        let (aligned, al_n) = projector
+            .closest_aligned([0.0, 0.0, -0.0005], glam::Vec3::Z, 0.2, 0.05)
+            .expect("aligned hit");
+        assert!((aligned.point[2] - 0.002).abs() < 1e-5, "got {:?}", aligned.point);
+        assert!(al_n.expect("normal").z > 0.9);
+
+        // Tight max_distance below the top-sheet distance (0.0025) returns None rather than snapping to -Z.
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, -0.0005], glam::Vec3::Z, 0.2, 0.002)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn closest_aligned_rejects_invalid_inputs_and_preserves_closed_signed_distance() {
+        // Closed thin box: [-1, 1] x [-1, 1] x [-0.002, 0.002] with outward winding.
+        let positions = vec![
+            [-1.0, -1.0, -0.002],
+            [1.0, -1.0, -0.002],
+            [1.0, 1.0, -0.002],
+            [-1.0, 1.0, -0.002],
+            [-1.0, -1.0, 0.002],
+            [1.0, -1.0, 0.002],
+            [1.0, 1.0, 0.002],
+            [-1.0, 1.0, 0.002],
+        ];
+        let indices = vec![
+            [0, 3, 2],
+            [0, 2, 1], // -Z
+            [4, 5, 6],
+            [4, 6, 7], // +Z
+            [0, 1, 5],
+            [0, 5, 4], // -Y
+            [2, 3, 7],
+            [2, 7, 6], // +Y
+            [0, 4, 7],
+            [0, 7, 3], // -X
+            [1, 2, 6],
+            [1, 6, 5], // +X
+        ];
+        let projector = Projector::from_triangles(&positions, indices, None).expect("closed box");
+        assert!(projector.is_closed());
+
+        // Invalid max_distance, min_normal_dot, or unnormalizable normal with active cone guard return None.
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::Z, 0.2, f32::NAN)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::Z, 0.2, -0.01)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::Z, 0.2, f32::NEG_INFINITY)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::Z, f32::NAN, 0.05)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::ZERO, 0.2, 0.05)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::ZERO, 0.0, 0.05)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, 0.0], glam::Vec3::NAN, 0.2, 0.05)
+                .is_none()
+        );
+        assert!(
+            projector
+                .closest_aligned([f32::NAN, 0.0, 0.0], glam::Vec3::Z, 0.2, 0.05)
+                .is_none()
+        );
+
+        // min_normal_dot <= -1.0 explicitly bypasses normal filtering even for a zero normal.
+        assert!(
+            projector
+                .closest_aligned([0.0, 0.0, -0.0005], glam::Vec3::ZERO, -1.0, 0.05)
+                .is_some()
+        );
+
+        // BVH fallback on a closed mesh reports signed_distance consistently with inside/outside status.
+        let (inside_hit, _) = projector
+            .closest_aligned([0.0, 0.0, -0.0005], glam::Vec3::Z, 0.2, 0.05)
+            .expect("inside fallback hit");
+        assert!((inside_hit.point[2] - 0.002).abs() < 1e-5);
+        assert!(
+            inside_hit.signed_distance.is_some_and(|sd| (sd + 0.0025).abs() < 1e-5),
+            "got {:?}",
+            inside_hit.signed_distance
+        );
+
+        let (outside_hit, _) = projector
+            .closest_aligned([0.0, 0.0, -0.005], glam::Vec3::Z, 0.2, 0.05)
+            .expect("outside fallback hit");
+        assert!((outside_hit.point[2] - 0.002).abs() < 1e-5);
+        assert!(
+            outside_hit.signed_distance.is_some_and(|sd| (sd - 0.007).abs() < 1e-5),
+            "got {:?}",
+            outside_hit.signed_distance
+        );
+    }
 }

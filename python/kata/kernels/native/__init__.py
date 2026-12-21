@@ -15,6 +15,7 @@ from kata.kernels.native.deform import (
     soft_material,
     soft_solve,
     surface_conform,
+    surface_relax,
 )
 from kata.kernels.native.face import (
     anatomy_extract,
@@ -212,6 +213,7 @@ __all__ = [
     "surface_offset",
     "surface_panels",
     "surface_patch",
+    "surface_relax",
     "surface_relief",
     "surface_section",
     "surface_settle",
