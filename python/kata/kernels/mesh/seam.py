@@ -34,6 +34,13 @@ _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
+_CRACK_TOL_FACTOR = 10.0
+_CRACK_EDGE_FRACTION = 0.5
+_CRACK_MAX_EDGE_FRACTION = 0.9
+_TJUNCTION_EDGE_FRACTION = 0.25
+_TJUNCTION_MAX_EDGE_FRACTION = 0.45
+_TJUNCTION_PARAM_EPS = 1e-6
+_AUDIT_CHUNK_SIZE = 256
 _NEIGHBOR_OFFSETS = tuple((dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1))
 
 
@@ -434,9 +441,9 @@ def _mutual_boundary_matches(
     pos_b: NDArray[np.float64],
     verts_b: Sequence[int],
     tolerance_m: float,
-) -> list[tuple[int, int, float]]:
+) -> tuple[list[tuple[int, int, float]], set[int], set[int]]:
     if tolerance_m < 0.0 or not verts_a or not verts_b:
-        return []
+        return [], set(), set()
     inv_cell = 1.0 / (max(tolerance_m, _MIN_CELL_M) * _CELL_PAD)
     params = (inv_cell, tolerance_m * tolerance_m)
     grid_a: dict[tuple[int, int, int], list[int]] = {}
@@ -447,7 +454,201 @@ def _mutual_boundary_matches(
         grid_b.setdefault(_cell_key(pos_b[v], inv_cell), []).append(v)
     nn_fwd = _nearest_in_boundary(pos_a, verts_a, pos_b, grid_b, params)
     nn_rev = _nearest_in_boundary(pos_b, verts_b, pos_a, grid_a, params)
-    return [(u, v, dist) for u, (v, dist) in nn_fwd.items() if (rev := nn_rev.get(v)) is not None and rev[0] == u]
+    matches: list[tuple[int, int, float]] = []
+    ambig_a: set[int] = set()
+    ambig_b: set[int] = set()
+    for u, (v, dist) in nn_fwd.items():
+        rev = nn_rev.get(v)
+        if rev is not None and rev[0] == u:
+            matches.append((u, v, dist))
+        else:
+            ambig_a.add(u)
+    for v, (u, _) in nn_rev.items():
+        if nn_fwd.get(u, (-1, 0.0))[0] != v:
+            ambig_b.add(v)
+    return matches, ambig_a, ambig_b
+
+
+@dataclass(frozen=True, slots=True)
+class _ActiveBoundary:
+    """Positions, unmatched vertices, active edges, and incident edge scales on participating boundary loops."""
+
+    pos: NDArray[np.float64]
+    unmatched_verts: list[int]
+    active_edges: list[tuple[int, int]]
+    min_inc_len: dict[int, float]
+
+
+@dataclass(frozen=True, slots=True)
+class _PartialAudit:
+    """Audit outcome for unmatched boundary geometry surrounding partial seam chains."""
+
+    has_genuine_open_rim: bool
+    issues: list[str]
+
+
+def _build_active_boundary(
+    pos: NDArray[np.float64],
+    loops: Sequence[list[int]],
+    matched_verts: set[int],
+) -> _ActiveBoundary:
+    active_loops = [loop for loop in loops if any(v in matched_verts for v in loop)]
+    unmatched: list[int] = []
+    active_edges: list[tuple[int, int]] = []
+    min_inc_len: dict[int, float] = {}
+    for loop in active_loops:
+        count = len(loop)
+        for idx, u in enumerate(loop):
+            v = loop[(idx + 1) % count]
+            active_edges.append((u, v))
+            edge_len = float(np.linalg.norm(pos[v] - pos[u]))
+            prev_u = min_inc_len.get(u)
+            min_inc_len[u] = edge_len if prev_u is None else min(prev_u, edge_len)
+            prev_v = min_inc_len.get(v)
+            min_inc_len[v] = edge_len if prev_v is None else min(prev_v, edge_len)
+            if u not in matched_verts:
+                unmatched.append(u)
+    return _ActiveBoundary(pos, unmatched, active_edges, min_inc_len)
+
+
+def _find_near_miss_cracks(
+    side_a: _ActiveBoundary,
+    side_b: _ActiveBoundary,
+    tolerance_m: float,
+) -> tuple[set[int], set[int], float | None]:
+    if not side_a.unmatched_verts or not side_b.unmatched_verts:
+        return set(), set(), None
+    pa = side_a.pos[side_a.unmatched_verts]
+    pb = side_b.pos[side_b.unmatched_verts]
+    inc_a = np.array([side_a.min_inc_len[u] for u in side_a.unmatched_verts], dtype=np.float64)
+    inc_b = np.array([side_b.min_inc_len[v] for v in side_b.unmatched_verts], dtype=np.float64)
+    tol_band = _CRACK_TOL_FACTOR * tolerance_m
+    bad_a: set[int] = set()
+    bad_b: set[int] = set()
+    min_gap: float | None = None
+    for start in range(0, len(pa), _AUDIT_CHUNK_SIZE):
+        stop = min(start + _AUDIT_CHUNK_SIZE, len(pa))
+        dists = np.asarray(np.linalg.norm(pa[start:stop, None, :] - pb[None, :, :], axis=2), dtype=np.float64)
+        scales = np.minimum(inc_a[start:stop, None], inc_b[None, :])
+        thresh = np.where(
+            scales > EPS,
+            np.maximum(np.minimum(tol_band, _CRACK_MAX_EDGE_FRACTION * scales), _CRACK_EDGE_FRACTION * scales),
+            tol_band,
+        )
+        hits = dists <= thresh
+        if bool(hits.any()):
+            chunk_min = float(dists[hits].min())
+            min_gap = chunk_min if min_gap is None else min(min_gap, chunk_min)
+            rows_i, cols_j = np.nonzero(hits)
+            for r_i, c_j in zip(rows_i.tolist(), cols_j.tolist(), strict=True):
+                bad_a.add(side_a.unmatched_verts[start + r_i])
+                bad_b.add(side_b.unmatched_verts[c_j])
+    return bad_a, bad_b, min_gap
+
+
+def _find_tjunction_hits(
+    src: _ActiveBoundary,
+    dst: _ActiveBoundary,
+    tolerance_m: float,
+) -> tuple[set[int], float | None]:
+    if not src.unmatched_verts or not dst.active_edges:
+        return set(), None
+    pts = src.pos[src.unmatched_verts]
+    inc = np.array([src.min_inc_len[u] for u in src.unmatched_verts], dtype=np.float64)
+    e0 = np.array([e[0] for e in dst.active_edges], dtype=np.intp)
+    e1 = np.array([e[1] for e in dst.active_edges], dtype=np.intp)
+    s0 = dst.pos[e0]
+    seg = dst.pos[e1] - s0
+    seg_len2 = np.asarray(np.einsum("ij,ij->i", seg, seg), dtype=np.float64)
+    valid_seg = seg_len2 > EPS * EPS
+    if not bool(valid_seg.any()):
+        return set(), None
+    s0, seg, seg_len2 = s0[valid_seg], seg[valid_seg], seg_len2[valid_seg]
+    seg_len = np.sqrt(seg_len2)
+    tol_band = _CRACK_TOL_FACTOR * tolerance_m
+    bad: set[int] = set()
+    min_gap: float | None = None
+    for start in range(0, len(pts), _AUDIT_CHUNK_SIZE):
+        stop = min(start + _AUDIT_CHUNK_SIZE, len(pts))
+        w = pts[start:stop, None, :] - s0[None, :, :]
+        t = np.asarray(np.einsum("ijk,jk->ij", w, seg) / seg_len2[None, :], dtype=np.float64)
+        interior = (t > _TJUNCTION_PARAM_EPS) & (t < 1.0 - _TJUNCTION_PARAM_EPS)
+        if not bool(interior.any()):
+            continue
+        diff = w - t[:, :, None] * seg[None, :, :]
+        dists = np.asarray(np.linalg.norm(diff, axis=2), dtype=np.float64)
+        scales = np.minimum(inc[start:stop, None], seg_len[None, :])
+        thresh = np.where(
+            scales > EPS,
+            np.maximum(
+                np.minimum(tol_band, _TJUNCTION_MAX_EDGE_FRACTION * scales),
+                _TJUNCTION_EDGE_FRACTION * scales,
+            ),
+            tol_band,
+        )
+        hits = interior & (dists <= thresh)
+        if bool(hits.any()):
+            chunk_min = float(dists[hits].min())
+            min_gap = chunk_min if min_gap is None else min(min_gap, chunk_min)
+            for r_i in np.flatnonzero(hits.any(axis=1)).tolist():
+                bad.add(src.unmatched_verts[start + r_i])
+    return bad, min_gap
+
+
+def _audit_partial_seam(
+    sides: tuple[_ActiveBoundary, _ActiveBoundary],
+    matches: Sequence[tuple[int, int, float]],
+    chain_verts: tuple[set[int], set[int]],
+    ambiguous: tuple[set[int], set[int]],
+    tolerance_m: float,
+) -> _PartialAudit:
+    side_a, side_b = sides
+    chain_a, chain_b = chain_verts
+    ambig_a, ambig_b = ambiguous
+    issues: list[str] = []
+    n_ambig = len(ambig_a) + len(ambig_b)
+    if n_ambig:
+        issues.append(
+            f"ambiguous non-mutual boundary matches ({n_ambig} candidate(s) within tolerance {tolerance_m:.6g} m)"
+        )
+    iso_a = {ua for ua, _, _ in matches if ua not in chain_a}
+    iso_b = {ub for _, ub, _ in matches if ub not in chain_b}
+    if iso_a:
+        issues.append(f"isolated matched boundary vertices with no matched seam edge ({len(iso_a)} pair(s))")
+    crack_a, crack_b, crack_gap = _find_near_miss_cracks(side_a, side_b, tolerance_m)
+    if crack_gap is not None:
+        issues.append(
+            f"unmatched near-seam vertex crack ({len(crack_a)}/{len(crack_b)} vertices, "
+            f"min gap {crack_gap:.6g} m > tolerance {tolerance_m:.6g} m)"
+        )
+    tj_a, tj_gap_a = _find_tjunction_hits(side_a, side_b, tolerance_m)
+    tj_b, tj_gap_b = _find_tjunction_hits(side_b, side_a, tolerance_m)
+    tj_count = len(tj_a) + len(tj_b)
+    if tj_count:
+        min_tj = min(g for g in (tj_gap_a, tj_gap_b) if g is not None)
+        issues.append(
+            f"unmatched boundary T-junction / subdivision mismatch ({tj_count} vertex/vertices, "
+            f"min offset {min_tj:.6g} m)"
+        )
+    defect_a = ambig_a | iso_a | crack_a | tj_a
+    defect_b = ambig_b | iso_b | crack_b | tj_b
+    has_rim_a = any(v not in defect_a for v in side_a.unmatched_verts)
+    has_rim_b = any(v not in defect_b for v in side_b.unmatched_verts)
+    return _PartialAudit(has_genuine_open_rim=has_rim_a and has_rim_b, issues=issues)
+
+
+def _control_columns(point_ids: NDArray[Any]) -> list[int]:
+    """Map cage point rows to deduplicated subd control column indices matching `subd::Cage::new`."""
+    first_col: dict[int, int] = {}
+    cols: list[int] = []
+    for pid in point_ids:
+        key = int(pid)
+        col = first_col.get(key)
+        if col is None:
+            col = len(first_col)
+            first_col[key] = col
+        cols.append(col)
+    return cols
 
 
 def _trace_partial_chains(
@@ -595,11 +796,17 @@ def _check_partial_seam(
     dir_a, dir_b = directed_boundary_edges(faces_a), directed_boundary_edges(faces_b)
     pos_a = np.asarray(a.point["position"], dtype=np.float64)
     pos_b = np.asarray(b.point["position"], dtype=np.float64)
-    matches = _mutual_boundary_matches(pos_a, sorted(dir_a), pos_b, sorted(dir_b), tolerance_m)
+    matches, ambig_a, ambig_b = _mutual_boundary_matches(pos_a, sorted(dir_a), pos_b, sorted(dir_b), tolerance_m)
     traced = _trace_partial_chains(dir_a, dir_b, matches)
     if traced is None:
         return None
     rows_a, rows_b, edge_pairs, position_gap, reversed_b = traced
+    chain_a, chain_b = set(rows_a), set(rows_b)
+    side_a = _build_active_boundary(pos_a, trace_boundary_loops(dir_a), chain_a)
+    side_b = _build_active_boundary(pos_b, trace_boundary_loops(dir_b), chain_b)
+    audit = _audit_partial_seam((side_a, side_b), matches, (chain_a, chain_b), (ambig_a, ambig_b), tolerance_m)
+    if not audit.has_genuine_open_rim:
+        return None
     normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
     uv_gap, uv_oriented, uv_issue = seam_edge_uv_check(a, b, edge_pairs)
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
@@ -609,7 +816,9 @@ def _check_partial_seam(
         faces_a, faces_b, len(a.point["position"]), (rows_a, rows_b), expected_loops
     )
     if subd_evaluators is not None:
-        subd_gap, subd_issue = _seam_subd_edge_check(subd_evaluators[0], subd_evaluators[1], edge_pairs, tolerance_m)
+        cols_a, cols_b = _control_columns(a.point["id"]), _control_columns(b.point["id"])
+        control_edges = [((cols_a[ua], cols_a[va]), (cols_b[ub], cols_b[vb])) for (ua, va), (ub, vb) in edge_pairs]
+        subd_gap, subd_issue = _seam_subd_edge_check(subd_evaluators[0], subd_evaluators[1], control_edges, tolerance_m)
     else:
         subd_gap, subd_issue = None, None
     pos_issue = (
@@ -617,7 +826,11 @@ def _check_partial_seam(
         if position_gap > tolerance_m
         else None
     )
-    issues = [*(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg), *weld_issues]
+    issues = [
+        *(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg),
+        *audit.issues,
+        *weld_issues,
+    ]
     id_a, id_b = a.point["id"], b.point["id"]
     return {
         "compatible": not issues,

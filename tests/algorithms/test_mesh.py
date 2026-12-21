@@ -1936,6 +1936,131 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     assert explicit_rep["position_gap_m"] > 0.05
 
 
+def _subdivided_sleeve_9_from_8(sleeve_8: kata.Geometry) -> kata.Geometry:
+    """Split quad face 0 of an 8-vertex quad sleeve vertically so the bottom loop has 9 vertices sharing 8 aligned."""
+    pos = sleeve_8.point["position"].copy()
+    bottom_mid = 0.5 * (pos[0] + pos[1])
+    top_mid = 0.5 * (pos[8] + pos[9])
+    new_pos = np.vstack([pos, [bottom_mid, top_mid]]).astype(np.float32)
+    b_mid_row, t_mid_row = len(pos), len(pos) + 1
+    old_faces = sleeve_8.corner["point"].reshape(-1, 4).tolist()
+    # Replace face 0 ([0, 1, 9, 8]) with two quads sharing the inserted midline edge.
+    faces = [[0, b_mid_row, t_mid_row, 8], [b_mid_row, 1, 9, t_mid_row], *old_faces[1:]]
+    return kata.Geometry.polygons(
+        new_pos,
+        faces,
+        4,
+        point_ids=np.arange(500, 500 + len(new_pos), dtype=np.uint64),
+        face_ids=np.arange(600, 600 + len(faces), dtype=np.uint64),
+    )
+
+
+def test_seam_check_partial_fallback_never_hides_cracks_subdivision_or_midline_slits() -> None:
+    tol = 1e-5
+    # Repro 1: two 8-vertex quad sleeves with 1 seam vertex shifted by 2 * tolerance_m (pinhole crack).
+    sleeve_a = _quad_sleeve(8, 0.0, 1.0, id_base=100)
+    sleeve_b = _quad_sleeve(8, 1.0, 2.0, id_base=200)
+    broken_pos = sleeve_b.point["position"].copy()
+    broken_pos[0, 1] += np.float32(2.0 * tol)
+    sleeve_b_broken = sleeve_b.replace(point={"position": broken_pos})
+    rep_crack = mesh.seam_check(sleeve_a, sleeve_b_broken, tolerance_m=tol, check_subd=True)
+    assert rep_crack["compatible"] is False
+    assert rep_crack["partial"] is False
+    assert rep_crack["counts"] == [8, 8]
+    assert rep_crack["position_gap_m"] == pytest.approx(2.0 * tol, rel=1e-2)
+    assert any("position gap" in issue for issue in rep_crack["issues"])
+
+    # Repro 2: 8-vertex sleeve vs 9-vertex sleeve sharing 8 aligned vertices (1 subdivided edge).
+    sleeve_b_9 = _subdivided_sleeve_9_from_8(sleeve_b)
+    rep_subdiv = mesh.seam_check(sleeve_a, sleeve_b_9, tolerance_m=tol, check_subd=True)
+    assert rep_subdiv["compatible"] is False
+    assert rep_subdiv["partial"] is False
+    assert rep_subdiv["counts"] == [8, 9]
+    assert any("vertex count mismatch: 8 vs 9" in issue for issue in rep_subdiv["issues"])
+
+    # Repro 3: mirrored open-neck/open-waist half-torso with 1 interior front-midline vertex shifted by 2 * tol.
+    half_open = _half_torso_quad_mesh(cap_bottom=False)
+    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    slit_pos = mirrored_open.point["position"].copy()
+    slit_pos[18, 0] -= np.float32(2.0 * tol)
+    broken_mirror = mirrored_open.replace(point={"position": slit_pos})
+    rep_slit = mesh.seam_check(half_open, broken_mirror, tolerance_m=tol, check_subd=True)
+    assert rep_slit["compatible"] is False
+    assert rep_slit["partial"] is True
+    assert any("crack" in issue for issue in rep_slit["issues"])
+
+    # Partial-seam midline T-junction (1 midline edge subdivided on the mirrored half) is caught.
+    # On mirrored_open (segs_theta=8, stride=9), face 8 connects front-midline edge (9, 18) to (10, 19).
+    mir_pos = mirrored_open.point["position"].copy()
+    mid_front = 0.5 * (mir_pos[9] + mir_pos[18])
+    mid_inner = 0.5 * (mir_pos[10] + mir_pos[19])
+    tj_pos = np.vstack([mir_pos, [mid_front, mid_inner]]).astype(np.float32)
+    r_front, r_inner = len(mir_pos), len(mir_pos) + 1
+    mir_faces = mirrored_open.corner["point"].reshape(-1, 4).tolist()
+    # Replace face 8 ([9, 18, 19, 10]) with two quads split across the front-midline edge (9, 18).
+    assert mir_faces[8] == [9, 18, 19, 10]
+    tj_faces = [*mir_faces[:8], [9, r_front, r_inner, 10], [r_front, 18, 19, r_inner], *mir_faces[9:]]
+    mir_tj = kata.Geometry.polygons(
+        tj_pos,
+        tj_faces,
+        4,
+        point_ids=np.arange(3000, 3000 + len(tj_pos), dtype=np.uint64),
+        face_ids=np.arange(4000, 4000 + len(tj_faces), dtype=np.uint64),
+    )
+    rep_tj = mesh.seam_check(half_open, mir_tj, tolerance_m=tol, check_subd=True)
+    assert rep_tj["compatible"] is False
+    assert rep_tj["partial"] is True
+    assert any("T-junction" in issue for issue in rep_tj["issues"])
+
+    # Clean coarse and dense mirrored open-neck/open-waist half-torsos still pass without false positives.
+    for segs_theta, segs_y in ((6, 2), (16, 4), (32, 2)):
+        half_var = _half_torso_quad_mesh(cap_bottom=False, segs_theta=segs_theta, segs_y=segs_y)
+        mir_var = mesh.mirror(half_var, axis="x", flip_u=True)
+        rep_var = mesh.seam_check(half_var, mir_var, tolerance_m=tol, check_subd=True)
+        assert rep_var["compatible"] is True
+        assert rep_var["partial"] is True
+        assert rep_var["issues"] == []
+
+
+def test_seam_check_partial_chain_subd_handles_duplicate_point_id_seam_copy() -> None:
+    half_open = _half_torso_quad_mesh(cap_bottom=False)
+    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+
+    # Prepend a duplicate point["id"] seam copy at row 0 (testing both row 0 and interior midline row 18).
+    for dup_src in (0, 18):
+        dup_point = {
+            key: np.concatenate([arr[dup_src : dup_src + 1], arr], axis=0) for key, arr in half_open.point.items()
+        }
+        dup_corner = {
+            **half_open.corner,
+            "point": half_open.corner["point"] + np.uint32(1),
+        }
+        half_dup = kata.Geometry(
+            point=dup_point,
+            corner=dup_corner,
+            face=half_open.face,
+            edge=half_open.edge,
+            whole=half_open.whole,
+        )
+        rep = mesh.seam_check(half_dup, mirrored_open, check_subd=True)
+        assert rep["compatible"] is True
+        assert rep["partial"] is True
+        assert rep["subd_gap_m"] is not None
+        assert rep["subd_gap_m"] < 1e-5
+        assert rep["issues"] == []
+
+        # Verify subd check still detects an unmatched corner_sharpness on the shifted interior midline vertex.
+        sharp = np.zeros(len(half_dup.point["position"]), dtype=np.float32)
+        sharp[19] = 2.5
+        if dup_src == 18:
+            sharp[0] = 2.5
+        sharp_rep = mesh.seam_check(half_dup.replace(point={"corner_sharpness": sharp}), mirrored_open, check_subd=True)
+        assert sharp_rep["compatible"] is False
+        assert sharp_rep["partial"] is True
+        assert sharp_rep["subd_gap_m"] is not None
+        assert sharp_rep["subd_gap_m"] > 1e-4
+
+
 def test_intersecting_pairs_detail_diagnostics_and_capping() -> None:
     quad_a = kata.Geometry.polygons(
         [[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], [-2.0, 0.0, 2.0]],
