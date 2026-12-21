@@ -1,0 +1,458 @@
+"""Pure-array open-boundary seam matching and compatibility checks."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata.kernels.mesh.topology import (
+    EPS,
+    MANIFOLD_EDGE_FACES,
+    TRIANGLE,
+    combined_edge_dirs,
+    edge_uv_endpoints,
+    polygon_boundary_edge_corners,
+    polygon_boundary_loops,
+    polygon_faces,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from numpy.typing import NDArray
+
+    type SubdBoundaryFn = Callable[[], tuple[NDArray[Any], list[list[int]]]]
+
+_DEGREES_HALF_TURN = 180.0
+_EXPECTED_WELD_LOOP_DROP = 2
+_MAX_NORMAL_ANGLE_DEG = 45.0
+_SKIN_WEIGHT_TOL = 1e-3
+
+
+@dataclass(frozen=True, slots=True)
+class SeamMesh:
+    """Plain arrays and lazy triangulation callback for seam inspection."""
+
+    point: Mapping[str, Any]
+    corner: Mapping[str, Any]
+    face: Mapping[str, Any]
+    whole: Mapping[str, Any]
+    triangles_fn: Callable[[], tuple[NDArray[Any], NDArray[np.intp]]]
+
+
+@dataclass(frozen=True, slots=True)
+class SubdSide:
+    """Boundary positions, selected loop rows, and lazy subdivision boundary evaluator."""
+
+    positions: NDArray[Any]
+    rows: Sequence[int]
+    eval_boundary: SubdBoundaryFn
+
+
+def resolve_point_loop(
+    rows_by_id: Mapping[int, Sequence[int]],
+    ids: Sequence[int],
+    label: str,
+) -> list[int]:
+    """Resolve an ordered point-ID loop to unique point row indices."""
+    if len(ids) < TRIANGLE:
+        message = f"{label} must have at least {TRIANGLE} vertices"
+        raise ValueError(message)
+    rows: list[int] = []
+    for pid in ids:
+        key = int(pid)
+        matched = rows_by_id.get(key)
+        if not matched:
+            message = f"unknown point ID {key} in {label}"
+            raise ValueError(message)
+        rows.append(matched[-1])
+    if len(set(rows)) != len(rows):
+        message = f"{label} contains duplicate point IDs"
+        raise ValueError(message)
+    return rows
+
+
+def _pairwise_distances(
+    pos_a: NDArray[Any],
+    loop_a: Sequence[int],
+    pos_b: NDArray[Any],
+    loop_b: Sequence[int],
+) -> NDArray[np.float64]:
+    pa = np.asarray(pos_a[list(loop_a)], dtype=np.float64)
+    pb = np.asarray(pos_b[list(loop_b)], dtype=np.float64)
+    return np.asarray(np.linalg.norm(pa[:, None, :] - pb[None, :, :], axis=2), dtype=np.float64)
+
+
+def loop_proximity(pos_a: NDArray[Any], loop_a: Sequence[int], pos_b: NDArray[Any], loop_b: Sequence[int]) -> float:
+    """Symmetric mean nearest-neighbor distance between two vertex loops."""
+    dist = _pairwise_distances(pos_a, loop_a, pos_b, loop_b)
+    return float(0.5 * (dist.min(axis=1).mean() + dist.min(axis=0).mean()))
+
+
+def loop_hausdorff(pos_a: NDArray[Any], loop_a: Sequence[int], pos_b: NDArray[Any], loop_b: Sequence[int]) -> float:
+    """Symmetric Hausdorff distance between two vertex loops."""
+    dist = _pairwise_distances(pos_a, loop_a, pos_b, loop_b)
+    return float(max(dist.min(axis=1).max(), dist.min(axis=0).max()))
+
+
+def closest_loop_pair(
+    pos_a: NDArray[Any],
+    loops_a: Sequence[list[int]],
+    pos_b: NDArray[Any],
+    loops_b: Sequence[list[int]],
+) -> tuple[list[int], list[int]]:
+    """Pair the closest boundary loops between two meshes by `loop_proximity`."""
+    best_dist = math.inf
+    best_pair = (loops_a[0], loops_b[0])
+    for la in loops_a:
+        for lb in loops_b:
+            dist = loop_proximity(pos_a, la, pos_b, lb)
+            if dist < best_dist:
+                best_dist = dist
+                best_pair = (la, lb)
+    return best_pair
+
+
+def match_loop_order(
+    pos_a: NDArray[Any],
+    loop_a: Sequence[int],
+    pos_b: NDArray[Any],
+    loop_b: Sequence[int],
+) -> tuple[list[int], bool, float]:
+    """Find cyclic shift and orientation of `loop_b` minimizing max then mean gap to `loop_a`."""
+    pa = np.asarray(pos_a[list(loop_a)], dtype=np.float64)
+    count = len(loop_a)
+    best_key = (math.inf, math.inf)
+    best_rows = list(loop_b)
+    best_reversed = False
+    for rev in (False, True):
+        cand = list(reversed(loop_b)) if rev else list(loop_b)
+        pb = np.asarray(pos_b[cand], dtype=np.float64)
+        for shift in range(count):
+            rolled = np.roll(pb, -shift, axis=0)
+            gaps = np.asarray(np.linalg.norm(pa - rolled, axis=1), dtype=np.float64)
+            key = (float(gaps.max()), float(gaps.mean()))
+            if key < best_key:
+                best_key = key
+                best_rows = cand[shift:] + cand[:shift]
+                best_reversed = rev
+    return best_rows, best_reversed, best_key[0]
+
+
+def _boundary_vertex_normals(mesh: SeamMesh, rows: Sequence[int]) -> NDArray[np.float64]:
+    n_pts = len(mesh.point["position"])
+    accum = np.zeros((n_pts, TRIANGLE), dtype=np.float64)
+    if "normal" in mesh.corner:
+        np.add.at(accum, mesh.corner["point"], np.asarray(mesh.corner["normal"], dtype=np.float64))
+    else:
+        pos = np.asarray(mesh.point["position"], dtype=np.float64)
+        tris, tri_faces = mesh.triangles_fn()
+        if len(tris) > 0:
+            tri_normals = np.asarray(
+                np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]]),
+                dtype=np.float64,
+            )
+            sizes = mesh.face["size"]
+            face_normals = np.zeros((len(sizes), TRIANGLE), dtype=np.float64)
+            np.add.at(face_normals, tri_faces, tri_normals)
+            corner_faces = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes.astype(np.intp))
+            np.add.at(accum, mesh.corner["point"], face_normals[corner_faces])
+    selected = accum[list(rows)]
+    lengths = np.asarray(np.linalg.norm(selected, axis=1, keepdims=True), dtype=np.float64)
+    valid = lengths[:, 0] > EPS
+    out = np.zeros_like(selected)
+    out[valid] = selected[valid] / lengths[valid]
+    return out
+
+
+def seam_normal_angle(
+    a: SeamMesh,
+    rows_a: Sequence[int],
+    b: SeamMesh,
+    rows_b: Sequence[int],
+) -> tuple[float, str | None]:
+    """Maximum angle in degrees between matched seam vertex normals."""
+    na = _boundary_vertex_normals(a, rows_a)
+    nb = _boundary_vertex_normals(b, rows_b)
+    norm_a = np.asarray(np.linalg.norm(na, axis=1), dtype=np.float64)
+    norm_b = np.asarray(np.linalg.norm(nb, axis=1), dtype=np.float64)
+    if bool((norm_a <= EPS).any()) or bool((norm_b <= EPS).any()):
+        return _DEGREES_HALF_TURN, "degenerate zero-length normal along seam"
+    dots = np.clip(np.asarray(np.einsum("ij,ij->i", na, nb), dtype=np.float64), -1.0, 1.0)
+    max_angle = float(np.max(np.degrees(np.arccos(dots))))
+    if max_angle > _MAX_NORMAL_ANGLE_DEG:
+        return max_angle, f"normal angle {max_angle:.2f} deg exceeds {_MAX_NORMAL_ANGLE_DEG:.1f} deg"
+    return max_angle, None
+
+
+def seam_edge_uv_check(
+    a: SeamMesh,
+    b: SeamMesh,
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+) -> tuple[float | None, bool | None, str | None]:
+    """Measure UV gap and directional agreement along paired seam edges."""
+    if "uv" not in a.corner or "uv" not in b.corner:
+        return None, None, None
+    if not edge_pairs:
+        return 0.0, True, None
+    uv_a = np.asarray(a.corner["uv"], dtype=np.float64)
+    uv_b = np.asarray(b.corner["uv"], dtype=np.float64)
+    ec_a = polygon_boundary_edge_corners(a.corner, a.face)
+    ec_b = polygon_boundary_edge_corners(b.corner, b.face)
+    pts_a = a.corner["point"]
+    pts_b = b.corner["point"]
+    max_gap = 0.0
+    oriented = True
+    for (ua, va), (ub, vb) in edge_pairs:
+        ua0, ua1 = edge_uv_endpoints(pts_a, uv_a, ec_a, ua, va)
+        ub0, ub1 = edge_uv_endpoints(pts_b, uv_b, ec_b, ub, vb)
+        max_gap = max(max_gap, float(np.linalg.norm(ua0 - ub0)), float(np.linalg.norm(ua1 - ub1)))
+        da, db = ua1 - ua0, ub1 - ub0
+        len_a, len_b = float(np.linalg.norm(da)), float(np.linalg.norm(db))
+        if len_a > EPS and len_b > EPS and float(np.dot(da, db)) <= EPS * len_a * len_b:
+            oriented = False
+    issue = None if oriented else "UV orientation disagrees along seam"
+    return max_gap, oriented, issue
+
+
+def seam_uv_check(
+    a: SeamMesh,
+    rows_a: Sequence[int],
+    b: SeamMesh,
+    rows_b: Sequence[int],
+) -> tuple[float | None, bool | None, str | None]:
+    """Check UV agreement around closed matched seam loops."""
+    count = len(rows_a)
+    edge_pairs = [
+        ((rows_a[idx], rows_a[(idx + 1) % count]), (rows_b[idx], rows_b[(idx + 1) % count])) for idx in range(count)
+    ]
+    return seam_edge_uv_check(a, b, edge_pairs)
+
+
+def _vertex_skin_map(mesh: SeamMesh, row: int, joint_names: tuple[str, ...]) -> dict[str, float]:
+    joints = mesh.point["skin_joint"][row]
+    weights = mesh.point["skin_weight"][row]
+    weights_map: dict[str, float] = {}
+    for j_idx, weight in zip(joints, weights, strict=True):
+        w = float(weight)
+        if w <= 0.0:
+            continue
+        idx = int(j_idx)
+        if idx >= len(joint_names):
+            message = f"skin_joint index {idx} out of range for {len(joint_names)} joints"
+            raise ValueError(message)
+        name = joint_names[idx]
+        weights_map[name] = weights_map.get(name, 0.0) + w
+    return weights_map
+
+
+def _has_skin(mesh: SeamMesh) -> bool:
+    return "skin_joint" in mesh.point and "skin_weight" in mesh.point and "joints" in mesh.whole
+
+
+def _seam_skin_diff(
+    maps_a: Sequence[Mapping[str, float]],
+    names_a: tuple[str, ...],
+    maps_b: Sequence[Mapping[str, float]],
+    names_b: tuple[str, ...],
+) -> tuple[float, list[str]]:
+    active_a = {name for m in maps_a for name, w in m.items() if w > _SKIN_WEIGHT_TOL}
+    active_b = {name for m in maps_b for name, w in m.items() if w > _SKIN_WEIGHT_TOL}
+    missing = sorted((active_a - set(names_b)) | (active_b - set(names_a)))
+    max_diff = 0.0
+    for ma, mb in zip(maps_a, maps_b, strict=True):
+        for name in ma.keys() | mb.keys():
+            max_diff = max(max_diff, abs(ma.get(name, 0.0) - mb.get(name, 0.0)))
+    return max_diff, missing
+
+
+def seam_skin_check(
+    a: SeamMesh,
+    rows_a: Sequence[int],
+    b: SeamMesh,
+    rows_b: Sequence[int],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Compare named joint skin weights along matched seam vertices."""
+    if not (_has_skin(a) and _has_skin(b)):
+        return None, None
+    names_a = tuple(str(name) for name in a.whole["joints"])
+    names_b = tuple(str(name) for name in b.whole["joints"])
+    maps_a = [_vertex_skin_map(a, row, names_a) for row in rows_a]
+    maps_b = [_vertex_skin_map(b, row, names_b) for row in rows_b]
+    max_diff, missing = _seam_skin_diff(maps_a, names_a, maps_b, names_b)
+    matched = max_diff <= _SKIN_WEIGHT_TOL and not missing
+    issue: str | None = None
+    if not matched:
+        issue = (
+            f"skin mismatch: missing joints {missing}, max weight diff {max_diff:.4g}"
+            if missing
+            else f"skin weight diff {max_diff:.4g} exceeds tolerance {_SKIN_WEIGHT_TOL:.4g}"
+        )
+    return {"max_weight_diff": max_diff, "missing_joints": missing, "matched": matched}, issue
+
+
+def _seam_valences(edge_dirs: Mapping[tuple[int, int], Any], rows_a: Sequence[int]) -> list[int]:
+    neighbors: dict[int, set[int]] = {u: set() for u in rows_a}
+    for u, v in edge_dirs:
+        if u in neighbors:
+            neighbors[u].add(v)
+        if v in neighbors:
+            neighbors[v].add(u)
+    return [len(neighbors[u]) for u in rows_a]
+
+
+def seam_weld_check(
+    faces_a: Sequence[Sequence[int]],
+    faces_b: Sequence[Sequence[int]],
+    n_pts_a: int,
+    matched_rows: tuple[Sequence[int], Sequence[int]],
+    expected_loops: int,
+) -> tuple[int | None, list[int], list[str]]:
+    """Simulate welding two meshes along matched seam rows and audit manifoldness and winding."""
+    rows_a, rows_b = matched_rows
+    seam_map = dict(zip(rows_b, rows_a, strict=True))
+    mapped_b = [[seam_map.get(v, n_pts_a + v) for v in face] for face in faces_b]
+    combined = [*faces_a, *mapped_b]
+    edge_dirs = combined_edge_dirs(combined)
+    issues: list[str] = []
+    non_manifold = any(len(dirs) > MANIFOLD_EDGE_FACES for dirs in edge_dirs.values())
+    if non_manifold:
+        issues.append("welded seam creates non-manifold edges")
+    if any(len(dirs) == MANIFOLD_EDGE_FACES and dirs[0] == dirs[1] for dirs in edge_dirs.values()):
+        issues.append("welded seam has reversed face winding")
+    valences = _seam_valences(edge_dirs, rows_a)
+    welded_loops: int | None = None
+    if not non_manifold:
+        try:
+            welded_loops = len(polygon_boundary_loops(combined))
+        except ValueError as exc:
+            issues.append(f"welded seam boundary invalid: {exc}")
+    if welded_loops is not None and welded_loops != expected_loops:
+        issues.append(f"welded boundary loop count {welded_loops} != expected {expected_loops}")
+    return welded_loops, valences, issues
+
+
+def _closest_loop_to_points(positions: NDArray[Any], loops: Sequence[list[int]], reference: NDArray[Any]) -> list[int]:
+    ref_indices = list(range(len(reference)))
+    return min(loops, key=lambda loop: loop_proximity(positions, loop, reference, ref_indices))
+
+
+def seam_subd_check(
+    side_a: SubdSide,
+    side_b: SubdSide,
+    tolerance_m: float,
+) -> tuple[float | None, str | None]:
+    """Compare subdivided open boundary loops produced by `side_a` and `side_b`."""
+    try:
+        subd_pos_a, loops_a = side_a.eval_boundary()
+        subd_pos_b, loops_b = side_b.eval_boundary()
+    except ValueError as exc:
+        return None, f"subd evaluation failed: {exc}"
+    if not loops_a or not loops_b:
+        return None, "subd evaluated mesh has no open boundary loop"
+    sla = _closest_loop_to_points(subd_pos_a, loops_a, side_a.positions[list(side_a.rows)])
+    slb = _closest_loop_to_points(subd_pos_b, loops_b, side_b.positions[list(side_b.rows)])
+    if len(sla) != len(slb):
+        return None, f"subd boundary loop count mismatch: {len(sla)} vs {len(slb)}"
+    _, _, gap = match_loop_order(subd_pos_a, sla, subd_pos_b, slb)
+    if gap > tolerance_m:
+        return gap, f"subd boundary gap {gap:.6g} m exceeds tolerance {tolerance_m:.6g} m"
+    return gap, None
+
+
+def _select_seam_loops(
+    a: SeamMesh,
+    b: SeamMesh,
+    resolve_a: Callable[[], list[int]] | None,
+    resolve_b: Callable[[], list[int]] | None,
+) -> tuple[list[list[int]], list[list[int]], int, list[int], list[int]]:
+    faces_a, faces_b = polygon_faces(a.corner, a.face), polygon_faces(b.corner, b.face)
+    open_a = polygon_boundary_loops(faces_a)
+    open_b = polygon_boundary_loops(faces_b)
+    if resolve_a is None and not open_a:
+        message = "mesh a has no open boundary loop"
+        raise ValueError(message)
+    if resolve_b is None and not open_b:
+        message = "mesh b has no open boundary loop"
+        raise ValueError(message)
+    cands_a = [resolve_a()] if resolve_a is not None else open_a
+    cands_b = [resolve_b()] if resolve_b is not None else open_b
+    rows_a, raw_b = closest_loop_pair(a.point["position"], cands_a, b.point["position"], cands_b)
+    expected_loops = len(open_a) + len(open_b) - _EXPECTED_WELD_LOOP_DROP
+    return faces_a, faces_b, expected_loops, rows_a, raw_b
+
+
+def _seam_count_mismatch_report(counts: list[int], gap: float) -> dict[str, Any]:
+    return {
+        "compatible": False,
+        "counts": counts,
+        "matched_order": [[], []],
+        "reversed_b": False,
+        "position_gap_m": gap,
+        "normal_angle_deg": None,
+        "uv_gap": None,
+        "uv_oriented": None,
+        "skin": None,
+        "welded_boundary_loops": None,
+        "seam_valences": None,
+        "subd_gap_m": None,
+        "issues": [f"vertex count mismatch: {counts[0]} vs {counts[1]}"],
+    }
+
+
+def check_seam(
+    a: SeamMesh,
+    b: SeamMesh,
+    *,
+    explicit_loops: tuple[Callable[[], list[int]] | None, Callable[[], list[int]] | None] = (None, None),
+    tolerance_m: float = 1e-5,
+    subd_evaluators: tuple[SubdBoundaryFn, SubdBoundaryFn] | None = None,
+) -> dict[str, Any]:
+    """Run full open-boundary compatibility checks across two polygon meshes."""
+    resolve_a, resolve_b = explicit_loops
+    faces_a, faces_b, expected_loops, rows_a, raw_b = _select_seam_loops(a, b, resolve_a, resolve_b)
+    counts = [len(rows_a), len(raw_b)]
+    if counts[0] != counts[1]:
+        gap = loop_hausdorff(a.point["position"], rows_a, b.point["position"], raw_b)
+        return _seam_count_mismatch_report(counts, gap)
+    rows_b, reversed_b, position_gap = match_loop_order(a.point["position"], rows_a, b.point["position"], raw_b)
+    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
+    uv_gap, uv_oriented, uv_issue = seam_uv_check(a, rows_a, b, rows_b)
+    skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
+    welded_loops, seam_valences, weld_issues = seam_weld_check(
+        faces_a, faces_b, len(a.point["position"]), (rows_a, rows_b), expected_loops
+    )
+    if subd_evaluators is not None:
+        eval_a, eval_b = subd_evaluators
+        subd_gap, subd_issue = seam_subd_check(
+            SubdSide(a.point["position"], rows_a, eval_a),
+            SubdSide(b.point["position"], rows_b, eval_b),
+            tolerance_m,
+        )
+    else:
+        subd_gap, subd_issue = None, None
+    pos_issue = (
+        f"position gap {position_gap:.6g} m exceeds tolerance {tolerance_m:.6g} m"
+        if position_gap > tolerance_m
+        else None
+    )
+    issues = [*(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg), *weld_issues]
+    id_a, id_b = a.point["id"], b.point["id"]
+    return {
+        "compatible": not issues,
+        "counts": counts,
+        "matched_order": [[int(id_a[r]) for r in rows_a], [int(id_b[r]) for r in rows_b]],
+        "reversed_b": reversed_b,
+        "position_gap_m": position_gap,
+        "normal_angle_deg": normal_angle,
+        "uv_gap": uv_gap,
+        "uv_oriented": uv_oriented,
+        "skin": skin,
+        "welded_boundary_loops": welded_loops,
+        "seam_valences": seam_valences,
+        "subd_gap_m": subd_gap,
+        "issues": issues,
+    }
