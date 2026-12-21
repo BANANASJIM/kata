@@ -33,6 +33,7 @@ def test_spec_entry_includes_module_summary_and_returns() -> None:
 def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
     api = kata.spec("api")
     fn_names = [entry["name"] for entry in api["functions"]]
+    type_names = [entry["name"] for entry in api["types"]]
     char_names = [entry["name"] for entry in api["character"]]
     assert {
         "kata.save",
@@ -47,8 +48,30 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "kata.spec",
         "kata.note",
         "kata.io.external.read",
+        "kata.algorithm.register",
+        "kata.algorithm.query",
     } <= set(fn_names)
     assert {
+        "kata.Character",
+        "kata.Library",
+        "Library.add",
+        "Library.get",
+        "kata.Geometry",
+        "Geometry.polygons",
+        "Geometry.replace",
+        "kata.Skeleton",
+        "kata.Image",
+        "kata.Data",
+        "kata.Picture",
+        "Picture.save",
+        "Picture.pick",
+        "kata.At",
+        "kata.Live",
+        "kata.core.recipe.Recipe",
+        "kata.core.recipe.Step",
+    } <= set(type_names)
+    assert {
+        "Character.step",
         "Character.apply",
         "Character.apply_steps",
         "Character.revise",
@@ -65,7 +88,7 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "Character.use",
         "Character.writers",
     } <= set(char_names)
-    for group in ("functions", "character"):
+    for group in ("functions", "types", "character"):
         for entry in api[group]:
             assert "(" in entry["signature"]
             assert entry["summary"]
@@ -171,6 +194,121 @@ def test_spec_single_lookup_api_and_qualified_names() -> None:
         kata.spec("export_vrm", version=1)
     with pytest.raises(kata.Refused, match="not versioned"):
         kata.spec("mesh.ray_hits", version=1)
+
+
+def test_spec_core_api_and_short_alias_discovery() -> None:
+    lib_add = kata.spec("Library.add")
+    assert lib_add["name"] == "Library.add"
+    assert "self" not in lib_add["signature"]
+    for kw in ("kind", "source", "author", "license"):
+        assert kw in lib_add["signature"]
+        assert kw in lib_add["doc"]
+
+    geom_poly = kata.spec("Geometry.polygons")
+    assert geom_poly["name"] == "Geometry.polygons"
+    assert "positions" in geom_poly["signature"]
+    assert "corners" in geom_poly["signature"]
+
+    char_ctor = kata.spec("Character")
+    assert char_ctor["name"] == "kata.Character"
+    assert char_ctor["returns"] == "Character"
+
+    char_apply = kata.spec("Character.apply")
+    assert "see `step`" not in char_apply["doc"]
+    assert "see step" not in char_apply["doc"]
+    assert "Character.step" in char_apply["doc"]
+    assert "At(slot, prev_step)" in char_apply["doc"]
+
+    for short_name, expected in (
+        ("Character.step", "Character.step"),
+        ("Library", "kata.Library"),
+        ("Skeleton", "kata.Skeleton"),
+        ("Image", "kata.Image"),
+        ("Data", "kata.Data"),
+        ("Picture.save", "Picture.save"),
+        ("At", "kata.At"),
+        ("Live", "kata.Live"),
+        ("register", "kata.algorithm.register"),
+        ("query", "kata.algorithm.query"),
+        ("Recipe", "kata.core.recipe.Recipe"),
+        ("Step", "kata.core.recipe.Step"),
+        ("external.read", "kata.io.external.read"),
+        ("read", "kata.io.external.read"),
+        ("save", "kata.save"),
+    ):
+        found = kata.spec(short_name)
+        assert found["name"] == expected
+        assert found["doc"]
+
+
+def test_spec_nested_schemas_and_search_discovery() -> None:
+    for term in ("pleat", "elastic", "machine"):
+        step_ids = {item["id"] for item in kata.spec(search=term)["steps"]}
+        assert {"garment_assemble", "garment_prepare_soft"} <= step_ids
+
+    assert "soft_solve" in {item["id"] for item in kata.spec(search="cable")["steps"]}
+    assert {"soft_solve", "soften"} <= {item["id"] for item in kata.spec(search="composite")["steps"]}
+    assert {"soft_solve", "soften", "garment_prepare_soft"} <= {
+        item["id"] for item in kata.spec(search="membrane")["steps"]
+    }
+
+    for shader_kw in ("zebra", "hybrid"):
+        api_names = [entry["name"] for entry in kata.spec(search=shader_kw)["api"]]
+        assert "kata.render" in api_names
+
+    reg_api = [entry["name"] for entry in kata.spec(search="register")["api"]]
+    assert reg_api[0] == "kata.algorithm.register"
+
+    sb_api = {entry["name"] for entry in kata.spec(search="spring_bones")["api"]}
+    assert {"kata.export_glb", "kata.export_vrm", "kata.io.external.read"} <= sb_api
+
+    ga_doc = kata.spec("garment_assemble")["doc"]
+    for token in (
+        "pleat",
+        "knife",
+        "box",
+        "accordion",
+        "gather",
+        "ruffle",
+        "machine",
+        "elastic",
+        "interfaces",
+        "seams",
+    ):
+        assert token in ga_doc
+
+    ss_doc = kata.spec("soft_solve")["doc"]
+    for token in (
+        "thickness_m",
+        "pair_friction",
+        "surface_moduli_n_m",
+        "tension_n_m",
+        "area_n_m",
+        "bending_nm",
+        "density_kg_m3",
+        "density_kg_m2",
+        "tolerance_m",
+        "pins",
+        "links",
+        "segments",
+        "hinges",
+        "tri_rest",
+        "proximal_n_m",
+    ):
+        assert token in ss_doc
+
+    for export_id in ("export_vrm", "export_glb"):
+        ex_doc = kata.spec(export_id)["doc"]
+        for token in ("spring_bones", "colliders", "collider_groups", "springs", "pelvis", "upper_arm.L", "eye.blink"):
+            assert token in ex_doc
+
+    mat_doc = kata.spec("material_set")["doc"]
+    for token in ("open_pbr", "kata_toon", "ramp", "rows", "draw", "stencil", "cast_shadow", "receive_shadow"):
+        assert token in mat_doc
+
+    render_doc = kata.spec("render")["doc"]
+    for shader in ("hybrid", "clay", "flat", "toon", "zebra"):
+        assert shader in render_doc
 
 
 def test_actionable_p1_error_hints(tmp_path: Path) -> None:

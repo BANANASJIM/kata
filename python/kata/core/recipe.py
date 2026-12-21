@@ -64,6 +64,8 @@ def entry(data: dict[str, Any]) -> Entry:
 
 @dataclass(frozen=True)
 class Recipe:
+    """The ordered sequence of steps and shared-recipe uses that defines a character build."""
+
     standard: int
     entries: tuple[Entry, ...] = ()
 

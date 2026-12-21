@@ -29,7 +29,10 @@ type StepSpec = (
 
 @dataclass(frozen=True)
 class At:
-    """Read a slot as it was after a step; with no step, as it was just before the reading step."""
+    """Read a slot as it was after `step`; with no step, as it was just before the reading step.
+
+    Use `At(slot, prev_step)` rather than `Live(slot)` when overwriting a slot from an earlier step.
+    """
 
     slot: str
     step: str | None = None
@@ -114,8 +117,10 @@ def _record_input(
 
 @dataclass(frozen=True, eq=False)
 class Character:
-    """Never changes. `receipt` reports the change that made it; an earlier character is still whole, so undo is
-    keeping the old one and a branch is two variables.
+    """Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
+
+    `receipt` reports the change that made it; an earlier character is still whole, so undo is keeping the old one
+    and a branch is two variables.
     """
 
     library: asset.Library
@@ -363,7 +368,15 @@ class Character:
         note: Any = None,
         **arguments: Any,
     ) -> Character:
-        """Append a step; see `step` for the arguments."""
+        """Append a step calling `found` to the recipe and return the updated character with a receipt.
+
+        `writes` is a slot path or `{output_name: slot}` mapping. Each keyword argument matches a parameter of
+        `found`: a data input takes a slot path, `At(slot, step)`, `Live(slot)`, or an `Asset` (a bare path reads
+        live when the algorithm declares it live, otherwise as the slot was just before this step). An omitted
+        required data input reads the written slot as it was just before this step; pass `At(slot, prev_step)` to
+        overwrite a slot from a specific earlier step. Every other argument is a JSON parameter (see also
+        `Character.step`).
+        """
         self._require_editable("apply")
         made = self.step(found, writes, id=id, note=note, **arguments)
         return self.changed(

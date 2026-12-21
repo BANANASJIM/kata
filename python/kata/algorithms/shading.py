@@ -275,9 +275,26 @@ def material_set(
 ) -> Data:
     """Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`).
 
-    Setting a field to None removes it. `open_pbr` keys and values are validated against MaterialX's official
-    OpenPBR Surface nodedef and must reference textures via `image/<name>` slot paths; `kata_toon` and `draw`
-    accept only de-anatomized generic graphics keys.
+    Setting a field to None removes it. Texture bindings in `open_pbr` and `kata_toon` are dicts
+    `{"image": "image/<name>", "texcoord": 0, "component": "r"|"g"|"b"|"a", "factor": ..., "scale": ...,
+    "sampler": {...}}`.
+    - `open_pbr`: MaterialX OpenPBR Surface inputs (e.g. `base_color`, `base_weight`, `base_metalness`,
+      `specular_weight`, `specular_color`, `specular_roughness`, `specular_ior`, `coat_weight`, `coat_roughness`,
+      `fuzz_weight`, `fuzz_color`, `fuzz_roughness`, `subsurface_weight`, `subsurface_color`, `emission_color`,
+      `emission_luminance`, `geometry_opacity`, `geometry_normal`).
+    - `kata_toon`: `shade_color`, `shading_shift`, `shading_toony`, `gi_equalization`, `matcap`,
+      `rim: {"color": [r,g,b] | {"image": "image/<name>", "factor": [r,g,b]}, "lighting_mix", "fresnel_power",
+      "lift"}`, `outline: {"mode": "none"|"hull", "width", "width_texture", "unit": "screen_ratio"|"world_mm",
+      "color", "lighting_mix", "recess"}`, `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`,
+      `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b], "cool": ...}],
+      "interpolation": "linear"|"smooth"|"step", "rows": {"<id>": {"stops": [...], "interpolation": ...}}}`
+      (indexed ramp rows and texture bindings under `image/<name>` paths), `shadow_threshold`, and
+      `specular_band: {"strength", "width", "shift", "color", "sharpness"}`.
+    - `draw`: `alpha_mode` (`"opaque"|"mask"|"blend"`), `alpha_cutoff`, `blend_mode`
+      (`"alpha"|"multiply"|"add"|"premultiplied"`), `double_sided`, `render_queue`, `depth_write`,
+      `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`,
+      `cast_shadow` (`bool | int | [layer_idx]`),
+      `receive_shadow` (`bool | float | {"layer", "weight", "radius", "bias"}`).
 
     >>> m = material_set(open_pbr={"base_color": [0.9, 0.7, 0.6]}, draw={"double_sided": True})
     >>> m2 = material_set(m, open_pbr={"specular_roughness": 0.4}, kata_toon={"shading_toony": 0.85})
@@ -313,6 +330,7 @@ def assign_material(
     """Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region.
 
     Stores the unique material slot list in `whole["materials"]` and per-face `uint16` indices in `face["material"]`.
+    Pair with `material_set` (structured `open_pbr`, `kata_toon`, `draw` slots) or `material_from_mtlx`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
