@@ -90,7 +90,7 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
 
 @register(id="flip_caps")
 def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Flip outer edges of interior three-face caps using geometry-central until none remain or caps repeat.
+    """Flip outer edges of interior three-face caps until none remain or caps repeat.
 
     Judges face quality on `rest` when present, else `position`. Keeps point rows, point IDs and face IDs;
     rewires only flipped faces and carries their corner attributes with each corner's point. Returns the updated

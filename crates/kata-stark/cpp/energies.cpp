@@ -87,7 +87,7 @@ Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn) : dyn(dyn) {
 }
 
 void Energies::add_solid(const stark::PointSetHandler& set, const Body& body) {
-    const std::array<double, 2> uniform{body.mu, body.kappa};
+    const std::array<double, 2> uniform{body.solid_mu, body.solid_kappa};
     for (std::size_t c = 0; c < body.tets.size(); c++) {
         std::array<double, 9> m;
         std::copy_n(body.shape.begin() + 9 * c, 9, m.begin());

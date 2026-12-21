@@ -1,4 +1,4 @@
-//! What the solve produced, checked with Kata's own geometry rather than Stark's.
+//! What the solve produced, checked with Kata's own geometry.
 use super::Object;
 use glam::DVec3;
 use kata_lib::{
@@ -29,7 +29,7 @@ fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
 pub(super) fn geometry(
     names: &[&String],
     objects: &[Object],
-    request: &kata_stark::Request,
+    problem: &kata_physics::Problem,
     audit_pairs: &[[u32; 2]],
     x: &[Vec<DVec3>],
 ) -> Result<Value, String> {
@@ -46,10 +46,10 @@ pub(super) fn geometry(
         }
     }
 
-    let contacts = request.pairs.iter().map(|p| (p, true));
+    let contacts = problem.pairs.iter().map(|p| (p, true));
     let passive = audit_pairs
         .iter()
-        .filter(|p| !request.pairs.contains(p))
+        .filter(|p| !problem.pairs.contains(p))
         .map(|p| (p, false));
     let mut distances = vec![];
     for (&[a, b], is_contact) in contacts.chain(passive) {
@@ -75,7 +75,7 @@ pub(super) fn geometry(
         }
         let witness = nearest.map(|(pair, _)| original_pair(&objects[a], &objects[b], pair));
         let active_pairs = if is_contact {
-            let cushion = request.bodies[a].thickness_m + request.bodies[b].thickness_m;
+            let cushion = problem.bodies[a].thickness_m + problem.bodies[b].thickness_m;
             sa.within(other, cushion).count()
         } else {
             0

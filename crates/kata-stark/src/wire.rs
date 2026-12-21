@@ -1,9 +1,10 @@
 //! The byte layout read by `cpp/protocol.cpp`: little-endian, counts as u32.
-use crate::{COMMIT, Config, Error, Kind, Reply, Request};
+use crate::COMMIT;
+use kata_physics::{Body, Config, Error, Kind, Problem, Reply};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 struct Writer(Vec<u8>);
 
@@ -50,11 +51,10 @@ impl Writer {
     }
 }
 
-fn encode_body(w: &mut Writer, b: &crate::Body) {
+fn encode_body(w: &mut Writer, b: &Body) {
     w.u8(match b.kind {
         Kind::Pinned => 0,
-        Kind::Solid => 1,
-        Kind::Membrane => 2,
+        Kind::Soft => 1,
     });
     w.len(b.rest.len());
     w.points(&b.rest);
@@ -64,11 +64,12 @@ fn encode_body(w: &mut Writer, b: &crate::Body) {
     w.indices(&b.contact_triangles);
     w.u32(b.surface_points);
     w.f64(b.thickness_m);
-    w.f64(b.density);
-    w.f64(b.moduli[0]);
-    w.f64(b.moduli[1]);
-    w.f64(b.surface_moduli[0]);
-    w.f64(b.surface_moduli[1]);
+    w.f64(b.volume_density);
+    w.f64(b.surface_density);
+    w.f64(b.solid_moduli[0]);
+    w.f64(b.solid_moduli[1]);
+    w.f64(b.membrane_moduli[0]);
+    w.f64(b.membrane_moduli[1]);
     w.f64(b.bending_nm);
     w.indices(&b.tets);
     for v in b.shape.iter().flatten().chain(&b.volume) {
@@ -120,32 +121,32 @@ fn encode_body(w: &mut Writer, b: &crate::Body) {
     }
 }
 
-pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path) -> Vec<u8> {
+pub fn encode(problem: &Problem, config: &Config, codegen: &Path, output: &Path) -> Vec<u8> {
     let mut w = Writer(vec![]);
     w.u32(MAGIC);
     w.u32(VERSION);
-    w.f64(request.tolerance_n);
-    w.u32(request.iterations);
+    w.f64(problem.tolerance_n);
+    w.u32(problem.iterations);
     w.u32(config.threads);
     w.u32(config.attempts);
     w.u32(config.halvings);
     w.f64(config.step_reach_m);
-    w.points(&[request.gravity]);
-    w.f64(request.contact.min_stiffness);
-    w.f64(request.contact.max_stiffness);
-    w.f64(request.contact.friction_stick_slide_threshold);
-    w.u8(request.contact.triangle_point_enabled.into());
-    w.u8(request.contact.edge_edge_enabled.into());
+    w.points(&[problem.gravity]);
+    w.f64(problem.contact.min_stiffness);
+    w.f64(problem.contact.max_stiffness);
+    w.f64(problem.contact.friction_stick_slide_threshold);
+    w.u8(problem.contact.triangle_point_enabled.into());
+    w.u8(problem.contact.edge_edge_enabled.into());
     w.text(codegen);
     w.text(output);
-    w.len(request.bodies.len());
-    for b in &request.bodies {
+    w.len(problem.bodies.len());
+    for b in &problem.bodies {
         encode_body(&mut w, b);
     }
-    w.indices(&request.pairs);
-    w.f64s(&request.pair_friction);
-    w.len(request.attachments.len());
-    for a in &request.attachments {
+    w.indices(&problem.pairs);
+    w.f64s(&problem.pair_friction);
+    w.len(problem.attachments.len());
+    for a in &problem.attachments {
         w.u32(a.body_a);
         w.u32(a.body_b);
         w.u8(a.kind as u8);
@@ -155,8 +156,8 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
         w.f64(a.stiffness_n_m);
         w.f64(a.tolerance_m);
     }
-    w.len(request.links.len());
-    for l in &request.links {
+    w.len(problem.links.len());
+    for l in &problem.links {
         w.u32(l.body_a);
         w.u32(l.node_a);
         w.u32(l.body_b);
@@ -195,7 +196,7 @@ impl Reader<'_> {
     }
 }
 
-pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
+pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
     let mut r = Reader(bytes);
     if r.u32()? != MAGIC {
         return Err(Error::Failed("Stark's reply is not a kata-stark reply".into()));
@@ -216,7 +217,7 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
     let mut positions = vec![];
     for body in 0..r.u32()? as usize {
         let n = r.u32()? as usize;
-        if request.bodies.get(body).is_none_or(|b| b.rest.len() != n) {
+        if problem.bodies.get(body).is_none_or(|b| b.rest.len() != n) {
             return Err(Error::Failed("Stark's reply does not match the request".into()));
         }
         let mut points = Vec::with_capacity(n);
@@ -232,13 +233,13 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
         }
         positions.push(points);
     }
-    if positions.len() != request.bodies.len() {
+    if positions.len() != problem.bodies.len() {
         return Err(Error::Failed("Stark's reply does not match the request".into()));
     }
-    if !residual_n.is_finite() || (converged && residual_n > request.tolerance_n) {
+    if !residual_n.is_finite() || (converged && residual_n > problem.tolerance_n) {
         return Err(Error::Failed(format!(
             "Stark's reply is inconsistent: residual {residual_n} N with converged {converged} against tolerance {} N",
-            request.tolerance_n
+            problem.tolerance_n
         )));
     }
     Ok(Reply {
@@ -254,7 +255,7 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AttachmentGroup, AttachmentKind, Body, ContactParams, CrossLink, Kind, PinGroup};
+    use kata_physics::{AttachmentGroup, AttachmentKind, ContactParams, CrossLink, PinGroup};
 
     fn sample_body(kind: Kind, n: usize) -> Body {
         Body {
@@ -269,9 +270,10 @@ mod tests {
             contact_triangles: vec![],
             surface_points: u32::try_from(n).expect("small"),
             thickness_m: 0.,
-            density: 0.,
-            moduli: [1., 1.],
-            surface_moduli: [0., 0.],
+            volume_density: 0.,
+            surface_density: 0.,
+            solid_moduli: [0., 0.],
+            membrane_moduli: [0., 0.],
             bending_nm: 0.,
             tets: vec![],
             shape: vec![],
@@ -303,31 +305,32 @@ mod tests {
 
     #[test]
     fn a_non_finite_reply_is_a_failure() {
-        let request = Request {
+        let problem = Problem {
             tolerance_n: 1.,
             iterations: 1,
             gravity: [0., -9.81, 0.],
             contact: ContactParams::default(),
-            bodies: vec![sample_body(Kind::Membrane, 1)],
+            bodies: vec![sample_body(Kind::Soft, 1)],
             pairs: vec![],
             pair_friction: vec![],
             attachments: vec![],
             links: vec![],
         };
-        assert!(decode(&reply(true, 1.), &request).is_ok());
-        assert!(matches!(decode(&reply(false, 1.), &request), Err(Error::Failed(_))));
+        assert!(decode(&reply(true, 1.), &problem).is_ok());
+        assert!(matches!(decode(&reply(false, 1.), &problem), Err(Error::Failed(_))));
         assert!(matches!(
-            decode(&reply(true, f64::NAN), &request),
+            decode(&reply(true, f64::NAN), &problem),
             Err(Error::Failed(_))
         ));
     }
 
     #[test]
-    fn wire_v6_validates_and_encodes_new_primitives() {
-        let mut a = sample_body(Kind::Membrane, 3);
+    fn wire_v7_validates_and_encodes_primitives() {
+        let mut a = sample_body(Kind::Soft, 3);
         a.triangles = vec![[0, 1, 2]];
         a.contact_triangles = vec![[0, 1, 2]];
-        a.density = 0.25;
+        a.membrane_moduli = [1., 1.];
+        a.surface_density = 0.25;
         a.proximal_n_m = 5.0;
         a.pin_groups.push(PinGroup {
             points: vec![0],
@@ -337,7 +340,7 @@ mod tests {
         });
         let mut b = sample_body(Kind::Pinned, 3);
         b.triangles = vec![[0, 1, 2]];
-        let req = Request {
+        let problem = Problem {
             tolerance_n: 1e-6,
             iterations: 20,
             gravity: [0., -9.81, 0.],
@@ -371,7 +374,7 @@ mod tests {
                 tension_only: true,
             }],
         };
-        assert!(req.validate().is_ok());
+        assert!(problem.validate().is_ok());
         let cfg = Config {
             threads: 1,
             attempts: 5,
@@ -382,116 +385,33 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
         };
-        let encoded = encode(&req, &cfg, Path::new("/tmp/cg"), Path::new("/tmp/out"));
+        let encoded = encode(&problem, &cfg, Path::new("/tmp/cg"), Path::new("/tmp/out"));
         assert_eq!(&encoded[..4], &MAGIC.to_le_bytes());
         assert_eq!(&encoded[4..8], &VERSION.to_le_bytes());
 
         // Validation catches bad barycentric sum, pinned density, and invalid contact stiffness bounds.
-        let mut bad_bary = req.clone();
+        let mut bad_bary = problem.clone();
         bad_bary.attachments[0].bary_b = vec![0.5, 0.5, 0.5];
         assert!(bad_bary.validate().is_err());
 
-        let mut bad_density = req.clone();
-        bad_density.bodies[1].density = 1.0;
+        let mut bad_density = problem.clone();
+        bad_density.bodies[1].surface_density = 1.0;
         assert!(bad_density.validate().is_err());
 
-        let mut bad_contact = req.clone();
+        let mut bad_contact = problem.clone();
         bad_contact.contact.max_stiffness = 1e4;
         assert!(bad_contact.validate().is_err());
 
-        let mut zero_min_k = req.clone();
+        let mut zero_min_k = problem.clone();
         zero_min_k.contact.min_stiffness = 0.0;
         assert!(zero_min_k.validate().is_err());
 
-        let mut zero_thresh = req.clone();
+        let mut zero_thresh = problem.clone();
         zero_thresh.contact.friction_stick_slide_threshold = 0.0;
         assert!(zero_thresh.validate().is_err());
 
-        let mut empty_contact = req;
+        let mut empty_contact = problem;
         empty_contact.bodies[1].triangles.clear();
         assert!(empty_contact.validate().is_err());
-    }
-
-    #[test]
-    fn body_and_config_validate_reject_malformed_inputs() {
-        let mut body = sample_body(Kind::Solid, 4);
-        body.triangles = vec![[0, 1, 2]];
-        body.tets = vec![[0, 1, 2, 3]];
-        body.shape = vec![[0.0; 9]];
-        body.volume = vec![1.0];
-        let req = Request {
-            tolerance_n: 1e-6,
-            iterations: 10,
-            gravity: [0.0; 3],
-            contact: ContactParams::default(),
-            bodies: vec![body],
-            pairs: vec![],
-            pair_friction: vec![],
-            attachments: vec![],
-            links: vec![],
-        };
-        assert!(req.validate().is_ok());
-
-        let mut bad_start = req.clone();
-        bad_start.bodies[0].start.pop();
-        assert!(bad_start.validate().is_err());
-
-        let mut bad_target = req.clone();
-        bad_target.bodies[0].target.pop();
-        assert!(bad_target.validate().is_err());
-
-        let mut bad_surface = req.clone();
-        bad_surface.bodies[0].surface_points = 5;
-        assert!(bad_surface.validate().is_err());
-
-        let mut bad_tri = req.clone();
-        bad_tri.bodies[0].triangles = vec![[0, 1, 4]];
-        assert!(bad_tri.validate().is_err());
-
-        let mut bad_tet = req.clone();
-        bad_tet.bodies[0].tets = vec![[0, 1, 2, 9]];
-        assert!(bad_tet.validate().is_err());
-
-        let mut bad_shape = req.clone();
-        bad_shape.bodies[0].shape.clear();
-        assert!(bad_shape.validate().is_err());
-
-        let mut bad_vol = req.clone();
-        bad_vol.bodies[0].volume.clear();
-        assert!(bad_vol.validate().is_err());
-
-        let mut bad_load = req;
-        bad_load.bodies[0].loads.push((9, [0.0, 1.0, 0.0]));
-        assert!(bad_load.validate().is_err());
-
-        let cfg = Config {
-            threads: 1,
-            attempts: 5,
-            halvings: 5,
-            timeout_s: 10.,
-            drain_s: 1.,
-            pin_stiffness_n_m: 1e6,
-            pin_tolerance_m: 1e-6,
-            step_reach_m: 0.01,
-        };
-        assert!(cfg.validate().is_ok());
-        assert!(Config { timeout_s: 0.0, ..cfg }.validate().is_err());
-        assert!(
-            Config {
-                timeout_s: f64::NAN,
-                ..cfg
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(Config { drain_s: -1.0, ..cfg }.validate().is_err());
-        assert!(
-            Config {
-                drain_s: f64::INFINITY,
-                ..cfg
-            }
-            .validate()
-            .is_err()
-        );
     }
 }

@@ -182,7 +182,7 @@ int32_t kata_dembones_solve(const KataDemBonesInput* in, const KataDemBonesParam
                 sum += row[s].second;
             }
             if (!(sum > 0.0) || !std::isfinite(sum)) {
-                copy_error("Dem Bones produced a vertex with zero total skin weight", error, error_length);
+                copy_error("skinning solver produced a vertex with zero total skin weight", error, error_length);
                 return 1;
             }
             uint32_t* dst_bones = out->out_weight_bones + static_cast<size_t>(i) * stride;
@@ -201,7 +201,7 @@ int32_t kata_dembones_solve(const KataDemBonesInput* in, const KataDemBonesParam
         copy_error(problem.what(), error, error_length);
         return 1;
     } catch (...) {
-        copy_error("unknown error in Dem Bones solver", error, error_length);
+        copy_error("unknown error in skinning solver", error, error_length);
         return 1;
     }
 }

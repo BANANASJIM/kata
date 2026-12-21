@@ -767,6 +767,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "kata-physics",
  "kata-stark",
  "serde",
  "serde_json",
@@ -844,7 +845,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "kata-stark",
+ "kata-physics",
  "serde",
  "serde_json",
 ]
@@ -928,6 +929,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-physics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-py"
 version = "0.1.0"
 dependencies = [
@@ -984,6 +993,7 @@ name = "kata-stark"
 version = "0.1.0"
 dependencies = [
  "cmake",
+ "kata-physics",
  "rustix",
  "serde",
  "serde_json",

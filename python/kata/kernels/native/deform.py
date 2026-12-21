@@ -212,6 +212,6 @@ def soft_solve(
     meshes: Mapping[str, Mesh],
     volumes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> Any:
-    """Quasi-static equilibrium of soft and pinned bodies in contact, by Stark."""
+    """Quasi-static equilibrium of soft and pinned bodies in contact."""
     vol_dict = None if volumes is None else {name: dict(vol) for name, vol in volumes.items()}
     return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()}, vol_dict)

@@ -9,7 +9,7 @@
 #include <Eigen/Dense>
 
 namespace kata {
-enum class Kind : uint8_t { Pinned = 0, Solid = 1, Membrane = 2 };
+enum class Kind : uint8_t { Pinned = 0, Soft = 1 };
 enum class AttachmentKind : uint8_t { PointPoint = 0, PointEdge = 1, PointTriangle = 2 };
 
 struct TriRest {
@@ -70,11 +70,12 @@ struct Body {
     std::vector<std::array<int, 3>> contact_triangles; // optional subset for contact; empty uses triangles
     int surface_points = 0;                            // surface points come first
     double thickness = 0.0;                            // contact thickness; 0 when the body is in no contact pair
-    double density = 0.0;                              // kg/m^3 for solids, kg/m^2 for membranes
-    double mu = 0.0;                                   // solid: shear (Pa); membrane: in-plane shear (N/m)
-    double kappa = 0.0;                                // solid: bulk (Pa); membrane: in-plane area (N/m)
-    double surface_mu = 0.0;                           // solid composite: optional surface shear modulus (N/m)
-    double surface_kappa = 0.0;                        // solid composite: optional surface area modulus (N/m)
+    double volume_density = 0.0;                       // kg/m^3 lumped from tets
+    double surface_density = 0.0;                      // kg/m^2 lumped from triangles
+    double solid_mu = 0.0;                             // 3D tet shear modulus (Pa)
+    double solid_kappa = 0.0;                          // 3D tet bulk modulus (Pa)
+    double membrane_mu = 0.0;                          // 2D surface shear modulus (N/m)
+    double membrane_kappa = 0.0;                       // 2D surface area modulus (N/m)
     double bending = 0.0;                              // discrete-shell bending stiffness (N m)
     std::vector<std::array<int, 4>> tets;
     std::vector<double> shape; // per tet: row-major 3x3, rest edges inverse times the inverse active stretch
@@ -115,7 +116,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 6;
+constexpr uint32_t VERSION = 7;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);

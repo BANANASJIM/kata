@@ -2,10 +2,10 @@ use super::{Body, BodyVolume, Material, Object, Start, material, volume::Cell, w
 use glam::{DVec3, Vec3};
 use kata_kernel::tet::tet_boundary;
 use kata_model::Mesh;
-use kata_stark::{Kind, PinGroup};
+use kata_physics::{Kind, PinGroup};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The body as Kata audits it, the body as Stark solves it, and a note for the receipt.
+/// The body as Kata audits it, the body as the solver sees it, and a note for the receipt.
 pub(super) fn body(
     mesh: &Mesh,
     body: &Body,
@@ -14,11 +14,11 @@ pub(super) fn body(
     needs_faces: bool,
     given: Option<&Start>,
     default_pin: (f64, f64),
-) -> Result<(Object, kata_stark::Body, Option<String>), String> {
+) -> Result<(Object, kata_physics::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
     check_layers(mat, body)?;
-    let density = forces(body, mat, touches)?;
+    let densities = forces(body, mat, touches)?;
     let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     if positions.is_empty() || mesh.indices.is_empty() {
         return Err("supply a triangle surface".into());
@@ -26,9 +26,10 @@ pub(super) fn body(
     let contact_set = resolve_contact_faces(mesh, body, needs_faces)?;
     let surface = positions.len();
     let mut target = positions.clone();
-    let (kind, rest, cells, moduli, cell_moduli) = model(mesh, mat, body, volume, positions, &mut target)?;
+    let (kind, rest, cells, solid_moduli, membrane_moduli, cell_moduli) =
+        model(mesh, mat, body, volume, positions, &mut target)?;
     let start = given.map_or_else(|| Ok(target.clone()), |g| g.positions(surface, target.len()))?;
-    if kind == Kind::Membrane || body.surface_moduli_n_m.is_some() {
+    if membrane_moduli.iter().any(|&v| v > 0.) {
         check_triangles(mesh, &rest, &target, &start)?;
     }
     let ids: BTreeMap<_, _> = mesh.point_keys().iter().copied().zip(0..surface).collect();
@@ -83,8 +84,8 @@ pub(super) fn body(
                 (&rest, &start, &target),
                 contact_triangles,
                 surface,
-                density,
-                moduli,
+                densities,
+                (solid_moduli, membrane_moduli),
                 &cells,
                 cell_moduli,
                 pin_groups,
@@ -131,15 +132,15 @@ fn soft_body(
     (rest, start, target): (&[DVec3], &[DVec3], &[DVec3]),
     contact_triangles: Vec<[u32; 3]>,
     surface: usize,
-    density: f64,
-    moduli: [f64; 2],
+    (volume_density, surface_density): (f64, f64),
+    (solid_moduli, membrane_moduli): ([f64; 2], [f64; 2]),
     cells: &[Cell],
     cell_moduli: Vec<[f64; 2]>,
     pin_groups: Vec<PinGroup>,
     loads: Vec<(u32, [f64; 3])>,
-) -> kata_stark::Body {
+) -> kata_physics::Body {
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
-    kata_stark::Body {
+    kata_physics::Body {
         kind,
         tri_rest: body.tri_rest.clone(),
         segments: body.segments.clone(),
@@ -151,9 +152,10 @@ fn soft_body(
         contact_triangles,
         surface_points: u32_index(surface),
         thickness_m: body.thickness_m,
-        density,
-        moduli,
-        surface_moduli: body.surface_moduli_n_m.map_or([0.; 2], super::SurfaceModuli::pair),
+        volume_density,
+        surface_density,
+        solid_moduli,
+        membrane_moduli,
         bending_nm: body.bending_nm,
         tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
         shape: cells.iter().map(Cell::row_major).collect(),
@@ -402,7 +404,7 @@ fn check_triangles(mesh: &Mesh, rest: &[DVec3], target: &[DVec3], start: &[DVec3
 }
 
 /// The guide, proximal, density, loads and contact thickness a body asks for, against its material.
-fn forces(body: &Body, mat: Material, touches: bool) -> Result<f64, String> {
+fn forces(body: &Body, mat: Material, touches: bool) -> Result<(f64, f64), String> {
     let rigid = matches!(mat, Material::Rigid);
     if !body.guide_n_m.is_finite() || body.guide_n_m < 0. {
         return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
@@ -425,24 +427,27 @@ fn forces(body: &Body, mat: Material, touches: bool) -> Result<f64, String> {
     if rigid && !body.loads_n.is_empty() {
         return Err("loads_n requires a soft object".into());
     }
-    let density = match mat {
+    let densities = match mat {
         Material::Solid { .. } => {
-            if body.density_kg_m2 > 0. {
-                return Err("density_kg_m2 requires a membrane body; use density_kg_m3 on solids".into());
+            if body.density_kg_m2 > 0. && body.surface_moduli_n_m.is_none() {
+                return Err(
+                    "density_kg_m2 requires a membrane or solid surface_moduli_n_m; use density_kg_m3 on plain solids"
+                        .into(),
+                );
             }
-            body.density_kg_m3
+            (body.density_kg_m3, body.density_kg_m2)
         }
         Material::Membrane { .. } => {
             if body.density_kg_m3 > 0. {
                 return Err("density_kg_m3 requires a solid body; use density_kg_m2 on membranes".into());
             }
-            body.density_kg_m2
+            (0.0, body.density_kg_m2)
         }
         Material::Rigid => {
             if body.density_kg_m3 > 0. || body.density_kg_m2 > 0. {
                 return Err("density requires a soft body".into());
             }
-            0.0
+            (0.0, 0.0)
         }
     };
     if touches && (!body.thickness_m.is_finite() || body.thickness_m <= 0.) {
@@ -451,7 +456,7 @@ fn forces(body: &Body, mat: Material, touches: bool) -> Result<f64, String> {
             body.thickness_m
         ));
     }
-    Ok(density)
+    Ok(densities)
 }
 
 fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), String> {
@@ -472,7 +477,7 @@ fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), Str
     }
 }
 
-/// Refuses a surface whose edges Stark's discrete-shell bending cannot hinge, naming the edges and any points with
+/// Refuses a surface whose edges discrete-shell bending cannot hinge, naming the edges and any points with
 /// three faces inside the surface, which cause it.
 fn hinges(mesh: &Mesh) -> Result<(), String> {
     let faults = kata_lib::topology::hinge_faults(&mesh.indices);
@@ -514,7 +519,7 @@ fn hinges(mesh: &Mesh) -> Result<(), String> {
     }
     let (a, b) = first.edge;
     Err(format!(
-        "bending_nm: {} edges have ends that share more points than the far corners of their faces, so Stark's \
+        "bending_nm: {} edges have ends that share more points than the far corners of their faces, so discrete-shell \
          bending cannot hinge them; for example the edge between point IDs {} and {} shares {:?}. {}",
         faults.len(),
         id(&a),
@@ -524,9 +529,15 @@ fn hinges(mesh: &Mesh) -> Result<(), String> {
     ))
 }
 
-type PinnedPrepared = (kata_stark::Body, Option<String>, weld::Welded, Vec<[u32; 3]>, Vec<u32>);
+type PinnedPrepared = (
+    kata_physics::Body,
+    Option<String>,
+    weld::Welded,
+    Vec<[u32; 3]>,
+    Vec<u32>,
+);
 
-/// A fully fixed part as Stark sees it: seam copies (coincident at the target) merged over ALL triangles
+/// A fully fixed part as the solver sees it: seam copies (coincident at the target) merged over ALL triangles
 /// so attachments can still target non-contact triangles, while contact triangles reflect the subset filter.
 fn pinned_body(
     mesh: &Mesh,
@@ -580,7 +591,7 @@ fn pinned_body(
     } else {
         vec![]
     };
-    let pinned = kata_stark::Body {
+    let pinned = kata_physics::Body {
         kind: Kind::Pinned,
         tri_rest: vec![],
         segments: vec![],
@@ -592,9 +603,10 @@ fn pinned_body(
         contact_triangles,
         surface_points: n,
         thickness_m: body.thickness_m,
-        density: 0.0,
-        moduli: [0., 0.],
-        surface_moduli: [0., 0.],
+        volume_density: 0.0,
+        surface_density: 0.0,
+        solid_moduli: [0., 0.],
+        membrane_moduli: [0., 0.],
         bending_nm: 0.,
         tets: vec![],
         shape: vec![],
@@ -608,9 +620,9 @@ fn pinned_body(
     Ok((pinned, note, welded, contact_faces, contact_ids))
 }
 
-type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2], Vec<[f64; 2]>);
+type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2], [f64; 2], Vec<[f64; 2]>);
 
-/// The solver's kind, rest positions, cells, uniform moduli and per-cell moduli; solids append their
+/// The solver's kind, rest positions, cells, solid/membrane moduli and per-cell moduli; solids append their
 /// interior nodes to `target`.
 fn model(
     mesh: &Mesh,
@@ -621,7 +633,7 @@ fn model(
     target: &mut Vec<DVec3>,
 ) -> Result<Model, String> {
     Ok(match (mat, volume) {
-        (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.], vec![]),
+        (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.], [0., 0.], vec![]),
         (Material::Solid { mu_pa, kappa_pa }, Some(vol)) => {
             if vol.interior_rest.len() != vol.interior_position.len() {
                 return Err(format!(
@@ -640,18 +652,21 @@ fn model(
             let cell_moduli = body.cell_moduli_pa.as_deref().unwrap_or(&vol.cell_moduli_pa);
             let cells = vol.build(&rest, fiber, stretch, cell_moduli)?;
             check_surface(mesh, &vol.cells)?;
+            let membrane_moduli = body.surface_moduli_n_m.map_or([0.; 2], super::SurfaceModuli::pair);
             (
-                Kind::Solid,
+                Kind::Soft,
                 rest,
                 cells,
                 [mu_pa.into(), kappa_pa.into()],
+                membrane_moduli,
                 cell_moduli.to_vec(),
             )
         }
         (Material::Membrane { tension_n_m, area_n_m }, None) => (
-            Kind::Membrane,
+            Kind::Soft,
             material::rest(mesh)?,
             vec![],
+            [0., 0.],
             [tension_n_m.into(), area_n_m.into()],
             vec![],
         ),

@@ -420,13 +420,13 @@ pub fn solve(input: &Input, params: &Params) -> Result<Output, String> {
         || out_matrices.iter().any(|v| !v.is_finite())
         || out_weight_values.iter().any(|v| !v.is_finite())
     {
-        return Err("Dem Bones produced non-finite output".into());
+        return Err("skinning solver produced non-finite output".into());
     }
     if out_weight_values.chunks_exact(weight_width).any(|row| {
         let sum: f64 = row.iter().sum();
         !sum.is_finite() || sum <= 0.0
     }) {
-        return Err("Dem Bones produced a vertex with zero total skin weight".into());
+        return Err("skinning solver produced a vertex with zero total skin weight".into());
     }
     let joints = out_weight_bones
         .into_iter()

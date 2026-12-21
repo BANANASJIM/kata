@@ -1,12 +1,13 @@
-use kata_stark::{
-    AttachmentGroup, AttachmentKind, Body, Config, ContactParams, CrossLink, Hinge, Kind, PinGroup, Request, Segment,
-    TriRest, solve,
+use kata_physics::{
+    AttachmentGroup, AttachmentKind, Body, Config, ContactParams, CrossLink, Hinge, Kind, PinGroup, Problem, Segment,
+    Solver, TriRest,
 };
+use kata_stark::{Stark, solve};
 
 fn panel() -> Body {
     let rest = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., -1., 0.]];
     Body {
-        kind: Kind::Membrane,
+        kind: Kind::Soft,
         start: rest.clone(),
         target: rest.clone(),
         rest,
@@ -14,9 +15,10 @@ fn panel() -> Body {
         contact_triangles: vec![],
         surface_points: 4,
         thickness_m: 0.001,
-        density: 0.,
-        moduli: [10., 20.],
-        surface_moduli: [0., 0.],
+        volume_density: 0.,
+        surface_density: 0.,
+        solid_moduli: [0., 0.],
+        membrane_moduli: [10., 20.],
         bending_nm: 0.,
         tets: vec![],
         shape: vec![],
@@ -48,8 +50,8 @@ fn panel() -> Body {
     }
 }
 
-fn scene() -> Request {
-    Request {
+fn scene() -> Problem {
+    Problem {
         bodies: vec![panel()],
         iterations: 100,
         tolerance_n: 1e-6,
@@ -64,14 +66,14 @@ fn scene() -> Request {
 
 #[derive(serde::Deserialize)]
 struct Settings {
-    stark: Config,
+    solver: Config,
 }
 fn settings() -> Settings {
     serde_json::from_str(include_str!("../../../assets/soft_solve.json")).expect("solver settings")
 }
-fn equilibrium(request: &Request) -> Vec<Vec<[f64; 3]>> {
+fn equilibrium(problem: &Problem) -> Vec<Vec<[f64; 3]>> {
     let settings = settings();
-    let reply = solve(request, &settings.stark).expect("Stark solve");
+    let reply = Stark.solve(problem, &settings.solver).expect("solver run");
     assert!(reply.converged, "{reply:?}");
     reply.positions
 }
@@ -129,15 +131,15 @@ fn attachments_close_separated_stations() {
 fn friction_is_indexed_by_declared_contact() {
     let mut r = scene();
     r.pair_friction.push(0.3);
-    assert!(solve(&r, &settings().stark).is_err());
+    assert!(solve(&r, &settings().solver).is_err());
     r.pairs.push([0, 0]);
     assert!((equilibrium(&r)[0][3][1] + 1.).abs() < 1e-6);
 }
 
-fn rejects(change: impl FnOnce(&mut Request), reason: &str) {
-    let mut request = scene();
-    change(&mut request);
-    let error = solve(&request, &settings().stark).expect_err("invalid request");
+fn rejects(change: impl FnOnce(&mut Problem), reason: &str) {
+    let mut problem = scene();
+    change(&mut problem);
+    let error = solve(&problem, &settings().solver).expect_err("invalid problem");
     assert!(error.to_string().contains(reason), "{error}");
 }
 
@@ -206,8 +208,8 @@ fn invalid_contact_and_singular_hinges_are_rejected_before_launch() {
 #[test]
 fn composite_layers_require_compatible_bodies_and_indices() {
     rejects(|r| r.bodies[0].kind = Kind::Pinned, "soft body");
-    rejects(|r| r.bodies[0].surface_moduli = [10., 20.], "surface_moduli");
-    rejects(|r| r.bodies[0].cell_moduli = vec![[100., 300.]], "cell_moduli");
+    rejects(|r| r.bodies[0].solid_moduli = [10., 20.], "tets");
+    rejects(|r| r.bodies[0].cell_moduli = vec![[100., 300.]], "tets");
     rejects(
         |r| {
             r.bodies[0].segments.push(Segment {
@@ -222,10 +224,10 @@ fn composite_layers_require_compatible_bodies_and_indices() {
     );
 }
 
-fn solid() -> Request {
-    let mut request = scene();
-    let body = &mut request.bodies[0];
-    body.kind = Kind::Solid;
+fn solid() -> Problem {
+    let mut problem = scene();
+    let body = &mut problem.bodies[0];
+    body.kind = Kind::Soft;
     body.rest[3] = [0., 0., 1.];
     body.start.clone_from(&body.rest);
     body.target.clone_from(&body.rest);
@@ -233,44 +235,144 @@ fn solid() -> Request {
     body.tets = vec![[0, 1, 2, 3]];
     body.shape = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]];
     body.volume = vec![1. / 6.];
+    body.solid_moduli = [10., 20.];
+    body.membrane_moduli = [0., 0.];
     body.tri_rest.clear();
     body.hinges.clear();
-    request
+    problem
 }
 
 #[test]
 fn cell_moduli_override_the_uniform_material() {
-    let mut request = solid();
-    request.bodies[0].loads.push((3, [0., 0., -1.]));
-    let soft = equilibrium(&request)[0][3][2];
+    let mut problem = solid();
+    problem.bodies[0].loads.push((3, [0., 0., -1.]));
+    let soft = equilibrium(&problem)[0][3][2];
     let stiff = [100., 200.];
-    request.bodies[0].cell_moduli = vec![stiff];
-    let overridden = equilibrium(&request)[0][3][2];
+    problem.bodies[0].cell_moduli = vec![stiff];
+    let overridden = equilibrium(&problem)[0][3][2];
     assert!(overridden > soft);
-    request.bodies[0].cell_moduli.clear();
-    request.bodies[0].moduli = stiff;
-    assert!((equilibrium(&request)[0][3][2] - overridden).abs() < 1e-6);
+    problem.bodies[0].cell_moduli.clear();
+    problem.bodies[0].solid_moduli = stiff;
+    assert!((equilibrium(&problem)[0][3][2] - overridden).abs() < 1e-6);
 }
 
 #[test]
 fn explicit_hinge_bends_a_solid_without_a_membrane() {
-    let mut request = solid();
-    request.bodies[0].hinges.push(Hinge {
+    let mut problem = solid();
+    problem.bodies[0].hinges.push(Hinge {
         verts: [0, 1, 2, 3],
         rest_angle: -1.,
         edge_over_height: 1.,
         stiffness: 1.,
     });
-    assert!(equilibrium(&request)[0][3][1] < -0.01);
+    assert!(equilibrium(&problem)[0][3][1] < -0.01);
+}
+
+#[test]
+fn composite_tet_membrane_and_cable_body_solves_stably() {
+    // One shared-vertex body combining 3D tet volume + 2D surface membrane + 1D tension-only cable
+    // plus both volume_density and surface_density under gravity.
+    let mut base = solid();
+    base.gravity = [0., 0., -9.81];
+    base.bodies[0].volume_density = 5.0;
+    let tet_only_z = equilibrium(&base)[0][3][2];
+
+    let mut with_membrane = base.clone();
+    with_membrane.bodies[0].membrane_moduli = [25., 50.];
+    let tet_membrane_z = equilibrium(&with_membrane)[0][3][2];
+    assert!(
+        tet_membrane_z > tet_only_z + 1e-4,
+        "2D surface membrane should stiffen 3D tet sag: {tet_membrane_z} vs {tet_only_z}"
+    );
+
+    // Adding surface_density adds gravitational weight on the same shared vertices without doubling loads.
+    let mut with_surface_mass = with_membrane.clone();
+    with_surface_mass.bodies[0].surface_density = 2.0;
+    let heavier_z = equilibrium(&with_surface_mass)[0][3][2];
+    assert!(
+        heavier_z < tet_membrane_z - 1e-4,
+        "surface_density should increase sag: {heavier_z} vs {tet_membrane_z}"
+    );
+
+    // Adding a taut 1D cable along edge (0, 3) pulls apex vertex 3 down further on the same shared mesh.
+    let mut full_composite = with_surface_mass;
+    full_composite.bodies[0].segments.push(Segment {
+        a: 0,
+        b: 3,
+        rest_m: 0.7,
+        stiffness_n_m: 40.,
+        tension_only: true,
+    });
+    let composite_z = equilibrium(&full_composite)[0][3][2];
+    assert!(
+        composite_z < heavier_z - 1e-2,
+        "taut 1D cable should pull apex down: {composite_z} vs {heavier_z}"
+    );
+}
+
+#[test]
+fn pure_cable_body_without_tets_or_triangles_solves_stably() {
+    let rest = vec![[0., 0., 0.], [1., 0., 0.]];
+    let cable = Body {
+        kind: Kind::Soft,
+        rest: rest.clone(),
+        start: rest.clone(),
+        target: rest,
+        triangles: vec![],
+        contact_triangles: vec![],
+        surface_points: 0,
+        thickness_m: 0.,
+        volume_density: 0.,
+        surface_density: 0.,
+        solid_moduli: [0., 0.],
+        cell_moduli: vec![],
+        membrane_moduli: [0., 0.],
+        tri_rest: vec![],
+        bending_nm: 0.,
+        tets: vec![],
+        shape: vec![],
+        volume: vec![],
+        segments: vec![Segment {
+            a: 0,
+            b: 1,
+            rest_m: 1.0,
+            stiffness_n_m: 100.0,
+            tension_only: false,
+        }],
+        hinges: vec![],
+        pin_groups: vec![PinGroup {
+            points: vec![0],
+            targets: vec![],
+            stiffness_n_m: 1e6,
+            tolerance_m: 1e-6,
+        }],
+        guide_n_m: 0.,
+        proximal_n_m: 0.,
+        loads: vec![(1, [10.0, 0.0, 0.0])],
+    };
+    let problem = Problem {
+        bodies: vec![cable],
+        iterations: 100,
+        tolerance_n: 1e-6,
+        gravity: [0., 0., 0.],
+        contact: ContactParams::default(),
+        attachments: vec![],
+        links: vec![],
+        pairs: vec![],
+        pair_friction: vec![],
+    };
+    let x = equilibrium(&problem);
+    // Hookean spring F = k * (l - rest) => 10 = 100 * (l - 1.0) => l = 1.1.
+    assert!((x[0][1][0] - 1.1).abs() < 1e-5, "cable tip x was {}", x[0][1][0]);
 }
 
 #[test]
 fn point_triangle_attachment_cross_link_and_gravity_work_together() {
     // Soft solid hanging under gravity, with a PT attachment to a pinned triangle and a cross-link.
-    let mut request = solid();
-    request.gravity = [0., 0., -9.81];
-    request.bodies[0].density = 5.0;
-    let base_z = equilibrium(&request)[0][3][2];
+    let mut problem = solid();
+    problem.gravity = [0., 0., -9.81];
+    problem.bodies[0].volume_density = 5.0;
+    let base_z = equilibrium(&problem)[0][3][2];
     assert!(base_z < 1.0 - 1e-3);
 
     let support_pts = vec![[0., -1., 1.2], [1., -1., 1.2], [0., 1., 1.2]];
@@ -286,9 +388,10 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
         contact_triangles: vec![],
         surface_points: 3,
         thickness_m: 0.,
-        density: 0.,
-        moduli: [0., 0.],
-        surface_moduli: [0., 0.],
+        volume_density: 0.,
+        surface_density: 0.,
+        solid_moduli: [0., 0.],
+        membrane_moduli: [0., 0.],
         bending_nm: 0.,
         tets: vec![],
         shape: vec![],
@@ -304,8 +407,8 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
         proximal_n_m: 0.,
         loads: vec![],
     };
-    request.bodies.push(support);
-    request.links.push(CrossLink {
+    problem.bodies.push(support);
+    problem.links.push(CrossLink {
         body_a: 0,
         node_a: 3,
         body_b: 1,
@@ -314,11 +417,11 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
         stiffness_n_m: 20.,
         tension_only: true,
     });
-    let lifted_z = equilibrium(&request)[0][3][2];
+    let lifted_z = equilibrium(&problem)[0][3][2];
     assert!(lifted_z > base_z);
 
-    request.links.clear();
-    request.attachments.push(AttachmentGroup {
+    problem.links.clear();
+    problem.attachments.push(AttachmentGroup {
         body_a: 0,
         body_b: 1,
         kind: AttachmentKind::PointTriangle,
@@ -328,7 +431,7 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
         stiffness_n_m: 1e5,
         tolerance_m: 1e-4,
     });
-    let attached = equilibrium(&request)[0][3];
+    let attached = equilibrium(&problem)[0][3];
     // Target point: 0.25*[0,-1,1.2] + 0.25*[1,-1,1.2] + 0.5*[0,1,1.2] = [0.25, 0.0, 1.2].
     assert!((attached[0] - 0.25).abs() < 2e-4);
     assert!(attached[1].abs() < 2e-4);

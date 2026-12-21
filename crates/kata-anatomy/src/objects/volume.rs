@@ -8,7 +8,7 @@ pub enum Fiber {
     Field(Vec<[f64; 3]>),
 }
 
-/// Binary volumetric mesh payload passed per solid body from Python to Stark.
+/// Binary volumetric mesh payload passed per solid body from Python to the solver.
 #[derive(Clone, Debug)]
 pub struct BodyVolume {
     pub cells: Vec<[u32; 4]>,

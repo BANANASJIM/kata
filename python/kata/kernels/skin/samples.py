@@ -237,7 +237,7 @@ def importance_uniformity_warning(sample_name: str, importance: NDArray[Any]) ->
     """Return a warning when sample importance weights are non-uniform."""
     imp = np.asarray(importance, dtype=np.float64)
     if len(imp) > 1 and not np.allclose(imp, imp[0]):
-        return f"sample {sample_name!r} carries non-uniform importance; Dem Bones weights uniformly"
+        return f"sample {sample_name!r} carries non-uniform importance; the skinning solver weights uniformly"
     return None
 
 

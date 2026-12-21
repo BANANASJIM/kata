@@ -10,6 +10,6 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Reuse the vendored Eigen copy from Stark so nothing is fetched at configure time.
+# Use the Eigen headers provided by pixi (or EIGEN_DIR) so nothing is fetched at configure time.
 add_library(kata_dembones STATIC dembones_shim.cpp)
-target_include_directories(kata_dembones SYSTEM PRIVATE ${DEM_BONES_DIR}/include ${EIGEN_DIR})
+target_include_directories(kata_dembones SYSTEM PRIVATE "${DEM_BONES_DIR}/include" "${EIGEN_DIR}")

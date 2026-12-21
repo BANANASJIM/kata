@@ -1,4 +1,4 @@
-//! Starts Stark cannot solve from, refused with the cells, points or faces named.
+//! Starts the solver cannot solve from, refused with the cells, points or faces named.
 use super::{Error, Object, audit, weld};
 use glam::DVec3;
 use kata_lib::{
@@ -14,8 +14,8 @@ pub(super) fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],
-    links: &[kata_stark::CrossLink],
-    bodies: &[kata_stark::Body],
+    links: &[kata_physics::CrossLink],
+    bodies: &[kata_physics::Body],
     (near_m, min_gap_m): (f64, f64),
     given: bool,
 ) -> Result<(), Error> {
@@ -58,7 +58,7 @@ pub(super) fn check(
         if !crossing.is_empty() {
             return Err(Error::Input(format!(
                 "contact {} and {} crosses at the start in {} face pairs (first {:?}); \
-                 Stark needs a start without crossings: move the parts apart or pose in smaller steps",
+                 the solver needs a start without crossings: move the parts apart or pose in smaller steps",
                 names[a],
                 names[b],
                 crossing.len(),
@@ -89,8 +89,12 @@ pub(super) fn check(
     Ok(())
 }
 
-/// `KataSegment` divides by `||x_b - x_a||` in its gradient; reject coincident endpoints when `rest_m > 0`.
-fn check_links(names: &[&String], links: &[kata_stark::CrossLink], bodies: &[kata_stark::Body]) -> Result<(), Error> {
+/// Unilateral and elastic segments divide by `||x_b - x_a||` in their gradient; reject coincident endpoints when `rest_m > 0`.
+fn check_links(
+    names: &[&String],
+    links: &[kata_physics::CrossLink],
+    bodies: &[kata_physics::Body],
+) -> Result<(), Error> {
     for (idx, link) in links.iter().enumerate() {
         if link.rest_m == 0.0 {
             continue;
@@ -137,7 +141,7 @@ fn check_contact_surfaces(names: &[&String], objects: &[Object], pairs: &[[u32; 
             let keys = object.mesh.point_keys();
             return Err(Error::Input(format!(
                 "{name}: {} pairs of contact surface points lie within {near_m} m of each other (first point IDs {} \
-                 and {}); Stark's contact cannot separate them, weld or move them",
+                 and {}); contact cannot separate them, weld or move them",
                 count, keys[used[a]], keys[used[b]]
             )));
         }

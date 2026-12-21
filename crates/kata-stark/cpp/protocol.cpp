@@ -71,11 +71,12 @@ Body body(std::FILE* in) {
     b.contact_triangles = cells<3>(in);
     b.surface_points = (int)count(in);
     b.thickness = take<double>(in);
-    b.density = take<double>(in);
-    b.mu = take<double>(in);
-    b.kappa = take<double>(in);
-    b.surface_mu = take<double>(in);
-    b.surface_kappa = take<double>(in);
+    b.volume_density = take<double>(in);
+    b.surface_density = take<double>(in);
+    b.solid_mu = take<double>(in);
+    b.solid_kappa = take<double>(in);
+    b.membrane_mu = take<double>(in);
+    b.membrane_kappa = take<double>(in);
     b.bending = take<double>(in);
     b.tets = cells<4>(in);
     b.shape = floats(in, 9 * b.tets.size());
