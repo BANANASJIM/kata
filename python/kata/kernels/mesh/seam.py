@@ -13,10 +13,12 @@ from kata.kernels.mesh.topology import (
     MANIFOLD_EDGE_FACES,
     TRIANGLE,
     combined_edge_dirs,
+    directed_boundary_edges,
     edge_uv_endpoints,
     polygon_boundary_edge_corners,
     polygon_boundary_loops,
     polygon_faces,
+    trace_boundary_loops,
 )
 
 if TYPE_CHECKING:
@@ -30,6 +32,9 @@ _DEGREES_HALF_TURN = 180.0
 _EXPECTED_WELD_LOOP_DROP = 2
 _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
+_MIN_CELL_M = 1e-6
+_CELL_PAD = 1.0 + 1e-6
+_NEIGHBOR_OFFSETS = tuple((dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +314,7 @@ def seam_weld_check(
     faces_b: Sequence[Sequence[int]],
     n_pts_a: int,
     matched_rows: tuple[Sequence[int], Sequence[int]],
-    expected_loops: int,
+    expected_loops: int | None,
 ) -> tuple[int | None, list[int], list[str]]:
     """Simulate welding two meshes along matched seam rows and audit manifoldness and winding."""
     rows_a, rows_b = matched_rows
@@ -330,7 +335,7 @@ def seam_weld_check(
             welded_loops = len(polygon_boundary_loops(combined))
         except ValueError as exc:
             issues.append(f"welded seam boundary invalid: {exc}")
-    if welded_loops is not None and welded_loops != expected_loops:
+    if welded_loops is not None and expected_loops is not None and welded_loops != expected_loops:
         issues.append(f"welded boundary loop count {welded_loops} != expected {expected_loops}")
     return welded_loops, valences, issues
 
@@ -389,9 +394,255 @@ def _select_seam_loops(
     return faces_a, faces_b, expected_loops, rows_a, raw_b
 
 
+def _cell_key(pos: NDArray[np.float64], inv_cell: float) -> tuple[int, int, int]:
+    return (
+        math.floor(float(pos[0]) * inv_cell),
+        math.floor(float(pos[1]) * inv_cell),
+        math.floor(float(pos[2]) * inv_cell),
+    )
+
+
+def _nearest_in_boundary(
+    pos_src: NDArray[np.float64],
+    verts_src: Sequence[int],
+    pos_dst: NDArray[np.float64],
+    grid_dst: Mapping[tuple[int, int, int], list[int]],
+    params: tuple[float, float],
+) -> dict[int, tuple[int, float]]:
+    inv_cell, tol_sq = params
+    nearest: dict[int, tuple[int, float]] = {}
+    for u in verts_src:
+        pu = pos_src[u]
+        cx, cy, cz = _cell_key(pu, inv_cell)
+        best_v = -1
+        best_d2 = tol_sq
+        for dx, dy, dz in _NEIGHBOR_OFFSETS:
+            for v in grid_dst.get((cx + dx, cy + dy, cz + dz), ()):
+                diff = pos_dst[v] - pu
+                d2 = float(diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2])
+                if d2 <= best_d2 and (best_v < 0 or d2 < best_d2 or v < best_v):
+                    best_v = v
+                    best_d2 = d2
+        if best_v >= 0:
+            nearest[u] = (best_v, math.sqrt(best_d2))
+    return nearest
+
+
+def _mutual_boundary_matches(
+    pos_a: NDArray[np.float64],
+    verts_a: Sequence[int],
+    pos_b: NDArray[np.float64],
+    verts_b: Sequence[int],
+    tolerance_m: float,
+) -> list[tuple[int, int, float]]:
+    if tolerance_m < 0.0 or not verts_a or not verts_b:
+        return []
+    inv_cell = 1.0 / (max(tolerance_m, _MIN_CELL_M) * _CELL_PAD)
+    params = (inv_cell, tolerance_m * tolerance_m)
+    grid_a: dict[tuple[int, int, int], list[int]] = {}
+    for u in verts_a:
+        grid_a.setdefault(_cell_key(pos_a[u], inv_cell), []).append(u)
+    grid_b: dict[tuple[int, int, int], list[int]] = {}
+    for v in verts_b:
+        grid_b.setdefault(_cell_key(pos_b[v], inv_cell), []).append(v)
+    nn_fwd = _nearest_in_boundary(pos_a, verts_a, pos_b, grid_b, params)
+    nn_rev = _nearest_in_boundary(pos_b, verts_b, pos_a, grid_a, params)
+    return [(u, v, dist) for u, (v, dist) in nn_fwd.items() if (rev := nn_rev.get(v)) is not None and rev[0] == u]
+
+
+def _trace_partial_chains(
+    dir_a: Mapping[int, int],
+    dir_b: Mapping[int, int],
+    matches: Sequence[tuple[int, int, float]],
+) -> tuple[list[int], list[int], list[tuple[tuple[int, int], tuple[int, int]]], float, bool] | None:
+    match_ab = {ua: ub for ua, ub, _ in matches}
+    dist_ab = {ua: dist for ua, _, dist in matches}
+    matched_next: dict[int, int] = {}
+    for ua, va in dir_a.items():
+        if ua in match_ab and va in match_ab:
+            ub, vb = match_ab[ua], match_ab[va]
+            if dir_b.get(ub) == vb or dir_b.get(vb) == ub:
+                matched_next[ua] = va
+    if not matched_next:
+        return None
+    prev_a = {va: ua for ua, va in matched_next.items()}
+    visited: set[int] = set()
+    rows_a: list[int] = []
+    edge_pairs: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    # Trace open chains from their start vertices first, then any closed cycles.
+    starts = sorted(u for u in matched_next if u not in prev_a) + sorted(matched_next)
+    for start in starts:
+        if start in visited:
+            continue
+        cur = start
+        rows_a.append(cur)
+        visited.add(cur)
+        while cur in matched_next:
+            nxt = matched_next[cur]
+            edge_pairs.append(((cur, nxt), (match_ab[cur], match_ab[nxt])))
+            if nxt in visited:
+                break
+            rows_a.append(nxt)
+            visited.add(nxt)
+            cur = nxt
+    rows_b = [match_ab[u] for u in rows_a]
+    position_gap = max(dist_ab[u] for u in rows_a)
+    reversed_b = all(dir_b.get(vb) == ub for _, (ub, vb) in edge_pairs)
+    return rows_a, rows_b, edge_pairs, position_gap, reversed_b
+
+
+def _expected_partial_loops(
+    dir_a: Mapping[int, int],
+    dir_b: Mapping[int, int],
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    seam_map: Mapping[int, int],
+    n_pts_a: int,
+) -> int | None:
+    matched_a = {(min(u, v), max(u, v)) for (u, v), _ in edge_pairs}
+    matched_b = {(min(u, v), max(u, v)) for _, (u, v) in edge_pairs}
+    surviving = {u: v for u, v in dir_a.items() if (min(u, v), max(u, v)) not in matched_a}
+    for u, v in dir_b.items():
+        if (min(u, v), max(u, v)) not in matched_b:
+            mu = seam_map.get(u, n_pts_a + u)
+            mv = seam_map.get(v, n_pts_a + v)
+            if mu in surviving:
+                return None
+            surviving[mu] = mv
+    try:
+        return len(trace_boundary_loops(surviving))
+    except ValueError:
+        return None
+
+
+def _loop_undirected_adj(loops: Sequence[Sequence[int]]) -> dict[int, set[int]]:
+    adj: dict[int, set[int]] = {}
+    for loop in loops:
+        count = len(loop)
+        for idx, u in enumerate(loop):
+            v = loop[(idx + 1) % count]
+            adj.setdefault(u, set()).add(v)
+            adj.setdefault(v, set()).add(u)
+    return adj
+
+
+def _subd_chain_gap(
+    pos_a: NDArray[np.float64],
+    pos_b: NDArray[np.float64],
+    loops: tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]],
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    interior_a: set[int],
+) -> float | None:
+    match_ab = {u: v for (ua, va), (ub, vb) in edge_pairs for u, v in ((ua, ub), (va, vb))}
+    adj_a, adj_b = _loop_undirected_adj(loops[0]), _loop_undirected_adj(loops[1])
+    max_gap = 0.0
+    for ua in sorted(interior_a):
+        ub = match_ab[ua]
+        if ua >= len(pos_a) or ub >= len(pos_b):
+            return None
+        max_gap = max(max_gap, float(np.linalg.norm(pos_a[ua] - pos_b[ub])))
+    for (ua, va), (ub, vb) in edge_pairs:
+        if ua not in interior_a or va not in interior_a:
+            continue
+        mids_a = adj_a.get(ua, set()) & adj_a.get(va, set())
+        mids_b = adj_b.get(ub, set()) & adj_b.get(vb, set())
+        if len(mids_a) != 1 or len(mids_b) != 1:
+            return None
+        mid_a, mid_b = next(iter(mids_a)), next(iter(mids_b))
+        max_gap = max(max_gap, float(np.linalg.norm(pos_a[mid_a] - pos_b[mid_b])))
+    return max_gap
+
+
+def _seam_subd_edge_check(
+    eval_a: SubdBoundaryFn,
+    eval_b: SubdBoundaryFn,
+    edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
+    tolerance_m: float,
+) -> tuple[float | None, str | None]:
+    try:
+        subd_pos_a, loops_a = eval_a()
+        subd_pos_b, loops_b = eval_b()
+    except ValueError as exc:
+        return None, f"subd evaluation failed: {exc}"
+    if not loops_a or not loops_b:
+        return None, "subd evaluated mesh has no open boundary loop"
+    # Restrict to chain-interior vertices/edges whose Catmull-Clark boundary stencil does not pull from unmatched rims.
+    interior_a = {ua for (ua, _), _ in edge_pairs} & {va for (_, va), _ in edge_pairs}
+    if not interior_a:
+        return None, None
+    max_gap = _subd_chain_gap(
+        np.asarray(subd_pos_a, dtype=np.float64),
+        np.asarray(subd_pos_b, dtype=np.float64),
+        (loops_a, loops_b),
+        edge_pairs,
+        interior_a,
+    )
+    if max_gap is None:
+        return None, "subd partial seam boundary topology mismatch"
+    issue = (
+        f"subd boundary gap {max_gap:.6g} m exceeds tolerance {tolerance_m:.6g} m" if max_gap > tolerance_m else None
+    )
+    return max_gap, issue
+
+
+def _check_partial_seam(
+    a: SeamMesh,
+    b: SeamMesh,
+    faces: tuple[list[list[int]], list[list[int]]],
+    tolerance_m: float,
+    subd_evaluators: tuple[SubdBoundaryFn, SubdBoundaryFn] | None,
+) -> dict[str, Any] | None:
+    faces_a, faces_b = faces
+    dir_a, dir_b = directed_boundary_edges(faces_a), directed_boundary_edges(faces_b)
+    pos_a = np.asarray(a.point["position"], dtype=np.float64)
+    pos_b = np.asarray(b.point["position"], dtype=np.float64)
+    matches = _mutual_boundary_matches(pos_a, sorted(dir_a), pos_b, sorted(dir_b), tolerance_m)
+    traced = _trace_partial_chains(dir_a, dir_b, matches)
+    if traced is None:
+        return None
+    rows_a, rows_b, edge_pairs, position_gap, reversed_b = traced
+    normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
+    uv_gap, uv_oriented, uv_issue = seam_edge_uv_check(a, b, edge_pairs)
+    skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
+    seam_map = dict(zip(rows_b, rows_a, strict=True))
+    expected_loops = _expected_partial_loops(dir_a, dir_b, edge_pairs, seam_map, len(a.point["position"]))
+    welded_loops, seam_valences, weld_issues = seam_weld_check(
+        faces_a, faces_b, len(a.point["position"]), (rows_a, rows_b), expected_loops
+    )
+    if subd_evaluators is not None:
+        subd_gap, subd_issue = _seam_subd_edge_check(subd_evaluators[0], subd_evaluators[1], edge_pairs, tolerance_m)
+    else:
+        subd_gap, subd_issue = None, None
+    pos_issue = (
+        f"position gap {position_gap:.6g} m exceeds tolerance {tolerance_m:.6g} m"
+        if position_gap > tolerance_m
+        else None
+    )
+    issues = [*(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg), *weld_issues]
+    id_a, id_b = a.point["id"], b.point["id"]
+    return {
+        "compatible": not issues,
+        "partial": True,
+        "matched_edges": len(edge_pairs),
+        "counts": [len(rows_a), len(rows_b)],
+        "matched_order": [[int(id_a[r]) for r in rows_a], [int(id_b[r]) for r in rows_b]],
+        "reversed_b": reversed_b,
+        "position_gap_m": position_gap,
+        "normal_angle_deg": normal_angle,
+        "uv_gap": uv_gap,
+        "uv_oriented": uv_oriented,
+        "skin": skin,
+        "welded_boundary_loops": welded_loops,
+        "seam_valences": seam_valences,
+        "subd_gap_m": subd_gap,
+        "issues": issues,
+    }
+
+
 def _seam_count_mismatch_report(counts: list[int], gap: float) -> dict[str, Any]:
     return {
         "compatible": False,
+        "partial": False,
+        "matched_edges": 0,
         "counts": counts,
         "matched_order": [[], []],
         "reversed_b": False,
@@ -418,11 +669,20 @@ def check_seam(
     """Run full open-boundary compatibility checks across two polygon meshes."""
     resolve_a, resolve_b = explicit_loops
     faces_a, faces_b, expected_loops, rows_a, raw_b = _select_seam_loops(a, b, resolve_a, resolve_b)
+    auto_mode = resolve_a is None and resolve_b is None
     counts = [len(rows_a), len(raw_b)]
     if counts[0] != counts[1]:
+        if auto_mode:
+            partial = _check_partial_seam(a, b, (faces_a, faces_b), tolerance_m, subd_evaluators)
+            if partial is not None:
+                return partial
         gap = loop_hausdorff(a.point["position"], rows_a, b.point["position"], raw_b)
         return _seam_count_mismatch_report(counts, gap)
     rows_b, reversed_b, position_gap = match_loop_order(a.point["position"], rows_a, b.point["position"], raw_b)
+    if auto_mode and position_gap > tolerance_m:
+        partial = _check_partial_seam(a, b, (faces_a, faces_b), tolerance_m, subd_evaluators)
+        if partial is not None:
+            return partial
     normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
     uv_gap, uv_oriented, uv_issue = seam_uv_check(a, rows_a, b, rows_b)
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
@@ -447,6 +707,8 @@ def check_seam(
     id_a, id_b = a.point["id"], b.point["id"]
     return {
         "compatible": not issues,
+        "partial": False,
+        "matched_edges": len(rows_a),
         "counts": counts,
         "matched_order": [[int(id_a[r]) for r in rows_a], [int(id_b[r]) for r in rows_b]],
         "reversed_b": reversed_b,

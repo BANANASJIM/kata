@@ -45,6 +45,7 @@ from kata.kernels.native.mesh import (
     folds,
     intersecting_faces,
     intersecting_pairs,
+    intersecting_pairs_detailed,
     position_remap,
     ray_hits,
     sculpt_brush,
@@ -109,6 +110,7 @@ from kata.kernels.native.surface import (
     surface_settle,
     surface_shell,
     topology_edit,
+    trace_loop,
 )
 from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_wireframe
 from kata.kernels.native.volume import tet_audit, tet_boundary, tet_update
@@ -169,6 +171,7 @@ __all__ = [
     "import_file",
     "intersecting_faces",
     "intersecting_pairs",
+    "intersecting_pairs_detailed",
     "joint_frames",
     "layer_seat",
     "layer_strip",
@@ -225,6 +228,7 @@ __all__ = [
     "tet_boundary",
     "tet_update",
     "topology_edit",
+    "trace_loop",
     "transfer_weights",
     "uv_bleed",
     "uv_mask",

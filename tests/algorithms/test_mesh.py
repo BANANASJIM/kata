@@ -1810,3 +1810,207 @@ def test_mirror_flips_tangent_handedness_and_combine_zeroes_unused_skin_and_reje
     assert combined.whole["joints"] == ("a_root", "b_root")
     # Part b remaps b_root -> 1 on weighted slot 0, while zero-weight slot 1 MUST stay 0 (not 1!).
     np.testing.assert_array_equal(combined.point["skin_joint"][3:], [[1, 0]] * 3)
+
+
+def _half_torso_quad_mesh(*, cap_bottom: bool, segs_theta: int = 8, segs_y: int = 4) -> kata.Geometry:
+    """Right-half cylindrical torso (`x >= 0`) with open neck and optional closed bottom cap."""
+    thetas = np.linspace(0.0, np.pi, segs_theta + 1, dtype=np.float32)
+    ys = np.linspace(0.0, 0.4, segs_y + 1, dtype=np.float32)
+    radius = np.float32(0.15)
+    positions: list[list[float]] = []
+    for j, y in enumerate(ys):
+        # Mild waist pinch so the midline is curved (non-collinear) for Catmull-Clark crease sensitivity.
+        r = float(radius * (1.0 - 0.15 * np.sin(np.pi * j / segs_y)))
+        for th in thetas:
+            x = float(r * np.sin(th))
+            if abs(x) < 1e-6:
+                x = 0.0
+            positions.append([x, float(y), float(r * np.cos(th))])
+    stride = segs_theta + 1
+    faces: list[list[int]] = []
+    uvs: list[list[float]] = []
+    for j in range(segs_y):
+        v0, v1 = j / segs_y, (j + 1) / segs_y
+        for i in range(segs_theta):
+            u0, u1 = 0.5 + 0.5 * (i / segs_theta), 0.5 + 0.5 * ((i + 1) / segs_theta)
+            a, b, c, d = j * stride + i, j * stride + i + 1, (j + 1) * stride + i + 1, (j + 1) * stride + i
+            faces.append([a, b, c, d])
+            uvs.extend([[u0, v0], [u1, v0], [u1, v1], [u0, v1]])
+    if cap_bottom:
+        # Close bottom with quads fanning from a midline point at (0, 0, 0) to keep 1 open neck + 1 midline chain.
+        mid_bottom = len(positions)
+        positions.append([0.0, 0.0, 0.0])
+        for i in range(0, segs_theta, 2):
+            faces.append([mid_bottom, i + 2, i + 1, i])
+            uvs.extend(
+                [
+                    [0.5, 0.0],
+                    [0.5 + 0.5 * float(np.sin(thetas[i + 2])), -0.1 * float(np.cos(thetas[i + 2]))],
+                    [0.5 + 0.5 * float(np.sin(thetas[i + 1])), -0.1 * float(np.cos(thetas[i + 1]))],
+                    [0.5 + 0.5 * float(np.sin(thetas[i])), -0.1 * float(np.cos(thetas[i]))],
+                ]
+            )
+    n_pts = len(positions)
+    return kata.Geometry.polygons(
+        np.array(positions, dtype=np.float32),
+        faces,
+        4,
+        point_ids=np.arange(1000, 1000 + n_pts, dtype=np.uint64),
+        face_ids=np.arange(2000, 2000 + len(faces), dtype=np.uint64),
+    ).replace(
+        point={
+            "skin_joint": np.zeros((n_pts, 1), dtype=np.uint16),
+            "skin_weight": np.ones((n_pts, 1), dtype=np.float32),
+        },
+        corner={"uv": np.array(uvs, dtype=np.float32)},
+        whole={"joints": ["spine"]},
+    )
+
+
+def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
+    # Variant 1: open neck + closed bottom -> 1 single boundary loop on each half, 1 shared midline chain.
+    half_neck = _half_torso_quad_mesh(cap_bottom=True)
+    mirrored_neck = mesh.mirror(half_neck, axis="x", flip_u=True)
+    rep_neck = mesh.seam_check(half_neck, mirrored_neck, check_subd=True)
+    assert rep_neck["compatible"] is True
+    assert rep_neck["partial"] is True
+    assert rep_neck["position_gap_m"] < 1e-6
+    assert rep_neck["normal_angle_deg"] < 45.0
+    assert rep_neck["uv_oriented"] is True
+    assert rep_neck["skin"] is not None
+    assert rep_neck["skin"]["matched"] is True
+    assert rep_neck["welded_boundary_loops"] == 1
+    assert rep_neck["subd_gap_m"] is not None
+    assert rep_neck["subd_gap_m"] < 1e-5
+    assert rep_neck["issues"] == []
+
+    combined_neck, comb_rep = mesh.combine(weld_tolerance_m=1e-5, right=half_neck, left=mirrored_neck)
+    assert len(mesh.boundary_loops(combined_neck)) == 1
+    assert comb_rep["warnings"] == []
+
+    # Variant 2: open neck + open waist -> 1 single boundary loop on each half, 2 disjoint midline chains.
+    half_open = _half_torso_quad_mesh(cap_bottom=False)
+    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    rep_open = mesh.seam_check(half_open, mirrored_open, check_subd=True)
+    assert rep_open["compatible"] is True
+    assert rep_open["partial"] is True
+    assert rep_open["matched_edges"] == 8
+    assert rep_open["counts"] == [10, 10]
+    assert rep_open["position_gap_m"] < 1e-6
+    assert rep_open["welded_boundary_loops"] == 2
+    assert rep_open["subd_gap_m"] is not None
+    assert rep_open["subd_gap_m"] < 1e-5
+    assert rep_open["issues"] == []
+
+
+def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
+    half_open = _half_torso_quad_mesh(cap_bottom=False)
+    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+
+    # Defect on partial chain (reversed face winding on mirrored half) is still caught.
+    inv_corners = mirrored_open.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
+    inv_uv = mirrored_open.corner["uv"].reshape(-1, 4, 2)[:, ::-1, :].reshape(-1, 2)
+    inv_mirrored = mirrored_open.replace(corner={"point": inv_corners, "uv": inv_uv})
+    inv_rep = mesh.seam_check(half_open, inv_mirrored)
+    assert inv_rep["compatible"] is False
+    assert inv_rep["partial"] is True
+    assert any("reversed face winding" in issue for issue in inv_rep["issues"])
+
+    # Unmatched midline corner sharpness on a curved interior midline vertex is caught by partial-chain subd check.
+    sharp_vals = np.zeros(len(half_open.point["position"]), dtype=np.float32)
+    sharp_vals[18] = 2.5
+    sharp = half_open.replace(point={"corner_sharpness": sharp_vals})
+    sharp_rep = mesh.seam_check(sharp, mirrored_open, check_subd=True)
+    assert sharp_rep["compatible"] is False
+    assert sharp_rep["partial"] is True
+    assert sharp_rep["subd_gap_m"] is not None
+    assert sharp_rep["subd_gap_m"] > 1e-4
+
+    # Explicit loops still force full-loop check instead of silently switching to partial-chain mode.
+    full_loop = mesh.boundary_loops(half_open)[0]
+    explicit_ids_a = [int(half_open.point["id"][r]) for r in full_loop]
+    explicit_ids_b = [int(mirrored_open.point["id"][r]) for r in full_loop]
+    explicit_rep = mesh.seam_check(half_open, mirrored_open, loop_a=explicit_ids_a, loop_b=explicit_ids_b)
+    assert explicit_rep["compatible"] is False
+    assert explicit_rep["partial"] is False
+    assert explicit_rep["position_gap_m"] > 0.05
+
+
+def test_intersecting_pairs_detail_diagnostics_and_capping() -> None:
+    quad_a = kata.Geometry.polygons(
+        [[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0], [-2.0, 0.0, 2.0]],
+        [0, 1, 2, 3],
+        4,
+        face_ids=[101],
+    )
+    # Crosses quad_a deeply (penetration ~ 0.5 m) on quad face 201 and touches shallowly (~ 0.001 m) on quad face 202.
+    quad_b = kata.Geometry.polygons(
+        [
+            [-1.0, -0.5, -1.0],
+            [1.0, 0.5, -1.0],
+            [1.0, 0.5, 0.0],
+            [-1.0, -0.5, 0.0],
+            [-0.5, -0.001, 0.2],
+            [0.5, 0.001, 0.2],
+            [0.5, 0.001, 0.8],
+            [-0.5, -0.001, 0.8],
+        ],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+        face_ids=[201, 202],
+    )
+    touch_only = kata.Geometry.polygons(
+        [[-0.5, -0.001, -0.5], [0.5, 0.001, -0.5], [0.0, 0.001, 0.5]],
+        [0, 1, 2],
+        3,
+        face_ids=[301],
+    )
+    far = kata.Geometry.polygons([[10, 10, 10], [11, 10, 10], [10, 11, 10]], [0, 1, 2], 3, face_ids=[401])
+
+    touch = 0.01
+    res = mesh.intersecting_pairs({"a": quad_a, "b": quad_b, "c": touch_only, "d": far}, touch=touch, detail=True)
+    assert res["units"] == "m"
+    assert res["tolerance_m"] == pytest.approx(touch)
+    assert ("a", "b") in res["pairs"]
+    assert ("a", "c") in res["pairs"]
+    assert ("a", "d") not in res["pairs"]
+
+    ab = res["pairs"][("a", "b")]
+    assert ab["classification"] == "crossing"
+    assert ab["units"] == "m"
+    assert ab["tolerance_m"] == pytest.approx(touch)
+    assert ab["min_distance_m"] == 0.0
+    assert ab["max_penetration_m"] > touch
+    assert ab["face_pairs"] == [[101, 201], [101, 202]]
+    assert ab["face_pairs_truncated"] is False
+    assert len(ab["triangle_pairs"]) == len(ab["crossing"]) + len(ab["touching"])
+
+    ac = res["pairs"][("a", "c")]
+    assert ac["classification"] == "touching"
+    assert ac["min_distance_m"] == 0.0
+    assert 0.0 < ac["max_penetration_m"] <= touch
+    assert ac["face_pairs"] == [[101, 301]]
+    assert ac["face_pairs_truncated"] is False
+
+    # Capping with max_pairs=1 keeps the deepest crossing face pair first and sets face_pairs_truncated=True.
+    capped = mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, touch=touch, detail=True, max_pairs=1)
+    ab_capped = capped["pairs"][("a", "b")]
+    assert ab_capped["face_pairs"] == [[101, 201]]
+    assert len(ab_capped["triangle_pairs"]) == 1
+    assert ab_capped["face_pairs_truncated"] is True
+
+    # Empty input with detail=True reports default tolerance_m from assets/intersection.json.
+    empty_detail = mesh.intersecting_pairs({}, detail=True)
+    assert empty_detail["pairs"] == {}
+    assert empty_detail["units"] == "m"
+    assert empty_detail["tolerance_m"] == pytest.approx(1e-5)
+
+    # Validation errors on max_pairs and touch.
+    with pytest.raises(ValueError, match="max_pairs"):
+        mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, max_pairs=-1)
+    with pytest.raises(ValueError, match="max_pairs"):
+        mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, max_pairs=True)
+    with pytest.raises(ValueError, match="touch"):
+        mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, touch=-0.01)
+    with pytest.raises(ValueError, match="touch"):
+        mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, touch=float("nan"))

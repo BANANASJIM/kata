@@ -45,6 +45,16 @@ pub(super) fn kernel_cage_topology<'py>(cage: &Bound<'py, PyAny>) -> PyResult<Bo
 }
 
 #[pyfunction]
+pub(super) fn kernel_trace_loop<'py>(
+    cage: &Bound<'py, PyAny>,
+    edge: [u32; 2],
+    mode: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report = from_python::<Cage>(cage, "cage")?.trace(edge, mode).map_err(input)?;
+    to_python(cage.py(), &report)
+}
+
+#[pyfunction]
 pub(super) fn kernel_topology_edit<'py>(
     cage: &Bound<'py, PyAny>,
     name: &str,

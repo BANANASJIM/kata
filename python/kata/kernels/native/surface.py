@@ -39,6 +39,10 @@ def cage_topology(cage: Mesh) -> dict[str, Any]:
     return _kata.kernel_cage_topology(cage)
 
 
+def trace_loop(cage: Mesh, edge: tuple[int, int], mode: str) -> dict[str, Any]:
+    return _kata.kernel_trace_loop(cage, edge, mode)
+
+
 def topology_edit(cage: Mesh, name: str, params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     stencil, report = _kata.kernel_topology_edit(cage, name, params)
     return stencil, report

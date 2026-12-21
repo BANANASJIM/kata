@@ -363,7 +363,7 @@ Polygon cage queries and edits addressed by stable point and face IDs. Import vi
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `cage_topology` | query | Inspect boundary loops, quad coverage and interior valences by stable ID. |
+| `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. |
 | `crease` | step | Set subdivision sharpness on edges and point corners, using zero to clear it. |
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
 | `densify` | step | Cut nonoverlapping strips, optionally terminating at specified face IDs. |
@@ -376,6 +376,7 @@ Polygon cage queries and edits addressed by stable point and face IDs. Import vi
 | `ring_remove` | step | Dissolve an ordered point chain between two quad strips. |
 | `roll_in` | step | Extend a boundary loop by rows of offsets from the original points, one vector per row or point. |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. |
+| `trace_loop` | query | Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs. |
 
 ### `kata.algorithms.volume`
 

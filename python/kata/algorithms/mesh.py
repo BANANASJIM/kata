@@ -164,19 +164,23 @@ def intersecting_faces(
 
 
 @query(id="intersecting_pairs")
-def intersecting_pairs(
+def intersecting_pairs(  # noqa: PLR0913
     geometries: Mapping[str, Geometry],
     *,
     pairs: Sequence[tuple[str, str]] | None = None,
     self_check: bool = False,
     touch: float | None = None,
+    detail: bool = False,
+    max_pairs: int = 32,
 ) -> dict[str, Any]:
     """Batched triangle intersection checks across named geometries, building each BVH once in parallel.
 
     When `pairs` is None, checks every unique unordered pair `(a, b)` in sorted key order (plus `(a, a)` for each
     geometry when `self_check=True`). Explicit `pairs` may also include self-pairs `(a, a)`. Returns only pairs
     with at least one crossing or touching hit, with the same `crossing` / `touching` triangle index semantics as
-    `intersecting_faces`.
+    `intersecting_faces`. Set `detail=True` to include `units` (`"m"`), `tolerance_m`, and per-pair
+    `classification` (`"crossing"` or `"touching"`), `min_distance_m`, `max_penetration_m`, and sample
+    deepest-first `face_pairs` / `triangle_pairs` capped at `max_pairs`.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2])
@@ -186,6 +190,9 @@ def intersecting_pairs(
     >>> list(res["pairs"]), res["pairs"][("a", "b")]["crossing"].tolist()
     ([('a', 'b')], [[0, 0]])
     """
+    if isinstance(max_pairs, bool) or not isinstance(max_pairs, int) or max_pairs < 0:
+        message = f"max_pairs must be a non-negative integer, got {max_pairs!r}"
+        raise ValueError(message)
     names = sorted(geometries)
     for name in names:
         geom = geometries[name]
@@ -194,10 +201,35 @@ def intersecting_pairs(
             raise TypeError(message)
     pair_indices = mesh_queries.resolve_intersecting_pair_indices(names, pairs, self_check=self_check)
     if not pair_indices:
+        if detail:
+            _, tolerance_m = native.intersecting_pairs_detailed([], [], touch=touch)
+            return {
+                "pairs": {},
+                "checked": 0,
+                "crossing": 0,
+                "touching": 0,
+                "units": "m",
+                "tolerance_m": tolerance_m,
+            }
         return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
     mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
-    raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
-    return mesh_queries.aggregate_pair_hits(names, raw_hits, len(pair_indices))
+    if not detail:
+        raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
+        return mesh_queries.aggregate_pair_hits(names, raw_hits, len(pair_indices))
+    detailed_hits, tolerance_m = native.intersecting_pairs_detailed(mesh_inputs, pair_indices, touch=touch)
+    hit_mesh_indices = {idx for i, j, _ in detailed_hits for idx in (i, j)}
+    tri_face_ids = {
+        idx: geometries[names[idx]].face["id"][packing.triangle_faces(geometries[names[idx]])]
+        for idx in hit_mesh_indices
+    }
+    return mesh_queries.aggregate_detailed_pair_hits(
+        names,
+        detailed_hits,
+        tri_face_ids,
+        len(pair_indices),
+        tolerance_m=tolerance_m,
+        max_pairs=max_pairs,
+    )
 
 
 @query(id="ray_hits")
@@ -240,8 +272,9 @@ def seam_check(  # noqa: PLR0913
 ) -> dict[str, Any]:
     """Validate two open polygon geometries across an open boundary interface before welding.
 
-    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, pairs the closest loops,
-    finds the optimal cyclic phase and orientation, and checks positions, normals, UVs, joint-name skin
+    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, pairs full closed loops or
+    shared partial boundary chains within `tolerance_m` (for example a mirrored half-mesh with an open rim),
+    finds the optimal alignment and orientation, and checks positions, normals, UVs, joint-name skin
     weights, simulated weld topology, and optional Catmull-Clark boundary agreement.
 
     >>> from kata.core.value import Geometry

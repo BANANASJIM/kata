@@ -627,3 +627,209 @@ def test_resample_all_quad_rejects_odd_parity() -> None:
         topo.resample(_grid(5), vertices=range(105, 110), count=6, closed=False, all_quad=True)
     with pytest.raises(ValueError, match="parity"):
         topo.resample(_tube(12), vertices=range(112, 124), count=9, closed=True, all_quad=True)
+
+
+def test_cage_topology_quality_and_counts() -> None:
+    # Clean square grid.
+    grid = _grid(5)
+    report = topo.cage_topology(grid)
+    assert report["valid"] is True
+    assert report["non_manifold_edges"] == []
+    assert report["flipped_faces"] == []
+    assert (report["tri_count"], report["quad_count"], report["ngon_count"]) == (0, 16, 0)
+    assert report["non_quad_face_ids"] == []
+    assert report["max_valence"] == 4
+    assert report["quad_aspect_p95"] == pytest.approx(1.0)
+    assert report["quad_aspect_max"] == pytest.approx(1.0)
+    assert report["quad_skew_max_deg"] == pytest.approx(0.0, abs=1e-6)
+
+    # Rectangular quad (aspect 2.0, skew 0.0) and 60-deg rhombus (aspect 1.0, skew 30.0).
+    rect = kata.Geometry.polygons([[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    rect_rep = topo.cage_topology(rect)
+    assert rect_rep["quad_aspect_p95"] == pytest.approx(2.0)
+    assert rect_rep["quad_aspect_max"] == pytest.approx(2.0)
+    assert rect_rep["quad_skew_max_deg"] == pytest.approx(0.0, abs=1e-6)
+
+    rhombus = kata.Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.5, float(np.sqrt(3.0) / 2.0), 0.0],
+            [0.5, float(np.sqrt(3.0) / 2.0), 0.0],
+        ],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    rhombus_rep = topo.cage_topology(rhombus)
+    assert rhombus_rep["quad_aspect_max"] == pytest.approx(1.0, abs=1e-5)
+    assert rhombus_rep["quad_skew_max_deg"] == pytest.approx(30.0, abs=1e-4)
+
+    # Pure triangle mesh reports null quad quality stats and explicit tri count.
+    tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], face_ids=[42])
+    tri_rep = topo.cage_topology(tri)
+    assert tri_rep["valid"] is True
+    assert (tri_rep["tri_count"], tri_rep["quad_count"], tri_rep["ngon_count"]) == (1, 0, 0)
+    assert tri_rep["non_quad_face_ids"] == [42]
+    assert tri_rep["quad_aspect_p95"] is None
+    assert tri_rep["quad_aspect_max"] is None
+    assert tri_rep["quad_skew_max_deg"] is None
+
+    # Sliver triangle next to a large quad + pentagon: area-weighted quad_ratio is ~1, but counts catch both.
+    mixed_pts = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [10.0, 5.0, 0.0],
+        [10.001, 2.0, 0.0],
+        [0.0, 12.0, 0.0],
+        [5.0, 13.0, 0.0],
+        [10.0, 12.0, 0.0],
+    ]
+    mixed = kata.Geometry(
+        point={"id": np.arange(10, 19, dtype=np.uint64), "position": np.array(mixed_pts, dtype=np.float32)},
+        corner={"point": np.array([0, 1, 2, 3, 1, 5, 4, 3, 2, 8, 7, 6], dtype=np.uint32)},
+        face={"id": np.array([501, 502, 503], dtype=np.uint64), "size": np.array([4, 3, 5], dtype=np.uint32)},
+    )
+    mixed_rep = topo.cage_topology(mixed)
+    assert (mixed_rep["tri_count"], mixed_rep["quad_count"], mixed_rep["ngon_count"]) == (1, 1, 1)
+    assert mixed_rep["non_quad_face_ids"] == [502, 503]
+
+
+def test_cage_topology_non_throwing_defects_and_pole_regions() -> None:
+    # Non-manifold edge (3 quads sharing edge 10-11) does not throw.
+    nm = kata.Geometry.polygons(
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0], [-1, 1, 0], [-1, 0, 0], [0, 1, 1], [0, 0, 1]],
+        [[0, 3, 2, 1], [0, 1, 4, 5], [0, 1, 6, 7]],
+        4,
+        point_ids=np.arange(10, 18, dtype=np.uint64),
+        face_ids=np.array([100, 101, 102], dtype=np.uint64),
+    )
+    nm_rep = topo.cage_topology(nm)
+    assert nm_rep["valid"] is False
+    assert nm_rep["non_manifold_edges"] == [[10, 11]]
+    assert nm_rep["quad_count"] == 3
+
+    # Flipped face in a 2x2 quad grid does not throw and pinpoints the minority reversed face ID.
+    flipped_corners = _grid(3).corner["point"].copy().reshape(4, 4)
+    flipped_corners[3] = flipped_corners[3][::-1]
+    flipped_grid = _grid(3).replace(corner={"point": flipped_corners.reshape(-1)})
+    flip_rep = topo.cage_topology(flipped_grid)
+    assert flip_rep["valid"] is False
+    assert flip_rep["non_manifold_edges"] == []
+    assert flip_rep["flipped_faces"] == [703]
+
+    # Pinch vertex (bow-tie of two triangles) is reported invalid without throwing.
+    pinch = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [0, 3, 4]],
+        3,
+    )
+    pinch_rep = topo.cage_topology(pinch)
+    assert pinch_rep["valid"] is False
+    assert pinch_rep["non_manifold_edges"] == []
+    assert pinch_rep["flipped_faces"] == []
+
+    # Pole region attribution when face["region/*"] columns exist, omitted when absent.
+    g7 = _grid(7)
+    rotated, _ = topo.reroute(g7, edge=(123, 124), to=116)
+    no_reg = topo.cage_topology(rotated)
+    assert no_reg["pole_sites"]
+    assert all("regions" not in pole for pole in no_reg["pole_sites"])
+
+    n_faces = len(rotated.face["id"])
+    face_centers_y = np.array(
+        [rotated.point["position"][rotated.corner["point"][4 * f : 4 * (f + 1)], 1].mean() for f in range(n_faces)]
+    )
+    tagged = rotated.replace(
+        face={
+            "region/lower": face_centers_y < 3.5,
+            "region/upper": face_centers_y >= 3.5,
+        }
+    )
+    reg_rep = topo.cage_topology(tagged)
+    poles_by_id = {p["point_id"]: p for p in reg_rep["pole_sites"]}
+    assert poles_by_id[116]["valence"] == 5
+    assert poles_by_id[116]["regions"] == ["lower"]
+    assert poles_by_id[131]["valence"] == 5
+    assert poles_by_id[131]["regions"] == ["lower", "upper"]
+    assert reg_rep["max_valence"] == 5
+
+
+def test_trace_loop_edge_loop_and_face_ring() -> None:
+    assert kata.spec("trace_loop")["kind"] == "query"
+
+    # Open 5x5 quad grid: interior row, reversed interior row, boundary row.
+    g = _grid(5)
+    row = topo.trace_loop(g, (106, 107))
+    assert row == {"mode": "loop", "point_ids": [105, 106, 107, 108, 109], "closed": False}
+    rev = topo.trace_loop(g, [107, 106], mode="loop")
+    assert rev == {"mode": "loop", "point_ids": [109, 108, 107, 106, 105], "closed": False}
+    border = topo.trace_loop(g, (101, 102))
+    assert border == {"mode": "loop", "point_ids": [100, 101, 102, 103, 104], "closed": False}
+
+    # Closed tube: interior ring, boundary rim, open meridian.
+    tube = _tube(8)
+    closed_ring = topo.trace_loop(tube, (108, 109), mode="loop")
+    assert closed_ring == {"mode": "loop", "point_ids": list(range(108, 116)), "closed": True}
+    closed_rim = topo.trace_loop(tube, (100, 101), mode="loop")
+    assert closed_rim == {"mode": "loop", "point_ids": list(range(100, 108)), "closed": True}
+    meridian = topo.trace_loop(tube, (108, 116), mode="loop")
+    assert meridian == {"mode": "loop", "point_ids": [100, 108, 116, 124, 132], "closed": False}
+
+    # Edge loop stops cleanly at an irregular pole (valence != 4).
+    rotated, _ = topo.reroute(_grid(7), edge=(123, 124), to=116)
+    stopped = topo.trace_loop(rotated, (109, 116), mode="loop")
+    assert stopped["closed"] is False
+    assert stopped["point_ids"][0] == 102
+    assert stopped["point_ids"][-1] == 116
+
+    # Face ring on closed tube meridian wraps around all 8 quads.
+    ring_closed = topo.trace_loop(tube, (100, 108), mode="ring")
+    assert ring_closed["mode"] == "ring"
+    assert ring_closed["closed"] is True
+    assert len(ring_closed["edges"]) == 8
+    assert len(ring_closed["face_ids"]) == 8
+    assert ring_closed["edges"][0] == [100, 108]
+    assert set(ring_closed["face_ids"]) == set(range(700, 708))
+
+    # Face ring on open grid traces across all 4 quads in one strip with parallel-aligned edges.
+    ring_open = topo.trace_loop(g, (101, 106), mode="ring")
+    assert ring_open["mode"] == "ring"
+    assert ring_open["closed"] is False
+    assert len(ring_open["face_ids"]) == 4
+    assert len(ring_open["edges"]) == 5
+    assert [101, 106] in ring_open["edges"]
+    assert set(ring_open["face_ids"]) == {700, 701, 702, 703}
+
+    # Face ring stops cleanly at a non-quad face.
+    strip_with_tri = kata.Geometry(
+        point={
+            "id": np.arange(10, 17, dtype=np.uint64),
+            "position": np.array(
+                [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0], [3, 0.5, 0]],
+                dtype=np.float32,
+            ),
+        },
+        corner={"point": np.array([0, 1, 4, 3, 1, 2, 5, 4, 2, 6, 5], dtype=np.uint32)},
+        face={"id": np.array([800, 801, 802], dtype=np.uint64), "size": np.array([4, 4, 3], dtype=np.uint32)},
+    )
+    tri_stop = topo.trace_loop(strip_with_tri, (10, 13), mode="ring")
+    assert tri_stop == {
+        "mode": "ring",
+        "edges": [[10, 13], [11, 14], [12, 15]],
+        "face_ids": [800, 801],
+        "closed": False,
+    }
+
+    # Validation errors on bad seed edge or mode.
+    with pytest.raises(ValueError, match="unknown point ID"):
+        topo.trace_loop(g, (999, 100))
+    with pytest.raises(ValueError, match="missing cage edge"):
+        topo.trace_loop(g, (100, 106))
+    with pytest.raises(ValueError, match="distinct"):
+        topo.trace_loop(g, (100, 100))
+    with pytest.raises(ValueError, match="exactly 2"):
+        topo.trace_loop(g, (100,))
+    with pytest.raises(ValueError, match="unknown mode"):
+        topo.trace_loop(g, (100, 101), mode="diagonal")

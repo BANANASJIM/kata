@@ -16,6 +16,15 @@ pub struct Hits {
     pub touching: Vec<[u32; 2]>,
 }
 
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct DetailedHits {
+    pub crossing: Vec<[u32; 2]>,
+    pub touching: Vec<[u32; 2]>,
+    pub crossing_depths_m: Vec<f64>,
+    pub touching_depths_m: Vec<f64>,
+    pub max_penetration_m: f64,
+}
+
 #[must_use]
 pub fn surface(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Option<Surface> {
     triangles(positions, faces.to_vec()).ok().map(Surface)
@@ -40,7 +49,38 @@ pub fn self_intersecting_faces(a: &Surface, touch: f32) -> Hits {
     classify(a, a, pairs, touch)
 }
 
+#[must_use]
+pub fn intersecting_faces_detailed(a: &Surface, b: &Surface, touch: f32) -> DetailedHits {
+    classify_detailed(a, b, a.0.bvh().leaf_pairs(b.0.bvh(), BvhNode::intersects), touch)
+}
+
+#[must_use]
+pub fn self_intersecting_faces_detailed(a: &Surface, touch: f32) -> DetailedHits {
+    let pairs =
+        a.0.bvh()
+            .leaf_pairs(a.0.bvh(), BvhNode::intersects)
+            .filter(|&(i, j)| i < j);
+    classify_detailed(a, a, pairs, touch)
+}
+
 pub type MeshSlices<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
+fn build_pair_surfaces(meshes: &[MeshSlices<'_>], pairs: &[(usize, usize)]) -> Vec<Option<Surface>> {
+    let mut needed = vec![false; meshes.len()];
+    for &(i, j) in pairs {
+        if i < meshes.len() {
+            needed[i] = true;
+        }
+        if j < meshes.len() {
+            needed[j] = true;
+        }
+    }
+    meshes
+        .par_iter()
+        .enumerate()
+        .map(|(idx, &(positions, faces))| needed[idx].then(|| surface(positions, faces)).flatten())
+        .collect()
+}
 
 /// Evaluate intersecting triangle pairs across a batch of meshes.
 ///
@@ -52,21 +92,7 @@ pub fn intersecting_pairs(
     pairs: &[(usize, usize)],
     touch: f32,
 ) -> Vec<(usize, usize, Hits)> {
-    let mut needed = vec![false; meshes.len()];
-    for &(i, j) in pairs {
-        if i < meshes.len() {
-            needed[i] = true;
-        }
-        if j < meshes.len() {
-            needed[j] = true;
-        }
-    }
-    let surfaces: Vec<Option<Surface>> = meshes
-        .par_iter()
-        .enumerate()
-        .map(|(idx, &(positions, faces))| needed[idx].then(|| surface(positions, faces)).flatten())
-        .collect();
-
+    let surfaces = build_pair_surfaces(meshes, pairs);
     pairs
         .par_iter()
         .filter_map(|&(i, j)| {
@@ -79,6 +105,36 @@ pub fn intersecting_pairs(
                     return None;
                 }
                 intersecting_faces(a, b, touch)
+            };
+            if hits.crossing.is_empty() && hits.touching.is_empty() {
+                None
+            } else {
+                Some((i, j, hits))
+            }
+        })
+        .collect()
+}
+
+/// Evaluate intersecting triangle pairs with per-hit penetration depths across a batch of meshes.
+#[must_use]
+pub fn intersecting_pairs_detailed(
+    meshes: &[MeshSlices<'_>],
+    pairs: &[(usize, usize)],
+    touch: f32,
+) -> Vec<(usize, usize, DetailedHits)> {
+    let surfaces = build_pair_surfaces(meshes, pairs);
+    pairs
+        .par_iter()
+        .filter_map(|&(i, j)| {
+            let a = surfaces.get(i)?.as_ref()?;
+            let hits = if i == j {
+                self_intersecting_faces_detailed(a, touch)
+            } else {
+                let b = surfaces.get(j)?.as_ref()?;
+                if !a.0.local_aabb().intersects(&b.0.local_aabb()) {
+                    return None;
+                }
+                intersecting_faces_detailed(a, b, touch)
             };
             if hits.crossing.is_empty() && hits.touching.is_empty() {
                 None
@@ -103,6 +159,28 @@ fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, t
             &mut hits.crossing
         }
         .push([i, j]);
+    }
+    hits
+}
+
+fn classify_detailed(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, touch: f32) -> DetailedHits {
+    let mut hits = DetailedHits::default();
+    let touch_f64 = f64::from(touch);
+    for (i, j) in pairs {
+        let (s, t) = (corners(&a.0, i), corners(&b.0, j));
+        if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
+            continue;
+        }
+        let penetration = depth(s, t).min(depth(t, s));
+        let finite_depth = if penetration.is_finite() { penetration } else { 0.0 };
+        hits.max_penetration_m = hits.max_penetration_m.max(finite_depth);
+        if penetration <= touch_f64 {
+            hits.touching.push([i, j]);
+            hits.touching_depths_m.push(finite_depth);
+        } else {
+            hits.crossing.push([i, j]);
+            hits.crossing_depths_m.push(finite_depth);
+        }
     }
     hits
 }
@@ -225,5 +303,21 @@ mod tests {
         assert_eq!(batch[0].2.touching, Vec::<[u32; 2]>::new());
         assert_eq!(batch[1].2.crossing, Vec::<[u32; 2]>::new());
         assert_eq!(batch[1].2.touching, vec![[0, 1]]);
+
+        let detailed = intersecting_pairs_detailed(&meshes, &pairs, touch);
+        assert_eq!(detailed.len(), 2);
+        assert_eq!(detailed[0].0, 0);
+        assert_eq!(detailed[0].1, 1);
+        assert_eq!(detailed[0].2.crossing, vec![[0, 0]]);
+        assert_eq!(detailed[0].2.crossing_depths_m.len(), 1);
+        assert!(detailed[0].2.crossing_depths_m[0] > f64::from(touch));
+        assert!((detailed[0].2.max_penetration_m - detailed[0].2.crossing_depths_m[0]).abs() < 1e-12);
+        assert_eq!(detailed[1].0, 3);
+        assert_eq!(detailed[1].1, 3);
+        assert_eq!(detailed[1].2.touching, vec![[0, 1]]);
+        assert_eq!(detailed[1].2.touching_depths_m.len(), 1);
+        assert!(detailed[1].2.touching_depths_m[0] > 0.0);
+        assert!(detailed[1].2.touching_depths_m[0] <= f64::from(touch));
+        assert!((detailed[1].2.max_penetration_m - detailed[1].2.touching_depths_m[0]).abs() < 1e-12);
     }
 }
