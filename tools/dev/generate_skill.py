@@ -119,12 +119,34 @@ def render_skill() -> str:
         "import kata",
         "",
         'kata.spec("api")  # top-level and Character signatures',
-        "kata.spec(summary=True)  # all built-in steps and queries",
+        'kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API',
+        'kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup',
+        'kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api',
         'kata.spec(module="shading")  # filter by algorithm module',
-        'kata.spec(search="clearance")  # case-insensitive keyword search',
         'kata.spec(input_type="Skeleton")  # filter by accepted value type',
-        'kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docstring',
         "```",
+        "",
+        "## Common Chains",
+        "",
+        "| Workflow | Chain |",
+        "| --- | --- |",
+        (
+            "| External UV / sculpt round-trip | `kata.io.external.read` -> `texture.apply_uv` / "
+            "`shape.capture_offset` -> `shape.offset(**cap)` |"
+        ),
+        (
+            "| Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> "
+            "`deform.cage_bind` -> `deform.resolve_clearance` |"
+        ),
+        (
+            "| Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, "
+            "`deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |"
+        ),
+        (
+            "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
+            "`kata.export_glb` / `kata.export_vrm` |"
+        ),
+        "| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |",
         "",
         *_render_api_section(api),
         "",

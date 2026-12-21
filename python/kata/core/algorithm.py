@@ -54,12 +54,16 @@ def doc_summary(function: Callable[..., Any]) -> str:
     return ""
 
 
-def _format_annotation(annotation: Any) -> str:
+def format_annotation(annotation: Any) -> str:
+    """Format a callable parameter or return annotation as a readable string."""
     if annotation is inspect.Signature.empty:
         return ""
     if isinstance(annotation, str):
         return annotation
     return inspect.formatannotation(annotation)
+
+
+_format_annotation = format_annotation
 
 
 @dataclass(frozen=True)

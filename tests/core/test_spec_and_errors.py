@@ -101,6 +101,7 @@ def test_spec_summary_and_filters() -> None:
     }
 
     hits = kata.spec(search="CLEARANCE")
+    assert set(hits) == {"steps", "queries", "api"}
     hit_ids = {item["id"] for item in (*hits["steps"], *hits["queries"])}
     assert {"clearance", "resolve_clearance"} <= hit_ids
 
@@ -119,6 +120,57 @@ def test_spec_summary_and_filters() -> None:
         kata.spec("weld", summary=True)
     with pytest.raises(kata.Refused, match="only be used when id is None"):
         kata.spec("api", module="mesh")
+
+
+def test_spec_search_includes_api_and_ranks_by_relevance() -> None:
+    usd_hits = kata.spec(search="usd")
+    usd_api_names = [entry["name"] for entry in usd_hits["api"]]
+    assert usd_api_names[0] == "kata.export_usd"
+    assert {"kata.io.external.read", "kata.export"} <= set(usd_api_names)
+
+    for kw, expected_first in (("vrm", "kata.export_vrm"), ("glb", "kata.export_glb")):
+        api_names = [entry["name"] for entry in kata.spec(search=kw)["api"]]
+        assert api_names[0] == expected_first
+        assert "kata.io.external.read" in api_names
+
+    png_api_names = [entry["name"] for entry in kata.spec(search="png")["api"]]
+    assert {"kata.read_image", "kata.write_image"} <= set(png_api_names)
+
+    normal_step_ids = [entry["id"] for entry in kata.spec(search="normal")["steps"]]
+    assert normal_step_ids[:3] == ["outline_normals", "recompute_normals", "transfer_proxy_normals"]
+    normal_query_ids = [entry["id"] for entry in kata.spec(search="normal")["queries"]]
+    assert normal_query_ids[0] == "vertex_normals"
+
+
+def test_spec_single_lookup_api_and_qualified_names() -> None:
+    vrm_bare = kata.spec("export_vrm")
+    vrm_full = kata.spec("kata.export_vrm")
+    assert vrm_bare == vrm_full
+    assert set(vrm_bare) == {"name", "signature", "summary", "doc", "returns"}
+    assert vrm_bare["name"] == "kata.export_vrm"
+    assert "authors" in vrm_bare["doc"]
+    assert "recompute" in vrm_bare["doc"]
+    assert "tuple" in vrm_bare["returns"]
+
+    ext_read = kata.spec("kata.io.external.read")
+    assert ext_read["name"] == "kata.io.external.read"
+    assert "OpenUSD" in ext_read["doc"]
+
+    char_apply = kata.spec("Character.apply")
+    assert char_apply["name"] == "Character.apply"
+    assert "self" not in char_apply["signature"]
+    assert char_apply["doc"]
+
+    assert kata.spec("shading.recompute_normals") == kata.spec("recompute_normals")
+    assert kata.spec("kata.algorithms.shading.recompute_normals") == kata.spec("recompute_normals")
+    assert kata.spec("surface.clearance") == kata.spec("clearance")
+    assert kata.spec("texture.apply_uv") == kata.spec("apply_uv")
+    assert kata.spec("mesh.ray_hits") == kata.spec("ray_hits")
+
+    with pytest.raises(kata.Refused, match="not versioned"):
+        kata.spec("export_vrm", version=1)
+    with pytest.raises(kata.Refused, match="not versioned"):
+        kata.spec("mesh.ray_hits", version=1)
 
 
 def test_actionable_p1_error_hints(tmp_path: Path) -> None:

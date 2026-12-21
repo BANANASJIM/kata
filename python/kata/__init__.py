@@ -110,19 +110,23 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
 )
 
 
-def _api_entry(name: str, obj: Any, *, drop_self: bool = False) -> dict[str, str]:
+def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = False) -> dict[str, Any]:
     sig = inspect.signature(obj)
     if drop_self and "self" in sig.parameters:
         sig = sig.replace(parameters=[param for key, param in sig.parameters.items() if key != "self"])
-    return {
+    entry: dict[str, Any] = {
         "name": name,
         "signature": f"{obj.__name__}{sig}",
         "summary": algorithm.doc_summary(obj),
     }
+    if full:
+        entry["doc"] = inspect.getdoc(obj)
+        entry["returns"] = algorithm.format_annotation(sig.return_annotation)
+    return entry
 
 
-def _spec_api() -> dict[str, list[dict[str, str]]]:
-    top_level: tuple[tuple[str, Any], ...] = (
+def _top_level_api() -> tuple[tuple[str, Any], ...]:
+    return (
         ("kata.save", save),
         ("kata.open", open),
         ("kata.render", render),
@@ -138,8 +142,17 @@ def _spec_api() -> dict[str, list[dict[str, str]]]:
         ("kata.write_image", write_image),
         ("kata.io.external.read", io.external.read),
     )
+
+
+def _all_api_targets() -> list[tuple[str, Any, bool]]:
+    targets: list[tuple[str, Any, bool]] = [(name, obj, False) for name, obj in _top_level_api()]
+    targets.extend((f"Character.{name}", getattr(Character, name), True) for name in _CHARACTER_API_METHODS)
+    return targets
+
+
+def _spec_api() -> dict[str, list[dict[str, Any]]]:
     return {
-        "functions": [_api_entry(name, obj) for name, obj in top_level],
+        "functions": [_api_entry(name, obj) for name, obj in _top_level_api()],
         "character": [
             _api_entry(f"Character.{name}", getattr(Character, name), drop_self=True) for name in _CHARACTER_API_METHODS
         ],
@@ -170,24 +183,83 @@ def _latest_algorithms() -> list[Algorithm]:
     return [latest[name] for name in sorted(latest)]
 
 
-def _matches_spec_filters(
+def _module_matches(mod: str, module_filter: str | None) -> bool:
+    return module_filter is None or mod == module_filter or mod.rsplit(".", 1)[-1] == module_filter
+
+
+def _search_rank(
+    needle: str,
+    *,
+    exact_keys: tuple[str, ...],
+    name_keys: tuple[str, ...],
+    summary: str,
+    body: str,
+) -> int | None:
+    if needle in exact_keys:
+        return 0
+    if any(needle in key for key in name_keys):
+        return 1
+    if needle in summary:
+        return 2
+    if needle in body:
+        return 3
+    return None
+
+
+def _entry_rank(
     entry: Algorithm | Query,
     *,
     module: str | None,
     needle: str | None,
     value_cls: type | None,
-) -> bool:
+) -> int | None:
     mod = entry.function.__module__
-    if module is not None and mod != module and mod.rsplit(".", 1)[-1] != module:
-        return False
+    if not _module_matches(mod, module):
+        return None
     if value_cls is not None and value_cls not in entry.input_types:
-        return False
-    if needle is not None:
-        doc = inspect.getdoc(entry.function) or ""
-        haystack = f"{entry.id}\n{mod}\n{entry.function.__name__}\n{entry.summary}\n{doc}".lower()
-        if needle not in haystack:
-            return False
-    return True
+        return None
+    if needle is None:
+        return 0
+    id_lower = entry.id.lower()
+    fn_lower = entry.function.__name__.lower()
+    doc_lower = (inspect.getdoc(entry.function) or "").lower()
+    return _search_rank(
+        needle,
+        exact_keys=(id_lower, fn_lower),
+        name_keys=(id_lower, fn_lower),
+        summary=entry.summary.lower(),
+        body=f"{mod.lower()}\n{doc_lower}",
+    )
+
+
+def _search_api_entries(
+    needle: str,
+    *,
+    module: str | None,
+    value_cls: type | None,
+) -> list[dict[str, Any]]:
+    if value_cls is not None:
+        return []
+    ranked: list[tuple[int, str, dict[str, Any]]] = []
+    for name, obj, drop_self in _all_api_targets():
+        if not _module_matches(getattr(obj, "__module__", ""), module):
+            continue
+        name_lower = name.lower()
+        bare_lower = name_lower.removeprefix("kata.")
+        leaf_lower = name_lower.rsplit(".", 1)[-1]
+        summary_lower = algorithm.doc_summary(obj).lower()
+        doc_lower = (inspect.getdoc(obj) or "").lower()
+        rank = _search_rank(
+            needle,
+            exact_keys=(name_lower, bare_lower, leaf_lower),
+            name_keys=(name_lower,),
+            summary=summary_lower,
+            body=doc_lower,
+        )
+        if rank is not None:
+            ranked.append((rank, name, _api_entry(name, obj, drop_self=drop_self)))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [entry for _, _, entry in ranked]
 
 
 def _summary_entry(entry: Algorithm | Query) -> dict[str, str]:
@@ -219,17 +291,75 @@ def _spec_catalog(
         return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
     value_cls = _resolve_input_type(input_type)
     needle = None if search is None else search.lower()
-    steps = [
-        _summary_entry(entry)
-        for entry in _latest_algorithms()
-        if _matches_spec_filters(entry, module=module, needle=needle, value_cls=value_cls)
-    ]
-    queries = [
-        _summary_entry(QUERIES[name])
-        for name in sorted(QUERIES)
-        if _matches_spec_filters(QUERIES[name], module=module, needle=needle, value_cls=value_cls)
-    ]
-    return {"steps": steps, "queries": queries}
+
+    ranked_steps: list[tuple[int, str, dict[str, str]]] = []
+    for entry in _latest_algorithms():
+        rank = _entry_rank(entry, module=module, needle=needle, value_cls=value_cls)
+        if rank is not None:
+            ranked_steps.append((rank, entry.id, _summary_entry(entry)))
+    ranked_steps.sort(key=lambda item: (item[0], item[1]))
+
+    ranked_queries: list[tuple[int, str, dict[str, str]]] = []
+    for name in sorted(QUERIES):
+        q_entry = QUERIES[name]
+        rank = _entry_rank(q_entry, module=module, needle=needle, value_cls=value_cls)
+        if rank is not None:
+            ranked_queries.append((rank, q_entry.id, _summary_entry(q_entry)))
+    ranked_queries.sort(key=lambda item: (item[0], item[1]))
+
+    result: dict[str, Any] = {
+        "steps": [item for _, _, item in ranked_steps],
+        "queries": [item for _, _, item in ranked_queries],
+    }
+    if needle is not None:
+        result["api"] = _search_api_entries(needle, module=module, value_cls=value_cls)
+    return result
+
+
+def _spec_api_item(id: str, version: int | None) -> dict[str, Any] | None:
+    for canonical, obj, drop_self in _all_api_targets():
+        aliases = {canonical}
+        if canonical.startswith("kata."):
+            aliases.add(canonical.removeprefix("kata."))
+        if canonical.startswith("kata.io."):
+            aliases.add(canonical.removeprefix("kata.io."))
+        if id in aliases:
+            if version is not None:
+                message = f"API entry {id!r} is not versioned; omit version"
+                raise Refused(message)
+            return _api_entry(canonical, obj, drop_self=drop_self, full=True)
+    return None
+
+
+def _spec_qualified(id: str, version: int | None) -> dict[str, Any] | None:
+    if "." not in id:
+        return None
+    mod_part, attr_part = id.rsplit(".", 1)
+    matched_step_ids = sorted(
+        {
+            entry.id
+            for entry in TABLE.values()
+            if _module_matches(entry.function.__module__, mod_part) and attr_part in (entry.function.__name__, entry.id)
+        }
+    )
+    if len(matched_step_ids) == 1:
+        step_id = matched_step_ids[0]
+        versions = sorted(number for name, number in TABLE if name == step_id)
+        chosen = versions[-1] if version is None else version
+        if chosen not in versions:
+            message = f"algorithm {step_id!r} has no version {chosen}; available versions: {versions}"
+            raise Refused(message)
+        return TABLE[step_id, chosen].spec
+    for q_entry in QUERIES.values():
+        if _module_matches(q_entry.function.__module__, mod_part) and attr_part in (
+            q_entry.function.__name__,
+            q_entry.id,
+        ):
+            if version is not None:
+                message = f"query {q_entry.id!r} is not versioned; omit version"
+                raise Refused(message)
+            return q_entry.spec
+    return None
 
 
 def _spec_library_id(id: str, version: int | None, library: Library | None) -> dict[str, Any] | None:
@@ -259,9 +389,16 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
             message = f"query {id!r} is not versioned; omit version"
             raise Refused(message)
         return QUERIES[id].spec
+    if found_api := _spec_api_item(id, version):
+        return found_api
+    if found_qual := _spec_qualified(id, version):
+        return found_qual
     if found := _spec_library_id(id, version, library):
         return found
-    message = f"unknown algorithm or query {id!r}; call kata.spec() to list built-ins or pass library=..."
+    message = (
+        f"unknown algorithm, query, or API {id!r}; call kata.spec() or kata.spec('api') to list built-ins, "
+        "or pass library=..."
+    )
     raise Refused(message)
 
 
@@ -275,11 +412,16 @@ def spec(  # noqa: PLR0913
     input_type: str | None = None,
     summary: bool = False,
 ) -> Any:
-    """Inspect one algorithm, query, shared recipe, `'api'`, or filter the built-in catalog.
+    """Inspect one algorithm, query, API function/method, shared recipe, `'api'`, or filter the built-in catalog.
 
-    Call `kata.spec()` for all step/query IDs, `kata.spec("api")` for top-level and `Character` signatures,
-    or filter with `module=`, `search=`, `input_type=`, or `summary=True` for compact `{id, module, fn, summary}`
-    entries. Pass `library` to look up a Library algorithm or shared recipe asset, or pass an `Algorithm`/`Asset`.
+    Catalog modes (`id=None`):
+    - `kata.spec()` (`summary=False`, no filters): compact `{"steps": [id, ...], "queries": [id, ...]}`.
+    - `kata.spec(summary=True)` or filtered by `module=` / `input_type=`: `{id, module, fn, summary}` entries.
+    - `kata.spec(search=...)`: relevance-ranked `{"steps", "queries", "api"}` entries (id/name > summary > doc).
+
+    Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
+    an API name (`"export_vrm"`, `"kata.io.external.read"`, `"Character.apply"`), `"api"`, or an `Algorithm`/`Asset`
+    (pass `library=` to look up Library assets by id).
     """
     _check_version(version)
     if not isinstance(summary, bool):
@@ -356,7 +498,12 @@ def export_glb(
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report."""
+    """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
+
+    `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone`) default to matching `Data` slots in `target`
+    (such as those returned by `kata.io.external.read`) when not passed explicitly.
+    Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    """
     return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers, spring_bones=spring_bones)
 
 
@@ -370,7 +517,14 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to VRM 1.0 bytes and a loss report."""
+    """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
+
+    `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
+    `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
+    `target` (such as from `kata.io.external.read`). `normals` is `"transform"` (preserve authored normals) or
+    `"recompute"` (regenerate smooth unit normals). Returns `(vrm_bytes, report)` with keys `losses`, `defaults`,
+    `warnings`, `skipped`, and `manifest`.
+    """
     return io_export.export_vrm(
         _values(target),
         meta=meta,
@@ -398,7 +552,13 @@ def export_usd(
     format: Literal["usd", "usda", "usdc", "usdz"] | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report."""
+    """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
+
+    `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
+    writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
+    Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    """
     return io_export.export_usd(_values(target), path=path, format=format, image_files=image_files)
 
 

@@ -1,0 +1,410 @@
+"""OpenUSD `UsdGeom.Mesh` reader helpers: topology filtering, primvars, UVs, creases, and subsets."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+    from kata.kernels.usd._pxr import PxrModules
+
+_MIN_POLY_SIDES = 3
+_VEC2_LEN = 2
+_VEC3_LEN = 3
+_VEC4_LEN = 4
+_KNOWN_PRIMVARS = frozenset(
+    {
+        "normals",
+        "tangents",
+        "displayColor",
+        "displayOpacity",
+        "rest",
+        "kata:pointId",
+        "kata:faceId",
+        "kata:flow",
+        "kata:outlineNormal",
+        "kata:outlineWidth",
+        "kata:shadingNormal",
+        "skel:jointIndices",
+        "skel:jointWeights",
+        "skel:geomBindTransform",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MeshTopo:
+    """Validated polygon topology and optional face/corner filter maps for a USD mesh."""
+
+    n_points: int
+    n_faces: int
+    raw_face_count: int
+    face_counts: NDArray[np.uint32]
+    face_indices: NDArray[np.uint32]
+    face_keep: NDArray[np.intp] | None
+    corner_keep: NDArray[np.intp] | None
+    corner_perm: NDArray[np.intp] | None
+
+
+def flip_corner_perm(face_counts: NDArray[np.uint32]) -> NDArray[np.intp]:
+    """Corner permutation that reverses each polygon's winding while keeping corner 0 first."""
+    sizes = face_counts.astype(np.int64)
+    total = int(sizes.sum())
+    if total == 0:
+        return np.empty(0, dtype=np.intp)
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    perm = np.arange(total, dtype=np.int64)
+    face_of = np.repeat(np.arange(len(sizes), dtype=np.int64), sizes)
+    local = perm - starts[face_of]
+    tail = local > 0
+    perm[tail] = starts[face_of[tail]] + sizes[face_of[tail]] - local[tail]
+    return perm.astype(np.intp)
+
+
+def _expand_to_corners(values: NDArray[Any], interp: str, topo: MeshTopo) -> NDArray[Any] | None:
+    out: NDArray[Any] | None = None
+    if interp == "faceVarying":
+        arr = values if topo.corner_keep is None else values[topo.corner_keep]
+        if len(arr) == len(topo.face_indices):
+            out = arr[topo.corner_perm] if topo.corner_perm is not None else arr
+    elif interp in ("vertex", "varying"):
+        if len(values) == topo.n_points:
+            out = np.asarray(values[topo.face_indices])
+    elif interp == "uniform":
+        if len(values) == topo.raw_face_count:
+            arr = values if topo.face_keep is None else values[topo.face_keep]
+            out = np.repeat(arr, topo.face_counts.astype(np.int64), axis=0)
+    elif interp == "constant" and len(values) > 0:
+        out = np.broadcast_to(values[0], (len(topo.face_indices), *values.shape[1:])).copy()
+    return out
+
+
+def _transform_normals(arr: NDArray[Any], normal_mat: NDArray[np.float64]) -> NDArray[np.float32]:
+    turned = np.asarray(arr, dtype=np.float64) @ normal_mat.T
+    lengths = np.linalg.norm(turned, axis=1, keepdims=True)
+    return np.divide(turned, lengths, out=np.zeros_like(turned), where=lengths > 0.0).astype(np.float32)
+
+
+def _transform_tangents(arr: NDArray[Any], linear: NDArray[np.float64], *, det_neg: bool) -> NDArray[np.float32]:
+    raw = np.asarray(arr, dtype=np.float64)
+    xyz = raw[:, :_VEC3_LEN] @ linear.T
+    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
+    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
+    if raw.ndim == _VEC2_LEN and raw.shape[1] == _VEC4_LEN:
+        sign = -raw[:, 3:4] if det_neg else raw[:, 3:4]
+        return np.concatenate([unit_xyz, sign], axis=1).astype(np.float32)
+    return unit_xyz.astype(np.float32)
+
+
+def filter_valid_faces(
+    raw_counts: NDArray[np.int64],
+    raw_indices: NDArray[np.int64],
+    n_points: int,
+    subject: str,
+    report: dict[str, list[str]],
+) -> tuple[NDArray[np.uint32], NDArray[np.uint32], NDArray[np.intp] | None, NDArray[np.intp] | None] | None:
+    """Validate face vertex counts and indices, dropping degenerate or out-of-range faces."""
+    if bool((raw_counts < 0).any()):
+        report["losses"].append(f"{subject}: negative faceVertexCounts entry; skipped")
+        return None
+    expected_corners = int(raw_counts.sum())
+    if expected_corners != len(raw_indices):
+        report["losses"].append(
+            f"{subject}: faceVertexCounts sum ({expected_corners}) != faceVertexIndices length "
+            f"({len(raw_indices)}); skipped"
+        )
+        return None
+
+    has_enough = raw_counts >= _MIN_POLY_SIDES
+    bad_corner = (raw_indices < 0) | (raw_indices >= n_points)
+    bad_idx_face = np.zeros(len(raw_counts), dtype=bool)
+    if bool(bad_corner.any()):
+        face_of_corner = np.repeat(np.arange(len(raw_counts), dtype=np.int64), raw_counts)
+        bad_idx_face[face_of_corner[bad_corner]] = True
+
+    degenerate = int((~has_enough).sum())
+    oob_faces = int((has_enough & bad_idx_face).sum())
+    if degenerate > 0:
+        report["losses"].append(f"{subject}: dropped {degenerate} degenerate face(s) with fewer than 3 vertices")
+    if oob_faces > 0:
+        report["losses"].append(f"{subject}: dropped {oob_faces} face(s) with out-of-range vertex indices")
+
+    valid_face = has_enough & ~bad_idx_face
+    if bool(valid_face.all()):
+        return raw_counts.astype(np.uint32), raw_indices.astype(np.uint32), None, None
+    face_keep = np.flatnonzero(valid_face)
+    corner_keep = np.flatnonzero(np.repeat(valid_face, raw_counts))
+    return raw_counts[face_keep].astype(np.uint32), raw_indices[corner_keep].astype(np.uint32), face_keep, corner_keep
+
+
+def _read_uv_array(pv: Any, topo: MeshTopo) -> NDArray[np.float32] | None:
+    flat = pv.ComputeFlattened()
+    if flat is None:
+        return None
+    expanded = _expand_to_corners(
+        np.asarray(flat, dtype=np.float32).reshape(-1, _VEC2_LEN), str(pv.GetInterpolation()), topo
+    )
+    if expanded is None:
+        return None
+    return np.column_stack([expanded[:, 0], np.float32(1.0) - expanded[:, 1]]).astype(np.float32)
+
+
+def _uv_column_for_primvar(name: str, type_name: str) -> str | None:
+    if name in ("st", "st0"):
+        return "uv"
+    if name.startswith("st") and name[2:].isdigit():
+        return f"uv{name[2:]}"
+    if "texCoord2" in type_name:
+        return ""
+    return None
+
+
+def _read_uv_primvars(
+    primvars: list[Any],
+    topo: MeshTopo,
+    subject: str,
+    report: dict[str, list[str]],
+) -> tuple[dict[str, NDArray[np.float32]], set[str]]:
+    uvs: dict[str, NDArray[np.float32]] = {}
+    consumed: set[str] = set()
+    texcoord_candidates: list[tuple[str, Any]] = []
+
+    for pv in primvars:
+        name = pv.GetPrimvarName()
+        col = _uv_column_for_primvar(name, str(pv.GetTypeName()))
+        if col is None:
+            continue
+        if not col:
+            texcoord_candidates.append((name, pv))
+            continue
+        if col in uvs and name == "st0":
+            consumed.add(name)
+            continue
+        arr = _read_uv_array(pv, topo)
+        if arr is not None:
+            uvs[col] = arr
+            consumed.add(name)
+
+    if "uv" not in uvs and texcoord_candidates:
+        first_name, first_pv = min(texcoord_candidates, key=lambda pair: pair[0])
+        arr = _read_uv_array(first_pv, topo)
+        if arr is not None:
+            uvs["uv"] = arr
+            consumed.add(first_name)
+            report["defaults"].append(f"{subject}: mapped texCoord primvar {first_name!r} to corner['uv']")
+    return uvs, consumed
+
+
+def _read_opacity_for_color(pv_api: Any, interp: str, expected_len: int) -> NDArray[np.float32] | None:
+    op_pv = pv_api.GetPrimvar("displayOpacity")
+    if not op_pv or not op_pv.HasAuthoredValue():
+        return None
+    op_flat = op_pv.ComputeFlattened()
+    if op_flat is None:
+        return None
+    op_arr = np.asarray(op_flat, dtype=np.float32).reshape(-1)
+    op_interp = str(op_pv.GetInterpolation())
+    if op_interp == interp and len(op_arr) == expected_len:
+        return op_arr
+    if op_interp == "constant" and len(op_arr) >= 1:
+        return np.full(expected_len, op_arr[0], dtype=np.float32)
+    return None
+
+
+def _read_display_color(pv_api: Any, topo: MeshTopo) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
+    col_pv = pv_api.GetPrimvar("displayColor")
+    if not col_pv or not col_pv.HasAuthoredValue():
+        return None, None
+    interp = str(col_pv.GetInterpolation())
+    if interp not in ("vertex", "faceVarying"):
+        return None, None
+    col_flat = col_pv.ComputeFlattened()
+    if col_flat is None:
+        return None, None
+    rgb = np.asarray(col_flat, dtype=np.float32).reshape(-1, _VEC3_LEN)
+    alpha = _read_opacity_for_color(pv_api, interp, len(rgb))
+    combined = np.column_stack([rgb, alpha]).astype(np.float32) if alpha is not None else rgb
+
+    if interp == "vertex" and len(combined) == topo.n_points:
+        return None, combined
+    if interp == "faceVarying":
+        expanded = _expand_to_corners(combined, interp, topo)
+        if expanded is not None:
+            return expanded, None
+    return None, None
+
+
+def read_creases(
+    mesh: Any, n_points: int, subject: str, report: dict[str, list[str]]
+) -> tuple[NDArray[np.uint32] | None, NDArray[np.float32] | None]:
+    """Read subdivision crease edge pairs and sharpnesses from a USD mesh."""
+    c_idx = mesh.GetCreaseIndicesAttr().Get()
+    c_len = mesh.GetCreaseLengthsAttr().Get()
+    c_shp = mesh.GetCreaseSharpnessesAttr().Get()
+    if c_idx is None or c_len is None or c_shp is None or len(c_len) == 0:
+        return None, None
+
+    idx_arr = np.asarray(c_idx, dtype=np.int64)
+    len_arr = np.asarray(c_len, dtype=np.int64)
+    shp_arr = np.asarray(c_shp, dtype=np.float32)
+    edges_list: list[tuple[int, int]] = []
+    sharp_list: list[float] = []
+    cursor = 0
+    seg_cursor = 0
+    dropped = 0
+    per_crease = len(shp_arr) == len(len_arr)
+    for ci, length in enumerate(len_arr):
+        seg_len = int(length)
+        if seg_len >= _VEC2_LEN and cursor + seg_len <= len(idx_arr):
+            for offset in range(seg_len - 1):
+                u = int(idx_arr[cursor + offset])
+                v = int(idx_arr[cursor + offset + 1])
+                val = (
+                    float(shp_arr[ci])
+                    if per_crease
+                    else (float(shp_arr[seg_cursor]) if seg_cursor < len(shp_arr) else 0.0)
+                )
+                seg_cursor += 1
+                if 0 <= u < n_points and 0 <= v < n_points:
+                    edges_list.append((u, v))
+                    sharp_list.append(val)
+                else:
+                    dropped += 1
+        cursor += max(seg_len, 0)
+    if dropped > 0:
+        report["losses"].append(f"{subject}: dropped {dropped} crease edge(s) with out-of-range vertex indices")
+    if not edges_list:
+        return None, None
+    return np.asarray(edges_list, dtype=np.uint32), np.asarray(sharp_list, dtype=np.float32)
+
+
+def read_corner_sharpness(mesh: Any, n_points: int) -> NDArray[np.float32] | None:
+    """Read per-vertex subdivision corner sharpnesses from a USD mesh."""
+    v_idx = mesh.GetCornerIndicesAttr().Get()
+    v_shp = mesh.GetCornerSharpnessesAttr().Get()
+    if v_idx is None or v_shp is None or len(v_idx) == 0:
+        return None
+    cs = np.zeros(n_points, dtype=np.float32)
+    idx_a = np.asarray(v_idx, dtype=np.int64)
+    shp_a = np.asarray(v_shp, dtype=np.float32)
+    valid = (idx_a >= 0) & (idx_a < n_points)
+    cs[idx_a[valid]] = shp_a[valid]
+    return cs
+
+
+def _read_normals(
+    mesh: Any, pv_api: Any, topo: MeshTopo, normal_mat: NDArray[np.float64]
+) -> NDArray[np.float32] | None:
+    raw_normals = mesh.GetNormalsAttr().Get()
+    if raw_normals is not None and len(raw_normals) > 0:
+        expanded = _expand_to_corners(
+            np.asarray(raw_normals, dtype=np.float32).reshape(-1, _VEC3_LEN),
+            str(mesh.GetNormalsInterpolation()),
+            topo,
+        )
+        return _transform_normals(expanded, normal_mat) if expanded is not None else None
+    n_pv = pv_api.GetPrimvar("normals")
+    if n_pv and n_pv.HasAuthoredValue() and (n_flat := n_pv.ComputeFlattened()) is not None:
+        expanded = _expand_to_corners(
+            np.asarray(n_flat, dtype=np.float32).reshape(-1, _VEC3_LEN),
+            str(n_pv.GetInterpolation()),
+            topo,
+        )
+        return _transform_normals(expanded, normal_mat) if expanded is not None else None
+    return None
+
+
+def _read_corner_primvar(
+    pv_api: Any, name: str, topo: MeshTopo, width: int | None = None
+) -> NDArray[np.float32] | None:
+    pv = pv_api.GetPrimvar(name)
+    if not pv or not pv.HasAuthoredValue():
+        return None
+    flat = pv.ComputeFlattened()
+    if flat is None:
+        return None
+    arr = np.asarray(flat, dtype=np.float32)
+    if width is not None:
+        arr = arr.reshape(-1, width)
+    return _expand_to_corners(arr, str(pv.GetInterpolation()), topo)
+
+
+def _read_vertex_primvar(
+    pv_api: Any, name: str, n_points: int, dtype: Any, tail: tuple[int, ...] = ()
+) -> NDArray[Any] | None:
+    pv = pv_api.GetPrimvar(name)
+    if not pv or not pv.HasAuthoredValue():
+        return None
+    flat = pv.ComputeFlattened()
+    if flat is None:
+        return None
+    arr = np.asarray(flat, dtype=dtype).reshape(-1, *tail)
+    return arr if len(arr) == n_points else None
+
+
+def _read_face_ids(pv_api: Any, topo: MeshTopo) -> NDArray[np.uint64] | None:
+    fid_pv = pv_api.GetPrimvar("kata:faceId")
+    if not fid_pv or not fid_pv.HasAuthoredValue():
+        return None
+    fid_flat = fid_pv.ComputeFlattened()
+    if fid_flat is None:
+        return None
+    fids = np.asarray(fid_flat, dtype=np.uint64).reshape(-1)
+    if len(fids) != topo.raw_face_count:
+        return None
+    return fids[topo.face_keep] if topo.face_keep is not None else fids
+
+
+def read_mesh_primvars(  # noqa: PLR0913
+    pxr: PxrModules,
+    mesh: Any,
+    topo: MeshTopo,
+    *,
+    xform: tuple[NDArray[np.float64], NDArray[np.float64], bool],
+    subject: str,
+    report: dict[str, list[str]],
+) -> dict[str, Any]:
+    """Read standard and `kata:*` vertex/corner/face primvars from a USD mesh."""
+    m_world, normal_mat, det_neg = xform
+    pv_api = pxr.usd_geom.PrimvarsAPI(mesh)
+    all_primvars = pv_api.GetPrimvars()
+
+    normals = _read_normals(mesh, pv_api, topo, normal_mat)
+    uvs, consumed_uvs = _read_uv_primvars(all_primvars, topo, subject, report)
+    corner_color, point_color = _read_display_color(pv_api, topo)
+
+    tan_exp = _read_corner_primvar(pv_api, "tangents", topo)
+    tangents = _transform_tangents(tan_exp, m_world[:3, :3], det_neg=det_neg) if tan_exp is not None else None
+
+    sn_exp = _read_corner_primvar(pv_api, "kata:shadingNormal", topo, width=_VEC3_LEN)
+    shading_normal = _transform_normals(sn_exp, normal_mat) if sn_exp is not None else None
+
+    flow = _read_corner_primvar(pv_api, "kata:flow", topo, width=_VEC2_LEN)
+    rest_raw = _read_vertex_primvar(pv_api, "rest", topo.n_points, np.float64, (_VEC3_LEN,))
+    rest = (rest_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32) if rest_raw is not None else None
+    outline_n_raw = _read_vertex_primvar(pv_api, "kata:outlineNormal", topo.n_points, np.float32, (_VEC3_LEN,))
+    outline_normal = _transform_normals(outline_n_raw, normal_mat) if outline_n_raw is not None else None
+
+    for pv in all_primvars:
+        pv_name = pv.GetPrimvarName()
+        if pv_name not in _KNOWN_PRIMVARS and pv_name not in consumed_uvs and pv.HasAuthoredValue():
+            report["losses"].append(f"{subject}: dropped unsupported primvar {pv_name!r}")
+
+    return {
+        "point_ids": _read_vertex_primvar(pv_api, "kata:pointId", topo.n_points, np.uint64),
+        "face_ids": _read_face_ids(pv_api, topo),
+        "normals": normals,
+        "shading_normal": shading_normal,
+        "uvs": uvs,
+        "corner_color": corner_color,
+        "point_color": point_color,
+        "tangents": tangents,
+        "flow": flow,
+        "rest": rest,
+        "outline_normal": outline_normal,
+        "outline_width": _read_vertex_primvar(pv_api, "kata:outlineWidth", topo.n_points, np.float32),
+    }

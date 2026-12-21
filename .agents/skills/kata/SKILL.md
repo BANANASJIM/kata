@@ -16,12 +16,22 @@ description: Build, deform, rig, skin, shade, render, and export 3D anime charac
 import kata
 
 kata.spec("api")  # top-level and Character signatures
-kata.spec(summary=True)  # all built-in steps and queries
+kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API
+kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup
+kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api
 kata.spec(module="shading")  # filter by algorithm module
-kata.spec(search="clearance")  # case-insensitive keyword search
 kata.spec(input_type="Skeleton")  # filter by accepted value type
-kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docstring
 ```
+
+## Common Chains
+
+| Workflow | Chain |
+| --- | --- |
+| External UV / sculpt round-trip | `kata.io.external.read` -> `texture.apply_uv` / `shape.capture_offset` -> `shape.offset(**cap)` |
+| Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
+| Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
+| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
+| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |
 
 ## Core & IO API
 
@@ -32,14 +42,14 @@ kata.spec("transfer_proxy_normals")  # full signature, inputs, parameters, docst
 | `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
 | `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
 | `kata.export_glb` | `export_glb(target: 'Character \| Mapping[str, Value]', *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report. |
-| `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes and a loss report. |
+| `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report. |
 | `kata.export_mtlx` | `export_mtlx(target: 'Character \| Mapping[str, Value]', *, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[dict[str, str], dict[str, Any]]'` | Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML. |
 | `kata.export_usd` | `export_usd(target: 'Character \| Mapping[str, Value]', *, path: 'str \| Path \| None' = None, format: "Literal['usd', 'usda', 'usdc', 'usdz'] \| None" = None, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report. |
 | `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`. |
-| `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, shared recipe, `'api'`, or filter the built-in catalog. |
+| `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, API function/method, shared recipe, `'api'`, or filter the built-in catalog. |
 | `kata.note` | `note(text: 'str', *, detail: 'str \| None' = None, images: 'Sequence[str \| Path] \| None' = None, ask: 'bool' = False, done: 'bool' = False) -> 'None'` | Mark the current model on the timeline, optionally attaching images or asking for review. |
-| `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP or TGA) into an `Image` value. |
-| `kata.write_image` | `write_image(image: 'Image', path: 'str \| Path') -> 'None'` | Write an `Image` value to `.png` (8-bit or 16-bit; float quantized to 16-bit) or `.jpg`/`.jpeg`. |
+| `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value. |
+| `kata.write_image` | `write_image(image: 'Image', path: 'str \| Path') -> 'None'` | Write an `Image` value to `.png` (8-bit or 16-bit, 1-4 channels) or `.jpg`/`.jpeg` (8-bit, 1 or 3 channels). |
 | `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report. |
 | `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step; see `step` for the arguments. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |

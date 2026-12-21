@@ -632,3 +632,53 @@ def test_render_accepts_character_directly(tmp_path: Path) -> None:
 
     with pytest.raises(TypeError, match="value mapping or Character"):
         kata.render("not-a-character", size=(16, 16))  # type: ignore[arg-type]
+
+
+def _uv_sphere(rings: int = 12, sectors: int = 24, radius: float = 0.5) -> kata.Geometry:
+    verts = [[0.0, radius, 0.0]]
+    for r in range(1, rings):
+        phi = np.pi * r / rings
+        for s in range(sectors):
+            theta = 2.0 * np.pi * s / sectors
+            verts.append(
+                [
+                    radius * np.sin(phi) * np.cos(theta),
+                    radius * np.cos(phi),
+                    radius * np.sin(phi) * np.sin(theta),
+                ]
+            )
+    verts.append([0.0, -radius, 0.0])
+    south = len(verts) - 1
+    faces: list[list[int]] = []
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        faces.append([0, 1 + nxt, 1 + s])
+        bottom_ring = 1 + (rings - 2) * sectors
+        faces.append([south, bottom_ring + s, bottom_ring + nxt])
+    for r in range(rings - 2):
+        row0 = 1 + r * sectors
+        row1 = row0 + sectors
+        for s in range(sectors):
+            nxt = (s + 1) % sectors
+            faces.append([row0 + s, row0 + nxt, row1 + nxt])
+            faces.append([row0 + s, row1 + nxt, row1 + s])
+    out = shading.recompute_normals(kata.Geometry.polygons(verts, faces))
+    assert isinstance(out, kata.Geometry)
+    return out
+
+
+def test_zebra_shader_renders_striped_curvature_bands() -> None:
+    sphere = _uv_sphere()
+    clay = kata.render({"sphere": sphere}, [0, 0], look={"shader": "clay"}, size=(96, 96))
+    zebra = kata.render({"sphere": sphere}, clay.camera, look={"shader": "zebra"}, size=(96, 96))
+
+    assert not zebra.report.value["losses"]
+    assert not zebra.report.value["missing"]
+    _same_measurements(clay, zebra)
+
+    hit_mask = zebra.images["id"].pixels[:, :, 0] >= 0
+    assert int(hit_mask.sum()) > 500
+    luma = zebra.images["color"].pixels[hit_mask, :3].mean(axis=1)
+    assert float(luma.min()) < 80.0
+    assert float(luma.max()) > 200.0
+    assert float(luma.std()) > 40.0

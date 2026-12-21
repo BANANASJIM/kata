@@ -489,7 +489,13 @@ def export_usd(
     format: UsdFormat | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Export evaluated Kata values to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a unified report."""
+    """Export evaluated Kata values to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
+
+    `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
+    writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
+    Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    """
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)

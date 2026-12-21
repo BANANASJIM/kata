@@ -1,0 +1,13 @@
+{
+  "abi": "kata.shading/1",
+  "name": "zebra",
+  "source": "zebra.wgsl",
+  "params": {
+    "stripes": {"type": "f32", "default": 12.0},
+    "axis": {"type": "vec3", "default": [0.0, 1.0, 0.0]},
+    "contrast": {"type": "f32", "default": 0.95},
+    "dark": {"type": "vec3", "default": [0.04, 0.04, 0.05]},
+    "light": {"type": "vec3", "default": [0.88, 0.88, 0.9]}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

@@ -20,7 +20,7 @@ pub const ABI_SOURCE: &str = include_str!("../../../assets/shading/abi.wgsl");
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
-const BUILTINS: [(&str, &str); 4] = [
+const BUILTINS: [(&str, &str); 5] = [
     (
         include_str!("../../../assets/shading/clay.json"),
         include_str!("../../../assets/shading/clay.wgsl"),
@@ -32,6 +32,10 @@ const BUILTINS: [(&str, &str); 4] = [
     (
         include_str!("../../../assets/shading/toon.json"),
         include_str!("../../../assets/shading/toon.wgsl"),
+    ),
+    (
+        include_str!("../../../assets/shading/zebra.json"),
+        include_str!("../../../assets/shading/zebra.wgsl"),
     ),
     (
         include_str!("../../../assets/shading/hybrid.json"),
@@ -342,7 +346,7 @@ pub fn builtins() -> impl Iterator<Item = (Value, &'static str)> {
         .iter()
         .map(|(m, s)| (serde_json::from_str(m).expect("bundled JSON"), *s))
         .collect();
-    let (hybrid, source) = list.last().expect("hybrid");
+    let (hybrid, source) = list.iter().find(|(m, _)| m["name"] == "hybrid").expect("hybrid");
     let variants = [("cel", "cel"), ("pbr", "physical"), ("mtoon", "mtoon")].map(|(name, param)| {
         let mut variant = hybrid.clone();
         variant["name"] = name.into();
