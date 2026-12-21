@@ -1,7 +1,5 @@
-use crate::{
-    gpu::{self, Program, index},
-    hinge,
-};
+use crate::hinge;
+use kata_gpu::compute::{self as gpu, Program, index};
 use kata_model::{Mesh, interpolated_percentile};
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::OnceLock};
@@ -139,6 +137,6 @@ fn bends(ids: &[u64], pairs: &[hinge::Hinge], values: &[[f32; 4]]) -> Bends {
 mod tests {
     #[test]
     fn wgsl_is_valid() {
-        crate::gpu::validate(&super::source()).expect("WGSL validates");
+        kata_gpu::validate_wgsl(&super::source()).expect("WGSL validates");
     }
 }

@@ -1,5 +1,16 @@
 //! The one Vulkan device every Kata crate computes and renders on, made on first use and shared by all.
+pub mod compute;
+pub mod wgsl;
+
+use std::future::Future;
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+pub use wgsl::validate as validate_wgsl;
+
+/// Block the current thread on a GPU future.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    pollster::block_on(future)
+}
 
 /// A device and its queue, with the adapter they came from.
 pub struct Gpu {

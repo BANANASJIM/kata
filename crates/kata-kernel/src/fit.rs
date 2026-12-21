@@ -3,11 +3,9 @@
 mod buffers;
 pub mod strain;
 mod topology;
-use crate::{
-    gpu,
-    weights::{self, INFLUENCES},
-};
+use crate::weights::{self, INFLUENCES};
 use glam::Mat4;
+use kata_gpu::compute as gpu;
 use kata_model::Mesh;
 use std::collections::{BTreeSet, HashMap};
 use strain::Strain;

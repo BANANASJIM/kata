@@ -1,8 +1,6 @@
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 
-use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
-use naga::{Block, Expression, Function, Handle, Module, Span, Statement, Type, TypeInner};
+use kata_gpu::wgsl::Module;
 use serde_json::Value;
 
 use super::generation::{fragments, prelude};
@@ -26,9 +24,8 @@ struct Located<'a> {
 }
 
 impl Located<'_> {
-    /// An error at `span` of `module`, told by its line and column in the program's own file.
-    fn error(&self, module: &str, span: Span, message: &str) -> Error {
-        let offset = span.to_range().map_or(0, |range| range.start);
+    /// An error at byte `offset` of `module`, told by its line and column in the program's own file.
+    fn error(&self, module: &str, offset: usize, message: &str) -> Error {
         let Some(offset) = offset
             .checked_sub(self.start)
             .filter(|offset| *offset <= self.source.len())
@@ -46,34 +43,6 @@ impl Located<'_> {
             " ".repeat(column - 1)
         ))
     }
-}
-
-pub(super) fn validate(module: &Module) -> Result<ModuleInfo, Box<naga::WithSpan<naga::valid::ValidationError>>> {
-    Validator::new(
-        ValidationFlags::all(),
-        Capabilities::PRIMITIVE_INDEX | Capabilities::MULTISAMPLED_SHADING,
-    )
-    .validate(module)
-}
-
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(next) = source {
-        write!(text, ": {next}").expect("writing to a string");
-        source = next.source();
-    }
-    text
-}
-
-fn signature(module: &Module, function: &Function) -> Vec<String> {
-    let name = |ty: Handle<Type>| module.types[ty].name.clone().unwrap_or_default();
-    function
-        .arguments
-        .iter()
-        .map(|argument| name(argument.ty))
-        .chain(function.result.as_ref().map(|result| name(result.ty)))
-        .collect()
 }
 
 fn identifier(name: &str) -> bool {
@@ -180,35 +149,47 @@ fn json(ty: ChannelType) -> Value {
     serde_json::to_value(ty).expect("a type serializes")
 }
 
-/// What the entry reaches: generated accessors, host accessors, and `Surface` fields read anywhere it calls.
-fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
-    let surface = module
-        .types
-        .iter()
-        .find(|(_, ty)| ty.name.as_deref() == Some("Surface"))
-        .map(|(handle, _)| handle);
-    let has_extrude = manifest.passes.iter().any(|p| p.vertex == VertexMode::Extrude);
-    let mut reached = BTreeSet::new();
-    let mut stack: Vec<Handle<Function>> = module
-        .functions
-        .iter()
-        .filter(|(_, function)| {
-            manifest
-                .passes
-                .iter()
-                .any(|p| function.name.as_deref() == Some(&p.entry))
-                || (has_extrude && function.name.as_deref() == Some("extrude"))
-        })
-        .map(|(handle, _)| handle)
-        .collect();
-    while let Some(function) = stack.pop() {
-        if reached.insert(function) {
-            calls(&module.functions[function].body, &mut stack);
+pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads, Error> {
+    let head = prelude(manifest, None);
+    let program = format!("{head}{source}\n");
+    let at = Located {
+        file: &manifest.source,
+        source,
+        start: head.len(),
+    };
+    let parsed = Module::parse(&program).map_err(|error| at.error(&program, error.offset, &error.message))?;
+    for (index, pass) in manifest.passes.iter().enumerate() {
+        let entry = &pass.entry;
+        let Some((offset, signature)) = parsed.function_signature(entry) else {
+            return Err(Error::Manifest(format!(
+                "/passes/{index}/entry: {} defines no function {entry}",
+                manifest.source
+            )));
+        };
+        if signature != SIGNATURE {
+            return Err(at.error(
+                &program,
+                offset,
+                &format!("{entry} must be fn(Geometry, Surface, ShadingContext) -> ShadeResult"),
+            ));
         }
     }
-    let mut reads = Reads::default();
-    for &function in &reached {
-        let name = module.functions[function].name.as_deref().unwrap_or_default();
+    let module = format!("{program}{}", fragments(manifest));
+    let parsed = Module::parse(&module).map_err(|error| at.error(&module, error.offset, &error.message))?;
+    let validated = parsed
+        .validate_render()
+        .map_err(|error| at.error(&module, error.offset, &error.message))?;
+
+    let mut entries: Vec<&str> = manifest.passes.iter().map(|pass| pass.entry.as_str()).collect();
+    if manifest.passes.iter().any(|pass| pass.vertex == VertexMode::Extrude) {
+        entries.push("extrude");
+    }
+    let reached = validated.reachable(&entries, "Surface");
+    let mut reads = Reads {
+        surface: reached.struct_fields,
+        ..Reads::default()
+    };
+    for name in &reached.functions {
         if let Some(input) = name
             .strip_prefix("read_")
             .filter(|input| manifest.inputs.contains_key(*input))
@@ -218,89 +199,9 @@ fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
         if let Some((_, data)) = HOST_READS.iter().find(|(accessor, _)| *accessor == name) {
             reads.material.insert((*data).to_owned());
         }
-        for (_, expression) in module.functions[function].expressions.iter() {
-            let Expression::AccessIndex { base, index } = *expression else {
-                continue;
-            };
-            let ty = &info[function][base].ty;
-            let target = match ty.inner_with(&module.types) {
-                TypeInner::Pointer { base, .. } => Some(*base),
-                _ => ty.handle(),
-            };
-            if let Some(target) = target.filter(|target| Some(*target) == surface)
-                && let TypeInner::Struct { members, .. } = &module.types[target].inner
-            {
-                reads.surface.extend(members[index as usize].name.clone());
-            }
-        }
     }
     if reads.material.contains("regional_ramp") {
         reads.material.insert("ramp".into());
     }
-    reads
-}
-
-fn calls(block: &Block, stack: &mut Vec<Handle<Function>>) {
-    for statement in block {
-        match statement {
-            Statement::Call { function, .. } => stack.push(*function),
-            Statement::Block(inner) => calls(inner, stack),
-            Statement::If { accept, reject, .. } => {
-                calls(accept, stack);
-                calls(reject, stack);
-            }
-            Statement::Switch { cases, .. } => cases.iter().for_each(|case| calls(&case.body, stack)),
-            Statement::Loop { body, continuing, .. } => {
-                calls(body, stack);
-                calls(continuing, stack);
-            }
-            _ => {}
-        }
-    }
-}
-
-pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads, Error> {
-    let head = prelude(manifest, None);
-    let program = format!("{head}{source}\n");
-    let at = Located {
-        file: &manifest.source,
-        source,
-        start: head.len(),
-    };
-    let parsed = naga::front::wgsl::parse_str(&program).map_err(|error| {
-        let span = error.labels().next().map_or_else(Span::default, |(span, _)| span);
-        at.error(&program, span, error.message())
-    })?;
-    for (index, pass) in manifest.passes.iter().enumerate() {
-        let entry = &pass.entry;
-        let shade = parsed
-            .functions
-            .iter()
-            .find(|(_, function)| function.name.as_deref() == Some(entry.as_str()))
-            .map(|(handle, _)| handle)
-            .ok_or_else(|| {
-                Error::Manifest(format!(
-                    "/passes/{index}/entry: {} defines no function {entry}",
-                    manifest.source
-                ))
-            })?;
-        if signature(&parsed, &parsed.functions[shade]) != SIGNATURE {
-            return Err(at.error(
-                &program,
-                parsed.functions.get_span(shade),
-                &format!("{entry} must be fn(Geometry, Surface, ShadingContext) -> ShadeResult"),
-            ));
-        }
-    }
-    let module = format!("{program}{}", fragments(manifest));
-    let parsed = naga::front::wgsl::parse_str(&module).map_err(|error| {
-        let span = error.labels().next().map_or_else(Span::default, |(span, _)| span);
-        at.error(&module, span, error.message())
-    })?;
-    let info = validate(&parsed).map_err(|error| {
-        let span = error.spans().last().map_or_else(Span::default, |(span, _)| *span);
-        at.error(&module, span, &chain(error.as_inner()))
-    })?;
-
-    Ok(reads(&parsed, &info, manifest))
+    Ok(reads)
 }

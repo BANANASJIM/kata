@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::layout::Layouts;
 use super::{ID, STENCIL, SURFACE, ZBUFFER};
 use crate::Error;
-use crate::draw::{Draw, PipelineKey};
-use crate::program::{self, Program};
+use crate::draw::{Draw, PipelineKey, ShaderPipelineKey};
+use crate::material::{BlendMode, CompareOp, StencilKey, StencilOp};
+use crate::program::{self, CullFace, Program};
 use crate::vertices::Vertex;
 
 /// Build pipelines for the geometry pass, optional shadow pass, and every unique GPU state needed by `commands`.
@@ -42,7 +43,7 @@ pub(super) fn pipelines(
             .entry(command.pipeline)
             .or_insert_with(|| pipeline(device, &groups, &shader, &[format], command.pipeline, samples));
     }
-    if let Some(error) = pollster::block_on(scope.pop()) {
+    if let Some(error) = kata_gpu::block_on(scope.pop()) {
         return Err(Error::Pipeline(format!("{}: {error}", program.manifest.name)));
     }
     Ok(result)
@@ -74,7 +75,7 @@ pub(super) fn pipeline(
         .map(|&format| {
             Some(wgpu::ColorTargetState {
                 format,
-                blend: key.blend(),
+                blend: blend(key),
                 write_mask: wgpu::ColorWrites::ALL,
             })
         })
@@ -110,7 +111,7 @@ pub(super) fn pipeline(
             targets: &targets,
         }),
         primitive: wgpu::PrimitiveState {
-            cull_mode: key.cull_mode(),
+            cull_mode: cull_mode(key),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -120,8 +121,8 @@ pub(super) fn pipeline(
                 STENCIL
             },
             depth_write_enabled: Some(key.depth_write()),
-            depth_compare: Some(key.depth_compare()),
-            stencil: key.stencil(),
+            depth_compare: Some(depth_compare(key)),
+            stencil: stencil(key),
             bias: wgpu::DepthBiasState::default(),
         }),
         multisample: wgpu::MultisampleState {
@@ -131,4 +132,100 @@ pub(super) fn pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+const fn compare_op(op: CompareOp) -> wgpu::CompareFunction {
+    match op {
+        CompareOp::Never => wgpu::CompareFunction::Never,
+        CompareOp::Less => wgpu::CompareFunction::Less,
+        CompareOp::Equal => wgpu::CompareFunction::Equal,
+        CompareOp::LessEqual => wgpu::CompareFunction::LessEqual,
+        CompareOp::Greater => wgpu::CompareFunction::Greater,
+        CompareOp::NotEqual => wgpu::CompareFunction::NotEqual,
+        CompareOp::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
+        CompareOp::Always => wgpu::CompareFunction::Always,
+    }
+}
+
+const fn stencil_op(op: StencilOp) -> wgpu::StencilOperation {
+    match op {
+        StencilOp::Keep => wgpu::StencilOperation::Keep,
+        StencilOp::Zero => wgpu::StencilOperation::Zero,
+        StencilOp::Replace => wgpu::StencilOperation::Replace,
+        StencilOp::Invert => wgpu::StencilOperation::Invert,
+        StencilOp::IncrementClamp => wgpu::StencilOperation::IncrementClamp,
+        StencilOp::DecrementClamp => wgpu::StencilOperation::DecrementClamp,
+        StencilOp::IncrementWrap => wgpu::StencilOperation::IncrementWrap,
+        StencilOp::DecrementWrap => wgpu::StencilOperation::DecrementWrap,
+    }
+}
+
+const fn stencil_state(key: StencilKey) -> wgpu::StencilState {
+    let face = wgpu::StencilFaceState {
+        compare: compare_op(key.compare),
+        fail_op: stencil_op(key.fail_op),
+        depth_fail_op: stencil_op(key.depth_fail_op),
+        pass_op: stencil_op(key.pass_op),
+    };
+    wgpu::StencilState {
+        front: face,
+        back: face,
+        read_mask: key.read_mask,
+        write_mask: key.write_mask,
+    }
+}
+
+const fn depth_compare(key: PipelineKey) -> wgpu::CompareFunction {
+    match key {
+        PipelineKey::Geometry | PipelineKey::Shadow => wgpu::CompareFunction::Less,
+        PipelineKey::Shader(key) => compare_op(key.depth_compare),
+    }
+}
+
+const fn cull_mode(key: PipelineKey) -> Option<wgpu::Face> {
+    match key {
+        PipelineKey::Geometry | PipelineKey::Shadow | PipelineKey::Shader(ShaderPipelineKey { cull: None, .. }) => None,
+        PipelineKey::Shader(ShaderPipelineKey {
+            cull: Some(CullFace::Front),
+            ..
+        }) => Some(wgpu::Face::Front),
+        PipelineKey::Shader(ShaderPipelineKey {
+            cull: Some(CullFace::Back),
+            ..
+        }) => Some(wgpu::Face::Back),
+    }
+}
+
+const fn stencil(key: PipelineKey) -> wgpu::StencilState {
+    match key {
+        PipelineKey::Geometry | PipelineKey::Shadow => wgpu::StencilState {
+            front: wgpu::StencilFaceState::IGNORE,
+            back: wgpu::StencilFaceState::IGNORE,
+            read_mask: 0,
+            write_mask: 0,
+        },
+        PipelineKey::Shader(key) => stencil_state(key.stencil),
+    }
+}
+
+const fn blend(key: PipelineKey) -> Option<wgpu::BlendState> {
+    let PipelineKey::Shader(ShaderPipelineKey { blend: Some(mode), .. }) = key else {
+        return None;
+    };
+    let mut state = wgpu::BlendState::ALPHA_BLENDING;
+    match mode {
+        BlendMode::Alpha => {}
+        BlendMode::Multiply => {
+            state.color.src_factor = wgpu::BlendFactor::Dst;
+            state.color.dst_factor = wgpu::BlendFactor::OneMinusSrcAlpha;
+        }
+        BlendMode::Add => {
+            state.color.src_factor = wgpu::BlendFactor::SrcAlpha;
+            state.color.dst_factor = wgpu::BlendFactor::One;
+        }
+        BlendMode::Premultiplied => {
+            state = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        }
+    }
+    Some(state)
 }

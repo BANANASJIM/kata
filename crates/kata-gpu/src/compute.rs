@@ -1,9 +1,12 @@
-//! Shared Vulkan compute queue for fitting, pose evaluation and measurement.
+//! Shared Vulkan compute queue for fitting, projection, posing, and measurement.
 use std::{collections::BTreeMap, sync::OnceLock};
-pub use wgpu::Buffer;
+
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
 pub const LANES: u32 = 64;
+
+/// Opaque GPU storage buffer allocated on the shared compute device.
+pub struct Buffer(wgpu::Buffer);
 
 #[must_use]
 pub fn index(n: usize) -> u32 {
@@ -18,7 +21,7 @@ pub struct Context {
 }
 
 pub fn context() -> Result<Context, String> {
-    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
+    let gpu = crate::hardware().map_err(|error| error.to_string())?;
     Ok(Context {
         name: &gpu.adapter.name,
         device: &gpu.device,
@@ -37,24 +40,12 @@ pub struct Dispatch {
     grid: [u32; 2],
 }
 
-/// Parse and validate WGSL with naga, without a device.
-pub fn validate(source: &str) -> Result<(), String> {
-    let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::default(),
-    )
-    .validate(&module)
-    .map_err(|e| e.emit_to_string(source))?;
-    Ok(())
-}
-
-/// A program's full WGSL: the shared helpers in `gpu.wgsl`, then `source`.
+/// A program's full WGSL: the shared helpers in `compute.wgsl`, then `source`.
 #[must_use]
 pub fn wgsl(source: &[&str]) -> String {
     format!(
         "const LANES = {LANES}u;\n{}\n{}",
-        include_str!("gpu.wgsl"),
+        include_str!("compute.wgsl"),
         source.join("\n")
     )
 }
@@ -66,12 +57,12 @@ impl Program {
         source: impl FnOnce() -> String,
         names: &[&'static str],
     ) -> Result<&'static Self, String> {
-        kata_gpu::kept(cache, || Self::new(&source(), names))
+        crate::kept(cache, || Self::new(&source(), names))
     }
 
     pub fn new(source: &str, names: &[&'static str]) -> Result<Self, String> {
         let context = context()?;
-        let device = &context.device;
+        let device = context.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: names.first().copied(),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -97,13 +88,13 @@ impl Program {
 
     #[must_use]
     pub fn bind(&self, name: &str, count: usize, bindings: &[(u32, &Buffer)]) -> Dispatch {
-        let device = &self.context.device;
+        let device = self.context.device;
         let pipeline = self.kernels[name].clone();
         let entries: Vec<_> = bindings
             .iter()
             .map(|&(binding, b)| wgpu::BindGroupEntry {
                 binding,
-                resource: b.as_entire_binding(),
+                resource: b.0.as_entire_binding(),
             })
             .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -123,8 +114,9 @@ impl Program {
 
 impl Context {
     pub fn write<T: bytemuck::Pod>(&self, buffer: &Buffer, value: &T) {
-        self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(value));
+        self.queue.write_buffer(&buffer.0, 0, bytemuck::bytes_of(value));
     }
+
     fn check(&self, size: u64) -> Result<(), String> {
         let limits = self.device.limits();
         if size > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
@@ -136,22 +128,24 @@ impl Context {
     pub fn upload<T: bytemuck::Pod>(&self, data: &[T]) -> Result<Buffer, String> {
         let bytes = bytemuck::cast_slice(data);
         self.check(bytes.len() as u64)?;
-        Ok(self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: if bytes.is_empty() { &[0; 64] } else { bytes },
-            usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
-        }))
+        Ok(Buffer(self.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: if bytes.is_empty() { &[0; 64] } else { bytes },
+                usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
+            },
+        )))
     }
 
     pub fn array<T: bytemuck::Pod>(&self, len: usize) -> Result<Buffer, String> {
         let size = (std::mem::size_of::<T>() * len.max(1)) as u64;
         self.check(size)?;
-        Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
+        Ok(Buffer(self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
             usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
             mapped_at_creation: false,
-        }))
+        })))
     }
 
     pub fn run(&self, jobs: &[Dispatch], repeat: usize) {
@@ -174,16 +168,17 @@ impl Context {
     }
 
     pub fn read<T: bytemuck::Pod>(&self, buffer: &Buffer) -> Result<Vec<T>, String> {
+        let size = buffer.0.size();
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: buffer.size(),
+            size,
             usage: Usage::COPY_DST | Usage::MAP_READ,
             mapped_at_creation: false,
         });
         let mut commands = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        commands.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
+        commands.copy_buffer_to_buffer(&buffer.0, 0, &staging, 0, size);
         self.queue.submit([commands.finish()]);
         let (tx, rx) = std::sync::mpsc::channel();
         staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {

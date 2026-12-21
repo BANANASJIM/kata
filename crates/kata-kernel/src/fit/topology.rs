@@ -1,6 +1,7 @@
 //! A sweep updates independent sets. Fold stencils also couple the opposite corners.
 use super::strain::Strain;
-use crate::{gpu::index, graph, hinge, weights::INFLUENCES};
+use crate::{graph, hinge, weights::INFLUENCES};
+use kata_gpu::compute::index;
 use kata_model::Mesh;
 
 #[repr(C)]

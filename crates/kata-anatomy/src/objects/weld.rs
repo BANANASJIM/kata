@@ -2,33 +2,12 @@
 //! soft parts with such points are refused by name, and fixed parts have their seam copies merged.
 use glam::DVec3;
 use kata_lib::distance;
-use rstar::{RTree, primitives::GeomWithData};
 use std::collections::HashMap;
 
 /// How many pairs of distinct points lie within `tolerance` of each other, and the smallest such pair (lower
 /// index first), without storing the pairs.
 pub(super) fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2]>) {
-    let tree = RTree::bulk_load(
-        points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| GeomWithData::new(p.to_array(), i))
-            .collect(),
-    );
-    let mut count = 0;
-    let mut first: Option<[usize; 2]> = None;
-    for (a, p) in points.iter().enumerate() {
-        for q in tree.locate_within_distance(p.to_array(), tolerance * tolerance) {
-            if q.data > a {
-                count += 1;
-                let pair = [a, q.data];
-                if first.is_none_or(|f| pair < f) {
-                    first = Some(pair);
-                }
-            }
-        }
-    }
-    (count, first)
+    distance::close_pairs(points, tolerance)
 }
 
 pub(super) struct Welded {

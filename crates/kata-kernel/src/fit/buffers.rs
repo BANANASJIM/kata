@@ -3,7 +3,7 @@ use super::{
     strain::Strain,
     topology::{Topology, supports},
 };
-use crate::gpu::{self, Buffer, Dispatch, Program, index};
+use kata_gpu::compute::{self as gpu, Buffer, Dispatch, Program, index};
 use std::sync::OnceLock;
 
 pub(super) struct Scene {
@@ -208,6 +208,6 @@ impl Scene {
 mod tests {
     #[test]
     fn wgsl_is_valid() {
-        crate::gpu::validate(&super::source()).expect("WGSL validates");
+        kata_gpu::validate_wgsl(&super::source()).expect("WGSL validates");
     }
 }

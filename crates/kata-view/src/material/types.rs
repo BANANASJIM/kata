@@ -131,22 +131,6 @@ pub enum CompareOp {
     Always,
 }
 
-impl CompareOp {
-    #[must_use]
-    pub const fn to_wgpu(self) -> wgpu::CompareFunction {
-        match self {
-            Self::Never => wgpu::CompareFunction::Never,
-            Self::Less => wgpu::CompareFunction::Less,
-            Self::Equal => wgpu::CompareFunction::Equal,
-            Self::LessEqual => wgpu::CompareFunction::LessEqual,
-            Self::Greater => wgpu::CompareFunction::Greater,
-            Self::NotEqual => wgpu::CompareFunction::NotEqual,
-            Self::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
-            Self::Always => wgpu::CompareFunction::Always,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StencilOp {
@@ -159,22 +143,6 @@ pub enum StencilOp {
     DecrementClamp,
     IncrementWrap,
     DecrementWrap,
-}
-
-impl StencilOp {
-    #[must_use]
-    pub const fn to_wgpu(self) -> wgpu::StencilOperation {
-        match self {
-            Self::Keep => wgpu::StencilOperation::Keep,
-            Self::Zero => wgpu::StencilOperation::Zero,
-            Self::Replace => wgpu::StencilOperation::Replace,
-            Self::Invert => wgpu::StencilOperation::Invert,
-            Self::IncrementClamp => wgpu::StencilOperation::IncrementClamp,
-            Self::DecrementClamp => wgpu::StencilOperation::DecrementClamp,
-            Self::IncrementWrap => wgpu::StencilOperation::IncrementWrap,
-            Self::DecrementWrap => wgpu::StencilOperation::DecrementWrap,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,24 +164,6 @@ impl Default for StencilKey {
             depth_fail_op: StencilOp::Keep,
             read_mask: 0xFF,
             write_mask: 0xFF,
-        }
-    }
-}
-
-impl StencilKey {
-    #[must_use]
-    pub const fn to_wgpu(self) -> wgpu::StencilState {
-        let face = wgpu::StencilFaceState {
-            compare: self.compare.to_wgpu(),
-            fail_op: self.fail_op.to_wgpu(),
-            depth_fail_op: self.depth_fail_op.to_wgpu(),
-            pass_op: self.pass_op.to_wgpu(),
-        };
-        wgpu::StencilState {
-            front: face,
-            back: face,
-            read_mask: self.read_mask,
-            write_mask: self.write_mask,
         }
     }
 }

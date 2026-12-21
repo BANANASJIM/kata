@@ -1,9 +1,7 @@
 //! Fit normal clearance without constraining travel along the support surface.
 use glam::{Quat, Vec3};
-use kata_kernel::{
-    gpu::{self, Program},
-    joint_positions,
-};
+use kata_gpu::compute::{self as gpu, Program};
+use kata_kernel::joint_positions;
 use kata_model::{Skeleton, driver::Glide};
 use std::sync::OnceLock;
 
@@ -116,7 +114,7 @@ mod tests {
 
     #[test]
     fn wgsl_is_valid() {
-        kata_kernel::gpu::validate(&super::source()).expect("WGSL validates");
+        kata_gpu::validate_wgsl(&super::source()).expect("WGSL validates");
     }
 
     #[test]
