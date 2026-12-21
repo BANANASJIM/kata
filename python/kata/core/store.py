@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -60,7 +60,10 @@ class Store:
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
     kept: dict[str, Entry] = field(default_factory=dict)
-    cache: dict[str, Entry] = field(default_factory=dict)
+    cache: MutableMapping[str, Entry] = field(default_factory=dict)
+
+    def has_entry(self, fingerprint: str) -> bool:
+        return fingerprint in self.kept or fingerprint in self.cache
 
     def entry(self, fingerprint: str) -> Entry | None:
         return self.kept.get(fingerprint) or self.cache.get(fingerprint)

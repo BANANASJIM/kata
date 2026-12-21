@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kata.core.error import Refused
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,19 @@ class Recipe:
             message = f"the recipe already has an entry {item.id!r}; give this one another id"
             raise Refused(message)
         return replace(self, entries=(*self.entries, item))
+
+    def extend(self, items: Iterable[Entry]) -> Recipe:
+        """The recipe with `items` appended in order."""
+        added = tuple(items)
+        if not added:
+            return self
+        seen = {other.id for other in self.entries}
+        for item in added:
+            if item.id in seen:
+                message = f"the recipe already has an entry {item.id!r}; give this one another id"
+                raise Refused(message)
+            seen.add(item.id)
+        return replace(self, entries=(*self.entries, *added))
 
     def revise(self, id: str, **fields: Any) -> Recipe:
         """The entry with some fields replaced."""

@@ -583,3 +583,209 @@ def test_skin_correctives_rejects_invalid_base_morphs_threshold_and_palette() ->
     stale = g.replace(whole={"joints": ("stale",)})
     with pytest.raises(ValueError, match="different joint palette"):
         skin.skin_correctives(stale, s, lift=sample)
+
+
+def test_skin_paint_large_input_performance_and_unknown_joint() -> None:
+    import time  # noqa: PLC0415
+
+    n_joints = 64
+    chain = [(f"j{i}", [float(i) * 0.01, 0.0, 0.0]) for i in range(n_joints)]
+    s: Skeleton = rig.append_chains(chains=[chain])
+    n_pts = 10_000
+    pts = np.zeros((n_pts, 3), dtype=np.float32)
+    ids = np.arange(1000, 1000 + n_pts, dtype=np.uint64)
+    g = Geometry.polygons(pts, [], point_ids=ids)
+
+    rows = [
+        {"point": int(ids[i]), "weights": {f"j{i % n_joints}": 3.0, f"j{(i + 1) % n_joints}": 1.0}}
+        for i in range(n_pts)
+    ]
+    t0 = time.perf_counter()
+    painted = skin.skin_paint(g, s, rows=rows)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 2.0
+    assert painted.whole["joints"] == s.names
+    assert painted.point["skin_joint"].shape == (n_pts, 2)
+    np.testing.assert_array_equal(painted.point["skin_joint"][0], [0, 1])
+    np.testing.assert_allclose(painted.point["skin_weight"][0], [0.75, 0.25])
+    np.testing.assert_array_equal(painted.point["skin_joint"][63], [63, 0])
+    np.testing.assert_allclose(painted.point["skin_weight"][63], [0.75, 0.25])
+
+    with pytest.raises(ValueError, match="Unknown joint"):
+        skin.skin_paint(g, s, rows=[{"point": 1000, "weights": {"missing": 1.0}}])
+    with pytest.raises(ValueError, match="uint16"):
+        skin.skin_paint(g, rows=[{"point": 1000, "weights": {"9999999999999999999999999999": 1.0}}])
+
+
+def test_extend_joints_remaps_palette_preserves_weights_and_rejects_missing() -> None:
+    s_small = skeleton()  # ("root", "tip")
+    s_big: Skeleton = rig.append_chains(
+        chains=[[("extra_a", [0, 1, 0]), ("tip", [1, 0, 0]), ("extra_b", [2, 0, 0]), ("root", [0, 0, 0])]]
+    )
+    orig_w = np.array([[0.3, 0.7], [1.0, 0.0], [0.25, 0.75], [0.0, 1.0]], dtype=np.float32)
+    orig_j = np.array([[0, 1], [0, 1], [1, 0], [0, 1]], dtype=np.uint16)
+    g = sheet().replace(point={"skin_joint": orig_j, "skin_weight": orig_w}, whole={"joints": s_small.names})
+
+    extended = skin.extend_joints(g, s_big)
+    assert extended.whole["joints"] == s_big.names
+    # Weights are preserved bit-for-bit; joint indices remap root->3, tip->1.
+    np.testing.assert_array_equal(extended.point["skin_weight"], orig_w)
+    np.testing.assert_array_equal(extended.point["skin_joint"], [[3, 1], [3, 1], [1, 3], [3, 1]])
+    # Idempotent when already matching.
+    assert skin.extend_joints(extended, s_big) is extended
+
+    # Downstream regional paint succeeds on the extended palette.
+    painted = skin.skin_paint(extended, s_big, rows=[{"point": 40, "weights": {"extra_a": 1.0}}])
+    assert int(painted.point["skin_joint"][0, 0]) == 0
+
+    # Active weighted joint missing from target skeleton is refused.
+    s_missing: Skeleton = rig.append_chains(chains=[[("root", [0, 0, 0])]])
+    with pytest.raises(ValueError, match="tip"):
+        skin.extend_joints(g, s_missing)
+
+    # Dropped joint with strictly zero weight is accepted.
+    g_zero_tip = sheet().replace(
+        point={"skin_joint": [[0, 1]] * 4, "skin_weight": [[1.0, 0.0]] * 4},
+        whole={"joints": s_small.names},
+    )
+    shrunk = skin.extend_joints(g_zero_tip, s_missing)
+    assert shrunk.whole["joints"] == ("root",)
+    np.testing.assert_array_equal(shrunk.point["skin_joint"][:, 0], 0)
+    np.testing.assert_array_equal(shrunk.point["skin_weight"], g_zero_tip.point["skin_weight"])
+
+    # Unskinned geometry receives whole["joints"]; unpaletted geometry stamps whole["joints"] after range check.
+    assert skin.extend_joints(sheet(), s_big).whole["joints"] == s_big.names
+    stamped = skin.extend_joints(weighted(), s_big)
+    assert stamped.whole["joints"] == s_big.names
+    with pytest.raises(ValueError, match="out of range"):
+        skin.extend_joints(weighted(), s_missing)
+
+    # Zero-weight slots with out-of-range joint indices are zeroed when whole["joints"] is absent.
+    g_oob_zero = sheet().replace(point={"skin_joint": [[0, 99]] * 4, "skin_weight": [[1.0, 0.0]] * 4})
+    cleaned = skin.extend_joints(g_oob_zero, s_missing)
+    assert cleaned.whole["joints"] == ("root",)
+    np.testing.assert_array_equal(cleaned.point["skin_joint"][:, 1], 0)
+
+    # Duplicate joint names on skeleton or geometry.whole["joints"] are rejected.
+    dup_skel = Skeleton(("a", "a"), s_small.joint)
+    with pytest.raises(ValueError, match="unique"):
+        skin.extend_joints(g, dup_skel)
+    with pytest.raises(ValueError, match="unique"):
+        skin.extend_joints(g.replace(whole={"joints": ("root", "root")}), s_big)
+
+
+def test_smooth_weights_uses_original_polygon_adjacency_not_diagonals() -> None:
+    s: Skeleton = rig.append_chains(chains=[[("j0", [0, 0, 0]), ("j1", [1, 0, 0]), ("j2", [2, 0, 0])]])
+    # Single quad [0, 1, 2, 3]: v0 connects to v1 and v3, NOT diagonal v2.
+    g = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[10, 20, 30, 40],
+    ).replace(
+        point={"skin_joint": [[0], [1], [2], [1]], "skin_weight": [[1.0]] * 4},
+        whole={"joints": s.names},
+    )
+    out, report = skin.smooth_weights(g, s, ids=[10], iterations=1, relax=0.5, limit=4)
+    assert report["smoothed_points"] == 1
+    assert report["max_weight_delta"] == pytest.approx(0.5)
+    # v0 averages only with polygon neighbors v1 (j1) and v3 (j1) -> 0.5*j0 + 0.5*j1, zero j2!
+    np.testing.assert_array_equal(out.point["skin_joint"][0], [0, 1])
+    np.testing.assert_allclose(out.point["skin_weight"][0], [0.5, 0.5])
+    # Unselected vertices stay bit-for-bit locked.
+    np.testing.assert_array_equal(out.point["skin_joint"][1:, 0], [1, 2, 1])
+    np.testing.assert_array_equal(out.point["skin_weight"][1:, 0], [1.0, 1.0, 1.0])
+    np.testing.assert_array_equal(out.point["skin_weight"][1:, 1], [0.0, 0.0, 0.0])
+
+    # Degenerate zero-size faces do not corrupt polygon edge adjacency.
+    g_degen = Geometry(
+        point={
+            "id": np.arange(4, dtype=np.uint64),
+            "position": g.point["position"],
+            "skin_joint": g.point["skin_joint"],
+            "skin_weight": g.point["skin_weight"],
+        },
+        corner={"point": np.array([0, 1, 2, 3], dtype=np.uint32)},
+        face={"id": np.arange(3, dtype=np.uint64), "size": np.array([0, 4, 0], dtype=np.uint32)},
+        whole={"joints": s.names},
+    )
+    out_degen, _ = skin.smooth_weights(g_degen, s, ids=[0], iterations=1, relax=0.5, limit=4)
+    np.testing.assert_array_equal(out_degen.point["skin_joint"][0], [0, 1])
+    np.testing.assert_allclose(out_degen.point["skin_weight"][0], [0.5, 0.5])
+
+
+def test_smooth_weights_locks_boundary_enforces_limit_and_replays_cold(tmp_path: Path) -> None:
+    # 4-column quad strip: vertices (x, y) for x in 0..4, y in 0..1.
+    pts = [[float(x), float(y), 0.0] for x in range(5) for y in range(2)]
+    quads = [[2 * c, 2 * (c + 1), 2 * (c + 1) + 1, 2 * c + 1] for c in range(4)]
+    s: Skeleton = rig.append_chains(chains=[[(f"b{i}", [float(i), 0.0, 0.0]) for i in range(6)]])
+    orig_j = np.array([[0, 1]] * 4 + [[2, 3]] * 2 + [[4, 5]] * 4, dtype=np.uint16)
+    orig_w = np.array(
+        [[0.37, 0.63]] * 4 + [[0.8, 0.2]] * 2 + [[0.19, 0.81]] * 4,
+        dtype=np.float32,
+    )
+    g = Geometry.polygons(pts, quads, 4).replace(
+        point={"skin_joint": orig_j, "skin_weight": orig_w},
+        face={"region/mid": [False, True, True, False]},
+        whole={"joints": s.names},
+    )
+
+    # Smooth only middle vertex column (ids 4, 5) with limit=3; boundary vertices 0..3 and 6..9 stay bit-for-bit locked.
+    smoothed, report = skin.smooth_weights(g, s, ids=[4, 5], iterations=2, relax=0.5, limit=3)
+    assert report["smoothed_points"] == 2
+    assert report["max_dropped_weight"] > 0.0
+    np.testing.assert_array_equal(smoothed.point["skin_joint"][:4, :2], orig_j[:4])
+    np.testing.assert_array_equal(smoothed.point["skin_weight"][:4, :2], orig_w[:4])
+    np.testing.assert_array_equal(smoothed.point["skin_weight"][:4, 2:], 0.0)
+    np.testing.assert_array_equal(smoothed.point["skin_joint"][6:, :2], orig_j[6:])
+    np.testing.assert_array_equal(smoothed.point["skin_weight"][6:, :2], orig_w[6:])
+    np.testing.assert_array_equal(smoothed.point["skin_weight"][6:, 2:], 0.0)
+    # Selected rows obey limit and sum to 1.
+    for row in (4, 5):
+        assert int(np.count_nonzero(smoothed.point["skin_weight"][row] > 0)) <= 3
+        assert float(smoothed.point["skin_weight"][row].sum()) == pytest.approx(1.0, abs=1e-6)
+
+    # Region smoothing locks vertices outside region faces (verts 0, 1, 8, 9) bit-for-bit.
+    reg_out, reg_report = skin.smooth_weights(g, s, region="mid", iterations=3, relax=0.5, limit=4)
+    assert reg_report["smoothed_points"] == 6
+    for outer_row in (0, 1, 8, 9):
+        np.testing.assert_array_equal(reg_out.point["skin_joint"][outer_row, :2], orig_j[outer_row])
+        np.testing.assert_array_equal(reg_out.point["skin_weight"][outer_row, :2], orig_w[outer_row])
+        np.testing.assert_array_equal(reg_out.point["skin_weight"][outer_row, 2:], 0.0)
+
+    # Validation checks.
+    with pytest.raises(ValueError, match="Choose ids or region"):
+        skin.smooth_weights(g, s, ids=[4], region="mid")
+    with pytest.raises(ValueError, match="Unknown point IDs"):
+        skin.smooth_weights(g, s, ids=[999])
+    with pytest.raises(ValueError, match="Unknown face region"):
+        skin.smooth_weights(g, s, region="missing")
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.smooth_weights(g.replace(whole={"joints": ("stale",)}), s)
+
+    # Cold replay through Character recipe with cache="none" is bit-for-bit deterministic.
+    lib = kata.Library(tmp_path / "lib")
+    mesh_asset = lib.add("strip", g.replace(whole={"joints": s.names[:6]}), kind="geometry", **toy.ABOUT)
+    s_ext_chains = [[(f"b{i}", [float(i), 0.0, 0.0]) for i in range(6)] + [("extra", [6.0, 0.0, 0.0])]]
+    c = kata.Character(lib).apply_steps(
+        [
+            (source.load, "mesh", {"id": "load", "value": mesh_asset}),
+            (rig.append_chains, "rig", {"id": "rig", "chains": s_ext_chains}),
+            (skin.extend_joints, "mesh", {"id": "extend", "skeleton": "rig"}),
+            (
+                skin.smooth_weights,
+                "mesh",
+                {"id": "smooth", "skeleton": "rig", "ids": [4, 5], "iterations": 3, "limit": 3},
+            ),
+        ]
+    )
+    saved = tmp_path / "saved"
+    kata.save(c, saved, cache="none")
+    replayed = kata.open(saved, lib)
+    live_mesh = c["mesh"]
+    cold_mesh = replayed["mesh"]
+    assert isinstance(live_mesh, Geometry)
+    assert isinstance(cold_mesh, Geometry)
+    assert cold_mesh.whole["joints"] == live_mesh.whole["joints"]
+    np.testing.assert_array_equal(cold_mesh.point["skin_joint"], live_mesh.point["skin_joint"])
+    np.testing.assert_array_equal(cold_mesh.point["skin_weight"], live_mesh.point["skin_weight"])
