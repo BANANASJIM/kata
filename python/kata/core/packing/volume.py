@@ -16,6 +16,34 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 _VOLUME_REQUIRED_ARRAYS = frozenset({"surface_point_id", "cells", "interior_rest", "interior_position", "fiber"})
+_NDIM_2D = 2
+_CELL_VERTS = 4
+_COORD_DIM = 3
+_MODULI_COLS = 2
+
+
+def _require_table(raw: Any, name: str, width: int, dtype: Any) -> NDArray[Any]:
+    arr = np.ascontiguousarray(raw, dtype=dtype)
+    if arr.ndim != _NDIM_2D or arr.shape[1] != width:
+        msg = f"volume {name} must have shape (N, {width}); got {arr.shape}"
+        raise ValueError(msg)
+    return arr
+
+
+def _optional_table(
+    arrays: Mapping[str, Any],
+    name: str,
+    width: int,
+    expected_rows: int,
+    dtype: Any,
+) -> NDArray[Any] | None:
+    if name not in arrays:
+        return None
+    arr = _require_table(arrays[name], name, width, dtype)
+    if len(arr) != expected_rows:
+        msg = f"volume {name} has {len(arr)} rows; expected {expected_rows}"
+        raise ValueError(msg)
+    return arr
 
 
 def surface_topology_digest(point_ids: NDArray[Any], tris: NDArray[Any]) -> str:
@@ -73,8 +101,7 @@ def _align_volume_arrays(
     return aligned_cells, aligned_rest, aligned_pos
 
 
-def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
-    """Validate a `Volume` `Data` against `geometry` and return typed arrays aligned to `geometry.point`."""
+def _validate_volume_header(volume: Data, geometry: Geometry) -> tuple[Mapping[str, Any], NDArray[np.uint64]]:
     if not isinstance(volume, Data):
         msg = f"expected a volume Data, got {type(volume).__name__}"
         raise TypeError(msg)
@@ -91,37 +118,49 @@ def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
     if len(np.unique(geom_ids)) != len(geom_ids):
         msg = "geometry has duplicate point IDs; solid volumes require unique surface point IDs"
         raise ValueError(msg)
-    actual_topo = surface_topology_digest(geom_ids, triangles(geometry))
-    if actual_topo != meta.get("surface_topology_digest"):
+    expected_topo = meta.get("surface_topology_digest")
+    if expected_topo is not None and surface_topology_digest(geom_ids, triangles(geometry)) != expected_topo:
         msg = "volume surface topology does not match geometry; rebuild with tet_mesh or tet_volume"
         raise ValueError(msg)
+    return meta, geom_ids
 
+
+def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
+    """Validate a `Volume` `Data` against `geometry` and return typed arrays aligned to `geometry.point`."""
+    meta, geom_ids = _validate_volume_header(volume, geometry)
     vol_ids = np.asarray(volume.arrays["surface_point_id"], dtype=np.uint64)
-    raw_cells = np.asarray(volume.arrays["cells"], dtype=np.uint32).reshape(-1, 4)
-    raw_rest = (
-        np.asarray(volume.arrays["surface_rest"], dtype=np.float64).reshape(-1, 3)
-        if "surface_rest" in volume.arrays
-        else None
-    )
-    raw_pos = (
-        np.asarray(volume.arrays["surface_position"], dtype=np.float64).reshape(-1, 3)
-        if "surface_position" in volume.arrays
-        else None
-    )
+    if vol_ids.ndim != 1:
+        msg = f"volume surface_point_id must be 1D; got {vol_ids.shape}"
+        raise ValueError(msg)
+    raw_cells = _require_table(volume.arrays["cells"], "cells", _CELL_VERTS, np.uint32)
+    interior_rest = _require_table(volume.arrays["interior_rest"], "interior_rest", _COORD_DIM, np.float64)
+    interior_position = _require_table(volume.arrays["interior_position"], "interior_position", _COORD_DIM, np.float64)
+    if interior_position.shape != interior_rest.shape:
+        msg = (
+            f"volume interior_position shape {interior_position.shape} "
+            f"does not match interior_rest shape {interior_rest.shape}"
+        )
+        raise ValueError(msg)
+    total_nodes = len(vol_ids) + len(interior_rest)
+    if len(raw_cells) > 0 and int(raw_cells.max()) >= total_nodes:
+        msg = f"volume cell vertex index {int(raw_cells.max())} out of range for {total_nodes} nodes"
+        raise ValueError(msg)
+    raw_rest = _optional_table(volume.arrays, "surface_rest", _COORD_DIM, len(vol_ids), np.float64)
+    raw_pos = _optional_table(volume.arrays, "surface_position", _COORD_DIM, len(vol_ids), np.float64)
+    cell_moduli = _optional_table(volume.arrays, "cell_moduli_pa", _MODULI_COLS, len(raw_cells), np.float64)
     cells, surface_rest, surface_position = _align_volume_arrays(vol_ids, geom_ids, raw_cells, raw_rest, raw_pos)
     geom_rest = geometry.point.get("rest", geometry.point["position"])
-    rest_matches = surface_positions_digest(geom_ids, geom_rest) == meta.get("rest_surface_digest")
+    expected_rest_digest = meta.get("rest_surface_digest")
+    rest_matches = (
+        True if expected_rest_digest is None else surface_positions_digest(geom_ids, geom_rest) == expected_rest_digest
+    )
     return {
         "cells": np.ascontiguousarray(cells, dtype=np.uint32),
-        "interior_rest": np.ascontiguousarray(volume.arrays["interior_rest"], dtype=np.float64).reshape(-1, 3),
-        "interior_position": np.ascontiguousarray(volume.arrays["interior_position"], dtype=np.float64).reshape(-1, 3),
+        "interior_rest": interior_rest,
+        "interior_position": interior_position,
         "fiber": np.ascontiguousarray(volume.arrays["fiber"], dtype=np.float64),
         "stretch": float(meta.get("stretch", 1.0)),
-        "cell_moduli_pa": (
-            np.ascontiguousarray(volume.arrays["cell_moduli_pa"], dtype=np.float64).reshape(-1, 2)
-            if "cell_moduli_pa" in volume.arrays
-            else None
-        ),
+        "cell_moduli_pa": cell_moduli,
         "surface_rest": surface_rest,
         "surface_position": surface_position,
         "rest_surface_matches": rest_matches,

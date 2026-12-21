@@ -309,24 +309,19 @@ pub fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool])
             *out_n = next_n.into();
         }
     }
-    for name in ["rest", "outline_normal", "shading_normal"] {
+    for name in ["rest", "outline_normal", "shading_normal", "tangent", "TANGENT"] {
         if let (Some(orig_attr), Some(out_attr)) = (original.attributes.get(name), out.attributes.get_mut(name))
-            && orig_attr.width == 3
-            && out_attr.width == 3
+            && matches!(orig_attr.width, 3 | 4)
+            && out_attr.width == orig_attr.width
             && let (Values::F32(orig_vals), Values::F32(out_vals)) = (&orig_attr.values, &mut out_attr.values)
-            && orig_vals.len() == frozen.len() * 3
-            && out_vals.len() == frozen.len() * 3
+            && orig_vals.len() == frozen.len() * orig_attr.width
+            && out_vals.len() == frozen.len() * orig_attr.width
         {
+            let w = orig_attr.width;
             let mut next = out_vals.to_vec();
-            for ((dst, src), &is_frozen) in next
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(orig_vals.as_chunks::<3>().0.iter())
-                .zip(frozen)
-            {
+            for ((dst, src), &is_frozen) in next.chunks_exact_mut(w).zip(orig_vals.chunks_exact(w)).zip(frozen) {
                 if is_frozen {
-                    *dst = *src;
+                    dst.copy_from_slice(src);
                 }
             }
             *out_vals = next.into();

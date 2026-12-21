@@ -763,3 +763,78 @@ def test_tet_mesh_is_deterministic_silent_and_cold_replays_bit_identical(
     assert isinstance(rebuilt_v, Data)
     np.testing.assert_array_equal(rebuilt_v.arrays["cells"], orig_v.arrays["cells"])
     np.testing.assert_array_equal(rebuilt_v.arrays["interior_rest"], orig_v.arrays["interior_rest"])
+
+
+def test_hand_edited_volume_data_without_digests_is_accepted_and_bounds_checked() -> None:
+    geom, cells, interior = _star_cube()
+    surf_pos = geom.point["position"].astype(np.float64)
+    hand_vol = Data(
+        value={"kind": "volume"},
+        arrays={
+            "surface_point_id": geom.point["id"],
+            "surface_rest": surf_pos,
+            "surface_position": surf_pos,
+            "cells": np.asarray(cells, dtype=np.uint32),
+            "interior_rest": np.asarray(interior, dtype=np.float64),
+            "interior_position": np.asarray(interior, dtype=np.float64),
+            "fiber": np.array([1.0, 0.0, 0.0], dtype=np.float64),
+        },
+    )
+
+    packed = packing.from_volume(hand_vol, geom)
+    assert packed["cells"].shape == (24, 4)
+    assert packed["rest_surface_matches"] is True
+    qual = volume.tet_quality(hand_vol, geom)
+    assert qual["surface_count"] == len(geom.point["id"])
+    assert qual["interior_count"] == 1
+    assert qual["cell_count"] == 24
+    assert qual["rest"]["inverted"] == []
+
+    # Out-of-bounds cell index on a hand-edited volume is rejected clearly.
+    bad_cells = np.asarray(cells, dtype=np.uint32).copy()
+    bad_cells[0, 0] = 999
+    bad_vol = Data(value={"kind": "volume"}, arrays=dict(hand_vol.arrays) | {"cells": bad_cells})
+    with pytest.raises(ValueError, match="out of range"):
+        packing.from_volume(bad_vol, geom)
+
+    # Explicit mismatched surface_topology_digest is still rejected.
+    stale_vol = Data(value={"kind": "volume", "surface_topology_digest": "0" * 16}, arrays=dict(hand_vol.arrays))
+    with pytest.raises(ValueError, match="surface topology does not match"):
+        packing.from_volume(stale_vol, geom)
+
+
+def test_from_volume_validates_hand_edited_array_shapes() -> None:
+    geom, cells, interior = _star_cube()
+    surf_pos = geom.point["position"].astype(np.float64)
+    base_arrays: dict[str, Any] = {
+        "surface_point_id": geom.point["id"],
+        "surface_rest": surf_pos,
+        "surface_position": surf_pos,
+        "cells": np.asarray(cells, dtype=np.uint32),
+        "interior_rest": np.asarray(interior, dtype=np.float64),
+        "interior_position": np.asarray(interior, dtype=np.float64),
+        "fiber": np.array([1.0, 0.0, 0.0], dtype=np.float64),
+    }
+
+    bad_cases: list[tuple[dict[str, Any], str]] = [
+        # Mismatched interior_position vs interior_rest row count.
+        ({"interior_position": np.zeros((2, 3), dtype=np.float64)}, "interior_position shape"),
+        # Wrong ndim or column width before reshaping.
+        ({"cells": np.asarray(cells, dtype=np.uint32).ravel()}, r"volume cells must have shape \(N, 4\)"),
+        ({"cells": np.zeros((4, 3), dtype=np.uint32)}, r"volume cells must have shape \(N, 4\)"),
+        ({"interior_rest": np.zeros((3,), dtype=np.float64)}, r"volume interior_rest must have shape \(N, 3\)"),
+        ({"interior_rest": np.zeros((1, 2), dtype=np.float64)}, r"volume interior_rest must have shape \(N, 3\)"),
+        ({"interior_position": np.zeros((3,), dtype=np.float64)}, r"volume interior_position must have shape \(N, 3\)"),
+        ({"surface_rest": surf_pos.ravel()}, r"volume surface_rest must have shape \(N, 3\)"),
+        ({"surface_position": surf_pos[:, :2]}, r"volume surface_position must have shape \(N, 3\)"),
+        # Row-count mismatch on surface_rest / surface_position even when vol_ids == geom_ids.
+        ({"surface_rest": surf_pos[:-1]}, "volume surface_rest has"),
+        ({"surface_position": surf_pos[:-1]}, "volume surface_position has"),
+        # Wrong cell_moduli_pa shape or row count.
+        ({"cell_moduli_pa": np.ones((len(cells), 3), dtype=np.float64)}, r"volume cell_moduli_pa must have shape"),
+        ({"cell_moduli_pa": np.ones((len(cells) - 1, 2), dtype=np.float64)}, "volume cell_moduli_pa has"),
+    ]
+    for override, pattern in bad_cases:
+        bad = Data(value={"kind": "volume"}, arrays=base_arrays | override)
+        with pytest.raises(ValueError, match=pattern):
+            packing.from_volume(bad, geom)

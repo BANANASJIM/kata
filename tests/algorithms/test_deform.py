@@ -1,6 +1,5 @@
 """Deform algorithms (`deform_field`, `deform`, `deform_residual`, `displace`, `deform_skeleton`) and queries."""
 
-import json
 import shutil
 from pathlib import Path
 from types import MappingProxyType
@@ -544,9 +543,41 @@ def test_empty_mesh_uv_seam_query_tuple_specs_and_immutable_folds() -> None:
     np.testing.assert_array_equal(deformed.point["position"][4:], seamed.point["position"][4:])
 
 
-def test_deform_field_resolves_canonical_head_surface_landmarks_with_controls_json() -> None:
-    controls_path = Path(__file__).resolve().parents[2] / "assets" / "controls.json"
-    control_set = json.loads(controls_path.read_text(encoding="utf-8"))
+def test_deform_field_resolves_canonical_head_surface_landmarks_with_control_set() -> None:
+    def _eye_term(side: str) -> dict[str, Any]:
+        return {
+            "at": {
+                "mix": [
+                    [{"landmark": ["head.face", f"eye.{side}.upper"]}, 0.5],
+                    [{"landmark": ["head.face", f"eye.{side}.lower"]}, 0.5],
+                ]
+            },
+            "frame": {
+                "along": {
+                    "from": {"landmark": ["head.face", f"eye.{side}.inner"]},
+                    "to": {"landmark": ["head.face", f"eye.{side}.outer"]},
+                }
+            },
+            "extent": [
+                {"landmark": ["head.face", f"eye.{side}.inner"]},
+                {"landmark": ["head.face", f"eye.{side}.outer"]},
+            ],
+            "shape": [0.5, 0.5, 0.5],
+            "falloff": [1.4, 2.0],
+            "move": [1, 0, 0],
+        }
+
+    control_set = {
+        "controls": {
+            "eye_spacing": {
+                "unit": "m",
+                "range": [-0.003, 0.0035],
+                "terms": [_eye_term("L"), _eye_term("R")],
+                "joints": ["eye.L", "eye.R"],
+                "changes": ["eye.L", "eye.R", "eye_gap"],
+            }
+        }
+    }
     head, _ = face.head_surface(design={"version": "kata.head@2"})
     field, _ = deform.deform_field(
         controls={"eye_spacing": 0.002},

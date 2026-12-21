@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use glam::{DMat3, Vec3};
 use kata_connections::FIELD_TOOLS;
 use kata_kernel::field::displace_mesh;
@@ -8,24 +6,10 @@ use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use pyo3::prelude::*;
-use serde::Deserialize;
 use serde_json::json;
 
 use super::super::{Part, array, column, owned, to_python};
 use super::{Geometry, from_python, input, vectors};
-
-const CONTROLS: &str = include_str!("../../../../assets/controls.json");
-
-#[derive(Deserialize)]
-struct ControlsFolds {
-    folds: Policy,
-}
-
-static DEFAULT_FOLDS: LazyLock<Policy> = LazyLock::new(|| {
-    serde_json::from_str::<ControlsFolds>(CONTROLS)
-        .expect("bundled assets/controls.json")
-        .folds
-});
 
 #[pyfunction]
 pub(super) fn kernel_soft_select<'py>(
@@ -126,9 +110,10 @@ pub(super) fn kernel_folds(
     min_area_ratio: Option<f32>,
     squashed: Option<f32>,
 ) -> PyResult<Bound<'_, PyAny>> {
+    let defaults = Policy::default();
     let policy = Policy {
-        min_area_ratio: min_area_ratio.unwrap_or(DEFAULT_FOLDS.min_area_ratio),
-        squashed: squashed.unwrap_or(DEFAULT_FOLDS.squashed),
+        min_area_ratio: min_area_ratio.unwrap_or(defaults.min_area_ratio),
+        squashed: squashed.unwrap_or(defaults.squashed),
     };
     if !policy.min_area_ratio.is_finite()
         || policy.min_area_ratio < 0.0
