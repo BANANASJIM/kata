@@ -336,6 +336,34 @@ def _extract_mesh(
     return cells, interior
 
 
+def _check_finite_bound(name: str, value: Any, *, allow_zero: bool = False) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        msg = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(msg)
+    out = float(value)
+    ok = math.isfinite(out) and (out >= 0.0 if allow_zero else out > 0.0)
+    if not ok:
+        bound = ">= 0" if allow_zero else "> 0"
+        msg = f"{name} must be finite and {bound}, got {value!r}"
+        raise ValueError(msg)
+    return out
+
+
+def _validate_sizing_params(
+    *,
+    max_edge_m: float | None,
+    min_edge_m: float | None,
+    size_factor: float,
+) -> tuple[float | None, float | None, float]:
+    max_e = None if max_edge_m is None else _check_finite_bound("max_edge_m", max_edge_m)
+    min_e = None if min_edge_m is None else _check_finite_bound("min_edge_m", min_edge_m, allow_zero=True)
+    if max_e is not None and min_e is not None and min_e > max_e:
+        msg = f"min_edge_m ({min_e}) must be <= max_edge_m ({max_e})"
+        raise ValueError(msg)
+    factor = _check_finite_bound("size_factor", size_factor)
+    return max_e, min_e, factor
+
+
 def tetrahedralize(  # noqa: PLR0913
     positions: ArrayLike,
     triangles: ArrayLike,
@@ -346,6 +374,11 @@ def tetrahedralize(  # noqa: PLR0913
     optimize: bool = True,
 ) -> dict[str, Any]:
     """Generate a boundary-conforming 3D Delaunay tetrahedral mesh inside closed surface triangle shells."""
+    max_e, min_e, factor = _validate_sizing_params(
+        max_edge_m=max_edge_m,
+        min_edge_m=min_edge_m,
+        size_factor=size_factor,
+    )
     pts = np.ascontiguousarray(positions, dtype=np.float64)
     tris = np.ascontiguousarray(triangles, dtype=np.uint32)
     if pts.ndim != 2 or pts.shape[1] != _TRI_NODES:  # noqa: PLR2004
@@ -362,9 +395,9 @@ def tetrahedralize(  # noqa: PLR0913
         pts,
         shells,
         volume_groups,
-        max_edge_m=max_edge_m,
-        min_edge_m=min_edge_m,
-        size_factor=size_factor,
+        max_edge_m=max_e,
+        min_edge_m=min_e,
+        size_factor=factor,
         optimize=optimize,
     )
     cells, interior = _extract_mesh(pts, tris, node_tags, node_coords, tet_tags)

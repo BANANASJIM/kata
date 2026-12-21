@@ -25,6 +25,14 @@ _LOADED: dict[tuple[str, str, int, str, frozenset[str]], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
+def _flatten_hint(hint: Any) -> tuple[Any, ...]:
+    if isinstance(hint, typing.TypeAliasType):
+        return _flatten_hint(hint.__value__)
+    if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
+        return tuple(item for arg in typing.get_args(hint) for item in _flatten_hint(arg))
+    return (hint,)
+
+
 @dataclass(frozen=True)
 class Query:
     """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
@@ -87,7 +95,7 @@ class Algorithm:
         hints = self._type_hints
         found = {}
         for name in self.signature.parameters:
-            kinds = tuple(kind for kind in typing.get_args(hints.get(name)) or (hints.get(name),) if kind in VALUES)
+            kinds = tuple(dict.fromkeys(kind for kind in _flatten_hint(hints.get(name)) if kind in VALUES))
             if kinds:
                 found[name] = kinds
         return found
@@ -111,7 +119,7 @@ class Algorithm:
             return False
         if parameter.default is None:
             return True
-        return types.NoneType in typing.get_args(self._type_hints.get(key))
+        return types.NoneType in _flatten_hint(self._type_hints.get(key))
 
     @property
     def spec(self) -> dict[str, Any]:

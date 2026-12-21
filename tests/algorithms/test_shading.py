@@ -574,3 +574,41 @@ def test_recompute_normals_recipe_cold_replay(tmp_path: Path) -> None:
     assert isinstance(expected, Geometry)
     assert isinstance(actual, Geometry)
     np.testing.assert_array_equal(actual.corner["normal"], expected.corner["normal"])
+
+
+def test_recompute_normals_nan_face_does_not_poison_adjacent_valid_face() -> None:
+    # Face 0 is valid in XY (+Z normal); face 1 shares vertices 0 and 1 and has a NaN vertex 3.
+    mesh = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [float("nan"), 0.0, 1.0]],
+        [[0, 1, 2], [0, 3, 1]],
+        3,
+    )
+    for angle in (None, 45.0):
+        for weld in (True, False):
+            normals = shading.recompute_normals(mesh, angle_deg=angle, weld=weld).corner["normal"]
+            assert np.isfinite(normals).all()
+            np.testing.assert_allclose(normals[:3], [[0.0, 0.0, 1.0]] * 3, atol=1e-6)
+            np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-6)
+
+
+def test_material_set_enforces_image_prefix_on_kata_toon_bindings() -> None:
+    valid = shading.material_set(
+        kata_toon={
+            "shade_color": {"image": "image/shade"},
+            "rim": {"texture": {"image": "image/rim"}},
+            "outline": {"width": {"image": "image/outline_w"}},
+            "uv_animation": {"mask": {"image": "image/uv_mask"}},
+        }
+    )
+    assert valid.value["kata_toon"]["shade_color"]["image"] == "image/shade"
+
+    invalid_toons: tuple[dict[str, Any], ...] = (
+        {"shade_color": {"image": "textures/shade.png"}},
+        {"shade_color": {"image": "image/"}},
+        {"rim": {"color": {"image": "rim.png"}}},
+        {"outline": {"width_texture": {"image": ""}}},
+        {"uv_animation": {"mask": {"image": "mask_slot"}}},
+    )
+    for bad in invalid_toons:
+        with pytest.raises(ValueError, match="image/<name>"):
+            shading.material_set(kata_toon=bad)

@@ -158,3 +158,37 @@ def test_measure_without_skeleton_uses_rest_positions(head: Geometry) -> None:
     assert result["expressions"]["rest"]["features"]["mouth"]["width"] > 0
     with pytest.raises(ValueError, match="skeleton"):
         face.face_measure(parts, rig=RIG, measure_travel=True)
+
+
+def test_eye_layers_disabled_role_not_delivered_and_nan_validation(head: Geometry) -> None:
+    values, _ = face.eye_rig(head, design=EYES)
+    disabled, report = face.eye_layers(**values, design=EYES, overrides={"glints": []}, roles=["iris", "highlight"])
+    assert report["empty"] == ["highlight"]
+    assert disabled["highlight"].whole.get("deliver") is False
+
+    # eye_gaze rejects NaN/inf forward_axis, target, yaw, pitch, and pitch_scale_deg.
+    skeleton = rig.append_chains(chains=[[("eye.L", [1, 0, 0])], [("eye.R", [-1, 0, 0])]])
+    with pytest.raises(ValueError, match="finite"):
+        face.eye_gaze(skeleton, forward_axis=[float("nan"), 0.0, 1.0])
+    with pytest.raises(ValueError, match="finite"):
+        face.eye_gaze(skeleton, target=[float("inf"), 0.0, 1.0])
+    with pytest.raises(ValueError, match="pitch_scale_deg"):
+        face.eye_gaze(skeleton, pitch_scale_deg=float("nan"))
+    with pytest.raises(ValueError, match="pitch_scale_deg"):
+        face.eye_gaze(skeleton, pitch_scale_deg=float("inf"))
+    with pytest.raises(ValueError, match="yaw and pitch"):
+        face.eye_gaze(skeleton, yaw=float("nan"))
+
+    # eye_fit rejects non-finite depth calibration, non-finite boxes, and zero/NaN iris diameter for glints.
+    upper = [(0, 50), (50, 20), (100, 50)]
+    lower = [(0, 50), (50, 80), (100, 50)]
+    with pytest.raises(ValueError, match="width_px"):
+        face.eye_fit(upper, lower, profile={"width_px": float("nan"), "socket_px": 5})
+    with pytest.raises(ValueError, match="width_px"):
+        face.eye_fit(upper, lower, profile={"width_px": float("inf"), "socket_px": 5})
+    with pytest.raises(ValueError, match="pixel box"):
+        face.eye_fit(upper, lower, iris=[0, 0, float("inf"), 10])
+    for bad_w in (0.0, -0.2, float("nan")):
+        bad_prior = {**EYES, "iris_width": bad_w}
+        with pytest.raises(ValueError, match="iris_width"):
+            face.eye_fit(upper, lower, glints=[[40, 40, 60, 60]], prior=bad_prior)

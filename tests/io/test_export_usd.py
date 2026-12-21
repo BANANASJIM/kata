@@ -705,3 +705,55 @@ def test_textured_emission_luminance_preview_fallback_and_warning(tmp_path: Path
     stage2 = Usd.Stage.Open(str(out2))
     prev_tex = UsdShade.Shader(stage2.GetPrimAtPath("/Character/Materials/glow/preview_tex_emissiveColor"))
     assert prev_tex.GetInput("sourceColorSpace").Get() == "raw"
+
+
+def test_export_usd_empty_geometry_texture_slot_collision_and_zero_quat(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={"uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/a",)},
+    )
+    tri_b = tri.replace(whole={"materials": ("material/b",)})
+    img_prefixed = Image(np.array([[[255, 0, 0, 255]]], dtype=np.uint8), "srgb")
+    img_bare = Image(np.array([[[0, 0, 255, 255]]], dtype=np.uint8), "srgb")
+    zero_quat_skel = Skeleton(
+        ("root",),
+        {
+            "parent": np.array([-1], dtype=np.int32),
+            "translation": np.array([[0.0, 0.5, 0.0]], dtype=np.float32),
+            "rotation": np.array([[0.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+            "scale": np.array([[1.0, 1.0, 1.0]], dtype=np.float32),
+            "inverse_bind": np.tile(np.eye(4, dtype=np.float32), (1, 1, 1)),
+            "inherit_scale": np.ones(1, dtype=bool),
+            "follow": np.full(1, -1, dtype=np.int32),
+        },
+    )
+    values: dict[str, Value] = {
+        "part/empty": Geometry(),
+        "part/a": tri,
+        "part/b": tri_b,
+        "skeleton": zero_quat_skel,
+        "material/a": Data({"open_pbr": {"base_color": {"image": "image/foo"}}, "kata_toon": {}, "draw": {}}),
+        "material/b": Data({"open_pbr": {"base_color": {"image": "foo"}}, "kata_toon": {}, "draw": {}}),
+        "image/foo": img_prefixed,
+        "foo": img_bare,
+    }
+    usdz_path = tmp_path / "edge_cases.usdz"
+    usdz_bytes, report = kata.export_usd(values, path=usdz_path)
+    assert "part/empty" in report["skipped"]
+
+    # Both "image/foo" and "foo" survive as distinct PNG files without overwriting each other.
+    with zipfile.ZipFile(io.BytesIO(usdz_bytes)) as archive:
+        tex_entries = sorted(name for name in archive.namelist() if name.startswith("textures/"))
+        assert len(tex_entries) == 2
+        decoded = [tuple(_decode_png(archive.read(name))[4][0, 0].tolist()) for name in tex_entries]
+        assert set(decoded) == {(255, 0, 0, 255), (0, 0, 255, 255)}
+
+    # Zero-norm quaternion falls back to identity rotation in UsdSkel restTransforms.
+    stage = Usd.Stage.Open(str(usdz_path))
+    assert not stage.GetPrimAtPath("/Character/Geometry/empty").IsValid()
+    skel = UsdSkel.Skeleton(stage.GetPrimAtPath("/Character/Skeleton"))
+    rest_mat = _matrix4d_to_numpy(skel.GetRestTransformsAttr().Get()[0])
+    expected_rest = np.eye(4, dtype=np.float64)
+    expected_rest[3, :3] = [0.0, 0.5, 0.0]
+    assert np.allclose(rest_mat, expected_rest, atol=1e-6)

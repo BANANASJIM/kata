@@ -176,28 +176,39 @@ class Character:
 
     def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
+        return self._commit(changed, op=op, summary=summary)
+
+    def _commit(
+        self,
+        changed: Recipe,
+        *,
+        store: Store | None = None,
+        op: str = "changed",
+        summary: Mapping[str, Any] | None = None,
+    ) -> Character:
         self._require_editable(op)
         if not events.has_listeners():
-            return self._evaluate(changed)
+            return self._evaluate(changed, store=store)
         token = object()
-        events.emit("change.started", {"token": token, "op": op, "args": summary, "before": self})
+        events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
         try:
-            result = self._evaluate(changed)
+            result = self._evaluate(changed, store=store)
         except BaseException as error:
             events.emit("change.ended", {"token": token, "error": error})
             raise
         events.emit("change.ended", {"token": token, "after": result})
         return result
 
-    def _evaluate(self, changed: Recipe) -> Character:
-        made = replace(self, recipe=changed, upto=None)
+    def _evaluate(self, changed: Recipe, *, store: Store | None = None) -> Character:
+        made = replace(self, recipe=changed, store=self.store if store is None else store, upto=None)
         after, evaluation = made.values, made._evaluation  # noqa: SLF001
         ran = evaluation.executed
         reports = {step: report for step, report in ran.items() if report is not None}
         report = receipts.compare(
             self.values, after, recomputed=tuple(ran), pending=evaluation.pending(), reports=reports
         )
-        return replace(made, receipt=report)
+        object.__setattr__(made, "receipt", report)
+        return made
 
     def plan(self, changed: Recipe) -> list[str]:
         """The steps another recipe would run, by fingerprint alone."""
@@ -212,7 +223,13 @@ class Character:
         if isinstance(given, asset.Asset):
             return given.ref
         if isinstance(given, Mapping):
-            return {key: self._parameter(item) for key, item in given.items()}
+            out: dict[str, Any] = {}
+            for key, item in given.items():
+                if not isinstance(key, str):
+                    message = f"step parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
+                    raise Refused(message)
+                out[key] = self._parameter(item)
+            return out
         if isinstance(given, (list, tuple)):
             return [self._parameter(item) for item in given]
         return self.store.intern(given)
@@ -440,12 +457,25 @@ class Character:
         each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
         """
         self._require_editable("share")
+        target = self.recipe if recipe is None else recipe
+        if frozen := [entry.id for entry in target.entries if isinstance(entry, Step) and entry.freeze]:
+            message = (
+                f"cannot share recipe {id!r} with frozen step(s) {frozen}; "
+                "unfreeze them first so the shared recipe can rebuild without this store"
+            )
+            raise Refused(message)
         declared = self._parameter(parameters) if parameters else {}
-        content = (self.recipe if recipe is None else recipe).to_json() | {
+        content = target.to_json() | {
             "outer": outer or {},
             "parameters": declared,
         }
-        evaluate.inside(content, self.library)
+        expanded = evaluate.inside(content, self.library)
+        if frozen_inner := [step.id for step in expanded if step.freeze]:
+            message = (
+                f"cannot share recipe {id!r} with frozen step(s) {frozen_inner}; "
+                "unfreeze them first so the shared recipe can rebuild without this store"
+            )
+            raise Refused(message)
         bundled = self._bundle_arrays(id, content)
         if bundled:
             arrays_about = {key: item for key, item in about.items() if key != "uses"}
@@ -460,7 +490,22 @@ class Character:
     def revise(self, id: str, **parameters: Any) -> Character:
         """Change parameters of a step or a use."""
         self._require_editable("revise")
-        merged = self.recipe.get(id).parameters | {name: self._parameter(given) for name, given in parameters.items()}
+        entry = self.recipe.get(id)
+        if isinstance(entry, Step):
+            found = algorithm.find(entry.algorithm, entry.version, self.library)
+            slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys()
+            for name, given in parameters.items():
+                if name in slot_inputs or (
+                    found is not None
+                    and found.takes(name) is not None
+                    and not (isinstance(given, asset.Asset) or asset.is_ref(given))
+                ):
+                    message = (
+                        f"step {id!r} input {name!r} is a data input; "
+                        "revise updates step parameters only (replace the step to edit slot inputs)"
+                    )
+                    raise Refused(message)
+        merged = entry.parameters | {name: self._parameter(given) for name, given in parameters.items()}
         return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
 
     def remove(self, id: str) -> Character:
@@ -479,8 +524,11 @@ class Character:
             message = f"{id!r} is a use; only a step can be frozen"
             raise Refused(message)
         fingerprint = self._evaluation.fingerprint(id)
-        self.store.kept[fingerprint] = self._evaluation.entry(id)
-        return self.changed(self.recipe.revise(id, freeze=fingerprint), op="freeze", id=id)
+        kept = {**self.store.kept, fingerprint: self._evaluation.entry(id)}
+        new_store = Store(self.store.arrays, kept, self.store.cache)
+        return self._commit(
+            self.recipe.revise(id, freeze=fingerprint), store=new_store, op="freeze", summary={"id": id}
+        )
 
     def unfreeze(self, id: str) -> Character:
         self._require_editable("unfreeze")
@@ -501,8 +549,10 @@ class Character:
             message = f"no step {id!r} in the recipe; steps are {[item.id for item in self.steps]}"
             raise Refused(message)
         given = evaluate.check_outputs(step, outputs, source="submit received")
-        self.store.kept[self._evaluation.fingerprint(id)] = Entry(given)
-        return self.changed(self.recipe, op="submit", id=id)
+        fingerprint = self._evaluation.fingerprint(id)
+        kept = {**self.store.kept, fingerprint: Entry(given)}
+        new_store = Store(self.store.arrays, kept, self.store.cache)
+        return self._commit(self.recipe, store=new_store, op="submit", summary={"id": id})
 
     def writers(self, slot: str) -> list[str]:
         """The steps that write a slot, in order."""

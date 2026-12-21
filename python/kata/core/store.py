@@ -19,6 +19,9 @@ MARK = "store"
 
 def array_digest(array: NDArray[Any]) -> str:
     """The content check of one array: SHA-256 over its dtype, shape and bytes."""
+    if array.dtype.hasobject:
+        message = "object-dtype NumPy arrays cannot be hashed"
+        raise TypeError(message)
     contiguous = np.ascontiguousarray(array)
     return hashlib.sha256(f"{contiguous.dtype.str}:{contiguous.shape}".encode() + contiguous.tobytes()).hexdigest()
 
@@ -71,6 +74,9 @@ class Store:
     def intern(self, parameter: Any) -> Any:
         """The parameter as JSON can hold it: each array moves into the store and leaves its check behind."""
         if isinstance(parameter, np.ndarray):
+            if parameter.dtype.hasobject:
+                message = "object-dtype NumPy arrays cannot be stored in Store"
+                raise TypeError(message)
             array = np.ascontiguousarray(parameter)
             if array.flags.writeable:
                 array = array.copy()
@@ -81,7 +87,13 @@ class Store:
         if isinstance(parameter, np.generic):
             return parameter.item()
         if isinstance(parameter, Mapping):
-            return {key: self.intern(item) for key, item in parameter.items()}
+            out: dict[str, Any] = {}
+            for key, item in parameter.items():
+                if not isinstance(key, str):
+                    message = f"parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
+                    raise TypeError(message)
+                out[key] = self.intern(item)
+            return out
         if isinstance(parameter, (list, tuple)):
             return [self.intern(item) for item in parameter]
         return parameter

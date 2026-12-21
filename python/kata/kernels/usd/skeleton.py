@@ -87,8 +87,7 @@ def _bind_transform(gf: Any, inv_bind: Any, name: str) -> Any:
 def _rest_transform(gf: Any, trans: Any, rot: Any, scale: Any) -> Any:
     mat_scale = gf.Matrix4d(1.0).SetScale(gf.Vec3d(float(scale[0]), float(scale[1]), float(scale[2])))
     quat = gf.Quatd(float(rot[3]), float(rot[0]), float(rot[1]), float(rot[2]))
-    if quat.GetLength() > 0.0:
-        quat = quat.GetNormalized()
+    quat = quat.GetNormalized() if quat.GetLength() > 0.0 else gf.Quatd.GetIdentity()
     mat_rot = gf.Matrix4d(1.0).SetRotate(quat)
     mat_trans = gf.Matrix4d(1.0).SetTranslate(gf.Vec3d(float(trans[0]), float(trans[1]), float(trans[2])))
     return mat_scale * mat_rot * mat_trans

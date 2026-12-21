@@ -86,13 +86,28 @@ def _check_keys(section: str, values: Mapping[str, Any], allowed: frozenset[str]
         raise ValueError(message)
 
 
+def _check_image_slot_path(label: str, image: Any) -> None:
+    if not isinstance(image, str) or not image.startswith(IMAGE_PREFIX) or len(image) == len(IMAGE_PREFIX):
+        message = f"{label}.image must be an 'image/<name>' slot path, got {image!r}"
+        raise ValueError(message)
+
+
 def _check_open_pbr_image_slots(open_pbr: Mapping[str, Any]) -> None:
     for key, value in open_pbr.items():
         if isinstance(value, Mapping):
-            image = value.get("image", "")
-            if not isinstance(image, str) or not image.startswith(IMAGE_PREFIX) or len(image) == len(IMAGE_PREFIX):
-                message = f"open_pbr.{key}.image must be an 'image/<name>' slot path, got {image!r}"
-                raise ValueError(message)
+            _check_image_slot_path(f"open_pbr.{key}", value.get("image", ""))
+
+
+def _check_kata_toon_image_slots(node: Any, prefix: str = "kata_toon") -> None:
+    if isinstance(node, Mapping):
+        if "image" in node:
+            _check_image_slot_path(prefix, node["image"])
+            return
+        for key, value in node.items():
+            _check_kata_toon_image_slots(value, f"{prefix}.{key}")
+    elif isinstance(node, (list, tuple)):
+        for index, item in enumerate(node):
+            _check_kata_toon_image_slots(item, f"{prefix}[{index}]")
 
 
 def _check_stencil_state(label: str, state: Mapping[str, Any], *, extra_keys: frozenset[str] = frozenset()) -> None:
@@ -225,7 +240,7 @@ def _polygon_corner_data(geometry: Geometry) -> _CornerData:
     face_cross = np.zeros((n_faces, _VEC3_DIM), dtype=np.float64)
     np.add.at(face_cross, face_of, np.cross(p_cur - p_first, p_next - p_first))
     face_norm = np.asarray(np.linalg.norm(face_cross, axis=1, keepdims=True), dtype=np.float64)
-    valid_face = np.asarray(face_norm[:, 0] > 0.0, dtype=bool)
+    valid_face = np.asarray(np.isfinite(face_norm[:, 0]) & (face_norm[:, 0] > 0.0), dtype=bool)
     face_normal = np.asarray(
         np.divide(face_cross, face_norm, out=np.zeros_like(face_cross), where=valid_face[:, None]),
         dtype=np.float64,
@@ -237,7 +252,10 @@ def _polygon_corner_data(geometry: Geometry) -> _CornerData:
     angles = np.asarray(np.arctan2(cross_mag, np.einsum("ij,ij->i", e_next, e_prev)), dtype=np.float64)
     corner_face_normal = np.asarray(face_normal[face_of], dtype=np.float64)
     valid_corner = np.asarray(valid_face[face_of], dtype=bool)
-    weighted = np.asarray(corner_face_normal * (angles * valid_corner)[:, None], dtype=np.float64)
+    weighted = np.asarray(
+        np.where((valid_corner & np.isfinite(angles))[:, None], corner_face_normal * angles[:, None], 0.0),
+        dtype=np.float64,
+    )
     return _CornerData(face_of=face_of, face_normal=corner_face_normal, valid=valid_corner, weighted=weighted)
 
 
@@ -383,6 +401,7 @@ def material_set(
         raise ValueError(message)
     _check_open_pbr_image_slots(merged_pbr)
     _check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
+    _check_kata_toon_image_slots(merged_toon)
     _check_draw(merged_draw)
     return Data({"open_pbr": merged_pbr, "kata_toon": merged_toon, "draw": merged_draw})
 

@@ -3,6 +3,7 @@
 import dataclasses
 import gc
 import weakref
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -506,3 +507,62 @@ def test_pack_plan_cache_safety_replace_pack_and_gc() -> None:
     ref = _pack_ephemeral_geometry()
     gc.collect()
     assert ref() is None
+
+
+def test_points_differ_large_uint64_ids_and_nan_equality() -> None:
+    small = 1
+    big_a = (1 << 63) + 1
+    big_b = (1 << 63) + 2
+    big_max = (1 << 64) - 1
+    ids = np.array([small, big_a, big_b, big_max], dtype=np.uint64)
+    pos_before = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [np.nan, 2.0, 0.0]], dtype=np.float32)
+    pos_after = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [9.0, 0.0, 0.0], [np.nan, 2.0, 0.0]], dtype=np.float32)
+    before = Geometry(point={"id": ids, "position": pos_before})
+    after = Geometry(point={"id": ids, "position": pos_after})
+
+    # Large uint64 IDs > 2^63 stay exact, including mixed-range tuples (< 2^63 and > 2^63 together).
+    assert not value.points_differ(before, after, (big_a,))
+    assert value.points_differ(before, after, (big_b,))
+    assert not value.points_differ(before, after, (small, big_a))
+    assert value.points_differ(before, after, (small, big_b))
+    # Matching NaNs on float point attributes do not report a spurious diff.
+    assert not value.points_differ(before, after, (big_max,))
+    # Out-of-range ints and bools are ignored without raising OverflowError.
+    assert not value.points_differ(before, after, (-1, 1 << 64, True))
+
+
+def test_value_rejects_object_dtype_and_plain_ndarrays_and_roundtrips_pipe_keys(tmp_path: Path) -> None:
+    from kata.core.store import Store, array_digest  # noqa: PLC0415
+
+    obj_arr = np.array([{"a": 1}], dtype=object)
+    with pytest.raises(TypeError, match="object dtype"):
+        value.Data(arrays={"bad": obj_arr})
+    with pytest.raises(TypeError, match="object dtype"):
+        Geometry(point={"id": [0], "bad": obj_arr})
+    with pytest.raises(TypeError, match="object-dtype"):
+        Store().intern(obj_arr)
+    with pytest.raises(TypeError, match="object-dtype"):
+        array_digest(obj_arr)
+
+    # Plain data converts np.generic scalars via .item() and rejects raw np.ndarray.
+    scalar_data = value.Data({"f": np.float32(1.5), "i": np.int64(7), "b": np.bool_(1)})
+    assert type(scalar_data.value["f"]) is float
+    assert type(scalar_data.value["i"]) is int
+    assert type(scalar_data.value["b"]) is bool
+    assert len(value.digest(scalar_data)) == 64
+
+    with pytest.raises(TypeError, match="NumPy arrays"):
+        value.Data({"nested": [np.array([1, 2, 3])]})
+    with pytest.raises(TypeError, match="NumPy arrays"):
+        Geometry(whole={"arr": np.zeros(3)})
+
+    # Keys containing "|" round-trip cleanly through value.save / value.load.
+    piped = value.Data({"ok": 1}, {"a|b|c": np.array([1.0, 2.0], dtype=np.float32)})
+    archive = tmp_path / "piped.npz"
+    value.save(archive, {"": piped, "slot": piped}, extra={"tag": "v1"})
+    loaded, extra = value.load(archive)
+    assert extra == {"tag": "v1"}
+    for key in ("", "slot"):
+        loaded_item = loaded[key]
+        assert isinstance(loaded_item, value.Data)
+        np.testing.assert_array_equal(loaded_item.arrays["a|b|c"], piped.arrays["a|b|c"])

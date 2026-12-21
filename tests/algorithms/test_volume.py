@@ -687,3 +687,24 @@ def test_enclosing_cage_rejects_bowtie_pinch_and_inconsistent_winding() -> None:
     )
     with pytest.raises(ValueError, match="inconsistent winding"):
         volume.enclosing_cage(bad_winding)
+
+
+def test_gmsh_tetrahedralize_validates_sizing_params() -> None:
+    from kata.kernels import tet  # noqa: PLC0415
+
+    pts = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], dtype=np.float64)
+    tris = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], dtype=np.uint32)
+
+    for bad_max in (0.0, -0.1, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_edge_m"):
+            tet.tetrahedralize(pts, tris, max_edge_m=bad_max)
+    for bad_min in (-0.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="min_edge_m"):
+            tet.tetrahedralize(pts, tris, min_edge_m=bad_min)
+    with pytest.raises(ValueError, match="min_edge_m"):
+        tet.tetrahedralize(pts, tris, min_edge_m=0.05, max_edge_m=0.02)
+    for bad_factor in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="size_factor"):
+            tet.tetrahedralize(pts, tris, size_factor=bad_factor)
+    with pytest.raises(TypeError, match="max_edge_m"):
+        tet.tetrahedralize(pts, tris, max_edge_m=True)

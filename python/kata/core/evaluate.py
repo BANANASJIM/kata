@@ -20,7 +20,7 @@ from kata.core.store import Entry, array_digest, refs
 from kata.core.value import Data
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Generator, Mapping
+    from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 
     from numpy.typing import NDArray
 
@@ -84,6 +84,20 @@ def _check_step_arrays(step: recipe.Step, store: Store, shared_arrays: Mapping[s
                 f"not in the store or shared recipes: {absent}"
             )
             raise Refused(message)
+
+
+def _check_unique_step_ids(steps: Iterable[recipe.Step]) -> None:
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for step in steps:
+        if step.id in seen:
+            duplicates.append(step.id)
+        else:
+            seen.add(step.id)
+    if duplicates:
+        colliding = list(dict.fromkeys(duplicates))
+        message = f"duplicate expanded step id(s) across recipe entries: {colliding}"
+        raise Refused(message)
 
 
 def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int], ...] = ()) -> tuple[recipe.Step, ...]:
@@ -152,6 +166,7 @@ def expand_with_arrays(
             )
             for step in inner_steps
         ]
+    _check_unique_step_ids(steps)
     return tuple(steps), arrays
 
 
@@ -276,6 +291,7 @@ class Evaluation:
         store: Store,
         shared_arrays: Mapping[str, NDArray[Any]] | None = None,
     ) -> None:
+        _check_unique_step_ids(steps)
         self.steps, self.library, self.store = steps, library, store
         self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
         self.index = {step.id: index for index, step in enumerate(steps)}

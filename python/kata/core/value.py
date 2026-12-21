@@ -19,12 +19,16 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 type Arrays = Mapping[str, Any]
+_UINT64_MAX = (1 << 64) - 1
 
 
 def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None = None) -> Arrays:
     out = {}
     for name, given in arrays.items():
         array = np.asarray(given, dtype=standard.attribute(table or {}, name).get("type"))
+        if array.dtype.hasobject:
+            message = f"attribute {name!r} cannot have object dtype"
+            raise TypeError(message)
         if array.flags.writeable:
             array = array.copy()
             array.flags.writeable = False
@@ -38,9 +42,10 @@ def _freeze_plain(item: Any) -> Any:
     if isinstance(item, (list, tuple)):
         return tuple(_freeze_plain(val) for val in item)
     if isinstance(item, np.ndarray):
-        array = item.copy() if item.flags.writeable else item
-        array.flags.writeable = False
-        return array
+        message = "NumPy arrays are not allowed in plain data; store them in Data.arrays or convert via .tolist()"
+        raise TypeError(message)
+    if isinstance(item, np.generic):
+        return item.item()
     return item
 
 
@@ -227,7 +232,7 @@ def load(file: Path) -> tuple[dict[str, Value], Any]:
         header = json.loads(str(archive["|"]))
         arrays: dict[str, dict[str, NDArray[Any]]] = {name: {} for name in header["values"]}
         for key in archive.files:
-            name, _, column = key.rpartition("|")
+            name, _, column = key.partition("|")
             if column:
                 arrays[name][column] = archive[key]
     return {name: unpack(meta, arrays[name]) for name, meta in header["values"].items()}, header["extra"]
@@ -236,8 +241,14 @@ def load(file: Path) -> tuple[dict[str, Value], Any]:
 def _point_rows(held: Value | None, wanted: tuple[int, ...]) -> dict[int, int]:
     if not isinstance(held, Geometry) or "id" not in held.point:
         return {}
+    wanted_u64 = np.array(
+        [x for x in wanted if not isinstance(x, bool | np.bool_) and 0 <= x <= _UINT64_MAX],
+        dtype=np.uint64,
+    )
+    if len(wanted_u64) == 0:
+        return {}
     ids = held.point["id"]
-    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted))}
+    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted_u64))}
 
 
 def points_differ(before: Value | None, after: Value | None, wanted: tuple[int, ...]) -> bool:
@@ -252,6 +263,13 @@ def points_differ(before: Value | None, after: Value | None, wanted: tuple[int, 
     old_rows, new_rows = [old[pid] for pid in new], [new[pid] for pid in new]
     return any(
         not (old_rows == new_rows and before.point[name] is after.point[name])
-        and not np.array_equal(before.point[name][old_rows], after.point[name][new_rows])
+        and not np.array_equal(
+            before.point[name][old_rows],
+            after.point[name][new_rows],
+            equal_nan=bool(
+                np.issubdtype(before.point[name].dtype, np.floating)
+                and np.issubdtype(after.point[name].dtype, np.floating)
+            ),
+        )
         for name in before.point
     )

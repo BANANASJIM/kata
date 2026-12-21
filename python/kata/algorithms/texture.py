@@ -566,6 +566,9 @@ def uv_bleed(image: Image, mask: Image, *, radius: int = 16) -> Image:
     if pixels.dtype not in _BLEED_DTYPES:
         message = f"image has unsupported dtype {pixels.dtype}; expected uint8, uint16 or float32"
         raise ValueError(message)
+    if np.issubdtype(pixels.dtype, np.floating) and not bool(np.all(np.isfinite(pixels))):
+        message = "image contains non-finite values"
+        raise ValueError(message)
     mask_2d = _mask_2d(mask, (pixels.shape[0], pixels.shape[1]))
     bled = native.uv_bleed(pixels.astype(np.float32), mask_2d, radius=radius)
     return Image(_restore_bleed_dtype(bled, pixels.dtype), image.colorspace)

@@ -1,5 +1,6 @@
 """Pattern geometry, membrane preparation and garment inspection."""
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -9,6 +10,29 @@ from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
+
+_UINT64_MAX = (1 << 64) - 1
+
+
+def _validate_density(density: Any) -> float:
+    if isinstance(density, bool | np.bool_) or not isinstance(density, int | float | np.integer | np.floating):
+        message = "density_kg_m2 must be a finite positive number"
+        raise TypeError(message)
+    value = float(density)
+    if not math.isfinite(value) or value <= 0.0:
+        message = "density_kg_m2 must be positive and finite"
+        raise ValueError(message)
+    return value
+
+
+def _validate_fixed(geometry: Geometry, fixed: Sequence[int]) -> list[int]:
+    fixed_ids = packing.parse_uint64_ids(fixed, name="fixed")
+    if len(fixed_ids):
+        unknown = fixed_ids[~np.isin(fixed_ids, geometry.point["id"])]
+        if len(unknown):
+            message = f"unknown fixed point ID(s): {unknown[:8].tolist()}"
+            raise ValueError(message)
+    return [int(pid) for pid in fixed_ids.tolist()]
 
 
 @register(id="garment_assemble")
@@ -63,10 +87,8 @@ def garment_prepare_soft(  # noqa: PLR0913
     0.1
     """
     props = fabric.value
-    density = props["density_kg_m2"]
-    if density <= 0:
-        message = "density_kg_m2 must be positive"
-        raise ValueError(message)
+    density = _validate_density(props["density_kg_m2"])
+    fixed_ids = _validate_fixed(geometry, fixed)
     factors = calibration or {}
     unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
     if unknown:
@@ -99,7 +121,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     body = Data(
         {
             **sheet,
-            "fixed": list(map(int, fixed)),
+            "fixed": fixed_ids,
             "thickness_m": props["thickness_m"] if thickness_m is None else thickness_m,
             "guide_n_m": guide_n_m,
             "bending_nm": float(np.mean(props["bend_nm"])) * factors.get("bending_nm", 1.0),
@@ -118,8 +140,14 @@ def _location(geometry: Geometry, point: Any) -> Any:
         return (np.asarray(anchor["barycentric"]) @ positions[triangle]).tolist()
     if isinstance(point, Mapping):
         point = point["point_id"]
-    if isinstance(point, (int, np.integer)):
-        rows = np.flatnonzero(geometry.point["id"] == point)
+    if isinstance(point, bool | np.bool_):
+        message = f"point_id must be an integer, not bool ({point!r})"
+        raise TypeError(message)
+    if isinstance(point, int | np.integer):
+        if point < 0 or point > _UINT64_MAX:
+            message = f"unknown point_id {point}"
+            raise ValueError(message)
+        rows = np.flatnonzero(geometry.point["id"] == np.uint64(point))
         if not rows.size:
             message = f"unknown point_id {point}"
             raise ValueError(message)
@@ -218,6 +246,5 @@ def garment_seam_anchors(
     0
     """
     anchors = native.garment_seam_anchors(packing.from_geometry(geometry), pattern, seam, at)
-    return [
-        {"face": int(geometry.face["id"][a["face"]]), "triangle": 0, "barycentric": a["barycentric"]} for a in anchors
-    ]
+    packing.polygon_anchors(geometry, anchors)
+    return anchors

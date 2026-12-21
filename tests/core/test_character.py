@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import shutil
+import typing
 from typing import TYPE_CHECKING
 
 import pytest
 
 import kata
 from kata.algorithms.source import load
+from kata.core.value import Data, Geometry, Image, Skeleton, Value
 from tests.core import toy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
     from typing import Any
+
+type _AliasMaybeGeo = Geometry | None
+type _AliasGeoOrData = Geometry | Data
 
 
 def test_to_dot_empty_recipe(tmp_path: Path) -> None:
@@ -199,7 +204,6 @@ def test_character_at_inside_use_is_read_only_and_refuses_edits_and_save(tmp_pat
 
 def test_algorithm_caches_signature_and_type_hints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import inspect  # noqa: PLC0415
-    import typing  # noqa: PLC0415
 
     from kata.core.algorithm import Algorithm  # noqa: PLC0415
 
@@ -305,3 +309,144 @@ def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:
     used = kata.Character(lib).use(shared, id="u", prefix="p")
     with pytest.raises(kata.Refused, match="read-only time slice"):
         used.at("u/load").apply_steps([(toy.shift, "p/M", {"delta": 1})])
+
+
+def test_freeze_and_submit_preserve_character_immutability_and_receipts(tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    # Freeze does not mutate the original Character's store.kept.
+    base = toy.bone_and_muscle(tmp_path)
+    assert base.store.kept == {}
+    frozen = base.freeze("follow")
+    assert base.store.kept == {}
+    assert len(frozen.store.kept) == 1
+    assert base.store is not frozen.store
+
+    # Submit on a cold pending Character keeps the original pending and computes an accurate receipt.
+    file = tmp_path / "trim_imm.py"
+    file.write_text(
+        "from kata.core.value import Geometry\n"
+        "def trim(geometry: Geometry, *, amount: float) -> Geometry:\n"
+        "    return geometry.replace(point={'position': geometry.point['position'] - [amount, 0, 0]})\n"
+    )
+    spec = importlib.util.spec_from_file_location("trim_imm", file)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    trim = kata.algorithm.publish(base.library, module.trim, id="agent/trim_imm", **toy.ABOUT)
+
+    with_trim = base.apply(trim, "M", id="trim", amount=0.2).apply(toy.shift, "M", id="after", delta=1.0)
+    shutil.rmtree(base.library.roots[0] / "agent")
+    cold_pending = kata.Character(base.library, with_trim.recipe)
+
+    submitted = cold_pending.submit("trim", toy.points(0.6, 10.6))
+    assert cold_pending.store.kept == {}
+    assert cold_pending.pending == ["trim"]
+    assert toy.xs(cold_pending["M"]) == [1.8, 11.8]
+    assert submitted.pending == []
+    assert toy.xs(submitted["M"]) == [1.6, 11.6]
+    assert "M" in submitted.receipt.changed
+    assert "after" in submitted.receipt.recomputed
+
+    # On a warm pending Character whose upstream cache is already populated, submit recomputes only downstream steps.
+    warm_pending = kata.Character(base.library, with_trim.recipe)
+    _ = warm_pending.values
+    warm_submitted = warm_pending.submit("trim", toy.points(0.6, 10.6))
+    assert warm_pending.store.kept == {}
+    assert warm_submitted.receipt.recomputed == ("after",)
+
+
+def test_evaluate_preserves_cached_properties_on_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kata.core import evaluate as core_evaluate  # noqa: PLC0415
+
+    base = toy.bone_and_muscle(tmp_path)
+    _ = base.values
+    calls = 0
+    real_expand = core_evaluate.expand_with_arrays
+
+    def counting_expand(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_expand(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(core_evaluate, "expand_with_arrays", counting_expand)
+    updated = base.apply(toy.shift, "M", id="extra", delta=2.0)
+    assert calls == 1
+    _ = updated.steps
+    _ = updated.values
+    _ = updated["M"]
+    _ = updated.pending
+    assert calls == 1
+
+
+def test_revise_refuses_data_inputs_and_non_str_parameter_keys(tmp_path: Path) -> None:
+    from kata.core.store import Store  # noqa: PLC0415
+
+    c = toy.bone_and_muscle(tmp_path)
+    new_bone = c.library.add("bone", toy.points(3, 13), kind="geometry", **toy.ABOUT)
+
+    # Revising an asset-fed load input still works.
+    reloaded = c.revise("bone", value=new_bone)
+    assert toy.xs(reloaded["B"]) == [3.0, 13.0]
+
+    # Revising a slot read or passing a non-asset to a data input is refused.
+    with pytest.raises(kata.Refused, match="data input"):
+        c.revise("follow", support="B")
+    with pytest.raises(kata.Refused, match="data input"):
+        c.revise("follow", support=kata.Live("B"))
+    with pytest.raises(kata.Refused, match="data input"):
+        c.revise("follow", support=new_bone)
+    with pytest.raises(kata.Refused, match="data input"):
+        c.revise("thin", geometry="M")
+    with pytest.raises(kata.Refused, match="data input"):
+        c.revise("bone", value="M")
+
+    # Non-string mapping keys are refused in step parameters and Store.intern.
+    with pytest.raises(kata.Refused, match="mapping keys must be str"):
+        c.apply(toy.shift, "M", id="bad_keys", delta={1: 2})
+    with pytest.raises(kata.Refused, match="mapping keys must be str"):
+        c.revise("thin", delta={1: 2})
+    with pytest.raises(TypeError, match="mapping keys must be str"):
+        Store().intern({1: 2})
+
+
+def test_share_refuses_frozen_steps(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "S", id="src", value=part).apply(toy.shift, "S", id="nudge", delta=1.0)
+    frozen = c.freeze("nudge")
+    with pytest.raises(kata.Refused, match=r"frozen.*unfreeze"):
+        frozen.share("frozen_recipe", **toy.ABOUT)
+    assert lib.versions("frozen_recipe") == []
+
+    # Frozen step injected inside a Use via Use.changes is also refused on share().
+    shared_ok = c.share("ok_sub", **toy.ABOUT)
+    outer = kata.Character(lib).use(shared_ok, id="u")
+    frozen_step = frozen.recipe.to_json()["entries"][1]
+    with_frozen_use = outer.recipe.revise("u", changes=({"replace": "nudge", "step": frozen_step},))
+    with pytest.raises(kata.Refused, match=r"frozen.*u/nudge.*unfreeze"):
+        outer.share("frozen_via_use", with_frozen_use, **toy.ABOUT)
+    assert lib.versions("frozen_via_use") == []
+
+
+def test_algorithm_inputs_unwrap_pep695_type_alias() -> None:
+    from kata.core.algorithm import Algorithm  # noqa: PLC0415
+
+    assert isinstance(Value, typing.TypeAliasType)
+    assert isinstance(_AliasMaybeGeo, typing.TypeAliasType)
+    assert isinstance(_AliasGeoOrData, typing.TypeAliasType)
+
+    def sample(first: Value, second: _AliasGeoOrData, opt: _AliasMaybeGeo = None, *, gain: float = 1.0) -> Value:
+        _ = (second, opt, gain)
+        return first
+
+    alg = Algorithm("test.alias", 1, sample, "0" * 64)
+    assert alg.inputs == {
+        "first": (Geometry, Skeleton, Image, Data),
+        "second": (Geometry, Data),
+        "opt": (Geometry,),
+    }
+    assert alg.allows_none("opt") is True
+    assert alg.allows_none("first") is False
+    assert "gain" not in alg.inputs

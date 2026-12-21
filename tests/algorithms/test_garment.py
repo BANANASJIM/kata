@@ -8,6 +8,7 @@ import pytest
 from kata import Data, Geometry
 from kata.algorithms import garment, shape, simulate
 from kata.core import packing
+from kata.kernels import native
 
 
 def panel(x: float = 0) -> dict[str, Any]:
@@ -336,3 +337,44 @@ def test_cloth_continuation_warns_when_rest_changes(field: str, change: dict[str
     )
     assert result["cloth"].value["rest_digest"] != original.value["rest_digest"]
     assert any("rest shape changed" in w for w in info["warnings"])
+
+
+def test_quad_garment_seam_anchors_and_input_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Quad mesh with 2 quads (4 fan triangles): fan rows 1 and 3 belong to triangle=1 of faces 99 and 100.
+    quads = Geometry.polygons(
+        [[0, 1, 0], [1, 1, 0], [2, 1, 0], [0, 0, 0], [1, 0, 0], [2, 0, 0]],
+        [[0, 3, 4, 1], [1, 4, 5, 2]],
+        4,
+        face_ids=[99, 100],
+    )
+    fake_native = [
+        {"face": 1, "barycentric": [0.25, 0.5, 0.25]},
+        {"face": 3, "barycentric": [0.5, 0.25, 0.25]},
+    ]
+    monkeypatch.setattr(native, "garment_seam_anchors", lambda *_args: [dict(a) for a in fake_native])
+    anchors = garment.garment_seam_anchors(quads, pattern=PAIR, seam="join", at=[0.25, 0.75])
+    assert anchors == [
+        {"face": 99, "triangle": 1, "barycentric": [0.25, 0.5, 0.25]},
+        {"face": 100, "triangle": 1, "barycentric": [0.5, 0.25, 0.25]},
+    ]
+    assert [row["face"] for row in packing.anchor_rows(quads, anchors)] == [1, 3]
+
+    # Non-finite or boolean density_kg_m2 and invalid fixed IDs are rejected.
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    for bad_density in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="density_kg_m2"):
+            garment.garment_prepare_soft(g, Data({**FABRIC.value, "density_kg_m2": bad_density}))
+    with pytest.raises(TypeError, match="density_kg_m2"):
+        garment.garment_prepare_soft(g, Data({**FABRIC.value, "density_kg_m2": True}))
+    with pytest.raises(TypeError, match="fixed"):
+        garment.garment_prepare_soft(g, FABRIC, fixed=[True])
+    with pytest.raises(ValueError, match="fixed"):
+        garment.garment_prepare_soft(g, FABRIC, fixed=[-1])
+    with pytest.raises(ValueError, match="unknown fixed"):
+        garment.garment_prepare_soft(g, FABRIC, fixed=[999999])
+
+    # Boolean point IDs are rejected in garment_align._location.
+    with pytest.raises(TypeError, match="bool"):
+        garment.garment_align(g, pairs=[(True, [0, 0, 0])])
+    with pytest.raises(TypeError, match="bool"):
+        garment.garment_align(g, pairs=[({"point_id": False}, [0, 0, 0])])
