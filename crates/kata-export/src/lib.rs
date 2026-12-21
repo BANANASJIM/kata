@@ -127,20 +127,6 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
             "plain glTF stores joints without rotation constraints",
         );
     }
-    if !copy.spring_bones.is_empty() {
-        let dropped = std::mem::take(&mut copy.spring_bones);
-        entry(
-            &mut manifest,
-            Kind::Dropped,
-            "spring_bones",
-            format!(
-                "plain glTF does not store VRMC_springBone ({} springs, {} colliders, {} collider groups)",
-                dropped.springs.len(),
-                dropped.colliders.len(),
-                dropped.collider_groups.len()
-            ),
-        );
-    }
     for (name, mat) in &mut copy.materials {
         if mat.mtoon.take().is_some() {
             lost(tree, &mut manifest, name, CORE, "mtoon", "metallic-roughness");
@@ -160,7 +146,20 @@ pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
             mapping: Some(mapping),
         });
     }
-    Ok((distribution(&mut copy, &[])?.to_glb()?, manifest))
+    let mut built = distribution(&mut copy, &[])?;
+    spring_bone::write(&copy, &mut built, &mut manifest)?;
+    if !copy.spring_bones.is_empty() {
+        let used = built.root["extensionsUsed"].take();
+        let used: BTreeSet<&str> = used
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain([kata_lib::vrm::spring_bone::NAME])
+            .collect();
+        built.root["extensionsUsed"] = json!(used);
+    }
+    Ok((built.to_glb()?, manifest))
 }
 
 pub fn export_mtoon(
@@ -225,12 +224,23 @@ pub fn export_mtoon(
         .iter()
         .map(|(bone, &joint)| (bone.clone(), json!({"node": built.joint_nodes[joint]})))
         .collect();
-    built.root["extensions"] = json!({VRM: {
-        "specVersion": profile.spec_version,
-        "meta": meta,
-        "humanoid": {"humanBones": human_bones},
-        "expressions": expressions,
-    }});
+    built
+        .root
+        .as_object_mut()
+        .expect("root is an object")
+        .entry("extensions")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("extensions is an object")
+        .insert(
+            VRM.into(),
+            json!({
+                "specVersion": profile.spec_version,
+                "meta": meta,
+                "humanoid": {"humanBones": human_bones},
+                "expressions": expressions,
+            }),
+        );
     spring_bone::write(&target, &mut built, &mut manifest)?;
     vrm_extensions(&mut built.root, &target, has_mtoon);
     Ok((built.to_glb()?, manifest))
@@ -402,6 +412,12 @@ fn expressions(
                     known.join(", ")
                 ));
             };
+            if !bind.weight.is_finite() {
+                return invalid(format!(
+                    "expression {name} has non-finite weight {} for morph {} on part {}",
+                    bind.weight, bind.morph, bind.part
+                ));
+            }
             let [low, high] = profile.expressions.weight_range;
             if !(low..=high).contains(&bind.weight) {
                 entry(
@@ -427,13 +443,97 @@ fn expressions(
             .as_ref()
             .and_then(|space| name.strip_prefix(space.as_str())?.strip_prefix('.'))
             .unwrap_or(name);
-        let (group, key) = vrm.map_or_else(|| (&mut custom, custom_name.to_owned()), |vrm| (&mut preset, vrm));
         let expression = if targets.is_empty() {
             json!({})
         } else {
             json!({"morphTargetBinds": targets})
         };
-        group.insert(key, expression);
+        if let Some(vrm) = vrm {
+            if preset.contains_key(&vrm) {
+                return invalid(format!("expression {name:?} maps to duplicate preset {vrm:?}"));
+            }
+            preset.insert(vrm, expression);
+        } else {
+            if profile.expressions.preset.iter().any(|p| p == custom_name) {
+                return invalid(format!(
+                    "custom expression {name:?} exports as {custom_name:?}, which collides with a {} preset",
+                    profile.name
+                ));
+            }
+            if custom.contains_key(custom_name) {
+                return invalid(format!(
+                    "custom expression {name:?} maps to duplicate custom key {custom_name:?}"
+                ));
+            }
+            custom.insert(custom_name.to_owned(), expression);
+        }
     }
     Ok((json!({"preset": preset, "custom": custom}), binds))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kata_model::{Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath};
+
+    use super::{Manifest, Profile, expressions};
+
+    fn mesh_with_morph() -> (PartTree, BTreeMap<SemanticPath, usize>, SemanticPath) {
+        let path: SemanticPath = "head".parse().expect("path");
+        let mesh = Mesh {
+            positions: vec![[0.0; 3]; 3].into(),
+            indices: vec![[0, 1, 2]].into(),
+            morphs: vec![(
+                "m".into(),
+                Morph {
+                    positions: vec![[0.0, 0.01, 0.0]; 3].into(),
+                    normals: None,
+                },
+            )],
+            ..Mesh::default()
+        };
+        let mut parts = BTreeMap::new();
+        parts.insert(path.clone(), mesh);
+        let nodes = BTreeMap::from([(path.clone(), 0)]);
+        (
+            PartTree {
+                parts,
+                ..PartTree::default()
+            },
+            nodes,
+            path,
+        )
+    }
+
+    #[test]
+    fn expressions_reject_nonfinite_weights_and_duplicate_or_preset_colliding_keys() {
+        let (tree, nodes, path) = mesh_with_morph();
+        let profile = Profile::builtin("vrm1").expect("vrm1");
+
+        let bind = |weight: f32| {
+            vec![MorphBind {
+                part: path.clone(),
+                morph: "m".into(),
+                weight,
+            }]
+        };
+
+        let mut mapping = Mapping::default();
+        mapping.expressions.insert("happy".into(), bind(f32::NAN));
+        assert!(expressions(&tree, &nodes, &profile, &mapping, &mut Manifest::new()).is_err());
+
+        let mut dup_custom = Mapping::default();
+        dup_custom.expressions.insert("wink".into(), bind(1.0));
+        dup_custom.expressions.insert("extra.wink".into(), bind(0.5));
+        assert!(expressions(&tree, &nodes, &profile, &dup_custom, &mut Manifest::new()).is_err());
+
+        let mut preset_collision = Mapping::default();
+        preset_collision.expressions.insert("extra.happy".into(), bind(1.0));
+        assert!(expressions(&tree, &nodes, &profile, &preset_collision, &mut Manifest::new()).is_err());
+
+        let mut direct_preset_collision = Mapping::default();
+        direct_preset_collision.expressions.insert("blink".into(), bind(1.0));
+        assert!(expressions(&tree, &nodes, &profile, &direct_preset_collision, &mut Manifest::new()).is_err());
+    }
 }

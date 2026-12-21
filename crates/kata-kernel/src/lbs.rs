@@ -11,6 +11,45 @@ pub fn entries(j: &kata_model::SkinRows<u16>, v: &kata_model::SkinRows<f32>) -> 
         .map(|(&joint, &weight)| [u32::from(joint), weight.to_bits()])
         .collect()
 }
+
+fn validated_entries(
+    j: &kata_model::SkinRows<u16>,
+    v: &kata_model::SkinRows<f32>,
+    vertex_count: usize,
+    joint_count: usize,
+) -> Result<Vec<[u32; 2]>, String> {
+    if j.width == 0
+        || j.width != v.width
+        || j.values.len() != v.values.len()
+        || j.values.len() != vertex_count.saturating_mul(j.width)
+        || j.len() != vertex_count
+    {
+        return Err(format!(
+            "skin rows ({}x{} joints, {}x{} weights) do not match {vertex_count} vertices",
+            j.len(),
+            j.width,
+            v.len(),
+            v.width
+        ));
+    }
+    let mut out = Vec::with_capacity(j.values.len());
+    for (vertex, (joints, weights)) in j.iter().zip(v.iter()).enumerate() {
+        for (&joint, &weight) in joints.iter().zip(weights.iter()) {
+            if usize::from(joint) >= joint_count {
+                if weight != 0.0 {
+                    return Err(format!(
+                        "vertex {vertex} references out-of-range joint {joint} with weight {weight}; \
+                         skeleton has {joint_count} joints"
+                    ));
+                }
+                out.push([0, 0.0_f32.to_bits()]);
+            } else {
+                out.push([u32::from(joint), weight.to_bits()]);
+            }
+        }
+    }
+    Ok(out)
+}
 fn program() -> Result<&'static Program, String> {
     static CACHE: OnceLock<Program> = OnceLock::new();
     Program::shared(&CACHE, source, &["skin", "pull", "morph"])
@@ -34,17 +73,21 @@ fn transform(
     if values.is_empty() {
         return Ok(Column::default());
     }
+    let (transforms, skin_entries) = if let (Some(j), Some(v)) = (&mesh.joints, &mesh.weights) {
+        let entries = validated_entries(j, v, values.len(), matrices.len())?;
+        let transforms = if matrices.is_empty() {
+            &[Mat4::IDENTITY][..]
+        } else {
+            matrices
+        };
+        (transforms, entries)
+    } else {
+        (&[Mat4::IDENTITY][..], vec![[0u32, 1f32.to_bits()]; values.len()])
+    };
     let ctx = gpu::context()?;
     let rows: Vec<_> = values.iter().map(|&[x, y, z]| [x, y, z, w]).collect();
     let input = ctx.upload(&rows)?;
-    let (transforms, skin) = if let (Some(j), Some(v)) = (&mesh.joints, &mesh.weights) {
-        (matrices, ctx.upload(&entries(j, v))?)
-    } else {
-        (
-            &[Mat4::IDENTITY][..],
-            ctx.upload(&vec![[0u32, 1f32.to_bits()]; values.len()])?,
-        )
-    };
+    let skin = ctx.upload(&skin_entries)?;
     let palette = ctx.upload(&transforms.iter().map(Mat4::to_cols_array).collect::<Vec<_>>())?;
     let out = ctx.array::<[f32; 4]>(rows.len())?;
     let mut bindings = vec![(0, &input), (1, &palette), (2, &out), (5, &skin)];
@@ -115,8 +158,44 @@ pub fn morph<'a>(
 
 #[cfg(test)]
 mod tests {
+    use glam::Mat4;
+    use kata_model::{Mesh, SkinRows};
+
     #[test]
     fn wgsl_is_valid() {
         crate::gpu::validate(&super::source()).expect("WGSL validates");
+    }
+
+    #[test]
+    fn validated_entries_rejects_mismatch_and_oob_nonzero_and_clamps_zero_oob() {
+        let joints = SkinRows {
+            values: vec![0_u16, 9, 1, 7].into(),
+            width: 2,
+        };
+        let weights = SkinRows {
+            values: vec![1.0_f32, 0.0, 0.5, 0.0].into(),
+            width: 2,
+        };
+        let sanitized = super::validated_entries(&joints, &weights, 2, 2).expect("zero-weight OOB clamped");
+        assert_eq!(sanitized[1], [0, 0.0_f32.to_bits()]);
+        assert_eq!(sanitized[3], [0, 0.0_f32.to_bits()]);
+        assert_eq!(sanitized[2], [1, 0.5_f32.to_bits()]);
+
+        assert!(super::validated_entries(&joints, &weights, 3, 2).is_err());
+
+        let bad_weights = SkinRows {
+            values: vec![0.5_f32, 0.5, 1.0, 0.0].into(),
+            width: 2,
+        };
+        assert!(super::validated_entries(&joints, &bad_weights, 2, 2).is_err());
+
+        let mesh = Mesh {
+            positions: vec![[0.0; 3]; 2].into(),
+            joints: Some(joints),
+            weights: Some(bad_weights),
+            ..Mesh::default()
+        };
+        assert!(super::skinned(&mesh, &mesh.positions, &[Mat4::IDENTITY; 2], 1.0).is_err());
+        assert!(super::skinned(&mesh, &[[0.0; 3]], &[Mat4::IDENTITY; 10], 1.0).is_err());
     }
 }

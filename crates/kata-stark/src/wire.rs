@@ -411,4 +411,87 @@ mod tests {
         empty_contact.bodies[1].triangles.clear();
         assert!(empty_contact.validate().is_err());
     }
+
+    #[test]
+    fn body_and_config_validate_reject_malformed_inputs() {
+        let mut body = sample_body(Kind::Solid, 4);
+        body.triangles = vec![[0, 1, 2]];
+        body.tets = vec![[0, 1, 2, 3]];
+        body.shape = vec![[0.0; 9]];
+        body.volume = vec![1.0];
+        let req = Request {
+            tolerance_n: 1e-6,
+            iterations: 10,
+            gravity: [0.0; 3],
+            contact: ContactParams::default(),
+            bodies: vec![body],
+            pairs: vec![],
+            pair_friction: vec![],
+            attachments: vec![],
+            links: vec![],
+        };
+        assert!(req.validate().is_ok());
+
+        let mut bad_start = req.clone();
+        bad_start.bodies[0].start.pop();
+        assert!(bad_start.validate().is_err());
+
+        let mut bad_target = req.clone();
+        bad_target.bodies[0].target.pop();
+        assert!(bad_target.validate().is_err());
+
+        let mut bad_surface = req.clone();
+        bad_surface.bodies[0].surface_points = 5;
+        assert!(bad_surface.validate().is_err());
+
+        let mut bad_tri = req.clone();
+        bad_tri.bodies[0].triangles = vec![[0, 1, 4]];
+        assert!(bad_tri.validate().is_err());
+
+        let mut bad_tet = req.clone();
+        bad_tet.bodies[0].tets = vec![[0, 1, 2, 9]];
+        assert!(bad_tet.validate().is_err());
+
+        let mut bad_shape = req.clone();
+        bad_shape.bodies[0].shape.clear();
+        assert!(bad_shape.validate().is_err());
+
+        let mut bad_vol = req.clone();
+        bad_vol.bodies[0].volume.clear();
+        assert!(bad_vol.validate().is_err());
+
+        let mut bad_load = req;
+        bad_load.bodies[0].loads.push((9, [0.0, 1.0, 0.0]));
+        assert!(bad_load.validate().is_err());
+
+        let cfg = Config {
+            threads: 1,
+            attempts: 5,
+            halvings: 5,
+            timeout_s: 10.,
+            drain_s: 1.,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+        };
+        assert!(cfg.validate().is_ok());
+        assert!(Config { timeout_s: 0.0, ..cfg }.validate().is_err());
+        assert!(
+            Config {
+                timeout_s: f64::NAN,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(Config { drain_s: -1.0, ..cfg }.validate().is_err());
+        assert!(
+            Config {
+                drain_s: f64::INFINITY,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+    }
 }

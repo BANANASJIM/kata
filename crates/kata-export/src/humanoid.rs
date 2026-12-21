@@ -141,7 +141,10 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
         let spread = scale
             .iter()
             .fold(0.0_f32, |spread, axis| spread.max((axis - scale[0]).abs()));
-        if scale[0] <= 0.0 || spread > profile.uniform_scale_tolerance * scale[0] {
+        if !scale.iter().all(|v| v.is_finite())
+            || scale[0] <= 0.0
+            || spread > profile.uniform_scale_tolerance * scale[0]
+        {
             return invalid(format!(
                 "joint {} of humanoid bone {} has scale {:?}; humanoid bones need a positive uniform scale \
                  (axes within {} of each other, relative)",
@@ -168,4 +171,42 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kata_model::{PartTree, Skeleton};
+
+    use super::check_hierarchy;
+    use crate::Profile;
+
+    #[test]
+    fn check_hierarchy_rejects_nonfinite_scales() {
+        let profile = Profile::builtin("vrm1").expect("vrm1");
+        let index = BTreeMap::from([("hips".to_owned(), 0_usize)]);
+        for bad_scale in [[1.0, f32::NAN, 1.0], [f32::INFINITY; 3]] {
+            let skeleton = Skeleton {
+                names: vec!["Hips".into()].into(),
+                parents: vec![-1].into(),
+                translations: vec![[0.0; 3]].into(),
+                rotations: vec![[0.0, 0.0, 0.0, 1.0]].into(),
+                scales: vec![bad_scale].into(),
+                inverse_binds: vec![[
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ]]
+                .into(),
+                bind_reference: None,
+            };
+            let tree = PartTree {
+                skeleton: Some(skeleton),
+                ..PartTree::default()
+            };
+            assert!(check_hierarchy(&tree, &profile, &index).is_err());
+        }
+    }
 }

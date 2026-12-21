@@ -223,10 +223,10 @@ fn validate_pin_spec(g_idx: usize, spec: &super::PinSpec) -> Result<usize, Strin
         ));
     }
     if let Some(tol) = spec.tolerance_m
-        && (!tol.is_finite() || tol <= 0.0)
+        && (!tol.is_finite() || tol < 0.0)
     {
         return Err(format!(
-            "pins[{g_idx}].tolerance_m must be positive and finite, got {tol}"
+            "pins[{g_idx}].tolerance_m must be nonnegative and finite, got {tol}"
         ));
     }
     let count = spec.points.len() + spec.interior.len();
@@ -324,11 +324,12 @@ fn build_pins(
         for &local in &spec.interior {
             pts.push(claim(interior_idx(local)?, &format!("interior node {local}"))?);
         }
-        if let Some(tol) = spec.tolerance_m {
+        let tolerance_m = spec.tolerance_m.unwrap_or(0.0);
+        if tolerance_m > 0.0 {
             for (j, &p) in pts.iter().enumerate() {
                 let idx = p as usize;
                 fixed[idx] = true;
-                pin_tolerance[idx] = Some(tol);
+                pin_tolerance[idx] = Some(tolerance_m);
                 if let Some(&dst) = spec.targets.get(j) {
                     target[idx] = DVec3::from(dst);
                 }
@@ -338,7 +339,7 @@ fn build_pins(
             points: pts,
             targets: spec.targets.clone(),
             stiffness_n_m: spec.stiffness_n_m,
-            tolerance_m: spec.tolerance_m.unwrap_or(0.0),
+            tolerance_m,
         });
     }
 
@@ -676,4 +677,34 @@ fn check_surface(mesh: &Mesh, cells: &[[u32; 4]]) -> Result<(), String> {
         return Err("cell boundary must match the part triangles".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objects::PinSpec;
+
+    #[test]
+    fn zero_pin_tolerance_is_soft_elastic_pin() {
+        let mut body: Body = serde_json::from_str("{}").expect("empty body");
+        body.pins.push(PinSpec {
+            points: vec![0],
+            interior: vec![],
+            targets: vec![[0.0, 0.0, 1.0]],
+            stiffness_n_m: 100.0,
+            tolerance_m: Some(0.0),
+        });
+        let ids = BTreeMap::from([(0_u64, 0_usize), (1, 1)]);
+        let mut target = vec![DVec3::ZERO, DVec3::X];
+        let (fixed, pin_tol, groups, anchored) =
+            build_pins(&body, false, 2, &ids, &mut target, (1e6, 1e-4)).expect("zero tolerance accepted");
+        assert!(!fixed[0]);
+        assert_eq!(pin_tol[0], None);
+        assert!(anchored[0]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].tolerance_m.to_bits(), 0.0_f64.to_bits());
+
+        body.pins[0].tolerance_m = Some(-1e-4);
+        assert!(build_pins(&body, false, 2, &ids, &mut target, (1e6, 1e-4)).is_err());
+    }
 }

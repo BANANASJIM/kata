@@ -33,13 +33,16 @@ void Sweep::add_surface(const std::vector<int>& points, const std::vector<std::a
     this->surfaces.push_back(std::move(s));
 }
 
-void Sweep::finish(const std::vector<std::array<int, 2>>& declared, int threads, double max_move) {
+void Sweep::finish(const std::vector<std::array<int, 2>>& declared, int threads, double max_move,
+                   bool triangle_point_enabled, bool edge_edge_enabled) {
     this->max_move = max_move;
     for (auto& s : this->surfaces) {
-        this->broad.add_mesh(s.x0.data(), (int32_t)s.points.size(), s.triangles.data(), (int32_t)s.triangles.size() / 3,
-                             s.edges.data(), (int32_t)s.edges.size() / 2);
+        this->broad.add_mesh(s.x0.data(), s.x1.data(), (int32_t)s.points.size(), s.triangles.data(),
+                             (int32_t)s.triangles.size() / 3, s.edges.data(), (int32_t)s.edges.size() / 2);
     }
     this->broad.set_n_threads(threads);
+    this->broad.activate_point_triangle(triangle_point_enabled);
+    this->broad.activate_edge_edge(edge_edge_enabled);
     // Folded skin packs many enlarged boxes into one place; TMCD ends the process when an octree node still holds
     // more than this many boxes after its depth limit, so leaves are allowed to stay large.
     this->broad.set_recursion_cap(LEAF_BOXES);
@@ -69,15 +72,19 @@ bool Sweep::clear(const std::vector<Eigen::Vector3d>& from, const std::vector<Ei
         for (std::size_t i = 0; i < s.points.size(); i++) {
             const Eigen::Vector3d& a = from[s.points[i]];
             const Eigen::Vector3d& b = to[s.points[i]];
+            if (!a.allFinite() || !b.allFinite()) {
+                return false;
+            }
             for (int k = 0; k < 3; k++) {
                 s.x0[3 * i + k] = a[k];
                 s.x1[3 * i + k] = b[k];
             }
-            farthest = std::max(farthest, (b - a).norm());
+            const double d = (b - a).norm();
+            if (!std::isfinite(d)) {
+                return false;
+            }
+            farthest = std::max(farthest, d);
         }
-    }
-    if (!std::isfinite(farthest)) {
-        return false;
     }
     if (farthest == 0.0) {
         return true;
@@ -85,7 +92,7 @@ bool Sweep::clear(const std::vector<Eigen::Vector3d>& from, const std::vector<Ei
     if (farthest > this->max_move) {
         return false;
     }
-    const auto& candidates = this->broad.run(farthest);
+    const auto& candidates = this->broad.run();
     const ticcd::Array3 err = ticcd::Array3::Constant(-1.0);
     double toi = 0.0, reached = 0.0;
     for (const auto& [p, t] : candidates.point_triangle) {

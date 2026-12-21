@@ -397,8 +397,12 @@ impl AttachmentSpec {
         }
         let tolerance_m = match self.tolerance_m {
             None => 0.0,
-            Some(t) if t.is_finite() && t > 0.0 => t,
-            Some(t) => return Err(format!("attachment tolerance_m must be positive and finite, got {t}")),
+            Some(t) if t.is_finite() && t >= 0.0 => t,
+            Some(t) => {
+                return Err(format!(
+                    "attachment tolerance_m must be nonnegative and finite, got {t}"
+                ));
+            }
         };
         let n = self.points.len();
         let arity = self.kind.arity();

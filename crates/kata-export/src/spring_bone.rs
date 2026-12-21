@@ -1,6 +1,7 @@
 use super::{Error, Kind, Manifest, entry};
 use kata_lib::{gltf::Built, vrm::spring_bone};
 use kata_model::PartTree;
+use serde_json::json;
 
 pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
     if tree.spring_bones.is_empty() {
@@ -13,7 +14,15 @@ pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Res
         &tree.drivers,
     )
     .map_err(Error::Input)?;
-    built.root["extensions"][spring_bone::NAME] = encoded;
+    built
+        .root
+        .as_object_mut()
+        .expect("root is an object")
+        .entry("extensions")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("extensions is an object")
+        .insert(spring_bone::NAME.into(), encoded);
     entry(
         manifest,
         Kind::Converted,
@@ -185,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn vrm_writes_and_reads_back_spring_bones_and_glb_drops_them() {
+    fn vrm_and_glb_write_and_read_back_spring_bones() {
         let (tree, mapping) = humanoid_tree();
         let profile = Profile::builtin("vrm1").expect("builtin vrm1");
         let mut meta = Map::new();
@@ -227,20 +236,32 @@ mod tests {
         assert_eq!(back.spring_bones.colliders.len(), 2);
         assert!(back.spring_bones.collider_groups.contains_key("head_grp"));
 
-        // Plain GLB export drops spring_bones and records Kind::Dropped.
+        // Plain GLB export also writes VRMC_springBone 1.0 cleanly and round-trips symmetrically.
         let (glb_bytes, glb_manifest) = core(&tree).expect("glb");
         assert!(
             glb_manifest
                 .iter()
-                .any(|e| matches!(e.kind, Kind::Dropped) && e.subject == "spring_bones")
+                .any(|e| matches!(e.kind, Kind::Converted) && e.subject == "spring_bones")
         );
-        let (glb_back, _) = gltf::read(&glb_bytes, None).expect("read glb");
-        assert!(glb_back.spring_bones.is_empty());
+        let (glb_back, glb_report) = gltf::read(&glb_bytes, None).expect("read glb");
+        assert!(
+            !glb_report.losses.iter().any(|l| l.contains(NAME)),
+            "unexpected GLB springBone loss: {:?}",
+            glb_report.losses
+        );
+        assert_eq!(glb_back.spring_bones.springs, tree.spring_bones.springs);
+        assert_eq!(glb_back.spring_bones.colliders.len(), 2);
+        assert!(glb_back.spring_bones.collider_groups.contains_key("head_grp"));
         let json_len = usize::try_from(u32::from_le_bytes(
             glb_bytes[12..16].try_into().expect("glb chunk length"),
         ))
         .expect("chunk length fits usize");
         let root: Value = serde_json::from_slice(&glb_bytes[20..20 + json_len]).expect("json");
-        assert!(root.pointer(&format!("/extensions/{NAME}")).is_none());
+        assert!(root.pointer(&format!("/extensions/{NAME}")).is_some());
+        assert!(
+            root["extensionsUsed"]
+                .as_array()
+                .is_some_and(|used| used.iter().any(|v| v == NAME))
+        );
     }
 }

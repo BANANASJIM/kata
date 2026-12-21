@@ -335,10 +335,10 @@ def test_uv_template_query_wireframe_and_fill() -> None:
     interior = template.pixels[10, 8]
     assert interior[3] == 255
     assert abs(int(interior[0]) - 217) <= 1
-    # Top wireframe edge of left island shows dark line_color (~26).
+    # Top wireframe edge of left island (v=0.0, pixel boundary y=-0.5) blends dark line_color over fill.
     edge_px = template.pixels[0, 8]
     assert edge_px[3] == 255
-    assert int(edge_px[0]) <= 30
+    assert int(edge_px[0]) < int(interior[0]) - 50
 
 
 @pytest.mark.gpu

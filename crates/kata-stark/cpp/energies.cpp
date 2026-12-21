@@ -121,7 +121,8 @@ void Energies::add_auxiliaries(const stark::PointSetHandler& set, const Body& bo
     for (const auto& s : body.segments) {
         segments.numbered_push_back({set.get_global_index(s.a), set.get_global_index(s.b)});
         length.push_back(s.rest_m);
-        spring.push_back(s.stiffness_n_m);
+        // Match add_cross_link: spring = k * rest so KataSegment evaluates 0.5 * k * (l - rest)^2.
+        spring.push_back(s.stiffness_n_m * s.rest_m);
         unilateral.push_back(s.tension_only);
     }
     for (const auto& h : body.hinges) {
@@ -142,12 +143,61 @@ void Energies::add_cross_link(const stark::PointSetHandler& set_a, int node_a, c
 }
 
 bool Energies::all_cells_positive(double dt) const {
+    constexpr double EPS = 1e-12;
     for (const auto& cell : this->solids.data) {
         const Eigen::Vector3d a = this->dyn->get_x1(cell[1], dt);
         const Eigen::Matrix3d edges = (Eigen::Matrix3d() << this->dyn->get_x1(cell[2], dt) - a,
                                        this->dyn->get_x1(cell[3], dt) - a, this->dyn->get_x1(cell[4], dt) - a)
                                           .finished();
-        if (edges.determinant() <= 0.0) {
+        if (!(edges.determinant() > 0.0)) {
+            return false;
+        }
+    }
+    for (const auto& tri : this->membranes.data) {
+        const Eigen::Vector3d a = this->dyn->get_x1(tri[2], dt);
+        const Eigen::Vector3d b = this->dyn->get_x1(tri[3], dt);
+        const Eigen::Vector3d c = this->dyn->get_x1(tri[4], dt);
+        const double rest_area2 =
+            (this->dyn->X[tri[2]] - this->dyn->X[tri[4]]).cross(this->dyn->X[tri[3]] - this->dyn->X[tri[4]]).norm();
+        const double cur_area2 = (a - c).cross(b - c).norm();
+        if (!(rest_area2 > 0.0) || !(cur_area2 > EPS * rest_area2)) {
+            return false;
+        }
+    }
+    for (const auto& tri : this->panels.data) {
+        const Eigen::Vector3d a = this->dyn->get_x1(tri[2], dt);
+        const Eigen::Vector3d b = this->dyn->get_x1(tri[3], dt);
+        const Eigen::Vector3d c = this->dyn->get_x1(tri[4], dt);
+        const double rest_area = this->area[tri[0]];
+        const double cur_area = 0.5 * (a - c).cross(b - c).norm();
+        if (!(rest_area > 0.0) || !(cur_area > EPS * rest_area)) {
+            return false;
+        }
+    }
+    for (const auto& seg : this->segments.data) {
+        const double l = (this->dyn->get_x1(seg[2], dt) - this->dyn->get_x1(seg[1], dt)).norm();
+        if (!(l > EPS)) {
+            return false;
+        }
+    }
+    for (const auto& h : this->hinges.data) {
+        const Eigen::Vector3d x0 = this->dyn->get_x1(h[1], dt);
+        const Eigen::Vector3d edge = this->dyn->get_x1(h[2], dt) - x0;
+        const double edge_len = edge.norm();
+        if (!(edge_len > EPS)) {
+            return false;
+        }
+        const Eigen::Vector3d axis = edge / edge_len;
+        const Eigen::Vector3d left_raw = axis.cross(this->dyn->get_x1(h[3], dt) - x0);
+        const Eigen::Vector3d right_raw = (this->dyn->get_x1(h[4], dt) - x0).cross(axis);
+        const double left_len = left_raw.norm();
+        const double right_len = right_raw.norm();
+        if (!(left_len > EPS) || !(right_len > EPS)) {
+            return false;
+        }
+        const Eigen::Vector3d left = left_raw / left_len;
+        const Eigen::Vector3d right = right_raw / right_len;
+        if (!(1.0 + left.dot(right) > EPS)) {
             return false;
         }
     }

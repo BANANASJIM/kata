@@ -239,8 +239,57 @@ impl Hinge {
     }
 }
 
+impl Config {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if !positive(self.timeout_s) {
+            return Err(Error::Failed(format!(
+                "config.timeout_s must be finite and positive, got {}",
+                self.timeout_s
+            )));
+        }
+        if !nonnegative(self.drain_s) {
+            return Err(Error::Failed(format!(
+                "config.drain_s must be finite and nonnegative, got {}",
+                self.drain_s
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl Body {
+    fn validate_geometry(&self) -> Result<(), Error> {
+        if self.start.len() != self.rest.len() || self.target.len() != self.rest.len() {
+            return Err(Error::Failed("body start and target lengths must match rest".into()));
+        }
+        if (self.surface_points as usize) > self.rest.len() {
+            return Err(Error::Failed("surface_points exceeds body point count".into()));
+        }
+        if self.triangles.iter().flatten().any(|&v| v >= self.surface_points) {
+            return Err(Error::Failed(
+                "triangles references a vertex outside surface_points".into(),
+            ));
+        }
+        if self.tets.iter().flatten().any(|&v| v as usize >= self.rest.len()) {
+            return Err(Error::Failed("tets references a vertex outside body points".into()));
+        }
+        if self.shape.len() != self.tets.len() || self.volume.len() != self.tets.len() {
+            return Err(Error::Failed("shape and volume lengths must match tets".into()));
+        }
+        if self
+            .loads
+            .iter()
+            .any(|&(idx, force)| idx as usize >= self.rest.len() || !force.iter().all(|v| v.is_finite()))
+        {
+            return Err(Error::Failed(
+                "loads references an out-of-range point or non-finite force".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), Error> {
+        self.validate_geometry()?;
         if !nonnegative(self.density) || (self.kind == Kind::Pinned && self.density != 0.) {
             return Err(Error::Failed(
                 "density must be nonnegative and zero on pinned bodies".into(),
@@ -416,6 +465,7 @@ impl Request {
 
 pub fn solve(request: &Request, config: &Config) -> Result<Reply, Error> {
     request.validate()?;
+    config.validate()?;
     let run = process::Run::prepare()?;
     let bytes = wire::encode(request, config, &run.codegen, &run.output);
     let reply = run.execute(&bytes, config)?;

@@ -225,6 +225,23 @@ fn check(mesh: &Mesh, stencil: &Stencil) -> Result<(), String> {
     if let Some(index) = stencil.indices.iter().flatten().find(|&&index| index as usize >= new) {
         return Err(format!("stencil indices reference row {index}; new rows are 0..{new}"));
     }
+    if let Some(sizes) = &stencil.polygon_sizes {
+        if let Some((polygon, &size)) = sizes.iter().enumerate().find(|&(_, &size)| size < 3) {
+            return Err(format!(
+                "stencil polygon_sizes[{polygon}] is {size}; a polygon has at least 3 corners"
+            ));
+        }
+        let covered = sizes
+            .iter()
+            .try_fold(0_usize, |acc, &size| acc.checked_add(size as usize - 2))
+            .ok_or_else(|| "stencil polygon_sizes overflows triangle count".to_owned())?;
+        if covered != stencil.indices.len() {
+            return Err(format!(
+                "stencil polygon_sizes covers {covered} triangles; indices has {}",
+                stencil.indices.len()
+            ));
+        }
+    }
     if stencil.parents.len() != stencil.indices.len() {
         return Err(format!(
             "stencil has {} parents for {} triangles; give one (or None) per triangle",
@@ -493,7 +510,7 @@ fn carried(
         Level::Face => face_values(attribute, &polygons.parents)?,
         Level::Part => attribute.values.clone(),
         Level::Edge if !points.placed && rows.iter().all(|sources| copied(sources).is_some()) => {
-            return kept_edges(attribute, points);
+            return kept_edges(attribute, points, new);
         }
         Level::Edge => return edge_attribute(attribute, points, new),
     };
@@ -545,11 +562,21 @@ fn face_values(attribute: &Attribute, parents: &[Vec<usize>]) -> Option<Values> 
     })
 }
 
-fn kept_edges(attribute: &Attribute, points: &Points) -> Option<Attribute> {
+fn kept_edges(attribute: &Attribute, points: &Points, new: &Mesh) -> Option<Attribute> {
     let old = attribute.edges.as_ref()?;
-    let present: BTreeSet<u64> = points.keys.iter().copied().collect();
+    let mut surviving: BTreeSet<[u64; 2]> = BTreeSet::new();
+    for polygon in new.polygons() {
+        let corners: Vec<u64> = polygon.corners.iter().map(|&row| points.keys[row as usize]).collect();
+        for (index, &a) in corners.iter().enumerate() {
+            let b = corners[(index + 1) % corners.len()];
+            surviving.insert([a.min(b), a.max(b)]);
+        }
+    }
     let rows: Vec<usize> = (0..old.len())
-        .filter(|&row| old[row].iter().all(|id| present.contains(id)))
+        .filter(|&row| {
+            let [a, b] = old[row];
+            surviving.contains(&[a.min(b), a.max(b)])
+        })
         .collect();
     Some(Attribute {
         values: attribute.values.select(attribute.width, &rows),
@@ -610,4 +637,67 @@ fn children(faces: usize, parents: &[Option<u32>]) -> Vec<Vec<u32>> {
         }
     }
     children
+}
+
+#[cfg(test)]
+mod tests {
+    use kata_model::{Attribute, Carry, Level, Mesh, Values};
+
+    use super::{Stencil, resample};
+
+    #[test]
+    fn check_rejects_invalid_polygon_sizes_and_kept_edges_drops_removed_edges() {
+        // Two triangles sharing diagonal (0, 2): [0, 1, 2] and [0, 2, 3].
+        let mut mesh = Mesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            indices: vec![[0, 1, 2], [0, 2, 3]].into(),
+            point_ids: Some(vec![0, 1, 2, 3].into()),
+            ..Mesh::default()
+        };
+        mesh.attributes.insert(
+            "crease".into(),
+            Attribute {
+                level: Level::Edge,
+                carry: Carry::EdgeSplit,
+                width: 1,
+                values: Values::F32(vec![1.0, 0.5].into()),
+                edges: Some(vec![[0, 2], [0, 1]].into()),
+            },
+        );
+
+        let bad_size = Stencil {
+            rows: (0..4).map(|i| vec![(i, 1.0)]).collect(),
+            indices: vec![[0, 1, 2]].into(),
+            polygon_sizes: Some(vec![2].into()),
+            parents: vec![Some(0)],
+            ..Stencil::default()
+        };
+        assert!(resample(&mesh, &bad_size).is_err());
+
+        let bad_cover = Stencil {
+            rows: (0..4).map(|i| vec![(i, 1.0)]).collect(),
+            indices: vec![[0, 1, 2]].into(),
+            polygon_sizes: Some(vec![4].into()),
+            parents: vec![Some(0)],
+            ..Stencil::default()
+        };
+        assert!(resample(&mesh, &bad_cover).is_err());
+
+        // Flip diagonal from (0, 2) to (1, 3): vertices 0 and 2 both remain, but edge [0, 2] no longer exists.
+        let flipped = Stencil {
+            rows: (0..4).map(|i| vec![(i, 1.0)]).collect(),
+            indices: vec![[0, 1, 3], [1, 2, 3]].into(),
+            polygon_sizes: None,
+            parents: vec![Some(0), Some(1)],
+            ..Stencil::default()
+        };
+        let out = resample(&mesh, &flipped).expect("resampled");
+        let crease = &out.mesh.attributes["crease"];
+        assert_eq!(crease.edges.as_deref(), Some(&[[0, 1]][..]));
+        assert!(
+            crease
+                .as_floats()
+                .is_some_and(|v| v.len() == 1 && (v[0] - 0.5).abs() < 1e-6)
+        );
+    }
 }

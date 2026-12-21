@@ -456,7 +456,7 @@ def test_vrm_direct_mtoon_mapping_clamping_ramp_and_errors(tmp_path: Path) -> No
     mtoon = root["materials"][0]["extensions"]["VRMC_materials_mtoon"]
     assert mtoon["specVersion"] == "1.0"
     assert mtoon["shadeColorFactor"] == pytest.approx([1.0, 0.5, 0.0])
-    assert mtoon["renderQueueOffsetNumber"] == 9
+    assert mtoon["renderQueueOffsetNumber"] == 0
     assert mtoon["transparentWithZWrite"] is False
     assert (mtoon["outlineWidthMode"], mtoon["outlineWidthFactor"]) == ("worldCoordinates", pytest.approx(0.002))
     assert mtoon["shadingShiftTexture"]["scale"] == pytest.approx(0.5)
@@ -763,7 +763,7 @@ def _humanoid_with_spring_chain() -> tuple[dict[str, Value], dict[str, Any]]:
     return values, spring_bones
 
 
-def test_vrm_spring_bone_export_round_trip_and_glb_drop(tmp_path: Path) -> None:
+def test_vrm_and_glb_spring_bone_export_round_trip(tmp_path: Path) -> None:
     values, spring_bones = _humanoid_with_spring_chain()
     values["spring_bones"] = Data(spring_bones)
 
@@ -793,10 +793,20 @@ def test_vrm_spring_bone_export_round_trip_and_glb_drop(tmp_path: Path) -> None:
     assert [j["joint"] for j in loaded_sb.value["springs"][0]["joints"]] == ["ChainA", "ChainB", "ChainC"]
     assert loaded_sb.value["springs"][0]["center"] == "Hips"
 
-    # GLB export drops spring_bones with Kind::Dropped.
+    # GLB export also writes VRMC_springBone 1.0 cleanly and round-trips symmetrically.
     glb, glb_report = kata.export(values, "gltf")
-    assert any(e["kind"] == "dropped" and e["subject"] == "spring_bones" for e in glb_report["manifest"])
-    assert "VRMC_springBone" not in _gltf_json(glb).get("extensionsUsed", [])
+    assert any(e["kind"] == "converted" and e["subject"] == "spring_bones" for e in glb_report["manifest"])
+    glb_root = _gltf_json(glb)
+    assert "VRMC_springBone" in glb_root.get("extensionsUsed", [])
+    assert glb_root["extensions"]["VRMC_springBone"]["specVersion"] == "1.0"
+
+    glb_path = tmp_path / "spring.glb"
+    glb_path.write_bytes(glb)
+    glb_back, glb_read_report = kata.io.external.read(glb_path)
+    assert not any("VRMC_springBone" in loss for loss in glb_read_report["losses"])
+    glb_sb = glb_back["spring_bones"]
+    assert isinstance(glb_sb, Data)
+    assert [j["joint"] for j in glb_sb.value["springs"][0]["joints"]] == ["ChainA", "ChainB", "ChainC"]
 
     # Explicit spring_bones kwarg validation errors.
     bad_center = {**spring_bones, "springs": [{**spring_bones["springs"][0], "center": "ChainB"}]}

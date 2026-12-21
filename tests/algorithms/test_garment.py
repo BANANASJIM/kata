@@ -273,7 +273,7 @@ def test_bias_cut_uses_both_diagonals() -> None:
     g, _ = garment.garment_assemble(pattern={"panels": {"a": {**panel(), "grain": 45}}})
     parts, _ = garment.garment_prepare_soft(g, FABRIC)
     strands = parts["body"].value["segments"]
-    stiffness = {tuple(sorted((s["a"], s["b"]))): s["stiffness_n_m"] * s["rest_m"] for s in strands}
+    stiffness = {tuple(sorted((s["a"], s["b"]))): s["stiffness_n_m"] * s["rest_m"] ** 2 for s in strands}
     assert stiffness == pytest.approx({(1, 2): 100, (0, 3): 140})
 
 

@@ -98,7 +98,7 @@ fn ranked(row: impl Iterator<Item = (u16, f32)>, limit: usize) -> Weights {
 
 pub fn rank(row: impl Iterator<Item = (u16, f32)>) -> Vec<(u16, f32)> {
     let mut sums: BTreeMap<u16, f32> = BTreeMap::new();
-    for (joint, weight) in row.filter(|&(_, weight)| weight != 0.0) {
+    for (joint, weight) in row.filter(|&(_, weight)| weight.is_finite() && weight > 0.0) {
         *sums.entry(joint).or_default() += weight;
     }
     let mut ranked: Vec<_> = sums.into_iter().collect();
@@ -152,4 +152,29 @@ pub fn interpolate(mesh: &Mesh, anchor: Anchor) -> Result<Vec<(u16, f32)>, Strin
         influences.extend(ids.iter().zip(values).map(|(&joint, &weight)| (joint, weight * factor)));
     }
     Ok(influences)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rank;
+
+    #[test]
+    fn rank_ignores_nonpositive_and_nonfinite_weights() {
+        let ranked = rank(
+            [
+                (0, f32::NAN),
+                (1, f32::INFINITY),
+                (2, -0.5),
+                (3, 0.0),
+                (4, 0.25),
+                (5, 0.75),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].0, 5);
+        assert!((ranked[0].1 - 0.75).abs() < 1e-6);
+        assert_eq!(ranked[1].0, 4);
+        assert!((ranked[1].1 - 0.25).abs() < 1e-6);
+    }
 }

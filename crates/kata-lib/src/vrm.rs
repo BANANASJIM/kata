@@ -351,7 +351,7 @@ impl Props<'_> {
     fn queue(&self) -> Option<(i64, bool)> {
         let unlit = self.unlit();
         let zwrite_shader = unlit == Some(Unlit::TransparentZwrite);
-        let transparent = self.keyword("blend").is_some() || unlit == Some(Unlit::Transparent) || zwrite_shader;
+        let transparent = self.keyword("blend") == Some(true) || unlit == Some(Unlit::Transparent) || zwrite_shader;
         let written = self.is("zwrite", self.rules.zwrite_on) || zwrite_shader;
         let queue = self.props.get("renderQueue").and_then(Value::as_i64)?;
         transparent.then_some((queue, written))
@@ -406,7 +406,7 @@ impl Migration<'_> {
     }
 
     fn gamma(&self, value: f32) -> f32 {
-        value.powf(self.rules.gamma)
+        value.max(0.0).powf(self.rules.gamma)
     }
 
     fn rgb(&self, color: [f32; 4]) -> [f32; 3] {
@@ -421,7 +421,8 @@ impl Migration<'_> {
         texture: &Texture,
         base: &Material,
     ) -> Result<Material, String> {
-        let color = props.color("base_color").map(|value| self.gamma(value));
+        let raw = props.color("base_color");
+        let color = [self.gamma(raw[0]), self.gamma(raw[1]), self.gamma(raw[2]), raw[3]];
         let base_texture = texture("base", true)?;
         Ok(Material {
             pbr_metallic_roughness: Some(Pbr {
@@ -490,7 +491,7 @@ impl Migration<'_> {
                 shading_shift_factor: Some(-shift - (1.0 - toony)),
                 shading_shift_texture: None,
                 shading_toony_factor: Some(toony),
-                gi_equalization_factor: (gi != 0.0).then_some(1.0 - gi),
+                gi_equalization_factor: Some(1.0 - gi),
                 matcap_factor: matcap.as_ref().map(|_| [1.0; 3]),
                 matcap_texture: matcap,
                 parametric_rim_color_factor: Some(self.rgb(props.color("rim_color"))),
@@ -520,4 +521,65 @@ fn outline_mode(modes: &[String], index: f32) -> OutlineWidthMode {
     let name = modes.get(index as usize).or_else(|| modes.first());
     name.and_then(|name| serde_json::from_value(json!(name)).ok())
         .unwrap_or(OutlineWidthMode::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use kata_model::Material;
+    use serde_json::json;
+
+    use super::{Edge, VRM0};
+
+    #[test]
+    fn vrm0_migration_keeps_unlit_alpha_linear_handles_false_blend_zero_gi_and_negative_gamma() {
+        let root = json!({
+            "extensions": {
+                VRM0: {
+                    "materialProperties": [
+                        {
+                            "shader": "VRM/UnlitTransparent",
+                            "renderQueue": 3000,
+                            "vectorProperties": {"_Color": [-0.25, 0.5, 1.0, 0.5]}
+                        },
+                        {
+                            "shader": "VRM/MToon",
+                            "renderQueue": 2000,
+                            "keywordMap": {"_ALPHABLEND_ON": false},
+                            "floatProperties": {"_IndirectLightIntensity": 0.0},
+                            "vectorProperties": {"_Color": [-0.1, 0.5, 0.5, 1.0]}
+                        }
+                    ]
+                }
+            }
+        });
+        let edge = Edge::of(&root).expect("vrm0 edge");
+        let migration = edge.materials().expect("materials");
+
+        let unlit = migration
+            .material(0, &Material::default(), &|_| None)
+            .expect("present")
+            .expect("migrated");
+        let base_color = unlit
+            .pbr_metallic_roughness
+            .expect("pbr")
+            .base_color_factor
+            .expect("color");
+        assert_eq!(base_color[0].to_bits(), 0.0_f32.to_bits());
+        assert!(base_color.iter().all(|v| v.is_finite()));
+        assert!((base_color[3] - 0.5).abs() < 1e-6, "alpha must stay linear");
+
+        let mtoon_mat = migration
+            .material(1, &Material::default(), &|_| None)
+            .expect("present")
+            .expect("migrated");
+        let mtoon = mtoon_mat.mtoon.expect("mtoon");
+        assert_eq!(mtoon.render_queue_offset_number, Some(0));
+        assert!(mtoon.gi_equalization_factor.is_some_and(|v| (v - 1.0).abs() < 1e-6));
+        let mtoon_color = mtoon_mat
+            .pbr_metallic_roughness
+            .expect("pbr")
+            .base_color_factor
+            .expect("color");
+        assert_eq!(mtoon_color[0].to_bits(), 0.0_f32.to_bits());
+    }
 }

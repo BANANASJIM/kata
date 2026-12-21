@@ -187,7 +187,7 @@ fn vrm0_mtoon_converts_as_three_vrm_does() {
     assert_eq!(mtoon["shadeMultiplyTexture"]["image"], "albedo");
     let eyes = serde_json::to_value(&tree.materials["eyes"]).expect("serializes");
     let color = &eyes["pbrMetallicRoughness"]["baseColorFactor"];
-    assert!(close(&color[1], gamma(0.5)) && close(&color[3], gamma(0.5)), "{color}");
+    assert!(close(&color[1], gamma(0.5)) && close(&color[3], 0.5), "{color}");
     assert_eq!(eyes["mtoon"]["renderQueueOffsetNumber"], -1);
     assert_eq!(eyes["alphaMode"], "BLEND");
     assert!(close(&eyes["mtoon"]["shadeColorFactor"][2], gamma(0.25)));
