@@ -1,0 +1,119 @@
+use glam::DVec3;
+
+#[derive(Clone, Copy)]
+pub(super) struct Aabb {
+    min: DVec3,
+    max: DVec3,
+}
+
+impl Aabb {
+    pub(super) fn from_points(points: impl IntoIterator<Item = DVec3>) -> Self {
+        let mut min = DVec3::splat(f64::INFINITY);
+        let mut max = DVec3::splat(f64::NEG_INFINITY);
+        for p in points {
+            min = min.min(p);
+            max = max.max(p);
+        }
+        Self { min, max }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    fn contains(&self, p: DVec3, pad: f64) -> bool {
+        p.x >= self.min.x - pad
+            && p.y >= self.min.y - pad
+            && p.z >= self.min.z - pad
+            && p.x <= self.max.x + pad
+            && p.y <= self.max.y + pad
+            && p.z <= self.max.z + pad
+    }
+
+    fn centroid(&self) -> DVec3 {
+        (self.min + self.max) * 0.5
+    }
+}
+
+enum BvhNode {
+    Leaf { bounds: Aabb, start: usize, len: usize },
+    Branch { bounds: Aabb, left: usize, right: usize },
+}
+
+pub(super) struct TetBvh {
+    nodes: Vec<BvhNode>,
+    order: Vec<usize>,
+}
+
+impl TetBvh {
+    const LEAF_MAX: usize = 8;
+
+    pub(super) fn build(aabbs: &[Aabb]) -> Self {
+        let mut order: Vec<usize> = (0..aabbs.len()).collect();
+        let mut nodes = Vec::with_capacity(aabbs.len().max(1) * 2);
+        if !order.is_empty() {
+            Self::build_node(aabbs, &mut order, 0, aabbs.len(), &mut nodes);
+        }
+        Self { nodes, order }
+    }
+
+    fn build_node(aabbs: &[Aabb], order: &mut [usize], start: usize, end: usize, nodes: &mut Vec<BvhNode>) -> usize {
+        let mut bounds = aabbs[order[start]];
+        for &idx in &order[start + 1..end] {
+            bounds = bounds.union(aabbs[idx]);
+        }
+        let len = end - start;
+        let my_idx = nodes.len();
+        if len <= Self::LEAF_MAX {
+            nodes.push(BvhNode::Leaf { bounds, start, len });
+            return my_idx;
+        }
+        let ext = bounds.max - bounds.min;
+        let axis = if ext.x >= ext.y && ext.x >= ext.z {
+            0
+        } else if ext.y >= ext.z {
+            1
+        } else {
+            2
+        };
+        let mid = start + len / 2;
+        order[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
+            aabbs[a].centroid()[axis].total_cmp(&aabbs[b].centroid()[axis])
+        });
+        nodes.push(BvhNode::Leaf { bounds, start, len: 0 });
+        let left = Self::build_node(aabbs, order, start, mid, nodes);
+        let right = Self::build_node(aabbs, order, mid, end, nodes);
+        nodes[my_idx] = BvhNode::Branch { bounds, left, right };
+        my_idx
+    }
+
+    pub(super) fn query(&self, p: DVec3, pad: f64, out: &mut Vec<usize>) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0usize; 64];
+        let mut top = 1usize;
+        while top > 0 {
+            top -= 1;
+            match self.nodes[stack[top]] {
+                BvhNode::Leaf { bounds, start, len } => {
+                    if bounds.contains(p, pad) {
+                        out.extend_from_slice(&self.order[start..start + len]);
+                    }
+                }
+                BvhNode::Branch { bounds, left, right } => {
+                    if bounds.contains(p, pad) {
+                        stack[top] = right;
+                        top += 1;
+                        stack[top] = left;
+                        top += 1;
+                    }
+                }
+            }
+        }
+    }
+}
