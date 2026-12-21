@@ -1,9 +1,12 @@
-"""Materials, per-face assignment and outline normals."""
+"""Materials, per-face assignment, corner normals and outline normals."""
 
+import math
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from kata.core import packing
 from kata.core.algorithm import register
@@ -50,6 +53,18 @@ MAX_SHADOW_LAYERS = 4
 MATERIAL_PREFIX = "material/"
 IMAGE_PREFIX = "image/"
 REGION_PREFIX = "region/"
+_MAX_CREASE_ANGLE_DEG = 180.0
+_ANGLE_COS_EPS = 1e-12
+_FALLBACK_NORMAL = (0.0, 0.0, 1.0)
+_VEC3_DIM = 3
+
+
+@dataclass(frozen=True, slots=True)
+class _CornerData:
+    face_of: NDArray[np.intp]
+    face_normal: NDArray[np.float64]
+    valid: NDArray[np.bool_]
+    weighted: NDArray[np.float64]
 
 
 def _merge_section(base: Mapping[str, Any], updates: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -175,32 +190,139 @@ def _face_rows(geometry: Geometry, ids: Any) -> tuple[Any, list[int]]:
     return rows[matched], missing
 
 
-def _position_groups(positions: Any) -> Any:
+def _position_groups(positions: Any) -> NDArray[np.intp]:
     canonical = np.ascontiguousarray(positions + np.float32(0.0))
-    _, inverse = np.unique(canonical.view(np.uint32).reshape(-1, 3), axis=0, return_inverse=True)
-    return inverse
+    _, inverse = np.unique(canonical.view(np.uint32).reshape(-1, _VEC3_DIM), axis=0, return_inverse=True)
+    return np.asarray(inverse, dtype=np.intp)
 
 
-def _smooth_outline_normals(geometry: Geometry, inverse: Any) -> Any:
-    positions = geometry.point["position"].astype(np.float32)
-    if len(positions) == 0:
-        return np.empty((0, 3), dtype=np.float32)
-    triangles = packing.triangles(geometry)
-    sums = np.zeros((int(inverse.max()) + 1, 3), dtype=np.float64)
-    if len(triangles) > 0:
-        pts = positions.astype(np.float64)[triangles]
-        face_cross = np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0])
-        face_len = np.linalg.norm(face_cross, axis=1, keepdims=True)
-        valid = face_len[:, 0] > 0.0
-        face_normal = np.divide(face_cross, face_len, out=np.zeros_like(face_cross), where=valid[:, None])
-        for corner in range(3):
-            a = pts[:, (corner + 1) % 3] - pts[:, corner]
-            b = pts[:, (corner + 2) % 3] - pts[:, corner]
-            angle = np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), np.einsum("ij,ij->i", a, b))
-            np.add.at(sums, inverse[triangles[:, corner]], face_normal * (angle * valid)[:, None])
-    lengths = np.linalg.norm(sums, axis=1, keepdims=True)
-    unit = np.divide(sums, lengths, out=np.zeros_like(sums), where=lengths > 0.0)
-    return unit[inverse].astype(np.float32)
+def _polygon_corner_data(geometry: Geometry) -> _CornerData:
+    corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
+    sizes = np.asarray(geometry.face.get("size", ()), dtype=np.int64)
+    n_corners = len(corner_pts)
+    n_faces = len(sizes)
+    if n_corners == 0 or n_faces == 0:
+        return _CornerData(
+            face_of=np.empty(0, dtype=np.intp),
+            face_normal=np.empty((0, _VEC3_DIM), dtype=np.float64),
+            valid=np.empty(0, dtype=bool),
+            weighted=np.empty((0, _VEC3_DIM), dtype=np.float64),
+        )
+    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    face_of = np.repeat(np.arange(n_faces, dtype=np.intp), sizes)
+    local = np.arange(n_corners, dtype=np.int64) - starts[face_of]
+    face_len = sizes[face_of]
+    prev_idx = starts[face_of] + (local - 1) % face_len
+    next_idx = starts[face_of] + (local + 1) % face_len
+
+    p_cur = positions[corner_pts]
+    p_prev = positions[corner_pts[prev_idx]]
+    p_next = positions[corner_pts[next_idx]]
+    p_first = positions[corner_pts[starts[face_of]]]
+
+    # Newell polygon normal: sum of (p_i - p_0) x (p_{i+1} - p_0) across all corners of each face.
+    face_cross = np.zeros((n_faces, _VEC3_DIM), dtype=np.float64)
+    np.add.at(face_cross, face_of, np.cross(p_cur - p_first, p_next - p_first))
+    face_norm = np.asarray(np.linalg.norm(face_cross, axis=1, keepdims=True), dtype=np.float64)
+    valid_face = np.asarray(face_norm[:, 0] > 0.0, dtype=bool)
+    face_normal = np.asarray(
+        np.divide(face_cross, face_norm, out=np.zeros_like(face_cross), where=valid_face[:, None]),
+        dtype=np.float64,
+    )
+
+    e_next = p_next - p_cur
+    e_prev = p_prev - p_cur
+    cross_mag = np.asarray(np.linalg.norm(np.cross(e_next, e_prev), axis=1), dtype=np.float64)
+    angles = np.asarray(np.arctan2(cross_mag, np.einsum("ij,ij->i", e_next, e_prev)), dtype=np.float64)
+    corner_face_normal = np.asarray(face_normal[face_of], dtype=np.float64)
+    valid_corner = np.asarray(valid_face[face_of], dtype=bool)
+    weighted = np.asarray(corner_face_normal * (angles * valid_corner)[:, None], dtype=np.float64)
+    return _CornerData(face_of=face_of, face_normal=corner_face_normal, valid=valid_corner, weighted=weighted)
+
+
+def _smooth_group_normals(
+    weighted: NDArray[np.float64],
+    groups: NDArray[np.intp],
+    n_groups: int,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    sums = np.zeros((n_groups, _VEC3_DIM), dtype=np.float64)
+    if len(weighted) > 0:
+        np.add.at(sums, groups, weighted)
+    lengths = np.asarray(np.linalg.norm(sums, axis=1, keepdims=True), dtype=np.float64)
+    valid = np.asarray(lengths[:, 0] > 0.0, dtype=bool)
+    unit = np.asarray(np.divide(sums, lengths, out=np.zeros_like(sums), where=valid[:, None]), dtype=np.float64)
+    return unit, valid
+
+
+def _finalize_corner_normals(accum: NDArray[np.float64], data: _CornerData) -> NDArray[np.float32]:
+    lengths = np.asarray(np.linalg.norm(accum, axis=1, keepdims=True), dtype=np.float64)
+    valid = np.asarray(lengths[:, 0] > 0.0, dtype=bool)
+    unit = np.asarray(np.divide(accum, lengths, out=np.zeros_like(accum), where=valid[:, None]), dtype=np.float64)
+    missing = ~valid
+    if bool(missing.any()):
+        use_face = missing & data.valid
+        unit[use_face] = data.face_normal[use_face]
+        unit[missing & ~data.valid] = _FALLBACK_NORMAL
+    return np.asarray(unit, dtype=np.float32)
+
+
+def _validate_crease_angle(angle_deg: float | None) -> float | None:
+    if angle_deg is None:
+        return None
+    if isinstance(angle_deg, bool | np.bool_) or not isinstance(angle_deg, int | float | np.integer | np.floating):
+        message = f"angle_deg must be a real number, got {type(angle_deg).__name__}"
+        raise TypeError(message)
+    value = float(angle_deg)
+    if not math.isfinite(value) or not (0.0 <= value <= _MAX_CREASE_ANGLE_DEG):
+        message = f"angle_deg must be finite and in [0.0, 180.0], got {angle_deg!r}"
+        raise ValueError(message)
+    return value
+
+
+def _crease_corner_normals(
+    data: _CornerData,
+    groups: NDArray[np.intp],
+    cos_thresh: float,
+) -> NDArray[np.float32]:
+    order = np.argsort(groups, kind="mergesort")
+    sorted_groups = groups[order]
+    change = np.empty(len(sorted_groups) + 1, dtype=bool)
+    change[0] = True
+    change[-1] = True
+    change[1:-1] = sorted_groups[1:] != sorted_groups[:-1]
+    bounds = np.flatnonzero(change)
+    starts = bounds[:-1]
+    counts = np.diff(bounds)
+
+    accum = np.zeros((len(groups), _VEC3_DIM), dtype=np.float64)
+    threshold = cos_thresh - _ANGLE_COS_EPS
+    for valence in np.unique(counts):
+        k = int(valence)
+        group_starts = starts[counts == k]
+        if k == 1:
+            idx = order[group_starts]
+            accum[idx] = data.face_normal[idx]
+            continue
+        offsets = np.arange(k, dtype=np.intp)
+        idx_2d = order[group_starts[:, None] + offsets[None, :]]
+        n_2d = data.face_normal[idx_2d]
+        w_2d = data.weighted[idx_2d]
+        f_2d = data.face_of[idx_2d]
+        v_2d = data.valid[idx_2d]
+        dots = n_2d @ np.swapaxes(n_2d, 1, 2)
+        keep = ((dots >= threshold) & v_2d[:, :, None] & v_2d[:, None, :]) | (f_2d[:, :, None] == f_2d[:, None, :])
+        accum[idx_2d] = keep.astype(np.float64) @ w_2d
+    return _finalize_corner_normals(accum, data)
+
+
+def _smooth_outline_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> NDArray[np.float32]:
+    if len(inverse) == 0:
+        return np.empty((0, _VEC3_DIM), dtype=np.float32)
+    data = _polygon_corner_data(geometry)
+    corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
+    unit, _ = _smooth_group_normals(data.weighted, inverse[corner_pts], int(inverse.max()) + 1)
+    return np.asarray(unit[inverse], dtype=np.float32)
 
 
 @register(id="material_from_mtlx")
@@ -343,7 +465,7 @@ def outline_normals(
     [0.0, 0.0, 1.0]
     """
     positions = geometry.point["position"].astype(np.float32)
-    inverse = _position_groups(positions) if len(positions) > 0 else np.empty(0, dtype=np.int64)
+    inverse = _position_groups(positions) if len(positions) > 0 else np.empty(0, dtype=np.intp)
     updates: dict[str, Any] = {"outline_normal": _smooth_outline_normals(geometry, inverse)}
     if widths is not None:
         if len(positions) == 0:
@@ -374,3 +496,45 @@ def outline_normals(
         group_widths[np.isinf(group_widths)] = np.float32(1.0)
         updates["outline_width"] = group_widths[inverse]
     return geometry.replace(point=updates)
+
+
+@register(id="recompute_normals")
+def recompute_normals(
+    geometry: Geometry,
+    *,
+    angle_deg: float | None = None,
+    weld: bool = True,
+) -> Geometry:
+    """Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals.
+
+    When `angle_deg` is None (or 180.0), averages across all incident faces of each vertex (or welded equal-position
+    group when `weld=True`). When `angle_deg` is in `[0.0, 180.0]`, splits creases by accumulating only incident faces
+    whose face normal satisfies `dot(n_f, n_g) >= cos(radians(angle_deg))` (always including `f` itself).
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> recompute_normals(g).corner["normal"][0].tolist()
+    [0.0, 0.0, 1.0]
+    """
+    angle_val = _validate_crease_angle(angle_deg)
+    corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
+    if len(corner_pts) == 0:
+        return geometry.replace(corner={"normal": np.empty((0, _VEC3_DIM), dtype=np.float32)})
+    data = _polygon_corner_data(geometry)
+    if angle_val == 0.0:
+        return geometry.replace(corner={"normal": _finalize_corner_normals(data.face_normal, data)})
+
+    positions = np.asarray(geometry.point["position"], dtype=np.float32)
+    if weld:
+        inverse = _position_groups(positions)
+        groups = inverse[corner_pts]
+        n_groups = int(inverse.max()) + 1
+    else:
+        groups = corner_pts
+        n_groups = len(positions)
+
+    if angle_val is None or angle_val == _MAX_CREASE_ANGLE_DEG:
+        unit, _ = _smooth_group_normals(data.weighted, groups, n_groups)
+        return geometry.replace(corner={"normal": _finalize_corner_normals(unit[groups], data)})
+    normals = _crease_corner_normals(data, groups, math.cos(math.radians(angle_val)))
+    return geometry.replace(corner={"normal": normals})

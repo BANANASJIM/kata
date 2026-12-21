@@ -69,7 +69,7 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
     catalog = kata.spec()
     registered = set(catalog["steps"])
     queries = set(catalog["queries"])
-    assert {"weld", "flip_caps", "sheets", "cap_holes", "mirror"} <= registered
+    assert {"weld", "flip_caps", "sheets", "cap_holes", "mirror", "combine", "extract_faces"} <= registered
     assert {
         "vertex_normals",
         "boundary_loops",
@@ -1033,3 +1033,353 @@ def test_mirror_remaps_landmarks_across_triangles_quads_and_ngons() -> None:
         expected_pos = _landmark_world_pos(g, name)
         expected_pos[0] = -expected_pos[0]
         np.testing.assert_allclose(_landmark_world_pos(no_swap, name), expected_pos, atol=1e-5)
+
+
+def _open_quad_sleeve_rings(sides: int = 6, rings: int = 4, *, id_offset: int = 0) -> kata.Geometry:
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False, dtype=np.float32)
+    xs, zs = np.cos(angles), -np.sin(angles)
+    ring_pts = [np.stack([xs, np.full(sides, float(r), dtype=np.float32), zs], axis=1) for r in range(rings)]
+    positions = np.vstack(ring_pts)
+    quads = [
+        [r * sides + k, r * sides + (k + 1) % sides, (r + 1) * sides + (k + 1) % sides, (r + 1) * sides + k]
+        for r in range(rings - 1)
+        for k in range(sides)
+    ]
+    n_pts = len(positions)
+    n_faces = len(quads)
+    base_pt_ids = np.array([id_offset + i for i in range(n_pts)], dtype=np.uint64)
+    base_face_ids = np.array([id_offset + 1000 + i for i in range(n_faces)], dtype=np.uint64)
+    return kata.Geometry.polygons(positions, quads, 4, point_ids=base_pt_ids, face_ids=base_face_ids)
+
+
+def _closed_quad_tube(sides: int = 6, rings: int = 4, *, id_offset: int = 0) -> kata.Geometry:
+    open_tube = _open_quad_sleeve_rings(sides=sides, rings=rings, id_offset=id_offset)
+    closed, _ = mesh.cap_holes(open_tube)
+    assert isinstance(closed, kata.Geometry)
+    n_all_pts = len(closed.point["position"])
+    n_all_corners = len(closed.corner["point"])
+    return closed.replace(
+        point={
+            "rest": closed.point["position"] * np.float32(0.5),
+            "morph/swell": np.stack(
+                [
+                    np.arange(n_all_pts, dtype=np.float32),
+                    np.zeros(n_all_pts, dtype=np.float32),
+                    np.ones(n_all_pts, dtype=np.float32),
+                ],
+                axis=1,
+            ),
+            "skin_joint": np.tile([[0, 1]], (n_all_pts, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.3, 0.7]], (n_all_pts, 1)).astype(np.float32),
+        },
+        corner={
+            "uv": np.stack(
+                [
+                    np.linspace(0.0, 1.0, n_all_corners, dtype=np.float32),
+                    np.linspace(1.0, 0.0, n_all_corners, dtype=np.float32),
+                ],
+                axis=1,
+            ),
+            "normal": np.tile([[0.0, 1.0, 0.0]], (n_all_corners, 1)).astype(np.float32),
+        },
+        edge={
+            "point": np.array([[0, sides], [sides, 2 * sides], [2 * sides, 3 * sides]], dtype=np.uint32),
+            "crease": np.array([1.0, 2.0, 3.0], dtype=np.float32),
+            "seam": np.array([True, False, True], dtype=bool),
+        },
+        whole={"joints": ["pelvis", "spine"], "materials": ["material/body"]},
+    )
+
+
+def _quad_torus(major: int = 4, minor: int = 4) -> kata.Geometry:
+    positions = []
+    for i in range(major):
+        phi = 2.0 * np.pi * i / major
+        for j in range(minor):
+            theta = 2.0 * np.pi * j / minor
+            r = 2.0 + 0.5 * np.cos(theta)
+            positions.append([r * np.cos(phi), 0.5 * np.sin(theta), r * np.sin(phi)])
+    quads = [
+        [
+            i * minor + j,
+            ((i + 1) % major) * minor + j,
+            ((i + 1) % major) * minor + (j + 1) % minor,
+            i * minor + (j + 1) % minor,
+        ]
+        for i in range(major)
+        for j in range(minor)
+    ]
+    return kata.Geometry.polygons(np.array(positions, dtype=np.float32), quads, 4)
+
+
+def test_extract_faces_by_uint64_ids_and_region_preserves_attributes() -> None:
+    big_face_ids = np.array([8251123092407151018, 17224402621524736311, 4344012266905410560], dtype=np.uint64)
+    big_point_ids = np.array(
+        [
+            9223372036854775809,
+            9223372036854775810,
+            9223372036854775811,
+            9223372036854775812,
+            9223372036854775813,
+            9223372036854775814,
+            9223372036854775815,
+            9223372036854775816,
+        ],
+        dtype=np.uint64,
+    )
+    # Mixed polygon mesh: triangle [0,1,2], quad [1,3,4,2], pentagon [3,5,6,7,4].
+    positions = np.array(
+        [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+            [2, 0, 0],
+            [2, 1, 0],
+            [3, 0, 0],
+            [3.5, 0.5, 0],
+            [3, 1, 0],
+        ],
+        dtype=np.float32,
+    )
+    g = kata.Geometry.polygons(
+        positions,
+        [0, 1, 2, 1, 3, 4, 2, 3, 5, 6, 7, 4],
+        [3, 4, 5],
+        point_ids=big_point_ids,
+        face_ids=big_face_ids,
+    ).replace(
+        point={
+            "morph/a": np.arange(24, dtype=np.float32).reshape(8, 3),
+            "skin_joint": np.tile([[0, 1]], (8, 1)).astype(np.uint16),
+            "skin_weight": np.tile([[0.4, 0.6]], (8, 1)).astype(np.float32),
+        },
+        corner={
+            "uv": np.arange(24, dtype=np.float32).reshape(12, 2),
+            "normal": np.tile([[0.0, 0.0, 1.0]], (12, 1)).astype(np.float32),
+        },
+        face={
+            "region/front": np.array([True, True, False], dtype=bool),
+            "region/empty": np.array([False, False, False], dtype=bool),
+            "material": np.array([0, 1, 0], dtype=np.uint16),
+        },
+        edge={
+            "point": np.array([[0, 1], [3, 4], [5, 6]], dtype=np.uint32),
+            "crease": np.array([1.0, 2.5, 4.0], dtype=np.float32),
+        },
+        whole={
+            "joints": ["root", "tip"],
+            "materials": ["material/a", "material/b"],
+            "landmarks": {
+                "keep_lm": {"face": int(big_face_ids[1]), "triangle": 0, "barycentric": [0.2, 0.3, 0.5]},
+                "drop_lm": {"face": int(big_face_ids[0]), "triangle": 0, "barycentric": [0.3, 0.3, 0.4]},
+            },
+        },
+    )
+
+    sub, rep = mesh.extract_faces(g, faces=[int(big_face_ids[1]), int(big_face_ids[2])])
+    assert rep == {"points": [8, 7], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 7}
+    assert sub.face["id"].tolist() == [int(big_face_ids[1]), int(big_face_ids[2])]
+    assert sub.face["size"].tolist() == [4, 5]
+    assert sub.point["id"].tolist() == big_point_ids[1:].tolist()
+    np.testing.assert_array_equal(sub.point["morph/a"], g.point["morph/a"][1:])
+    np.testing.assert_array_equal(sub.point["skin_weight"], g.point["skin_weight"][1:])
+    np.testing.assert_array_equal(sub.corner["uv"], g.corner["uv"][3:])
+    np.testing.assert_array_equal(sub.corner["normal"], g.corner["normal"][3:])
+    assert sub.face["material"].tolist() == [1, 0]
+    # Edge [0, 1] dropped because point 0 was discarded; edges [3, 4] and [5, 6] remapped by -1.
+    assert sub.edge["point"].tolist() == [[2, 3], [4, 5]]
+    np.testing.assert_array_equal(sub.edge["crease"], np.array([2.5, 4.0], dtype=np.float32))
+    assert sub.whole["joints"] == ("root", "tip")
+    assert sub.whole["materials"] == ("material/a", "material/b")
+    assert set(sub.whole["landmarks"]) == {"keep_lm"}
+
+    by_reg, reg_rep = mesh.extract_faces(g, region="front")
+    assert reg_rep == {"points": [8, 5], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 5}
+    assert by_reg.face["id"].tolist() == [int(big_face_ids[0]), int(big_face_ids[1])]
+    assert by_reg.face["size"].tolist() == [3, 4]
+    assert by_reg.edge["point"].tolist() == [[0, 1], [3, 4]]
+
+    with pytest.raises(ValueError, match="no region 'missing'"):
+        mesh.extract_faces(g, region="missing")
+    with pytest.raises(ValueError, match="selects no faces"):
+        mesh.extract_faces(g, region="empty")
+    with pytest.raises(ValueError, match="unknown face IDs"):
+        mesh.extract_faces(g, faces=[int(big_face_ids[1]) + 1])
+
+
+def test_extract_faces_drops_dangling_edges_and_removed_landmarks() -> None:
+    # Three triangles on 4 vertices: keeping faces [10, 20] keeps ALL 4 vertices, but edge (0, 3)
+    # belonged only to discarded face 30 and must be dropped from out.edge.
+    tri_mesh = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[0, 1, 2], [1, 3, 2], [0, 2, 3]],
+        3,
+        face_ids=[10, 20, 30],
+    ).replace(
+        edge={
+            "point": np.array([[0, 1], [0, 3], [1, 3]], dtype=np.uint32),
+            "crease": np.array([1.0, 9.0, 2.0], dtype=np.float32),
+        },
+        whole={"landmarks": {"only_on_removed": {"face": 30, "triangle": 0, "barycentric": [0.2, 0.3, 0.5]}}},
+    )
+    sub, rep = mesh.extract_faces(tri_mesh, faces=[10, 20])
+    assert rep == {"points": [4, 4], "faces": [3, 2], "removed_faces": 1, "boundary_edges": 4}
+    assert sub.edge["point"].tolist() == [[0, 1], [1, 3]]
+    np.testing.assert_array_equal(sub.edge["crease"], np.array([1.0, 2.0], dtype=np.float32))
+    assert "landmarks" not in sub.whole
+
+    # Seam extraction drops a chord edge (s0, s2) whose endpoints both survive on the seam but is not a face edge.
+    tube = _closed_quad_tube(sides=6, rings=4)
+    with_chord = tube.replace(
+        edge={
+            "point": np.array([[6, 8], [6, 12]], dtype=np.uint32),
+            "crease": np.array([5.0, 2.0], dtype=np.float32),
+            "seam": np.array([True, False], dtype=bool),
+        }
+    )
+    seam_ring = with_chord.point["id"][6:12]
+    upper, _ = mesh.extract_faces(with_chord, seam=seam_ring, keep_point=int(with_chord.point["id"][18]))
+    assert len(upper.edge["point"]) == 1
+    np.testing.assert_array_equal(upper.edge["crease"], np.array([2.0], dtype=np.float32))
+
+
+def test_extract_faces_by_seam_and_recipe_replay(tmp_path: Path) -> None:
+    sides = 6
+    id_base = (1 << 63) + 500
+    tube = _closed_quad_tube(sides=sides, rings=4, id_offset=id_base)
+    seam_ring = tube.point["id"][sides : 2 * sides]
+    top_keep = int(tube.point["id"][3 * sides])
+    bot_keep = int(tube.point["id"][0])
+
+    upper, upper_rep = mesh.extract_faces(tube, seam=seam_ring, keep_point=top_keep)
+    lower, lower_rep = mesh.extract_faces(tube, seam=seam_ring, keep_point=bot_keep)
+
+    # Upper keeps 2 rings of quads (12) + 6 top cap tris = 18 faces; lower keeps 1 ring (6) + 6 bottom cap tris = 12.
+    assert upper_rep == {"points": [26, 19], "faces": [30, 18], "removed_faces": 12, "boundary_edges": sides}
+    assert lower_rep == {"points": [26, 13], "faces": [30, 12], "removed_faces": 18, "boundary_edges": sides}
+    assert int((upper.face["size"] == 4).sum()) == 12
+    assert int((upper.face["size"] == 3).sum()) == 6
+    assert set(upper.face["id"].tolist()) | set(lower.face["id"].tolist()) == set(tube.face["id"].tolist())
+    assert set(upper.face["id"].tolist()).isdisjoint(set(lower.face["id"].tolist()))
+    assert upper.whole["joints"] == ("pelvis", "spine")
+    assert upper.whole["materials"] == ("material/body",)
+    assert len(upper.edge["point"]) == 2
+    np.testing.assert_array_equal(upper.edge["crease"], np.array([2.0, 3.0], dtype=np.float32))
+    np.testing.assert_array_equal(upper.edge["seam"], np.array([False, True], dtype=bool))
+
+    orig_row = {int(pid): row for row, pid in enumerate(tube.point["id"])}
+    for row, pid in enumerate(upper.point["id"]):
+        src = orig_row[int(pid)]
+        np.testing.assert_array_equal(upper.point["position"][row], tube.point["position"][src])
+        np.testing.assert_array_equal(upper.point["morph/swell"][row], tube.point["morph/swell"][src])
+        np.testing.assert_array_equal(upper.point["skin_weight"][row], tube.point["skin_weight"][src])
+
+    # Open 3-ring sleeve cut along interior seam ring keeps top 2 rings with 2 open boundary loops (12 edges).
+    open_sleeve = _open_quad_sleeve_rings(sides=6, rings=4, id_offset=100)
+    open_top, open_rep = mesh.extract_faces(
+        open_sleeve,
+        seam=open_sleeve.point["id"][6:12],
+        keep_point=int(open_sleeve.point["id"][18]),
+    )
+    assert open_rep == {"points": [24, 18], "faces": [18, 12], "removed_faces": 6, "boundary_edges": 12}
+    assert len(open_top.face["size"]) == 12
+
+    # Recipe cold replay.
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("part/tube", tube, kind="geometry", source="test", author="test", license="MIT")
+    c = (
+        kata.Character(lib)
+        .apply(kata.algorithms.source.load, "part/tube", id="load", value=asset)
+        .apply(mesh.extract_faces, "part/tube", id="extract", seam=seam_ring.tolist(), keep_point=top_keep)
+    )
+    assert c.receipt.reports["extract"] == upper_rep
+    kata.save(c, tmp_path / "saved")
+    replayed = kata.open(tmp_path / "saved", lib)
+    out_replayed = replayed["part/tube"]
+    assert isinstance(out_replayed, kata.Geometry)
+    np.testing.assert_array_equal(out_replayed.face["id"], upper.face["id"])
+    np.testing.assert_array_equal(out_replayed.point["id"], upper.point["id"])
+    np.testing.assert_array_equal(out_replayed.corner["point"], upper.corner["point"])
+
+
+def test_extract_faces_validation_errors() -> None:
+    tube = _closed_quad_tube(sides=6, rings=4)
+    seam_ring = tube.point["id"][6:12]
+    top_keep = int(tube.point["id"][18])
+
+    # Mode exclusivity and seam/keep_point input validation.
+    with pytest.raises(ValueError, match="exactly one"):
+        mesh.extract_faces(tube)
+    with pytest.raises(ValueError, match="exactly one"):
+        mesh.extract_faces(tube, faces=[int(tube.face["id"][0])], region="cap")
+    with pytest.raises(ValueError, match="together"):
+        mesh.extract_faces(tube, seam=seam_ring)
+    with pytest.raises(ValueError, match="together"):
+        mesh.extract_faces(tube, keep_point=top_keep)
+    with pytest.raises(ValueError, match="at least 3"):
+        mesh.extract_faces(tube, seam=seam_ring[:2], keep_point=top_keep)
+    with pytest.raises(ValueError, match="duplicate"):
+        mesh.extract_faces(tube, seam=[int(seam_ring[0]), int(seam_ring[1]), int(seam_ring[0])], keep_point=top_keep)
+    with pytest.raises(ValueError, match="lies on the seam"):
+        mesh.extract_faces(tube, seam=seam_ring, keep_point=int(seam_ring[0]))
+    with pytest.raises(ValueError, match="does not exist in mesh"):
+        mesh.extract_faces(tube, seam=[int(seam_ring[0]), int(seam_ring[2]), int(seam_ring[4])], keep_point=top_keep)
+    with pytest.raises(TypeError, match="keep_point"):
+        mesh.extract_faces(tube, seam=seam_ring, keep_point=True)
+    with pytest.raises(ValueError, match="keep_point"):
+        mesh.extract_faces(tube, seam=seam_ring, keep_point=-1)
+
+    # Isolated keep_point not referenced by any face.
+    iso_pos = np.vstack([tube.point["position"], [[5.0, 5.0, 5.0]]]).astype(np.float32)
+    iso_ids = np.concatenate([tube.point["id"], np.array([9999], dtype=np.uint64)])
+    iso_tube = kata.Geometry.polygons(
+        iso_pos,
+        tube.corner["point"],
+        tube.face["size"],
+        point_ids=iso_ids,
+        face_ids=tube.face["id"],
+    )
+    with pytest.raises(ValueError, match="does not belong to any face"):
+        mesh.extract_faces(iso_tube, seam=seam_ring, keep_point=9999)
+
+    # Non-manifold seam edge (edge (0, 1) shared by 3 faces) is rejected.
+    non_manifold = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, -1, 0], [0.5, 0, 1], [0.5, 0.5, -1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 2, 5], [2, 0, 5]],
+        3,
+    )
+    with pytest.raises(ValueError, match="non-manifold"):
+        mesh.extract_faces(non_manifold, seam=[0, 1, 2], keep_point=5)
+
+    # Non-separating meridian loop on a torus and boundary loop on an open sleeve fail partition check.
+    with pytest.raises(ValueError, match="does not partition"):
+        mesh.extract_faces(_quad_torus(4, 4), seam=[0, 1, 2, 3], keep_point=8)
+    with pytest.raises(ValueError, match="does not partition"):
+        mesh.extract_faces(_quad_sleeve(4, 0.0, 1.0, id_base=10), seam=[10, 11, 12, 13], keep_point=14)
+
+    # Disconnected multi-component mesh with keep_point on a different component from seam.
+    two_tets = kata.Geometry.polygons(
+        [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [5, 0, 0],
+            [6, 0, 0],
+            [5, 1, 0],
+            [5, 0, 1],
+        ],
+        [
+            [0, 2, 1],
+            [0, 1, 3],
+            [1, 2, 3],
+            [2, 0, 3],
+            [4, 6, 5],
+            [4, 5, 7],
+            [5, 6, 7],
+            [6, 4, 7],
+        ],
+        3,
+    )
+    with pytest.raises(ValueError, match="does not partition"):
+        mesh.extract_faces(two_tets, seam=[0, 1, 2], keep_point=7)

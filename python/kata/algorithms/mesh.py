@@ -1,7 +1,8 @@
-"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine) and read-only mesh queries."""
+"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces) and read-only queries."""
 
 import math
 import re
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -2168,3 +2169,291 @@ def combine(
         "warnings": warnings,
     }
     return combined, report
+
+
+def _lookup_uint64_rows(
+    ids: NDArray[np.uint64],
+    wanted: NDArray[np.uint64],
+    label: str,
+) -> NDArray[np.intp]:
+    if len(ids) == 0:
+        missing = [int(item) for item in wanted]
+        message = f"unknown {label} IDs: {missing}"
+        raise ValueError(message)
+    order = np.argsort(ids)
+    pos = np.searchsorted(ids, wanted, sorter=order).clip(max=len(order) - 1)
+    rows = order[pos]
+    matched = ids[rows] == wanted
+    if not bool(matched.all()):
+        missing = [int(item) for item in wanted[~matched]]
+        message = f"unknown {label} IDs: {missing}"
+        raise ValueError(message)
+    return np.asarray(rows, dtype=np.intp)
+
+
+def _extract_mask_by_faces(
+    geometry: Geometry,
+    faces: Sequence[int] | NDArray[np.uint64],
+) -> NDArray[np.bool_]:
+    wanted = packing.parse_uint64_ids(faces, name="faces", allow_empty=False)
+    face_ids = np.asarray(geometry.face["id"], dtype=np.uint64)
+    rows = _lookup_uint64_rows(face_ids, wanted, "face")
+    mask = np.zeros(len(face_ids), dtype=bool)
+    mask[rows] = True
+    return mask
+
+
+def _extract_mask_by_region(geometry: Geometry, region: str) -> NDArray[np.bool_]:
+    key = f"region/{region}"
+    if key not in geometry.face:
+        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
+        message = f"no region {region!r} in geometry; available: {known}"
+        raise ValueError(message)
+    mask = np.asarray(geometry.face[key], dtype=bool)
+    if not bool(mask.any()):
+        message = f"region {region!r} selects no faces"
+        raise ValueError(message)
+    return mask
+
+
+def _parse_seam_inputs(
+    geometry: Geometry,
+    seam: Sequence[int] | NDArray[np.uint64],
+    keep_point: int,
+) -> tuple[list[int], int, int]:
+    seam_ids = packing.parse_uint64_ids(seam, name="seam", allow_empty=False)
+    if len(seam_ids) < TRIANGLE:
+        message = f"seam must have at least {TRIANGLE} unique point IDs"
+        raise ValueError(message)
+    if len(np.unique(seam_ids)) != len(seam_ids):
+        message = "seam contains duplicate point IDs"
+        raise ValueError(message)
+    if isinstance(keep_point, bool | np.bool_) or not isinstance(keep_point, int | np.integer):
+        message = f"keep_point must be a single non-negative integer point ID, got {keep_point!r}"
+        raise TypeError(message)
+    keep_arr = packing.parse_uint64_ids(int(keep_point), name="keep_point", allow_empty=False, allow_scalar=True)
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    seam_rows = [int(row) for row in _lookup_uint64_rows(point_ids, seam_ids, "seam point")]
+    keep_row = int(_lookup_uint64_rows(point_ids, keep_arr, "keep_point")[0])
+    keep_id = int(keep_arr[0])
+    if keep_row in set(seam_rows):
+        message = f"keep_point {keep_id} lies on the seam; choose a point strictly on the kept side"
+        raise ValueError(message)
+    return seam_rows, keep_row, keep_id
+
+
+def _resolve_seam_edges(
+    seam_rows: Sequence[int],
+    edge_to_faces: Mapping[tuple[int, int], Sequence[int]],
+    point_ids: NDArray[np.uint64],
+) -> list[tuple[int, int]]:
+    seam_edge_keys: list[tuple[int, int]] = []
+    count = len(seam_rows)
+    for idx, u in enumerate(seam_rows):
+        v = seam_rows[(idx + 1) % count]
+        ekey = (u, v) if u < v else (v, u)
+        inc = edge_to_faces.get(ekey)
+        if inc is None:
+            message = f"seam edge ({int(point_ids[u])}, {int(point_ids[v])}) does not exist in mesh"
+            raise ValueError(message)
+        if len(inc) > _MANIFOLD_EDGE_FACES:
+            message = f"seam edge ({int(point_ids[u])}, {int(point_ids[v])}) is non-manifold ({len(inc)} faces)"
+            raise ValueError(message)
+        seam_edge_keys.append(ekey)
+    return seam_edge_keys
+
+
+def _face_edge_adjacency(
+    poly_faces: Sequence[Sequence[int]],
+) -> tuple[list[list[tuple[int, int]]], dict[tuple[int, int], list[int]]]:
+    face_edges: list[list[tuple[int, int]]] = []
+    edge_to_faces: dict[tuple[int, int], list[int]] = {}
+    for f_idx, verts in enumerate(poly_faces):
+        count = len(verts)
+        edges: list[tuple[int, int]] = []
+        for idx in range(count):
+            u, v = verts[idx], verts[(idx + 1) % count]
+            ekey = (u, v) if u < v else (v, u)
+            edges.append(ekey)
+            edge_to_faces.setdefault(ekey, []).append(f_idx)
+        face_edges.append(edges)
+    return face_edges, edge_to_faces
+
+
+def _flood_fill_faces(
+    n_faces: int,
+    seed_faces: Sequence[int],
+    face_edges: Sequence[Sequence[tuple[int, int]]],
+    edge_to_faces: Mapping[tuple[int, int], Sequence[int]],
+    blocked_edges: set[tuple[int, int]],
+) -> NDArray[np.bool_]:
+    kept = np.zeros(n_faces, dtype=bool)
+    visited = set(blocked_edges)
+    queue: deque[int] = deque(seed_faces)
+    kept[list(seed_faces)] = True
+    while queue:
+        f_idx = queue.popleft()
+        for ekey in face_edges[f_idx]:
+            if ekey in visited:
+                continue
+            visited.add(ekey)
+            for nbr in edge_to_faces[ekey]:
+                if not kept[nbr]:
+                    kept[nbr] = True
+                    queue.append(nbr)
+    return kept
+
+
+def _extract_mask_by_seam(
+    geometry: Geometry,
+    seam: Sequence[int] | NDArray[np.uint64],
+    keep_point: int,
+) -> NDArray[np.bool_]:
+    seam_rows, keep_row, keep_id = _parse_seam_inputs(geometry, seam, keep_point)
+    poly_faces = _polygon_faces(geometry)
+    face_edges, edge_to_faces = _face_edge_adjacency(poly_faces)
+    seed_faces = [f_idx for f_idx, verts in enumerate(poly_faces) if keep_row in verts]
+    if not seed_faces:
+        message = f"keep_point {keep_id} does not belong to any face"
+        raise ValueError(message)
+
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    seam_edge_keys = _resolve_seam_edges(seam_rows, edge_to_faces, point_ids)
+    kept = _flood_fill_faces(len(poly_faces), seed_faces, face_edges, edge_to_faces, set(seam_edge_keys))
+    for ekey in seam_edge_keys:
+        inc = edge_to_faces[ekey]
+        has_kept = any(kept[f] for f in inc)
+        has_discarded = any(not kept[f] for f in inc)
+        if not (has_kept and has_discarded):
+            u, v = ekey
+            message = f"seam does not partition the mesh at edge ({int(point_ids[u])}, {int(point_ids[v])})"
+            raise ValueError(message)
+    return kept
+
+
+def _surviving_edge_counts(poly_faces: Sequence[Sequence[int]]) -> dict[tuple[int, int], int]:
+    edge_counts: dict[tuple[int, int], int] = {}
+    for verts in poly_faces:
+        count = len(verts)
+        for idx in range(count):
+            u, v = verts[idx], verts[(idx + 1) % count]
+            if u == v:
+                continue
+            ekey = (u, v) if u < v else (v, u)
+            edge_counts[ekey] = edge_counts.get(ekey, 0) + 1
+    return edge_counts
+
+
+def _extract_edges(
+    edge: Mapping[str, Any],
+    surviving_edges: Mapping[tuple[int, int], int],
+    remap: NDArray[np.int64],
+) -> dict[str, Any]:
+    if "point" not in edge:
+        return {}
+    edge_pts = np.asarray(edge["point"], dtype=np.intp)
+    keep_edge = np.array(
+        [((int(u), int(v)) if u < v else (int(v), int(u))) in surviving_edges for u, v in edge_pts],
+        dtype=bool,
+    )
+    out_edge: dict[str, Any] = {"point": remap[edge_pts[keep_edge]].astype(np.uint32)}
+    for name, arr in edge.items():
+        if name != "point":
+            out_edge[name] = arr[keep_edge]
+    return out_edge
+
+
+def _extract_whole(whole: Mapping[str, Any], surviving_face_ids: NDArray[np.uint64]) -> dict[str, Any]:
+    out_whole: dict[str, Any] = dict(whole)
+    if "landmarks" in out_whole and isinstance(out_whole["landmarks"], Mapping):
+        surviving = {int(fid) for fid in surviving_face_ids}
+        filtered = {k: v for k, v in out_whole["landmarks"].items() if int(v["face"]) in surviving}
+        if filtered:
+            out_whole["landmarks"] = filtered
+        else:
+            out_whole.pop("landmarks")
+    return out_whole
+
+
+def _compact_extracted_geometry(geometry: Geometry, keep_face: NDArray[np.bool_]) -> tuple[Geometry, int]:
+    keep_corner = np.repeat(keep_face, geometry.face["size"])
+    kept_corner_pts = np.asarray(geometry.corner["point"][keep_corner], dtype=np.intp)
+    n_points = len(geometry.point["position"])
+    keep_point = np.zeros(n_points, dtype=bool)
+    keep_point[kept_corner_pts] = True
+    remap = np.full(n_points, -1, dtype=np.int64)
+    remap[keep_point] = np.arange(int(keep_point.sum()), dtype=np.int64)
+
+    kept_faces = [verts for verts, keep in zip(_polygon_faces(geometry), keep_face, strict=True) if keep]
+    edge_counts = _surviving_edge_counts(kept_faces)
+    boundary_edges = sum(1 for n in edge_counts.values() if n == 1)
+
+    out_point = {name: arr[keep_point] for name, arr in geometry.point.items()}
+    out_corner = {
+        name: remap[kept_corner_pts].astype(np.uint32) if name == "point" else arr[keep_corner]
+        for name, arr in geometry.corner.items()
+    }
+    out_face = {name: arr[keep_face] for name, arr in geometry.face.items()}
+    out_edge = _extract_edges(geometry.edge, edge_counts, remap)
+    out_whole = _extract_whole(geometry.whole, np.asarray(out_face["id"], dtype=np.uint64))
+    return Geometry(point=out_point, corner=out_corner, face=out_face, edge=out_edge, whole=out_whole), boundary_edges
+
+
+@register(id="extract_faces")
+def extract_faces(
+    geometry: Geometry,
+    *,
+    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    seam: Sequence[int] | NDArray[np.uint64] | None = None,
+    keep_point: int | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point.
+
+    Compacts surviving points, remaps `corner["point"]` and surviving `edge` rows, and preserves all remaining
+    point, corner, face, edge and whole attributes (filtering `whole["landmarks"]` to surviving faces).
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0], [2, 1, 0]],
+    ...     [[0, 1, 2, 3], [1, 4, 5, 2]],
+    ...     4,
+    ...     face_ids=[10, 20],
+    ... )
+    >>> sub, report = extract_faces(g, faces=[10])
+    >>> report["points"], report["faces"], report["removed_faces"], report["boundary_edges"]
+    ([6, 4], [2, 1], 1, 4)
+    """
+    has_faces = faces is not None
+    has_region = region is not None
+    has_seam = seam is not None
+    has_keep = keep_point is not None
+    if has_seam != has_keep:
+        message = "seam and keep_point must be given together"
+        raise ValueError(message)
+    if int(has_faces) + int(has_region) + int(has_seam) != 1:
+        message = "give exactly one of faces, region, or seam+keep_point"
+        raise ValueError(message)
+
+    if faces is not None:
+        keep_face = _extract_mask_by_faces(geometry, faces)
+    elif region is not None:
+        keep_face = _extract_mask_by_region(geometry, region)
+    elif seam is not None and keep_point is not None:
+        keep_face = _extract_mask_by_seam(geometry, seam, keep_point)
+    else:
+        message = "give exactly one of faces, region, or seam+keep_point"
+        raise ValueError(message)
+
+    out, boundary_edges = _compact_extracted_geometry(geometry, keep_face)
+    n_points_before = len(geometry.point["position"])
+    n_faces_before = len(geometry.face["size"])
+    n_points_after = len(out.point["position"])
+    n_faces_after = len(out.face["size"])
+    report = {
+        "points": [n_points_before, n_points_after],
+        "faces": [n_faces_before, n_faces_after],
+        "removed_faces": n_faces_before - n_faces_after,
+        "boundary_edges": boundary_edges,
+    }
+    return out, report
