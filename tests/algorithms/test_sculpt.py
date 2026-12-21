@@ -130,7 +130,7 @@ def test_soft_select_handles_seams_islands_mirror_and_pin() -> None:
     assert not mirrored[6:].any()
 
     # Invalid inputs explain why.
-    with pytest.raises(ValueError, match="face indices"):
+    with pytest.raises(ValueError, match="unknown face ID"):
         sculpt.soft_select(g, faces=[99])
     with pytest.raises(ValueError, match="barycentric"):
         sculpt.soft_select(g, anchor={"face": 12, "barycentric": [1, 0, 0]}, extent=0.1)
@@ -142,7 +142,7 @@ def test_sculpt_brushes_mirror_pin_and_folds() -> None:
     # Grab with pin protection.
     g = _patch()
     sel = sculpt.soft_select(g, region="near", extent=2.0)
-    pin_sel = sculpt.soft_select(g, faces=[0])
+    pin_sel = sculpt.soft_select(g, faces=[200])
     lifted, report = sculpt.sculpt(g, brush={"grab": [0, 0, 0.125]}, weights=sel, pin=pin_sel)
     assert report["moved"] == 1
     assert report["max_m"] == pytest.approx(0.0625)
@@ -150,7 +150,7 @@ def test_sculpt_brushes_mirror_pin_and_folds() -> None:
     assert lifted.point["position"][1, 2] == 0.0
 
     # Inflate along geometric normals.
-    puffed, puff_report = sculpt.sculpt(g, brush={"inflate": 0.025}, selection={"faces": [2]})
+    puffed, puff_report = sculpt.sculpt(g, brush={"inflate": 0.025}, selection={"faces": [202]})
     assert puff_report["moved"] == 3
     np.testing.assert_allclose(puffed.point["position"][7:, 2], 0.035, atol=1e-6)
 
@@ -424,7 +424,7 @@ def test_sculpt_pin_combinations_landmarks_and_validation() -> None:
     locked, _ = sculpt.sculpt(
         pinned,
         brush={"grab": [0.0, 0.0, 1.0]},
-        selection={"faces": [0, 1]},
+        selection={"faces": [200, 201]},
         pin=MappingProxyType({"region": "near", "scale": 1.0}),
     )
     np.testing.assert_array_equal(locked.point["position"][[1, 2, 3, 4, 6], 2], 0.0)
@@ -617,22 +617,35 @@ def test_geometry_kernel_edge_cases() -> None:
     np.testing.assert_allclose(seam_frames[1, 0], [-1.0, 0.0, 0.0], atol=1e-12)
 
 
-def test_soft_select_preserves_uint64_face_ids_straddling_int64_max(monkeypatch: pytest.MonkeyPatch) -> None:
-    g = _patch()
-    captured: dict[str, Any] = {}
+def test_soft_select_resolves_uint64_quad_face_ids_and_rejects_bools() -> None:
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    high_face_ids = np.array([(1 << 63) + 17, (1 << 63) + 99], dtype=np.uint64)
+    quads = kata.Geometry.polygons(
+        pts,
+        [[0, 1, 2, 3], [1, 4, 5, 2]],
+        4,
+        point_ids=np.arange(10, 16, dtype=np.uint64),
+        face_ids=high_face_ids,
+    )
 
-    def _fake_soft_select(mesh: dict[str, Any], spec: dict[str, Any]) -> tuple[Any, Any]:
-        captured.update(spec)
-        count = len(mesh["positions"])
-        return np.zeros(count, dtype=np.float32), np.zeros(count, dtype=np.float32)
+    sel = sculpt.soft_select(quads, faces=[int(high_face_ids[1])])
+    np.testing.assert_allclose(_dense_weights(quads, sel), [0.0, 1.0, 1.0, 0.0, 1.0, 1.0])
 
-    monkeypatch.setattr(native, "soft_select", _fake_soft_select)
-    face_ids = [8251123092407151018, 17224402621524736311, 4344012266905410560]
-    sculpt.soft_select(g, faces=face_ids)
-    assert captured["faces"] == face_ids
+    sel_obj = sculpt.soft_select(quads, faces=np.array([int(high_face_ids[0])], dtype=object))
+    np.testing.assert_allclose(_dense_weights(quads, sel_obj), [1.0, 1.0, 1.0, 1.0, 0.0, 0.0])
 
-    sculpt.soft_select(g, faces=np.array(face_ids, dtype=object))
-    assert captured["faces"] == face_ids
+    with pytest.raises(ValueError, match="unknown face ID"):
+        sculpt.soft_select(quads, faces=[(1 << 63) + 555])
 
     bad_types = (
         [True],
@@ -646,8 +659,19 @@ def test_soft_select_preserves_uint64_face_ids_straddling_int64_max(monkeypatch:
     )
     for bad_type in bad_types:
         with pytest.raises(TypeError, match="faces must"):
-            sculpt.soft_select(g, faces=bad_type)
+            sculpt.soft_select(quads, faces=bad_type)
 
     for bad_value in ([-1], [1 << 64], np.array(0, dtype=np.uint64), np.array([[0, 1]], dtype=np.uint64)):
         with pytest.raises(ValueError, match="faces must"):
-            sculpt.soft_select(g, faces=bad_value)
+            sculpt.soft_select(quads, faces=bad_value)
+
+    with pytest.raises(TypeError, match="extent"):
+        sculpt.soft_select(quads, at=[0, 0, 0], extent=True)
+    with pytest.raises(TypeError, match="pin"):
+        sculpt.soft_select(quads, faces=[int(high_face_ids[0])], pin=[True])
+    with pytest.raises(TypeError, match="scale"):
+        sculpt.soft_select(quads, faces=[int(high_face_ids[0])], pin={"ids": [10], "scale": True})
+    with pytest.raises(TypeError, match="weights"):
+        sculpt.soft_select(quads, faces=[int(high_face_ids[0])], pin={"ids": [10, 11], "weights": [True, 0.5]})
+    with pytest.raises(TypeError, match="ids must"):
+        sculpt.hold_points(quads, quads, ids=[True])

@@ -106,22 +106,67 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
     return out, notes
 
 
+_MAT4_SHAPE = (4, 4)
+_TANGENT_VEC3 = 3
+_TANGENT_VEC4 = 4
+
+
+def _contains_bool(value: Any) -> bool:
+    if isinstance(value, bool | np.bool_):
+        return True
+    if isinstance(value, np.ndarray):
+        return value.dtype == np.dtype(bool) or (
+            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return any(_contains_bool(v) for v in value)
+    return False
+
+
+def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
+    if isinstance(matrix, str | bytes | bytearray) or _contains_bool(matrix):
+        message = "matrix must be numeric, not bool"
+        raise TypeError(message)
+    raw = np.asarray(matrix)
+    mat = np.asarray(raw, dtype=np.float64)
+    if mat.shape != _MAT4_SHAPE:
+        message = f"matrix must have shape (4, 4), got {mat.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(mat).all()):
+        message = "matrix must be finite"
+        raise ValueError(message)
+    return mat
+
+
+def _transform_tangents(raw: NDArray[Any], linear: NDArray[np.float64], *, det_neg: bool) -> NDArray[np.float32]:
+    arr = np.asarray(raw, dtype=np.float64)
+    xyz = arr[:, :_TANGENT_VEC3] @ linear.T
+    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
+    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
+    if arr.ndim == _PAIR_NDIM and arr.shape[1] == _TANGENT_VEC4:
+        sign = -arr[:, 3:4] if det_neg else arr[:, 3:4]
+        return np.concatenate([unit_xyz, sign], axis=1).astype(np.float32)
+    return unit_xyz.astype(np.float32)
+
+
 @register(id="transform")
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
-    Transforms `point["morph/*"]` by the linear part and renormalizes `corner["normal"]`,
-    `corner["shading_normal"]` and `point["outline_normal"]` by the inverse transpose. Set
-    `update_rest=True` to also transform `point["rest"]` (default False preserves pose semantics).
+    Transforms `point["morph/*"]` and `corner["tangent"]` (flipping handedness `w` on reflections) by the
+    linear part and renormalizes `corner["normal"]`, `corner["shading_normal"]` and `point["outline_normal"]`
+    by the inverse transpose. Set `update_rest=True` to also transform `point["rest"]` (default False
+    preserves pose semantics).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     >>> transform(g, matrix=[[2, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 5], [0, 0, 0, 1]]).point["position"][1].tolist()
     [2.0, 0.0, 5.0]
     """
-    mat = np.asarray(matrix, dtype=np.float64)
+    mat = _parse_transform_matrix(matrix)
     linear = mat[:3, :3]
     offset = mat[:3, 3]
+    det_neg = float(np.linalg.det(linear)) < 0.0
     point_updates: dict[str, Any] = {
         "position": (geometry.point["position"].astype(np.float64) @ linear.T + offset).astype(np.float32)
     }
@@ -143,8 +188,11 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
                 rows = columns[key].astype(np.float64) @ normal_matrix.T
                 lengths = np.linalg.norm(rows, axis=1, keepdims=True)
                 updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
+    for columns, updates in ((geometry.corner, corner_updates), (geometry.point, point_updates)):
+        if "tangent" in columns:
+            updates["tangent"] = _transform_tangents(columns["tangent"], linear, det_neg=det_neg)
     whole_updates: dict[str, Any] = {}
-    if float(np.linalg.det(linear)) < 0.0:
+    if det_neg:
         corner_updates, whole_updates = packing.flip_winding(geometry, corner_updates)
     return geometry.replace(point=point_updates, corner=corner_updates, whole=whole_updates)
 
@@ -403,7 +451,7 @@ def _parse_offset_inputs(
     if frame not in ("surface", "world"):
         message = f"unknown frame {frame!r}; expected 'surface' or 'world'"
         raise ValueError(message)
-    ids_arr = np.asarray(ids, dtype=np.uint64).reshape(-1)
+    ids_arr = packing.parse_uint64_ids(ids, name="ids")
     raw_delta = np.asarray(delta, dtype=np.float64)
     delta_arr = np.broadcast_to(raw_delta.reshape(-1, 3), (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))
     if not np.isfinite(delta_arr).all():

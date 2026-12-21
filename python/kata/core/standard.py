@@ -16,9 +16,15 @@ ELEMENTS: tuple[str, ...] = ("point", "corner", "face", "edge")
 JOINT: dict[str, dict[str, Any]] = _DATA["skeleton"]["joint"]
 
 
+_UV_PREFIX = "uv"
+
+
 def attribute(table: dict[str, dict[str, Any]], name: str) -> dict[str, Any]:
     """The entry of a column in a table, by its name or its family; empty when it is not registered."""
     if name in table:
         return table[name]
+    suffix = name.removeprefix(_UV_PREFIX)
+    if name.startswith(_UV_PREFIX) and suffix and suffix.isascii() and suffix.isdigit() and "uv" in table:
+        return table["uv"]
     prefix, slash, _ = name.partition("/")
     return table.get(f"{prefix}/*", {}) if slash else {}

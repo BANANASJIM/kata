@@ -33,6 +33,7 @@ from kata.core.packing.skeleton import (
 )
 from kata.core.packing.topology import (
     anchor_rows,
+    fan,
     flip_winding,
     polygon_anchors,
     triangle_faces,
@@ -50,6 +51,7 @@ __all__ = [
     "anchor_rows",
     "appended_skeleton",
     "expression_poses",
+    "fan",
     "flip_winding",
     "from_geometry",
     "from_skeleton",

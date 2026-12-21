@@ -170,16 +170,18 @@ def validate_skeleton_palette(names: Sequence[str]) -> None:
 def clean_unpaletted_joints(
     joints: NDArray[np.uint16], weights: NDArray[np.float32], n_joints: int
 ) -> NDArray[np.uint16] | None:
-    """Validate active joint indices against `n_joints` and zero any out-of-range zero-weight slots."""
-    oob = joints >= n_joints
-    if bool((oob & (weights > 0)).any()):
-        bad = np.unique(joints[oob & (weights > 0)]).tolist()
+    """Validate active joint indices against `n_joints` and zero nonzero joint indices on zero-weight slots."""
+    weighted = weights > 0
+    oob = (joints >= n_joints) & weighted
+    if bool(oob.any()):
+        bad = np.unique(joints[oob]).tolist()
         message = f"geometry has weighted skin_joint indices {bad} out of range for {n_joints} joints"
         raise ValueError(message)
-    if not bool(oob.any()):
+    dirty = (~weighted) & (joints != 0)
+    if not bool(dirty.any()):
         return None
     cleaned = joints.copy()
-    cleaned[oob] = 0
+    cleaned[dirty] = 0
     return cleaned
 
 

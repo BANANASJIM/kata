@@ -109,12 +109,7 @@ impl SignedSurface {
         let (remap, smooth_normals) = welded_smooth_normals(&mesh.positions, &indices);
         let open_region = !projector.is_closed();
         let (boundary_edges, boundary_verts) = open_boundary(&indices, &remap, open_region);
-        let extra_pad = if open_region {
-            bounds.min.distance(bounds.max) + aabb_pad
-        } else {
-            aabb_pad
-        };
-        let query_aabb = bounds.padded(extra_pad);
+        let query_aabb = bounds.padded(aabb_pad);
 
         Ok(Some((
             Self {
@@ -228,5 +223,15 @@ impl SignedSurface {
             }
         }
         Some((normal_comp, foot, n_smooth))
+    }
+
+    /// Like [`Self::signed_clearance`], but ignores points deeper than `max_open_depth` behind an open sheet.
+    #[must_use]
+    pub fn signed_clearance_bounded(&self, point: DVec3, max_open_depth: f64) -> Option<(f64, DVec3, DVec3)> {
+        let (signed, foot, n_smooth) = self.signed_clearance(point)?;
+        if self.open_region && signed < -max_open_depth {
+            return None;
+        }
+        Some((signed, foot, n_smooth))
     }
 }

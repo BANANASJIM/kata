@@ -1,6 +1,6 @@
 """Soft selection, sculpt brushes and partial point holds."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -65,6 +65,32 @@ def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
     }
 
 
+def _check_real_float(value: Any, name: str) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    out = float(value)
+    if not np.isfinite(out):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _face_id_triangles(geometry: Geometry, faces: Any) -> list[int]:
+    face_rows, _ = selection.lookup_ids(
+        geometry.face["id"],
+        faces,
+        name="faces",
+        label="face",
+        allow_missing=False,
+    )
+    if len(face_rows) == 0:
+        return []
+    face_mask = np.zeros(len(geometry.face["id"]), dtype=bool)
+    face_mask[face_rows] = True
+    return [int(tri) for tri in np.flatnonzero(face_mask[packing.triangle_faces(geometry)]).tolist()]
+
+
 def _raw_select(  # noqa: PLR0913
     geometry: Geometry,
     *,
@@ -88,7 +114,7 @@ def _raw_select(  # noqa: PLR0913
     if region is not None:
         resolved_faces: Any = selection.region_triangles(geometry, region).tolist()
     elif faces is not None:
-        resolved_faces = [int(f) for f in packing.parse_uint64_ids(faces, name="faces")]
+        resolved_faces = _face_id_triangles(geometry, faces)
     else:
         resolved_faces = None
 
@@ -108,11 +134,23 @@ def _raw_select(  # noqa: PLR0913
     if resolved_faces is not None:
         spec["faces"] = resolved_faces
     if extent is not None:
-        spec["extent"] = float(extent)
+        spec["extent"] = _check_real_float(extent, "extent")
     if axes is not None:
         spec["axes"] = [[float(v) for v in row] for row in axes]
 
     return native.soft_select(_selection_mesh(geometry), spec)
+
+
+def _contains_bool(value: Any) -> bool:
+    if isinstance(value, bool | np.bool_):
+        return True
+    if isinstance(value, np.ndarray):
+        return value.dtype == np.dtype(bool) or (
+            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return any(_contains_bool(v) for v in value)
+    return False
 
 
 def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
@@ -124,24 +162,23 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
     if pin is None:
         return free
     if isinstance(pin, Mapping):
-        scale = float(pin.get("scale", 1.0))
-        if not np.isfinite(scale):
-            message = "pin scale must be finite"
-            raise ValueError(message)
+        scale = _check_real_float(pin.get("scale", 1.0), "pin scale")
         if "region" in pin:
             region_w, _ = _raw_select(geometry, region=str(pin["region"]))
             free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
             return free
-        pin_ids = np.asarray(pin["ids"], dtype=np.uint64).reshape(-1)
+        pin_ids = packing.parse_uint64_ids(pin["ids"], name="pin['ids']")
         raw_w = pin.get("weights")
-        pin_w = (
-            np.ones(len(pin_ids), dtype=np.float32)
-            if raw_w is None
-            else np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
-        )
+        if raw_w is None:
+            pin_w = np.ones(len(pin_ids), dtype=np.float32)
+        else:
+            if isinstance(raw_w, str | bytes | bytearray) or _contains_bool(raw_w):
+                message = "pin['weights'] must be numeric, not bool"
+                raise TypeError(message)
+            pin_w = np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
     else:
         scale = 1.0
-        pin_ids = np.asarray(pin, dtype=np.uint64).reshape(-1)
+        pin_ids = packing.parse_uint64_ids(pin, name="pin")
         pin_w = np.ones(len(pin_ids), dtype=np.float32)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
     for pid, w in zip(pin_ids, pin_w, strict=True):
@@ -174,9 +211,9 @@ def soft_select(  # noqa: PLR0913
 
     Select by one of `at` (3D point), `anchor` (`{face, barycentric}`), `landmark` (name in `whole["landmarks"]`
     using `{face, triangle, barycentric}` by stable face ID), `region` (name of `face["region/<name>"]`), `faces`
-    (triangle indices), or none for the whole geometry. Returns `{ids, weights, mirror_share}` for vertices with
-    positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze the
-    selection on those material points.
+    (stable `uint64` face IDs), or none for the whole geometry. Returns `{ids, weights, mirror_share}` for vertices
+    with positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze
+    the selection on those material points.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
@@ -227,7 +264,7 @@ def _resolve_weights(
         dense_w, dense_s = _raw_select(geometry, **(dict(selection) if selection is not None else {}))
         missing: list[int] = []
     else:
-        ids = np.asarray(weights["ids"], dtype=np.uint64).reshape(-1)
+        ids = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
         vals = np.asarray(weights["weights"], dtype=np.float32).reshape(len(ids))
         raw_share = weights.get("mirror_share")
         shares = (
@@ -281,9 +318,7 @@ def sculpt(  # noqa: PLR0913
     >>> out.point["position"][0].tolist(), report["moved"]
     ([0.0, 0.0, 0.25], 3)
     """
-    if not np.isfinite(scale):
-        message = "give a finite sculpt scale"
-        raise ValueError(message)
+    scale = _check_real_float(scale, "sculpt scale")
     dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin)
     warnings: list[str] = []
     if missing:
@@ -368,7 +403,7 @@ def _wanted_ids(reference: Geometry, ids: Any, region: str | None) -> list[int]:
         raise ValueError(message)
     wanted: set[int] = set()
     if ids is not None:
-        wanted.update(int(pid) for pid in np.asarray(ids, dtype=np.uint64).reshape(-1))
+        wanted.update(int(pid) for pid in packing.parse_uint64_ids(ids, name="ids"))
     if region is not None:
         raw_w, _ = _raw_select(reference, region=region)
         wanted.update(int(pid) for pid in reference.point["id"][raw_w > 0.0])

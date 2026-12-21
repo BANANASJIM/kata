@@ -14,6 +14,49 @@ from kata.kernels import native
 _UINT64_MAX = (1 << 64) - 1
 
 
+_VEC3_LEN = 3
+
+
+def _validate_nonneg_real(value: Any, name: str) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    out = float(value)
+    if not math.isfinite(out) or out < 0.0:
+        message = f"{name} must be finite and non-negative, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _contains_bool(value: Any) -> bool:
+    if isinstance(value, bool | np.bool_):
+        return True
+    if isinstance(value, np.ndarray):
+        return value.dtype == np.dtype(bool) or (
+            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return any(_contains_bool(v) for v in value)
+    return False
+
+
+def _validate_gravity(gravity: Any) -> np.ndarray:
+    if isinstance(gravity, str | bytes | bytearray):
+        message = "gravity must be a 3-vector of finite real numbers"
+        raise TypeError(message)
+    if _contains_bool(gravity):
+        message = "gravity must be numeric, not bool"
+        raise TypeError(message)
+    vec = np.asarray(gravity, dtype=np.float64)
+    if vec.shape != (_VEC3_LEN,):
+        message = f"gravity must have shape (3,), got {vec.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(vec).all()):
+        message = "gravity must be finite"
+        raise ValueError(message)
+    return vec
+
+
 def _validate_density(density: Any) -> float:
     if isinstance(density, bool | np.bool_) or not isinstance(density, int | float | np.integer | np.floating):
         message = "density_kg_m2 must be a finite positive number"
@@ -109,6 +152,9 @@ def garment_prepare_soft(  # noqa: PLR0913
     """
     props = fabric.value
     density = _validate_density(props["density_kg_m2"])
+    gravity_vec = _validate_gravity(gravity)
+    guide_val = _validate_nonneg_real(guide_n_m, "guide_n_m")
+    thick_val = _validate_nonneg_real(props["thickness_m"] if thickness_m is None else thickness_m, "thickness_m")
     fixed_ids = _validate_fixed(geometry, fixed)
     factors = calibration or {}
     unknown = factors.keys() - {"area_n_m", "tension_n_m", "bending_nm"}
@@ -138,13 +184,13 @@ def garment_prepare_soft(  # noqa: PLR0913
         areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
     masses = np.zeros(len(rest))
     np.add.at(masses, triangles, (areas * density / 3)[:, None])
-    loads = masses[:, None] * np.asarray(gravity)
+    loads = masses[:, None] * gravity_vec
     body = Data(
         {
             **sheet,
             "fixed": fixed_ids,
-            "thickness_m": props["thickness_m"] if thickness_m is None else thickness_m,
-            "guide_n_m": guide_n_m,
+            "thickness_m": thick_val,
+            "guide_n_m": guide_val,
             "bending_nm": float(np.mean(props["bend_nm"])) * factors.get("bending_nm", 1.0),
             "loads_n": {str(int(pid)): load.tolist() for pid, load in zip(geometry.point["id"], loads, strict=True)},
         }

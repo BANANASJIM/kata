@@ -628,11 +628,14 @@ def test_extend_joints_remaps_palette_preserves_weights_and_rejects_missing() ->
 
     extended = skin.extend_joints(g, s_big)
     assert extended.whole["joints"] == s_big.names
-    # Weights are preserved bit-for-bit; joint indices remap root->3, tip->1.
+    # Weights are preserved bit-for-bit; weighted joint indices remap root->3, tip->1; zero-weight slots become 0.
     np.testing.assert_array_equal(extended.point["skin_weight"], orig_w)
-    np.testing.assert_array_equal(extended.point["skin_joint"], [[3, 1], [3, 1], [1, 3], [3, 1]])
-    # Idempotent when already matching.
+    np.testing.assert_array_equal(extended.point["skin_joint"], [[3, 1], [3, 0], [1, 3], [0, 1]])
+    # Idempotent when already matching and clean; cleans dirty zero-weight slots even when palette already matches.
     assert skin.extend_joints(extended, s_big) is extended
+    dirty = extended.replace(point={"skin_joint": [[3, 1], [3, 2], [1, 3], [2, 1]]})
+    cleaned_same = skin.extend_joints(dirty, s_big)
+    np.testing.assert_array_equal(cleaned_same.point["skin_joint"], [[3, 1], [3, 0], [1, 3], [0, 1]])
 
     # Downstream regional paint succeeds on the extended palette.
     painted = skin.skin_paint(extended, s_big, rows=[{"point": 40, "weights": {"extra_a": 1.0}}])

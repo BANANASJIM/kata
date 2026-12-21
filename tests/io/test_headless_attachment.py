@@ -437,9 +437,7 @@ def test_headless_attachment_seam_weights_and_normals(tmp_path: Path) -> None:
     combine_report = character.receipt.reports["combine_head"]
     assert combine_report["welded_points"] == _SIDES
     assert combine_report["unmatched_boundary"] == {"body": 0, "head": 0}
-    assert combine_report["warnings"] == [
-        f"welded vertices had {_SIDES} differing value(s) in point['skin_joint']",
-    ]
+    assert combine_report["warnings"] == []
     assert len(mesh.boundary_loops(combined_raw)) == 0
     assert combined_raw.face["size"].tolist() == [4] * 64
     assert len(set(combined_raw.point["id"].tolist())) == 66

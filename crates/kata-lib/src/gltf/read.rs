@@ -8,7 +8,7 @@ use gltf::binary::Glb;
 use gltf::json::mesh::Semantic;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
-use kata_model::{Attribute, Column, Mesh, Morph, PartTree, PathError, Report, SemanticPath, SkinRows};
+use kata_model::{Attribute, Carry, Column, Level, Mesh, Morph, PartTree, PathError, Report, SemanticPath, SkinRows};
 use serde_json::Value;
 
 use crate::vrm;
@@ -261,10 +261,12 @@ fn read_primitive<'s>(
         }
         match float_values(&accessor, data.clone()) {
             Some(values) => {
-                attributes.insert(
-                    semantic.to_string(),
-                    Attribute::floats(accessor.dimensions().multiplicity(), values),
-                );
+                let width = accessor.dimensions().multiplicity();
+                let (key, level, carry) = canonical_gltf_attribute(&semantic);
+                let mut attr = Attribute::floats(width, values);
+                attr.level = level;
+                attr.carry = carry;
+                attributes.insert(key, attr);
             }
             None => report.losses.push(format!(
                 "dropped attribute {semantic:?} of part {path}: {:?} {:?}, Kata keeps float attributes",
@@ -309,6 +311,15 @@ fn read_primitive<'s>(
         morphs,
         ..Mesh::default()
     })
+}
+
+fn canonical_gltf_attribute(semantic: &Semantic) -> (String, Level, Carry) {
+    match semantic {
+        Semantic::Tangents => ("tangent".into(), Level::Corner, Carry::Linear),
+        Semantic::TexCoords(n) => (format!("uv{n}"), Level::Corner, Carry::LinearInIsland),
+        Semantic::Colors(0) => ("color".into(), Level::Corner, Carry::Linear),
+        _ => (semantic.to_string(), Level::Point, Carry::Linear),
+    }
 }
 
 fn float_values<'s>(

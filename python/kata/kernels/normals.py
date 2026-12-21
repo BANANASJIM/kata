@@ -250,6 +250,58 @@ def welded_unit_vertex_normals(
     return out
 
 
+def sanitize_corner_normals(
+    corner_normals: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    fallback_vertex_normals: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Normalize finite nonzero corner normals, replacing invalid entries with vertex fallback normals."""
+    unit, valid = _safe_normalize(corner_normals)
+    if not bool(valid.all()):
+        unit[~valid] = fallback_vertex_normals[corner_pts[~valid]]
+    return unit
+
+
+def authored_vertex_normals(
+    corner_normals: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    n_verts: int,
+    fallback: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Average valid authored corner normals per vertex, falling back to `fallback` where none are valid."""
+    unit_corners, valid = _safe_normalize(corner_normals)
+    sums = np.zeros((n_verts, _VEC3_DIM), dtype=np.float64)
+    if bool(valid.any()):
+        np.add.at(sums, corner_pts[valid], unit_corners[valid])
+    unit, ok = _safe_normalize(sums)
+    if not bool(ok.all()):
+        unit[~ok] = fallback[~ok]
+    return unit
+
+
+def interpolate_proxy_corner_normals(
+    proxy_positions: NDArray[np.float64],
+    proxy_tris: NDArray[np.uint32],
+    tri_normals: NDArray[np.float64],
+    tri_idx: NDArray[np.intp],
+    bary: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Barycentrically interpolate per-triangle-corner proxy normals with safe triangle-normal fallback."""
+    interp = np.asarray(np.einsum("ni,nij->nj", bary, tri_normals[tri_idx]), dtype=np.float64)
+    unit, valid = _safe_normalize(interp)
+    missing = ~valid
+    if bool(missing.any()):
+        bad_verts = proxy_tris[tri_idx[missing]]
+        p0 = proxy_positions[bad_verts[:, 0]]
+        p1 = proxy_positions[bad_verts[:, 1]]
+        p2 = proxy_positions[bad_verts[:, 2]]
+        face_n = np.cross(p1 - p0, p2 - p0)
+        fn_unit, fn_ok = _safe_normalize(face_n)
+        fn_unit[~fn_ok] = _FALLBACK_NORMAL
+        unit[missing] = fn_unit
+    return unit
+
+
 def interpolate_proxy_normals(
     proxy_positions: NDArray[np.float64],
     proxy_tris: NDArray[np.uint32],
@@ -258,27 +310,9 @@ def interpolate_proxy_normals(
     bary: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Barycentrically interpolate proxy smooth vertex normals with safe triangle-normal fallback."""
-    tri_verts = proxy_tris[tri_idx]
-    interp = np.asarray(np.einsum("ni,nij->nj", bary, proxy_vertex_normals[tri_verts]), dtype=np.float64)
-    lengths = np.asarray(np.linalg.norm(interp, axis=1, keepdims=True), dtype=np.float64)
-    valid = np.asarray(np.isfinite(lengths[:, 0]) & (lengths[:, 0] > _NORM_EPS), dtype=bool)
-    unit = np.asarray(np.divide(interp, lengths, out=np.zeros_like(interp), where=valid[:, None]), dtype=np.float64)
-    missing = ~valid
-    if bool(missing.any()):
-        bad_verts = tri_verts[missing]
-        p0 = proxy_positions[bad_verts[:, 0]]
-        p1 = proxy_positions[bad_verts[:, 1]]
-        p2 = proxy_positions[bad_verts[:, 2]]
-        face_n = np.cross(p1 - p0, p2 - p0)
-        fn_len = np.asarray(np.linalg.norm(face_n, axis=1, keepdims=True), dtype=np.float64)
-        fn_ok = np.asarray(np.isfinite(fn_len[:, 0]) & (fn_len[:, 0] > _NORM_EPS), dtype=bool)
-        fallback = np.broadcast_to(
-            np.asarray(_FALLBACK_NORMAL, dtype=np.float64),
-            (len(bad_verts), _VEC3_DIM),
-        ).copy()
-        np.divide(face_n, fn_len, out=fallback, where=fn_ok[:, None])
-        unit[missing] = fallback
-    return unit
+    return interpolate_proxy_corner_normals(
+        proxy_positions, proxy_tris, proxy_vertex_normals[proxy_tris], tri_idx, bary
+    )
 
 
 def _safe_normalize(vectors: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:

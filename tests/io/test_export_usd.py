@@ -1161,3 +1161,51 @@ def test_usd_read_malformed_facevarying_after_degenerate_face_drop(tmp_path: Pat
     assert "uv" not in part.corner
     assert "normal" not in part.corner
     assert any("degenerate face(s)" in loss for loss in report["losses"])
+
+
+def test_usd_read_malformed_toon_json_and_duplicate_kata_ids(tmp_path: Path) -> None:
+    usda = tmp_path / "malformed_and_dup.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Mesh")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(1, 1, 0), Gf.Vec3f(0, 1, 0)])
+    mesh.CreateFaceVertexCountsAttr([3, 3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 0, 2, 3])
+    pv_api = UsdGeom.PrimvarsAPI(mesh)
+    pv_api.CreatePrimvar("kata:pointId", Sdf.ValueTypeNames.UInt64Array, UsdGeom.Tokens.vertex).Set([7, 7, 8, 9])
+    pv_api.CreatePrimvar("kata:faceId", Sdf.ValueTypeNames.UInt64Array, UsdGeom.Tokens.uniform).Set([42, 42])
+
+    mat = UsdShade.Material.Define(stage, "/Mat")
+    mat.GetPrim().CreateAttribute("kata:toon:data", Sdf.ValueTypeNames.String).Set("{not valid json")
+    mat.GetPrim().CreateAttribute("kata:draw:stencil", Sdf.ValueTypeNames.String).Set("[bad")
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    losses = "\n".join(report["losses"])
+    assert "kata:toon:data" in losses
+    assert "kata:draw:stencil" in losses
+    assert "duplicate kata:pointId" in losses
+    assert "duplicate kata:faceId" in losses
+
+    part = values["part/Mesh"]
+    assert isinstance(part, Geometry)
+    assert len(np.unique(part.point["id"])) == len(part.point["id"])
+    assert len(np.unique(part.face["id"])) == len(part.face["id"])
+
+
+def test_export_usd_dispatch_records_explicit_mapping_drivers_and_spring_bones_losses() -> None:
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    _, report = kata.export(
+        {"part/tri": tri},
+        "usdz",
+        mapping={"bones": {"hips": "Hips"}},
+        drivers={"happy": {"mouth": 1.0}},
+        spring_bones={"springs": []},
+    )
+    losses = "\n".join(report["losses"])
+    assert "mapping" in losses
+    assert "drivers" in losses
+    assert "spring_bones" in losses

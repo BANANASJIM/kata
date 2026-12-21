@@ -1171,3 +1171,58 @@ def test_capture_offset_topology_fallback_when_external_dcc_strips_ids() -> None
             kata.Geometry.polygons(pts, [0, 1, 2, 3], 4, point_ids=[10, 11, 12, 13]),
             wrong_topo,
         )
+
+
+def test_transform_rotates_tangents_flips_handedness_and_rejects_bad_inputs() -> None:
+    tri = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2],
+        3,
+    ).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+        }
+    )
+
+    # 90-degree rotation around Y: +X -> -Z, +Z -> +X, handedness w=+1 preserved, dot(N, T.xyz) == 0.
+    rot_y = np.array(
+        [
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    rotated = shape.transform(tri, matrix=rot_y)
+    n_rot = rotated.corner["normal"]
+    t_rot = rotated.corner["tangent"]
+    np.testing.assert_allclose(n_rot, np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(t_rot[:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(t_rot[:, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(np.einsum("ij,ij->i", n_rot, t_rot[:, :3]), 0.0, atol=1e-6)
+
+    # Reflection across X (det < 0): flips tangent w from +1 to -1 so w * (N x T) matches reflected bitangent +Y.
+    refl_x = np.diag([-1.0, 1.0, 1.0, 1.0]).astype(np.float32)
+    reflected = shape.transform(tri, matrix=refl_x)
+    n_ref = reflected.corner["normal"]
+    t_ref = reflected.corner["tangent"]
+    np.testing.assert_allclose(t_ref[:, :3], np.tile([[-1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(t_ref[:, 3], -1.0, atol=1e-6)
+    bitangent = t_ref[:, 3:4] * np.cross(n_ref, t_ref[:, :3])
+    np.testing.assert_allclose(bitangent, np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
+
+    # Non-finite and bool matrix entries and bool offset ids are rejected.
+    bad_nan = np.eye(4, dtype=np.float32)
+    bad_nan[0, 3] = float("nan")
+    with pytest.raises(ValueError, match="finite"):
+        shape.transform(tri, matrix=bad_nan)
+    bad_inf = np.eye(4, dtype=np.float32)
+    bad_inf[1, 1] = float("inf")
+    with pytest.raises(ValueError, match="finite"):
+        shape.transform(tri, matrix=bad_inf)
+    with pytest.raises(TypeError, match="matrix"):
+        shape.transform(tri, matrix=np.eye(4, dtype=bool))
+    with pytest.raises(TypeError, match="ids must"):
+        shape.offset(tri, ids=[True], delta=[[0.0, 0.0, 0.1]])

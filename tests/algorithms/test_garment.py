@@ -272,9 +272,31 @@ def test_pressed_accordion_is_at_rest() -> None:
 def test_bias_cut_uses_both_diagonals() -> None:
     g, _ = garment.garment_assemble(pattern={"panels": {"a": {**panel(), "grain": 45}}})
     parts, _ = garment.garment_prepare_soft(g, FABRIC)
+    pids = [int(v) for v in parts["geometry"].point["id"]]
     strands = parts["body"].value["segments"]
     stiffness = {tuple(sorted((s["a"], s["b"]))): s["stiffness_n_m"] * s["rest_m"] ** 2 for s in strands}
-    assert stiffness == pytest.approx({(1, 2): 100, (0, 3): 140})
+    expected = {
+        tuple(sorted((pids[1], pids[2]))): 100,
+        tuple(sorted((pids[0], pids[3]))): 140,
+    }
+    assert stiffness == pytest.approx(expected)
+
+
+def test_garment_prepare_soft_rejects_non_finite_and_bool_params() -> None:
+    g, _ = garment.garment_assemble(pattern=SINGLE)
+    for bad in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError, match="gravity"):
+            garment.garment_prepare_soft(g, FABRIC, gravity=[0.0, bad, 0.0])
+        with pytest.raises(ValueError, match="thickness_m"):
+            garment.garment_prepare_soft(g, FABRIC, thickness_m=bad)
+        with pytest.raises(ValueError, match="guide_n_m"):
+            garment.garment_prepare_soft(g, FABRIC, guide_n_m=bad)
+    with pytest.raises(TypeError, match="gravity"):
+        garment.garment_prepare_soft(g, FABRIC, gravity=[True, 0.0, 0.0])
+    with pytest.raises(TypeError, match="thickness_m"):
+        garment.garment_prepare_soft(g, FABRIC, thickness_m=True)
+    with pytest.raises(TypeError, match="guide_n_m"):
+        garment.garment_prepare_soft(g, FABRIC, guide_n_m=True)
 
 
 @pytest.mark.parametrize("field", ["stretch_n_m", "bend_nm"])

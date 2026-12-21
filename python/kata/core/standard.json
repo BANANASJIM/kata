@@ -14,15 +14,17 @@
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
       "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
-      "outline_width": {"type": "float32", "transfer": "linear"}
+      "outline_width": {"type": "float32", "transfer": "linear"},
+      "color": {"type": "float32", "transfer": "linear"}
     },
     "corner": {
       "point": {"type": "uint32", "transfer": "topology"},
       "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
       "shading_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
       "flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
-      "tangent": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
-      "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"}
+      "tangent": {"type": "float32", "transfer": "linear", "unit": "xyz"},
+      "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
+      "color": {"type": "float32", "transfer": "linear"}
     },
     "face": {
       "id": {"type": "uint64", "transfer": "derive"},

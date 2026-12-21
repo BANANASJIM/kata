@@ -129,14 +129,14 @@ def remap_skin_joints(
         message = f"{subject} has weighted skin_joint indices {bad} out of range for {len(local_names)} joints"
         raise ValueError(message)
     if local_names == names:
-        return joints
+        return np.where(weighted, joints, np.uint16(0)).astype(np.uint16)
     index = {name: i for i, name in enumerate(names)}
     remapped = np.zeros_like(joints)
     for local_i, name in enumerate(local_names):
-        mask = joints == local_i
+        mask = (joints == local_i) & weighted
         if name in index:
             remapped[mask] = index[name]
-        elif weighted[mask].any():
+        elif mask.any():
             message = (
                 f"{subject} skin joint {name!r} is not in skeleton; "
                 "call skin.extend_joints(geometry, skeleton) or rig.retarget(...) first"

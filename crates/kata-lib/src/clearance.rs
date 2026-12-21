@@ -10,9 +10,15 @@ const AABB_PAD: f64 = 1e-4;
 const CLEARANCE_EPS: f64 = 1e-6;
 const CLEARANCE_MARGIN: f64 = 1e-6;
 const PENETRATION_EPS: f64 = 1e-5;
+const OPEN_BACK_DEPTH_MIN: f64 = 0.012;
+const OPEN_BACK_DEPTH_FACTOR: f64 = 2.0;
 const MAX_RESOLVE_ITERS: usize = 6;
 const PUSH_LEN_EPS: f64 = 1e-12;
 const STEP_SQ_EPS: f64 = 1e-24;
+
+fn open_back_depth(clearance_m: f64) -> f64 {
+    (clearance_m * OPEN_BACK_DEPTH_FACTOR).max(OPEN_BACK_DEPTH_MIN)
+}
 
 /// BVH-accelerated collection of closed or open obstacle surfaces for fast multi-obstacle clearance queries.
 pub struct ObstacleSet {
@@ -55,7 +61,8 @@ impl ObstacleSet {
         if self.is_empty() {
             return (0, 0);
         }
-        let query_pad = clearance_m + AABB_PAD;
+        let max_open_depth = open_back_depth(clearance_m);
+        let query_pad = max_open_depth.max(clearance_m) + AABB_PAD;
         let flags: Vec<(bool, bool)> = points
             .par_iter()
             .zip(active.par_iter())
@@ -67,7 +74,7 @@ impl ObstacleSet {
                 let mut pen = false;
                 let mut below = false;
                 for &obs_idx in candidates.iter() {
-                    if let Some((signed, _, _)) = self.obstacles[obs_idx].signed_clearance(pt) {
+                    if let Some((signed, _, _)) = self.obstacles[obs_idx].signed_clearance_bounded(pt, max_open_depth) {
                         if signed < -PENETRATION_EPS {
                             pen = true;
                             below = true;
@@ -93,14 +100,17 @@ impl ObstacleSet {
     /// Computes the minimum outward push vector needed for `start` to clear all obstacles by `clearance_m`.
     fn resolve_single(&self, start: DVec3, clearance_m: f64, candidates: &mut Vec<usize>) -> DVec3 {
         let target_clearance = clearance_m + CLEARANCE_MARGIN;
-        let query_pad = target_clearance + AABB_PAD;
+        let max_open_depth = open_back_depth(clearance_m);
+        let query_pad = max_open_depth.max(target_clearance) + AABB_PAD;
         let mut cur = start;
         let mut pushes: Vec<(DVec3, f64)> = Vec::new();
         for _ in 0..MAX_RESOLVE_ITERS {
             self.bvh.query(cur, query_pad, candidates);
             pushes.clear();
             for &obs_idx in candidates.iter() {
-                let Some((signed, foot, n_smooth)) = self.obstacles[obs_idx].signed_clearance(cur) else {
+                let Some((signed, foot, n_smooth)) =
+                    self.obstacles[obs_idx].signed_clearance_bounded(cur, max_open_depth)
+                else {
                     continue;
                 };
                 if signed >= clearance_m - CLEARANCE_EPS {

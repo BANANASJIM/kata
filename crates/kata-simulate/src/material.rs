@@ -53,10 +53,20 @@ pub fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super::BodyV
         hash.update(t.area.to_le_bytes());
     }
     if !body.segments.is_empty() || !body.hinges.is_empty() {
+        let hash_node = |hash: &mut Sha256, node: super::NodeRef| match node {
+            super::NodeRef::Surface(id) => {
+                hash.update([0u8]);
+                hash.update(id.to_le_bytes());
+            }
+            super::NodeRef::Interior(super::InteriorRef { interior }) => {
+                hash.update([1u8]);
+                hash.update(interior.to_le_bytes());
+            }
+        };
         hash.update(body.segments.len().to_le_bytes());
         for s in &body.segments {
-            hash.update(s.a.to_le_bytes());
-            hash.update(s.b.to_le_bytes());
+            hash_node(&mut hash, s.a);
+            hash_node(&mut hash, s.b);
             hash.update(s.rest_m.to_le_bytes());
             hash.update([u8::from(s.tension_only)]);
         }

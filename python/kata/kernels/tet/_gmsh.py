@@ -1,4 +1,4 @@
-"""Gmsh HXT 3D Delaunay tetrahedralization adapter: the sole place `gmsh` is imported.
+"""Gmsh 3D Delaunay tetrahedralization adapter: the sole place `gmsh` is imported.
 
 Pure numeric kernel (zero Kata imports): takes closed manifold oriented surface triangles
 (supporting multiple outer shells and enclosed inward cavities) and returns positively oriented
@@ -171,8 +171,15 @@ def _configure_gmsh(
     optimize: bool,
 ) -> None:
     gmsh.option.setNumber("General.Terminal", 0)
+    gmsh.option.setNumber("General.NumThreads", 1)
     gmsh.option.setNumber("Mesh.Algorithm3D", 10)
+    gmsh.option.setNumber("Mesh.MaxNumThreads1D", 1)
+    gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     gmsh.option.setNumber("Mesh.MaxNumThreads3D", 1)
+    gmsh.option.setNumber("Mesh.RandomSeed", 1)
+    gmsh.option.setNumber("Mesh.RandomFactor", 1e-9)
+    gmsh.option.setNumber("Mesh.RandomFactor3D", 1e-12)
+    gmsh.option.setNumber("Mesh.Reproducible", 1)
     extend = 0 if max_edge_m is not None else 1
     gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", extend)
     gmsh.option.setNumber("Mesh.MeshSizeFromPoints", extend)
@@ -197,6 +204,7 @@ def _run_gmsh(  # noqa: PLR0913
     with _GMSH_LOCK:
         if not gmsh.isInitialized():
             gmsh.initialize(argv=[], readConfigFiles=False, run=False, interruptible=False)
+        gmsh.option.setNumber("General.Terminal", 0)
         gmsh.clear()
         gmsh.model.add("kata_tet")
         try:

@@ -56,6 +56,11 @@ def validate_combine_params(
     """Validate `weld_tolerance_m` and deterministic part ordering."""
     tol: float | None = None
     if weld_tolerance_m is not None:
+        if isinstance(weld_tolerance_m, bool | np.bool_) or not isinstance(
+            weld_tolerance_m, int | float | np.integer | np.floating
+        ):
+            message = f"weld_tolerance_m must be a finite real number >= 0.0, got {type(weld_tolerance_m).__name__}"
+            raise TypeError(message)
         tol = float(weld_tolerance_m)
         if not math.isfinite(tol) or tol < 0.0:
             message = f"weld_tolerance_m must be finite and >= 0.0, got {weld_tolerance_m}"
@@ -148,6 +153,8 @@ def _pad_skin_part(
     if unified_tuple is not None:
         local_names = tuple(str(j) for j in tables.whole["joints"])
         raw_j = remap_skin_joints(raw_j, raw_w, local_names, unified_tuple, f"part {name!r}")
+    else:
+        raw_j = np.where(raw_w > 0, raw_j, np.uint16(0)).astype(np.uint16)
     pad = max_width - raw_j.shape[1]
     if pad > 0:
         raw_j = np.pad(raw_j, ((0, 0), (0, pad)), constant_values=0)

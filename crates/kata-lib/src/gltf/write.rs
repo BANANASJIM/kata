@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gltf::binary::{Glb, Header};
 use gltf::json::accessor::{ComponentType, Type};
+use gltf::json::buffer::Target;
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
 use kata_model::{Attribute, MTOON_SPEC_VERSION, Material, Mesh, PartTree, Sampler, SemanticPath, TextureRef};
@@ -104,7 +105,7 @@ fn library_json(tree: &PartTree, extra_textures: &[&TextureRef], out: &mut Out) 
         .collect::<Result<Vec<_>, _>>()?;
     let mut image_json = Vec::new();
     for (name, image) in &tree.images {
-        image_json.push(json!({"bufferView": out.view(&image.data), "mimeType": image.mime_type, "name": name}));
+        image_json.push(json!({"bufferView": out.view(&image.data, None), "mimeType": image.mime_type, "name": name}));
     }
     let mut texture_json = Vec::new();
     for (image, sampler) in textures.keys() {
@@ -202,7 +203,7 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
             .zip(skeleton.inverse_binds.iter())
             .map(|(name, &bind)| gltf_inverse_bind(name, bind))
             .collect::<Result<_, _>>()?;
-        let inverse_binds = out.push(&matrices, matrices.len(), Type::Mat4, ComponentType::F32);
+        let inverse_binds = out.push(&matrices, matrices.len(), Type::Mat4, ComponentType::F32, None);
         skins.push(
             json!({"joints": (0..skeleton.names.len()).collect::<Vec<_>>(), "inverseBindMatrices": inverse_binds}),
         );
@@ -356,17 +357,31 @@ struct Out {
 }
 
 impl Out {
-    fn view(&mut self, bytes: &[u8]) -> usize {
+    fn view(&mut self, bytes: &[u8], target: Option<Target>) -> usize {
         let start = self.bin.len().next_multiple_of(4);
         self.bin.resize(start, 0);
         self.bin.extend_from_slice(bytes);
-        self.views
-            .push(json!({"buffer": 0, "byteOffset": start, "byteLength": bytes.len()}));
+        let mut entry = json!({"buffer": 0, "byteOffset": start, "byteLength": bytes.len()});
+        if let Some(target) = target {
+            let code = match target {
+                Target::ArrayBuffer => 34962_u32,
+                Target::ElementArrayBuffer => 34963_u32,
+            };
+            entry["target"] = json!(code);
+        }
+        self.views.push(entry);
         self.views.len() - 1
     }
 
-    fn push<T: bytemuck::Pod>(&mut self, items: &[T], count: usize, ty: Type, component: ComponentType) -> usize {
-        let view = self.view(bytemuck::cast_slice(items));
+    fn push<T: bytemuck::Pod>(
+        &mut self,
+        items: &[T],
+        count: usize,
+        ty: Type,
+        component: ComponentType,
+        target: Option<Target>,
+    ) -> usize {
+        let view = self.view(bytemuck::cast_slice(items), target);
         self.accessors.push(json!({
             "bufferView": view,
             "componentType": component.as_gl_enum(),
@@ -377,44 +392,42 @@ impl Out {
     }
 
     fn vec3(&mut self, items: &[[f32; 3]]) -> usize {
-        let index = self.push(items, items.len(), Type::Vec3, ComponentType::F32);
+        let index = self.push(
+            items,
+            items.len(),
+            Type::Vec3,
+            ComponentType::F32,
+            Some(Target::ArrayBuffer),
+        );
         let [low, high] = kata_model::bounds(items.iter().copied());
         self.accessors[index]["min"] = json!(low);
         self.accessors[index]["max"] = json!(high);
         index
     }
 
-    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Value {
-        let mut attributes = serde_json::Map::new();
-        let mut put = |semantic: &Semantic, accessor: usize| attributes.insert(semantic.to_string(), json!(accessor));
-        put(&Semantic::Positions, self.vec3(&mesh.positions));
-        if let Some(normals) = &mesh.normals {
-            put(
-                &Semantic::Normals,
-                self.push(normals, normals.len(), Type::Vec3, ComponentType::F32),
-            );
+    fn push_skin_attributes(&mut self, mesh: &Mesh, attributes: &mut serde_json::Map<String, Value>) {
+        let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+            return;
+        };
+        for set in 0..joints.width.div_ceil(4) {
+            let w: Vec<[f32; 4]> = (0..weights.len()).map(|i| weights.quartet(i, set)).collect();
+            // glTF 2.0 section 3.7.3.1 requires joint index 0 whenever the corresponding weight is 0.
+            let j: Vec<[u16; 4]> = (0..joints.len())
+                .map(|i| {
+                    let jq = joints.quartet(i, set);
+                    let wq = w[i];
+                    std::array::from_fn(|k| if wq[k] == 0.0 { 0 } else { jq[k] })
+                })
+                .collect();
+            let slot = u32::try_from(set).expect("glTF accessor index");
+            let j_acc = self.push(&j, j.len(), Type::Vec4, ComponentType::U16, Some(Target::ArrayBuffer));
+            let w_acc = self.push(&w, w.len(), Type::Vec4, ComponentType::F32, Some(Target::ArrayBuffer));
+            attributes.insert(Semantic::Joints(slot).to_string(), json!(j_acc));
+            attributes.insert(Semantic::Weights(slot).to_string(), json!(w_acc));
         }
-        if let Some(uvs) = &mesh.uvs {
-            put(
-                &Semantic::TexCoords(0),
-                self.push(uvs, uvs.len(), Type::Vec2, ComponentType::F32),
-            );
-        }
-        if let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) {
-            for set in 0..joints.width.div_ceil(4) {
-                let j: Vec<_> = (0..joints.len()).map(|i| joints.quartet(i, set)).collect();
-                let w: Vec<_> = (0..weights.len()).map(|i| weights.quartet(i, set)).collect();
-                let slot = u32::try_from(set).expect("glTF accessor index");
-                put(
-                    &Semantic::Joints(slot),
-                    self.push(&j, j.len(), Type::Vec4, ComponentType::U16),
-                );
-                put(
-                    &Semantic::Weights(slot),
-                    self.push(&w, w.len(), Type::Vec4, ComponentType::F32),
-                );
-            }
-        }
+    }
+
+    fn push_extra_attributes(&mut self, mesh: &Mesh, attributes: &mut serde_json::Map<String, Value>) {
         for (name, attribute) in &mesh.attributes {
             let (Some(semantic), Some(values)) = (gltf_semantic(name, attribute.width), attribute.as_floats()) else {
                 continue;
@@ -429,21 +442,73 @@ impl Out {
             let accessor = match semantic {
                 Semantic::Tangents => {
                     let tangents = normalized_tangents(values, attribute.width);
-                    self.push(&tangents, tangents.len(), Type::Vec4, ComponentType::F32)
+                    self.push(
+                        &tangents,
+                        tangents.len(),
+                        Type::Vec4,
+                        ComponentType::F32,
+                        Some(Target::ArrayBuffer),
+                    )
                 }
                 Semantic::Colors(_) => {
                     let colors = clamped_colors(values);
                     let ty = if attribute.width == 3 { Type::Vec3 } else { Type::Vec4 };
-                    self.push(&colors, attribute.rows(), ty, ComponentType::F32)
+                    self.push(
+                        &colors,
+                        attribute.rows(),
+                        ty,
+                        ComponentType::F32,
+                        Some(Target::ArrayBuffer),
+                    )
                 }
                 _ => {
                     let ty = [Type::Scalar, Type::Vec2, Type::Vec3, Type::Vec4][attribute.width - 1];
-                    self.push(values, attribute.rows(), ty, ComponentType::F32)
+                    self.push(
+                        values,
+                        attribute.rows(),
+                        ty,
+                        ComponentType::F32,
+                        Some(Target::ArrayBuffer),
+                    )
                 }
             };
             attributes.insert(key, json!(accessor));
         }
-        let mut primitive = json!({"attributes": attributes, "indices": self.push(&mesh.indices, mesh.indices.len() * 3, Type::Scalar, ComponentType::U32)});
+    }
+
+    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Value {
+        let mut attributes = serde_json::Map::new();
+        attributes.insert(Semantic::Positions.to_string(), json!(self.vec3(&mesh.positions)));
+        if let Some(normals) = &mesh.normals {
+            let acc = self.push(
+                normals,
+                normals.len(),
+                Type::Vec3,
+                ComponentType::F32,
+                Some(Target::ArrayBuffer),
+            );
+            attributes.insert(Semantic::Normals.to_string(), json!(acc));
+        }
+        if let Some(uvs) = &mesh.uvs {
+            let acc = self.push(
+                uvs,
+                uvs.len(),
+                Type::Vec2,
+                ComponentType::F32,
+                Some(Target::ArrayBuffer),
+            );
+            attributes.insert(Semantic::TexCoords(0).to_string(), json!(acc));
+        }
+        self.push_skin_attributes(mesh, &mut attributes);
+        self.push_extra_attributes(mesh, &mut attributes);
+        let idx_acc = self.push(
+            &mesh.indices,
+            mesh.indices.len() * 3,
+            Type::Scalar,
+            ComponentType::U32,
+            Some(Target::ElementArrayBuffer),
+        );
+        let mut primitive = json!({"attributes": attributes, "indices": idx_acc});
         if let Some(material) = material {
             primitive["material"] = json!(material);
         }

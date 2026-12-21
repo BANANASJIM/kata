@@ -56,6 +56,23 @@ def _equal_default(given: Any, default: Any) -> bool:
     return _is_number(given) and abs(float(given) - float(default)) <= _EPS
 
 
+_GLTF_EXTENSION_GATES: dict[str, str] = {
+    "iridescence_ior": "iridescence",
+    "iridescence_thickness": "iridescence",
+    "thickness": "transmission",
+    "attenuation_color": "transmission",
+    "dispersion": "transmission",
+    "clearcoat_roughness": "clearcoat",
+    "clearcoat_normal": "clearcoat",
+    "anisotropy_rotation": "anisotropy_strength",
+}
+
+
+def _extension_inactive(gltf_pbr: Mapping[str, Any], gate_key: str) -> bool:
+    gate = gltf_pbr.get(gate_key, _GLTF_EXTENSION_DEFAULTS.get(gate_key, 0.0))
+    return not isinstance(gate, Mapping) and _equal_default(gate, 0.0)
+
+
 def _record_non_core_gltf_losses(
     gltf_pbr: Mapping[str, Any],
     subject: str,
@@ -64,12 +81,19 @@ def _record_non_core_gltf_losses(
     for key, default in _GLTF_EXTENSION_DEFAULTS.items():
         if key not in gltf_pbr:
             continue
+        gate_key = _GLTF_EXTENSION_GATES.get(key)
+        if gate_key is not None and _extension_inactive(gltf_pbr, gate_key):
+            continue
         val = gltf_pbr[key]
         if isinstance(val, Mapping) or not _equal_default(val, default):
             _manifest_entry(manifest, "dropped", subject, f"gltf_pbr.{key} unsupported in core glTF 2.0 material")
     for geom_key in ("clearcoat_normal", "tangent"):
-        if geom_key in gltf_pbr:
-            _manifest_entry(manifest, "dropped", subject, f"gltf_pbr.{geom_key} unsupported in core glTF 2.0 material")
+        if geom_key not in gltf_pbr:
+            continue
+        gate_key = _GLTF_EXTENSION_GATES.get(geom_key)
+        if gate_key is not None and _extension_inactive(gltf_pbr, gate_key):
+            continue
+        _manifest_entry(manifest, "dropped", subject, f"gltf_pbr.{geom_key} unsupported in core glTF 2.0 material")
 
 
 def _apply_emissive(

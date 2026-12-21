@@ -353,9 +353,14 @@ fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
         .insert("TEXCOORD_1".into(), Attribute::floats(2, [0.25, 0.75].repeat(4)));
     let (back, report) = gltf::read(&gltf::build(&tree).expect("build").to_glb().expect("write"), None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
+    let uv1 = &back.parts.values().next().expect("part").attributes["uv1"];
+    assert_eq!(uv1.level, kata_model::Level::Corner);
+    assert_eq!(uv1.carry, kata_model::Carry::LinearInIsland);
     assert_eq!(
-        back.parts.values().next().expect("part").attributes["TEXCOORD_1"],
+        uv1.as_floats().expect("floats"),
         tree.parts.values().next().expect("part").attributes["TEXCOORD_1"]
+            .as_floats()
+            .expect("floats")
     );
     let mtoon = back.materials["skin"].mtoon.as_ref().expect("mtoon");
     assert_eq!(
@@ -472,17 +477,20 @@ fn lowercase_kata_corner_attributes_map_to_gltf_semantics() {
     let (back, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
     let back_mesh = back.parts.values().next().expect("part");
-    assert_eq!(back_mesh.attributes["TANGENT"].width, 4);
+    assert_eq!(back_mesh.attributes["tangent"].level, kata_model::Level::Corner);
+    assert_eq!(back_mesh.attributes["tangent"].width, 4);
     assert_eq!(
-        back_mesh.attributes["TANGENT"].as_floats().expect("floats"),
+        back_mesh.attributes["tangent"].as_floats().expect("floats"),
         &[1.0, 0.0, 0.0, 1.0].repeat(4)[..]
     );
+    assert_eq!(back_mesh.attributes["uv1"].level, kata_model::Level::Corner);
     assert_eq!(
-        back_mesh.attributes["TEXCOORD_1"].as_floats().expect("floats"),
+        back_mesh.attributes["uv1"].as_floats().expect("floats"),
         &[0.25, 0.75].repeat(4)[..]
     );
+    assert_eq!(back_mesh.attributes["color"].level, kata_model::Level::Corner);
     assert_eq!(
-        back_mesh.attributes["COLOR_0"].as_floats().expect("floats"),
+        back_mesh.attributes["color"].as_floats().expect("floats"),
         &[0.5, 0.25, 1.0, 0.8].repeat(4)[..]
     );
 }

@@ -217,3 +217,21 @@ def test_native_stamp_falls_back_when_module_has_no_spec(monkeypatch: pytest.Mon
         assert native._native_stamp() == metadata.version("kata")  # noqa: SLF001
     finally:
         native._native_stamp.cache_clear()  # noqa: SLF001
+
+
+def test_save_rejects_non_finite_recipe_arguments(tmp_path: Path) -> None:
+    from kata.core import recipe as core_recipe  # noqa: PLC0415
+    from kata.core.store import Store  # noqa: PLC0415
+    from kata.io import native  # noqa: PLC0415
+
+    bad_step = core_recipe.Step(
+        id="s1",
+        algorithm="shift",
+        version=1,
+        sha256="0" * 64,
+        writes={"out": "M"},
+        parameters={"by": float("nan")},
+    )
+    bad_recipe = core_recipe.Recipe(standard=1, entries=(bad_step,))
+    with pytest.raises(ValueError, match="JSON compliant"):
+        native.write(tmp_path / "bad_nan", bad_recipe, Store())

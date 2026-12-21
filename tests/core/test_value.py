@@ -566,3 +566,21 @@ def test_value_rejects_object_dtype_and_plain_ndarrays_and_roundtrips_pipe_keys(
         loaded_item = loaded[key]
         assert isinstance(loaded_item, value.Data)
         np.testing.assert_array_equal(loaded_item.arrays["a|b|c"], piped.arrays["a|b|c"])
+
+
+def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan(tmp_path: Path) -> None:
+    for bad in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError, match="finite"):
+            Geometry.polygons([[bad, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
+
+    for bad_plain in ({1, 2}, frozenset({1, 2}), b"abc", bytearray(b"abc"), memoryview(b"abc")):
+        with pytest.raises(TypeError, match="not allowed in plain data"):
+            value.Data(bad_plain)
+        with pytest.raises(TypeError, match="not allowed in plain data"):
+            Geometry(whole={"bad": bad_plain})
+
+    nan_data = value.Data({"x": float("nan")})
+    with pytest.raises(ValueError, match="JSON compliant"):
+        value.digest(nan_data)
+    with pytest.raises(ValueError, match="JSON compliant"):
+        value.save(tmp_path / "nan.npz", {"d": nan_data})

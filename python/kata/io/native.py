@@ -171,7 +171,7 @@ def _read(folder: Path) -> dict[str, Entry]:
 def write(folder: Path, recipe: Recipe, store: Store) -> None:
     """Save a character. The cache is written too, marked with the Kata version and native binary digest."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / RECIPE).write_text(json.dumps(recipe.to_json(), indent=1))
+    (folder / RECIPE).write_text(json.dumps(recipe.to_json(), indent=1, allow_nan=False))
     (folder / "arrays").mkdir(exist_ok=True)
     for sha, array in store.arrays.items():
         file = folder / "arrays" / f"{sha}.npy"
