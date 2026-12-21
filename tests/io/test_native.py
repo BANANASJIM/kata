@@ -341,3 +341,116 @@ def test_tampered_kept_and_array_blobs_fail_sha256_verification(tmp_path: Path) 
     toy.CALLS.clear()
     assert toy.xs(kata.open(folder, c.library)["M"]) == toy.xs(c["M"])
     assert toy.CALLS == []
+
+
+def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_format(tmp_path: Path) -> None:
+    import json  # noqa: PLC0415
+
+    c = toy.bone_and_muscle(tmp_path).apply(toy.scale, "B", id="longer", factor=2)
+    folder = tmp_path / "saved"
+    kata.save(c, folder)
+
+    recipe_text = (folder / "recipe.json").read_text()
+    assert recipe_text.endswith("\n")
+    lines = recipe_text.splitlines()
+    assert len(lines) == len(c.recipe.entries) + 2
+    assert lines[0].startswith('{"standard":1,"algorithms":{')
+    assert lines[0].endswith('"entries":[')
+    for line in lines[1:-1]:
+        assert line.startswith('{"id":')
+        parsed_entry = json.loads(line.rstrip(","))
+        assert "sha256" not in parsed_entry or "recipe" in parsed_entry
+        assert "version" not in parsed_entry
+    assert lines[-1] == "]}"
+    assert kata.open(folder, c.library).recipe == c.recipe
+
+    shared = c.share("compact-shared", **toy.ABOUT)
+    content_path = tmp_path / "library" / "compact-shared" / "1" / "content.json"
+    shared_text = content_path.read_text()
+    assert shared_text.endswith("\n")
+    shared_lines = shared_text.splitlines()
+    assert len(shared_lines) == len(c.recipe.entries) + 2
+    assert shared_lines[0].endswith('"entries":[')
+    assert shared_lines[-1] == "]}"
+    assert json.loads(shared_text) == shared.content
+
+
+def test_large_numeric_list_parameters_offload_round_trip_share_and_verify_sha256(tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+
+    from kata.core.store import is_ref  # noqa: PLC0415
+
+    lib = toy.library(tmp_path)
+    mod_file = tmp_path / "list_echo.py"
+    mod_file.write_text(
+        "from kata.core.value import Data\n"
+        "def echo_lists(*, ids_i64, ids_u64, coords_2d, matrix_4x4) -> Data:\n"
+        "    for item in (ids_i64, ids_u64, coords_2d, matrix_4x4):\n"
+        "        assert type(item) is list, type(item)\n"
+        "    return Data(value={'ids_i64': ids_i64, 'ids_u64': ids_u64, 'coords_2d': coords_2d, "
+        "'matrix_4x4': matrix_4x4})\n"
+    )
+    spec = importlib.util.spec_from_file_location("list_echo", mod_file)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    echo_lists = kata.algorithm.publish(lib, module.echo_lists, id="agent/echo_lists", **toy.ABOUT)
+
+    ids_i64 = [-(1 << 63), *range(63)]
+    ids_u64 = [0, *range(1 << 63, (1 << 63) + 62), (1 << 64) - 1]
+    coords_2d = [[float(i), float(i) + 0.5, -float(i)] for i in range(22)]
+    matrix_4x4 = [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+
+    c = kata.Character(lib).apply(
+        echo_lists,
+        "out",
+        id="echo",
+        ids_i64=ids_i64,
+        ids_u64=ids_u64,
+        coords_2d=coords_2d,
+        matrix_4x4=matrix_4x4,
+    )
+    step_params = c.recipe.entries[0].parameters
+    for key, expected_dtype in [("ids_i64", np.int64), ("ids_u64", np.uint64), ("coords_2d", np.float64)]:
+        ref = step_params[key]
+        assert is_ref(ref)
+        assert ref["as"] == "list"
+        assert c.store.arrays[ref["store"]].dtype == expected_dtype
+    assert step_params["matrix_4x4"] == matrix_4x4
+
+    out = c["out"]
+    assert isinstance(out, kata.Data)
+    assert out.value["ids_i64"] == tuple(ids_i64)
+    assert out.value["ids_u64"] == tuple(ids_u64)
+    assert out.value["coords_2d"] == tuple(tuple(row) for row in coords_2d)
+
+    # Save, drop cache, reopen: rebuilds cleanly from offloaded .npy files.
+    folder = tmp_path / "saved_lists"
+    kata.save(c, folder)
+    shutil.rmtree(folder / "cache")
+    reopened = kata.open(folder, lib)
+    rebuilt = reopened["out"]
+    assert isinstance(rebuilt, kata.Data)
+    assert rebuilt.value == out.value
+
+    # Tampering with an offloaded list .npy is caught immediately by SHA-256 verification.
+    offloaded_sha = step_params["ids_u64"]["store"]
+    npy_file = folder / "arrays" / f"{offloaded_sha}.npy"
+    orig_bytes = npy_file.read_bytes()
+    np.save(npy_file, np.zeros(64, dtype=np.uint64))
+    with pytest.raises(ValueError, match="corrupt store array"):
+        kata.open(folder, lib)
+    npy_file.write_bytes(orig_bytes)
+
+    # Character.share() bundles offloaded list arrays and round-trips into a fresh Library/Character.
+    shared = c.share("shared-lists", **toy.ABOUT)
+    assert ("shared-lists/arrays", 1) in shared.uses
+    assert "arrays" in shared.content
+    fresh_lib = toy.library(tmp_path)
+    used = kata.Character(fresh_lib).use(fresh_lib.get(shared.id, shared.version), id="u")
+    used_out = used["out"]
+    assert isinstance(used_out, kata.Data)
+    assert used_out.value == out.value

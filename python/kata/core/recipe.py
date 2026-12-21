@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+import json
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from kata.core.error import Refused
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
 
 @dataclass(frozen=True)
@@ -23,9 +25,9 @@ class Step:
 
     id: str
     algorithm: str
-    version: int
-    sha256: str
-    writes: dict[str, str]
+    version: int = 1
+    sha256: str = ""
+    writes: dict[str, str] = field(default_factory=dict)
     parameters: dict[str, Any] = field(default_factory=dict)
     previous: dict[str, str] = field(default_factory=dict)
     at: dict[str, tuple[str, str | None]] = field(default_factory=dict)
@@ -45,8 +47,8 @@ class Use:
 
     id: str
     recipe: str
-    version: int
-    sha256: str
+    version: int = 1
+    sha256: str = ""
     parameters: dict[str, Any] = field(default_factory=dict)
     prefix: str = ""
     outer: dict[str, str] = field(default_factory=dict)
@@ -56,10 +58,90 @@ class Use:
 type Entry = Step | Use
 
 
-def entry(data: dict[str, Any]) -> Entry:
+def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = None) -> Entry:
     if "recipe" in data:
-        return Use(**{**data, "changes": tuple(data.get("changes", ()))})
-    return Step(**{**data, "at": {name: tuple(read) for name, read in data.get("at", {}).items()}})
+        return Use(
+            id=data["id"],
+            recipe=data["recipe"],
+            version=data.get("version", 1),
+            sha256=data.get("sha256", ""),
+            parameters=dict(data.get("parameters", {})),
+            prefix=data.get("prefix", ""),
+            outer=dict(data.get("outer", {})),
+            changes=tuple(data.get("changes", ())),
+        )
+    version = data.get("version", 1)
+    key = f"{data['algorithm']}@{version}"
+    sha256 = data["sha256"] if "sha256" in data else (algorithms or {}).get(key, "")
+    return Step(
+        id=data["id"],
+        algorithm=data["algorithm"],
+        version=version,
+        sha256=sha256,
+        writes=dict(data.get("writes", {})),
+        parameters=dict(data.get("parameters", {})),
+        previous=dict(data.get("previous", {})),
+        at={name: (read[0], read[1]) for name, read in data.get("at", {}).items()},
+        live=dict(data.get("live", {})),
+        freeze=data.get("freeze"),
+        note=data.get("note"),
+    )
+
+
+def _use_to_json(item: Use) -> dict[str, Any]:
+    out: dict[str, Any] = {"id": item.id, "recipe": item.recipe}
+    if item.version != 1:
+        out["version"] = item.version
+    if item.sha256:
+        out["sha256"] = item.sha256
+    if item.parameters:
+        out["parameters"] = deepcopy(item.parameters)
+    if item.prefix:
+        out["prefix"] = item.prefix
+    if item.outer:
+        out["outer"] = dict(item.outer)
+    if item.changes:
+        out["changes"] = [deepcopy(change) for change in item.changes]
+    return out
+
+
+def _step_to_json(item: Step, algorithms: Mapping[str, str]) -> dict[str, Any]:
+    out: dict[str, Any] = {"id": item.id, "algorithm": item.algorithm}
+    if item.version != 1:
+        out["version"] = item.version
+    key = f"{item.algorithm}@{item.version}"
+    if item.sha256 != algorithms.get(key, ""):
+        out["sha256"] = item.sha256
+    out["writes"] = dict(item.writes)
+    if item.parameters:
+        out["parameters"] = deepcopy(item.parameters)
+    if item.previous:
+        out["previous"] = dict(item.previous)
+    if item.at:
+        out["at"] = {name: [slot, step_id] for name, (slot, step_id) in item.at.items()}
+    if item.live:
+        out["live"] = dict(item.live)
+    if item.freeze is not None:
+        out["freeze"] = item.freeze
+    if item.note is not None:
+        out["note"] = deepcopy(item.note)
+    return out
+
+
+def _entry_to_json(item: Entry, algorithms: Mapping[str, str]) -> dict[str, Any]:
+    return _use_to_json(item) if isinstance(item, Use) else _step_to_json(item, algorithms)
+
+
+def format_json(data: Mapping[str, Any]) -> str:
+    """Serialize a recipe mapping as compact JSON with one entry per line."""
+    entries = data.get("entries")
+    if not isinstance(entries, (list, tuple)) or not entries:
+        return json.dumps(data, separators=(",", ":"), allow_nan=False) + "\n"
+    meta = {key: item for key, item in data.items() if key != "entries"}
+    prefix = json.dumps(meta, separators=(",", ":"), allow_nan=False)[:-1]
+    sep = "," if meta else ""
+    lines = ",\n".join(json.dumps(item, separators=(",", ":"), allow_nan=False) for item in entries)
+    return f'{prefix}{sep}"entries":[\n{lines}\n]}}\n'
 
 
 @dataclass(frozen=True)
@@ -120,8 +202,18 @@ class Recipe:
         return replace(self, entries=self.entries[: self._index(id) + 1])
 
     def to_json(self) -> dict[str, Any]:
-        return asdict(self)
+        seen: dict[str, str] = {}
+        for item in self.entries:
+            if isinstance(item, Step) and item.sha256:
+                seen.setdefault(f"{item.algorithm}@{item.version}", item.sha256)
+        algorithms = dict(sorted(seen.items()))
+        out: dict[str, Any] = {"standard": self.standard}
+        if algorithms:
+            out["algorithms"] = algorithms
+        out["entries"] = [_entry_to_json(item, algorithms) for item in self.entries]
+        return out
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> Recipe:
-        return cls(data["standard"], tuple(entry(item) for item in data["entries"]))
+    def from_json(cls, data: Mapping[str, Any]) -> Recipe:
+        algorithms = data.get("algorithms")
+        return cls(data["standard"], tuple(entry(item, algorithms=algorithms) for item in data["entries"]))
