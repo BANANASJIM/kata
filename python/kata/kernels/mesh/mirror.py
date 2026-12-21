@@ -1,0 +1,159 @@
+"""Pure-array coordinate-plane reflection, winding reversal, and side-token swapping."""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata.kernels.mesh.topology import TRIANGLE
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from numpy.typing import NDArray
+
+    from kata.kernels.mesh.topology import MeshTables
+
+AXES = {"x": 0, "y": 1, "z": 2}
+_MIRROR_CORNER_VECTORS = frozenset({"normal", "tangent"})
+_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal"})
+_SIDE_SWAP = {
+    "L": "R",
+    "R": "L",
+    "l": "r",
+    "r": "l",
+    "left": "right",
+    "right": "left",
+    "Left": "Right",
+    "Right": "Left",
+    "LEFT": "RIGHT",
+    "RIGHT": "LEFT",
+}
+_SIDE_TOKEN = re.compile(
+    r"(?<![A-Za-z])(?:left|right|Left|Right|LEFT|RIGHT)(?![A-Za-z])"
+    r"|(?<=[._-])[LlRr](?=[._-]|$)"
+    r"|^[LlRr](?=[._-])"
+    r"|(?<![A-Za-z])(?:Left|Right|left|right)(?=[A-Z])"
+    r"|(?<=[a-z0-9])(?:Left|Right)(?![a-z])"
+)
+
+
+def reverse_face_corner_order(sizes: NDArray[Any]) -> NDArray[np.intp]:
+    """Per-polygon corner permutation keeping corner 0 fixed and reversing the remaining corners."""
+    counts = sizes.astype(np.intp)
+    ends = np.cumsum(counts, dtype=np.intp)
+    starts = ends - counts
+    face_of_corner = np.repeat(np.arange(len(counts), dtype=np.intp), counts)
+    idx = np.arange(int(ends[-1]), dtype=np.intp)
+    local = idx - starts[face_of_corner]
+    return np.asarray(np.where(local == 0, idx, starts[face_of_corner] + ends[face_of_corner] - idx), dtype=np.intp)
+
+
+def swap_side_name(name: str) -> str:
+    """Swap left/right tokens in a joint or landmark name."""
+    return _SIDE_TOKEN.sub(lambda match: _SIDE_SWAP[match.group(0)], name)
+
+
+def _mirror_points(point_table: Mapping[str, Any], col: int) -> dict[str, Any]:
+    point: dict[str, Any] = {}
+    for name, array in point_table.items():
+        if name in _MIRROR_POINT_VECTORS or name.startswith("morph/"):
+            reflected = array.copy()
+            reflected[:, col] = -reflected[:, col]
+            point[name] = reflected
+    return point
+
+
+def _mirror_corners(
+    corner_table: Mapping[str, Any],
+    face_table: Mapping[str, Any],
+    col: int,
+    *,
+    flip_u: bool,
+) -> dict[str, Any]:
+    if "point" not in corner_table or "size" not in face_table or len(face_table["size"]) == 0:
+        return {}
+    order = reverse_face_corner_order(face_table["size"])
+    corner: dict[str, Any] = {}
+    for name, array in corner_table.items():
+        reordered = array[order].copy()
+        if name in _MIRROR_CORNER_VECTORS:
+            reordered[:, col] = -reordered[:, col]
+        elif name == "uv" and flip_u:
+            reordered[:, 0] = 1.0 - reordered[:, 0]
+        elif name == "flow" and flip_u:
+            reordered[:, 0] = -reordered[:, 0]
+        corner[name] = reordered
+    return corner
+
+
+def _mirror_landmarks(
+    face_table: Mapping[str, Any],
+    whole_table: Mapping[str, Any],
+    *,
+    swap_sides: bool,
+) -> dict[str, dict[str, Any]]:
+    marks: Mapping[str, Mapping[str, Any]] = whole_table["landmarks"]
+    size_by_id = {int(fid): int(size) for fid, size in zip(face_table["id"], face_table["size"], strict=True)}
+    remapped: dict[str, dict[str, Any]] = {}
+    for name, anchor in marks.items():
+        face_id = int(anchor["face"])
+        if face_id not in size_by_id:
+            message = f"landmark {name!r} references unknown face ID {face_id}"
+            raise ValueError(message)
+        face_size = size_by_id[face_id]
+        tri = int(anchor["triangle"])
+        max_tri = face_size - TRIANGLE
+        if not 0 <= tri <= max_tri:
+            message = f"landmark {name!r} triangle index {tri} out of range for face {face_id} of size {face_size}"
+            raise ValueError(message)
+        w0, w1, w2 = anchor["barycentric"]
+        key = swap_side_name(str(name)) if swap_sides else str(name)
+        remapped[key] = {
+            **anchor,
+            "face": face_id,
+            "triangle": max_tri - tri,
+            "barycentric": [float(w0), float(w2), float(w1)],
+        }
+    return remapped
+
+
+def _mirror_whole(
+    face_table: Mapping[str, Any],
+    whole_table: Mapping[str, Any],
+    *,
+    swap_sides: bool,
+) -> dict[str, Any]:
+    whole: dict[str, Any] = {}
+    if swap_sides and "joints" in whole_table:
+        whole["joints"] = [swap_side_name(str(name)) for name in whole_table["joints"]]
+    if whole_table.get("landmarks"):
+        whole["landmarks"] = _mirror_landmarks(face_table, whole_table, swap_sides=swap_sides)
+    return whole
+
+
+def mirror_tables(
+    tables: MeshTables,
+    *,
+    axis: str = "x",
+    flip_u: bool = True,
+    swap_sides: bool = True,
+) -> dict[str, Mapping[str, Any]]:
+    """Compute replacement point, corner, and whole tables for a mirrored polygon mesh."""
+    if axis not in AXES:
+        message = f"axis must be one of {sorted(AXES)}, got {axis!r}"
+        raise ValueError(message)
+    col = AXES[axis]
+    changes: dict[str, Mapping[str, Any]] = {}
+    point = _mirror_points(tables.point, col)
+    if point:
+        changes["point"] = point
+    corner = _mirror_corners(tables.corner, tables.face, col, flip_u=flip_u)
+    if corner:
+        changes["corner"] = corner
+    whole = _mirror_whole(tables.face, tables.whole, swap_sides=swap_sides)
+    if whole:
+        changes["whole"] = whole
+    return changes
