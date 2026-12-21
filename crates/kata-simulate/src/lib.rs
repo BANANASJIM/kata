@@ -775,7 +775,7 @@ impl Settings {
                 "reached": reached_map,
             },
             "geometry": geometry,
-            "solver": solver_json(&backend::meta(), near_m, min_gap_m, &solver_config, contact_params),
+            "solver": solver_json(&reply.backend, near_m, min_gap_m, &solver_config, contact_params),
             "warnings": warnings,
         }))
     }

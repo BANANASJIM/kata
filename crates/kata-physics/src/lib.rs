@@ -3,6 +3,9 @@
 //! Simulation and domain crates (`kata-simulate`, `kata-garment`) build and audit problems using only these types;
 //! concrete solver backends implement [`Solver`] to translate [`Problem`] into their own
 //! representation.
+mod capabilities;
+
+pub use capabilities::Capabilities;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -30,7 +33,7 @@ pub struct Hinge {
     pub stiffness: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PinGroup {
     pub points: Vec<u32>,
     /// Empty uses `body.target[p]` for each point; otherwise one target per point.
@@ -40,7 +43,7 @@ pub struct PinGroup {
     pub tolerance_m: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[repr(u8)]
 pub enum AttachmentKind {
     PointPoint = 0,
@@ -68,7 +71,7 @@ impl AttachmentKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AttachmentGroup {
     pub body_a: u32,
     pub body_b: u32,
@@ -83,7 +86,7 @@ pub struct AttachmentGroup {
     pub tolerance_m: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CrossLink {
     pub body_a: u32,
     pub node_a: u32,
@@ -94,7 +97,7 @@ pub struct CrossLink {
     pub tension_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ContactParams {
     pub min_stiffness: f64,
     pub max_stiffness: f64,
@@ -115,7 +118,7 @@ impl Default for ContactParams {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Kind {
     /// Every point held at its target position; participates in contact and attachments only.
     Pinned,
@@ -123,7 +126,7 @@ pub enum Kind {
     Soft,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Body {
     pub kind: Kind,
     pub rest: Vec<[f64; 3]>,
@@ -164,7 +167,7 @@ pub struct Body {
     pub loads: Vec<(u32, [f64; 3])>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Problem {
     pub tolerance_n: f64,
     pub iterations: u32,
@@ -179,7 +182,7 @@ pub struct Problem {
 }
 
 /// Solver-neutral execution, step, contact, and pin budgets.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub threads: u32,
@@ -203,6 +206,8 @@ pub struct BackendMeta {
 
 #[derive(Clone, Debug)]
 pub struct Reply {
+    /// Backend that produced this reply.
+    pub backend: BackendMeta,
     /// The residual at `positions` is within the requested tolerance.
     pub converged: bool,
     pub newton_steps: u32,
@@ -218,14 +223,19 @@ pub struct Reply {
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
 }
 
 /// Quasi-static equilibrium solver backend consuming the solver-neutral [`Problem`] IR.
-pub trait Solver {
+pub trait Solver: Send + Sync {
+    fn name(&self) -> &'static str;
     fn meta(&self) -> BackendMeta;
+    fn available(&self) -> bool;
+    fn capabilities(&self) -> Capabilities;
     fn solve(&self, problem: &Problem, config: &Config) -> Result<Reply, Error>;
 }
 
@@ -765,5 +775,137 @@ mod tests {
         let mut bad_target = problem;
         bad_target.bodies[0].target[0][2] = f64::NEG_INFINITY;
         assert!(bad_target.validate().is_err());
+    }
+
+    fn unit_tet_body() -> Body {
+        let mut body = empty_body(Kind::Soft, 4);
+        let rest = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        body.rest = rest.to_vec();
+        body.start = rest.to_vec();
+        body.target = rest.to_vec();
+        body.triangles = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        body.tets = vec![[0, 1, 2, 3]];
+        body.shape = vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]];
+        body.volume = vec![1.0 / 6.0];
+        body.volume_density = 1000.0;
+        body.solid_moduli = [500.0, 1500.0];
+        body.pin_groups.push(PinGroup {
+            points: vec![0, 1, 2],
+            targets: vec![],
+            stiffness_n_m: 1e6,
+            tolerance_m: 1e-6,
+        });
+        body
+    }
+
+    #[test]
+    fn capabilities_satisfies_and_missing_report_exact_gaps() {
+        let required = Capabilities {
+            composite_body: true,
+            active_prestrain: true,
+            pair_contact_matrix: true,
+            ..Capabilities::default()
+        };
+        let limited = Capabilities {
+            pair_contact_matrix: true,
+            ..Capabilities::default()
+        };
+        assert!(Capabilities::all().satisfies(&required));
+        assert_eq!(Capabilities::all().missing(&required), Vec::<&str>::new());
+        assert!(!limited.satisfies(&required));
+        assert_eq!(limited.missing(&required), vec!["composite_body", "active_prestrain"]);
+    }
+
+    #[test]
+    fn required_capabilities_distinguishes_plain_and_specialized_problems() {
+        // Plain tet body with identity active stretch and stationary hard pins needs no advanced features.
+        let mut problem = Problem {
+            tolerance_n: 1e-6,
+            iterations: 50,
+            gravity: [0.0, -9.81, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![unit_tet_body()],
+            pairs: vec![],
+            pair_friction: vec![],
+            attachments: vec![],
+            links: vec![],
+        };
+        assert_eq!(problem.required_capabilities(), Capabilities::default());
+
+        // Adding pairs requests only pair_contact_matrix.
+        problem.pairs = vec![[0, 0]];
+        problem.pair_friction = vec![0.3];
+        assert_eq!(
+            problem.required_capabilities(),
+            Capabilities {
+                pair_contact_matrix: true,
+                ..Capabilities::default()
+            }
+        );
+
+        // Active prestrain (non-identity Dm * shape) flags active_prestrain.
+        let mut prestrained = problem.clone();
+        prestrained.bodies[0].shape[0] = [1.2, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.9];
+        assert!(prestrained.required_capabilities().active_prestrain);
+
+        // Composite body (tet + membrane), tri_rest, hinges, tension_only segment, loads, soft pin.
+        let mut rich = problem.clone();
+        rich.bodies[0].membrane_moduli = [10.0, 20.0];
+        rich.bodies[0].tri_rest = vec![
+            TriRest {
+                dm_inv: [1.0, 0.0, 0.0, 1.0],
+                area: 0.5,
+            };
+            4
+        ];
+        rich.bodies[0].hinges.push(Hinge {
+            verts: [0, 1, 2, 3],
+            rest_angle: 0.25,
+            edge_over_height: 1.0,
+            stiffness: 1.0,
+        });
+        rich.bodies[0].segments.push(Segment {
+            a: 0,
+            b: 3,
+            rest_m: 1.0,
+            stiffness_n_m: 100.0,
+            tension_only: true,
+        });
+        rich.bodies[0].loads.push((3, [0.0, -1.0, 0.0]));
+        rich.bodies[0].pin_groups[0].tolerance_m = 0.0;
+        let caps = rich.required_capabilities();
+        assert!(caps.composite_body);
+        assert!(caps.explicit_tri_rest);
+        assert!(caps.explicit_rest_angle);
+        assert!(caps.segments);
+        assert!(caps.tension_only);
+        assert!(caps.nodal_loads);
+        assert!(caps.soft_pins);
+
+        // Weightless soft body under nonzero gravity requires exact quasistatic solving.
+        let mut weightless = problem.clone();
+        weightless.bodies[0].volume_density = 0.0;
+        assert!(weightless.required_capabilities().quasistatic);
+
+        // Soft tet body carrying nonzero surface_density requires composite_body support.
+        let mut tet_surface_mass = problem.clone();
+        tet_surface_mass.bodies[0].surface_density = 0.5;
+        assert!(tet_surface_mass.required_capabilities().composite_body);
+
+        // Pinned body with start == target still inspects pin_groups (soft elastic pin or shifted target).
+        let mut pinned_soft_pin = problem;
+        let mut pinned = empty_body(Kind::Pinned, 3);
+        pinned.rest = vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        pinned.start = pinned.rest.clone();
+        pinned.target = pinned.rest.clone();
+        pinned.triangles = vec![[0, 1, 2]];
+        pinned.pin_groups.push(PinGroup {
+            points: vec![0, 1, 2],
+            targets: vec![],
+            stiffness_n_m: 1e6,
+            tolerance_m: 0.0,
+        });
+        pinned_soft_pin.bodies.push(pinned);
+        assert!(pinned_soft_pin.required_capabilities().soft_pins);
     }
 }

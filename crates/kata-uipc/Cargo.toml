@@ -1,0 +1,18 @@
+[package]
+name = "kata-uipc"
+description = "Kata L1: libuipc CUDA physics solver backend via persistent worker subprocess"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-physics.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
