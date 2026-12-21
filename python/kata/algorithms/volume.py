@@ -722,6 +722,130 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
     }
 
 
+def _validate_modulus_pair(name: str, value: Any) -> tuple[float, float]:
+    if isinstance(value, str | bytes | bytearray | Mapping):
+        msg = f"{name} must be a 2-element sequence [mu_pa, kappa_pa]"
+        raise TypeError(msg)
+    if isinstance(value, np.ndarray):
+        if value.ndim != 1 or len(value) != _MODULI_COLS:
+            msg = f"{name} must have length 2 [mu_pa, kappa_pa]; got shape {value.shape}"
+            raise ValueError(msg)
+        items: list[Any] = value.tolist()
+    elif isinstance(value, Sequence):
+        if len(value) != _MODULI_COLS:
+            msg = f"{name} must have length 2 [mu_pa, kappa_pa]; got length {len(value)}"
+            raise ValueError(msg)
+        items = list(value)
+    else:
+        msg = f"{name} must be a 2-element sequence [mu_pa, kappa_pa]"
+        raise TypeError(msg)
+    return _validate_positive(f"{name}[0]", items[0]), _validate_positive(f"{name}[1]", items[1])
+
+
+def _flatten_pin_ids(pins: Any) -> Any:
+    if isinstance(pins, str | bytes | bytearray | Mapping):
+        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+        raise TypeError(msg)
+    if isinstance(pins, np.ndarray):
+        return pins.ravel() if pins.ndim == 2 else pins  # noqa: PLR2004
+    if not isinstance(pins, Sequence):
+        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+        raise TypeError(msg)
+    if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins):
+        flat: list[Any] = []
+        for group in pins:
+            if isinstance(group, str | bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
+                msg = "pins groups must be sequences of integer point IDs"
+                raise TypeError(msg)
+            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
+        return flat
+    return pins
+
+
+@register(id="moduli_from_pins")
+def moduli_from_pins(  # noqa: PLR0913
+    volume: Data,
+    geometry: Geometry,
+    *,
+    pins: Any,
+    pin_moduli_pa: Sequence[float],
+    core_moduli_pa: Sequence[float],
+    transition_m: float,
+) -> tuple[Data, dict[str, Any]]:
+    """Assign spatially varying per-tetrahedron moduli transitioning smoothly from pinned boundary nodes.
+
+    Computes shortest-path distance along tetrahedral mesh edges from `pins` (a flat sequence of surface
+    point IDs or nested groups of surface point IDs), applies a C1 smoothstep ramp over `transition_m`
+    metres, and linearly blends `[mu_pa, kappa_pa]` from `pin_moduli_pa` at pins to `core_moduli_pa` in
+    the interior. Returns a new `Volume` `Data` carrying `cell_moduli_pa` plus summary statistics.
+
+    >>> from kata.algorithms.volume import tet_volume
+    >>> from kata.core.value import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]],
+    ...     [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+    ... )
+    >>> vol, _ = tet_volume(box, cells=[[0, 1, 2, 3]])
+    >>> graded, report = moduli_from_pins(
+    ...     vol,
+    ...     box,
+    ...     pins=[0, 1, 2],
+    ...     pin_moduli_pa=[10000.0, 30000.0],
+    ...     core_moduli_pa=[2000.0, 6000.0],
+    ...     transition_m=0.05,
+    ... )
+    >>> graded.arrays["cell_moduli_pa"].shape, report["pin_count"], report["pinned_tets"]
+    ((1, 2), 3, 1)
+    """
+    pin_pair = _validate_modulus_pair("pin_moduli_pa", pin_moduli_pa)
+    core_pair = _validate_modulus_pair("core_moduli_pa", core_moduli_pa)
+    width_m = _validate_positive("transition_m", transition_m)
+
+    packed = packing.from_volume(volume, geometry)
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    pin_rows, _ = selection.lookup_ids(
+        point_ids,
+        _flatten_pin_ids(pins),
+        name="pins",
+        label="point",
+        allow_empty=False,
+    )
+    unique_pin_rows = np.unique(pin_rows).astype(np.uint32)
+
+    geom_rest = np.ascontiguousarray(geometry.point.get("rest", geometry.point["position"]), dtype=np.float64)
+    geom_pos = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)
+    surf_rest = packed["surface_rest"] if packed["surface_rest"] is not None else geom_rest
+    surf_pos = packed["surface_position"] if packed["surface_position"] is not None else geom_pos
+    cells = packed["cells"]
+    int_rest = packed["interior_rest"]
+    int_pos = packed["interior_position"]
+    all_rest = _stack_points(surf_rest, int_rest)
+
+    cell_moduli, stats = native.tet_moduli_from_pins(
+        all_rest,
+        cells,
+        unique_pin_rows,
+        pin_moduli_pa=pin_pair,
+        core_moduli_pa=core_pair,
+        transition_m=width_m,
+    )
+    tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.uint32)
+    out = _pack_volume_data(
+        point_ids=point_ids,
+        tris=tris,
+        surface_rest=surf_rest,
+        surface_position=surf_pos,
+        cells=cells,
+        interior_rest=int_rest,
+        interior_position=int_pos,
+        fiber=packed["fiber"],
+        stretch=packed["stretch"],
+        mesher=dict(volume.value.get("mesher", {})),
+        cell_moduli_pa=np.ascontiguousarray(cell_moduli, dtype=np.float64),
+    )
+    return out, stats
+
+
 def _select_by_region(
     geometry: Geometry,
     positions: NDArray[np.float64],

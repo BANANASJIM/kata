@@ -20,6 +20,7 @@ pub mod skeleton;
 pub mod spec;
 pub mod surface;
 pub mod tet;
+pub mod tet_metrics;
 pub mod weights;
 
 pub use bake::{

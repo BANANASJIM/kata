@@ -223,6 +223,8 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         texture::kernel_uv_wireframe,
         volume::kernel_tet_audit,
         volume::kernel_tet_boundary,
+        volume::kernel_tet_diagnostics,
+        volume::kernel_tet_moduli_from_pins,
         volume::kernel_tet_update,
     );
     Ok(())
