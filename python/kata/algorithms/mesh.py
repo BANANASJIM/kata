@@ -1,7 +1,7 @@
 """Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries."""
 
+import functools
 from collections.abc import Mapping, Sequence
-from functools import partial
 from typing import Any
 
 import numpy as np
@@ -35,7 +35,11 @@ def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.i
 
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
     return mesh_seam.SeamMesh(
-        geometry.point, geometry.corner, geometry.face, geometry.whole, partial(_triangles_and_faces, geometry)
+        geometry.point,
+        geometry.corner,
+        geometry.face,
+        geometry.whole,
+        functools.partial(_triangles_and_faces, geometry),
     )
 
 
@@ -269,13 +273,15 @@ def seam_check(  # noqa: PLR0913
     loop_b: Sequence[int] | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
+    partial: bool = False,
+    expected_open_loops: int | None = None,
 ) -> dict[str, Any]:
     """Validate two open polygon geometries across an open boundary interface before welding.
 
-    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, pairs full closed loops or
-    shared partial boundary chains within `tolerance_m` (for example a mirrored half-mesh with an open rim),
-    finds the optimal alignment and orientation, and checks positions, normals, UVs, joint-name skin
-    weights, simulated weld topology, and optional Catmull-Clark boundary agreement.
+    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
+    default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
+    mirrored half-mesh with an open rim). Checks positions, normals, UVs, joint-name skin weights, simulated
+    weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary agreement.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons(
@@ -293,17 +299,20 @@ def seam_check(  # noqa: PLR0913
     (True, [4, 4])
     """
     explicit_loops = (
-        None if loop_a is None else partial(_resolve_loop, a, loop_a, "loop_a"),
-        None if loop_b is None else partial(_resolve_loop, b, loop_b, "loop_b"),
+        None if loop_a is None else functools.partial(_resolve_loop, a, loop_a, "loop_a"),
+        None if loop_b is None else functools.partial(_resolve_loop, b, loop_b, "loop_b"),
     )
-    subd_evaluators = (partial(_eval_subd_boundary, a), partial(_eval_subd_boundary, b)) if check_subd else None
-    return mesh_seam.check_seam(
-        _seam_mesh(a),
-        _seam_mesh(b),
+    subd_evaluators = (
+        (functools.partial(_eval_subd_boundary, a), functools.partial(_eval_subd_boundary, b)) if check_subd else None
+    )
+    options = mesh_seam.SeamOptions(
         explicit_loops=explicit_loops,
         tolerance_m=tolerance_m,
         subd_evaluators=subd_evaluators,
+        partial=partial,
+        expected_open_loops=expected_open_loops,
     )
+    return mesh_seam.check_seam(_seam_mesh(a), _seam_mesh(b), options)
 
 
 def _face_pair_sets(
@@ -446,9 +455,13 @@ def combine(
     names, tol = mesh_combine.validate_combine_params(list(parts), weld_tolerance_m, order)
     geoms = [parts[name] for name in names]
     ctx = mesh_combine.CombineContext(
-        names, [_tables(g) for g in geoms], [], packing.remap_skin_joints, partial(_part_vertex_normals, geoms)
+        names,
+        [_tables(g) for g in geoms],
+        [],
+        packing.remap_skin_joints,
+        functools.partial(_part_vertex_normals, geoms),
     )
-    subd_eval = partial(_eval_named_subd_boundary, parts) if check_subd else None
+    subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
     options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
     return Geometry(**tables), report

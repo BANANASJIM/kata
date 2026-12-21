@@ -1867,13 +1867,41 @@ def _half_torso_quad_mesh(*, cap_bottom: bool, segs_theta: int = 8, segs_y: int 
     )
 
 
+def _mirrored_vneck_half_panel(half_angle_deg: float, *, edge_len: float = 0.05) -> kata.Geometry:
+    """Right-half flat quad chest panel (`x >= 0`) with a midline seam below a V-neck opening at `half_angle_deg`."""
+    theta = np.deg2rad(half_angle_deg)
+    dx = float(edge_len * np.sin(theta))
+    dy = float(edge_len * np.cos(theta))
+    outer_x = max(2.0 * edge_len, 3.0 * dx + edge_len)
+    ys = [0.0, edge_len, 2.0 * edge_len, 2.0 * edge_len + dy, 2.0 * edge_len + 2.0 * dy]
+    inner_xs = [0.0, 0.0, 0.0, dx, 2.0 * dx]
+    positions = [[x, y, 0.0] for x, y in zip(inner_xs, ys, strict=True)] + [[outer_x, y, 0.0] for y in ys]
+    n_rows = len(ys)
+    faces = [[j, n_rows + j, n_rows + j + 1, j + 1] for j in range(n_rows - 1)]
+    return kata.Geometry.polygons(
+        np.array(positions, dtype=np.float32),
+        faces,
+        4,
+        point_ids=np.arange(5000, 5000 + len(positions), dtype=np.uint64),
+        face_ids=np.arange(6000, 6000 + len(faces), dtype=np.uint64),
+    )
+
+
 def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
     # Variant 1: open neck + closed bottom -> 1 single boundary loop on each half, 1 shared midline chain.
     half_neck = _half_torso_quad_mesh(cap_bottom=True)
     mirrored_neck = mesh.mirror(half_neck, axis="x", flip_u=True)
-    rep_neck = mesh.seam_check(half_neck, mirrored_neck, check_subd=True)
+
+    # Default partial=False does NOT silently fall back; it fails full-loop matching and prints a partial=True hint.
+    default_rep = mesh.seam_check(half_neck, mirrored_neck)
+    assert default_rep["compatible"] is False
+    assert default_rep["partial"] is False
+    assert any("partial=True" in issue for issue in default_rep["issues"])
+
+    rep_neck = mesh.seam_check(half_neck, mirrored_neck, check_subd=True, partial=True, expected_open_loops=1)
     assert rep_neck["compatible"] is True
     assert rep_neck["partial"] is True
+    assert rep_neck["matched_chains"] == 1
     assert rep_neck["position_gap_m"] < 1e-6
     assert rep_neck["normal_angle_deg"] < 45.0
     assert rep_neck["uv_oriented"] is True
@@ -1891,10 +1919,11 @@ def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
     # Variant 2: open neck + open waist -> 1 single boundary loop on each half, 2 disjoint midline chains.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
     mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
-    rep_open = mesh.seam_check(half_open, mirrored_open, check_subd=True)
+    rep_open = mesh.seam_check(half_open, mirrored_open, check_subd=True, partial=True, expected_open_loops=2)
     assert rep_open["compatible"] is True
     assert rep_open["partial"] is True
     assert rep_open["matched_edges"] == 8
+    assert rep_open["matched_chains"] == 2
     assert rep_open["counts"] == [10, 10]
     assert rep_open["position_gap_m"] < 1e-6
     assert rep_open["welded_boundary_loops"] == 2
@@ -1911,7 +1940,7 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     inv_corners = mirrored_open.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
     inv_uv = mirrored_open.corner["uv"].reshape(-1, 4, 2)[:, ::-1, :].reshape(-1, 2)
     inv_mirrored = mirrored_open.replace(corner={"point": inv_corners, "uv": inv_uv})
-    inv_rep = mesh.seam_check(half_open, inv_mirrored)
+    inv_rep = mesh.seam_check(half_open, inv_mirrored, partial=True)
     assert inv_rep["compatible"] is False
     assert inv_rep["partial"] is True
     assert any("reversed face winding" in issue for issue in inv_rep["issues"])
@@ -1920,13 +1949,13 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     sharp_vals = np.zeros(len(half_open.point["position"]), dtype=np.float32)
     sharp_vals[18] = 2.5
     sharp = half_open.replace(point={"corner_sharpness": sharp_vals})
-    sharp_rep = mesh.seam_check(sharp, mirrored_open, check_subd=True)
+    sharp_rep = mesh.seam_check(sharp, mirrored_open, check_subd=True, partial=True)
     assert sharp_rep["compatible"] is False
     assert sharp_rep["partial"] is True
     assert sharp_rep["subd_gap_m"] is not None
     assert sharp_rep["subd_gap_m"] > 1e-4
 
-    # Explicit loops still force full-loop check instead of silently switching to partial-chain mode.
+    # Explicit loops run full-loop mode, and combining partial=True with explicit loops raises ValueError.
     full_loop = mesh.boundary_loops(half_open)[0]
     explicit_ids_a = [int(half_open.point["id"][r]) for r in full_loop]
     explicit_ids_b = [int(mirrored_open.point["id"][r]) for r in full_loop]
@@ -1934,6 +1963,23 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     assert explicit_rep["compatible"] is False
     assert explicit_rep["partial"] is False
     assert explicit_rep["position_gap_m"] > 0.05
+    with pytest.raises(ValueError, match="partial=True"):
+        mesh.seam_check(half_open, mirrored_open, loop_a=explicit_ids_a, partial=True)
+    with pytest.raises(ValueError, match="expected_open_loops"):
+        mesh.seam_check(half_open, mirrored_open, partial=True, expected_open_loops=-1)
+    with pytest.raises(ValueError, match="expected_open_loops"):
+        mesh.seam_check(half_open, mirrored_open, partial=True, expected_open_loops=True)
+
+    # Disjoint partial seam returns compatible=False with zero shared chains.
+    shifted = mirrored_open.replace(
+        point={"position": mirrored_open.point["position"] + np.array([-1.0, 0.0, 0.0], dtype=np.float32)}
+    )
+    empty_rep = mesh.seam_check(half_open, shifted, partial=True)
+    assert empty_rep["compatible"] is False
+    assert empty_rep["partial"] is True
+    assert empty_rep["matched_edges"] == 0
+    assert empty_rep["matched_chains"] == 0
+    assert any("no shared partial boundary chains" in issue for issue in empty_rep["issues"])
 
 
 def _subdivided_sleeve_9_from_8(sleeve_8: kata.Geometry) -> kata.Geometry:
@@ -1955,22 +2001,32 @@ def _subdivided_sleeve_9_from_8(sleeve_8: kata.Geometry) -> kata.Geometry:
     )
 
 
-def test_seam_check_partial_fallback_never_hides_cracks_subdivision_or_midline_slits() -> None:
+def test_seam_check_full_loop_tears_and_count_mismatch_stay_strict() -> None:
     tol = 1e-5
-    # Repro 1: two 8-vertex quad sleeves with 1 seam vertex shifted by 2 * tolerance_m (pinhole crack).
+    # Full-loop sleeves (partial=False default): single-vertex tears at 2*tol, 0.55*L, 0.7*L, 1.0*L
+    # and 8-vs-9 count mismatch MUST ALL return compatible=False, partial=False.
     sleeve_a = _quad_sleeve(8, 0.0, 1.0, id_base=100)
     sleeve_b = _quad_sleeve(8, 1.0, 2.0, id_base=200)
-    broken_pos = sleeve_b.point["position"].copy()
-    broken_pos[0, 1] += np.float32(2.0 * tol)
-    sleeve_b_broken = sleeve_b.replace(point={"position": broken_pos})
-    rep_crack = mesh.seam_check(sleeve_a, sleeve_b_broken, tolerance_m=tol, check_subd=True)
-    assert rep_crack["compatible"] is False
-    assert rep_crack["partial"] is False
-    assert rep_crack["counts"] == [8, 8]
-    assert rep_crack["position_gap_m"] == pytest.approx(2.0 * tol, rel=1e-2)
-    assert any("position gap" in issue for issue in rep_crack["issues"])
+    sleeve_edge_len = float(np.linalg.norm(sleeve_b.point["position"][1] - sleeve_b.point["position"][0]))
+    for shift in (2.0 * tol, 0.55 * sleeve_edge_len, 0.7 * sleeve_edge_len, 1.0 * sleeve_edge_len):
+        broken_pos = sleeve_b.point["position"].copy()
+        broken_pos[0, 1] += np.float32(shift)
+        sleeve_b_broken = sleeve_b.replace(point={"position": broken_pos})
+        rep_tear = mesh.seam_check(sleeve_a, sleeve_b_broken, tolerance_m=tol, check_subd=True)
+        assert rep_tear["compatible"] is False
+        assert rep_tear["partial"] is False
+        assert rep_tear["counts"] == [8, 8]
+        assert rep_tear["position_gap_m"] == pytest.approx(shift, rel=1e-2)
+        assert any("position gap" in issue for issue in rep_tear["issues"])
 
-    # Repro 2: 8-vertex sleeve vs 9-vertex sleeve sharing 8 aligned vertices (1 subdivided edge).
+    # Full-loop expected_open_loops mismatch fails cleanly.
+    rep_exp = mesh.seam_check(sleeve_a, sleeve_b, expected_open_loops=1)
+    assert rep_exp["compatible"] is False
+    assert rep_exp["partial"] is False
+    assert rep_exp["welded_boundary_loops"] == 2
+    assert any("welded boundary loops mismatch" in issue for issue in rep_exp["issues"])
+
+    # 8-vertex sleeve vs 9-vertex sleeve sharing 8 aligned vertices (1 subdivided edge).
     sleeve_b_9 = _subdivided_sleeve_9_from_8(sleeve_b)
     rep_subdiv = mesh.seam_check(sleeve_a, sleeve_b_9, tolerance_m=tol, check_subd=True)
     assert rep_subdiv["compatible"] is False
@@ -1978,45 +2034,103 @@ def test_seam_check_partial_fallback_never_hides_cracks_subdivision_or_midline_s
     assert rep_subdiv["counts"] == [8, 9]
     assert any("vertex count mismatch: 8 vs 9" in issue for issue in rep_subdiv["issues"])
 
-    # Repro 3: mirrored open-neck/open-waist half-torso with 1 interior front-midline vertex shifted by 2 * tol.
+
+def test_seam_check_partial_midline_tears_bulged_tjunctions_vnecks_and_isolated() -> None:
+    tol = 1e-5
+    # 1. Partial-seam (partial=True, expected_open_loops=2): interior midline tear at 2*tol, 0.55*L, and 0.7*L.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
     mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
-    slit_pos = mirrored_open.point["position"].copy()
-    slit_pos[18, 0] -= np.float32(2.0 * tol)
-    broken_mirror = mirrored_open.replace(point={"position": slit_pos})
-    rep_slit = mesh.seam_check(half_open, broken_mirror, tolerance_m=tol, check_subd=True)
-    assert rep_slit["compatible"] is False
-    assert rep_slit["partial"] is True
-    assert any("crack" in issue for issue in rep_slit["issues"])
+    mid_edge_len = float(np.linalg.norm(mirrored_open.point["position"][18] - mirrored_open.point["position"][9]))
+    for shift in (2.0 * tol, 0.55 * mid_edge_len, 0.7 * mid_edge_len):
+        slit_pos = mirrored_open.point["position"].copy()
+        slit_pos[18, 0] -= np.float32(shift)
+        broken_mirror = mirrored_open.replace(point={"position": slit_pos})
+        rep_slit = mesh.seam_check(
+            half_open, broken_mirror, tolerance_m=tol, check_subd=True, partial=True, expected_open_loops=2
+        )
+        assert rep_slit["compatible"] is False
+        assert rep_slit["partial"] is True
+        assert rep_slit["welded_boundary_loops"] == 3
+        assert rep_slit["matched_chains"] == 3
+        assert any("welded boundary loops mismatch" in issue for issue in rep_slit["issues"])
+        if shift == 2.0 * tol:
+            assert any("crack" in issue for issue in rep_slit["issues"])
 
-    # Partial-seam midline T-junction (1 midline edge subdivided on the mirrored half) is caught.
-    # On mirrored_open (segs_theta=8, stride=9), face 8 connects front-midline edge (9, 18) to (10, 19).
+    # 2. Partial-seam flat and curved/bulged T-junctions (+0.0, +0.15*L, +0.4*L in +Z) caught by bridging-edge check.
     mir_pos = mirrored_open.point["position"].copy()
-    mid_front = 0.5 * (mir_pos[9] + mir_pos[18])
-    mid_inner = 0.5 * (mir_pos[10] + mir_pos[19])
-    tj_pos = np.vstack([mir_pos, [mid_front, mid_inner]]).astype(np.float32)
-    r_front, r_inner = len(mir_pos), len(mir_pos) + 1
     mir_faces = mirrored_open.corner["point"].reshape(-1, 4).tolist()
-    # Replace face 8 ([9, 18, 19, 10]) with two quads split across the front-midline edge (9, 18).
     assert mir_faces[8] == [9, 18, 19, 10]
-    tj_faces = [*mir_faces[:8], [9, r_front, r_inner, 10], [r_front, 18, 19, r_inner], *mir_faces[9:]]
-    mir_tj = kata.Geometry.polygons(
-        tj_pos,
-        tj_faces,
-        4,
-        point_ids=np.arange(3000, 3000 + len(tj_pos), dtype=np.uint64),
-        face_ids=np.arange(4000, 4000 + len(tj_faces), dtype=np.uint64),
+    for bulge_frac in (0.0, 0.15, 0.4):
+        bulge = np.array([0.0, 0.0, bulge_frac * mid_edge_len], dtype=np.float32)
+        mid_front = 0.5 * (mir_pos[9] + mir_pos[18]) + bulge
+        mid_inner = 0.5 * (mir_pos[10] + mir_pos[19]) + bulge
+        tj_pos = np.vstack([mir_pos, [mid_front, mid_inner]]).astype(np.float32)
+        r_front, r_inner = len(mir_pos), len(mir_pos) + 1
+        tj_faces = [*mir_faces[:8], [9, r_front, r_inner, 10], [r_front, 18, 19, r_inner], *mir_faces[9:]]
+        mir_tj = kata.Geometry.polygons(
+            tj_pos,
+            tj_faces,
+            4,
+            point_ids=np.arange(3000, 3000 + len(tj_pos), dtype=np.uint64),
+            face_ids=np.arange(4000, 4000 + len(tj_faces), dtype=np.uint64),
+        )
+        rep_tj = mesh.seam_check(half_open, mir_tj, tolerance_m=tol, check_subd=True, partial=True)
+        assert rep_tj["compatible"] is False
+        assert rep_tj["partial"] is True
+        assert any("bridging matched seam vertices" in issue for issue in rep_tj["issues"])
+
+    # 3. Clean mirrored V-necks (10 deg at tol=1e-5, and 1.5 cm anime-scale 15/20/25 deg at tol=5e-3): ZERO FP!
+    for half_angle, edge_len, vneck_tol in (
+        (10.0, 0.05, 1e-5),
+        (10.0, 0.015, 1e-5),
+        (15.0, 0.015, 5e-3),
+        (20.0, 0.015, 5e-3),
+        (25.0, 0.015, 5e-3),
+    ):
+        vneck_half = _mirrored_vneck_half_panel(half_angle, edge_len=edge_len)
+        vneck_mir = mesh.mirror(vneck_half, axis="x")
+        rep_vneck = mesh.seam_check(vneck_half, vneck_mir, tolerance_m=vneck_tol, partial=True, expected_open_loops=1)
+        assert rep_vneck["compatible"] is True
+        assert rep_vneck["partial"] is True
+        assert rep_vneck["matched_chains"] == 1
+        assert rep_vneck["welded_boundary_loops"] == 1
+        assert rep_vneck["issues"] == []
+
+
+def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() -> None:
+    tol = 1e-5
+    # Isolated bottom vertex touch (dist=0) reports isolated vertex WITHOUT contradictory "min gap 0" crack.
+    iso_pos = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.05, 0.1, 0.0],
+            [0.0, 0.2, 0.0],
+            [0.0, 0.3, 0.0],
+            [0.0, 0.4, 0.0],
+            [0.15, 0.0, 0.0],
+            [0.15, 0.1, 0.0],
+            [0.15, 0.2, 0.0],
+            [0.15, 0.3, 0.0],
+            [0.15, 0.4, 0.0],
+        ],
+        dtype=np.float32,
     )
-    rep_tj = mesh.seam_check(half_open, mir_tj, tolerance_m=tol, check_subd=True)
-    assert rep_tj["compatible"] is False
-    assert rep_tj["partial"] is True
-    assert any("T-junction" in issue for issue in rep_tj["issues"])
+    iso_faces = [[j, 5 + j, 6 + j, j + 1] for j in range(4)]
+    iso_half = kata.Geometry.polygons(iso_pos, iso_faces, 4)
+    iso_mir = mesh.mirror(iso_half, axis="x")
+    rep_iso = mesh.seam_check(iso_half, iso_mir, tolerance_m=tol, partial=True)
+    assert rep_iso["compatible"] is False
+    assert rep_iso["partial"] is True
+    assert any("isolated matched boundary vertices" in issue for issue in rep_iso["issues"])
+    assert not any("crack" in issue or "min gap 0" in issue for issue in rep_iso["issues"])
 
     # Clean coarse and dense mirrored open-neck/open-waist half-torsos still pass without false positives.
     for segs_theta, segs_y in ((6, 2), (16, 4), (32, 2)):
         half_var = _half_torso_quad_mesh(cap_bottom=False, segs_theta=segs_theta, segs_y=segs_y)
         mir_var = mesh.mirror(half_var, axis="x", flip_u=True)
-        rep_var = mesh.seam_check(half_var, mir_var, tolerance_m=tol, check_subd=True)
+        rep_var = mesh.seam_check(
+            half_var, mir_var, tolerance_m=tol, check_subd=True, partial=True, expected_open_loops=2
+        )
         assert rep_var["compatible"] is True
         assert rep_var["partial"] is True
         assert rep_var["issues"] == []
@@ -2042,7 +2156,7 @@ def test_seam_check_partial_chain_subd_handles_duplicate_point_id_seam_copy() ->
             edge=half_open.edge,
             whole=half_open.whole,
         )
-        rep = mesh.seam_check(half_dup, mirrored_open, check_subd=True)
+        rep = mesh.seam_check(half_dup, mirrored_open, check_subd=True, partial=True, expected_open_loops=2)
         assert rep["compatible"] is True
         assert rep["partial"] is True
         assert rep["subd_gap_m"] is not None
@@ -2054,7 +2168,12 @@ def test_seam_check_partial_chain_subd_handles_duplicate_point_id_seam_copy() ->
         sharp[19] = 2.5
         if dup_src == 18:
             sharp[0] = 2.5
-        sharp_rep = mesh.seam_check(half_dup.replace(point={"corner_sharpness": sharp}), mirrored_open, check_subd=True)
+        sharp_rep = mesh.seam_check(
+            half_dup.replace(point={"corner_sharpness": sharp}),
+            mirrored_open,
+            check_subd=True,
+            partial=True,
+        )
         assert sharp_rep["compatible"] is False
         assert sharp_rep["partial"] is True
         assert sharp_rep["subd_gap_m"] is not None
