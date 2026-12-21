@@ -961,8 +961,53 @@ mod tests {
         att_soft.attachments[0].tolerance_m = 0.0;
         assert!(att_soft.required_capabilities().arbitrary_barycentric_attachments);
 
-        let mut att_gapped = att_prob;
+        let mut att_gapped = att_prob.clone();
         att_gapped.bodies[1].rest[0][2] += 0.05;
         assert!(att_gapped.required_capabilities().arbitrary_barycentric_attachments);
+
+        // Soft<->Soft PointTriangle with 0.5 mm rest gap, separated start, or gap > tolerance_m must route to Stark.
+        let mut pt_prob = sample_solid_problem();
+        pt_prob.bodies[0] = unit_tet_body();
+        let mut pt_second = unit_tet_body();
+        for p in pt_second
+            .rest
+            .iter_mut()
+            .chain(&mut pt_second.start)
+            .chain(&mut pt_second.target)
+        {
+            p[0] += 0.25;
+            p[1] += 0.25;
+        }
+        pt_prob.bodies.push(pt_second);
+        pt_prob.attachments.push(AttachmentGroup {
+            body_a: 1,
+            body_b: 0,
+            kind: AttachmentKind::PointTriangle,
+            points_a: vec![0],
+            targets_b: vec![0, 1, 2],
+            bary_b: vec![0.5, 0.25, 0.25],
+            stiffness_n_m: 1e5,
+            tolerance_m: 1e-4,
+        });
+        assert!(!pt_prob.required_capabilities().arbitrary_barycentric_attachments);
+
+        let mut pt_half_mm_gap = pt_prob.clone();
+        pt_half_mm_gap.bodies[1].rest[0][2] += 5e-4;
+        pt_half_mm_gap.bodies[1].start[0][2] += 5e-4;
+        assert!(pt_half_mm_gap.required_capabilities().arbitrary_barycentric_attachments);
+
+        let mut pt_separated_start = pt_prob.clone();
+        pt_separated_start.bodies[1].start[0][2] += 5e-4;
+        assert!(
+            pt_separated_start
+                .required_capabilities()
+                .arbitrary_barycentric_attachments
+        );
+
+        let mut pt_tight_tol = pt_prob;
+        pt_tight_tol.attachments[0].tolerance_m = 1e-6;
+        pt_tight_tol.bodies[1].rest[0][2] += 5e-6;
+        pt_tight_tol.bodies[1].start[0][2] += 5e-6;
+        assert!(pt_tight_tol.required_capabilities().arbitrary_barycentric_attachments);
     }
 }

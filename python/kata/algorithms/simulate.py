@@ -494,8 +494,8 @@ def soft_solve(  # noqa: PLR0913
     if len(gravity_vec) != 3:  # noqa: PLR2004
         msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
         raise ValueError(msg)
-    if isinstance(continuation_steps, bool) or continuation_steps < 1:
-        msg = f"continuation_steps must be at least 1, got {continuation_steps}"
+    if isinstance(continuation_steps, bool) or not isinstance(continuation_steps, int) or continuation_steps < 1:
+        msg = f"continuation_steps must be a positive integer, got {continuation_steps!r}"
         raise ValueError(msg)
     settings: dict[str, Any] = {
         "bodies": bodies,

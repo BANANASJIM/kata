@@ -33,19 +33,20 @@ MAX_STRENGTH_RATE = 1e8
 AFFINE_TRANSFORM_STRENGTH = 1e6
 RIGID_FIT_TOL_M = 1e-5
 STITCH_SEPARATION_M = 1e-5
-KINEMATIC_SHELL_MU = 1e4
-KINEMATIC_SHELL_KAPPA = 2e4
+KINEMATIC_SHELL_MU = 1.0
+KINEMATIC_SHELL_KAPPA = 2.0
 MIN_RIGID_POINTS = 3
 ZERO_EPS = 1e-12
 NEAR_ZERO_EPS = 1e-6
 
 
 @dataclass
-class _RigidMotion:
+class _AffineMotion:
     c0: np.ndarray
     c1: np.ndarray
     axis: np.ndarray
     angle: float
+    stretch: np.ndarray | None = None
 
     def rotation(self, t: float) -> np.ndarray:
         theta = t * self.angle
@@ -55,26 +56,31 @@ class _RigidMotion:
         skew = np.array([[0.0, -az, ay], [az, 0.0, -ax], [-ay, ax, 0.0]], dtype=np.float64)
         return np.eye(3, dtype=np.float64) + math.sin(theta) * skew + (1.0 - math.cos(theta)) * (skew @ skew)
 
-    def transform(self, t: float) -> np.ndarray:
+    def linear(self, t: float) -> np.ndarray:
         rot = self.rotation(t)
+        if self.stretch is None:
+            return rot
+        return rot @ ((1.0 - t) * np.eye(3, dtype=np.float64) + t * self.stretch)
+
+    def transform(self, t: float) -> np.ndarray:
+        lin = self.linear(t)
         ct = (1.0 - t) * self.c0 + t * self.c1
         mat = np.eye(4, dtype=np.float64)
-        mat[:3, :3] = rot
-        mat[:3, 3] = ct - rot @ self.c0
+        mat[:3, :3] = lin
+        mat[:3, 3] = ct - lin @ self.c0
         return mat
 
     def points(self, start: np.ndarray, t: float) -> np.ndarray:
-        rot = self.rotation(t)
+        lin = self.linear(t)
         ct = (1.0 - t) * self.c0 + t * self.c1
-        return (start - self.c0) @ rot.T + ct
+        return (start - self.c0) @ lin.T + ct
 
 
 @dataclass
 class _PinnedTrajectory:
     start: np.ndarray
     target: np.ndarray
-    rigid: _RigidMotion | None
-    affine_target: np.ndarray | None
+    motion: _AffineMotion | None
     is_moving: bool
 
     def points(self, t: float) -> np.ndarray:
@@ -82,18 +88,15 @@ class _PinnedTrajectory:
             return self.start.copy()
         if t >= 1.0:
             return self.target.copy()
-        if self.rigid is not None:
-            return self.rigid.points(self.start, t)
+        if self.motion is not None:
+            return self.motion.points(self.start, t)
         return (1.0 - t) * self.start + t * self.target
 
     def transform(self, t: float) -> np.ndarray | None:
         if not self.is_moving or t <= 0.0:
             return np.eye(4, dtype=np.float64)
-        if self.rigid is not None:
-            return self.rigid.transform(min(t, 1.0))
-        if self.affine_target is not None:
-            s = min(t, 1.0)
-            return (1.0 - s) * np.eye(4, dtype=np.float64) + s * self.affine_target
+        if self.motion is not None:
+            return self.motion.transform(min(t, 1.0))
         return None
 
 
@@ -188,7 +191,7 @@ def _rotation_to_axis_angle(rot: np.ndarray) -> tuple[np.ndarray, float]:
     return axis, angle
 
 
-def _fit_rigid(start: np.ndarray, target: np.ndarray) -> _RigidMotion | None:
+def _fit_rigid(start: np.ndarray, target: np.ndarray) -> _AffineMotion | None:
     if len(start) < MIN_RIGID_POINTS:
         return None
     c0 = start.mean(axis=0)
@@ -206,30 +209,47 @@ def _fit_rigid(start: np.ndarray, target: np.ndarray) -> _RigidMotion | None:
     if err > RIGID_FIT_TOL_M:
         return None
     axis, angle = _rotation_to_axis_angle(rot)
-    return _RigidMotion(c0=c0, c1=c1, axis=axis, angle=angle)
+    return _AffineMotion(c0=c0, c1=c1, axis=axis, angle=angle)
 
 
-def _fit_affine(start: np.ndarray, target: np.ndarray) -> np.ndarray | None:
+def _fit_affine(start: np.ndarray, target: np.ndarray) -> _AffineMotion | None:
     if len(start) == 0:
-        return np.eye(4, dtype=np.float64)
+        return _AffineMotion(
+            c0=np.zeros(3, dtype=np.float64),
+            c1=np.zeros(3, dtype=np.float64),
+            axis=np.array([1.0, 0.0, 0.0], dtype=np.float64),
+            angle=0.0,
+        )
     delta = target - start
     if float(np.linalg.norm(delta - delta[0], axis=1).max()) <= RIGID_FIT_TOL_M:
-        mat = np.eye(4, dtype=np.float64)
-        mat[:3, 3] = delta[0]
-        return mat
+        c0 = start.mean(axis=0)
+        return _AffineMotion(
+            c0=c0,
+            c1=c0 + delta[0],
+            axis=np.array([1.0, 0.0, 0.0], dtype=np.float64),
+            angle=0.0,
+        )
     if len(start) < MIN_RIGID_POINTS + 1:
         return None
     design = np.hstack([start, np.ones((len(start), 1), dtype=np.float64)])
     coeffs, _, _, _ = np.linalg.lstsq(design, target, rcond=None)
-    pred = design @ coeffs
-    if float(np.linalg.norm(pred - target, axis=1).max()) > RIGID_FIT_TOL_M:
+    if float(np.linalg.norm((design @ coeffs) - target, axis=1).max()) > RIGID_FIT_TOL_M:
         return None
-    mat = np.eye(4, dtype=np.float64)
-    mat[:3, :3] = coeffs[:3, :].T
-    mat[:3, 3] = coeffs[3, :]
-    if float(np.linalg.det(mat[:3, :3])) <= NEAR_ZERO_EPS:
+    lin = coeffs[:3, :].T
+    # Polar-decompose A = R @ S so SLERP(R) * lerp(I, S) stays strictly orientation-preserving for all t in [0, 1].
+    u, sigma, vt = np.linalg.svd(lin)
+    rot = u @ vt
+    if (
+        float(np.linalg.det(lin)) <= NEAR_ZERO_EPS
+        or float(sigma[-1]) <= NEAR_ZERO_EPS
+        or float(np.linalg.det(rot)) < 0.0
+    ):
         return None
-    return mat
+    stretch = vt.T @ np.diag(sigma) @ vt
+    axis, angle = _rotation_to_axis_angle(rot)
+    c0 = start.mean(axis=0)
+    c1 = c0 @ lin.T + coeffs[3, :]
+    return _AffineMotion(c0=c0, c1=c1, axis=axis, angle=angle, stretch=stretch)
 
 
 def _build_pinned_trajectory(body: dict[str, Any]) -> _PinnedTrajectory:
@@ -237,10 +257,11 @@ def _build_pinned_trajectory(body: dict[str, Any]) -> _PinnedTrajectory:
     target = np.asarray(body["target"], dtype=np.float64)
     is_moving = len(start) > 0 and float(np.abs(target - start).max()) > ZERO_EPS
     if not is_moving:
-        return _PinnedTrajectory(start=start, target=target, rigid=None, affine_target=None, is_moving=False)
-    rigid = _fit_rigid(start, target)
-    affine = None if rigid is not None else _fit_affine(start, target)
-    return _PinnedTrajectory(start=start, target=target, rigid=rigid, affine_target=affine, is_moving=True)
+        return _PinnedTrajectory(start=start, target=target, motion=None, is_moving=False)
+    motion = _fit_rigid(start, target)
+    if motion is None:
+        motion = _fit_affine(start, target)
+    return _PinnedTrajectory(start=start, target=target, motion=motion, is_moving=True)
 
 
 def _make_point_aim_fn(start: np.ndarray, target: np.ndarray) -> Callable[[float], np.ndarray]:
@@ -257,7 +278,7 @@ def _is_shell_body(body: dict[str, Any]) -> bool:
     return bool(body["kind"] == "Soft" and not body["tets"])
 
 
-def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]]) -> float:
+def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]], shell_indices: set[int]) -> float:
     if not pairs:
         return 1e-3
     used = {int(idx) for pair in pairs for idx in pair}
@@ -271,7 +292,7 @@ def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]]) -> floa
         return 1e-3
     min_pos = min(positives)
     min_sum = min(pair_sums)
-    if any(_is_shell_body(bodies[i]) for i in used):
+    if any(i in shell_indices for i in used):
         # Keep d_hat strictly below 2 * min_pos so shells retain a strictly positive radius r_shell,
         # while absorbing most of the barrier distance into d_hat so close starts stay sanity-check valid.
         r_min = min(0.25 * min_pos, MIN_SHELL_RADIUS_M)
@@ -488,9 +509,20 @@ class _SceneBuilder:
         self.pinned_trajs: dict[int, _PinnedTrajectory] = {
             i: _build_pinned_trajectory(b) for i, b in enumerate(bodies) if b["kind"] == "Pinned"
         }
-        self.affine_pinned_bodies, self.pinned_att_terms, self.stitch_specs = self._partition_attachments(bodies)
+        self.pinned_att_terms, self.stitch_specs = self._partition_attachments(bodies)
+        shell_indices = {
+            i
+            for i, b in enumerate(bodies)
+            if _is_shell_body(b)
+            or (
+                b["kind"] == "Pinned"
+                and i in self.contact_bodies
+                and b["triangles"]
+                and not self._pinned_uses_affine(i, b)
+            )
+        }
 
-        self.d_hat = _compute_d_hat(bodies, pairs)
+        self.d_hat = _compute_d_hat(bodies, pairs, shell_indices)
         self.scene = Scene(_configure_scene(problem, self.d_hat, dt))
         self.abshell = constitution.AffineBodyShell()
         self.snh = constitution.StableNeoHookean()
@@ -512,8 +544,7 @@ class _SceneBuilder:
 
     def _partition_attachments(
         self, bodies: list[dict[str, Any]]
-    ) -> tuple[set[int], dict[int, list[_SpringTerm]], list[dict[str, Any]]]:
-        affine_pinned: set[int] = set(self.contact_bodies)
+    ) -> tuple[dict[int, list[_SpringTerm]], list[dict[str, Any]]]:
         pinned_terms: dict[int, list[_SpringTerm]] = {}
         stitches: list[dict[str, Any]] = []
 
@@ -526,13 +557,7 @@ class _SceneBuilder:
             if body_a["kind"] == "Pinned" and body_b["kind"] == "Pinned":
                 continue
             if kind == "PointPoint":
-                if body_b["kind"] == "Pinned" and self._pinned_uses_affine(b, body_b):
-                    affine_pinned.add(b)
-                    stitches.append(att)
-                elif body_a["kind"] == "Pinned" and self._pinned_uses_affine(a, body_a):
-                    affine_pinned.add(a)
-                    stitches.append(att)
-                elif body_a["kind"] == "Soft" and body_b["kind"] == "Soft":
+                if body_a["kind"] == "Soft" and body_b["kind"] == "Soft":
                     stitches.append(att)
                 else:
                     soft_idx, pin_idx = (a, b) if body_a["kind"] == "Soft" else (b, a)
@@ -582,19 +607,19 @@ class _SceneBuilder:
             else:
                 stitches.append(att)
 
-        return affine_pinned, pinned_terms, stitches
+        return pinned_terms, stitches
 
     def _pinned_modes(self, bodies: list[dict[str, Any]]) -> tuple[bool, bool, bool]:
         has_affine = False
         has_stc = False
         has_kinematic_shell = False
         for i, body in enumerate(bodies):
-            if body["kind"] != "Pinned":
+            if body["kind"] != "Pinned" or i not in self.contact_bodies or not body["triangles"]:
                 continue
-            if i in self.affine_pinned_bodies and self._pinned_uses_affine(i, body):
+            if self._pinned_uses_affine(i, body):
                 has_affine = True
                 has_stc = has_stc or self.pinned_trajs[i].is_moving
-            elif i in self.contact_bodies and body["triangles"]:
+            else:
                 has_kinematic_shell = True
         return has_affine, has_stc, has_kinematic_shell
 
@@ -688,7 +713,7 @@ class _SceneBuilder:
     def _build_pinned(self, body_idx: int, body: dict[str, Any]) -> _BodyState:
         traj = self.pinned_trajs[body_idx]
         n_verts = len(traj.start)
-        if (body_idx not in self.affine_pinned_bodies and body_idx not in self.contact_bodies) or not body["triangles"]:
+        if body_idx not in self.contact_bodies or not body["triangles"]:
             return _BodyState(
                 slot=None,
                 rest_slot=None,
@@ -748,17 +773,25 @@ class _SceneBuilder:
         from uipc import builtin, constitution, geometry, view  # noqa: PLC0415
 
         n_verts = len(traj.start)
-        r_shell = max(min(self._contact_radius(body_idx, body), MIN_SHELL_RADIUS_M), 1e-5)
+        r_shell = max(self._contact_radius(body_idx, body), 1e-5)
         thickness_h = 2.0 * r_shell
         mod2d = constitution.ElasticModuli2D.lame(
             (KINEMATIC_SHELL_KAPPA - KINEMATIC_SHELL_MU) / thickness_h, KINEMATIC_SHELL_MU / thickness_h
+        )
+        _, nodal_mass = _shell_nodal_mass(body, traj.start, tris, thickness_h)
+        mass = np.maximum(nodal_mass, ZERO_EPS)
+        strength_ratio = np.clip(
+            np.maximum(HARD_PIN_MIN_STIFFNESS_N_M * (self.dt * self.dt) / mass, HARD_PIN_MIN_STRENGTH_RATE),
+            NEAR_ZERO_EPS,
+            MAX_STRENGTH_RATE,
         )
         sc = geometry.trimesh(traj.start, tris)
         sc_rest = geometry.trimesh(traj.start, tris)
         for s in (sc, sc_rest):
             geometry.label_surface(s)
             self.nhs.apply_to(s, mod2d, VIRTUAL_DENSITY_KG_M3, r_shell)
-            self.spc.apply_to(s, HARD_PIN_MIN_STRENGTH_RATE)
+            self.spc.apply_to(s, 100.0)
+            view(s.vertices().find("strength_ratio"))[:] = strength_ratio
             self._apply_contact(s, body_idx, body, allow_self=False, set_thickness=False)
         obj = self.scene.objects().create(f"pinned_kin_{body_idx}")
         slot, rest_slot = obj.geometries().create(sc, sc_rest)
@@ -887,7 +920,10 @@ class _SceneBuilder:
             if kind == "PointPoint":
                 tgts_b = np.asarray(att["targets_b"], dtype=np.int32)
                 pairs = np.stack([pts_a, tgts_b], axis=1)
-                geo = self.svs.create_geometry((st_a.slot, st_b.slot), pairs, float(att["stiffness_n_m"]), 0.0)
+                stiff = float(att["stiffness_n_m"])
+                if float(att["tolerance_m"]) > 0.0:
+                    stiff = max(stiff, HARD_PIN_MIN_STIFFNESS_N_M)
+                geo = self.svs.create_geometry((st_a.slot, st_b.slot), pairs, stiff, 0.0)
                 self.scene.objects().create(f"stitch_pp_{idx}").geometries().create(geo)
             elif kind == "PointEdge":
                 if b not in edge_maps:

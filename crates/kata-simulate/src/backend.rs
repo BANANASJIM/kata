@@ -521,4 +521,81 @@ mod tests {
         };
         assert_uipc_stark_parity(&fem_fem, &cfg, "FEM->FEM");
     }
+
+    #[test]
+    fn live_separated_barycentric_point_triangle_routes_to_stark() {
+        let cfg = Config {
+            threads: 1,
+            attempts: 10,
+            halvings: 15,
+            timeout_s: 60.0,
+            drain_s: 2.0,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+            continuation_steps: 4,
+        };
+        let sup_start = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]];
+        let sup_target = vec![[0.0, 0.0, 0.02], [0.2, 0.0, 0.02], [0.0, 0.2, 0.02]];
+        let drv_rest = vec![[0.05, 0.05, 0.0], [0.15, 0.05, 0.0], [0.05, 0.15, 0.0]];
+
+        // Case A: 0.5 mm gap in both rest and start.
+        let mut drv_gap = attachment_shell(Kind::Soft, drv_rest.clone(), drv_rest.clone(), false);
+        for p in drv_gap
+            .rest
+            .iter_mut()
+            .chain(&mut drv_gap.start)
+            .chain(&mut drv_gap.target)
+        {
+            p[2] += 5e-4;
+        }
+        // Case B: coincident in rest, 0.5 mm separated in start.
+        let mut drv_sep_start = attachment_shell(Kind::Soft, drv_rest.clone(), drv_rest, false);
+        for p in &mut drv_sep_start.start {
+            p[2] += 5e-4;
+        }
+
+        for (label, driven) in [("0.5mm-gap", drv_gap), ("separated-start", drv_sep_start)] {
+            let problem = Problem {
+                tolerance_n: 1e-4,
+                iterations: 80,
+                gravity: [0.0, 0.0, 0.0],
+                contact: ContactParams::default(),
+                bodies: vec![
+                    attachment_shell(Kind::Soft, sup_start.clone(), sup_target.clone(), true),
+                    driven,
+                ],
+                attachments: vec![AttachmentGroup {
+                    body_a: 1,
+                    body_b: 0,
+                    kind: AttachmentKind::PointTriangle,
+                    points_a: vec![0],
+                    targets_b: vec![0, 1, 2],
+                    bary_b: vec![0.5, 0.25, 0.25],
+                    stiffness_n_m: 1e5,
+                    tolerance_m: 1e-4,
+                }],
+                links: vec![],
+                pair_friction: vec![],
+                pairs: vec![],
+            };
+            let uipc_err = select(BACKENDS, &problem.required_capabilities(), Some("uipc"))
+                .err()
+                .expect("uipc must refuse non-coincident Soft<->Soft PointTriangle");
+            assert!(
+                matches!(uipc_err, Error::Invalid(ref m) if m.contains("arbitrary_barycentric_attachments")),
+                "{label}: unexpected uipc error {uipc_err:?}"
+            );
+            let auto_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
+                .expect("auto routes to stark")
+                .solve(&problem, &cfg)
+                .expect("stark solve");
+            assert_eq!(auto_reply.backend.name, "stark", "{label}: expected stark backend");
+            let z = auto_reply.positions[1][0][2];
+            assert!(
+                (z - 0.02).abs() < 2e-4,
+                "{label}: attached vertex must follow moving target triangle to z=0.02, got {z}"
+            );
+        }
+    }
 }

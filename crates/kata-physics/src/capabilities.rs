@@ -23,7 +23,7 @@ pub struct Capabilities {
     pub quasistatic: bool,
     /// Point-to-point, point-to-edge, or point-to-triangle attachments (`Problem.attachments`).
     pub attachments: bool,
-    /// Soft-to-soft barycentric (`PointEdge`/`PointTriangle`) attachments with arbitrary rest gap, soft elastic
+    /// Soft-to-soft barycentric (`PointEdge`/`PointTriangle`) attachments with arbitrary rest/start gap, soft elastic
     /// compliance, self-attachment, or non-topological target simplices.
     pub arbitrary_barycentric_attachments: bool,
     /// Body-to-body springs or cables (`Problem.links`).
@@ -248,7 +248,7 @@ fn body_triangles(body: &Body) -> HashSet<[u32; 3]> {
 }
 
 fn attachment_needs_arbitrary_barycentric(att: &AttachmentGroup, bodies: &[Body]) -> bool {
-    const REST_COINCIDENCE_M: f64 = 1e-3;
+    const STITCH_COINCIDENCE_M: f64 = 1e-5;
     if att.kind == AttachmentKind::PointPoint || att.points_a.is_empty() {
         return false;
     }
@@ -258,17 +258,20 @@ fn attachment_needs_arbitrary_barycentric(att: &AttachmentGroup, bodies: &[Body]
     if body_b.kind == Kind::Pinned {
         return false;
     }
-    if att.body_a == att.body_b || body_a.kind == Kind::Pinned || att.tolerance_m == 0.0 {
+    if att.body_a == att.body_b || body_a.kind == Kind::Pinned || !att.tolerance_m.is_finite() || att.tolerance_m <= 0.0
+    {
         return true;
     }
     let arity = att.kind.target_arity();
     if att.targets_b.len() != arity * att.points_a.len() || att.bary_b.len() != arity * att.points_a.len() {
         return true;
     }
+    let max_gap = att.tolerance_m.min(STITCH_COINCIDENCE_M);
+    let max_gap_sq = max_gap * max_gap;
     let edges = (att.kind == AttachmentKind::PointEdge).then(|| body_edges(body_b));
     let tris = (att.kind == AttachmentKind::PointTriangle).then(|| body_triangles(body_b));
     for (i, &pa) in att.points_a.iter().enumerate() {
-        let Some(&pos_a) = body_a.rest.get(pa as usize) else {
+        let (Some(&rest_a), Some(&start_a)) = (body_a.rest.get(pa as usize), body_a.start.get(pa as usize)) else {
             return true;
         };
         let tgt = &att.targets_b[arity * i..arity * (i + 1)];
@@ -290,17 +293,20 @@ fn attachment_needs_arbitrary_barycentric(att: &AttachmentGroup, bodies: &[Body]
                 return true;
             }
         }
-        let mut anchor = [0.0; 3];
+        let mut rest_anchor = [0.0; 3];
+        let mut start_anchor = [0.0; 3];
         for (&tb, &weight) in tgt.iter().zip(w) {
-            let Some(&pb) = body_b.rest.get(tb as usize) else {
+            let (Some(&rest_b), Some(&start_b)) = (body_b.rest.get(tb as usize), body_b.start.get(tb as usize)) else {
                 return true;
             };
             for k in 0..3 {
-                anchor[k] = weight.mul_add(pb[k], anchor[k]);
+                rest_anchor[k] = weight.mul_add(rest_b[k], rest_anchor[k]);
+                start_anchor[k] = weight.mul_add(start_b[k], start_anchor[k]);
             }
         }
-        let d2 = (0..3).map(|k| (pos_a[k] - anchor[k]).powi(2)).sum::<f64>();
-        if !d2.is_finite() || d2 > REST_COINCIDENCE_M * REST_COINCIDENCE_M {
+        let rest_d2 = (0..3).map(|k| (rest_a[k] - rest_anchor[k]).powi(2)).sum::<f64>();
+        let start_d2 = (0..3).map(|k| (start_a[k] - start_anchor[k]).powi(2)).sum::<f64>();
+        if !rest_d2.is_finite() || !start_d2.is_finite() || rest_d2 > max_gap_sq || start_d2 > max_gap_sq {
             return true;
         }
     }

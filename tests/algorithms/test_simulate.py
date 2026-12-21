@@ -1199,7 +1199,8 @@ def test_continuation_steps_validation_and_spec() -> None:
     assert "continuation_steps" in spec["signature"]
     pad = simulate.soften(_pad(), material=SOLID)
     vol = _pad_volume(pad)
-    for bad in (0, -2, True):
+    bad_values: list[Any] = [0, -2, True, 2.5, 1.0]
+    for bad in bad_values:
         with pytest.raises(ValueError, match="continuation_steps"):
             simulate.soft_solve(
                 bodies={"pad": {"fixed": [0, 1, 2]}},
@@ -1209,6 +1210,57 @@ def test_continuation_steps_validation_and_spec() -> None:
                 tolerance_n=1e-6,
                 pad=pad,
             )
+
+
+def test_uipc_worker_affine_polar_interpolation_180_deg_scale() -> None:
+    import importlib.util  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    worker_path = Path(__file__).resolve().parents[2] / "crates" / "kata-uipc" / "worker" / "uipc_worker.py"
+    spec = importlib.util.spec_from_file_location("kata_uipc_worker_test", worker_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys_modules_key = spec.name
+    import sys  # noqa: PLC0415
+
+    sys.modules[sys_modules_key] = mod
+    try:
+        spec.loader.exec_module(mod)
+        pts = np.array(
+            [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]],
+            dtype=np.float64,
+        )
+        # 180-degree rotation around Z combined with 10% scale and translation.
+        lin = np.diag([-1.1, -1.1, 1.1])
+        shift = np.array([0.2, -0.05, 0.03], dtype=np.float64)
+        target = pts @ lin.T + shift
+        traj = mod._build_pinned_trajectory({"start": pts, "target": target})  # noqa: SLF001
+        assert traj.is_moving
+        for t in np.linspace(0.0, 1.0, 41):
+            mat = traj.transform(float(t))
+            assert mat is not None
+            det = float(np.linalg.det(mat[:3, :3]))
+            assert det > 0.99, f"degenerate affine interpolation at t={t}: det={det}"
+            pts_t = traj.points(float(t))
+            np.testing.assert_allclose(pts_t, pts @ mat[:3, :3].T + mat[:3, 3], atol=1e-12)
+        np.testing.assert_allclose(traj.points(0.0), pts, atol=1e-12)
+        np.testing.assert_allclose(traj.points(1.0), target, atol=1e-12)
+        mat1 = traj.transform(1.0)
+        assert mat1 is not None
+        np.testing.assert_allclose(pts @ mat1[:3, :3].T + mat1[:3, 3], target, atol=1e-12)
+
+        # 180-degree rotation + anisotropic scale + shear also stays strictly orientation-preserving.
+        lin_shear = np.array([[-1.1, -0.15, 0.0], [0.0, -0.95, 0.05], [0.0, 0.0, 1.05]], dtype=np.float64)
+        target_shear = pts @ lin_shear.T + shift
+        traj_shear = mod._build_pinned_trajectory({"start": pts, "target": target_shear})  # noqa: SLF001
+        for t in np.linspace(0.0, 1.0, 41):
+            mat = traj_shear.transform(float(t))
+            assert mat is not None
+            assert float(np.linalg.det(mat[:3, :3])) > 0.8
+        np.testing.assert_allclose(traj_shear.points(1.0), target_shear, atol=1e-12)
+    finally:
+        sys.modules.pop(sys_modules_key, None)
 
 
 @pytest.mark.solver

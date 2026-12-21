@@ -423,4 +423,224 @@ mod tests {
             "soft elastic pin should limit gravity sag: free_y={free_y}, soft_y={soft_y}"
         );
     }
+
+    fn pinned_mesh(start: Vec<[f64; 3]>, target: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>, thickness_m: f64) -> Body {
+        let surface_points = u32::try_from(start.len()).expect("small mesh");
+        Body {
+            kind: Kind::Pinned,
+            rest: target.clone(),
+            start,
+            target,
+            triangles,
+            contact_triangles: vec![],
+            surface_points,
+            thickness_m,
+            volume_density: 0.0,
+            surface_density: 0.0,
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: [0.0, 0.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        }
+    }
+
+    #[test]
+    fn live_cuda_point_point_stiff_tet_moving_bone() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // Stiff tet attached via PointPoint to a moving rigid bone participating in contact (AffineBodyShell).
+        let mut stiff_tet = sample_tet_problem().bodies.pop().expect("tet");
+        stiff_tet.solid_moduli = [1e5, 5e5];
+        let bone_start = vec![[0.0, 0.0, 0.1], [0.05, 0.0, 0.1], [0.0, 0.05, 0.1], [0.0, 0.0, 0.15]];
+        let bone_target: Vec<[f64; 3]> = bone_start.iter().map(|p| [p[0], p[1], p[2] + 0.02]).collect();
+        let bone = pinned_mesh(
+            bone_start,
+            bone_target.clone(),
+            vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            0.001,
+        );
+        // Distant rigid wall paired with bone so bone is instantiated as an AffineBodyShell in the scene.
+        let wall_pts = vec![[1.0, 0.0, 0.0], [1.1, 0.0, 0.0], [1.0, 0.1, 0.0]];
+        let wall = pinned_mesh(wall_pts.clone(), wall_pts, vec![[0, 1, 2]], 0.001);
+        let tol = 1e-4;
+        let prob = Problem {
+            tolerance_n: 1e-3,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![stiff_tet, bone, wall],
+            attachments: vec![kata_physics::AttachmentGroup {
+                body_a: 0,
+                body_b: 1,
+                kind: kata_physics::AttachmentKind::PointPoint,
+                points_a: vec![3],
+                targets_b: vec![0],
+                bary_b: vec![],
+                stiffness_n_m: 100.0,
+                tolerance_m: tol,
+            }],
+            links: vec![],
+            pair_friction: vec![0.0],
+            pairs: vec![[1, 2]],
+        };
+        let cfg = Config {
+            continuation_steps: 6,
+            ..sample_config()
+        };
+        let reply = Uipc.solve(&prob, &cfg).expect("stiff tet + moving rigid bone");
+        let bone_drift = reply.positions[1]
+            .iter()
+            .zip(&bone_target)
+            .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            bone_drift < 5e-5,
+            "moving rigid bone drifted off target: {bone_drift} m"
+        );
+        let apex_err = (0..3)
+            .map(|k| (reply.positions[0][3][k] - bone_target[0][k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            apex_err < tol,
+            "soft apex PointPoint error {apex_err} m exceeded tolerance {tol} m"
+        );
+    }
+
+    #[test]
+    fn live_cuda_point_point_soft_soft_hard_tolerance() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // Soft <-> Soft PointPoint with low nominal stiffness (100 N/m) and hard tolerance_m = 1e-4.
+        let mut stiff_tet = sample_tet_problem().bodies.pop().expect("tet");
+        stiff_tet.solid_moduli = [1e5, 5e5];
+        let mut puller = stiff_tet.clone();
+        for p in puller
+            .rest
+            .iter_mut()
+            .chain(&mut puller.start)
+            .chain(&mut puller.target)
+        {
+            p[2] += 0.1;
+        }
+        puller.pin_groups = vec![PinGroup {
+            points: vec![0, 1, 2, 3],
+            targets: puller.start.iter().map(|p| [p[0], p[1], p[2] + 0.02]).collect(),
+            stiffness_n_m: 1e7,
+            tolerance_m: 1e-5,
+        }];
+        let tol = 1e-4;
+        let prob = Problem {
+            tolerance_n: 1e-3,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![stiff_tet, puller],
+            attachments: vec![kata_physics::AttachmentGroup {
+                body_a: 0,
+                body_b: 1,
+                kind: kata_physics::AttachmentKind::PointPoint,
+                points_a: vec![3],
+                targets_b: vec![0],
+                bary_b: vec![],
+                stiffness_n_m: 100.0,
+                tolerance_m: tol,
+            }],
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        let cfg = Config {
+            continuation_steps: 6,
+            ..sample_config()
+        };
+        let reply = Uipc.solve(&prob, &cfg).expect("soft<->soft hard PointPoint");
+        let gap = (0..3)
+            .map(|k| (reply.positions[0][3][k] - reply.positions[1][0][k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            gap < tol,
+            "Soft<->Soft hard PointPoint gap {gap} m exceeded tolerance {tol} m"
+        );
+    }
+
+    #[test]
+    fn live_cuda_non_affine_stretching_pinned_shell_tracking_and_thickness() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // 3-vertex pinned floor stretching 20% along +X (non-affine in 3D, routes to _build_pinned_kinematic).
+        let floor_start = vec![[-0.1, 0.0, -0.1], [0.1, 0.0, -0.1], [-0.1, 0.0, 0.1]];
+        let floor_target = vec![[-0.1, 0.0, -0.1], [0.14, 0.0, -0.1], [-0.1, 0.0, 0.1]];
+        let floor = pinned_mesh(floor_start, floor_target.clone(), vec![[0, 2, 1]], 0.003);
+        // Free soft tet sitting 6 mm above the floor with thickness 1 mm (total contact offset = 4 mm).
+        let mut tet = sample_tet_problem().bodies.pop().expect("tet");
+        tet.pin_groups.clear();
+        tet.thickness_m = 0.001;
+        for p in tet.rest.iter_mut().chain(&mut tet.start).chain(&mut tet.target) {
+            p[0] = p[0].mul_add(0.4, -0.06);
+            p[1] = p[1].mul_add(0.4, 0.006);
+            p[2] = p[2].mul_add(0.4, -0.06);
+        }
+        tet.shape = vec![[25.0, 0.0, 0.0, 0.0, 25.0, 0.0, 0.0, 0.0, 25.0]];
+        tet.volume = vec![(0.04_f64).powi(3) / 6.0];
+
+        let problem = Problem {
+            tolerance_n: 1e-3,
+            iterations: 80,
+            gravity: [0.0, -9.81, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![floor, tet],
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![0.0],
+            pairs: vec![[0, 1]],
+        };
+        let cfg = Config {
+            continuation_steps: 6,
+            ..sample_config()
+        };
+        let reply = Uipc.solve(&problem, &cfg).expect("non-affine kinematic shell contact");
+        let max_err = reply.positions[0]
+            .iter()
+            .zip(&floor_target)
+            .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-4,
+            "non-affine stretching pinned shell max tracking error {max_err} m >= 0.1 mm ({:?})",
+            reply.positions[0]
+        );
+        // Full contact thickness (0.003 + 0.001 = 0.004 m) keeps the resting tet well above the old 0.0021 m clamp.
+        let min_tet_y = reply.positions[1].iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        assert!(
+            min_tet_y > 0.003,
+            "expected full 4 mm contact thickness to keep tet above y=0.003 m, got min_y={min_tet_y}"
+        );
+    }
 }
