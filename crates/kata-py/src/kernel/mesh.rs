@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use kata_kernel::fair::{FairMode, FairParams, fair_mesh};
 use kata_lib::intersect::{self, Hits};
@@ -226,13 +226,21 @@ pub(super) fn kernel_intersecting_faces<'py>(
     Ok(out)
 }
 
-#[pyfunction(signature=(meshes, pairs, *, touch=None))]
-pub(super) fn kernel_intersecting_pairs<'py>(
-    py: Python<'py>,
-    meshes: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
-    pairs: Vec<(usize, usize)>,
-    touch: Option<f32>,
-) -> PyResult<Vec<(usize, usize, Bound<'py, PyDict>)>> {
+type ParsedMeshes = Vec<(Arc<[[f32; 3]]>, Arc<[[u32; 3]]>)>;
+type PairHitRows<'py> = Vec<(usize, usize, Bound<'py, PyDict>)>;
+
+fn resolve_touch(touch: Option<f32>) -> PyResult<f32> {
+    let value = touch.unwrap_or(*DEFAULT_TOUCH);
+    if !value.is_finite() || value < 0.0 {
+        return Err(input("touch must be finite and non-negative"));
+    }
+    Ok(value)
+}
+
+fn parse_mesh_pairs(
+    meshes: Vec<(Bound<'_, PyAny>, Bound<'_, PyAny>)>,
+    pairs: &[(usize, usize)],
+) -> PyResult<ParsedMeshes> {
     let mut parsed = Vec::with_capacity(meshes.len());
     for (idx, (positions, faces)) in meshes.into_iter().enumerate() {
         let positions = column::<f32, 3>(&positions, &format!("meshes[{idx}][0]"), "float32")?;
@@ -240,7 +248,7 @@ pub(super) fn kernel_intersecting_pairs<'py>(
         check_faces(&format!("meshes[{idx}][1]"), &positions, &faces)?;
         parsed.push((positions, faces));
     }
-    for &(i, j) in &pairs {
+    for &(i, j) in pairs {
         if i >= parsed.len() || j >= parsed.len() {
             return Err(input(format!(
                 "pair ({i}, {j}) out of range for {} meshes",
@@ -248,7 +256,18 @@ pub(super) fn kernel_intersecting_pairs<'py>(
             )));
         }
     }
-    let touch = touch.unwrap_or(*DEFAULT_TOUCH);
+    Ok(parsed)
+}
+
+#[pyfunction(signature=(meshes, pairs, *, touch=None))]
+pub(super) fn kernel_intersecting_pairs<'py>(
+    py: Python<'py>,
+    meshes: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    pairs: Vec<(usize, usize)>,
+    touch: Option<f32>,
+) -> PyResult<PairHitRows<'py>> {
+    let parsed = parse_mesh_pairs(meshes, &pairs)?;
+    let touch = resolve_touch(touch)?;
     let results = py.detach(|| {
         let slices: Vec<intersect::MeshSlices<'_>> = parsed
             .iter()
@@ -271,6 +290,49 @@ pub(super) fn kernel_intersecting_pairs<'py>(
             Ok((i, j, entry))
         })
         .collect()
+}
+
+#[pyfunction(signature=(meshes, pairs, *, touch=None))]
+pub(super) fn kernel_intersecting_pairs_detailed<'py>(
+    py: Python<'py>,
+    meshes: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    pairs: Vec<(usize, usize)>,
+    touch: Option<f32>,
+) -> PyResult<(PairHitRows<'py>, f64)> {
+    let parsed = parse_mesh_pairs(meshes, &pairs)?;
+    let touch = resolve_touch(touch)?;
+    let results = py.detach(|| {
+        let slices: Vec<intersect::MeshSlices<'_>> = parsed
+            .iter()
+            .map(|(pos, faces)| (pos.as_ref(), faces.as_ref()))
+            .collect();
+        intersect::intersecting_pairs_detailed(&slices, &pairs, touch)
+    });
+    let rows = results
+        .into_iter()
+        .map(|(i, j, hits)| {
+            let entry = PyDict::new(py);
+            entry.set_item(
+                "crossing",
+                owned(py, hits.crossing.as_flattened(), &[hits.crossing.len(), 2])?,
+            )?;
+            entry.set_item(
+                "touching",
+                owned(py, hits.touching.as_flattened(), &[hits.touching.len(), 2])?,
+            )?;
+            entry.set_item(
+                "crossing_depths_m",
+                owned(py, &hits.crossing_depths_m, &[hits.crossing_depths_m.len()])?,
+            )?;
+            entry.set_item(
+                "touching_depths_m",
+                owned(py, &hits.touching_depths_m, &[hits.touching_depths_m.len()])?,
+            )?;
+            entry.set_item("max_penetration_m", hits.max_penetration_m)?;
+            Ok((i, j, entry))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((rows, f64::from(touch)))
 }
 
 #[pyfunction(signature=(positions, faces, origins, directions, *, subset=None, all_hits=false))]

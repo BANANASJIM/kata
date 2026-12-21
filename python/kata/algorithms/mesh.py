@@ -1,7 +1,7 @@
 """Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries."""
 
+import functools
 from collections.abc import Mapping, Sequence
-from functools import partial
 from typing import Any
 
 import numpy as np
@@ -35,7 +35,11 @@ def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.i
 
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
     return mesh_seam.SeamMesh(
-        geometry.point, geometry.corner, geometry.face, geometry.whole, partial(_triangles_and_faces, geometry)
+        geometry.point,
+        geometry.corner,
+        geometry.face,
+        geometry.whole,
+        functools.partial(_triangles_and_faces, geometry),
     )
 
 
@@ -164,19 +168,23 @@ def intersecting_faces(
 
 
 @query(id="intersecting_pairs")
-def intersecting_pairs(
+def intersecting_pairs(  # noqa: PLR0913
     geometries: Mapping[str, Geometry],
     *,
     pairs: Sequence[tuple[str, str]] | None = None,
     self_check: bool = False,
     touch: float | None = None,
+    detail: bool = False,
+    max_pairs: int = 32,
 ) -> dict[str, Any]:
     """Batched triangle intersection checks across named geometries, building each BVH once in parallel.
 
     When `pairs` is None, checks every unique unordered pair `(a, b)` in sorted key order (plus `(a, a)` for each
     geometry when `self_check=True`). Explicit `pairs` may also include self-pairs `(a, a)`. Returns only pairs
     with at least one crossing or touching hit, with the same `crossing` / `touching` triangle index semantics as
-    `intersecting_faces`.
+    `intersecting_faces`. Set `detail=True` to include `units` (`"m"`), `tolerance_m`, and per-pair
+    `classification` (`"crossing"` or `"touching"`), `min_distance_m`, `max_penetration_m`, and sample
+    deepest-first `face_pairs` / `triangle_pairs` capped at `max_pairs`.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2])
@@ -186,6 +194,9 @@ def intersecting_pairs(
     >>> list(res["pairs"]), res["pairs"][("a", "b")]["crossing"].tolist()
     ([('a', 'b')], [[0, 0]])
     """
+    if isinstance(max_pairs, bool) or not isinstance(max_pairs, int) or max_pairs < 0:
+        message = f"max_pairs must be a non-negative integer, got {max_pairs!r}"
+        raise ValueError(message)
     names = sorted(geometries)
     for name in names:
         geom = geometries[name]
@@ -194,10 +205,35 @@ def intersecting_pairs(
             raise TypeError(message)
     pair_indices = mesh_queries.resolve_intersecting_pair_indices(names, pairs, self_check=self_check)
     if not pair_indices:
+        if detail:
+            _, tolerance_m = native.intersecting_pairs_detailed([], [], touch=touch)
+            return {
+                "pairs": {},
+                "checked": 0,
+                "crossing": 0,
+                "touching": 0,
+                "units": "m",
+                "tolerance_m": tolerance_m,
+            }
         return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
     mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
-    raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
-    return mesh_queries.aggregate_pair_hits(names, raw_hits, len(pair_indices))
+    if not detail:
+        raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
+        return mesh_queries.aggregate_pair_hits(names, raw_hits, len(pair_indices))
+    detailed_hits, tolerance_m = native.intersecting_pairs_detailed(mesh_inputs, pair_indices, touch=touch)
+    hit_mesh_indices = {idx for i, j, _ in detailed_hits for idx in (i, j)}
+    tri_face_ids = {
+        idx: geometries[names[idx]].face["id"][packing.triangle_faces(geometries[names[idx]])]
+        for idx in hit_mesh_indices
+    }
+    return mesh_queries.aggregate_detailed_pair_hits(
+        names,
+        detailed_hits,
+        tri_face_ids,
+        len(pair_indices),
+        tolerance_m=tolerance_m,
+        max_pairs=max_pairs,
+    )
 
 
 @query(id="ray_hits")
@@ -237,12 +273,15 @@ def seam_check(  # noqa: PLR0913
     loop_b: Sequence[int] | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
+    partial: bool = False,
+    expected_open_loops: int | None = None,
 ) -> dict[str, Any]:
     """Validate two open polygon geometries across an open boundary interface before welding.
 
-    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, pairs the closest loops,
-    finds the optimal cyclic phase and orientation, and checks positions, normals, UVs, joint-name skin
-    weights, simulated weld topology, and optional Catmull-Clark boundary agreement.
+    Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
+    default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
+    mirrored half-mesh with an open rim). Checks positions, normals, UVs, joint-name skin weights, simulated
+    weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary agreement.
 
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons(
@@ -260,17 +299,20 @@ def seam_check(  # noqa: PLR0913
     (True, [4, 4])
     """
     explicit_loops = (
-        None if loop_a is None else partial(_resolve_loop, a, loop_a, "loop_a"),
-        None if loop_b is None else partial(_resolve_loop, b, loop_b, "loop_b"),
+        None if loop_a is None else functools.partial(_resolve_loop, a, loop_a, "loop_a"),
+        None if loop_b is None else functools.partial(_resolve_loop, b, loop_b, "loop_b"),
     )
-    subd_evaluators = (partial(_eval_subd_boundary, a), partial(_eval_subd_boundary, b)) if check_subd else None
-    return mesh_seam.check_seam(
-        _seam_mesh(a),
-        _seam_mesh(b),
+    subd_evaluators = (
+        (functools.partial(_eval_subd_boundary, a), functools.partial(_eval_subd_boundary, b)) if check_subd else None
+    )
+    options = mesh_seam.SeamOptions(
         explicit_loops=explicit_loops,
         tolerance_m=tolerance_m,
         subd_evaluators=subd_evaluators,
+        partial=partial,
+        expected_open_loops=expected_open_loops,
     )
+    return mesh_seam.check_seam(_seam_mesh(a), _seam_mesh(b), options)
 
 
 def _face_pair_sets(
@@ -413,9 +455,13 @@ def combine(
     names, tol = mesh_combine.validate_combine_params(list(parts), weld_tolerance_m, order)
     geoms = [parts[name] for name in names]
     ctx = mesh_combine.CombineContext(
-        names, [_tables(g) for g in geoms], [], packing.remap_skin_joints, partial(_part_vertex_normals, geoms)
+        names,
+        [_tables(g) for g in geoms],
+        [],
+        packing.remap_skin_joints,
+        functools.partial(_part_vertex_normals, geoms),
     )
-    subd_eval = partial(_eval_named_subd_boundary, parts) if check_subd else None
+    subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
     options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
     return Geometry(**tables), report

@@ -79,6 +79,88 @@ def aggregate_pair_hits(
     }
 
 
+def _ranked_conflict_pairs(
+    hits: Mapping[str, Any],
+    ids_a: NDArray[Any],
+    ids_b: NDArray[Any],
+    *,
+    self_mode: bool,
+    max_pairs: int,
+) -> tuple[list[list[int]], list[list[int]], bool]:
+    tri_records: list[tuple[int, float, int, int]] = []
+    face_best: dict[tuple[int, int], tuple[int, float]] = {}
+    for is_crossing, rows_key, depths_key in (
+        (1, "crossing", "crossing_depths_m"),
+        (0, "touching", "touching_depths_m"),
+    ):
+        rows = hits[rows_key]
+        depths = hits[depths_key]
+        for idx in range(len(rows)):
+            t0, t1 = int(rows[idx, 0]), int(rows[idx, 1])
+            depth_m = float(depths[idx])
+            tri_records.append((is_crossing, depth_m, t0, t1))
+            f0, f1 = int(ids_a[t0]), int(ids_b[t1])
+            fkey = (min(f0, f1), max(f0, f1)) if self_mode else (f0, f1)
+            prev = face_best.get(fkey)
+            score = (is_crossing, depth_m)
+            if prev is None or score > prev:
+                face_best[fkey] = score
+
+    tri_records.sort(key=lambda item: (-item[0], -item[1], item[2], item[3]))
+    triangle_pairs = [[t0, t1] for _, _, t0, t1 in tri_records[:max_pairs]]
+
+    sorted_faces = sorted(face_best.items(), key=lambda item: (-item[1][0], -item[1][1], item[0][0], item[0][1]))
+    face_pairs = [[fa, fb] for (fa, fb), _ in sorted_faces[:max_pairs]]
+    return face_pairs, triangle_pairs, len(sorted_faces) > len(face_pairs)
+
+
+def aggregate_detailed_pair_hits(  # noqa: PLR0913
+    names: Sequence[str],
+    raw_hits: Sequence[tuple[int, int, dict[str, Any]]],
+    tri_face_ids: Mapping[int, NDArray[Any]],
+    checked: int,
+    *,
+    tolerance_m: float,
+    max_pairs: int,
+) -> dict[str, Any]:
+    """Assemble enriched per-pair contact diagnostics with classification, penetration, and sample face IDs."""
+    hits_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    total_crossing = 0
+    total_touching = 0
+    for i, j, hits in raw_hits:
+        crossing = hits["crossing"]
+        touching = hits["touching"]
+        total_crossing += len(crossing)
+        total_touching += len(touching)
+        face_pairs, triangle_pairs, truncated = _ranked_conflict_pairs(
+            hits,
+            tri_face_ids[i],
+            tri_face_ids[j],
+            self_mode=i == j,
+            max_pairs=max_pairs,
+        )
+        hits_by_pair[(names[i], names[j])] = {
+            "crossing": crossing,
+            "touching": touching,
+            "classification": "crossing" if len(crossing) > 0 else "touching",
+            "units": "m",
+            "tolerance_m": tolerance_m,
+            "min_distance_m": 0.0,
+            "max_penetration_m": float(hits["max_penetration_m"]),
+            "face_pairs": face_pairs,
+            "triangle_pairs": triangle_pairs,
+            "face_pairs_truncated": truncated,
+        }
+    return {
+        "pairs": hits_by_pair,
+        "checked": checked,
+        "crossing": total_crossing,
+        "touching": total_touching,
+        "units": "m",
+        "tolerance_m": tolerance_m,
+    }
+
+
 def region_triangle_subset(
     face: Mapping[str, Any],
     tri_faces: NDArray[np.intp],

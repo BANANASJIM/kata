@@ -14,11 +14,17 @@ from kata.kernels import native
 
 type Edge = tuple[int, int]
 type Vector = Sequence[float]
+_EDGE_ARITY = 2
 
 
 def _arrays(cage: Geometry) -> dict[str, Any]:
     points = cage.corner["point"]
     groups = np.unique(cage.corner["uv"], axis=0, return_inverse=True)[1] if "uv" in cage.corner else points
+    regions = {
+        key.removeprefix("region/"): np.asarray(values, dtype=bool)
+        for key, values in sorted(cage.face.items())
+        if key.startswith("region/")
+    }
     return {
         "positions": cage.point["position"],
         "point_ids": cage.point["id"],
@@ -26,6 +32,7 @@ def _arrays(cage: Geometry) -> dict[str, Any]:
         "corner_groups": groups,
         "face_sizes": cage.face["size"],
         "face_ids": cage.face["id"],
+        "face_regions": regions,
     }
 
 
@@ -41,19 +48,54 @@ def _rows(cage: Geometry, ids: Iterable[int], level: str = "point") -> list[int]
 def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str, Any]]:
     stencil, report = native.topology_edit(_arrays(cage), name, params)
     result, report["dropped_attributes"] = transfer.apply(cage, stencil)
+    if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
+        report["after"] = native.cage_topology(_arrays(result))
     report["operation"] = name
     return result, report
 
 
 @query(id="cage_topology")
 def cage_topology(cage: Geometry) -> dict[str, Any]:
-    """Inspect boundary loops, quad coverage and interior valences by stable ID.
+    """Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults.
+
+    Reports boundary loops, interior valences, irregular poles (with touching `regions` when `face["region/*"]`
+    columns exist), explicit triangle/quad/ngon counts, quad aspect/skew stats, and `valid` with
+    `non_manifold_edges` and `flipped_faces`.
 
     >>> from kata import Geometry
     >>> cage_topology(Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2]))["points"]
     3
     """
     return native.cage_topology(_arrays(cage))
+
+
+@query(id="trace_loop")
+def trace_loop(cage: Geometry, edge: Sequence[int], mode: str = "loop") -> dict[str, Any]:
+    """Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs.
+
+    `mode="loop"` traces forward and backward across regular vertices until returning to the start
+    (`closed=True`) or stopping at a pole or boundary (`closed=False`), returning
+    `{"mode", "point_ids", "closed"}`. `mode="ring"` crosses opposite edges of adjacent quads, returning
+    `{"mode", "edges", "face_ids", "closed"}`.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[i % 3, i // 3, 0] for i in range(9)],
+    ...     [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]],
+    ...     4,
+    ... )
+    >>> trace_loop(g, (3, 4))["point_ids"]
+    [3, 4, 5]
+    """
+    if isinstance(edge, str | bytes):
+        msg = f"edge must be a 2-element sequence of point IDs, got {edge!r}"
+        raise TypeError(msg)
+    pair = list(edge)
+    if len(pair) != _EDGE_ARITY:
+        msg = f"edge must contain exactly {_EDGE_ARITY} point IDs, got {len(pair)}"
+        raise ValueError(msg)
+    rows = _rows(cage, pair)
+    return native.trace_loop(_arrays(cage), (rows[0], rows[1]), mode)
 
 
 @register(id="ring_insert")

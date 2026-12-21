@@ -10,10 +10,12 @@ mod plan;
 mod rotate;
 mod row;
 mod strip;
+mod trace;
 use kata_model::{Mesh, Polygon};
 use plan::{Edge, Plan};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Cage {
@@ -24,6 +26,8 @@ pub struct Cage {
     corner_groups: Vec<u32>,
     face_sizes: Vec<u32>,
     face_ids: Vec<u64>,
+    #[serde(default, skip_serializing)]
+    pub(super) face_regions: BTreeMap<String, Vec<bool>>,
 }
 
 #[derive(Serialize)]
@@ -69,18 +73,33 @@ fn fan(face: &[u32]) -> impl Iterator<Item = [u32; 3]> {
 }
 
 impl Cage {
-    fn validated(&self) -> Result<Vec<Polygon>, String> {
-        if self.point_ids.iter().collect::<std::collections::BTreeSet<_>>().len() != self.point_ids.len() {
+    fn parse_mesh(&self) -> Result<Mesh, String> {
+        if self.point_ids.len() != self.positions.len() {
+            return Err("point_ids and positions must have the same length".into());
+        }
+        if self.face_ids.len() != self.face_sizes.len() {
+            return Err("face_ids and face_sizes must have the same length".into());
+        }
+        if self.point_ids.iter().collect::<BTreeSet<_>>().len() != self.point_ids.len() {
             return Err("cage points need unique stable IDs".into());
+        }
+        if !self.positions.iter().flatten().all(|v| v.is_finite()) {
+            return Err("cage positions must be finite".into());
         }
         let mut indices = Vec::new();
         let mut rest = self.corner_points.as_slice();
-        for &size in &self.face_sizes {
+        for (face_idx, &size) in self.face_sizes.iter().enumerate() {
             if size < 3 || size as usize > rest.len() {
                 return Err("invalid polygon size".into());
             }
             let (face, tail) = rest.split_at(size as usize);
             rest = tail;
+            if face.iter().any(|&v| v as usize >= self.positions.len()) {
+                return Err(format!("polygon {face_idx} references an unknown point"));
+            }
+            if face.iter().collect::<BTreeSet<_>>().len() != face.len() {
+                return Err(format!("polygon {face_idx} repeats a control point"));
+            }
             indices.extend(fan(face));
         }
         if !rest.is_empty() {
@@ -94,6 +113,12 @@ impl Cage {
             face_ids: Some(self.face_ids.clone().into()),
             ..Mesh::default()
         };
+        mesh.validate()?;
+        Ok(mesh)
+    }
+
+    fn validated(&self) -> Result<Vec<Polygon>, String> {
+        let mesh = self.parse_mesh()?;
         crate::subd::validate_cage(&mesh)?;
         Ok(mesh.polygons())
     }
@@ -103,7 +128,13 @@ impl Cage {
     }
 
     pub fn metrics(&self) -> Result<Value, String> {
-        Ok(inspect::metrics(&Plan::new(self, self.validated()?, "")))
+        let mesh = self.parse_mesh()?;
+        Ok(inspect::metrics(&Plan::new(self, mesh.polygons(), "")))
+    }
+
+    pub fn trace(&self, edge: Edge, mode: &str) -> Result<Value, String> {
+        let mesh = self.parse_mesh()?;
+        trace::trace_loop(&Plan::new(self, mesh.polygons(), ""), edge, mode)
     }
 
     pub fn edit(&self, name: &str, params: &Value) -> Result<(Stencil, Value), String> {
@@ -213,4 +244,75 @@ enum Action {
     Crease {
         sharpness: f32,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid_cage(n: usize) -> Cage {
+        let mut positions = Vec::new();
+        let mut point_ids = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                positions.push([x as f32, y as f32, 0.0]);
+                point_ids.push((100 + y * n + x) as u64);
+            }
+        }
+        let mut corner_points = Vec::new();
+        let mut face_sizes = Vec::new();
+        let mut face_ids = Vec::new();
+        for y in 0..(n - 1) {
+            for x in 0..(n - 1) {
+                let i = (y * n + x) as u32;
+                corner_points.extend([i, i + 1, i + n as u32 + 1, i + n as u32]);
+                face_sizes.push(4);
+                face_ids.push((700 + y * (n - 1) + x) as u64);
+            }
+        }
+        let corner_groups = corner_points.clone();
+        Cage {
+            positions,
+            point_ids,
+            corner_points,
+            corner_groups,
+            face_sizes,
+            face_ids,
+            face_regions: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn metrics_reports_defects_without_throwing() {
+        let mut cage = grid_cage(3);
+        let ok = cage.metrics().expect("valid grid metrics");
+        assert_eq!(ok["valid"], true);
+        assert_eq!(ok["quad_count"], 4);
+        assert_eq!(ok["tri_count"], 0);
+        assert_eq!(ok["ngon_count"], 0);
+        assert_eq!(ok["max_valence"], 4);
+
+        // Flip one face and verify metrics does not throw.
+        cage.corner_points[12..16].reverse();
+        let flipped = cage.metrics().expect("flipped metrics");
+        assert_eq!(flipped["valid"], false);
+        assert_eq!(flipped["flipped_faces"], serde_json::json!([703]));
+        assert_eq!(flipped["non_manifold_edges"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn trace_loop_and_ring_on_grid() {
+        let cage = grid_cage(4);
+        let loop_res = cage.trace([5, 6], "loop").expect("trace loop");
+        assert_eq!(loop_res["closed"], false);
+        assert_eq!(loop_res["point_ids"], serde_json::json!([104, 105, 106, 107]));
+
+        let ring_res = cage.trace([1, 5], "ring").expect("trace ring");
+        assert_eq!(ring_res["closed"], false);
+        assert_eq!(ring_res["face_ids"].as_array().expect("faces").len(), 3);
+        assert_eq!(ring_res["edges"].as_array().expect("edges").len(), 4);
+
+        assert!(cage.trace([0, 5], "loop").is_err());
+        assert!(cage.trace([0, 1], "bad").is_err());
+    }
 }

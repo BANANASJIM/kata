@@ -82,6 +82,16 @@ def intersecting_pairs(
     return _kata.kernel_intersecting_pairs(meshes, pairs, touch=touch)
 
 
+def intersecting_pairs_detailed(
+    meshes: Sequence[tuple[ArrayLike, ArrayLike]],
+    pairs: Sequence[tuple[int, int]],
+    *,
+    touch: float | None = None,
+) -> tuple[list[tuple[int, int, dict[str, Any]]], float]:
+    """Batched crossing/touching triangle queries with per-hit penetration depths and effective tolerance."""
+    return _kata.kernel_intersecting_pairs_detailed(meshes, pairs, touch=touch)
+
+
 def ray_hits(  # noqa: PLR0913
     positions: ArrayLike,
     triangles: ArrayLike,
