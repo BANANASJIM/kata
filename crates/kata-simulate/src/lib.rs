@@ -49,6 +49,7 @@ struct SolverOverrides {
     pin_stiffness_n_m: Option<f64>,
     pin_tolerance_m: Option<f64>,
     step_reach_m: Option<f64>,
+    continuation_steps: Option<u32>,
     min_contact_stiffness: Option<f64>,
     max_contact_stiffness: Option<f64>,
     friction_stick_slide_threshold: Option<f64>,
@@ -60,6 +61,7 @@ impl SolverOverrides {
     fn resolve(
         &self,
         threads: Option<u32>,
+        continuation_steps: Option<u32>,
     ) -> Result<(f64, f64, kata_physics::Config, kata_physics::ContactParams), Error> {
         let base = config();
         let positive = |name: &str, v: f64| -> Result<f64, Error> {
@@ -74,11 +76,17 @@ impl SolverOverrides {
         let min_gap_m = positive("min_gap_m", self.min_gap_m.unwrap_or(base.min_gap_m))?;
         let attempts = self.attempts.unwrap_or(base.solver.attempts);
         let halvings = self.halvings.unwrap_or(base.solver.halvings);
+        let continuation_steps = continuation_steps
+            .or(self.continuation_steps)
+            .unwrap_or(base.solver.continuation_steps);
         if attempts == 0 {
             return Err(Error::Input("solver.attempts must be positive".into()));
         }
         if halvings == 0 {
             return Err(Error::Input("solver.halvings must be positive".into()));
+        }
+        if continuation_steps == 0 {
+            return Err(Error::Input("continuation_steps must be at least 1".into()));
         }
         let solver_config = kata_physics::Config {
             threads: threads.unwrap_or(base.solver.threads),
@@ -95,6 +103,7 @@ impl SolverOverrides {
                 self.pin_tolerance_m.unwrap_or(base.solver.pin_tolerance_m),
             )?,
             step_reach_m: positive("step_reach_m", self.step_reach_m.unwrap_or(base.solver.step_reach_m))?,
+            continuation_steps,
         };
         let defaults = kata_physics::ContactParams::default();
         let min_stiffness = positive(
@@ -154,6 +163,9 @@ pub struct Settings {
     /// Solver thread count. One thread gives the same result on every run; more are faster but differ by
     /// round-off between runs.
     threads: Option<u32>,
+    /// Number of incremental continuation steps ramping kinematic/pin targets from `start` to `target`.
+    #[serde(default)]
+    continuation_steps: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -695,7 +707,8 @@ impl Settings {
         volumes: &BTreeMap<String, BodyVolume>,
     ) -> Result<Value, Error> {
         self.validate()?;
-        let (near_m, min_gap_m, solver_config, contact_params) = self.solver.resolve(self.threads)?;
+        let (near_m, min_gap_m, solver_config, contact_params) =
+            self.solver.resolve(self.threads, self.continuation_steps)?;
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
         let audit_pairs = Self::parse_pairs(&self.audit_contacts, &names, "audit_contact")?;
@@ -829,6 +842,9 @@ impl Settings {
         if self.threads == Some(0) {
             return Err(Error::Input("threads must be at least 1".into()));
         }
+        if self.continuation_steps == Some(0) {
+            return Err(Error::Input("continuation_steps must be at least 1".into()));
+        }
         Ok(())
     }
 
@@ -917,6 +933,7 @@ fn solver_json(
         "pin_stiffness_n_m": solver_config.pin_stiffness_n_m,
         "pin_tolerance_m": solver_config.pin_tolerance_m,
         "step_reach_m": solver_config.step_reach_m,
+        "continuation_steps": solver_config.continuation_steps,
         "min_contact_stiffness": contact.min_stiffness,
         "max_contact_stiffness": contact.max_stiffness,
         "friction_stick_slide_threshold": contact.friction_stick_slide_threshold,

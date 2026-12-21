@@ -65,7 +65,7 @@ pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kata_physics::{BackendMeta, Body, ContactParams, Kind, PinGroup};
+    use kata_physics::{AttachmentGroup, AttachmentKind, BackendMeta, Body, ContactParams, Kind, PinGroup};
 
     struct MockSolver {
         name: &'static str,
@@ -250,6 +250,7 @@ mod tests {
             pin_stiffness_n_m: 1e6,
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
+            continuation_steps: 1,
         };
         let uipc_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
             .expect("auto selects uipc when available")
@@ -338,6 +339,7 @@ mod tests {
             pin_stiffness_n_m: 1e6,
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
+            continuation_steps: 1,
         };
         let uipc_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
             .expect("auto selects uipc when available")
@@ -366,5 +368,234 @@ mod tests {
             (dy_uipc - dy_stark).abs() < 3e-4,
             "uipc ({dy_uipc}) and stark ({dy_stark}) hanging cloth stretch diverge"
         );
+    }
+
+    fn attachment_shell(kind: Kind, start: Vec<[f64; 3]>, target: Vec<[f64; 3]>, pinned_all: bool) -> Body {
+        let rest = if kind == Kind::Pinned {
+            target.clone()
+        } else {
+            start.clone()
+        };
+        let pin_groups = if pinned_all {
+            vec![PinGroup {
+                points: vec![0, 1, 2],
+                targets: vec![],
+                stiffness_n_m: 1e6,
+                tolerance_m: 1e-5,
+            }]
+        } else {
+            vec![]
+        };
+        Body {
+            kind,
+            rest,
+            start,
+            target,
+            triangles: vec![[0, 1, 2]],
+            contact_triangles: vec![],
+            surface_points: 3,
+            thickness_m: 0.0,
+            volume_density: 0.0,
+            surface_density: if kind == Kind::Soft { 0.25 } else { 0.0 },
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: if kind == Kind::Soft { [20.0, 40.0] } else { [0.0, 0.0] },
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups,
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        }
+    }
+
+    fn assert_uipc_stark_parity(problem: &Problem, cfg: &Config, label: &str) {
+        let u_reply = select(BACKENDS, &problem.required_capabilities(), Some("uipc"))
+            .expect("uipc supports attachment test")
+            .solve(problem, cfg)
+            .expect("uipc attachment solve");
+        let s_reply = select(BACKENDS, &problem.required_capabilities(), Some("stark"))
+            .expect("stark attachment")
+            .solve(problem, cfg)
+            .expect("stark attachment solve");
+        for i in 0..3 {
+            for k in 0..3 {
+                assert!(
+                    (u_reply.positions[1][i][k] - s_reply.positions[1][i][k]).abs() < 2e-4,
+                    "{label} vertex {i} axis {k} mismatch: uipc={:?} stark={:?}",
+                    u_reply.positions[1][i],
+                    s_reply.positions[1][i]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_uipc_and_stark_agree_on_fem_rigid_and_fem_fem_attachments() {
+        if !kata_uipc::Uipc.available() {
+            assert!(
+                env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        let cfg = Config {
+            threads: 1,
+            attempts: 10,
+            halvings: 15,
+            timeout_s: 60.0,
+            drain_s: 2.0,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+            continuation_steps: 6,
+        };
+        let sup_start = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]];
+        let sup_target = vec![[0.0, 0.0, 0.03], [0.2, 0.0, 0.03], [0.0, 0.2, 0.03]];
+        let drv_rest = vec![[0.05, 0.05, 0.0], [0.1, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let driven_shell = attachment_shell(Kind::Soft, drv_rest.clone(), drv_rest, false);
+        let attachments = vec![
+            AttachmentGroup {
+                body_a: 1,
+                body_b: 0,
+                kind: AttachmentKind::PointTriangle,
+                points_a: vec![0],
+                targets_b: vec![0, 1, 2],
+                bary_b: vec![0.5, 0.25, 0.25],
+                stiffness_n_m: 1e5,
+                tolerance_m: 1e-4,
+            },
+            AttachmentGroup {
+                body_a: 1,
+                body_b: 0,
+                kind: AttachmentKind::PointEdge,
+                points_a: vec![1],
+                targets_b: vec![0, 1],
+                bary_b: vec![0.5, 0.5],
+                stiffness_n_m: 1e5,
+                tolerance_m: 1e-4,
+            },
+            AttachmentGroup {
+                body_a: 1,
+                body_b: 0,
+                kind: AttachmentKind::PointPoint,
+                points_a: vec![2],
+                targets_b: vec![0],
+                bary_b: vec![],
+                stiffness_n_m: 1e5,
+                tolerance_m: 1e-4,
+            },
+        ];
+
+        let fem_rigid = Problem {
+            tolerance_n: 1e-4,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![
+                attachment_shell(Kind::Pinned, sup_start.clone(), sup_target.clone(), true),
+                driven_shell.clone(),
+            ],
+            attachments: attachments.clone(),
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        assert_uipc_stark_parity(&fem_rigid, &cfg, "FEM->rigid");
+
+        let fem_fem = Problem {
+            tolerance_n: 1e-4,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![attachment_shell(Kind::Soft, sup_start, sup_target, true), driven_shell],
+            attachments,
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        assert_uipc_stark_parity(&fem_fem, &cfg, "FEM->FEM");
+    }
+
+    #[test]
+    fn live_separated_barycentric_point_triangle_routes_to_stark() {
+        let cfg = Config {
+            threads: 1,
+            attempts: 10,
+            halvings: 15,
+            timeout_s: 60.0,
+            drain_s: 2.0,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+            continuation_steps: 4,
+        };
+        let sup_start = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]];
+        let sup_target = vec![[0.0, 0.0, 0.02], [0.2, 0.0, 0.02], [0.0, 0.2, 0.02]];
+        let drv_rest = vec![[0.05, 0.05, 0.0], [0.15, 0.05, 0.0], [0.05, 0.15, 0.0]];
+
+        // Case A: 0.5 mm gap in both rest and start.
+        let mut drv_gap = attachment_shell(Kind::Soft, drv_rest.clone(), drv_rest.clone(), false);
+        for p in drv_gap
+            .rest
+            .iter_mut()
+            .chain(&mut drv_gap.start)
+            .chain(&mut drv_gap.target)
+        {
+            p[2] += 5e-4;
+        }
+        // Case B: coincident in rest, 0.5 mm separated in start.
+        let mut drv_sep_start = attachment_shell(Kind::Soft, drv_rest.clone(), drv_rest, false);
+        for p in &mut drv_sep_start.start {
+            p[2] += 5e-4;
+        }
+
+        for (label, driven) in [("0.5mm-gap", drv_gap), ("separated-start", drv_sep_start)] {
+            let problem = Problem {
+                tolerance_n: 1e-4,
+                iterations: 80,
+                gravity: [0.0, 0.0, 0.0],
+                contact: ContactParams::default(),
+                bodies: vec![
+                    attachment_shell(Kind::Soft, sup_start.clone(), sup_target.clone(), true),
+                    driven,
+                ],
+                attachments: vec![AttachmentGroup {
+                    body_a: 1,
+                    body_b: 0,
+                    kind: AttachmentKind::PointTriangle,
+                    points_a: vec![0],
+                    targets_b: vec![0, 1, 2],
+                    bary_b: vec![0.5, 0.25, 0.25],
+                    stiffness_n_m: 1e5,
+                    tolerance_m: 1e-4,
+                }],
+                links: vec![],
+                pair_friction: vec![],
+                pairs: vec![],
+            };
+            let uipc_err = select(BACKENDS, &problem.required_capabilities(), Some("uipc"))
+                .err()
+                .expect("uipc must refuse non-coincident Soft<->Soft PointTriangle");
+            assert!(
+                matches!(uipc_err, Error::Invalid(ref m) if m.contains("arbitrary_barycentric_attachments")),
+                "{label}: unexpected uipc error {uipc_err:?}"
+            );
+            let auto_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
+                .expect("auto routes to stark")
+                .solve(&problem, &cfg)
+                .expect("stark solve");
+            assert_eq!(auto_reply.backend.name, "stark", "{label}: expected stark backend");
+            let z = auto_reply.positions[1][0][2];
+            assert!(
+                (z - 0.02).abs() < 2e-4,
+                "{label}: attached vertex must follow moving target triangle to z=0.02, got {z}"
+            );
+        }
     }
 }

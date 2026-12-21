@@ -416,6 +416,7 @@ def soft_solve(  # noqa: PLR0913
     links: Any = (),
     gravity: Any = (0.0, 0.0, 0.0),
     solver: Any = None,
+    continuation_steps: int = 1,
     threads: int | None = None,
     start: Data | None = None,
     bindings: Data | None = None,
@@ -463,9 +464,11 @@ def soft_solve(  # noqa: PLR0913
     - `links: [{"bodies": [body_a, body_b], "a": NodeRef, "b": NodeRef, "rest_m": float, "stiffness_n_m": float,
       "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
       1D cables addressed by stable point IDs or `{"interior": idx}`).
-    - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`), `threads: int`, and
-      optional `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`, `pin_stiffness_n_m`,
-      `pin_tolerance_m`, `step_reach_m`, `min_contact_stiffness`, `max_contact_stiffness`,
+    - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`),
+      `continuation_steps: int = 1` (incremental ramp steps from `start` to `target` for kinematic pins and moving
+      rigid obstacles without inverting tets on large displacements or rotations), `threads: int`, and optional
+      `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`, `pin_stiffness_n_m`,
+      `pin_tolerance_m`, `step_reach_m`, `continuation_steps`, `min_contact_stiffness`, `max_contact_stiffness`,
       `friction_stick_slide_threshold`, `triangle_point_enabled`, `edge_edge_enabled`).
 
     >>> from kata.core.value import Geometry
@@ -491,6 +494,9 @@ def soft_solve(  # noqa: PLR0913
     if len(gravity_vec) != 3:  # noqa: PLR2004
         msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
         raise ValueError(msg)
+    if isinstance(continuation_steps, bool) or not isinstance(continuation_steps, int) or continuation_steps < 1:
+        msg = f"continuation_steps must be a positive integer, got {continuation_steps!r}"
+        raise ValueError(msg)
     settings: dict[str, Any] = {
         "bodies": bodies,
         "contacts": list(contacts),
@@ -505,6 +511,8 @@ def soft_solve(  # noqa: PLR0913
     }
     if solver is not None:
         settings["solver"] = dict(solver)
+    if continuation_steps != 1 or not (isinstance(solver, Mapping) and "continuation_steps" in solver):
+        settings["continuation_steps"] = int(continuation_steps)
     if start is not None and (payload := _start_payload(start)):
         settings["start"] = payload
     meshes = {name: _body(part) for name, part in parts.items()}

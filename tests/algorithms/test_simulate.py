@@ -1066,3 +1066,385 @@ def test_end_to_end_soft_solve_driving_quad_mesh_via_cage_deform(tmp_path: Path)
     np.testing.assert_array_equal(out.corner["uv"], render_quad.corner["uv"])
     np.testing.assert_array_equal(out.point["rest"], render_quad.point["rest"])
     assert float(out.point["position"][:, 2].mean()) < float(render_quad.point["position"][:, 2].mean()) - 1e-5
+
+
+def _uipc_cuda_available() -> bool:
+    import ctypes  # noqa: PLC0415
+    import importlib  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    explicit = os.environ.get("KATA_UIPC_PYTHON")
+    if explicit:
+        probe = (
+            "import ctypes, sys, uipc;"
+            "lib = ctypes.CDLL('nvcuda.dll' if sys.platform == 'win32' else 'libcuda.so.1');"
+            "assert lib.cuInit(0) == 0;"
+            "c = ctypes.c_int(0);"
+            "assert lib.cuDeviceGetCount(ctypes.byref(c)) == 0 and c.value > 0"
+        )
+        ok = subprocess.run([explicit, "-c", probe], check=False, capture_output=True).returncode == 0  # noqa: S603
+    else:
+        try:
+            importlib.import_module("uipc")
+            lib = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+            count = ctypes.c_int(0)
+            ok = bool(lib.cuInit(0) == 0 and lib.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value > 0)
+        except Exception:  # noqa: BLE001
+            ok = False
+    if os.environ.get("KATA_REQUIRE_UIPC") and not ok:
+        msg = "KATA_REQUIRE_UIPC is set but pyuipc/CUDA is unavailable"
+        raise AssertionError(msg)
+    return ok
+
+
+def _tet_bar_fixture() -> tuple[Geometry, Data, np.ndarray, list[int], list[int], list[list[float]], list[list[float]]]:
+    """Build a 2x2x8 quasi-incompressible tet bar (L=0.20 m) with 10x stiffer end tendons."""
+    nx, ny, nz = 2, 2, 8
+    xs = np.linspace(-0.02, 0.02, nx + 1)
+    ys = np.linspace(-0.02, 0.02, ny + 1)
+    zs = np.linspace(0.0, 0.20, nz + 1)
+    all_pts = np.array([[x, y, z] for z in zs for y in ys for x in xs], dtype=np.float64)
+
+    def vid(i: int, j: int, k: int) -> int:
+        return k * (ny + 1) * (nx + 1) + j * (nx + 1) + i
+
+    is_surface = np.array(
+        [
+            i in (0, nx) or j in (0, ny) or k in (0, nz)
+            for k in range(nz + 1)
+            for j in range(ny + 1)
+            for i in range(nx + 1)
+        ],
+        dtype=bool,
+    )
+    surf_old = np.flatnonzero(is_surface)
+    int_old = np.flatnonzero(~is_surface)
+    order = np.concatenate([surf_old, int_old])
+    remap = np.empty(len(all_pts), dtype=np.int64)
+    remap[order] = np.arange(len(all_pts))
+    pts = all_pts[order]
+
+    tets: list[list[int]] = []
+    cell_moduli: list[list[float]] = []
+    for k in range(nz):
+        for j in range(ny):
+            for i in range(nx):
+                v000, v100 = vid(i, j, k), vid(i + 1, j, k)
+                v010, v110 = vid(i, j + 1, k), vid(i + 1, j + 1, k)
+                v001, v101 = vid(i, j, k + 1), vid(i + 1, j, k + 1)
+                v011, v111 = vid(i, j + 1, k + 1), vid(i + 1, j + 1, k + 1)
+                sub = (
+                    [
+                        [v000, v100, v110, v101],
+                        [v000, v110, v010, v011],
+                        [v000, v001, v101, v011],
+                        [v111, v110, v101, v011],
+                        [v000, v110, v101, v011],
+                    ]
+                    if (i + j + k) % 2 == 0
+                    else [
+                        [v100, v110, v010, v111],
+                        [v000, v100, v010, v001],
+                        [v100, v101, v001, v111],
+                        [v010, v011, v001, v111],
+                        [v100, v010, v001, v111],
+                    ]
+                )
+                tendon = k in (0, nz - 1)
+                mod = [150e3, 7500e3] if tendon else [15e3, 750e3]
+                for tet in sub:
+                    mapped = [int(remap[u]) for u in tet]
+                    p0 = pts[mapped[0]]
+                    det = float(
+                        np.linalg.det(np.stack([pts[mapped[1]] - p0, pts[mapped[2]] - p0, pts[mapped[3]] - p0], axis=1))
+                    )
+                    if det < 0.0:
+                        mapped[2], mapped[3] = mapped[3], mapped[2]
+                    tets.append(mapped)
+                    cell_moduli.append(mod)
+
+    # Extract outward boundary triangles from the tetrahedral mesh.
+    face_counts: dict[tuple[int, int, int], tuple[int, tuple[int, int, int]]] = {}
+    for a, b, c, d in tets:
+        for tri in ((a, c, b), (a, b, d), (a, d, c), (b, c, d)):
+            key = (min(tri), sorted(tri)[1], max(tri))
+            count, _ = face_counts.get(key, (0, tri))
+            face_counts[key] = (count + 1, tri)
+    tris = [list(tri) for count, tri in face_counts.values() if count == 1]
+
+    surf_pts = pts[: len(surf_old)]
+    int_pts = pts[len(surf_old) :]
+    bar_geo = simulate.soften(
+        Geometry.polygons(surf_pts.astype(np.float32), tris),
+        material={"kind": "solid", "mu_pa": 15e3, "kappa_pa": 750e3},
+    )
+    vol, _ = volume.tet_volume(
+        bar_geo,
+        cells=tets,
+        interior_rest=int_pts.tolist(),
+        fiber=[0.0, 0.0, 1.0],
+        cell_moduli_pa=cell_moduli,
+    )
+    assert isinstance(vol, Data)
+    bot_ids = [int(i) for i in np.flatnonzero(surf_pts[:, 2] < 1e-6)]
+    top_ids = [int(i) for i in np.flatnonzero(surf_pts[:, 2] > 0.20 - 1e-6)]
+    top_targets = (surf_pts[top_ids] + np.array([0.0, 0.0, -0.04])).tolist()
+    return bar_geo, vol, surf_pts, bot_ids, top_ids, top_targets, cell_moduli
+
+
+def test_continuation_steps_validation_and_spec() -> None:
+    spec = kata.spec("soft_solve")
+    assert "continuation_steps" in spec["signature"]
+    pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad)
+    bad_values: list[Any] = [0, -2, True, 2.5, 1.0]
+    for bad in bad_values:
+        with pytest.raises(ValueError, match="continuation_steps"):
+            simulate.soft_solve(
+                bodies={"pad": {"fixed": [0, 1, 2]}},
+                volumes=vol,
+                continuation_steps=bad,
+                iterations=10,
+                tolerance_n=1e-6,
+                pad=pad,
+            )
+
+
+def test_uipc_worker_affine_polar_interpolation_180_deg_scale() -> None:
+    import importlib.util  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    worker_path = Path(__file__).resolve().parents[2] / "crates" / "kata-uipc" / "worker" / "uipc_worker.py"
+    spec = importlib.util.spec_from_file_location("kata_uipc_worker_test", worker_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys_modules_key = spec.name
+    import sys  # noqa: PLC0415
+
+    sys.modules[sys_modules_key] = mod
+    try:
+        spec.loader.exec_module(mod)
+        pts = np.array(
+            [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]],
+            dtype=np.float64,
+        )
+        # 180-degree rotation around Z combined with 10% scale and translation.
+        lin = np.diag([-1.1, -1.1, 1.1])
+        shift = np.array([0.2, -0.05, 0.03], dtype=np.float64)
+        target = pts @ lin.T + shift
+        traj = mod._build_pinned_trajectory({"start": pts, "target": target})  # noqa: SLF001
+        assert traj.is_moving
+        for t in np.linspace(0.0, 1.0, 41):
+            mat = traj.transform(float(t))
+            assert mat is not None
+            det = float(np.linalg.det(mat[:3, :3]))
+            assert det > 0.99, f"degenerate affine interpolation at t={t}: det={det}"
+            pts_t = traj.points(float(t))
+            np.testing.assert_allclose(pts_t, pts @ mat[:3, :3].T + mat[:3, 3], atol=1e-12)
+        np.testing.assert_allclose(traj.points(0.0), pts, atol=1e-12)
+        np.testing.assert_allclose(traj.points(1.0), target, atol=1e-12)
+        mat1 = traj.transform(1.0)
+        assert mat1 is not None
+        np.testing.assert_allclose(pts @ mat1[:3, :3].T + mat1[:3, 3], target, atol=1e-12)
+
+        # 180-degree rotation + anisotropic scale + shear also stays strictly orientation-preserving.
+        lin_shear = np.array([[-1.1, -0.15, 0.0], [0.0, -0.95, 0.05], [0.0, 0.0, 1.05]], dtype=np.float64)
+        target_shear = pts @ lin_shear.T + shift
+        traj_shear = mod._build_pinned_trajectory({"start": pts, "target": target_shear})  # noqa: SLF001
+        for t in np.linspace(0.0, 1.0, 41):
+            mat = traj_shear.transform(float(t))
+            assert mat is not None
+            assert float(np.linalg.det(mat[:3, :3])) > 0.8
+        np.testing.assert_allclose(traj_shear.points(1.0), target_shear, atol=1e-12)
+    finally:
+        sys.modules.pop(sys_modules_key, None)
+
+
+@pytest.mark.solver
+def test_passive_muscle_shortening_continuation_and_uipc_stark_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    bar_geo, vol, surf_pts, bot_ids, top_ids, top_targets, _ = _tet_bar_fixture()
+    # Rigid obstacle shaft beside the belly (z in [0.03, 0.13]) starting at x = -0.024 and advancing +0.004 m to -0.020.
+    bone_start = Geometry.polygons(
+        [[-0.024, -0.04, 0.03], [-0.024, 0.04, 0.03], [-0.024, 0.04, 0.13], [-0.024, -0.04, 0.13]],
+        [[0, 1, 2], [0, 2, 3]],
+    )
+    bone_target = bone_start.replace(
+        point={"position": bone_start.point["position"] + np.array([0.004, 0.0, 0.0], dtype=np.float32)}
+    )
+    bone_start_state = Data(
+        value={"body": "bone", "rest_digest": None},
+        arrays={"position": bone_start.point["position"], "interior": np.zeros((0, 3), dtype=np.float64)},
+    )
+    bar_start_state = Data(
+        value={"body": "muscle", "rest_digest": None},
+        arrays={"position": bar_geo.point["position"], "interior": vol.arrays["interior_position"]},
+    )
+    start_bundle = simulate.soft_state(muscle=bar_start_state, bone=bone_start_state)
+
+    belly_mask = (surf_pts[:, 2] > 0.09) & (surf_pts[:, 2] < 0.11)
+    tendon_mask = (surf_pts[:, 2] > 0.02) & (surf_pts[:, 2] < 0.03)
+    target_arr = np.asarray(top_targets, dtype=np.float64)
+
+    backends = ["stark"]
+    if _uipc_cuda_available():
+        backends.append("uipc")
+
+    metrics: dict[str, dict[str, float]] = {}
+    positions: dict[str, np.ndarray] = {}
+    for backend in backends:
+        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
+        res, rep = simulate.soft_solve(
+            bodies={
+                "muscle": {
+                    "fixed": bot_ids,
+                    "pins": [
+                        {
+                            "points": top_ids,
+                            "targets": top_targets,
+                            "stiffness_n_m": 1e6,
+                            "tolerance_m": 1e-4,
+                        }
+                    ],
+                    "density_kg_m3": 1060.0,
+                    "thickness_m": 0.001,
+                },
+                "bone": {"thickness_m": 0.001},
+            },
+            volumes=vol,
+            contacts=[["muscle", "bone"]],
+            pair_friction=[0.1],
+            start=start_bundle,
+            continuation_steps=10,
+            iterations=120,
+            tolerance_n=1e-3,
+            muscle=bar_geo,
+            bone=bone_target,
+        )
+        assert rep["solver"]["name"] == backend
+        assert rep["solver"]["continuation_steps"] == 10
+        assert rep["geometry"]["crossing_free"]
+        assert rep["geometry"]["inverted_cells"]["muscle"] == []
+
+        pos = res["muscle"].arrays["position"].astype(np.float64)
+        vol_ratio = float(res["muscle"].value["volume_ratio"])
+        drift_m = float(np.linalg.norm(pos[top_ids] - target_arr, axis=1).max())
+        belly_bulge = float((pos[belly_mask, 1].max() - pos[belly_mask, 1].min()) - 0.04)
+        tendon_bulge = float((pos[tendon_mask, 1].max() - pos[tendon_mask, 1].min()) - 0.04)
+        belly_min_x = float(pos[belly_mask, 0].min())
+
+        assert 0.97 <= vol_ratio <= 1.03, f"{backend}: V/V0={vol_ratio}"
+        assert belly_bulge > 1.5 * tendon_bulge, f"{backend}: belly={belly_bulge} vs tendon={tendon_bulge}"
+        assert drift_m < 1.5e-4, f"{backend}: anchor drift={drift_m} m"
+        assert belly_min_x > -0.020, f"{backend}: belly penetrated bone x=-0.020 ({belly_min_x})"
+
+        metrics[backend] = {"vol_ratio": vol_ratio, "belly_bulge": belly_bulge, "tendon_bulge": tendon_bulge}
+        positions[backend] = pos
+
+    if "uipc" in metrics:
+        assert abs(metrics["uipc"]["vol_ratio"] - metrics["stark"]["vol_ratio"]) < 0.015
+        assert abs(metrics["uipc"]["belly_bulge"] - metrics["stark"]["belly_bulge"]) < 3e-3
+        assert float(np.linalg.norm(positions["uipc"] - positions["stark"], axis=1).mean()) < 2e-3
+
+
+@pytest.mark.solver
+def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: pytest.MonkeyPatch) -> None:
+    backends = ["stark"]
+    if _uipc_cuda_available():
+        backends.append("uipc")
+
+    sup_start = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]], [0, 1, 2], point_ids=[10, 11, 12]
+    )
+    sup_moved = sup_start.replace(
+        point={"position": sup_start.point["position"] + np.array([0.0, 0.0, 0.03], dtype=np.float32)}
+    )
+    drv_geo = simulate.soften(
+        Geometry.polygons([[0.05, 0.05, 0.0], [0.1, 0.0, 0.0], [0.0, 0.0, 0.0]], [0, 1, 2], point_ids=[20, 21, 22]),
+        material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
+    )
+    attachments = [
+        {
+            "body": "driven",
+            "support": "support",
+            "kind": "point_triangle",
+            "points": [20],
+            "targets": [[10, 11, 12]],
+            "bary": [[0.5, 0.25, 0.25]],
+            "stiffness_n_m": 1e5,
+            "tolerance_m": 1e-4,
+        },
+        {
+            "body": "driven",
+            "support": "support",
+            "kind": "point_edge",
+            "points": [21],
+            "targets": [[10, 11]],
+            "bary": [[0.5, 0.5]],
+            "stiffness_n_m": 1e5,
+            "tolerance_m": 1e-4,
+        },
+        {
+            "body": "driven",
+            "support": "support",
+            "kind": "point_point",
+            "points": [22],
+            "targets": [[10]],
+            "stiffness_n_m": 1e5,
+            "tolerance_m": 1e-4,
+        },
+    ]
+
+    # Case 1: FEM -> rigid moving support
+    rigid_pos: dict[str, np.ndarray] = {}
+    for backend in backends:
+        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
+        res, rep = simulate.soft_solve(
+            bodies={"driven": {"density_kg_m2": 0.25}, "support": {}},
+            attachments=attachments,
+            continuation_steps=6,
+            iterations=100,
+            tolerance_n=1e-4,
+            driven=drv_geo,
+            support=sup_moved,
+        )
+        assert rep["solver"]["name"] == backend
+        rigid_pos[backend] = res["driven"].arrays["position"].astype(np.float64)
+        np.testing.assert_allclose(rigid_pos[backend][:, 2], 0.03, atol=3e-4)
+
+    # Case 2: FEM -> FEM (soft moving support driven by moving pins)
+    sup_soft = simulate.soften(sup_start, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
+    ff_pos: dict[str, np.ndarray] = {}
+    for backend in backends:
+        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
+        res, rep = simulate.soft_solve(
+            bodies={
+                "driven": {"density_kg_m2": 0.25},
+                "support": {
+                    "density_kg_m2": 0.25,
+                    "pins": [
+                        {
+                            "points": [10, 11, 12],
+                            "targets": sup_moved.point["position"].astype(np.float64).tolist(),
+                            "stiffness_n_m": 1e6,
+                            "tolerance_m": 1e-5,
+                        }
+                    ],
+                },
+            },
+            attachments=attachments,
+            continuation_steps=6,
+            iterations=100,
+            tolerance_n=1e-4,
+            driven=drv_geo,
+            support=sup_soft,
+        )
+        assert rep["solver"]["name"] == backend
+        ff_pos[backend] = res["driven"].arrays["position"].astype(np.float64)
+        np.testing.assert_allclose(ff_pos[backend][:, 2], 0.03, atol=3e-4)
+
+    if "uipc" in rigid_pos:
+        np.testing.assert_allclose(rigid_pos["uipc"], rigid_pos["stark"], atol=3e-4)
+        np.testing.assert_allclose(ff_pos["uipc"], ff_pos["stark"], atol=3e-4)
