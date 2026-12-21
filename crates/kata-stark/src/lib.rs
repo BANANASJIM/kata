@@ -6,7 +6,7 @@ mod codegen;
 mod process;
 mod wire;
 
-use kata_physics::{BackendMeta, Config, Error, Problem, Reply, Solver};
+use kata_physics::{BackendMeta, Capabilities, Config, Error, Problem, Reply, Solver};
 
 /// The Stark commit the helper was built from.
 pub const COMMIT: &str = env!("KATA_STARK_COMMIT");
@@ -16,11 +16,23 @@ pub const COMMIT: &str = env!("KATA_STARK_COMMIT");
 pub struct Stark;
 
 impl Solver for Stark {
+    fn name(&self) -> &'static str {
+        "stark"
+    }
+
     fn meta(&self) -> BackendMeta {
         BackendMeta {
-            name: "stark",
+            name: self.name(),
             version: COMMIT,
         }
+    }
+
+    fn available(&self) -> bool {
+        true
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::all()
     }
 
     fn solve(&self, problem: &Problem, config: &Config) -> Result<Reply, Error> {

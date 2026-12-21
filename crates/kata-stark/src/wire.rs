@@ -1,6 +1,6 @@
 //! The byte layout read by `cpp/protocol.cpp`: little-endian, counts as u32.
 use crate::COMMIT;
-use kata_physics::{Body, Config, Error, Kind, Problem, Reply};
+use kata_physics::{BackendMeta, Body, Config, Error, Kind, Problem, Reply};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
@@ -243,6 +243,10 @@ pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
         )));
     }
     Ok(Reply {
+        backend: BackendMeta {
+            name: "stark",
+            version: COMMIT,
+        },
         converged,
         newton_steps,
         retries,

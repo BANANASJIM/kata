@@ -995,6 +995,7 @@ dependencies = [
  "kata-model",
  "kata-physics",
  "kata-stark",
+ "kata-uipc",
  "serde",
  "serde_json",
  "sha2",
@@ -1013,6 +1014,15 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "kata-uipc"
+version = "0.1.0"
+dependencies = [
+ "kata-physics",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
