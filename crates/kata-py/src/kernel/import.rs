@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kata_lib::import::{DecodedImage, Options, decode_rgba, image_colorspaces};
+use kata_lib::import::{
+    DecodedImage, DecodedPixels, Options, decode_image, decode_rgba, encode_image, image_colorspaces,
+};
 use kata_model::{PartTree, Report};
+use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 
 use super::super::{Part, Skeleton, owned, to_python};
+use super::input;
 
 enum ReadError {
     Io { file: PathBuf, source: std::io::Error },
@@ -100,4 +104,71 @@ pub(super) fn kernel_import(
     out.set_item("spring_bones", spring_bones)?;
     out.set_item("report", report)?;
     Ok(out)
+}
+
+#[pyfunction]
+pub(super) fn kernel_decode_image<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyAny>> {
+    let raw = data.to_vec();
+    let decoded = py.detach(|| decode_image(&raw)).map_err(input)?;
+    let (h, w, c) = (decoded.height as usize, decoded.width as usize, decoded.channels);
+    match decoded.pixels {
+        DecodedPixels::U8(buf) => {
+            if c == 1 {
+                owned(py, &buf, &[h, w])
+            } else {
+                owned(py, &buf, &[h, w, c])
+            }
+        }
+        DecodedPixels::U16(buf) => {
+            if c == 1 {
+                owned(py, &buf, &[h, w])
+            } else {
+                owned(py, &buf, &[h, w, c])
+            }
+        }
+    }
+}
+
+#[pyfunction]
+pub(super) fn kernel_encode_image<'py>(
+    py: Python<'py>,
+    pixels: &Bound<'py, PyAny>,
+    fmt: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let numpy = py.import("numpy")?;
+    let given = numpy.call_method1("asarray", (pixels,))?;
+    let dtype: String = given.getattr("dtype")?.str()?.extract()?;
+    let contiguous = numpy.call_method1("ascontiguousarray", (&given,))?;
+    let shape: Vec<usize> = contiguous.getattr("shape")?.extract()?;
+    let (height, width, channels) = match shape.as_slice() {
+        [h, w] if *h > 0 && *w > 0 => (*h, *w, 1),
+        [h, w, c] if *h > 0 && *w > 0 && matches!(*c, 1..=4) => (*h, *w, *c),
+        _ => {
+            return Err(input(format!(
+                "pixels needs shape (H, W) or (H, W, 1|2|3|4) with positive dimensions; got {shape:?}"
+            )));
+        }
+    };
+    let width_u32 = u32::try_from(width).map_err(input)?;
+    let height_u32 = u32::try_from(height).map_err(input)?;
+    let buf = match dtype.as_str() {
+        "uint8" => {
+            let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
+            DecodedPixels::U8(typed.as_slice()?.to_vec())
+        }
+        "uint16" => {
+            let typed: PyReadonlyArrayDyn<'_, u16> = contiguous.extract()?;
+            DecodedPixels::U16(typed.as_slice()?.to_vec())
+        }
+        other => {
+            return Err(input(format!(
+                "kernel_encode_image expects uint8 or uint16 pixels; got {other}"
+            )));
+        }
+    };
+    let fmt_owned = fmt.to_owned();
+    let encoded = py
+        .detach(|| encode_image(width_u32, height_u32, channels, &buf, &fmt_owned))
+        .map_err(input)?;
+    Ok(PyBytes::new(py, &encoded))
 }

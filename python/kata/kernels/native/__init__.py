@@ -35,7 +35,7 @@ from kata.kernels.native.garment import (
     garment_shell,
 )
 from kata.kernels.native.hair import hair_cards, hair_sheet_build, hair_style_edit, hair_style_resolve
-from kata.kernels.native.io import export_glb, export_vrm, import_file, render
+from kata.kernels.native.io import decode_image, encode_image, export_glb, export_vrm, import_file, render
 from kata.kernels.native.mesh import (
     boundary_loops,
     displace_mesh,
@@ -133,12 +133,14 @@ __all__ = [
     "curve_bind_refine",
     "curve_fit",
     "curve_sample",
+    "decode_image",
     "deform_apply",
     "deform_displace",
     "deform_points",
     "deform_residual",
     "deform_skeleton",
     "displace_mesh",
+    "encode_image",
     "export_glb",
     "export_vrm",
     "expression_bind",

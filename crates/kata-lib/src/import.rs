@@ -370,6 +370,18 @@ pub struct DecodedImage {
     pub rgba: Vec<u8>,
 }
 
+pub enum DecodedPixels {
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+}
+
+pub struct DecodedImageRaw {
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+    pub pixels: DecodedPixels,
+}
+
 pub fn decode_rgba(data: &[u8]) -> Result<DecodedImage, Error> {
     let decoded = image::load_from_memory(data)
         .map_err(|error| Error::Input(error.to_string()))?
@@ -380,6 +392,128 @@ pub fn decode_rgba(data: &[u8]) -> Result<DecodedImage, Error> {
         height,
         rgba: decoded.into_raw(),
     })
+}
+
+pub fn decode_image(data: &[u8]) -> Result<DecodedImageRaw, Error> {
+    let decoded = image::load_from_memory(data).map_err(|error| Error::Input(error.to_string()))?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let (channels, pixels) = match decoded {
+        image::DynamicImage::ImageLuma8(img) => (1, DecodedPixels::U8(img.into_raw())),
+        image::DynamicImage::ImageLumaA8(img) => (2, DecodedPixels::U8(img.into_raw())),
+        image::DynamicImage::ImageRgb8(img) => (3, DecodedPixels::U8(img.into_raw())),
+        image::DynamicImage::ImageRgba8(img) => (4, DecodedPixels::U8(img.into_raw())),
+        image::DynamicImage::ImageLuma16(img) => (1, DecodedPixels::U16(img.into_raw())),
+        image::DynamicImage::ImageLumaA16(img) => (2, DecodedPixels::U16(img.into_raw())),
+        image::DynamicImage::ImageRgb16(img) => (3, DecodedPixels::U16(img.into_raw())),
+        image::DynamicImage::ImageRgba16(img) => (4, DecodedPixels::U16(img.into_raw())),
+        image::DynamicImage::ImageRgb32F(_) => (3, DecodedPixels::U16(decoded.into_rgb16().into_raw())),
+        _ => (4, DecodedPixels::U16(decoded.into_rgba16().into_raw())),
+    };
+    Ok(DecodedImageRaw {
+        width,
+        height,
+        channels,
+        pixels,
+    })
+}
+
+pub fn encode_image(
+    width: u32,
+    height: u32,
+    channels: usize,
+    pixels: &DecodedPixels,
+    format: &str,
+) -> Result<Vec<u8>, Error> {
+    use image::ImageEncoder;
+
+    if width == 0 || height == 0 {
+        return Err(Error::Input("image width and height must be positive".into()));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(channels))
+        .ok_or_else(|| Error::Input("image dimensions overflow".into()))?;
+    let mut out = Vec::new();
+    match format {
+        "png" => {
+            let encoder = image::codecs::png::PngEncoder::new(&mut out);
+            match pixels {
+                DecodedPixels::U8(raw) => {
+                    if raw.len() != expected {
+                        return Err(Error::Input(format!(
+                            "pixel buffer length {} does not match {width}x{height}x{channels}",
+                            raw.len()
+                        )));
+                    }
+                    let color = match channels {
+                        1 => image::ExtendedColorType::L8,
+                        2 => image::ExtendedColorType::La8,
+                        3 => image::ExtendedColorType::Rgb8,
+                        4 => image::ExtendedColorType::Rgba8,
+                        _ => {
+                            return Err(Error::Input(format!(
+                                "PNG supports 1, 2, 3 or 4 channels; got {channels}"
+                            )));
+                        }
+                    };
+                    encoder
+                        .write_image(raw, width, height, color)
+                        .map_err(|error| Error::Input(error.to_string()))?;
+                }
+                DecodedPixels::U16(raw) => {
+                    if raw.len() != expected {
+                        return Err(Error::Input(format!(
+                            "pixel buffer length {} does not match {width}x{height}x{channels}",
+                            raw.len()
+                        )));
+                    }
+                    let color = match channels {
+                        1 => image::ExtendedColorType::L16,
+                        2 => image::ExtendedColorType::La16,
+                        3 => image::ExtendedColorType::Rgb16,
+                        4 => image::ExtendedColorType::Rgba16,
+                        _ => {
+                            return Err(Error::Input(format!(
+                                "PNG supports 1, 2, 3 or 4 channels; got {channels}"
+                            )));
+                        }
+                    };
+                    encoder
+                        .write_image(bytemuck::cast_slice(raw), width, height, color)
+                        .map_err(|error| Error::Input(error.to_string()))?;
+                }
+            }
+        }
+        "jpeg" | "jpg" => {
+            let DecodedPixels::U8(raw) = pixels else {
+                return Err(Error::Input("JPEG encoding requires 8-bit uint8 pixels".into()));
+            };
+            if raw.len() != expected {
+                return Err(Error::Input(format!(
+                    "pixel buffer length {} does not match {width}x{height}x{channels}",
+                    raw.len()
+                )));
+            }
+            let color = match channels {
+                1 => image::ExtendedColorType::L8,
+                3 => image::ExtendedColorType::Rgb8,
+                _ => {
+                    return Err(Error::Input(format!(
+                        "JPEG supports 1 or 3 channels (no alpha); got {channels}"
+                    )));
+                }
+            };
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95)
+                .write_image(raw, width, height, color)
+                .map_err(|error| Error::Input(error.to_string()))?;
+        }
+        other => {
+            return Err(Error::Input(format!(
+                "unsupported image format {other:?}; expected 'png' or 'jpeg'"
+            )));
+        }
+    }
+    Ok(out)
 }
 
 pub fn image_colorspaces(tree: &PartTree, report: &mut Report) -> BTreeMap<String, &'static str> {
@@ -439,6 +573,33 @@ mod tests {
         let decoded = decode_rgba(&png.into_inner()).expect("decode test png");
         assert_eq!((decoded.width, decoded.height), (2, 1));
         assert_eq!(decoded.rgba, [10, 20, 30, 255, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn encode_and_decode_image_preserve_u8_u16_png_and_jpeg() {
+        let raw_u16 = vec![0x1234_u16, 0x5678, 0x9ABC, 0xFFFF, 0x0001, 0x8000];
+        let png16 = encode_image(2, 1, 3, &DecodedPixels::U16(raw_u16.clone()), "png").expect("encode png16");
+        let dec16 = decode_image(&png16).expect("decode png16");
+        assert_eq!((dec16.width, dec16.height, dec16.channels), (2, 1, 3));
+        let DecodedPixels::U16(got16) = dec16.pixels else {
+            panic!("expected u16 pixels");
+        };
+        assert_eq!(got16, raw_u16);
+
+        let raw_u8 = vec![10_u8, 20, 30, 255, 40, 50, 60, 128];
+        let png8 = encode_image(2, 1, 4, &DecodedPixels::U8(raw_u8.clone()), "png").expect("encode png8");
+        let dec8 = decode_image(&png8).expect("decode png8");
+        assert_eq!((dec8.width, dec8.height, dec8.channels), (2, 1, 4));
+        let DecodedPixels::U8(got8) = dec8.pixels else {
+            panic!("expected u8 pixels");
+        };
+        assert_eq!(got8, raw_u8);
+
+        let jpg_raw = vec![200_u8, 100, 50, 200, 100, 50];
+        let jpg = encode_image(2, 1, 3, &DecodedPixels::U8(jpg_raw), "jpeg").expect("encode jpeg");
+        let dec_jpg = decode_image(&jpg).expect("decode jpeg");
+        assert_eq!((dec_jpg.width, dec_jpg.height, dec_jpg.channels), (2, 1, 3));
+        assert!(encode_image(1, 1, 4, &DecodedPixels::U8(vec![0, 0, 0, 255]), "jpeg").is_err());
     }
 
     #[test]

@@ -984,3 +984,33 @@ def test_export_vrm_normals_recompute_policy_and_validation(tmp_path: Path) -> N
         kata.export_vrm(values, meta=META, normals="smooth")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown normals policy"):
         native.export_vrm({}, {}, {}, {}, META, normals="bad")
+
+
+def test_export_glb_and_vrm_map_lowercase_tangent_uv1_and_color(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_corners = len(face.corner["point"])
+    face = face.replace(
+        corner={
+            "normal": np.tile([0.0, 0.0, 1.0], (n_corners, 1)).astype(np.float32),
+            "tangent": np.tile([2.0, 0.0, 0.0], (n_corners, 1)).astype(np.float32),
+            "uv1": np.tile([0.25, 0.75], (n_corners, 1)).astype(np.float32),
+            "color": np.tile([0.8, 0.4, 0.2, 1.0], (n_corners, 1)).astype(np.float32),
+        }
+    )
+    values["part/head/face"] = face
+
+    glb_bytes, glb_rep = kata.export_glb(values)
+    part_losses = [loss for loss in glb_rep["losses"] if loss.startswith("part ")]
+    assert not any("tangent" in loss or "uv1" in loss or "color" in loss for loss in part_losses), part_losses
+    root = _gltf_json(glb_bytes)
+    prim_attrs = root["meshes"][0]["primitives"][0]["attributes"]
+    assert {"TANGENT", "TEXCOORD_1", "COLOR_0"} <= set(prim_attrs)
+
+    vrm_bytes, vrm_rep = kata.export_vrm(values, meta=META)
+    vrm_part_losses = [loss for loss in vrm_rep["losses"] if loss.startswith("part ")]
+    assert not any("tangent" in loss or "uv1" in loss or "color" in loss for loss in vrm_part_losses), vrm_part_losses
+    vrm_path = tmp_path / "attrs.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    _validate_vrm(vrm_path)

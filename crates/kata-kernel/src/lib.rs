@@ -481,7 +481,12 @@ fn transformed<E>(
     })
 }
 
-fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, turning: &[Mat4]) -> Result<(), kata_gpu::Error> {
+fn transform_normal_attributes(
+    mesh: &Mesh,
+    out: &mut Mesh,
+    skinning: &[Mat4],
+    turning: &[Mat4],
+) -> Result<(), kata_gpu::Error> {
     let normal = |values: &[[f32; 3]]| skinned(mesh, values, turning, 0.).map(|n| unit_normals(&n));
     for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
         if let Some(attr) = out.attributes.get_mut(name)
@@ -491,6 +496,28 @@ fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, turning: &[Mat4]) ->
         {
             let values = normal(data.as_chunks::<3>().0)?;
             attr.values = Values::F32(values.as_flattened().into());
+        }
+    }
+    let tangent = |values: &[[f32; 3]]| skinned(mesh, values, skinning, 0.).map(|t| unit_normals(&t));
+    for name in ["tangent", "TANGENT"] {
+        if let Some(attr) = out.attributes.get_mut(name)
+            && matches!(attr.level, Level::Corner | Level::Point)
+            && let Some(data) = attr.as_floats()
+        {
+            if attr.width == 3 {
+                let values = tangent(data.as_chunks::<3>().0)?;
+                attr.values = Values::F32(values.as_flattened().into());
+            } else if attr.width == 4 {
+                let rows = data.as_chunks::<4>().0;
+                let xyz: Vec<[f32; 3]> = rows.iter().map(|&[x, y, z, _]| [x, y, z]).collect();
+                let turned = tangent(&xyz)?;
+                let combined: Vec<[f32; 4]> = turned
+                    .iter()
+                    .zip(rows.iter())
+                    .map(|(&[x, y, z], &[_, _, _, w])| [x, y, z, w])
+                    .collect();
+                attr.values = Values::F32(combined.as_flattened().into());
+            }
         }
     }
     Ok(())
@@ -513,7 +540,7 @@ pub fn bake_mesh_with_normals(
             |values| skinned(mesh, values, skinning, 0.),
             |values| skinned(mesh, values, turning, 0.),
         )?;
-        transform_normal_attributes(mesh, &mut out, turning)?;
+        transform_normal_attributes(mesh, &mut out, skinning, turning)?;
         return Ok(out);
     }
     let positions = skin_points(mesh, skinning)?;
@@ -652,7 +679,7 @@ pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kat
         normals: mesh.normals.as_deref().map(normal).transpose()?,
         ..mesh.clone()
     };
-    transform_normal_attributes(mesh, &mut out, &turning)?;
+    transform_normal_attributes(mesh, &mut out, matrices, &turning)?;
     Ok(out)
 }
 
@@ -730,5 +757,47 @@ mod tests {
         let shading = baked.attributes["shading_normal"].as_floats().expect("floats");
         assert!((outline[0]).abs() < 1e-5 && (outline[1] - 1.0).abs() < 1e-5);
         assert!((shading[0] + 1.0).abs() < 1e-5 && (shading[1]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bake_mesh_with_normals_rotates_tangent_xyz_and_preserves_w_sign() {
+        let mut mesh = Mesh {
+            positions: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 3].into()),
+            ..Mesh::default()
+        };
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 3], 1);
+        mesh.joints = Some(joints);
+        mesh.weights = Some(weights);
+        mesh.attributes.insert(
+            "tangent".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into()),
+                edges: None,
+            },
+        );
+        mesh.attributes.insert(
+            "TANGENT".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 4,
+                values: Values::F32(vec![0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0].into()),
+                edges: None,
+            },
+        );
+        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let turning = normal_matrices(&[rot]);
+        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+            return;
+        };
+        let tan3 = baked.attributes["tangent"].as_floats().expect("floats");
+        assert!((tan3[0]).abs() < 1e-5 && (tan3[1] - 1.0).abs() < 1e-5 && (tan3[2]).abs() < 1e-5);
+        let tan4 = baked.attributes["TANGENT"].as_floats().expect("floats");
+        assert!((tan4[0] + 1.0).abs() < 1e-5 && (tan4[1]).abs() < 1e-5 && (tan4[3] + 1.0).abs() < 1e-5);
     }
 }

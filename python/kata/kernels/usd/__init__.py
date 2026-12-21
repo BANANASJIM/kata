@@ -6,6 +6,7 @@ Accepts plain dictionaries and NumPy arrays (zero Kata types) and authors OpenUS
 """
 
 from kata.kernels.usd.paths import ScopeNamer, escape_identifier, is_valid_identifier
+from kata.kernels.usd.read import read_stage
 from kata.kernels.usd.skeleton import topological_joint_order
 from kata.kernels.usd.stage import UsdFormat, export_stage
 
@@ -15,5 +16,6 @@ __all__ = [
     "escape_identifier",
     "export_stage",
     "is_valid_identifier",
+    "read_stage",
     "topological_joint_order",
 ]

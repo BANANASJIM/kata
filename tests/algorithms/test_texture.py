@@ -390,3 +390,91 @@ def test_character_procedural_svg_bleed_texture_renders_cleanly(tmp_path: Path) 
     center_px = pic_green.images["color"].pixels[16, 16]
     assert center_px[1] > 240
     assert center_px[0] < 15
+
+
+def test_apply_uv_id_and_topology_matching_preserves_upstream_attributes(tmp_path: Path) -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    corners = np.array([0, 1, 2, 3, 1, 4, 5, 2], dtype=np.uint32)
+    base = Geometry.polygons(
+        pts,
+        corners,
+        [4, 4],
+        point_ids=[100, 101, 102, 103, 104, 105],
+        face_ids=[10, 20],
+    ).replace(
+        point={
+            "skin_joint": np.zeros((6, 2), dtype=np.uint16),
+            "skin_weight": np.tile([1.0, 0.0], (6, 1)).astype(np.float32),
+            "morph/smile": np.full((6, 3), 0.05, dtype=np.float32),
+        },
+        corner={"normal": np.tile([0.0, 0.0, 1.0], (8, 1)).astype(np.float32)},
+        face={"region/front": np.array([True, False])},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "crease": np.array([2.5], dtype=np.float32)},
+        whole={"joints": ("root",)},
+    )
+
+    # Case 1: ID match with reordered faces, cyclically rotated corners, multiple UV sets, and edge seams.
+    uv0_reordered = np.array(
+        [[0.5, 1.0], [0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0], [0.0, 0.0]],
+        dtype=np.float32,
+    )
+    uv1_reordered = uv0_reordered * np.float32(0.5)
+    reordered_src = Geometry.polygons(
+        pts[::-1],
+        # Face 20 (originally [1, 4, 5, 2] -> reversed point rows [4, 1, 0, 3]) rotated by +3: [3, 4, 1, 0]
+        # Face 10 (originally [0, 1, 2, 3] -> reversed point rows [5, 4, 3, 2]) rotated by +1: [4, 3, 2, 5]
+        [3, 4, 1, 0, 4, 3, 2, 5],
+        [4, 4],
+        point_ids=[105, 104, 103, 102, 101, 100],
+        face_ids=[20, 10],
+    ).replace(
+        corner={"uv": uv0_reordered, "uv1": uv1_reordered},
+        edge={"point": np.array([[4, 3]], dtype=np.uint32), "seam": np.array([True])},
+    )
+    applied_id, rep_id = texture.apply_uv(base, reordered_src)
+    assert rep_id == {"matched_by": "id", "uv_sets": ["uv", "uv1"], "copied_seams": 1}
+    # Face 10 corners [0,1,2,3] -> rotated +1 in source so corner 0 maps to index 7, 1->4, 2->5, 3->6.
+    np.testing.assert_allclose(applied_id.corner["uv"][:4], [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]])
+    # Face 20 corners [1,4,5,2] -> rotated +3 in source so corner 0 maps to index 1, 1->2, 2->3, 3->0.
+    np.testing.assert_allclose(applied_id.corner["uv"][4:], [[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]])
+    np.testing.assert_allclose(applied_id.corner["uv1"], applied_id.corner["uv"] * 0.5)
+    # Upstream attributes preserved bit-for-bit, including crease on [0,1] + new seam on [1,2].
+    np.testing.assert_array_equal(applied_id.point["position"], base.point["position"])
+    np.testing.assert_array_equal(applied_id.point["id"], base.point["id"])
+    np.testing.assert_array_equal(applied_id.face["id"], base.face["id"])
+    np.testing.assert_array_equal(applied_id.point["skin_weight"], base.point["skin_weight"])
+    np.testing.assert_array_equal(applied_id.point["morph/smile"], base.point["morph/smile"])
+    np.testing.assert_array_equal(applied_id.face["region/front"], base.face["region/front"])
+    np.testing.assert_array_equal(applied_id.corner["normal"], base.corner["normal"])
+    assert len(applied_id.edge["point"]) == 2
+    assert float(applied_id.edge["crease"][0]) == pytest.approx(2.5)
+    assert bool(applied_id.edge["seam"][1]) is True
+
+    # Case 2: Topology match when external DCC stripped custom point/face IDs + Character recipe step.
+    stripped = Geometry.polygons(pts + np.float32(5.0), corners, [4, 4]).replace(
+        corner={"uv": np.linspace(0.0, 1.0, 16, dtype=np.float32).reshape(8, 2)}
+    )
+    lib = kata.Library(tmp_path / "lib")
+    base_asset = lib.add("base", base, kind="geometry", **toy.ABOUT)
+    uv_asset = lib.add("unwrapped", stripped, kind="geometry", **toy.ABOUT)
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "part", id="load_base", value=base_asset)
+        .apply(source.load, "uv_ref", id="load_uv", value=uv_asset)
+        .apply(texture.apply_uv, "part", id="apply_uv", geometry="part", uv_source="uv_ref")
+    )
+    out_topo = c["part"]
+    assert isinstance(out_topo, Geometry)
+    assert c.receipt.reports["apply_uv"]["matched_by"] == "topology"
+    np.testing.assert_array_equal(out_topo.point["position"], base.point["position"])
+    np.testing.assert_array_equal(out_topo.corner["uv"], stripped.corner["uv"])
+
+    # Case 3: Mismatched topology rejected cleanly.
+    bad_tri = Geometry.polygons(pts[:3], [0, 1, 2], 3).replace(corner={"uv": np.zeros((3, 2), dtype=np.float32)})
+    with pytest.raises(ValueError, match="face count differs"):
+        texture.apply_uv(base, bad_tri)
+    with pytest.raises(ValueError, match="no corner UV columns"):
+        texture.apply_uv(base, Geometry.polygons(pts, corners, [4, 4]))

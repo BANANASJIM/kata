@@ -10,7 +10,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import numpy as np
-    from numpy.typing import NDArray
+    from numpy.typing import ArrayLike, NDArray
+
+
+def decode_image(data: bytes) -> NDArray[np.uint8] | NDArray[np.uint16]:
+    """Decode PNG, JPEG, BMP or TGA bytes into a `uint8` or `uint16` pixel array."""
+    return _kata.kernel_decode_image(data)
+
+
+def encode_image(pixels: ArrayLike, fmt: str) -> bytes:
+    """Encode a `uint8` or `uint16` pixel array into `'png'` or `'jpeg'` bytes."""
+    return _kata.kernel_encode_image(pixels, fmt)
 
 
 def render(

@@ -136,6 +136,8 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         body::kernel_soft_solve,
         render::kernel_render,
         import::kernel_import,
+        import::kernel_decode_image,
+        import::kernel_encode_image,
         export::kernel_export_glb,
         export::kernel_export_vrm,
         garment::kernel_garment_assemble,

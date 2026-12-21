@@ -126,6 +126,7 @@ def _author_extra_primvars(pxr: PxrModules, primvars: Any, part: Mapping[str, An
     sdf = pxr.sdf.ValueTypeNames
     specs = (
         ("flow", "kata:flow", sdf.Float2Array, tokens.faceVarying, _vec2f_array),
+        ("shading_normals", "kata:shadingNormal", sdf.Normal3fArray, tokens.faceVarying, _vec3f_array),
         ("rest", "rest", sdf.Point3fArray, tokens.vertex, _vec3f_array),
         ("point_ids", "kata:pointId", sdf.UInt64Array, tokens.vertex, _uint64_array),
         ("face_ids", "kata:faceId", sdf.UInt64Array, tokens.uniform, _uint64_array),
