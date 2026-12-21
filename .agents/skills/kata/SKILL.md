@@ -368,8 +368,9 @@ Polygon cage queries and edits addressed by stable point and face IDs. Import vi
 | `densify` | step | Cut nonoverlapping strips, optionally terminating at specified face IDs. |
 | `patch_replace` | step | Replace selected face IDs with the patch polygons and bridge the two boundaries. |
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
+| `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with an all-quad pattern mesh. |
 | `reroute` | step | Rotate a shared edge to a new endpoint on a triangle or quad pair. |
-| `resample` | step | Space samples by arc length. A closed loop can place a two-edge transition at an offset on the shorter ring. |
+| `resample` | step | Space samples by arc length, with optional closed transitions or all-quad step-down strips. |
 | `ring_insert` | step | Split a quad strip at a fraction along the directed seed edge. |
 | `ring_remove` | step | Dissolve an ordered point chain between two quad strips. |
 | `roll_in` | step | Extend a boundary loop by rows of offsets from the original points, one vector per row or point. |

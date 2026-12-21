@@ -1,4 +1,4 @@
-use super::bridge::bridge;
+use super::bridge::{bridge, bridge_quad};
 use super::plan::{Edge, Plan, sides};
 use super::strip::{chain, transition};
 use glam::Vec3;
@@ -138,6 +138,7 @@ pub fn resample(
     count: usize,
     closed: bool,
     transition: Option<usize>,
+    all_quad: bool,
 ) -> Result<(), String> {
     if !closed && transition.is_some() {
         return Err("transition requires a closed ring".into());
@@ -147,7 +148,32 @@ pub fn resample(
         return Err("too few samples for this row".into());
     }
     let samples = sample_points(plan, row, &edges, count, closed)?;
-    rebuild(plan, edges, samples, closed, transition)
+    rebuild(plan, edges, samples, closed, transition, all_quad)
+}
+
+fn all_quad_plan(sample_edges: usize, neighbor_edges: usize, closed: bool, opposite: bool) -> (Option<usize>, bool) {
+    let shrinking = sample_edges < neighbor_edges;
+    let short_edges = sample_edges.min(neighbor_edges);
+    let diff_pairs = sample_edges.abs_diff(neighbor_edges) / 2;
+    if !shrinking || diff_pairs == 0 {
+        return (None, false);
+    }
+    if !opposite {
+        let offset = (!closed && diff_pairs == 1 && short_edges >= 3).then_some(0);
+        return (offset, false);
+    }
+    if closed {
+        if diff_pairs <= short_edges / 4 {
+            let shift = (short_edges / (2 * diff_pairs)).max(2);
+            return (Some((short_edges - 1 - shift % short_edges) % short_edges), false);
+        }
+        return (None, true);
+    }
+    if diff_pairs == 1 && short_edges >= 3 {
+        // On reversed samples, slot 0 maps to the opposite end from side 1's slot 0.
+        return (Some(0), false);
+    }
+    (None, true)
 }
 
 pub(super) fn rebuild(
@@ -156,6 +182,7 @@ pub(super) fn rebuild(
     mut samples: Vec<u32>,
     closed: bool,
     transition: Option<usize>,
+    all_quad: bool,
 ) -> Result<(), String> {
     let count = samples.len();
     let n = count - usize::from(!closed);
@@ -188,7 +215,22 @@ pub(super) fn rebuild(
                 k
             };
             let k = if reverse { len - 1 - k } else { k };
-            transition_ring(plan, &samples, &neighbor, k, &sources)?;
+            if all_quad && count.abs_diff(neighbor.len()) != 2 {
+                let shrinking = count < neighbor.len();
+                let diff_pairs = count.abs_diff(neighbor.len()) / 2;
+                let buffer_short = opposite && shrinking && diff_pairs > len / 4;
+                bridge_quad(plan, &samples, &neighbor, closed, &sources, Some(k), buffer_short)?;
+            } else {
+                transition_ring(plan, &samples, &neighbor, k, &sources)?;
+            }
+            opposite = true;
+        } else if all_quad {
+            if neighbor.len() == 1 {
+                return Err("all_quad resample cannot bridge to a single apex vertex".into());
+            }
+            let neighbor_edges = neighbor.len() - usize::from(!closed);
+            let (slot_offset, buffer_short) = all_quad_plan(n, neighbor_edges, closed, opposite);
+            bridge_quad(plan, &samples, &neighbor, closed, &sources, slot_offset, buffer_short)?;
             opposite = true;
         } else if neighbor.len() == 1 {
             for (i, [a, b]) in sides(&samples).take(n).enumerate() {

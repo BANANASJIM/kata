@@ -20,24 +20,17 @@ fn oriented(plan: &Plan<'_>, face: usize, edge: Edge) -> Result<[u32; 4], String
 }
 
 pub(super) fn transition(plan: &mut Plan<'_>, face: usize, [a, b, c, d]: [u32; 4], u: u32, v: u32) {
-    let [p, q] = [[a, b, c, d], [b, a, d, c]].map(|[i, j, k, l]| {
-        let weights = vec![(i, 1. / 3.), (j, 1. / 6.), (k, 1. / 6.), (l, 1. / 3.)];
-        let pos: Vec3 = weights
-            .iter()
-            .map(|&(row, w)| Vec3::from(plan.positions[row as usize]) * w)
-            .sum();
-        let mut sources = BTreeMap::new();
-        for (row, w) in weights {
-            for &(parent, factor) in &plan.rows[row as usize] {
-                let total = sources.entry(parent).or_default();
-                *total = w.mul_add(factor, *total);
-            }
-        }
-        plan.point(
-            sources.into_iter().collect(),
-            element_id(&[plan.step, plan.old.face_ids[face], plan.ids[i as usize]]),
-            pos.to_array(),
-        )
+    let [p, q] = [([a, b, c, d], u, v), ([b, a, d, c], v, u)].map(|([i, j, k, l], m, n)| {
+        let weights = [(i, 1. / 3.), (j, 1. / 6.), (k, 1. / 6.), (l, 1. / 3.)];
+        let id = element_id(&[
+            plan.step,
+            plan.old.face_ids[face],
+            plan.ids[i as usize],
+            plan.ids[j as usize],
+            plan.ids[m as usize],
+            plan.ids[n as usize],
+        ]);
+        plan.blend(&weights, id)
     });
     for row in [[a, u, p, d], [u, v, q, p], [v, b, c, q], [d, p, q, c]] {
         plan.add(row.to_vec(), &[face]);
