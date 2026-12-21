@@ -453,7 +453,7 @@ def _folds_dict(folds: Mapping[str, float] | None, field: Data | None = None) ->
     return None if chosen is None else dict(chosen)
 
 
-@register(id="deform")
+@register(id="deform", parallel=True)
 def deform(  # noqa: PLR0913
     geometry: Geometry,
     field: Data,
@@ -1139,7 +1139,7 @@ def _pack_obstacle_meshes(obstacles: Sequence[Geometry]) -> list[dict[str, Any]]
     return packed
 
 
-@register(id="resolve_clearance")
+@register(id="resolve_clearance", parallel=True)
 def resolve_clearance(  # noqa: PLR0913
     geometry: Geometry,
     obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,

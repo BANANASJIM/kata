@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -18,6 +20,15 @@ from kata.core import algorithm, asset, recipe
 from kata.core.error import Failed, Refused
 from kata.core.store import Entry, array_digest, refs
 from kata.core.value import Data
+
+_MAX_WAVE_WORKERS = 8
+_MIN_PARALLEL_BATCH = 2
+
+
+def _wave_worker_limit(workers: int | None) -> int:
+    limit = _MAX_WAVE_WORKERS if workers is None else max(1, workers)
+    return min(limit, os.cpu_count() or 4)
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterable, Mapping
@@ -309,9 +320,33 @@ class Evaluation:
                 self.writers.setdefault(slot, []).append(index)
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
+        self._live_sensitive: list[bool] = []
+        self._first_live_writer: dict[str, int] = {}
+        for index, step in enumerate(steps):
+            if step.freeze:
+                sensitive = False
+            elif step.live:
+                sensitive = True
+            else:
+                sensitive = any(slot in self._first_live_writer for slot in step.previous.values())
+            self._live_sensitive.append(sensitive)
+            if sensitive:
+                for slot in step.writes.values():
+                    self._first_live_writer.setdefault(slot, index)
         self.executed: dict[str, Any] = {}
         self._marks: dict[Any, Any] = {}
         self._entries: dict[Any, Any] = {}
+
+    def _horizon(self, index: int, horizon: int) -> int:
+        return horizon if self._live_sensitive[index] else index
+
+    def _slot_key(self, slot: str, cut: int, horizon: int) -> tuple[str, str, int, int] | None:
+        writer = self._writer(slot, cut)
+        if writer is None:
+            return None
+        first_live = self._first_live_writer.get(slot)
+        seen = horizon if first_live is not None and first_live <= writer else writer
+        return ("slot", slot, writer, seen)
 
     def _writer(self, slot: str, cut: int) -> int | None:
         writers = self.writers.get(slot, [])
@@ -355,10 +390,11 @@ class Evaluation:
         """The read of a slot after its steps up to `cut`, live reads seeing `horizon`. Pending steps are skipped."""
         index = self._writer(slot, cut)
         while index is not None:
-            mark = yield ("step", index, horizon)
+            step_horizon = self._horizon(index, horizon)
+            mark = yield ("step", index, step_horizon)
             if not mark.pending:
                 output = next(name for name, path in self.steps[index].writes.items() if path == slot)
-                return Read(f"{mark.fingerprint}:{output}", index, horizon, output)
+                return Read(f"{mark.fingerprint}:{output}", index, step_horizon, output)
             index = self._writer(slot, index - 1)
         return None
 
@@ -374,7 +410,8 @@ class Evaluation:
         reads: dict[str, Read] = {}
         empty = []
         for name, (slot, cut, seen) in wanted.items():
-            read = yield ("slot", slot, cut, seen)
+            key = self._slot_key(slot, cut, seen)
+            read = None if key is None else (yield key)
             if read is None:
                 empty.append(slot)
             else:
@@ -405,12 +442,17 @@ class Evaluation:
             return f"the Library lacks {named}; add a folder that holds it to the Library {supply}"
         return ""
 
-    def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
+    def _cached_entry(self, index: int, mark: Mark) -> Entry | None:
         step = self.steps[index]
-        mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
-        entry = self.store.kept.get(mark.fingerprint) if step.freeze else self.store.entry(mark.fingerprint)
-        if entry is not None:
-            return entry
+        return self.store.kept.get(mark.fingerprint) if step.freeze else self.store.entry(mark.fingerprint)
+
+    def _prepare_call(
+        self,
+        index: int,
+        mark: Mark,
+        resolved_inputs: Mapping[str, Entry],
+    ) -> tuple[algorithm.Algorithm, dict[str, Any]]:
+        step = self.steps[index]
         found = self.algorithms[index]
         if step.freeze or found is None or mark.pending:
             reason = "its frozen value is not in the store" if step.freeze else mark.pending
@@ -419,8 +461,7 @@ class Evaluation:
         _check_step_arrays(step, self.store, self.shared_arrays)
         arguments = self.store.resolve(self.library.resolve(step.parameters), extra=self.shared_arrays)
         for name, read in mark.reads.items():
-            source = yield (read.step, read.horizon)
-            arguments[name] = source.outputs[read.output]
+            arguments[name] = resolved_inputs[name].outputs[read.output]
         for name in mark.reads:
             taken = found.takes(name)
             if taken and not isinstance(arguments[name], taken[0]):
@@ -432,11 +473,32 @@ class Evaluation:
                     f"{type(arguments[name]).__name__}{from_slot}"
                 )
                 raise Refused(message)
+        return found, arguments
+
+    @staticmethod
+    def _invoke(step: recipe.Step, found: algorithm.Algorithm, arguments: dict[str, Any]) -> Any:
         try:
-            result = found.function(**arguments)
+            return found.function(**arguments)
         except Exception as error:
             message = f"step {step.id!r} ({step.algorithm} version {step.version}) raised {error!r}"
             raise Failed(message) from error
+
+    def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
+        step = self.steps[index]
+        mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
+        entry = self._cached_entry(index, mark)
+        if entry is not None:
+            return entry
+        found = self.algorithms[index]
+        if step.freeze or found is None or mark.pending:
+            reason = "its frozen value is not in the store" if step.freeze else mark.pending
+            message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
+            raise Refused(message)
+        resolved_inputs: dict[str, Entry] = {}
+        for name, read in mark.reads.items():
+            resolved_inputs[name] = yield (read.step, read.horizon)
+        found, arguments = self._prepare_call(index, mark, resolved_inputs)
+        result = self._invoke(step, found, arguments)
         result, report = result if isinstance(result, tuple) else (result, None)
         outputs = check_outputs(step, result)
         entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
@@ -445,7 +507,8 @@ class Evaluation:
 
     def _final(self, slot: str) -> Read | None:
         last = len(self.steps) - 1
-        return self._drive(self._marks, self._visit, ("slot", slot, last, last))  # type: ignore[no-any-return]
+        key = self._slot_key(slot, last, last)
+        return None if key is None else self._drive(self._marks, self._visit, key)
 
     def _reached(self) -> list[tuple[int, Mark]]:
         """Every step the final slots need, in recipe order; reads behind a step the store holds are not followed."""
@@ -492,7 +555,8 @@ class Evaluation:
 
     def mark(self, id: str) -> Mark:
         """The mark of a step with live reads seeing the whole recipe."""
-        return self._drive(self._marks, self._visit, ("step", self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
+        index = self.index[id]
+        return self._drive(self._marks, self._visit, ("step", index, self._horizon(index, len(self.steps) - 1)))  # type: ignore[no-any-return]
 
     def fingerprint(self, id: str) -> str:
         """The fingerprint of a step with live reads seeing the whole recipe."""
@@ -500,7 +564,8 @@ class Evaluation:
 
     def entry(self, id: str) -> Entry:
         """What a step gives with live reads seeing the whole recipe, running whatever that needs."""
-        return self._drive(self._entries, self._run, (self.index[id], len(self.steps) - 1))  # type: ignore[no-any-return]
+        index = self.index[id]
+        return self._drive(self._entries, self._run, (index, self._horizon(index, len(self.steps) - 1)))  # type: ignore[no-any-return]
 
     def value(self, slot: str, cut: int | None = None) -> Value | None:
         """The value in a slot after its steps up to `cut` (every step when None), live reads seeing the whole recipe.
@@ -508,15 +573,198 @@ class Evaluation:
         None for a slot nothing has filled by that point.
         """
         last = len(self.steps) - 1
-        read: Read | None = self._drive(self._marks, self._visit, ("slot", slot, last if cut is None else cut, last))
+        key = self._slot_key(slot, last if cut is None else cut, last)
+        if key is None:
+            return None
+        read: Read | None = self._drive(self._marks, self._visit, key)
         if read is None:
             return None
         entry: Entry = self._drive(self._entries, self._run, (read.step, read.horizon))
         return entry.outputs[read.output]
 
-    def values(self) -> dict[str, Value]:
-        found = {slot: self.value(slot) for slot in self.writers}
-        return {slot: item for slot, item in found.items() if item is not None}
+    def _uncached_dag(
+        self, finals: Mapping[str, Read | None]
+    ) -> tuple[dict[tuple[int, int], Mark], dict[tuple[int, int], list[tuple[int, int]]], dict[tuple[int, int], int]]:
+        marks: dict[tuple[int, int], Mark] = {}
+        deps: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        order_rank: dict[tuple[int, int], int] = {}
+        for read in finals.values():
+            if read is None or read.step is None:
+                continue
+            root = (read.step, read.horizon)
+            if root in self._entries or root in order_rank:
+                continue
+            stack: list[tuple[tuple[int, int], bool]] = [(root, False)]
+            while stack:
+                node, expanded = stack.pop()
+                if node in self._entries or node in order_rank:
+                    continue
+                index, horizon = node
+                mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
+                if not expanded:
+                    cached = self._cached_entry(index, mark)
+                    if cached is not None:
+                        self._entries[node] = cached
+                        continue
+                    stack.append((node, True))
+                    children = [
+                        (r.step, r.horizon)
+                        for r in mark.reads.values()
+                        if r.step is not None
+                        and (r.step, r.horizon) not in self._entries
+                        and (r.step, r.horizon) not in order_rank
+                    ]
+                    stack.extend((child, False) for child in reversed(children))
+                else:
+                    marks[node] = mark
+                    deps[node] = list(
+                        dict.fromkeys(
+                            (r.step, r.horizon)
+                            for r in mark.reads.values()
+                            if r.step is not None and (r.step, r.horizon) not in self._entries
+                        )
+                    )
+                    order_rank[node] = len(order_rank)
+        return marks, deps, order_rank
+
+    def _dedup_wave(
+        self,
+        ready: list[tuple[int, int]],
+        marks: Mapping[tuple[int, int], Mark],
+    ) -> tuple[list[tuple[int, int]], dict[str, list[tuple[int, int]]]]:
+        primary_nodes: list[tuple[int, int]] = []
+        same_fp: dict[str, list[tuple[int, int]]] = {}
+        for node in ready:
+            mark = marks[node]
+            cached = self._cached_entry(node[0], mark)
+            if cached is not None:
+                self._entries[node] = cached
+                continue
+            fp = mark.fingerprint
+            if fp in same_fp:
+                same_fp[fp].append(node)
+            else:
+                same_fp[fp] = [node]
+                primary_nodes.append(node)
+        return primary_nodes, same_fp
+
+    def _execute_batches(
+        self,
+        prepared: list[tuple[tuple[int, int], algorithm.Algorithm, dict[str, Any]]],
+        order_rank: Mapping[tuple[int, int], int],
+        pool_limit: int,
+        pool: ThreadPoolExecutor | None,
+    ) -> tuple[ThreadPoolExecutor | None, dict[tuple[int, int], Any]]:
+        concurrent_batch = [item for item in prepared if item[1].parallel]
+        serial_batch = [item for item in prepared if not item[1].parallel]
+        raw_results: dict[tuple[int, int], Any] = {}
+        errors: dict[tuple[int, int], Failed] = {}
+
+        if pool_limit >= _MIN_PARALLEL_BATCH and len(concurrent_batch) >= _MIN_PARALLEL_BATCH:
+            if pool is None:
+                pool = ThreadPoolExecutor(max_workers=pool_limit)
+            futures = {
+                node: pool.submit(self._invoke, self.steps[node[0]], found, arguments)
+                for node, found, arguments in concurrent_batch
+            }
+            for node, _, _ in concurrent_batch:
+                try:
+                    raw_results[node] = futures[node].result()
+                except Failed as err:
+                    errors[node] = err
+        else:
+            serial_batch = [*concurrent_batch, *serial_batch]
+
+        earliest_err = min((order_rank[n] for n in errors), default=None)
+        for node, found, arguments in sorted(serial_batch, key=lambda item: order_rank[item[0]]):
+            if earliest_err is not None and order_rank[node] > earliest_err:
+                break
+            try:
+                raw_results[node] = self._invoke(self.steps[node[0]], found, arguments)
+            except Failed as err:
+                errors[node] = err
+                earliest_err = order_rank[node]
+                break
+
+        if errors:
+            raise errors[min(errors, key=order_rank.__getitem__)]
+        return pool, raw_results
+
+    def _run_wave(
+        self,
+        ready: list[tuple[int, int]],
+        marks: Mapping[tuple[int, int], Mark],
+        order_rank: Mapping[tuple[int, int], int],
+        pool_limit: int,
+        pool: ThreadPoolExecutor | None,
+    ) -> tuple[ThreadPoolExecutor | None, list[tuple[int, str, Any]]]:
+        primary_nodes, same_fp = self._dedup_wave(ready, marks)
+        prepared = [
+            (
+                node,
+                *self._prepare_call(
+                    node[0],
+                    marks[node],
+                    {
+                        name: self._entries[read.step, read.horizon]
+                        for name, read in marks[node].reads.items()
+                        if read.step is not None
+                    },
+                ),
+            )
+            for node in primary_nodes
+        ]
+        pool, raw_results = self._execute_batches(prepared, order_rank, pool_limit, pool)
+        wave_records: list[tuple[int, str, Any]] = []
+        for node, _, _ in prepared:
+            step = self.steps[node[0]]
+            mark = marks[node]
+            result = raw_results[node]
+            result, report = result if isinstance(result, tuple) else (result, None)
+            outputs = check_outputs(step, result)
+            entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
+            for alias in same_fp[mark.fingerprint]:
+                self._entries[alias] = entry
+            wave_records.append((order_rank[node], step.id, report))
+        return pool, wave_records
+
+    def values(self, *, workers: int | None = None) -> dict[str, Value]:
+        finals = {slot: self._final(slot) for slot in self.writers}
+        marks, deps, order_rank = self._uncached_dag(finals)
+        if marks:
+            dependents: dict[tuple[int, int], list[tuple[int, int]]] = {node: [] for node in marks}
+            indegree: dict[tuple[int, int], int] = {}
+            for node, node_deps in deps.items():
+                indegree[node] = len(node_deps)
+                for parent in node_deps:
+                    dependents[parent].append(node)
+            ready = sorted((node for node, deg in indegree.items() if deg == 0), key=order_rank.__getitem__)
+            pool_limit = _wave_worker_limit(workers)
+            pool: ThreadPoolExecutor | None = None
+            executed_records: list[tuple[int, str, Any]] = []
+            try:
+                while ready:
+                    pool, wave_records = self._run_wave(ready, marks, order_rank, pool_limit, pool)
+                    executed_records.extend(wave_records)
+                    next_ready: list[tuple[int, int]] = []
+                    for node in ready:
+                        for child in dependents[node]:
+                            indegree[child] -= 1
+                            if indegree[child] == 0:
+                                next_ready.append(child)
+                    ready = sorted(next_ready, key=order_rank.__getitem__)
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=True)
+            executed_records.sort(key=lambda item: item[0])
+            for _, step_id, report in executed_records:
+                self.executed[step_id] = report
+
+        return {
+            slot: self._entries[read.step, read.horizon].outputs[read.output]
+            for slot, read in finals.items()
+            if read is not None and read.step is not None
+        }
 
 
 def check_outputs(

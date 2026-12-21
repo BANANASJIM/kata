@@ -70,7 +70,7 @@ def _frame(
     return arrays["matrices"][joints], arrays["position"][order], imp
 
 
-@register(id="pose_skin", live=("skeleton",))
+@register(id="pose_skin", live=("skeleton",), parallel=True)
 def pose_skin(  # noqa: PLR0913
     geometry: Geometry,
     skeleton: Skeleton,

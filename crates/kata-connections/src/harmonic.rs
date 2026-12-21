@@ -22,6 +22,72 @@ pub struct ShellGraph {
 }
 
 impl ShellGraph {
+    /// Builds a cotangent-weighted `ShellGraph` from local vertex positions and local triangle indices.
+    #[must_use]
+    pub(crate) fn from_local_triangles(positions: &[DVec3], faces: &[[usize; 3]]) -> Self {
+        let mut entries = Vec::with_capacity(faces.len() * 3);
+        for &[la, lb, lc] in faces {
+            let [pa, pb, pc] = [positions[la], positions[lb], positions[lc]];
+            push_undirected(&mut entries, lb, lc, half_cot(pb - pa, pc - pa));
+            push_undirected(&mut entries, lc, la, half_cot(pc - pb, pa - pb));
+            push_undirected(&mut entries, la, lb, half_cot(pa - pc, pb - pc));
+        }
+        entries.sort_by_key(|&(first, second, _)| (first, second));
+        let mut edges = Vec::new();
+        let mut iter = entries.into_iter();
+        if let Some((mut cur_a, mut cur_b, mut acc)) = iter.next() {
+            for (next_a, next_b, weight) in iter {
+                if next_a == cur_a && next_b == cur_b {
+                    acc += weight;
+                } else {
+                    edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
+                    cur_a = next_a;
+                    cur_b = next_b;
+                    acc = weight;
+                }
+            }
+            edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
+        }
+        Self { edges }
+    }
+
+    /// Builds a length-weighted `ShellGraph` from local vertex positions and local undirected curve edges.
+    #[must_use]
+    pub(crate) fn from_local_curves(positions: &[DVec3], mut pairs: Vec<(usize, usize)>) -> Self {
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut len_sum = 0.0_f64;
+        let mut positive_count = 0_u32;
+        let lengths: Vec<f64> = pairs
+            .iter()
+            .map(|&(first, second)| {
+                let len = positions[first].distance(positions[second]);
+                if len > 0.0 && len.is_finite() {
+                    len_sum += len;
+                    positive_count += 1;
+                    len
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mean_len = if positive_count > 0 {
+            len_sum / f64::from(positive_count)
+        } else {
+            1.0
+        };
+        let min_len = CURVE_LEN_FLOOR_SCALE * mean_len;
+        let edges = pairs
+            .into_iter()
+            .zip(lengths)
+            .map(|((first, second), len)| {
+                let weight = (mean_len / len.max(min_len)).clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT);
+                (first, second, weight)
+            })
+            .collect();
+        Self { edges }
+    }
+
     /// Sorted unique undirected edges `(first, second, weight)` with `first < second`.
     #[must_use]
     pub fn edges(&self) -> &[(usize, usize, f64)] {

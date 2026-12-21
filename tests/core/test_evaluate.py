@@ -470,3 +470,140 @@ def test_receipt_difference_handles_zero_d_arrays_and_nans() -> None:
     diff_nan = receipt.compare({"d": img_a}, {"d": img_c}).changed["d"]["pixels"]
     assert diff_nan["rows"] == 1
     assert diff_nan["largest"] == pytest.approx(0.5)
+
+
+def test_horizon_canonicalization_bounds_marks_and_preserves_live_semantics(tmp_path: Path) -> None:
+    from kata.algorithms import shape  # noqa: PLC0415
+
+    lib = toy.library(tmp_path)
+    base_asset = lib.add("base", toy.points(1.0, 2.0), kind="geometry", **toy.ABOUT)
+    steps: list[kata.core.character.StepSpec] = [
+        (load, "base", {"id": "base", "value": base_asset}),
+        *(
+            (
+                shape.transform,
+                f"out/{idx}",
+                {
+                    "id": f"xform.{idx}",
+                    "geometry": "base",
+                    "matrix": [[1, 0, 0, idx * 0.01], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+                },
+            )
+            for idx in range(200)
+        ),
+    ]
+    ch = kata.Character(lib).apply_steps(steps)
+    ev = kata.core.evaluate.Evaluation(ch.steps, lib, kata.core.store.Store())
+    planned = ev.plan()
+    assert len(planned) == 201
+    step_marks = [key for key in ev._marks if key[0] == "step"]  # noqa: SLF001
+    assert len(step_marks) == 201
+    base_marks = [key for key in step_marks if key[1] == 0]
+    assert base_marks == [("step", 0, 0)]
+
+    # Live-dependent steps (including At, Live, Use, and revise) preserve exact horizon-dependent semantics.
+    live_ch = toy.bone_and_muscle(tmp_path)
+    shared = live_ch.share("bm", **toy.ABOUT)
+    used = kata.Character(live_ch.library).use(shared, id="u", prefix="p")
+    used = used.apply(toy.scale, "p/B", id="stretch", factor=3.0)
+    used = used.apply(
+        toy.residual,
+        "p/M",
+        id="res",
+        delta=2.0,
+        before=kata.At("p/M", "u/thin"),
+        now=kata.At("p/M", "stretch"),
+    )
+    assert toy.xs(used["p/M"]) == [2.8, 12.8]
+    # Revising stretch updates both geometry and now at horizon 'stretch' while before stays at 'u/thin'.
+    revised = used.revise("stretch", factor=4.0)
+    assert toy.xs(revised["p/M"]) == [2.8, 12.8]
+    # A later edit on p/B moves live-following p/M on top of the residual.
+    after_shift = revised.apply(toy.shift, "p/B", id="later", delta=5.0)
+    assert toy.xs(after_shift["p/M"]) == [7.8, 17.8]
+
+
+def test_builtin_parallel_opt_in_flags() -> None:
+    from kata.algorithms import deform, rig, shape, simulate, skin, volume  # noqa: PLC0415
+
+    for alg in (deform.deform, deform.resolve_clearance, skin.pose_skin, rig.pose_rigid, shape.transform, load):
+        assert alg.parallel is True, alg.id
+    for alg in (volume.tet_mesh, simulate.soft_solve):
+        assert alg.parallel is False, alg.id
+
+
+def test_wave_parallel_execution_matches_serial_and_deduplicates_wave(tmp_path: Path) -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    @kata.algorithm.register(id="toy.parallel_bump", parallel=True)
+    def parallel_bump(
+        geometry: kata.Geometry, *, delta: float, label: str = "", fail: bool = False
+    ) -> tuple[kata.Geometry, dict[str, object]]:
+        if fail:
+            msg = f"boom:{label}"
+            raise RuntimeError(msg)
+        with calls_lock:
+            calls.append(label)
+        if label.startswith("sync"):
+            barrier.wait()
+        else:
+            time.sleep(0.005)
+        moved = geometry.replace(point={"position": geometry.point["position"] + [delta, 0.0, 0.0]})
+        return moved, {"label": label, "warnings": [f"note:{label}"] if label else []}
+
+    try:
+        lib = toy.library(tmp_path)
+        g_asset = lib.add("g", toy.points(1.0, 5.0), kind="geometry", **toy.ABOUT)
+        base = kata.Character(lib).apply(load, "base", id="load_base", value=g_asset)
+        recipe = base.recipe.extend(
+            [
+                base.step(parallel_bump, "p0", id="p0", geometry="base", delta=1.0, label="sync0"),
+                base.step(parallel_bump, "p1", id="p1", geometry="base", delta=2.0, label="sync1"),
+                base.step(parallel_bump, "p0_dup", id="p0_dup", geometry="base", delta=1.0, label="sync0"),
+                base.step(toy.shift, "s0", id="s0", geometry="base", delta=3.0),
+                base.step(parallel_bump, "p2", id="p2", geometry="p0", delta=0.5, label="wave2a"),
+                base.step(parallel_bump, "p3", id="p3", geometry="p1", delta=0.5, label="wave2b"),
+            ]
+        )
+        steps = kata.core.evaluate.expand(recipe, lib)
+
+        # Parallel wave hits the 2-thread barrier and deduplicates identical fingerprints in the same wave.
+        ev_par = kata.core.evaluate.Evaluation(steps, lib, kata.core.store.Store())
+        vals_par = ev_par.values(workers=4)
+        assert calls.count("sync0") == 1
+        assert "p0_dup" not in ev_par.executed
+        assert toy.xs(vals_par["p2"]) == [2.5, 6.5]
+        assert toy.xs(vals_par["p3"]) == [3.5, 7.5]
+
+        # Serial vs parallel produce identical slot digests, execution order, reports, and warnings.
+        recipe_nb = recipe.revise("p0", parameters={"delta": 1.0, "label": "a0"})
+        recipe_nb = recipe_nb.revise("p1", parameters={"delta": 2.0, "label": "a1"})
+        recipe_nb = recipe_nb.revise("p0_dup", parameters={"delta": 1.0, "label": "a0"})
+        steps_nb = kata.core.evaluate.expand(recipe_nb, lib)
+        ev_serial = kata.core.evaluate.Evaluation(steps_nb, lib, kata.core.store.Store())
+        ev_parallel = kata.core.evaluate.Evaluation(steps_nb, lib, kata.core.store.Store())
+        vals_serial, vals_parallel = ev_serial.values(workers=1), ev_parallel.values(workers=4)
+        assert vals_parallel.keys() == vals_serial.keys()
+        for slot in vals_serial:
+            assert kata.core.value.digest(vals_parallel[slot]) == kata.core.value.digest(vals_serial[slot])
+        assert list(ev_parallel.executed.items()) == list(ev_serial.executed.items())
+
+        # Deterministic error reporting: earliest order_rank failure wins in a parallel wave.
+        fail_recipe = base.recipe.extend(
+            [
+                base.step(parallel_bump, "f0", id="f0", geometry="base", delta=1.0, label="first", fail=True),
+                base.step(parallel_bump, "f1", id="f1", geometry="base", delta=1.0, label="second", fail=True),
+            ]
+        )
+        ev_fail = kata.core.evaluate.Evaluation(
+            kata.core.evaluate.expand(fail_recipe, lib), lib, kata.core.store.Store()
+        )
+        with pytest.raises(kata.Failed, match=r"step 'f0'.*boom:first"):
+            ev_fail.values(workers=4)
+    finally:
+        kata.algorithm.TABLE.pop(("toy.parallel_bump", 1), None)
