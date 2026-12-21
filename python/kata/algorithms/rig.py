@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
@@ -120,7 +120,7 @@ def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> N
         g = refs[ref]
         triangles = packing.triangles(g)
         if region is not None:
-            triangles = triangles[g.face[f"region/{region}"][packing.triangle_faces(g)].astype(bool)]
+            triangles = triangles[selection.region_triangles(g, region)]
         if not len(triangles):
             message = "An anchor center needs faces"
             raise ValueError(message)

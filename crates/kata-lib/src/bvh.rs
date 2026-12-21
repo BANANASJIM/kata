@@ -1,13 +1,16 @@
 use glam::DVec3;
 
+const BVH_LEAF_MAX: usize = 8;
+
 #[derive(Clone, Copy)]
-pub(super) struct Aabb {
-    min: DVec3,
-    max: DVec3,
+pub struct Aabb {
+    pub min: DVec3,
+    pub max: DVec3,
 }
 
 impl Aabb {
-    pub(super) fn from_points(points: impl IntoIterator<Item = DVec3>) -> Self {
+    #[must_use]
+    pub fn from_points(points: impl IntoIterator<Item = DVec3>) -> Self {
         let mut min = DVec3::splat(f64::INFINITY);
         let mut max = DVec3::splat(f64::NEG_INFINITY);
         for p in points {
@@ -17,6 +20,15 @@ impl Aabb {
         Self { min, max }
     }
 
+    #[must_use]
+    pub fn padded(self, pad: f64) -> Self {
+        let delta = DVec3::splat(pad);
+        Self {
+            min: self.min - delta,
+            max: self.max + delta,
+        }
+    }
+
     fn union(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
@@ -24,7 +36,7 @@ impl Aabb {
         }
     }
 
-    fn contains(&self, p: DVec3, pad: f64) -> bool {
+    const fn contains(&self, p: DVec3, pad: f64) -> bool {
         p.x >= self.min.x - pad
             && p.y >= self.min.y - pad
             && p.z >= self.min.z - pad
@@ -43,15 +55,13 @@ enum BvhNode {
     Branch { bounds: Aabb, left: usize, right: usize },
 }
 
-pub(super) struct TetBvh {
+pub struct AabbBvh {
     nodes: Vec<BvhNode>,
     order: Vec<usize>,
 }
 
-impl TetBvh {
-    const LEAF_MAX: usize = 8;
-
-    pub(super) fn build(aabbs: &[Aabb]) -> Self {
+impl AabbBvh {
+    pub fn build(aabbs: &[Aabb]) -> Self {
         let mut order: Vec<usize> = (0..aabbs.len()).collect();
         let mut nodes = Vec::with_capacity(aabbs.len().max(1) * 2);
         if !order.is_empty() {
@@ -67,7 +77,7 @@ impl TetBvh {
         }
         let len = end - start;
         let my_idx = nodes.len();
-        if len <= Self::LEAF_MAX {
+        if len <= BVH_LEAF_MAX {
             nodes.push(BvhNode::Leaf { bounds, start, len });
             return my_idx;
         }
@@ -90,7 +100,7 @@ impl TetBvh {
         my_idx
     }
 
-    pub(super) fn query(&self, p: DVec3, pad: f64, out: &mut Vec<usize>) {
+    pub fn query(&self, p: DVec3, pad: f64, out: &mut Vec<usize>) {
         out.clear();
         if self.nodes.is_empty() {
             return;

@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
@@ -110,15 +110,6 @@ def _skeleton_ref(refs: Mapping[str, Geometry | Skeleton]) -> Skeleton:
     raise ValueError(message)
 
 
-def _region_triangles(geometry: Geometry, region: str) -> NDArray[np.uint32]:
-    key = f"region/{region}"
-    if key not in geometry.face:
-        known = sorted(name.removeprefix("region/") for name in geometry.face if name.startswith("region/"))
-        message = f"no region {region!r}; regions: {known}"
-        raise ValueError(message)
-    return np.flatnonzero(geometry.face[key][packing.triangle_faces(geometry)]).astype(np.uint32)
-
-
 def _landmark_points(geometry: Geometry, name: str) -> list[NDArray[np.float64]]:
     marks: Mapping[str, Any] = geometry.whole.get("landmarks", {})
     if name in marks:
@@ -173,7 +164,7 @@ def _locate(
     if "region" in spec:
         ref_name, region = spec["region"]
         geom = _geometry_ref(refs, ref_name)
-        tris = packing.triangles(geom)[_region_triangles(geom, region)]
+        tris = packing.triangles(geom)[selection.region_triangles(geom, region)]
         used = np.unique(tris.ravel())
         if len(used) == 0:
             message = f"region {region!r} on {ref_name!r} has no vertices"
@@ -409,7 +400,7 @@ def _term_for_mesh(
             seed_region = raw_seed
     seed_faces = None
     if use_geo and seed_region is not None and geometry is not None:
-        seed_faces = _region_triangles(geometry, seed_region).tolist()
+        seed_faces = selection.region_triangles(geometry, seed_region).tolist()
     return {
         "group": term["group"],
         "origin": term["origin"],
@@ -448,7 +439,7 @@ def _mesh_terms(
 
 def _rigid_faces(geometry: Geometry, *, rigid: bool, rigid_region: str | None) -> NDArray[np.uint32] | None:
     if rigid_region is not None:
-        faces = _region_triangles(geometry, rigid_region)
+        faces = selection.region_triangles(geometry, rigid_region)
         if len(faces) == 0:
             message = f"rigid region {rigid_region!r} has no faces"
             raise ValueError(message)
@@ -669,22 +660,18 @@ def _match_by_id(
     wanted_ids: NDArray[Any],
     label: str,
 ) -> NDArray[np.float64]:
-    ids = np.asarray(source_ids, dtype=np.uint64)
     wanted = np.asarray(wanted_ids, dtype=np.uint64)
     if len(wanted) == 0:
         return np.empty((0, 3), dtype=np.float64)
-    if len(ids) == 0:
+    if len(source_ids) == 0:
         message = f"{label} has no points; binding requires {len(wanted)}"
         raise ValueError(message)
-    order = np.argsort(ids)
-    sorted_ids = ids[order]
-    pos = np.searchsorted(sorted_ids, wanted)
-    valid = (pos < len(sorted_ids)) & (sorted_ids[np.minimum(pos, len(sorted_ids) - 1)] == wanted)
-    if not bool(np.all(valid)):
-        missing = wanted[~valid][:8].tolist()
-        message = f"{label} is missing {int(np.sum(~valid))} cage point ID(s) (first {missing})"
+    rows, found = selection.match_ids(source_ids, wanted)
+    if not bool(found.all()):
+        missing = wanted[~found][:8].tolist()
+        message = f"{label} is missing {int(np.sum(~found))} cage point ID(s) (first {missing})"
         raise ValueError(message)
-    return np.asarray(source_positions[order[pos]], dtype=np.float64)
+    return np.asarray(source_positions[rows], dtype=np.float64)
 
 
 def _resolve_cage_options(method: str, volume: Data | None, exterior: str) -> str:
@@ -718,82 +705,15 @@ def _resolve_cage_bind_rows(
         message = "pass at most one of ids and region"
         raise ValueError(message)
     if region is not None:
-        tri_idx = _region_triangles(geometry, region)
-        used_rows = np.unique(packing.triangles(geometry)[tri_idx].ravel())
+        used_rows = np.flatnonzero(selection.region_point_mask(geometry, region))
         if len(used_rows) == 0:
             message = f"region {region!r} has no vertices"
             raise ValueError(message)
         return np.asarray(used_rows, dtype=np.intp)
     if ids is not None:
-        wanted = packing.parse_uint64_ids(ids, name="ids", allow_empty=False)
-        rows_by_id = packing.rows_by_id(geometry.point["id"])
-        selected: set[int] = set()
-        unknown: list[int] = []
-        for pid in wanted.tolist():
-            rows = rows_by_id.get(int(pid))
-            if rows is None:
-                unknown.append(int(pid))
-            else:
-                selected.update(rows)
-        if unknown:
-            message = f"unknown point ID(s): {unknown[:8]}"
-            raise ValueError(message)
-        return np.asarray(sorted(selected), dtype=np.intp)
+        rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="ids", label="point", allow_empty=False)
+        return np.unique(rows)
     return None
-
-
-def _check_cage_unit_weights(values: NDArray[np.float64]) -> None:
-    if not (np.isfinite(values).all() and (values >= 0.0).all() and (values <= 1.0).all()):
-        message = "weights must be finite and in [0, 1]"
-        raise ValueError(message)
-
-
-def _as_cage_weight_array(raw_weights: Any, label: str) -> NDArray[np.float64]:
-    if isinstance(raw_weights, str | bytes | bytearray):
-        message = f"{label} must be a 1D real numeric array"
-        raise TypeError(message)
-    raw = np.asarray(raw_weights)
-    if raw.ndim != 1:
-        message = f"{label} must be a 1D array; got shape {raw.shape}"
-        raise ValueError(message)
-    if (
-        not np.issubdtype(raw.dtype, np.number)
-        or np.issubdtype(raw.dtype, np.bool_)
-        or np.issubdtype(raw.dtype, np.complexfloating)
-    ):
-        message = f"{label} must have a real numeric dtype, got {raw.dtype}"
-        raise TypeError(message)
-    values = np.asarray(raw, dtype=np.float64)
-    _check_cage_unit_weights(values)
-    return values
-
-
-def _scatter_cage_weight_mapping(
-    geometry: Geometry,
-    weights: Mapping[str, Any],
-) -> tuple[NDArray[np.float64], list[int]]:
-    if "ids" not in weights or "weights" not in weights:
-        message = "weights mapping must contain 'ids' and 'weights'"
-        raise ValueError(message)
-    ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
-    if len(np.unique(ids_arr)) != len(ids_arr):
-        message = "weights['ids'] contains duplicate point IDs"
-        raise ValueError(message)
-    vals = _as_cage_weight_array(weights["weights"], "weights['weights']")
-    if len(ids_arr) != len(vals):
-        message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
-        raise ValueError(message)
-    dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
-    rows_by_id = packing.rows_by_id(geometry.point["id"])
-    missing: list[int] = []
-    for pid_val, w_val in zip(ids_arr.tolist(), vals.tolist(), strict=True):
-        rows = rows_by_id.get(int(pid_val))
-        if rows is None:
-            missing.append(int(pid_val))
-            continue
-        for row in rows:
-            dense[row] = float(w_val)
-    return dense, missing
 
 
 def _resolve_cage_deform_weights(
@@ -802,25 +722,19 @@ def _resolve_cage_deform_weights(
     region: str | None,
     ids: Sequence[int] | NDArray[np.uint64] | None,
 ) -> tuple[NDArray[np.float64] | None, list[int]]:
-    if sum(item is not None for item in (weights, region, ids)) > 1:
-        message = "pass at most one of weights, region, and ids"
-        raise ValueError(message)
-    if weights is None and region is None and ids is None:
-        return None, []
-    count = len(geometry.point["id"])
-    if region is not None or ids is not None:
-        selected_rows = _resolve_cage_bind_rows(geometry, ids, region)
-        dense = np.zeros(count, dtype=np.float64)
-        if selected_rows is not None:
-            dense[selected_rows] = 1.0
-        return dense, []
-    if isinstance(weights, Mapping):
-        return _scatter_cage_weight_mapping(geometry, weights)
-    arr = _as_cage_weight_array(weights, "weights")
-    if arr.shape != (count,):
-        message = f"weights must have shape ({count},), got {arr.shape}"
-        raise ValueError(message)
-    return arr, []
+    return selection.resolve_point_weights(
+        geometry,
+        ids=ids,
+        region=region,
+        weights=weights,
+        default_all=False,
+        allow_missing_ids=False,
+        allow_missing_mapping=True,
+        require_unique=isinstance(weights, Mapping),
+        require_nonempty_ids=True,
+        require_nonempty_region=True,
+        ids_label="point",
+    )
 
 
 @register(id="cage_bind")
@@ -1045,20 +959,16 @@ def _resolve_conform_contacts(
         message = "pass at most one of region and points"
         raise ValueError(message)
     if region is not None:
-        tri_idx = _region_triangles(geometry, region)
-        used_rows = np.unique(packing.triangles(geometry)[tri_idx].ravel())
+        used_rows = np.flatnonzero(selection.region_point_mask(geometry, region))
         if len(used_rows) == 0:
             message = f"region {region!r} has no vertices"
             raise ValueError(message)
         return np.asarray(geometry.point["id"][used_rows], dtype=np.uint64)
     if points is not None:
-        ids = packing.parse_uint64_ids(points, name="points", allow_empty=False)
-        known = set(geometry.point["id"].tolist())
-        unknown = [int(pid) for pid in ids.tolist() if int(pid) not in known]
-        if unknown:
-            message = f"unknown contact point ID(s): {unknown[:8]}"
-            raise ValueError(message)
-        return ids
+        rows, _ = selection.lookup_ids(
+            geometry.point["id"], points, name="points", label="contact point", allow_empty=False
+        )
+        return np.asarray(geometry.point["id"][rows], dtype=np.uint64)
     return None
 
 
@@ -1139,7 +1049,7 @@ def surface_conform(  # noqa: PLR0913
     offsets = _resolve_conform_offsets(geometry, mesh["point_ids"], offset_m, points)
     support_mesh = packing.from_geometry(support)
     if support_region is not None:
-        support_mesh["regions"] = {support_region: _region_triangles(support, support_region)}
+        support_mesh["regions"] = {support_region: selection.region_triangles(support, support_region)}
     moved, report = native.surface_conform(
         mesh,
         support_mesh,

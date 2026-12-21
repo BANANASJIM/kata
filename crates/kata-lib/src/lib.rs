@@ -1,4 +1,5 @@
 //! Facades over mature geometry and file format libraries, plus the geometry algorithms no library provides yet. No domain rules.
+mod bvh;
 pub mod cage;
 pub mod clearance;
 pub mod distance;
@@ -18,6 +19,7 @@ pub mod project;
 pub mod rays;
 pub mod seat;
 pub mod section;
+pub mod signed_surface;
 pub mod strip;
 pub mod subd;
 pub mod svg;

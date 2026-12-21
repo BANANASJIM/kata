@@ -1,32 +1,20 @@
-use std::collections::{BTreeSet, HashMap};
-
-use glam::{DVec3, Vec3};
-use kata_connections::clearance::{
-    Options as ClearanceOptions, resolve as resolve_clearance_mesh, restore_frozen_vertices, shift_isolated_vertices,
-};
+use kata_connections::FIELD_TOOLS;
+use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform as deform_cage_mesh};
+use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
 use kata_kernel::field::{
-    DEFAULT_GAP, MeshTerm, Tools, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
+    DEFAULT_GAP, MeshTerm, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
     follow_skeleton,
 };
 use kata_kernel::fold::Policy;
-use kata_lib::cage::{ExteriorMode, bind_green, bind_mvc, bind_tet, eval_green, eval_mvc, eval_tet};
-use kata_lib::mesh::position_remap;
-use kata_lib::project::Projector;
+use kata_lib::cage::{ExteriorMode, bind_green, bind_mvc, bind_tet};
+use kata_model::Column;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::json;
 
 use super::super::{Part, Skeleton, array, column, owned, to_python};
 use super::{Geometry, from_python, from_python_opt, input, vectors};
-
-const TOOLS: Tools = Tools {
-    project: |mesh| {
-        let projector = Projector::new(mesh, None)?;
-        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
-    },
-    remap: position_remap,
-};
 
 fn rigid_faces(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<u32>>> {
     value
@@ -80,7 +68,7 @@ pub(super) fn kernel_deform_apply<'py>(
     let policy: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
     let (out, report) = py
-        .detach(|| apply_mesh(&mesh.0, &terms, faces.as_deref(), policy, gap, TOOLS))
+        .detach(|| apply_mesh(&mesh.0, &terms, faces.as_deref(), policy, gap, FIELD_TOOLS))
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
 }
@@ -111,7 +99,7 @@ pub(super) fn kernel_deform_residual<'py>(
                 faces.as_deref(),
                 policy,
                 gap,
-                TOOLS,
+                FIELD_TOOLS,
             )
         })
         .map_err(input)?;
@@ -132,7 +120,16 @@ pub(super) fn kernel_deform_displace<'py>(
     let policy_folds: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
     let (out, report) = py
-        .detach(|| displace_mesh_arrays(&mesh.0, &displacements, policy_transport, policy_folds, gap, TOOLS))
+        .detach(|| {
+            displace_mesh_arrays(
+                &mesh.0,
+                &displacements,
+                policy_transport,
+                policy_folds,
+                gap,
+                FIELD_TOOLS,
+            )
+        })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
 }
@@ -149,7 +146,15 @@ pub(super) fn kernel_deform_points<'py>(
     let terms: Vec<MeshTerm> = from_python(terms, "terms")?;
     let faces = self::rigid_faces(rigid_faces)?;
     let moved = py
-        .detach(|| displace_points_mesh(&points, &terms, mesh.as_ref().map(|g| &g.0), faces.as_deref(), TOOLS))
+        .detach(|| {
+            displace_points_mesh(
+                &points,
+                &terms,
+                mesh.as_ref().map(|g| &g.0),
+                faces.as_deref(),
+                FIELD_TOOLS,
+            )
+        })
         .map_err(input)?;
     vectors(py, &moved)
 }
@@ -267,48 +272,104 @@ pub(super) fn kernel_cage_bind<'py>(
     Ok((arrays, report))
 }
 
-fn eval_cage_targets(
-    py: Python<'_>,
+enum ExtractedCageBinding {
+    Tet {
+        rest: Column<[f64; 3]>,
+        tet_verts: Column<[u32; 4]>,
+        weights: Column<[f64; 4]>,
+        exterior: Vec<u8>,
+        offset: Column<[f64; 3]>,
+        mode: ExteriorMode,
+    },
+    Mvc {
+        weights: Vec<f32>,
+    },
+    Green {
+        rest: Column<[f64; 3]>,
+        tris: Column<[u32; 3]>,
+        phi: Vec<f32>,
+        psi: Vec<f32>,
+        exterior: Vec<u8>,
+        ext_face: Vec<u32>,
+        ext_bary: Column<[f64; 3]>,
+        ext_offset: Column<[f64; 3]>,
+    },
+}
+
+impl ExtractedCageBinding {
+    fn as_ref(&self) -> CageBinding<'_> {
+        match self {
+            Self::Tet {
+                rest,
+                tet_verts,
+                weights,
+                exterior,
+                offset,
+                mode,
+            } => CageBinding::Tet {
+                rest,
+                tet_verts,
+                weights,
+                exterior,
+                offset,
+                mode: *mode,
+            },
+            Self::Mvc { weights } => CageBinding::Mvc { weights },
+            Self::Green {
+                rest,
+                tris,
+                phi,
+                psi,
+                exterior,
+                ext_face,
+                ext_bary,
+                ext_offset,
+            } => CageBinding::Green {
+                rest,
+                tris,
+                phi,
+                psi,
+                exterior,
+                ext_face,
+                ext_bary,
+                ext_offset,
+            },
+        }
+    }
+}
+
+fn extract_cage_binding(
     method: &str,
     arrays: &Bound<'_, PyDict>,
-    cage_curr: &[[f64; 3]],
-    n_bound: usize,
+    cage_len: usize,
     ext_mode: ExteriorMode,
-) -> PyResult<Vec<[f64; 3]>> {
+) -> PyResult<ExtractedCageBinding> {
     match method {
-        "tet" => {
-            let rest = column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?;
-            let tets = column::<u32, 4>(&require_item(arrays, "tet_verts")?, "tet_verts", "uint32")?;
-            let weights = column::<f64, 4>(&require_item(arrays, "weights")?, "weights", "float64")?;
-            let ext = array::<u8>(&require_item(arrays, "exterior")?, "exterior", "uint8", &[])?;
-            let off = column::<f64, 3>(&require_item(arrays, "offset")?, "offset", "float64")?;
-            py.detach(|| eval_tet(&rest, cage_curr, &tets, &weights, &ext, &off, ext_mode))
-                .map_err(input)
-        }
-        "mvc" => {
-            let weights = array::<f32>(
-                &require_item(arrays, "weights")?,
-                "weights",
-                "float32",
-                &[cage_curr.len()],
-            )?;
-            py.detach(|| eval_mvc(cage_curr, &weights, n_bound)).map_err(input)
-        }
+        "tet" => Ok(ExtractedCageBinding::Tet {
+            rest: column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?,
+            tet_verts: column::<u32, 4>(&require_item(arrays, "tet_verts")?, "tet_verts", "uint32")?,
+            weights: column::<f64, 4>(&require_item(arrays, "weights")?, "weights", "float64")?,
+            exterior: array::<u8>(&require_item(arrays, "exterior")?, "exterior", "uint8", &[])?,
+            offset: column::<f64, 3>(&require_item(arrays, "offset")?, "offset", "float64")?,
+            mode: ext_mode,
+        }),
+        "mvc" => Ok(ExtractedCageBinding::Mvc {
+            weights: array::<f32>(&require_item(arrays, "weights")?, "weights", "float32", &[cage_len])?,
+        }),
         "green" => {
-            let rest = column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?;
             let tris = column::<u32, 3>(&require_item(arrays, "cage_tris")?, "cage_tris", "uint32")?;
-            let phi = array::<f32>(&require_item(arrays, "phi")?, "phi", "float32", &[cage_curr.len()])?;
+            let phi = array::<f32>(&require_item(arrays, "phi")?, "phi", "float32", &[cage_len])?;
             let psi = array::<f32>(&require_item(arrays, "psi")?, "psi", "float32", &[tris.len()])?;
-            let ext = array::<u8>(&require_item(arrays, "exterior")?, "exterior", "uint8", &[])?;
-            let ext_face = array::<u32>(&require_item(arrays, "ext_face")?, "ext_face", "uint32", &[])?;
-            let ext_bary = column::<f64, 3>(&require_item(arrays, "ext_bary")?, "ext_bary", "float64")?;
-            let ext_off = column::<f64, 3>(&require_item(arrays, "ext_offset")?, "ext_offset", "float64")?;
-            py.detach(|| {
-                eval_green(
-                    &rest, cage_curr, &tris, &phi, &psi, &ext, &ext_face, &ext_bary, &ext_off,
-                )
+            Ok(ExtractedCageBinding::Green {
+                rest: column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?,
+                tris,
+                phi,
+                psi,
+                exterior: array::<u8>(&require_item(arrays, "exterior")?, "exterior", "uint8", &[])?,
+                ext_face: array::<u32>(&require_item(arrays, "ext_face")?, "ext_face", "uint32", &[])?,
+                ext_bary: column::<f64, 3>(&require_item(arrays, "ext_bary")?, "ext_bary", "float64")?,
+                ext_offset: column::<f64, 3>(&require_item(arrays, "ext_offset")?, "ext_offset", "float64")?,
             })
-            .map_err(input)
         }
         other => Err(input(format!(
             "unknown cage method {other}; expected 'tet', 'mvc' or 'green'"
@@ -316,56 +377,18 @@ fn eval_cage_targets(
     }
 }
 
-fn parse_blend_weights(weights: Option<&Bound<'_, PyAny>>, expected_len: usize) -> PyResult<Option<Vec<f64>>> {
-    let blend_weights = weights
+fn optional_weights(weights: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<f64>>> {
+    weights
         .filter(|v| !v.is_none())
         .map(|v| array::<f64>(v, "weights", "float64", &[]))
-        .transpose()?;
-    if let Some(ws) = &blend_weights {
-        if ws.len() != expected_len {
-            return Err(input(format!(
-                "weights length {} does not match mesh vertex count {expected_len}",
-                ws.len()
-            )));
-        }
-        if !ws.iter().all(|&w| w.is_finite() && (0.0..=1.0).contains(&w)) {
-            return Err(input("weights must be finite and in [0, 1]"));
-        }
-    }
-    Ok(blend_weights)
-}
-
-fn reject_active_unbound(
-    mesh_keys: &[u64],
-    bound_map: &HashMap<u64, usize>,
-    blend_weights: Option<&[f64]>,
-) -> PyResult<()> {
-    let Some(ws) = blend_weights else {
-        return Ok(());
-    };
-    let active_unbound: Vec<u64> = mesh_keys
-        .iter()
-        .enumerate()
-        .filter(|&(idx, id)| ws[idx] > 0.0 && !bound_map.contains_key(id))
-        .map(|(_, &id)| id)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if !active_unbound.is_empty() {
-        let preview = &active_unbound[..active_unbound.len().min(8)];
-        return Err(input(format!(
-            "cage_deform received positive weight for {} unbound point ID(s) (first {preview:?})",
-            active_unbound.len()
-        )));
-    }
-    Ok(())
+        .transpose()
 }
 
 #[pyfunction(signature=(mesh, method, binding_arrays, cage_curr, *, exterior="rigid", transport="surface", update_rest=false, folds=None, gap=None, weights=None, allow_unbound=false))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cage_deform<'py>(
     py: Python<'py>,
-    mut mesh: Geometry,
+    mesh: Geometry,
     method: &str,
     binding_arrays: &Bound<'py, PyDict>,
     cage_curr: &Bound<'py, PyAny>,
@@ -380,86 +403,29 @@ pub(super) fn kernel_cage_deform<'py>(
     let point_ids = array::<u64>(&require_item(binding_arrays, "point_id")?, "point_id", "uint64", &[])?;
     let cage_curr = column::<f64, 3>(cage_curr, "cage_curr", "float64")?;
     let ext_mode = parse_exterior(exterior)?;
-    let policy_transport = parse_transport(transport)?;
-    let policy_folds: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
-    let gap = gap.unwrap_or(DEFAULT_GAP);
-    let blend_weights = parse_blend_weights(weights, mesh.0.positions.len())?;
-
-    let bound_map: HashMap<u64, usize> = point_ids.iter().copied().enumerate().map(|(i, id)| (id, i)).collect();
-    let mesh_keys = mesh.0.point_keys();
-    reject_active_unbound(&mesh_keys, &bound_map, blend_weights.as_deref())?;
-
-    let deformed = eval_cage_targets(py, method, binding_arrays, &cage_curr, point_ids.len(), ext_mode)?;
-    let mesh_set: BTreeSet<u64> = mesh_keys.iter().copied().collect();
-    let unbound_ids: Vec<u64> = mesh_set
-        .iter()
-        .copied()
-        .filter(|id| !bound_map.contains_key(id))
-        .collect();
-    let missing_ids: Vec<u64> = point_ids
-        .iter()
-        .copied()
-        .filter(|id| !mesh_set.contains(id))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-
-    let mut frozen = vec![false; mesh_keys.len()];
-    let mut moved_ids = BTreeSet::new();
-    let displacements: Vec<[f32; 3]> = mesh_keys
-        .iter()
-        .zip(mesh.0.positions.iter())
-        .enumerate()
-        .map(|(idx, (&id, &pos))| {
-            let w = blend_weights.as_deref().map_or(1.0, |ws| ws[idx]);
-            if w == 0.0 {
-                frozen[idx] = true;
-                return [0.0; 3];
-            }
-            bound_map.get(&id).map_or_else(
-                || {
-                    frozen[idx] = true;
-                    [0.0; 3]
-                },
-                |&row| {
-                    moved_ids.insert(id);
-                    ((DVec3::from(deformed[row]) - Vec3::from(pos).as_dvec3()) * w)
-                        .as_vec3()
-                        .to_array()
-                },
+    let binding = extract_cage_binding(method, binding_arrays, cage_curr.len(), ext_mode)?;
+    let blend_weights = optional_weights(weights)?;
+    let opts = CageDeformOptions {
+        transport: parse_transport(transport)?,
+        update_rest,
+        folds: from_python_opt(folds, "folds")?.unwrap_or_default(),
+        gap: gap.unwrap_or(DEFAULT_GAP),
+        allow_unbound,
+    };
+    let (out, report) = py
+        .detach(|| {
+            let binding_ref = binding.as_ref();
+            deform_cage_mesh(
+                &mesh.0,
+                &point_ids,
+                &binding_ref,
+                &cage_curr,
+                blend_weights.as_deref(),
+                opts,
             )
         })
-        .collect();
-    let moved = moved_ids.len();
-
-    // Strip `rest` before displacement when `update_rest=false` so `displace_mesh_arrays` skips rest projection.
-    let saved_rest = (!update_rest).then(|| mesh.0.attributes.remove("rest")).flatten();
-    let (mut out, mut report) = py
-        .detach(|| displace_mesh_arrays(&mesh.0, &displacements, policy_transport, policy_folds, gap, TOOLS))
         .map_err(input)?;
-    shift_isolated_vertices(&mut out, &mesh.0, &displacements, update_rest);
-    restore_frozen_vertices(&mut out, &mesh.0, &frozen);
-    if let Some(rest) = saved_rest {
-        out.attributes.insert("rest".into(), rest);
-    }
-    if blend_weights.is_none() && !allow_unbound && !unbound_ids.is_empty() {
-        report.warnings.push(format!(
-            "cage_deform left {} unbound target point ID(s) unmoved",
-            unbound_ids.len()
-        ));
-    }
-    let summary = to_python(
-        py,
-        &json!({
-            "moved": moved,
-            "unbound_ids": unbound_ids,
-            "missing_ids": missing_ids,
-            "folds": report.folds,
-            "unclosed": report.unclosed,
-            "warnings": report.warnings,
-        }),
-    )?;
-    Ok((Part(out), summary))
+    Ok((Part(out), to_python(py, &report)?))
 }
 
 #[pyfunction(signature=(mesh, support, *, contact_ids=None, support_region=None, offsets=None, falloff="arap", falloff_m=None, iterations=8, enforce_clearance=true, transport="surface", update_rest=true, folds=None, gap=None))]
@@ -526,7 +492,7 @@ pub(super) fn kernel_resolve_clearance<'py>(
     max_shift_m: Option<f64>,
     update_rest: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let blend_weights = parse_blend_weights(weights, mesh.0.positions.len())?;
+    let blend_weights = optional_weights(weights)?;
     let opts = ClearanceOptions {
         clearance_m,
         falloff_m,

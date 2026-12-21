@@ -6,28 +6,13 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
 
 MORPH_PREFIX = "morph/"
-REGION_PREFIX = "region/"
 PIN_ATTR = "sculpt_pin"
-
-
-def _region_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
-    key = REGION_PREFIX + region
-    if key not in geometry.face:
-        known = sorted(name.removeprefix(REGION_PREFIX) for name in geometry.face if name.startswith(REGION_PREFIX))
-        message = f"no region {region}; regions: {known}"
-        raise ValueError(message)
-    return np.asarray(geometry.face[key], dtype=bool)
-
-
-def _region_triangles(geometry: Geometry, region: str) -> NDArray[np.uint32]:
-    mask = _region_mask(geometry, region)
-    return np.flatnonzero(np.repeat(mask, geometry.face["size"].astype(np.int64) - 2)).astype(np.uint32)
 
 
 def _landmark_anchor(geometry: Geometry, name: str) -> dict[str, Any]:
@@ -101,7 +86,7 @@ def _raw_select(  # noqa: PLR0913
         raise ValueError(message)
     resolved_anchor = _landmark_anchor(geometry, landmark) if landmark is not None else anchor
     if region is not None:
-        resolved_faces: Any = _region_triangles(geometry, region).tolist()
+        resolved_faces: Any = selection.region_triangles(geometry, region).tolist()
     elif faces is not None:
         resolved_faces = [int(f) for f in packing.parse_uint64_ids(faces, name="faces")]
     else:

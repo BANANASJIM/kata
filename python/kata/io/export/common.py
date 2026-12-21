@@ -3,15 +3,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, TypeGuard
 
+from kata.core import material_schema
+
 _PART_PREFIX = "part/"
-_MATERIAL_PREFIX = "material/"
-_IMAGE_PREFIX = "image/"
-_MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
-_GLTF_UNSUPPORTED_DRAW = ("blend_mode", "render_queue", "depth_write", "stencil", "cast_shadow", "receive_shadow")
-_VRM_UNSUPPORTED_DRAW = ("blend_mode", "stencil", "cast_shadow", "receive_shadow")
+_MATERIAL_PREFIX = material_schema.MATERIAL_PREFIX
+_IMAGE_PREFIX = material_schema.IMAGE_PREFIX
+_MATERIAL_SECTIONS = material_schema.MATERIAL_SECTIONS
+_ALPHA_MODE_GLTF = material_schema.ALPHA_MODE_GLTF
+GLTF_UNSUPPORTED_DRAW = ("blend_mode", "render_queue", "depth_write", "stencil", "cast_shadow", "receive_shadow")
+VRM_UNSUPPORTED_DRAW = ("blend_mode", "stencil", "cast_shadow", "receive_shadow")
 _COMPONENT_INDEX = {"r": 0, "g": 1, "b": 2, "a": 3, "x": 0, "y": 1, "z": 2, "w": 3}
 _ADDRESS_MODE = {"periodic": "repeat", "clamp": "clamp_to_edge", "mirror": "mirrored_repeat"}
-_ALPHA_MODE_GLTF = {"opaque": "OPAQUE", "mask": "MASK", "blend": "BLEND"}
 _ALPHA_MODE_FROM_INT = {0: "opaque", 1: "mask", 2: "blend"}
 _GLTF_EXTENSION_DEFAULTS: dict[str, Any] = {
     "transmission": 0.0,

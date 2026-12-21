@@ -1,0 +1,291 @@
+"""Stable-ID lookup, region mask/triangle queries, and unit point-weight resolution on Geometry values."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, overload
+
+import numpy as np
+
+from kata.core import packing
+
+if TYPE_CHECKING:
+    from numpy.typing import ArrayLike, NDArray
+
+    from kata.core.value import Geometry
+
+REGION_PREFIX = "region/"
+_MISSING_PREVIEW = 8
+
+
+def match_ids(table_ids: NDArray[Any], wanted: Any) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
+    """Return `(matched_rows, found_mask)` locating `wanted` uint64 IDs inside `table_ids`."""
+    wanted_arr = np.asarray(wanted, dtype=np.uint64)
+    ids = np.asarray(table_ids, dtype=np.uint64)
+    if len(ids) == 0 or len(wanted_arr) == 0:
+        return np.empty(0, dtype=np.intp), np.zeros(len(wanted_arr), dtype=bool)
+    order = np.argsort(ids)
+    rows = order[np.searchsorted(ids, wanted_arr, sorter=order).clip(max=len(order) - 1)]
+    found = ids[rows] == wanted_arr
+    return np.asarray(rows[found], dtype=np.intp), np.asarray(found, dtype=bool)
+
+
+def _require_unique(ids: NDArray[np.uint64], name: str, *, require_unique: bool) -> None:
+    if require_unique and len(np.unique(ids)) != len(ids):
+        message = f"{name} contains duplicate point IDs"
+        raise ValueError(message)
+
+
+def _lookup_split_ids(
+    ids: NDArray[np.uint64],
+    raw: Any,
+    in_range: NDArray[np.bool_],
+    pos_ids: NDArray[np.uint64],
+) -> tuple[NDArray[np.intp], list[int]]:
+    if len(raw) == 0:
+        return np.empty(0, dtype=np.intp), []
+    if len(ids) == 0 or not bool(in_range.any()):
+        return np.empty(0, dtype=np.intp), [int(item) for item in raw]
+    rows, matched = match_ids(ids, pos_ids)
+    found = np.zeros(len(raw), dtype=bool)
+    found[in_range] = matched
+    return rows, [int(item) for item in raw[~found]]
+
+
+def lookup_ids(  # noqa: PLR0913
+    table_ids: NDArray[Any],
+    wanted: Any,
+    *,
+    name: str = "ids",
+    label: str | None = None,
+    allow_missing: bool = False,
+    allow_out_of_range: bool = False,
+    allow_empty: bool = True,
+    allow_scalar: bool = False,
+    require_unique: bool = False,
+) -> tuple[NDArray[np.intp], list[int]]:
+    """Look up stable uint64 IDs in `table_ids`, returning `(matched_rows, missing_ids)` or raising `ValueError`."""
+    ids = np.asarray(table_ids, dtype=np.uint64)
+    if allow_missing and allow_out_of_range:
+        raw, in_range, pos_ids = packing.split_uint64_ids(
+            wanted, name=name, allow_empty=allow_empty, allow_scalar=allow_scalar
+        )
+        _require_unique(pos_ids, name, require_unique=require_unique)
+        return _lookup_split_ids(ids, raw, in_range, pos_ids)
+    pos_ids = packing.parse_uint64_ids(wanted, name=name, allow_empty=allow_empty, allow_scalar=allow_scalar)
+    _require_unique(pos_ids, name, require_unique=require_unique)
+    if len(pos_ids) == 0:
+        return np.empty(0, dtype=np.intp), []
+    rows, matched = match_ids(ids, pos_ids)
+    if bool(matched.all()):
+        return rows, []
+    missing = [int(pid) for pid in pos_ids[~matched]]
+    if allow_missing:
+        return rows, missing
+    error_label = name if label is None else label
+    message = f"unknown {error_label} ID(s): {missing[:_MISSING_PREVIEW]}"
+    raise ValueError(message)
+
+
+def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = False) -> NDArray[np.bool_]:
+    """Return the boolean polygon mask for `face['region/<region>']`, raising on unknown region."""
+    if not isinstance(region, str):
+        message = f"region must be a str, got {type(region).__name__}"
+        raise TypeError(message)
+    normalized = region.removeprefix(REGION_PREFIX) if strip_prefix else region
+    key = f"{REGION_PREFIX}{normalized}"
+    if key not in geometry.face:
+        known = sorted(name.removeprefix(REGION_PREFIX) for name in geometry.face if name.startswith(REGION_PREFIX))
+        message = f"no region {region!r} in geometry; available: {known}"
+        raise ValueError(message)
+    return np.asarray(geometry.face[key], dtype=bool)
+
+
+def region_triangles(geometry: Geometry, region: str) -> NDArray[np.uint32]:
+    """Return fanned triangle indices belonging to `face['region/<region>']`."""
+    mask = region_face_mask(geometry, region)
+    return np.flatnonzero(mask[packing.triangle_faces(geometry)]).astype(np.uint32)
+
+
+def region_point_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
+    """Return a boolean point mask selecting every point incident to a face in `face['region/<region>']`."""
+    face_mask = region_face_mask(geometry, region)
+    point_mask = np.zeros(len(geometry.point["id"]), dtype=bool)
+    if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
+        corner_mask = np.repeat(face_mask, geometry.face["size"])
+        point_mask[geometry.corner["point"][corner_mask]] = True
+    return point_mask
+
+
+def validate_unit_float(value: Any, name: str) -> float:
+    """Validate a finite real scalar in `[0, 1]`, rejecting booleans."""
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real numeric value, got {type(value).__name__}"
+        raise TypeError(message)
+    result = float(value)
+    if not math.isfinite(result) or not (0.0 <= result <= 1.0):
+        message = f"{name} must be finite and in [0, 1], got {value!r}"
+        raise ValueError(message)
+    return result
+
+
+def _ndarray_unit_weights(raw: NDArray[Any], name: str, expected_len: int | None) -> NDArray[np.float64]:
+    if raw.ndim != 1:
+        shape_hint = f" with shape ({expected_len},)" if expected_len is not None else ""
+        message = f"{name} must be 1D{shape_hint}, got {raw.shape}"
+        raise ValueError(message)
+    if raw.dtype == np.dtype(bool):
+        message = f"{name} must be numeric, not bool"
+        raise TypeError(message)
+    if raw.dtype == np.dtype(object):
+        return np.array([validate_unit_float(item, name) for item in raw.tolist()], dtype=np.float64)
+    if np.issubdtype(raw.dtype, np.number) and not np.issubdtype(raw.dtype, np.complexfloating):
+        return np.asarray(raw, dtype=np.float64)
+    message = f"{name} must be a 1D real numeric sequence in [0, 1]"
+    raise TypeError(message)
+
+
+def parse_unit_weights(raw: Any, expected_len: int | None = None, *, name: str = "weights") -> NDArray[np.float64]:
+    """Validate a 1D sequence or ndarray of finite real numbers in `[0, 1]`, rejecting bool and complex."""
+    if isinstance(raw, str | bytes | bytearray):
+        message = f"{name} must be a 1D real numeric sequence in [0, 1]"
+        raise TypeError(message)
+    if isinstance(raw, np.ndarray):
+        arr = _ndarray_unit_weights(raw, name, expected_len)
+    elif isinstance(raw, Sequence):
+        if any(
+            isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in raw
+        ):
+            message = f"{name} must be a 1D real numeric sequence in [0, 1]"
+            raise ValueError(message)
+        arr = np.array([validate_unit_float(item, name) for item in raw], dtype=np.float64)
+    else:
+        message = f"{name} must be a 1D real numeric sequence in [0, 1]"
+        raise TypeError(message)
+    if expected_len is not None and arr.shape != (expected_len,):
+        message = f"{name} must have shape ({expected_len},), got {arr.shape}"
+        raise ValueError(message)
+    if not (np.isfinite(arr).all() and (arr >= 0.0).all() and (arr <= 1.0).all()):
+        message = f"{name} must be finite and in [0, 1]"
+        raise ValueError(message)
+    return arr
+
+
+def _scatter_mapping_weights(
+    geometry: Geometry,
+    weights: Mapping[str, Any],
+    *,
+    allow_missing: bool,
+    require_unique: bool,
+) -> tuple[NDArray[np.float64], list[int]]:
+    if "ids" not in weights or "weights" not in weights:
+        message = "weights mapping must contain 'ids' and 'weights'"
+        raise ValueError(message)
+    ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
+    if require_unique and len(np.unique(ids_arr)) != len(ids_arr):
+        message = "weights['ids'] contains duplicate point IDs"
+        raise ValueError(message)
+    vals = parse_unit_weights(weights["weights"], name="weights['weights']")
+    if len(ids_arr) != len(vals):
+        message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
+        raise ValueError(message)
+    dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
+    if not allow_missing:
+        rows, _ = lookup_ids(geometry.point["id"], ids_arr, name="weights['ids']", label="weights['ids'] point")
+        dense[rows] = vals
+        return dense, []
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
+    missing: list[int] = []
+    for pid_val, w_val in zip(ids_arr.tolist(), vals.tolist(), strict=True):
+        found_rows = rows_by_id.get(int(pid_val))
+        if found_rows is None:
+            missing.append(int(pid_val))
+            continue
+        for row in found_rows:
+            dense[row] = float(w_val)
+    return dense, missing
+
+
+@overload
+def resolve_point_weights(
+    geometry: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    default_all: Literal[True] = True,
+    allow_missing_ids: bool = False,
+    allow_missing_mapping: bool = False,
+    require_unique: bool = True,
+    require_nonempty_ids: bool = False,
+    require_nonempty_region: bool = False,
+    ids_label: str = "ids point",
+) -> tuple[NDArray[np.float64], list[int]]: ...
+
+
+@overload
+def resolve_point_weights(
+    geometry: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    default_all: Literal[False],
+    allow_missing_ids: bool = False,
+    allow_missing_mapping: bool = False,
+    require_unique: bool = True,
+    require_nonempty_ids: bool = False,
+    require_nonempty_region: bool = False,
+    ids_label: str = "ids point",
+) -> tuple[NDArray[np.float64] | None, list[int]]: ...
+
+
+def resolve_point_weights(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    default_all: bool = True,
+    allow_missing_ids: bool = False,
+    allow_missing_mapping: bool = False,
+    require_unique: bool = True,
+    require_nonempty_ids: bool = False,
+    require_nonempty_region: bool = False,
+    ids_label: str = "ids point",
+) -> tuple[NDArray[np.float64] | None, list[int]]:
+    """Resolve mutually exclusive `ids`, `region`, or `weights` into a dense float64 `(N,)` weight array in `[0, 1]`."""
+    if sum(item is not None for item in (ids, region, weights)) > 1:
+        message = "give at most one of ids, region, or weights"
+        raise ValueError(message)
+    count = len(geometry.point["id"])
+    if ids is None and region is None and weights is None:
+        return (np.ones(count, dtype=np.float64) if default_all else None), []
+    if ids is not None:
+        rows, missing = lookup_ids(
+            geometry.point["id"],
+            ids,
+            name="ids",
+            label=ids_label,
+            allow_missing=allow_missing_ids,
+            allow_empty=not require_nonempty_ids,
+            require_unique=require_unique,
+        )
+        dense = np.zeros(count, dtype=np.float64)
+        dense[rows] = 1.0
+        return dense, missing
+    if region is not None:
+        mask = region_point_mask(geometry, region)
+        if require_nonempty_region and not bool(mask.any()):
+            message = f"region {region!r} has no vertices"
+            raise ValueError(message)
+        return mask.astype(np.float64), []
+    if isinstance(weights, Mapping):
+        return _scatter_mapping_weights(
+            geometry,
+            weights,
+            allow_missing=allow_missing_mapping,
+            require_unique=require_unique,
+        )
+    return parse_unit_weights(weights, count, name="weights"), []
