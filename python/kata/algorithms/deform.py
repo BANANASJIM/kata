@@ -1217,8 +1217,17 @@ _RELAX_BOUNDARIES = frozenset({"fix", "slide", "free"})
 _RELAX_TRANSPORTS = frozenset({"surface", "vertex"})
 _SLIDE_KEYS = frozenset({"ids", "plane", "curve", "closed"})
 _PLANE_SHAPE = (2, 3)
+_CURVE_NDIM = 2
 _MIN_CURVE_POINTS = 2
 _COORD_COLS = 3
+
+
+def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
+    arr = np.asarray(raw)
+    if arr.dtype == np.bool_ or arr.dtype.kind not in ("i", "u", "f"):
+        message = f"{label} must be a numeric array, got dtype {arr.dtype}"
+        raise TypeError(message)
+    return arr.astype(np.float64, copy=False)
 
 
 def _validate_relax_params(  # noqa: PLR0913
@@ -1240,8 +1249,10 @@ def _validate_relax_params(  # noqa: PLR0913
         raise ValueError(message)
     cap_val: float | None = None
     if max_slide_m is not None:
-        if isinstance(max_slide_m, bool | np.bool_):
-            message = "max_slide_m must be a real number, not bool"
+        if isinstance(max_slide_m, bool | np.bool_) or not isinstance(
+            max_slide_m, int | float | np.integer | np.floating
+        ):
+            message = f"max_slide_m must be a real number, got {type(max_slide_m).__name__}"
             raise TypeError(message)
         cap = float(max_slide_m)
         if not math.isfinite(cap) or cap <= 0.0:
@@ -1270,7 +1281,7 @@ def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[in
     if "closed" in entry:
         message = f"slides[{idx}]: 'closed' is only valid for 'curve' constraints"
         raise ValueError(message)
-    plane = np.asarray(entry["plane"], dtype=np.float64)
+    plane = _as_real_array(entry["plane"], f"slides[{idx}]['plane']")
     if plane.shape != _PLANE_SHAPE or not bool(np.isfinite(plane).all()):
         message = f"slides[{idx}]['plane'] must be finite [origin, normal] with shape (2, 3)"
         raise ValueError(message)
@@ -1292,8 +1303,8 @@ def _parse_curve_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[in
         message = f"slides[{idx}]['closed'] must be a bool"
         raise TypeError(message)
     closed = bool(raw_closed)
-    curve = np.asarray(entry["curve"], dtype=np.float64)
-    if curve.ndim != _MIN_CURVE_POINTS or curve.shape[0] < _MIN_CURVE_POINTS or curve.shape[1] != _COORD_COLS:
+    curve = _as_real_array(entry["curve"], f"slides[{idx}]['curve']")
+    if curve.ndim != _CURVE_NDIM or curve.shape[0] < _MIN_CURVE_POINTS or curve.shape[1] != _COORD_COLS:
         message = f"slides[{idx}]['curve'] must have shape (K, 3) with K >= 2, got {curve.shape}"
         raise ValueError(message)
     if not bool(np.isfinite(curve).all()):

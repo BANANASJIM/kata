@@ -1861,10 +1861,26 @@ def test_surface_relax_validation_weights_and_recipe_cold_replay(tmp_path: Path)
         deform.surface_relax(grid, plane, boundary="clamp")
     with pytest.raises(ValueError, match="max_slide_m"):
         deform.surface_relax(grid, plane, max_slide_m=0.0)
+    with pytest.raises(TypeError, match="max_slide_m"):
+        deform.surface_relax(grid, plane, max_slide_m="0.01")
+    with pytest.raises(TypeError, match="max_slide_m"):
+        deform.surface_relax(grid, plane, max_slide_m=True)
     with pytest.raises(ValueError, match="min_normal_dot"):
         deform.surface_relax(grid, plane, min_normal_dot=1.5)
     with pytest.raises(TypeError, match="bool"):
         deform.surface_relax(grid, plane, update_rest="yes")
+    with pytest.raises(TypeError, match="numeric"):
+        deform.surface_relax(
+            grid,
+            plane,
+            slides=[{"ids": [305], "plane": [[True, False, False], [True, False, False]]}],
+        )
+    with pytest.raises(TypeError, match="numeric"):
+        deform.surface_relax(
+            grid,
+            plane,
+            slides=[{"ids": [305], "curve": [[True, False, False], [False, True, False]]}],
+        )
     with pytest.raises(ValueError, match="exactly one"):
         deform.surface_relax(grid, plane, slides=[{"ids": [305]}])
     with pytest.raises(ValueError, match="multiple slide"):
@@ -1916,3 +1932,43 @@ def test_surface_relax_validation_weights_and_recipe_cold_replay(tmp_path: Path)
     assert isinstance(orig_g, kata.Geometry)
     assert isinstance(reb_g, kata.Geometry)
     np.testing.assert_array_equal(reb_g.point["position"], orig_g.point["position"])
+
+
+def test_surface_relax_curved_clamp_sharp_corners_and_duplicate_curve_points() -> None:
+    # 1. max_slide_m on a curved dome keeps clamped vertices on-surface (< 1e-6 m).
+    dome_target = _dome_quad_mesh(25, 25, radius=0.20, bunched=False, id_base=100)
+    dome_bunched = _dome_quad_mesh(11, 11, radius=0.20, bunched=True, id_base=2000)
+    _, rep_dome = deform.surface_relax(dome_bunched, dome_target, iterations=30, step=0.5, max_slide_m=0.01)
+    assert rep_dome["peak_move_m"] <= 0.01 + 1e-5
+    assert rep_dome["max_target_error_m"] < 1e-6
+
+    # 2. boundary="slide" pins 90-deg patch corners bit-exact while sliding edge vertices.
+    plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+    xs = [0.0, 0.04, 0.12, 0.40]
+    pts = [[x, y, 0.0] for y in xs for x in xs]
+    quads = [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)]
+    patch = kata.Geometry.polygons(pts, quads, 4)
+    out_slide, _ = deform.surface_relax(patch, plane, iterations=20, step=0.4, boundary="slide")
+    for corner in (0, 3, 12, 15):
+        np.testing.assert_array_equal(out_slide.point["position"][corner], patch.point["position"][corner])
+    assert abs(float(out_slide.point["position"][1, 0] - patch.point["position"][1, 0])) > 1e-2
+
+    # 3. Curve slide deduplicates consecutive duplicate points cleanly.
+    strip_pts = [[x, y, 0.0] for y in (0.0, 0.4) for x in (-0.2, 0.0, 1.0)]
+    strip_quads = [[0, 1, 4, 3], [1, 2, 5, 4]]
+    strip_pids = np.arange(400, 406, dtype=np.uint64)
+    strip = kata.Geometry.polygons(strip_pts, strip_quads, 4, point_ids=strip_pids)
+    out_dup, _ = deform.surface_relax(
+        strip,
+        plane,
+        iterations=15,
+        step=0.4,
+        slides=[{"ids": [401], "curve": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "closed": False}],
+    )
+    assert float(out_dup.point["position"][1, 0]) > 0.05
+
+    # 4. iterations=0 reports real target error instead of 0.0.
+    lifted = patch.replace(point={"position": patch.point["position"] + np.array([0.0, 0.0, 0.02], dtype=np.float32)})
+    _, rep_zero = deform.surface_relax(lifted, plane, iterations=0)
+    assert abs(rep_zero["max_target_error_m"] - 0.02) < 1e-5
+    assert abs(rep_zero["mean_target_error_m"] - 0.02) < 1e-5
