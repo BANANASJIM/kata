@@ -35,11 +35,12 @@ impl Solver for Uipc {
             tension_only: false,
             pair_contact_matrix: true,
             quasistatic: false,
-            attachments: false,
+            attachments: true,
+            arbitrary_barycentric_attachments: false,
             cross_links: false,
             segments: false,
             nodal_loads: false,
-            soft_pins: false,
+            soft_pins: true,
             contact_subsets: false,
         }
     }
@@ -80,6 +81,7 @@ mod tests {
             pin_stiffness_n_m: 1e6,
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
+            continuation_steps: 1,
         }
     }
 
@@ -135,12 +137,17 @@ mod tests {
     fn capabilities_are_honest_and_reject_unsupported_problems() {
         let caps = Uipc.capabilities();
         assert!(caps.pair_contact_matrix);
+        assert!(caps.soft_pins);
+        assert!(caps.attachments);
+        assert!(!caps.arbitrary_barycentric_attachments);
         assert!(!caps.composite_body);
         assert!(!caps.active_prestrain);
         assert!(!caps.explicit_tri_rest);
         assert!(!caps.explicit_rest_angle);
         assert!(!caps.tension_only);
         assert!(!caps.quasistatic);
+        assert!(!caps.segments);
+        assert!(!caps.nodal_loads);
 
         let mut problem = sample_tet_problem();
         assert!(caps.satisfies(&problem.required_capabilities()));
@@ -321,5 +328,99 @@ mod tests {
             assert!(y < 0.019, "expected cloth corner {idx} to drape downward, got y={y}");
             assert!(y > 0.0, "cloth corner {idx} penetrated floor, got y={y}");
         }
+    }
+
+    #[test]
+    fn continuation_steps_zero_and_arbitrary_barycentric_are_rejected() {
+        let problem = sample_tet_problem();
+        let bad_cfg = Config {
+            continuation_steps: 0,
+            ..sample_config()
+        };
+        assert!(matches!(Uipc.solve(&problem, &bad_cfg), Err(Error::Invalid(_))));
+
+        // Soft elastic FEM->FEM PointEdge attachment requires arbitrary_barycentric_attachments (Stark).
+        let mut att_prob = sample_tet_problem();
+        let mut second = att_prob.bodies[0].clone();
+        for p in second
+            .rest
+            .iter_mut()
+            .chain(&mut second.start)
+            .chain(&mut second.target)
+        {
+            p[0] += 0.05;
+        }
+        att_prob.bodies.push(second);
+        att_prob.attachments.push(kata_physics::AttachmentGroup {
+            body_a: 1,
+            body_b: 0,
+            kind: kata_physics::AttachmentKind::PointEdge,
+            points_a: vec![0],
+            targets_b: vec![0, 1],
+            bary_b: vec![0.5, 0.5],
+            stiffness_n_m: 100.0,
+            tolerance_m: 0.0,
+        });
+        let err = Uipc
+            .solve(&att_prob, &sample_config())
+            .expect_err("must reject soft elastic FEM->FEM PointEdge");
+        assert!(
+            matches!(err, Error::Invalid(ref m) if m.contains("arbitrary_barycentric_attachments")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn live_cuda_moving_hard_pin_and_soft_pin_continuation() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // Single tet with base statically pinned (0, 1, 2) and apex (3) moved downward by 0.02 m via moving hard pin.
+        let mut problem = sample_tet_problem();
+        problem.gravity = [0.0, 0.0, 0.0];
+        let moved_apex = [0.0, 0.0, 0.08];
+        problem.bodies[0].pin_groups.push(PinGroup {
+            points: vec![3],
+            targets: vec![moved_apex],
+            stiffness_n_m: 1e6,
+            tolerance_m: 1e-5,
+        });
+        let cfg = Config {
+            continuation_steps: 8,
+            ..sample_config()
+        };
+        let reply = Uipc.solve(&problem, &cfg).expect("moving hard pin continuation");
+        let p3 = reply.positions[0][3];
+        let drift = (0..3).map(|k| (p3[k] - moved_apex[k]).powi(2)).sum::<f64>().sqrt();
+        assert!(drift < 1.5e-4, "moving hard pin drift too large: {drift} m ({p3:?})");
+        assert!(
+            reply.newton_steps >= 8,
+            "expected at least 8 continuation frames, got {}",
+            reply.newton_steps
+        );
+
+        // Soft elastic pin (tolerance_m == 0.0) under gravity deflects strictly less than a free apex.
+        let mut free_prob = sample_tet_problem();
+        free_prob.bodies[0].solid_moduli = [100.0, 300.0];
+        let free_y = Uipc.solve(&free_prob, &sample_config()).expect("free sag").positions[0][3][1];
+        let mut soft_prob = free_prob;
+        soft_prob.bodies[0].pin_groups.push(PinGroup {
+            points: vec![3],
+            targets: vec![[0.0, 0.0, 0.1]],
+            stiffness_n_m: 10.0,
+            tolerance_m: 0.0,
+        });
+        let soft_y = Uipc
+            .solve(&soft_prob, &sample_config())
+            .expect("soft pin sag")
+            .positions[0][3][1];
+        assert!(
+            free_y < soft_y && soft_y < 0.0,
+            "soft elastic pin should limit gravity sag: free_y={free_y}, soft_y={soft_y}"
+        );
     }
 }

@@ -208,6 +208,7 @@ mod tests {
             pin_stiffness_n_m: 1.,
             pin_tolerance_m: 1.,
             step_reach_m: 1.,
+            continuation_steps: 1,
         };
         let begin = Instant::now();
         assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));

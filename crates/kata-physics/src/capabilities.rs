@@ -1,6 +1,7 @@
 //! Solver capability flags and neutral problem capability derivation.
-use crate::{Body, Kind, Problem};
+use crate::{AttachmentGroup, AttachmentKind, Body, Kind, Problem};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Solver-neutral feature capability flags used to route a [`Problem`] to compatible backends.
 #[allow(clippy::struct_excessive_bools)]
@@ -22,6 +23,9 @@ pub struct Capabilities {
     pub quasistatic: bool,
     /// Point-to-point, point-to-edge, or point-to-triangle attachments (`Problem.attachments`).
     pub attachments: bool,
+    /// Soft-to-soft barycentric (`PointEdge`/`PointTriangle`) attachments with arbitrary rest gap, soft elastic
+    /// compliance, self-attachment, or non-topological target simplices.
+    pub arbitrary_barycentric_attachments: bool,
     /// Body-to-body springs or cables (`Problem.links`).
     pub cross_links: bool,
     /// 1D springs or cables on a body (`Body.segments`).
@@ -47,6 +51,7 @@ impl Capabilities {
             pair_contact_matrix: true,
             quasistatic: true,
             attachments: true,
+            arbitrary_barycentric_attachments: true,
             cross_links: true,
             segments: true,
             nodal_loads: true,
@@ -66,6 +71,7 @@ impl Capabilities {
             && (!required.pair_contact_matrix || self.pair_contact_matrix)
             && (!required.quasistatic || self.quasistatic)
             && (!required.attachments || self.attachments)
+            && (!required.arbitrary_barycentric_attachments || self.arbitrary_barycentric_attachments)
             && (!required.cross_links || self.cross_links)
             && (!required.segments || self.segments)
             && (!required.nodal_loads || self.nodal_loads)
@@ -94,6 +100,11 @@ impl Capabilities {
             ),
             ("quasistatic", required.quasistatic, self.quasistatic),
             ("attachments", required.attachments, self.attachments),
+            (
+                "arbitrary_barycentric_attachments",
+                required.arbitrary_barycentric_attachments,
+                self.arbitrary_barycentric_attachments,
+            ),
             ("cross_links", required.cross_links, self.cross_links),
             ("segments", required.segments, self.segments),
             ("nodal_loads", required.nodal_loads, self.nodal_loads),
@@ -197,6 +208,105 @@ fn accumulate_body_capabilities(body: &Body, gravity_nonzero: bool, caps: &mut C
         && ((has_tets && body.volume_density == 0.0) || (has_shell && body.surface_density == 0.0));
 }
 
+fn body_edges(body: &Body) -> HashSet<[u32; 2]> {
+    let mut edges = HashSet::new();
+    let mut insert = |a: u32, b: u32| {
+        edges.insert(if a <= b { [a, b] } else { [b, a] });
+    };
+    for &[a, b, c] in &body.triangles {
+        insert(a, b);
+        insert(b, c);
+        insert(c, a);
+    }
+    for &[a, b, c, d] in &body.tets {
+        insert(a, b);
+        insert(a, c);
+        insert(a, d);
+        insert(b, c);
+        insert(b, d);
+        insert(c, d);
+    }
+    edges
+}
+
+fn body_triangles(body: &Body) -> HashSet<[u32; 3]> {
+    let mut tris = HashSet::new();
+    let mut insert = |mut tri: [u32; 3]| {
+        tri.sort_unstable();
+        tris.insert(tri);
+    };
+    for &tri in &body.triangles {
+        insert(tri);
+    }
+    for &[a, b, c, d] in &body.tets {
+        insert([a, b, c]);
+        insert([a, b, d]);
+        insert([a, c, d]);
+        insert([b, c, d]);
+    }
+    tris
+}
+
+fn attachment_needs_arbitrary_barycentric(att: &AttachmentGroup, bodies: &[Body]) -> bool {
+    const REST_COINCIDENCE_M: f64 = 1e-3;
+    if att.kind == AttachmentKind::PointPoint || att.points_a.is_empty() {
+        return false;
+    }
+    let (Some(body_a), Some(body_b)) = (bodies.get(att.body_a as usize), bodies.get(att.body_b as usize)) else {
+        return true;
+    };
+    if body_b.kind == Kind::Pinned {
+        return false;
+    }
+    if att.body_a == att.body_b || body_a.kind == Kind::Pinned || att.tolerance_m == 0.0 {
+        return true;
+    }
+    let arity = att.kind.target_arity();
+    if att.targets_b.len() != arity * att.points_a.len() || att.bary_b.len() != arity * att.points_a.len() {
+        return true;
+    }
+    let edges = (att.kind == AttachmentKind::PointEdge).then(|| body_edges(body_b));
+    let tris = (att.kind == AttachmentKind::PointTriangle).then(|| body_triangles(body_b));
+    for (i, &pa) in att.points_a.iter().enumerate() {
+        let Some(&pos_a) = body_a.rest.get(pa as usize) else {
+            return true;
+        };
+        let tgt = &att.targets_b[arity * i..arity * (i + 1)];
+        let w = &att.bary_b[arity * i..arity * (i + 1)];
+        if let Some(edge_set) = &edges {
+            let key = if tgt[0] <= tgt[1] {
+                [tgt[0], tgt[1]]
+            } else {
+                [tgt[1], tgt[0]]
+            };
+            if !edge_set.contains(&key) {
+                return true;
+            }
+        }
+        if let Some(tri_set) = &tris {
+            let mut key = [tgt[0], tgt[1], tgt[2]];
+            key.sort_unstable();
+            if !tri_set.contains(&key) {
+                return true;
+            }
+        }
+        let mut anchor = [0.0; 3];
+        for (&tb, &weight) in tgt.iter().zip(w) {
+            let Some(&pb) = body_b.rest.get(tb as usize) else {
+                return true;
+            };
+            for k in 0..3 {
+                anchor[k] = weight.mul_add(pb[k], anchor[k]);
+            }
+        }
+        let d2 = (0..3).map(|k| (pos_a[k] - anchor[k]).powi(2)).sum::<f64>();
+        if !d2.is_finite() || d2 > REST_COINCIDENCE_M * REST_COINCIDENCE_M {
+            return true;
+        }
+    }
+    false
+}
+
 impl Problem {
     /// Derives the solver capabilities required to faithfully solve this problem without dropping features.
     #[must_use]
@@ -205,6 +315,10 @@ impl Problem {
         let mut caps = Capabilities {
             pair_contact_matrix: !self.pairs.is_empty() || !self.pair_friction.is_empty(),
             attachments: !self.attachments.is_empty(),
+            arbitrary_barycentric_attachments: self
+                .attachments
+                .iter()
+                .any(|att| attachment_needs_arbitrary_barycentric(att, &self.bodies)),
             cross_links: !self.links.is_empty(),
             tension_only: self.links.iter().any(|link| link.tension_only),
             contact_subsets: !self.contact.triangle_point_enabled || !self.contact.edge_edge_enabled,

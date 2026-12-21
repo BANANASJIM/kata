@@ -181,6 +181,10 @@ pub struct Problem {
     pub pairs: Vec<[u32; 2]>,
 }
 
+const fn default_continuation_steps() -> u32 {
+    1
+}
+
 /// Solver-neutral execution, step, contact, and pin budgets.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -196,6 +200,9 @@ pub struct Config {
     pub pin_tolerance_m: f64,
     /// Largest point movement in one trial step when contact is declared; longer trials are cut back.
     pub step_reach_m: f64,
+    /// Number of incremental continuation steps ramping kinematic/pin targets from `start` to `target`.
+    #[serde(default = "default_continuation_steps")]
+    pub continuation_steps: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +286,9 @@ impl Config {
                 "config.step_reach_m must be finite and nonnegative, got {}",
                 self.step_reach_m
             )));
+        }
+        if self.continuation_steps == 0 {
+            return Err(Error::Invalid("config.continuation_steps must be at least 1".into()));
         }
         Ok(())
     }
@@ -709,8 +719,17 @@ mod tests {
             pin_stiffness_n_m: 1e6,
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
+            continuation_steps: 1,
         };
         assert!(cfg.validate().is_ok());
+        assert!(matches!(
+            Config {
+                continuation_steps: 0,
+                ..cfg
+            }
+            .validate(),
+            Err(Error::Invalid(_))
+        ));
         assert!(Config { timeout_s: 0.0, ..cfg }.validate().is_err());
         assert!(
             Config {
@@ -907,5 +926,43 @@ mod tests {
         });
         pinned_soft_pin.bodies.push(pinned);
         assert!(pinned_soft_pin.required_capabilities().soft_pins);
+    }
+
+    #[test]
+    fn arbitrary_barycentric_attachments_distinguishes_coincident_from_general() {
+        let mut att_prob = sample_solid_problem();
+        att_prob.bodies[0] = unit_tet_body();
+        let mut second = unit_tet_body();
+        for p in second
+            .rest
+            .iter_mut()
+            .chain(&mut second.start)
+            .chain(&mut second.target)
+        {
+            p[0] += 0.5;
+        }
+        // Place vertex 0 of body 1 at midpoint [0.5, 0.0, 0.0] of edge (0, 1) on body 0.
+        att_prob.bodies.push(second);
+        att_prob.attachments.push(AttachmentGroup {
+            body_a: 1,
+            body_b: 0,
+            kind: AttachmentKind::PointEdge,
+            points_a: vec![0],
+            targets_b: vec![0, 1],
+            bary_b: vec![0.5, 0.5],
+            stiffness_n_m: 1e5,
+            tolerance_m: 1e-4,
+        });
+        let caps_coincident = att_prob.required_capabilities();
+        assert!(caps_coincident.attachments);
+        assert!(!caps_coincident.arbitrary_barycentric_attachments);
+
+        let mut att_soft = att_prob.clone();
+        att_soft.attachments[0].tolerance_m = 0.0;
+        assert!(att_soft.required_capabilities().arbitrary_barycentric_attachments);
+
+        let mut att_gapped = att_prob;
+        att_gapped.bodies[1].rest[0][2] += 0.05;
+        assert!(att_gapped.required_capabilities().arbitrary_barycentric_attachments);
     }
 }

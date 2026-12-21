@@ -9,6 +9,7 @@
     "drain_s": 5,
     "pin_stiffness_n_m": 1e6,
     "pin_tolerance_m": 1e-6,
-    "step_reach_m": 0.002
+    "step_reach_m": 0.002,
+    "continuation_steps": 1
   }
 }

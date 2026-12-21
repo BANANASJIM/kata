@@ -388,6 +388,7 @@ mod tests {
             pin_stiffness_n_m: 1e6,
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
+            continuation_steps: 1,
         };
         let encoded = encode(&problem, &cfg, Path::new("/tmp/cg"), Path::new("/tmp/out"));
         assert_eq!(&encoded[..4], &MAGIC.to_le_bytes());
