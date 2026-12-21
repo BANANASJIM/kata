@@ -199,6 +199,7 @@ def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] 
         len(points_raw),
         len(face_counts),
         len(counts_i64),
+        len(indices_i64),
         face_counts,
         face_indices,
         face_keep,

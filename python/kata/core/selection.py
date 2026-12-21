@@ -191,10 +191,6 @@ def _scatter_mapping_weights(
         message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
         raise ValueError(message)
     dense = np.zeros(len(geometry.point["id"]), dtype=np.float64)
-    if not allow_missing:
-        rows, _ = lookup_ids(geometry.point["id"], ids_arr, name="weights['ids']", label="weights['ids'] point")
-        dense[rows] = vals
-        return dense, []
     rows_by_id = packing.rows_by_id(geometry.point["id"])
     missing: list[int] = []
     for pid_val, w_val in zip(ids_arr.tolist(), vals.tolist(), strict=True):
@@ -204,6 +200,9 @@ def _scatter_mapping_weights(
             continue
         for row in found_rows:
             dense[row] = float(w_val)
+    if missing and not allow_missing:
+        message = f"unknown weights['ids'] point ID(s): {missing[:_MISSING_PREVIEW]}"
+        raise ValueError(message)
     return dense, missing
 
 

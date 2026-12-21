@@ -14,7 +14,6 @@ mod weld;
 use glam::DVec3;
 use kata_model::Mesh;
 pub use material::Material;
-pub(crate) use material::REST;
 pub use rest::{Measures, Turned, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +22,7 @@ pub use volume::{BodyVolume, Fiber};
 
 /// Bumped whenever Kata changes how it builds a solver problem from the same settings.
 const ADAPTER: u32 = 7;
-const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
+const CONFIG: &str = include_str!("../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

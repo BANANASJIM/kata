@@ -6,7 +6,7 @@ use kata_physics::{Kind, PinGroup};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The body as Kata audits it, the body as the solver sees it, and a note for the receipt.
-pub(super) fn body(
+pub fn body(
     mesh: &Mesh,
     body: &Body,
     volume: Option<&BodyVolume>,
@@ -697,7 +697,7 @@ fn check_surface(mesh: &Mesh, cells: &[[u32; 4]]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::objects::PinSpec;
+    use crate::PinSpec;
 
     #[test]
     fn zero_pin_tolerance_is_soft_elastic_pin() {

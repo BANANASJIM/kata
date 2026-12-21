@@ -1132,3 +1132,32 @@ def test_usd_read_reports_material_morph_and_crease_losses(tmp_path: Path) -> No
     np.testing.assert_array_equal(part.edge["point"], [[0, 1]])
     assert "morph/bad" not in part.point
     assert "morph/ib" in part.point
+
+
+def test_usd_read_malformed_facevarying_after_degenerate_face_drop(tmp_path: Path) -> None:
+    usda = tmp_path / "short_facevarying.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    mesh = UsdGeom.Mesh.Define(stage, "/Mesh")
+    mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+    # First face is degenerate (2 vertices -> dropped); second face is a valid triangle.
+    # Total raw corners = 5, corner_keep = [2, 3, 4].
+    mesh.CreateFaceVertexCountsAttr([2, 3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 0, 1, 2])
+    pv_api = UsdGeom.PrimvarsAPI(mesh)
+    # Malformed short faceVarying primvar (only 2 entries instead of 5): must return None cleanly, not IndexError.
+    uv_pv = pv_api.CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+    uv_pv.Set([Gf.Vec2f(0.0, 0.0), Gf.Vec2f(1.0, 0.0)])
+    mesh.CreateNormalsAttr([Gf.Vec3f(0, 0, 1), Gf.Vec3f(0, 0, 1)])
+    mesh.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    part = values["part/Mesh"]
+    assert isinstance(part, Geometry)
+    assert len(part.face["size"]) == 1
+    assert "uv" not in part.corner
+    assert "normal" not in part.corner
+    assert any("degenerate face(s)" in loss for loss in report["losses"])

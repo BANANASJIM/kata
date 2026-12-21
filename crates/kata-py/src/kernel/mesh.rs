@@ -128,7 +128,7 @@ pub(super) fn kernel_flip_caps<'py>(
     let faces = column::<u32, 3>(faces, "faces", "uint32")?;
     check_faces("faces", &positions, &faces)?;
     let flipped = py
-        .detach(|| kata_geodesic::flip_caps(&positions, &faces))
+        .detach(|| kata_connections::flip_caps(&positions, &faces))
         .map_err(input)?;
     let sorted = |mut t: [u32; 3]| {
         t.sort_unstable();

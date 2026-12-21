@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const LISTED: usize = 8;
 const LINK_EPS: f64 = 1e-12;
 
-pub(super) fn check(
+pub fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],

@@ -21,6 +21,7 @@ use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
 pub use attachment::Attachment;
 pub use follow::selected_rows;
+pub use kata_geodesic::{Flip, Flipped, flip_caps};
 use kata_kernel::field::Tools;
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
