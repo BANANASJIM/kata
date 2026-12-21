@@ -1,7 +1,7 @@
 //! Material coordinates stay panel-local even when several corners share a solver point.
 use super::{Assembly, Draft, Vec2, Vec3, edge_key};
 use kata_kernel::hinge;
-use kata_stark::{Hinge, Segment, TriRest};
+use kata_physics::{Hinge, Segment, TriRest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

@@ -396,7 +396,7 @@ def fit_bone_transforms(  # noqa: PLR0913
     prior_lock: float = 0.0,
     **samples: Data,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
-    """Fit rigid relative transforms for free joints and optional sparse weights via Dem Bones SSDR.
+    """Fit rigid relative transforms for free joints and optional sparse skinning weights.
 
     Locked joints keep their input sample transforms. Zero-weight free joints are cold-start seeded
     using Voronoi + Gaussian falloff when `fit_weights=True`, or refused when `fit_weights=False`.

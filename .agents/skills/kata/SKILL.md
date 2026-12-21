@@ -176,7 +176,7 @@ Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extrac
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
 | `combine` | step | Combine two or more polygon geometries into one mesh with deterministic stable IDs and optional seam welding. |
 | `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
-| `flip_caps` | step | Flip outer edges of interior three-face caps using geometry-central until none remain or caps repeat. |
+| `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
 | `intersecting_faces` | query | Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`. |
 | `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
 | `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
@@ -263,7 +263,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | --- | --- | --- |
 | `closest_points` | query | Closest points and barycentric coordinates. Triangle rows index packing.triangles. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
-| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse weights via Dem Bones SSDR. |
+| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |
 | `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. |
 | `skin_compress` | step | Rank influences and measure the loss at each supplied pose. |
 | `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. |

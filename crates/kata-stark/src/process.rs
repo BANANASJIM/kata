@@ -1,5 +1,6 @@
 //! Finding, starting and watching the helper program.
-use crate::{COMMIT, Config, Error, codegen};
+use crate::{COMMIT, codegen};
+use kata_physics::{Config, Error};
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     env, fs,

@@ -1,0 +1,17 @@
+[package]
+name = "kata-physics"
+description = "Kata L0: solver-neutral physics equilibrium IR and backend solver trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

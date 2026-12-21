@@ -1,9 +1,9 @@
 //! Where a sliding point lands on its support. Its foot is a surface point (a face and barycentric
-//! weights) that walks along the support by geometry-central's `traceGeodesic` (through
-//! `kata-geodesic`): the free tangent motion is traced as a straightest path, so the foot stays
-//! on its sheet across folds and vertices whatever the triangulation, and reaches a fold only by
-//! walking over it. Past a boundary it goes on in the plane of the last face. A support that is
-//! not manifold cannot be traced; its sliding points hold where they are, with the reason.
+//! weights) that walks along the support via surface geodesic tracing (`kata-geodesic`): the free
+//! tangent motion is traced as a straightest path, so the foot stays on its sheet across folds and
+//! vertices whatever the triangulation, and reaches a fold only by walking over it. Past a boundary
+//! it goes on in the plane of the last face. A support that is not manifold cannot be traced; its
+//! sliding points hold where they are, with the reason.
 use crate::anchors::Sample;
 use glam::{DQuat, DVec3, Vec3};
 use kata_lib::project::{Projector, triangle_weights};
@@ -50,7 +50,7 @@ pub struct Landing {
 struct Surface<'a> {
     mesh: &'a Mesh,
     traced: Result<kata_geodesic::Surface, String>,
-    /// Faces whose winding was turned to orient the support consistently for geometry-central.
+    /// Faces whose winding was turned to orient the support consistently for the geodesic solver.
     flipped: Vec<bool>,
     /// Each face's welded corners, and the faces around each welded corner.
     welded: Vec<[u32; 3]>,
@@ -59,7 +59,7 @@ struct Surface<'a> {
 }
 
 impl<'a> Surface<'a> {
-    // Seam copies of a point are one vertex, and faces are wound one way, as geometry-central needs.
+    // Seam copies of a point are one vertex, and faces are wound one way, as the geodesic solver requires.
     fn new(mesh: &'a Mesh) -> Self {
         let keys = mesh.point_keys();
         let mut welded = HashMap::new();
@@ -195,7 +195,7 @@ impl<'a> Surface<'a> {
         let shift = self.oriented(face, [0, 1, 2].map(|k| to[k] - bary[k]));
         let trace = traced
             .trace(face, self.oriented(face, bary), shift)
-            .ok_or("geometry-central could not trace the path")?;
+            .ok_or("geodesic solver could not trace the path")?;
         let mut walk = Walk {
             face: trace.face,
             foot: DVec3::from(trace.point),
@@ -451,8 +451,8 @@ const SETTLE_ROUNDS: usize = 32;
 
 /// Turns faces so that each shared edge runs opposite ways in its two faces, face by face from
 /// the first of each connected piece; returns which faces turned. A piece that cannot be wound
-/// one way, like a Moebius strip, is refused. Edges in more than two faces are left to
-/// geometry-central to refuse.
+/// one way, like a Moebius strip, is refused. Edges in more than two faces are left to the
+/// geodesic solver to refuse.
 fn orient(triangles: &mut [[u32; 3]]) -> Result<Vec<bool>, String> {
     let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (f, t) in triangles.iter().enumerate() {

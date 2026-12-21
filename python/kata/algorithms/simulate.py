@@ -36,7 +36,7 @@ def soften(geometry: Geometry, *, material: Any, reset: bool = False) -> Geometr
 
 
 def _body(geometry: Geometry) -> dict[str, Any]:
-    # Stark rejects seam copies; drop corner attributes so packing keeps one row per point.
+    # Soft bodies cannot carry seam copies; drop corner attributes so packing keeps one row per point.
     unsplit = geometry.replace(corner={name: None for name in geometry.corner if name != "point"})
     body = packing.from_geometry(unsplit)
     faces = packing.triangle_faces(unsplit)

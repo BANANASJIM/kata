@@ -1,0 +1,769 @@
+//! Solver-neutral quasi-static equilibrium IR and backend [`Solver`] contract.
+//!
+//! Domain crates (`kata-garment`, `kata-anatomy`) build and audit problems using only these types;
+//! concrete solver backends implement [`Solver`] to translate [`Problem`] into their own
+//! representation.
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TriRest {
+    /// Row-major inverse of the two flat material edges as columns.
+    pub dm_inv: [f64; 4],
+    pub area: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Segment {
+    pub a: u32,
+    pub b: u32,
+    pub rest_m: f64,
+    pub stiffness_n_m: f64,
+    pub tension_only: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Hinge {
+    /// Oriented edge followed by the opposite vertex on each side.
+    pub verts: [u32; 4],
+    pub rest_angle: f64,
+    pub edge_over_height: f64,
+    pub stiffness: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PinGroup {
+    pub points: Vec<u32>,
+    /// Empty uses `body.target[p]` for each point; otherwise one target per point.
+    pub targets: Vec<[f64; 3]>,
+    pub stiffness_n_m: f64,
+    /// Zero disables penalty hardening (soft elastic pin).
+    pub tolerance_m: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AttachmentKind {
+    PointPoint = 0,
+    PointEdge = 1,
+    PointTriangle = 2,
+}
+
+impl AttachmentKind {
+    #[must_use]
+    pub const fn target_arity(self) -> usize {
+        match self {
+            Self::PointPoint => 1,
+            Self::PointEdge => 2,
+            Self::PointTriangle => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn bary_arity(self) -> usize {
+        match self {
+            Self::PointPoint => 0,
+            Self::PointEdge => 2,
+            Self::PointTriangle => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AttachmentGroup {
+    pub body_a: u32,
+    pub body_b: u32,
+    pub kind: AttachmentKind,
+    pub points_a: Vec<u32>,
+    /// Flattened target point indices on `body_b`: `k * points_a.len()` for `k` in 1..=3.
+    pub targets_b: Vec<u32>,
+    /// Flattened barycentric weights on `body_b`: `0`, `2 * n`, or `3 * n` entries.
+    pub bary_b: Vec<f64>,
+    pub stiffness_n_m: f64,
+    /// Zero disables penalty hardening (soft elastic attachment).
+    pub tolerance_m: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct CrossLink {
+    pub body_a: u32,
+    pub node_a: u32,
+    pub body_b: u32,
+    pub node_b: u32,
+    pub rest_m: f64,
+    pub stiffness_n_m: f64,
+    pub tension_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactParams {
+    pub min_stiffness: f64,
+    pub max_stiffness: f64,
+    pub friction_stick_slide_threshold: f64,
+    pub triangle_point_enabled: bool,
+    pub edge_edge_enabled: bool,
+}
+
+impl Default for ContactParams {
+    fn default() -> Self {
+        Self {
+            min_stiffness: 1e6,
+            max_stiffness: 1e20,
+            friction_stick_slide_threshold: 0.1,
+            triangle_point_enabled: true,
+            edge_edge_enabled: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Every point held at its target position; participates in contact and attachments only.
+    Pinned,
+    /// Deformable body carrying any non-empty combination of 3D tets, 2D membrane/bending, and 1D segments.
+    Soft,
+}
+
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub kind: Kind,
+    pub rest: Vec<[f64; 3]>,
+    pub start: Vec<[f64; 3]>,
+    /// Where fixed points are pulled and guide springs pull, per point.
+    pub target: Vec<[f64; 3]>,
+    /// Surface triangles over the first `surface_points` points.
+    pub triangles: Vec<[u32; 3]>,
+    /// Optional contact subset of triangles over `0..surface_points`; empty uses `triangles`.
+    pub contact_triangles: Vec<[u32; 3]>,
+    pub surface_points: u32,
+    /// Distance this body keeps from others; a pair keeps the sum. Zero outside contact.
+    pub thickness_m: f64,
+    /// 3D volume mass density (`kg/m^3`); requires `tets`.
+    pub volume_density: f64,
+    /// 2D surface mass density (`kg/m^2`); requires `triangles`.
+    pub surface_density: f64,
+    /// Uniform 3D tet shear and bulk moduli (`Pa`); `[0, 0]` when no tets or when `cell_moduli` is set.
+    pub solid_moduli: [f64; 2],
+    /// Optional per-tet shear and bulk moduli (`Pa`); empty uses `solid_moduli` uniformly.
+    pub cell_moduli: Vec<[f64; 2]>,
+    /// 2D surface membrane shear and area moduli (`N/m`); `[0, 0]` disables membrane energy.
+    pub membrane_moduli: [f64; 2],
+    /// Optional explicit 2D rest metric per triangle; requires positive `membrane_moduli`.
+    pub tri_rest: Vec<TriRest>,
+    /// Implicit discrete-shell bending stiffness (`N m`) about rest fold angles when `hinges` is empty.
+    pub bending_nm: f64,
+    pub tets: Vec<[u32; 4]>,
+    /// Per tet, row-major: the inverse of the rest edge matrix times the inverse active stretch.
+    pub shape: Vec<[f64; 9]>,
+    pub volume: Vec<f64>,
+    pub segments: Vec<Segment>,
+    pub hinges: Vec<Hinge>,
+    pub pin_groups: Vec<PinGroup>,
+    pub guide_n_m: f64,
+    /// Proximal damping stiffness (`N/m`) pulling free points toward `start`.
+    pub proximal_n_m: f64,
+    pub loads: Vec<(u32, [f64; 3])>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Problem {
+    pub tolerance_n: f64,
+    pub iterations: u32,
+    pub gravity: [f64; 3],
+    pub contact: ContactParams,
+    pub bodies: Vec<Body>,
+    pub attachments: Vec<AttachmentGroup>,
+    pub links: Vec<CrossLink>,
+    pub pair_friction: Vec<f64>,
+    /// Body indices that collide; a body paired with itself has self contact.
+    pub pairs: Vec<[u32; 2]>,
+}
+
+/// Solver-neutral execution, step, contact, and pin budgets.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub threads: u32,
+    pub attempts: u32,
+    /// Line-search halvings allowed when a trial flips a cell or could make a declared pair meet.
+    pub halvings: u32,
+    pub timeout_s: f64,
+    /// How long to wait for output pipes once a child solver process has ended.
+    pub drain_s: f64,
+    pub pin_stiffness_n_m: f64,
+    pub pin_tolerance_m: f64,
+    /// Largest point movement in one trial step when contact is declared; longer trials are cut back.
+    pub step_reach_m: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackendMeta {
+    pub name: &'static str,
+    pub version: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Reply {
+    /// The residual at `positions` is within the requested tolerance.
+    pub converged: bool,
+    pub newton_steps: u32,
+    /// Restarts after the solver stiffened a pin or contact penalty.
+    pub retries: u32,
+    /// Largest point force at `positions`.
+    pub residual_n: f64,
+    pub seconds: f64,
+    /// Per body, in problem order: the last state whose residual was taken.
+    pub positions: Vec<Vec<[f64; 3]>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Quasi-static equilibrium solver backend consuming the solver-neutral [`Problem`] IR.
+pub trait Solver {
+    fn meta(&self) -> BackendMeta;
+    fn solve(&self, problem: &Problem, config: &Config) -> Result<Reply, Error>;
+}
+
+fn positive(value: f64) -> bool {
+    value.is_finite() && value > 0.
+}
+
+fn nonnegative(value: f64) -> bool {
+    value.is_finite() && value >= 0.
+}
+
+impl Hinge {
+    fn valid(&self, points: u32) -> bool {
+        let mut ids = self.verts;
+        ids.sort_unstable();
+        ids[3] < points
+            && ids.windows(2).all(|pair| pair[0] != pair[1])
+            && self.rest_angle.is_finite()
+            && self.rest_angle.abs() < std::f64::consts::PI
+            && positive(self.edge_over_height)
+            && nonnegative(self.stiffness)
+    }
+}
+
+impl Config {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !positive(self.timeout_s) {
+            return Err(Error::Failed(format!(
+                "config.timeout_s must be finite and positive, got {}",
+                self.timeout_s
+            )));
+        }
+        if !nonnegative(self.drain_s) {
+            return Err(Error::Failed(format!(
+                "config.drain_s must be finite and nonnegative, got {}",
+                self.drain_s
+            )));
+        }
+        if !nonnegative(self.step_reach_m) {
+            return Err(Error::Failed(format!(
+                "config.step_reach_m must be finite and nonnegative, got {}",
+                self.step_reach_m
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Body {
+    fn validate_geometry(&self) -> Result<(), Error> {
+        if self.start.len() != self.rest.len() || self.target.len() != self.rest.len() {
+            return Err(Error::Failed("body start and target lengths must match rest".into()));
+        }
+        if self
+            .rest
+            .iter()
+            .chain(&self.start)
+            .chain(&self.target)
+            .flatten()
+            .any(|v| !v.is_finite())
+        {
+            return Err(Error::Failed("body rest, start and target must be finite".into()));
+        }
+        if (self.surface_points as usize) > self.rest.len() {
+            return Err(Error::Failed("surface_points exceeds body point count".into()));
+        }
+        if self.triangles.iter().flatten().any(|&v| v >= self.surface_points) {
+            return Err(Error::Failed(
+                "triangles references a vertex outside surface_points".into(),
+            ));
+        }
+        if self
+            .contact_triangles
+            .iter()
+            .flatten()
+            .any(|&v| v >= self.surface_points)
+        {
+            return Err(Error::Failed(
+                "contact_triangles references a vertex outside surface_points".into(),
+            ));
+        }
+        if self.tets.iter().flatten().any(|&v| v as usize >= self.rest.len()) {
+            return Err(Error::Failed("tets references a vertex outside body points".into()));
+        }
+        if self.shape.len() != self.tets.len() || self.volume.len() != self.tets.len() {
+            return Err(Error::Failed("shape and volume lengths must match tets".into()));
+        }
+        if self
+            .loads
+            .iter()
+            .any(|&(idx, force)| idx as usize >= self.rest.len() || !force.iter().all(|v| v.is_finite()))
+        {
+            return Err(Error::Failed(
+                "loads references an out-of-range point or non-finite force".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_layers(&self) -> Result<(), Error> {
+        let has_tets = !self.tets.is_empty();
+        let has_solid_moduli = self.solid_moduli.iter().any(|&v| v != 0.);
+        let has_membrane = self.membrane_moduli.iter().any(|&v| v != 0.);
+        if self.kind == Kind::Pinned {
+            if self.volume_density != 0. || self.surface_density != 0. {
+                return Err(Error::Failed(
+                    "density must be nonnegative and zero on pinned bodies".into(),
+                ));
+            }
+            if self.proximal_n_m != 0. {
+                return Err(Error::Failed(
+                    "proximal_n_m must be nonnegative and zero on pinned bodies".into(),
+                ));
+            }
+            if has_tets
+                || has_solid_moduli
+                || !self.cell_moduli.is_empty()
+                || has_membrane
+                || !self.tri_rest.is_empty()
+                || !self.segments.is_empty()
+                || !self.hinges.is_empty()
+                || self.bending_nm != 0.
+            {
+                return Err(Error::Failed(
+                    "tets, membrane, segments, hinges and bending require a soft body".into(),
+                ));
+            }
+            return Ok(());
+        }
+
+        if !has_tets && !has_membrane && self.segments.is_empty() && self.hinges.is_empty() && self.bending_nm == 0. {
+            return Err(Error::Failed(
+                "soft body must carry at least one constitutive layer (tets, membrane, bending, hinges, or segments)"
+                    .into(),
+            ));
+        }
+        if has_tets {
+            if self.cell_moduli.is_empty() {
+                if !self.solid_moduli.into_iter().all(positive) {
+                    return Err(Error::Failed(
+                        "solid_moduli must be positive and finite when tets are present without cell_moduli".into(),
+                    ));
+                }
+            } else if self.cell_moduli.len() != self.tets.len()
+                || !self.cell_moduli.iter().flatten().copied().all(positive)
+            {
+                return Err(Error::Failed(
+                    "cell_moduli require one positive finite [mu, kappa] pair per tet".into(),
+                ));
+            }
+            if self.volume.iter().any(|&v| !positive(v)) || self.shape.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(Error::Failed(
+                    "tets require positive finite volumes and finite shape matrices".into(),
+                ));
+            }
+        } else if has_solid_moduli || !self.cell_moduli.is_empty() || self.volume_density > 0. {
+            return Err(Error::Failed(
+                "solid_moduli, cell_moduli and volume_density require tets".into(),
+            ));
+        }
+        if has_membrane && (self.triangles.is_empty() || !self.membrane_moduli.into_iter().all(positive)) {
+            return Err(Error::Failed(
+                "membrane_moduli require triangles with positive finite shear and area moduli".into(),
+            ));
+        }
+        if self.surface_density > 0. && self.triangles.is_empty() {
+            return Err(Error::Failed("surface_density requires triangles".into()));
+        }
+        if self.bending_nm > 0. && self.hinges.is_empty() && self.triangles.is_empty() {
+            return Err(Error::Failed(
+                "bending_nm without explicit hinges requires triangles".into(),
+            ));
+        }
+        if !self.tri_rest.is_empty() && !has_membrane {
+            return Err(Error::Failed("tri_rest requires positive membrane_moduli".into()));
+        }
+        if (!self.tri_rest.is_empty() && self.tri_rest.len() != self.triangles.len())
+            || self
+                .tri_rest
+                .iter()
+                .any(|t| !positive(t.area) || !t.dm_inv.iter().all(|n| n.is_finite()))
+        {
+            return Err(Error::Failed(
+                "supply one finite inverse and positive rest area per triangle".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), Error> {
+        self.validate_geometry()?;
+        if !nonnegative(self.volume_density) || !nonnegative(self.surface_density) {
+            return Err(Error::Failed("density must be finite and nonnegative".into()));
+        }
+        if !nonnegative(self.proximal_n_m) || !nonnegative(self.bending_nm) {
+            return Err(Error::Failed(
+                "proximal_n_m and bending_nm must be finite and nonnegative".into(),
+            ));
+        }
+        if !nonnegative(self.thickness_m) || !nonnegative(self.guide_n_m) {
+            return Err(Error::Failed(
+                "thickness_m and guide_n_m must be finite and nonnegative".into(),
+            ));
+        }
+        self.validate_layers()?;
+        if self.segments.iter().any(|s| {
+            s.a as usize >= self.rest.len()
+                || s.b as usize >= self.rest.len()
+                || !positive(s.rest_m)
+                || !nonnegative(s.stiffness_n_m)
+                || s.a == s.b
+        }) || self.hinges.iter().any(|h| !h.valid(self.surface_points))
+        {
+            return Err(Error::Failed("invalid segment or hinge geometry or stiffness".into()));
+        }
+        for group in &self.pin_groups {
+            if !positive(group.stiffness_n_m)
+                || !nonnegative(group.tolerance_m)
+                || (!group.targets.is_empty() && group.targets.len() != group.points.len())
+                || group.targets.iter().flatten().any(|v| !v.is_finite())
+                || group.points.iter().any(|&p| p as usize >= self.rest.len())
+            {
+                return Err(Error::Failed(
+                    "invalid pin group points, targets, stiffness or tolerance".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Problem {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !positive(self.tolerance_n) {
+            return Err(Error::Failed(format!(
+                "tolerance_n must be finite and positive, got {}",
+                self.tolerance_n
+            )));
+        }
+        if !self.gravity.iter().all(|v| v.is_finite()) {
+            return Err(Error::Failed("gravity must be finite".into()));
+        }
+        if !positive(self.contact.min_stiffness)
+            || !positive(self.contact.max_stiffness)
+            || self.contact.max_stiffness < self.contact.min_stiffness
+            || !positive(self.contact.friction_stick_slide_threshold)
+        {
+            return Err(Error::Failed("invalid contact stiffness or friction threshold".into()));
+        }
+        for &[a, b] in &self.pairs {
+            for idx in [a, b] {
+                let Some(body) = self.bodies.get(idx as usize) else {
+                    return Err(Error::Failed("contact pair references an unknown body".into()));
+                };
+                if body.contact_triangles.is_empty() && body.triangles.is_empty() {
+                    return Err(Error::Failed("contact pair references a body with no triangles".into()));
+                }
+            }
+        }
+        if (!self.pair_friction.is_empty() && self.pair_friction.len() != self.pairs.len())
+            || self.pair_friction.iter().any(|&mu| !nonnegative(mu))
+        {
+            return Err(Error::Failed(
+                "give one nonnegative friction coefficient per contact pair".into(),
+            ));
+        }
+        for body in &self.bodies {
+            body.validate()?;
+        }
+        for att in &self.attachments {
+            self.validate_attachment(att)?;
+        }
+        for link in &self.links {
+            if link.body_a as usize >= self.bodies.len()
+                || link.body_b as usize >= self.bodies.len()
+                || link.node_a as usize >= self.bodies[link.body_a as usize].rest.len()
+                || link.node_b as usize >= self.bodies[link.body_b as usize].rest.len()
+                || (link.body_a == link.body_b && link.node_a == link.node_b)
+                || !nonnegative(link.rest_m)
+                || !positive(link.stiffness_n_m)
+            {
+                return Err(Error::Failed(
+                    "invalid cross link endpoints, rest length or stiffness".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_attachment(&self, att: &AttachmentGroup) -> Result<(), Error> {
+        let arity = att.kind.target_arity();
+        let bary_arity = att.kind.bary_arity();
+        if att.body_a as usize >= self.bodies.len()
+            || att.body_b as usize >= self.bodies.len()
+            || !positive(att.stiffness_n_m)
+            || !nonnegative(att.tolerance_m)
+            || att.targets_b.len() != arity * att.points_a.len()
+            || att.bary_b.len() != bary_arity * att.points_a.len()
+        {
+            return Err(Error::Failed(
+                "invalid attachment group dimensions, stiffness or tolerance".into(),
+            ));
+        }
+        let len_a = self.bodies[att.body_a as usize].rest.len();
+        let len_b = self.bodies[att.body_b as usize].rest.len();
+        if att.points_a.iter().any(|&p| p as usize >= len_a) || att.targets_b.iter().any(|&q| q as usize >= len_b) {
+            return Err(Error::Failed("attachment references a point outside its body".into()));
+        }
+        if att.kind == AttachmentKind::PointPoint
+            && att.body_a == att.body_b
+            && att.points_a.iter().zip(&att.targets_b).any(|(&a, &b)| a == b)
+        {
+            return Err(Error::Failed(
+                "point-point attachment cannot connect a node to itself".into(),
+            ));
+        }
+        if bary_arity > 0 {
+            for chunk in att.bary_b.chunks_exact(bary_arity) {
+                let sum: f64 = chunk.iter().sum();
+                if chunk.iter().any(|&w| !w.is_finite() || w < -1e-6) || (sum - 1.0).abs() > 1e-4 {
+                    return Err(Error::Failed(
+                        "attachment barycentric weights must be finite, nonnegative and sum to 1".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_body(kind: Kind, n: usize) -> Body {
+        Body {
+            kind,
+            rest: vec![[0.; 3]; n],
+            start: vec![[0.; 3]; n],
+            target: vec![[0.; 3]; n],
+            triangles: vec![],
+            contact_triangles: vec![],
+            surface_points: u32::try_from(n).expect("small"),
+            thickness_m: 0.,
+            volume_density: 0.,
+            surface_density: 0.,
+            solid_moduli: [0., 0.],
+            cell_moduli: vec![],
+            membrane_moduli: [0., 0.],
+            tri_rest: vec![],
+            bending_nm: 0.,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![],
+            guide_n_m: 0.,
+            proximal_n_m: 0.,
+            loads: vec![],
+        }
+    }
+
+    #[test]
+    fn soft_body_accepts_any_non_empty_combination_of_layers() {
+        // Pure 1D cable body without tets or triangles.
+        let mut cable = empty_body(Kind::Soft, 2);
+        cable.surface_points = 0;
+        cable.segments.push(Segment {
+            a: 0,
+            b: 1,
+            rest_m: 0.1,
+            stiffness_n_m: 50.,
+            tension_only: true,
+        });
+        assert!(cable.validate().is_ok());
+
+        // Composite 3D tet + 2D membrane + 1D cable + hinge on shared vertices.
+        let mut composite = empty_body(Kind::Soft, 4);
+        composite.triangles = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        composite.tets = vec![[0, 1, 2, 3]];
+        composite.shape = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]];
+        composite.volume = vec![1. / 6.];
+        composite.solid_moduli = [500., 1500.];
+        composite.volume_density = 1000.;
+        composite.membrane_moduli = [20., 40.];
+        composite.surface_density = 0.5;
+        composite.segments.push(Segment {
+            a: 0,
+            b: 3,
+            rest_m: 0.9,
+            stiffness_n_m: 100.,
+            tension_only: true,
+        });
+        composite.hinges.push(Hinge {
+            verts: [0, 1, 2, 3],
+            rest_angle: 0.,
+            edge_over_height: 1.,
+            stiffness: 1.,
+        });
+        assert!(composite.validate().is_ok());
+
+        // Soft body with zero constitutive layers is rejected.
+        let empty_soft = empty_body(Kind::Soft, 3);
+        assert!(empty_soft.validate().is_err());
+    }
+
+    fn sample_solid_problem() -> Problem {
+        let mut body = empty_body(Kind::Soft, 4);
+        body.triangles = vec![[0, 1, 2]];
+        body.tets = vec![[0, 1, 2, 3]];
+        body.shape = vec![[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]];
+        body.volume = vec![1.0];
+        body.solid_moduli = [100.0, 300.0];
+        Problem {
+            tolerance_n: 1e-6,
+            iterations: 10,
+            gravity: [0.0; 3],
+            contact: ContactParams::default(),
+            bodies: vec![body],
+            pairs: vec![],
+            pair_friction: vec![],
+            attachments: vec![],
+            links: vec![],
+        }
+    }
+
+    #[test]
+    fn problem_and_config_validate_reject_malformed_inputs() {
+        let problem = sample_solid_problem();
+        assert!(problem.validate().is_ok());
+
+        let mut bad_start = problem.clone();
+        bad_start.bodies[0].start.pop();
+        assert!(bad_start.validate().is_err());
+
+        let mut bad_target = problem.clone();
+        bad_target.bodies[0].target.pop();
+        assert!(bad_target.validate().is_err());
+
+        let mut bad_surface = problem.clone();
+        bad_surface.bodies[0].surface_points = 5;
+        assert!(bad_surface.validate().is_err());
+
+        let mut bad_tri = problem.clone();
+        bad_tri.bodies[0].triangles = vec![[0, 1, 4]];
+        assert!(bad_tri.validate().is_err());
+
+        let mut bad_tet = problem.clone();
+        bad_tet.bodies[0].tets = vec![[0, 1, 2, 9]];
+        assert!(bad_tet.validate().is_err());
+
+        let mut bad_shape = problem.clone();
+        bad_shape.bodies[0].shape.clear();
+        assert!(bad_shape.validate().is_err());
+
+        let mut bad_vol = problem.clone();
+        bad_vol.bodies[0].volume.clear();
+        assert!(bad_vol.validate().is_err());
+
+        let mut bad_load = problem;
+        bad_load.bodies[0].loads.push((9, [0.0, 1.0, 0.0]));
+        assert!(bad_load.validate().is_err());
+
+        let cfg = Config {
+            threads: 1,
+            attempts: 5,
+            halvings: 5,
+            timeout_s: 10.,
+            drain_s: 1.,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+        };
+        assert!(cfg.validate().is_ok());
+        assert!(Config { timeout_s: 0.0, ..cfg }.validate().is_err());
+        assert!(
+            Config {
+                timeout_s: f64::NAN,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(Config { drain_s: -1.0, ..cfg }.validate().is_err());
+        assert!(
+            Config {
+                drain_s: f64::INFINITY,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Config {
+                step_reach_m: -0.01,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Config {
+                step_reach_m: f64::NAN,
+                ..cfg
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_nonfinite_tolerances_scalars_and_coordinates() {
+        let problem = sample_solid_problem();
+        for bad_tol in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut bad = problem.clone();
+            bad.tolerance_n = bad_tol;
+            assert!(bad.validate().is_err());
+        }
+        for bad_val in [-1e-3, f64::NAN, f64::INFINITY] {
+            let mut bad_thick = problem.clone();
+            bad_thick.bodies[0].thickness_m = bad_val;
+            assert!(bad_thick.validate().is_err());
+
+            let mut bad_guide = problem.clone();
+            bad_guide.bodies[0].guide_n_m = bad_val;
+            assert!(bad_guide.validate().is_err());
+        }
+        let mut bad_rest = problem.clone();
+        bad_rest.bodies[0].rest[0][0] = f64::NAN;
+        assert!(bad_rest.validate().is_err());
+
+        let mut bad_start = problem.clone();
+        bad_start.bodies[0].start[0][1] = f64::INFINITY;
+        assert!(bad_start.validate().is_err());
+
+        let mut bad_target = problem;
+        bad_target.bodies[0].target[0][2] = f64::NEG_INFINITY;
+        assert!(bad_target.validate().is_err());
+    }
+}

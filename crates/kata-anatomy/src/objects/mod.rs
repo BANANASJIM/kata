@@ -1,8 +1,9 @@
-//! Coupled quasi-static equilibrium for separate, nonconforming surfaces, solved by Stark.
+//! Coupled quasi-static equilibrium for separate, nonconforming surfaces.
 //!
 //! Kata reads the request, builds the simulation meshes, checks the start and audits the result;
-//! the energies' minimization, Newton's method and the contact are Stark's.
+//! energy minimization, Newton steps, and contact are delegated through `backend`.
 mod audit;
+mod backend;
 mod material;
 mod prepare;
 mod rest;
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 pub use volume::{BodyVolume, Fiber};
 
-/// Bumped whenever Kata changes how it builds a Stark request from the same settings.
+/// Bumped whenever Kata changes how it builds a solver problem from the same settings.
 const ADAPTER: u32 = 7;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
@@ -30,7 +31,7 @@ struct Config {
     /// Movable soft parts in contact with surface points this close are refused.
     near_m: f64,
     min_gap_m: f64,
-    stark: kata_stark::Config,
+    solver: kata_physics::Config,
 }
 
 fn config() -> &'static Config {
@@ -60,7 +61,7 @@ impl SolverOverrides {
     fn resolve(
         &self,
         threads: Option<u32>,
-    ) -> Result<(f64, f64, kata_stark::Config, kata_stark::ContactParams), Error> {
+    ) -> Result<(f64, f64, kata_physics::Config, kata_physics::ContactParams), Error> {
         let base = config();
         let positive = |name: &str, v: f64| -> Result<f64, Error> {
             if !v.is_finite() || v <= 0.0 {
@@ -72,31 +73,31 @@ impl SolverOverrides {
         };
         let near_m = positive("near_m", self.near_m.unwrap_or(base.near_m))?;
         let min_gap_m = positive("min_gap_m", self.min_gap_m.unwrap_or(base.min_gap_m))?;
-        let attempts = self.attempts.unwrap_or(base.stark.attempts);
-        let halvings = self.halvings.unwrap_or(base.stark.halvings);
+        let attempts = self.attempts.unwrap_or(base.solver.attempts);
+        let halvings = self.halvings.unwrap_or(base.solver.halvings);
         if attempts == 0 {
             return Err(Error::Input("solver.attempts must be positive".into()));
         }
         if halvings == 0 {
             return Err(Error::Input("solver.halvings must be positive".into()));
         }
-        let stark = kata_stark::Config {
-            threads: threads.unwrap_or(base.stark.threads),
+        let solver_config = kata_physics::Config {
+            threads: threads.unwrap_or(base.solver.threads),
             attempts,
             halvings,
-            timeout_s: positive("timeout_s", self.timeout_s.unwrap_or(base.stark.timeout_s))?,
-            drain_s: base.stark.drain_s,
+            timeout_s: positive("timeout_s", self.timeout_s.unwrap_or(base.solver.timeout_s))?,
+            drain_s: base.solver.drain_s,
             pin_stiffness_n_m: positive(
                 "pin_stiffness_n_m",
-                self.pin_stiffness_n_m.unwrap_or(base.stark.pin_stiffness_n_m),
+                self.pin_stiffness_n_m.unwrap_or(base.solver.pin_stiffness_n_m),
             )?,
             pin_tolerance_m: positive(
                 "pin_tolerance_m",
-                self.pin_tolerance_m.unwrap_or(base.stark.pin_tolerance_m),
+                self.pin_tolerance_m.unwrap_or(base.solver.pin_tolerance_m),
             )?,
-            step_reach_m: positive("step_reach_m", self.step_reach_m.unwrap_or(base.stark.step_reach_m))?,
+            step_reach_m: positive("step_reach_m", self.step_reach_m.unwrap_or(base.solver.step_reach_m))?,
         };
-        let defaults = kata_stark::ContactParams::default();
+        let defaults = kata_physics::ContactParams::default();
         let min_stiffness = positive(
             "min_contact_stiffness",
             self.min_contact_stiffness.unwrap_or(defaults.min_stiffness),
@@ -110,7 +111,7 @@ impl SolverOverrides {
                 "solver.max_contact_stiffness ({max_stiffness}) must be >= solver.min_contact_stiffness ({min_stiffness})"
             )));
         }
-        let contact = kata_stark::ContactParams {
+        let contact = kata_physics::ContactParams {
             min_stiffness,
             max_stiffness,
             friction_stick_slide_threshold: positive(
@@ -121,7 +122,7 @@ impl SolverOverrides {
             triangle_point_enabled: self.triangle_point_enabled.unwrap_or(defaults.triangle_point_enabled),
             edge_edge_enabled: self.edge_edge_enabled.unwrap_or(defaults.edge_edge_enabled),
         };
-        Ok((near_m, min_gap_m, stark, contact))
+        Ok((near_m, min_gap_m, solver_config, contact))
     }
 }
 
@@ -151,7 +152,7 @@ pub struct Settings {
     /// positions, which are always the targets of fixed points.
     #[serde(default)]
     start: Option<BTreeMap<String, Start>>,
-    /// Stark's thread count. One thread gives the same result on every run; more are faster but differ by
+    /// Solver thread count. One thread gives the same result on every run; more are faster but differ by
     /// round-off between runs.
     threads: Option<u32>,
 }
@@ -204,7 +205,7 @@ struct Seam {
 }
 
 impl Seam {
-    fn group(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::AttachmentGroup, String> {
+    fn group(&self, names: &[&String], objects: &[Object]) -> Result<kata_physics::AttachmentGroup, String> {
         let mut indices = [0u32; 2];
         for (side, name) in self.bodies.iter().enumerate() {
             let i = names
@@ -231,10 +232,10 @@ impl Seam {
             points_a.push(u32::try_from(pa).expect("point index"));
             targets_b.push(u32::try_from(pb).expect("point index"));
         }
-        Ok(kata_stark::AttachmentGroup {
+        Ok(kata_physics::AttachmentGroup {
             body_a: indices[0],
             body_b: indices[1],
-            kind: kata_stark::AttachmentKind::PointPoint,
+            kind: kata_physics::AttachmentKind::PointPoint,
             points_a,
             targets_b,
             bary_b: vec![],
@@ -339,30 +340,30 @@ impl AttachmentBuckets {
         body_b: u32,
         stiffness_n_m: f64,
         tolerance_m: f64,
-    ) -> Vec<kata_stark::AttachmentGroup> {
+    ) -> Vec<kata_physics::AttachmentGroup> {
         let mut groups = Vec::new();
         for (kind, points_a, targets_b, bary_b) in [
             (
-                kata_stark::AttachmentKind::PointPoint,
+                kata_physics::AttachmentKind::PointPoint,
                 self.point_src,
                 self.point_dst,
                 vec![],
             ),
             (
-                kata_stark::AttachmentKind::PointEdge,
+                kata_physics::AttachmentKind::PointEdge,
                 self.edge_src,
                 self.edge_dst,
                 self.edge_bary,
             ),
             (
-                kata_stark::AttachmentKind::PointTriangle,
+                kata_physics::AttachmentKind::PointTriangle,
                 self.tri_src,
                 self.tri_dst,
                 self.tri_bary,
             ),
         ] {
             if !points_a.is_empty() {
-                groups.push(kata_stark::AttachmentGroup {
+                groups.push(kata_physics::AttachmentGroup {
                     body_a,
                     body_b,
                     kind,
@@ -379,7 +380,7 @@ impl AttachmentBuckets {
 }
 
 impl AttachmentSpec {
-    fn lower(&self, names: &[&String], objects: &[Object]) -> Result<Vec<kata_stark::AttachmentGroup>, String> {
+    fn lower(&self, names: &[&String], objects: &[Object]) -> Result<Vec<kata_physics::AttachmentGroup>, String> {
         let body_idx = |name: &String, role: &str| -> Result<u32, String> {
             names
                 .iter()
@@ -472,7 +473,7 @@ struct LinkSpec {
 }
 
 impl LinkSpec {
-    fn build(&self, names: &[&String], objects: &[Object]) -> Result<kata_stark::CrossLink, String> {
+    fn build(&self, names: &[&String], objects: &[Object]) -> Result<kata_physics::CrossLink, String> {
         let mut indices = [0u32; 2];
         for (side, name) in self.bodies.iter().enumerate() {
             let i = names
@@ -498,7 +499,7 @@ impl LinkSpec {
         if indices[0] == indices[1] && node_a == node_b {
             return Err(format!("link connects node {node_a} on {} to itself", self.bodies[0]));
         }
-        Ok(kata_stark::CrossLink {
+        Ok(kata_physics::CrossLink {
             body_a: indices[0],
             node_a,
             body_b: indices[1],
@@ -584,7 +585,7 @@ pub struct Body {
     /// Solids only: optional 2D surface membrane shear and area moduli (N/m).
     #[serde(default, deserialize_with = "surface_moduli")]
     surface_moduli_n_m: Option<SurfaceModuli>,
-    /// Stark's discrete-shell bending stiffness (N m) about the rest shape's fold angles.
+    /// Discrete-shell bending stiffness (N m) about the rest shape's fold angles.
     #[serde(default)]
     bending_nm: f64,
     /// Solids only: optional override for the volume's fiber direction(s).
@@ -597,11 +598,11 @@ pub struct Body {
     #[serde(default)]
     cell_moduli_pa: Option<Vec<[f64; 2]>>,
     #[serde(default)]
-    tri_rest: Vec<kata_stark::TriRest>,
+    tri_rest: Vec<kata_physics::TriRest>,
     #[serde(default)]
-    segments: Vec<kata_stark::Segment>,
+    segments: Vec<kata_physics::Segment>,
     #[serde(default)]
-    hinges: Vec<kata_stark::Hinge>,
+    hinges: Vec<kata_physics::Hinge>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -624,8 +625,8 @@ fn surface_moduli<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Surf
         .transpose()
 }
 
-/// Bodies as Kata audits them, as Stark solves them, and notes for the receipt.
-type Prepared = (Vec<Object>, Vec<kata_stark::Body>, Vec<String>);
+/// Bodies as Kata audits them, as the solver solves them, and notes for the receipt.
+type Prepared = (Vec<Object>, Vec<kata_physics::Body>, Vec<String>);
 
 /// A body as Kata sees it: the part's surface points first, then any interior nodes.
 struct Object {
@@ -638,7 +639,7 @@ struct Object {
     /// Hard pin tolerance per node; `None` for free or soft-pinned nodes.
     pin_tolerance: Vec<Option<f64>>,
     cells: Vec<volume::Cell>,
-    /// For each point, its point in the body Stark solves (pinned parts are welded).
+    /// For each point, its point in the body the solver receives (pinned parts are welded).
     solver_points: Vec<Option<usize>>,
     /// For a fully fixed part, the welded points' targets.
     pinned_target: Option<Vec<DVec3>>,
@@ -660,7 +661,7 @@ pub enum Error {
     #[error("{0}")]
     Input(String),
     #[error(transparent)]
-    Solver(#[from] kata_stark::Error),
+    Solver(#[from] kata_physics::Error),
 }
 
 impl From<String> for Error {
@@ -676,14 +677,14 @@ impl Settings {
         volumes: &BTreeMap<String, BodyVolume>,
     ) -> Result<Value, Error> {
         self.validate()?;
-        let (near_m, min_gap_m, stark_config, contact_params) = self.solver.resolve(self.threads)?;
+        let (near_m, min_gap_m, solver_config, contact_params) = self.solver.resolve(self.threads)?;
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
         let audit_pairs = Self::parse_pairs(&self.audit_contacts, &names, "audit_contact")?;
-        let default_pin = (stark_config.pin_stiffness_n_m, stark_config.pin_tolerance_m);
+        let default_pin = (solver_config.pin_stiffness_n_m, solver_config.pin_tolerance_m);
         let (objects, bodies, mut warnings) =
             self.prepare(meshes, volumes, &names, &pairs, &audit_pairs, default_pin)?;
-        let mut attachments: Vec<kata_stark::AttachmentGroup> = self
+        let mut attachments: Vec<kata_physics::AttachmentGroup> = self
             .seams
             .iter()
             .map(|s| s.group(&names, &objects))
@@ -691,7 +692,7 @@ impl Settings {
         for spec in &self.attachments {
             attachments.extend(spec.lower(&names, &objects)?);
         }
-        let links: Vec<kata_stark::CrossLink> = self
+        let links: Vec<kata_physics::CrossLink> = self
             .links
             .iter()
             .map(|l| l.build(&names, &objects))
@@ -708,7 +709,7 @@ impl Settings {
         if objects.iter().all(Object::pinned) {
             return Err(Error::Input("select at least one free point on a soft body".into()));
         }
-        let request = kata_stark::Request {
+        let problem = kata_physics::Problem {
             tolerance_n: self.tolerance_n,
             iterations: self.iterations,
             gravity: self.gravity,
@@ -719,9 +720,9 @@ impl Settings {
             attachments,
             links,
         };
-        let reply = kata_stark::solve(&request, &stark_config)?;
+        let reply = backend::solve(&problem, &solver_config)?;
         let x = Self::unpack_positions(&reply, &objects);
-        let geometry = audit::geometry(&names, &objects, &request, &audit_pairs, &x)?;
+        let geometry = audit::geometry(&names, &objects, &problem, &audit_pairs, &x)?;
         let reached = audit::reached(&objects, &x);
         for (name, miss) in names.iter().zip(&reached) {
             if let Some(entry) = miss
@@ -756,12 +757,12 @@ impl Settings {
                 "reached": reached_map,
             },
             "geometry": geometry,
-            "solver": solver_json(near_m, min_gap_m, &stark_config, contact_params),
+            "solver": solver_json(&backend::meta(), near_m, min_gap_m, &solver_config, contact_params),
             "warnings": warnings,
         }))
     }
 
-    fn unpack_positions(reply: &kata_stark::Reply, objects: &[Object]) -> Vec<Vec<DVec3>> {
+    fn unpack_positions(reply: &kata_physics::Reply, objects: &[Object]) -> Vec<Vec<DVec3>> {
         reply
             .positions
             .iter()
@@ -813,7 +814,7 @@ impl Settings {
         Ok(())
     }
 
-    /// Each body as Kata audits it and as Stark solves it, with notes for the receipt.
+    /// Each body as Kata audits it and as the solver solves it, with notes for the receipt.
     fn prepare(
         &self,
         meshes: &BTreeMap<String, &Mesh>,
@@ -879,24 +880,25 @@ impl Settings {
 }
 
 fn solver_json(
+    meta: &kata_physics::BackendMeta,
     near_m: f64,
     min_gap_m: f64,
-    stark_config: &kata_stark::Config,
-    contact: kata_stark::ContactParams,
+    solver_config: &kata_physics::Config,
+    contact: kata_physics::ContactParams,
 ) -> Value {
     json!({
-        "name": "stark",
-        "commit": kata_stark::COMMIT,
+        "name": meta.name,
+        "commit": meta.version,
         "adapter": ADAPTER,
-        "threads": stark_config.threads,
+        "threads": solver_config.threads,
         "near_m": near_m,
         "min_gap_m": min_gap_m,
-        "attempts": stark_config.attempts,
-        "halvings": stark_config.halvings,
-        "timeout_s": stark_config.timeout_s,
-        "pin_stiffness_n_m": stark_config.pin_stiffness_n_m,
-        "pin_tolerance_m": stark_config.pin_tolerance_m,
-        "step_reach_m": stark_config.step_reach_m,
+        "attempts": solver_config.attempts,
+        "halvings": solver_config.halvings,
+        "timeout_s": solver_config.timeout_s,
+        "pin_stiffness_n_m": solver_config.pin_stiffness_n_m,
+        "pin_tolerance_m": solver_config.pin_tolerance_m,
+        "step_reach_m": solver_config.step_reach_m,
         "min_contact_stiffness": contact.min_stiffness,
         "max_contact_stiffness": contact.max_stiffness,
         "friction_stick_slide_threshold": contact.friction_stick_slide_threshold,

@@ -359,7 +359,7 @@ def run_bone_fit(
     frames: tuple[NDArray[np.float64], NDArray[np.float64]],
     spec: BoneFitSpec,
 ) -> BoneFitSolved:
-    """Compact active bones, cold-start seed, invoke Dem Bones SSDR, and evaluate LBS error metrics."""
+    """Compact active bones, cold-start seed, invoke the skinning solver, and evaluate LBS error metrics."""
     frames_mats_full, frames_pos_sub = frames
     active_indices, skel_to_active, sub_j_active = _compact_active_bones(
         submesh.sub_j_skel, submesh.sub_w, spec.cand_indices, spec.free_indices

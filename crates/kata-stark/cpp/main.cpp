@@ -46,31 +46,50 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
             set.set_position(i, body.start[i]);
         }
 
-        stark::EnergyLumpedInertia::Params inertia;
-        inertia.quasistatic = true;
-        inertia.density = body.density;
-        if (body.kind == kata::Kind::Solid) {
-            deformables.lumped_inertia->add(set, body.tets, inertia);
-            energies.add_solid(set, body);
-            if (body.surface_mu > 0.0) {
-                energies.add_membrane(set, body, body.surface_mu, body.surface_kappa);
+        if (body.kind != kata::Kind::Pinned) {
+            // Register every point in EnergyLumpedInertia exactly once so external nodal loads apply once
+            // even on composite bodies combining 3D volume density, 2D surface density, and 1D cables.
+            std::vector<int> all_points(set.size());
+            std::vector<double> lumped_mass(set.size(), 0.0);
+            for (int i = 0; i < set.size(); i++) {
+                all_points[i] = i;
             }
-        } else if (body.kind == kata::Kind::Membrane) {
-            if (body.tri_rest.empty()) {
-                deformables.lumped_inertia->add(set, body.triangles, inertia);
-            } else {
-                std::vector<double> lumped(set.size(), 0.0);
-                for (std::size_t t = 0; t < body.triangles.size(); t++) {
-                    const double share = body.tri_rest[t].area / 3.0;
-                    for (int v : body.triangles[t]) {
-                        lumped[v] += share;
+            if (!body.tets.empty() && body.volume_density > 0.0) {
+                for (std::size_t c = 0; c < body.tets.size(); c++) {
+                    const double share = body.volume_density * (body.volume[c] / 4.0);
+                    for (int v : body.tets[c]) {
+                        lumped_mass[v] += share;
                     }
                 }
-                deformables.lumped_inertia->add(set, lumped, inertia);
             }
-            energies.add_membrane(set, body, body.mu, body.kappa);
-        }
-        if (body.kind != kata::Kind::Pinned) {
+            if (!body.triangles.empty() && body.surface_density > 0.0) {
+                for (std::size_t t = 0; t < body.triangles.size(); t++) {
+                    double area = 0.0;
+                    if (!body.tri_rest.empty()) {
+                        area = body.tri_rest[t].area;
+                    } else {
+                        const auto& tri = body.triangles[t];
+                        area =
+                            0.5 *
+                            (body.rest[tri[1]] - body.rest[tri[0]]).cross(body.rest[tri[2]] - body.rest[tri[0]]).norm();
+                    }
+                    const double share = body.surface_density * (area / 3.0);
+                    for (int v : body.triangles[t]) {
+                        lumped_mass[v] += share;
+                    }
+                }
+            }
+            stark::EnergyLumpedInertia::Params inertia;
+            inertia.quasistatic = true;
+            inertia.density = 1.0;
+            deformables.lumped_inertia->add(set, all_points, lumped_mass, inertia);
+
+            if (!body.tets.empty()) {
+                energies.add_solid(set, body);
+            }
+            if (body.membrane_mu > 0.0 || body.membrane_kappa > 0.0) {
+                energies.add_membrane(set, body, body.membrane_mu, body.membrane_kappa);
+            }
             energies.add_auxiliaries(set, body);
             if (body.hinges.empty() && body.bending > 0.0) {
                 stark::EnergyDiscreteShells::Params shells;

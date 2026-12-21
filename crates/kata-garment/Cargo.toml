@@ -12,7 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 glam.workspace = true
-kata-stark.workspace = true
+kata-physics.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 kata-kernel.workspace = true

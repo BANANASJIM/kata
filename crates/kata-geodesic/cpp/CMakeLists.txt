@@ -10,11 +10,10 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# One Eigen for everything: the copy Stark vendors (as kata-stark uses), so nothing is fetched at
-# configure time and the build does not depend on what the machine has installed.
+# Use the Eigen headers provided by pixi (or EIGEN_DIR) so nothing is fetched at configure time.
 add_library(Eigen3::Eigen INTERFACE IMPORTED)
-set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES ${EIGEN_DIR})
-add_subdirectory(${GEOMETRY_CENTRAL_DIR} geometry-central EXCLUDE_FROM_ALL)
+set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN_DIR}")
+add_subdirectory("${GEOMETRY_CENTRAL_DIR}" geometry-central EXCLUDE_FROM_ALL)
 
 add_library(kata_geodesic STATIC geodesic.cpp flip.cpp)
 target_link_libraries(kata_geodesic PRIVATE geometry-central)
