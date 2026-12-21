@@ -14,6 +14,7 @@ from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
+from kata.kernels import symmetry as symmetry_kernel
 
 TRIANGLE = 3
 _AXES = {"x": 0, "y": 1, "z": 2}
@@ -2644,3 +2645,44 @@ def tag_region(  # noqa: PLR0913
     mask = np.asarray(geometry.face[key], dtype=bool) | selected if not replace and key in geometry.face else selected
     out = geometry.replace(face={key: mask})
     return out, {"region": region_name, "faces": int(mask.sum())}
+
+
+@query(id="symmetry_map")
+def symmetry_map(
+    geometry: Geometry,
+    *,
+    axis: str = "x",
+    center: float = 0.0,
+    tolerance_m: float = 1e-4,
+) -> dict[str, Any]:
+    """Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`.
+
+    Returns `{axis, center, tolerance_m, pairs, midline, unmatched, max_error_m, coverage}`, where `pairs` is a
+    `(K, 2)` `uint64` array of `(positive_id, negative_id)` sorted by `positive_id`, and `midline` and `unmatched`
+    are sorted 1D `uint64` arrays. Matching enforces a strict 1-to-1 mutual nearest-neighbor bijection within
+    `tolerance_m`, breaking numerical ties by polygon-edge topological consistency and then stable `uint64` ID.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[-1, 0, 0], [0, 0, 0], [1, 0, 0], [-1, 1, 0], [0, 1, 0], [1, 1, 0]],
+    ...     [[0, 1, 4, 3], [1, 2, 5, 4]],
+    ...     4,
+    ...     point_ids=[10, 20, 30, 40, 50, 60],
+    ... )
+    >>> sym = symmetry_map(g)
+    >>> sym["pairs"].tolist(), sym["midline"].tolist(), sym["coverage"]
+    ([[30, 10], [60, 40]], [20, 50], 1.0)
+    """
+    edges = (
+        symmetry_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
+        if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+        else None
+    )
+    return symmetry_kernel.bilateral_map(
+        geometry.point["position"],
+        geometry.point["id"],
+        axis=axis,
+        center=center,
+        tolerance_m=tolerance_m,
+        edges=edges,
+    )
