@@ -340,6 +340,24 @@ def kernel_surface_conform(
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_surface_relax(
+    mesh: Part,
+    target: Part,
+    *,
+    target_region: str | None = None,
+    iterations: int = 10,
+    step: float = 0.4,
+    fixed: ArrayLike | None = None,
+    slides: Sequence[Mapping[str, Any]] | None = None,
+    boundary: str = "fix",
+    max_slide_m: float | None = None,
+    min_normal_dot: float = 0.2,
+    weights: ArrayLike | None = None,
+    transport: str = "surface",
+    update_rest: bool = True,
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_measure_rest(mesh: Part) -> dict[str, Any]: ...
 def kernel_muscle_profile(mesh: Part, profile: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_muscle_shape(mesh: Part, shape: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...

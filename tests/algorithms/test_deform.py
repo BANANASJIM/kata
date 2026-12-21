@@ -88,6 +88,8 @@ def test_only_modifying_and_field_ops_are_registered() -> None:
         "cage_bind",
         "cage_deform",
         "resolve_clearance",
+        "surface_conform",
+        "surface_relax",
     } <= steps
     cage_input = kata.spec("cage_deform")["inputs"]["cage"]
     assert cage_input["type"] == ["Geometry", "Data"]
@@ -1518,3 +1520,399 @@ def test_resolve_clearance_inward_obstacle_zero_smooth_falloff_and_open_rim_guar
     # 5. Non-bool update_rest raises TypeError (consistent with cage_deform and surface_conform).
     with pytest.raises(TypeError):
         deform.resolve_clearance(skin, outward_box, update_rest="yes")
+
+
+def _dome_quad_mesh(
+    nx: int,
+    ny: int,
+    *,
+    radius: float = 0.20,
+    bunched: bool = False,
+    id_base: int = 1000,
+) -> kata.Geometry:
+    half_span = radius * 0.62
+    t_x = np.linspace(0.0, 1.0, nx, dtype=np.float64)
+    t_y = np.linspace(0.0, 1.0, ny, dtype=np.float64)
+    xs = (2.0 * t_x - 1.0) * half_span
+    ys = (2.0 * t_y - 1.0) * half_span
+    positions = np.array(
+        [[x, y, float(np.sqrt(max(radius * radius - x * x - y * y, 0.0)))] for y in ys for x in xs],
+        dtype=np.float32,
+    )
+    if bunched:
+        for r in range(1, ny - 1):
+            sy = float(np.sin(np.pi * t_y[r]))
+            for c in range(1, nx - 1):
+                sx = float(np.sin(np.pi * t_x[c]))
+                bx = t_x[c] - 0.26 * sx * sy
+                by = t_y[r] - 0.26 * sy * sx
+                x = (2.0 * bx - 1.0) * half_span
+                y = (2.0 * by - 1.0) * half_span
+                z = float(np.sqrt(max(radius * radius - x * x - y * y, 0.0)))
+                positions[r * nx + c] = [x, y, z]
+    quads = np.array(
+        [
+            [r * nx + c, r * nx + c + 1, (r + 1) * nx + c + 1, (r + 1) * nx + c]
+            for r in range(ny - 1)
+            for c in range(nx - 1)
+        ],
+        dtype=np.uint32,
+    )
+    pids = np.arange(id_base, id_base + len(positions), dtype=np.uint64)
+    fids = np.arange(id_base + 50_000, id_base + 50_000 + len(quads), dtype=np.uint64)
+    norms = positions / np.linalg.norm(positions, axis=1, keepdims=True)
+    return kata.Geometry.polygons(positions, quads, 4, point_ids=pids, face_ids=fids).replace(
+        point={"rest": positions.copy()},
+        corner={"normal": norms[quads.reshape(-1)].astype(np.float32)},
+    )
+
+
+def _mean_quad_aspect_ratio(geom: kata.Geometry) -> float:
+    pts = geom.point["position"].astype(np.float64)
+    quads = geom.corner["point"].reshape(-1, 4)
+    ratios = []
+    for q in quads:
+        lens = [float(np.linalg.norm(pts[q[(i + 1) % 4]] - pts[q[i]])) for i in range(4)]
+        ratios.append(max(lens) / max(min(lens), 1e-12))
+    return float(np.mean(ratios))
+
+
+def test_surface_relax_curved_dome_reduces_bunching_without_amputation() -> None:
+    radius = 0.20
+    target = _dome_quad_mesh(25, 25, radius=radius, bunched=False, id_base=100)
+    bunched = _dome_quad_mesh(11, 11, radius=radius, bunched=True, id_base=(1 << 63) + 2000)
+
+    ar_before = _mean_quad_aspect_ratio(bunched)
+    out, report = deform.surface_relax(bunched, target, iterations=40, step=0.4, boundary="fix")
+    ar_after = _mean_quad_aspect_ratio(out)
+
+    assert report["moved"] > 0
+    assert report["folds"]["inverted"] == 0
+    assert report["folds"]["collapsed"] == 0
+    assert report["edge_length_cv_after"] < report["edge_length_cv_before"] * 0.65
+    assert ar_after < ar_before * 0.85
+
+    # Forward error (relaxed verts -> target surface) stays tiny.
+    assert report["max_target_error_m"] < 1e-3
+    # Reverse error (target dome vertices -> relaxed surface) & dome apex height prove zero tip amputation.
+    out_pts = out.point["position"].astype(np.float64)
+    assert abs(float(out_pts[:, 2].max()) - radius) < 3e-3
+    target_pts = target.point["position"].astype(np.float64)
+    out_mesh = kata.core.packing.from_geometry(out)
+    reverse_closest = kata.kernels.native.closest_points(
+        out_mesh, target_pts, np.arange(len(out_mesh["indices"]), dtype=np.uint32)
+    )
+    reverse_dists = np.linalg.norm(target_pts - reverse_closest["point"].astype(np.float64), axis=1)
+    assert float(reverse_dists.max()) < 4e-3
+
+    # Open boundary loop stays bit-exact under default boundary="fix".
+    nx = 11
+    bdy_rows = [r * nx + c for r in range(nx) for c in range(nx) if r in (0, nx - 1) or c in (0, nx - 1)]
+    np.testing.assert_array_equal(out.point["position"][bdy_rows], bunched.point["position"][bdy_rows])
+    np.testing.assert_array_equal(out.face["size"], bunched.face["size"])
+
+
+def _ellipsoid_stub(n_lat: int, n_lon: int, *, bunched_lat: bool) -> kata.Geometry:
+    u = np.linspace(0.0, 1.0, n_lat, dtype=np.float64)
+    if bunched_lat:
+        u = u + 0.16 * np.sin(2.0 * np.pi * u)
+    phi = u * np.pi
+    theta = np.linspace(0.0, 2.0 * np.pi, n_lon, endpoint=False, dtype=np.float64)
+    rx, ry, rz = 0.08, 0.18, 0.08
+    verts = [[0.0, ry, 0.0]]
+    for p in phi[1:-1]:
+        sp, cp = float(np.sin(p)), float(np.cos(p))
+        verts.extend([rx * sp * float(np.cos(t)), ry * cp, rz * sp * float(np.sin(t))] for t in theta)
+    verts.append([0.0, -ry, 0.0])
+    south = len(verts) - 1
+    tris: list[list[int]] = []
+    for j in range(n_lon):
+        jn = (j + 1) % n_lon
+        tris.append([0, 1 + jn, 1 + j])
+        base_last = 1 + (n_lat - 3) * n_lon
+        tris.append([south, base_last + j, base_last + jn])
+    for i in range(n_lat - 3):
+        r0 = 1 + i * n_lon
+        r1 = r0 + n_lon
+        for j in range(n_lon):
+            jn = (j + 1) % n_lon
+            tris.extend([[r0 + j, r0 + jn, r1 + jn], [r0 + j, r1 + jn, r1 + j]])
+    return kata.Geometry.polygons(np.asarray(verts, dtype=np.float32), np.asarray(tris, dtype=np.uint32), 3)
+
+
+def test_surface_relax_closed_stub_preserves_tips_without_fixed_vertices() -> None:
+    stub_target = _ellipsoid_stub(25, 32, bunched_lat=False)
+    stub_bunched = _ellipsoid_stub(13, 16, bunched_lat=True)
+    stub_out, stub_rep = deform.surface_relax(stub_bunched, stub_target, iterations=30, step=0.4)
+    assert stub_rep["edge_length_cv_after"] < stub_rep["edge_length_cv_before"] * 0.75
+    assert stub_rep["max_target_error_m"] < 2e-3
+    assert stub_rep["folds"]["inverted"] == 0
+    # Both tips stay anchored at +/- 0.18 m, whereas unconstrained 3D fair amputates the tips.
+    stub_y = stub_out.point["position"][:, 1].astype(np.float64)
+    assert abs(float(stub_y.max()) - 0.18) < 2e-3
+    assert abs(float(stub_y.min()) + 0.18) < 2e-3
+    faired_stub, _ = shape.fair(stub_bunched, mode="uniform", relax=0.4, iterations=30, preserve_volume=0.0)
+    faired_tip_loss = 0.18 - float(faired_stub.point["position"][:, 1].max())
+    assert faired_tip_loss > 0.03
+    stub_mesh = kata.core.packing.from_geometry(stub_out)
+    stub_rev = kata.kernels.native.closest_points(
+        stub_mesh,
+        stub_target.point["position"].astype(np.float64),
+        np.arange(len(stub_mesh["indices"]), dtype=np.uint32),
+    )
+    stub_rev_err = np.linalg.norm(
+        stub_target.point["position"].astype(np.float64) - stub_rev["point"].astype(np.float64), axis=1
+    )
+    assert float(stub_rev_err.max()) < 0.01
+    assert float(stub_rev_err.max()) < faired_tip_loss * 0.35
+
+
+def test_surface_relax_fixed_plane_slide_curve_slide_and_boundary_modes() -> None:
+    # 1. Plane-slide constraint on X=0 midline over a curved surface + bit-exact fixed vertex.
+    id_base = (1 << 63) + 9000
+    xs_t = np.linspace(-0.2, 0.2, 9)
+    ys_t = np.linspace(0.0, 0.4, 9)
+    target = kata.Geometry.polygons(
+        [[x, y, 0.1 * (1.0 - (x / 0.25) ** 2)] for y in ys_t for x in xs_t],
+        [[r * 9 + c, r * 9 + c + 1, (r + 1) * 9 + c + 1, (r + 1) * 9 + c] for r in range(8) for c in range(8)],
+        4,
+    )
+    xs = [-0.2, -0.1, 0.0, 0.1, 0.2]
+    ys = [0.0, 0.02, 0.06, 0.15, 0.4]
+    pts = np.array([[x, y, 0.1 * (1.0 - (x / 0.25) ** 2)] for y in ys for x in xs], dtype=np.float32)
+    quads = [[r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c] for r in range(4) for c in range(4)]
+    pids = np.arange(id_base, id_base + len(pts), dtype=np.uint64)
+    src = kata.Geometry.polygons(pts, quads, 4, point_ids=pids).replace(
+        point={"rest": pts.copy(), "morph/bump": np.tile([0.0, 0.0, 0.01], (len(pts), 1)).astype(np.float32)}
+    )
+    midline_ids = pids[[1 * 5 + 2, 2 * 5 + 2, 3 * 5 + 2]]
+    pinned_interior = int(pids[1 * 5 + 1])
+
+    out_plane, rep_plane = deform.surface_relax(
+        src,
+        target,
+        iterations=20,
+        step=0.4,
+        fixed=[pinned_interior],
+        slides=[{"ids": midline_ids, "plane": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]}],
+        update_rest=False,
+    )
+    assert rep_plane["edge_length_cv_after"] < rep_plane["edge_length_cv_before"]
+    # Fixed vertex stays bit-exact.
+    np.testing.assert_array_equal(out_plane.point["position"][6], src.point["position"][6])
+    # Midline stays strictly on X=0 while relaxing along Y/Z.
+    for row in (7, 12, 17):
+        assert abs(float(out_plane.point["position"][row, 0])) < 1e-6
+        assert abs(float(out_plane.point["position"][row, 1] - src.point["position"][row, 1])) > 1e-3
+    # update_rest=False preserves point["rest"] bit-for-bit.
+    np.testing.assert_array_equal(out_plane.point["rest"], src.point["rest"])
+
+    # update_rest=True carries rest along with positions.
+    out_rest, _ = deform.surface_relax(
+        src,
+        target,
+        iterations=10,
+        step=0.4,
+        fixed=[pinned_interior],
+        update_rest=True,
+    )
+    np.testing.assert_allclose(out_rest.point["rest"], out_rest.point["position"], atol=1e-6)
+    np.testing.assert_array_equal(out_rest.point["rest"][6], src.point["rest"][6])
+
+    # boundary="slide" equalizes open boundary spacing while staying on the open target rim; max_slide_m caps move.
+    out_bdy_slide, _ = deform.surface_relax(src, target, iterations=15, step=0.4, boundary="slide")
+    assert abs(float(out_bdy_slide.point["position"][2, 1])) < 1e-4
+
+    out_capped, rep_capped = deform.surface_relax(src, target, iterations=20, step=0.5, max_slide_m=0.005)
+    shifts = np.linalg.norm(out_capped.point["position"] - src.point["position"], axis=1)
+    assert float(shifts.max()) <= 0.005 + 1e-5
+    assert rep_capped["peak_move_m"] <= 0.005 + 1e-5
+
+    # UV seam splitting does not tear shared vertices during relaxation.
+    seamed_uv = np.zeros((len(src.corner["point"]), 2), dtype=np.float32)
+    seamed_uv[len(seamed_uv) // 2 :] = [0.75, 0.25]
+    seamed = src.replace(corner={"uv": seamed_uv})
+    out_seamed, _ = deform.surface_relax(seamed, target, iterations=12, step=0.4)
+    np.testing.assert_array_equal(out_seamed.corner["uv"], seamed_uv)
+    assert len(out_seamed.point["id"]) == len(src.point["id"])
+
+
+def test_surface_relax_curve_slide_open_and_closed_loops() -> None:
+    id_base = (1 << 63) + 9500
+    flat = kata.Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [[0, 1, 2, 3]], 4)
+
+    # 1. Open circular arc curve slide equalizes spacing while staying on the curve polyline.
+    angles = np.array([0.0, 0.08, 0.20, 0.45, np.pi / 2.0])
+    radii = [0.3, 0.4, 0.5]
+    arc_pts = np.array([[r * np.cos(a), r * np.sin(a), 0.0] for r in radii for a in angles], dtype=np.float32)
+    arc_quads = [[r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c] for r in range(2) for c in range(4)]
+    arc_pids = np.arange(id_base, id_base + len(arc_pts), dtype=np.uint64)
+    arc_mesh = kata.Geometry.polygons(arc_pts, arc_quads, 4, point_ids=arc_pids)
+    curve_poly = [[0.3 * np.cos(a), 0.3 * np.sin(a), 0.0] for a in np.linspace(0.0, np.pi / 2.0, 65)]
+    out_curve, _ = deform.surface_relax(
+        arc_mesh,
+        flat,
+        iterations=25,
+        step=0.4,
+        fixed=[int(arc_pids[0]), int(arc_pids[4])],
+        slides=[{"ids": arc_pids[1:4], "curve": curve_poly, "closed": False}],
+    )
+    out_arc_xy = out_curve.point["position"][:5, :2].astype(np.float64)
+    np.testing.assert_allclose(np.linalg.norm(out_arc_xy[1:4], axis=1), 0.3, atol=5e-4)
+    out_angles = np.arctan2(out_arc_xy[:, 1], out_arc_xy[:, 0])
+    before_gap = (angles[4] - angles[3]) - (angles[1] - angles[0])
+    after_gap = abs((out_angles[4] - out_angles[3]) - (out_angles[1] - out_angles[0]))
+    assert after_gap < before_gap * 0.5
+
+    # 2. Closed circular curve slide (closed=True) equalizes ring spacing without shrinking radius.
+    ring_n = 12
+    ring_u = np.linspace(0.0, 1.0, ring_n, endpoint=False)
+    ring_ang = (ring_u + 0.08 * np.sin(2.0 * np.pi * ring_u)) * (2.0 * np.pi)
+    ring_pts = np.array(
+        [[r * np.cos(a), r * np.sin(a), 0.0] for r in (0.2, 0.3) for a in ring_ang],
+        dtype=np.float32,
+    )
+    ring_quads = [[i, (i + 1) % ring_n, ring_n + (i + 1) % ring_n, ring_n + i] for i in range(ring_n)]
+    ring_pids = np.arange(id_base + 500, id_base + 500 + len(ring_pts), dtype=np.uint64)
+    ring_mesh = kata.Geometry.polygons(ring_pts, ring_quads, 4, point_ids=ring_pids)
+    circle_curve = [[0.2 * np.cos(a), 0.2 * np.sin(a), 0.0] for a in np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)]
+    out_ring, _ = deform.surface_relax(
+        ring_mesh,
+        flat,
+        iterations=25,
+        step=0.4,
+        slides=[{"ids": ring_pids[:ring_n], "curve": circle_curve, "closed": True}],
+    )
+    inner_xy = out_ring.point["position"][:ring_n, :2].astype(np.float64)
+    np.testing.assert_allclose(np.linalg.norm(inner_xy, axis=1), 0.2, atol=5e-4)
+    inner_edges_before = np.linalg.norm(
+        np.roll(ring_pts[:ring_n, :2], -1, axis=0) - ring_pts[:ring_n, :2],
+        axis=1,
+    )
+    inner_edges_after = np.linalg.norm(np.roll(inner_xy, -1, axis=0) - inner_xy, axis=1)
+    assert float(np.std(inner_edges_after)) < float(np.std(inner_edges_before)) * 0.5
+
+
+def test_surface_relax_normal_guard_thin_slab_and_adjacent_fingers() -> None:
+    # 1. Thin double-sided slab: top at z=+0.002 (+Z), bottom at z=-0.002 (-Z).
+    slab = kata.Geometry.polygons(
+        [
+            [-1.0, -1.0, 0.002],
+            [1.0, -1.0, 0.002],
+            [1.0, 1.0, 0.002],
+            [-1.0, 1.0, 0.002],
+            [-1.0, -1.0, -0.002],
+            [1.0, -1.0, -0.002],
+            [1.0, 1.0, -0.002],
+            [-1.0, 1.0, -0.002],
+        ],
+        [[0, 1, 2, 3], [4, 7, 6, 5]],
+        4,
+    )
+    xs = [-0.2, -0.15, 0.05, 0.2]
+    src_pts = [[x, y, -0.0005] for y in xs for x in xs]  # deliberately closer to bottom -Z sheet
+    quads = [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)]
+    patch = kata.Geometry.polygons(src_pts, quads, 4)
+
+    guarded, rep_guarded = deform.surface_relax(patch, slab, iterations=12, step=0.4, min_normal_dot=0.2)
+    interior_rows = [5, 6, 9, 10]
+    np.testing.assert_allclose(guarded.point["position"][interior_rows, 2], 0.002, atol=1e-4)
+    assert rep_guarded["edge_length_cv_after"] < rep_guarded["edge_length_cv_before"]
+
+    unguarded, _ = deform.surface_relax(patch, slab, iterations=5, step=0.4, min_normal_dot=-1.0)
+    np.testing.assert_allclose(unguarded.point["position"][interior_rows, 2], -0.002, atol=1e-4)
+
+    # 2. Adjacent narrow finger walls separated by 3 mm: +X wall at x=0.008 and opposing -X wall at x=0.011.
+    fingers = kata.Geometry.polygons(
+        [
+            [0.008, -0.05, -0.05],
+            [0.008, 0.05, -0.05],
+            [0.008, 0.05, 0.05],
+            [0.008, -0.05, 0.05],
+            [0.011, -0.05, -0.05],
+            [0.011, -0.05, 0.05],
+            [0.011, 0.05, 0.05],
+            [0.011, 0.05, -0.05],
+        ],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+    )
+    ys = [-0.03, -0.02, 0.01, 0.03]
+    # Patch on finger A (+X winding normal), perturbed slightly toward finger B (x=0.0098, closer to 0.011!).
+    f_pts = [[0.0098, y, z] for z in ys for y in ys]
+    finger_patch = kata.Geometry.polygons(f_pts, quads, 4)
+    out_finger, _ = deform.surface_relax(finger_patch, fingers, iterations=10, step=0.4, min_normal_dot=0.2)
+    np.testing.assert_allclose(out_finger.point["position"][interior_rows, 0], 0.008, atol=1e-4)
+
+
+def test_surface_relax_validation_weights_and_recipe_cold_replay(tmp_path: Path) -> None:
+    xs = [0.0, 0.1, 0.6, 1.0]
+    pts = [[x, y, 0.0] for y in xs for x in xs]
+    quads = [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)]
+    pids = np.arange(300, 316, dtype=np.uint64)
+    grid = kata.Geometry.polygons(pts, quads, 4, point_ids=pids)
+    plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+
+    with pytest.raises(ValueError, match="iterations"):
+        deform.surface_relax(grid, plane, iterations=-1)
+    with pytest.raises(ValueError, match="step"):
+        deform.surface_relax(grid, plane, step=1.5)
+    with pytest.raises(ValueError, match="boundary"):
+        deform.surface_relax(grid, plane, boundary="clamp")
+    with pytest.raises(ValueError, match="max_slide_m"):
+        deform.surface_relax(grid, plane, max_slide_m=0.0)
+    with pytest.raises(ValueError, match="min_normal_dot"):
+        deform.surface_relax(grid, plane, min_normal_dot=1.5)
+    with pytest.raises(TypeError, match="bool"):
+        deform.surface_relax(grid, plane, update_rest="yes")
+    with pytest.raises(ValueError, match="exactly one"):
+        deform.surface_relax(grid, plane, slides=[{"ids": [305]}])
+    with pytest.raises(ValueError, match="multiple slide"):
+        deform.surface_relax(
+            grid,
+            plane,
+            slides=[
+                {"ids": [305], "plane": [[0, 0, 0], [1, 0, 0]]},
+                {"ids": [305], "plane": [[0, 0, 0], [0, 1, 0]]},
+            ],
+        )
+    with pytest.raises(ValueError, match="closed"):
+        deform.surface_relax(
+            grid,
+            plane,
+            slides=[{"ids": [305], "plane": [[0, 0, 0], [1, 0, 0]], "closed": True}],
+        )
+    with pytest.raises(ValueError, match="nonzero"):
+        deform.surface_relax(grid, plane, slides=[{"ids": [305], "plane": [[0, 0, 0], [0, 0, 0]]}])
+
+    # Zero-weight localization leaves unweighted vertices bit-exact.
+    out_w, _ = deform.surface_relax(grid, plane, iterations=10, step=0.4, ids=[305])
+    np.testing.assert_array_equal(out_w.point["position"][6], grid.point["position"][6])
+    assert float(np.linalg.norm(out_w.point["position"][5] - grid.point["position"][5])) > 1e-3
+
+    # Recipe cold replay produces bit-identical output.
+    lib = kata.Library(tmp_path / "lib")
+    g_a = lib.add("grid", grid, kind="geometry", source="test", author="test", license="MIT")
+    p_a = lib.add("plane", plane, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "grid", value=g_a)
+        .apply(source.load, "plane", value=p_a)
+        .apply(
+            deform.surface_relax,
+            "grid",
+            id="relax_grid",
+            target="plane",
+            iterations=10,
+            step=0.4,
+            fixed=[305],
+        )
+    )
+    saved = tmp_path / "saved_relax"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)
+    orig_g, reb_g = ch["grid"], rebuilt["grid"]
+    assert isinstance(orig_g, kata.Geometry)
+    assert isinstance(reb_g, kata.Geometry)
+    np.testing.assert_array_equal(reb_g.point["position"], orig_g.point["position"])

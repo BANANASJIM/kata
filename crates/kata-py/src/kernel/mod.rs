@@ -192,6 +192,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_cage_deform,
         deform::kernel_resolve_clearance,
         deform::kernel_surface_conform,
+        deform::kernel_surface_relax,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,
