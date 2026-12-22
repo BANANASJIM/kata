@@ -3,6 +3,9 @@ use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform a
 use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
 use kata_connections::relax::{BoundaryMode, Options as RelaxOptions, SlideConstraint, relax as surface_relax_mesh};
+use kata_connections::relief::{
+    Options as ReliefOptions, ReliefGroup, ReliefGroupConfig, apply as envelope_relief_mesh,
+};
 use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
     follow_skeleton,
@@ -569,6 +572,45 @@ pub(super) fn kernel_surface_relax<'py>(
                 blend_weights.as_deref(),
                 opts,
             )
+        })
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(mesh, groups, *, max_outward_m=None, max_inward_m=None, min_clearance_m=None, weights=None, update_rest=true))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_envelope_relief<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    groups: Vec<(Vec<Geometry>, Bound<'py, PyAny>)>,
+    max_outward_m: Option<f64>,
+    max_inward_m: Option<f64>,
+    min_clearance_m: Option<f64>,
+    weights: Option<&Bound<'py, PyAny>>,
+    update_rest: bool,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let mut parsed_groups: Vec<(Vec<Geometry>, ReliefGroupConfig)> = Vec::with_capacity(groups.len());
+    for (idx, (obs_geoms, cfg_obj)) in groups.into_iter().enumerate() {
+        let cfg: ReliefGroupConfig = from_python(&cfg_obj, &format!("groups[{idx}]"))?;
+        parsed_groups.push((obs_geoms, cfg));
+    }
+    let blend_weights = optional_weights(weights)?;
+    let opts = ReliefOptions {
+        max_outward_m,
+        max_inward_m,
+        min_clearance_m,
+        update_rest,
+    };
+    let (out, report) = py
+        .detach(|| {
+            let group_refs: Vec<ReliefGroup<'_>> = parsed_groups
+                .iter()
+                .map(|(obs_geoms, cfg)| ReliefGroup {
+                    obstacles: obs_geoms.iter().map(|g| &g.0).collect(),
+                    config: *cfg,
+                })
+                .collect();
+            envelope_relief_mesh(&mesh.0, &group_refs, blend_weights.as_deref(), opts)
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))

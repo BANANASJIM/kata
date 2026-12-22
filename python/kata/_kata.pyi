@@ -319,6 +319,16 @@ def kernel_cage_deform(
     weights: ArrayLike | None = None,
     allow_unbound: bool = False,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_envelope_relief(
+    mesh: Part,
+    groups: Sequence[tuple[Sequence[Part], Mapping[str, Any]]],
+    *,
+    max_outward_m: float | None = None,
+    max_inward_m: float | None = None,
+    min_clearance_m: float | None = None,
+    weights: ArrayLike | None = None,
+    update_rest: bool = True,
+) -> tuple[Part, dict[str, Any]]: ...
 def kernel_resolve_clearance(
     mesh: Part,
     obstacles: Sequence[Part],

@@ -13,7 +13,7 @@ use crate::project::{Projection, Projector, selection};
 
 const OPEN_RIM_TANGENT_TOL: f64 = 1e-4;
 const BARY_EDGE_EPS: f32 = 1e-5;
-const OBSTACLE_CACHE_CAPACITY: usize = 256;
+const OBSTACLE_CACHE_CAPACITY: usize = 2048;
 const SAME_SIDE_FLIP_DOT: f64 = 0.1;
 const SAME_SIDE_ALIGN_DOT: f32 = 0.5;
 
@@ -25,14 +25,29 @@ struct CachedObstacle {
     last_used: u64,
 }
 
-#[derive(Default)]
 struct ObstacleCache {
     buckets: HashMap<u64, Vec<CachedObstacle>>,
     entries: usize,
     tick: u64,
+    capacity: usize,
+}
+
+impl Default for ObstacleCache {
+    fn default() -> Self {
+        Self::with_capacity(OBSTACLE_CACHE_CAPACITY)
+    }
 }
 
 impl ObstacleCache {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            buckets: HashMap::new(),
+            entries: 0,
+            tick: 0,
+            capacity,
+        }
+    }
+
     const fn next_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick
@@ -72,7 +87,7 @@ impl ObstacleCache {
                 }
             }
         }
-        if self.entries >= OBSTACLE_CACHE_CAPACITY {
+        if self.entries >= self.capacity {
             self.evict_lru();
         }
         let result = (Arc::clone(&surface), bounds);
@@ -521,6 +536,82 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries;
+        assert!(entries >= 300, "entries = {entries}");
         assert!(entries <= OBSTACLE_CACHE_CAPACITY, "entries = {entries}");
+    }
+
+    #[test]
+    fn obstacle_cache_evicts_least_recently_used_entry_deterministically() {
+        let mut cache = ObstacleCache::with_capacity(3);
+        let build = |offset_x: f32| {
+            let mesh = unit_box(offset_x);
+            let hash = obstacle_content_hash(&mesh.positions, &mesh.indices);
+            let (surface, bounds) = SignedSurface::build_obstacle(&mesh).expect("build").expect("non-empty");
+            (mesh, hash, Arc::new(surface), bounds)
+        };
+
+        let (m0, h0, s0, b0) = build(0.0);
+        let (m1, h1, s1, b1) = build(1.0);
+        let (m2, h2, s2, b2) = build(2.0);
+        let (m3, h3, s3, b3) = build(3.0);
+        let (m4, h4, s4, b4) = build(4.0);
+
+        cache.insert_or_get(
+            h0,
+            Arc::clone(&m0.positions),
+            Arc::clone(&m0.indices),
+            Arc::clone(&s0),
+            b0,
+        );
+        cache.insert_or_get(
+            h1,
+            Arc::clone(&m1.positions),
+            Arc::clone(&m1.indices),
+            Arc::clone(&s1),
+            b1,
+        );
+        cache.insert_or_get(
+            h2,
+            Arc::clone(&m2.positions),
+            Arc::clone(&m2.indices),
+            Arc::clone(&s2),
+            b2,
+        );
+        assert_eq!(cache.entries, 3);
+
+        // Touch m0 so m1 becomes the least recently used entry.
+        let hit0 = cache.get(h0, &m0.positions, &m0.indices).expect("m0 cached");
+        assert!(Arc::ptr_eq(&hit0.0, &s0));
+
+        // Inserting m3 must evict m1 while keeping m0, m2, and m3.
+        cache.insert_or_get(
+            h3,
+            Arc::clone(&m3.positions),
+            Arc::clone(&m3.indices),
+            Arc::clone(&s3),
+            b3,
+        );
+        assert_eq!(cache.entries, 3);
+        assert!(cache.get(h1, &m1.positions, &m1.indices).is_none());
+        let hit2 = cache.get(h2, &m2.positions, &m2.indices).expect("m2 cached");
+        assert!(Arc::ptr_eq(&hit2.0, &s2));
+        let hit0_again = cache.get(h0, &m0.positions, &m0.indices).expect("m0 still cached");
+        assert!(Arc::ptr_eq(&hit0_again.0, &s0));
+        let hit3 = cache.get(h3, &m3.positions, &m3.indices).expect("m3 cached");
+        assert!(Arc::ptr_eq(&hit3.0, &s3));
+
+        // Now m2 is oldest among {m2, m0, m3}; inserting m4 must evict m2.
+        cache.insert_or_get(
+            h4,
+            Arc::clone(&m4.positions),
+            Arc::clone(&m4.indices),
+            Arc::clone(&s4),
+            b4,
+        );
+        assert_eq!(cache.entries, 3);
+        assert!(cache.get(h2, &m2.positions, &m2.indices).is_none());
+        assert!(cache.get(h0, &m0.positions, &m0.indices).is_some());
+        assert!(cache.get(h3, &m3.positions, &m3.indices).is_some());
+        assert!(cache.get(h4, &m4.positions, &m4.indices).is_some());
     }
 }

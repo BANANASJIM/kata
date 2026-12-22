@@ -693,7 +693,7 @@ pub fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool])
     }
 }
 
-fn canonical_weights(twins: &[u32], weights: Option<&[f64]>) -> Vec<f64> {
+pub(crate) fn canonical_weights(twins: &[u32], weights: Option<&[f64]>) -> Vec<f64> {
     let Some(ws) = weights else {
         return vec![1.0; twins.len()];
     };

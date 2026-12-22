@@ -1494,3 +1494,274 @@ def surface_relax(  # noqa: PLR0913
             "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
         }
     return packing.to_geometry(moved, geometry.whole), report
+
+
+_RELIEF_GROUP_KEYS = frozenset(
+    {
+        "obstacles",
+        "thickness_m",
+        "reach_m",
+        "blend_m",
+        "smooth_radius_m",
+        "bending_weight",
+        "relief_strength",
+        "preserve_silhouette",
+        "silhouette_radius_m",
+        "inward_scale",
+        "weight",
+    }
+)
+
+
+def _validate_positive_float(name: str, value: float) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    val = float(value)
+    if not math.isfinite(val) or val <= 0.0:
+        message = f"{name} must be finite and positive, got {value}"
+        raise ValueError(message)
+    return val
+
+
+def _validate_optional_nonnegative_float(name: str, value: float | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    val = float(value)
+    if not math.isfinite(val) or val < 0.0:
+        message = f"{name} must be finite and non-negative, got {value}"
+        raise ValueError(message)
+    return val
+
+
+def _validate_relief_group_config(raw: Mapping[str, Any], prefix: str) -> dict[str, Any]:
+    thickness = _validate_nonnegative_float(f"{prefix}thickness_m", raw["thickness_m"])
+    reach = _validate_positive_float(f"{prefix}reach_m", raw["reach_m"])
+    if reach < thickness:
+        message = f"{prefix}reach_m ({reach}) must be >= {prefix}thickness_m ({thickness})"
+        raise ValueError(message)
+    blend = _validate_nonnegative_float(f"{prefix}blend_m", raw["blend_m"])
+    smooth_radius = _validate_nonnegative_float(f"{prefix}smooth_radius_m", raw["smooth_radius_m"])
+    bending = selection.validate_unit_float(raw["bending_weight"], f"{prefix}bending_weight")
+    strength = _validate_nonnegative_float(f"{prefix}relief_strength", raw["relief_strength"])
+    preserve = selection.validate_unit_float(raw["preserve_silhouette"], f"{prefix}preserve_silhouette")
+    raw_sil = raw["silhouette_radius_m"]
+    sil_radius = None if raw_sil is None else _validate_positive_float(f"{prefix}silhouette_radius_m", raw_sil)
+    if preserve > 0.0 and smooth_radius == 0.0 and sil_radius is None:
+        message = (
+            f"{prefix}preserve_silhouette > 0 with {prefix}smooth_radius_m == 0.0 requires an explicit "
+            f"{prefix}silhouette_radius_m (or set {prefix}preserve_silhouette=0.0)"
+        )
+        raise ValueError(message)
+    inward = _validate_nonnegative_float(f"{prefix}inward_scale", raw["inward_scale"])
+    weight = _validate_nonnegative_float(f"{prefix}weight", raw["weight"])
+    return {
+        "thickness_m": thickness,
+        "reach_m": reach,
+        "blend_m": blend,
+        "smooth_radius_m": smooth_radius,
+        "bending_weight": bending,
+        "relief_strength": strength,
+        "preserve_silhouette": preserve,
+        "silhouette_radius_m": sil_radius,
+        "inward_scale": inward,
+        "weight": weight,
+    }
+
+
+def _resolve_group_obstacles(
+    raw: Any,
+    idx: int,
+    more_obstacles: Mapping[str, Geometry],
+    used_named: set[str],
+) -> list[Geometry]:
+    label = f"groups[{idx}]['obstacles']"
+    if isinstance(raw, str):
+        if raw not in more_obstacles:
+            known = sorted(more_obstacles)
+            message = f"{label} references unknown obstacle {raw!r}; given: {known}"
+            raise ValueError(message)
+        used_named.add(raw)
+        return [_require_geometry(more_obstacles[raw], f"obstacle {raw!r}")]
+    if isinstance(raw, Geometry):
+        return [raw]
+    if isinstance(raw, Mapping):
+        found = [_require_geometry(raw[key], f"{label}[{key!r}]") for key in sorted(raw)]
+    elif isinstance(raw, Sequence) and not isinstance(raw, bytes | bytearray):
+        found = []
+        for pos, item in enumerate(raw):
+            if isinstance(item, str):
+                if item not in more_obstacles:
+                    known = sorted(more_obstacles)
+                    message = f"{label}[{pos}] references unknown obstacle {item!r}; given: {known}"
+                    raise ValueError(message)
+                used_named.add(item)
+                found.append(_require_geometry(more_obstacles[item], f"obstacle {item!r}"))
+            else:
+                found.append(_require_geometry(item, f"{label}[{pos}]"))
+    else:
+        message = f"{label} must be a Geometry, name, sequence, or mapping; got {type(raw).__name__}"
+        raise TypeError(message)
+    if not found:
+        message = f"{label} must contain at least one obstacle geometry"
+        raise ValueError(message)
+    return found
+
+
+def _parse_relief_group_entry(
+    idx: int,
+    entry: Any,
+    more_obstacles: Mapping[str, Geometry],
+    defaults: Mapping[str, Any],
+    used_named: set[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    if not isinstance(entry, Mapping):
+        message = f"groups[{idx}] must be a mapping, got {type(entry).__name__}"
+        raise TypeError(message)
+    unknown = sorted(set(entry) - _RELIEF_GROUP_KEYS)
+    if unknown:
+        message = f"groups[{idx}] has unknown key(s): {unknown}"
+        raise ValueError(message)
+    if "obstacles" not in entry:
+        message = f"groups[{idx}] must contain 'obstacles'"
+        raise ValueError(message)
+    group_obs = _resolve_group_obstacles(entry["obstacles"], idx, more_obstacles, used_named)
+    merged = dict(defaults) | {"weight": 1.0} | {k: v for k, v in entry.items() if k != "obstacles"}
+    cfg = _validate_relief_group_config(merged, f"groups[{idx}].")
+    return _pack_obstacle_meshes(group_obs), cfg
+
+
+def _resolve_relief_groups(
+    obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
+    groups: Sequence[Mapping[str, Any]] | None,
+    more_obstacles: Mapping[str, Geometry],
+    defaults: Mapping[str, Any],
+) -> list[tuple[list[dict[str, Any]], dict[str, Any]]]:
+    if groups is None:
+        collected = _collect_obstacle_arg(obstacles)
+        collected.extend(
+            _require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles)
+        )
+        if not collected:
+            message = "envelope_relief requires at least one obstacle geometry or non-empty groups"
+            raise ValueError(message)
+        cfg = _validate_relief_group_config(dict(defaults) | {"weight": 1.0}, "")
+        return [(_pack_obstacle_meshes(collected), cfg)]
+
+    if obstacles is not None:
+        message = "pass either obstacles or groups, not both"
+        raise ValueError(message)
+    if isinstance(groups, str | bytes | bytearray) or not isinstance(groups, Sequence):
+        message = f"groups must be a sequence of mappings, got {type(groups).__name__}"
+        raise TypeError(message)
+    if len(groups) == 0:
+        message = "groups must contain at least one group mapping"
+        raise ValueError(message)
+
+    used_named: set[str] = set()
+    resolved = [
+        _parse_relief_group_entry(idx, entry, more_obstacles, defaults, used_named) for idx, entry in enumerate(groups)
+    ]
+    unused = sorted(set(more_obstacles) - used_named)
+    if unused:
+        message = f"unused obstacle keyword(s) with groups: {unused}"
+        raise ValueError(message)
+    return resolved
+
+
+@register(id="envelope_relief", parallel=True)
+def envelope_relief(  # noqa: PLR0913
+    geometry: Geometry,
+    obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,
+    *,
+    groups: Sequence[Mapping[str, Any]] | None = None,
+    thickness_m: float = 0.006,
+    reach_m: float = 0.025,
+    blend_m: float = 0.008,
+    smooth_radius_m: float = 0.016,
+    bending_weight: float = 0.35,
+    relief_strength: float = 0.6,
+    preserve_silhouette: float = 1.0,
+    silhouette_radius_m: float | None = None,
+    inward_scale: float = 0.5,
+    max_outward_m: float | None = 0.006,
+    max_inward_m: float | None = 0.004,
+    min_clearance_m: float | None = 0.0015,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    update_rest: bool = True,
+    **more_obstacles: Geometry,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`.
+
+    Accepts either flat obstacle inputs (`obstacles` and/or `**more_obstacles`) or per-layer `groups`
+    (`[{"obstacles": ..., "smooth_radius_m": ..., "blend_m": ..., "thickness_m": ..., "weight": ...}, ...]`,
+    where `"obstacles"` holds geometries or string names referencing `**more_obstacles` for recipe replay).
+    Each group computes overlap-capped top-2 `C^2` cubic smooth-min signed distances within `reach_m`,
+    filters the raw height offset with a matrix-free blended membrane + thin-plate screened biharmonic
+    operator (`smooth_radius_m`, `bending_weight`), optionally removes broad silhouette inflation via
+    band-pass filtering (`preserve_silhouette`, `silhouette_radius_m`), and sums asymmetric outward/inward
+    displacements along welded smooth normals. Clamps by `max_outward_m`/`max_inward_m`, optionally guards
+    minimum obstacle clearance (`min_clearance_m`), preserves zero-weight vertices bit-for-bit, and carries
+    quads, UV seams, normals, tangents, morphs, `region/*`, `skin_*`, and optional `rest`.
+    See also: `deform.resolve_clearance`, `deform.surface_conform`, `shape.fair`.
+
+    >>> from kata.core.value import Geometry
+    >>> xs = [-0.04, -0.02, 0.0, 0.02, 0.04]
+    >>> pts = [[x, y, 0.0] for y in xs for x in xs]
+    >>> quads = [[r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c] for r in range(4) for c in range(4)]
+    >>> sheet = Geometry.polygons(pts, quads, 4)
+    >>> bar = Geometry.polygons(
+    ...     [
+    ...         [-0.01, -0.02, -0.02], [0.01, -0.02, -0.02], [0.01, 0.02, -0.02], [-0.01, 0.02, -0.02],
+    ...         [-0.01, -0.02, -0.001], [0.01, -0.02, -0.001], [0.01, 0.02, -0.001], [-0.01, 0.02, -0.001],
+    ...     ],
+    ...     [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [0, 4, 7, 3], [1, 2, 6, 5]],
+    ...     4,
+    ... )
+    >>> out, report = envelope_relief(sheet, bar, preserve_silhouette=0.0)
+    >>> report["groups_evaluated"], report["penetrating_after"], bool(out.point["position"][12, 2] > 0.0)
+    (1, 0, True)
+    """
+    if not isinstance(update_rest, bool | np.bool_):
+        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
+        raise TypeError(message)
+    out_cap = _validate_optional_nonnegative_float("max_outward_m", max_outward_m)
+    in_cap = _validate_optional_nonnegative_float("max_inward_m", max_inward_m)
+    min_clear = _validate_optional_nonnegative_float("min_clearance_m", min_clearance_m)
+
+    defaults = {
+        "thickness_m": thickness_m,
+        "reach_m": reach_m,
+        "blend_m": blend_m,
+        "smooth_radius_m": smooth_radius_m,
+        "bending_weight": bending_weight,
+        "relief_strength": relief_strength,
+        "preserve_silhouette": preserve_silhouette,
+        "silhouette_radius_m": silhouette_radius_m,
+        "inward_scale": inward_scale,
+    }
+    packed_groups = _resolve_relief_groups(obstacles, groups, more_obstacles, defaults)
+    dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
+
+    mesh = packing.from_geometry(geometry)
+    mesh_weights = _mesh_weights_for_rows(geometry, mesh["point_ids"], dense_w)
+    moved, report = native.envelope_relief(
+        mesh,
+        packed_groups,
+        max_outward_m=out_cap,
+        max_inward_m=in_cap,
+        min_clearance_m=min_clear,
+        weights=mesh_weights,
+        update_rest=bool(update_rest),
+    )
+    if missing_w:
+        report = {
+            **report,
+            "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
+        }
+    return packing.to_geometry(moved, geometry.whole), report

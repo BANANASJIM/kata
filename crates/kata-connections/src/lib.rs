@@ -13,6 +13,7 @@ pub mod layer;
 mod meet;
 pub mod placement;
 pub mod relax;
+pub mod relief;
 mod replay;
 mod shells;
 mod slide;

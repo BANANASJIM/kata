@@ -191,6 +191,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_skeleton,
         deform::kernel_cage_bind,
         deform::kernel_cage_deform,
+        deform::kernel_envelope_relief,
         deform::kernel_resolve_clearance,
         deform::kernel_surface_conform,
         deform::kernel_surface_relax,

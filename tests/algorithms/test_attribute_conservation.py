@@ -413,6 +413,34 @@ def test_deform_operators_conserve_and_rotate_attributes() -> None:
     cleared, _ = deform.resolve_clearance(base, obstacle, clearance_m=0.005, falloff_m=0.05)
     _assert_canonical_invariants(cleared, label="deform.resolve_clearance")
 
+    # deform.envelope_relief over an underlying ridge obstacle preserves and transports all canonical attributes.
+    ridge = Geometry.polygons(
+        [
+            [0.14, 0.05, -0.02],
+            [0.26, 0.05, -0.02],
+            [0.26, 0.15, -0.02],
+            [0.14, 0.15, -0.02],
+            [0.14, 0.05, 0.005],
+            [0.26, 0.05, 0.005],
+            [0.26, 0.15, 0.005],
+            [0.14, 0.15, 0.005],
+        ],
+        [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [0, 4, 7, 3], [1, 2, 6, 5]],
+        4,
+    )
+    relieved, _ = deform.envelope_relief(
+        base,
+        ridge,
+        thickness_m=0.015,
+        reach_m=0.05,
+        smooth_radius_m=0.03,
+        preserve_silhouette=0.0,
+        max_outward_m=0.01,
+    )
+    _assert_canonical_invariants(relieved, label="deform.envelope_relief")
+    assert not np.allclose(relieved.corner["shading_normal"], base.corner["shading_normal"])
+    np.testing.assert_array_equal(relieved.corner["tangent"][:, 3], base.corner["tangent"][:, 3])
+
     # deform.surface_relax onto a tilted surface rotates normal, shading_normal, outline_normal, and tangent.xyz.
     relaxed, _ = deform.surface_relax(base, tilted_plane, iterations=8, step=0.4, boundary="free")
     _assert_canonical_invariants(relaxed, label="deform.surface_relax")
