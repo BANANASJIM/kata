@@ -23,10 +23,13 @@ DEFAULT_SHELL_RADIUS_M = 5e-4
 MIN_SHELL_RADIUS_M = 1e-4
 VIRTUAL_DENSITY_KG_M3 = 1000.0
 DEFAULT_DT_S = 0.02
+CONTACT_FREE_DT_S = 0.05
 SETTLE_DISP_TOL_M = 1e-5
 MIN_SETTLE_FRAMES = 4
-MAX_FRAMES_CAP = 160
 MAX_NEWTON_CAP = 256
+NEWTON_VEL_TOL_MIN = 1e-6
+NEWTON_VEL_TOL_MAX = 1e-4
+PCG_TOL_RATE = 1e-4
 HARD_PIN_MIN_STRENGTH_RATE = 5e4
 HARD_PIN_MIN_STIFFNESS_N_M = 1e6
 MAX_STRENGTH_RATE = 1e8
@@ -304,6 +307,10 @@ def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]], shell_i
     return float(min(max(upper, 1e-5), 4e-3))
 
 
+def _select_dt(problem: dict[str, Any]) -> float:
+    return DEFAULT_DT_S if problem["pairs"] else CONTACT_FREE_DT_S
+
+
 def _configure_scene(problem: dict[str, Any], d_hat: float, dt: float) -> dict[str, Any]:
     from uipc import Scene  # noqa: PLC0415
 
@@ -319,12 +326,14 @@ def _configure_scene(problem: dict[str, Any], d_hat: float, dt: float) -> dict[s
     cfg["contact"]["d_hat"] = d_hat
     cfg["contact"]["eps_velocity"] = max(float(contact_params["friction_stick_slide_threshold"]), 1e-4)
 
+    tol_n = float(problem["tolerance_n"])
+    vel_tol = min(max(0.1 * tol_n, NEWTON_VEL_TOL_MIN), NEWTON_VEL_TOL_MAX)
     cfg["linear_system"]["solver"] = "fused_pcg"
     cfg["linear_system"]["fem_preconditioner"] = "mas"
-    cfg["linear_system"]["tol_rate"] = 1e-3
+    cfg["linear_system"]["tol_rate"] = min(vel_tol, PCG_TOL_RATE)
 
     cfg["newton"]["max_iter"] = max(min(int(problem["iterations"]), MAX_NEWTON_CAP), 64)
-    cfg["newton"]["velocity_tol"] = 1e-5
+    cfg["newton"]["velocity_tol"] = vel_tol
     cfg["sanity_check"]["enable"] = 1
     return cfg
 
@@ -1192,23 +1201,105 @@ class _SceneBuilder:
             self._create_link_stitch(f"cross_links_sp_{idx}", states[soft_idx].slot, anchor_slot, entries)
 
 
-def _estimate_residual_n(
+def _step_metrics(
     states: list[_BodyState],
     curr: list[np.ndarray],
     prev: list[np.ndarray],
-    prev2: list[np.ndarray],
+    v_prev: list[np.ndarray],
     dt: float,
-) -> float:
-    inv_dt2 = 1.0 / (dt * dt)
+) -> tuple[float, float, float, list[np.ndarray]]:
+    inv_dt = 1.0 / dt
+    v_curr = [(c - p) * inv_dt for c, p in zip(curr, prev, strict=True)]
+    max_disp = max(
+        (float(np.linalg.norm(c - p, axis=1).max()) for c, p in zip(curr, prev, strict=True) if len(c) > 0),
+        default=0.0,
+    )
     worst = 0.0
-    for st, c, p1, p2 in zip(states, curr, prev, prev2, strict=True):
+    kinetic_energy = 0.0
+    for st, vc, vp in zip(states, v_curr, v_prev, strict=True):
         free = ~st.fixed_mask
-        if not np.any(free) or not np.any(st.nodal_mass[free] > 0.0):
+        if not np.any(free):
             continue
-        accel = (c[free] - 2.0 * p1[free] + p2[free]) * inv_dt2
-        peak = float(np.linalg.norm(st.nodal_mass[free, None] * accel, axis=1).max())
+        mass = st.nodal_mass[free]
+        if not np.any(mass > 0.0):
+            continue
+        # Exact BDF1 static equilibrium residual: -grad Phi(x_k) = M * (v_k - v_start_{k-1}) / dt.
+        accel = (vc[free] - vp[free]) * inv_dt
+        peak = float(np.linalg.norm(mass[:, None] * accel, axis=1).max())
         worst = max(worst, peak)
-    return worst
+        kinetic_energy += 0.5 * float(np.sum(mass * np.sum(vc[free] ** 2, axis=1)))
+    return max_disp, worst, kinetic_energy, v_curr
+
+
+def _make_velocity_quencher(world: object) -> Callable[[], None] | None:
+    from uipc import builtin, view  # noqa: PLC0415
+    from uipc.core import FiniteElementStateAccessorFeature  # noqa: PLC0415
+
+    fe_acc = world.features().find(FiniteElementStateAccessorFeature)  # type: ignore[attr-defined]
+    if fe_acc is None or int(fe_acc.vertex_count()) <= 0:
+        return None
+    state_geo = fe_acc.create_geometry()
+    vel_slot = state_geo.vertices().create(builtin.velocity, np.zeros((3, 1), dtype=np.float64))
+
+    def quench() -> None:
+        view(vel_slot)[:] = 0.0
+        fe_acc.copy_from(state_geo)
+
+    return quench
+
+
+@dataclass(frozen=True)
+class _SettleConfig:
+    dt: float
+    continuation_steps: int
+    max_frames: int
+    min_check_frame: int
+    tol_n: float
+
+
+def _run_settle_loop(
+    world: object,
+    states: list[_BodyState],
+    cfg: _SettleConfig,
+) -> tuple[bool, int, float, list[np.ndarray]]:
+    quench_fem = _make_velocity_quencher(world)
+    prev = [st.positions() for st in states]
+    v_prev = [np.zeros_like(p) for p in prev]
+    prev_ke = 0.0
+    frames_run = 0
+    converged = False
+    residual_n = 0.0
+
+    for frame in range(1, cfg.max_frames + 1):
+        world.advance()  # type: ignore[attr-defined]
+        world.retrieve()  # type: ignore[attr-defined]
+        frames_run = frame
+        curr = [st.positions() for st in states]
+        if any(not np.all(np.isfinite(arr)) for arr in curr):
+            msg = "uipc produced non-finite vertex positions"
+            raise RuntimeError(msg)
+        max_disp, residual_n, ke, v_curr = _step_metrics(states, curr, prev, v_prev, cfg.dt)
+        prev = curr
+        if frame >= cfg.min_check_frame and max_disp < SETTLE_DISP_TOL_M and residual_n <= cfg.tol_n:
+            converged = True
+            break
+
+        # Kinetic damping (Cundall dynamic relaxation) after continuation completes:
+        # quench FEM velocities once continuation finishes and at every kinetic-energy peak
+        # so low-frequency modes settle rapidly without impeding monotonic fall or contact approach.
+        quench_now = quench_fem is not None and (
+            (cfg.continuation_steps > 1 and frame == cfg.continuation_steps)
+            or (frame > cfg.continuation_steps and prev_ke > 0.0 and ke < prev_ke)
+        )
+        if quench_now and quench_fem is not None:
+            quench_fem()
+            v_prev = [np.zeros_like(v) for v in v_curr]
+            prev_ke = 0.0
+        else:
+            v_prev = v_curr
+            prev_ke = ke if frame >= cfg.continuation_steps else 0.0
+
+    return converged, frames_run, residual_n, prev
 
 
 def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
@@ -1217,17 +1308,21 @@ def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     Logger.set_level(Logger.Level.Warn)
     t0 = time.perf_counter()
 
-    dt = DEFAULT_DT_S
+    dt = _select_dt(problem)
     continuation_steps = max(int(config.get("continuation_steps", 1)), 1)
     builder = _SceneBuilder(problem, dt, continuation_steps)
     states = [builder.build_body(i, body) for i, body in enumerate(problem["bodies"])]
     builder.build_stitches(states)
     builder.build_links(states)
 
-    settle_budget = max(min(int(problem["iterations"]), MAX_FRAMES_CAP), 40)
-    max_frames = continuation_steps + settle_budget
-    min_check_frame = continuation_steps + MIN_SETTLE_FRAMES
-    tol_n = float(problem["tolerance_n"])
+    settle_budget = max(int(problem["iterations"]), 1)
+    settle_cfg = _SettleConfig(
+        dt=dt,
+        continuation_steps=continuation_steps,
+        max_frames=continuation_steps + settle_budget,
+        min_check_frame=continuation_steps + min(MIN_SETTLE_FRAMES, settle_budget),
+        tol_n=float(problem["tolerance_n"]),
+    )
 
     with tempfile.TemporaryDirectory(prefix="kata-uipc-") as ws:
         world = World(Engine("cuda", ws))
@@ -1238,43 +1333,20 @@ def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, 
             msg = f"uipc World failed SanityCheck: {suffix}"
             raise RuntimeError(msg)
 
-        prev = [st.positions() for st in states]
-        prev2 = [p.copy() for p in prev]
-        frames_run = 0
-        converged = False
-        residual_n = 0.0
+        converged, frames_run, residual_n, positions = _run_settle_loop(world, states, settle_cfg)
 
-        for frame in range(1, max_frames + 1):
-            world.advance()
-            world.retrieve()
-            frames_run = frame
-            curr = [st.positions() for st in states]
-            if any(not np.all(np.isfinite(arr)) for arr in curr):
-                msg = "uipc produced non-finite vertex positions"
-                raise RuntimeError(msg)
-            max_disp = max(
-                (float(np.linalg.norm(c - p, axis=1).max()) for c, p in zip(curr, prev, strict=True) if len(c) > 0),
-                default=0.0,
-            )
-            residual_n = _estimate_residual_n(states, curr, prev, prev2, dt)
-            prev2 = prev
-            prev = curr
-            if frame >= min_check_frame and max_disp < SETTLE_DISP_TOL_M and residual_n <= tol_n:
-                converged = True
-                break
-
-        elapsed = time.perf_counter() - t0
-        if not math.isfinite(residual_n):
-            msg = f"uipc residual is non-finite: {residual_n}"
-            raise RuntimeError(msg)
-        return {
-            "converged": converged,
-            "newton_steps": frames_run,
-            "retries": 0,
-            "residual_n": residual_n,
-            "seconds": elapsed,
-            "positions": [arr.tolist() for arr in prev],
-        }
+    elapsed = time.perf_counter() - t0
+    if not math.isfinite(residual_n):
+        msg = f"uipc residual is non-finite: {residual_n}"
+        raise RuntimeError(msg)
+    return {
+        "converged": converged,
+        "newton_steps": frames_run,
+        "retries": 0,
+        "residual_n": residual_n,
+        "seconds": elapsed,
+        "positions": [arr.tolist() for arr in positions],
+    }
 
 
 def main() -> None:

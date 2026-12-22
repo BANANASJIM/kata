@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, shape, simulate, source, volume
+from kata.algorithms import connect, deform, shape, simulate, source, surface, volume
 from kata.core import packing
 from kata.core.value import Data, Geometry
 
@@ -1972,3 +1972,131 @@ def test_uipc_coupled_dual_lobe_membrane_self_contact_valley(monkeypatch: pytest
         assert sh_out[row * 9 + 6, 0] - sh_out[row * 9 + 2, 0] < 0.009
     z_flank = 0.5 * (float(sh_out[9:13, 2].max()) + float(sh_out[14:18, 2].max()))
     assert z_flank - sh_out[9 + 4, 2] > (0.053 - 0.022) + 0.0025
+
+
+def test_uipc_worker_quasistatic_step_metrics_and_dt() -> None:
+    import importlib.util  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    worker_path = Path(__file__).resolve().parents[2] / "crates" / "kata-uipc" / "worker" / "uipc_worker.py"
+    spec = importlib.util.spec_from_file_location("kata_uipc_worker_qs_test", worker_path)
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        assert mod._select_dt({"pairs": []}) == mod.CONTACT_FREE_DT_S  # noqa: SLF001
+        assert mod._select_dt({"pairs": [[0, 1]]}) == mod.DEFAULT_DT_S  # noqa: SLF001
+
+        state = mod._BodyState(  # noqa: SLF001
+            slot=None,
+            rest_slot=None,
+            rest_sc=None,
+            fixed_mask=np.array([True, False], dtype=bool),
+            nodal_mass=np.array([2.0, 0.5], dtype=np.float64),
+        )
+        dt = 0.05
+        prev = [np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float64)]
+        curr = [np.array([[0.0, 0.0, 0.0], [0.0, -0.01, 0.0]], dtype=np.float64)]
+
+        # After a velocity quench (v_prev = 0), exact BDF1 residual is M * (x_k - x_{k-1}) / dt^2.
+        v_zero = [np.zeros((2, 3), dtype=np.float64)]
+        max_disp, res_quenched, ke, v_curr = mod._step_metrics([state], curr, prev, v_zero, dt)  # noqa: SLF001
+        assert max_disp == pytest.approx(0.01)
+        assert res_quenched == pytest.approx(0.5 * 0.01 / (dt * dt))
+        assert ke == pytest.approx(0.5 * 0.5 * (0.01 / dt) ** 2)
+        np.testing.assert_allclose(v_curr[0][1], [0.0, -0.2, 0.0])
+
+        # Constant velocity across consecutive frames has zero inertial acceleration residual.
+        curr2 = [np.array([[0.0, 0.0, 0.0], [0.0, -0.02, 0.0]], dtype=np.float64)]
+        _, res_const_v, _, _ = mod._step_metrics([state], curr2, curr, v_curr, dt)  # noqa: SLF001
+        assert res_const_v == pytest.approx(0.0, abs=1e-12)
+    finally:
+        sys.modules.pop(spec.name, None)
+
+
+@pytest.mark.solver
+def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not _uipc_cuda_available():
+        pytest.skip("uipc CUDA backend unavailable")
+
+    nx, ny = 4, 4
+    rows = [
+        [[-0.10 + 0.20 * col / nx, 1.60 - 0.30 * row / ny, -0.14] for col in range(nx + 1)] for row in range(ny + 1)
+    ]
+    curtain_quad = surface.subd_cage(rows)
+    cage_geom, _ = surface.surface_shell(curtain_quad, thickness_m=0.025)
+    cage_vol, _ = volume.tet_mesh(cage_geom)
+    soft_cage = simulate.soften(cage_geom, material={"kind": "solid", "mu_pa": 8000.0, "kappa_pa": 25000.0})
+    top_y = float(cage_geom.point["position"][:, 1].max())
+    top_ids = [
+        int(pid)
+        for pid, pos in zip(cage_geom.point["id"], cage_geom.point["position"], strict=True)
+        if float(pos[1]) >= top_y - 1e-4
+    ]
+    rest_pos = cage_geom.point["position"].astype(np.float64)
+
+    # 1. Contact-free hanging curtain: kinetic damping converges rapidly to static equilibrium matching Stark.
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "stark")
+    s_res, s_rep = simulate.soft_solve(
+        bodies={"curtain": {"fixed": top_ids, "density_kg_m3": 300.0}},
+        gravity=[0.0, -9.81, -6.0],
+        iterations=120,
+        tolerance_n=1e-3,
+        threads=1,
+        volumes=cage_vol,
+        curtain=soft_cage,
+    )
+    assert s_rep["progress"]["converged"] is True
+    s_pos = s_res["curtain"].arrays["position"].astype(np.float64)
+    s_disp = float(np.linalg.norm(s_pos - rest_pos, axis=1).max())
+
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
+    u_res, u_rep = simulate.soft_solve(
+        bodies={"curtain": {"fixed": top_ids, "density_kg_m3": 300.0}},
+        gravity=[0.0, -9.81, -6.0],
+        iterations=120,
+        tolerance_n=1e-3,
+        threads=1,
+        volumes=cage_vol,
+        curtain=soft_cage,
+    )
+    assert u_rep["solver"]["name"] == "uipc"
+    assert u_rep["progress"]["converged"] is True
+    assert u_rep["progress"]["residual_n"] <= 1e-3
+    assert u_rep["progress"]["newton_steps"] < 60
+    assert u_rep["geometry"]["inverted_cells"]["curtain"] == []
+    u_pos = u_res["curtain"].arrays["position"].astype(np.float64)
+    u_disp = float(np.linalg.norm(u_pos - rest_pos, axis=1).max())
+    assert u_disp > 0.075
+    assert abs(u_disp - s_disp) < 3e-3
+    assert float(np.linalg.norm(u_pos - s_pos, axis=1).max()) < 3e-3
+
+    # 2. Hanging curtain swinging into a frictional rigid wall: converges rapidly without penetration.
+    wall = Geometry.polygons(
+        [[-0.25, 1.10, -0.19], [0.25, 1.10, -0.19], [0.25, 1.70, -0.19], [-0.25, 1.70, -0.19]],
+        [[0, 1, 2], [0, 2, 3]],
+    )
+    c_res, c_rep = simulate.soft_solve(
+        bodies={
+            "curtain": {"fixed": top_ids, "density_kg_m3": 300.0, "thickness_m": 0.001},
+            "wall": {"thickness_m": 0.001},
+        },
+        contacts=[["curtain", "wall"]],
+        pair_friction=[0.2],
+        gravity=[0.0, -9.81, -6.0],
+        iterations=120,
+        tolerance_n=1e-3,
+        threads=1,
+        volumes=cage_vol,
+        curtain=soft_cage,
+        wall=wall,
+    )
+    assert c_rep["solver"]["name"] == "uipc"
+    assert c_rep["progress"]["converged"] is True
+    assert c_rep["progress"]["residual_n"] <= 1e-3
+    assert c_rep["progress"]["newton_steps"] < 60
+    assert c_rep["geometry"]["crossing_free"] is True
+    assert float(c_res["curtain"].arrays["position"][:, 2].min()) > -0.19
