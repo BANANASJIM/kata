@@ -1,20 +1,22 @@
 @fragment
-fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location(0) vec4<f32> {
-    // Screen Y increases downwards. Under smooth_grazing the visible side of the triangle orients
-    // the surface even when the shading normal crosses grazing inside it.
-    let side = cross(dpdy(in.world), dpdx(in.world));
+fn kata_color(
+    in: KataVarying,
+    @builtin(primitive_index) face: u32,
+    @builtin(front_facing) front_facing: bool,
+) -> @location(0) vec4<f32> {
     let base = kata_base(kata_base_uv(in));
-    if !kata_between(in.world) || (!MOVE_ALPHA && !kata_drawn(base.a)) || (IS_EXTRUDE && in.width <= 0.0) {
+    let a2c = IS_SURFACE && !PASS_HAS_BLEND && kata_host.clock.w > 0.5 && u32(kata_material.alpha.x) == 1u;
+    if !kata_between(in.world) || (!MOVE_ALPHA && !a2c && !kata_drawn(base.a * in.color.a)) || (IS_EXTRUDE && in.width <= 0.0) {
         discard;
     }
     let normal = normalize(in.normal);
     let perspective = kata_host.params.y > 0.5;
     let view = select(kata_host.forward.xyz, normalize(in.world - kata_host.eye.xyz), perspective);
     let art = normalize(in.art);
-    let oriented = select(art, -art, dot(art, side) < 0.0);
+    let oriented = select(-art, art, front_facing);
     // Keep the tangent component continuous and Surface.normal in the view hemisphere.
     let smooth_normal = oriented - 2.0 * max(dot(oriented, view), 0.0) * view;
-    let facing = select(select(art, -art, dot(art, view) > 0.0), smooth_normal, kata_material.extras.y > 0.5);
+    let facing = select(oriented, smooth_normal, kata_material.extras.y > 0.5);
     var ctx: ShadingContext;
     ctx.eye = kata_host.eye.xyz;
     ctx.view_dir = -view;
@@ -52,13 +54,36 @@ fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location
         kata_material.emissive.w > 0.5,
     );
     let result = ENTRY(
-        Geometry(in.world, normal, in.uv, in.clip.xy, in.part, face, in.uv1, in.flow, in.tangent, kata_base_uv(in)),
+        Geometry(
+            in.world,
+            normal,
+            in.uv,
+            in.clip.xy,
+            in.part,
+            face,
+            in.uv1,
+            in.flow,
+            in.tangent,
+            kata_base_uv(in),
+            in.color,
+        ),
         surface,
         ctx,
     );
-    if MOVE_ALPHA && !kata_drawn(result.alpha) { discard; }
+    let alpha_fw = fwidth(result.alpha);
+    let a2c_alpha = select(
+        select(0.0, 1.0, result.alpha >= kata_material.alpha.y),
+        saturate((result.alpha - kata_material.alpha.y) / alpha_fw + 0.5),
+        alpha_fw > 1e-4,
+    );
+    if a2c {
+        if a2c_alpha <= 0.0 { discard; }
+    } else if MOVE_ALPHA && !kata_drawn(result.alpha) {
+        discard;
+    }
     let blended = IS_SURFACE && u32(kata_material.alpha.x) == 2u;
     let premultiply = PASS_IS_MULTIPLY || (!PASS_HAS_BLEND && blended && kata_material.alpha.w > 0.5);
     let rgb = select(result.color, result.color * result.alpha, premultiply);
-    return vec4<f32>(rgb, select(1.0, result.alpha, !IS_SURFACE || blended));
+    let out_alpha = select(select(1.0, result.alpha, !IS_SURFACE || blended), a2c_alpha, a2c);
+    return vec4<f32>(rgb, out_alpha);
 }

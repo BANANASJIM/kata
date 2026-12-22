@@ -26,6 +26,7 @@ pub struct ShaderPipelineKey {
     pub depth_write: bool,
     pub depth_compare: CompareOp,
     pub stencil: StencilKey,
+    pub alpha_to_coverage: bool,
 }
 
 impl PipelineKey {
@@ -53,6 +54,14 @@ impl PipelineKey {
         match self {
             Self::Geometry | Self::Shadow => true,
             Self::Shader(key) => key.depth_write,
+        }
+    }
+
+    #[must_use]
+    pub const fn alpha_to_coverage(self) -> bool {
+        match self {
+            Self::Geometry | Self::Shadow => false,
+            Self::Shader(key) => key.alpha_to_coverage,
         }
     }
 }
@@ -99,6 +108,7 @@ fn extra_pass_draw(part: usize, pass_index: usize, pass: &Pass, material: Option
         depth_write: pass.depth_write.unwrap_or_else(|| pass.blend.is_none()),
         depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
         stencil,
+        alpha_to_coverage: false,
     });
     Some(Draw {
         part,
@@ -130,8 +140,17 @@ pub fn schedule(
     let mut opaque: Vec<usize> = (0..materials.len()).filter(|&i| !is_blend(i)).collect();
     opaque.sort_by_key(|&i| (queue(i), i));
 
-    let mut transparent: Vec<usize> = (0..materials.len()).filter(|&i| is_blend(i)).collect();
-    transparent.sort_by_cached_key(|&i| (queue(i), !depth(i).to_bits(), i));
+    let mut transparent: Vec<(usize, f32)> = (0..materials.len())
+        .filter(|&i| is_blend(i))
+        .map(|i| (i, depth(i)))
+        .collect();
+    transparent.sort_by(|&(a, da), &(b, db)| {
+        queue(a)
+            .cmp(&queue(b))
+            .then_with(|| db.total_cmp(&da))
+            .then_with(|| a.cmp(&b))
+    });
+    let transparent: Vec<usize> = transparent.into_iter().map(|(i, _)| i).collect();
 
     let surface_pass = &program.manifest.passes[0];
     let make_surface = |part: usize, blended: bool| -> Draw {
@@ -158,6 +177,7 @@ pub fn schedule(
             depth_write,
             depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
             stencil,
+            alpha_to_coverage: blend.is_none() && mat.is_some_and(|m| m.draw.alpha_mode == AlphaMode::Mask),
         });
         Draw {
             part,
@@ -213,5 +233,97 @@ pub fn width(material: Option<&StructuredMaterial>, view: &View) -> [f32; 4] {
     match unit {
         OutlineUnit::ScreenRatio => [raw_width * view.size[1] as f32, 0.0, explicit, recess],
         OutlineUnit::WorldMm => [0.0, raw_width / MM_PER_M, explicit, recess],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::schedule;
+    use crate::material;
+    use crate::program::Program;
+    use crate::recipe::Recipe;
+    use crate::scene::{PartInput, Scene};
+    use crate::{Camera, SceneInput};
+    use kata_model::Mesh;
+    use serde_json::json;
+
+    fn panel_at(z: f32) -> Mesh {
+        Mesh {
+            positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z], [1.0, 1.0, z]].into(),
+            indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn transparent_sort_orders_back_to_front_across_negative_and_positive_depths() {
+        // Camera at z=0 looking toward -Z (forward = [0, 0, -1]):
+        // depth = (center - eye).dot(forward) = -z.
+        // Part depths: z=-2.0 -> +2.0 (farthest), z=-0.5 -> +0.5, z=+0.5 -> -0.5, z=+2.0 -> -2.0 (behind eye).
+        let meshes = [panel_at(0.5), panel_at(-2.0), panel_at(2.0), panel_at(-0.5)];
+        let names = ["neg_near", "pos_far", "neg_far", "pos_near"];
+        let slots_q0 = ["material/q0".to_owned()];
+        let slots_q1 = ["material/q1".to_owned()];
+        let parts: Vec<_> = names
+            .iter()
+            .zip(&meshes)
+            .enumerate()
+            .map(|(idx, (name, mesh))| PartInput {
+                slots: if idx == 1 { &slots_q1 } else { &slots_q0 },
+                assignments: &[0, 0],
+                name,
+                mesh,
+                positions: &mesh.positions,
+                normals: None,
+            })
+            .collect();
+        let scene = Scene::from_parts(&parts, &Recipe::default())
+            .expect("scene")
+            .batches()
+            .expect("batches");
+        let cam_json = json!({"position": [0.5, 0.5, 0.0], "look_at": [0.5, 0.5, -1.0], "height": 2.0});
+        let camera = Camera::from_value(&cam_json, &[], [8, 8]).expect("camera");
+        let raw_mats = BTreeMap::from([
+            (
+                "material/q0".to_owned(),
+                json!({"draw": {"alpha_mode": "blend", "render_queue": 0}}),
+            ),
+            (
+                "material/q1".to_owned(),
+                json!({"draw": {"alpha_mode": "blend", "render_queue": 1}}),
+            ),
+        ]);
+        let images = BTreeMap::new();
+        let input = SceneInput {
+            parts,
+            materials: &raw_mats,
+            images: &images,
+        };
+        let prepared = material::prepare(&input, &scene, [0.5; 3]).expect("materials");
+        let mat_q0 = &prepared.materials["material/q0"];
+        let mat_q1 = &prepared.materials["material/q1"];
+        let program = Program::builtin("flat").expect("flat");
+
+        let draws = schedule(
+            &scene,
+            &camera,
+            &[Some(mat_q0), Some(mat_q0), Some(mat_q0), Some(mat_q0)],
+            &program,
+        );
+        let order: Vec<usize> = draws.iter().map(|d| d.part).collect();
+        // Descending depth: part 1 (+2.0), part 3 (+0.5), part 0 (-0.5), part 2 (-2.0).
+        assert_eq!(order, vec![1, 3, 0, 2]);
+
+        // Higher render_queue still draws after lower render_queue regardless of depth.
+        let queued = schedule(
+            &scene,
+            &camera,
+            &[Some(mat_q0), Some(mat_q1), Some(mat_q0), Some(mat_q0)],
+            &program,
+        );
+        let q_order: Vec<usize> = queued.iter().map(|d| d.part).collect();
+        assert_eq!(q_order, vec![3, 0, 2, 1]);
     }
 }

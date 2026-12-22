@@ -682,3 +682,57 @@ def test_zebra_shader_renders_striped_curvature_bands() -> None:
     assert float(luma.min()) < 80.0
     assert float(luma.max()) > 200.0
     assert float(luma.std()) > 40.0
+
+
+def test_vertex_color_and_hybrid_overlay_render_from_python() -> None:
+    mat = kata.Data({"open_pbr": {"base_color": [1.0, 1.0, 1.0]}, "kata_toon": {"shade_color": [0.2, 0.2, 0.2]}})
+    point_colored = _quad(material="material/m").replace(
+        point={"color": np.tile([[1.0, 0.2, 0.0]], (4, 1)).astype(np.float32)}
+    )
+    corner_colored = _quad(material="material/m").replace(
+        corner={"color": np.tile([[0.0, 0.9, 0.2, 1.0]], (4, 1)).astype(np.float32)}
+    )
+    pic_pt = kata.render({"panel": point_colored, "material/m": mat}, [0, 0], look={"shader": "hybrid"}, size=(32, 32))
+    pic_cn = kata.render({"panel": corner_colored, "material/m": mat}, [0, 0], look={"shader": "hybrid"}, size=(32, 32))
+    rgb_pt = _center(pic_pt)
+    rgb_cn = _center(pic_cn)
+    assert int(rgb_pt[0]) > 200
+    assert int(rgb_pt[2]) < 15
+    assert int(rgb_cn[1]) > 180
+    assert int(rgb_cn[0]) < 15
+
+    # Built-in hybrid opt-in stencil overlay blends occluded geometry over occluder.
+    front_q = _quad(material="material/front").replace(
+        point={"position": np.array([[0, 0, 0.2], [1, 0, 0.2], [1, 1, 0.2], [0, 1, 0.2]], dtype=np.float32)}
+    )
+    back_q = _quad(material="material/back")
+    front_mat = kata.Data(
+        {
+            "open_pbr": {"base_color": [0.0, 0.0, 1.0]},
+            "kata_toon": {"shade_color": [0.0, 0.0, 1.0]},
+            "draw": {"stencil": {"ref": 1, "write_mask": 1, "pass_op": "replace"}},
+        }
+    )
+    back_mat = kata.Data(
+        {
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.5},
+            "kata_toon": {"shade_color": [1.0, 0.0, 0.0]},
+            "draw": {
+                "alpha_mode": "opaque",
+                "stencil": {
+                    "passes": {
+                        "overlay": {"enabled": True, "ref": 1, "read_mask": 1, "write_mask": 0, "compare": "equal"}
+                    }
+                },
+            },
+        }
+    )
+    pic_ov = kata.render(
+        {"front": front_q, "back": back_q, "material/front": front_mat, "material/back": back_mat},
+        [0, 0],
+        look={"shader": "hybrid"},
+        size=(32, 32),
+    )
+    rgb_ov = _center(pic_ov)
+    assert int(rgb_ov[0]) > 120
+    assert int(rgb_ov[2]) > 120

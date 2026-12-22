@@ -941,3 +941,451 @@ fn outline_unit_falls_back_to_recipe_when_omitted_in_material() {
         "recipe outline.unit must apply when material omits unit: screen_px={screen_px}, world_px={world_px}"
     );
 }
+
+#[test]
+fn front_facing_rotated_proxy_normal_is_not_inverted_while_back_facing_flips() {
+    let angle = 110.0_f32.to_radians();
+    let rotated = [angle.sin(), 0.0, angle.cos()];
+    let run = |smooth_grazing: bool, light_x: f32, from_back: bool| -> [f32; 4] {
+        let mut mesh = quad(0.0);
+        mesh.material = Some("material/m".into());
+        mesh.smooth_grazing = Some(smooth_grazing);
+        if !from_back {
+            mesh.attributes.insert(
+                "shading_normal".into(),
+                kata_model::Attribute::floats(3, rotated.repeat(4)),
+            );
+        }
+        let mut fixture = scene(&[("quad", mesh)]);
+        fixture.materials.insert(
+            "material/m".into(),
+            json!({
+                "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+                "kata_toon": {"shade_color": [0.0, 0.0, 0.0]},
+                "draw": {"double_sided": true}
+            }),
+        );
+        let light_dir = if from_back {
+            [0.0, 0.0, -1.0]
+        } else {
+            [light_x, 0.0, 0.0]
+        };
+        let lighting = json!({
+            "lights": [{"frame": "camera", "direction": light_dir, "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        });
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "lighting": lighting,
+            "msaa": false
+        }))
+        .expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        let cam = if from_back {
+            camera(r#"{"position": [1, 0.5, -3], "look_at": [1, 0.5, 0], "height": 2}"#)
+        } else {
+            front()
+        };
+        fixture
+            .draw(&cam, &recipe, &options, &Frames::new())
+            .expect("render")
+            .linear[3 * 8 + 3]
+    };
+
+    for smooth in [false, true] {
+        let lit_right = run(smooth, 1.0, false);
+        let dark_left = run(smooth, -1.0, false);
+        assert!(
+            lit_right[0] > 0.7,
+            "front-facing 110 deg proxy normal must stay lit under +X light (smooth={smooth}): {lit_right:?}"
+        );
+        assert!(
+            dark_left[0] < 0.05,
+            "front-facing 110 deg proxy normal must shadow under -X light (smooth={smooth}): {dark_left:?}"
+        );
+    }
+
+    // Back-facing quad viewed from -Z with camera light from -Z (direction [0, 0, -1] in camera frame is [0,0,+1] world?
+    // Wait: camera at -Z looking +Z has camera +Z pointing toward -Z world, so direction [0, 0, 1] in camera frame
+    // points from surface toward the camera at -Z.)
+    let mut back_mesh = quad(0.0);
+    back_mesh.material = Some("material/m".into());
+    let mut fixture = scene(&[("quad", back_mesh)]);
+    fixture.materials.insert(
+        "material/m".into(),
+        json!({
+            "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+            "kata_toon": {"shade_color": [0.0, 0.0, 0.0]},
+            "draw": {"double_sided": true}
+        }),
+    );
+    let cam_light = json!({
+        "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
+        "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+        "time": 0,
+        "seed": 0
+    });
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": "hybrid",
+        "lighting": cam_light,
+        "msaa": false
+    }))
+    .expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let back_cam = camera(r#"{"position": [1, 0.5, -3], "look_at": [1, 0.5, 0], "height": 2}"#);
+    let back_px = fixture
+        .draw(&back_cam, &recipe, &options, &Frames::new())
+        .expect("render")
+        .linear[3 * 8 + 3];
+    assert!(
+        back_px[0] > 0.7,
+        "back-facing quad normal must flip toward camera: {back_px:?}"
+    );
+}
+
+#[test]
+fn specular_band_uses_vertex_tangent_basis_when_uvs_collapse_and_falls_back_otherwise() {
+    let run = |collapsed_uv: bool, tangent: Option<[f32; 4]>, flow: [f32; 2], shift: f32| -> [f32; 4] {
+        let mut mesh = rect(0.0, 2.0, 0.0);
+        if collapsed_uv {
+            mesh.uvs = Some(vec![[0.5, 0.5]; 4].into());
+        }
+        mesh.material = Some("material/m".into());
+        if let Some(t) = tangent {
+            mesh.attributes
+                .insert("tangent".into(), kata_model::Attribute::floats(4, t.repeat(4)));
+        }
+        mesh.attributes
+            .insert("flow".into(), kata_model::Attribute::floats(2, flow.repeat(4)));
+        let mut fixture = scene(&[("quad", mesh)]);
+        fixture.materials.insert(
+            "material/m".into(),
+            json!({
+                "open_pbr": {"base_color": [0.5, 0.5, 0.5]},
+                "kata_toon": {
+                    "specular_band": {
+                        "strength": 1.0,
+                        "width": 0.35,
+                        "shift": shift,
+                        "color": [1.0, 1.0, 1.0],
+                        "sharpness": 0.8
+                    }
+                }
+            }),
+        );
+        let lighting = json!({
+            "lights": [{"frame": "camera", "direction": [0.0, 0.4, 0.9165], "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        });
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "debug.anisotropy",
+            "lighting": lighting,
+            "msaa": false
+        }))
+        .expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        render(&fixture, &recipe, &options).expect("render").linear[3 * 8 + 3]
+    };
+
+    // Collapsed UV with vertex tangent + flow=[0, 1] produces bright clean anisotropic band.
+    let vertex_collapsed = run(true, Some([1.0, 0.0, 0.0, 1.0]), [0.0, 1.0], 0.0);
+    assert!(
+        vertex_collapsed[0] > 0.7,
+        "vertex tangent basis must produce specular band even when UVs collapse: {vertex_collapsed:?}"
+    );
+    // Flipping tangent.w changes shifted band intensity along bitangent; non-unit |w| normalizes to unit sign.
+    let pos_w = run(true, Some([1.0, 0.0, 0.0, 1.0]), [0.0, 1.0], 0.9);
+    let pos_scaled = run(true, Some([1.0, 0.0, 0.0, 0.25]), [0.0, 1.0], 0.9);
+    let neg_w = run(true, Some([1.0, 0.0, 0.0, -1.0]), [0.0, 1.0], 0.9);
+    let neg_scaled = run(true, Some([1.0, 0.0, 0.0, -0.25]), [0.0, 1.0], 0.9);
+    assert!(
+        (pos_w[0] - neg_w[0]).abs() > 0.2,
+        "tangent.w handedness must orient bitangent: pos_w={pos_w:?}, neg_w={neg_w:?}"
+    );
+    assert!(
+        (pos_w[0] - pos_scaled[0]).abs() < 1e-4 && (neg_w[0] - neg_scaled[0]).abs() < 1e-4,
+        "non-unit tangent.w must normalize via sign: pos={pos_w:?}/{pos_scaled:?}, neg={neg_w:?}/{neg_scaled:?}"
+    );
+    // Without vertex tangent, valid UVs fall back to screen-space derivatives cleanly.
+    let uv_fallback = run(false, None, [0.0, 1.0], 0.0);
+    assert!(
+        uv_fallback[0] > 0.7,
+        "screen-space UV derivative fallback must work without vertex tangent: {uv_fallback:?}"
+    );
+}
+
+#[test]
+fn vertex_color_modulates_hybrid_base_and_defaults_to_identity() {
+    let run = |color_attr: Option<(usize, Vec<f32>)>| -> Output {
+        let mut mesh = quad(0.0);
+        mesh.material = Some("material/m".into());
+        if let Some((width, data)) = color_attr {
+            mesh.attributes
+                .insert("color".into(), kata_model::Attribute::floats(width, data));
+        }
+        let mut fixture = scene(&[("quad", mesh)]);
+        fixture.materials.insert(
+            "material/m".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 1.0, 1.0]},
+                "kata_toon": {"shade_color": [0.2, 0.2, 0.2]}
+            }),
+        );
+        let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid", "msaa": false})).expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        render(&fixture, &recipe, &options).expect("render")
+    };
+
+    let plain = run(None);
+    let white = run(Some((4, [1.0, 1.0, 1.0, 1.0].repeat(4))));
+    assert_eq!(plain.linear, white.linear);
+    assert_eq!(plain.color, white.color);
+
+    let rgb3 = run(Some((3, [1.0, 0.25, 0.0].repeat(4))));
+    let px = rgb3.linear[3 * 8 + 3];
+    assert!(
+        px[0] > 0.8 && px[1] > 0.15 && px[1] < 0.35 && px[2] < 0.02,
+        "RGB3 vertex color must tint base color: {px:?}"
+    );
+}
+
+#[test]
+fn msaa_alpha_to_coverage_smooths_masked_edges_without_validation_errors() {
+    let mut mesh = rect(0.0, 2.0, 0.0);
+    mesh.material = Some("material/m".into());
+    let mut fixture = scene(&[("quad", mesh)]);
+    let mut pixels = Vec::with_capacity(16 * 4);
+    for x in 0..16_u8 {
+        let alpha = x * 17;
+        pixels.extend_from_slice(&[255, 255, 255, alpha]);
+    }
+    fixture.images.insert(
+        "image/grad".into(),
+        TextureData::Rgba8 {
+            size: [16, 1],
+            pixels,
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.materials.insert(
+        "material/m".into(),
+        json!({
+            "open_pbr": {"base_color": {"image": "image/grad"}},
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5}
+        }),
+    );
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    options.shading.background = [0.0, 0.0, 0.0];
+    let run = |msaa: bool| {
+        let recipe: Recipe = serde_json::from_value(json!({"shading": "flat", "msaa": msaa})).expect("recipe");
+        render(&fixture, &recipe, &options).expect("render")
+    };
+    let hard = run(false);
+    let soft = run(true);
+    let row = 16 * 32;
+    // Far left is transparent background, far right is solid white foreground in both modes.
+    assert!(soft.linear[row + 1][0] < 0.01 && hard.linear[row + 1][0] < 0.01);
+    assert!(soft.linear[row + 30][0] > 0.95 && hard.linear[row + 30][0] > 0.95);
+    // Hard mask is strictly binary (0 or 1); MSAA alpha-to-coverage produces intermediate coverage values.
+    let hard_mid = (0..32)
+        .filter(|&x| (0.05..0.95).contains(&hard.linear[row + x][0]))
+        .count();
+    let soft_mid = (0..32)
+        .filter(|&x| (0.05..0.95).contains(&soft.linear[row + x][0]))
+        .count();
+    assert_eq!(hard_mid, 0, "non-MSAA mask should be binary");
+    assert!(
+        soft_mid >= 1,
+        "MSAA alpha-to-coverage should produce intermediate edge coverage"
+    );
+}
+
+#[test]
+fn hybrid_builtin_opt_in_overlay_pass_activates_only_on_stencil_opt_in() {
+    let run = |opt_in: bool| -> Output {
+        let mut front_mesh = rect(0.0, 1.0, 0.2);
+        front_mesh.material = Some("material/front".into());
+        let mut back_mesh = rect(0.0, 2.0, 0.0);
+        back_mesh.material = Some("material/back".into());
+        let mut fixture = scene(&[("front", front_mesh), ("back", back_mesh)]);
+        fixture.materials.insert(
+            "material/front".into(),
+            json!({
+                "open_pbr": {"base_color": [0.0, 0.0, 1.0]},
+                "kata_toon": {"shade_color": [0.0, 0.0, 1.0]},
+                "draw": {"stencil": {"ref": 1, "write_mask": 1, "pass_op": "replace"}}
+            }),
+        );
+        let mut back_draw = json!({"alpha_mode": "opaque"});
+        if opt_in {
+            back_draw["stencil"] = json!({
+                "passes": {
+                    "overlay": {
+                        "enabled": true,
+                        "ref": 1,
+                        "read_mask": 1,
+                        "write_mask": 0,
+                        "compare": "equal"
+                    }
+                }
+            });
+        }
+        fixture.materials.insert(
+            "material/back".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.5},
+                "kata_toon": {"shade_color": [1.0, 0.0, 0.0]},
+                "draw": back_draw
+            }),
+        );
+        let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid", "msaa": false})).expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        render(&fixture, &recipe, &options).expect("render")
+    };
+
+    let off = run(false);
+    let on = run(true);
+    let overlap_off = off.linear[3 * 8 + 2];
+    let overlap_on = on.linear[3 * 8 + 2];
+    let exposed_on = on.linear[3 * 8 + 5];
+    assert!(
+        overlap_off[0] < 0.05 && overlap_off[2] > 0.7,
+        "without stencil opt-in, occluded area must stay pure front occluder: {overlap_off:?}"
+    );
+    assert!(
+        overlap_on[0] > 0.35 && overlap_on[2] > 0.35,
+        "with stencil opt-in, hybrid overlay pass must blend back over front: {overlap_on:?}"
+    );
+    assert!(
+        exposed_on[0] > 0.7 && exposed_on[2] < 0.05,
+        "exposed back region must remain unblended pure red: {exposed_on:?}"
+    );
+}
+
+#[test]
+fn vertex_color_alpha_cutout_discards_picking_and_shadows() {
+    let mut front_q = quad(0.2);
+    front_q.material = Some("material/front".into());
+    front_q.attributes.insert(
+        "color".into(),
+        kata_model::Attribute::floats(4, [1.0, 0.0, 0.0, 0.0].repeat(4)),
+    );
+    let mut back_q = quad(0.0);
+    back_q.material = Some("material/back".into());
+    let mut pick_fixture = scene(&[("back", back_q), ("front", front_q)]);
+    pick_fixture.materials.insert(
+        "material/front".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0]},
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5, "cast_shadow": 1}
+        }),
+    );
+    pick_fixture.materials.insert(
+        "material/back".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.0, 1.0]},
+            "kata_toon": {"shade_color": [0.0, 0.0, 0.5]},
+            "draw": {"receive_shadow": {"layer": 0, "weight": 1.0}}
+        }),
+    );
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    for msaa in [false, true] {
+        let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid", "msaa": msaa})).expect("recipe");
+        let out = render(&pick_fixture, &recipe, &options).expect("render");
+        let hit = 3 * 8 + 3;
+        assert_eq!(out.parts[usize::try_from(out.id[hit][0]).expect("part")], "back");
+        assert!(
+            out.linear[hit][2] > 0.7 && out.linear[hit][0] < 0.05,
+            "msaa={msaa}: {:?}",
+            out.linear[hit]
+        );
+    }
+
+    let shadow_recipe: Recipe = serde_json::from_value(json!({
+        "shading": "debug.cast",
+        "msaa": false,
+        "shadows": {"resolution": 128, "layers": [{"caster_mask": 1}]}
+    }))
+    .expect("recipe");
+    let cast = render(&pick_fixture, &shadow_recipe, &options).expect("shadow render");
+    assert!(
+        cast.linear[3 * 8 + 3][0] < 0.01,
+        "masked color.a=0 caster must not cast shadow: {:?}",
+        cast.linear[3 * 8 + 3]
+    );
+}
+
+#[test]
+fn vertex_color_alpha_cutout_discards_outline_hull() {
+    let mut box_mesh = Mesh {
+        positions: vec![
+            [-0.4, -0.4, 0.4],
+            [0.4, -0.4, 0.4],
+            [0.4, 0.4, 0.4],
+            [-0.4, 0.4, 0.4],
+            [-0.4, -0.4, -0.4],
+            [0.4, -0.4, -0.4],
+            [0.4, 0.4, -0.4],
+            [-0.4, 0.4, -0.4],
+        ]
+        .into(),
+        indices: vec![
+            [0, 1, 2],
+            [0, 2, 3],
+            [5, 4, 7],
+            [5, 7, 6],
+            [4, 0, 3],
+            [4, 3, 7],
+            [1, 5, 6],
+            [1, 6, 2],
+            [3, 2, 6],
+            [3, 6, 7],
+            [4, 5, 1],
+            [4, 1, 0],
+        ]
+        .into(),
+        ..Mesh::default()
+    };
+    box_mesh.attributes.insert(
+        "color".into(),
+        kata_model::Attribute::floats(4, [1.0, 0.0, 0.0, 0.0].repeat(8)),
+    );
+    let slots = ["material/ink".to_owned()];
+    let assignments = [0usize; 12];
+    let materials = std::collections::BTreeMap::from([(
+        "material/ink".to_owned(),
+        json!({
+            "open_pbr": {"base_color": [0.9, 0.9, 0.9]},
+            "kata_toon": {"outline": {"mode": "hull", "width": 0.1, "color": [0.0, 0.0, 0.0], "lighting_mix": 0.0}},
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5}
+        }),
+    )]);
+    let images = std::collections::BTreeMap::new();
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut bg_opts: Options = serde_json::from_str(OPTIONS).expect("options");
+    bg_opts.size = [32, 32];
+    bg_opts.shading.background = [0.0, 0.0, 1.0];
+    let input = kata_view::SceneInput {
+        parts: vec![kata_view::PartInput {
+            name: "cube",
+            mesh: &box_mesh,
+            positions: &box_mesh.positions,
+            normals: None,
+            slots: &slots,
+            assignments: &assignments,
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid", "msaa": false})).expect("recipe");
+    let out = kata_view::render_values(&input, &cam, &recipe, &bg_opts, &Frames::new()).expect("outline render");
+    assert!(
+        out.color.iter().all(|px| px[0] == 0 && px[1] == 0 && px[2] == 255),
+        "masked color.a=0 outline hull must discard completely without leaving dark pixels"
+    );
+}

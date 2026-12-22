@@ -48,6 +48,7 @@ struct KataVertex {
     @location(6) flow: vec2<f32>,
     @location(7) tangent: vec4<f32>,
     @location(8) uv1: vec2<f32>,
+    @location(9) color: vec4<f32>,
     @builtin(instance_index) part: u32,
 }
 
@@ -61,6 +62,7 @@ struct KataVarying {
     @location(6) @interpolate(perspective, sample) tangent: vec4<f32>,
     @location(7) @interpolate(perspective, sample) uv1: vec2<f32>,
     @location(8) width: f32,
+    @location(9) @interpolate(perspective, sample) color: vec4<f32>,
     @location(3) @interpolate(flat) part: u32,
 }
 
@@ -76,6 +78,7 @@ fn kata_varying(vertex: KataVertex) -> KataVarying {
     out.tangent = vertex.tangent;
     out.uv1 = vertex.uv1;
     out.width = 0.0;
+    out.color = vertex.color;
     return out;
 }
 

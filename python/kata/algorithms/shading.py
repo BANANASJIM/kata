@@ -102,6 +102,82 @@ def _parse_nonneg_point_widths(raw: Any, n_points: int) -> NDArray[np.float32]:
     return np.asarray(arr, dtype=np.float32)
 
 
+def _resolve_outline_z_mapping(
+    geometry: Geometry,
+    z_offsets: Mapping[str, float],
+    inverse: NDArray[np.intp],
+) -> NDArray[np.float32]:
+    validated = [(name, _parse_real_scalar(val, f"z_offsets[{name!r}]")) for name, val in z_offsets.items()]
+    if len(inverse) == 0:
+        for name, _ in validated:
+            selection.region_face_mask(geometry, name)
+        return np.empty(0, dtype=np.float32)
+    n_groups = int(inverse.max()) + 1
+    sums = np.zeros(n_groups, dtype=np.float64)
+    counts = np.zeros(n_groups, dtype=np.int64)
+    face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
+    corner_points = geometry.corner["point"]
+    for name, val in validated:
+        region_mask = selection.region_face_mask(geometry, name)
+        pts = corner_points[region_mask[face_of_corner]]
+        if len(pts) > 0:
+            groups = np.unique(inverse[pts])
+            sums[groups] += val
+            counts[groups] += 1
+    group_z = np.divide(sums, counts, out=np.zeros(n_groups, dtype=np.float64), where=counts > 0)
+    return np.asarray(group_z[inverse], dtype=np.float32)
+
+
+def _resolve_outline_z(
+    geometry: Geometry,
+    z_offsets: float | Mapping[str, float] | ArrayLike,
+    inverse: NDArray[np.intp],
+) -> NDArray[np.float32]:
+    if isinstance(z_offsets, Mapping):
+        return _resolve_outline_z_mapping(geometry, z_offsets, inverse)
+    if isinstance(z_offsets, bool | np.bool_):
+        message = f"z_offsets must be a real number, mapping, or 1D sequence, got {type(z_offsets).__name__}"
+        raise TypeError(message)
+    n_points = len(inverse)
+    if isinstance(z_offsets, int | float | np.integer | np.floating):
+        scalar = _parse_real_scalar(z_offsets, "z_offsets")
+        return np.full(n_points, np.float32(scalar), dtype=np.float32)
+    arr = _coerce_real_1d(z_offsets, "z_offsets")
+    if arr.shape != (n_points,):
+        message = f"z_offsets array length ({len(arr)}) does not match point count ({n_points})"
+        raise ValueError(message)
+    if not bool(np.isfinite(arr).all()):
+        message = "z_offsets array values must be finite"
+        raise ValueError(message)
+    if n_points == 0:
+        return np.empty(0, dtype=np.float32)
+    n_groups = int(inverse.max()) + 1
+    sums = np.zeros(n_groups, dtype=np.float64)
+    counts = np.zeros(n_groups, dtype=np.int64)
+    np.add.at(sums, inverse, arr)
+    np.add.at(counts, inverse, 1)
+    group_z = sums / counts
+    return np.asarray(group_z[inverse], dtype=np.float32)
+
+
+def _resolve_blend_weight(blend_weight: float | ArrayLike | None, n_points: int) -> NDArray[np.float64] | float:
+    if blend_weight is None:
+        return 1.0
+    if isinstance(blend_weight, bool | np.bool_):
+        message = f"blend_weight must be a real number or 1D sequence in [0.0, 1.0], got {type(blend_weight).__name__}"
+        raise TypeError(message)
+    if isinstance(blend_weight, int | float | np.integer | np.floating):
+        return selection.validate_unit_float(blend_weight, "blend_weight")
+    arr = _coerce_real_1d(blend_weight, "blend_weight")
+    if arr.shape != (n_points,):
+        message = f"blend_weight array length ({len(arr)}) does not match point count ({n_points})"
+        raise ValueError(message)
+    if not (bool(np.isfinite(arr).all()) and bool((arr >= 0.0).all()) and bool((arr <= 1.0).all())):
+        message = "blend_weight array values must be finite and in [0.0, 1.0]"
+        raise ValueError(message)
+    return arr
+
+
 def _merge_section(base: Mapping[str, Any], updates: Mapping[str, Any] | None) -> dict[str, Any]:
     merged = dict(base)
     if updates is None:
@@ -572,6 +648,7 @@ def outline_normals(
     geometry: Geometry,
     *,
     widths: Mapping[str, float] | ArrayLike | None = None,
+    z_offsets: float | Mapping[str, float] | ArrayLike | None = None,
 ) -> Geometry:
     """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
@@ -580,6 +657,9 @@ def outline_normals(
       welded 3D positions (defaulting to `1.0` elsewhere), or
     - a per-point 1D non-negative finite float array/sequence of length `len(geometry.point["id"])`, welded
       across coincident seam positions via `min` so tips smoothly taper `point["outline_width"] -> 0.0`.
+    `z_offsets` writes signed depth bias in meters to `point["outline_z"]` from a scalar float, a
+    `{region_name: offset}` mapping (averaged across overlapping assigned regions, `0.0` elsewhere), or a
+    per-point 1D finite float array/sequence (welded across coincident seam positions via mean).
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `mesh.vertex_normals`.
 
     >>> from kata.core.value import Geometry
@@ -597,16 +677,16 @@ def outline_normals(
                 for name, _ in validated:
                     selection.region_face_mask(geometry, name)
                 updates["outline_width"] = np.empty(0, dtype=np.float32)
-                return geometry.replace(point=updates)
-            group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
-            face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
-            corner_points = geometry.corner["point"]
-            for name, width in validated:
-                region_mask = selection.region_face_mask(geometry, name)
-                pts = corner_points[region_mask[face_of_corner]]
-                np.minimum.at(group_widths, inverse[pts], np.float32(width))
-            group_widths[np.isinf(group_widths)] = np.float32(1.0)
-            updates["outline_width"] = group_widths[inverse]
+            else:
+                group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
+                face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
+                corner_points = geometry.corner["point"]
+                for name, width in validated:
+                    region_mask = selection.region_face_mask(geometry, name)
+                    pts = corner_points[region_mask[face_of_corner]]
+                    np.minimum.at(group_widths, inverse[pts], np.float32(width))
+                group_widths[np.isinf(group_widths)] = np.float32(1.0)
+                updates["outline_width"] = group_widths[inverse]
         else:
             per_point = _parse_nonneg_point_widths(widths, len(positions))
             if len(positions) == 0:
@@ -615,6 +695,8 @@ def outline_normals(
                 group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
                 np.minimum.at(group_widths, inverse, per_point)
                 updates["outline_width"] = group_widths[inverse]
+    if z_offsets is not None:
+        updates["outline_z"] = _resolve_outline_z(geometry, z_offsets, inverse)
     return geometry.replace(point=updates)
 
 
@@ -772,12 +854,14 @@ def _transfer_report(
     updated_corners: int,
     mean_deg: float,
     max_deg: float,
+    backfacing_ratio: float,
     opts: _TransferOptions,
 ) -> dict[str, Any]:
     report: dict[str, Any] = {
         "updated_corners": updated_corners,
         "mean_angle_deg": mean_deg,
         "max_angle_deg": max_deg,
+        "backfacing_ratio": backfacing_ratio,
         "wrote_outline": opts.write_outline,
     }
     if opts.transfer_flow:
@@ -800,32 +884,36 @@ def _empty_transfer_result(geometry: Geometry, opts: _TransferOptions) -> tuple[
             if "outline_normal" in geometry.point
             else np.zeros((len(geometry.point["id"]), _VEC3_DIM), dtype=np.float32)
         )
-    return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(0, 0.0, 0.0, opts)
+    return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(0, 0.0, 0.0, 0.0, opts)
 
 
 def _apply_corner_modifiers(
     geometry: Geometry,
+    geo: tuple[normals_kernel.CornerData, NDArray[np.float64]],
     proxy_corner_n: NDArray[np.float64],
     eff_corner_w: NDArray[np.float64],
-    inverse: NDArray[np.intp],
-    opts: _TransferOptions,
+    opts_and_inv: tuple[_TransferOptions, NDArray[np.intp]],
 ) -> NDArray[np.float64]:
-    data: normals_kernel.CornerData | None = None
+    data, geo_corner_n = geo
+    opts, inverse = opts_and_inv
     if opts.min_dot is not None:
-        data = _polygon_corner_data(geometry)
-        geo_corner_n = _geometric_corner_normals(geometry, data)
         eff_corner_w = eff_corner_w * normals_kernel.inner_wall_weights(
             geo_corner_n, proxy_corner_n, opts.min_dot, opts.min_dot_softness
         )
     if opts.crease_angle_deg is not None:
-        if data is None:
-            data = _polygon_corner_data(geometry)
         corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
         sizes = np.asarray(geometry.face["size"], dtype=np.int64)
         cos_thresh = math.cos(math.radians(opts.crease_angle_deg))
         creased = normals_kernel.crease_edge_corner_mask(data, corner_pts, sizes, inverse, cos_thresh)
         eff_corner_w = np.where(creased, 0.0, eff_corner_w)
     return eff_corner_w
+
+
+def _backfacing_ratio(shading_out: NDArray[np.float32], geo_corner_n: NDArray[np.float64]) -> float:
+    if len(shading_out) == 0:
+        return 0.0
+    dots = np.einsum("ij,ij->i", shading_out.astype(np.float64), geo_corner_n)
+    return float(np.mean(dots < 0.0))
 
 
 def _build_tangent_updates(
@@ -863,6 +951,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     proxy: Geometry | None = None,
     *,
     blend: float = 1.0,
+    blend_weight: float | ArrayLike | None = None,
     smooth_iters: int = 8,
     max_distance_m: float | None = None,
     falloff_m: float = 0.0,
@@ -891,6 +980,8 @@ def transfer_proxy_normals(  # noqa: PLR0913
     - Neither: internal welded 1-ring Laplacian relaxation for `smooth_iters` passes.
 
     Optional attenuation and tangent controls:
+    - `blend_weight`: optional scalar or per-point 1D float sequence in `[0.0, 1.0]` multiplying `blend` so
+      base surface normals transition smoothly into proxy normals along a per-vertex gradient without hard seams.
     - `max_distance_m` & `falloff_m`: smooth distance attenuation
       `1 - smoothstep(max(0, max_distance_m - falloff_m), max_distance_m, dist)` so far-away regions revert smoothly.
     - `min_dot` & `min_dot_softness`: smooth inner-wall protection
@@ -904,7 +995,8 @@ def transfer_proxy_normals(  # noqa: PLR0913
       Note: overwriting `corner["tangent"]` replaces MikkTSpace tangents and affects normal-map TBN.
 
     Zero-weight vertices keep their base normal bit-for-bit (including existing `point["outline_normal"]` on
-    partial masks when `write_outline=True`).
+    partial masks when `write_outline=True`). The report includes `backfacing_ratio` (fraction of corners where
+    `dot(shading_normal, geometric_normal) < 0.0`).
     See also: `shading.recompute_normals`, `shading.outline_normals`, `mesh.vertex_normals`.
 
     >>> from kata.core.value import Geometry
@@ -930,6 +1022,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
         transfer_tangent=transfer_tangent,
         write_outline=write_outline,
     )
+    blend_w = _resolve_blend_weight(blend_weight, len(geometry.point["id"]))
     vert_weights, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
     corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.intp)
     if len(corner_pts) == 0:
@@ -940,15 +1033,20 @@ def transfer_proxy_normals(  # noqa: PLR0913
     base_corners = _base_corner_normals(geometry, inverse, crease_angle_deg=opts.crease_angle_deg)
     proxy_vert_n, distances, proxy_corner_t = _proxy_normals_and_tangents(geometry, proxy, inverse, opts)
 
-    eff_vert_w = opts.blend * vert_weights
+    eff_vert_w = opts.blend * blend_w * vert_weights
     if opts.max_distance_m is not None:
         eff_vert_w = eff_vert_w * normals_kernel.distance_attenuation(distances, opts.max_distance_m, opts.falloff_m)
 
+    data = _polygon_corner_data(geometry)
+    geo_corner_n = _geometric_corner_normals(geometry, data)
     proxy_corner_n = proxy_vert_n[corner_pts]
-    eff_corner_w = _apply_corner_modifiers(geometry, proxy_corner_n, eff_vert_w[corner_pts].copy(), inverse, opts)
+    eff_corner_w = _apply_corner_modifiers(
+        geometry, (data, geo_corner_n), proxy_corner_n, eff_vert_w[corner_pts].copy(), (opts, inverse)
+    )
     shading_out, updated_corners, mean_deg, max_deg = normals_kernel.blend_normals(
         base_corners, proxy_corner_n, eff_corner_w
     )
+    backfacing = _backfacing_ratio(shading_out, geo_corner_n)
     corner_updates: dict[str, Any] = {"shading_normal": shading_out} | _build_tangent_updates(
         geometry, shading_out, proxy_corner_t, eff_corner_w, opts
     )
@@ -973,5 +1071,5 @@ def transfer_proxy_normals(  # noqa: PLR0913
         point_updates["outline_normal"] = outline_out
 
     return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(
-        updated_corners, mean_deg, max_deg, opts
+        updated_corners, mean_deg, max_deg, backfacing, opts
     )

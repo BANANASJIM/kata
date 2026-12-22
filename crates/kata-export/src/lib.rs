@@ -32,7 +32,13 @@ pub enum ShadingNormalPolicy {
     Keep,
 }
 
-const ALLOWED_CUSTOM_ATTRIBUTES: &[&str] = &["_OUTLINE_NORMAL", "_SHADING_NORMAL", "_OUTLINE_WIDTH", "_FLOW"];
+const ALLOWED_CUSTOM_ATTRIBUTES: &[&str] = &[
+    "_OUTLINE_NORMAL",
+    "_SHADING_NORMAL",
+    "_OUTLINE_WIDTH",
+    "_OUTLINE_Z",
+    "_FLOW",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -151,6 +157,38 @@ fn unit_vec3_attribute(values: &[f32], level: Level) -> Attribute {
     attr
 }
 
+fn map_scalar_point_attr(
+    mesh: &mut kata_model::Mesh,
+    src: &str,
+    dst: &str,
+    vertex_count: usize,
+    non_negative: bool,
+) -> bool {
+    let Some(attr) = mesh.attributes.get(src) else {
+        return false;
+    };
+    if !attr.is_vertex_floats() || attr.width != 1 || attr.rows() != vertex_count {
+        return false;
+    }
+    let mut attr = mesh.attributes.remove(src).expect("checked present");
+    attr.level = Level::Point;
+    if let Values::F32(ref mut col) = attr.values {
+        let sanitized: Vec<f32> = col
+            .iter()
+            .map(|&v| {
+                if v.is_finite() && (!non_negative || v >= 0.0) {
+                    v
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        *col = sanitized.into();
+    }
+    mesh.attributes.insert(dst.into(), attr);
+    true
+}
+
 fn map_normal_and_outline_attributes(
     tree: &mut PartTree,
     shading_normals: ShadingNormalPolicy,
@@ -203,21 +241,11 @@ fn map_normal_and_outline_attributes(
                 .insert("_OUTLINE_NORMAL".into(), unit_vec3_attribute(values, Level::Point));
             exported_outline.push("_OUTLINE_NORMAL");
         }
-        if let Some(attr) = mesh.attributes.get("outline_width")
-            && attr.is_vertex_floats()
-            && attr.width == 1
-            && attr.rows() == vertex_count
-        {
-            let mut attr = mesh.attributes.remove("outline_width").expect("checked present");
-            if let Values::F32(ref mut col) = attr.values {
-                let sanitized: Vec<f32> = col
-                    .iter()
-                    .map(|&v| if v.is_finite() && v >= 0.0 { v } else { 0.0 })
-                    .collect();
-                *col = sanitized.into();
-            }
-            mesh.attributes.insert("_OUTLINE_WIDTH".into(), attr);
+        if map_scalar_point_attr(mesh, "outline_width", "_OUTLINE_WIDTH", vertex_count, true) {
             exported_outline.push("_OUTLINE_WIDTH");
+        }
+        if map_scalar_point_attr(mesh, "outline_z", "_OUTLINE_Z", vertex_count, false) {
+            exported_outline.push("_OUTLINE_Z");
         }
         if !exported_outline.is_empty() {
             entry(

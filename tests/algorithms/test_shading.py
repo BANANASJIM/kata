@@ -812,7 +812,13 @@ def test_transfer_proxy_normals_masks_zero_weight_bit_exact_and_outline() -> Non
     np.testing.assert_allclose(out_dense.corner["shading_normal"][is_center], [[0.0, inv_s2, inv_s2]] * 4, atol=1e-6)
 
     out_zero, rep_zero = shading.transfer_proxy_normals(grid, proxy, blend=0.0)
-    assert rep_zero == {"updated_corners": 0, "mean_angle_deg": 0.0, "max_angle_deg": 0.0, "wrote_outline": False}
+    assert rep_zero == {
+        "updated_corners": 0,
+        "mean_angle_deg": 0.0,
+        "max_angle_deg": 0.0,
+        "backfacing_ratio": 0.25,
+        "wrote_outline": False,
+    }
     np.testing.assert_array_equal(out_zero.corner["shading_normal"], base_sn)
 
 
@@ -826,7 +832,13 @@ def test_transfer_proxy_normals_validation_empty_and_cold_replay(tmp_path: Path)
     out_empty, rep_empty = shading.transfer_proxy_normals(empty, write_outline=True)
     assert out_empty.corner["shading_normal"].shape == (0, 3)
     assert out_empty.point["outline_normal"].shape == (0, 3)
-    assert rep_empty == {"updated_corners": 0, "mean_angle_deg": 0.0, "max_angle_deg": 0.0, "wrote_outline": True}
+    assert rep_empty == {
+        "updated_corners": 0,
+        "mean_angle_deg": 0.0,
+        "max_angle_deg": 0.0,
+        "backfacing_ratio": 0.0,
+        "wrote_outline": True,
+    }
 
     for bad_blend in (-0.1, 1.1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="blend"):
@@ -1247,3 +1259,114 @@ def test_transfer_proxy_normals_authored_crease_preservation_and_outline_mapping
                 shading.outline_normals(target, widths={"top": bad_val})
         with pytest.raises(TypeError, match="widths"):
             shading.outline_normals(target, widths={"top": True})
+
+
+def test_outline_normals_z_offsets_polymorphic_welding_and_validation() -> None:
+    # Split-seam mesh: vertices 0 & 3 share [0, 0, 0]; vertices 2 & 4 share [0, 1, 0].
+    mesh = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        [0, 1, 2, 3, 4, 5],
+    ).replace(face={"region/a": [True, False], "region/b": [False, True]})
+
+    # Scalar signed z_offset fills every point.
+    out_scalar = shading.outline_normals(mesh, z_offsets=-0.004)
+    assert out_scalar.point["outline_z"].dtype == np.float32
+    np.testing.assert_allclose(out_scalar.point["outline_z"], [-0.004] * 6, atol=1e-6)
+
+    # Region mapping averages overlapping assigned regions across welded seam groups; unassigned stays 0.0.
+    out_map = shading.outline_normals(mesh, z_offsets={"a": 0.004, "b": 0.008})
+    np.testing.assert_allclose(out_map.point["outline_z"], [0.006, 0.004, 0.006, 0.006, 0.006, 0.008], atol=1e-6)
+    out_partial = shading.outline_normals(mesh, z_offsets={"a": -0.002})
+    np.testing.assert_allclose(out_partial.point["outline_z"], [-0.002, -0.002, -0.002, -0.002, -0.002, 0.0], atol=1e-6)
+
+    # Per-point sequence welds coincident seam positions via mean.
+    out_seq = shading.outline_normals(mesh, z_offsets=[0.01, -0.005, 0.002, 0.004, 0.006, 0.0])
+    np.testing.assert_allclose(out_seq.point["outline_z"], [0.007, -0.005, 0.004, 0.007, 0.004, 0.0], atol=1e-6)
+
+    # Empty mesh handles widths + z_offsets together and still validates unknown region names.
+    empty = Geometry(
+        point={"id": np.empty(0, dtype=np.uint64), "position": np.empty((0, 3), dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={
+            "id": np.empty(0, dtype=np.uint64),
+            "size": np.empty(0, dtype=np.uint32),
+            "region/a": np.empty(0, dtype=bool),
+        },
+    )
+    out_empty = shading.outline_normals(empty, widths={"a": 0.5}, z_offsets={"a": 0.002})
+    assert out_empty.point["outline_width"].shape == (0,)
+    assert out_empty.point["outline_z"].shape == (0,)
+
+    with pytest.raises(ValueError, match="no region"):
+        shading.outline_normals(empty, z_offsets={"missing": 0.001})
+    with pytest.raises(TypeError, match="z_offsets"):
+        shading.outline_normals(mesh, z_offsets=True)
+    with pytest.raises(ValueError, match="finite"):
+        shading.outline_normals(mesh, z_offsets=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        shading.outline_normals(mesh, z_offsets=[float("inf")] * 6)
+    with pytest.raises(ValueError, match="does not match point count"):
+        shading.outline_normals(mesh, z_offsets=[0.001, 0.002])
+    with pytest.raises(ValueError, match="1D"):
+        shading.outline_normals(mesh, z_offsets=np.zeros((6, 1), dtype=np.float32))
+
+
+def test_transfer_proxy_normals_blend_weight_and_backfacing_ratio() -> None:
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(corner={"normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32)})
+    proxy_up = quad.replace(corner={"shading_normal": np.tile([[0.0, 1.0, 0.0]], (4, 1)).astype(np.float32)})
+
+    # Per-point blend_weight gradient: 0.0 stays bit-exact at base normal, 0.5 bisects, 1.0 matches proxy.
+    out, rep = shading.transfer_proxy_normals(quad, proxy_up, blend=1.0, blend_weight=[0.0, 0.5, 1.0, 0.0])
+    sn = out.corner["shading_normal"]
+    np.testing.assert_array_equal(sn[[0, 3]], quad.corner["normal"][[0, 3]])
+    inv_s2 = float(1.0 / np.sqrt(2.0))
+    np.testing.assert_allclose(sn[1], [0.0, inv_s2, inv_s2], atol=1e-5)
+    np.testing.assert_allclose(sn[2], [0.0, 1.0, 0.0], atol=1e-5)
+    assert rep["updated_corners"] == 2
+    assert rep["backfacing_ratio"] == pytest.approx(0.0)
+
+    # Scalar blend_weight multiplies blend cleanly.
+    out_scalar, rep_scalar = shading.transfer_proxy_normals(quad, proxy_up, blend=1.0, blend_weight=0.5)
+    np.testing.assert_allclose(out_scalar.corner["shading_normal"], [[0.0, inv_s2, inv_s2]] * 4, atol=1e-5)
+    assert rep_scalar["updated_corners"] == 4
+    assert rep_scalar["backfacing_ratio"] == pytest.approx(0.0)
+
+    # backfacing_ratio reports exact fraction of corners with dot(shading_normal, geometric_normal) < 0.0.
+    flipped_proxy = quad.replace(
+        corner={
+            "shading_normal": np.array(
+                [[0.0, 0.0, -1.0], [0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                dtype=np.float32,
+            )
+        }
+    )
+    _, rep_half = shading.transfer_proxy_normals(quad, flipped_proxy, blend=1.0)
+    assert rep_half["backfacing_ratio"] == pytest.approx(0.5)
+
+    all_flipped = quad.replace(corner={"shading_normal": np.tile([[0.0, 0.0, -1.0]], (4, 1)).astype(np.float32)})
+    _, rep_all = shading.transfer_proxy_normals(quad, all_flipped, blend=1.0)
+    assert rep_all["backfacing_ratio"] == pytest.approx(1.0)
+
+    # Validation rejects bool, out-of-range, non-finite, wrong-length, and 2D blend_weight.
+    with pytest.raises(TypeError, match="blend_weight"):
+        shading.transfer_proxy_normals(quad, proxy_up, blend_weight=True)
+    for bad in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="blend_weight"):
+            shading.transfer_proxy_normals(quad, proxy_up, blend_weight=bad)
+    with pytest.raises(ValueError, match="does not match point count"):
+        shading.transfer_proxy_normals(quad, proxy_up, blend_weight=[0.5, 0.5])
+    with pytest.raises(ValueError, match=r"in \[0\.0, 1\.0\]"):
+        shading.transfer_proxy_normals(quad, proxy_up, blend_weight=[0.0, 0.5, 1.2, 0.0])
+    with pytest.raises(ValueError, match="1D"):
+        shading.transfer_proxy_normals(quad, proxy_up, blend_weight=np.ones((4, 1), dtype=np.float32))

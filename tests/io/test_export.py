@@ -1132,6 +1132,7 @@ def _values_with_dual_normals() -> tuple[dict[str, Value], NDArray[np.float32], 
         point={
             "outline_normal": np.tile([[1.0, 0.0, 0.0]], (n_pts, 1)).astype(np.float32),
             "outline_width": np.linspace(1.0, 0.0, n_pts, dtype=np.float32),
+            "outline_z": np.linspace(-0.003, 0.005, n_pts, dtype=np.float32),
         },
         corner={"normal": geo_n, "shading_normal": shading_n},
     )
@@ -1148,6 +1149,7 @@ def test_export_glb_and_vrm_dual_stream_normals_and_outline_attributes(tmp_path:
     assert "_SHADING_NORMAL" not in attrs_baked
     assert root_baked["accessors"][attrs_baked["_OUTLINE_NORMAL"]]["type"] == "VEC3"
     assert root_baked["accessors"][attrs_baked["_OUTLINE_WIDTH"]]["type"] == "SCALAR"
+    assert root_baked["accessors"][attrs_baked["_OUTLINE_Z"]]["type"] == "SCALAR"
     assert any("bake_to_normal" in e["note"] for e in rep_baked["manifest"])
     assert any("three-vrm" in e["note"] and "_OUTLINE_NORMAL" in e["note"] for e in rep_baked["manifest"])
 
@@ -1161,7 +1163,7 @@ def test_export_glb_and_vrm_dual_stream_normals_and_outline_attributes(tmp_path:
     root_kept = _gltf_json(glb_kept)
     attrs_kept = root_kept["meshes"][0]["primitives"][0]["attributes"]
     assert root_kept["accessors"][attrs_kept["_SHADING_NORMAL"]]["type"] == "VEC3"
-    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH"} <= set(attrs_kept)
+    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH", "_OUTLINE_Z"} <= set(attrs_kept)
     assert any("_SHADING_NORMAL" in e["note"] for e in rep_kept["manifest"])
 
     kept_path = tmp_path / "kept.glb"
@@ -1174,7 +1176,7 @@ def test_export_glb_and_vrm_dual_stream_normals_and_outline_attributes(tmp_path:
     vrm_kept, vrm_rep_kept = kata.export_vrm(values, meta=META, shading_normals="keep")
     vrm_attrs_baked = _gltf_json(vrm_baked)["meshes"][0]["primitives"][0]["attributes"]
     assert "_SHADING_NORMAL" not in vrm_attrs_baked
-    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH"} <= set(vrm_attrs_baked)
+    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH", "_OUTLINE_Z"} <= set(vrm_attrs_baked)
     assert "_SHADING_NORMAL" in _gltf_json(vrm_kept)["meshes"][0]["primitives"][0]["attributes"]
     assert any("bake_to_normal" in e["note"] for e in vrm_rep_baked["manifest"])
     assert any("_SHADING_NORMAL" in e["note"] for e in vrm_rep_kept["manifest"])
@@ -1228,7 +1230,7 @@ def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path:
             min_dot_softness=0.2,
             transfer_flow=True,
         )
-        out = shading.outline_normals(g, widths=[1.0, 1.0, 0.2, 0.2])
+        out = shading.outline_normals(g, widths=[1.0, 1.0, 0.2, 0.2], z_offsets=[0.0, 0.0, -0.002, 0.003])
         assert isinstance(out, Geometry)
         return out
 
@@ -1237,7 +1239,7 @@ def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path:
     # Both shells keep both UV0 and UV1 intact alongside transferred shading_normal, flow, and outline columns.
     for shell in (primary, coat):
         assert {"uv", "uv1", "normal", "shading_normal", "flow"} <= set(shell.corner)
-        assert {"outline_normal", "outline_width"} <= set(shell.point)
+        assert {"outline_normal", "outline_width", "outline_z"} <= set(shell.point)
 
     values["part/shell/main"] = primary
     values["part/shell/coat"] = coat
@@ -1264,12 +1266,17 @@ def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path:
             by_name = {mesh["name"]: mesh["primitives"][0]["attributes"] for mesh in root["meshes"]}
             for part_name in ("shell.main", "shell.coat"):
                 attrs = by_name[part_name]
-                assert "TEXCOORD_0" in attrs, (label, mode, part_name)
-                assert "TEXCOORD_1" in attrs, (label, mode, part_name)
-                assert "NORMAL" in attrs, (label, mode, part_name)
-                assert "_OUTLINE_NORMAL" in attrs, (label, mode, part_name)
-                assert "_OUTLINE_WIDTH" in attrs, (label, mode, part_name)
-                assert "_FLOW" in attrs, (label, mode, part_name)
+                required = {
+                    "TEXCOORD_0",
+                    "TEXCOORD_1",
+                    "NORMAL",
+                    "_OUTLINE_NORMAL",
+                    "_OUTLINE_WIDTH",
+                    "_OUTLINE_Z",
+                    "_FLOW",
+                }
+                assert required <= set(attrs), (label, mode, part_name)
+                assert root["accessors"][attrs["_OUTLINE_Z"]]["type"] == "SCALAR"
                 assert root["accessors"][attrs["_FLOW"]]["type"] == "VEC2"
                 assert root["accessors"][attrs["_FLOW"]]["componentType"] == 5126
                 if mode == "keep":

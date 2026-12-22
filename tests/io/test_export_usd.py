@@ -106,6 +106,7 @@ def _build_mixed_polygon_fixture() -> tuple[dict[str, Value], dict[str, Any]]:
     rest = points + np.float32(0.1)
     outline_n = np.tile([0.0, 1.0, 0.0], (8, 1)).astype(np.float32)
     outline_w = np.linspace(0.5, 1.5, 8, dtype=np.float32)
+    outline_z = np.linspace(-0.004, 0.006, 8, dtype=np.float32)
     corner_sharp = np.array([0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0], dtype=np.float32)
 
     geo = Geometry.polygons(points, corners, sizes, point_ids=np.arange(100, 108), face_ids=[10, 20, 30]).replace(
@@ -113,6 +114,7 @@ def _build_mixed_polygon_fixture() -> tuple[dict[str, Value], dict[str, Any]]:
             "rest": rest,
             "outline_normal": outline_n,
             "outline_width": outline_w,
+            "outline_z": outline_z,
             "corner_sharpness": corner_sharp,
             "morph/skin": np.zeros((8, 3), dtype=np.float32),
         },
@@ -144,6 +146,7 @@ def _build_mixed_polygon_fixture() -> tuple[dict[str, Value], dict[str, Any]]:
         "flow": flow,
         "outline_n": outline_n,
         "outline_w": outline_w,
+        "outline_z": outline_z,
     }
     return values, expected
 
@@ -400,6 +403,7 @@ def test_lossless_polygons_v_flipped_uvs_primvars_and_subsets(tmp_path: Path) ->
     assert np.allclose(np.asarray(pv.GetPrimvar("kata:flow").Get()), exp["flow"])
     assert np.allclose(np.asarray(pv.GetPrimvar("kata:outlineNormal").Get()), exp["outline_n"])
     assert np.allclose(np.asarray(pv.GetPrimvar("kata:outlineWidth").Get()), exp["outline_w"])
+    assert np.allclose(np.asarray(pv.GetPrimvar("kata:outlineZ").Get()), exp["outline_z"])
     assert np.allclose(np.asarray(pv.GetPrimvar("displayColor").Get()), [[0.9, 0.7, 0.6]])
     assert list(mesh.GetCreaseIndicesAttr().Get()) == [0, 1]
     assert list(mesh.GetCreaseLengthsAttr().Get()) == [2]
@@ -778,6 +782,7 @@ def _assert_roundtrip_body(
     np.testing.assert_allclose(back_body.point["rest"], expected["rest"], atol=1e-6)
     np.testing.assert_allclose(back_body.point["outline_normal"], expected["outline_n"], atol=1e-5)
     np.testing.assert_allclose(back_body.point["outline_width"], expected["outline_w"], atol=1e-6)
+    np.testing.assert_allclose(back_body.point["outline_z"], expected["outline_z"], atol=1e-6)
     np.testing.assert_allclose(back_body.point["corner_sharpness"][[1, 6]], [2.0, 3.0], atol=1e-6)
     np.testing.assert_array_equal(back_body.edge["point"], [[0, 1]])
     np.testing.assert_allclose(back_body.edge["crease"], [1.5], atol=1e-6)

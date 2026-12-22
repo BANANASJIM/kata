@@ -18,7 +18,17 @@ fn tangent_attr(mesh: &Mesh, i: usize) -> [f32; 4] {
     [0.0; 4]
 }
 
-pub type Vertex = [f32; 24];
+fn color_attr(mesh: &Mesh, i: usize) -> [f32; 4] {
+    if let Some(c) = attr::<4>(mesh, "color", i) {
+        return c;
+    }
+    if let Some([r, g, b]) = attr::<3>(mesh, "color", i) {
+        return [r, g, b, 1.0];
+    }
+    [1.0; 4]
+}
+
+pub type Vertex = [f32; 28];
 
 pub fn append(out: &mut Vec<Vertex>, part: &Shown, extrude: bool) {
     let mesh = part.mesh;
@@ -35,8 +45,10 @@ pub fn append(out: &mut Vec<Vertex>, part: &Shown, extrude: bool) {
         let [fu, fv] = attr(mesh, "flow", i).unwrap_or_default();
         let [tx, ty, tz, tw] = tangent_attr(mesh, i);
         let [u1, v1] = attr(mesh, "uv1", i).unwrap_or([u0, v0]);
+        let [cr, cg, cb, ca] = color_attr(mesh, i);
         out.push([
-            x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1,
+            x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1, cr, cg,
+            cb, ca,
         ]);
     }
 }

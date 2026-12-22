@@ -282,7 +282,7 @@ fn gltf_semantic(name: &str, width: usize) -> Option<Semantic> {
         "tangent" if matches!(width, 3 | 4) => Some(Semantic::Tangents),
         "color" if matches!(width, 3 | 4) => Some(Semantic::Colors(0)),
         "_OUTLINE_NORMAL" | "_SHADING_NORMAL" => (width == 3).then(|| semantic(name)).flatten(),
-        "_OUTLINE_WIDTH" => (width == 1).then(|| semantic(name)).flatten(),
+        "_OUTLINE_WIDTH" | "_OUTLINE_Z" => (width == 1).then(|| semantic(name)).flatten(),
         "_FLOW" => (width == 2).then(|| semantic(name)).flatten(),
         _ => {
             if let Some(rest) = name.strip_prefix("uv")

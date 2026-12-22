@@ -28,6 +28,7 @@ _KNOWN_PRIMVARS = frozenset(
         "kata:flow",
         "kata:outlineNormal",
         "kata:outlineWidth",
+        "kata:outlineZ",
         "kata:shadingNormal",
         "skel:jointIndices",
         "skel:jointWeights",
@@ -420,4 +421,5 @@ def read_mesh_primvars(  # noqa: PLR0913
         "rest": rest,
         "outline_normal": outline_normal,
         "outline_width": _read_vertex_primvar(pv_api, "kata:outlineWidth", topo.n_points, np.float32),
+        "outline_z": _read_vertex_primvar(pv_api, "kata:outlineZ", topo.n_points, np.float32),
     }

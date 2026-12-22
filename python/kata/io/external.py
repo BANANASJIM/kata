@@ -134,6 +134,7 @@ _USD_POINT_COLS = (
     ("rest", "rest"),
     ("outline_normal", "outline_normal"),
     ("outline_width", "outline_width"),
+    ("outline_z", "outline_z"),
     ("corner_sharpness", "corner_sharpness"),
     ("color", "point_color"),
     ("skin_joint", "skin_joints"),
