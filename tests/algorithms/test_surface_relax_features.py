@@ -537,6 +537,104 @@ def test_in_plane_midline_feature_curve_slides_strictly_on_symmetry_plane() -> N
         assert abs(float(out_inplane.point["position"][idx, 1] - v_mesh.point["position"][idx, 1])) > 1e-2
 
 
+def test_partial_inplane_feature_chain_bending_off_plane_stays_on_both_curve_and_plane() -> None:
+    plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+    # 5-row quad strip: feature column runs on X=0 for v0=(0,0) - v1=(0,0.03) - v2=(0,0.06),
+    # then bends smoothly by 30 deg into +X for v3 and v4.
+    bend = np.radians(30.0)
+    dx, dy = float(np.sin(bend)), float(np.cos(bend))
+    spine = [
+        (0.0, 0.0),
+        (0.0, 0.03),
+        (0.0, 0.06),
+        (0.18 * dx, 0.06 + 0.18 * dy),
+        (0.36 * dx, 0.06 + 0.36 * dy),
+    ]
+    pts: list[list[float]] = []
+    for sx, sy in spine:
+        pts.extend([[sx - 0.12, sy, 0.0], [sx, sy, 0.0], [sx + 0.12, sy, 0.0]])
+    quads = [[r * 3 + c, r * 3 + c + 1, (r + 1) * 3 + c + 1, (r + 1) * 3 + c] for r in range(4) for c in range(2)]
+    pids = np.arange(9700, 9700 + len(pts), dtype=np.uint64)
+    strip = kata.Geometry.polygons(np.asarray(pts, dtype=np.float32), quads, 4, point_ids=pids)
+
+    feat_rows = [r * 3 + 1 for r in range(5)]
+    feat_edges = [[int(pids[feat_rows[i]]), int(pids[feat_rows[i + 1]])] for i in range(4)]
+    feat_poly = np.asarray(pts, dtype=np.float64)[feat_rows]
+
+    # Only v1 (row 1) is constrained to X=0; v2..v3 are unconstrained by the plane.
+    for mode in ("laplacian", "equalize", "isotropic"):
+        out, rep = deform.surface_relax(
+            strip,
+            plane,
+            iterations=80,
+            step=0.5,
+            mode=mode,
+            slides=[{"ids": [int(pids[feat_rows[1]])], "plane": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]}],
+            feature_edges=feat_edges,
+        )
+        assert rep["feature_max_curve_deviation_m"] < 1e-6, f"mode={mode} dev={rep['feature_max_curve_deviation_m']}"
+        assert rep["folds"]["inverted"] == 0
+        p1 = out.point["position"][feat_rows[1]].astype(np.float64)
+        assert abs(p1[0]) < 1e-6, f"mode={mode} v1 left X=0 plane: x={p1[0]}"
+        assert 0.0 <= p1[1] <= 0.06 + 1e-6, f"mode={mode} v1 left coplanar sub-interval: y={p1[1]}"
+        assert _point_to_polyline_dist(p1, feat_poly) < 1e-6
+
+
+def test_transverse_open_boundary_feature_intersection_respects_boundary_modes() -> None:
+    plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+    # 3x3 slanted quad patch: bottom open boundary runs along y=0 (rows 0..2),
+    # feature chain runs along boundary (0 -> 1) then enters interior at 18.4 deg (< 45 deg) via (1 -> 4 -> 7).
+    slanted_pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.3, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.2, 0.0],
+            [0.6, 0.1, 0.0],
+            [0.95, 0.12, 0.0],
+            [0.0, 0.45, 0.0],
+            [0.9, 0.2, 0.0],
+            [1.15, 0.25, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    pids = np.arange(9800, 9809, dtype=np.uint64)
+    patch = kata.Geometry.polygons(slanted_pts, quads, 4, point_ids=pids)
+    feat_edges = [[int(pids[0]), int(pids[1])], [int(pids[1]), int(pids[4])], [int(pids[4]), int(pids[7])]]
+
+    # Under boundary="fix" and boundary="slide", vertex 1 (transverse open-boundary intersection) stays pinned on y=0.
+    for bdy in ("fix", "slide"):
+        out_b, rep_b = deform.surface_relax(
+            patch,
+            plane,
+            iterations=30,
+            step=0.45,
+            mode="laplacian",
+            boundary=bdy,
+            feature_edges=feat_edges,
+        )
+        assert rep_b["feature_max_curve_deviation_m"] < 1e-6
+        np.testing.assert_array_equal(out_b.point["position"][1], patch.point["position"][1])
+        assert rep_b["feature_vertices_pinned"] == 3  # endpoints 0, 7 + transverse boundary vertex 1
+        assert rep_b["feature_vertices_sliding"] == 1  # interior vertex 4
+
+    # Under boundary="free", vertex 1 is free to slide along the smooth 1D feature curve into the interior.
+    out_free, rep_free = deform.surface_relax(
+        patch,
+        plane,
+        iterations=30,
+        step=0.45,
+        mode="laplacian",
+        boundary="free",
+        feature_edges=feat_edges,
+    )
+    assert rep_free["feature_vertices_pinned"] == 2
+    assert rep_free["feature_vertices_sliding"] == 2
+    assert rep_free["feature_max_curve_deviation_m"] < 1e-6
+    assert float(out_free.point["position"][1, 1]) > 1e-3
+
+
 def _small_4x4_grid() -> tuple[kata.Geometry, kata.Geometry]:
     plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
     xs = [0.0, 0.1, 0.6, 1.0]

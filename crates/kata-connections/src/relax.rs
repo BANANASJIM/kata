@@ -423,6 +423,7 @@ enum VertexConstraint {
     FeatureCurveSlide {
         curve_idx: usize,
         plane: Option<(DVec3, DVec3)>,
+        s_range: Option<(f64, f64)>,
     },
 }
 
@@ -620,8 +621,13 @@ fn build_constraints(
                     curve_idx,
                     initial_s: s0,
                     plane,
+                    s_range,
                 } => {
-                    constraints[u] = VertexConstraint::FeatureCurveSlide { curve_idx, plane };
+                    constraints[u] = VertexConstraint::FeatureCurveSlide {
+                        curve_idx,
+                        plane,
+                        s_range,
+                    };
                     initial_s[u] = s0;
                     continue;
                 }
@@ -889,11 +895,16 @@ impl RelaxContext<'_> {
 
         match constraint {
             VertexConstraint::Fixed => (cur_p, cur_s, false),
-            VertexConstraint::FeatureCurveSlide { curve_idx, plane } => {
+            VertexConstraint::FeatureCurveSlide {
+                curve_idx,
+                plane,
+                s_range,
+            } => {
                 let curve = &self.feature_curves[curve_idx];
                 let (_, tangent) = curve.eval_at_s(cur_s);
                 let delta_s = delta_tan.dot(tangent) * (alpha * step_scale);
-                let (cand, next_s) = curve.advance(cur_s, delta_s, self.orig_pos[u], plane, self.opts.max_slide_m);
+                let (cand, next_s) =
+                    curve.advance(cur_s, delta_s, self.orig_pos[u], plane, s_range, self.opts.max_slide_m);
                 (cand, next_s, false)
             }
             VertexConstraint::CurveSlide { curve_idx } => {

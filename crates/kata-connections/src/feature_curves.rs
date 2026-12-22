@@ -132,19 +132,76 @@ impl FeatureCurve {
         (pt, tangent)
     }
 
-    /// Advance along the 1D curve by signed arc-length `delta_s`, enforcing optional plane and `max_slide_m`.
+    /// Compute the maximal contiguous coplanar arc-length sub-interval containing vertex `v_idx`.
+    /// Returns `None` when a closed loop is entirely coplanar so it may wrap freely.
+    pub fn coplanar_s_range(&self, v_idx: usize, origin: DVec3, normal: DVec3) -> Option<(f64, f64)> {
+        let count = self.points.len();
+        let seg_count = self.seg_tangents.len();
+        let seg_coplanar = |seg: usize| -> bool {
+            let a = self.points[seg];
+            let b = self.points[(seg + 1) % count];
+            (a - origin).dot(normal).abs() <= PLANE_COPLANAR_TOL_M
+                && (b - origin).dot(normal).abs() <= PLANE_COPLANAR_TOL_M
+        };
+        if self.closed && (0..seg_count).all(seg_coplanar) {
+            return None;
+        }
+        let s0 = self.cum_len[v_idx];
+        let mut s_lo = s0;
+        let mut s_hi = s0;
+        if self.closed {
+            let mut steps = 0;
+            let mut seg = if v_idx == 0 { seg_count - 1 } else { v_idx - 1 };
+            while steps < seg_count && seg_coplanar(seg) {
+                s_lo -= self.cum_len[seg + 1] - self.cum_len[seg];
+                seg = if seg == 0 { seg_count - 1 } else { seg - 1 };
+                steps += 1;
+            }
+            let mut f_steps = 0;
+            let mut f_seg = v_idx % seg_count;
+            while f_steps < seg_count && seg_coplanar(f_seg) {
+                s_hi += self.cum_len[f_seg + 1] - self.cum_len[f_seg];
+                f_seg = (f_seg + 1) % seg_count;
+                f_steps += 1;
+            }
+        } else {
+            let mut seg = v_idx;
+            while seg > 0 && seg_coplanar(seg - 1) {
+                seg -= 1;
+                s_lo = self.cum_len[seg];
+            }
+            let mut f_seg = v_idx;
+            while f_seg < seg_count && seg_coplanar(f_seg) {
+                f_seg += 1;
+                s_hi = self.cum_len[f_seg];
+            }
+        }
+        Some((s_lo, s_hi))
+    }
+
+    /// Advance along the 1D curve by signed arc-length `delta_s`, enforcing optional plane/sub-interval and `max_slide_m`.
     pub fn advance(
         &self,
         cur_s: f64,
         delta_s: f64,
         orig: DVec3,
         plane: Option<(DVec3, DVec3)>,
+        s_range: Option<(f64, f64)>,
         max_slide_m: Option<f64>,
     ) -> (DVec3, f64) {
-        let target_s = if self.closed {
+        let target_s = if let Some((s_lo, s_hi)) = s_range {
+            (cur_s + delta_s).clamp(s_lo, s_hi)
+        } else if self.closed {
             cur_s + delta_s
         } else {
             (cur_s + delta_s).clamp(0.0, self.total_len)
+        };
+        let finalize_s = |s: f64| -> f64 {
+            if let Some((s_lo, s_hi)) = s_range {
+                s.clamp(s_lo, s_hi)
+            } else {
+                self.wrap_or_clamp_s(s)
+            }
         };
         let eval_pt = |s: f64| -> DVec3 {
             let mut p = self.eval_at_s(s).0;
@@ -155,10 +212,10 @@ impl FeatureCurve {
         };
         let cand = eval_pt(target_s);
         let Some(cap) = max_slide_m else {
-            return (cand, self.wrap_or_clamp_s(target_s));
+            return (cand, finalize_s(target_s));
         };
         if cand.distance(orig) <= cap {
-            return (cand, self.wrap_or_clamp_s(target_s));
+            return (cand, finalize_s(target_s));
         }
         let mut lo = 0.0_f64;
         let mut hi = 1.0_f64;
@@ -176,7 +233,7 @@ impl FeatureCurve {
                 hi = mid;
             }
         }
-        (best_p, self.wrap_or_clamp_s(best_s))
+        (best_p, finalize_s(best_s))
     }
 
     /// Minimum Euclidean distance from `query` to the original 1D polyline.
@@ -208,6 +265,7 @@ pub enum FeatureVertexRole {
         curve_idx: usize,
         initial_s: f64,
         plane: Option<(DVec3, DVec3)>,
+        s_range: Option<(f64, f64)>,
     },
     ExternalSlide,
 }
@@ -301,7 +359,7 @@ fn classify_vertex(u: usize, nbrs: &[usize], input: &FeatureGraphInput<'_>, cos_
         None => None,
     };
     if input.is_boundary[u]
-        && input.boundary_mode == BoundaryMode::Fix
+        && input.boundary_mode != BoundaryMode::Free
         && !(input.bdy_adj[u].contains(&a) && input.bdy_adj[u].contains(&b))
     {
         return RawVertexClass::Pinned;
@@ -345,12 +403,14 @@ fn trace_open_chains(
                         RawVertexClass::Smooth { plane } => plane,
                         RawVertexClass::Pinned | RawVertexClass::ExternalSlide => None,
                     };
+                    let s_range = plane.and_then(|(origin, normal)| curve.coplanar_s_range(i, origin, normal));
                     roles.insert(
                         v,
                         FeatureVertexRole::Slide {
                             curve_idx,
                             initial_s: curve.cum_len[i],
                             plane,
+                            s_range,
                         },
                     );
                 }
@@ -396,12 +456,14 @@ fn trace_closed_loops(
                 RawVertexClass::Smooth { plane } => plane,
                 RawVertexClass::Pinned | RawVertexClass::ExternalSlide => None,
             };
+            let s_range = plane.and_then(|(origin, normal)| curve.coplanar_s_range(i, origin, normal));
             roles.insert(
                 v,
                 FeatureVertexRole::Slide {
                     curve_idx,
                     initial_s: curve.cum_len[i],
                     plane,
+                    s_range,
                 },
             );
         }
@@ -516,8 +578,8 @@ mod tests {
         assert!((t_fwd + t_rev).length() < 1e-12);
 
         let delta = DVec3::new(0.03, 0.02, 0.005);
-        let (p1, _) = fwd.advance(s_fwd, delta.dot(t_fwd), p_fwd, None, None);
-        let (p2, _) = rev.advance(s_rev, delta.dot(t_rev), p_rev, None, None);
+        let (p1, _) = fwd.advance(s_fwd, delta.dot(t_fwd), p_fwd, None, None, None);
+        let (p2, _) = rev.advance(s_rev, delta.dot(t_rev), p_rev, None, None, None);
         assert!(p1.distance(p2) < 1e-12);
         assert!(fwd.closest_dist(p1) < 1e-12);
 
@@ -625,5 +687,62 @@ mod tests {
         assert_eq!(net.pinned_count, 4);
         assert_eq!(net.sliding_count, 0);
         assert!(net.curves.is_empty());
+    }
+
+    #[test]
+    fn coplanar_s_range_clamps_partial_inplane_open_and_closed_curves() {
+        // Open chain: segments 0 and 1 lie in X=0, segment 2 leaves X=0.
+        let open = FeatureCurve::new(
+            vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.0, 0.03, 0.0),
+                DVec3::new(0.0, 0.06, 0.0),
+                DVec3::new(0.09, 0.21, 0.0),
+            ],
+            false,
+        )
+        .expect("open");
+        let range = open.coplanar_s_range(1, DVec3::ZERO, DVec3::X).expect("open range");
+        assert!((range.0 - 0.0).abs() < 1e-12);
+        assert!((range.1 - 0.06).abs() < 1e-12);
+        let (pt, next_s) = open.advance(
+            0.03,
+            0.5,
+            DVec3::new(0.0, 0.03, 0.0),
+            Some((DVec3::ZERO, DVec3::X)),
+            Some(range),
+            None,
+        );
+        assert!((next_s - 0.06).abs() < 1e-12);
+        assert!(pt.distance(DVec3::new(0.0, 0.06, 0.0)) < 1e-12);
+        assert!(open.closest_dist(pt) < 1e-12);
+
+        // Closed loop where segments 5 (v5->v0) and 0 (v0->v1) lie in X=0 while the rest bows into +X.
+        let closed = FeatureCurve::new(
+            vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.0, 0.1, 0.0),
+                DVec3::new(0.1, 0.2, 0.0),
+                DVec3::new(0.2, 0.1, 0.0),
+                DVec3::new(0.2, -0.1, 0.0),
+                DVec3::new(0.0, -0.1, 0.0),
+            ],
+            true,
+        )
+        .expect("closed");
+        let c_range = closed.coplanar_s_range(0, DVec3::ZERO, DVec3::X).expect("closed range");
+        assert!((c_range.0 - (-0.1)).abs() < 1e-12);
+        assert!((c_range.1 - 0.1).abs() < 1e-12);
+        let (pt_back, s_back) = closed.advance(
+            0.0,
+            -0.5,
+            DVec3::ZERO,
+            Some((DVec3::ZERO, DVec3::X)),
+            Some(c_range),
+            None,
+        );
+        assert!((s_back - (-0.1)).abs() < 1e-12);
+        assert!(pt_back.distance(DVec3::new(0.0, -0.1, 0.0)) < 1e-12);
+        assert!(closed.closest_dist(pt_back) < 1e-12);
     }
 }
