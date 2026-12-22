@@ -1,6 +1,15 @@
 """Kata's own Rust: the one place the native module is called."""
 
 from kata.kernels.native.conversion import CHANNELS, MESH, SKELETON, Mesh
+from kata.kernels.native.curve import (
+    curl_noise_3d,
+    curve_braid,
+    curve_field_deform,
+    curve_gather,
+    curve_helix,
+    curve_resample,
+    curve_sub_strands,
+)
 from kata.kernels.native.deform import (
     cage_bind,
     cage_deform,
@@ -36,7 +45,7 @@ from kata.kernels.native.garment import (
     garment_seam_anchors,
     garment_shell,
 )
-from kata.kernels.native.hair import hair_cards, hair_sheet_build, hair_style_edit, hair_style_resolve
+from kata.kernels.native.hair import hair_cards, hair_sheet
 from kata.kernels.native.io import decode_image, encode_image, export_glb, export_vrm, import_file, render
 from kata.kernels.native.mesh import (
     boundary_loops,
@@ -152,10 +161,17 @@ __all__ = [
     "connect_bind",
     "connect_follow",
     "coupling",
+    "curl_noise_3d",
     "curve_bind_fit",
     "curve_bind_refine",
+    "curve_braid",
+    "curve_field_deform",
     "curve_fit",
+    "curve_gather",
+    "curve_helix",
+    "curve_resample",
     "curve_sample",
+    "curve_sub_strands",
     "decode_image",
     "deform_apply",
     "deform_displace",
@@ -183,9 +199,7 @@ __all__ = [
     "garment_seam_anchors",
     "garment_shell",
     "hair_cards",
-    "hair_sheet_build",
-    "hair_style_edit",
-    "hair_style_resolve",
+    "hair_sheet",
     "head_spec",
     "head_surface",
     "heat_distance",

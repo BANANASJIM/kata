@@ -11,9 +11,6 @@
       "curve_thickness": {"type": "float32", "transfer": "linear"},
       "curve_twist": {"type": "float32", "transfer": "linear"},
       "curve_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
-      "hair_width": {"type": "float32", "transfer": "linear"},
-      "hair_thickness": {"type": "float32", "transfer": "linear"},
-      "hair_twist": {"type": "float32", "transfer": "linear"},
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
@@ -39,7 +36,8 @@
     "edge": {
       "point": {"type": "uint32", "width": 2, "transfer": "topology"},
       "crease": {"type": "float32", "transfer": "edge_split"},
-      "seam": {"type": "bool", "transfer": "edge_split"}
+      "seam": {"type": "bool", "transfer": "edge_split"},
+      "region/*": {"type": "bool", "transfer": "edge_split"}
     },
     "whole": {
       "joints": {"type": "names", "transfer": "keep"},
@@ -47,7 +45,6 @@
       "landmarks": {"type": "landmarks", "transfer": "derive"},
       "deliver": {"type": "bool", "transfer": "keep"},
       "soft": {"type": "data", "transfer": "keep"},
-      "hair_guides": {"type": "data", "transfer": "keep"},
       "pattern": {"type": "data", "transfer": "keep"},
       "smooth_grazing": {"type": "bool", "transfer": "keep"}
     }

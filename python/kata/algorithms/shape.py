@@ -149,7 +149,7 @@ def _transform_tangents(raw: NDArray[Any], linear: NDArray[np.float64], *, det_n
     return unit_xyz.astype(np.float32)
 
 
-_TWIST_PSEUDOSCALARS = ("curve_twist", "hair_twist")
+_TWIST_PSEUDOSCALARS = ("curve_twist",)
 _ROTATION_EPS = 1e-12
 _PARALLEL_AXIS_CUTOFF = 0.9
 

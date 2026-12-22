@@ -1,195 +1,279 @@
-"""Hair built from editable guides or paired lock rails."""
+"""Anime hair guide construction, closed-section card sweeping, and paired-rail sheet lofting."""
 
+import itertools
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from kata.core import packing
-from kata.core.algorithm import query, register
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.algorithm import register
+from kata.core.value import Geometry
 from kata.kernels import native
 
 _MIN_POINTS = 2
-_PROFILES = ("width", "thickness", "twist")
+_POINTS_NDIM = 2
+_VEC3_DIM = 3
+_NORM_EPS = 1e-9
+_AXIS_DOT_LIMIT = 0.9
+_DEFAULT_WIDTH_M = 0.02
+_DEFAULT_THICKNESS_M = 0.005
 
 
-def _curves(lines: list[Any]) -> Geometry:
-    if not lines:
-        message = "Give at least one curve"
+def _broadcast_scalar_column(value: Any, count: int, name: str) -> NDArray[np.float32]:
+    arr = np.asarray(value, dtype=np.float32)
+    if arr.ndim == 0:
+        out = np.full(count, float(arr), dtype=np.float32)
+    elif arr.shape == (count,):
+        out = arr
+    else:
+        message = f"{name} needs a scalar or length-{count} sequence, got shape {arr.shape}"
         raise ValueError(message)
-    ends = np.cumsum([len(line) for line in lines])
-    starts = np.delete(np.arange(ends[-1]), ends - 1)
-    return Geometry.polygons(np.concatenate(lines), []).replace(
-        edge={"point": np.column_stack((starts, starts + 1))}, whole={"deliver": False}
-    )
+    if not bool(np.isfinite(out).all()):
+        message = f"{name} must be finite"
+        raise ValueError(message)
+    return out
+
+
+def _broadcast_normals(value: Any, pts: NDArray[np.float32]) -> NDArray[np.float32]:
+    count = len(pts)
+    if value is None:
+        tangent = pts[1] - pts[0]
+        t_norm = float(np.linalg.norm(tangent))
+        t_unit = tangent / t_norm if t_norm > _NORM_EPS else np.array([0.0, -1.0, 0.0], dtype=np.float32)
+        ref = (
+            np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            if abs(float(t_unit[2])) < _AXIS_DOT_LIMIT
+            else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        )
+        nrm = ref - t_unit * float(np.dot(ref, t_unit))
+        nrm /= max(float(np.linalg.norm(nrm)), _NORM_EPS)
+        return np.broadcast_to(nrm, (count, _VEC3_DIM)).astype(np.float32).copy()
+    arr = np.asarray(value, dtype=np.float32)
+    if arr.shape == (_VEC3_DIM,):
+        out = np.broadcast_to(arr, (count, _VEC3_DIM)).copy()
+    elif arr.shape == (count, _VEC3_DIM):
+        out = arr.copy()
+    else:
+        message = f"normal needs shape (3,) or ({count}, 3), got {arr.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(out).all()):
+        message = "normal must be finite"
+        raise ValueError(message)
+    norms = np.linalg.norm(out, axis=1, keepdims=True)
+    if bool((norms <= _NORM_EPS).any()):
+        message = "normal vectors must be nonzero"
+        raise ValueError(message)
+    return np.asarray(out / norms, dtype=np.float32)
+
+
+def _order_guide_specs(guides: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    remaining = sorted(guides.keys())
+    while remaining:
+        next_remaining: list[str] = []
+        progressed = False
+        for name in remaining:
+            parent_name = guides[name].get("parent")
+            if parent_name is None or parent_name in seen:
+                ordered.append(name)
+                seen.add(name)
+                progressed = True
+            else:
+                next_remaining.append(name)
+        if not progressed:
+            message = f"Guide parent cycle or unknown parent among {next_remaining}"
+            raise ValueError(message)
+        remaining = next_remaining
+    return ordered
+
+
+def _validated_guide_points(name: str, spec: Mapping[str, Any], *, min_count: int) -> NDArray[np.float32]:
+    pts = np.asarray(spec["points"], dtype=np.float32)
+    if pts.ndim != _POINTS_NDIM or pts.shape[1] != _VEC3_DIM:
+        message = f"{name}: points must have shape (N, 3), got {pts.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(pts).all()):
+        message = f"{name}: points must be finite"
+        raise ValueError(message)
+    if len(pts) < min_count:
+        message = (
+            f"{name} needs at least two guide points"
+            if min_count == _MIN_POINTS
+            else f"{name} needs at least one branch point"
+        )
+        raise ValueError(message)
+    return pts
+
+
+def _resolve_junction_vertex(name: str, spec: Mapping[str, Any], guide_vertices: Mapping[str, list[int]]) -> int:
+    parent_name = str(spec["parent"])
+    parent_verts = guide_vertices[parent_name]
+    branch_at = int(spec.get("branch_at", len(parent_verts) - 1))
+    if branch_at < 0:
+        branch_at += len(parent_verts)
+    if not 0 <= branch_at < len(parent_verts):
+        message = f"{name}: branch_at {branch_at} out of range for parent {parent_name!r}"
+        raise ValueError(message)
+    return parent_verts[branch_at]
 
 
 @register(id="hair_guides")
 def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
-    """Build named edge curves. Width, thickness and twist (degrees) are scalars or samples per point.
+    """Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
 
-    Each guide needs points and width. Optional across sets the initial transverse direction, sides
-    controls tube resolution and section supplies custom cross-section coordinates.
+    Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
+    `branch_at`), optional `width`, `thickness`, `twist` (degrees), and `normal` (outward reference
+    normal). Outputs standard `curve_width`, `curve_thickness`, `curve_twist`, `curve_normal`,
+    `edge["region/<name>"]`, and `whole["deliver"] == False`.
 
-    >>> g = hair_guides(guides={"bang": {"points": [[0,1,0], [0,0,0]], "width": 0.2}})
-    >>> g.edge["point"].tolist()
-    [[0, 1]]
+    >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0, 0]], "width": 0.04}})
+    >>> g.edge["point"].tolist(), g.whole["deliver"], bool(g.edge["region/bang"].all())
+    ([[0, 1]], False, True)
     """
-    lines = []
-    metadata = {}
-    profiles: dict[str, list[Any]] = {name: [] for name in _PROFILES}
-    start = 0
-    for name, spec in sorted(guides.items()):
-        points = spec["points"]
-        count = len(points)
-        if count < _MIN_POINTS:
-            message = f"{name} needs at least two guide points"
-            raise ValueError(message)
-        lines.append(points)
-        options = {k: v for k, v in spec.items() if k not in (*_PROFILES, "points")}
-        metadata[name] = {**options, "start": start, "stop": start + count}
-        for key, rows in profiles.items():
-            samples = spec[key] if key == "width" else spec.get(key, 0)
-            rows.append(np.broadcast_to(samples, count))
-        start += count
-    return _curves(lines).replace(
-        point={f"hair_{key}": np.concatenate(rows) for key, rows in profiles.items()},
-        whole={"hair_guides": metadata},
+    if not guides:
+        message = "Give at least one guide"
+        raise ValueError(message)
+
+    positions: list[NDArray[np.float32]] = []
+    widths: list[NDArray[np.float32]] = []
+    thicknesses: list[NDArray[np.float32]] = []
+    twists: list[NDArray[np.float32]] = []
+    normals: list[NDArray[np.float32]] = []
+    edges: list[tuple[int, int]] = []
+    edge_owners: list[str] = []
+    guide_vertices: dict[str, list[int]] = {}
+    offset = 0
+
+    for name in _order_guide_specs(guides):
+        spec = guides[name]
+        is_root = spec.get("parent") is None
+        pts = _validated_guide_points(name, spec, min_count=_MIN_POINTS if is_root else 1)
+        new_ids = list(range(offset, offset + len(pts)))
+        positions.append(pts)
+        widths.append(_broadcast_scalar_column(spec.get("width", _DEFAULT_WIDTH_M), len(pts), f"{name}.width"))
+        thicknesses.append(
+            _broadcast_scalar_column(spec.get("thickness", _DEFAULT_THICKNESS_M), len(pts), f"{name}.thickness")
+        )
+        twists.append(_broadcast_scalar_column(spec.get("twist", 0.0), len(pts), f"{name}.twist"))
+        if is_root:
+            normals.append(_broadcast_normals(spec.get("normal"), pts))
+            chain_ids = new_ids
+        else:
+            junc_v = _resolve_junction_vertex(name, spec, guide_vertices)
+            parent_pos = np.concatenate(positions, axis=0)[junc_v]
+            ref_pts = np.vstack([parent_pos[None, :], pts])
+            normals.append(_broadcast_normals(spec.get("normal"), ref_pts)[1:])
+            chain_ids = [junc_v, *new_ids]
+        for a, b in itertools.pairwise(chain_ids):
+            edges.append((a, b))
+            edge_owners.append(name)
+        guide_vertices[name] = chain_ids
+        offset += len(pts)
+
+    edge_table: dict[str, Any] = {"point": np.asarray(edges, dtype=np.uint32)}
+    for name in sorted(guides.keys()):
+        edge_table[f"region/{name}"] = np.asarray([owner == name for owner in edge_owners], dtype=bool)
+
+    return Geometry.polygons(np.concatenate(positions, axis=0), []).replace(
+        point={
+            "curve_width": np.concatenate(widths),
+            "curve_thickness": np.concatenate(thicknesses),
+            "curve_twist": np.concatenate(twists),
+            "curve_normal": np.concatenate(normals, axis=0),
+        },
+        edge=edge_table,
+        whole={"deliver": False},
     )
 
 
-def _rig(skeleton: Skeleton | None) -> dict[str, Any] | None:
-    return packing.from_skeleton(skeleton) if skeleton and skeleton.names else None
+def _pack_curves(curves: Geometry) -> dict[str, Any]:
+    if "point" not in curves.corner or "size" not in curves.face:
+        curves = curves.replace(
+            corner={"point": np.empty(0, dtype=np.uint32)},
+            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        )
+    return packing.from_geometry(curves)
 
 
 @register(id="hair_cards", live=("guides",))
-def hair_cards(
+def hair_cards(  # noqa: PLR0913
     guides: Geometry,
-    skeleton: Skeleton | None = None,
     *,
-    head: str | None = None,
-    chains: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    chain_prefix: str = "hair",
-) -> tuple[Geometry | dict[str, Geometry | Skeleton], dict[str, Any]]:
-    """Sweep strips or thick tubes. Each chain lists guides and joints under head and adds a skeleton output.
+    section: str = "crescent",
+    tip: str = "welded_point",
+    width_scale: float = 1.0,
+    thickness_scale: float = 1.0,
+    uv_pad: float = 0.005,
+    cap_roots: bool = True,
+    custom_section: Sequence[Sequence[float]] | None = None,
+    custom_closed: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
+
+    Supports closed 6-8-vert anime cross-sections (`"crescent"`, `"diamond"`, `"m_ridge"`,
+    `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with crisp crease-split ridge normals,
+    manifold `out_degree >= 2` splits, clean tips (`"welded_point"`, `"quad_chisel"`, `"blunt_cap"`),
+    dual UV (`uv` strand atlas + `uv1` highlight band / inner-outer wall split), `tangent`, and `flow`.
+    Bind secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
 
     >>> from kata.algorithms.hair import hair_guides
-    >>> g = hair_guides(guides={"bang": {"points": [[0,1,0], [0,0,0]], "width": 0.2}})
-    >>> hair_cards(g)[0].face["region/bang"].tolist()
-    [True, True]
+    >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
+    >>> cards, report = hair_cards(g, section="crescent", tip="welded_point")
+    >>> report["strands"], {"uv", "uv1", "tangent", "flow"} <= cards.corner.keys()
+    (1, True)
     """
-    curves = {}
-    for name, spec in guides.whole["hair_guides"].items():
-        options = dict(spec)
-        rows = slice(options.pop("start"), options.pop("stop"))
-        curves[name] = {
-            **options,
-            "points": guides.point["position"][rows],
-            **{key: guides.point[f"hair_{key}"][rows] for key in _PROFILES},
-        }
-    group = {"guides": curves, "head": head, "chains": chains or {}}
-    mesh, rig = native.hair_cards(group, _rig(skeleton), chain_prefix)
-    if chains is not None:
-        if rig is None:
-            message = "Hair chains require a skeleton"
-            raise ValueError(message)
-        skeleton = packing.appended_skeleton(skeleton, rig)
-    geometry = packing.to_geometry(mesh, {"joints": skeleton.names} if head and skeleton else {})
-    if chains is not None and skeleton is not None:
-        return {"geometry": geometry, "skeleton": skeleton}, {}
-    return geometry, {}
+    spec: dict[str, Any] = {
+        "section": section,
+        "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
+        "custom_closed": custom_closed,
+        "tip": tip,
+        "width_scale": width_scale,
+        "thickness_scale": thickness_scale,
+        "uv_pad": uv_pad,
+        "cap_roots": cap_roots,
+    }
+    mesh, report = native.hair_cards(_pack_curves(guides), spec)
+    return packing.to_geometry(mesh), report
 
 
-@register(id="hair_style")
-def hair_style(  # noqa: PLR0913
+@register(id="hair_sheet", live=("rails",))
+def hair_sheet(  # noqa: PLR0913
+    rails: Geometry,
     *,
-    scalp: Mapping[str, Any],
-    locks: Mapping[str, Any] | None = None,
-    forks: Sequence[tuple[str, str, int]] = (),
-    masses: Mapping[str, Any] | None = None,
-    fan: Mapping[str, Any] | None = None,
-    steps: int = 4,
-    columns: int = 7,
-) -> Data:
-    """Resolve strokes, a fan and explicit lock rails. Forks share the first lock's right edge with the next left.
-
-    Scalp gives center and radii. Each lock has left and right controls, a tip, and optional thickness
-    and tip_span. Roots are scalp-relative. A fork (a, b, end) shares controls through end inclusive.
-
-    >>> s = hair_style(scalp={"center":[0,0,0],"radii":[1,1,1]}, fan={"count":3,"split":0,"hem":-1})
-    >>> len(s.value["locks"])
-    3
-    """
-    return Data(
-        native.hair_style_resolve(
-            {
-                "scalp": scalp,
-                "locks": locks or {},
-                "forks": forks,
-                "masses": masses or {},
-                "fan": fan,
-                "steps": steps,
-                "columns": columns,
-            }
-        )
-    )
-
-
-@register(id="hair_style_edit")
-def hair_style_edit(
-    style: Data, *, edits: Sequence[Mapping[str, Any]] = (), relayout: Mapping[str, Any] | None = None
-) -> tuple[Data, dict[str, Any]]:
-    """Apply set, delta and freeze edits by lock ID before replacing unfrozen controls.
-
-    Use an inclusive range for left, right or ridge edits. Tip edits need no range.
-
-    >>> from kata.algorithms.hair import hair_style
-    >>> s = hair_style(scalp={"center":[0,0,0],"radii":[1,1,1]}, fan={"count":3,"split":0,"hem":-1})
-    >>> hair_style_edit(s, edits=[{"id":"fan.0","freeze":True}])[1]
-    {'requested': ['fan.0']}
-    """
-    updated, requested = native.hair_style_edit(style.value, {"edits": edits, "relayout": relayout})
-    return Data(updated), {"requested": requested}
-
-
-@register(id="hair_sheet", live=("style",))
-def hair_sheet(
-    style: Data, skeleton: Skeleton | None = None, *, head: str | None = None
+    pairs: Sequence[tuple[int, int]] | None = None,
+    section: str = "crescent",
+    tip: str = "welded_point",
+    thickness_m: float | None = None,
+    samples: int | None = None,
+    uv_pad: float = 0.005,
+    custom_section: Sequence[Sequence[float]] | None = None,
+    custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Loft lock rails into station-identified sheets. Return outer and inner charts and shared point ID pairs.
+    """Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core.
 
-    >>> from kata.algorithms.hair import hair_style
-    >>> s = hair_style(scalp={"center":[0,0,0],"radii":[1,1,1]}, fan={"count":3,"split":0,"hem":-1})
-    >>> len(hair_sheet(s)[1]["charts"])
-    3
+    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided.
+
+    >>> from kata.algorithms.hair import hair_guides
+    >>> r = hair_guides(guides={
+    ...     "left": {"points": [[-0.03, 1, 0], [-0.02, 0.5, 0], [-0.01, 0, 0]]},
+    ...     "right": {"points": [[0.03, 1, 0], [0.02, 0.5, 0], [0.01, 0, 0]]},
+    ... })
+    >>> sheet, report = hair_sheet(r, section="diamond", tip="quad_chisel")
+    >>> report["pairs"], {"uv", "uv1", "tangent", "flow"} <= sheet.corner.keys()
+    (1, True)
     """
-    mesh, report = native.hair_sheet_build({**style.value, "head": head}, _rig(skeleton))
-    return packing.to_geometry(mesh, {"joints": skeleton.names} if head and skeleton else {}), report
-
-
-@query(id="hair_style_rails")
-def hair_style_rails(style: Data, skeleton: Skeleton | None = None, *, head: str | None = None) -> Geometry:
-    """Inspect left and right control polylines through their tip endpoints in model space.
-
-    >>> from kata.algorithms.hair import hair_style
-    >>> s = hair_style(scalp={"center":[0,0,0],"radii":[1,1,1]}, fan={"count":3,"split":0,"hem":-1})
-    >>> hair_style_rails(s).whole["deliver"]
-    False
-    """
-    scalp = style.value["scalp"]
-    lines = []
-    for lock in style.value["locks"].values():
-        for side, sign in (("left", -1), ("right", 1)):
-            tip = lock["tip"] + sign * np.asarray(lock["tip_span"]) / 2
-            line = np.array([*lock[side], tip])
-            line[0] = scalp["center"] + line[0] * scalp["radii"]
-            lines.append(line)
-    rails = _curves(lines)
-    if head is None:
-        return rails
-    if skeleton is None:
-        message = "A head joint requires a skeleton"
-        raise ValueError(message)
-    bind = np.linalg.inv(skeleton.joint["inverse_bind"][skeleton.names.index(head)])
-    return rails.replace(point={"position": rails.point["position"] @ bind[:3, :3].T + bind[:3, 3]})
+    spec: dict[str, Any] = {
+        "pairs": None if pairs is None else [[int(a), int(b)] for a, b in pairs],
+        "section": section,
+        "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
+        "custom_closed": custom_closed,
+        "tip": tip,
+        "thickness_m": thickness_m,
+        "samples": samples,
+        "uv_pad": uv_pad,
+    }
+    mesh, report = native.hair_sheet(_pack_curves(rails), spec)
+    return packing.to_geometry(mesh), report

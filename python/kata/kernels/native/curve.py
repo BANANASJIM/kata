@@ -1,0 +1,63 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from kata import _kata
+from kata.kernels.native.conversion import Mesh, _mesh, _part
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import numpy as np
+    from numpy.typing import ArrayLike, NDArray
+
+
+def curl_noise_3d(  # noqa: PLR0913
+    points: ArrayLike,
+    *,
+    kind: str = "simplex",
+    seed: int = 0,
+    frequency: float = 4.0,
+    octaves: int = 2,
+    lacunarity: float = 2.0,
+    gain: float = 0.5,
+) -> NDArray[np.float32]:
+    return _kata.kernel_curl_noise_3d(
+        points,
+        kind=kind,
+        seed=seed,
+        frequency=frequency,
+        octaves=octaves,
+        lacunarity=lacunarity,
+        gain=gain,
+    )
+
+
+def curve_resample(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_resample(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_field_deform(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_field_deform(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_helix(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_helix(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_braid(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_braid(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_gather(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_gather(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_sub_strands(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_sub_strands(_part(curves), spec)
+    return _mesh(part), report

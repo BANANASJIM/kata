@@ -122,6 +122,20 @@ Making one geometry follow others. Import via `from kata.algorithms.connect impo
 | `bind` | step | Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name. |
 | `follow` | step | Carry `driven` with its supports from where the binding captured them. |
 
+### `kata.algorithms.curve`
+
+Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers. Import via `from kata.algorithms.curve import <fn>`.
+
+| Function | Kind | Summary |
+| --- | --- | --- |
+| `curl_noise_3d` | query | Evaluate deterministic divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
+| `curve_braid` | step | Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space. |
+| `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |
+| `curve_gather` | step | Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff. |
+| `curve_helix` | step | Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning. |
+| `curve_resample` | step | Resample directed-tree curves along arc length with Bishop RMF and optional curvature adaptation. |
+| `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. |
+
 ### `kata.algorithms.deform`
 
 Deforming geometries and skeletons with smooth fields and per-vertex displacements. Import via `from kata.algorithms.deform import <fn>`.
@@ -181,16 +195,13 @@ Pattern geometry, membrane preparation and garment inspection. Import via `from 
 
 ### `kata.algorithms.hair`
 
-Hair built from editable guides or paired lock rails. Import via `from kata.algorithms.hair import <fn>`.
+Anime hair guide construction, closed-section card sweeping, and paired-rail sheet lofting. Import via `from kata.algorithms.hair import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `hair_cards` | step | Sweep strips or thick tubes. Each chain lists guides and joints under head and adds a skeleton output. |
-| `hair_guides` | step | Build named edge curves. Width, thickness and twist (degrees) are scalars or samples per point. |
-| `hair_sheet` | step | Loft lock rails into station-identified sheets. Return outer and inner charts and shared point ID pairs. |
-| `hair_style` | step | Resolve strokes, a fan and explicit lock rails. Forks share the first lock's right edge with the next left. |
-| `hair_style_edit` | step | Apply set, delta and freeze edits by lock ID before replacing unfrozen controls. |
-| `hair_style_rails` | query | Inspect left and right control polylines through their tip endpoints in model space. |
+| `hair_cards` | step | Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV. |
+| `hair_guides` | step | Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks. |
+| `hair_sheet` | step | Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core. |
 
 ### `kata.algorithms.layer`
 
