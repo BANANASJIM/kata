@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 from kata import _kata
 
 if TYPE_CHECKING:
@@ -20,9 +18,8 @@ SKELETON_OPTIONAL = ("inherit_scales", "follows")
 def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
     # The native subdivision reader requires Majority for point sharpness.
     if spec.get("carry") == "keep_id":
-        spec = {**spec, "carry": "majority"}
-    values = np.asarray(spec["values"])
-    return {**spec, "values": values.astype(np.int32)} if values.dtype == np.bool_ else spec
+        return {**spec, "carry": "majority"}
+    return spec
 
 
 def _part(mesh: Mesh) -> Any:

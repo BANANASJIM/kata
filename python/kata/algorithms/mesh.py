@@ -398,9 +398,10 @@ def mirror(
     `point["outline_normal"]`, `corner["normal"]`, and `corner["tangent"]` along `axis`. Reverses each
     polygon keeping corner 0 fixed (`[v0, v_{m-1}, ..., v1]`) so winding stays outward and quad fan diagonals
     stay unchanged, remaps `whole["landmarks"]` accordingly (`triangle = (m - 3) - k`,
-    `barycentric = [w0, w2, w1]`), optionally flips `corner["uv"]` u-coordinates to `1 - u` and negates
-    `corner["flow"][:, 0]` when `flip_u=True`, and optionally swaps left/right tokens in `whole["joints"]`
-    and `whole["landmarks"]` keys when `swap_sides=True`.
+    `barycentric = [w0, w2, w1]`), optionally flips `corner["uv"]` (and numbered UV sets `uv1`, `uv2`, ...)
+    u-coordinates to `1 - u` and negates `corner["flow"][:, 0]` when `flip_u=True`, and optionally swaps
+    left/right tokens in `whole["joints"]`, `whole["landmarks"]`, `face["region/*"]`, and `edge["region/*"]`
+    when `swap_sides=True`.
     See also: `mesh.symmetry_map`, `shape.symmetrize`.
 
     >>> from kata.core.value import Geometry

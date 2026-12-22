@@ -227,12 +227,6 @@ fn allocate_bucket_counts(bucket_sizes: &[usize], target_total: usize) -> Result
     Ok(alloc)
 }
 
-struct WardCluster {
-    members: Vec<usize>,
-    min_member: usize,
-    mean: Vec<f64>,
-}
-
 fn squared_dist(a: &[f64], b: &[f64]) -> f64 {
     a.iter()
         .zip(b.iter())
@@ -243,55 +237,175 @@ fn squared_dist(a: &[f64], b: &[f64]) -> f64 {
         .sum()
 }
 
+struct WardMerge {
+    cost: f64,
+    left: usize,
+    right: usize,
+    node: usize,
+}
+
+fn ward_nearest_neighbor(
+    u: usize,
+    prev: Option<usize>,
+    active: &[usize],
+    dist: &[f64],
+    min_member: &[usize],
+    n: usize,
+) -> (usize, f64) {
+    let row = u * n;
+    let mut best_v = usize::MAX;
+    let mut best_cost = f64::INFINITY;
+    let mut best_min = usize::MAX;
+    for &v in active {
+        if v == u {
+            continue;
+        }
+        let cost = dist[row + v];
+        let mv = min_member[v];
+        let better = if cost + 1e-15 < best_cost {
+            true
+        } else if (cost - best_cost).abs() <= 1e-15 {
+            if prev == Some(v) {
+                true
+            } else if prev == Some(best_v) {
+                false
+            } else {
+                mv < best_min
+            }
+        } else {
+            false
+        };
+        if better {
+            best_cost = cost;
+            best_v = v;
+            best_min = mv;
+        }
+    }
+    (best_v, best_cost)
+}
+
+fn cut_ward_dendrogram(n: usize, k: usize, mut merges: Vec<WardMerge>) -> Vec<Vec<usize>> {
+    // Ward's merge cost is monotone; sorting by (cost, node) preserves topological order and cuts cleanly at k.
+    merges.sort_by(|x, y| x.cost.total_cmp(&y.cost).then_with(|| x.node.cmp(&y.node)));
+
+    let mut members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    members.resize_with(2 * n, Vec::new);
+    let mut alive = vec![false; 2 * n];
+    for flag in &mut alive[..n] {
+        *flag = true;
+    }
+    for merge in merges.iter().take(n - k) {
+        let mut combined = std::mem::take(&mut members[merge.left]);
+        let right = std::mem::take(&mut members[merge.right]);
+        combined.extend(right);
+        combined.sort_unstable();
+        alive[merge.left] = false;
+        alive[merge.right] = false;
+        alive[merge.node] = true;
+        members[merge.node] = combined;
+    }
+
+    let mut out: Vec<Vec<usize>> = alive
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, is_live)| is_live)
+        .map(|(id, _)| std::mem::take(&mut members[id]))
+        .collect();
+    out.sort_by_key(|cluster| cluster[0]);
+    out
+}
+
 fn ward_cluster(features: &[Vec<f64>], k: usize) -> Vec<Vec<usize>> {
     let n = features.len();
     if k >= n {
         return (0..n).map(|i| vec![i]).collect();
     }
-    let mut clusters: Vec<WardCluster> = (0..n)
-        .map(|i| WardCluster {
-            members: vec![i],
-            min_member: i,
-            mean: features[i].clone(),
-        })
-        .collect();
-
-    while clusters.len() > k {
-        let mut best_i = 0_usize;
-        let mut best_j = 1_usize;
-        let mut best_cost = f64::INFINITY;
-        let mut best_key = (usize::MAX, usize::MAX);
-        for i in 0..clusters.len() {
-            let ni = usize_to_f64(clusters[i].members.len());
-            for j in (i + 1)..clusters.len() {
-                let nj = usize_to_f64(clusters[j].members.len());
-                let cost = (ni * nj / (ni + nj)) * squared_dist(&clusters[i].mean, &clusters[j].mean);
-                let key = (
-                    clusters[i].min_member.min(clusters[j].min_member),
-                    clusters[i].min_member.max(clusters[j].min_member),
-                );
-                let better = (cost + 1e-15 < best_cost) || ((cost - best_cost).abs() <= 1e-15 && key < best_key);
-                if better {
-                    best_cost = cost;
-                    best_i = i;
-                    best_j = j;
-                    best_key = key;
-                }
-            }
-        }
-        let right = clusters.remove(best_j);
-        let left = &mut clusters[best_i];
-        let nl = usize_to_f64(left.members.len());
-        let nr = usize_to_f64(right.members.len());
-        let total = nl + nr;
-        for (ml, &mr) in left.mean.iter_mut().zip(right.mean.iter()) {
-            *ml = f64::mul_add(mr, nr, *ml * nl) / total;
-        }
-        left.members.extend(right.members);
-        left.members.sort_unstable();
-        left.min_member = left.members[0];
+    if k <= 1 {
+        return vec![(0..n).collect()];
     }
-    clusters.into_iter().map(|c| c.members).collect()
+
+    // Flat symmetric Ward merge-cost matrix W(i, j) = (ni * nj / (ni + nj)) * ||mu_i - mu_j||^2.
+    let mut dist = vec![0.0_f64; n * n];
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let w = 0.5 * squared_dist(&features[i], &features[j]);
+            dist[i * n + j] = w;
+            dist[j * n + i] = w;
+        }
+    }
+
+    // Exact O(N^2) Nearest-Neighbor Chain (Murtagh 1983) with Lance-Williams Ward updates.
+    let mut active: Vec<usize> = (0..n).collect();
+    let mut size = vec![1_usize; n];
+    let mut node_of: Vec<usize> = (0..n).collect();
+    let mut min_member: Vec<usize> = (0..n).collect();
+    let mut node_cost = vec![0.0_f64; 2 * n];
+    let mut merges: Vec<WardMerge> = Vec::with_capacity(n - 1);
+    let mut chain: Vec<usize> = Vec::with_capacity(n);
+
+    for step in 0..(n - 1) {
+        if chain.is_empty() {
+            let seed = *active
+                .iter()
+                .min_by_key(|&&slot| min_member[slot])
+                .expect("active non-empty");
+            chain.push(seed);
+        }
+        let (a, b, raw_cost) = loop {
+            let u = *chain.last().expect("chain non-empty");
+            let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
+            let (best_v, best_cost) = ward_nearest_neighbor(u, prev, &active, &dist, &min_member, n);
+            if prev == Some(best_v) {
+                chain.pop();
+                chain.pop();
+                let (lo, hi) = if min_member[u] <= min_member[best_v] {
+                    (u, best_v)
+                } else {
+                    (best_v, u)
+                };
+                break (lo, hi, best_cost);
+            }
+            chain.push(best_v);
+        };
+
+        let left_node = node_of[a];
+        let right_node = node_of[b];
+        let merged_node = n + step;
+        let cost = raw_cost.max(node_cost[left_node]).max(node_cost[right_node]);
+        node_cost[merged_node] = cost;
+        merges.push(WardMerge {
+            cost,
+            left: left_node,
+            right: right_node,
+            node: merged_node,
+        });
+
+        let size_left = usize_to_f64(size[a]);
+        let size_right = usize_to_f64(size[b]);
+        let size_merged = size_left + size_right;
+        let pos_b = active.iter().position(|&slot| slot == b).expect("b active");
+        active.swap_remove(pos_b);
+        for &c in &active {
+            if c == a {
+                continue;
+            }
+            let size_other = usize_to_f64(size[c]);
+            let dist_left = dist[a * n + c];
+            let dist_right = dist[b * n + c];
+            let num = size_other.mul_add(
+                -raw_cost,
+                (size_right + size_other).mul_add(dist_right, (size_left + size_other) * dist_left),
+            );
+            let updated = (num / (size_merged + size_other)).max(0.0);
+            dist[a * n + c] = updated;
+            dist[c * n + a] = updated;
+        }
+        size[a] += size[b];
+        node_of[a] = merged_node;
+        min_member[a] = min_member[a].min(min_member[b]);
+    }
+
+    cut_ward_dendrogram(n, k, merges)
 }
 
 struct CurveBucket {
@@ -621,6 +735,7 @@ pub fn cluster_chains(
 
 struct ChainSegment {
     joint_col: usize,
+    group: i32,
     a: DVec3,
     b: DVec3,
     arc_start: f64,
@@ -665,6 +780,9 @@ fn skin_row<T>(rows: &SkinRows<T>, i: usize) -> &[T] {
 }
 
 /// Bind mesh vertices across multiple joint chains with capsule-segment Gaussian falloff and root blending.
+///
+/// When `point_groups` and `chain_groups` are supplied, each vertex only receives influences from chains sharing
+/// its group ID and Laplacian weight smoothing never crosses group boundaries.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn bind_chains(
     positions: &[[f32; 3]],
@@ -679,9 +797,23 @@ pub fn bind_chains(
     max_influences: usize,
     mask_weights: Option<&[f64]>,
     existing_skin: Option<(&SkinRows<u16>, &SkinRows<f32>)>,
+    point_groups: Option<&[i32]>,
+    chain_groups: Option<&[i32]>,
 ) -> Result<BindOutput, Error> {
     if chains.is_empty() {
         return Err(Error("chains must contain at least one joint chain".into()));
+    }
+    if point_groups.is_some() != chain_groups.is_some() {
+        return Err(Error("point_groups and chain_groups must be provided together".into()));
+    }
+    if let Some(cg) = chain_groups
+        && cg.len() != chains.len()
+    {
+        return Err(Error(format!(
+            "chain_groups length ({}) does not match chain count ({})",
+            cg.len(),
+            chains.len()
+        )));
     }
     if !falloff_m.is_finite() || falloff_m <= 0.0 {
         return Err(Error(format!("falloff_m must be finite and > 0; got {falloff_m}")));
@@ -730,6 +862,14 @@ pub fn bind_chains(
     }
 
     let n_pts = positions.len();
+    if let Some(pg) = point_groups
+        && pg.len() != n_pts
+    {
+        return Err(Error(format!(
+            "point_groups length ({}) does not match point count ({n_pts})",
+            pg.len()
+        )));
+    }
     for (i, pos) in positions.iter().enumerate() {
         if !pos.iter().all(|v| v.is_finite()) {
             return Err(Error(format!("point {i} has non-finite coordinates")));
@@ -773,7 +913,8 @@ pub fn bind_chains(
     let root_col = joint_to_col[&root_u16];
 
     let mut segments = Vec::new();
-    for idxs in &resolved_chains {
+    for (ci, idxs) in resolved_chains.iter().enumerate() {
+        let group = chain_groups.map_or(0, |cg| cg[ci]);
         let mut arc = 0.0_f64;
         for pair in idxs.windows(2) {
             let a = joint_pos(pair[0]);
@@ -782,6 +923,7 @@ pub fn bind_chains(
             let ju = u16::try_from(pair[0]).expect("validated u16");
             segments.push(ChainSegment {
                 joint_col: joint_to_col[&ju],
+                group,
                 a,
                 b,
                 arc_start: arc,
@@ -806,24 +948,27 @@ pub fn bind_chains(
     }
 
     let inv_falloff_sq = 1.0 / (falloff_m * falloff_m);
-    let mut dense = vec![vec![0.0_f64; n_cols]; n_pts];
+    let mut dense = vec![0.0_f64; n_pts * n_cols];
     let mut active_mask = vec![false; n_pts];
     let mut seg_d2 = vec![0.0_f64; n_segments];
     let mut seg_arc = vec![0.0_f64; n_segments];
+    let mut seg_match = vec![false; n_segments];
+    let mut row_buf = vec![0.0_f64; n_cols];
     let mut bound_points = 0_usize;
     let mut root_weight_sum = 0.0_f64;
 
     if let Some((ej, ew)) = existing_skin {
         for (v, (js, ws)) in ej.iter().zip(ew.iter()).enumerate() {
+            let base = v * n_cols;
             for (&j, &w) in js.iter().zip(ws.iter()) {
                 if w > 0.0 {
-                    dense[v][joint_to_col[&j]] += f64::from(w);
+                    dense[base + joint_to_col[&j]] += f64::from(w);
                 }
             }
         }
     } else {
-        for row in &mut dense {
-            row[root_col] = 1.0;
+        for v in 0..n_pts {
+            dense[v * n_cols + root_col] = 1.0;
         }
     }
 
@@ -834,9 +979,15 @@ pub fn bind_chains(
         }
         active_mask[v] = true;
         bound_points += 1;
+        let v_group = point_groups.map(|pg| pg[v]);
         let p = DVec3::new(f64::from(raw_pos[0]), f64::from(raw_pos[1]), f64::from(raw_pos[2]));
         let mut d2_min = f64::INFINITY;
         for (si, seg) in segments.iter().enumerate() {
+            let allowed = v_group.is_none_or(|vg| seg.group == vg);
+            seg_match[si] = allowed;
+            if !allowed {
+                continue;
+            }
             let ab = seg.b - seg.a;
             let ab_len2 = ab.length_squared();
             let t = if ab_len2 > 1e-18 {
@@ -853,17 +1004,22 @@ pub fn bind_chains(
             }
         }
 
-        let mut row = vec![0.0_f64; n_cols];
+        row_buf.fill(0.0);
         let mut w_sum = 0.0_f64;
         let mut arc_sum = 0.0_f64;
-        for (si, seg) in segments.iter().enumerate() {
-            let w = (-((seg_d2[si] - d2_min) * inv_falloff_sq)).exp();
-            row[seg.joint_col] += w;
-            w_sum += w;
-            arc_sum = w.mul_add(seg_arc[si], arc_sum);
+        if d2_min.is_finite() {
+            for (si, seg) in segments.iter().enumerate() {
+                if !seg_match[si] {
+                    continue;
+                }
+                let w = (-((seg_d2[si] - d2_min) * inv_falloff_sq)).exp();
+                row_buf[seg.joint_col] += w;
+                w_sum += w;
+                arc_sum = w.mul_add(seg_arc[si], arc_sum);
+            }
         }
         if w_sum > 0.0 {
-            for val in &mut row {
+            for val in &mut row_buf {
                 *val /= w_sum;
             }
             let s_along = arc_sum / w_sum;
@@ -874,48 +1030,51 @@ pub fn bind_chains(
             };
             if w_root > 0.0 {
                 let scale = 1.0 - w_root;
-                for val in &mut row {
+                for val in &mut row_buf {
                     *val *= scale;
                 }
-                row[root_col] += w_root;
+                row_buf[root_col] += w_root;
             }
         } else {
-            row[root_col] = 1.0;
+            row_buf[root_col] = 1.0;
         }
 
+        let dst_row = &mut dense[v * n_cols..(v + 1) * n_cols];
         if mw < 1.0 {
             let inv = 1.0 - mw;
-            for (dst, &src) in dense[v].iter_mut().zip(row.iter()) {
+            for (dst, &src) in dst_row.iter_mut().zip(row_buf.iter()) {
                 *dst = f64::mul_add(src, mw, *dst * inv);
             }
         } else {
-            dense[v] = row;
+            dst_row.copy_from_slice(&row_buf);
         }
     }
 
     if smooth_iters > 0 && bound_points > 0 && !face_sizes.is_empty() {
-        let adj = polygon_adjacency(n_pts, corner_points, face_sizes);
+        let mut adj = polygon_adjacency(n_pts, corner_points, face_sizes);
+        if let Some(pg) = point_groups {
+            for (v, neighbors) in adj.iter_mut().enumerate() {
+                let vg = pg[v];
+                neighbors.retain(|&nb| pg[nb] == vg);
+            }
+        }
         let mut next = dense.clone();
         for _ in 0..smooth_iters {
             for v in 0..n_pts {
+                let v_base = v * n_cols;
                 if !active_mask[v] || adj[v].is_empty() {
+                    next[v_base..v_base + n_cols].copy_from_slice(&dense[v_base..v_base + n_cols]);
                     continue;
                 }
                 let mw = mask_weights.map_or(1.0, |m| m[v]);
                 let relax = SMOOTH_RELAX * mw;
                 let inv_deg = 1.0 / usize_to_f64(adj[v].len());
                 for c in 0..n_cols {
-                    let nb_mean: f64 = adj[v].iter().map(|&nb| dense[nb][c]).sum::<f64>() * inv_deg;
-                    next[v][c] = relax.mul_add(nb_mean, (1.0 - relax) * dense[v][c]);
+                    let nb_mean: f64 = adj[v].iter().map(|&nb| dense[nb * n_cols + c]).sum::<f64>() * inv_deg;
+                    next[v_base + c] = relax.mul_add(nb_mean, (1.0 - relax) * dense[v_base + c]);
                 }
             }
             std::mem::swap(&mut dense, &mut next);
-            // Keep inactive rows identical across swaps.
-            for v in 0..n_pts {
-                if !active_mask[v] {
-                    next[v].clone_from(&dense[v]);
-                }
-            }
         }
     }
 
@@ -940,7 +1099,8 @@ pub fn bind_chains(
             continue;
         }
 
-        let mut pairs: Vec<(u16, f64)> = dense[v]
+        let v_row = &dense[v * n_cols..(v + 1) * n_cols];
+        let mut pairs: Vec<(u16, f64)> = v_row
             .iter()
             .enumerate()
             .filter_map(|(c, &w)| (w > 0.0).then_some((active_joints[c], w)))
@@ -1121,6 +1281,8 @@ mod tests {
             4,
             None,
             None,
+            None,
+            None,
         )
         .expect("bind_chains");
 
@@ -1214,6 +1376,8 @@ mod tests {
             4,
             Some(&mask),
             None,
+            None,
+            None,
         )
         .expect("partial unskinned bind");
         let anchor_u16 = u16::try_from(clustered.skeleton.index("anchor").expect("anchor")).expect("u16");
@@ -1246,6 +1410,8 @@ mod tests {
                 4,
                 None,
                 None,
+                None,
+                None,
             )
             .is_err()
         );
@@ -1271,8 +1437,139 @@ mod tests {
                 4,
                 Some(&mask),
                 Some((&bad_joints, &bad_weights)),
+                None,
+                None,
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn ward_cluster_matches_brute_force_and_scales_cleanly() {
+        use super::{squared_dist, usize_to_f64, ward_cluster};
+
+        fn brute_force_ward(features: &[Vec<f64>], k: usize) -> Vec<Vec<usize>> {
+            let mut clusters: Vec<(Vec<usize>, Vec<f64>)> =
+                features.iter().enumerate().map(|(i, f)| (vec![i], f.clone())).collect();
+            while clusters.len() > k {
+                let mut best = (0_usize, 1_usize, f64::INFINITY);
+                for i in 0..clusters.len() {
+                    let ni = usize_to_f64(clusters[i].0.len());
+                    for j in (i + 1)..clusters.len() {
+                        let nj = usize_to_f64(clusters[j].0.len());
+                        let cost = (ni * nj / (ni + nj)) * squared_dist(&clusters[i].1, &clusters[j].1);
+                        if cost < best.2 {
+                            best = (i, j, cost);
+                        }
+                    }
+                }
+                let (rm_m, rm_f) = clusters.remove(best.1);
+                let (lm, lf) = &mut clusters[best.0];
+                let nl = usize_to_f64(lm.len());
+                let nr = usize_to_f64(rm_m.len());
+                for (a, &b) in lf.iter_mut().zip(rm_f.iter()) {
+                    *a = f64::mul_add(b, nr, *a * nl) / (nl + nr);
+                }
+                lm.extend(rm_m);
+                lm.sort_unstable();
+            }
+            let mut out: Vec<Vec<usize>> = clusters.into_iter().map(|(m, _)| m).collect();
+            out.sort_by_key(|c| c[0]);
+            out
+        }
+
+        // Deterministic pseudo-random 24 points in 6D: exact partition match against O(N^3) reference.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next_f = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            #[allow(clippy::cast_precision_loss)]
+            let v = ((seed >> 11) as f64) / ((1_u64 << 53) as f64);
+            v
+        };
+        let features: Vec<Vec<f64>> = (0..24).map(|_| (0..6).map(|_| next_f()).collect()).collect();
+        for k in [1, 2, 4, 8, 15, 24] {
+            let fast = ward_cluster(&features, k);
+            let exact = brute_force_ward(&features, k);
+            assert_eq!(fast, exact, "mismatch for k={k}");
+        }
+
+        // Degenerate all-identical points must terminate deterministically with valid partition.
+        let identical = vec![vec![1.0, 2.0, 3.0]; 32];
+        let p1 = ward_cluster(&identical, 5);
+        let p2 = ward_cluster(&identical, 5);
+        assert_eq!(p1, p2);
+        assert_eq!(p1.len(), 5);
+        let mut flat: Vec<usize> = p1.into_iter().flatten().collect();
+        flat.sort_unstable();
+        assert_eq!(flat, (0..32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn bind_chains_group_isolation_prevents_cross_group_bleed() {
+        let skel = root_skeleton();
+        let positions = vec![
+            [-0.002, 1.0, 0.0],
+            [-0.002, 0.8, 0.0],
+            [0.002, 1.0, 0.0],
+            [0.002, 0.8, 0.0],
+        ];
+        let edges = vec![[0, 1], [2, 3]];
+        let clustered =
+            cluster_chains(&positions, &edges, &skel, "anchor", 2, 3, "g", Some('x'), None).expect("cluster");
+        let chain_lists: Vec<Vec<String>> = clustered.chains.values().cloned().collect();
+        let anchor_u16 = u16::try_from(clustered.skeleton.index("anchor").expect("anchor")).expect("u16");
+        let c0_joints: std::collections::BTreeSet<u16> = chain_lists[0][..chain_lists[0].len() - 1]
+            .iter()
+            .map(|n| u16::try_from(clustered.skeleton.index(n).expect("j")).expect("u16"))
+            .collect();
+        let c1_joints: std::collections::BTreeSet<u16> = chain_lists[1][..chain_lists[1].len() - 1]
+            .iter()
+            .map(|n| u16::try_from(clustered.skeleton.index(n).expect("j")).expect("u16"))
+            .collect();
+
+        // Two adjacent quads sharing an edge so Laplacian smoothing would bleed if not group-filtered.
+        let mesh_pts = vec![
+            [-0.002, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.002, 1.0, 0.0],
+            [-0.002, 0.8, 0.0],
+            [0.0, 0.8, 0.0],
+            [0.002, 0.8, 0.0],
+        ];
+        let corners = vec![0, 1, 4, 3, 1, 2, 5, 4];
+        let sizes = vec![4, 4];
+        let pt_groups = vec![0, 0, 1, 0, 1, 1];
+        let ch_groups = vec![0, 1];
+
+        let isolated = bind_chains(
+            &mesh_pts,
+            &corners,
+            &sizes,
+            &clustered.skeleton,
+            &chain_lists,
+            "anchor",
+            0.05,
+            0.0,
+            3,
+            4,
+            None,
+            None,
+            Some(&pt_groups),
+            Some(&ch_groups),
+        )
+        .expect("isolated bind");
+
+        let (joints, weights) = &isolated.skin;
+        for (v, &g) in pt_groups.iter().enumerate() {
+            let forbidden = if g == 0 { &c1_joints } else { &c0_joints };
+            let bleed: f32 = skin_row(joints, v)
+                .iter()
+                .zip(skin_row(weights, v).iter())
+                .filter_map(|(&j, &w)| (j != anchor_u16 && forbidden.contains(&j)).then_some(w))
+                .sum();
+            assert_eq!(bleed, 0.0, "vertex {v} in group {g} bled {bleed} into other group");
+        }
     }
 }

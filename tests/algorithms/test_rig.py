@@ -517,3 +517,93 @@ def test_cluster_chains_duplicate_edges_bounds_and_ungrouped_collision() -> None
     assert len(col_rep["chains"]) == 2
     assert len(set(out_skel.names)) == len(out_skel.names)
     assert any("_ungrouped_2_" in name for name in col_rep["chains"])
+
+
+def test_cluster_chains_ignores_bundle_role_tags_supports_group_prefix_and_scales() -> None:
+    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    # 6 curves: 3 in front (lead, flank, wisp) and 3 in back (lead, flank, liner), all tagged with broad region/all.
+    xs = [0.02, 0.03, 0.04, 0.02, 0.03, 0.04]
+    zs = [0.08, 0.08, 0.08, -0.08, -0.08, -0.08]
+    pts: list[list[float]] = []
+    edges: list[list[int]] = []
+    for x, z in zip(xs, zs, strict=True):
+        base = len(pts)
+        pts.extend([[x, 1.0, z], [x, 0.85, z], [x, 0.7, z]])
+        edges.extend([[base, base + 1], [base + 1, base + 2]])
+
+    n_e = len(edges)
+    curves = Geometry(
+        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
+        edge={
+            "point": np.array(edges, dtype=np.uint32),
+            "region/all": np.ones(n_e, dtype=bool),
+            "region/front": np.array([i < 6 for i in range(n_e)], dtype=bool),
+            "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
+            "region/bundle_lead": np.array([i in {0, 1, 6, 7} for i in range(n_e)], dtype=bool),
+            "region/bundle_flank": np.array([i in {2, 3, 8, 9} for i in range(n_e)], dtype=bool),
+            "region/bundle_wisp": np.array([i in {4, 5} for i in range(n_e)], dtype=bool),
+            "region/bundle_liner": np.array([i in {10, 11} for i in range(n_e)], dtype=bool),
+        },
+    )
+
+    # Default clustering ignores region/bundle_* and prefers specific front/back over broad region/all.
+    _, rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="strand")
+    assert set(rep["chains"]) == {"strand_front_00", "strand_back_00"}
+    assert rep["curve_assignments"] == ["strand_front_00"] * 3 + ["strand_back_00"] * 3
+
+    # Explicit group_prefix="bundle_" opts into role-tag buckets when requested.
+    _, role_rep = rig.cluster_chains(
+        curves, skel, parent="root", count=4, joints_per_chain=2, prefix="strand", group_prefix="bundle_"
+    )
+    assert any("_bundle_lead_" in k for k in role_rep["chains"])
+    assert any("_bundle_flank_" in k for k in role_rep["chains"])
+
+    with pytest.raises(ValueError, match="group_prefix"):
+        rig.cluster_chains(curves, skel, parent="root", count=2, groups={"a": [0]}, group_prefix="bundle_")
+
+    # O(N^2) Ward clustering determinism on 240 curves.
+    rng = np.random.default_rng(11)
+    many_pts: list[list[float]] = []
+    many_edges: list[list[int]] = []
+    for _ in range(240):
+        ang = float(rng.uniform(-np.pi, np.pi))
+        r = 0.08 + float(rng.uniform(-0.01, 0.01))
+        base = len(many_pts)
+        many_pts.extend([r * np.sin(ang), 1.0 - 0.1 * s_idx, r * np.cos(ang)] for s_idx in range(4))
+        many_edges.extend([[base, base + 1], [base + 1, base + 2], [base + 2, base + 3]])
+    many_curves = Geometry(
+        point={"id": np.arange(len(many_pts), dtype=np.uint64), "position": np.array(many_pts, dtype=np.float32)},
+        edge={"point": np.array(many_edges, dtype=np.uint32)},
+    )
+    _, rep1 = rig.cluster_chains(many_curves, skel, parent="root", count=10, joints_per_chain=4, symmetry_axis="x")
+    _, rep2 = rig.cluster_chains(many_curves, skel, parent="root", count=10, joints_per_chain=4, symmetry_axis="x")
+    assert rep1 == rep2
+    assert len(rep1["chains"]) == 10
+
+
+def test_pose_rigid_transforms_curve_normal_and_reflection_twist() -> None:
+    rest = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0])]])
+    rotated = rig.pose_skeleton(rest, turns=TURN, bake=True)
+    scaled = Skeleton(rotated.names, dict(rotated.joint) | {"scale": [[2.0, 1.0, 1.0]]})
+    curve = Geometry.polygons(
+        [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]],
+        [],
+    ).replace(
+        point={
+            "curve_normal": np.array([[1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32),
+            "curve_twist": np.array([0.25, -0.5, 0.75], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
+    )
+
+    out = rig.pose_rigid(curve, scaled, joint="root", rest=rest)
+    expected = [[-2.0 / np.sqrt(5.0), 1.0 / np.sqrt(5.0), 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    np.testing.assert_allclose(out.point["curve_normal"], expected, atol=1e-6)
+    np.testing.assert_allclose(out.point["curve_twist"], curve.point["curve_twist"], atol=1e-6)
+
+    # Negative-det reflection flips curve_normal along X and negates curve_twist without failing on faceless curve.
+    mirrored_skel = Skeleton(rest.names, dict(rest.joint) | {"scale": [[-1.0, 1.0, 1.0]]})
+    reflected = rig.pose_rigid(curve, mirrored_skel, joint="root", rest=rest)
+    expected_ref = [[-1.0 / np.sqrt(2.0), 1.0 / np.sqrt(2.0), 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    np.testing.assert_allclose(reflected.point["curve_normal"], expected_ref, atol=1e-6)
+    np.testing.assert_allclose(reflected.point["curve_twist"], -curve.point["curve_twist"], atol=1e-6)

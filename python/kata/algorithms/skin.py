@@ -13,6 +13,7 @@ from kata.kernels import native
 from kata.kernels import skin as skin_kernel
 
 _MIN_CHAIN_JOINTS = 2
+_AUXILIARY_REGION_PREFIXES = ("bundle_",)
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -195,6 +196,169 @@ def _validate_bind_scalars(
     return float(falloff_m), float(root_blend_m), int(smooth_iters), int(max_influences)
 
 
+def _match_region_token(chain_name: str, candidates: Sequence[str]) -> str | None:
+    for region_name in sorted(candidates, key=lambda s: (-len(s), s)):
+        if (
+            chain_name == region_name
+            or chain_name.startswith(f"{region_name}_")
+            or chain_name.endswith(f"_{region_name}")
+            or f"_{region_name}_" in chain_name
+        ):
+            return region_name
+    return None
+
+
+def _resolve_chain_group_labels(
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    chain_count: int,
+    chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
+    candidates: Sequence[str],
+) -> list[str | None]:
+    if chain_groups is not None:
+        if isinstance(chain_groups, Mapping):
+            if not isinstance(chains, Mapping):
+                message = "chain_groups mapping requires chains to be a named mapping"
+                raise TypeError(message)
+            unknown = sorted(set(chain_groups) - set(chains))
+            if unknown:
+                message = f"chain_groups references unknown chain(s): {unknown}"
+                raise ValueError(message)
+            return [
+                None
+                if chain_groups.get(cname) is None
+                else str(chain_groups[cname]).removeprefix(selection.REGION_PREFIX)
+                for cname in chains
+            ]
+        if isinstance(chain_groups, str | bytes | bytearray):
+            message = "chain_groups must be a mapping or sequence of group names/IDs"
+            raise TypeError(message)
+        items = list(chain_groups)
+        if len(items) != chain_count:
+            message = f"chain_groups length ({len(items)}) does not match chain count ({chain_count})"
+            raise ValueError(message)
+        return [None if item is None else str(item).removeprefix(selection.REGION_PREFIX) for item in items]
+    if not isinstance(chains, Mapping):
+        message = "isolate_groups=True requires chains as a named mapping or explicit chain_groups"
+        raise TypeError(message)
+    return [_match_region_token(str(cname), candidates) for cname in chains]
+
+
+def _point_groups_from_attr(geometry: Geometry, group_attr: str) -> tuple[NDArray[np.int32], dict[str, int]]:
+    if not isinstance(group_attr, str) or not group_attr:
+        message = f"group_attr must be a non-empty string, got {group_attr!r}"
+        raise ValueError(message)
+    n_pts = len(geometry.point["position"])
+    if group_attr in geometry.point:
+        raw = np.asarray(geometry.point[group_attr])
+        if raw.ndim != 1 or len(raw) != n_pts or not np.issubdtype(raw.dtype, np.integer):
+            message = f"point[{group_attr!r}] must be a 1D integer array of length {n_pts}"
+            raise ValueError(message)
+        raw_i64 = raw.astype(np.int64)
+    elif group_attr in geometry.face:
+        face_raw = np.asarray(geometry.face[group_attr])
+        n_faces = len(geometry.face.get("size", ()))
+        if face_raw.ndim != 1 or len(face_raw) != n_faces or not np.issubdtype(face_raw.dtype, np.integer):
+            message = f"face[{group_attr!r}] must be a 1D integer array of length {n_faces}"
+            raise ValueError(message)
+        raw_i64 = np.full(n_pts, -1, dtype=np.int64)
+        if n_faces > 0 and "point" in geometry.corner:
+            corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+            corner_vals = np.repeat(face_raw.astype(np.int64), np.asarray(geometry.face["size"], dtype=np.intp))
+            raw_i64[corner_pts] = corner_vals
+    else:
+        message = f"unknown group_attr {group_attr!r} on geometry.point or geometry.face"
+        raise ValueError(message)
+    unique_pos = sorted(int(v) for v in np.unique(raw_i64) if v >= 0)
+    label_to_id = {str(val): idx for idx, val in enumerate(unique_pos)}
+    out = np.full(n_pts, -1, dtype=np.int32)
+    for val, idx in zip(unique_pos, range(len(unique_pos)), strict=True):
+        out[raw_i64 == val] = idx
+    return out, label_to_id
+
+
+def _point_groups_from_regions(
+    geometry: Geometry,
+    explicit_labels: set[str],
+) -> tuple[NDArray[np.int32], dict[str, int]]:
+    has_faces = "size" in geometry.face and len(geometry.face["size"]) > 0 and "point" in geometry.corner
+    table = geometry.face if has_faces else geometry.edge
+    region_cols = [
+        name
+        for name in sorted(table)
+        if name.startswith(selection.REGION_PREFIX)
+        and (
+            not name.removeprefix(selection.REGION_PREFIX).startswith(_AUXILIARY_REGION_PREFIXES)
+            or name.removeprefix(selection.REGION_PREFIX) in explicit_labels
+        )
+    ]
+    if not region_cols:
+        message = "isolate_groups=True requires group_attr or region/* columns on geometry"
+        raise ValueError(message)
+    n_pts = len(geometry.point["position"])
+    names = [col.removeprefix(selection.REGION_PREFIX) for col in region_cols]
+    label_to_id = {name: idx for idx, name in enumerate(names)}
+    best_hits = np.zeros(n_pts, dtype=np.intp)
+    best_support = np.full(n_pts, np.iinfo(np.intp).max, dtype=np.intp)
+    point_groups = np.full(n_pts, -1, dtype=np.int32)
+
+    if has_faces:
+        corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+        face_sizes = np.asarray(geometry.face["size"], dtype=np.intp)
+        corner_face = np.repeat(np.arange(len(face_sizes), dtype=np.intp), face_sizes)
+        for gid, col in enumerate(region_cols):
+            mask = np.asarray(geometry.face[col], dtype=bool)
+            support = int(mask.sum())
+            if support == 0:
+                continue
+            hits = np.bincount(corner_pts[mask[corner_face]], minlength=n_pts)
+            better = (hits > best_hits) | ((hits > 0) & (hits == best_hits) & (support < best_support))
+            point_groups[better] = gid
+            best_hits[better] = hits[better]
+            best_support[better] = support
+    elif "point" in geometry.edge and len(geometry.edge["point"]) > 0:
+        edge_pts = np.asarray(geometry.edge["point"], dtype=np.intp)
+        for gid, col in enumerate(region_cols):
+            mask = np.asarray(geometry.edge[col], dtype=bool)
+            support = int(mask.sum())
+            if support == 0:
+                continue
+            hits = np.bincount(edge_pts[mask].ravel(), minlength=n_pts)
+            better = (hits > best_hits) | ((hits > 0) & (hits == best_hits) & (support < best_support))
+            point_groups[better] = gid
+            best_hits[better] = hits[better]
+            best_support[better] = support
+    return point_groups, label_to_id
+
+
+def _resolve_bind_groups(
+    geometry: Geometry,
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    *,
+    isolate_groups: bool,
+    group_attr: str | None,
+    chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
+) -> tuple[NDArray[np.int32] | None, NDArray[np.int32] | None]:
+    if not isolate_groups and group_attr is None and chain_groups is None:
+        return None, None
+    explicit_labels: set[str] = set()
+    if isinstance(chain_groups, Mapping):
+        explicit_labels = {str(v).removeprefix(selection.REGION_PREFIX) for v in chain_groups.values() if v is not None}
+    elif chain_groups is not None and not isinstance(chain_groups, str | bytes | bytearray):
+        explicit_labels = {str(v).removeprefix(selection.REGION_PREFIX) for v in chain_groups if v is not None}
+
+    if group_attr is not None:
+        point_groups, label_to_id = _point_groups_from_attr(geometry, group_attr)
+    else:
+        point_groups, label_to_id = _point_groups_from_regions(geometry, explicit_labels)
+
+    chain_labels = _resolve_chain_group_labels(chains, len(chains), chain_groups, sorted(label_to_id))
+    resolved_chain_groups = np.array(
+        [-1 if label is None else label_to_id.get(label, -1) for label in chain_labels],
+        dtype=np.int32,
+    )
+    return point_groups, resolved_chain_groups
+
+
 @register(id="bind_chains")
 def bind_chains(  # noqa: PLR0913
     geometry: Geometry,
@@ -209,6 +373,9 @@ def bind_chains(  # noqa: PLR0913
     ids: Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
+    isolate_groups: bool = False,
+    group_attr: str | None = None,
+    chain_groups: Mapping[str, str | int] | Sequence[str | int] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending.
 
@@ -219,7 +386,9 @@ def bind_chains(  # noqa: PLR0913
     upstream geometry attributes (`id`, polygons, UVs, normals, `shading_normal`, `outline_normal`, morphs, `rest`).
 
     Optional `ids`, `region`, or `weights` restrict binding to a subset or weighted mask while keeping untouched
-    vertices' existing skin weights bit-for-bit.
+    vertices' existing skin weights bit-for-bit. Set `isolate_groups=True` (or supply `group_attr` / `chain_groups`)
+    to match geometry regions or integer group columns against chains so adjacent independent structures never bleed
+    weights across each other during binding or Laplacian smoothing.
 
     >>> from kata.algorithms.rig import append_chains
     >>> from kata.core.value import Geometry
@@ -239,6 +408,13 @@ def bind_chains(  # noqa: PLR0913
     _check_joint_palette(geometry, skeleton, partial=partial)
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False
+    )
+    point_groups, resolved_chain_groups = _resolve_bind_groups(
+        geometry,
+        chains,
+        isolate_groups=isolate_groups,
+        group_attr=group_attr,
+        chain_groups=chain_groups,
     )
 
     existing_joints = None
@@ -263,6 +439,8 @@ def bind_chains(  # noqa: PLR0913
         mask_weights=mask_weights,
         existing_joints=existing_joints,
         existing_weights=existing_weights,
+        point_groups=point_groups,
+        chain_groups=resolved_chain_groups,
     )
     return _with_skin(geometry, skeleton, out_joints, out_weights), report
 

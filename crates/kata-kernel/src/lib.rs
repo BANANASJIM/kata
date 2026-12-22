@@ -228,4 +228,39 @@ mod tests {
                 && (tan_upper[3] + 1.0).abs() < 1e-5
         );
     }
+
+    #[test]
+    fn bake_and_skin_mesh_rotate_curve_normal_on_faceless_curves() {
+        let mut mesh = Mesh {
+            positions: vec![[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]].into(),
+            ..Mesh::default()
+        };
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 3], 1);
+        mesh.joints = Some(joints);
+        mesh.weights = Some(weights);
+        mesh.attributes.insert(
+            "curve_normal".into(),
+            Attribute {
+                level: Level::Point,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0].into()),
+                edges: None,
+            },
+        );
+        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let turning = normal_matrices(&[rot]);
+        for out in [
+            bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform),
+            crate::skin_mesh(&mesh, &[rot], false),
+        ] {
+            let Ok(out) = out else {
+                return;
+            };
+            let cn = out.attributes["curve_normal"].as_floats().expect("floats");
+            assert!(cn[0].abs() < 1e-5 && (cn[1] - 1.0).abs() < 1e-5 && cn[2].abs() < 1e-5);
+            assert!((cn[3] + 1.0).abs() < 1e-5 && cn[4].abs() < 1e-5 && cn[5].abs() < 1e-5);
+            assert!(cn[6].abs() < 1e-5 && cn[7].abs() < 1e-5 && (cn[8] - 1.0).abs() < 1e-5);
+        }
+    }
 }

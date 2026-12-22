@@ -409,7 +409,7 @@ def combine_faces(
 
     face: dict[str, Any] = {
         "id": final_ids,
-        "size": np.concatenate([t.face["size"] for t in ctx.tables], axis=0),
+        "size": np.concatenate([t.face.get("size", np.empty(0, dtype=np.uint32)) for t in ctx.tables], axis=0),
     }
     regions, region_keys = _combine_face_regions(ctx.names, ctx.tables, face_counts, tag_parts=tag_parts)
     face.update(regions)
@@ -449,9 +449,8 @@ def _append_part_edges(
     raw_pts = tables.edge.get("point")
     if raw_pts is None or len(raw_pts) == 0:
         return
-    for row_idx in range(len(raw_pts)):
-        u = int(remap[int(raw_pts[row_idx, 0]) + offset])
-        v = int(remap[int(raw_pts[row_idx, 1]) + offset])
+    remapped = remap[raw_pts.astype(np.intp) + offset].tolist()
+    for row_idx, (u, v) in enumerate(remapped):
         if u == v:
             continue
         ekey = (u, v) if u < v else (v, u)
@@ -461,7 +460,8 @@ def _append_part_edges(
         }
         if ekey not in table.edge_index:
             table.edge_index[ekey] = len(table.edge_pairs)
-            table.edge_pairs.append(ekey)
+            # Preserve directed edge orientation (u, v); use undirected ekey only for deduplication lookup.
+            table.edge_pairs.append((u, v))
             for key, val in vals.items():
                 table.attr_rows[key].append(val)
         else:

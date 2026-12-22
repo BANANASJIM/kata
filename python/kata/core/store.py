@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections import OrderedDict
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from kata.core import value
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,6 +26,7 @@ AS_LIST = "list"
 _REF_KEYS = frozenset({MARK})
 _LIST_REF_KEYS = frozenset({MARK, AS})
 LIST_OFFLOAD_MIN = 64
+DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _INT64_MIN = -(1 << 63)
 _INT64_MAX = (1 << 63) - 1
 _UINT64_MAX = (1 << 64) - 1
@@ -147,6 +151,78 @@ class Entry:
     report: Any = None
 
 
+def entry_bytes(entry: Entry) -> int:
+    """Approximate in-memory byte footprint of an `Entry`'s arrays."""
+    return max(sum(value.nbytes(item) for item in entry.outputs.values()), 1)
+
+
+class LruCache(MutableMapping[str, Entry]):
+    """Bounded least-recently-used in-memory entry cache with byte and entry limits."""
+
+    def __init__(
+        self,
+        items: Mapping[str, Entry] | None = None,
+        *,
+        max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
+        max_entries: int | None = None,
+    ) -> None:
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._entries: OrderedDict[str, tuple[Entry, int]] = OrderedDict()
+        self._total_bytes = 0
+        if items is not None:
+            for key, item in items.items():
+                self[key] = item
+
+    @property
+    def max_bytes(self) -> int | None:
+        return self._max_bytes
+
+    @property
+    def max_entries(self) -> int | None:
+        return self._max_entries
+
+    @property
+    def total_bytes(self) -> int:
+        return self._total_bytes
+
+    def _evict(self) -> None:
+        while len(self._entries) > 1 and (
+            (self._max_bytes is not None and self._total_bytes > self._max_bytes)
+            or (self._max_entries is not None and len(self._entries) > self._max_entries)
+        ):
+            _, (_, evicted_size) = self._entries.popitem(last=False)
+            self._total_bytes -= evicted_size
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._entries
+
+    def __getitem__(self, key: str) -> Entry:
+        entry, _ = self._entries[key]
+        self._entries.move_to_end(key)
+        return entry
+
+    def __setitem__(self, key: str, item: Entry) -> None:
+        size = entry_bytes(item)
+        if key in self._entries:
+            _, old_size = self._entries[key]
+            self._total_bytes -= old_size
+        self._entries[key] = (item, size)
+        self._entries.move_to_end(key)
+        self._total_bytes += size
+        self._evict()
+
+    def __delitem__(self, key: str) -> None:
+        _, old_size = self._entries.pop(key)
+        self._total_bytes -= old_size
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(tuple(self._entries))
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
 @dataclass
 class Store:
     """Entries are only ever added, under the check of their own content, so characters can share one store.
@@ -157,7 +233,7 @@ class Store:
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
     kept: MutableMapping[str, Entry] = field(default_factory=dict)
-    cache: MutableMapping[str, Entry] = field(default_factory=dict)
+    cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
 
     def has_entry(self, fingerprint: str) -> bool:
         return fingerprint in self.kept or fingerprint in self.cache

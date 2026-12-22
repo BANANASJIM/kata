@@ -859,3 +859,59 @@ def test_large_numeric_list_parameters_offload_round_trip_share_and_verify_sha25
     used_out = used["out"]
     assert isinstance(used_out, kata.Data)
     assert used_out.value == out.value
+
+
+def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kata.core import value as core_value  # noqa: PLC0415
+    from kata.core.store import Entry, LruCache, Store  # noqa: PLC0415
+
+    # 1. Store defaults to LruCache and evicts least-recently-used entries under byte and entry caps.
+    assert isinstance(Store().cache, LruCache)
+    e1 = Entry({"v": kata.Data(None, {"x": np.zeros(1024, dtype=np.float32)})})
+    e2 = Entry({"v": kata.Data(None, {"x": np.ones(1024, dtype=np.float32)})})
+    e3 = Entry({"v": kata.Data(None, {"x": np.full(1024, 2.0, dtype=np.float32)})})
+    lru = LruCache(max_bytes=9000)
+    lru["a"] = e1
+    lru["b"] = e2
+    assert lru["a"] is e1  # Touch 'a' so 'b' becomes LRU.
+    lru["c"] = e3
+    assert "b" not in lru
+    assert set(lru) == {"a", "c"}
+    assert lru.total_bytes <= 9000
+
+    # Oversized single entry is kept intact (never immediately self-evicted).
+    tiny = LruCache(max_bytes=16)
+    tiny["only"] = e1
+    assert tiny["only"] is e1
+
+    # 2. _LazyCache enforces bounded in-memory residency and transparently reloads evicted blobs from disk.
+    c = toy.bone_and_muscle(tmp_path).apply(toy.scale, "B", id="longer", factor=2)
+    folder = tmp_path / "saved_lru"
+    kata.save(c, folder, cache="reachable")
+    lazy = native._LazyCache.from_folder(_stamp_cache_dir(folder), folder / "blobs", max_entries=1)  # noqa: SLF001
+    keys = sorted(lazy)
+    assert len(keys) >= 3
+
+    loads: list[Path] = []
+    real_load = core_value.load
+
+    def spy_load(file: Path) -> tuple[dict[str, core_value.Value], object]:
+        loads.append(file)
+        return real_load(file)
+
+    monkeypatch.setattr(core_value, "load", spy_load)
+    first_val = lazy[keys[0]]
+    second_val = lazy[keys[1]]
+    assert len(lazy._loaded) == 1  # noqa: SLF001
+    assert keys[0] not in lazy._loaded  # noqa: SLF001
+    assert keys[0] in lazy  # Still backed on disk!
+    assert len(lazy) == len(keys)
+    # Re-reading evicted key transparently reloads and SHA-256 verifies from disk.
+    reloaded = lazy[keys[0]]
+    assert len(loads) == 3
+    assert core_value.digest(next(iter(reloaded.outputs.values()))) == core_value.digest(
+        next(iter(first_val.outputs.values()))
+    )
+    assert second_val is not None

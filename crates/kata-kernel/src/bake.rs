@@ -51,7 +51,11 @@ fn transform_normal_attributes(
     turning: &[Mat4],
 ) -> Result<(), kata_gpu::Error> {
     let normal = |values: &[[f32; 3]]| skinned(mesh, values, turning, 0.).map(|n| unit_normals(&n));
-    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+    for (name, level) in [
+        ("outline_normal", Level::Point),
+        ("shading_normal", Level::Corner),
+        ("curve_normal", Level::Point),
+    ] {
         if let Some(attr) = out.attributes.get_mut(name)
             && attr.level == level
             && attr.width == 3

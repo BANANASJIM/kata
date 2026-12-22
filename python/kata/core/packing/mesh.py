@@ -133,8 +133,8 @@ def _build_seamed_plan(
 
 
 def _build_pack_plan(geometry: Geometry) -> _PackPlan:
-    used_u32: NDArray[np.uint32] = np.asarray(geometry.corner["point"], dtype=np.uint32)
-    sizes = geometry.face["size"]
+    used_u32: NDArray[np.uint32] = np.asarray(geometry.corner.get("point", ()), dtype=np.uint32)
+    sizes = geometry.face.get("size", np.empty(0, dtype=np.uint32))
     extra_corners = [array for name, array in geometry.corner.items() if name != "point"]
     if not extra_corners:
         return _PackPlan(
@@ -216,8 +216,7 @@ def _pack_attribute(
     values: NDArray[Any],
 ) -> dict[str, Any] | None:
     if (element, name) == ("edge", "point"):
-        # Without faces or edge attributes the native mesh would lose the curves.
-        if len(geometry.corner["point"]):
+        if len(values) == 0:
             return None
         return {
             "values": values.astype(np.int32),
@@ -259,21 +258,25 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
 
 
 def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any]) -> dict[str, Any]:
-    canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
     if "point" in edges:
         pairs = edges["point"]["edges"]
+        canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items() if name != "point"}
     else:
+        canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
         all_edges = np.concatenate(list(canonical.values()))
         pairs = all_edges[first_unique(edge_keys(all_edges))]
     columns: dict[str, Any] = {"point": id_rows(point_ids, pairs)}
+    if not canonical:
+        return columns
     keys = edge_keys(np.sort(pairs, axis=1))
+    order = np.argsort(keys)
     for name, spec in edges.items():
         if name == "point":
             continue
         values = spec["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
         out = np.zeros((len(pairs), *values.shape[1:]), dtype=values.dtype)
-        out[id_rows(keys, edge_keys(canonical[name]))] = values
+        out[id_rows(keys, edge_keys(canonical[name]), order=order)] = values
         columns[name] = out
     return columns
 

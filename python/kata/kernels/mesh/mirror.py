@@ -34,10 +34,11 @@ _SIDE_SWAP = {
     "LEFT": "RIGHT",
     "RIGHT": "LEFT",
 }
+_REGION_PREFIX = "region/"
 _SIDE_TOKEN = re.compile(
     r"(?<![A-Za-z])(?:left|right|Left|Right|LEFT|RIGHT)(?![A-Za-z])"
-    r"|(?<=[._-])[LlRr](?=[._-]|$)"
-    r"|^[LlRr](?=[._-])"
+    r"|(?<=[._/-])[LlRr](?=[._/-]|$)"
+    r"|^[LlRr](?=[._/-])"
     r"|(?<![A-Za-z])(?:Left|Right|left|right)(?=[A-Z])"
     r"|(?<=[a-z0-9])(?:Left|Right)(?![a-z])"
 )
@@ -73,6 +74,35 @@ def _mirror_points(point_table: Mapping[str, Any], col: int) -> dict[str, Any]:
     return point
 
 
+def _is_uv_column(name: str) -> bool:
+    return name == "uv" or (name.startswith("uv") and name[2:].isdigit())
+
+
+def _swap_region_key(key: str) -> str:
+    suffix = key.removeprefix(_REGION_PREFIX)
+    if suffix in {"L", "R", "l", "r"}:
+        return f"{_REGION_PREFIX}{_SIDE_SWAP[suffix]}"
+    return f"{_REGION_PREFIX}{swap_side_name(suffix)}"
+
+
+def _mirror_regions(table: Mapping[str, Any], *, swap_sides: bool) -> dict[str, Any]:
+    if not swap_sides:
+        return {}
+    updates: dict[str, Any] = {}
+    removed: set[str] = set()
+    for key, array in table.items():
+        if not key.startswith(_REGION_PREFIX):
+            continue
+        swapped = _swap_region_key(key)
+        if swapped == key:
+            continue
+        updates[swapped] = array
+        removed.add(key)
+    for key in removed:
+        updates.setdefault(key, None)
+    return updates
+
+
 def _mirror_corners(
     corner_table: Mapping[str, Any],
     face_table: Mapping[str, Any],
@@ -90,7 +120,7 @@ def _mirror_corners(
             reordered[:, col] = -reordered[:, col]
             if name == "tangent" and reordered.ndim == _NDIM_2D and reordered.shape[1] == _TANGENT4_DIM:
                 reordered[:, 3] = -reordered[:, 3]
-        elif name == "uv" and flip_u:
+        elif _is_uv_column(name) and flip_u and reordered.ndim == _NDIM_2D and reordered.shape[1] >= 1:
             reordered[:, 0] = 1.0 - reordered[:, 0]
         elif name == "flow" and flip_u:
             reordered[:, 0] = -reordered[:, 0]
@@ -150,7 +180,7 @@ def mirror_tables(
     flip_u: bool = True,
     swap_sides: bool = True,
 ) -> dict[str, Mapping[str, Any]]:
-    """Compute replacement point, corner, and whole tables for a mirrored polygon mesh."""
+    """Compute replacement point, corner, face, edge, and whole tables for a mirrored polygon mesh."""
     if axis not in AXES:
         message = f"axis must be one of {sorted(AXES)}, got {axis!r}"
         raise ValueError(message)
@@ -162,6 +192,12 @@ def mirror_tables(
     corner = _mirror_corners(tables.corner, tables.face, col, flip_u=flip_u)
     if corner:
         changes["corner"] = corner
+    face = _mirror_regions(tables.face, swap_sides=swap_sides)
+    if face:
+        changes["face"] = face
+    edge = _mirror_regions(tables.edge, swap_sides=swap_sides)
+    if edge:
+        changes["edge"] = edge
     whole = _mirror_whole(tables.face, tables.whole, swap_sides=swap_sides)
     if whole:
         changes["whole"] = whole

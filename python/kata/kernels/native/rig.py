@@ -98,6 +98,8 @@ def bind_chains(  # noqa: PLR0913
     mask_weights: ArrayLike | None = None,
     existing_joints: ArrayLike | None = None,
     existing_weights: ArrayLike | None = None,
+    point_groups: ArrayLike | None = None,
+    chain_groups: ArrayLike | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]:
     return _kata.kernel_bind_chains(
         positions,
@@ -113,6 +115,8 @@ def bind_chains(  # noqa: PLR0913
         mask_weights=mask_weights,
         existing_joints=existing_joints,
         existing_weights=existing_weights,
+        point_groups=point_groups,
+        chain_groups=chain_groups,
     )
 
 

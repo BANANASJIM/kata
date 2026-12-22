@@ -22,23 +22,63 @@ fn rows<'py, T: Element, const N: usize>(owner: &Bound<'py, PyAny>, column: &[[T
     view(owner, column.as_flattened(), &[column.len(), N])
 }
 
+fn validate_shape<T: Element>(typed: &PyReadonlyArrayDyn<'_, T>, name: &str, tail: &[usize]) -> PyResult<()> {
+    let shape = typed.shape();
+    if shape.len() != tail.len() + 1 || shape[1..] != *tail {
+        let want: Vec<String> = std::iter::once("N".to_owned())
+            .chain(tail.iter().map(ToString::to_string))
+            .collect();
+        return Err(PyValueError::new_err(format!(
+            "{name} needs shape ({}); got {shape:?}",
+            want.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+fn copy_typed<T: Element + Copy>(typed: &PyReadonlyArrayDyn<'_, T>, name: &str, tail: &[usize]) -> PyResult<Vec<T>> {
+    validate_shape(typed, name, tail)?;
+    if let Ok(slice) = typed.as_slice() {
+        return Ok(slice.to_vec());
+    }
+    Ok(typed.as_array().iter().copied().collect())
+}
+
 fn array<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str, tail: &[usize]) -> PyResult<Vec<T>> {
-    let numpy = value.py().import("numpy")?;
+    if let Ok(typed) = value.extract::<PyReadonlyArrayDyn<'_, T>>() {
+        return copy_typed(&typed, name, tail);
+    }
+    let py = value.py();
+    let numpy = py.import("numpy")?;
     let given = numpy.call_method1("asarray", (value,))?;
+    if let Ok(typed) = given.extract::<PyReadonlyArrayDyn<'_, T>>() {
+        return copy_typed(&typed, name, tail);
+    }
     let target = numpy.call_method1("dtype", (dtype,))?;
+    let given_dtype = given.getattr("dtype")?;
     let kind = |dtype: &Bound<'_, PyAny>| dtype.getattr("kind")?.extract::<String>();
     let casting = if dtype == "bool" {
         "unsafe" // A mask selects every nonzero entry.
     } else if kind(&target)? == "f" {
         "same_kind"
     } else {
-        if !matches!(kind(&given.getattr("dtype")?)?.as_str(), "i" | "u") {
+        if !matches!(kind(&given_dtype)?.as_str(), "i" | "u") {
             return Err(PyValueError::new_err(format!(
-                "{name} needs integers; got {}",
-                given.getattr("dtype")?
+                "{name} needs integers; got {given_dtype}"
             )));
         }
-        if given.getattr("size")?.extract::<usize>()? > 0 {
+        let safe = numpy
+            .call_method(
+                "can_cast",
+                (&given_dtype, &target),
+                Some(&{
+                    let kw = PyDict::new(py);
+                    kw.set_item("casting", "safe")?;
+                    kw
+                }),
+            )?
+            .extract::<bool>()?;
+        if !safe && given.getattr("size")?.extract::<usize>()? > 0 {
             let limit = numpy.call_method1("iinfo", (&target,))?;
             let (low, high) = (
                 limit.getattr("min")?.extract::<i128>()?,
@@ -57,24 +97,14 @@ fn array<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str, t
         }
         "unsafe"
     };
-    let kwargs = PyDict::new(value.py());
+    let kwargs = PyDict::new(py);
     kwargs.set_item("casting", casting)?;
+    kwargs.set_item("copy", false)?;
     let converted = given
         .call_method("astype", (target,), Some(&kwargs))
         .map_err(|cause| PyValueError::new_err(format!("{name}: {cause}")))?;
-    let converted = numpy.call_method1("ascontiguousarray", (converted,))?;
     let typed: PyReadonlyArrayDyn<'_, T> = converted.extract()?;
-    let shape = typed.shape();
-    if shape.len() != tail.len() + 1 || shape[1..] != *tail {
-        let want: Vec<String> = std::iter::once("N".to_owned())
-            .chain(tail.iter().map(ToString::to_string))
-            .collect();
-        return Err(PyValueError::new_err(format!(
-            "{name} needs shape ({}); got {shape:?}",
-            want.join(", ")
-        )));
-    }
-    Ok(typed.as_slice()?.to_vec())
+    copy_typed(&typed, name, tail)
 }
 
 fn column<T: Element + Copy, const N: usize>(
@@ -140,12 +170,13 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
             )));
         }
     };
-    let ints = spec.is_some()
-        && matches!(
-            values.getattr("dtype")?.getattr("kind")?.extract::<String>()?.as_str(),
-            "i" | "u"
-        );
-    let values = if ints {
+    let dtype_kind = values.getattr("dtype")?.getattr("kind")?.extract::<String>()?;
+    let is_bool = dtype_kind == "b";
+    let ints = is_bool || (spec.is_some() && matches!(dtype_kind.as_str(), "i" | "u"));
+    let values = if is_bool {
+        let flags = array::<bool>(&values, &label, "bool", &shape[1..])?;
+        Values::I32(flags.into_iter().map(i32::from).collect())
+    } else if ints {
         Values::I32(array(&values, &label, "int32", &shape[1..])?.into())
     } else {
         Values::F32(array(&values, &label, "float32", &shape[1..])?.into())
@@ -271,15 +302,21 @@ impl Part {
     }
 
     #[getter]
-    fn point_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let ids = self.0.point_keys();
-        owned(py, &ids, &[ids.len()])
+    fn point_ids<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(ids) = &slf.get().0.point_ids {
+            return view(slf.as_any(), ids, &[ids.len()]);
+        }
+        let ids = slf.get().0.point_keys();
+        owned(slf.py(), &ids, &[ids.len()])
     }
 
     #[getter]
-    fn face_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let ids = self.0.face_keys();
-        owned(py, &ids, &[ids.len()])
+    fn face_ids<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(ids) = &slf.get().0.face_ids {
+            return view(slf.as_any(), ids, &[ids.len()]);
+        }
+        let ids = slf.get().0.face_keys();
+        owned(slf.py(), &ids, &[ids.len()])
     }
 
     #[getter]

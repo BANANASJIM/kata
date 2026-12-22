@@ -362,7 +362,7 @@ pub(super) fn kernel_skin_report(
     )
 }
 
-#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None))]
+#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None, point_groups = None, chain_groups = None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_bind_chains<'py>(
     py: Python<'py>,
@@ -379,6 +379,8 @@ pub(super) fn kernel_bind_chains<'py>(
     mask_weights: Option<&Bound<'py, PyAny>>,
     existing_joints: Option<&Bound<'py, PyAny>>,
     existing_weights: Option<&Bound<'py, PyAny>>,
+    point_groups: Option<&Bound<'py, PyAny>>,
+    chain_groups: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
     let corners: Vec<u32> = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
@@ -398,6 +400,14 @@ pub(super) fn kernel_bind_chains<'py>(
     if ej.is_some() != ew.is_some() {
         return Err(input("existing_joints and existing_weights must be passed together"));
     }
+    let pg: Option<Vec<i32>> = point_groups
+        .filter(|v| !v.is_none())
+        .map(|v| array::<i32>(v, "point_groups", "int32", &[]))
+        .transpose()?;
+    let cg: Option<Vec<i32>> = chain_groups
+        .filter(|v| !v.is_none())
+        .map(|v| array::<i32>(v, "chain_groups", "int32", &[]))
+        .transpose()?;
     let skel = skeleton.inner.clone();
     let root_name = root_joint.to_owned();
     let result = py
@@ -416,6 +426,8 @@ pub(super) fn kernel_bind_chains<'py>(
                 max_influences,
                 mask.as_deref(),
                 existing,
+                pg.as_deref(),
+                cg.as_deref(),
             )
         })
         .map_err(input)?;

@@ -1027,3 +1027,128 @@ def test_bind_chains_fractional_masks_relax_scaling_mean_root_and_validation() -
             root_joint="anchor",
             region="lower",
         )
+
+
+def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
+    base_skel = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("anchor", [0.0, 1.5, 0.0])]])
+    curves = Geometry(
+        point={
+            "id": np.arange(6, dtype=np.uint64),
+            "position": np.array(
+                [
+                    [-0.002, 1.5, 0.0],
+                    [-0.002, 1.3, 0.0],
+                    [-0.002, 1.1, 0.0],
+                    [0.002, 1.5, 0.0],
+                    [0.002, 1.3, 0.0],
+                    [0.002, 1.1, 0.0],
+                ],
+                dtype=np.float32,
+            ),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32),
+            "region/front": np.array([True, True, False, False], dtype=bool),
+            "region/back": np.array([False, False, True, True], dtype=bool),
+        },
+    )
+    skel, cl_rep = rig.cluster_chains(curves, base_skel, parent="anchor", count=2, joints_per_chain=3, prefix="part")
+    front_name = next(k for k in cl_rep["chains"] if "_front_" in k)
+    back_name = next(k for k in cl_rep["chains"] if "_back_" in k)
+    front_joints = {skel.names.index(j) for j in cl_rep["chains"][front_name][:-1]}
+    back_joints = {skel.names.index(j) for j in cl_rep["chains"][back_name][:-1]}
+
+    # Two adjacent quads separated by 2 mm (much smaller than falloff_m=0.05).
+    pts = np.array(
+        [
+            [-0.003, 1.5, 0.0],
+            [-0.001, 1.5, 0.0],
+            [-0.001, 1.1, 0.0],
+            [-0.003, 1.1, 0.0],
+            [0.001, 1.5, 0.0],
+            [0.003, 1.5, 0.0],
+            [0.003, 1.1, 0.0],
+            [0.001, 1.1, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    mesh_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+        point={"structure_id": np.array([10, 10, 10, 10, 20, 20, 20, 20], dtype=np.int32)},
+        face={
+            "region/front": np.array([True, False], dtype=bool),
+            "region/back": np.array([False, True], dtype=bool),
+        },
+    )
+
+    # Default (isolate_groups=False) blends across both close quads as before.
+    unisolated, _ = skin.bind_chains(
+        mesh_geo, skel, chains=cl_rep["chains"], root_joint="anchor", falloff_m=0.05, root_blend_m=0.0, smooth_iters=2
+    )
+    u_j, u_w = unisolated.point["skin_joint"], unisolated.point["skin_weight"]
+    bleed_default = sum(float(w) for j, w in zip(u_j[0], u_w[0], strict=True) if int(j) in back_joints)
+    assert bleed_default > 0.2
+
+    # isolate_groups=True matches face["region/*"] to chain names with strict zero cross-group bleed.
+    isolated, _ = skin.bind_chains(
+        mesh_geo,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=3,
+        isolate_groups=True,
+    )
+    i_j, i_w = isolated.point["skin_joint"], isolated.point["skin_weight"]
+    for v in range(4):
+        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in back_joints) == 0.0
+        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in front_joints) == pytest.approx(
+            1.0, abs=1e-5
+        )
+    for v in range(4, 8):
+        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in front_joints) == 0.0
+        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in back_joints) == pytest.approx(
+            1.0, abs=1e-5
+        )
+
+    # Explicit group_attr + chain_groups isolates cleanly by integer point attribute.
+    by_attr, _ = skin.bind_chains(
+        mesh_geo,
+        skel,
+        chains=[cl_rep["chains"][front_name], cl_rep["chains"][back_name]],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=3,
+        group_attr="structure_id",
+        chain_groups=[10, 20],
+    )
+    np.testing.assert_allclose(by_attr.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
+    np.testing.assert_array_equal(by_attr.point["skin_joint"], isolated.point["skin_joint"])
+
+    # Validation errors.
+    bare_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4)
+    with pytest.raises(ValueError, match="region"):
+        skin.bind_chains(bare_geo, skel, chains=cl_rep["chains"], root_joint="anchor", isolate_groups=True)
+    with pytest.raises(ValueError, match="unknown group_attr"):
+        skin.bind_chains(mesh_geo, skel, chains=cl_rep["chains"], root_joint="anchor", group_attr="missing")
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("bake", [False, True])
+def test_pose_skin_transforms_curve_normal_on_faceless_curves(*, bake: bool) -> None:
+    s = skeleton()
+    posed = rig.pose_skeleton(s, turns={"root": {"axis": [0, 0, 1], "degrees": 90}})
+    curves = Geometry.polygons([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]], []).replace(
+        point={
+            "skin_joint": np.zeros((3, 1), dtype=np.uint16),
+            "skin_weight": np.ones((3, 1), dtype=np.float32),
+            "curve_normal": np.tile([1.0, 0.0, 0.0], (3, 1)).astype(np.float32),
+        },
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
+        whole={"joints": s.names},
+    )
+    out = skin.pose_skin(curves, posed, bake=bake)
+    np.testing.assert_allclose(out.point["position"], [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 3.0, 0.0]], atol=1e-5)
+    np.testing.assert_allclose(out.point["curve_normal"], [[0.0, 1.0, 0.0]] * 3, atol=1e-5)
+    np.testing.assert_array_equal(out.edge["point"], curves.edge["point"])

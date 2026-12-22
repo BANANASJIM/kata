@@ -56,7 +56,12 @@ def assemble_combined(
         axis=0,
     )
     derived_face_ids = [
-        mesh_topology.derive_part_ids(mesh_topology.ID_KIND_FACE, s.name, s.mesh.face["id"]) for s in slices
+        mesh_topology.derive_part_ids(
+            mesh_topology.ID_KIND_FACE,
+            s.name,
+            s.mesh.face.get("id", np.empty(0, dtype=np.uint64)),
+        )
+        for s in slices
     ]
     pt_offsets = [s.pt_offset for s in slices]
 
