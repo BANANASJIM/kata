@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 MIN_COMBINE_PARTS = 2
 _UV_DIM = 2
 _DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "strand_index"})
+_DISCRETE_SENTINEL_COLS = _DISCRETE_ID_COLS | frozenset({"curve_braid_strand", "curve_bundle_role"})
 _UNSIGNED_INT32_MAX_ITEMSIZE = 4
 
 
@@ -134,11 +135,12 @@ def _concat_union_column(
 ) -> NDArray[Any]:
     sample = next(_table_of(t, element)[col_name] for t in tables_list if col_name in _table_of(t, element))
     tail = sample.shape[1:]
-    is_discrete_id = col_name in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
-    dtype = _signed_id_dtype(sample.dtype) if is_discrete_id else sample.dtype
+    is_sentinel = col_name in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
+    is_offset_id = col_name in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
+    dtype = _signed_id_dtype(sample.dtype) if is_sentinel else sample.dtype
     offsets = (
         discrete_offsets[col_name]
-        if is_discrete_id and discrete_offsets is not None and col_name in discrete_offsets
+        if is_offset_id and discrete_offsets is not None and col_name in discrete_offsets
         else [0] * len(tables_list)
     )
     chunks: list[NDArray[Any]] = []
@@ -149,11 +151,11 @@ def _concat_union_column(
             if arr.shape[1:] != tail:
                 message = f"{element} attribute {col_name!r} has mismatched shape {arr.shape[1:]} vs {tail}"
                 raise ValueError(message)
-            casted = arr.astype(dtype, copy=bool(is_discrete_id and shift != 0))
-            if is_discrete_id and shift != 0:
+            casted = arr.astype(dtype, copy=bool(is_offset_id and shift != 0))
+            if is_offset_id and shift != 0:
                 casted[casted >= 0] += shift
             chunks.append(casted)
-        elif is_discrete_id:
+        elif is_sentinel:
             chunks.append(np.full((count, *tail), -1, dtype=dtype))
         else:
             chunks.append(np.zeros((count, *tail), dtype=dtype))
@@ -507,16 +509,17 @@ def _edge_attr_value(
     shift: int,
 ) -> Any:
     shape, dtype = meta
-    is_discrete_id = key in _DISCRETE_ID_COLS and np.issubdtype(dtype, np.integer)
+    is_sentinel = key in _DISCRETE_SENTINEL_COLS and np.issubdtype(dtype, np.integer)
+    is_offset_id = key in _DISCRETE_ID_COLS and np.issubdtype(dtype, np.integer)
     if key not in tables.edge:
-        if is_discrete_id:
+        if is_sentinel:
             return np.full(shape, -1, dtype=dtype) if shape else dtype.type(-1)
         return np.zeros(shape, dtype=dtype) if shape else dtype.type(0)
     raw = tables.edge[key][row_idx]
-    if not is_discrete_id:
+    if not is_sentinel:
         return raw
     arr = np.asarray(raw, dtype=dtype)
-    if shift != 0:
+    if is_offset_id and shift != 0:
         arr = arr.copy()
         arr[arr >= 0] += shift
     return arr if shape else arr.item()
@@ -569,7 +572,7 @@ def combine_edges(
         key: (
             sample.shape[1:],
             _signed_id_dtype(sample.dtype)
-            if key in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
+            if key in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
             else sample.dtype,
         )
         for key in attr_keys

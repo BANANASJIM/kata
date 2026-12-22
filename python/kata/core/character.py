@@ -686,10 +686,13 @@ class Character:
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
-        """Every non-None step report in recipe order, keyed by step id."""
+        """Every non-None step report in recipe order, keyed by step id (skipping pending steps)."""
         _ = self.values
         out: dict[str, dict[str, Any]] = {}
         for step in self.steps:
+            mark = self._evaluation.mark(step.id)
+            if mark.pending or (step.freeze and mark.fingerprint not in self.store.kept):
+                continue
             found = self._evaluation.entry(step.id).report
             if found is not None:
                 out[step.id] = dict(found)

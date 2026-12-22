@@ -561,3 +561,35 @@ def test_character_build_time_kwarg_and_literal_validation(tmp_path: Path) -> No
         c_relax.revise("displace", bad_kwarg="vertex")
     with pytest.raises(Refused, match=r"must be one of \['surface', 'vertex'\]"):
         c_relax.revise("displace", transport="invalid")
+
+
+def test_character_reports_skips_pending_steps(tmp_path: Path) -> None:
+    from kata.algorithms import deform, source  # noqa: PLC0415
+    from kata.core.recipe import Step  # noqa: PLC0415
+
+    lib = Library(tmp_path / "lib")
+    plane = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.2, 0.2, 0.0], [0.0, 0.2, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    plane_asset = lib.add("plane", plane, kind="geometry", source="test", author="test", license="MIT")
+    c = Character(lib).apply(source.load, "mesh", value=plane_asset)
+    c = c.apply(deform.displace, "mesh", id="disp", delta=[[0.0, 0.0, 0.0]] * 4)
+
+    pending_step = Step(
+        id="ghost",
+        algorithm="nonexistent.missing_alg",
+        version=1,
+        sha256="0" * 64,
+        parameters={},
+        previous={},
+        live={},
+        at={},
+        writes={"value": "missing_slot"},
+    )
+    c_pending = c.changed(c.recipe.append(pending_step))
+    assert "ghost" in c_pending.pending
+    reports = c_pending.reports
+    assert "disp" in reports
+    assert "ghost" not in reports

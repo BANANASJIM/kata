@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+_MIN_CHAIN_JOINTS = 2
 _PAIR_LEN = 2
 _VEC3_LEN = 3
 
@@ -90,6 +91,9 @@ def normalize_chains_to_springs(  # noqa: PLR0913
             msg = f"chain {name!r} must be a sequence of joint names, got {type(seq).__name__}"
             raise TypeError(msg)
         count = len(seq)
+        if count < _MIN_CHAIN_JOINTS:
+            msg = f"chain {name!r} must contain at least {_MIN_CHAIN_JOINTS} joints; got {count}"
+            raise ValueError(msg)
         stiff_prof = resolve_joint_profile(stiffness_force, count, "stiffness_force")
         drag_prof = resolve_joint_profile(drag_force, count, "drag_force")
         grav_prof = resolve_joint_profile(gravity_power, count, "gravity_power")

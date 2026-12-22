@@ -473,13 +473,21 @@ def _resolve_bind_groups(  # noqa: PLR0913
 
     chosen_attr = group_attr
     group_source = f"attr:{group_attr}" if group_attr is not None else ""
-    if chosen_attr is None and group_regions is None:
-        chosen_attr = next((c for c in _STRUCTURAL_GROUP_ATTRS if c in geometry.point or c in geometry.face), None)
-        if chosen_attr is not None:
-            group_source = f"auto:attr:{chosen_attr}"
-
+    attr_resolved: tuple[NDArray[np.int32], dict[str, int], list[int], NDArray[np.bool_]] | None = None
     if chosen_attr is not None:
-        point_groups, label_to_id, unique_pos, neg_mask = _point_groups_from_attr(geometry, chosen_attr)
+        attr_resolved = _point_groups_from_attr(geometry, chosen_attr)
+    elif group_regions is None:
+        for candidate in _STRUCTURAL_GROUP_ATTRS:
+            if candidate in geometry.point or candidate in geometry.face:
+                resolved = _point_groups_from_attr(geometry, candidate)
+                if resolved[2]:
+                    chosen_attr = candidate
+                    group_source = f"auto:attr:{candidate}"
+                    attr_resolved = resolved
+                    break
+
+    if attr_resolved is not None:
+        point_groups, label_to_id, unique_pos, neg_mask = attr_resolved
         has_ungrouped = bool(neg_mask.any())
         chain_names, chain_labels = _resolve_chain_group_labels(
             chains,

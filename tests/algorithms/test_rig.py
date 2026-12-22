@@ -734,3 +734,11 @@ def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data()
     # Invalid joint name against skeleton raises actionable ValueError.
     with pytest.raises(ValueError, match="missing_joint"):
         rig.spring_bones(skel, chains={"bad": ["c0", "missing_joint"]})
+
+    # 1-joint chain is rejected unconditionally even when skeleton=None.
+    with pytest.raises(ValueError, match="at least 2 joints"):
+        rig.spring_bones(skeleton=None, chains={"bad": ["only_one"]})
+
+    # Non-mapping Data passed to kata.export(..., format="usda") is rejected consistently.
+    with pytest.raises(TypeError, match="spring_bones Data must wrap a mapping"):
+        kata.export({"part/tri": tri}, format="usda", spring_bones=kata.Data([1, 2, 3]))

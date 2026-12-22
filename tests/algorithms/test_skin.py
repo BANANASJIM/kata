@@ -1341,3 +1341,42 @@ def test_bind_chains_isolate_groups_never_uses_inner_outer_or_silently_welds_to_
             isolate_groups=True,
             group_attr="curve_structure",
         )
+
+    # 4. Auto-attr skips all-(-1) curve_structure and falls through to curve_group, matching cluster_chains.
+    fallback_curves = combined.replace(
+        point={
+            "curve_structure": np.full(len(combined.point["position"]), -1, dtype=np.int32),
+            "curve_group": np.array([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], dtype=np.int32),
+        }
+    )
+    skel_fb, cl_fb = rig.cluster_chains(
+        fallback_curves, base_skel, parent="head", count=2, joints_per_chain=3, prefix="grp"
+    )
+    assert cl_fb["group_source"] == "auto:attr:curve_group"
+    fallback_mesh = inner_outer_only.replace(
+        face={
+            "curve_structure": np.array([-1, -1], dtype=np.int32),
+            "curve_group": np.array([0, 1], dtype=np.int32),
+        }
+    )
+    bound_fb, rep_fb = skin.bind_chains(
+        fallback_mesh,
+        skel_fb,
+        chains=cl_fb["chains"],
+        root_joint="head",
+        falloff_m=0.08,
+        root_blend_m=0.02,
+        smooth_iters=2,
+        isolate_groups=True,
+        chain_groups=cl_fb["chain_groups"],
+    )
+    assert rep_fb["group_source"] == "auto:attr:curve_group"
+    assert rep_fb["mean_root_weight"] < 0.6
+    g1_fb_joints = {skel_fb.names.index(j) for j in cl_fb["chains"]["grp_g1_00"][:-1]}
+    for v in range(4):
+        bleed = sum(
+            float(w)
+            for j, w in zip(bound_fb.point["skin_joint"][v], bound_fb.point["skin_weight"][v], strict=True)
+            if int(j) in g1_fb_joints
+        )
+        assert bleed == 0.0

@@ -8,6 +8,7 @@ algorithms; each is also a plain function.
 from __future__ import annotations
 
 import inspect as _inspect
+from collections.abc import Mapping as _Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -811,6 +812,18 @@ def map_for_export(
     return io_export.map_for_export(_values(target), format)
 
 
+def _unwrap_export_mapping(val: Data | Mapping[str, Any] | None, label: str) -> Mapping[str, Any] | None:
+    if val is None:
+        return None
+    if isinstance(val, Data):
+        if not isinstance(val.value, _Mapping):
+            message = f"{label} Data must wrap a mapping, got {type(val.value).__name__}"
+            raise TypeError(message)
+        plain = val.to_plain()
+        return plain if isinstance(plain, _Mapping) else dict(plain)
+    return val
+
+
 @overload
 def export(
     target: Character | Mapping[str, Value],
@@ -912,9 +925,9 @@ def export(  # noqa: PLR0913
             path=path,
             format=format,
             image_files=image_files,
-            mapping=mapping.to_plain() if isinstance(mapping, Data) else mapping,
-            drivers=drivers.to_plain() if isinstance(drivers, Data) else drivers,
-            spring_bones=spring_bones.to_plain() if isinstance(spring_bones, Data) else spring_bones,
+            mapping=_unwrap_export_mapping(mapping, "mapping"),
+            drivers=_unwrap_export_mapping(drivers, "drivers"),
+            spring_bones=_unwrap_export_mapping(spring_bones, "spring_bones"),
         )
     message = (
         f"unknown export format {format!r}; "
