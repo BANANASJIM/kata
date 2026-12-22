@@ -68,6 +68,8 @@ pub struct Entry {
     pub location: Option<Location>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mapping: Option<Mapping>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -89,7 +91,29 @@ fn entry(manifest: &mut Manifest, kind: Kind, subject: impl Into<String>, note: 
         note: note.into(),
         location: None,
         mapping: None,
+        diagnostics: None,
     });
+}
+
+fn drop_faceless_parts(tree: &mut PartTree, manifest: &mut Manifest) {
+    let faceless: Vec<(SemanticPath, bool)> = tree
+        .parts
+        .iter()
+        .filter(|(_, mesh)| mesh.positions.is_empty() || mesh.indices.is_empty())
+        .map(|(path, mesh)| {
+            let has_edges = mesh.attributes.values().any(|attr| attr.level == Level::Edge);
+            (path.clone(), has_edges)
+        })
+        .collect();
+    for (path, has_edges) in faceless {
+        tree.parts.remove(&path);
+        let note = if has_edges {
+            "faceless edge-curve geometry skipped: mesh-only glTF/VRM does not support faceless curve primitives"
+        } else {
+            "faceless geometry skipped: mesh-only glTF/VRM requires at least one triangle and forbids count=0 accessors"
+        };
+        entry(manifest, Kind::Dropped, format!("part {path}"), note);
+    }
 }
 
 const fn invalid<T>(message: String) -> Result<T, Error> {
@@ -110,6 +134,7 @@ fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, sem
         subject: format!("material {name}"),
         note: format!("{semantic} unsupported in {profile}, using {fallback}"),
         mapping: None,
+        diagnostics: None,
         location: Some(Location {
             profile: profile.into(),
             material: name.into(),
@@ -287,6 +312,7 @@ fn map_normal_and_outline_attributes(
 pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let mut prepared = tree.clone();
+    drop_faceless_parts(&mut prepared, &mut manifest);
     map_normal_and_outline_attributes(&mut prepared, shading_normals, &mut manifest);
     let mut copy = strip(&prepared, &mut manifest);
     for target in std::mem::take(&mut copy.drivers).keys() {
@@ -314,6 +340,7 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
             ),
             location: None,
             mapping: Some(mapping),
+            diagnostics: None,
         });
     }
     let mut built = distribution(&mut copy, &[])?;
@@ -354,8 +381,10 @@ pub fn export_mtoon(
             humanoid.len()
         ),
     );
-    let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let mut rested = rest(tree, profile, &humanoid, backward, normals, &mut manifest)?;
+    let mut prepared = tree.clone();
+    drop_faceless_parts(&mut prepared, &mut manifest);
+    let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;
+    let mut rested = rest(&prepared, profile, &humanoid, backward, normals, &mut manifest)?;
     map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest);
     for (name, material) in &rested.materials {
         let defaulted = material.defaulted();
@@ -710,5 +739,50 @@ mod tests {
         let mut direct_preset_collision = Mapping::default();
         direct_preset_collision.expressions.insert("blink".into(), bind(1.0));
         assert!(expressions(&tree, &nodes, &profile, &direct_preset_collision, &mut Manifest::new()).is_err());
+    }
+
+    #[test]
+    fn core_skips_faceless_parts_and_emits_no_zero_count_accessors() {
+        let mut parts = BTreeMap::new();
+        parts.insert(
+            "mesh".parse::<SemanticPath>().expect("path"),
+            Mesh {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+                indices: vec![[0, 1, 2]].into(),
+                ..Mesh::default()
+            },
+        );
+        let mut curves = Mesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            indices: vec![].into(),
+            ..Mesh::default()
+        };
+        curves.attributes.insert(
+            "point".into(),
+            kata_model::Attribute {
+                values: kata_model::Values::I32(vec![0, 1].into()),
+                width: 2,
+                level: kata_model::Level::Edge,
+                carry: kata_model::Carry::Derive,
+                edges: Some(vec![[0, 1]].into()),
+            },
+        );
+        parts.insert("guides".parse::<SemanticPath>().expect("path"), curves);
+        let tree = PartTree {
+            parts,
+            ..PartTree::default()
+        };
+        let (glb, manifest) = super::core(&tree, super::ShadingNormalPolicy::BakeToNormal).expect("glb");
+        assert!(manifest.iter().any(|e| {
+            matches!(e.kind, super::Kind::Dropped) && e.subject == "part guides" && e.note.contains("faceless")
+        }));
+        let json_len = usize::try_from(u32::from_le_bytes(glb[12..16].try_into().expect("len"))).expect("usize");
+        let root: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).expect("json");
+        for acc in root["accessors"].as_array().expect("accessors") {
+            assert!(acc["count"].as_u64().unwrap_or(0) >= 1, "zero-count accessor: {acc}");
+        }
+        for bv in root["bufferViews"].as_array().expect("bufferViews") {
+            assert!(bv["byteLength"].as_u64().unwrap_or(0) >= 1, "zero-length view: {bv}");
+        }
     }
 }

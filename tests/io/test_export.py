@@ -1343,3 +1343,107 @@ def test_export_glb_and_vrm_native_flow_attribute(tmp_path: Path) -> None:
     exported_rows = {tuple(np.round(row, 4)) for row in back.point["_FLOW"].tolist()}
     expected_rows = {tuple(np.round(row, 4)) for row in flow.tolist()}
     assert expected_rows <= exported_rows
+
+
+def test_export_glb_and_vrm_skip_faceless_curves_without_zero_count_accessors(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    curves = Geometry(
+        point={
+            "id": np.array([0, 1, 2], dtype=np.uint64),
+            "position": np.array([[0.0, 1.6, 0.0], [0.0, 1.5, 0.02], [0.0, 1.4, 0.04]], dtype=np.float32),
+            "curve_width": np.array([0.02, 0.015, 0.008], dtype=np.float32),
+        },
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
+    )
+    values["part/guides"] = curves
+
+    glb_bytes, glb_rep = kata.export_glb(values)
+    assert any(
+        e["kind"] == "dropped" and e["subject"] == "part guides" and "faceless" in e["note"]
+        for e in glb_rep["manifest"]
+    )
+    glb_root = _gltf_json(glb_bytes)
+    for acc in glb_root.get("accessors", []):
+        assert acc["count"] >= 1
+    for bv in glb_root.get("bufferViews", []):
+        assert bv["byteLength"] >= 1
+
+    vrm_bytes, vrm_rep = kata.export_vrm(values, meta=META)
+    assert any(
+        e["kind"] == "dropped" and e["subject"] == "part guides" and "faceless" in e["note"]
+        for e in vrm_rep["manifest"]
+    )
+    vrm_root = _gltf_json(vrm_bytes)
+    for acc in vrm_root.get("accessors", []):
+        assert acc["count"] >= 1
+    for bv in vrm_root.get("bufferViews", []):
+        assert bv["byteLength"] >= 1
+
+    vrm_path = tmp_path / "with_faceless_curves.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    vrm_val = _validate_vrm(vrm_path)
+    assert vrm_val["issues"]["numErrors"] == 0
+
+
+def test_export_vrm_spring_manifest_diagnostics_missing_center_and_tpose_penetration() -> None:
+    values = _humanoid_values()
+    base_skel = values["skeleton"]
+    assert isinstance(base_skel, Skeleton)
+    # Add a 4-joint spring chain attached to Head whose tail penetrates a collider placed on Head.
+    extended = rig.append_chains(
+        base_skel,
+        parent="Head",
+        chains=[
+            [
+                ("Chain0", [0.0, 1.70, 0.02]),
+                ("Chain1", [0.0, 1.65, 0.02]),
+                ("Chain2", [0.0, 1.60, 0.02]),
+                ("Chain3", [0.0, 1.55, 0.02]),
+            ]
+        ],
+    )
+    values["skeleton"] = extended
+    values["spring_bones"] = Data(
+        {
+            "colliders": {
+                "head_sphere": {
+                    "joint": "Head",
+                    "shape": {"kind": "sphere", "offset": [0.0, 0.0, 0.0], "radius": 0.12},
+                }
+            },
+            "collider_groups": {"head": ["head_sphere"]},
+            "springs": [
+                {
+                    "name": "long_strand",
+                    "joints": [
+                        {
+                            "joint": jname,
+                            "hit_radius": 0.02,
+                            "stiffness": 1.0,
+                            "gravity_power": 0.2,
+                            "gravity_dir": [0.0, -1.0, 0.0],
+                            "drag_force": 0.4,
+                        }
+                        for jname in ("Chain0", "Chain1", "Chain2", "Chain3")
+                    ],
+                    "collider_groups": ["head"],
+                    "center": None,
+                }
+            ],
+        }
+    )
+
+    _, vrm_rep = kata.export_vrm(values, meta=META)
+    sb_entries = [e for e in vrm_rep["manifest"] if e["subject"] == "spring_bones" and e["kind"] == "converted"]
+    assert len(sb_entries) == 1
+    diag = sb_entries[0]["diagnostics"]
+    assert diag["active_spring_joints"] == 3
+    assert diag["collider_count"] == 1
+    assert diag["collision_pairs"] == 3
+    assert diag["initial_penetrations"] >= 1
+
+    suspects = [e["note"] for e in vrm_rep["manifest"] if e["subject"] == "spring_bones" and e["kind"] == "suspect"]
+    assert any("without a center reference joint" in note for note in suspects)
+    assert any("rest-pose collider penetration" in note for note in suspects)

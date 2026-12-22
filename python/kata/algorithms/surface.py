@@ -1,12 +1,13 @@
 """Curve queries, surface construction and subdivision cages."""
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
@@ -852,3 +853,85 @@ def extract_strands(  # noqa: PLR0913
         packing.to_geometry(fallback_raw, {"deliver": False}) if len(fallback_raw["positions"]) else _empty_shell()
     )
     return {"curves": curves_geom, "fallback_shell": fallback_geom}, report
+
+
+def _merge_cover_geometries(
+    cover_parts: Geometry | Sequence[Geometry] | Mapping[str, Geometry],
+) -> tuple[NDArray[np.float32], NDArray[np.uint32]]:
+    if isinstance(cover_parts, Geometry):
+        items: list[Geometry] = [cover_parts]
+    elif isinstance(cover_parts, Mapping):
+        items = list(cover_parts.values())
+    else:
+        items = list(cover_parts)
+    pos_parts: list[NDArray[np.float32]] = []
+    tri_parts: list[NDArray[np.uint32]] = []
+    offset = 0
+    for idx, part in enumerate(items):
+        if not isinstance(part, Geometry):
+            message = f"cover_parts[{idx}] must be a Geometry, got {type(part).__name__}"
+            raise TypeError(message)
+        tris = np.asarray(packing.triangles(part), dtype=np.uint32)
+        if len(tris) == 0:
+            continue
+        pos = np.asarray(part.point["position"], dtype=np.float32)
+        pos_parts.append(pos)
+        tri_parts.append(tris + np.uint32(offset))
+        offset += len(pos)
+    if not tri_parts:
+        return np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32)
+    return np.vstack(pos_parts), np.vstack(tri_parts)
+
+
+@query(id="coverage_raycast")
+def coverage_raycast(
+    base: Geometry,
+    cover_parts: Geometry | Sequence[Geometry] | Mapping[str, Geometry],
+    *,
+    region: str | None = None,
+    max_distance_m: float = 0.05,
+) -> dict[str, Any]:
+    """Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
+
+    Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,
+    `max_gap_pos` (world XYZ of the deepest uncovered sample, or `None` when fully covered), and
+    `max_gap_distance_m`.
+
+    >>> from kata.core.value import Geometry
+    >>> base = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> cover = Geometry.polygons(
+    ...     [[-0.1, -0.1, 0.02], [1.1, -0.1, 0.02], [1.1, 1.1, 0.02], [-0.1, 1.1, 0.02]], [0, 1, 2, 3], 4
+    ... )
+    >>> rep = coverage_raycast(base, [cover], max_distance_m=0.05)
+    >>> rep["uncovered_count"], rep["uncovered_ratio"], rep["max_gap_pos"]
+    (0, 0.0, None)
+    """
+    if isinstance(max_distance_m, bool | np.bool_) or not isinstance(
+        max_distance_m, int | float | np.integer | np.floating
+    ):
+        message = f"max_distance_m must be a real number, got {type(max_distance_m).__name__}"
+        raise TypeError(message)
+    max_dist = float(max_distance_m)
+    if not math.isfinite(max_dist) or max_dist < 0.0:
+        message = f"max_distance_m must be finite and >= 0.0, got {max_distance_m!r}"
+        raise ValueError(message)
+
+    sample_vertices: NDArray[np.uint32] | None = None
+    if region is not None:
+        face_mask = selection.region_face_mask(base, region, strip_prefix=True)
+        sizes = np.asarray(base.face["size"], dtype=np.int64)
+        corner_mask = np.repeat(face_mask, sizes)
+        pts = np.asarray(base.corner["point"], dtype=np.uint32)[corner_mask]
+        sample_vertices = np.unique(pts).astype(np.uint32)
+
+    base_positions = np.asarray(base.point["position"], dtype=np.float32)
+    base_triangles = np.asarray(packing.triangles(base), dtype=np.uint32)
+    cover_positions, cover_triangles = _merge_cover_geometries(cover_parts)
+    return native.coverage_raycast(
+        base_positions,
+        base_triangles,
+        cover_positions,
+        cover_triangles,
+        sample_vertices=sample_vertices,
+        max_distance_m=max_dist,
+    )

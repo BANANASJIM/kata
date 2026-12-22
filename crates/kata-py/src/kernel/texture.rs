@@ -154,6 +154,70 @@ pub(super) fn kernel_uv_wireframe<'py>(
     owned(py, &rgba, &[height as usize, width as usize, 4])
 }
 
+#[pyfunction(signature=(uvs, values, triangles, width, height, *, bleed_radius=8, background=None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_bake_attribute<'py>(
+    py: Python<'py>,
+    uvs: &Bound<'py, PyAny>,
+    values: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+    width: u32,
+    height: u32,
+    bleed_radius: u32,
+    background: Option<Vec<f32>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    check_dimensions(width, height)?;
+    let uvs = column::<f32, 2>(uvs, "uvs", "float32")?;
+    let triangles = column::<u32, 3>(triangles, "triangles", "uint32")?;
+    check_indices("triangles", uvs.len(), triangles.as_flattened())?;
+
+    let numpy = py.import("numpy")?;
+    let contiguous = numpy.call_method1("ascontiguousarray", (values, "float32"))?;
+    let typed: PyReadonlyArrayDyn<'_, f32> = contiguous.extract()?;
+    let shape = typed.shape().to_vec();
+    let (n_rows, channels, squeeze_1d) = match shape.as_slice() {
+        [n] => (*n, 1_usize, true),
+        [n, c] if *c > 0 => (*n, *c, false),
+        _ => {
+            return Err(input(format!(
+                "values needs shape (N,) or (N, C) with C > 0; got {shape:?}"
+            )));
+        }
+    };
+    if n_rows != uvs.len() {
+        return Err(input(format!(
+            "values length ({n_rows}) does not match uvs length ({})",
+            uvs.len()
+        )));
+    }
+    let val_vec = typed.as_slice()?.to_vec();
+    let bg = match background {
+        Some(bg) if bg.len() == channels => bg,
+        Some(bg) if bg.len() == 1 => vec![bg[0]; channels],
+        Some(bg) => {
+            return Err(input(format!(
+                "background length ({}) must be 1 or match channel count ({channels})",
+                bg.len()
+            )));
+        }
+        None => vec![0.0_f32; channels],
+    };
+    let baked = py.detach(|| {
+        let (raw, mask) = uv_raster::uv_bake_attribute(&uvs, &val_vec, channels, &triangles, width, height, &bg);
+        if bleed_radius > 0 {
+            uv_raster::uv_bleed(&raw, channels, &mask, width, height, bleed_radius)
+        } else {
+            raw
+        }
+    });
+    let out_shape: Vec<usize> = if squeeze_1d {
+        vec![height as usize, width as usize]
+    } else {
+        vec![height as usize, width as usize, channels]
+    };
+    owned(py, &baked, &out_shape)
+}
+
 #[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", equalize_scale=true, iterations=20))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_uv_unwrap<'py>(

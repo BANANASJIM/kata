@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.kernels.usd._pxr import load_pxr
-from kata.kernels.usd.geometry import MeshBuildContext, build_mesh
+from kata.kernels.usd.geometry import MeshBuildContext, build_curves, build_mesh
 from kata.kernels.usd.materials import MaterialResources, build_material
 from kata.kernels.usd.paths import ScopeNamer
 from kata.kernels.usd.skeleton import build_skeleton
@@ -74,8 +74,12 @@ def _populate_stage(stage: Any, scene: Mapping[str, Any]) -> bool:
         joint_old_to_new=old_to_new,
     )
     for part_name in sorted(parts):
-        mesh_path = f"{_ROOT_PATH}/Geometry/{part_namer[part_name]}"
-        build_mesh(mesh_ctx, mesh_path, parts[part_name])
+        part = parts[part_name]
+        prim_path = f"{_ROOT_PATH}/Geometry/{part_namer[part_name]}"
+        if part.get("kind") == "curves":
+            build_curves(mesh_ctx, prim_path, part)
+        else:
+            build_mesh(mesh_ctx, prim_path, part)
 
     return reordered
 

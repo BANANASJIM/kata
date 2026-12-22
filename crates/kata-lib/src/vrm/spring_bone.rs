@@ -1,6 +1,7 @@
 //! `VRMC_springBone` 1.0 encoder, validator, and symmetrical glTF reader.
 use std::collections::{BTreeMap, BTreeSet};
 
+use glam::{DMat3, DMat4, DQuat, DVec3};
 use kata_model::driver::Driver;
 use kata_model::{Collider, ColliderShape, Report, Skeleton, Spring, SpringBones, SpringJoint};
 use serde_json::{Map, Value, json};
@@ -9,6 +10,132 @@ use crate::import::Names;
 
 pub const NAME: &str = "VRMC_springBone";
 pub const SPEC_VERSION: &str = "1.0";
+const LONG_CHAIN_JOINTS: usize = 4;
+const PENETRATION_TOL_M: f64 = 1e-4;
+const DEGENERATE_SEGMENT_M: f64 = 1e-6;
+
+/// Read-only diagnostics gathered while validating and encoding `VRMC_springBone` 1.0.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnostics {
+    pub spring_count: usize,
+    pub active_spring_joints: usize,
+    pub collider_count: usize,
+    pub collider_group_count: usize,
+    pub collision_pairs: usize,
+    pub initial_penetrations: usize,
+}
+
+#[derive(Clone, Copy)]
+enum WorldCollider {
+    Sphere { center: DVec3, radius: f64 },
+    Capsule { start: DVec3, tail: DVec3, radius: f64 },
+}
+
+impl WorldCollider {
+    fn distance(self, point: DVec3) -> (f64, f64) {
+        match self {
+            Self::Sphere { center, radius } => (point.distance(center), radius),
+            Self::Capsule { start, tail, radius } => {
+                let ab = tail - start;
+                let len2 = ab.length_squared();
+                let closest = if len2 <= 1e-12 {
+                    start
+                } else {
+                    let t = ((point - start).dot(ab) / len2).clamp(0.0, 1.0);
+                    start + ab * t
+                };
+                (point.distance(closest), radius)
+            }
+        }
+    }
+}
+
+fn skeleton_world_matrices(rig: &Skeleton) -> Vec<DMat4> {
+    let n = rig.names.len();
+    let local: Vec<DMat4> = (0..n)
+        .map(|i| {
+            let t = rig.translations[i];
+            let r = rig.rotations[i];
+            let s = rig.scales[i];
+            let quat = DQuat::from_xyzw(f64::from(r[0]), f64::from(r[1]), f64::from(r[2]), f64::from(r[3]));
+            let rot = if quat.length_squared() > 0.0 {
+                quat.normalize()
+            } else {
+                DQuat::IDENTITY
+            };
+            DMat4::from_scale_rotation_translation(
+                DVec3::new(f64::from(s[0]), f64::from(s[1]), f64::from(s[2])),
+                rot,
+                DVec3::new(f64::from(t[0]), f64::from(t[1]), f64::from(t[2])),
+            )
+        })
+        .collect();
+    let mut world = vec![DMat4::IDENTITY; n];
+    let mut ready = vec![false; n];
+    let mut stack = Vec::new();
+    for start in 0..n {
+        if ready[start] {
+            continue;
+        }
+        let mut cursor = start;
+        while !ready[cursor] {
+            stack.push(cursor);
+            match usize::try_from(rig.parents[cursor]).ok() {
+                Some(parent) if parent < n && !ready[parent] => cursor = parent,
+                _ => break,
+            }
+        }
+        while let Some(idx) = stack.pop() {
+            world[idx] = match usize::try_from(rig.parents[idx]).ok() {
+                Some(parent) if parent < n => world[parent] * local[idx],
+                _ => local[idx],
+            };
+            ready[idx] = true;
+        }
+    }
+    world
+}
+
+fn world_scale_max(mat: &DMat4) -> f64 {
+    let m3 = DMat3::from_mat4(*mat);
+    m3.x_axis.length().max(m3.y_axis.length()).max(m3.z_axis.length())
+}
+
+fn build_world_colliders(
+    rig: &Skeleton,
+    worlds: &[DMat4],
+    spring_bones: &SpringBones,
+) -> BTreeMap<String, WorldCollider> {
+    let mut out = BTreeMap::new();
+    for (name, collider) in &spring_bones.colliders {
+        let Some(j) = rig.index(&collider.joint) else {
+            continue;
+        };
+        let w = worlds[j];
+        let scale = world_scale_max(&w);
+        let wc = match collider.shape {
+            ColliderShape::Sphere { offset, radius } => WorldCollider::Sphere {
+                center: w.transform_point3(DVec3::new(
+                    f64::from(offset[0]),
+                    f64::from(offset[1]),
+                    f64::from(offset[2]),
+                )),
+                radius: f64::from(radius) * scale,
+            },
+            ColliderShape::Capsule { offset, radius, tail } => WorldCollider::Capsule {
+                start: w.transform_point3(DVec3::new(
+                    f64::from(offset[0]),
+                    f64::from(offset[1]),
+                    f64::from(offset[2]),
+                )),
+                tail: w.transform_point3(DVec3::new(f64::from(tail[0]), f64::from(tail[1]), f64::from(tail[2]))),
+                radius: f64::from(radius) * scale,
+            },
+        };
+        out.insert(name.clone(), wc);
+    }
+    out
+}
 
 fn check_vec3(values: [f32; 3], label: &str) -> Result<(), String> {
     if values.iter().any(|v| !v.is_finite()) {
@@ -156,15 +283,57 @@ fn claim_chain(
 
 struct EncodeContext<'a> {
     rig: &'a Skeleton,
+    worlds: Vec<DMat4>,
+    world_colliders: BTreeMap<String, WorldCollider>,
+    spring_bones: &'a SpringBones,
     joint_nodes: &'a [usize],
     group_indices: &'a BTreeMap<String, usize>,
     drivers: &'a BTreeMap<String, Driver>,
     claimed: BTreeMap<usize, String>,
     used_groups: BTreeSet<String>,
+    diagnostics: Diagnostics,
     warnings: Vec<String>,
 }
 
 impl EncodeContext<'_> {
+    fn check_initial_penetrations(&mut self, spring: &Spring, indices: &[usize], label: &str) {
+        if indices.len() < 2 || spring.collider_groups.is_empty() {
+            return;
+        }
+        let mut active_colliders: BTreeSet<&str> = BTreeSet::new();
+        for group in &spring.collider_groups {
+            if let Some(members) = self.spring_bones.collider_groups.get(group) {
+                active_colliders.extend(members.iter().map(String::as_str));
+            }
+        }
+        if active_colliders.is_empty() {
+            return;
+        }
+        for k in 0..(indices.len() - 1) {
+            let pivot = self.worlds[indices[k]].w_axis.truncate();
+            let tail = self.worlds[indices[k + 1]].w_axis.truncate();
+            if tail.distance(pivot) <= DEGENERATE_SEGMENT_M {
+                continue;
+            }
+            let hit_radius = f64::from(spring.joints[k].hit_radius);
+            for &cname in &active_colliders {
+                let Some(&wc) = self.world_colliders.get(cname) else {
+                    continue;
+                };
+                let (dist, col_radius) = wc.distance(tail);
+                let penetration = (col_radius + hit_radius) - dist;
+                if penetration > PENETRATION_TOL_M {
+                    self.diagnostics.initial_penetrations += 1;
+                    self.warnings.push(format!(
+                        "{label}: rest-pose collider penetration ({:.1} mm) at tail joint {:?} against collider {cname:?}",
+                        penetration * 1000.0,
+                        spring.joints[k + 1].joint
+                    ));
+                }
+            }
+        }
+    }
+
     fn encode_spring(&mut self, spring: &Spring, label: &str) -> Result<Value, String> {
         if spring.joints.is_empty() {
             return Err(format!("{label} must list at least one joint"));
@@ -172,6 +341,12 @@ impl EncodeContext<'_> {
         if spring.joints.len() == 1 {
             self.warnings.push(format!(
                 "{label} has only 1 joint; spring chains need at least 2 joints to simulate"
+            ));
+        }
+        if spring.center.is_none() && spring.joints.len() >= LONG_CHAIN_JOINTS {
+            self.warnings.push(format!(
+                "{label} has {} joints without a center reference joint; fast root motion may cause excessive whipping",
+                spring.joints.len()
             ));
         }
         let mut indices = Vec::with_capacity(spring.joints.len());
@@ -199,6 +374,7 @@ impl EncodeContext<'_> {
 
         let mut groups_json = Vec::with_capacity(spring.collider_groups.len());
         let mut seen_groups = BTreeSet::new();
+        let mut group_collider_count = 0_usize;
         for group in &spring.collider_groups {
             if !seen_groups.insert(group.as_str()) {
                 return Err(format!("{label} lists duplicate collider group {group:?}"));
@@ -208,8 +384,14 @@ impl EncodeContext<'_> {
                 .get(group)
                 .ok_or_else(|| format!("{label} references unknown collider group {group:?}"))?;
             self.used_groups.insert(group.clone());
+            group_collider_count += self.spring_bones.collider_groups.get(group).map_or(0, Vec::len);
             groups_json.push(index);
         }
+
+        let active_joints = spring.joints.len().saturating_sub(1);
+        self.diagnostics.active_spring_joints += active_joints;
+        self.diagnostics.collision_pairs += active_joints * group_collider_count;
+        self.check_initial_penetrations(spring, &indices, label);
 
         let mut obj = Map::new();
         if let Some(name) = &spring.name {
@@ -234,13 +416,14 @@ impl EncodeContext<'_> {
     }
 }
 
-/// Validate and encode [`SpringBones`] into a `VRMC_springBone` 1.0 JSON object and suspect warnings.
-pub fn encode(
+/// Validate and encode [`SpringBones`] into a `VRMC_springBone` 1.0 JSON object, read-only diagnostics,
+/// and suspect warnings.
+pub fn encode_with_diagnostics(
     skeleton: Option<&Skeleton>,
     joint_nodes: &[usize],
     spring_bones: &SpringBones,
     drivers: &BTreeMap<String, Driver>,
-) -> Result<(Value, Vec<String>), String> {
+) -> Result<(Value, Diagnostics, Vec<String>), String> {
     let rig = skeleton.ok_or_else(|| "spring_bones require a skeleton".to_owned())?;
     if joint_nodes.len() != rig.names.len() {
         return Err(format!(
@@ -256,13 +439,26 @@ pub fn encode(
         used_colliders,
     } = encode_groups(spring_bones, &collider_indices)?;
 
+    let worlds = skeleton_world_matrices(rig);
+    let world_colliders = build_world_colliders(rig, &worlds, spring_bones);
     let mut ctx = EncodeContext {
         rig,
+        worlds,
+        world_colliders,
+        spring_bones,
         joint_nodes,
         group_indices: &group_indices,
         drivers,
         claimed: BTreeMap::new(),
         used_groups: BTreeSet::new(),
+        diagnostics: Diagnostics {
+            spring_count: spring_bones.springs.len(),
+            active_spring_joints: 0,
+            collider_count: spring_bones.colliders.len(),
+            collider_group_count: spring_bones.collider_groups.len(),
+            collision_pairs: 0,
+            initial_penetrations: 0,
+        },
         warnings: Vec::new(),
     };
     let mut springs_json = Vec::with_capacity(spring_bones.springs.len());
@@ -295,7 +491,18 @@ pub fn encode(
     if !springs_json.is_empty() {
         root.insert("springs".into(), Value::Array(springs_json));
     }
-    Ok((Value::Object(root), ctx.warnings))
+    Ok((Value::Object(root), ctx.diagnostics, ctx.warnings))
+}
+
+/// Validate and encode [`SpringBones`] into a `VRMC_springBone` 1.0 JSON object and suspect warnings.
+pub fn encode(
+    skeleton: Option<&Skeleton>,
+    joint_nodes: &[usize],
+    spring_bones: &SpringBones,
+    drivers: &BTreeMap<String, Driver>,
+) -> Result<(Value, Vec<String>), String> {
+    let (encoded, _, warnings) = encode_with_diagnostics(skeleton, joint_nodes, spring_bones, drivers)?;
+    Ok((encoded, warnings))
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -799,6 +1006,101 @@ mod tests {
             warnings
                 .iter()
                 .any(|w| w.contains("unused collider group \"orphan_grp\""))
+        );
+    }
+
+    #[test]
+    fn reports_diagnostics_long_chain_missing_center_and_initial_penetration() {
+        // root(0) -> spine(1) -> c0(2) -> c1(3) -> c2(4) -> c3(5)
+        let names = ["root", "spine", "c0", "c1", "c2", "c3"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let parents = vec![-1, 0, 1, 2, 3, 4];
+        let translations = vec![
+            [0.0, 1.0, 0.0],
+            [0.0, 0.2, 0.0],
+            [0.0, 0.0, 0.05],
+            [0.0, -0.05, 0.0],
+            [0.0, -0.05, 0.0],
+            [0.0, -0.05, 0.0],
+        ];
+        let count = parents.len();
+        let rig = Skeleton {
+            names,
+            parents: parents.into(),
+            translations: translations.into(),
+            rotations: vec![[0.0, 0.0, 0.0, 1.0]; count].into(),
+            scales: vec![[1.0; 3]; count].into(),
+            inverse_binds: vec![
+                [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                count
+            ]
+            .into(),
+            bind_reference: None,
+        };
+        let mut colliders = BTreeMap::new();
+        // Sphere at spine (0, 1.2, 0) with radius 0.12 encloses c1 at (0, 1.15, 0.05).
+        colliders.insert(
+            "torso".into(),
+            Collider {
+                joint: "spine".into(),
+                shape: ColliderShape::Sphere {
+                    offset: [0.0, 0.0, 0.0],
+                    radius: 0.12,
+                },
+            },
+        );
+        let mut collider_groups = BTreeMap::new();
+        collider_groups.insert("body".into(), vec!["torso".into()]);
+        let sb = SpringBones {
+            colliders,
+            collider_groups,
+            springs: vec![Spring {
+                name: Some("long_tail".into()),
+                joints: vec![
+                    spring_joint("c0"),
+                    spring_joint("c1"),
+                    spring_joint("c2"),
+                    spring_joint("c3"),
+                ],
+                collider_groups: vec!["body".into()],
+                center: None,
+            }],
+        };
+        let joint_nodes: Vec<usize> = (0..count).collect();
+        let (_, diag, warnings) =
+            super::encode_with_diagnostics(Some(&rig), &joint_nodes, &sb, &BTreeMap::new()).expect("encode");
+        assert_eq!(diag.spring_count, 1);
+        assert_eq!(diag.active_spring_joints, 3);
+        assert_eq!(diag.collider_count, 1);
+        assert_eq!(diag.collision_pairs, 3);
+        assert!(diag.initial_penetrations >= 1);
+        assert!(warnings.iter().any(|w| w.contains("without a center reference joint")));
+        assert!(warnings.iter().any(|w| w.contains("rest-pose collider penetration")));
+
+        // Sharing the same collider across two collider_groups on one spring must not double-count
+        // initial_penetrations or emit duplicate penetration warnings.
+        let mut shared_sb = sb;
+        shared_sb
+            .collider_groups
+            .insert("body_dup".into(), vec!["torso".into()]);
+        shared_sb.springs[0].collider_groups = vec!["body".into(), "body_dup".into()];
+        let (_, shared_diag, shared_warnings) =
+            super::encode_with_diagnostics(Some(&rig), &joint_nodes, &shared_sb, &BTreeMap::new())
+                .expect("shared encode");
+        assert_eq!(shared_diag.initial_penetrations, diag.initial_penetrations);
+        assert_eq!(
+            shared_warnings
+                .iter()
+                .filter(|w| w.contains("rest-pose collider penetration"))
+                .count(),
+            diag.initial_penetrations
         );
     }
 }

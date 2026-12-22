@@ -1,4 +1,4 @@
-use super::{Error, Kind, Manifest, entry};
+use super::{Entry, Error, Kind, Manifest, entry};
 use kata_lib::{gltf::Built, vrm::spring_bone};
 use kata_model::PartTree;
 use serde_json::json;
@@ -7,7 +7,7 @@ pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Res
     if tree.spring_bones.is_empty() {
         return Ok(());
     }
-    let (encoded, warnings) = spring_bone::encode(
+    let (encoded, diag, warnings) = spring_bone::encode_with_diagnostics(
         tree.skeleton.as_ref(),
         &built.joint_nodes,
         &tree.spring_bones,
@@ -23,18 +23,27 @@ pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Res
         .as_object_mut()
         .expect("extensions is an object")
         .insert(spring_bone::NAME.into(), encoded);
-    entry(
-        manifest,
-        Kind::Converted,
-        "spring_bones",
-        format!(
-            "{}: {} springs, {} colliders, {} collider groups",
+    manifest.push(Entry {
+        kind: Kind::Converted,
+        subject: "spring_bones".into(),
+        note: format!(
+            "{}: {} springs, {} active spring joints, {} colliders ({} collider groups), {} collision pairs",
             spring_bone::NAME,
-            tree.spring_bones.springs.len(),
-            tree.spring_bones.colliders.len(),
-            tree.spring_bones.collider_groups.len()
+            diag.spring_count,
+            diag.active_spring_joints,
+            diag.collider_count,
+            diag.collider_group_count,
+            diag.collision_pairs,
         ),
-    );
+        location: None,
+        mapping: None,
+        diagnostics: Some(json!({
+            "active_spring_joints": diag.active_spring_joints,
+            "collider_count": diag.collider_count,
+            "collision_pairs": diag.collision_pairs,
+            "initial_penetrations": diag.initial_penetrations,
+        })),
+    });
     for warning in warnings {
         entry(manifest, Kind::Suspect, "spring_bones", warning);
     }

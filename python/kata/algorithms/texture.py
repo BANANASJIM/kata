@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -998,3 +998,148 @@ def uv_unwrap(  # noqa: PLR0913
         else geometry.replace(corner={uv_set: uvs})
     )
     return out, report
+
+
+_BAKE_LEVELS = frozenset({"auto", "point", "corner"})
+_BAKE_DTYPES: dict[str, np.dtype[Any]] = {
+    "uint8": np.dtype(np.uint8),
+    "uint16": np.dtype(np.uint16),
+    "float32": np.dtype(np.float32),
+}
+
+
+def _lookup_attribute_column(geometry: Geometry, attribute: str, level: str) -> NDArray[np.float32]:
+    if level == "corner" or (level == "auto" and attribute != "point" and attribute in geometry.corner):
+        if attribute == "point" or attribute not in geometry.corner:
+            available = sorted(k for k in geometry.corner if k != "point")
+            message = f"no corner attribute {attribute!r} in geometry; available: {available}"
+            raise ValueError(message)
+        return np.asarray(geometry.corner[attribute], dtype=np.float32)
+    if attribute in geometry.point:
+        corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+        point_vals = np.asarray(geometry.point[attribute], dtype=np.float32)
+        return np.asarray(point_vals[corner_pts], dtype=np.float32)
+    available = (
+        sorted(geometry.point) if level == "point" else sorted(set(geometry.point) | (set(geometry.corner) - {"point"}))
+    )
+    prefix = "point" if level == "point" else "point or corner"
+    message = f"no {prefix} attribute {attribute!r} in geometry; available: {available}"
+    raise ValueError(message)
+
+
+def _resolve_bake_attribute_values(
+    geometry: Geometry,
+    attribute: str,
+    level: str,
+) -> NDArray[np.float32]:
+    if level not in _BAKE_LEVELS:
+        message = f"unknown level {level!r}; expected 'auto', 'point', or 'corner'"
+        raise ValueError(message)
+    raw = _lookup_attribute_column(geometry, attribute, level)
+    if raw.ndim == _NDIM_2D and raw.shape[1] == 1:
+        raw = raw[:, 0]
+    if raw.ndim != 1 and not (raw.ndim == _NDIM_2D and 1 <= raw.shape[1] <= _RGBA_CHANNELS):
+        message = f"attribute {attribute!r} must be scalar or 2..4 channels; got shape {raw.shape}"
+        raise ValueError(message)
+    if not bool(np.all(np.isfinite(raw))):
+        message = f"attribute {attribute!r} contains non-finite values"
+        raise ValueError(message)
+    return raw.astype(np.float32)
+
+
+def _parse_bake_background(background: float | Sequence[float], channels: int) -> list[float]:
+    if isinstance(background, bool | np.bool_):
+        message = "background must be a real number or sequence of real numbers"
+        raise TypeError(message)
+    if isinstance(background, int | float | np.integer | np.floating):
+        val = float(background)
+        if not math.isfinite(val):
+            message = f"background must be finite, got {background!r}"
+            raise ValueError(message)
+        return [val] * channels
+    items: list[float] = []
+    for v in background:
+        if isinstance(v, bool | np.bool_) or not isinstance(v, int | float | np.integer | np.floating):
+            message = f"background entries must be real numbers, got {type(v).__name__}"
+            raise TypeError(message)
+        items.append(float(v))
+    if any(not math.isfinite(v) for v in items):
+        message = "background values must be finite"
+        raise ValueError(message)
+    if len(items) == 1:
+        return items * channels
+    if len(items) != channels:
+        message = f"background length ({len(items)}) must be 1 or match attribute channels ({channels})"
+        raise ValueError(message)
+    return items
+
+
+@register(id="bake_attribute")
+def bake_attribute(  # noqa: PLR0913
+    geometry: Geometry,
+    attribute: str,
+    *,
+    width: int,
+    height: int,
+    uv: str = "uv",
+    level: Literal["auto", "point", "corner"] = "auto",
+    region: str | None = None,
+    bleed_radius: int = 8,
+    background: float | Sequence[float] = 0.0,
+    value_range: Sequence[float] | None = None,
+    colorspace: str = "linear",
+    dtype: Literal["float32", "uint8", "uint16"] = "uint8",
+) -> Image:
+    """Rasterize a scalar or multi-channel point/corner attribute onto a UV-space `Image`.
+
+    Interpolates `attribute` barycentrically across UV triangles (with optional Voronoi seam dilation via
+    `bleed_radius`). Useful for baking `point["ao"]` maps, VRM 1.0 `outlineWidthMultiplyTexture` from
+    `point["outline_width"]`, or vertex/corner color attributes on CPU.
+    See also: `shading.bake_ao`, `texture.uv_mask`, `texture.uv_bleed`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(point={"outline_width": np.array([0.0, 1.0, 1.0, 0.0], dtype=np.float32)},
+    ...           corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+    >>> img = bake_attribute(g, "outline_width", width=4, height=4, dtype="float32")
+    >>> img.pixels.shape, img.colorspace, round(float(img.pixels[0, 3]), 3)
+    ((4, 4), 'linear', 0.875)
+    """
+    _check_positive_size(width, height)
+    _check_colorspace(colorspace)
+    if dtype not in _BAKE_DTYPES:
+        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
+        raise ValueError(message)
+    if isinstance(bleed_radius, bool) or bleed_radius < 0:
+        message = f"bleed_radius must be a nonnegative integer, got {bleed_radius!r}"
+        raise ValueError(message)
+
+    uvs = _uv_array(geometry, uv)
+    values = _resolve_bake_attribute_values(geometry, attribute, level)
+    channels = 1 if values.ndim == 1 else int(values.shape[1])
+    bg = _parse_bake_background(background, channels)
+
+    if value_range is not None:
+        lo, hi = _check_pair(value_range, "value_range")
+        if hi <= lo:
+            message = f"value_range must satisfy lo < hi, got ({lo}, {hi})"
+            raise ValueError(message)
+        values = ((values.astype(np.float64) - lo) / (hi - lo)).astype(np.float32)
+
+    face_mask = _region_face_mask(geometry, region)
+    tris = _corner_triangles(geometry.face["size"])
+    if face_mask is not None:
+        tris = tris[face_mask[packing.triangle_faces(geometry)]]
+
+    baked = native.uv_bake_attribute(
+        uvs,
+        values,
+        tris,
+        width,
+        height,
+        bleed_radius=int(bleed_radius),
+        background=bg,
+    )
+    return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), colorspace)

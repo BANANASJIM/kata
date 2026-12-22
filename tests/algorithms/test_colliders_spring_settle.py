@@ -619,3 +619,80 @@ def test_spring_settle_skipped_intermediate_joint_exclusivity_and_low_max_steps(
     }
     with pytest.raises(ValueError, match="hit_radius"):
         simulate.spring_settle(vertical, spring_bones=bad_sb)
+
+
+def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None:
+    # Horizontal 4-joint chain under rotated root.
+    skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("c0", [0.0, 1.0, 0.0]),
+                ("c1", [0.1, 1.0, 0.0]),
+                ("c2", [0.2, 1.0, 0.0]),
+                ("c_leaf", [0.3, 1.0, 0.0]),
+            ]
+        ]
+    )
+    skel = rig.pose_skeleton(skel, turns={"root": {"axis": [0.0, 1.0, 0.0], "degrees": 35.0}})
+
+    # Stiff root (3.0) -> soft tip (0.1) with same gravity bends more at the tip than uniform stiff (3.0)
+    # and less at the root than uniform soft (0.1).
+    stiff_uniform, _ = simulate.spring_settle(
+        skel,
+        chains=[["c0", "c1", "c2", "c_leaf"]],
+        stiffness_force=3.0,
+        gravity_power=1.0,
+        center="root",
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    soft_uniform, _ = simulate.spring_settle(
+        skel,
+        chains=[["c0", "c1", "c2", "c_leaf"]],
+        stiffness_force=0.1,
+        gravity_power=1.0,
+        center="root",
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    tapered, rep_taper = simulate.spring_settle(
+        skel,
+        chains=[["c0", "c1", "c2", "c_leaf"]],
+        stiffness_force=(3.0, 0.1),
+        drag_force=(0.6, 0.3),
+        gravity_power=1.0,
+        hit_radius=(0.03, 0.01),
+        center="root",
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    per_joint, rep_pj = simulate.spring_settle(
+        skel,
+        chains=[["c0", "c1", "c2", "c_leaf"]],
+        stiffness_force=[3.0, 2.033333333333333, 1.0666666666666667, 0.1],
+        drag_force=[0.6, 0.5, 0.4, 0.3],
+        gravity_power=[1.0, 1.0, 1.0, 1.0],
+        hit_radius=[0.03, 0.023333333333333334, 0.016666666666666666, 0.01],
+        center="root",
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep_taper["converged"] is True
+    assert rep_pj["converged"] is True
+    np.testing.assert_allclose(tapered.joint["rotation"], per_joint.joint["rotation"], atol=1e-6)
+
+    y_stiff_tip = float(rig.world_matrices(stiff_uniform)[stiff_uniform.names.index("c_leaf"), 1, 3])
+    y_taper_tip = float(rig.world_matrices(tapered)[tapered.names.index("c_leaf"), 1, 3])
+    y_soft_c1 = float(rig.world_matrices(soft_uniform)[soft_uniform.names.index("c1"), 1, 3])
+    y_taper_c1 = float(rig.world_matrices(tapered)[tapered.names.index("c1"), 1, 3])
+    assert y_taper_tip < y_stiff_tip - 0.01
+    assert y_taper_c1 > y_soft_c1 + 0.02
+
+    # Invalid profile length, bool entries, or invalid center rejected cleanly.
+    with pytest.raises(ValueError, match="profile"):
+        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[1.0, 0.5, 0.2])
+    with pytest.raises(TypeError, match="real numbers"):
+        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
+    with pytest.raises(ValueError, match="center"):
+        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")

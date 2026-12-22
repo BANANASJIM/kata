@@ -212,6 +212,10 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
     let mut meshes = Vec::new();
     let mut part_nodes = BTreeMap::new();
     for (path, mesh) in &tree.parts {
+        // glTF 2.0 forbids zero-count accessors and zero-byte bufferViews; skip faceless or empty meshes.
+        if mesh.positions.is_empty() || mesh.indices.is_empty() {
+            continue;
+        }
         let mut node = json!({"name": path, "mesh": meshes.len()});
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);

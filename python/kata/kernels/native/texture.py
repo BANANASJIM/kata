@@ -84,6 +84,28 @@ def uv_wireframe(  # noqa: PLR0913
     )
 
 
+def uv_bake_attribute(  # noqa: PLR0913
+    uvs: ArrayLike,
+    values: ArrayLike,
+    triangles: ArrayLike,
+    width: int,
+    height: int,
+    *,
+    bleed_radius: int = 8,
+    background: Sequence[float] | None = None,
+) -> NDArray[np.float32]:
+    """Rasterize per-corner float attributes across UV triangles with optional Voronoi seam dilation."""
+    return _kata.kernel_uv_bake_attribute(
+        uvs,
+        values,
+        triangles,
+        width,
+        height,
+        bleed_radius=bleed_radius,
+        background=background,
+    )
+
+
 def uv_unwrap(  # noqa: PLR0913
     positions: ArrayLike,
     face_sizes: ArrayLike,

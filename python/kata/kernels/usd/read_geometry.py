@@ -423,3 +423,278 @@ def read_mesh_primvars(  # noqa: PLR0913
         "outline_width": _read_vertex_primvar(pv_api, "kata:outlineWidth", topo.n_points, np.float32),
         "outline_z": _read_vertex_primvar(pv_api, "kata:outlineZ", topo.n_points, np.float32),
     }
+
+
+_CURVE_KNOWN_PRIMVARS = frozenset(
+    {
+        "displayColor",
+        "displayOpacity",
+        "rest",
+        "kata:pointId",
+        "curve_normal",
+        "skel:jointIndices",
+        "skel:jointWeights",
+        "skel:geomBindTransform",
+    }
+)
+_MIN_CURVE_VERTS = 2
+
+
+def _expand_curve_values(
+    raw: Any,
+    interp: str,
+    raw_counts: NDArray[np.int64],
+    n_raw_points: int,
+    vert_keep: NDArray[np.intp] | None,
+) -> NDArray[Any] | None:
+    arr = np.asarray(raw)
+    if arr.dtype.kind == "O":
+        arr = np.asarray([str(item) for item in raw])
+    out: NDArray[Any] | None = None
+    if interp in ("vertex", "varying"):
+        if len(arr) == n_raw_points:
+            out = arr if vert_keep is None else arr[vert_keep]
+    elif interp == "uniform":
+        if len(arr) == len(raw_counts):
+            expanded = np.repeat(arr, raw_counts, axis=0)
+            out = expanded if vert_keep is None else expanded[vert_keep]
+    elif interp == "constant" and len(arr) > 0:
+        n_out = n_raw_points if vert_keep is None else len(vert_keep)
+        out = np.broadcast_to(arr[0], (n_out, *arr.shape[1:])).copy()
+    return out
+
+
+def _read_curve_edges_and_regions(
+    prim: Any,
+    kept_counts: NDArray[np.int64],
+    edge_keep: NDArray[np.intp] | None,
+    n_raw_edges: int,
+) -> tuple[NDArray[np.uint32], dict[str, NDArray[np.bool_]]]:
+    n_edges = int(np.sum(kept_counts - 1)) if len(kept_counts) else 0
+    edges = np.empty((n_edges, _VEC2_LEN), dtype=np.uint32)
+    v_off = 0
+    e_off = 0
+    for count in kept_counts:
+        c = int(count)
+        seg = c - 1
+        starts = np.arange(v_off, v_off + seg, dtype=np.uint32)
+        edges[e_off : e_off + seg, 0] = starts
+        edges[e_off : e_off + seg, 1] = starts + np.uint32(1)
+        v_off += c
+        e_off += seg
+
+    edge_regions: dict[str, NDArray[np.bool_]] = {}
+    names_attr = prim.GetAttribute("kata:edgeRegionNames")
+    if names_attr and names_attr.HasAuthoredValue():
+        names = list(names_attr.Get() or ())
+        for idx, reg_name in enumerate(names):
+            reg_attr = prim.GetAttribute(f"kata:edgeRegion_{idx}")
+            if not reg_attr or not reg_attr.HasAuthoredValue():
+                continue
+            raw_flags = np.asarray(reg_attr.Get(), dtype=bool).reshape(-1)
+            if len(raw_flags) == n_raw_edges:
+                edge_regions[str(reg_name)] = raw_flags if edge_keep is None else raw_flags[edge_keep]
+    return edges, edge_regions
+
+
+def _deduplicate_curve_vertices(
+    point_ids: NDArray[np.uint64],
+    edge_points: NDArray[np.uint32],
+) -> tuple[NDArray[np.intp], NDArray[np.uint64], NDArray[np.uint32]]:
+    seen: dict[int, int] = {}
+    unique_rows: list[int] = []
+    remap = np.empty(len(point_ids), dtype=np.uint32)
+    for row, raw_pid in enumerate(point_ids):
+        pid = int(raw_pid)
+        mapped = seen.get(pid)
+        if mapped is None:
+            mapped = len(unique_rows)
+            seen[pid] = mapped
+            unique_rows.append(row)
+        remap[row] = np.uint32(mapped)
+    unique_idx = np.asarray(unique_rows, dtype=np.intp)
+    return unique_idx, point_ids[unique_idx], remap[edge_points]
+
+
+@dataclass(frozen=True, slots=True)
+class _CurveLayout:
+    raw_counts: NDArray[np.int64]
+    kept_counts: NDArray[np.int64]
+    n_raw_points: int
+    n_raw_edges: int
+    vert_keep: NDArray[np.intp] | None
+    edge_keep: NDArray[np.intp] | None
+
+
+def _build_curve_layout(
+    counts_i64: NDArray[np.int64],
+    n_raw_points: int,
+    subject: str,
+    report: dict[str, list[str]],
+) -> _CurveLayout | None:
+    if bool((counts_i64 < 0).any()) or int(counts_i64.sum()) != n_raw_points:
+        report["losses"].append(f"{subject}: curveVertexCounts sum does not match points length; skipped")
+        return None
+    valid_curve = counts_i64 >= _MIN_CURVE_VERTS
+    dropped = int((~valid_curve).sum())
+    if dropped > 0:
+        report["losses"].append(f"{subject}: dropped {dropped} degenerate curve(s) with fewer than 2 vertices")
+    n_raw_edges = int(np.maximum(counts_i64 - 1, 0).sum())
+    if bool(valid_curve.all()):
+        return _CurveLayout(counts_i64, counts_i64, n_raw_points, n_raw_edges, None, None)
+    return _CurveLayout(
+        counts_i64,
+        counts_i64[valid_curve],
+        n_raw_points,
+        n_raw_edges,
+        np.flatnonzero(np.repeat(valid_curve, counts_i64)),
+        np.flatnonzero(np.repeat(valid_curve, np.maximum(counts_i64 - 1, 0))),
+    )
+
+
+def _read_typed_curve_primvar(
+    pv_api: Any,
+    name: str,
+    layout: _CurveLayout,
+    dtype: Any,
+    tail: tuple[int, ...] = (),
+) -> NDArray[Any] | None:
+    pv = pv_api.GetPrimvar(name)
+    if not pv or not pv.HasAuthoredValue() or (flat := pv.ComputeFlattened()) is None:
+        return None
+    raw = np.asarray(flat, dtype=dtype).reshape(-1, *tail)
+    return _expand_curve_values(
+        raw, str(pv.GetInterpolation()), layout.raw_counts, layout.n_raw_points, layout.vert_keep
+    )
+
+
+def _read_curve_display_color(pv_api: Any, layout: _CurveLayout) -> NDArray[np.float32] | None:
+    col_pv = pv_api.GetPrimvar("displayColor")
+    if not col_pv or not col_pv.HasAuthoredValue() or (col_flat := col_pv.ComputeFlattened()) is None:
+        return None
+    rgb_raw = np.asarray(col_flat, dtype=np.float32).reshape(-1, _VEC3_LEN)
+    interp = str(col_pv.GetInterpolation())
+    alpha = _read_opacity_for_color(pv_api, interp, len(rgb_raw))
+    combined = np.column_stack([rgb_raw, alpha]).astype(np.float32) if alpha is not None else rgb_raw
+    exp = _expand_curve_values(combined, interp, layout.raw_counts, layout.n_raw_points, layout.vert_keep)
+    return exp.astype(np.float32) if exp is not None else None
+
+
+def _read_curve_primvars(
+    pv_api: Any,
+    layout: _CurveLayout,
+    xform: tuple[NDArray[np.float64], NDArray[np.float64]],
+    subject: str,
+    report: dict[str, list[str]],
+) -> dict[str, Any]:
+    m_world, normal_mat = xform
+    pid = _read_typed_curve_primvar(pv_api, "kata:pointId", layout, np.uint64)
+    rest_raw = _read_typed_curve_primvar(pv_api, "rest", layout, np.float64, (_VEC3_LEN,))
+    cn_raw = _read_typed_curve_primvar(pv_api, "curve_normal", layout, np.float32, (_VEC3_LEN,))
+
+    curve_attrs: dict[str, NDArray[Any]] = {}
+    for pv in pv_api.GetPrimvars():
+        pv_name = pv.GetPrimvarName()
+        if not pv.HasAuthoredValue() or pv_name in _CURVE_KNOWN_PRIMVARS:
+            continue
+        if not pv_name.startswith("curve_"):
+            report["losses"].append(f"{subject}: dropped unsupported primvar {pv_name!r}")
+            continue
+        if (flat := pv.ComputeFlattened()) is not None:
+            exp = _expand_curve_values(
+                flat, str(pv.GetInterpolation()), layout.raw_counts, layout.n_raw_points, layout.vert_keep
+            )
+            if exp is not None:
+                curve_attrs[pv_name] = exp
+
+    return {
+        "point_ids": pid.astype(np.uint64) if pid is not None else None,
+        "rest": (rest_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32) if rest_raw is not None else None,
+        "curve_normal": _transform_normals(cn_raw, normal_mat) if cn_raw is not None else None,
+        "point_color": _read_curve_display_color(pv_api, layout),
+        "curve_attrs": curve_attrs,
+    }
+
+
+def _read_curve_widths(curves: Any, layout: _CurveLayout, linear: NDArray[np.float64]) -> NDArray[np.float32] | None:
+    raw_widths = curves.GetWidthsAttr().Get()
+    if raw_widths is None or len(raw_widths) == 0:
+        return None
+    w_exp = _expand_curve_values(
+        np.asarray(raw_widths, dtype=np.float32).reshape(-1),
+        str(curves.GetWidthsInterpolation()),
+        layout.raw_counts,
+        layout.n_raw_points,
+        layout.vert_keep,
+    )
+    if w_exp is None:
+        return None
+    scale = float(np.mean(np.linalg.norm(linear, axis=0)))
+    return (w_exp.astype(np.float64) * scale).astype(np.float32)
+
+
+def _apply_curve_dedup(data: dict[str, Any]) -> NDArray[np.intp] | None:
+    point_ids = data["point_ids"]
+    if point_ids is None or len(np.unique(point_ids)) == len(point_ids):
+        return None
+    unique_rows, dedup_ids, dedup_edges = _deduplicate_curve_vertices(point_ids, data["edge_points"])
+    data["point_ids"] = dedup_ids
+    data["edge_points"] = dedup_edges
+    for key in ("points", "curve_width", "curve_normal", "point_color", "rest"):
+        if data[key] is not None:
+            data[key] = data[key][unique_rows]
+    data["curve_attrs"] = {k: v[unique_rows] for k, v in data["curve_attrs"].items()}
+    return unique_rows
+
+
+def read_basis_curves(
+    pxr: PxrModules,
+    prim: Any,
+    *,
+    xform: tuple[NDArray[np.float64], NDArray[np.float64]],
+    subject: str,
+    report: dict[str, list[str]],
+) -> tuple[dict[str, Any], NDArray[np.intp] | None] | None:
+    """Read a `UsdGeom.BasisCurves` prim into plain NumPy arrays (edge-curve topology + curve_* primvars)."""
+    curves = pxr.usd_geom.BasisCurves(prim)
+    raw_points = curves.GetPointsAttr().Get()
+    raw_counts = curves.GetCurveVertexCountsAttr().Get()
+    if raw_points is None or raw_counts is None:
+        report["losses"].append(f"{subject}: missing points or curveVertexCounts; skipped")
+        return None
+
+    points_raw = np.asarray(raw_points, dtype=np.float64).reshape(-1, _VEC3_LEN)
+    layout = _build_curve_layout(np.asarray(raw_counts, dtype=np.int64).reshape(-1), len(points_raw), subject, report)
+    if layout is None:
+        return None
+
+    m_world, _ = xform
+    kept_pts_raw = points_raw if layout.vert_keep is None else points_raw[layout.vert_keep]
+    points = (kept_pts_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32)
+    pv_cols = _read_curve_primvars(pxr.usd_geom.PrimvarsAPI(curves), layout, xform, subject, report)
+    edge_points, edge_regions = _read_curve_edges_and_regions(
+        prim, layout.kept_counts, layout.edge_keep, layout.n_raw_edges
+    )
+
+    if curves.GetPointsAttr().GetNumTimeSamples() > 1:
+        report["losses"].append(f"{subject}: dropped point animation time samples (kept default/first sample)")
+
+    data: dict[str, Any] = {
+        "kind": "curves",
+        "points": points,
+        "face_counts": np.empty(0, dtype=np.uint32),
+        "face_indices": np.empty(0, dtype=np.uint32),
+        "face_ids": np.empty(0, dtype=np.uint64),
+        "edge_points": edge_points,
+        "edge_regions": edge_regions,
+        "curve_width": _read_curve_widths(curves, layout, m_world[:3, :3]),
+        **pv_cols,
+    }
+    dedup_rows = _apply_curve_dedup(data)
+    if layout.vert_keep is not None and dedup_rows is not None:
+        raw_keep_rows: NDArray[np.intp] | None = layout.vert_keep[dedup_rows]
+    elif layout.vert_keep is not None:
+        raw_keep_rows = layout.vert_keep
+    else:
+        raw_keep_rows = dedup_rows
+    return data, raw_keep_rows

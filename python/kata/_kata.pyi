@@ -669,6 +669,35 @@ def kernel_uv_wireframe(
     fill_mask: ArrayLike | None = None,
     fill_color: Sequence[int] | None = None,
 ) -> NDArray[np.uint8]: ...
+def kernel_uv_bake_attribute(
+    uvs: ArrayLike,
+    values: ArrayLike,
+    triangles: ArrayLike,
+    width: int,
+    height: int,
+    *,
+    bleed_radius: int = 8,
+    background: Sequence[float] | None = None,
+) -> NDArray[np.float32]: ...
+def kernel_bake_ao(
+    positions: ArrayLike,
+    faces: ArrayLike,
+    *,
+    occluder_positions: ArrayLike | None = None,
+    occluder_faces: ArrayLike | None = None,
+    rays: int = 32,
+    max_distance_m: float = 0.25,
+    seed: int = 0,
+) -> NDArray[np.float32]: ...
+def kernel_coverage_raycast(
+    base_positions: ArrayLike,
+    base_faces: ArrayLike,
+    cover_positions: ArrayLike,
+    cover_faces: ArrayLike,
+    *,
+    sample_vertices: ArrayLike | None = None,
+    max_distance_m: float = 0.05,
+) -> dict[str, Any]: ...
 def kernel_uv_unwrap(
     positions: ArrayLike,
     face_sizes: ArrayLike,

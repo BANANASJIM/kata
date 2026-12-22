@@ -127,9 +127,23 @@ struct ChainSegment {
 struct PreparedChain {
     parent_world_rot: DQuat,
     root_world_pos: DVec3,
+    center_to_world: DMat4,
+    world_to_center: DMat4,
     segments: Vec<ChainSegment>,
     initial_tails: Vec<DVec3>,
     colliders: Vec<WorldCollider>,
+}
+
+fn safe_rotation_arc(from: DVec3, to: DVec3, fallback_dir: DVec3) -> DQuat {
+    let dot = from.dot(to);
+    if dot > -1.0 + 1e-6 {
+        return DQuat::from_rotation_arc(from, to).normalize();
+    }
+    let axis = from
+        .cross(fallback_dir)
+        .try_normalize()
+        .unwrap_or_else(|| from.any_orthonormal_vector());
+    DQuat::from_axis_angle(axis, std::f64::consts::PI).normalize()
 }
 
 fn world_rot_of(mat: &DMat4) -> DQuat {
@@ -303,6 +317,26 @@ fn prepare_chains(
         }
 
         let root_idx = joint_indices[0];
+        let (center_to_world, world_to_center) = if let Some(center_name) = &spring.center {
+            let center_idx = skeleton
+                .index(center_name)
+                .ok_or_else(|| format!("spring[{si}] center references unknown joint {center_name:?}"))?;
+            if center_idx == root_idx || skeleton.ancestors(center_idx).any(|ancestor| ancestor == root_idx) {
+                return Err(format!(
+                    "spring[{si}]: center joint {center_name:?} cannot be the spring root {:?} or its descendant",
+                    skeleton.names[root_idx]
+                ));
+            }
+            let c_world = worlds[center_idx];
+            if c_world.determinant().abs() <= EPS {
+                return Err(format!(
+                    "spring[{si}]: center joint {center_name:?} has a singular world transform"
+                ));
+            }
+            (c_world, c_world.inverse())
+        } else {
+            (DMat4::IDENTITY, DMat4::IDENTITY)
+        };
         let parent_world_rot = usize::try_from(skeleton.parents[root_idx])
             .ok()
             .map_or(DQuat::IDENTITY, |p| world_rot_of(&worlds[p]));
@@ -362,6 +396,8 @@ fn prepare_chains(
         prepared.push(PreparedChain {
             parent_world_rot,
             root_world_pos,
+            center_to_world,
+            world_to_center,
             segments,
             initial_tails,
             colliders: active_colliders,
@@ -387,8 +423,12 @@ struct ChainResult {
 
 fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainResult {
     let n_seg = chain.segments.len();
-    let mut cur_tails = chain.initial_tails.clone();
-    let mut prev_tails = chain.initial_tails.clone();
+    let mut cur_tails_center: Vec<DVec3> = chain
+        .initial_tails
+        .iter()
+        .map(|&p| chain.world_to_center.transform_point3(p))
+        .collect();
+    let mut prev_tails_center = cur_tails_center.clone();
     let mut final_rots = vec![DQuat::IDENTITY; n_seg];
 
     let mut converged = false;
@@ -411,10 +451,14 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             let base_world_rot = (parent_rot * seg.init_local_rot).normalize();
             let world_rest_dir = (base_world_rot * seg.bone_axis_local).normalize();
 
-            let inertia = (cur_tails[k] - prev_tails[k]) * (1.0 - seg.drag_force);
+            let cur_tail_w = chain.center_to_world.transform_point3(cur_tails_center[k]);
+            let prev_tail_w = chain.center_to_world.transform_point3(prev_tails_center[k]);
+            let prev_dir = (cur_tail_w - pivot).try_normalize().unwrap_or(world_rest_dir);
+
+            let inertia = (cur_tail_w - prev_tail_w) * (1.0 - seg.drag_force);
             let stiffness_disp = world_rest_dir * (seg.stiffness * spec.dt);
             let gravity_disp = seg.gravity_dir * (seg.gravity_power * spec.dt);
-            let mut next_tail = cur_tails[k] + inertia + stiffness_disp + gravity_disp;
+            let mut next_tail = cur_tail_w + inertia + stiffness_disp + gravity_disp;
 
             let mut dir = (next_tail - pivot).try_normalize().unwrap_or(world_rest_dir);
             next_tail = pivot + dir * seg.bone_len;
@@ -443,13 +487,13 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             let len_err = (next_tail.distance(pivot) - seg.bone_len).abs();
             step_len_err = step_len_err.max(len_err);
 
-            let disp = next_tail.distance(cur_tails[k]);
+            let disp = next_tail.distance(cur_tail_w);
             step_delta = step_delta.max(disp);
 
-            prev_tails[k] = cur_tails[k];
-            cur_tails[k] = next_tail;
+            prev_tails_center[k] = cur_tails_center[k];
+            cur_tails_center[k] = chain.world_to_center.transform_point3(next_tail);
 
-            let delta_rot = DQuat::from_rotation_arc(world_rest_dir, dir);
+            let delta_rot = safe_rotation_arc(world_rest_dir, dir, prev_dir);
             let world_rot = (delta_rot * base_world_rot).normalize();
             let local_rot = (parent_rot.conjugate() * world_rot).normalize();
             final_rots[k] = local_rot;
@@ -468,10 +512,10 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
         }
     }
 
-    let max_displacement_m = cur_tails
+    let max_displacement_m = cur_tails_center
         .iter()
         .zip(chain.initial_tails.iter())
-        .map(|(cur, init)| cur.distance(*init))
+        .map(|(cur_c, init)| chain.center_to_world.transform_point3(*cur_c).distance(*init))
         .fold(0.0_f64, f64::max);
 
     let local_rotations = chain
@@ -683,5 +727,105 @@ mod tests {
             let d = p.distance(center);
             assert!(d >= 0.14 - 1e-4, "joint {j} penetrated collider: dist={d:.5}");
         }
+    }
+
+    #[test]
+    fn center_reference_frame_validates_and_settles_identically_under_rigid_root() {
+        let mut skel = horizontal_chain_skeleton();
+        // Rotate root 45 degrees around Y and translate.
+        let angle = std::f32::consts::FRAC_PI_4;
+        skel.rotations = vec![
+            [0.0, (angle * 0.5).sin(), 0.0, (angle * 0.5).cos()],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        .into();
+        skel.inverse_binds = kata_kernel::inverse_binds(&skel);
+
+        let mut spring = make_spring(0.2, 1.0, vec![]);
+        spring.center = Some("root".into());
+        let sb = SpringBones {
+            springs: vec![spring],
+            ..SpringBones::default()
+        };
+        let out = settle_springs(&skel, &sb, &SpringSettleSpec::default()).expect("settle with center");
+        assert!(out.report.converged);
+        assert!(out.report.max_bone_length_error_m < 1e-12);
+
+        // Reject center pointing to root of the spring chain or descendant.
+        let mut bad = sb.clone();
+        bad.springs[0].center = Some("c0".into());
+        assert!(settle_springs(&skel, &bad, &SpringSettleSpec::default()).is_err());
+
+        let mut bad_desc = sb.clone();
+        bad_desc.springs[0].center = Some("c1".into());
+        assert!(settle_springs(&skel, &bad_desc, &SpringSettleSpec::default()).is_err());
+
+        let mut bad_unknown = sb;
+        bad_unknown.springs[0].center = Some("nonexistent".into());
+        assert!(settle_springs(&skel, &bad_unknown, &SpringSettleSpec::default()).is_err());
+    }
+
+    #[test]
+    fn vertical_180_flip_settles_smoothly_without_nans() {
+        // Chain pointing straight +Y settling straight down to -Y (180-degree rotation arc).
+        let defs: &[(&str, i32, [f32; 3])] = &[
+            ("root", -1, [0.0, 1.0, 0.0]),
+            ("c0", 0, [0.0, 0.0, 0.0]),
+            ("c1", 1, [0.0, 0.1, 0.0]),
+            ("c_leaf", 2, [0.0, 0.1, 0.0]),
+        ];
+        let count = defs.len();
+        let mut skel = Skeleton {
+            names: defs.iter().map(|&(n, _, _)| n.to_owned()).collect(),
+            parents: defs.iter().map(|&(_, p, _)| p).collect(),
+            translations: defs.iter().map(|&(_, _, t)| t).collect(),
+            rotations: vec![[0.0, 0.0, 0.0, 1.0]; count].into(),
+            scales: vec![[1.0; 3]; count].into(),
+            inverse_binds: vec![
+                [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                count
+            ]
+            .into(),
+            bind_reference: None,
+        };
+        skel.inverse_binds = kata_kernel::inverse_binds(&skel);
+
+        let joint = |name: &str| SpringJoint {
+            joint: name.into(),
+            hit_radius: 0.01,
+            stiffness: 0.0,
+            gravity_power: 1.0,
+            gravity_dir: [0.0, -1.0, 0.0],
+            drag_force: 0.5,
+        };
+        let sb = SpringBones {
+            springs: vec![Spring {
+                name: Some("up".into()),
+                joints: vec![joint("c0"), joint("c1"), joint("c_leaf")],
+                collider_groups: vec![],
+                center: Some("root".into()),
+            }],
+            ..SpringBones::default()
+        };
+        let out = settle_springs(
+            &skel,
+            &sb,
+            &SpringSettleSpec {
+                max_steps: 400,
+                tolerance_m: 1e-6,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("180 flip settle");
+        assert!(out.skeleton.rotations.iter().flatten().all(|v| v.is_finite()));
+        assert!(out.report.max_bone_length_error_m < 1e-12);
     }
 }

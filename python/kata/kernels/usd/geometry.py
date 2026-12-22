@@ -64,11 +64,74 @@ def _int_array(pxr: PxrModules, values: Any) -> Any:
     return pxr.vt.IntArray.FromNumpy(arr)
 
 
+def _int64_array(pxr: PxrModules, values: Any) -> Any:
+    arr = np.ascontiguousarray(values, dtype=np.int64).reshape(-1)
+    if len(arr) == 0:
+        return pxr.vt.Int64Array()
+    return pxr.vt.Int64Array.FromNumpy(arr)
+
+
+def _uint_array(pxr: PxrModules, values: Any) -> Any:
+    arr = np.ascontiguousarray(values, dtype=np.uint32).reshape(-1)
+    if len(arr) == 0:
+        return pxr.vt.UIntArray()
+    return pxr.vt.UIntArray.FromNumpy(arr)
+
+
 def _uint64_array(pxr: PxrModules, values: Any) -> Any:
     arr = np.ascontiguousarray(values, dtype=np.uint64).reshape(-1)
     if len(arr) == 0:
         return pxr.vt.UInt64Array()
     return pxr.vt.UInt64Array.FromNumpy(arr)
+
+
+def _bool_array(pxr: PxrModules, values: Any) -> Any:
+    arr = np.ascontiguousarray(values, dtype=bool).reshape(-1)
+    if len(arr) == 0:
+        return pxr.vt.BoolArray()
+    return pxr.vt.BoolArray(arr.tolist())
+
+
+def _string_array(pxr: PxrModules, values: Any) -> Any:
+    items = [str(item) for item in values]
+    return pxr.vt.StringArray(items)
+
+
+def _pack_primvar_typed(pxr: PxrModules, name: str, arr: np.ndarray[Any, Any]) -> tuple[Any, Any]:
+    sdf = pxr.sdf.ValueTypeNames
+    if arr.dtype.kind in ("U", "S", "O"):
+        return sdf.StringArray, _string_array(pxr, arr.reshape(-1))
+    if arr.dtype == np.dtype(bool):
+        return sdf.BoolArray, _bool_array(pxr, arr)
+    if np.issubdtype(arr.dtype, np.signedinteger):
+        return (
+            (sdf.Int64Array, _int64_array(pxr, arr))
+            if arr.dtype.itemsize > _RGBA_CHANNELS
+            else (sdf.IntArray, _int_array(pxr, arr))
+        )
+    if np.issubdtype(arr.dtype, np.unsignedinteger):
+        return (
+            (sdf.UInt64Array, _uint64_array(pxr, arr))
+            if arr.dtype.itemsize > _RGBA_CHANNELS
+            else (sdf.UIntArray, _uint_array(pxr, arr))
+        )
+    width = 1 if arr.ndim == 1 else (arr.shape[1] if arr.ndim == _VEC2_LEN else -1)
+    float_packers = {
+        1: (sdf.FloatArray, _float_array),
+        _VEC2_LEN: (sdf.Float2Array, _vec2f_array),
+        _RGB_CHANNELS: (sdf.Float3Array, _vec3f_array),
+        _RGBA_CHANNELS: (sdf.Float4Array, _vec4f_array),
+    }
+    if width not in float_packers:
+        message = f"unsupported curve primvar {name!r} shape {arr.shape}"
+        raise ValueError(message)
+    vtype, packer = float_packers[width]
+    return vtype, packer(pxr, arr)
+
+
+def _author_generic_vertex_primvar(pxr: PxrModules, primvars: Any, name: str, raw: Any) -> None:
+    vtype, packed = _pack_primvar_typed(pxr, name, np.asarray(raw))
+    primvars.CreatePrimvar(name, vtype, pxr.usd_geom.Tokens.vertex).Set(packed)
 
 
 def _author_extent(pxr: PxrModules, mesh: Any, positions: Any) -> None:
@@ -375,3 +438,58 @@ def build_mesh(ctx: MeshBuildContext, mesh_path: str, part: Mapping[str, Any]) -
     _author_region_subsets(pxr, mesh, part.get("regions") or {}, child_names)
     _author_skin_and_morphs(ctx, mesh, part, child_names)
     return mesh
+
+
+def build_curves(ctx: MeshBuildContext, prim_path: str, part: Mapping[str, Any]) -> Any:
+    """Author a `UsdGeom.BasisCurves` linear-polyline prim with widths, `curve_*` primvars, and edge regions."""
+    pxr = ctx.pxr
+    tokens = pxr.usd_geom.Tokens
+    sdf = pxr.sdf.ValueTypeNames
+
+    curves = pxr.usd_geom.BasisCurves.Define(ctx.stage, prim_path)
+    curves.CreateTypeAttr().Set(tokens.linear)
+    curves.CreateWrapAttr().Set(tokens.nonperiodic)
+    curves.CreateCurveVertexCountsAttr().Set(_int_array(pxr, part["curve_counts"]))
+    curves.CreatePointsAttr().Set(_vec3f_array(pxr, part["points"]))
+    _author_extent(pxr, curves, part["points"])
+
+    widths = part.get("widths")
+    if widths is not None:
+        curves.CreateWidthsAttr().Set(_float_array(pxr, widths))
+        curves.SetWidthsInterpolation(tokens.vertex)
+
+    primvars = pxr.usd_geom.PrimvarsAPI(curves)
+    _author_display_color(pxr, primvars, part)
+
+    if part.get("point_ids") is not None:
+        primvars.CreatePrimvar("kata:pointId", sdf.UInt64Array, tokens.vertex).Set(
+            _uint64_array(pxr, part["point_ids"])
+        )
+    if part.get("rest") is not None:
+        primvars.CreatePrimvar("rest", sdf.Point3fArray, tokens.vertex).Set(_vec3f_array(pxr, part["rest"]))
+    if part.get("curve_normal") is not None:
+        primvars.CreatePrimvar("curve_normal", sdf.Normal3fArray, tokens.vertex).Set(
+            _vec3f_array(pxr, part["curve_normal"])
+        )
+
+    curve_attrs: Mapping[str, Any] = part.get("curve_attrs") or {}
+    for attr_name in sorted(curve_attrs):
+        _author_generic_vertex_primvar(pxr, primvars, attr_name, curve_attrs[attr_name])
+
+    edge_regions: Mapping[str, Any] = part.get("edge_regions") or {}
+    if edge_regions:
+        prim = curves.GetPrim()
+        names = sorted(edge_regions)
+        prim.CreateAttribute("kata:edgeRegionNames", sdf.StringArray, custom=True).Set(_string_array(pxr, names))
+        for idx, reg_name in enumerate(names):
+            prim.CreateAttribute(f"kata:edgeRegion_{idx}", sdf.BoolArray, custom=True).Set(
+                _bool_array(pxr, edge_regions[reg_name])
+            )
+
+    mat_names: Sequence[str] = part.get("material_names") or ()
+    if len(mat_names) == 1 and mat_names[0] in ctx.materials:
+        pxr.usd_shade.MaterialBindingAPI.Apply(curves.GetPrim()).Bind(ctx.materials[mat_names[0]])
+
+    child_names = _allocate_child_names(part, ())
+    _author_skin_and_morphs(ctx, curves, part, child_names)
+    return curves
