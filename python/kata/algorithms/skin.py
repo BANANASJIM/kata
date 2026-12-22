@@ -165,19 +165,34 @@ def _validate_bind_scalars(
     root_blend_m: float,
     smooth_iters: int,
     max_influences: int,
-) -> None:
-    if isinstance(falloff_m, bool) or not np.isfinite(falloff_m) or float(falloff_m) <= 0.0:
+) -> tuple[float, float, int, int]:
+    if (
+        isinstance(falloff_m, bool | np.bool_)
+        or not isinstance(falloff_m, int | float | np.integer | np.floating)
+        or not np.isfinite(falloff_m)
+        or float(falloff_m) <= 0.0
+    ):
         message = f"falloff_m must be finite and > 0.0, got {falloff_m!r}"
         raise ValueError(message)
-    if isinstance(root_blend_m, bool) or not np.isfinite(root_blend_m) or float(root_blend_m) < 0.0:
+    if (
+        isinstance(root_blend_m, bool | np.bool_)
+        or not isinstance(root_blend_m, int | float | np.integer | np.floating)
+        or not np.isfinite(root_blend_m)
+        or float(root_blend_m) < 0.0
+    ):
         message = f"root_blend_m must be finite and >= 0.0, got {root_blend_m!r}"
         raise ValueError(message)
-    if isinstance(smooth_iters, bool) or not isinstance(smooth_iters, int) or smooth_iters < 0:
+    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
         message = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
         raise ValueError(message)
-    if isinstance(max_influences, bool) or not isinstance(max_influences, int) or max_influences < 1:
+    if (
+        isinstance(max_influences, bool | np.bool_)
+        or not isinstance(max_influences, int | np.integer)
+        or max_influences < 1
+    ):
         message = f"max_influences must be an integer >= 1, got {max_influences!r}"
         raise ValueError(message)
+    return float(falloff_m), float(root_blend_m), int(smooth_iters), int(max_influences)
 
 
 @register(id="bind_chains")
@@ -216,7 +231,9 @@ def bind_chains(  # noqa: PLR0913
     ([1.0, 1.0, 1.0], 3)
     """
     chain_lists = _validate_chain_lists(chains, skeleton, root_joint)
-    _validate_bind_scalars(falloff_m, root_blend_m, smooth_iters, max_influences)
+    falloff_val, root_blend_val, smooth_val, max_inf_val = _validate_bind_scalars(
+        falloff_m, root_blend_m, smooth_iters, max_influences
+    )
 
     partial = ids is not None or region is not None or weights is not None
     _check_joint_palette(geometry, skeleton, partial=partial)
@@ -239,10 +256,10 @@ def bind_chains(  # noqa: PLR0913
         packing.from_skeleton(skeleton),
         chains=chain_lists,
         root_joint=root_joint,
-        falloff_m=float(falloff_m),
-        root_blend_m=float(root_blend_m),
-        smooth_iters=smooth_iters,
-        max_influences=max_influences,
+        falloff_m=falloff_val,
+        root_blend_m=root_blend_val,
+        smooth_iters=smooth_val,
+        max_influences=max_inf_val,
         mask_weights=mask_weights,
         existing_joints=existing_joints,
         existing_weights=existing_weights,

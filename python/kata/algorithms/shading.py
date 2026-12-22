@@ -384,8 +384,8 @@ def _external_proxy_fields(
     corner_t = None
     if proxy_corner_t is not None:
         tri_corner_idx = packing.fan(np.arange(len(proxy_corner_t), dtype=np.intp), proxy.face["size"])
-        vert_t = normals_kernel.interpolate_proxy_corner_normals(
-            proxy_pos, proxy_tris, proxy_corner_t[tri_corner_idx], tri_idx, bary
+        vert_t = normals_kernel.interpolate_proxy_corner_tangents(
+            proxy_corner_t[tri_corner_idx], tri_idx, bary, interp_n, opts.flow_up_axis
         )
         corner_t = np.asarray(vert_t[geom_corners], dtype=np.float64)
     return interp_n, distances, corner_t
@@ -592,15 +592,16 @@ def outline_normals(
     updates: dict[str, Any] = {"outline_normal": _smooth_outline_normals(geometry, inverse)}
     if widths is not None:
         if isinstance(widths, Mapping):
+            validated = [(name, _validate_nonneg_float(width, f"widths[{name!r}]")) for name, width in widths.items()]
             if len(positions) == 0:
-                for name in widths:
+                for name, _ in validated:
                     selection.region_face_mask(geometry, name)
                 updates["outline_width"] = np.empty(0, dtype=np.float32)
                 return geometry.replace(point=updates)
             group_widths = np.full(int(inverse.max()) + 1, np.inf, dtype=np.float32)
             face_of_corner = np.repeat(np.arange(len(geometry.face["size"])), geometry.face["size"])
             corner_points = geometry.corner["point"]
-            for name, width in widths.items():
+            for name, width in validated:
                 region_mask = selection.region_face_mask(geometry, name)
                 pts = corner_points[region_mask[face_of_corner]]
                 np.minimum.at(group_widths, inverse[pts], np.float32(width))
@@ -660,13 +661,22 @@ def recompute_normals(
     return geometry.replace(corner={"normal": normals})
 
 
-def _base_corner_normals(geometry: Geometry, inverse: NDArray[np.intp]) -> NDArray[np.float32]:
+def _base_corner_normals(
+    geometry: Geometry,
+    inverse: NDArray[np.intp],
+    *,
+    crease_angle_deg: float | None = None,
+) -> NDArray[np.float32]:
     if "shading_normal" in geometry.corner:
         return np.asarray(geometry.corner["shading_normal"], dtype=np.float32)
     if "normal" in geometry.corner:
         return np.asarray(geometry.corner["normal"], dtype=np.float32)
     corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
     data = _polygon_corner_data(geometry)
+    if crease_angle_deg is not None and crease_angle_deg < _MAX_CREASE_ANGLE_DEG:
+        if crease_angle_deg == 0.0:
+            return normals_kernel.finalize_corner_normals(data.face_normal, data)
+        return normals_kernel.crease_corner_normals(data, inverse[corner_pts], math.cos(math.radians(crease_angle_deg)))
     unit, _ = normals_kernel.smooth_group_normals(data.weighted, inverse[corner_pts], int(inverse.max()) + 1)
     return normals_kernel.finalize_corner_normals(unit[inverse[corner_pts]], data)
 
@@ -795,12 +805,11 @@ def _empty_transfer_result(geometry: Geometry, opts: _TransferOptions) -> tuple[
 
 def _apply_corner_modifiers(
     geometry: Geometry,
-    normals: tuple[NDArray[np.float32], NDArray[np.float64]],
+    proxy_corner_n: NDArray[np.float64],
     eff_corner_w: NDArray[np.float64],
     inverse: NDArray[np.intp],
     opts: _TransferOptions,
-) -> tuple[NDArray[np.float32], NDArray[np.float64]]:
-    base_corners, proxy_corner_n = normals
+) -> NDArray[np.float64]:
     data: normals_kernel.CornerData | None = None
     if opts.min_dot is not None:
         data = _polygon_corner_data(geometry)
@@ -808,7 +817,6 @@ def _apply_corner_modifiers(
         eff_corner_w = eff_corner_w * normals_kernel.inner_wall_weights(
             geo_corner_n, proxy_corner_n, opts.min_dot, opts.min_dot_softness
         )
-    blend_base = base_corners
     if opts.crease_angle_deg is not None:
         if data is None:
             data = _polygon_corner_data(geometry)
@@ -816,13 +824,8 @@ def _apply_corner_modifiers(
         sizes = np.asarray(geometry.face["size"], dtype=np.int64)
         cos_thresh = math.cos(math.radians(opts.crease_angle_deg))
         creased = normals_kernel.crease_edge_corner_mask(data, corner_pts, sizes, inverse, cos_thresh)
-        active_creased = creased & (eff_corner_w > 0.0)
-        if bool(active_creased.any()):
-            crease_n = normals_kernel.crease_corner_normals(data, inverse[corner_pts], cos_thresh)
-            blend_base = base_corners.copy()
-            blend_base[active_creased] = crease_n[active_creased]
-            eff_corner_w = np.where(creased, 0.0, eff_corner_w)
-    return blend_base, eff_corner_w
+        eff_corner_w = np.where(creased, 0.0, eff_corner_w)
+    return eff_corner_w
 
 
 def _build_tangent_updates(
@@ -883,13 +886,13 @@ def transfer_proxy_normals(  # noqa: PLR0913
     morphs, and `whole` untouched. Proxy sources (mutually exclusive):
     - `proxy`: external `Geometry`, sampled by matching point IDs or nearest-surface barycentric interpolation
       from authored `proxy.corner["shading_normal"]` / `proxy.corner["normal"]` (or smooth geometric normals).
-    - `radial_center` (with optional positive `radial_axes`): analytic ellipsoidal radial normals
-      `normalize((p - radial_center) / radial_axes)`.
+    - `radial_center` (with optional positive `radial_axes`): exact analytic ellipsoid outward normals
+      `normalize((p - radial_center) / radial_axes**2)`.
     - Neither: internal welded 1-ring Laplacian relaxation for `smooth_iters` passes.
 
     Optional attenuation and tangent controls:
     - `max_distance_m` & `falloff_m`: smooth distance attenuation
-      `1 - smoothstep(max_distance_m - falloff_m, max_distance_m, dist)` so far-away regions revert smoothly.
+      `1 - smoothstep(max(0, max_distance_m - falloff_m), max_distance_m, dist)` so far-away regions revert smoothly.
     - `min_dot` & `min_dot_softness`: smooth inner-wall protection
       `smoothstep(min_dot, min_dot + min_dot_softness, dot(geo_n, proxy_n))` without hard discontinuities.
     - `crease_angle_deg`: preserve crisp split ridge normals along edges whose dihedral exceeds `crease_angle_deg`.
@@ -934,7 +937,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
 
     positions_f32 = np.asarray(geometry.point["position"], dtype=np.float32)
     inverse = normals_kernel.position_groups(positions_f32)
-    base_corners = _base_corner_normals(geometry, inverse)
+    base_corners = _base_corner_normals(geometry, inverse, crease_angle_deg=opts.crease_angle_deg)
     proxy_vert_n, distances, proxy_corner_t = _proxy_normals_and_tangents(geometry, proxy, inverse, opts)
 
     eff_vert_w = opts.blend * vert_weights
@@ -942,11 +945,9 @@ def transfer_proxy_normals(  # noqa: PLR0913
         eff_vert_w = eff_vert_w * normals_kernel.distance_attenuation(distances, opts.max_distance_m, opts.falloff_m)
 
     proxy_corner_n = proxy_vert_n[corner_pts]
-    blend_base, eff_corner_w = _apply_corner_modifiers(
-        geometry, (base_corners, proxy_corner_n), eff_vert_w[corner_pts].copy(), inverse, opts
-    )
+    eff_corner_w = _apply_corner_modifiers(geometry, proxy_corner_n, eff_vert_w[corner_pts].copy(), inverse, opts)
     shading_out, updated_corners, mean_deg, max_deg = normals_kernel.blend_normals(
-        blend_base, proxy_corner_n, eff_corner_w
+        base_corners, proxy_corner_n, eff_corner_w
     )
     corner_updates: dict[str, Any] = {"shading_normal": shading_out} | _build_tangent_updates(
         geometry, shading_out, proxy_corner_t, eff_corner_w, opts

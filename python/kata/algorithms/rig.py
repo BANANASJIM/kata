@@ -105,14 +105,29 @@ def append_chains(
     )
 
 
-def _trace_curve_edges(n_pts: int, edges: NDArray[np.uint32]) -> list[list[int]]:
-    out_edges: list[list[tuple[int, int]]] = [[] for _ in range(n_pts)]
-    in_deg = np.zeros(n_pts, dtype=np.intp)
+def _validated_edge_graph(n_pts: int, edges: NDArray[np.uint32]) -> tuple[list[list[tuple[int, list[int]]]], list[int]]:
+    if edges.ndim != _MIN_CHAIN_JOINTS or edges.shape[1] != _MIN_CHAIN_JOINTS:
+        message = f"edge['point'] must have shape (E, 2), got {edges.shape}"
+        raise ValueError(message)
+    pair_indices: dict[tuple[int, int], list[int]] = {}
+    in_deg = [0] * n_pts
     for ei, (u, v) in enumerate(edges.tolist()):
-        out_edges[u].append((v, ei))
+        if u < 0 or v < 0 or u >= n_pts or v >= n_pts:
+            message = f"edge {ei} references vertex out of range ({u}, {v}) for {n_pts} points"
+            raise ValueError(message)
+        if u == v:
+            message = f"edge {ei} is a self-loop on vertex {u}"
+            raise ValueError(message)
+        pair_indices.setdefault((u, v), []).append(ei)
         in_deg[v] += 1
-    for adj in out_edges:
-        adj.sort(key=lambda item: item[0])
+    out_edges: list[list[tuple[int, list[int]]]] = [[] for _ in range(n_pts)]
+    for (u, v), idxs in sorted(pair_indices.items()):
+        out_edges[u].append((v, idxs))
+    return out_edges, in_deg
+
+
+def _trace_curve_edges(n_pts: int, edges: NDArray[np.uint32]) -> list[list[int]]:
+    out_edges, in_deg = _validated_edge_graph(n_pts, edges)
     roots = [u for u in range(n_pts) if in_deg[u] == 0 and out_edges[u]]
     curve_edge_lists: list[list[int]] = []
 
@@ -124,10 +139,10 @@ def _trace_curve_edges(n_pts: int, edges: NDArray[np.uint32]) -> list[list[int]]
                 curve_edge_lists.append(list(acc))
             return
         stack.add(u)
-        for nxt, ei in out_edges[u]:
-            acc.append(ei)
+        for nxt, idxs in out_edges[u]:
+            acc.extend(idxs)
             _walk(nxt, acc, stack)
-            acc.pop()
+            del acc[-len(idxs) :]
         stack.remove(u)
 
     for root in roots:

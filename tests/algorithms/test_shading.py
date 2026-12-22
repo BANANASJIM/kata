@@ -1117,3 +1117,133 @@ def test_outline_normals_per_point_widths_and_seam_welding() -> None:
         shading.outline_normals(mesh, widths=[1.0, 0.5])
     with pytest.raises(ValueError, match="1D"):
         shading.outline_normals(mesh, widths=np.ones((6, 1), dtype=np.float32))
+
+
+def test_transfer_proxy_normals_ellipsoid_gradient_and_clamped_falloff() -> None:
+    # Off-axis point on ellipsoid (x/2)^2 + y^2 + z^2 = 1: p = [sqrt(2), sqrt(2)/2, 0].
+    # Exact outward normal is normalize((p - c) / axes**2) = normalize([sqrt(2)/4, sqrt(2)/2, 0]) = [1, 2, 0]/sqrt(5),
+    # orthogonal to the surface tangent [-sqrt(2), sqrt(2)/2, 0].
+    s2 = float(np.sqrt(2.0))
+    p_off = np.array([s2, s2 / 2.0, 0.0], dtype=np.float32)
+    tri = Geometry.polygons(np.array([p_off, [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32), [0, 1, 2])
+    out, _ = shading.transfer_proxy_normals(tri, radial_center=[0.0, 0.0, 0.0], radial_axes=[2.0, 1.0, 1.0])
+    expected = np.array([1.0, 2.0, 0.0], dtype=np.float32) / np.sqrt(5.0, dtype=np.float32)
+    np.testing.assert_allclose(out.corner["shading_normal"][0], expected, atol=1e-5)
+    tangent = np.array([-s2, s2 / 2.0, 0.0], dtype=np.float32)
+    assert abs(float(np.dot(out.corner["shading_normal"][0], tangent))) < 1e-5
+
+    # falloff_m > max_distance_m clamps edge0 to 0.0 so distance == 0.0 still receives full weight 1.0.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.01, 0.0, 0.0],
+            [0.0, 0.01, 0.0],
+            [0.0, 0.0, 0.025],
+            [0.01, 0.0, 0.025],
+            [0.0, 0.01, 0.025],
+            [0.0, 0.0, 0.05],
+            [0.01, 0.0, 0.05],
+            [0.0, 0.01, 0.05],
+        ],
+        dtype=np.float32,
+    )
+    mesh = Geometry.polygons(pts, list(range(9))).replace(
+        corner={"normal": np.tile([[0.0, 0.0, 1.0]], (9, 1)).astype(np.float32)}
+    )
+    proxy = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={"shading_normal": np.tile([[0.0, 1.0, 0.0]], (3, 1)).astype(np.float32)}
+    )
+    clamped, _ = shading.transfer_proxy_normals(mesh, proxy, blend=1.0, max_distance_m=0.05, falloff_m=0.20)
+    sn = clamped.corner["shading_normal"]
+    inv_s2 = 1.0 / np.sqrt(2.0)
+    np.testing.assert_allclose(sn[:3], [[0.0, 1.0, 0.0]] * 3, atol=1e-5)
+    np.testing.assert_allclose(sn[3:6], [[0.0, inv_s2, inv_s2]] * 3, atol=1e-5)
+    np.testing.assert_array_equal(sn[6:9], mesh.corner["normal"][6:9])
+
+
+def test_transfer_proxy_normals_zero_weight_flow_tangent_and_canceling_proxy_tangent() -> None:
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 3], 4
+    ).replace(corner={"uv": np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)})
+    proxy = quad.replace(
+        corner={
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+            "tangent": np.tile([[0.0, 1.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+        }
+    )
+
+    # Without pre-existing flow/tangent, blend=0.0 writes zeroed flow [0, 0] and tangent [0, 0, 0, 1].
+    zero_out, _ = shading.transfer_proxy_normals(quad, proxy, blend=0.0, transfer_flow=True, transfer_tangent=True)
+    np.testing.assert_array_equal(zero_out.corner["flow"], np.zeros((4, 2), dtype=np.float32))
+    np.testing.assert_array_equal(
+        zero_out.corner["tangent"], np.tile([[0.0, 0.0, 0.0, 1.0]], (4, 1)).astype(np.float32)
+    )
+
+    # Partial point weights mask out unselected corners when flow/tangent are uninitialized.
+    part_out, _ = shading.transfer_proxy_normals(
+        quad, proxy, weights=[1.0, 0.0, 0.0, 1.0], transfer_flow=True, transfer_tangent=True
+    )
+    np.testing.assert_allclose(part_out.corner["flow"][[0, 3]], [[0.0, 1.0], [0.0, 1.0]], atol=1e-5)
+    np.testing.assert_array_equal(part_out.corner["flow"][[1, 2]], np.zeros((2, 2), dtype=np.float32))
+    np.testing.assert_allclose(part_out.corner["tangent"][[0, 3], :3], [[0.0, 1.0, 0.0]] * 2, atol=1e-5)
+    np.testing.assert_array_equal(part_out.corner["tangent"][[1, 2]], [[0.0, 0.0, 0.0, 1.0]] * 2)
+
+    # Nearest-surface proxy with canceling corner tangents falls back to meridian tangent, not face normal.
+    query_tri = Geometry.polygons(
+        [[0.5, 0.0, 0.0], [0.5, 0.01, 0.0], [0.51, 0.0, 0.0]], [0, 1, 2], point_ids=[100, 101, 102]
+    )
+    cancel_proxy = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]], [0, 1, 2], point_ids=[200, 201, 202]
+    ).replace(
+        corner={
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.array([[1.0, 0.0, 0.0, 1.0], [-1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]], dtype=np.float32),
+        }
+    )
+    cancel_out, _ = shading.transfer_proxy_normals(
+        query_tri, cancel_proxy, blend=1.0, flow_up_axis=[0.0, 1.0, 0.0], transfer_tangent=True
+    )
+    # Vertex 0 lies at the exact midpoint [0.5, 0, 0] of edge (0, 1) where (+X + -X) = 0; meridian fallback gives +Y.
+    np.testing.assert_allclose(cancel_out.corner["tangent"][0, :3], [0.0, 1.0, 0.0], atol=1e-5)
+    assert abs(float(np.dot(cancel_out.corner["tangent"][0, :3], cancel_out.corner["shading_normal"][0]))) < 1e-5
+
+
+def test_transfer_proxy_normals_authored_crease_preservation_and_outline_mapping_validation() -> None:
+    # 90-degree ridge with pre-existing authored smooth normals: crease_angle_deg must NOT snap creased corners.
+    ridge = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 1.0, -1.0],
+        ],
+        [0, 1, 2, 3, 1, 4, 5, 2],
+        4,
+    )
+    authored = np.tile([[0.0, 1.0, 0.0]], (8, 1)).astype(np.float32)
+    ridge_authored = ridge.replace(corner={"normal": authored})
+    proxy = Geometry.polygons([[-1.0, -1.0, 0.0], [3.0, -1.0, 0.0], [-1.0, 3.0, 0.0]], [0, 1, 2]).replace(
+        corner={"shading_normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32)}
+    )
+
+    out, rep = shading.transfer_proxy_normals(ridge_authored, proxy, blend=0.01, crease_angle_deg=45.0)
+    # Creased corners [1, 2, 4, 7] stay bit-for-bit at authored [0, 1, 0]; only 4 non-creased corners update.
+    np.testing.assert_array_equal(out.corner["shading_normal"][[1, 2, 4, 7]], authored[[1, 2, 4, 7]])
+    assert rep["updated_corners"] == 4
+    assert 0.0 < rep["max_angle_deg"] < 2.0
+
+    # Mapping widths in outline_normals validates negative, NaN, inf, and bool on both populated and empty meshes.
+    reg_mesh = ridge.replace(face={"region/top": [True, False]})
+    empty = Geometry(
+        point={"id": np.empty(0, dtype=np.uint64), "position": np.empty((0, 3), dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    for target in (reg_mesh, empty):
+        for bad_val in (-0.5, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="widths"):
+                shading.outline_normals(target, widths={"top": bad_val})
+        with pytest.raises(TypeError, match="widths"):
+            shading.outline_normals(target, widths={"top": True})

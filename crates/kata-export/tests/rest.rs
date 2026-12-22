@@ -404,3 +404,42 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
         assert!((ow[n - 1] - last_width).abs() < 1e-6);
     }
 }
+
+#[test]
+fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_accurate_note() {
+    let mut mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2]].into(),
+        normals: None,
+        ..Mesh::default()
+    };
+    let mut shading_attr = kata_model::Attribute::floats(3, [0.0_f32, 1.0, 0.0].repeat(3));
+    shading_attr.level = kata_model::Level::Corner;
+    let mut stale_attr = kata_model::Attribute::floats(3, [1.0_f32, 0.0, 0.0].repeat(3));
+    stale_attr.level = kata_model::Level::Corner;
+    mesh.attributes.insert("shading_normal".into(), shading_attr);
+    mesh.attributes.insert("_SHADING_NORMAL".into(), stale_attr);
+
+    let tree = PartTree {
+        parts: std::iter::once(("part.panel".parse().expect("path"), mesh)).collect(),
+        ..PartTree::default()
+    };
+
+    let (baked_bytes, _) = kata_export::core(&tree, ShadingNormalPolicy::BakeToNormal).expect("bake");
+    let (baked_back, _) = gltf::read(&baked_bytes, None).expect("read baked");
+    let baked_part = baked_back.parts.values().next().expect("part");
+    assert!(!baked_part.attributes.contains_key("_SHADING_NORMAL"));
+    let baked_n = baked_part.normals.as_ref().expect("baked NORMAL");
+    assert!((Vec3::from(baked_n[0]) - Vec3::Y).length() < 1e-5);
+
+    let (kept_bytes, kept_manifest) = kata_export::core(&tree, ShadingNormalPolicy::Keep).expect("keep");
+    assert!(
+        kept_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("without geometric NORMAL"))
+    );
+    let (kept_back, _) = gltf::read(&kept_bytes, None).expect("read kept");
+    let kept_part = kept_back.parts.values().next().expect("part");
+    assert!(kept_part.normals.is_none());
+    assert!(kept_part.attributes.contains_key("_SHADING_NORMAL"));
+}

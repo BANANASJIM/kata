@@ -339,7 +339,13 @@ fn build_buckets(
         }
         let remaining: Vec<usize> = (0..n_curves).filter(|idx| !seen.contains(idx)).collect();
         if !remaining.is_empty() {
-            out.push(("ungrouped".into(), remaining));
+            let mut fallback = "ungrouped".to_owned();
+            let mut suffix = 2_usize;
+            while map.contains_key(&fallback) {
+                fallback = format!("ungrouped_{suffix}");
+                suffix += 1;
+            }
+            out.push((fallback, remaining));
         }
         if out.is_empty() {
             return Err(Error("groups contain no curves".into()));
@@ -724,19 +730,34 @@ pub fn bind_chains(
     }
 
     let n_pts = positions.len();
-    if let Some(mask) = mask_weights
-        && mask.len() != n_pts
-    {
-        return Err(Error(format!(
-            "mask length ({}) does not match point count ({n_pts})",
-            mask.len()
-        )));
+    for (i, pos) in positions.iter().enumerate() {
+        if !pos.iter().all(|v| v.is_finite()) {
+            return Err(Error(format!("point {i} has non-finite coordinates")));
+        }
+    }
+    if let Some(mask) = mask_weights {
+        if mask.len() != n_pts {
+            return Err(Error(format!(
+                "mask length ({}) does not match point count ({n_pts})",
+                mask.len()
+            )));
+        }
+        if let Some((i, &mw)) = mask
+            .iter()
+            .enumerate()
+            .find(|&(_, &mw)| !mw.is_finite() || !(0.0..=1.0).contains(&mw))
+        {
+            return Err(Error(format!("mask[{i}] must be finite and in [0, 1]; got {mw}")));
+        }
     }
     if let Some((ej, ew)) = existing_skin {
         if ej.len() != n_pts || ew.len() != n_pts || ej.width != ew.width {
             return Err(Error("existing skin dimensions do not match point count".into()));
         }
         for (&j, &w) in ej.values.iter().zip(ew.values.iter()) {
+            if !w.is_finite() || w < 0.0 {
+                return Err(Error(format!("existing skin weights must be finite and >= 0; got {w}")));
+            }
             if w > 0.0 {
                 if usize::from(j) >= skeleton.names.len() {
                     return Err(Error(format!("existing skin joint {j} out of range")));
@@ -800,6 +821,10 @@ pub fn bind_chains(
                 }
             }
         }
+    } else {
+        for row in &mut dense {
+            row[root_col] = 1.0;
+        }
     }
 
     for (v, raw_pos) in positions.iter().enumerate() {
@@ -854,13 +879,11 @@ pub fn bind_chains(
                 }
                 row[root_col] += w_root;
             }
-            root_weight_sum += row[root_col];
         } else {
             row[root_col] = 1.0;
-            root_weight_sum += 1.0;
         }
 
-        if mw < 1.0 && existing_skin.is_some() {
+        if mw < 1.0 {
             let inv = 1.0 - mw;
             for (dst, &src) in dense[v].iter_mut().zip(row.iter()) {
                 *dst = f64::mul_add(src, mw, *dst * inv);
@@ -878,10 +901,12 @@ pub fn bind_chains(
                 if !active_mask[v] || adj[v].is_empty() {
                     continue;
                 }
+                let mw = mask_weights.map_or(1.0, |m| m[v]);
+                let relax = SMOOTH_RELAX * mw;
                 let inv_deg = 1.0 / usize_to_f64(adj[v].len());
                 for c in 0..n_cols {
                     let nb_mean: f64 = adj[v].iter().map(|&nb| dense[nb][c]).sum::<f64>() * inv_deg;
-                    next[v][c] = SMOOTH_RELAX.mul_add(nb_mean, (1.0 - SMOOTH_RELAX) * dense[v][c]);
+                    next[v][c] = relax.mul_add(nb_mean, (1.0 - relax) * dense[v][c]);
                 }
             }
             std::mem::swap(&mut dense, &mut next);
@@ -952,6 +977,11 @@ pub fn bind_chains(
                 final_row[0].1 += residual;
             }
         }
+        let final_root_w: f64 = final_row
+            .iter()
+            .filter_map(|&(j, w)| (j == root_u16).then_some(f64::from(w)))
+            .sum();
+        root_weight_sum += final_root_w;
         max_row_len = max_row_len.max(final_row.len());
         rows.push(final_row);
     }
@@ -1139,5 +1169,110 @@ mod tests {
         let ok = cluster_chains(&positions, &edges, &skel, "anchor", 2, 2, "c", None, Some(&groups)).expect("ok");
         assert_eq!(ok.chains.len(), 2);
         assert_ne!(ok.curve_assignments[0], ok.curve_assignments[1]);
+
+        // User group named "ungrouped" does not collide with synthetic remaining bucket.
+        let mut col_groups = BTreeMap::new();
+        col_groups.insert("ungrouped".into(), vec![0]);
+        let col_ok =
+            cluster_chains(&positions, &edges, &skel, "anchor", 2, 2, "c", None, Some(&col_groups)).expect("no clash");
+        assert_eq!(col_ok.chains.len(), 2);
+        assert!(col_ok.chains.keys().any(|k| k.contains("ungrouped_2")));
+    }
+
+    #[test]
+    fn bind_chains_handles_partial_masks_relax_scaling_and_invalid_inputs() {
+        let skel = root_skeleton();
+        let clustered = cluster_chains(
+            &[[0.0, 1.0, 0.0], [0.0, 0.8, 0.0]],
+            &[[0, 1]],
+            &skel,
+            "anchor",
+            1,
+            3,
+            "c",
+            None,
+            None,
+        )
+        .expect("cluster");
+        let chain_lists: Vec<Vec<String>> = clustered.chains.values().cloned().collect();
+        let mesh_pts = vec![[0.0, 0.8, 0.0], [0.05, 0.8, 0.0], [0.0, 0.85, 0.0]];
+        let corners = vec![0, 1, 2];
+        let sizes = vec![3];
+
+        // Partial mask with no existing skin blends fractional mw against root_joint=1.0 and smooths cleanly.
+        let mask = vec![0.25, 0.0, 1.0];
+        let bound = bind_chains(
+            &mesh_pts,
+            &corners,
+            &sizes,
+            &clustered.skeleton,
+            &chain_lists,
+            "anchor",
+            0.05,
+            0.0,
+            1,
+            4,
+            Some(&mask),
+            None,
+        )
+        .expect("partial unskinned bind");
+        let anchor_u16 = u16::try_from(clustered.skeleton.index("anchor").expect("anchor")).expect("u16");
+        let (joints, weights) = &bound.skin;
+        let anchor_of = |v: usize| -> f32 {
+            skin_row(joints, v)
+                .iter()
+                .zip(skin_row(weights, v).iter())
+                .filter_map(|(&j, &w)| (j == anchor_u16).then_some(w))
+                .sum()
+        };
+        assert!((anchor_of(1) - 1.0).abs() < 1e-6);
+        assert!(anchor_of(0) > 0.65);
+        let expected_mean = f64::midpoint(f64::from(anchor_of(0)), f64::from(anchor_of(2)));
+        assert!((bound.mean_root_weight - expected_mean).abs() < 1e-5);
+
+        // Non-finite positions and negative existing weights are rejected cleanly.
+        let bad_pts = vec![[f32::NAN, 0.8, 0.0], [0.05, 0.8, 0.0], [0.0, 0.85, 0.0]];
+        assert!(
+            bind_chains(
+                &bad_pts,
+                &corners,
+                &sizes,
+                &clustered.skeleton,
+                &chain_lists,
+                "anchor",
+                0.05,
+                0.0,
+                0,
+                4,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        let bad_joints = kata_model::SkinRows {
+            values: vec![0_u16; 3].into(),
+            width: 1,
+        };
+        let bad_weights = kata_model::SkinRows {
+            values: vec![-1.0_f32, 1.0, 1.0].into(),
+            width: 1,
+        };
+        assert!(
+            bind_chains(
+                &mesh_pts,
+                &corners,
+                &sizes,
+                &clustered.skeleton,
+                &chain_lists,
+                "anchor",
+                0.05,
+                0.0,
+                0,
+                4,
+                Some(&mask),
+                Some((&bad_joints, &bad_weights)),
+            )
+            .is_err()
+        );
     }
 }

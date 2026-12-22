@@ -465,3 +465,55 @@ def test_cluster_chains_symmetric_vrm_spring_bone_validation() -> None:
         rig.cluster_chains(curves, skel, parent="Head", count=2, joints_per_chain=1)
     with pytest.raises(ValueError, match="symmetry_axis"):
         rig.cluster_chains(curves, skel, parent="Head", count=2, symmetry_axis="w")
+
+
+def test_cluster_chains_duplicate_edges_bounds_and_ungrouped_collision() -> None:
+    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    pts = np.array(
+        [
+            [0.05, 1.0, 0.0],
+            [0.05, 0.8, 0.0],
+            [-0.05, 1.0, 0.0],
+            [-0.05, 0.8, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    # Duplicate (0, 1) edge with edge region/* must deduplicate identically to Rust without desync.
+    dup_curves = Geometry(
+        point={"id": np.arange(4, dtype=np.uint64), "position": pts},
+        edge={
+            "point": np.array([[0, 1], [0, 1], [2, 3]], dtype=np.uint32),
+            "region/left": np.array([True, True, False], dtype=bool),
+            "region/right": np.array([False, False, True], dtype=bool),
+        },
+    )
+    _, dup_rep = rig.cluster_chains(dup_curves, skel, parent="root", count=2, joints_per_chain=2)
+    assert len(dup_rep["chains"]) == 2
+    assert len(dup_rep["curve_assignments"]) == 2
+
+    # Out-of-range vertex index and self-loop on region-tagged curves raise clean ValueError (never IndexError).
+    oob_curves = Geometry(
+        point={"id": np.arange(2, dtype=np.uint64), "position": pts[:2]},
+        edge={"point": np.array([[0, 9]], dtype=np.uint32), "region/a": np.array([True], dtype=bool)},
+    )
+    with pytest.raises(ValueError, match="out of range"):
+        rig.cluster_chains(oob_curves, skel, parent="root", count=1, joints_per_chain=2)
+
+    loop_curves = Geometry(
+        point={"id": np.arange(2, dtype=np.uint64), "position": pts[:2]},
+        edge={"point": np.array([[0, 0]], dtype=np.uint32), "region/a": np.array([True], dtype=bool)},
+    )
+    with pytest.raises(ValueError, match="self-loop"):
+        rig.cluster_chains(loop_curves, skel, parent="root", count=1, joints_per_chain=2)
+
+    # User group literally named "ungrouped" with remaining ungrouped curve avoids bucket name collision.
+    clean_curves = Geometry(
+        point={"id": np.arange(4, dtype=np.uint64), "position": pts},
+        edge={"point": np.array([[0, 1], [2, 3]], dtype=np.uint32)},
+    )
+    out_skel, col_rep = rig.cluster_chains(
+        clean_curves, skel, parent="root", count=2, joints_per_chain=2, groups={"ungrouped": [0]}
+    )
+    assert len(col_rep["chains"]) == 2
+    assert len(set(out_skel.names)) == len(out_skel.names)
+    assert any("_ungrouped_2_" in name for name in col_rep["chains"])

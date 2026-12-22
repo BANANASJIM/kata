@@ -373,8 +373,9 @@ def distance_attenuation(
     max_distance_m: float,
     falloff_m: float,
 ) -> NDArray[np.float64]:
-    """Compute `1 - smoothstep(max_distance_m - falloff_m, max_distance_m, distances)` in `[0, 1]`."""
-    return np.asarray(1.0 - smoothstep(max_distance_m - falloff_m, max_distance_m, distances), dtype=np.float64)
+    """Compute `1 - smoothstep(max(0, max_distance_m - falloff_m), max_distance_m, distances)` in `[0, 1]`."""
+    edge0 = max(0.0, max_distance_m - falloff_m)
+    return np.asarray(1.0 - smoothstep(edge0, max_distance_m, distances), dtype=np.float64)
 
 
 def radial_vertex_normals(
@@ -383,10 +384,10 @@ def radial_vertex_normals(
     axes: NDArray[np.float64],
     fallback: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Compute analytic ellipsoidal radial unit normals `normalize((p - center) / axes)` and distances."""
+    """Compute exact ellipsoid outward unit normals `normalize((p - center) / axes**2)` and distances."""
     delta = positions - center[None, :]
     distances = np.asarray(np.linalg.norm(delta, axis=1), dtype=np.float64)
-    unit, valid = _safe_normalize(delta / axes[None, :])
+    unit, valid = _safe_normalize(delta / (axes[None, :] ** 2))
     if not bool(valid.all()):
         fb_unit, fb_ok = _safe_normalize(fallback[~valid])
         fb_unit[~fb_ok] = _FALLBACK_NORMAL
@@ -580,18 +581,36 @@ def world_tangent_to_uv_flow(
     return np.asarray(out, dtype=np.float64)
 
 
+def interpolate_proxy_corner_tangents(
+    tri_tangents: NDArray[np.float64],
+    tri_idx: NDArray[np.intp],
+    bary: NDArray[np.float64],
+    target_normals: NDArray[np.float64],
+    up_axis: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Barycentrically interpolate proxy corner tangents with meridian tangent fallback when canceled."""
+    interp = np.asarray(np.einsum("ni,nij->nj", bary, tri_tangents[tri_idx]), dtype=np.float64)
+    unit, valid = _safe_normalize(interp)
+    if not bool(valid.all()):
+        unit[~valid] = analytic_meridian_tangent(target_normals[~valid], up_axis)
+    return unit
+
+
 def blend_flow_2d(
     base: NDArray[np.float32] | None,
     target: NDArray[np.float64],
     weights: NDArray[np.float64],
 ) -> NDArray[np.float32]:
-    """Blend 2D unit UV flow vectors, preserving zero-weight entries bit-for-bit when `base` exists."""
+    """Blend 2D unit UV flow vectors, preserving zero-weight entries bit-for-bit (or `[0, 0]` when uninitialized)."""
     if len(target) == 0:
         return np.empty((0, _VEC2_DIM), dtype=np.float32)
-    if base is None:
-        return np.asarray(target, dtype=np.float32)
-    out = np.asarray(base, dtype=np.float32).copy()
     active = weights > 0.0
+    if base is None:
+        out = np.zeros((len(target), _VEC2_DIM), dtype=np.float32)
+        if bool(active.any()):
+            out[active] = target[active].astype(np.float32)
+        return out
+    out = np.asarray(base, dtype=np.float32).copy()
     if not bool(active.any()):
         return out
     w_act = weights[active]
@@ -619,9 +638,13 @@ def blend_tangents_4d(
     n = len(target_xyz)
     if n == 0:
         return np.empty((0, _VEC4_DIM), dtype=np.float32)
+    active = weights > 0.0
     if base is None:
-        w_sign = np.ones((n, 1), dtype=np.float32)
-        return np.concatenate([target_xyz.astype(np.float32), w_sign], axis=1)
+        out = np.zeros((n, _VEC4_DIM), dtype=np.float32)
+        out[:, 3] = 1.0
+        if bool(active.any()):
+            out[active, :3] = target_xyz[active].astype(np.float32)
+        return out
     base_f32 = np.asarray(base, dtype=np.float32)
     if base_f32.shape[1] == _VEC4_DIM:
         out = base_f32.copy()
@@ -630,7 +653,6 @@ def blend_tangents_4d(
         w_sign = np.ones((n, 1), dtype=np.float32)
         out = np.concatenate([base_f32[:, :3], w_sign], axis=1)
         base_xyz = base_f32[:, :3]
-    active = weights > 0.0
     if not bool(active.any()):
         return out
     w_act = weights[active]

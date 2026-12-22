@@ -167,6 +167,7 @@ fn map_normal_and_outline_attributes(
             let values = attr.as_floats().expect("vertex floats");
             match shading_normals {
                 ShadingNormalPolicy::BakeToNormal => {
+                    mesh.attributes.remove("_SHADING_NORMAL");
                     mesh.normals = Some(unit_vec3_column(values));
                     entry(
                         manifest,
@@ -178,13 +179,14 @@ fn map_normal_and_outline_attributes(
                 ShadingNormalPolicy::Keep => {
                     mesh.attributes
                         .insert("_SHADING_NORMAL".into(), unit_vec3_attribute(values, Level::Corner));
-                    entry(
-                        manifest,
-                        Kind::Converted,
-                        format!("part {path}"),
+                    let note = if mesh.normals.is_some() {
                         "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
-                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader",
-                    );
+                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
+                    } else {
+                        "exported shading_normal as custom glTF attribute _SHADING_NORMAL without geometric NORMAL \
+                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
+                    };
+                    entry(manifest, Kind::Converted, format!("part {path}"), note);
                 }
             }
         }
