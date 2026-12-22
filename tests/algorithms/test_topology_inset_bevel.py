@@ -309,6 +309,259 @@ def test_inset_curved_tube_patch_and_open_rim() -> None:
     assert np.all(z0[:, 2] == 0.0)
 
 
+def _cube() -> kata.Geometry:
+    points = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ]
+    faces = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ]
+    return kata.Geometry.polygons(
+        points,
+        faces,
+        4,
+        point_ids=np.arange(8, dtype=np.uint64) + 10,
+        face_ids=np.arange(6, dtype=np.uint64) + 700,
+    )
+
+
+def _assert_positive_z_areas(geom: kata.Geometry, *, check_quad_corners: bool = True) -> None:
+    pts = geom.point["position"]
+    corners = geom.corner["point"]
+    offset = 0
+    for sz in geom.face["size"]:
+        n = int(sz)
+        poly = corners[offset : offset + n]
+        offset += n
+        for k in range(1, n - 1):
+            p0, p1, p2 = pts[poly[0]], pts[poly[k]], pts[poly[k + 1]]
+            area = 0.5 * float(np.cross(p1 - p0, p2 - p0)[2])
+            assert area > 1e-6, f"non-positive fan triangle area {area}"
+        if check_quad_corners and n == 4:
+            for k in range(4):
+                p0, p1, p2 = pts[poly[k]], pts[poly[(k + 1) % 4]], pts[poly[(k + 2) % 4]]
+                area = 0.5 * float(np.cross(p1 - p0, p2 - p0)[2])
+                assert area > 1e-6, f"non-positive quad corner triangle area {area}"
+
+
+def test_inset_non_inversion_on_tapered_quad_triangle_and_l_shapes() -> None:
+    # Tapered quad with narrow top edge under extreme thickness.
+    tapered = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.6, 1.0, 0.0], [0.4, 1.0, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[10, 11, 12, 13],
+        face_ids=[700],
+    )
+    out_taper, rep_taper = topo.inset(tapered, faces=[700], thickness_m=10.0)
+    _assert_valid_all_quad(out_taper, rep_taper)
+    _assert_positive_z_areas(out_taper)
+
+    # Equilateral triangle (side=1.0) under extreme thickness.
+    tri = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, math.sqrt(3.0) / 2.0, 0.0]],
+        [[0, 1, 2]],
+        3,
+        point_ids=[10, 11, 12],
+        face_ids=[700],
+    )
+    out_tri, rep_tri = topo.inset(tri, faces=[700], thickness_m=10.0)
+    assert rep_tri["after"]["valid"] is True
+    assert rep_tri["after"]["non_manifold_edges"] == []
+    assert rep_tri["after"]["flipped_faces"] == []
+    _assert_positive_z_areas(out_tri)
+
+    # 3x3-minus-1 L-shape (8 faces) and 3-face L-shape under extreme thickness.
+    grid4 = _grid(4)
+    out_l8, rep_l8 = topo.inset(grid4, faces=[700, 701, 702, 703, 704, 705, 706, 707], thickness_m=10.0)
+    _assert_valid_all_quad(out_l8, rep_l8)
+    _assert_positive_z_areas(out_l8)
+
+    out_l3, rep_l3 = topo.inset(grid4, faces=[700, 701, 703], thickness_m=10.0)
+    _assert_valid_all_quad(out_l3, rep_l3)
+    _assert_positive_z_areas(out_l3)
+
+
+def test_inset_empty_rim_rejection_and_closed_extrude() -> None:
+    cube = _cube()
+    all_cube_faces = [700, 701, 702, 703, 704, 705]
+    with pytest.raises(ValueError, match="no rim edges"):
+        topo.inset(cube, faces=all_cube_faces, thickness_m=0.1, depth_m=0.0)
+
+    # Non-zero depth on all faces of a closed mesh cleanly offsets the shell.
+    offset_cube, rep_cube = topo.inset(cube, faces=all_cube_faces, thickness_m=0.0, depth_m=0.1)
+    _assert_valid_all_quad(offset_cube, rep_cube)
+    assert rep_cube["border_faces"] == []
+
+    # Open mesh selecting all faces with boundary=False and depth_m=0.0 rejects cleanly.
+    grid2 = _grid(2)
+    with pytest.raises(ValueError, match="no rim edges"):
+        topo.inset(grid2, faces=[700], thickness_m=0.1, depth_m=0.0, boundary=False)
+
+
+def test_bevel_rejects_folding_open_interior_chains_and_allows_bend() -> None:
+    grid5 = _grid(5)
+    # 3-edge horseshoe around a single quad on 5x5 grid.
+    with pytest.raises(ValueError, match="shoulder"):
+        topo.bevel(grid5, vertices=[106, 111, 112, 107], width_m=0.2, closed=False, segments=2)
+
+    # 3-edge open chain around 3 sides of a cube face.
+    cube = _cube()
+    with pytest.raises(ValueError, match="shoulder"):
+        topo.bevel(cube, vertices=[10, 11, 12, 13], width_m=0.1, closed=False, segments=2)
+
+    # 5-edge C-shape on 5x5 grid whose endpoints are shoulders of each other.
+    with pytest.raises(ValueError, match="shoulder"):
+        topo.bevel(grid5, vertices=[106, 111, 116, 117, 112, 107], width_m=0.2, closed=False, segments=2)
+
+    # Valid 2-edge 90-degree interior bend still produces a valid all-quad manifold mesh.
+    out_bend, rep_bend = topo.bevel(grid5, vertices=[106, 111, 112], width_m=0.2, closed=False, segments=2)
+    _assert_valid_all_quad(out_bend, rep_bend)
+
+
+def test_bevel_uv_seam_rejection_and_zero_bleed() -> None:
+    # Two islands separated by a wide [0.2, 0.8] UV gutter along column x=1.
+    grid3 = _grid(3)
+    island_left = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    island_right = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    uv = np.vstack([island_left, island_right, island_left, island_right])
+    seamed = grid3.replace(corner={"uv": uv})
+
+    with pytest.raises(ValueError, match="segments=2"):
+        topo.bevel(seamed, vertices=[101, 104, 107], width_m=0.2, closed=False, segments=1)
+
+    out2, rep2 = topo.bevel(seamed, vertices=[101, 104, 107], width_m=0.2, closed=False, segments=2)
+    _assert_valid_all_quad(out2, rep2)
+    u = out2.corner["uv"][:, 0]
+    assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
+
+    # 3-quad boundary fan meeting at boundary vertex 10 with a UV seam between quad 1 and quad 2.
+    fan_pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.5, 0.8, 0.0],
+        [0.5, 1.0, 0.0],
+        [0.0, 1.6, 0.0],
+        [-0.5, 1.0, 0.0],
+        [-1.5, 0.8, 0.0],
+        [-1.0, 0.0, 0.0],
+    ]
+    fan_faces = [[0, 1, 2, 3], [0, 3, 4, 5], [0, 5, 6, 7]]
+    fan_uv = np.vstack([island_left, island_left, island_right])
+    fan = kata.Geometry.polygons(
+        fan_pts,
+        fan_faces,
+        4,
+        point_ids=np.arange(8, dtype=np.uint64) + 10,
+        face_ids=[700, 701, 702],
+    ).replace(corner={"uv": fan_uv})
+    # Bevel interior edge (10, 13) between quad 0 and quad 1: right sector has [quad 1, quad 2] spanning the UV seam.
+    fan_out, fan_rep = topo.bevel(fan, vertices=[10, 13], width_m=0.15, closed=False, segments=2)
+    _assert_valid_all_quad(fan_out, fan_rep)
+    u_fan = fan_out.corner["uv"][:, 0]
+    assert not np.any((u_fan > 0.2 + 1e-5) & (u_fan < 0.8 - 1e-5))
+
+    # Interior 5-pole whose >=3-face sector spans a UV seam must not bleed into the gutter.
+    grid7 = _grid(7)
+    rotated, _ = topo.reroute(grid7, edge=(123, 124), to=116)
+    n_faces = len(rotated.face["size"])
+    rot_uv = np.vstack([island_left if i % 2 == 0 else island_right for i in range(n_faces)])
+    seamed_pole = rotated.replace(corner={"uv": rot_uv})
+    pole_out, pole_rep = topo.bevel(seamed_pole, vertices=[109, 116, 131], width_m=0.15, closed=False, segments=2)
+    _assert_valid_all_quad(pole_out, pole_rep)
+    u_pole = pole_out.corner["uv"][:, 0]
+    assert not np.any((u_pole > 0.2 + 1e-5) & (u_pole < 0.8 - 1e-5))
+
+
+def test_bevel_triangle_single_face_sector_positive_area_and_ngon_end_rejection() -> None:
+    # Central equilateral triangle surrounded by 3 quads so its 3 edges are interior.
+    r_in = 1.0
+    r_out = 2.0
+    angles = [0.0, 2.0 * math.pi / 3.0, 4.0 * math.pi / 3.0]
+    pts = [[r_in * math.cos(a), r_in * math.sin(a), 0.0] for a in angles] + [
+        [r_out * math.cos(a), r_out * math.sin(a), 0.0] for a in angles
+    ]
+    # Face 0: central triangle [0, 1, 2]; faces 1..3: surrounding quads.
+    corners = [0, 1, 2, 1, 0, 3, 4, 2, 1, 4, 5, 0, 2, 5, 3]
+    tri_ring = kata.Geometry.polygons(
+        pts,
+        corners,
+        [3, 4, 4, 4],
+        point_ids=[10, 11, 12, 13, 14, 15],
+        face_ids=[700, 701, 702, 703],
+    )
+    for segments in (1, 2):
+        out, rep = topo.bevel(tri_ring, vertices=[10, 11, 12], width_m=0.25, closed=True, segments=segments)
+        assert rep["after"]["valid"] is True
+        assert rep["after"]["non_manifold_edges"] == []
+        assert rep["after"]["flipped_faces"] == []
+        assert rep["after"]["tri_count"] == 1
+        assert rep["after"]["quad_count"] == 3 + 3 * segments
+        _assert_positive_z_areas(out)
+
+    # Interior bevel ending on a pentagon (5-gon) end face rejects cleanly.
+    pent_pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.5, 0.8, 0.0],
+        [0.5, 1.4, 0.0],
+        [-0.5, 0.8, 0.0],
+        [1.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [-1.2, 0.0, 0.0],
+        [2.0, -1.0, 0.0],
+        [2.2, 0.0, 0.0],
+    ]
+    # Vertex 0 and 1 are interior (closed fans); edge (0, 1) borders pentagon [0, 1, 2, 3, 4] and quad [1, 0, 6, 5].
+    pent_corners = [
+        0,
+        1,
+        2,
+        3,
+        4,
+        1,
+        0,
+        6,
+        5,
+        0,
+        4,
+        8,
+        7,
+        0,
+        7,
+        6,
+        1,
+        5,
+        9,
+        10,
+        1,
+        10,
+        2,
+    ]
+    pent_mesh = kata.Geometry.polygons(
+        pent_pts,
+        pent_corners,
+        [5, 4, 4, 3, 4, 3],
+        point_ids=np.arange(11, dtype=np.uint64) + 10,
+        face_ids=np.arange(6, dtype=np.uint64) + 700,
+    )
+    with pytest.raises(ValueError, match="quad end faces"):
+        topo.bevel(pent_mesh, vertices=[10, 11], width_m=0.1, closed=False, segments=2)
+
+
 def test_bevel_validation_errors() -> None:
     grid = _grid(4)
     with pytest.raises(ValueError, match="width_m"):

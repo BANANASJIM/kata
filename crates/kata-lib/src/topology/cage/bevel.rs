@@ -9,6 +9,7 @@ use super::strip::chain;
 const MAX_EDGE_FRAC: f32 = 0.45;
 const MIN_KITE_FRAC: f32 = 0.15;
 const DOUBLE_KITE_MAX_FRAC: f32 = 0.30;
+const TRI_MIDPOINT_MAX_FRAC: f32 = 0.30;
 const EPS_SQ: f32 = 1e-10;
 
 fn edge_side_faces(plan: &Plan<'_>, [u, v]: Edge) -> Result<(usize, usize), String> {
@@ -118,7 +119,14 @@ fn boundary_endpoint_sectors(
     }
 }
 
-fn create_boundary_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], boundary_nbr: u32, half_width: f32) -> u32 {
+fn create_boundary_flank(
+    plan: &mut Plan<'_>,
+    v: u32,
+    sector: &[usize],
+    boundary_nbr: u32,
+    half_width: f32,
+    uv_uniform: &[bool],
+) -> u32 {
     let pv = Vec3::from(plan.old.positions[v as usize]);
     let pb = Vec3::from(plan.old.positions[boundary_nbr as usize]);
     let len = (pb - pv).length();
@@ -134,12 +142,62 @@ fn create_boundary_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], boundary
         .min()
         .expect("non-empty sector");
     let id = element_id(&[plan.step, plan.ids[v as usize], min_face]);
-    let weights = if t > 0.0 {
+    let uv_safe = sector.len() == 1 || (plan.sector_uv_consistent(v, sector) && uv_uniform[boundary_nbr as usize]);
+    let weights = if uv_safe && t > 0.0 {
         vec![(v, 1.0 - t), (boundary_nbr, t)]
     } else {
         vec![(v, 1.0)]
     };
     plan.point(weights, id, pos)
+}
+
+fn create_single_face_flank(plan: &mut Plan<'_>, v: u32, f: usize, id: u64, half_width: f32) -> u32 {
+    let pv = Vec3::from(plan.old.positions[v as usize]);
+    let corners = &plan.faces[f].corners;
+    let n = corners.len();
+    let k = corners.iter().position(|&c| c == v).expect("vertex in face");
+    if n == 3 {
+        let prev = corners[(k + 2) % 3];
+        let next = corners[(k + 1) % 3];
+        let mid = (Vec3::from(plan.old.positions[prev as usize]) + Vec3::from(plan.old.positions[next as usize])) * 0.5;
+        let len = (mid - pv).length();
+        let t = if len > 1e-12 {
+            (half_width / len).clamp(0.0, TRI_MIDPOINT_MAX_FRAC)
+        } else {
+            0.0
+        };
+        let pos = pv.lerp(mid, t).to_array();
+        let weights = if t > 0.0 {
+            vec![(v, 1.0 - t), (prev, 0.5 * t), (next, 0.5 * t)]
+        } else {
+            vec![(v, 1.0)]
+        };
+        return plan.point(weights, id, pos);
+    }
+    let opp_verts: Vec<u32> = (2..n - 1).map(|offset| corners[(k + offset) % n]).collect();
+    if !opp_verts.is_empty() {
+        let centroid = opp_verts
+            .iter()
+            .map(|&u| Vec3::from(plan.old.positions[u as usize]))
+            .sum::<Vec3>()
+            / opp_verts.len() as f32;
+        let len = (centroid - pv).length();
+        let t = if len > 1e-12 {
+            (half_width * std::f32::consts::SQRT_2 / len).clamp(0.0, MAX_EDGE_FRAC)
+        } else {
+            0.0
+        };
+        let pos = pv.lerp(centroid, t).to_array();
+        let mut weights = vec![(v, 1.0 - t)];
+        if t > 0.0 {
+            let share = t / opp_verts.len() as f32;
+            for u in opp_verts {
+                weights.push((u, share));
+            }
+        }
+        return plan.point(weights, id, pos);
+    }
+    plan.point(vec![(v, 1.0)], id, pv.to_array())
 }
 
 fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_width: f32, uv_uniform: &[bool]) -> u32 {
@@ -170,34 +228,7 @@ fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_wid
     }
 
     if sector.len() == 1 {
-        let f = sector[0];
-        let corners = &plan.faces[f].corners;
-        let n = corners.len();
-        let k = corners.iter().position(|&c| c == v).expect("vertex in face");
-        let opp_verts: Vec<u32> = (2..n - 1).map(|offset| corners[(k + offset) % n]).collect();
-        if !opp_verts.is_empty() {
-            let centroid = opp_verts
-                .iter()
-                .map(|&u| Vec3::from(plan.old.positions[u as usize]))
-                .sum::<Vec3>()
-                / opp_verts.len() as f32;
-            let len = (centroid - pv).length();
-            let t = if len > 1e-12 {
-                (half_width * std::f32::consts::SQRT_2 / len).clamp(0.0, MAX_EDGE_FRAC)
-            } else {
-                0.0
-            };
-            let pos = pv.lerp(centroid, t).to_array();
-            let mut weights = vec![(v, 1.0 - t)];
-            if t > 0.0 {
-                let share = t / opp_verts.len() as f32;
-                for u in opp_verts {
-                    weights.push((u, share));
-                }
-            }
-            return plan.point(weights, id, pos);
-        }
-        return plan.point(vec![(v, 1.0)], id, pv.to_array());
+        return create_single_face_flank(plan, v, sector[0], id, half_width);
     }
 
     // Pole with >= 3 faces in sector: displace along average unit direction of transverse spokes.
@@ -223,7 +254,7 @@ fn create_interior_flank(plan: &mut Plan<'_>, v: u32, sector: &[usize], half_wid
     let dist = half_width.min(MAX_EDGE_FRAC * min_len);
     let pos = (pv + dir * dist).to_array();
 
-    let uv_safe = spokes.iter().all(|&w| uv_uniform[w as usize]);
+    let uv_safe = plan.sector_uv_consistent(v, sector) && spokes.iter().all(|&w| uv_uniform[w as usize]);
     let weights = if uv_safe && dist > 0.0 {
         let mut rows = Vec::with_capacity(spokes.len() + 1);
         let mut sum_t = 0.0_f32;
@@ -265,7 +296,7 @@ fn create_kite_cap(
     half_width: f32,
     both_ends_interior: bool,
 ) -> Result<KiteCap, String> {
-    if plan.faces[f_left].corners.len() < 4 || plan.faces[f_right].corners.len() < 4 {
+    if plan.faces[f_left].corners.len() != 4 || plan.faces[f_right].corners.len() != 4 {
         return Err("all-quad interior bevel termination requires quad end faces".into());
     }
     let p_end = Vec3::from(plan.old.positions[v_end as usize]);
@@ -366,7 +397,6 @@ fn bilinear_kite_vertex(
 struct BevelState {
     corner_remap: BTreeMap<(usize, u32), u32>,
     touched_faces: BTreeSet<usize>,
-    split_verts: BTreeSet<u32>,
     flank_left: Vec<Option<u32>>,
     flank_right: Vec<Option<u32>>,
     flank_vertices: Vec<u64>,
@@ -389,7 +419,6 @@ fn split_chain_vertices(
     let mut state = BevelState {
         corner_remap: BTreeMap::new(),
         touched_faces: BTreeSet::new(),
-        split_verts: BTreeSet::new(),
         flank_left: vec![None; n_verts],
         flank_right: vec![None; n_verts],
         flank_vertices: Vec::new(),
@@ -403,22 +432,21 @@ fn split_chain_vertices(
         if (is_start && start_interior) || (is_end && end_interior) {
             continue;
         }
-        state.split_verts.insert(v);
         let (left_sector, right_sector, v_l, v_r) = if is_start {
             let (l_f, r_f) = side_faces[0];
             let (ls, rs) = boundary_endpoint_sectors(&fans[idx], l_f, r_f, true)?;
             let (b_in, _) = plan.face_neighbors(ls[ls.len() - 1], v);
             let (_, b_out) = plan.face_neighbors(rs[0], v);
-            let vl = create_boundary_flank(plan, v, &ls, b_in, half_width);
-            let vr = create_boundary_flank(plan, v, &rs, b_out, half_width);
+            let vl = create_boundary_flank(plan, v, &ls, b_in, half_width, uv_uniform);
+            let vr = create_boundary_flank(plan, v, &rs, b_out, half_width, uv_uniform);
             (ls, rs, vl, vr)
         } else if is_end {
             let (l_f, r_f) = side_faces[n_edges - 1];
             let (ls, rs) = boundary_endpoint_sectors(&fans[idx], l_f, r_f, false)?;
             let (_, b_out) = plan.face_neighbors(ls[0], v);
             let (b_in, _) = plan.face_neighbors(rs[rs.len() - 1], v);
-            let vl = create_boundary_flank(plan, v, &ls, b_out, half_width);
-            let vr = create_boundary_flank(plan, v, &rs, b_in, half_width);
+            let vl = create_boundary_flank(plan, v, &ls, b_out, half_width, uv_uniform);
+            let vr = create_boundary_flank(plan, v, &rs, b_in, half_width, uv_uniform);
             (ls, rs, vl, vr)
         } else {
             let prev_edge = if idx == 0 { n_edges - 1 } else { idx - 1 };
@@ -450,6 +478,7 @@ fn split_chain_vertices(
 fn attach_kite_cap(
     plan: &mut Plan<'_>,
     state: &mut BevelState,
+    chain_verts: &BTreeSet<u32>,
     v_end: u32,
     v_adj: u32,
     f_l: usize,
@@ -459,7 +488,7 @@ fn attach_kite_cap(
     is_start: bool,
 ) -> Result<KiteCap, String> {
     let cap = create_kite_cap(plan, v_end, v_adj, f_l, f_r, half_width, single_edge_both)?;
-    if state.split_verts.contains(&cap.left_shoulder) || state.split_verts.contains(&cap.right_shoulder) {
+    if chain_verts.contains(&cap.left_shoulder) || chain_verts.contains(&cap.right_shoulder) {
         return Err("bevel chain folds back onto an interior endpoint's adjacent shoulder vertex".into());
     }
     state.corner_remap.insert((f_l, v_end), cap.left);
@@ -559,6 +588,19 @@ fn build_center_vertices(
     center
 }
 
+fn check_single_segment_seams(plan: &Plan<'_>, edges: &[Edge]) -> Result<(), String> {
+    for &e in edges {
+        plan.check_seam(e).map_err(|_| {
+            format!(
+                "bevel with segments=1 cannot cross a UV seam on edge {:?}; \
+                 use segments=2 to preserve the seam",
+                plan.stable(&e)
+            )
+        })?;
+    }
+    Ok(())
+}
+
 pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, segments: usize) -> Result<(), String> {
     if !width_m.is_finite() || width_m <= 0.0 {
         return Err("bevel width_m must be finite and strictly positive".into());
@@ -574,6 +616,9 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
     let mut side_faces = Vec::with_capacity(n_edges);
     for &e in &edges {
         side_faces.push(edge_side_faces(plan, e)?);
+    }
+    if segments == 1 {
+        check_single_segment_seams(plan, &edges)?;
     }
 
     let vert_faces = plan.vertex_faces();
@@ -594,6 +639,7 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
     }
 
     let mut state = split_chain_vertices(plan, vertices, &side_faces, &fans, closed, half_width, &uv_uniform)?;
+    let chain_verts: BTreeSet<u32> = vertices.iter().copied().collect();
     let single_edge_both = n_edges == 1 && start_interior && end_interior;
 
     let start_cap = if start_interior {
@@ -601,6 +647,7 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
         Some(attach_kite_cap(
             plan,
             &mut state,
+            &chain_verts,
             vertices[0],
             vertices[1],
             f_l,
@@ -618,6 +665,7 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
         Some(attach_kite_cap(
             plan,
             &mut state,
+            &chain_verts,
             vertices[n_verts - 1],
             vertices[n_verts - 2],
             f_l,

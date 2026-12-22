@@ -183,6 +183,27 @@ impl<'a> Plan<'a> {
         uniform
     }
 
+    pub fn sector_uv_consistent(&self, v: u32, faces: &[usize]) -> bool {
+        let Some(&first) = faces.first() else {
+            return true;
+        };
+        let first_group = self.old.corner_groups[self.corner(first, v)];
+        if faces
+            .iter()
+            .any(|&f| self.old.corner_groups[self.corner(f, v)] != first_group)
+        {
+            return false;
+        }
+        for pair in faces.windows(2) {
+            let (f0, f1) = (pair[0], pair[1]);
+            let (shared, _) = self.face_neighbors(f0, v);
+            if self.old.corner_groups[self.corner(f0, shared)] != self.old.corner_groups[self.corner(f1, shared)] {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn vertex_fan(&self, v: u32, vert_faces: &[Vec<usize>]) -> Result<VertexFan, String> {
         let mut by_next: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
         for &f in &vert_faces[v as usize] {

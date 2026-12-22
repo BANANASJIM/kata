@@ -10,6 +10,10 @@ type RimSet = BTreeSet<(usize, u32, u32)>;
 const MITER_CAP: f32 = 2.0;
 const EPS_SQ: f32 = 1e-10;
 const WEIGHT_EPS: f32 = 1e-7;
+const RIM_SHRINK_CAP: f32 = 0.9;
+const MIN_AREA_FRAC: f32 = 0.005;
+const BORDER_AREA_FRAC: f32 = 0.05;
+const CLAMP_PASSES: usize = 8;
 
 #[derive(Clone, Copy)]
 enum SectorKind {
@@ -125,24 +129,6 @@ fn sector_normal(plan: &Plan<'_>, faces: &[usize]) -> Vec3 {
     }
 }
 
-fn sector_uv_consistent(plan: &Plan<'_>, v: u32, faces: &[usize]) -> bool {
-    let first_group = plan.old.corner_groups[plan.corner(faces[0], v)];
-    if faces
-        .iter()
-        .any(|&f| plan.old.corner_groups[plan.corner(f, v)] != first_group)
-    {
-        return false;
-    }
-    for pair in faces.windows(2) {
-        let (f0, f1) = (pair[0], pair[1]);
-        let (shared, _) = plan.face_neighbors(f0, v);
-        if plan.old.corner_groups[plan.corner(f0, shared)] != plan.old.corner_groups[plan.corner(f1, shared)] {
-            return false;
-        }
-    }
-    true
-}
-
 fn compute_point_sources(
     plan: &Plan<'_>,
     v: u32,
@@ -150,7 +136,7 @@ fn compute_point_sources(
     target_tangential: Vec3,
     uv_uniform: &[bool],
 ) -> Vec<(u32, f32)> {
-    if !sector_uv_consistent(plan, v, sector_faces) {
+    if !plan.sector_uv_consistent(v, sector_faces) {
         return vec![(v, 1.0)];
     }
     let mut best_dist = f32::INFINITY;
@@ -333,6 +319,42 @@ struct TwoRimSpec {
     f_start: usize,
 }
 
+fn clamp_delta_to_sector(
+    plan: &Plan<'_>,
+    v: u32,
+    sector: &Sector,
+    raw_delta: Vec3,
+    rim_normals: &[(usize, Vec3)],
+    rim_set: &RimSet,
+) -> Vec3 {
+    let len = raw_delta.length();
+    if len <= 1e-12 {
+        return Vec3::ZERO;
+    }
+    let dir = raw_delta / len;
+    let mut max_len = len;
+    for &f in &sector.faces {
+        let n_f = plan.face_normal_area(f).normalize_or_zero();
+        let dir_proj = (dir - n_f * dir.dot(n_f)).normalize_or_zero();
+        if dir_proj.length_squared() > EPS_SQ {
+            let limit = face_depth_limit(plan, f, v, dir_proj, n_f, rim_set);
+            let cos_angle = dir.dot(dir_proj);
+            if cos_angle > 1e-4 && (limit > 0.0 || sector.faces.len() == 1) {
+                max_len = max_len.min(limit / cos_angle);
+            }
+        }
+    }
+    for &(f, m_rim) in rim_normals {
+        let proj = dir.dot(m_rim);
+        if proj > 1e-4 {
+            let n_f = plan.face_normal_area(f).normalize_or_zero();
+            let limit = face_depth_limit(plan, f, v, m_rim, n_f, rim_set);
+            max_len = max_len.min(limit / proj);
+        }
+    }
+    dir * max_len.max(0.0)
+}
+
 fn compute_two_rim_delta(
     plan: &Plan<'_>,
     v: u32,
@@ -340,7 +362,7 @@ fn compute_two_rim_delta(
     spec: TwoRimSpec,
     n_v: Vec3,
     thickness_m: f32,
-    rim_set: &BTreeSet<(usize, u32, u32)>,
+    rim_set: &RimSet,
 ) -> Vec3 {
     if thickness_m == 0.0 {
         return Vec3::ZERO;
@@ -352,35 +374,152 @@ fn compute_two_rim_delta(
     let d_in = (m_in - n_v * m_in.dot(n_v)).normalize_or_zero();
     let d_out = (m_out - n_v * m_out.dot(n_v)).normalize_or_zero();
 
-    let limit_in = face_depth_limit(plan, spec.f_end, v, m_in, n_end, rim_set);
-    let limit_out = face_depth_limit(plan, spec.f_start, v, m_out, n_start, rim_set);
-    let eff_thickness = thickness_m.min(limit_in).min(limit_out);
-    if eff_thickness <= 0.0 {
-        return Vec3::ZERO;
-    }
-
     let sum = d_in + d_out;
-    if sum.length_squared() > EPS_SQ {
+    let raw_delta = if sum.length_squared() > EPS_SQ {
         let bisector = sum.normalize();
         let cos_half = bisector.dot(d_in).max(1e-4);
         let miter = (1.0 / cos_half).min(MITER_CAP);
-        return bisector * (eff_thickness * miter);
-    }
+        bisector * (thickness_m * miter)
+    } else {
+        // Degenerate 180-degree opposing rim normals: move toward average sector centroid in tangent plane.
+        let pv = Vec3::from(plan.old.positions[v as usize]);
+        let mut centroid_dir = Vec3::ZERO;
+        for &f in &sector.faces {
+            let corners = &plan.faces[f].corners;
+            let c: Vec3 = corners
+                .iter()
+                .map(|&u| Vec3::from(plan.old.positions[u as usize]))
+                .sum::<Vec3>()
+                / corners.len() as f32;
+            centroid_dir += c - pv;
+        }
+        let tangent = (centroid_dir - n_v * centroid_dir.dot(n_v)).normalize_or_zero();
+        tangent * thickness_m
+    };
 
-    // Degenerate 180-degree opposing rim normals: move toward average sector centroid in tangent plane.
-    let pv = Vec3::from(plan.old.positions[v as usize]);
-    let mut centroid_dir = Vec3::ZERO;
-    for &f in &sector.faces {
-        let corners = &plan.faces[f].corners;
-        let c: Vec3 = corners
-            .iter()
-            .map(|&u| Vec3::from(plan.old.positions[u as usize]))
-            .sum::<Vec3>()
-            / corners.len() as f32;
-        centroid_dir += c - pv;
+    clamp_delta_to_sector(
+        plan,
+        v,
+        sector,
+        raw_delta,
+        &[(spec.f_end, m_in), (spec.f_start, m_out)],
+        rim_set,
+    )
+}
+
+fn positive_quad_root_below_one(c2: f32, c1: f32, c0: f32) -> Option<f32> {
+    if c0 <= 0.0 {
+        return Some(0.0);
     }
-    let tangent = (centroid_dir - n_v * centroid_dir.dot(n_v)).normalize_or_zero();
-    tangent * eff_thickness
+    let t = if c1 < 0.0 {
+        let disc = c1.mul_add(c1, -4.0 * c2 * c0);
+        if disc < 0.0 {
+            return None;
+        }
+        2.0 * c0 / (-c1 + disc.sqrt())
+    } else if c2 < 0.0 {
+        let disc = c1.mul_add(c1, -4.0 * c2 * c0);
+        (c1 + disc.sqrt()) / (-2.0 * c2)
+    } else {
+        return None;
+    };
+    (t.is_finite() && t > 0.0 && t < 1.0).then_some(t)
+}
+
+fn tri_safe_scale(p: [Vec3; 3], d: [Vec3; 3], n_f: Vec3) -> f32 {
+    let e1 = p[1] - p[0];
+    let e2 = p[2] - p[0];
+    let c0 = e1.cross(e2).dot(n_f);
+    if c0 <= EPS_SQ {
+        return 1.0;
+    }
+    let de1 = d[1] - d[0];
+    let de2 = d[2] - d[0];
+    let c1 = (e1.cross(de2) + de1.cross(e2)).dot(n_f);
+    let c2 = de1.cross(de2).dot(n_f);
+    positive_quad_root_below_one(c2, c1, c0 * (1.0 - MIN_AREA_FRAC)).map_or(1.0, |t| (t * 0.99).clamp(0.0, 1.0))
+}
+
+fn clamp_sector_deltas(
+    plan: &Plan<'_>,
+    selected: &BTreeSet<usize>,
+    rim_edges: &[(usize, Edge)],
+    face_sector: &BTreeMap<(usize, u32), usize>,
+    deltas: &mut [Vec3],
+) {
+    let mut scales = vec![1.0_f32; deltas.len()];
+    for _ in 0..CLAMP_PASSES {
+        scales.fill(1.0);
+        for &(f, [a, b]) in rim_edges {
+            let sa = face_sector[&(f, a)];
+            let sb = face_sector[&(f, b)];
+            let pa = Vec3::from(plan.old.positions[a as usize]);
+            let pb = Vec3::from(plan.old.positions[b as usize]);
+            let edge_vec = pb - pa;
+            let len = edge_vec.length();
+            if len <= 1e-12 {
+                continue;
+            }
+            let da = deltas[sa];
+            let db = deltas[sb];
+            let shrink = (da - db).dot(edge_vec / len);
+            let max_shrink = RIM_SHRINK_CAP * len;
+            if shrink > max_shrink {
+                let factor = max_shrink / shrink;
+                scales[sa] = scales[sa].min(factor);
+                scales[sb] = scales[sb].min(factor);
+            }
+            let n_f = plan.face_normal_area(f).normalize_or_zero();
+            if n_f.length_squared() > EPS_SQ {
+                let c2 = db.cross(da).dot(n_f);
+                for c1 in [edge_vec.cross(da).dot(n_f), edge_vec.cross(db).dot(n_f)] {
+                    if c1 > EPS_SQ && c1 + c2 < BORDER_AREA_FRAC * c1 && c2 < 0.0 {
+                        let factor = ((1.0 - BORDER_AREA_FRAC) * c1 / -c2).clamp(0.0, 1.0);
+                        scales[sa] = scales[sa].min(factor);
+                        scales[sb] = scales[sb].min(factor);
+                    }
+                }
+            }
+        }
+        for &f in selected {
+            let corners = &plan.faces[f].corners;
+            let n_f = plan.face_normal_area(f).normalize_or_zero();
+            if n_f.length_squared() <= EPS_SQ {
+                continue;
+            }
+            let mut face_scale = 1.0_f32;
+            let check_tri = |[u, v, w]: [u32; 3]| {
+                let p = [u, v, w].map(|idx| Vec3::from(plan.old.positions[idx as usize]));
+                let d = [u, v, w].map(|idx| deltas[face_sector[&(f, idx)]]);
+                tri_safe_scale(p, d, n_f)
+            };
+            for tri in super::fan(corners) {
+                face_scale = face_scale.min(check_tri(tri));
+            }
+            if corners.len() >= 4 {
+                let n = corners.len();
+                for k in 0..n {
+                    face_scale = face_scale.min(check_tri([corners[k], corners[(k + 1) % n], corners[(k + 2) % n]]));
+                }
+            }
+            if face_scale < 1.0 {
+                for &v in corners {
+                    let s = face_sector[&(f, v)];
+                    scales[s] = scales[s].min(face_scale);
+                }
+            }
+        }
+        let mut changed = false;
+        for (delta, &scale) in deltas.iter_mut().zip(&scales) {
+            if scale < 1.0 - 1e-6 {
+                *delta *= scale;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 fn compute_one_rim_open_delta(
@@ -463,6 +602,45 @@ fn build_sector_vertex(
     (idx, id)
 }
 
+struct SectorTable {
+    entries: Vec<(u32, Sector, Vec3)>,
+    face_sector: BTreeMap<(usize, u32), usize>,
+    sliding_open_edges: BTreeSet<(u32, u32)>,
+}
+
+fn collect_sector_table(
+    plan: &Plan<'_>,
+    selected: &BTreeSet<usize>,
+    vert_faces: &[Vec<usize>],
+    rim_set: &RimSet,
+) -> Result<SectorTable, String> {
+    let mut touched_verts = BTreeSet::new();
+    for &f in selected {
+        touched_verts.extend(plan.faces[f].corners.iter().copied());
+    }
+    let mut entries = Vec::new();
+    let mut face_sector = BTreeMap::new();
+    let mut sliding_open_edges = BTreeSet::new();
+    for v in touched_verts {
+        for s in partition_sectors(plan, v, vert_faces, selected, rim_set)? {
+            if let SectorKind::OneRimOpen { u_open, .. } = s.kind {
+                sliding_open_edges.insert((v, u_open));
+            }
+            let n_v = sector_normal(plan, &s.faces);
+            let idx = entries.len();
+            for &f in &s.faces {
+                face_sector.insert((f, v), idx);
+            }
+            entries.push((v, s, n_v));
+        }
+    }
+    Ok(SectorTable {
+        entries,
+        face_sector,
+        sliding_open_edges,
+    })
+}
+
 pub fn inset(
     plan: &mut Plan<'_>,
     polygons: &[usize],
@@ -474,68 +652,67 @@ pub fn inset(
     let vert_faces = plan.vertex_faces();
     let uv_uniform = plan.uv_uniform_flags(&vert_faces);
     let (rim_edges, rim_set) = collect_rim(plan, &selected, boundary)?;
-
-    let mut touched_verts = BTreeSet::new();
-    for &f in &selected {
-        touched_verts.extend(plan.faces[f].corners.iter().copied());
+    if rim_edges.is_empty() && depth_m == 0.0 {
+        return Err(
+            "inset selection has no rim edges and depth_m is 0.0; select a proper subset of faces, \
+             set boundary=true on an open mesh, or provide non-zero depth_m"
+                .into(),
+        );
     }
 
-    let mut all_sectors: Vec<(u32, Vec<Sector>)> = Vec::with_capacity(touched_verts.len());
-    let mut sliding_open_edges: BTreeSet<(u32, u32)> = BTreeSet::new();
-    for v in touched_verts {
-        let sectors = partition_sectors(plan, v, &vert_faces, &selected, &rim_set)?;
-        for s in &sectors {
-            if let SectorKind::OneRimOpen { u_open, .. } = s.kind {
-                sliding_open_edges.insert((v, u_open));
+    let table = collect_sector_table(plan, &selected, &vert_faces, &rim_set)?;
+    let mut deltas: Vec<Vec3> = table
+        .entries
+        .iter()
+        .map(|(v, sector, n_v)| match sector.kind {
+            SectorKind::Interior => Vec3::ZERO,
+            SectorKind::TwoRim {
+                e_in,
+                f_end,
+                e_out,
+                f_start,
+            } => {
+                let spec = TwoRimSpec {
+                    e_in,
+                    f_end,
+                    e_out,
+                    f_start,
+                };
+                compute_two_rim_delta(plan, *v, sector, spec, *n_v, thickness_m, &rim_set)
             }
-        }
-        all_sectors.push((v, sectors));
+            SectorKind::OneRimOpen { e_rim, f_rim, u_open } => {
+                let both_ends = table.sliding_open_edges.contains(&(u_open, *v));
+                compute_one_rim_open_delta(plan, *v, e_rim, f_rim, u_open, thickness_m, both_ends)
+            }
+        })
+        .collect();
+
+    if thickness_m > 0.0 {
+        clamp_sector_deltas(plan, &selected, &rim_edges, &table.face_sector, &mut deltas);
     }
 
     let mut face_vert_map: BTreeMap<(usize, u32), u32> = BTreeMap::new();
     let mut inner_vertices: Vec<u64> = Vec::new();
     let mut interior_shifts: Vec<(u32, [f32; 3])> = Vec::new();
 
-    for (v, sectors) in &all_sectors {
+    for ((v, sector, n_v), delta) in table.entries.iter().zip(deltas) {
         let v = *v;
         let pv = Vec3::from(plan.old.positions[v as usize]);
-        for sector in sectors {
-            let n_v = sector_normal(plan, &sector.faces);
-            let mapped = match sector.kind {
-                SectorKind::Interior => {
-                    if depth_m != 0.0 {
-                        interior_shifts.push((v, (pv + n_v * depth_m).to_array()));
-                    }
-                    v
+        let mapped = match sector.kind {
+            SectorKind::Interior => {
+                if depth_m != 0.0 {
+                    interior_shifts.push((v, (pv + *n_v * depth_m).to_array()));
                 }
-                SectorKind::TwoRim {
-                    e_in,
-                    f_end,
-                    e_out,
-                    f_start,
-                } => {
-                    let spec = TwoRimSpec {
-                        e_in,
-                        f_end,
-                        e_out,
-                        f_start,
-                    };
-                    let delta = compute_two_rim_delta(plan, v, sector, spec, n_v, thickness_m, &rim_set);
-                    let (idx, id) = build_sector_vertex(plan, v, sector, delta, n_v, depth_m, &uv_uniform);
-                    inner_vertices.push(id);
-                    idx
-                }
-                SectorKind::OneRimOpen { e_rim, f_rim, u_open } => {
-                    let both_ends = sliding_open_edges.contains(&(u_open, v));
-                    let delta = compute_one_rim_open_delta(plan, v, e_rim, f_rim, u_open, thickness_m, both_ends);
-                    let (idx, id) = build_sector_vertex(plan, v, sector, delta, n_v, depth_m, &uv_uniform);
-                    inner_vertices.push(id);
-                    idx
-                }
-            };
-            for &f in &sector.faces {
-                face_vert_map.insert((f, v), mapped);
+                v
             }
+            SectorKind::TwoRim { .. } | SectorKind::OneRimOpen { .. } => {
+                let (idx, id) = build_sector_vertex(plan, v, sector, delta, *n_v, depth_m, &uv_uniform);
+                inner_vertices.push(id);
+                idx
+            }
+        };
+        for &f in &sector.faces {
+            face_vert_map.insert((f, v), mapped);
         }
     }
 
