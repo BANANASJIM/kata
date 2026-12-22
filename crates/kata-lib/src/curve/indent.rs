@@ -106,6 +106,48 @@ fn backing_clearance(backing: &SignedSurface, p: DVec3) -> (f64, DVec3, DVec3) {
     (sd, foot, out_n)
 }
 
+/// Evaluates the live presser underside height cap at a displaced candidate position `p`, preventing
+/// `preserve_length` tangential shifts from pulling exit vertices back inside any presser collider.
+fn live_presser_cap(
+    p: DVec3,
+    half_th: f64,
+    backing: &SignedSurface,
+    presser_data: &[(std::sync::Arc<SignedSurface>, Rays<'_>)],
+    spec: &IndentSpec,
+) -> Result<Option<f64>, String> {
+    let (sd_p, foot, out_n) = backing_clearance(backing, p);
+    let reach = sd_p + spec.presser_clearance_m + half_th;
+    let mut min_cap: Option<f64> = None;
+
+    for (p_surf, p_rays) in presser_data {
+        let near_or_inside = p_surf
+            .signed_clearance(p)
+            .is_some_and(|(sd_c, _, _)| sd_c <= spec.presser_clearance_m + half_th);
+        let foot_inside = p_surf.is_closed() && p_surf.signed_clearance(foot).is_some_and(|(sd_f, _, _)| sd_f <= 0.0);
+        if !near_or_inside && !foot_inside {
+            continue;
+        }
+        let origin = [foot.as_vec3().to_array()];
+        let dir = [out_n.as_vec3().to_array()];
+        let hits = p_rays.cast(&origin, &dir, true)?;
+        let min_hit = hits.iter().map(|h| f64::from(h.distance)).fold(f64::INFINITY, f64::min);
+        let inner_h = if foot_inside {
+            Some(0.0)
+        } else if min_hit.is_finite() && min_hit <= reach {
+            Some(min_hit)
+        } else if near_or_inside && p_surf.signed_clearance(p).is_some_and(|(sd_c, _, _)| sd_c <= 0.0) {
+            Some(0.0)
+        } else {
+            None
+        };
+        if let Some(h_in) = inner_h {
+            let cap = (h_in - spec.presser_clearance_m - half_th).max(spec.min_surface_clearance_m);
+            min_cap = Some(min_cap.map_or(cap, |cur| cur.min(cap)));
+        }
+    }
+    Ok(min_cap)
+}
+
 /// Projects `cand` onto sphere `|q - p_u| = rest` while keeping height along `n_q` within `[h_min, h_max]`.
 fn constrain_edge_height(
     p_u: DVec3,
@@ -308,11 +350,27 @@ pub fn curve_indent_by_collider(
                 let dir = graph.positions[v] - p_u;
                 if let Some(unit) = dir.try_normalize() {
                     let cand = p_u + unit * rest;
+                    let half_th = 0.5 * f64::from(graph.thicknesses[v]);
+                    let cap_0 = match (
+                        h_cap[v],
+                        live_presser_cap(cand, half_th, &backing, &presser_data, spec)?,
+                    ) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
                     let mut constrained =
-                        constrain_edge_height(p_u, cand, rest, &backing, spec.min_surface_clearance_m, h_cap[v]);
-                    // Re-verify once on curved backings where shifting tangentially changes the nearest foot.
+                        constrain_edge_height(p_u, cand, rest, &backing, spec.min_surface_clearance_m, cap_0);
+                    // Re-evaluate presser cap and backing height at the shifted position so curved backings
+                    // or presser rims never pull an exit vertex back into a presser.
+                    let cap_1 = match (
+                        cap_0,
+                        live_presser_cap(constrained, half_th, &backing, &presser_data, spec)?,
+                    ) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
                     constrained =
-                        constrain_edge_height(p_u, constrained, rest, &backing, spec.min_surface_clearance_m, h_cap[v]);
+                        constrain_edge_height(p_u, constrained, rest, &backing, spec.min_surface_clearance_m, cap_1);
                     graph.positions[v] = constrained;
                 }
             }

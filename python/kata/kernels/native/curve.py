@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 def curl_noise_3d(  # noqa: PLR0913
     points: ArrayLike,
     *,
-    kind: str = "simplex",
+    kind: str = "perlin",
     seed: int = 0,
     frequency: float = 4.0,
     octaves: int = 2,
@@ -68,8 +68,13 @@ def curve_clump_bundle(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str,
     return _mesh(part), report
 
 
-def curve_resolve_overlap(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_curve_resolve_overlap(_part(curves), spec)
+def curve_resolve_overlap(
+    curves: Mesh,
+    spec: Mapping[str, Any],
+    *,
+    surface: Mesh | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_resolve_overlap(_part(curves), spec, None if surface is None else _part(surface))
     return _mesh(part), report
 
 

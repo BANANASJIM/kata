@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::noise::CurlNoise3D;
 
 use super::rmf::{compute_graph_rmf, compute_vertex_rmf, polyline_tangents, transport_graph_normals};
-use super::{CurveGraph, smoothstep};
+use super::{CurveGraph, cusp_scale, polyline_curvatures, smoothstep};
 
 const MIN_LEN: f64 = 1e-9;
+const MIN_HELIX_EDGES_PER_TURN: f64 = 6.0;
 
 const fn default_one() -> f64 {
     1.0
@@ -44,7 +45,7 @@ const fn default_curl_gain() -> f32 {
     0.5
 }
 fn default_curl_kind() -> String {
-    "simplex".to_owned()
+    "perlin".to_owned()
 }
 fn default_transport() -> String {
     "rmf".to_owned()
@@ -403,6 +404,69 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
 
     let minor_scale = spec.eccentricity.mul_add(-spec.eccentricity, 1.0).max(0.0).sqrt();
     let sign = if spec.handedness < 0.0 { -1.0 } else { 1.0 };
+    let max_profile_r = spec.radius_m.iter().copied().fold(0.0_f64, f64::max);
+
+    // Validate sampling density per turn on every segment with non-trivial radius so high-turn helices
+    // fail explicitly with actionable resampling guidance instead of silently aliasing.
+    if max_profile_r > 1e-12 {
+        let active_u_span = spec.end_u - spec.start_u;
+        for (seg_idx, seg) in segments.iter().enumerate() {
+            let root = vertex_root[seg.vertices[0]];
+            let span_len = root_max_s[root];
+            let seg_u_lo = seg.vertices.iter().map(|&v| u_norm[v]).fold(f64::INFINITY, f64::min);
+            let seg_u_hi = seg
+                .vertices
+                .iter()
+                .map(|&v| u_norm[v])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let overlap_lo = seg_u_lo.max(spec.start_u);
+            let overlap_hi = seg_u_hi.min(spec.end_u);
+            if overlap_hi <= overlap_lo + 1e-9 {
+                continue;
+            }
+            let effective_turns = spec.pitch_m.map_or_else(
+                || spec.turns.abs() * ((overlap_hi - overlap_lo) / active_u_span),
+                |pitch| ((overlap_hi - overlap_lo) * span_len) / pitch,
+            );
+            if effective_turns <= 0.25 {
+                continue;
+            }
+            let active_edges = seg
+                .vertices
+                .windows(2)
+                .filter(|pair| u_norm[pair[1]] > spec.start_u + 1e-9 && u_norm[pair[0]] < spec.end_u - 1e-9)
+                .count();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let min_active_edges = (effective_turns * MIN_HELIX_EDGES_PER_TURN).ceil() as usize;
+            if active_edges < min_active_edges {
+                let seg_span = (seg_u_hi - seg_u_lo).max(1e-6);
+                let active_frac = ((overlap_hi - overlap_lo) / seg_span).clamp(1e-3, 1.0);
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    clippy::cast_precision_loss
+                )]
+                let recommended_points = ((min_active_edges as f64) / active_frac).ceil() as usize + 1;
+                return Err(format!(
+                    "curve_helix: segment {seg_idx} has only {active_edges} edge(s) across {effective_turns:.2} \
+                     turn(s) in u in [{:.2}, {:.2}] (need at least {min_active_edges} active edges, \
+                     {MIN_HELIX_EDGES_PER_TURN:.0} per turn); resample with curve_resample(count>={recommended_points}) first",
+                    spec.start_u, spec.end_u,
+                ));
+            }
+        }
+    }
+
+    // Compute per-vertex spine curvature using the shared polyline curvature helper for cusp prevention.
+    let mut vertex_kappa = vec![0.0_f64; graph.positions.len()];
+    for seg in &segments {
+        let seg_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| orig_positions[v]).collect();
+        let kappas = polyline_curvatures(&seg_pts);
+        for (&v, &k) in seg.vertices.iter().zip(&kappas) {
+            vertex_kappa[v] = vertex_kappa[v].max(k);
+        }
+    }
+
     let mut max_offset = 0.0_f64;
 
     // Track per-vertex radial direction for optional outward_normal alignment.
@@ -420,7 +484,8 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
             1.0
         };
         let taper_factor = spec.taper.mul_add(-local_u, 1.0).max(0.0);
-        let base_r = sample_profile(&spec.radius_m, local_u) * ramp * taper_factor;
+        let raw_r = sample_profile(&spec.radius_m, local_u) * ramp * taper_factor;
+        let base_r = raw_r * cusp_scale(vertex_kappa[i], raw_r);
         if base_r <= 1e-12 {
             continue;
         }
@@ -531,6 +596,8 @@ pub struct GatherReport {
     pub vertices: usize,
     pub roots: usize,
     pub mode: String,
+    pub axis: [f64; 3],
+    pub width_units: String,
     pub max_displacement_m: f64,
     pub min_cinch_radius_m: f64,
 }
@@ -690,13 +757,28 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
         spec.radius_m
     };
 
-    // If anti-collapse clearance is active, spread angles evenly while preserving angular order.
+    // If anti-collapse clearance is active, spread angles evenly while preserving angular order AND
+    // aligning phase by the circular mean delta so radial packing introduces 0 deg net bundle twist.
     if spec.min_clearance_m > 0.0 && n_roots > 1 {
         let mut order: Vec<usize> = (0..n_roots).collect();
         order.sort_by(|&a, &b| root_angles[a].total_cmp(&root_angles[b]));
+        let mut sin_sum = 0.0_f64;
+        let mut cos_sum = 0.0_f64;
         #[allow(clippy::cast_precision_loss)]
         for (slot, &ri) in order.iter().enumerate() {
-            root_angles[ri] = TAU * (slot as f64) / (n_roots as f64);
+            let slot_angle = TAU * (slot as f64) / (n_roots as f64);
+            let (s_d, c_d) = (root_angles[ri] - slot_angle).sin_cos();
+            sin_sum += s_d;
+            cos_sum += c_d;
+        }
+        let phase_offset = if sin_sum.hypot(cos_sum) > 1e-12 {
+            sin_sum.atan2(cos_sum)
+        } else {
+            root_angles[order[0]]
+        };
+        #[allow(clippy::cast_precision_loss)]
+        for (slot, &ri) in order.iter().enumerate() {
+            root_angles[ri] = TAU * (slot as f64) / (n_roots as f64) + phase_offset;
         }
     }
 
@@ -917,6 +999,8 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
         vertices: n,
         roots: n_roots,
         mode: spec.mode.clone(),
+        axis: axis.to_array(),
+        width_units: if world_plane { "m".to_owned() } else { "u".to_owned() },
         max_displacement_m: max_disp,
         min_cinch_radius_m: if min_cinch_r.is_finite() { min_cinch_r } else { 0.0 },
     };

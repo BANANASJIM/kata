@@ -88,26 +88,52 @@ def test_curl_noise_3d_divergence_free_and_deterministic() -> None:
         [[0.15, -0.22, 0.37], [-0.41, 0.19, -0.28], [0.63, 0.05, -0.51], [0.0, 0.0, 0.0]],
         dtype=np.float32,
     )
-    a = curve.curl_noise_3d(pts, kind="perlin", seed=17, frequency=2.5, octaves=2)
-    b = curve.curl_noise_3d(pts, kind="perlin", seed=17, frequency=2.5, octaves=2)
-    c = curve.curl_noise_3d(pts, kind="perlin", seed=99, frequency=2.5, octaves=2)
-    np.testing.assert_array_equal(a, b)
-    assert not np.allclose(a, c)
-    assert float(np.linalg.norm(a, axis=1).max()) > 0.1
 
-    # Central finite-difference divergence check.
-    h = 2e-3
-    max_div = 0.0
-    max_mag = float(np.linalg.norm(a, axis=1).max())
-    dx = np.array([h, 0.0, 0.0], dtype=np.float32)
-    dy = np.array([0.0, h, 0.0], dtype=np.float32)
-    dz = np.array([0.0, 0.0, h], dtype=np.float32)
-    for p in pts:
-        probe = np.stack([p + dx, p - dx, p + dy, p - dy, p + dz, p - dz])
-        v = curve.curl_noise_3d(probe, kind="perlin", seed=17, frequency=2.5, octaves=2).astype(np.float64)
-        div = abs((v[0, 0] - v[1, 0]) / (2 * h) + (v[2, 1] - v[3, 1]) / (2 * h) + (v[4, 2] - v[5, 2]) / (2 * h))
-        max_div = max(max_div, div)
-    assert max_div < 0.03 * max(max_mag, 1.0)
+    def _eval(p: np.ndarray, *, seed: int, kind: str | None) -> np.ndarray:
+        if kind is None:
+            return curve.curl_noise_3d(p, seed=seed, frequency=2.5, octaves=2)
+        return curve.curl_noise_3d(p, seed=seed, frequency=2.5, octaves=2, kind=kind)
+
+    # Test default kind (no kind kwarg) as well as explicit "simplex".
+    for kind in (None, "simplex"):
+        a = _eval(pts, seed=17, kind=kind)
+        b = _eval(pts, seed=17, kind=kind)
+        c = _eval(pts, seed=99, kind=kind)
+        np.testing.assert_array_equal(a, b)
+        assert not np.allclose(a, c)
+        assert float(np.linalg.norm(a, axis=1).max()) > 0.1
+
+        # Continuity check: tiny 5e-6 shift must produce tiny change (no micro-steps).
+        shifted = pts + np.array([5e-6, -3e-6, 4e-6], dtype=np.float32)
+        a_shifted = _eval(shifted, seed=17, kind=kind)
+        assert float(np.linalg.norm(a_shifted - a, axis=1).max()) < 2e-3
+
+        # Central finite-difference divergence check.
+        h = 1e-3
+        max_div = 0.0
+        dx = np.array([h, 0.0, 0.0], dtype=np.float32)
+        dy = np.array([0.0, h, 0.0], dtype=np.float32)
+        dz = np.array([0.0, 0.0, h], dtype=np.float32)
+        for p in pts:
+            probe = np.stack([p + dx, p - dx, p + dy, p - dy, p + dz, p - dz])
+            v = _eval(probe, seed=17, kind=kind).astype(np.float64)
+            div = abs((v[0, 0] - v[1, 0]) / (2 * h) + (v[2, 1] - v[3, 1]) / (2 * h) + (v[4, 2] - v[5, 2]) / (2 * h))
+            max_div = max(max_div, div)
+        assert max_div < 0.01
+
+        # Unit RMS normalization check over a 3D grid.
+        grid = np.stack(
+            np.meshgrid(
+                np.linspace(-1.0, 1.0, 10, dtype=np.float32),
+                np.linspace(-1.0, 1.0, 10, dtype=np.float32),
+                np.linspace(-1.0, 1.0, 10, dtype=np.float32),
+                indexing="ij",
+            ),
+            axis=-1,
+        ).reshape(-1, 3)
+        gv = _eval(grid, seed=17, kind=kind).astype(np.float64)
+        rms = float(np.sqrt(np.mean(np.sum(gv * gv, axis=1))))
+        assert 0.85 <= rms <= 1.15, f"expected unit RMS for kind={kind!r}, got {rms}"
 
     with pytest.raises(ValueError, match="finite"):
         curve.curl_noise_3d([[float("nan"), 0.0, 0.0]])
@@ -387,11 +413,16 @@ def test_curve_deform_gather_helix_sub_strands_edge_cases() -> None:
     with pytest.raises(ValueError, match="positive span"):
         curve.curve_sub_strands(base, start_u_range=(1.0, 1.0), end_u_range=(1.0, 1.0))
 
-    # P2 #14: pitch_m clamps helix angle progression at end_u.
-    pitched, _ = curve.curve_helix(base, radius_m=0.03, pitch_m=0.25, start_u=0.0, end_u=0.5, ramp_u=0.05)
-    # Points at u >= 0.5 (indices 5..10) must keep constant lateral (X, Z) offset equal to end_u.
-    xz_tail = pitched.point["position"][5:, [0, 2]]
+    # P2 #14: pitch_m clamps helix angle progression at end_u (on adequately sampled spine).
+    dense_base = _straight_curve(n=33)
+    pitched, _ = curve.curve_helix(dense_base, radius_m=0.03, pitch_m=0.25, start_u=0.0, end_u=0.5, ramp_u=0.05)
+    # Points at u >= 0.5 (indices 16..32) must keep constant lateral (X, Z) offset equal to end_u.
+    xz_tail = pitched.point["position"][16:, [0, 2]]
     np.testing.assert_allclose(xz_tail, np.broadcast_to(xz_tail[0], xz_tail.shape), atol=1e-5)
+
+    # B2: severely undersampled helix raises an actionable ValueError telling caller required count.
+    with pytest.raises(ValueError, match="curve_resample"):
+        curve.curve_helix(_straight_curve(n=12), radius_m=0.02, turns=10.0)
 
     # P2 #9: exact chord clearance & accurate post-restoration min_cinch_radius_m.
     n_strands = 6
@@ -563,11 +594,16 @@ def test_curve_graph_attribute_carry_and_stable_point_ids() -> None:
 
 
 def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns() -> None:
-    spine = _straight_curve(n=17, width=0.04, region="weave")
-    spine = spine.replace(point={"curve_structure": np.full(17, 9, dtype=np.int32)})
+    spine = _straight_curve(n=17, width=0.04, thickness=0.016, region="weave")
+    spine = spine.replace(
+        point={
+            "curve_structure": np.full(17, 9, dtype=np.int32),
+            "curve_group": np.full(17, 7, dtype=np.int32),
+        }
+    )
 
-    # All patterns: zero residual amplitude at end_u, strictly in_degree <= 1, collision-free core strands,
-    # domain-agnostic curve_structure & curve_group tags without polluting edge["region/*"].
+    # All patterns: zero residual amplitude at end_u, strictly in_degree <= 1, thickness-aware clearance,
+    # preserved input curve_group=7 & curve_structure=9, and distinct curve_braid_strand in 0..expected_strands-1.
     pattern_specs = [
         ("three_strand", 3, 3),
         ("dutch", 3, 3),
@@ -588,15 +624,19 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
         )
         _assert_curve_ir_valid(braid)
         assert rep["output_strands"] == expected_strands
+        assert rep["min_strand_clearance_m"] > 0.0, f"{pattern} strands penetrated: {rep}"
         assert {k for k in braid.edge if k.startswith("region/")} == {"region/weave"}
         # Strictly in_degree <= 1 across all vertices.
         in_deg = np.bincount(braid.edge["point"][:, 1], minlength=len(braid.point["position"]))
         assert int(in_deg.max()) <= 1
-        # Inherited curve_structure=9 and distinct per-strand curve_group in 0..expected_strands-1.
+        # Inherited curve_structure=9 and preserved input curve_group=7 without clobbering.
         np.testing.assert_array_equal(
             braid.point["curve_structure"], np.full(len(braid.point["position"]), 9, dtype=np.int32)
         )
-        assert set(np.unique(braid.point["curve_group"]).tolist()) == set(range(expected_strands))
+        np.testing.assert_array_equal(
+            braid.point["curve_group"], np.full(len(braid.point["position"]), 7, dtype=np.int32)
+        )
+        assert set(np.unique(braid.point["curve_braid_strand"]).tolist()) == set(range(expected_strands))
 
         pos = braid.point["position"]
         strands = [pos[k * 49 : (k + 1) * 49] for k in range(core_count)]
@@ -619,14 +659,42 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
         pos = fed.point["position"]
         core_end = 3 * 49
         core_pts = pos[:core_end]
-        # Walk each feed-in strand (groups 3..8) and check its tip sits inside the braid envelope.
-        groups = fed.point["curve_group"]
-        for gid in range(3, 9):
-            f_pts = pos[groups == gid]
+        # Walk each feed-in strand (curve_braid_strand 3..8) and check its tip sits inside the braid envelope.
+        b_strands = fed.point["curve_braid_strand"]
+        for sid in range(3, 9):
+            f_pts = pos[b_strands == sid]
             tip = f_pts[-1]
             # Distance from feed-in tip to closest point on core strands must be small (seated inside envelope).
             nearest = float(np.linalg.norm(core_pts - tip, axis=1).min())
-            assert nearest < 0.015, f"{pattern} feed-in {gid} dangled at distance {nearest}"
+            assert nearest < 0.015, f"{pattern} feed-in {sid} dangled at distance {nearest}"
+
+
+def test_curve_braid_sparse_spine_no_control_point_pinch() -> None:
+    # A8: sparse 7-point circular arc (R=0.10m) must not pinch at original control vertices.
+    sparse_n = 7
+    r_arc = 0.10
+    sparse_pts = [
+        [r_arc * math.cos(math.pi * i / (sparse_n - 1)), r_arc * math.sin(math.pi * i / (sparse_n - 1)), 0.0]
+        for i in range(sparse_n)
+    ]
+    sparse_arc = Geometry.polygons(sparse_pts, []).replace(
+        point={
+            "curve_width": np.full(sparse_n, 0.04, dtype=np.float32),
+            "curve_thickness": np.full(sparse_n, 0.008, dtype=np.float32),
+            "curve_twist": np.zeros(sparse_n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (sparse_n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(sparse_n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    sparse_braid, _ = curve.curve_braid(sparse_arc, pattern="three_strand", crossings=4.0, samples=60)
+    sb_pos = sparse_braid.point["position"].astype(np.float64)
+    s0, s1, s2 = sb_pos[0:60], sb_pos[60:120], sb_pos[120:180]
+    # Check pair max-width span across interior stations: no control-point pinch dips.
+    span_dists = np.maximum.reduce(
+        [np.linalg.norm(s0 - s1, axis=1), np.linalg.norm(s1 - s2, axis=1), np.linalg.norm(s0 - s2, axis=1)]
+    )[12:48]
+    assert float(span_dists.min() / np.median(span_dists)) > 0.70, "sparse spine pinched at control points"
 
     # Curvature cusp clamp: tight circular arc with radius R=0.03m (kappa=33.3) and large requested width_m=0.06m.
     radius = 0.03
@@ -699,6 +767,8 @@ def test_curve_gather_world_plane_mixed_lengths_and_coupled_length_clearance() -
     )
     _assert_curve_ir_valid(gathered)
     assert rep["mode"] == "world_plane"
+    assert rep["width_units"] == "m"
+    np.testing.assert_allclose(rep["axis"], [0.0, -1.0, 0.0], atol=1e-6)
     pos = gathered.point["position"].astype(np.float64)
 
     # Every strand's vertex closest to y = 0.55 must cinch into the shared tie plane (< 0.035m radius, >= 0.014m).
@@ -809,3 +879,173 @@ def test_curve_wrap_surface_uniform_spacing_tuck_and_no_penetration() -> None:
     np.testing.assert_allclose(diffs, 2.0 * math.pi / 8.0, atol=1e-2)
     assert set(np.unique(wrapped.point["curve_group"]).tolist()) == set(range(8))
     np.testing.assert_array_equal(wrapped.point["curve_structure"], np.zeros(8 * 32, dtype=np.int32))
+
+
+def test_p0_a4_curve_gather_zero_bundle_twist_and_p0_a3_smooth_sub_strands() -> None:
+    # A4: 10 uniformly spaced strands at arbitrary phase (23 deg) gathered with min_clearance_m=0.002
+    # must have 0 deg net bundle twist (not 114 deg!).
+    n_strands = 10
+    n_pts = 21
+    phase0 = math.radians(23.0)
+    pts_list: list[list[float]] = []
+    edges_list: list[list[int]] = []
+    for k in range(n_strands):
+        ang = phase0 + 2.0 * math.pi * k / n_strands
+        rx, rz = 0.08 * math.cos(ang), 0.08 * math.sin(ang)
+        base = k * n_pts
+        pts_list.extend([rx, 1.0 - 0.5 * i / (n_pts - 1), rz] for i in range(n_pts))
+        edges_list.extend([base + i, base + i + 1] for i in range(n_pts - 1))
+    bundle = Geometry.polygons(pts_list, []).replace(
+        edge={"point": np.array(edges_list, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    gathered_zero, _ = curve.curve_gather(
+        bundle,
+        center=[0.0, 0.8, 0.0],
+        axis=[0.0, -1.0, 0.0],
+        radius_m=0.015,
+        gather_u=0.4,
+        min_clearance_m=0.0,
+    )
+    gathered, rep = curve.curve_gather(
+        bundle,
+        center=[0.0, 0.8, 0.0],
+        axis=[0.0, -1.0, 0.0],
+        radius_m=0.015,
+        gather_u=0.4,
+        min_clearance_m=0.002,
+    )
+    assert rep["width_units"] == "u"
+    np.testing.assert_allclose(rep["axis"], [0.0, -1.0, 0.0], atol=1e-6)
+    pos = gathered.point["position"].astype(np.float64)
+    ang_deltas: list[float] = []
+    for k in range(n_strands):
+        root_p = pos[k * n_pts]
+        cinch_p = pos[k * n_pts + 8]
+        a0 = math.atan2(root_p[2], root_p[0])
+        a1 = math.atan2(cinch_p[2], cinch_p[0])
+        da = math.atan2(math.sin(a1 - a0), math.cos(a1 - a0))
+        ang_deltas.append(abs(math.degrees(da)))
+    assert max(ang_deltas) < 1.0, f"curve_gather twisted bundle by up to {max(ang_deltas):.1f} deg"
+    assert curve.curve_curvature(gathered)["worst_kink_deg"] == pytest.approx(
+        curve.curve_curvature(gathered_zero)["worst_kink_deg"], abs=0.5
+    )
+
+    # A3: default curve_sub_strands produces smooth curves with displacement matching jitter_amplitude_m (not 4x!).
+    parent = _straight_curve(n=25, width=0.04, thickness=0.008)
+    sub, _ = curve.curve_sub_strands(parent, count=12, jitter_amplitude_m=0.008, seed=7)
+    assert curve.curve_curvature(sub)["worst_kink_deg"] < 25.0
+
+
+def test_p1_a6_zero_displacement_preserves_custom_normals_and_p2_1_indent_exit_cap() -> None:
+    # A6: radial per-point normals from curve_helix must stay 0.0 deg unchanged under zero-displacement modifiers.
+    helix, _ = curve.curve_helix(_straight_curve(n=33), radius_m=0.025, turns=2.0, outward_normal=True)
+    orig_nrm = helix.point["curve_normal"].copy()
+    for out in (
+        curve.curve_field_deform(helix)[0],
+        curve.curve_fair(helix, smooth=0.0)[0],
+        curve.curve_resolve_overlap(helix, min_clearance_m=0.001)[0],
+    ):
+        dots = np.sum(out.point["curve_normal"] * orig_nrm, axis=1)
+        assert float(dots.min()) > 0.999999, "zero-displacement modifier overwrote per-point curve_normal"
+
+    # P2-1: curve_indent_by_collider with preserve_length=True keeps exit vertices outside presser.
+    backing = _box_mesh((-0.5, -0.5, -0.1), (0.5, 0.5, 0.0))
+    presser = _box_mesh((-0.5, -0.06, 0.006), (0.5, 0.06, 0.03))
+    n = 31
+    pts = np.array([[0.0, 0.3 - 0.6 * i / (n - 1), 0.028] for i in range(n)], dtype=np.float32)
+    g = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(n, 0.02, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.006, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    indented, _ = curve.curve_indent_by_collider(
+        g,
+        surface=backing,
+        pressers=presser,
+        min_surface_clearance_m=0.001,
+        presser_clearance_m=0.0005,
+        thickness_compress=0.5,
+        preserve_length=True,
+    )
+    ipos = indented.point["position"].astype(np.float64)
+    # No vertex whose y lies inside the presser band [-0.06, 0.06] may sit inside presser z in [0.006, 0.03].
+    in_band = np.abs(ipos[:, 1]) <= 0.059
+    assert not bool(((ipos[in_band, 2] > 0.0065) & (ipos[in_band, 2] < 0.03)).any())
+
+
+def test_curve_braid_assigns_fresh_structure_id_for_negative_sentinel() -> None:
+    spine = _straight_curve(n=15, width=0.04, thickness=0.012)
+    unassigned = spine.replace(point={"curve_structure": np.full(15, -1, dtype=np.int32)})
+    braid, _ = curve.curve_braid(unassigned, pattern="three_strand", crossings=3.0, samples=33)
+    np.testing.assert_array_equal(
+        braid.point["curve_structure"], np.zeros(len(braid.point["position"]), dtype=np.int32)
+    )
+
+
+def test_curve_bundle_and_sub_strands_preserve_twist_once_and_rotating_normals() -> None:
+    # 1. Parent with normal=[0, 0, 1] and twist=90 deg: children must keep untwisted normal + single twist.
+    n = 17
+    pts = [[0.0, 1.0 - 0.5 * i / (n - 1), 0.0] for i in range(n)]
+    twisted_parent = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(n, 0.04, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.006, dtype=np.float32),
+            "curve_twist": np.full(n, math.pi * 0.5, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    bundled, _ = curve.curve_clump_bundle(
+        twisted_parent,
+        flank_count=2,
+        liner_count=1,
+        wisp_count=1,
+        wisp_curl_amplitude_m=0.0,
+        flank_length_stagger=0.0,
+        flank_phase_jitter=0.0,
+        asymmetry=0.0,
+    )
+    b_nrm = bundled.point["curve_normal"]
+    b_tw = bundled.point["curve_twist"]
+    assert float(b_nrm[:, 2].min()) > 0.90, f"child curve_normal was double-twisted: {b_nrm[:, 2].min()}"
+    np.testing.assert_allclose(b_tw, math.pi * 0.5, atol=1e-4)
+
+    sub, _ = curve.curve_sub_strands(
+        twisted_parent, count=2, jitter_amplitude_m=0.0, start_u_range=(0.0, 0.0), end_u_range=(1.0, 1.0)
+    )
+    assert float(sub.point["curve_normal"][:, 2].min()) > 0.90
+    np.testing.assert_allclose(sub.point["curve_twist"], math.pi * 0.5, atol=1e-4)
+
+    # 2. Rotating per-point curve_normal (0 -> 180 deg along shaft) must be tracked to the tip by child strands.
+    rot_nrm = np.array(
+        [[math.sin(math.pi * i / (n - 1)), 0.0, math.cos(math.pi * i / (n - 1))] for i in range(n)],
+        dtype=np.float32,
+    )
+    rotating_parent = twisted_parent.replace(
+        point={"curve_twist": np.zeros(n, dtype=np.float32), "curve_normal": rot_nrm}
+    )
+    rot_bundled, _ = curve.curve_clump_bundle(
+        rotating_parent,
+        flank_count=2,
+        liner_count=1,
+        wisp_count=0,
+        flank_length_stagger=0.0,
+        flank_phase_jitter=0.0,
+        asymmetry=0.0,
+    )
+    roles = rot_bundled.point["curve_bundle_role"]
+    for role_code in (1, 2):
+        role_nrm = rot_bundled.point["curve_normal"][roles == role_code]
+        assert float(role_nrm[-1, 2]) < -0.85, f"role {role_code} tip discarded rotating normal: {role_nrm[-1]}"
+
+    rot_sub, _ = curve.curve_sub_strands(
+        rotating_parent, count=2, jitter_amplitude_m=0.0, start_u_range=(0.0, 0.0), end_u_range=(1.0, 1.0)
+    )
+    assert float(rot_sub.point["curve_normal"][n - 1, 2]) < -0.85

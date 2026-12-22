@@ -553,3 +553,207 @@ def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_
         np.broadcast_to([0.0, 0.03, 0.0], lofted.point["morph/wind"].shape),
         atol=1e-6,
     )
+
+
+def test_p0_a2_p1_a5_b2_b10_hair_cards_normals_attrs_materials_and_validation() -> None:
+    # B2: unknown key typo in hair_guides raises ValueError immediately.
+    with pytest.raises(ValueError, match="width_typo"):
+        hair.hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0, 0]], "width_typo": 0.04}})
+
+    # A5: hair_cards genuinely honors per-point curve_normal along mid-shaft (not just root!).
+    n = 11
+    pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(n)]
+    flat_nrms = [[0.0, 0.0, 1.0] for _ in range(n)]
+    rot_nrms = [[math.sin(math.pi * i / (n - 1)), 0.0, math.cos(math.pi * i / (n - 1))] for i in range(n)]
+    g_flat = hair.hair_guides(guides={"s": {"points": pts, "width": 0.05, "thickness": 0.012, "normal": flat_nrms}})
+    g_rot = hair.hair_guides(guides={"s": {"points": pts, "width": 0.05, "thickness": 0.012, "normal": rot_nrms}})
+    c_flat, _ = hair.hair_cards(g_flat, section="crescent", tip="blunt_cap")
+    c_rot, _ = hair.hair_cards(g_rot, section="crescent", tip="blunt_cap")
+    assert float(np.linalg.norm(c_flat.point["position"] - c_rot.point["position"], axis=1).max()) > 0.01
+
+    # Also verify curve_helix(outward_normal=True) vs False produces distinct hair_cards geometry.
+    base_helix = hair.hair_guides(
+        guides={"h": {"points": [[0.0, 1.0 - i / 32.0, 0.0] for i in range(33)], "width": 0.04}}
+    )
+    h_out, _ = curve.curve_helix(base_helix, radius_m=0.025, turns=2.0, outward_normal=True)
+    h_rmf, _ = curve.curve_helix(base_helix, radius_m=0.025, turns=2.0, outward_normal=False)
+    cards_out, _ = hair.hair_cards(h_out, section="crescent")
+    cards_rmf, _ = hair.hair_cards(h_rmf, section="crescent")
+    assert float(np.linalg.norm(cards_out.point["position"] - cards_rmf.point["position"], axis=1).max()) > 0.005
+
+    # A2/B3: discrete curve integer attributes propagate onto face[...] and whole["materials"] is preserved.
+    tagged = g_flat.replace(
+        point={
+            "curve_group": np.full(n, 4, dtype=np.int32),
+            "curve_structure": np.full(n, 2, dtype=np.int32),
+            "curve_bundle_role": np.full(n, 1, dtype=np.int32),
+            "curve_braid_strand": np.full(n, 3, dtype=np.int32),
+        },
+        whole={"deliver": False, "materials": {"hair_mat": {"color": [0.1, 0.2, 0.3]}}},
+    )
+    swept, _ = hair.hair_cards(tagged, section="crescent", tip="welded_point")
+    assert swept.whole.get("materials") == tagged.whole.get("materials")
+    assert tuple(swept.whole["materials"]["hair_mat"]["color"]) == (0.1, 0.2, 0.3)
+    assert "deliver" not in swept.whole
+    for col, expected in (
+        ("curve_group", 4),
+        ("curve_structure", 2),
+        ("curve_bundle_role", 1),
+        ("curve_braid_strand", 3),
+    ):
+        assert col in swept.face
+        assert set(np.unique(swept.face[col]).tolist()) == {expected}
+
+    # Same propagation for hair_sheet.
+    rails = hair.hair_guides(
+        guides={
+            "l": {"points": [[-0.03, 1.0, 0.0], [-0.02, 0.5, 0.0], [-0.01, 0.0, 0.0]], "thickness": 0.002},
+            "r": {"points": [[0.03, 1.0, 0.0], [0.02, 0.5, 0.0], [0.01, 0.0, 0.0]], "thickness": 0.002},
+        }
+    ).replace(
+        point={"curve_group": np.full(6, 5, dtype=np.int32), "curve_structure": np.full(6, 1, dtype=np.int32)},
+        whole={"deliver": False, "materials": {"sheet_mat": {"roughness": 0.4}}},
+    )
+    sheet_out, _ = hair.hair_sheet(rails, section="crescent", tip="quad_chisel", samples=5)
+    assert sheet_out.whole.get("materials") == rails.whole.get("materials")
+    assert sheet_out.whole["materials"]["sheet_mat"]["roughness"] == 0.4
+    assert set(np.unique(sheet_out.face["curve_group"]).tolist()) == {5}
+    assert set(np.unique(sheet_out.face["curve_structure"]).tolist()) == {1}
+
+    # B10: root_thickness_floor genuinely thickens the root (u=0) while letting the tip (u=1) stay razor-thin.
+    thin_guide = hair.hair_guides(
+        guides={"t": {"points": [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]], "width": 0.06, "thickness": 0.001}}
+    )
+    t_cards, _ = hair.hair_cards(thin_guide, section="crescent", tip="blunt_cap", root_thickness_floor=0.2)
+    pos = t_cards.point["position"]
+    root_z_span = float(np.ptp(pos[pos[:, 1] > 0.99, 2]))
+    tip_z_span = float(np.ptp(pos[pos[:, 1] < 0.01, 2]))
+    assert root_z_span > 3.0 * tip_z_span, (
+        f"root_thickness_floor did not taper at tip: root={root_z_span}, tip={tip_z_span}"
+    )
+
+
+def _sphere_geometry(radius: float = 0.08, rings: int = 10, sectors: int = 20) -> Geometry:
+    pts = [[0.0, radius, 0.0]]
+    for r in range(1, rings):
+        th = math.pi * r / rings
+        for s in range(sectors):
+            ph = 2.0 * math.pi * s / sectors
+            pts.append(
+                [radius * math.sin(th) * math.cos(ph), radius * math.cos(th), radius * math.sin(th) * math.sin(ph)]
+            )
+    pts.append([0.0, -radius, 0.0])
+    south = len(pts) - 1
+    tris = [[0, 1 + (s + 1) % sectors, 1 + s] for s in range(sectors)]
+    for r in range(1, rings - 1):
+        r0, r1 = 1 + (r - 1) * sectors, 1 + r * sectors
+        for s in range(sectors):
+            ns = (s + 1) % sectors
+            tris.extend([[r0 + s, r0 + ns, r1 + ns], [r0 + s, r1 + ns, r1 + s]])
+    last_r = 1 + (rings - 2) * sectors
+    tris.extend([south, last_r + s, last_r + (s + 1) % sectors] for s in range(sectors))
+    return Geometry.polygons(pts, tris)
+
+
+def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards() -> None:
+    # Full chained regression test exercising every P0/P1 fix together in one Endfield-style hair pipeline.
+    scalp = _dome_geometry(rings=10, sectors=20, radius=0.10)
+
+    # 1. Wrap 12mm-thick strands around a closed sphere shell and verify ZERO swept card penetration (A9).
+    shell = _sphere_geometry(radius=0.08, rings=10, sectors=20)
+    wrapped, wrap_rep = curve.curve_wrap_surface(
+        shell, strands=6, turns=1.2, samples=32, clearance_m=0.002, thickness_m=0.012
+    )
+    assert wrap_rep["min_surface_clearance_m"] >= 0.0018
+    wrap_cards, _ = hair.hair_cards(wrapped, section="crescent", tip="welded_point")
+    assert float(np.linalg.norm(wrap_cards.point["position"], axis=1).min()) >= 0.08 - 1e-4
+
+    # 2. Chained canopy guides -> spline resample -> bundle -> overlap(surface=scalp) -> cards with intact attrs.
+    guide_specs: dict[str, dict[str, object]] = {}
+    for idx in range(6):
+        ang = -0.7 + 0.28 * idx
+        nx, nz = math.sin(ang), math.cos(ang)
+        guide_specs[f"lock_{idx}"] = {
+            "points": [
+                [0.11 * nx, 0.08, 0.11 * nz],
+                [0.13 * nx, 0.02, 0.13 * nz],
+                [0.14 * nx, -0.08, 0.14 * nz],
+                [0.135 * nx, -0.20, 0.135 * nz],
+            ],
+            "width": [0.030, 0.028, 0.022, 0.008],
+            "thickness": [0.008, 0.007, 0.005, 0.003],
+            "normal": [nx, 0.0, nz],
+        }
+    guides = hair.hair_guides(guides=guide_specs)
+    n_g = len(guides.point["position"])
+    guides = guides.replace(
+        point={
+            "curve_group": np.repeat(np.arange(6, dtype=np.int32), 4),
+            "curve_structure": np.full(n_g, 1, dtype=np.int32),
+        },
+        whole={"deliver": False, "materials": {"endfield_hair": {"color": [0.15, 0.15, 0.2]}}},
+    )
+    smooth_guides, _ = curve.curve_resample(guides, count=17, interpolation="catmull_rom")
+    bundled, b_rep = curve.curve_clump_bundle(
+        smooth_guides,
+        flank_count=2,
+        liner_count=1,
+        liner_offset_m=0.008,
+        wisp_count=1,
+        wisp_curl_amplitude_m=0.006,
+        seed=11,
+    )
+    assert not any(k.startswith("region/bundle_") for k in bundled.edge)
+    assert b_rep["parent_paths"] == 6
+    assert curve.curve_curvature(bundled)["worst_kink_deg"] < 30.0
+
+    cleared, c_rep = curve.curve_resolve_overlap(
+        bundled,
+        surface=scalp,
+        min_clearance_m=0.001,
+        min_surface_clearance_m=0.002,
+        layer_attr="curve_bundle_role",
+        layer_order=[3, 0, 1, 2],
+        radius_mode="anisotropic",
+        root_pin_u=0.25,
+        root_fade_u=0.25,
+        iterations=32,
+    )
+    assert c_rep["min_surface_clearance_m"] is not None
+    assert c_rep["min_surface_clearance_m"] >= 0.002
+    assert curve.curve_curvature(cleared)["worst_kink_deg"] < 38.0
+
+    # 3. Braid + gather on a side lock with intact curve_group and zero bundle twist.
+    braid_spine = hair.hair_guides(
+        guides={
+            "side_braid": {
+                "points": [[0.14, 0.05 - 0.05 * i, 0.0] for i in range(7)],
+                "width": 0.036,
+                "thickness": 0.012,
+                "normal": [1.0, 0.0, 0.0],
+            }
+        }
+    ).replace(point={"curve_group": np.full(7, 9, dtype=np.int32), "curve_structure": np.full(7, 2, dtype=np.int32)})
+    braided, braid_rep = curve.curve_braid(braid_spine, pattern="three_strand", crossings=5.0, samples=49)
+    assert braid_rep["min_strand_clearance_m"] > 0.0
+    assert set(np.unique(braided.point["curve_group"]).tolist()) == {9}
+    assert set(np.unique(braided.point["curve_braid_strand"]).tolist()) == {0, 1, 2}
+
+    gathered_braid, g_rep = curve.curve_gather(
+        braided, center=[0.14, -0.22, 0.0], axis=[0.0, -1.0, 0.0], radius_m=0.008, gather_u=0.9, min_clearance_m=0.002
+    )
+    assert g_rep["width_units"] == "u"
+
+    # 4. Sweep to cards and verify watertight manifold, preserved materials, and intact face grouping attributes.
+    cards, _ = hair.hair_cards(cleared, section="crescent", tip="welded_point")
+    assert _manifold_audit(cards) == (0, 0, 0)
+    assert cards.whole.get("materials") == guides.whole.get("materials")
+    assert set(np.unique(cards.face["curve_group"]).tolist()) == set(range(6))
+    assert set(np.unique(cards.face["curve_structure"]).tolist()) == {1}
+    assert set(np.unique(cards.face["curve_bundle_role"]).tolist()) == {0, 1, 2, 3}
+
+    braid_cards, _ = hair.hair_cards(gathered_braid, section="crescent", tip="welded_point")
+    assert _manifold_audit(braid_cards) == (0, 0, 0)
+    assert set(np.unique(braid_cards.face["curve_group"]).tolist()) == {9}
+    assert set(np.unique(braid_cards.face["curve_structure"]).tolist()) == {2}
+    assert set(np.unique(braid_cards.face["curve_braid_strand"]).tolist()) == {0, 1, 2}

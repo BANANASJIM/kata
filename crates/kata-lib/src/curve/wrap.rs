@@ -12,7 +12,7 @@ use crate::rays::Rays;
 use crate::signed_surface::SignedSurface;
 
 use super::rmf::{compute_polyline_rmf, polyline_tangents};
-use super::{CurveGraph, smoothstep, stable_orthogonal, to_f32};
+use super::{CurveGraph, section_support_radius, smoothstep, stable_orthogonal, to_f32};
 
 const MIN_WIDTH: f64 = 1e-4;
 const MIN_THICKNESS: f64 = 1e-4;
@@ -246,32 +246,44 @@ pub fn curve_wrap_surface(surface: &Mesh, spec: &WrapSpec) -> Result<(Mesh, Wrap
                 (foot, n_s)
             };
 
+            let tip_taper = 0.55_f64.mul_add(-smoothstep(0.75, 1.0, t), 1.0);
+            let w_i = (spec.width_m * tip_taper).max(MIN_WIDTH);
+            let th_i = (spec.thickness_m * tip_taper).max(MIN_THICKNESS);
+            let twist_i = 0.0_f64;
+            // Include the swept cross-section's support radius (>= 0.5 * curve_thickness) so swept cards
+            // never penetrate the target shell.
+            let approx_tangent = axis
+                .cross(raw_n)
+                .try_normalize()
+                .unwrap_or_else(|| stable_orthogonal(raw_n));
+            let support_r = section_support_radius(0.5 * w_i, 0.5 * th_i, approx_tangent, raw_n, twist_i, raw_n);
+            let min_center_clr = spec.clearance_m + support_r;
+
             let layer_lift = spec.layer_step_m * (spec.turns * t);
             let offset = if spec.tuck_depth_m > 0.0 {
                 let tuck_blend = smoothstep(1.0 - spec.tuck_u, 1.0, t);
                 let body_lift = spec.tuck_depth_m + layer_lift;
-                body_lift.mul_add(1.0 - tuck_blend, spec.clearance_m)
+                body_lift.mul_add(1.0 - tuck_blend, min_center_clr)
             } else {
-                spec.clearance_m + layer_lift
+                min_center_clr + layer_lift
             };
 
             let mut pos = hit_pt + raw_n * offset;
-            // Enforce strict non-penetration against the full signed surface.
+            // Enforce strict non-penetration of the full swept cross-section against the signed surface.
             if let Some((sd, foot, n_s)) = signed_surf.signed_clearance(pos) {
-                if sd < spec.clearance_m {
-                    pos = foot + n_s * spec.clearance_m;
+                if sd < min_center_clr {
+                    pos = foot + n_s * min_center_clr;
                     min_surf_clr = min_surf_clr.min(spec.clearance_m);
                 } else {
-                    min_surf_clr = min_surf_clr.min(sd);
+                    min_surf_clr = min_surf_clr.min(sd - support_r);
                 }
             }
 
-            let tip_taper = 0.55_f64.mul_add(-smoothstep(0.75, 1.0, t), 1.0);
             s_pts.push(pos);
             s_nrms.push(raw_n);
-            widths.push(to_f32((spec.width_m * tip_taper).max(MIN_WIDTH)));
-            thicknesses.push(to_f32((spec.thickness_m * tip_taper).max(MIN_THICKNESS)));
-            twists.push(0.0);
+            widths.push(to_f32(w_i));
+            thicknesses.push(to_f32(th_i));
+            twists.push(to_f32(twist_i));
             curve_groups.push(i32::try_from(k).unwrap_or(i32::MAX));
             curve_structures.push(0_i32);
         }

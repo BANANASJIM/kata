@@ -12,11 +12,12 @@ pub mod wrap;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use glam::{DVec3, Vec3};
+use glam::{DQuat, DVec3, Vec3};
 use kata_model::{Attribute, Carry, Level, Mesh, Morph, SkinRows, Values};
 
 pub const DEFAULT_CURVE_WIDTH: f32 = 0.02;
 pub const DEFAULT_CURVE_THICKNESS: f32 = 0.005;
+pub const MAX_CURVATURE_AMP: f64 = 0.85;
 const MIN_EDGE_LEN: f64 = 1e-9;
 
 #[allow(clippy::cast_possible_truncation)]
@@ -916,6 +917,35 @@ impl CurveGraph {
         Ok(chains)
     }
 
+    /// Traces all continuous root-to-leaf directed paths across the forest (spanning Y-junctions without cutting trunks).
+    #[must_use]
+    pub fn root_to_tip_paths(&self) -> Vec<Chain> {
+        let mut paths = Vec::new();
+        let mut stack: Vec<(usize, Vec<usize>, Vec<usize>)> =
+            self.roots.iter().rev().map(|&r| (r, vec![r], Vec::new())).collect();
+        while let Some((u, verts, eids)) = stack.pop() {
+            let children = self.out_children(u);
+            let child_eids = self.out_edges_of(u);
+            if children.is_empty() {
+                if !eids.is_empty() {
+                    paths.push(Chain {
+                        vertices: verts,
+                        edge_indices: eids,
+                    });
+                }
+                continue;
+            }
+            for (&v, &eid) in children.iter().zip(child_eids.iter()).rev() {
+                let mut next_v = verts.clone();
+                next_v.push(v);
+                let mut next_e = eids.clone();
+                next_e.push(eid);
+                stack.push((v, next_v, next_e));
+            }
+        }
+        paths
+    }
+
     /// Computes `(s_root, u_norm)` for every vertex: cumulative arc length from root and smooth `[0, 1]` parameter.
     ///
     /// At every root `u = 0.0`, at every leaf tip `u = 1.0`, and across junctions `u` is single-valued and strictly
@@ -1183,6 +1213,112 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * 2.0f64.mul_add(-t, 3.0)
+}
+
+/// Computes orthonormal rotated cross-section axes `(normal_rot, binormal_rot)` around unit `tangent`
+/// by `twist_deg` degrees, matching the sweep cross-section convention (`binormal = normal x tangent`).
+#[must_use]
+pub fn rotated_section_axes(tangent: DVec3, normal: DVec3, twist_deg: f64) -> (DVec3, DVec3) {
+    let t = tangent.try_normalize().unwrap_or(DVec3::NEG_Y);
+    let n_ortho = (normal - t * normal.dot(t))
+        .try_normalize()
+        .unwrap_or_else(|| stable_orthogonal(t));
+    let angle = twist_deg.to_radians();
+    let r = if angle.abs() <= 1e-12 {
+        n_ortho
+    } else {
+        (DQuat::from_axis_angle(t, angle) * n_ortho)
+            .try_normalize()
+            .unwrap_or(n_ortho)
+    };
+    let s = r.cross(t).try_normalize().unwrap_or_else(|| stable_orthogonal(t));
+    (r, s)
+}
+
+/// Exact 3D support radius of a twisted elliptical cross-section along unit direction `dir`.
+///
+/// Uses semi-axes `(half_thickness, half_width)` along twisted `(normal, binormal)` and rounded endcap
+/// radius `min(half_thickness, half_width)` along `tangent`.
+#[must_use]
+pub fn section_support_radius(
+    half_width: f64,
+    half_thickness: f64,
+    tangent: DVec3,
+    normal: DVec3,
+    twist_deg: f64,
+    dir: DVec3,
+) -> f64 {
+    let tang = tangent.try_normalize().unwrap_or(DVec3::NEG_Y);
+    let (nrm, binrm) = rotated_section_axes(tang, normal, twist_deg);
+    let semi_a = half_thickness.max(0.0);
+    let semi_b = half_width.max(0.0);
+    let semi_c = semi_a.min(semi_b);
+    let Some(unit) = dir.try_normalize() else {
+        return semi_a;
+    };
+    let ur = unit.dot(nrm);
+    let us = unit.dot(binrm);
+    let ut = unit.dot(tang);
+    (semi_a * ur)
+        .mul_add(
+            semi_a * ur,
+            (semi_b * us).mul_add(semi_b * us, (semi_c * ut) * (semi_c * ut)),
+        )
+        .sqrt()
+}
+
+/// Exact discrete turning curvature at an interior polyline vertex `(p_prev, p_cur, p_next)`.
+///
+/// Returns `(kappa, kink_deg, cos_theta, t0, t1)` where `kappa = 2 * sin(theta / 2) / s_bar`, or `None`
+/// if either incident edge is degenerate.
+#[must_use]
+pub fn discrete_turn_curvature(p_prev: DVec3, p_cur: DVec3, p_next: DVec3) -> Option<(f64, f64, f64, DVec3, DVec3)> {
+    let e0 = p_cur - p_prev;
+    let e1 = p_next - p_cur;
+    let l0 = e0.length();
+    let l1 = e1.length();
+    if l0 <= MIN_EDGE_LEN || l1 <= MIN_EDGE_LEN {
+        return None;
+    }
+    let t0 = e0 / l0;
+    let t1 = e1 / l1;
+    let cos_theta = t0.dot(t1).clamp(-1.0, 1.0);
+    let chord_turn = (t1 - t0).length(); // Exact 2 * sin(theta / 2).
+    let kappa = chord_turn / f64::midpoint(l0, l1);
+    let kink_deg = (2.0 * (0.5 * chord_turn).min(1.0).asin()).to_degrees();
+    Some((kappa, kink_deg, cos_theta, t0, t1))
+}
+
+/// Shared discrete arc-length curvature `kappa_i = 2 * sin(theta_i / 2) / s_bar_i` along an ordered polyline.
+///
+/// Endpoint values copy their adjacent interior curvature so smooth amplitude clamping and curvature-adaptive
+/// spacing stay well-defined at boundaries.
+#[must_use]
+pub fn polyline_curvatures(points: &[DVec3]) -> Vec<f64> {
+    let n = points.len();
+    if n < 3 {
+        return vec![0.0; n];
+    }
+    let mut raw = vec![0.0_f64; n];
+    for i in 1..(n - 1) {
+        if let Some((kappa, _, _, _, _)) = discrete_turn_curvature(points[i - 1], points[i], points[i + 1]) {
+            raw[i] = kappa;
+        }
+    }
+    raw[0] = raw[1];
+    raw[n - 1] = raw[n - 2];
+    raw
+}
+
+/// Isotropic cusp-prevention scale factor guaranteeing `kappa * radial_amplitude <= MAX_CURVATURE_AMP`.
+#[must_use]
+pub fn cusp_scale(kappa: f64, radial_amplitude: f64) -> f64 {
+    let prod = kappa * radial_amplitude;
+    if prod > MAX_CURVATURE_AMP {
+        MAX_CURVATURE_AMP / prod
+    } else {
+        1.0
+    }
 }
 
 /// Deterministic `SplitMix64` PRNG for repeatable procedural curve sampling.

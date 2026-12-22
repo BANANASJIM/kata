@@ -8,7 +8,7 @@ use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use crate::builder::CardBuilder;
+use crate::builder::{CardBuilder, collect_discrete_int_columns, subset_discrete_ints};
 use crate::section::{SectionProfile, TipMode};
 
 const MIN_LEN: f64 = 1e-9;
@@ -184,7 +184,10 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         .collect();
     let region_idx: BTreeMap<String, usize> = region_names.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
     let morph_names: Vec<String> = graph.morphs.iter().map(|(name, _)| name.clone()).collect();
-    let mut builder = CardBuilder::new(region_names, morph_names);
+    let discrete_ints = collect_discrete_int_columns(&graph);
+    let face_int_names: Vec<String> = discrete_ints.iter().map(|(name, _)| name.clone()).collect();
+    let mut builder = CardBuilder::new(region_names, morph_names, face_int_names);
+    builder.copy_metadata_from(&graph);
     let buckets = section.strip_smooth_buckets();
     let n_pairs = pairs.len();
 
@@ -194,24 +197,46 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (mut l_pts, mut l_th, l_nrm, mut l_morphs) = sample_rail(&graph, &left_chain.vertices, count);
-        let (mut r_pts, mut r_th, r_nrm, mut r_morphs) = sample_rail(&graph, &right_chain.vertices, count);
+        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs) = sample_rail(&graph, &left_chain.vertices, count);
+        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs) = sample_rail(&graph, &right_chain.vertices, count);
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let tangents = polyline_tangents(&centers);
         let init_n = (l_nrm[0] + r_nrm[0]).try_normalize();
         let rmf = compute_polyline_rmf(&centers, init_n);
 
-        // Ensure left -> right rail ordering produces an outward right-handed frame `(t, s, r = t x s)`.
-        let init_span = r_pts[0] - l_pts[0];
-        let init_s = (init_span - tangents[0] * init_span.dot(tangents[0]))
-            .try_normalize()
-            .unwrap_or(rmf[0].binormal);
-        if tangents[0].cross(init_s).dot(rmf[0].normal) < 0.0 {
+        // Ensure left -> right rail ordering produces an outward right-handed frame `(t, s, r = t x s)`
+        // aligned with the per-point rail `curve_normal` across all stations (falling back to RMF).
+        let mut align_dot_sum = 0.0_f64;
+        for i in 0..count {
+            let span = r_pts[i] - l_pts[i];
+            let s_i = (span - tangents[i] * span.dot(tangents[i]))
+                .try_normalize()
+                .unwrap_or(rmf[i].binormal);
+            let r_i = tangents[i].cross(s_i).try_normalize().unwrap_or(rmf[i].normal);
+            let target_n = if graph.has_normals {
+                let avg = l_nrm[i] + r_nrm[i];
+                let proj = avg - tangents[i] * avg.dot(tangents[i]);
+                proj.try_normalize().unwrap_or(rmf[i].normal)
+            } else {
+                rmf[i].normal
+            };
+            align_dot_sum += r_i.dot(target_n);
+        }
+        if align_dot_sum < 0.0 {
             std::mem::swap(&mut l_pts, &mut r_pts);
             std::mem::swap(&mut l_th, &mut r_th);
+            std::mem::swap(&mut l_nrm, &mut r_nrm);
             std::mem::swap(&mut l_morphs, &mut r_morphs);
         }
+
+        let mut pair_verts = Vec::with_capacity(left_chain.vertices.len() + right_chain.vertices.len());
+        pair_verts.extend_from_slice(&left_chain.vertices);
+        pair_verts.extend_from_slice(&right_chain.vertices);
+        let mut pair_edges = Vec::with_capacity(left_chain.edge_indices.len() + right_chain.edge_indices.len());
+        pair_edges.extend_from_slice(&left_chain.edge_indices);
+        pair_edges.extend_from_slice(&right_chain.edge_indices);
+        builder.set_active_int_attrs(subset_discrete_ints(&discrete_ints, &pair_verts, &pair_edges));
 
         let mut s_arc = vec![0.0_f64; count];
         for i in 1..count {
@@ -251,12 +276,22 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let span = r_pts[i] - l_pts[i];
             let width = span.length();
             let t = tangents[i];
-            let s_vec = (span - t * span.dot(t)).try_normalize().unwrap_or(rmf[i].binormal);
-            let r_vec = t.cross(s_vec).try_normalize().unwrap_or(rmf[i].normal);
+            let fallback_n = if graph.has_normals {
+                let avg = l_nrm[i] + r_nrm[i];
+                let proj = avg - t * avg.dot(t);
+                proj.try_normalize().unwrap_or(rmf[i].normal)
+            } else {
+                rmf[i].normal
+            };
+            let fallback_s = fallback_n.cross(t).try_normalize().unwrap_or(rmf[i].binormal);
+            let s_vec = (span - t * span.dot(t)).try_normalize().unwrap_or(fallback_s);
+            let r_vec = t.cross(s_vec).try_normalize().unwrap_or(fallback_n);
             let hw = (width * 0.5).max(1e-4);
             let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
+            let u_i = (s_arc[i] / total_arc).clamp(0.0, 1.0);
+            let root_floor = hw * spec.root_thickness_floor * (1.0 - u_i);
             let hth = if section.closed {
-                (raw_th * 0.5).max(hw * spec.root_thickness_floor).max(1e-4)
+                (raw_th * 0.5).max(root_floor).max(1e-4)
             } else {
                 raw_th * 0.5
             };

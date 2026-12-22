@@ -16,7 +16,7 @@ use pyo3::prelude::*;
 use super::super::{Part, column, owned, to_python};
 use super::{from_python, input};
 
-#[pyfunction(signature=(points, *, kind="simplex", seed=0, frequency=4.0, octaves=2, lacunarity=2.0, gain=0.5))]
+#[pyfunction(signature=(points, *, kind="perlin", seed=0, frequency=4.0, octaves=2, lacunarity=2.0, gain=0.5))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_curl_noise_3d<'py>(
     py: Python<'py>,
@@ -112,14 +112,18 @@ pub(super) fn kernel_curve_clump_bundle<'py>(
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
-#[pyfunction]
+#[pyfunction(signature=(curves, spec, surface=None))]
 pub(super) fn kernel_curve_resolve_overlap<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
+    surface: Option<PyRef<'py, Part>>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: ResolveOverlapSpec = from_python(spec, "spec")?;
-    let (mesh, report) = py.detach(|| curve_resolve_overlap(&curves.0, &spec)).map_err(input)?;
+    let surface_mesh: Option<Mesh> = surface.map(|s| s.0.clone());
+    let (mesh, report) = py
+        .detach(|| curve_resolve_overlap(&curves.0, surface_mesh.as_ref(), &spec))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 

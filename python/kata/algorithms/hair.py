@@ -19,6 +19,25 @@ _NORM_EPS = 1e-9
 _AXIS_DOT_LIMIT = 0.9
 _DEFAULT_WIDTH_M = 0.02
 _DEFAULT_THICKNESS_M = 0.005
+_GUIDE_SPEC_KEYS = frozenset({"points", "parent", "branch_at", "width", "thickness", "twist", "normal"})
+
+
+def _validate_guide_spec_keys(name: str, spec: Mapping[str, Any]) -> None:
+    if not isinstance(spec, Mapping):
+        message = f"{name}: guide spec must be a mapping, got {type(spec).__name__}"
+        raise TypeError(message)
+    if "points" not in spec:
+        message = f"{name}: guide spec is missing required key 'points'"
+        raise ValueError(message)
+    unknown = sorted(set(spec.keys()) - _GUIDE_SPEC_KEYS)
+    if unknown:
+        allowed = sorted(_GUIDE_SPEC_KEYS)
+        message = f"{name}: unknown guide spec key(s) {unknown}; allowed keys: {allowed}"
+        raise ValueError(message)
+
+
+def _surface_whole(curves: Geometry) -> dict[str, Any]:
+    return {k: v for k, v in curves.whole.items() if k != "deliver"}
 
 
 def _broadcast_scalar_column(value: Any, count: int, name: str) -> NDArray[np.float32]:
@@ -136,6 +155,8 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     if not guides:
         message = "Give at least one guide"
         raise ValueError(message)
+    for name, spec in guides.items():
+        _validate_guide_spec_keys(name, spec)
 
     positions: list[NDArray[np.float32]] = []
     widths: list[NDArray[np.float32]] = []
@@ -220,14 +241,18 @@ def hair_cards(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
 
-    Supports closed 6-8-vert anime cross-sections (`"crescent"`, `"diamond"`, `"m_ridge"`,
-    `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with crisp crease-split ridge normals,
-    manifold `out_degree >= 2` splits, clean tips (`"welded_point"`, `"quad_chisel"`, `"blunt_cap"`),
-    configurable closed-section thickness ratio floor (`root_thickness_floor`), dual UV (`uv` strand atlas
+    Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
+    only when absent or collinear). Supports closed 6-8-vert anime cross-sections (`"crescent"`,
+    `"diamond"`, `"m_ridge"`, `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with crisp
+    crease-split ridge normals, manifold `out_degree >= 2` splits, clean tips (`"welded_point"`,
+    `"quad_chisel"`, `"blunt_cap"`), root-to-tip tapered `root_thickness_floor`
+    (`(1 - u) * half_width * root_thickness_floor` on closed sections), dual UV (`uv` strand atlas
     supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` + `uv1` highlight band / inner-outer wall
     split), `tangent`, `flow`, `point["curve_u"]`, `face["strand_index"]`, `face["region/outer"]`,
-    `face["region/inner"]`, and propagated `morph/*` targets. Bind secondary chains generically with
-    `rig.cluster_chains` and `skin.bind_chains`.
+    `face["region/inner"]`, propagated discrete curve integer attributes (`curve_group`, `curve_structure`,
+    `curve_bundle_role`, `curve_braid_strand`, etc.) onto `face[...]`, preserved `whole["materials"]`, and
+    propagated `morph/*` targets. Bind secondary chains generically with `rig.cluster_chains` and
+    `skin.bind_chains`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
@@ -249,7 +274,7 @@ def hair_cards(  # noqa: PLR0913
         "cap_roots": cap_roots,
     }
     mesh, report = native.hair_cards(_pack_curves(guides), spec)
-    return packing.to_geometry(mesh), report
+    return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
 @register(id="hair_sheet", live=("rails",))
@@ -268,7 +293,10 @@ def hair_sheet(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core.
 
-    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided.
+    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided. Uses
+    per-point rail `curve_normal` for sheet orientation, tapers `root_thickness_floor` from root (`u = 0`)
+    to zero at tip (`u = 1`), propagates discrete integer curve attributes onto `face[...]`, and preserves
+    `whole["materials"]`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> r = hair_guides(guides={
@@ -291,4 +319,4 @@ def hair_sheet(  # noqa: PLR0913
         "uv_pad": uv_pad,
     }
     mesh, report = native.hair_sheet(_pack_curves(rails), spec)
-    return packing.to_geometry(mesh), report
+    return packing.to_geometry(mesh, _surface_whole(rails)), report

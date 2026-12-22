@@ -134,9 +134,9 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `curl_noise_3d` | query | Evaluate deterministic divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
+| `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
 | `curve_braid` | step | Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space. |
-| `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles in local Wang 2008 RMF frame. |
+| `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. |
 | `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. |
 | `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. |
 | `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |

@@ -95,22 +95,27 @@ def _edge_lengths(g: Geometry) -> np.ndarray:
     return np.linalg.norm(pos[edges[:, 1]] - pos[edges[:, 0]], axis=1)
 
 
-def _extract_chains_by_region(g: Geometry, region_key: str) -> list[np.ndarray]:
+def _extract_chains_by_role(g: Geometry, role_code: int) -> list[np.ndarray]:
     edges = np.asarray(g.edge["point"], dtype=np.int64)
-    mask = np.asarray(g.edge[region_key], dtype=bool)
+    roles = np.asarray(g.point["curve_bundle_role"], dtype=np.int32)
     pos = np.asarray(g.point["position"], dtype=np.float64)
-    sub_edges = edges[mask]
-    out_map: dict[int, int] = {int(u): int(v) for u, v in sub_edges}
-    in_set = {int(v) for _, v in sub_edges}
-    roots = sorted(int(u) for u, _ in sub_edges if int(u) not in in_set)
+    sub_edges = edges[roles[edges[:, 0]] == role_code]
+    out_map: dict[int, list[int]] = {}
+    in_set: set[int] = set()
+    for u, v in sub_edges.tolist():
+        out_map.setdefault(u, []).append(v)
+        in_set.add(v)
+    roots = sorted({int(u) for u, _ in sub_edges if int(u) not in in_set})
     chains: list[np.ndarray] = []
     for r in roots:
-        verts = [r]
-        cur = r
-        while cur in out_map:
-            cur = out_map[cur]
-            verts.append(cur)
-        chains.append(pos[verts])
+        stack = [(r, [r])]
+        while stack:
+            cur, path = stack.pop()
+            nxts = out_map.get(cur, [])
+            if not nxts:
+                chains.append(pos[path])
+            else:
+                stack.extend((nxt, [*path, nxt]) for nxt in reversed(nxts))
     return chains
 
 
@@ -166,32 +171,31 @@ def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> N
         seed=13,
     )
     _assert_curve_ir_valid(out)
-    assert rep["parent_segments"] == 1
+    assert rep["parent_paths"] == 1
     assert rep["lead_strands"] == 1
     assert rep["flank_strands"] == 2
     assert rep["liner_strands"] == 1
     assert rep["wisp_strands"] == 2
+    assert rep["role_codes"] == {"lead": 0, "flank": 1, "liner": 2, "wisp": 3}
 
-    # All four bundle regions and both parent regions are present and disjoint across bundle roles.
-    role_keys = ["region/bundle_lead", "region/bundle_flank", "region/bundle_liner", "region/bundle_wisp"]
-    assert set(role_keys) <= set(out.edge.keys())
-    assert {"region/upper", "region/lower"} <= set(out.edge.keys())
-    role_sum = sum(np.asarray(out.edge[k], dtype=np.int32) for k in role_keys)
-    np.testing.assert_array_equal(role_sum, np.ones(len(out.edge["point"]), dtype=np.int32))
+    # Bundle roles live in point["curve_bundle_role"] without polluting edge["region/*"].
+    assert "curve_bundle_role" in out.point
+    assert set(np.unique(out.point["curve_bundle_role"]).tolist()) == {0, 1, 2, 3}
+    assert {k for k in out.edge if k.startswith("region/")} == {"region/upper", "region/lower"}
     # Parent upper/lower regions stay localized (not smeared to all True).
     assert not bool(out.edge["region/upper"].all())
     assert not bool(out.edge["region/lower"].all())
 
     # All flanking, liner, and wisp blades converge cleanly to parent root u = 0.
     root_pos = np.array([0.0, 1.0, 0.0])
-    for role in role_keys:
-        chains = _extract_chains_by_region(out, role)
+    for code in (0, 1, 2, 3):
+        chains = _extract_chains_by_role(out, code)
         assert len(chains) >= 1
         for ch in chains:
             np.testing.assert_allclose(ch[0], root_pos, atol=1e-5)
 
     # Flanks fan laterally to both sides, splay wider at tips, and stagger length shorter than lead.
-    flanks = _extract_chains_by_region(out, "region/bundle_flank")
+    flanks = _extract_chains_by_role(out, 1)
     assert len(flanks) == 2
     mid_xs = [float(ch[len(ch) // 2, 0]) for ch in flanks]
     tip_xs = [float(ch[-1, 0]) for ch in flanks]
@@ -203,12 +207,12 @@ def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> N
     assert all(float(ch[-1, 1]) > 0.02 for ch in flanks)
 
     # Recessed inner liner sits behind lead along -curve_normal (-Z) by liner_offset_m at mid-shaft.
-    liners = _extract_chains_by_region(out, "region/bundle_liner")
+    liners = _extract_chains_by_role(out, 2)
     assert len(liners) == 1
     assert float(liners[0][len(liners[0]) // 2, 2]) == pytest.approx(-0.01, abs=1e-4)
 
     # Outer curl wisps displace from straight parent and carry finer widths.
-    wisps = _extract_chains_by_region(out, "region/bundle_wisp")
+    wisps = _extract_chains_by_role(out, 3)
     assert len(wisps) == 2
     assert any(float(np.linalg.norm(ch[-1, [0, 2]])) > 0.015 for ch in wisps)
 
@@ -226,7 +230,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         wisp_count=0,
         seed=5,
     )
-    sym_flanks = _extract_chains_by_region(sym, "region/bundle_flank")
+    sym_flanks = _extract_chains_by_role(sym, 1)
     assert len(sym_flanks) == 2
     np.testing.assert_allclose(sym_flanks[0][:, 0], -sym_flanks[1][:, 0], atol=1e-5)
     np.testing.assert_allclose(sym_flanks[0][:, 1:], sym_flanks[1][:, 1:], atol=1e-5)
@@ -241,7 +245,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         wisp_count=0,
         seed=5,
     )
-    asym_flanks = _extract_chains_by_region(asym, "region/bundle_flank")
+    asym_flanks = _extract_chains_by_role(asym, 1)
     assert float(np.abs(asym_flanks[0][:, 0] + asym_flanks[1][:, 0]).max()) > 2e-3
 
     # Deterministic across identical seeds and distinct across different seeds.
@@ -251,7 +255,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
     np.testing.assert_array_equal(a.point["position"], b.point["position"])
     assert not np.allclose(a.point["position"], c.point["position"])
 
-    # Branched directed tree expands every maximal segment while keeping lead junction intact.
+    # A11: Branched Y-tree traces continuous root-to-tip paths across the junction (zero mid-back trunk cutoffs).
     pts = np.array(
         [
             [0.0, 1.0, 0.0],
@@ -276,10 +280,43 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
     )
     tree_out, tree_rep = curve.curve_clump_bundle(tree, flank_count=2, liner_count=1, wisp_count=1, seed=3)
     _assert_curve_ir_valid(tree_out)
-    assert tree_rep["parent_segments"] == 3
-    assert tree_rep["flank_strands"] == 6
-    assert tree_rep["liner_strands"] == 3
-    assert tree_rep["wisp_strands"] == 3
+    assert tree_rep["parent_paths"] == 2
+    assert tree_rep["flank_strands"] == 4
+    assert tree_rep["liner_strands"] == 2
+    assert tree_rep["wisp_strands"] == 2
+    # Every flank and liner starts at root (y=1.0) and extends well past the Y-junction (y=0.4) toward the tips.
+    for role in (1, 2):
+        for ch in _extract_chains_by_role(tree_out, role):
+            assert float(ch[0, 1]) == pytest.approx(1.0, abs=1e-5)
+            assert float(ch[-1, 1]) < 0.30, f"Y-tree bundle role {role} cut off at junction: y={ch[-1, 1]}"
+
+    # Staggered flank/liner tips smoothly taper to match parent tip width (zero blunt ends).
+    tapered_parent = parent.replace(
+        point={
+            "curve_width": np.array(
+                [0.05, 0.05, 0.05, 0.048, 0.046, 0.044, 0.042, 0.04, 0.035, 0.02, 0.006], np.float32
+            )
+        }
+    )
+    tap_out, _ = curve.curve_clump_bundle(
+        tapered_parent, flank_count=2, flank_length_stagger=0.25, liner_count=1, wisp_count=0, seed=1
+    )
+    tap_roles = tap_out.point["curve_bundle_role"]
+    tap_edges = tap_out.edge["point"]
+    out_deg = np.bincount(tap_edges[:, 0], minlength=len(tap_out.point["position"]))
+    for role in (1, 2):
+        tips = np.where((tap_roles == role) & (out_deg == 0))[0]
+        assert len(tips) > 0
+        assert float(tap_out.point["curve_width"][tips].max()) <= 0.0065
+
+    # A10: curve_clump_bundle honors curve_twist=90 deg (lateral flank offsets rotate from X into Z).
+    twisted_parent = parent.replace(point={"curve_twist": np.full(11, 90.0, dtype=np.float32)})
+    tw_out, _ = curve.curve_clump_bundle(
+        twisted_parent, flank_count=2, flank_phase_jitter=0.0, asymmetry=0.0, liner_count=0, wisp_count=0, seed=1
+    )
+    tw_flanks = _extract_chains_by_role(tw_out, 1)
+    assert float(np.abs(tw_flanks[0][5, 2])) > 0.015
+    assert float(np.abs(tw_flanks[0][5, 0])) < 0.005
 
     # Validation errors.
     with pytest.raises(ValueError, match="bundle must enable"):
@@ -374,12 +411,24 @@ def test_curve_resolve_overlap_radius_modes_adjacent_skip_and_validation() -> No
         assert rep_m["overlaps_after"] == 0
         assert rep_m["converged"] is True
 
-    # Single sharply curved chain has zero false positives on adjacent intra-chain segments.
-    single = _straight_curve(n=15, width=0.03, thickness=0.02)
-    _, rep_single = curve.curve_resolve_overlap(single, min_clearance_m=0.005, adjacent_skip=2)
-    assert rep_single["overlaps_before"] == 0
+    # Single dense thick curved strand has zero false self-collisions (P0-A1 arc-length tree adjacency).
+    dense_straight = _straight_curve(n=41, width=0.05, thickness=0.025)
+    _, rep_dense = curve.curve_resolve_overlap(dense_straight, min_clearance_m=0.001, radius_mode="anisotropic")
+    assert rep_dense["overlaps_before"] == 0
+    assert rep_dense["converged"] is True
 
-    # Validation errors.
+    # A10: curve_twist=90 deg turns wide flat ribbons edge-on so side_pair no longer overlaps in anisotropic mode.
+    twisted_pair = side_pair.replace(
+        point={"curve_twist": np.full(len(side_pair.point["position"]), 90.0, dtype=np.float32)}
+    )
+    _, rep_tw = curve.curve_resolve_overlap(twisted_pair, min_clearance_m=0.001, radius_mode="anisotropic")
+    assert rep_tw["overlaps_before"] == 0
+
+    # Validation errors including unknown layer_order names (B2).
+    with pytest.raises(ValueError, match="unknown region"):
+        curve.curve_resolve_overlap(side_pair, layer_order=["hero_typo"])
+    with pytest.raises(ValueError, match="transport"):
+        curve.curve_resolve_overlap(side_pair, transport="invalid")
     with pytest.raises(ValueError, match="radius_mode"):
         curve.curve_resolve_overlap(side_pair, radius_mode="invalid")
     with pytest.raises(ValueError, match="iterations"):
@@ -419,18 +468,20 @@ def test_dense_200_plus_curve_bundle_and_layered_clearance_deterministic() -> No
     assert total_strands == 250
     _assert_curve_ir_valid(bundled)
 
-    # Resolve overlaps across all 250 dense curves with layered priority (lead > flank > wisp > liner).
+    # Resolve overlaps across all 250 dense curves via curve_bundle_role priority (lead > flank > wisp > liner).
     resolved_a, rep_a = curve.curve_resolve_overlap(
         bundled,
         min_clearance_m=0.001,
-        layer_order=["bundle_lead", "bundle_flank", "bundle_wisp", "bundle_liner"],
+        layer_attr="curve_bundle_role",
+        layer_order=[0, 1, 3, 2],
         radius_mode="thickness",
         iterations=24,
     )
     resolved_b, rep_b = curve.curve_resolve_overlap(
         bundled,
         min_clearance_m=0.001,
-        layer_order=["bundle_lead", "bundle_flank", "bundle_wisp", "bundle_liner"],
+        layer_attr="curve_bundle_role",
+        layer_order=[0, 1, 3, 2],
         radius_mode="thickness",
         iterations=24,
     )
@@ -458,12 +509,11 @@ def test_dense_200_plus_curve_bundle_and_layered_clearance_deterministic() -> No
 def test_curve_clump_bundle_rebundle_tiers_negative_and_zero_length() -> None:
     parent = _straight_curve(n=9, width=0.04, thickness=0.008, region="guide")
 
-    # Re-bundling an already-bundled curve keeps bundle role tags strictly disjoint while keeping parent regions.
+    # Re-bundling an already-bundled curve keeps curve_bundle_role clean while preserving parent regions.
     first, _ = curve.curve_clump_bundle(parent, flank_count=1, liner_count=1, wisp_count=1, seed=3)
     second, _ = curve.curve_clump_bundle(first, flank_count=1, liner_count=0, wisp_count=0, include_lead=True, seed=4)
-    role_keys = [k for k in second.edge if k.startswith("region/bundle_")]
-    role_sum = sum(np.asarray(second.edge[k], dtype=np.int32) for k in role_keys)
-    np.testing.assert_array_equal(role_sum, np.ones(len(second.edge["point"]), dtype=np.int32))
+    assert not any(k.startswith("region/bundle_") for k in second.edge)
+    assert set(np.unique(second.point["curve_bundle_role"]).tolist()) == {0, 1}
     assert "region/guide" in second.edge
     assert bool(second.edge["region/guide"].all())
 
@@ -533,3 +583,162 @@ def test_curve_resolve_overlap_respects_max_push_cap_with_preserve_length() -> N
     orig_len = _edge_lengths(scene)
     new_len = _edge_lengths(out)
     assert float(np.max(np.abs(new_len - orig_len) / np.maximum(orig_len, 1e-9))) < 0.01
+
+
+def _sphere_surface(center: tuple[float, float, float], radius: float) -> Geometry:
+    cx, cy, cz = center
+    rings, sectors = 12, 24
+    pts: list[list[float]] = [[cx, cy + radius, cz]]
+    for r in range(1, rings):
+        theta = math.pi * r / rings
+        st, ct = math.sin(theta), math.cos(theta)
+        for s in range(sectors):
+            phi = 2.0 * math.pi * s / sectors
+            pts.append([cx + radius * st * math.cos(phi), cy + radius * ct, cz + radius * st * math.sin(phi)])
+    pts.append([cx, cy - radius, cz])
+    south = len(pts) - 1
+    tris: list[list[int]] = []
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([0, 1 + nxt, 1 + s])
+    for r in range(1, rings - 1):
+        row0 = 1 + (r - 1) * sectors
+        row1 = 1 + r * sectors
+        for s in range(sectors):
+            nxt = (s + 1) % sectors
+            a, b, c, d = row0 + s, row0 + nxt, row1 + nxt, row1 + s
+            tris.extend([[a, b, c], [a, c, d]])
+    last_row = 1 + (rings - 2) * sectors
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([south, last_row + s, last_row + nxt])
+    return Geometry.polygons(pts, tris)
+
+
+def test_p0_a1_and_c1_multi_tier_wavy_scalp_overlap_zero_piercing_and_low_kink() -> None:
+    # A1 dense curved single strand resampled to 8 mm (width 5 cm, thickness 2.5 cm) must stay kink-free.
+    pts_curve = [
+        [0.03 * math.sin(math.pi * i / 50.0), 0.4 * (1.0 - i / 50.0), 0.02 * math.sin(2.0 * math.pi * i / 50.0)]
+        for i in range(51)
+    ]
+    dense_bent = Geometry.polygons(pts_curve, []).replace(
+        point={
+            "curve_width": np.full(51, 0.05, dtype=np.float32),
+            "curve_thickness": np.full(51, 0.025, dtype=np.float32),
+            "curve_twist": np.zeros(51, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (51, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(50)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    kink_before = curve.curve_curvature(dense_bent)["worst_kink_deg"]
+    resolved_single, rep_s = curve.curve_resolve_overlap(dense_bent, min_clearance_m=0.001, radius_mode="anisotropic")
+    assert rep_s["overlaps_before"] == 0
+    assert rep_s["converged"] is True
+    assert curve.curve_curvature(resolved_single)["worst_kink_deg"] == pytest.approx(kink_before, abs=1e-4)
+
+    # Multi-tier 24-strand wavy cascade over a scalp sphere (R=0.10m) with deliberate inner-tip piercing
+    # through outer bellies: must converge with 0 mid/tip piercings, 0 scalp penetrations, and low kink angle.
+    scalp_center = (0.0, 0.0, 0.0)
+    scalp_r = 0.10
+    scalp = _sphere_surface(scalp_center, scalp_r)
+    n_pairs = 12
+    n_pts = 17
+    items: list[tuple[Geometry, str | None]] = []
+    for k in range(n_pairs):
+        theta = 2.0 * math.pi * k / n_pairs
+        nx, nz = math.cos(theta), math.sin(theta)
+        outward = np.array([nx, 0.0, nz], dtype=np.float32)
+
+        # Outer hero ribbon standing cleanly off scalp at radial distance 0.130..0.138m.
+        outer_pts = []
+        inner_pts = []
+        for i in range(n_pts):
+            t = i / (n_pts - 1)
+            y = 0.06 - 0.32 * t
+            wave = 0.008 * math.sin(math.pi * t)
+            r_out = 0.132 + wave
+            # Inner strand starts tucked behind outer (r=0.114), then deliberately stabs THROUGH outer belly at tip!
+            r_in = 0.114 + 0.022 * (t**2)
+            outer_pts.append([r_out * nx, y, r_out * nz])
+            inner_pts.append([r_in * nx, y, r_in * nz])
+
+        for pts_k, reg, w, th in (
+            (outer_pts, "outer", 0.036, 0.006),
+            (inner_pts, "inner", 0.028, 0.005),
+        ):
+            edges_k = np.array([[i, i + 1] for i in range(n_pts - 1)], dtype=np.uint32)
+            g_k = Geometry.polygons(pts_k, []).replace(
+                point={
+                    "curve_width": np.full(n_pts, w, dtype=np.float32),
+                    "curve_thickness": np.full(n_pts, th, dtype=np.float32),
+                    "curve_twist": np.zeros(n_pts, dtype=np.float32),
+                    "curve_normal": np.tile(outward, (n_pts, 1)),
+                },
+                edge={"point": edges_k},
+                whole={"deliver": False},
+            )
+            items.append((g_k, reg))
+
+    cascade = _merge_curves(items)
+    resolved, rep = curve.curve_resolve_overlap(
+        cascade,
+        surface=scalp,
+        min_clearance_m=0.001,
+        min_surface_clearance_m=0.002,
+        layer_order=["outer", "inner"],
+        radius_mode="anisotropic",
+        root_fade_u=0.15,
+        iterations=40,
+    )
+    _assert_curve_ir_valid(resolved)
+    assert rep["overlaps_before"] > 0
+    assert rep["overlaps_after"] == 0
+    assert rep["converged"] is True
+    assert rep["min_surface_clearance_m"] is not None
+    assert rep["min_surface_clearance_m"] >= 0.0015
+
+    # Verify zero inner tips remain poking outside outer ribbons AND zero scalp penetrations.
+    pos = resolved.point["position"].astype(np.float64)
+    for k in range(n_pairs):
+        out_base = (2 * k) * n_pts
+        in_base = (2 * k + 1) * n_pts
+        out_tip = pos[out_base + n_pts - 1]
+        in_tip = pos[in_base + n_pts - 1]
+        r_out_tip = math.hypot(out_tip[0], out_tip[2])
+        r_in_tip = math.hypot(in_tip[0], in_tip[2])
+        assert r_in_tip < r_out_tip - 0.004, f"inner tip {k} still pierced outer belly: {r_in_tip} vs {r_out_tip}"
+        # Check non-root vertices stay strictly outside scalp sphere + half-thickness + clearance.
+        in_body = pos[in_base + 1 : in_base + n_pts]
+        dists_to_scalp = np.linalg.norm(in_body, axis=1)
+        assert float(dists_to_scalp.min()) >= scalp_r + 0.003
+
+    assert curve.curve_curvature(resolved)["worst_kink_deg"] < 25.0
+
+
+def test_curve_resolve_overlap_converged_false_when_surface_penetration_remains() -> None:
+    sphere = _sphere_surface((0.0, 0.0, 0.0), 0.10)
+    n_pts = 11
+    pts = [[0.03, 0.05 - 0.10 * i / (n_pts - 1), 0.0] for i in range(n_pts)]
+    inside = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(n_pts, 0.02, dtype=np.float32),
+            "curve_thickness": np.full(n_pts, 0.006, dtype=np.float32),
+            "curve_twist": np.zeros(n_pts, dtype=np.float32),
+            "curve_normal": np.tile(np.array([1.0, 0.0, 0.0], dtype=np.float32), (n_pts, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n_pts - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    _, rep = curve.curve_resolve_overlap(
+        inside,
+        surface=sphere,
+        min_clearance_m=0.001,
+        min_surface_clearance_m=0.002,
+        max_push_m=0.005,
+        iterations=1,
+    )
+    assert rep["overlaps_after"] == 0
+    assert rep["min_surface_clearance_m"] is not None
+    assert rep["min_surface_clearance_m"] < 0.0
+    assert rep["converged"] is False
