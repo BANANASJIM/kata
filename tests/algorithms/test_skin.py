@@ -1126,6 +1126,35 @@ def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
     np.testing.assert_allclose(by_attr.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
     np.testing.assert_array_equal(by_attr.point["skin_joint"], isolated.point["skin_joint"])
 
+    # Overlapping unmatched region (e.g. role tag on both faces) does not hijack matched structural regions.
+    with_overlap = mesh_geo.replace(face={"region/bundle_flank": np.array([True, True], dtype=bool)})
+    ov_iso, _ = skin.bind_chains(
+        with_overlap,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=3,
+        isolate_groups=True,
+    )
+    np.testing.assert_allclose(ov_iso.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
+    np.testing.assert_array_equal(ov_iso.point["skin_joint"], isolated.point["skin_joint"])
+
+    # Explicit group_regions enforces exact region subset & priority.
+    by_regions, _ = skin.bind_chains(
+        with_overlap,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=3,
+        group_regions=["front", "back"],
+    )
+    np.testing.assert_allclose(by_regions.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
+    np.testing.assert_array_equal(by_regions.point["skin_joint"], isolated.point["skin_joint"])
+
     # Validation errors.
     bare_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4)
     with pytest.raises(ValueError, match="region"):

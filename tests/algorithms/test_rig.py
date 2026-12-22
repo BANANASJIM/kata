@@ -519,9 +519,10 @@ def test_cluster_chains_duplicate_edges_bounds_and_ungrouped_collision() -> None
     assert any("_ungrouped_2_" in name for name in col_rep["chains"])
 
 
-def test_cluster_chains_ignores_bundle_role_tags_supports_group_prefix_and_scales() -> None:
+def test_cluster_chains_structural_grouping_priority_and_scales() -> None:
     skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    # 6 curves: 3 in front (lead, flank, wisp) and 3 in back (lead, flank, liner), all tagged with broad region/all.
+    # 6 curves: 3 in front (z=+0.08) and 3 in back (z=-0.08), each carrying cross-cutting bundle role tags
+    # (spanning both front and back) plus a broad region/all tag.
     xs = [0.02, 0.03, 0.04, 0.02, 0.03, 0.04]
     zs = [0.08, 0.08, 0.08, -0.08, -0.08, -0.08]
     pts: list[list[float]] = []
@@ -541,24 +542,53 @@ def test_cluster_chains_ignores_bundle_role_tags_supports_group_prefix_and_scale
             "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
             "region/bundle_lead": np.array([i in {0, 1, 6, 7} for i in range(n_e)], dtype=bool),
             "region/bundle_flank": np.array([i in {2, 3, 8, 9} for i in range(n_e)], dtype=bool),
-            "region/bundle_wisp": np.array([i in {4, 5} for i in range(n_e)], dtype=bool),
-            "region/bundle_liner": np.array([i in {10, 11} for i in range(n_e)], dtype=bool),
+            "region/bundle_wisp": np.array([i in {4, 5, 10, 11} for i in range(n_e)], dtype=bool),
         },
     )
 
-    # Default clustering ignores region/bundle_* and prefers specific front/back over broad region/all.
+    # Spatial-compactness tie-breaker prefers spatially localized front/back over cross-cutting role tags & region/all
+    # without relying on any hardcoded region-name blacklist.
     _, rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="strand")
     assert set(rep["chains"]) == {"strand_front_00", "strand_back_00"}
     assert rep["curve_assignments"] == ["strand_front_00"] * 3 + ["strand_back_00"] * 3
 
+    # Canonical curve_structure attribute takes precedence over all edge["region/*"] columns.
+    structured = curves.replace(
+        edge={"curve_structure": np.array([0] * 6 + [1] * 6, dtype=np.int32)},
+    )
+    _, struct_rep = rig.cluster_chains(structured, skel, parent="root", count=2, joints_per_chain=3, prefix="strand")
+    assert set(struct_rep["chains"]) == {"strand_g0_00", "strand_g1_00"}
+    assert struct_rep["curve_assignments"] == ["strand_g0_00"] * 3 + ["strand_g1_00"] * 3
+
+    # Explicit group_regions enforces exact region selection & priority order (even with single-curve overlap).
+    single_wisp = curves.replace(edge={"region/bundle_wisp": np.array([i in {4, 5} for i in range(n_e)], dtype=bool)})
+    _, prio_rep = rig.cluster_chains(
+        single_wisp,
+        skel,
+        parent="root",
+        count=2,
+        joints_per_chain=3,
+        prefix="strand",
+        group_regions=["front", "back"],
+    )
+    assert set(prio_rep["chains"]) == {"strand_front_00", "strand_back_00"}
+    assert prio_rep["curve_assignments"] == ["strand_front_00"] * 3 + ["strand_back_00"] * 3
+
     # Explicit group_prefix="bundle_" opts into role-tag buckets when requested.
     _, role_rep = rig.cluster_chains(
-        curves, skel, parent="root", count=4, joints_per_chain=2, prefix="strand", group_prefix="bundle_"
+        curves, skel, parent="root", count=3, joints_per_chain=2, prefix="strand", group_prefix="bundle_"
     )
     assert any("_bundle_lead_" in k for k in role_rep["chains"])
     assert any("_bundle_flank_" in k for k in role_rep["chains"])
 
-    with pytest.raises(ValueError, match="group_prefix"):
+    # Explicit group_attr selects a custom integer attribute on point or edge.
+    custom_attr = curves.replace(point={"part_id": np.array([7] * 9 + [9] * 9, dtype=np.int32)})
+    _, attr_rep = rig.cluster_chains(
+        custom_attr, skel, parent="root", count=2, joints_per_chain=2, prefix="strand", group_attr="part_id"
+    )
+    assert set(attr_rep["chains"]) == {"strand_g7_00", "strand_g9_00"}
+
+    with pytest.raises(ValueError, match="at most one"):
         rig.cluster_chains(curves, skel, parent="root", count=2, groups={"a": [0]}, group_prefix="bundle_")
 
     # O(N^2) Ward clustering determinism on 240 curves.
