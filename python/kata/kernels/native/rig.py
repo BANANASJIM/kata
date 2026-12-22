@@ -60,6 +60,29 @@ def cluster_chains(  # noqa: PLR0913
     return _rig(skeleton), report
 
 
+def fit_colliders(  # noqa: PLR0913
+    positions: ArrayLike,
+    rig: Mapping[str, Any],
+    joint_subsets: Mapping[str, Sequence[int]],
+    *,
+    kind: str = "auto",
+    margin_m: float = 0.005,
+    max_colliders_per_joint: int = 1,
+    capsule_aspect: float = 1.35,
+    groups: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    return _kata.kernel_fit_colliders(
+        positions,
+        _skeleton(rig),
+        joint_subsets,
+        kind=kind,
+        margin_m=margin_m,
+        max_colliders_per_joint=max_colliders_per_joint,
+        capsule_aspect=capsule_aspect,
+        groups=groups,
+    )
+
+
 def bind_chains(  # noqa: PLR0913
     positions: ArrayLike,
     corner_points: ArrayLike,

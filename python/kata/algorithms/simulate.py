@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
@@ -1033,3 +1033,137 @@ def soft_diagnostics(  # noqa: PLR0913
         }
     )
     return report
+
+
+def _unwrap_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]:
+    if isinstance(raw, Data):
+        if not isinstance(raw.value, Mapping):
+            msg = f"{label} Data must wrap a mapping"
+            raise TypeError(msg)
+        return dict(raw.value)
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    msg = f"{label} must be a Data or mapping, got {type(raw).__name__}"
+    raise TypeError(msg)
+
+
+def _normalize_chains_to_springs(  # noqa: PLR0913
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    *,
+    collider_groups: Sequence[str],
+    stiffness_force: float,
+    drag_force: float,
+    gravity_power: float,
+    gravity_dir: Sequence[float],
+    hit_radius: float,
+) -> list[dict[str, Any]]:
+    if isinstance(chains, str | bytes | bytearray):
+        msg = "chains must be a mapping of chain names or sequence of joint-name sequences"
+        raise TypeError(msg)
+    gdir = [float(v) for v in gravity_dir]
+    if len(gdir) != 3:  # noqa: PLR2004
+        msg = f"gravity_dir must have length 3, got {len(gdir)}"
+        raise ValueError(msg)
+    items: list[tuple[str | None, Sequence[str]]] = (
+        [(str(name), seq) for name, seq in chains.items()]
+        if isinstance(chains, Mapping)
+        else [(f"chain_{i}", seq) for i, seq in enumerate(chains)]
+    )
+    springs: list[dict[str, Any]] = []
+    for name, seq in items:
+        joints_list = [
+            {
+                "joint": str(j),
+                "hit_radius": float(hit_radius),
+                "stiffness": float(stiffness_force),
+                "gravity_power": float(gravity_power),
+                "gravity_dir": gdir,
+                "drag_force": float(drag_force),
+            }
+            for j in seq
+        ]
+        springs.append(
+            {
+                "name": name,
+                "joints": joints_list,
+                "collider_groups": list(collider_groups),
+                "center": None,
+            }
+        )
+    return springs
+
+
+@register(id="spring_settle")
+def spring_settle(  # noqa: PLR0913
+    skeleton: Skeleton,
+    *,
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
+    colliders: Data | Mapping[str, Any] | None = None,
+    stiffness_force: float = 1.0,
+    drag_force: float = 0.4,
+    gravity_power: float = 0.5,
+    gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
+    hit_radius: float = 0.02,
+    dt: float = 1.0 / 60.0,
+    max_steps: int = 240,
+    tolerance_m: float = 1e-5,
+) -> tuple[Skeleton, dict[str, Any]]:
+    """Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders.
+
+    Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
+    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping. Solves damped Verlet/PBD equilibrium with
+    exact bone-length preservation and bit-identical determinism, returning the posed `Skeleton` and a
+    convergence receipt (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 1, 0]), ("c1", [0.1, 1, 0])]])
+    >>> posed, report = spring_settle(s, chains=[["c0", "c1"]], stiffness_force=0.0, gravity_power=1.0)
+    >>> report["converged"], report["chains"]
+    (True, 1)
+    """
+    if chains is None and spring_bones is None:
+        msg = "provide either chains or spring_bones"
+        raise ValueError(msg)
+    if chains is not None and spring_bones is not None:
+        msg = "provide only one of chains or spring_bones"
+        raise ValueError(msg)
+    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
+        msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
+        raise ValueError(msg)
+
+    sb: dict[str, Any] = {"colliders": {}, "collider_groups": {}, "springs": []}
+    if colliders is not None:
+        col_map = _unwrap_mapping(colliders, "colliders")
+        sb["colliders"] = dict(col_map.get("colliders", {}))
+        sb["collider_groups"] = {str(k): list(v) for k, v in col_map.get("collider_groups", {}).items()}
+        if sb["colliders"] and not sb["collider_groups"]:
+            sb["collider_groups"] = {"default": sorted(sb["colliders"])}
+
+    if spring_bones is not None:
+        sb_map = _unwrap_mapping(spring_bones, "spring_bones")
+        sb["colliders"] = {**sb_map.get("colliders", {}), **sb["colliders"]}
+        sb["collider_groups"] = {
+            **{str(k): list(v) for k, v in sb_map.get("collider_groups", {}).items()},
+            **sb["collider_groups"],
+        }
+        sb["springs"] = list(sb_map.get("springs", ()))
+    elif chains is not None:
+        active_groups = sorted(sb["collider_groups"])
+        sb["springs"] = _normalize_chains_to_springs(
+            chains,
+            collider_groups=active_groups,
+            stiffness_force=stiffness_force,
+            drag_force=drag_force,
+            gravity_power=gravity_power,
+            gravity_dir=gravity_dir,
+            hit_radius=hit_radius,
+        )
+
+    spec = {"dt": float(dt), "max_steps": int(max_steps), "tolerance_m": float(tolerance_m)}
+    settled_rig, report = native.spring_settle(packing.from_skeleton(skeleton), sb, spec)
+    updated = Skeleton(
+        skeleton.names,
+        dict(skeleton.joint) | {key: settled_rig[field] for key, field in packing.JOINT_FIELDS.items()},
+    )
+    return updated, report

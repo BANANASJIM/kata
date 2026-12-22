@@ -1,0 +1,497 @@
+"""Tests for generic VRM 1.0 collider fitting, deterministic spring settling, and proxy-curtain bake."""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+
+import kata
+from kata.algorithms import deform, rig, shading, simulate, skin, surface, volume
+from kata.core.value import Data, Geometry, Skeleton
+
+if TYPE_CHECKING:
+    from kata.core.value import Value
+
+TOOLS = Path(__file__).parents[2] / "tools"
+
+HUMANOID_JOINTS: dict[str, tuple[str, str | None, list[float]]] = {
+    "pelvis": ("Hips", None, [0.0, 1.0, 0.0]),
+    "spine": ("Spine", "pelvis", [0.0, 0.2, 0.0]),
+    "head": ("Head", "spine", [0.0, 0.4, 0.0]),
+    "upper_arm.L": ("UpperArm.L", "spine", [0.2, 0.3, 0.0]),
+    "forearm.L": ("LowerArm.L", "upper_arm.L", [0.3, 0.0, 0.0]),
+    "hand.L": ("Hand.L", "forearm.L", [0.3, 0.0, 0.0]),
+    "upper_arm.R": ("UpperArm.R", "spine", [-0.2, 0.3, 0.0]),
+    "forearm.R": ("LowerArm.R", "upper_arm.R", [-0.3, 0.0, 0.0]),
+    "hand.R": ("Hand.R", "forearm.R", [-0.3, 0.0, 0.0]),
+    "thigh.L": ("Thigh.L", "pelvis", [0.1, -0.05, 0.0]),
+    "shin.L": ("Shin.L", "thigh.L", [0.0, -0.45, 0.0]),
+    "foot.L": ("Foot.L", "shin.L", [0.0, -0.45, 0.0]),
+    "thigh.R": ("Thigh.R", "pelvis", [-0.1, -0.05, 0.0]),
+    "shin.R": ("Shin.R", "thigh.R", [0.0, -0.45, 0.0]),
+    "foot.R": ("Foot.R", "shin.R", [0.0, -0.45, 0.0]),
+}
+HUMANOID_BONES = {bone: joint for bone, (joint, _, _) in HUMANOID_JOINTS.items()}
+META = {"name": "SpringColliderSynth", "authors": ["tests"]}
+
+
+def _make_humanoid_skeleton() -> Skeleton:
+    names = tuple(joint for joint, _, _ in HUMANOID_JOINTS.values())
+    parents = np.array(
+        [-1 if parent is None else list(HUMANOID_JOINTS).index(parent) for _, parent, _ in HUMANOID_JOINTS.values()],
+        dtype=np.int32,
+    )
+    offsets = np.array([offset for _, _, offset in HUMANOID_JOINTS.values()], dtype=np.float32)
+    world = offsets.copy()
+    for i, p in enumerate(parents):
+        if p >= 0:
+            world[i] += world[p]
+    binds = np.tile(np.eye(4, dtype=np.float32), (len(names), 1, 1))
+    binds[:, :3, 3] = -world
+    count = len(names)
+    return Skeleton(
+        names,
+        {
+            "parent": parents,
+            "translation": offsets,
+            "rotation": np.tile([0.0, 0.0, 0.0, 1.0], (count, 1)).astype(np.float32),
+            "scale": np.ones((count, 3), dtype=np.float32),
+            "inverse_bind": binds,
+            "inherit_scale": np.ones(count, dtype=bool),
+            "follow": np.full(count, -1, dtype=np.int32),
+        },
+    )
+
+
+def _sphere_mesh(center: tuple[float, float, float], radius: float, rings: int = 8, sectors: int = 12) -> Geometry:
+    cx, cy, cz = center
+    pts: list[list[float]] = [[cx, cy + radius, cz]]
+    for r in range(1, rings):
+        theta = math.pi * r / rings
+        st, ct = math.sin(theta), math.cos(theta)
+        for s in range(sectors):
+            phi = 2.0 * math.pi * s / sectors
+            pts.append([cx + radius * st * math.cos(phi), cy + radius * ct, cz + radius * st * math.sin(phi)])
+    south = len(pts)
+    pts.append([cx, cy - radius, cz])
+    tris: list[list[int]] = []
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([0, 1 + nxt, 1 + s])
+    for r in range(1, rings - 1):
+        row0 = 1 + (r - 1) * sectors
+        row1 = 1 + r * sectors
+        for s in range(sectors):
+            nxt = (s + 1) % sectors
+            a, b, c, d = row0 + s, row0 + nxt, row1 + nxt, row1 + s
+            tris.extend([[a, b, c], [a, c, d]])
+    last_row = 1 + (rings - 2) * sectors
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([last_row + s, last_row + nxt, south])
+    return Geometry.polygons(pts, tris)
+
+
+def _cylinder_mesh(
+    center: tuple[float, float, float],
+    radius: float,
+    height: float,
+    sectors: int = 12,
+    rings: int = 6,
+) -> Geometry:
+    cx, cy, cz = center
+    pts: list[list[float]] = []
+    for r in range(rings + 1):
+        y = cy - 0.5 * height + height * r / rings
+        for s in range(sectors):
+            phi = 2.0 * math.pi * s / sectors
+            pts.append([cx + radius * math.cos(phi), y, cz + radius * math.sin(phi)])
+    tris: list[list[int]] = []
+    for r in range(rings):
+        row0 = r * sectors
+        row1 = (r + 1) * sectors
+        for s in range(sectors):
+            nxt = (s + 1) % sectors
+            a, b, c, d = row0 + s, row0 + nxt, row1 + nxt, row1 + s
+            tris.extend([[a, b, c], [a, c, d]])
+    return Geometry.polygons(pts, tris)
+
+
+def _validate_vrm(file: Path) -> None:
+    if not (TOOLS / "vrm-validator" / "node_modules" / "vrm-validator").is_dir():
+        pytest.skip("vrm-validator not installed")
+    node = shutil.which("node")
+    assert node is not None
+    res = subprocess.run(  # noqa: S603
+        [node, str(TOOLS / "vrm-validator" / "validate.mjs"), str(file)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    report: dict[str, Any] = json.loads(res.stdout)
+    assert res.returncode == 0, [m for m in report["issues"]["messages"] if m["severity"] == 0]
+
+
+def _gltf_json(glb_bytes: bytes) -> dict[str, Any]:
+    (length,) = struct.unpack_from("<I", glb_bytes, 12)
+    root: dict[str, Any] = json.loads(glb_bytes[20 : 20 + length])
+    return root
+
+
+def _dist_to_segment(pt: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    ab = b - a
+    len2 = float(np.dot(ab, ab))
+    if len2 <= 1e-18:
+        return float(np.linalg.norm(pt - a))
+    t = max(0.0, min(1.0, float(np.dot(pt - a, ab)) / len2))
+    return float(np.linalg.norm(pt - (a + ab * t)))
+
+
+def test_fit_colliders_sphere_capsule_auto_rotated_and_multi_collider() -> None:
+    skel = _make_humanoid_skeleton()
+    # Rotate Head by 45 deg around Y to verify exact inverse joint-local transform.
+    skel = rig.pose_skeleton(skel, turns={"Head": {"axis": [0.0, 1.0, 0.0], "degrees": 45.0}})
+
+    # Build a combined mesh with two tagged face regions: round upper bulb around Head (0, 1.65, 0)
+    # and elongated cylinder around Spine (0, 1.35, 0).
+    sph = _sphere_mesh((0.0, 1.65, 0.02), 0.10)
+    cyl = _cylinder_mesh((0.0, 1.35, 0.0), 0.08, 0.32)
+    n_sph_pts = len(sph.point["position"])
+    n_sph_faces = len(sph.face["size"])
+    pts = np.vstack([sph.point["position"], cyl.point["position"]])
+    tris = np.vstack([sph.corner["point"].reshape(-1, 3), cyl.corner["point"].reshape(-1, 3) + n_sph_pts])
+    n_tot_faces = len(tris)
+    reg_head = np.zeros(n_tot_faces, dtype=bool)
+    reg_head[:n_sph_faces] = True
+    reg_torso = ~reg_head
+    geom = Geometry.polygons(pts, tris).replace(face={"region/upper": reg_head, "region/mid": reg_torso})
+
+    margin = 0.006
+    cols_data, report = rig.fit_colliders(
+        geom,
+        skel,
+        regions={"Head": "upper", "Spine": "mid"},
+        kind="auto",
+        margin_m=margin,
+        groups={"body": ["Head", "Spine"]},
+    )
+    assert isinstance(cols_data, Data)
+    assert report["collider_count"] == 2
+    assert report["sphere_count"] == 1
+    assert report["capsule_count"] == 1
+    assert set(cols_data.value["collider_groups"]["body"]) == {"Head_col", "Spine_col"}
+
+    # Verify world-space enclosure of every vertex in both regions!
+    worlds = rig.world_matrices(skel).astype(np.float64)
+    head_w = worlds[skel.names.index("Head")]
+    head_shape = cols_data.value["colliders"]["Head_col"]["shape"]
+    assert head_shape["kind"] == "sphere"
+    c_world = head_w[:3, :3] @ np.array(head_shape["offset"], dtype=np.float64) + head_w[:3, 3]
+    r_head = float(head_shape["radius"])
+    assert r_head == pytest.approx(0.10 + margin, abs=0.005)
+    sph_dists = np.linalg.norm(sph.point["position"].astype(np.float64) - c_world, axis=1)
+    assert float(sph_dists.max()) <= r_head + 1e-4
+
+    spine_w = worlds[skel.names.index("Spine")]
+    spine_shape = cols_data.value["colliders"]["Spine_col"]["shape"]
+    assert spine_shape["kind"] == "capsule"
+    a_w = spine_w[:3, :3] @ np.array(spine_shape["offset"], dtype=np.float64) + spine_w[:3, 3]
+    b_w = spine_w[:3, :3] @ np.array(spine_shape["tail"], dtype=np.float64) + spine_w[:3, 3]
+    r_spine = float(spine_shape["radius"])
+    for p in cyl.point["position"].astype(np.float64):
+        assert _dist_to_segment(p, a_w, b_w) <= r_spine + 1e-4
+
+    # Explicit point-ID mapping + forced sphere mode + multi-collider splitting on an L-shaped point cloud.
+    bent_pts = np.vstack(
+        [
+            _cylinder_mesh((0.0, 1.30, 0.0), 0.05, 0.25).point["position"],
+            _cylinder_mesh((0.18, 1.42, 0.0), 0.05, 0.25).point["position"],
+        ]
+    )
+    bent_tris = np.array([[0, 1, 2]], dtype=np.uint32)
+    bent_geom = Geometry.polygons(bent_pts, bent_tris)
+    multi_data, multi_rep = rig.fit_colliders(
+        bent_geom,
+        skel,
+        joints={"Spine": bent_geom.point["id"].tolist()},
+        kind="sphere",
+        margin_m=0.004,
+        max_colliders_per_joint=2,
+    )
+    assert multi_rep["collider_count"] == 2
+    assert len(multi_data.value["colliders"]) == 2
+
+
+def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
+    # Horizontal 3-segment chain along +X under root at (0, 1.0, 0).
+    skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("c0", [0.0, 1.0, 0.0]),
+                ("c1", [0.1, 1.0, 0.0]),
+                ("c2", [0.2, 1.0, 0.0]),
+                ("c_leaf", [0.3, 1.0, 0.0]),
+            ]
+        ]
+    )
+
+    # 1. Pure gravity equilibrium + strict bit-for-bit determinism.
+    settled_a, rep_a = simulate.spring_settle(
+        skel,
+        chains={"strand": ["c0", "c1", "c2", "c_leaf"]},
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    settled_b, rep_b = simulate.spring_settle(
+        skel,
+        chains={"strand": ["c0", "c1", "c2", "c_leaf"]},
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep_a["converged"] is True
+    assert rep_a["iterations"] == rep_b["iterations"]
+    assert rep_a["max_bone_length_error_m"] < 1e-10
+    np.testing.assert_array_equal(settled_a.joint["rotation"], settled_b.joint["rotation"])
+    np.testing.assert_array_equal(settled_a.joint["translation"], skel.joint["translation"])
+
+    worlds_g = rig.world_matrices(settled_a)[:, :3, 3]
+    tip_g = worlds_g[settled_a.names.index("c_leaf")]
+    np.testing.assert_allclose(tip_g, [0.0, 0.7, 0.0], atol=2e-3)
+
+    # 2. Collider fitted via rig.fit_colliders deflects the chain with exact clearance.
+    blocker = _sphere_mesh((0.05, 0.85, 0.0), 0.11)
+    cols_data, _ = rig.fit_colliders(blocker, skel, joints=["root"], kind="sphere", margin_m=0.005)
+    hit_r = 0.02
+    settled_c, rep_c = simulate.spring_settle(
+        skel,
+        chains=[["c0", "c1", "c2", "c_leaf"]],
+        colliders=cols_data,
+        stiffness_force=0.2,
+        drag_force=0.5,
+        gravity_power=1.0,
+        hit_radius=hit_r,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep_c["converged"] is True
+    assert rep_c["total_contact_resolutions"] > 0
+    assert rep_c["max_bone_length_error_m"] < 1e-10
+
+    worlds_c = rig.world_matrices(settled_c)[:, :3, 3].astype(np.float64)
+    col_shape = cols_data.value["colliders"]["root_col"]["shape"]
+    root_pos = worlds_c[settled_c.names.index("root")]
+    col_center = root_pos + np.array(col_shape["offset"], dtype=np.float64)
+    min_allowed = float(col_shape["radius"]) + hit_r
+    for jname in ("c1", "c2", "c_leaf"):
+        p = worlds_c[settled_c.names.index(jname)]
+        assert float(np.linalg.norm(p - col_center)) >= min_allowed - 5e-4
+
+
+def _build_proxy_curtain_and_strands() -> tuple[Geometry, Data, Geometry, Geometry]:
+    nx, ny = 4, 4
+    rows = [
+        [[-0.10 + 0.20 * col / nx, 1.60 - 0.30 * row / ny, -0.14] for col in range(nx + 1)] for row in range(ny + 1)
+    ]
+    curtain_quad = surface.subd_cage(rows)
+    cage_geom, _ = surface.surface_shell(curtain_quad, thickness_m=0.025)
+    cage_vol, _ = volume.tet_mesh(cage_geom)
+
+    guides, _ = surface.surface_grid_curves(curtain_quad, mode="grid", count=4, steps=5)
+    cage_z_mid = float(cage_geom.point["position"][:, 2].mean())
+    guides = guides.replace(
+        point={
+            "position": np.column_stack(
+                [
+                    guides.point["position"][:, 0],
+                    guides.point["position"][:, 1],
+                    np.full(len(guides.point["position"]), cage_z_mid, dtype=np.float32),
+                ]
+            )
+        }
+    )
+
+    g_pos = guides.point["position"].astype(np.float64)
+    card_pts: list[list[float]] = []
+    card_tris: list[list[int]] = []
+    for c in range(4):
+        base = len(card_pts)
+        for s in range(5):
+            p = g_pos[c * 5 + s]
+            card_pts.append([float(p[0] - 0.015), float(p[1]), float(p[2])])
+            card_pts.append([float(p[0] + 0.015), float(p[1]), float(p[2])])
+        for s in range(4):
+            a, b, c_i, d = base + 2 * s, base + 2 * s + 1, base + 2 * (s + 1) + 1, base + 2 * (s + 1)
+            card_tris.extend([[a, b, c_i], [a, c_i, d]])
+    return cage_geom, cage_vol, guides, Geometry.polygons(card_pts, card_tris)
+
+
+def _build_body_proxy_mesh(skel_chains: Skeleton) -> Geometry:
+    body_head = _sphere_mesh((0.0, 1.60, 0.0), 0.10)
+    body_torso = _cylinder_mesh((0.0, 1.30, 0.0), 0.10, 0.30)
+    n_bh = len(body_head.point["position"])
+    n_bh_f = len(body_head.face["size"])
+    body_pts = np.vstack([body_head.point["position"], body_torso.point["position"]])
+    body_tris = np.vstack([body_head.corner["point"].reshape(-1, 3), body_torso.corner["point"].reshape(-1, 3) + n_bh])
+    head_mask = np.zeros(len(body_tris), dtype=bool)
+    head_mask[:n_bh_f] = True
+    return Geometry.polygons(body_pts, body_tris).replace(
+        point={
+            "skin_joint": np.tile([skel_chains.names.index("Head"), 0, 0, 0], (len(body_pts), 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (len(body_pts), 1)).astype(np.float32),
+        },
+        face={
+            "region/head_proxy": head_mask,
+            "region/torso_proxy": ~head_mask,
+            "material": np.zeros(len(body_tris), dtype=np.uint16),
+        },
+        whole={"joints": list(skel_chains.names), "materials": ("material/base",)},
+    )
+
+
+def _build_spring_bones_data(fitted_cols: Data, chains: dict[str, list[str]]) -> Data:
+    return Data(
+        {
+            "colliders": dict(fitted_cols.value["colliders"]),
+            "collider_groups": dict(fitted_cols.value["collider_groups"]),
+            "springs": [
+                {
+                    "name": cname,
+                    "joints": [
+                        {
+                            "joint": jname,
+                            "hit_radius": 0.02,
+                            "stiffness": 1.0,
+                            "gravity_power": 0.3,
+                            "gravity_dir": [0.0, -1.0, 0.0],
+                            "drag_force": 0.4,
+                        }
+                        for jname in jnames
+                    ],
+                    "collider_groups": ["body"],
+                    "center": "Hips",
+                }
+                for cname, jnames in chains.items()
+            ],
+        }
+    )
+
+
+@pytest.mark.solver
+def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path) -> None:
+    """End-to-end bake loop: soft_solve (Stark CPU) -> cage_deform -> cluster_chains + bind_chains ->
+    fit_bone_transforms -> fit_colliders -> export_vrm (passing vrm-validator).
+    """
+    base_skel = _make_humanoid_skeleton()
+    cage_geom, cage_vol, guides, strands_mesh = _build_proxy_curtain_and_strands()
+    binding, _ = deform.cage_bind(strands_mesh, cage_geom, volume=cage_vol)
+
+    soft_cage = simulate.soften(cage_geom, material={"kind": "solid", "mu_pa": 8000.0, "kappa_pa": 25000.0})
+    top_y = float(cage_geom.point["position"][:, 1].max())
+    top_ids = [
+        int(pid)
+        for pid, pos in zip(cage_geom.point["id"], cage_geom.point["position"], strict=True)
+        if float(pos[1]) >= top_y - 1e-4
+    ]
+    solved, sim_rep = simulate.soft_solve(
+        bodies={"curtain": {"fixed": top_ids, "density_kg_m3": 300.0}},
+        gravity=[0.0, -9.81, -6.0],
+        iterations=120,
+        tolerance_n=1e-3,
+        threads=1,
+        volumes=cage_vol,
+        curtain=soft_cage,
+    )
+    assert sim_rep["progress"]["converged"] is True
+    sim_cage_pos = solved["curtain"].arrays["position"]
+    assert float(np.linalg.norm(sim_cage_pos - cage_geom.point["position"], axis=1).max()) > 0.005
+
+    deformed_strands, _ = deform.cage_deform(strands_mesh, binding, cage_geom.replace(point={"position": sim_cage_pos}))
+    max_strand_move = float(
+        np.linalg.norm(deformed_strands.point["position"] - strands_mesh.point["position"], axis=1).max()
+    )
+    assert max_strand_move > 0.004
+
+    skel_chains, cluster_rep = rig.cluster_chains(
+        guides, base_skel, parent="Head", count=2, joints_per_chain=4, prefix="strand", symmetry_axis="x"
+    )
+    skinned_strands, bind_rep = skin.bind_chains(
+        strands_mesh,
+        skel_chains,
+        chains=cluster_rep["chains"],
+        root_joint="Head",
+        falloff_m=0.06,
+        root_blend_m=0.02,
+    )
+    assert bind_rep["bound_points"] == len(strands_mesh.point["position"])
+
+    active_chain_joints = [j for chain in cluster_rep["chains"].values() for j in chain[:-1]]
+    baked_out, fit_rep = skin.fit_bone_transforms(
+        skinned_strands,
+        skel_chains,
+        joints=active_chain_joints,
+        fit_weights=False,
+        iterations=25,
+        sim=skin.skin_sample(deformed_strands, skel_chains),
+    )
+    assert fit_rep["rmse_m"] < max_strand_move * 0.6
+    baked_sample = baked_out["sim"]
+    assert isinstance(baked_sample, Data)
+    reconstructed = skin.pose_skin(skinned_strands, rig.pose_skeleton(skel_chains, sample=baked_sample))
+    recon_err = float(
+        np.linalg.norm(reconstructed.point["position"] - deformed_strands.point["position"], axis=1).mean()
+    )
+    assert recon_err < max_strand_move * 0.5
+
+    body_mesh = _build_body_proxy_mesh(skel_chains)
+    fitted_cols, col_rep = rig.fit_colliders(
+        body_mesh,
+        skel_chains,
+        regions={"Head": "head_proxy", "Spine": "torso_proxy"},
+        kind="auto",
+        margin_m=0.005,
+        groups={"body": ["Head", "Spine"]},
+    )
+    assert col_rep["collider_count"] == 2
+    full_sb = _build_spring_bones_data(fitted_cols, cluster_rep["chains"])
+
+    settled_vrm_skel, settle_rep = simulate.spring_settle(skel_chains, spring_bones=full_sb)
+    assert settle_rep["converged"] is True
+    assert settle_rep["chains"] == 2
+    assert settled_vrm_skel.names == skel_chains.names
+
+    values: dict[str, Value] = {
+        "skeleton": skel_chains,
+        "part/body": body_mesh,
+        "part/strands": skinned_strands.replace(
+            face={"material": np.zeros(len(skinned_strands.face["size"]), dtype=np.uint16)},
+            whole={"materials": ("material/base",)},
+        ),
+        "material/base": shading.material_set(open_pbr={"base_color": [0.7, 0.6, 0.8]}),
+        "mapping": Data({"bones": HUMANOID_BONES}),
+        "spring_bones": full_sb,
+    }
+    vrm_bytes, vrm_rep = kata.export_vrm(values, meta=META)
+    assert any(e["subject"] == "spring_bones" and e["kind"] == "converted" for e in vrm_rep["manifest"])
+    root = _gltf_json(vrm_bytes)
+    assert "VRMC_springBone" in root["extensionsUsed"]
+    assert len(root["extensions"]["VRMC_springBone"]["colliders"]) == 2
+    assert len(root["extensions"]["VRMC_springBone"]["springs"]) == 2
+
+    vrm_path = tmp_path / "baked_strands.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    _validate_vrm(vrm_path)

@@ -773,3 +773,82 @@ def surface_grid_curves(  # noqa: PLR0913
     packed = packing.surface(surface) if mode == "stripes" else packing.from_geometry(surface)
     mesh, report = native.surface_grid_curves(packed, spec)
     return packing.to_geometry(mesh, {"deliver": False}), report
+
+
+def _empty_curve_ir() -> Geometry:
+    return Geometry(
+        point={
+            "id": np.zeros(0, dtype=np.uint64),
+            "position": np.zeros((0, 3), dtype=np.float32),
+            "curve_width": np.zeros(0, dtype=np.float32),
+            "curve_thickness": np.zeros(0, dtype=np.float32),
+            "curve_twist": np.zeros(0, dtype=np.float32),
+            "curve_normal": np.zeros((0, 3), dtype=np.float32),
+        },
+        corner={"point": np.zeros(0, dtype=np.uint32)},
+        face={"id": np.zeros(0, dtype=np.uint64), "size": np.zeros(0, dtype=np.uint32)},
+        edge={"point": np.zeros((0, 2), dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+
+
+def _empty_shell() -> Geometry:
+    return Geometry.polygons(
+        np.zeros((0, 3), dtype=np.float32),
+        np.zeros(0, dtype=np.uint32),
+        3,
+    ).replace(whole={"deliver": False})
+
+
+@register(id="extract_strands")
+def extract_strands(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    surface: Geometry | None = None,
+    samples: int = 12,
+    min_length_m: float = 0.005,
+    max_aspect_ratio: float = 0.65,
+    uv_monotone_threshold: float = 0.85,
+    persistence_ratio: float = 0.15,
+    fallback_thickness_m: float = 0.005,
+    min_component_triangles: int = 2,
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
+
+    Splits `geometry` into welded connected components (preserving UV seams), then runs a two-tier pipeline:
+    - Tier 1 (monotonic UV): slices clean monotonic-UV strips or tubes along their longitudinal UV axis.
+    - Tier 2 (geodesic / spectral): uses anchor-surface `heat_distance` on manifold components or falls back
+      to `tufted_fiedler` on non-manifold components (or when `surface` is omitted) with persistence pruning.
+    - Open-sheet fallback: wide open sheets whose width-to-length ratio exceeds `max_aspect_ratio` are emitted
+      into `fallback_shell` (tagged by `region/component_<id>`) for downstream `surface_grid_curves(mode="stripes")`.
+
+    Returns `({"curves": Geometry, "fallback_shell": Geometry}, report)` where both outputs carry
+    `whole["deliver"] == False` and `curves` populates `edge["point"]`, `curve_width`, `curve_thickness`,
+    `curve_twist`, and `curve_normal`.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> strip = subd_cage([[[x * 0.02, (5 - y) * 0.05, 0.0] for x in range(2)] for y in range(6)])
+    >>> out, report = extract_strands(strip, samples=6)
+    >>> report["curves"], out["curves"].whole["deliver"]
+    (1, False)
+    """
+    spec: dict[str, Any] = {
+        "samples": int(samples),
+        "min_length_m": float(min_length_m),
+        "max_aspect_ratio": float(max_aspect_ratio),
+        "uv_monotone_threshold": float(uv_monotone_threshold),
+        "persistence_ratio": float(persistence_ratio),
+        "fallback_thickness_m": float(fallback_thickness_m),
+        "min_component_triangles": int(min_component_triangles),
+    }
+    packed_surface = None if surface is None else packing.surface(surface)
+    curves_raw, fallback_raw, report = native.extract_strands(
+        packing.from_geometry(geometry), spec, surface=packed_surface
+    )
+    curves_geom = (
+        packing.to_geometry(curves_raw, {"deliver": False}) if len(curves_raw["positions"]) else _empty_curve_ir()
+    )
+    fallback_geom = (
+        packing.to_geometry(fallback_raw, {"deliver": False}) if len(fallback_raw["positions"]) else _empty_shell()
+    )
+    return {"curves": curves_geom, "fallback_shell": fallback_geom}, report
