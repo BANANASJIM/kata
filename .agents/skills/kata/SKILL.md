@@ -364,10 +364,12 @@ Polygon cage queries and edits addressed by stable point and face IDs. Import vi
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `bevel` | step | Bevel an ordered interior edge chain into an all-quad strip (`segments=1`) or dual support loops (`segments=2`). |
 | `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. |
 | `crease` | step | Set subdivision sharpness on edges and point corners, using zero to clear it. |
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
 | `densify` | step | Cut nonoverlapping strips, optionally terminating at specified face IDs. |
+| `inset` | step | Inset or extrude a selected face region with all-quad border walls and per-sector manifold splitting. |
 | `patch_replace` | step | Replace selected face IDs with the patch polygons and bridge the two boundaries. |
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
 | `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with an all-quad pattern mesh. |

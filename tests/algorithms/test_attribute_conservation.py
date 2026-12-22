@@ -331,6 +331,45 @@ def test_topology_crease_and_shape_fair_conserve_attributes() -> None:
     _assert_canonical_invariants(creased, label="topology.crease")
     assert creased.whole["smooth_grazing"] is True
 
+    inset_one, inset_rep = topology.inset(dirty_base, faces=[600], thickness_m=0.02, depth_m=0.005)
+    assert inset_rep["dropped_attributes"] == []
+    _assert_canonical_invariants(inset_one, label="topology.inset(single)")
+    assert "rest" in inset_one.point
+    assert "pin.L" in inset_one.whole["landmarks"]
+    assert inset_one.whole["smooth_grazing"] is True
+
+    inset_extrude, extrude_rep = topology.inset(dirty_base, faces=[600, 601], thickness_m=0.0, depth_m=0.01)
+    assert extrude_rep["dropped_attributes"] == []
+    _assert_canonical_invariants(inset_extrude, label="topology.inset(extrude)")
+
+    bevel_s1, bev1_rep = topology.bevel(dirty_base, vertices=[101, 104, 107], width_m=0.02, segments=1)
+    assert bev1_rep["dropped_attributes"] == []
+    _assert_canonical_invariants(bevel_s1, label="topology.bevel(segments=1)")
+    assert "rest" in bevel_s1.point
+    assert "pin.L" in bevel_s1.whole["landmarks"]
+
+    bevel_s2, bev2_rep = topology.bevel(dirty_base, vertices=[101, 104, 107], width_m=0.02, segments=2)
+    assert bev2_rep["dropped_attributes"] == []
+    _assert_canonical_invariants(bevel_s2, label="topology.bevel(segments=2)")
+    assert "rest" in bevel_s2.point
+    assert "pin.L" in bevel_s2.whole["landmarks"]
+
+    # Subdivide via inset once so an interior-to-interior edge exists for testing segments=2 kite termination.
+    inset_patch, _ = topology.inset(dirty_base, faces=[600, 601, 602, 603], thickness_m=0.02)
+    center_idx = int(np.flatnonzero(inset_patch.point["id"] == 104)[0])
+    adj_mask = np.any(inset_patch.edge["point"] == center_idx, axis=1)
+    adj_pts = [
+        int(inset_patch.point["id"][b if a == center_idx else a]) for a, b in inset_patch.edge["point"][adj_mask]
+    ]
+    bevel_kite, kite_rep = topology.bevel(
+        inset_patch,
+        vertices=[104, adj_pts[0]],
+        width_m=0.01,
+        segments=2,
+    )
+    assert kite_rep["dropped_attributes"] == []
+    _assert_canonical_invariants(bevel_kite, label="topology.bevel(interior_kite)")
+
     faired_cot, _ = shape.fair(base, radius_m=0.05, ids=[104], preserve_volume=0.0)
     _assert_canonical_invariants(faired_cot, label="shape.fair(cotangent)")
 
