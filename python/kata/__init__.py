@@ -22,7 +22,7 @@ from kata.core.error import Failed, Refused
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step
 from kata.core.value import Data, Geometry, Image, Skeleton
-from kata.inspect import compare_images, contact_sheet, orbit_camera, render_orbit, write_review_html
+from kata.inspect import compare_images, orbit_camera, render_orbit
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
@@ -56,7 +56,6 @@ __all__ = [
     "algorithms",
     "compare",
     "compare_images",
-    "contact_sheet",
     "export",
     "export_glb",
     "export_mtlx",
@@ -74,7 +73,6 @@ __all__ = [
     "save",
     "spec",
     "write_image",
-    "write_review_html",
 ]
 
 
@@ -147,8 +145,6 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.orbit_camera", orbit_camera),
         ("kata.compare_images", compare_images),
         ("kata.render_orbit", render_orbit),
-        ("kata.contact_sheet", contact_sheet),
-        ("kata.write_review_html", write_review_html),
         ("kata.export", export),
         ("kata.export_glb", export_glb),
         ("kata.export_vrm", export_vrm),
@@ -793,15 +789,26 @@ def export_usd(
     path: str | Path | None = None,
     format: Literal["usd", "usda", "usdc", "usdz"] | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
+    include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
 
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
+    `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
+    attributes, and `edge["region/*"]` masks. Parts marked `whole["deliver"] is False` are skipped by default
+    (recorded in `report["skipped"]` and `report["warnings"]`); pass `include_non_deliver=True` to include them.
     Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
-    return io_export.export_usd(_values(target), path=path, format=format, image_files=image_files)
+    return io_export.export_usd(
+        _values(target),
+        path=path,
+        format=format,
+        image_files=image_files,
+        include_non_deliver=include_non_deliver,
+    )
 
 
 def map_for_export(
@@ -880,6 +887,7 @@ def export(
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
+    include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -895,6 +903,7 @@ def export(  # noqa: PLR0913
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
     values = _values(target)
@@ -928,6 +937,7 @@ def export(  # noqa: PLR0913
             mapping=_unwrap_export_mapping(mapping, "mapping"),
             drivers=_unwrap_export_mapping(drivers, "drivers"),
             spring_bones=_unwrap_export_mapping(spring_bones, "spring_bones"),
+            include_non_deliver=include_non_deliver,
         )
     message = (
         f"unknown export format {format!r}; "

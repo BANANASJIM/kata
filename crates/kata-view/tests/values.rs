@@ -58,6 +58,9 @@ fn render_values_supports_slash_names_raw_textures_and_only_filter() {
                 assignments: &[0, 0],
                 positions: &left.positions,
                 normals: None,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
             },
             PartInput {
                 name: "body/right",
@@ -66,6 +69,9 @@ fn render_values_supports_slash_names_raw_textures_and_only_filter() {
                 assignments: &[0, 0],
                 positions: &right.positions,
                 normals: None,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
             },
         ],
         materials: &materials,
@@ -109,6 +115,9 @@ fn linear_rgba16_texture_encodes_properly_for_srgb_base_color() {
             assignments: &[0, 0],
             positions: &mesh.positions,
             normals: None,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
         }],
         materials: &materials,
         images: &images,
@@ -156,6 +165,9 @@ fn raw_texture_rejects_zero_size_or_mismatched_length() {
                 assignments: &[0, 0],
                 positions: &mesh.positions,
                 normals: None,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
             }],
             materials: &materials,
             images: &images,
@@ -164,4 +176,177 @@ fn raw_texture_rejects_zero_size_or_mismatched_length() {
             .expect_err("invalid raw texture");
         assert!(matches!(err, Error::Image(_)), "{err:?}");
     }
+}
+
+#[test]
+fn faceless_edge_curves_render_as_camera_facing_ribbons_with_pick_invariance() {
+    let mut curve_mesh = Mesh {
+        positions: vec![[0.0, -0.5, 0.0], [0.0, 0.0, 0.0], [0.0, 0.5, 0.0]].into(),
+        indices: vec![].into(),
+        ..Mesh::default()
+    };
+    curve_mesh.attributes.insert(
+        "curve_width".to_owned(),
+        kata_model::Attribute::floats(1, vec![0.12, 0.12, 0.12]),
+    );
+    let edges = [[0u32, 1], [1, 2]];
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [48, 48];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.2});
+    let input = SceneInput {
+        parts: vec![PartInput {
+            name: "guides/line",
+            mesh: &curve_mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &curve_mesh.positions,
+            normals: None,
+            edges: &edges,
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+
+    let clay = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("clay".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("clay curve render");
+    let flat = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("flat".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("flat curve render");
+    assert_eq!(clay.parts, vec!["guides/line"]);
+    assert!(clay.defaults.iter().all(|d| !d.contains("curve_width")));
+    // Measurement channels are identical across shaders.
+    assert_eq!(clay.id, flat.id);
+    assert_eq!(clay.depth, flat.depth);
+    assert_eq!(clay.normal, flat.normal);
+    // Upper and lower halves of the vertical curve map cleanly to edges 1 and 0.
+    let lower = clay.id[34 * 48 + 24];
+    let upper = clay.id[14 * 48 + 24];
+    assert_eq!(lower, [0, 0]);
+    assert_eq!(upper, [0, 1]);
+    assert!((clay.depth[24 * 48 + 24] - 2.0).abs() < 1e-3);
+
+    // Omitting curve_width uses default width (5 mm) and records it in output.defaults.
+    let default_curve = Mesh {
+        positions: vec![[0.0, -0.05, 0.0], [0.0, 0.05, 0.0]].into(),
+        indices: vec![].into(),
+        ..Mesh::default()
+    };
+    let single_edge = [[0u32, 1]];
+    let input_default = SceneInput {
+        parts: vec![PartInput {
+            name: "guides/default",
+            mesh: &default_curve,
+            slots: &[],
+            assignments: &[],
+            positions: &default_curve.positions,
+            normals: None,
+            edges: &single_edge,
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let auto = render_values(
+        &input_default,
+        &json!(null),
+        &Recipe::default(),
+        &options,
+        &Frames::new(),
+    )
+    .expect("default curve auto-frame render");
+    assert!(auto.defaults.iter().any(|d| d.contains("curve_width")));
+    assert!(auto.id.iter().any(|&[p, e]| p == 0 && e == 0));
+}
+
+#[test]
+fn attribute_shader_uses_vertex_and_triangle_colors_without_altering_measurements() {
+    let mesh = quad();
+    let tri_colors = [[1.0f32, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [32, 32];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0});
+    let plain_input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: None,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let colored_input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: None,
+            edges: &[],
+            triangle_colors: &tri_colors,
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let base = render_values(
+        &plain_input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("clay".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("clay render");
+    let attr = render_values(
+        &colored_input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("attribute".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("attribute render");
+    assert_eq!(base.id, attr.id);
+    assert_eq!(base.depth, attr.depth);
+    assert_eq!(base.normal, attr.normal);
+    // Triangle 0 (bottom-right) is red; triangle 1 (top-left) is blue.
+    let px_t0 = attr.color[24 * 32 + 24];
+    let px_t1 = attr.color[8 * 32 + 8];
+    assert!(px_t0[0] > 240 && px_t0[2] < 15, "{px_t0:?}");
+    assert!(px_t1[2] > 240 && px_t1[0] < 15, "{px_t1:?}");
 }

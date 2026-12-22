@@ -20,22 +20,28 @@ pub(super) fn pipelines(
 ) -> Result<BTreeMap<PipelineKey, wgpu::RenderPipeline>, Error> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let geom_module = module(device, &program::geometry_module());
-    let geometry = pipeline(
-        device,
-        &[&layouts.camera, &layouts.material],
-        &geom_module,
-        &[ID, SURFACE],
-        PipelineKey::Geometry,
-        1,
-    );
-    let mut result = BTreeMap::from([(PipelineKey::Geometry, geometry)]);
+    let mut result = BTreeMap::new();
+    for ribbon in [false, true] {
+        let key = PipelineKey::Geometry { ribbon };
+        result.insert(
+            key,
+            pipeline(
+                device,
+                &[&layouts.camera, &layouts.material],
+                &geom_module,
+                &[ID, SURFACE],
+                key,
+                1,
+            ),
+        );
+    }
     let mut groups = vec![&layouts.camera, &layouts.material, &layouts.inputs];
     if let Some(layout) = &layouts.shadows {
         groups.push(layout);
-        result.insert(
-            PipelineKey::Shadow,
-            pipeline(device, &groups[..2], &geom_module, &[], PipelineKey::Shadow, 1),
-        );
+        for ribbon in [false, true] {
+            let key = PipelineKey::Shadow { ribbon };
+            result.insert(key, pipeline(device, &groups[..2], &geom_module, &[], key, 1));
+        }
     }
     let shader = module(device, &program.module(active));
     for command in commands {
@@ -116,7 +122,7 @@ pub(super) fn pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: if matches!(key, PipelineKey::Geometry | PipelineKey::Shadow) {
+            format: if matches!(key, PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. }) {
                 ZBUFFER
             } else {
                 STENCIL
@@ -179,14 +185,16 @@ const fn stencil_state(key: StencilKey) -> wgpu::StencilState {
 
 const fn depth_compare(key: PipelineKey) -> wgpu::CompareFunction {
     match key {
-        PipelineKey::Geometry | PipelineKey::Shadow => wgpu::CompareFunction::Less,
+        PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. } => wgpu::CompareFunction::Less,
         PipelineKey::Shader(key) => compare_op(key.depth_compare),
     }
 }
 
 const fn cull_mode(key: PipelineKey) -> Option<wgpu::Face> {
     match key {
-        PipelineKey::Geometry | PipelineKey::Shadow | PipelineKey::Shader(ShaderPipelineKey { cull: None, .. }) => None,
+        PipelineKey::Geometry { .. }
+        | PipelineKey::Shadow { .. }
+        | PipelineKey::Shader(ShaderPipelineKey { cull: None, .. }) => None,
         PipelineKey::Shader(ShaderPipelineKey {
             cull: Some(CullFace::Front),
             ..
@@ -200,7 +208,7 @@ const fn cull_mode(key: PipelineKey) -> Option<wgpu::Face> {
 
 const fn stencil(key: PipelineKey) -> wgpu::StencilState {
     match key {
-        PipelineKey::Geometry | PipelineKey::Shadow => wgpu::StencilState {
+        PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. } => wgpu::StencilState {
             front: wgpu::StencilFaceState::IGNORE,
             back: wgpu::StencilFaceState::IGNORE,
             read_mask: 0,

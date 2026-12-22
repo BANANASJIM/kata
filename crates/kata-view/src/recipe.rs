@@ -184,6 +184,10 @@ pub enum Backend {
     Cpu,
 }
 
+const fn default_curve_width() -> f32 {
+    0.005
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shading {
@@ -194,6 +198,9 @@ pub struct Shading {
     pub background: [f32; 3],
     /// Opacity a BLEND texel needs for the geometry pass (ID, normal, depth) to see it.
     pub blend_pick: f32,
+    /// Fallback world width in metres for faceless edge-curve ribbons without `curve_width`.
+    #[serde(default = "default_curve_width")]
+    pub curve_width: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -49,7 +49,7 @@ ALLOWED = {
         "kernels",
     },
     "view": {"core.events", "core.value", "core.packing", "kernels"},
-    "inspect": {"core.value", "kernels", "view"},
+    "inspect": {"core.value", "view"},
     "algorithms": {
         "core.algorithm",
         "core.material_schema",

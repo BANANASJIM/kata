@@ -15,6 +15,9 @@ pub struct PartInput<'a> {
     pub mesh: &'a Mesh,
     pub positions: &'a Column<[f32; 3]>,
     pub normals: Option<Column<[f32; 3]>>,
+    pub edges: &'a [[u32; 2]],
+    pub triangle_colors: &'a [[f32; 4]],
+    pub edge_colors: &'a [[f32; 4]],
 }
 
 pub struct Scene<'a> {
@@ -33,10 +36,68 @@ pub struct Shown<'a> {
     pub mesh: &'a Mesh,
     pub points: &'a Column<[f32; 3]>,
     pub normals: Column<[f32; 3]>,
+    pub edges: &'a [[u32; 2]],
+    pub triangle_colors: &'a [[f32; 4]],
+    pub edge_colors: &'a [[f32; 4]],
+}
+
+impl Shown<'_> {
+    #[must_use]
+    pub fn is_curves(&self) -> bool {
+        !self.edges.is_empty() && self.mesh.indices.is_empty()
+    }
 }
 
 impl<'a> Scene<'a> {
     pub fn from_parts(parts: &[PartInput<'a>], recipe: &Recipe) -> Result<Self, Error> {
+        for part in parts {
+            let vertices = part.positions.len();
+            if let Some(&bad) = part.edges.iter().flatten().find(|&&index| index as usize >= vertices) {
+                return Err(Error::Geometry(format!(
+                    "{}: edge references vertex {bad}; valid vertices are 0..{vertices}",
+                    part.name
+                )));
+            }
+            if !part.triangle_colors.is_empty() && part.triangle_colors.len() != part.mesh.indices.len() {
+                return Err(Error::Geometry(format!(
+                    "{}: triangle_colors has {} rows; mesh has {} triangles",
+                    part.name,
+                    part.triangle_colors.len(),
+                    part.mesh.indices.len()
+                )));
+            }
+            if !part.edge_colors.is_empty() && part.edge_colors.len() != part.edges.len() {
+                return Err(Error::Geometry(format!(
+                    "{}: edge_colors has {} rows; part has {} edges",
+                    part.name,
+                    part.edge_colors.len(),
+                    part.edges.len()
+                )));
+            }
+            if !part.edges.is_empty()
+                && part.mesh.indices.is_empty()
+                && let Some(widths) = part.mesh.attributes.get("curve_width")
+            {
+                if widths.width != 1 {
+                    return Err(Error::Geometry(format!(
+                        "{}: curve_width must be scalar (width 1), got width {}",
+                        part.name, widths.width
+                    )));
+                }
+                let Some(values) = widths.as_floats() else {
+                    return Err(Error::Geometry(format!(
+                        "{}: curve_width must hold finite non-negative floats",
+                        part.name
+                    )));
+                };
+                if let Some(&bad) = values.iter().find(|&&w| !w.is_finite() || w < 0.0) {
+                    return Err(Error::Geometry(format!(
+                        "{}: curve_width must be finite and >= 0.0, got {bad}",
+                        part.name
+                    )));
+                }
+            }
+        }
         let mut named = recipe.hide.iter().chain(recipe.only.iter().flatten());
         if let Some(pattern) = named.find(|pattern| !parts.iter().any(|part| matches_name(pattern, part.name))) {
             let known: Vec<_> = parts.iter().map(|part| part.name).collect();
@@ -69,6 +130,9 @@ impl<'a> Scene<'a> {
                     .normals
                     .clone()
                     .unwrap_or_else(|| kata_model::area_normals(part.positions, &part.mesh.indices)),
+                edges: part.edges,
+                triangle_colors: part.triangle_colors,
+                edge_colors: part.edge_colors,
             })
             .collect();
         Ok(Self { shown, hidden })
@@ -78,7 +142,10 @@ impl<'a> Scene<'a> {
         let mut shown = vec![];
         for part in &self.shown {
             let mut groups = BTreeMap::<_, Vec<_>>::new();
-            if part.assignments.is_empty() {
+            if part.is_curves() {
+                let material = part.slots.first().filter(|slot| !slot.is_empty()).map(String::as_str);
+                groups.insert(material, vec![]);
+            } else if part.assignments.is_empty() {
                 groups.insert(None, vec![]);
             } else {
                 if part.assignments.len() != part.mesh.indices.len() {
@@ -116,7 +183,9 @@ impl<'a> Scene<'a> {
             }
             let batch = &self.shown[*part as usize];
             *part = u32::try_from(batch.original).expect("parts fit");
-            if !batch.triangles.is_empty() {
+            if batch.is_curves() {
+                *triangle /= 2;
+            } else if !batch.triangles.is_empty() {
                 *triangle = u32::try_from(batch.triangles[*triangle as usize]).expect("triangles fit");
             }
         }

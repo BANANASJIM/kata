@@ -20,7 +20,11 @@ pub const ABI_SOURCE: &str = include_str!("../../../assets/shading/abi.wgsl");
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
-const BUILTINS: [(&str, &str); 5] = [
+const BUILTINS: [(&str, &str); 6] = [
+    (
+        include_str!("../../../assets/shading/attribute.json"),
+        include_str!("../../../assets/shading/attribute.wgsl"),
+    ),
     (
         include_str!("../../../assets/shading/clay.json"),
         include_str!("../../../assets/shading/clay.wgsl"),

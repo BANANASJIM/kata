@@ -77,7 +77,7 @@ pub(super) fn run_pass(
         let (range, base_vertex) = &buffers.draws[part];
         let [material, own] = &buffers.groups[part];
         pass.set_bind_group(1, material, &[]);
-        if !matches!(pipeline, PipelineKey::Geometry | PipelineKey::Shadow) {
+        if !matches!(pipeline, PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. }) {
             pass.set_bind_group(2, own, &[]);
         }
         let instance = u32::try_from(part).expect("parts fit");

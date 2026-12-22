@@ -1370,3 +1370,33 @@ def test_transfer_proxy_normals_blend_weight_and_backfacing_ratio() -> None:
         shading.transfer_proxy_normals(quad, proxy_up, blend_weight=[0.0, 0.5, 1.2, 0.0])
     with pytest.raises(ValueError, match="1D"):
         shading.transfer_proxy_normals(quad, proxy_up, blend_weight=np.ones((4, 1), dtype=np.float32))
+
+
+def test_outline_normals_scalar_width_and_bake_ao_faceless_error() -> None:
+    mesh = _two_face_mesh()
+    out = shading.outline_normals(mesh, widths=0.4)
+    np.testing.assert_allclose(out.point["outline_width"], np.full(4, 0.4, dtype=np.float32))
+    out_zero = shading.outline_normals(mesh, widths=0.0)
+    np.testing.assert_allclose(out_zero.point["outline_width"], np.zeros(4, dtype=np.float32))
+
+    with pytest.raises(TypeError, match="widths"):
+        shading.outline_normals(mesh, widths=True)
+    with pytest.raises(ValueError, match="widths"):
+        shading.outline_normals(mesh, widths=-0.2)
+    with pytest.raises(ValueError, match="widths"):
+        shading.outline_normals(mesh, widths=float("nan"))
+
+    # Faceless edge-curve geometry raises an actionable ValueError in bake_ao instead of bare KeyError.
+    faceless = Geometry(
+        point={
+            "id": np.array([0, 1], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    )
+    with pytest.raises(ValueError, match="polygonal geometry with at least one face"):
+        shading.bake_ao(faceless)
+    # Faceless occluder is skipped cleanly instead of raising KeyError.
+    ao_mesh, rep = shading.bake_ao(mesh, occluders=[faceless], rays=8)
+    assert len(ao_mesh.point["ao"]) == 4
+    assert rep["occluder_triangles"] == 0

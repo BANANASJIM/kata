@@ -607,13 +607,19 @@ def test_toon_controls_and_shader_switches_preserve_measurements() -> None:
     np.testing.assert_equal(flat.images["color"].pixels, picture("flat", shading_shift=-0.4).images["color"].pixels)
 
 
-def test_edge_only_geometry_does_not_affect_framing() -> None:
-    line = kata.Geometry.polygons([[100, 0, 0], [100, 1, 0]], []).replace(
-        edge={"point": [[0, 1]]}, whole={"deliver": False}
-    )
-    picture = kata.render({"panel": _quad(), "line": line}, size=(32, 32))
-    assert set(picture.shown) == {"panel"}
-    assert picture.pick(16, 16) is not None
+def test_empty_and_hidden_edge_geometry_do_not_affect_framing() -> None:
+    empty_pts = kata.Geometry.polygons([[100, 0, 0], [100, 1, 0]], [])
+    pic_empty = kata.render({"panel": _quad(), "pts": empty_pts}, size=(32, 32))
+    assert set(pic_empty.shown) == {"panel"}
+    assert any("pts" in w for w in pic_empty.report.value["warnings"])
+    assert pic_empty.pick(16, 16) is not None
+
+    line = empty_pts.replace(edge={"point": [[0, 1]]}, whole={"deliver": False})
+    pic_both = kata.render({"panel": _quad(), "line": line}, size=(32, 32))
+    assert set(pic_both.shown) == {"panel", "line"}
+    pic_hidden = kata.render({"panel": _quad(), "line": line}, look={"hide": ["line"]}, size=(32, 32))
+    assert set(pic_hidden.shown) == {"panel"}
+    assert pic_hidden.pick(16, 16) is not None
 
 
 def test_render_accepts_character_directly(tmp_path: Path) -> None:
@@ -736,3 +742,207 @@ def test_vertex_color_and_hybrid_overlay_render_from_python() -> None:
     rgb_ov = _center(pic_ov)
     assert int(rgb_ov[0]) > 120
     assert int(rgb_ov[2]) > 120
+
+
+def _curve_polyline(
+    *,
+    with_width: bool = True,
+    width: float = 0.14,
+    z: float = 0.0,
+) -> kata.Geometry:
+    point: dict[str, np.ndarray] = {
+        "id": np.array([501, 502, 503], dtype=np.uint64),
+        "position": np.array([[0.0, -0.5, z], [0.0, 0.0, z], [0.0, 0.5, z]], dtype=np.float32),
+        "curve_u": np.array([0.0, 0.5, 1.0], dtype=np.float32),
+        "curve_group": np.array([0, 0, 1], dtype=np.int32),
+    }
+    if with_width:
+        point["curve_width"] = np.full(3, width, dtype=np.float32)
+    return kata.Geometry(
+        point=point,
+        edge={
+            "point": np.array([[0, 1], [1, 2]], dtype=np.uint32),
+            "curve_structure": np.array([10, 20], dtype=np.int32),
+        },
+    )
+
+
+def test_faceless_edge_curve_ribbon_preview_pick_and_invariance() -> None:
+    # Standalone faceless curve with no face table at all (must never raise KeyError: 'size').
+    curves = _curve_polyline(with_width=True, width=0.14)
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.2}
+    clay = kata.render({"guides/strand": curves}, cam, look={"shader": "clay"}, size=(64, 64))
+    assert list(clay.shown) == ["guides/strand"]
+    assert not any("curve_width" in d for d in clay.report.value["defaults"])
+
+    # Pick on lower edge (points 501-502) and upper edge (points 502-503): face is None, depth & position accurate.
+    hit_lo = clay.pick(32, 46)
+    hit_hi = clay.pick(32, 18)
+    assert hit_lo is not None
+    assert hit_hi is not None
+    assert hit_lo["slot"] == "guides/strand"
+    assert hit_lo["face"] is None
+    assert hit_lo["points"] == [501, 502]
+    assert hit_lo["depth"] == pytest.approx(2.0, abs=1e-3)
+    assert hit_lo["position"][2] == pytest.approx(0.0, abs=1e-3)
+    assert hit_hi["face"] is None
+    assert hit_hi["points"] == [502, 503]
+
+    # Measurement channels and pick results are invariant to shader, lighting, and present post-processing.
+    custom_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.9, -0.3, 0.3], "color": [0.8, 0.9, 1.0], "intensity": 1.4}],
+        "ambient": {"color": [0.1, 0.2, 0.3], "intensity": 0.4},
+        "time": 0.0,
+        "seed": 0,
+    }
+    styled = kata.render(
+        {"guides/strand": curves},
+        clay.camera,
+        look={
+            "shader": "hybrid",
+            "lighting": custom_lighting,
+            "present": {"exposure": 0.6, "tint": [1.0, 0.85, 0.7]},
+        },
+        size=(64, 64),
+    )
+    for channel in ("id", "depth", "normal", "position"):
+        assert np.array_equal(clay.images[channel].pixels, styled.images[channel].pixels, equal_nan=True), channel
+    assert styled.pick(32, 46) == hit_lo
+    assert styled.pick(32, 18) == hit_hi
+
+    # Curve-only auto-framing works even on a strictly vertical curve without curve_width, recording default width.
+    default_curves = kata.Geometry(
+        point={
+            "id": np.array([601, 602], dtype=np.uint64),
+            "position": np.array([[0.0, -0.05, 0.0], [0.0, 0.05, 0.0]], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+    )
+    auto = kata.render({"guides/auto": default_curves}, size=(48, 48))
+    assert list(auto.shown) == ["guides/auto"]
+    assert any("curve_width" in d for d in auto.report.value["defaults"])
+    assert bool(np.any(auto.images["id"].pixels[:, :, 0] >= 0))
+
+    # Mixed mesh + faceless curve + truly empty geometry: curves & mesh render, empty slot recorded in warnings.
+    mixed = kata.render(
+        {
+            "part/back": _quad((0.0, -0.2), ids=(10, 100)),
+            "guides/front": _curve_polyline(with_width=True, width=0.14, z=0.2),
+            "part/empty": kata.Geometry(),
+        },
+        cam,
+        look={"shader": "clay"},
+        size=(64, 64),
+    )
+    assert set(mixed.shown) == {"part/back", "guides/front"}
+    assert any("part/empty" in w for w in mixed.report.value["warnings"])
+    front_hit = mixed.pick(32, 46)
+    back_hit = mixed.pick(8, 32)
+    assert front_hit is not None
+    assert front_hit["slot"] == "guides/front"
+    assert front_hit["face"] is None
+    assert back_hit is not None
+    assert back_hit["slot"] == "part/back"
+    assert back_hit["face"] == 100
+
+    # Scene with only truly empty geometry explains which slot was skipped.
+    with pytest.raises(ValueError, match="part/empty"):
+        kata.render({"part/empty": kata.Geometry()}, size=(32, 32))
+
+
+def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors() -> None:
+    quad = _quad(ids=(10, 100)).replace(
+        point={"ao": np.array([0.0, 1.0, 1.0, 0.0], dtype=np.float32)},
+        face={"region/flag": np.array([True], dtype=bool)},
+    )
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    base = kata.render({"panel": quad}, cam, look={"shader": "clay"}, size=(48, 48))
+    ao_pic = kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "ao"}, size=(48, 48))
+
+    # Continuous Viridis colormap: left edge (ao=0) is dark purple, right edge (ao=1) is bright yellow.
+    left_px = ao_pic.images["color"].pixels[24, 2]
+    right_px = ao_pic.images["color"].pixels[24, 46]
+    assert int(right_px[0]) > 220
+    assert int(right_px[1]) > 200
+    assert int(right_px[2]) < 60
+    assert int(left_px[0]) < 100
+    assert int(left_px[1]) < 60
+    assert int(left_px[2]) > 60
+    assert any("viridis" in d for d in ao_pic.report.value["defaults"])
+    assert ao_pic.look.value["attribute"] == "ao"
+    # Round-trip look produces identical color.
+    ao_again = kata.render({"panel": quad}, ao_pic.camera, look=ao_pic.look, size=(48, 48))
+    assert np.array_equal(ao_again.images["color"].pixels, ao_pic.images["color"].pixels)
+
+    # Measurement channels stay bit-for-bit identical between clay and attribute look (point and face columns).
+    for channel in ("id", "depth", "normal", "position"):
+        assert np.array_equal(base.images[channel].pixels, ao_pic.images[channel].pixels, equal_nan=True), channel
+
+    # Per-face categorical attribute on a two-face mesh without altering measurements.
+    two_tri = kata.Geometry.polygons(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+    ).replace(face={"group_id": np.array([0, 1], dtype=np.int32)})
+    two_base = kata.render({"m": two_tri}, cam, look={"shader": "clay"}, size=(48, 48))
+    two_attr = kata.render({"m": two_tri}, cam, look={"shader": "attribute", "attribute": "group_id"}, size=(48, 48))
+    for channel in ("id", "depth", "normal", "position"):
+        assert np.array_equal(two_base.images[channel].pixels, two_attr.images[channel].pixels, equal_nan=True), channel
+    assert not np.array_equal(two_attr.images["color"].pixels[36, 36], two_attr.images["color"].pixels[12, 12])
+
+    # Faceless edge-curve point and edge attributes (curve_u, curve_group, curve_structure).
+    curves = _curve_polyline(with_width=True, width=0.16)
+    c_cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.2}
+    c_u = kata.render({"g": curves}, c_cam, look={"shader": "attribute", "attribute": "curve_u"}, size=(48, 48))
+    assert not np.array_equal(c_u.images["color"].pixels[38, 24], c_u.images["color"].pixels[10, 24])
+    c_struct = kata.render(
+        {"g": curves}, c_cam, look={"shader": "attribute", "attribute": "curve_structure"}, size=(48, 48)
+    )
+    assert not np.array_equal(c_struct.images["color"].pixels[38, 24], c_struct.images["color"].pixels[10, 24])
+
+    # Validation errors: missing attribute name, attribute without attribute shader, unknown column, non-scalar column.
+    with pytest.raises(ValueError, match="requires look\\['attribute'\\]"):
+        kata.render({"panel": quad}, cam, look={"shader": "attribute"}, size=(32, 32))
+    with pytest.raises(ValueError, match="shader"):
+        kata.render({"panel": quad}, cam, look={"shader": "clay", "attribute": "ao"}, size=(32, 32))
+    with pytest.raises(ValueError, match="not found"):
+        kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "no_such_col"}, size=(32, 32))
+    with pytest.raises(ValueError, match="1D scalar"):
+        kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "position"}, size=(32, 32))
+
+    # High-bit uint64 stable IDs (>= 2**63) never wrap negative into dark gray and produce distinct colors.
+    high_id_mesh = kata.Geometry.polygons(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+        face_ids=np.array([np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)], dtype=np.uint64),
+    ).replace(face={"high_id": np.array([np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)], dtype=np.uint64)})
+    high_pic = kata.render(
+        {"m": high_id_mesh}, cam, look={"shader": "attribute", "attribute": "high_id"}, size=(48, 48)
+    )
+    px_a = high_pic.images["color"].pixels[36, 36, :3]
+    px_b = high_pic.images["color"].pixels[12, 12, :3]
+    assert not np.array_equal(px_a, px_b)
+    # Neither face is painted neutral dark gray (r == g == b ~ 118).
+    assert int(px_a.max()) - int(px_a.min()) > 30
+    assert int(px_b.max()) - int(px_b.min()) > 30
+
+    # Topology column corner["point"] is excluded from available scalar columns and raises actionable ValueError.
+    with pytest.raises(ValueError, match="not found") as exc_point:
+        kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "point"}, size=(32, 32))
+    assert "point" not in str(exc_point.value).split("available scalar columns:")[-1]
+
+    # Unknown `only` pattern with attribute look defers to kata-view's canonical part-matching error.
+    with pytest.raises(ValueError, match="matches no part"):
+        kata.render(
+            {"panel": quad},
+            cam,
+            look={"shader": "attribute", "attribute": "ao", "only": ["nonexistent"]},
+            size=(32, 32),
+        )
+    # Non-sequence `only` string is rejected by native look schema validation instead of iterated char-by-char.
+    with pytest.raises(ValueError, match="sequence"):
+        kata.render(
+            {"panel": quad},
+            cam,
+            look={"shader": "attribute", "attribute": "ao", "only": "panel"},
+            size=(32, 32),
+        )

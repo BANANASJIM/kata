@@ -164,9 +164,11 @@ def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
             | dict(part.get("curve_attrs") or {})
             | {f"morph/{name}": deltas for name, deltas in (part.get("morphs") or {}).items()}
         )
-        edge_cols: dict[str, Any] = {"point": part["edge_points"]} | {
-            f"region/{name}": mask for name, mask in (part.get("edge_regions") or {}).items()
-        }
+        edge_cols: dict[str, Any] = (
+            {"point": part["edge_points"]}
+            | {f"region/{name}": mask for name, mask in (part.get("edge_regions") or {}).items()}
+            | dict(part.get("edge_attrs") or {})
+        )
         return Geometry(
             point=point_cols,
             corner={"point": np.empty(0, dtype=np.uint32)},

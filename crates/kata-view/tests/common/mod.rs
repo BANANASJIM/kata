@@ -64,6 +64,9 @@ impl Fixture {
                 normals: None,
                 slots: mesh.material.as_slice(),
                 assignments: if mesh.material.is_some() { &[0, 0] } else { &[] },
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
             })
             .collect();
         render_values(

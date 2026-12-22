@@ -70,7 +70,9 @@ impl Layer {
                 let cast_mask = material.map_or(1, |m| m.draw.cast_shadow);
                 (size > 0 && (cast_mask & mask) != 0).then_some(Draw {
                     part,
-                    pipeline: PipelineKey::Shadow,
+                    pipeline: PipelineKey::Shadow {
+                        ribbon: scene.shown[part].is_curves(),
+                    },
                     reference: 0,
                 })
             })

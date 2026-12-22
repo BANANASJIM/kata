@@ -335,6 +335,18 @@ def _extract_polylines(edge_points: Any, n_points: int) -> tuple[Any, Any, Any]:
     )
 
 
+_CURVE_FLOAT_MAX_WIDTH = 4
+_CURVE_ATTR_2D_NDIM = 2
+
+
+def _is_supported_curve_attr(arr: np.ndarray[Any, Any]) -> bool:
+    if arr.dtype.kind in ("U", "S", "O", "b") or np.issubdtype(arr.dtype, np.integer):
+        return arr.ndim == 1
+    if np.issubdtype(arr.dtype, np.floating):
+        return arr.ndim == 1 or (arr.ndim == _CURVE_ATTR_2D_NDIM and 1 <= arr.shape[1] <= _CURVE_FLOAT_MAX_WIDTH)
+    return False
+
+
 def _record_dropped_geometry_data(
     geo: Geometry,
     raw_name: str,
@@ -353,7 +365,7 @@ def _record_dropped_geometry_data(
         _manifest_entry(manifest, "dropped", subject, "edge.seam omitted from USD")
 
     point_prefixes = ("morph/", "curve_") if is_curves else ("morph/",)
-    edge_prefixes = ("region/",) if is_curves else ()
+    edge_prefixes = ("region/", "curve_") if is_curves else ()
     tables = (
         ("point", geo.point, _HANDLED_POINT_COLS, point_prefixes),
         ("corner", geo.corner, _HANDLED_CORNER_COLS | handled_uvs, ()),
@@ -481,11 +493,35 @@ def _pack_curves_for_usd(
     mat_names = [_material_name(_canonical_material_slot(ref)) if ref else "" for ref in mat_slots]
     _, fallback_color, fallback_opacity = _material_fallbacks(mat_names, ctx.materials)
 
-    curve_attrs = {
-        col: np.asarray(arr)[vert_order]
-        for col, arr in geo.point.items()
-        if col.startswith("curve_") and col not in ("curve_width", "curve_normal")
-    }
+    subject = f"part {raw_name}"
+    curve_attrs: dict[str, Any] = {}
+    for col, raw in sorted(geo.point.items()):
+        if not col.startswith("curve_") or col in ("curve_width", "curve_normal"):
+            continue
+        arr = np.asarray(raw)
+        if _is_supported_curve_attr(arr):
+            curve_attrs[col] = arr[vert_order]
+        else:
+            _manifest_entry(
+                ctx.manifest,
+                "dropped",
+                subject,
+                f"point.{col} omitted from USD (unsupported shape {arr.shape} / dtype {arr.dtype})",
+            )
+    edge_curve_attrs: dict[str, Any] = {}
+    for col, raw in sorted(geo.edge.items()):
+        if not col.startswith("curve_"):
+            continue
+        arr = np.asarray(raw)
+        if _is_supported_curve_attr(arr):
+            edge_curve_attrs[col] = arr[edge_order]
+        else:
+            _manifest_entry(
+                ctx.manifest,
+                "dropped",
+                subject,
+                f"edge.{col} omitted from USD (unsupported shape {arr.shape} / dtype {arr.dtype})",
+            )
     edge_regions = {
         col.removeprefix("region/"): np.asarray(arr, dtype=bool)[edge_order]
         for col, arr in geo.edge.items()
@@ -498,6 +534,7 @@ def _pack_curves_for_usd(
         "widths": np.asarray(geo.point["curve_width"])[vert_order] if "curve_width" in geo.point else None,
         "curve_normal": np.asarray(geo.point["curve_normal"])[vert_order] if "curve_normal" in geo.point else None,
         "curve_attrs": curve_attrs,
+        "edge_curve_attrs": edge_curve_attrs,
         "edge_regions": edge_regions,
         "point_ids": np.asarray(geo.point["id"])[vert_order] if "id" in geo.point else None,
         "point_color": np.asarray(geo.point["color"])[vert_order] if "color" in geo.point else None,
@@ -595,6 +632,9 @@ def _record_skeleton_and_top_level_losses(
 
 def _collect_delivered_geometries(
     values: Mapping[str, Value],
+    manifest: list[dict[str, Any]],
+    *,
+    include_non_deliver: bool = False,
 ) -> tuple[list[tuple[str, str, Geometry]], list[str], set[str], set[str]]:
     skipped: list[str] = []
     delivered: list[tuple[str, str, Geometry]] = []
@@ -605,9 +645,19 @@ def _collect_delivered_geometries(
         if not isinstance(val, Geometry):
             continue
         mats = _geometry_material_slots(val)
-        if val.whole.get("deliver") is False or "position" not in val.point:
+        if "position" not in val.point:
             skipped.append(slot)
             skipped_mats |= mats
+            continue
+        if not include_non_deliver and val.whole.get("deliver") is False:
+            skipped.append(slot)
+            skipped_mats |= mats
+            _manifest_entry(
+                manifest,
+                "suspect",
+                f"part {slot}",
+                "skipped because whole['deliver'] is False; pass include_non_deliver=True to export it",
+            )
             continue
         raw_name = slot.removeprefix(_PART_PREFIX)
         if raw_name in seen_raw:
@@ -616,6 +666,14 @@ def _collect_delivered_geometries(
         seen_raw[raw_name] = slot
         delivered.append((slot, raw_name, val))
         referenced_mats |= mats
+    if not delivered and skipped:
+        _manifest_entry(
+            manifest,
+            "suspect",
+            "export_usd",
+            f"exported stage has no geometry; skipped {len(skipped)} part(s): {', '.join(skipped)} "
+            "(pass include_non_deliver=True to include deliver=False parts)",
+        )
     return delivered, skipped, referenced_mats, skipped_mats
 
 
@@ -628,12 +686,17 @@ def export_usd(  # noqa: PLR0913
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
+    include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
 
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
+    `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
+    attributes, and `edge["region/*"]` masks. Parts marked `whole["deliver"] is False` are skipped by default
+    (recorded in `report["skipped"]` and `report["warnings"]`); pass `include_non_deliver=True` to include them.
     Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     out_path, resolved_fmt = _resolve_format(path, format)
@@ -646,7 +709,9 @@ def export_usd(  # noqa: PLR0913
         explicit_dropped={"mapping": mapping, "drivers": drivers, "spring_bones": spring_bones},
     )
 
-    delivered, skipped, referenced_mats, skipped_mats = _collect_delivered_geometries(values)
+    delivered, skipped, referenced_mats, skipped_mats = _collect_delivered_geometries(
+        values, manifest, include_non_deliver=include_non_deliver
+    )
     materials, image_slots = _collect_materials(values, referenced_mats, skipped_mats - referenced_mats, manifest)
     unwritten_fmt = resolved_fmt if resolved_fmt != "usdz" and out_path is None else None
     textures, texture_assets, texture_spaces = _prepare_textures(

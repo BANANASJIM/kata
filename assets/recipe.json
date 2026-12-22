@@ -7,7 +7,8 @@
       "lighting": "studio",
       "base": [0.8, 0.8, 0.8],
       "background": [0.4, 0.4, 0.4],
-      "blend_pick": 0.5
+      "blend_pick": 0.5,
+      "curve_width": 0.005
     },
     "lighting": {
       "studio": {

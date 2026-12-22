@@ -40,6 +40,8 @@ use scene::Scene;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
+    Geometry(String),
+    #[error("{0}")]
     Material(String),
     #[error("{pattern:?} matches no part; * matches any text; parts: {known}")]
     Pattern { pattern: String, known: String },
@@ -161,6 +163,26 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
     ))
 }
 
+fn collect_defaults(lit: &Lit, scene: &Scene, camera: &Camera, given: &Camera, options: &Options) -> Vec<String> {
+    let mut defaults = lit.fallbacks();
+    if camera != given {
+        defaults.push(format!(
+            "camera: shows more on two sides to fill a picture of {:?}; its own shape is {:.4} wide to 1 high",
+            options.size,
+            given.values().aspect
+        ));
+    }
+    for part in &scene.shown {
+        if part.is_curves() && !part.mesh.attributes.contains_key("curve_width") {
+            defaults.push(format!(
+                "curve_width: {} has no point['curve_width']; using default {:.4} m",
+                part.name, options.shading.curve_width
+            ));
+        }
+    }
+    defaults
+}
+
 fn render_core(
     scenes: (&Scene, &Scene),
     prepared: material::Prepared,
@@ -197,13 +219,7 @@ fn render_core(
     if camera.mirrored() {
         drawn.mirror(size);
     }
-    let mut defaults = lit.fallbacks();
-    if camera != *given {
-        defaults.push(format!(
-            "camera: shows more on two sides to fill a picture of {size:?}; its own shape is {:.4} wide to 1 high",
-            given.values().aspect
-        ));
-    }
+    let defaults = collect_defaults(&lit, scene, &camera, given, options);
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
@@ -229,7 +245,7 @@ fn render_core(
     };
     losses.extend(unseen.clone());
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
-    let depth = pick::depths(&camera, size, scene, &id);
+    let depth = pick::depths(&camera, size, scene, &id, options.shading.curve_width);
     Ok(Output {
         missing: prepared.missing.into_iter().collect(),
         recipe: recipe.clone(),
@@ -284,11 +300,22 @@ pub fn render_values(
     let points: Vec<[f32; 3]> = if camera.is_object() {
         Vec::new()
     } else {
-        scene
-            .shown
-            .iter()
-            .flat_map(|part| part.points.iter().copied())
-            .collect()
+        let mut pts = Vec::new();
+        for part in &scene.shown {
+            pts.extend(part.points.iter().copied());
+            if part.is_curves() && !part.points.is_empty() {
+                let max_hw = 0.5
+                    * vertices::curve_widths(part.mesh, options.shading.curve_width)
+                        .into_iter()
+                        .fold(0.0f32, f32::max);
+                if max_hw > 0.0 {
+                    let [lo, hi] = kata_model::bounds(part.points.iter().copied());
+                    pts.push([lo[0] - max_hw, lo[1] - max_hw, lo[2] - max_hw]);
+                    pts.push([hi[0] + max_hw, hi[1] + max_hw, hi[2] + max_hw]);
+                }
+            }
+        }
+        pts
     };
     let given = Camera::from_value(camera, &points, options.size)?;
     let batches = scene.batches()?;

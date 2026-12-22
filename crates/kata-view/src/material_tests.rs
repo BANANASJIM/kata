@@ -21,6 +21,9 @@ fn draw_quad(recipe: &Recipe, material: Value) -> Output {
             mesh: &mesh,
             positions: &mesh.positions,
             normals: None,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
         }],
         materials: &BTreeMap::from([("material/m".into(), material)]),
         images: &BTreeMap::from([(

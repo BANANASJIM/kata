@@ -11,16 +11,23 @@ use crate::recipe::OutlineUnit;
 use crate::scene::Scene;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VertexEntry {
+    Standard,
+    Extrude,
+    Ribbon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PipelineKey {
-    Geometry,
-    Shadow,
+    Geometry { ribbon: bool },
+    Shadow { ribbon: bool },
     Shader(ShaderPipelineKey),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShaderPipelineKey {
     pub pass_index: usize,
-    pub vertex_extrude: bool,
+    pub vertex: VertexEntry,
     pub cull: Option<CullFace>,
     pub blend: Option<BlendMode>,
     pub depth_write: bool,
@@ -33,8 +40,8 @@ impl PipelineKey {
     #[must_use]
     pub fn fragment_entry(self) -> String {
         match self {
-            Self::Geometry => "kata_geometry".to_owned(),
-            Self::Shadow => "kata_shadow".to_owned(),
+            Self::Geometry { .. } => "kata_geometry".to_owned(),
+            Self::Shadow { .. } => "kata_shadow".to_owned(),
             Self::Shader(key) => format!("kata_pass_{}", key.pass_index),
         }
     }
@@ -42,8 +49,15 @@ impl PipelineKey {
     #[must_use]
     pub const fn vertex_entry(self) -> &'static str {
         match self {
+            Self::Geometry { ribbon: true }
+            | Self::Shadow { ribbon: true }
+            | Self::Shader(ShaderPipelineKey {
+                vertex: VertexEntry::Ribbon,
+                ..
+            }) => "kata_ribbon_vertex",
             Self::Shader(ShaderPipelineKey {
-                vertex_extrude: true, ..
+                vertex: VertexEntry::Extrude,
+                ..
             }) => "kata_extrude",
             _ => "kata_vertex",
         }
@@ -52,7 +66,7 @@ impl PipelineKey {
     #[must_use]
     pub const fn depth_write(self) -> bool {
         match self {
-            Self::Geometry | Self::Shadow => true,
+            Self::Geometry { .. } | Self::Shadow { .. } => true,
             Self::Shader(key) => key.depth_write,
         }
     }
@@ -60,7 +74,7 @@ impl PipelineKey {
     #[must_use]
     pub const fn alpha_to_coverage(self) -> bool {
         match self {
-            Self::Geometry | Self::Shadow => false,
+            Self::Geometry { .. } | Self::Shadow { .. } => false,
             Self::Shader(key) => key.alpha_to_coverage,
         }
     }
@@ -82,7 +96,16 @@ fn part_cull(material: Option<&StructuredMaterial>) -> Option<CullFace> {
     }
 }
 
-fn extra_pass_draw(part: usize, pass_index: usize, pass: &Pass, material: Option<&StructuredMaterial>) -> Option<Draw> {
+fn extra_pass_draw(
+    part: usize,
+    is_ribbon: bool,
+    pass_index: usize,
+    pass: &Pass,
+    material: Option<&StructuredMaterial>,
+) -> Option<Draw> {
+    if is_ribbon && pass.vertex == VertexMode::Extrude {
+        return None;
+    }
     let pass_stencil = material
         .and_then(|m| m.draw.stencil.as_ref())
         .and_then(|s| s.passes.get(&pass.id));
@@ -100,10 +123,21 @@ fn extra_pass_draw(part: usize, pass_index: usize, pass: &Pass, material: Option
         .stencil
         .map_or_else(|| (StencilKey::default(), 0), |ps| (ps.key(), ps.reference));
     let (stencil, reference) = pass_stencil.map_or((base_stencil, base_ref), |cfg| cfg.resolve(base_stencil, base_ref));
+    let vertex = if is_ribbon {
+        VertexEntry::Ribbon
+    } else if pass.vertex == VertexMode::Extrude {
+        VertexEntry::Extrude
+    } else {
+        VertexEntry::Standard
+    };
     let pipeline = PipelineKey::Shader(ShaderPipelineKey {
         pass_index,
-        vertex_extrude: pass.vertex == VertexMode::Extrude,
-        cull: pass.cull.or_else(|| part_cull(material)),
+        vertex,
+        cull: if is_ribbon {
+            None
+        } else {
+            pass.cull.or_else(|| part_cull(material))
+        },
         blend: pass.blend,
         depth_write: pass.depth_write.unwrap_or_else(|| pass.blend.is_none()),
         depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
@@ -154,6 +188,7 @@ pub fn schedule(
 
     let surface_pass = &program.manifest.passes[0];
     let make_surface = |part: usize, blended: bool| -> Draw {
+        let is_ribbon = scene.shown[part].is_curves();
         let mat = materials[part];
         let (stencil, reference) = mat
             .and_then(|m| m.draw.stencil.as_ref())
@@ -169,10 +204,21 @@ pub fn schedule(
         } else {
             surface_pass.blend
         };
+        let vertex = if is_ribbon {
+            VertexEntry::Ribbon
+        } else if surface_pass.vertex == VertexMode::Extrude {
+            VertexEntry::Extrude
+        } else {
+            VertexEntry::Standard
+        };
         let pipeline = PipelineKey::Shader(ShaderPipelineKey {
             pass_index: 0,
-            vertex_extrude: surface_pass.vertex == VertexMode::Extrude,
-            cull: surface_pass.cull.or_else(|| part_cull(mat)),
+            vertex,
+            cull: if is_ribbon {
+                None
+            } else {
+                surface_pass.cull.or_else(|| part_cull(mat))
+            },
             blend,
             depth_write,
             depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
@@ -195,7 +241,9 @@ pub fn schedule(
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::PostOpaque {
             for &part in &ordered {
-                if let Some(cmd) = extra_pass_draw(part, pass_index, pass, materials[part]) {
+                if let Some(cmd) =
+                    extra_pass_draw(part, scene.shown[part].is_curves(), pass_index, pass, materials[part])
+                {
                     draws.push(cmd);
                 }
             }
@@ -209,7 +257,9 @@ pub fn schedule(
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::Overlay {
             for &part in &ordered {
-                if let Some(cmd) = extra_pass_draw(part, pass_index, pass, materials[part]) {
+                if let Some(cmd) =
+                    extra_pass_draw(part, scene.shown[part].is_curves(), pass_index, pass, materials[part])
+                {
                     draws.push(cmd);
                 }
             }
@@ -277,6 +327,9 @@ mod tests {
                 mesh,
                 positions: &mesh.positions,
                 normals: None,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
             })
             .collect();
         let scene = Scene::from_parts(&parts, &Recipe::default())
