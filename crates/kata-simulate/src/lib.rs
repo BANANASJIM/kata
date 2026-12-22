@@ -167,6 +167,9 @@ pub struct Settings {
     /// Number of incremental continuation steps ramping kinematic/pin targets from `start` to `target`.
     #[serde(default)]
     continuation_steps: Option<u32>,
+    /// Explicit physics backend preference ("auto", "uipc", or "stark"); never read from environment variables.
+    #[serde(default)]
+    backend: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -752,7 +755,7 @@ impl Settings {
             attachments,
             links,
         };
-        let reply = backend::solve(&problem, &solver_config)?;
+        let reply = backend::solve(&problem, &solver_config, self.backend.as_deref())?;
         let x = Self::unpack_positions(&reply, &objects);
         let geometry = audit::geometry(&names, &objects, &problem, &audit_pairs, &x)?;
         let reached = audit::reached(&objects, &x);
@@ -789,7 +792,14 @@ impl Settings {
                 "reached": reached_map,
             },
             "geometry": geometry,
-            "solver": solver_json(&reply.backend, near_m, min_gap_m, &solver_config, contact_params),
+            "solver": solver_json(
+                &reply.backend,
+                self.backend.as_deref(),
+                near_m,
+                min_gap_m,
+                &solver_config,
+                contact_params,
+            ),
             "warnings": warnings,
         }))
     }
@@ -916,6 +926,7 @@ impl Settings {
 
 fn solver_json(
     meta: &kata_physics::BackendMeta,
+    requested_backend: Option<&str>,
     near_m: f64,
     min_gap_m: f64,
     solver_config: &kata_physics::Config,
@@ -923,6 +934,7 @@ fn solver_json(
 ) -> Value {
     json!({
         "name": meta.name,
+        "requested_backend": requested_backend.unwrap_or("auto"),
         "commit": meta.version,
         "adapter": ADAPTER,
         "threads": solver_config.threads,

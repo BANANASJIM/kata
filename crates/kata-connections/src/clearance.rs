@@ -673,15 +673,12 @@ pub fn restore_frozen_vertices(out: &mut Mesh, original: &Mesh, frozen: &[bool])
             *out_n = next_n.into();
         }
     }
-    for name in [
-        "rest",
-        "outline_normal",
-        "curve_normal",
-        "shading_normal",
-        "tangent",
-        "TANGENT",
-    ] {
-        if let (Some(orig_attr), Some(out_attr)) = (original.attributes.get(name), out.attributes.get_mut(name))
+    let std = kata_model::standard::core_standard();
+    for (name, out_attr) in &mut out.attributes {
+        if name != "rest" && std.vector_transform(out_attr.level, name).is_none() {
+            continue;
+        }
+        if let Some(orig_attr) = original.attributes.get(name)
             && matches!(orig_attr.width, 3 | 4)
             && out_attr.width == orig_attr.width
             && let (Values::F32(orig_vals), Values::F32(out_vals)) = (&orig_attr.values, &mut out_attr.values)

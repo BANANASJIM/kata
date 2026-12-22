@@ -569,10 +569,13 @@ class _StepGraph:
         for idx, step in enumerate(steps):
             for slot in step.writes.values():
                 self.writers.setdefault(slot, []).append(idx)
+            has_seq_live = any(kind == "live" for entries in step.sequences.values() for kind, _ in entries)
             sensitive = (
                 False
                 if step.freeze
-                else bool(step.live) or any(slot in self.first_live_writer for slot in step.previous.values())
+                else bool(step.live)
+                or has_seq_live
+                or any(slot in self.first_live_writer for slot in step.previous.values())
             )
             self.live_sensitive.append(sensitive)
             if sensitive:
@@ -606,6 +609,17 @@ class _StepGraph:
             cut = idx - 1 if at is None else self.index[at]
             wanted[name] = (slot, cut, cut)
         wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
+        for name, entries in step.sequences.items():
+            for pos, (kind, target) in enumerate(entries):
+                rkey = f"{name}[{pos}]"
+                if kind == "at":
+                    slot, at = target
+                    if at is not None and at not in self.index:
+                        return None
+                    cut = idx - 1 if at is None else self.index[at]
+                    wanted[rkey] = (slot, cut, cut)
+                elif kind == "live":
+                    wanted[rkey] = (target, horizon, horizon)
         return wanted
 
     def _compute_reads(
@@ -646,7 +660,16 @@ class _StepGraph:
         if computed is None:
             return None
         reads_fp, children = computed
-        described = [step.algorithm, step.version, step.sha256, step.parameters, reads_fp]
+        described: list[Any] = [step.algorithm, step.version, step.sha256, step.parameters, reads_fp]
+        if step.sequences:
+            described.append(
+                {
+                    name: [
+                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
+                    ]
+                    for name, entries in step.sequences.items()
+                }
+            )
         fp = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
         self._memo[key] = (fp, children)
         return fp

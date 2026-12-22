@@ -1,5 +1,6 @@
 use glam::{DQuat, DVec3, Vec3};
-use kata_model::{Column, Level, Mesh, Morph, Values, area_sums_f64};
+use kata_model::standard::core_standard;
+use kata_model::{Column, Level, Mesh, Morph, Values, VectorTransform, area_sums_f64};
 
 use crate::surface::shifted;
 
@@ -125,9 +126,11 @@ fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
 }
 
 fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
-    let has_vectors = ["outline_normal", "curve_normal", "shading_normal", "tangent", "TANGENT"]
+    let std = core_standard();
+    let has_vectors = out
+        .attributes
         .iter()
-        .any(|name| out.attributes.contains_key(*name));
+        .any(|(name, attr)| std.vector_transform(attr.level, name).is_some());
     if !has_vectors {
         return;
     }
@@ -135,9 +138,11 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
     if out.indices.is_empty() {
         let old_t = curve_tangent_sums(mesh, &mesh.positions);
         let new_t = curve_tangent_sums(out, &out.positions);
-        for name in ["curve_normal", "outline_normal"] {
-            if let Some(attr) = out.attributes.get_mut(name)
-                && attr.level == Level::Point
+        for (name, attr) in &mut out.attributes {
+            if attr.level != Level::Point {
+                continue;
+            }
+            if std.vector_transform(attr.level, name) == Some(VectorTransform::Normal)
                 && attr.width == 3
                 && let Values::F32(vals) = &mut attr.values
                 && vals.len() == n * 3
@@ -153,36 +158,22 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
     }
     let old = area_sums_f64(&mesh.indices, &mesh.positions);
     let new = area_sums_f64(&out.indices, &out.positions);
-    for (name, level) in [
-        ("outline_normal", Level::Point),
-        ("curve_normal", Level::Point),
-        ("shading_normal", Level::Corner),
-    ] {
-        if let Some(attr) = out.attributes.get_mut(name)
-            && attr.level == level
-            && attr.width == 3
-            && let Values::F32(vals) = &mut attr.values
-            && vals.len() == n * 3
-        {
-            let mut next = vals.to_vec();
-            for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old).zip(&new) {
-                *chunk = rotate_dir(o, nw, *chunk);
-            }
-            *vals = next.into();
-        }
-    }
-    for name in ["tangent", "TANGENT"] {
-        if let Some(attr) = out.attributes.get_mut(name)
-            && matches!(attr.level, Level::Corner | Level::Point)
-            && let Values::F32(vals) = &mut attr.values
-        {
-            if attr.width == 3 && vals.len() == n * 3 {
+    for (name, attr) in &mut out.attributes {
+        let Some(transform) = std.vector_transform(attr.level, name) else {
+            continue;
+        };
+        let Values::F32(vals) = &mut attr.values else {
+            continue;
+        };
+        match transform {
+            VectorTransform::Normal | VectorTransform::Tangent if attr.width == 3 && vals.len() == n * 3 => {
                 let mut next = vals.to_vec();
                 for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old).zip(&new) {
                     *chunk = rotate_dir(o, nw, *chunk);
                 }
                 *vals = next.into();
-            } else if attr.width == 4 && vals.len() == n * 4 {
+            }
+            VectorTransform::Tangent if attr.width == 4 && vals.len() == n * 4 => {
                 let mut next = vals.to_vec();
                 for ((chunk, &o), &nw) in next.as_chunks_mut::<4>().0.iter_mut().zip(&old).zip(&new) {
                     let [x, y, z] = rotate_dir(o, nw, [chunk[0], chunk[1], chunk[2]]);
@@ -192,6 +183,7 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
                 }
                 *vals = next.into();
             }
+            _ => {}
         }
     }
 }

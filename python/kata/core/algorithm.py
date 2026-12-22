@@ -6,6 +6,7 @@ import hashlib
 import inspect
 import types
 import typing
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -31,6 +32,47 @@ def _flatten_hint(hint: Any) -> tuple[Any, ...]:
     if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union:
         return tuple(item for arg in typing.get_args(hint) for item in _flatten_hint(arg))
     return (hint,)
+
+
+_SEQUENCE_ORIGINS = (Sequence, Iterable, list, tuple)
+
+
+def _sequence_value_types(hint: Any) -> tuple[type, ...]:
+    found: list[type] = []
+    for branch in _flatten_hint(hint):
+        origin = typing.get_origin(branch)
+        if origin is None or origin in (str, bytes, bytearray, Mapping) or origin not in _SEQUENCE_ORIGINS:
+            continue
+        args = typing.get_args(branch)
+        if not args:
+            continue
+        elem_hint = args[0]
+        for elem in _flatten_hint(elem_hint):
+            if elem in VALUES and elem not in found:
+                found.append(elem)
+    return tuple(found)
+
+
+def _direct_value_types(hint: Any) -> tuple[type, ...]:
+    return tuple(dict.fromkeys(kind for kind in _flatten_hint(hint) if kind in VALUES))
+
+
+def _literal_spec(hint: Any) -> tuple[tuple[Any, ...], bool] | None:
+    branches = _flatten_hint(hint)
+    if not branches:
+        return None
+    allows_none = False
+    options: list[Any] = []
+    for branch in branches:
+        if branch is types.NoneType:
+            allows_none = True
+            continue
+        if typing.get_origin(branch) is not typing.Literal:
+            return None
+        for opt in typing.get_args(branch):
+            if not any(type(existing) is type(opt) and existing == opt for existing in options):
+                options.append(opt)
+    return (tuple(options), allows_none) if options else None
 
 
 def _collect_value_types(hint: Any) -> tuple[type, ...]:
@@ -147,12 +189,33 @@ class Algorithm:
         )
 
     @cached_property
-    def inputs(self) -> dict[str, tuple[type, ...]]:
-        """Each data input and the value types it takes. A `**name` input takes any number of values, each by a name."""
+    def direct_inputs(self) -> dict[str, tuple[type, ...]]:
+        """Each data input accepting a single Value directly, mapped to its allowed Value types."""
         hints = self._type_hints
         found = {}
         for name in self.signature.parameters:
-            kinds = tuple(dict.fromkeys(kind for kind in _flatten_hint(hints.get(name)) if kind in VALUES))
+            kinds = _direct_value_types(hints.get(name))
+            if kinds:
+                found[name] = kinds
+        return found
+
+    @cached_property
+    def sequence_inputs(self) -> dict[str, tuple[type, ...]]:
+        """Each data input accepting a Sequence of Values, mapped to its allowed element Value types."""
+        hints = self._type_hints
+        found = {}
+        for name in self.signature.parameters:
+            kinds = _sequence_value_types(hints.get(name))
+            if kinds:
+                found[name] = kinds
+        return found
+
+    @cached_property
+    def inputs(self) -> dict[str, tuple[type, ...]]:
+        """Each data input and the value types it takes. A `**name` input takes any number of values, each by a name."""
+        found: dict[str, tuple[type, ...]] = {}
+        for name in self.signature.parameters:
+            kinds = tuple(dict.fromkeys((*self.direct_inputs.get(name, ()), *self.sequence_inputs.get(name, ()))))
             if kinds:
                 found[name] = kinds
         return found
@@ -167,6 +230,49 @@ class Algorithm:
         key = self._parameter_name(name)
         kinds = self.inputs.get(key)
         return (kinds, key in self.live) if kinds else None
+
+    def takes_direct(self, name: str) -> tuple[type, ...] | None:
+        """Value types accepted directly (non-sequence) for `name`, or None."""
+        key = self._parameter_name(name)
+        return self.direct_inputs.get(key)
+
+    def takes_sequence(self, name: str) -> tuple[type, ...] | None:
+        """Element Value types accepted as a sequence for `name`, or None."""
+        key = self._parameter_name(name)
+        return self.sequence_inputs.get(key)
+
+    def accepts_keyword(self, name: str) -> bool:
+        """Whether `name` is an accepted keyword argument of this algorithm."""
+        if self._var_keyword is not None:
+            return True
+        parameter = self.signature.parameters.get(name)
+        if parameter is None:
+            return False
+        return parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL)
+
+    def valid_keywords(self) -> list[str]:
+        """Sorted list of explicit keyword parameter names accepted by this algorithm."""
+        return sorted(
+            name
+            for name, parameter in self.signature.parameters.items()
+            if parameter.kind
+            not in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            )
+        )
+
+    def literal_options(self, name: str) -> tuple[tuple[Any, ...], bool] | None:
+        """For `Literal[...]` (optionally `| None`) parameters, return `(options, allows_none)`."""
+        parameter = self.signature.parameters.get(name)
+        if parameter is None or parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            return None
+        spec = _literal_spec(self._type_hints.get(name))
+        if spec is None:
+            return None
+        options, allows_none = spec
+        return options, (allows_none or parameter.default is None)
 
     def allows_none(self, name: str) -> bool:
         """Whether a parameter accepts None (by annotation or default)."""
@@ -205,6 +311,7 @@ class Algorithm:
             "doc": inspect.getdoc(self.function),
             "inputs": {
                 name: {"type": [kind.__name__ for kind in kinds], "read": "live" if name in self.live else "at"}
+                | ({"sequence": True} if name in self.sequence_inputs else {})
                 | (
                     {}
                     if signature.parameters[name].default is inspect.Parameter.empty

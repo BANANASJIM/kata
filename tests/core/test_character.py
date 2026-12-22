@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import shutil
 import typing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+import numpy as np
 import pytest
 
 import kata
 from kata.algorithms.source import load
+from kata.core import algorithm
+from kata.core.asset import Library
+from kata.core.character import At, Character, Live
+from kata.core.error import Refused
 from kata.core.value import Data, Geometry, Image, Skeleton, Value
 from tests.core import toy
 
@@ -450,3 +455,109 @@ def test_algorithm_inputs_unwrap_pep695_type_alias() -> None:
     assert alg.allows_none("opt") is True
     assert alg.allows_none("first") is False
     assert "gain" not in alg.inputs
+
+
+def test_character_sequence_geometry_inputs_dag_and_roundtrip(tmp_path: Path) -> None:
+    from kata.algorithms import curve, shading, source, surface  # noqa: PLC0415
+
+    lib = Library(tmp_path / "lib")
+    plane = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.2, 0.2, 0.0], [0.0, 0.2, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    blocker = Geometry.polygons(
+        [[0.0, 0.0, 0.05], [0.2, 0.0, 0.05], [0.2, 0.2, 0.05], [0.0, 0.2, 0.05]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    plane_asset = lib.add("plane", plane, kind="geometry", source="test", author="test", license="MIT")
+    blocker_asset = lib.add("blocker", blocker, kind="geometry", source="test", author="test", license="MIT")
+
+    # Sequence[Geometry] parameters are recognized as sequence data inputs across core algorithms.
+    assert "obstacles" in surface.surface_trace_guides.inputs
+    assert surface.surface_trace_guides.takes_sequence("obstacles") == (Geometry,)
+    assert shading.bake_ao.takes_sequence("occluders") == (Geometry,)
+    assert curve.curve_indent_by_collider.takes_sequence("pressers") == (Geometry,)
+
+    c = Character(lib).apply(source.load, "mesh", value=plane_asset)
+    c = c.apply(source.load, "occ", value=blocker_asset)
+    c = c.apply(shading.bake_ao, "mesh", occluders=[At("occ")], rays=8, seed=1)
+    mesh_out = c["mesh"]
+    assert isinstance(mesh_out, Geometry)
+    assert "ao" in mesh_out.point
+    ao_report = c.report("bake_ao")
+    assert ao_report is not None
+    assert ao_report["rays"] == 8
+
+    # Live sequence reads appear in Character.connections and Character.to_dot(), and save/open round-trips cleanly.
+    c_live = c.apply(shading.bake_ao, "mesh_live", id="ao_live", geometry="mesh", occluders=[Live("occ")], rays=8)
+    assert any(conn["step"] == "ao_live" and "occluders[0]" in conn["live"] for conn in c_live.connections)
+    assert "occluders[0] (live)" in c_live.to_dot()
+
+    saved_dir = tmp_path / "saved"
+    kata.save(c_live, saved_dir)
+    reopened = kata.open(saved_dir, lib)
+    assert reopened.plan(reopened.recipe) == []
+    assert reopened.report("ao_live") == c_live.report("ao_live")
+    assert set(reopened.reports) >= {"bake_ao", "ao_live"}
+
+    # Passing an Asset inside a Sequence[Geometry] works too.
+    c_asset = c.apply(shading.bake_ao, "mesh_asset", geometry="mesh", occluders=[blocker_asset], rays=8, seed=1)
+    asset_out = c_asset["mesh_asset"]
+    assert isinstance(asset_out, Geometry)
+    np.testing.assert_allclose(asset_out.point["ao"], mesh_out.point["ao"])
+
+    # Wrong element type in a sequence input raises Refused before execution.
+    bad_data = lib.add("d", kata.Data({"x": 1}), kind="data", source="test", author="test", license="MIT")
+    c_bad = c.apply(source.load, "not_geo", value=bad_data)
+    with pytest.raises(Refused, match=r"Geometry.*occluders"):
+        c_bad.apply(shading.bake_ao, "mesh", occluders=[At("not_geo")], rays=8)
+
+
+def test_character_build_time_kwarg_and_literal_validation(tmp_path: Path) -> None:
+    from kata.algorithms import deform, rig, simulate, source  # noqa: PLC0415
+
+    lib = Library(tmp_path / "lib")
+    plane = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.2, 0.2, 0.0], [0.0, 0.2, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    plane_asset = lib.add("plane", plane, kind="geometry", source="test", author="test", license="MIT")
+    c = Character(lib).apply(source.load, "mesh", value=plane_asset)
+    c = c.apply(source.load, "occ", value=plane_asset)
+
+    called = False
+
+    def _custom_step(
+        geometry: Geometry, *, mode: Literal["fast", "accurate"] = "fast"
+    ) -> tuple[Geometry, dict[str, str]]:
+        nonlocal called
+        called = True
+        return geometry, {"mode": mode}
+
+    custom_alg = algorithm.Algorithm("custom_lit", 1, _custom_step, "0" * 64)
+    with pytest.raises(Refused, match=r"no parameter 'mdeo'.*valid parameters"):
+        c.step(custom_alg, "mesh", mdeo="fast")
+    with pytest.raises(Refused, match=r"must be one of \['fast', 'accurate'\].*'turbo'"):
+        c.step(custom_alg, "mesh", mode="turbo")
+    assert not called
+
+    with pytest.raises(Refused, match=r"no parameter 'modx'.*valid parameters"):
+        c.step(deform.surface_relax, "mesh", target="occ", modx="laplacian")
+    with pytest.raises(Refused, match=r"must be one of \['laplacian', 'equalize', 'isotropic'\]"):
+        c.step(deform.surface_relax, "mesh", target="occ", mode="bogus")
+    with pytest.raises(Refused, match=r"must be one of \['auto', 'uipc', 'stark'\]"):
+        c.step(simulate.soft_solve, {"a": "mesh"}, bodies={}, iterations=1, tolerance_n=1e-3, backend="invalid")
+    with pytest.raises(Refused, match=r"must be one of \['auto', 'sphere', 'capsule'\]"):
+        c.step(rig.fit_colliders, "cols", geometry="mesh", skeleton="occ", kind="box")
+    with pytest.raises(Refused, match=r"no step 'missing'"):
+        c.report("missing")
+
+    # Character.revise also catches kwarg typos and bad Literal values before executing.
+    c_relax = c.apply(deform.displace, "mesh", delta=[[0.0, 0.0, 0.0]] * 4, transport="surface")
+    with pytest.raises(Refused, match=r"no parameter 'bad_kwarg'"):
+        c_relax.revise("displace", bad_kwarg="vertex")
+    with pytest.raises(Refused, match=r"must be one of \['surface', 'vertex'\]"):
+        c_relax.revise("displace", transport="invalid")

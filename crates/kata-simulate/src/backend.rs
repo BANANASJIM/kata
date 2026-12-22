@@ -1,9 +1,6 @@
 //! Single physics solver registry and capability-based backend dispatch; swapping or adding backends
 //! touches only this file.
 use kata_physics::{Capabilities, Config, Error, Problem, Reply, Solver};
-use std::env;
-
-const BACKEND_ENV: &str = "KATA_PHYSICS_BACKEND";
 
 static BACKENDS: &[&dyn Solver] = &[&kata_uipc::Uipc, &kata_stark::Stark];
 
@@ -48,17 +45,16 @@ fn select<'a>(
     }
     if !backend.available() {
         return Err(Error::Unavailable(format!(
-            "physics backend {:?} was explicitly requested via {BACKEND_ENV} but is not available in this environment",
+            "physics backend {:?} was explicitly requested but is not available in this environment",
             backend.name()
         )));
     }
     Ok(backend)
 }
 
-pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
+pub fn solve(problem: &Problem, config: &Config, preference: Option<&str>) -> Result<Reply, Error> {
     let required = problem.required_capabilities();
-    let preference = env::var(BACKEND_ENV).ok();
-    let backend = select(BACKENDS, &required, preference.as_deref())?;
+    let backend = select(BACKENDS, &required, preference)?;
     backend.solve(problem, config)
 }
 
@@ -66,6 +62,7 @@ pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
 mod tests {
     use super::*;
     use kata_physics::{AttachmentGroup, AttachmentKind, BackendMeta, Body, ContactParams, CrossLink, Kind, PinGroup};
+    use std::env;
 
     struct MockSolver {
         name: &'static str,

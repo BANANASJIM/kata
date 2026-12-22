@@ -117,6 +117,23 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
     return steps
 
 
+def _rewrite_sequence_reads(
+    entries: tuple[tuple[str, Any], ...],
+    use_id: str,
+    slot_fn: Callable[[str], str],
+) -> tuple[tuple[str, Any], ...]:
+    out: list[tuple[str, Any]] = []
+    for kind, target in entries:
+        if kind == "at":
+            path, at = target
+            out.append(("at", (slot_fn(path), at and f"{use_id}/{at}")))
+        elif kind == "live":
+            out.append(("live", slot_fn(target)))
+        else:
+            out.append((kind, target))
+    return tuple(out)
+
+
 def expand_with_arrays(
     given: recipe.Recipe,
     library: Library,
@@ -174,6 +191,9 @@ def expand_with_arrays(
                 previous={name: slot(path) for name, path in step.previous.items()},
                 at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
                 live={name: slot(path) for name, path in step.live.items()},
+                sequences={
+                    name: _rewrite_sequence_reads(entries, item.id, slot) for name, entries in step.sequences.items()
+                },
             )
             for step in inner_steps
         ]
@@ -253,6 +273,27 @@ def _changed(
     return entries
 
 
+def _sequence_read_cuts(
+    step: recipe.Step,
+    number: int,
+    index: Mapping[str, int],
+) -> tuple[list[tuple[str, str, int]], list[str]]:
+    reads: list[tuple[str, str, int]] = []
+    bad: list[str] = []
+    for name, entries in step.sequences.items():
+        for pos, (kind, target) in enumerate(entries):
+            label = f"{name}[{pos}]"
+            if kind == "live":
+                reads.append((label, target, number - 1))
+            elif kind == "at":
+                slot, at = target
+                if at is not None and index.get(at, number) >= number:
+                    bad.append(f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it")
+                else:
+                    reads.append((label, slot, number - 1 if at is None else index[at]))
+    return reads, bad
+
+
 def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) -> list[str]:
     """Every read that cannot hold together: at a step that is not before the reader, or of a slot no step writes
     before the point it reads. Slots in `present` count as written before the first step.
@@ -270,6 +311,9 @@ def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) ->
                 found.append(f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it")
             else:
                 reads.append((name, slot, number - 1 if at is None else index[at]))
+        seq_reads, seq_bad = _sequence_read_cuts(step, number, index)
+        reads.extend(seq_reads)
+        found.extend(seq_bad)
         found += [
             f"step {step.id!r} reads slot {slot!r} as {name!r}, and no step before that point writes it"
             for name, slot, cut in reads
@@ -325,7 +369,7 @@ class Evaluation:
         for index, step in enumerate(steps):
             if step.freeze:
                 sensitive = False
-            elif step.live:
+            elif step.live or any(kind == "live" for entries in step.sequences.values() for kind, _ in entries):
                 sensitive = True
             else:
                 sensitive = any(slot in self._first_live_writer for slot in step.previous.values())
@@ -407,6 +451,15 @@ class Evaluation:
             cut = index - 1 if at is None else self.index[at]
             wanted[name] = (slot, cut, cut)
         wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
+        for name, entries in step.sequences.items():
+            for pos, (kind, target) in enumerate(entries):
+                rkey = f"{name}[{pos}]"
+                if kind == "at":
+                    slot, at = target
+                    cut = index - 1 if at is None else self.index[at]
+                    wanted[rkey] = (slot, cut, cut)
+                elif kind == "live":
+                    wanted[rkey] = (target, horizon, horizon)
         reads: dict[str, Read] = {}
         empty = []
         for name, (slot, cut, seen) in wanted.items():
@@ -418,13 +471,22 @@ class Evaluation:
                 reads[name] = read
         found = self.algorithms[index]
         code = found.sha256 if found else step.sha256
-        described = [
+        described: list[Any] = [
             step.algorithm,
             step.version,
             code,
             step.parameters,
             {name: read[0] for name, read in reads.items()},
         ]
+        if step.sequences:
+            described.append(
+                {
+                    name: [
+                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
+                    ]
+                    for name, entries in step.sequences.items()
+                }
+            )
         fingerprint = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
         return Mark(fingerprint, self._pending(index, fingerprint, empty), reads)
 
@@ -437,7 +499,8 @@ class Evaluation:
         step, supply = self.steps[index], "or hand back this step's result with submit"
         if self.algorithms[index] is None:
             return f"its algorithm {step.algorithm} version {step.version} has no code here; publish it {supply}"
-        if missing := self.library.missing(step.parameters):
+        seq_assets = [target for entries in step.sequences.values() for kind, target in entries if kind == "asset"]
+        if missing := self.library.missing([step.parameters, seq_assets]):
             named = ", ".join(f"asset {id} version {version}" for id, version in missing)
             return f"the Library lacks {named}; add a folder that holds it to the Library {supply}"
         return ""
@@ -445,6 +508,38 @@ class Evaluation:
     def _cached_entry(self, index: int, mark: Mark) -> Entry | None:
         step = self.steps[index]
         return self.store.kept.get(mark.fingerprint) if step.freeze else self.store.entry(mark.fingerprint)
+
+    def _resolve_sequence_args(
+        self,
+        step: recipe.Step,
+        found: algorithm.Algorithm,
+        mark: Mark,
+        resolved_inputs: Mapping[str, Entry],
+    ) -> dict[str, tuple[Any, ...]]:
+        resolved: dict[str, tuple[Any, ...]] = {}
+        for name, entries in step.sequences.items():
+            allowed = found.takes_sequence(name)
+            seq_items: list[Any] = []
+            for pos, (kind, target) in enumerate(entries):
+                if kind == "asset":
+                    item = self.library.resolve(target)
+                    from_slot = ""
+                else:
+                    rkey = f"{name}[{pos}]"
+                    read = mark.reads[rkey]
+                    item = resolved_inputs[rkey].outputs[read.output]
+                    slot_name = target[0] if kind == "at" else target
+                    from_slot = f" from slot {slot_name!r}"
+                if allowed and not isinstance(item, allowed):
+                    wanted = " or ".join(cls.__name__ for cls in allowed)
+                    message = (
+                        f"step {step.id!r} takes a {wanted} as {name!r}[{pos}] and was given a "
+                        f"{type(item).__name__}{from_slot}"
+                    )
+                    raise Refused(message)
+                seq_items.append(item)
+            resolved[name] = tuple(seq_items)
+        return resolved
 
     def _prepare_call(
         self,
@@ -460,19 +555,26 @@ class Evaluation:
             raise Refused(message)
         _check_step_arrays(step, self.store, self.shared_arrays)
         arguments = self.store.resolve(self.library.resolve(step.parameters), extra=self.shared_arrays)
+        seq_read_keys = {
+            f"{name}[{pos}]"
+            for name, entries in step.sequences.items()
+            for pos, (kind, _) in enumerate(entries)
+            if kind != "asset"
+        }
         for name, read in mark.reads.items():
-            arguments[name] = resolved_inputs[name].outputs[read.output]
-        for name in mark.reads:
-            taken = found.takes(name)
-            if taken and not isinstance(arguments[name], taken[0]):
-                wanted = " or ".join(kind.__name__ for kind in taken[0])
-                slot = _read_slot(step, name)
-                from_slot = "" if slot is None else f" from slot {slot!r}"
-                message = (
-                    f"step {step.id!r} takes a {wanted} as {name!r} and was given a "
-                    f"{type(arguments[name]).__name__}{from_slot}"
-                )
-                raise Refused(message)
+            if name not in seq_read_keys:
+                arguments[name] = resolved_inputs[name].outputs[read.output]
+                taken = found.takes(name)
+                if taken and not isinstance(arguments[name], taken[0]):
+                    wanted = " or ".join(kind.__name__ for kind in taken[0])
+                    slot = _read_slot(step, name)
+                    from_slot = "" if slot is None else f" from slot {slot!r}"
+                    message = (
+                        f"step {step.id!r} takes a {wanted} as {name!r} and was given a "
+                        f"{type(arguments[name]).__name__}{from_slot}"
+                    )
+                    raise Refused(message)
+        arguments.update(self._resolve_sequence_args(step, found, mark, resolved_inputs))
         return found, arguments
 
     @staticmethod

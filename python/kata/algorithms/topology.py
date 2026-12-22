@@ -3,7 +3,7 @@
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -73,7 +73,7 @@ def cage_topology(cage: Geometry) -> dict[str, Any]:
 
 
 @query(id="trace_loop")
-def trace_loop(cage: Geometry, edge: Sequence[int], mode: str = "loop") -> dict[str, Any]:
+def trace_loop(cage: Geometry, edge: Sequence[int], mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
     """Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs.
 
     `mode="loop"` traces forward and backward across regular vertices until returning to the start
@@ -338,7 +338,7 @@ def subdivide_region(  # noqa: PLR0913
     region: str | None = None,
     mask: ArrayLike | None = None,
     levels: int = 1,
-    mode: str = "3x",
+    mode: Literal["3x", "2x"] = "3x",
     smooth: bool = True,
     preserve_boundary: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:

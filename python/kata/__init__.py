@@ -108,6 +108,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "remove",
     "move",
     "at",
+    "report",
     "trace",
     "to_dot",
     "plan",
@@ -160,6 +161,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.io.external.read", io.external.read),
         ("kata.algorithm.register", algorithm.register),
         ("kata.algorithm.query", algorithm.query),
+        ("kata.algorithm.publish", algorithm.publish),
     )
 
 
@@ -175,6 +177,7 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.Skeleton", Skeleton, False),
         ("kata.Image", Image, False),
         ("kata.Data", Data, False),
+        ("Data.to_plain", Data.to_plain, True),
         ("kata.Picture", Picture, False),
         ("Picture.save", Picture.save, True),
         ("Picture.pick", Picture.pick, True),
@@ -230,6 +233,80 @@ def _module_matches(mod: str, module_filter: str | None) -> bool:
     return module_filter is None or mod == module_filter or mod.rsplit(".", 1)[-1] == module_filter
 
 
+_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "bald": ("coverage", "raycast", "scalp", "expose"),
+    "combine": ("merge", "join", "weld"),
+    "curves": ("curve", "basiscurves", "strand", "guide", "polyline", "usd"),
+    "export": ("usd", "glb", "vrm", "mtlx"),
+    "join": ("combine", "merge", "weld"),
+    "merge": ("combine", "join", "weld"),
+    "meshes": ("mesh", "geometry", "polygon", "part"),
+    "ponytail": ("gather", "tie", "cinch", "bundle"),
+    "scalp": ("coverage", "raycast", "surface_trace_guides", "surface_grid_curves", "guide"),
+    "spring": ("spring_bones", "spring_settle", "collider", "vrmc_springbone"),
+    "texture": ("image", "bake_attribute", "uv", "map"),
+    "turntable": ("orbit", "render_orbit", "orbit_camera"),
+}
+
+
+def _tokenize_search(text: str) -> list[str]:
+    return [tok for tok in text.replace("-", " ").replace("_", " ").split() if tok]
+
+
+def _token_variants(token: str) -> tuple[str, ...]:
+    variants = [token]
+    if len(token) > 3 and token.endswith("es"):  # noqa: PLR2004
+        variants.append(token[:-2])
+    if len(token) > 2 and token.endswith("s"):  # noqa: PLR2004
+        variants.append(token[:-1])
+    for syn in _SEARCH_SYNONYMS.get(token, ()):
+        if syn not in variants:
+            variants.append(syn)
+    if len(token) > 2 and token.endswith("s"):  # noqa: PLR2004
+        for syn in _SEARCH_SYNONYMS.get(token[:-1], ()):
+            if syn not in variants:
+                variants.append(syn)
+    return tuple(variants)
+
+
+def _known_modules(*, include_api: bool) -> tuple[set[str], list[str]]:
+    full_mods: set[str] = set()
+    short_alg_mods: set[str] = set()
+    mods = [entry.function.__module__ for entry in TABLE.values()] + [
+        entry.function.__module__ for entry in QUERIES.values()
+    ]
+    for mod in mods:
+        full_mods.add(mod)
+        short = mod.rsplit(".", 1)[-1]
+        full_mods.add(short)
+        if mod.startswith("kata.algorithms."):
+            short_alg_mods.add(short)
+    if include_api:
+        for _, obj, _ in _all_api_targets():
+            mod = getattr(obj, "__module__", "")
+            if mod:
+                full_mods.add(mod)
+                full_mods.add(mod.rsplit(".", 1)[-1])
+    return full_mods, sorted(short_alg_mods)
+
+
+def _token_search_rank(needle: str, header: str, haystack: str) -> int | None:
+    tokens = _tokenize_search(needle)
+    if not tokens:
+        return None
+    if len(tokens) > 1:
+        variant_sets = [_token_variants(tok) for tok in tokens]
+        if all(any(v in header for v in vs) for vs in variant_sets):
+            return 4
+        return 5 if all(any(v in haystack for v in vs) for vs in variant_sets) else None
+    extra = _token_variants(tokens[0])[1:]
+    if not extra:
+        return None
+    if any(v in header for v in extra):
+        return 4
+    return 5 if any(v in haystack for v in extra) else None
+
+
 def _search_rank(
     needle: str,
     *,
@@ -246,7 +323,8 @@ def _search_rank(
         return 2
     if needle in body:
         return 3
-    return None
+    header = " ".join((*name_keys, summary))
+    return _token_search_rank(needle, header, f"{header}\n{body}")
 
 
 def _entry_rank(
@@ -314,13 +392,7 @@ def _summary_entry(entry: Algorithm | Query) -> dict[str, str]:
     }
 
 
-def _spec_catalog(
-    *,
-    module: str | None,
-    search: str | None,
-    input_type: str | None,
-    summary: bool,
-) -> dict[str, Any]:
+def _validate_catalog_filters(*, module: str | None, search: str | None, summary: bool) -> None:
     if not isinstance(summary, bool):
         message = f"summary must be a bool, got {type(summary).__name__}"
         raise Refused(message)
@@ -330,6 +402,21 @@ def _spec_catalog(
     if search is not None and not isinstance(search, str):
         message = f"search must be a str or None, got {type(search).__name__}"
         raise Refused(message)
+    if module is not None:
+        known, alg_modules = _known_modules(include_api=search is not None)
+        if module not in known:
+            message = f"unknown module {module!r}; valid modules: {alg_modules}"
+            raise Refused(message)
+
+
+def _spec_catalog(
+    *,
+    module: str | None,
+    search: str | None,
+    input_type: str | None,
+    summary: bool,
+) -> dict[str, Any]:
+    _validate_catalog_filters(module=module, search=search, summary=summary)
     if not summary and module is None and search is None and input_type is None:
         return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
     value_cls = _resolve_input_type(input_type)
@@ -613,9 +700,9 @@ def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:
 def export_glb(
     target: Character | Mapping[str, Value],
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
@@ -649,9 +736,9 @@ def export_vrm(  # noqa: PLR0913
     target: Character | Mapping[str, Value],
     *,
     meta: Mapping[str, Any],
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
@@ -729,9 +816,9 @@ def export(
     target: Character | Mapping[str, Value],
     format: Literal["gltf"],
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -744,9 +831,9 @@ def export(
     target: Character | Mapping[str, Value],
     format: Literal["vrm1"] | Path,
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -760,9 +847,9 @@ def export(
     target: Character | Mapping[str, Value],
     format: Literal["mtlx"],
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -774,9 +861,9 @@ def export(
     target: Character | Mapping[str, Value],
     format: Literal["usd", "usda", "usdc", "usdz"],
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -787,9 +874,9 @@ def export(  # noqa: PLR0913
     target: Character | Mapping[str, Value],
     format: Literal["gltf", "vrm1", "mtlx", "usd", "usda", "usdc", "usdz"] | Path,  # noqa: A002
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
@@ -825,9 +912,9 @@ def export(  # noqa: PLR0913
             path=path,
             format=format,
             image_files=image_files,
-            mapping=mapping,
-            drivers=drivers,
-            spring_bones=spring_bones,
+            mapping=mapping.to_plain() if isinstance(mapping, Data) else mapping,
+            drivers=drivers.to_plain() if isinstance(drivers, Data) else drivers,
+            spring_bones=spring_bones.to_plain() if isinstance(spring_bones, Data) else spring_bones,
         )
     message = (
         f"unknown export format {format!r}; "

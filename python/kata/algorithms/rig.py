@@ -1,7 +1,7 @@
 """Skeleton construction, binding and posing."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -11,6 +11,7 @@ from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
+from kata.kernels import spring as spring_kernel
 
 type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
@@ -159,7 +160,7 @@ def _curve_groups_from_attr(
     curves: Geometry,
     edges: NDArray[np.uint32],
     attr_name: str,
-) -> dict[str, list[int]] | None:
+) -> tuple[dict[str, list[int]] | None, dict[int, int]]:
     if not isinstance(attr_name, str) or not attr_name:
         message = f"group_attr must be a non-empty string or None, got {attr_name!r}"
         raise ValueError(message)
@@ -181,6 +182,7 @@ def _curve_groups_from_attr(
         message = f"unknown group_attr {attr_name!r} on curves.edge or curves.point"
         raise ValueError(message)
     grouped: dict[str, list[int]] = {}
+    curve_to_group: dict[int, int] = {}
     for ci, vals in enumerate(samples):
         if len(vals) == 0:
             continue
@@ -188,7 +190,23 @@ def _curve_groups_from_attr(
         winner = int(uniq[int(np.argmax(counts))])
         if winner >= 0:
             grouped.setdefault(f"g{winner}", []).append(ci)
-    return grouped or None
+            curve_to_group[ci] = winner
+    return (grouped or None), curve_to_group
+
+
+def _explicit_edge_region_cols(curves: Geometry, group_regions: Sequence[str]) -> list[str]:
+    cols: list[str] = []
+    for name in group_regions:
+        if not isinstance(name, str) or not name:
+            message = f"group_regions entries must be non-empty strings, got {name!r}"
+            raise ValueError(message)
+        col = name if name.startswith(selection.REGION_PREFIX) else f"{selection.REGION_PREFIX}{name}"
+        if col not in curves.edge:
+            message = f"unknown edge region {name!r} in group_regions"
+            raise ValueError(message)
+        if col not in cols:
+            cols.append(col)
+    return cols
 
 
 def _select_edge_region_cols(
@@ -197,25 +215,17 @@ def _select_edge_region_cols(
     group_prefix: str | None,
 ) -> list[str]:
     if group_regions is not None:
-        cols: list[str] = []
-        for name in group_regions:
-            if not isinstance(name, str) or not name:
-                message = f"group_regions entries must be non-empty strings, got {name!r}"
-                raise ValueError(message)
-            col = name if name.startswith(selection.REGION_PREFIX) else f"{selection.REGION_PREFIX}{name}"
-            if col not in curves.edge:
-                message = f"unknown edge region {name!r} in group_regions"
-                raise ValueError(message)
-            if col not in cols:
-                cols.append(col)
-        return cols
-    cols = []
-    for name in sorted(curves.edge):
-        if not name.startswith(selection.REGION_PREFIX):
-            continue
-        suffix = name.removeprefix(selection.REGION_PREFIX)
-        if group_prefix is None or suffix.startswith(group_prefix):
-            cols.append(name)
+        return _explicit_edge_region_cols(curves, group_regions)
+    cols = [
+        name
+        for name in sorted(curves.edge)
+        if name.startswith(selection.REGION_PREFIX)
+        and (group_prefix is None or name.removeprefix(selection.REGION_PREFIX).startswith(group_prefix))
+    ]
+    if group_prefix is None and cols:
+        primary = [c for c in cols if not c.removeprefix(selection.REGION_PREFIX).startswith("bundle_")]
+        if primary:
+            return primary
     return cols
 
 
@@ -296,6 +306,22 @@ def _validate_cluster_params(
         raise ValueError(message)
 
 
+def _auto_cluster_groups(
+    curves: Geometry,
+    edges: NDArray[np.uint32],
+) -> tuple[dict[str, list[int]] | None, str, dict[int, str | int], bool]:
+    for attr_name in _STRUCTURAL_GROUP_ATTRS:
+        if attr_name in curves.edge or attr_name in curves.point:
+            attr_groups, int_map = _curve_groups_from_attr(curves, edges, attr_name)
+            if attr_groups is not None:
+                return attr_groups, f"auto:attr:{attr_name}", dict(int_map), True
+    reg_groups = _edge_region_groups(curves, edges)
+    if reg_groups is not None:
+        curve_map: dict[int, str | int] = {ci: gname for gname, idxs in reg_groups.items() for ci in idxs}
+        return reg_groups, "auto:regions", curve_map, False
+    return None, "none", {}, False
+
+
 def _resolve_cluster_groups(  # noqa: PLR0913
     curves: Geometry,
     edges: NDArray[np.uint32],
@@ -304,9 +330,8 @@ def _resolve_cluster_groups(  # noqa: PLR0913
     group_attr: str | None,
     group_regions: Sequence[str] | None,
     group_prefix: str | None,
-) -> dict[str, list[int]] | None:
-    explicit_count = sum(x is not None for x in (groups, group_attr, group_regions, group_prefix))
-    if explicit_count > 1:
+) -> tuple[dict[str, list[int]] | None, str, dict[int, str | int], bool]:
+    if sum(x is not None for x in (groups, group_attr, group_regions, group_prefix)) > 1:
         message = "pass at most one of groups, group_attr, group_regions, or group_prefix"
         raise ValueError(message)
     if group_prefix is not None and (not isinstance(group_prefix, str) or not group_prefix):
@@ -316,15 +341,18 @@ def _resolve_cluster_groups(  # noqa: PLR0913
         if not isinstance(groups, Mapping):
             message = f"groups must be a mapping or None, got {type(groups).__name__}"
             raise TypeError(message)
-        return {str(k): [int(i) for i in v] for k, v in groups.items()}
+        parsed = {str(k): [int(i) for i in v] for k, v in groups.items()}
+        curve_map: dict[int, str | int] = {ci: gname for gname, idxs in parsed.items() for ci in idxs}
+        return parsed, "groups", curve_map, False
     if group_attr is not None:
-        return _curve_groups_from_attr(curves, edges, group_attr)
+        attr_groups, int_map = _curve_groups_from_attr(curves, edges, group_attr)
+        return attr_groups, f"attr:{group_attr}", dict(int_map), True
     if group_regions is not None or group_prefix is not None:
-        return _edge_region_groups(curves, edges, group_regions=group_regions, group_prefix=group_prefix)
-    for attr_name in _STRUCTURAL_GROUP_ATTRS:
-        if attr_name in curves.edge or attr_name in curves.point:
-            return _curve_groups_from_attr(curves, edges, attr_name)
-    return _edge_region_groups(curves, edges)
+        reg_groups = _edge_region_groups(curves, edges, group_regions=group_regions, group_prefix=group_prefix)
+        source = "regions" if group_regions is not None else f"region_prefix:{group_prefix}"
+        curve_map = {ci: gname for gname, idxs in (reg_groups or {}).items() for ci in idxs}
+        return reg_groups, source, curve_map, False
+    return _auto_cluster_groups(curves, edges)
 
 
 @register(id="cluster_chains")
@@ -336,7 +364,7 @@ def cluster_chains(  # noqa: PLR0913
     count: int,
     joints_per_chain: int = 5,
     prefix: str = "chain",
-    symmetry_axis: str | None = None,
+    symmetry_axis: Literal["x", "y", "z"] | None = None,
     groups: Mapping[str, Sequence[int]] | None = None,
     group_attr: str | None = None,
     group_regions: Sequence[str] | None = None,
@@ -355,12 +383,13 @@ def cluster_chains(  # noqa: PLR0913
     `group_attr` (an integer column on `curves.edge` or `curves.point`), `group_regions` (an ordered list of
     `edge["region/*"]` names defining both selection and tie-break priority), or `group_prefix` (matching
     `edge["region/<group_prefix>*"]`). When none is supplied, canonical structural attributes
-    (`curve_structure`, `curve_group`) take precedence over `edge["region/*"]`, and overlapping regions break
-    equal-hit ties by spatial compactness.
+    (`curve_structure`, `curve_group`) take precedence over `edge["region/*"]` (ignoring secondary `bundle_*`
+    role masks whenever primary regions exist), and overlapping regions break equal-hit ties by spatial compactness.
 
     Returns `(skeleton, report)` where `report` contains `chains` (`{chain_name: [joint_names...]}`),
-    `cluster_sizes` (`{chain_name: int}`), `leaf_joints` (`[leaf_joint_name, ...]`), and `curve_assignments`
-    (`[chain_name_for_curve_i, ...]`).
+    `chain_groups` (`{chain_name: group_id_or_name}` ready for `skin.bind_chains(..., chain_groups=...)`),
+    `group_source` (which grouping source was selected), `cluster_sizes` (`{chain_name: int}`),
+    `leaf_joints` (`[leaf_joint_name, ...]`), and `curve_assignments` (`[chain_name_for_curve_i, ...]`).
 
     >>> from kata.algorithms.rig import append_chains
     >>> from kata.core.value import Geometry
@@ -368,8 +397,8 @@ def cluster_chains(  # noqa: PLR0913
     >>> pts = [[0.1, 1.0, 0.0], [0.1, 0.7, 0.0], [-0.1, 1.0, 0.0], [-0.1, 0.7, 0.0]]
     >>> curves = Geometry(point={"id": [0, 1, 2, 3], "position": pts}, edge={"point": [[0, 1], [2, 3]]})
     >>> out, report = cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, symmetry_axis="x")
-    >>> len(report["chains"]), len(report["leaf_joints"])
-    (2, 2)
+    >>> len(report["chains"]), len(report["leaf_joints"]), report["group_source"]
+    (2, 2, 'none')
     """
     _validate_cluster_params(count, joints_per_chain, prefix, symmetry_axis)
     skin_kernel.joint_index(skeleton.names, parent)
@@ -378,7 +407,7 @@ def cluster_chains(  # noqa: PLR0913
         raise ValueError(message)
 
     edges = np.asarray(curves.edge["point"], dtype=np.uint32)
-    resolved_groups = _resolve_cluster_groups(
+    resolved_groups, group_source, curve_to_group, is_int_group = _resolve_cluster_groups(
         curves,
         edges,
         groups=groups,
@@ -398,6 +427,17 @@ def cluster_chains(  # noqa: PLR0913
         symmetry_axis=None if symmetry_axis is None else symmetry_axis.lower(),
         groups=resolved_groups,
     )
+    chain_groups: dict[str, str | int] = {}
+    if resolved_groups is not None:
+        first_curve: dict[str, int] = {}
+        for ci, cname in enumerate(report["curve_assignments"]):
+            first_curve.setdefault(cname, ci)
+        fallback_group: str | int = -1 if is_int_group else "ungrouped"
+        for cname in report["chains"]:
+            first_ci = first_curve.get(cname)
+            chain_groups[cname] = fallback_group if first_ci is None else curve_to_group.get(first_ci, fallback_group)
+    report["chain_groups"] = chain_groups
+    report["group_source"] = group_source
     return packing.appended_skeleton(skeleton, raw_rig), report
 
 
@@ -504,7 +544,7 @@ def fit_colliders(  # noqa: PLR0913
     *,
     joints: Sequence[str] | Mapping[str, str | Sequence[int]] | None = None,
     regions: Mapping[str, str] | None = None,
-    kind: str = "auto",
+    kind: Literal["auto", "sphere", "capsule"] = "auto",
     margin_m: float = 0.005,
     max_colliders_per_joint: int = 1,
     capsule_aspect: float = 1.35,
@@ -573,6 +613,92 @@ def fit_colliders(  # noqa: PLR0913
         groups=parsed_groups,
     )
     return Data(sb_dict), report
+
+
+def _unwrap_plain_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]:
+    if isinstance(raw, Data):
+        if not isinstance(raw.value, Mapping):
+            message = f"{label} Data must wrap a mapping, got {type(raw.value).__name__}"
+            raise TypeError(message)
+        return dict(raw.to_plain())
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    message = f"{label} must be a Data or mapping, got {type(raw).__name__}"
+    raise TypeError(message)
+
+
+def _validate_spring_bones_against_skeleton(skeleton: Skeleton, sb: Mapping[str, Any]) -> None:
+    for col_name, col in sb.get("colliders", {}).items():
+        if isinstance(col, Mapping) and "joint" in col:
+            skin_kernel.joint_index(skeleton.names, str(col["joint"]), label=f"collider {col_name!r}")
+    for idx, spring in enumerate(sb.get("springs", ())):
+        joints = spring.get("joints", ())
+        if len(joints) < _MIN_CHAIN_JOINTS:
+            message = f"spring[{idx}] must contain at least {_MIN_CHAIN_JOINTS} joints; got {len(joints)}"
+            raise ValueError(message)
+        for entry in joints:
+            skin_kernel.joint_index(skeleton.names, str(entry["joint"]), label=f"spring[{idx}]")
+        center = spring.get("center")
+        if center is not None:
+            skin_kernel.joint_index(skeleton.names, str(center), label=f"spring[{idx}].center")
+
+
+@register(id="spring_bones")
+def spring_bones(  # noqa: PLR0913
+    skeleton: Skeleton | None = None,
+    *,
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
+    colliders: Data | Mapping[str, Any] | None = None,
+    base: Data | Mapping[str, Any] | None = None,
+    collider_groups: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
+    stiffness_force: float | Sequence[float] = 1.0,
+    drag_force: float | Sequence[float] = 0.4,
+    gravity_power: float | Sequence[float] = 0.5,
+    gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
+    hit_radius: float | Sequence[float] = 0.02,
+    center: str | None = None,
+) -> tuple[Data, dict[str, Any]]:
+    """Build or merge a `VRMC_springBone` 1.0 `Data` value from chains and optional colliders.
+
+    Shares the exact `(root, tip)` linear ramp / per-joint profile interpolation (`stiffness_force`, `drag_force`,
+    `gravity_power`, `hit_radius`) and `center` reference-frame normalization with `simulate.spring_settle`, so
+    preview and VRM/GLB export use one consistent spring-bone definition. Pass `base` to append additional spring
+    chains or colliders onto an existing `spring_bones` `Data`. When `skeleton` is provided, every referenced
+    joint name is validated against `skeleton.names`.
+
+    >>> from kata.algorithms.rig import append_chains, spring_bones
+    >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 0.9, 0]), ("c1", [0, 0.7, 0])]])
+    >>> sb, rep = spring_bones(s, chains={"strand": ["c0", "c1"]}, stiffness_force=(1.2, 0.4), center="root")
+    >>> rep["springs"], [j["stiffness"] for j in sb.value["springs"][0]["joints"]]
+    (1, [1.2, 0.4])
+    """
+    if chains is None and colliders is None and base is None:
+        message = "provide at least one of chains, colliders, or base"
+        raise ValueError(message)
+    if chains is None and center is not None:
+        message = "center can only be set when building springs from chains"
+        raise ValueError(message)
+    sb = spring_kernel.merge_spring_bones(
+        chains=chains,
+        base_spring_bones=None if base is None else _unwrap_plain_mapping(base, "base"),
+        colliders=None if colliders is None else _unwrap_plain_mapping(colliders, "colliders"),
+        collider_groups=collider_groups,
+        stiffness_force=stiffness_force,
+        drag_force=drag_force,
+        gravity_power=gravity_power,
+        gravity_dir=gravity_dir,
+        hit_radius=hit_radius,
+        center=center,
+    )
+    if skeleton is not None:
+        _validate_spring_bones_against_skeleton(skeleton, sb)
+    report = {
+        "springs": len(sb["springs"]),
+        "spring_joints": sum(len(s.get("joints", ())) for s in sb["springs"]),
+        "colliders": len(sb["colliders"]),
+        "collider_groups": sorted(sb["collider_groups"]),
+    }
+    return Data(sb), report
 
 
 def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:

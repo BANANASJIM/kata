@@ -189,7 +189,11 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
     let carry = given("carry")?
         .map(|carry| from_python(&carry, "carry"))
         .transpose()?
-        .unwrap_or(if ints { Carry::Majority } else { Carry::Linear });
+        .unwrap_or_else(|| {
+            kata_model::standard::core_standard()
+                .carry_spec(level, name)
+                .map_or(if ints { Carry::Majority } else { Carry::Linear }, |spec| spec.carry)
+        });
     let edges = given("edges")?
         .filter(|edges| !edges.is_none())
         .map(|edges| column(&edges, "edges", "uint64"))

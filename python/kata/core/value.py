@@ -194,6 +194,10 @@ class Data:
         object.__setattr__(self, "value", _freeze_plain(self.value))
         object.__setattr__(self, "arrays", _frozen(self.arrays))
 
+    def to_plain(self) -> Any:
+        """Return a mutable plain-Python copy of `self.value` (dicts and lists) safe for JSON and export APIs."""
+        return _thaw_plain(self.value)
+
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
         return {"value": _thaw_plain(self.value)}, dict(self.arrays)
 

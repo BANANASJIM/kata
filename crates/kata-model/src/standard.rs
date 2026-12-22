@@ -3,16 +3,136 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::within;
+use crate::{Carry, Level, Spec, VectorTransform, within};
 
 pub const STANDARD: &str = include_str!("../../../assets/standard.json");
+pub const CORE_STANDARD: &str = include_str!("../../../python/kata/core/standard.json");
 
 static BUNDLED: LazyLock<Standard> =
     LazyLock::new(|| serde_json::from_str(STANDARD).expect("the bundled standard parses"));
 
+static CORE: LazyLock<CoreStandard> =
+    LazyLock::new(|| serde_json::from_str(CORE_STANDARD).expect("the canonical core standard parses"));
+
 #[must_use]
 pub fn standard() -> &'static Standard {
     &BUNDLED
+}
+
+#[must_use]
+pub fn core_standard() -> &'static CoreStandard {
+    &CORE
+}
+
+/// Single canonical geometry attribute table embedded directly from `python/kata/core/standard.json`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CoreStandard {
+    pub version: u32,
+    pub geometry: GeometryStandard,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GeometryStandard {
+    pub point: BTreeMap<String, ColumnSpec>,
+    pub corner: BTreeMap<String, ColumnSpec>,
+    pub face: BTreeMap<String, ColumnSpec>,
+    pub edge: BTreeMap<String, ColumnSpec>,
+    pub whole: BTreeMap<String, ColumnSpec>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UnitSpec {
+    #[default]
+    None,
+    Flag(bool),
+    Mode(String),
+}
+
+impl UnitSpec {
+    #[must_use]
+    pub const fn is_unit(&self) -> bool {
+        matches!(self, Self::Flag(true) | Self::Mode(_))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ColumnSpec {
+    #[serde(rename = "type")]
+    pub dtype: String,
+    #[serde(default)]
+    pub width: Option<serde_json::Value>,
+    pub transfer: String,
+    #[serde(default)]
+    pub unit: UnitSpec,
+    #[serde(default)]
+    pub transform: Option<VectorTransform>,
+}
+
+impl ColumnSpec {
+    #[must_use]
+    pub fn carry(&self) -> Option<Carry> {
+        match self.transfer.as_str() {
+            "linear" => Some(Carry::Linear),
+            "linear_in_island" => Some(Carry::LinearInIsland),
+            "weights" => Some(Carry::Weights),
+            "majority" => Some(Carry::Majority),
+            "edge_split" => Some(Carry::EdgeSplit),
+            "derive" => Some(Carry::Derive),
+            "recompute" => Some(Carry::Recompute),
+            _ => None,
+        }
+    }
+}
+
+impl CoreStandard {
+    #[must_use]
+    pub const fn table(&self, level: Level) -> &BTreeMap<String, ColumnSpec> {
+        match level {
+            Level::Point => &self.geometry.point,
+            Level::Corner => &self.geometry.corner,
+            Level::Face => &self.geometry.face,
+            Level::Edge => &self.geometry.edge,
+            Level::Part => &self.geometry.whole,
+        }
+    }
+
+    #[must_use]
+    pub fn attribute(&self, level: Level, name: &str) -> Option<&ColumnSpec> {
+        let table = self.table(level);
+        if let Some(spec) = table.get(name) {
+            return Some(spec);
+        }
+        if let Some(suffix) = name.strip_prefix("uv")
+            && !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Some(spec) = table.get("uv")
+        {
+            return Some(spec);
+        }
+        if let Some((prefix, _)) = name.split_once('/') {
+            let wildcard = format!("{prefix}/*");
+            if let Some(spec) = table.get(&wildcard) {
+                return Some(spec);
+            }
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn carry_spec(&self, level: Level, name: &str) -> Option<Spec> {
+        let col = self.attribute(level, name)?;
+        Some(Spec {
+            level,
+            carry: col.carry()?,
+            unit: col.unit.is_unit(),
+        })
+    }
+
+    #[must_use]
+    pub fn vector_transform(&self, level: Level, name: &str) -> Option<VectorTransform> {
+        self.attribute(level, name).and_then(|spec| spec.transform)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,8 +146,6 @@ pub struct Standard {
     pub parts: BTreeMap<String, PartType>,
     pub expressions: Expressions,
     pub inference: Inference,
-    /// How each built-in column of a part carries through topology changes.
-    pub attributes: BTreeMap<String, crate::Spec>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

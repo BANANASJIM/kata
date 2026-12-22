@@ -32,6 +32,7 @@ class Step:
     previous: dict[str, str] = field(default_factory=dict)
     at: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     live: dict[str, str] = field(default_factory=dict)
+    sequences: dict[str, tuple[tuple[str, Any], ...]] = field(default_factory=dict)
     freeze: str | None = None
     note: Any = None
 
@@ -56,6 +57,30 @@ class Use:
 
 
 type Entry = Step | Use
+
+
+def _sequence_from_json(items: Iterable[Mapping[str, Any]]) -> tuple[tuple[str, Any], ...]:
+    out: list[tuple[str, Any]] = []
+    for item in items:
+        if "at" in item:
+            out.append(("at", (item["at"][0], item["at"][1])))
+        elif "live" in item:
+            out.append(("live", item["live"]))
+        else:
+            out.append(("asset", dict(item["asset"])))
+    return tuple(out)
+
+
+def _sequence_to_json(items: tuple[tuple[str, Any], ...]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for kind, item in items:
+        if kind == "at":
+            out.append({"at": [item[0], item[1]]})
+        elif kind == "live":
+            out.append({"live": item})
+        else:
+            out.append({"asset": deepcopy(item)})
+    return out
 
 
 def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = None) -> Entry:
@@ -83,6 +108,7 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
         previous=dict(data.get("previous", {})),
         at={name: (read[0], read[1]) for name, read in data.get("at", {}).items()},
         live=dict(data.get("live", {})),
+        sequences={name: _sequence_from_json(items) for name, items in data.get("sequences", {}).items()},
         freeze=data.get("freeze"),
         note=data.get("note"),
     )
@@ -121,6 +147,8 @@ def _step_to_json(item: Step, algorithms: Mapping[str, str]) -> dict[str, Any]:
         out["at"] = {name: [slot, step_id] for name, (slot, step_id) in item.at.items()}
     if item.live:
         out["live"] = dict(item.live)
+    if item.sequences:
+        out["sequences"] = {name: _sequence_to_json(items) for name, items in item.sequences.items()}
     if item.freeze is not None:
         out["freeze"] = item.freeze
     if item.note is not None:

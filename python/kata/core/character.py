@@ -77,10 +77,92 @@ def _dot_edge(step: Step, input_name: str, producer: str) -> str:
     elif input_name in step.at:
         edge_label = f"{input_name} (at)"
         edge_attrs = [f'label="{_dot_escape(edge_label)}"', "style=dashed"]
+    elif "[" in input_name and input_name.endswith("]"):
+        seq_name, _, tail = input_name[:-1].partition("[")
+        entries = step.sequences.get(seq_name, ())
+        kind = entries[int(tail)][0] if tail.isdigit() and int(tail) < len(entries) else "at"
+        if kind == "live":
+            edge_label = f"{input_name} (live)"
+            edge_attrs = [f'label="{_dot_escape(edge_label)}"', 'style=bold,color="#1d4ed8"']
+        else:
+            edge_label = f"{input_name} (at)"
+            edge_attrs = [f'label="{_dot_escape(edge_label)}"', "style=dashed"]
     else:
         edge_label = step.previous.get(input_name, input_name)
         edge_attrs = [f'label="{_dot_escape(edge_label)}"']
     return f'  "{_dot_escape(producer)}" -> "{_dot_escape(step.id)}" [{", ".join(edge_attrs)}];'
+
+
+def _validate_keyword_and_literal(found: Algorithm, name: str, given: Any) -> None:
+    if not found.accepts_keyword(name):
+        valid = found.valid_keywords()
+        message = f"algorithm {found.id!r} has no parameter {name!r}; valid parameters: {valid}"
+        raise Refused(message)
+    if found.takes(name) is not None:
+        return
+    lit = found.literal_options(name)
+    if lit is None:
+        return
+    options, allows_none = lit
+    if given is None:
+        if not allows_none:
+            message = f"parameter {name!r} of {found.id!r} must be one of {list(options)}, got None"
+            raise Refused(message)
+        return
+    if not any(type(given) is type(opt) and given == opt for opt in options):
+        expected = [*options, None] if allows_none else list(options)
+        message = f"parameter {name!r} of {found.id!r} must be one of {expected}, got {given!r}"
+        raise Refused(message)
+
+
+def _record_sequence_input(
+    found: Algorithm,
+    name: str,
+    given: list[Any] | tuple[Any, ...],
+    *,
+    default_live: bool,
+) -> tuple[tuple[str, Any], ...]:
+    recorded: list[tuple[str, Any]] = []
+    for idx, item in enumerate(given):
+        if isinstance(item, Live):
+            recorded.append(("live", item.slot))
+        elif isinstance(item, At):
+            recorded.append(("at", (item.slot, item.step)))
+        elif isinstance(item, str):
+            recorded.append(("live", item) if default_live else ("at", (item, None)))
+        elif isinstance(item, asset.Asset):
+            recorded.append(("asset", item.ref))
+        else:
+            message = (
+                f"input {name!r}[{idx}] of {found.id!r} takes a slot path, At, Live or Asset, not {type(item).__name__}"
+            )
+            raise Refused(message)
+    return tuple(recorded)
+
+
+def _record_direct_input(
+    found: Algorithm,
+    fields: dict[str, dict[str, Any]],
+    name: str,
+    given: Any,
+    *,
+    default_live: bool,
+) -> None:
+    if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
+        message = f"input {name!r} of {found.id!r} expects a sequence of slot reads (e.g. [At(...)])"
+        raise Refused(message)
+    if isinstance(given, Live):
+        fields["live"][name] = given.slot
+    elif isinstance(given, At):
+        fields["at"][name] = (given.slot, given.step)
+    elif isinstance(given, str):
+        if default_live:
+            fields["live"][name] = given
+        else:
+            fields["at"][name] = (given, None)
+    else:
+        message = f"input {name!r} of {found.id!r} takes a slot path, At, Live or Asset, not {type(given).__name__}"
+        raise Refused(message)
 
 
 def _record_input(
@@ -99,20 +181,13 @@ def _record_input(
         if parameter is None or parameter.default is not None:
             fields["parameters"][name] = None
         return
-    if isinstance(given, Live):
-        fields["live"][name] = given.slot
+    if isinstance(given, (list, tuple)):
+        if found.takes_sequence(name) is None:
+            message = f"input {name!r} of {found.id!r} takes a slot path, At, Live or Asset, not {type(given).__name__}"
+            raise Refused(message)
+        fields["sequences"][name] = _record_sequence_input(found, name, given, default_live=default_live)
         return
-    if isinstance(given, At):
-        fields["at"][name] = (given.slot, given.step)
-        return
-    if isinstance(given, str):
-        if default_live:
-            fields["live"][name] = given
-        else:
-            fields["at"][name] = (given, None)
-        return
-    message = f"input {name!r} of {found.id!r} takes a slot path, At, Live or Asset, not {type(given).__name__}"
-    raise Refused(message)
+    _record_direct_input(found, fields, name, given, default_live=default_live)
 
 
 def _prepare_parameter(given: Any) -> Any:
@@ -252,11 +327,23 @@ class Character:
         written: set[str] | None = None,
     ) -> dict[str, Any]:
         """The fields of a step that say what it reads, from arguments given by parameter name."""
-        fields: dict[str, dict[str, Any]] = {"parameters": {}, "previous": {}, "at": {}, "live": {}}
+        fields: dict[str, dict[str, Any]] = {
+            "parameters": {},
+            "previous": {},
+            "at": {},
+            "live": {},
+            "sequences": {},
+        }
         parameters = found.signature.parameters
         for name, given in arguments.items():
+            _validate_keyword_and_literal(found, name, given)
             taken = found.takes(name)
-            if isinstance(given, asset.Asset) or taken is None:
+            if taken is None:
+                fields["parameters"][name] = self._parameter(given)
+            elif isinstance(given, asset.Asset):
+                if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
+                    message = f"input {name!r} of {found.id!r} expects a sequence of slot reads or Assets"
+                    raise Refused(message)
                 fields["parameters"][name] = self._parameter(given)
             else:
                 _record_input(found, fields, name, given, default_live=taken[1])
@@ -272,6 +359,9 @@ class Character:
             message = f"{found.id!r} has several required inputs left out ({omitted}); name each one explicitly"
             raise Refused(message)
         for name in omitted:
+            if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
+                message = f"{found.id!r} requires sequence input {name!r}; pass it explicitly"
+                raise Refused(message)
             slot = next(iter(writes.values())) if len(writes) == 1 else writes.get(name)
             if slot is None:
                 message = f"{found.id!r} requires input {name!r}; pass it explicitly"
@@ -513,7 +603,7 @@ class Character:
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
             found = algorithm.find(entry.algorithm, entry.version, self.library)
-            slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys()
+            slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
             for name, given in parameters.items():
                 if name in slot_inputs or (
                     found is not None
@@ -525,6 +615,8 @@ class Character:
                         "revise updates step parameters only (replace the step to edit slot inputs)"
                     )
                     raise Refused(message)
+                if found is not None:
+                    _validate_keyword_and_literal(found, name, given)
         merged = entry.parameters | {name: self._parameter(given) for name, given in parameters.items()}
         return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
 
@@ -581,6 +673,28 @@ class Character:
         """The steps that write a slot, in order."""
         return [step.id for step in self.steps if slot in step.writes.values()]
 
+    def report(self, step_id: str) -> dict[str, Any] | None:
+        """The report dictionary produced by `step_id`, or None when that step returns no report.
+
+        Also see `Character.reports` for all non-None step reports indexed by step id.
+        """
+        if not any(item.id == step_id for item in self.steps):
+            message = f"no step {step_id!r} in the recipe; steps are {[item.id for item in self.steps]}"
+            raise Refused(message)
+        found = self._evaluation.entry(step_id).report
+        return None if found is None else dict(found)
+
+    @property
+    def reports(self) -> dict[str, dict[str, Any]]:
+        """Every non-None step report in recipe order, keyed by step id."""
+        _ = self.values
+        out: dict[str, dict[str, Any]] = {}
+        for step in self.steps:
+            found = self._evaluation.entry(step.id).report
+            if found is not None:
+                out[step.id] = dict(found)
+        return out
+
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
         held = self.values.get(slot)
@@ -604,7 +718,15 @@ class Character:
     def parts(self) -> dict[str, list[dict[str, Any]]]:
         """Each slot that holds a Geometry, and the assets its steps name."""
         return {
-            slot: [ref for step in self.steps if slot in step.writes.values() for ref in asset.refs(step.parameters)]
+            slot: [
+                ref
+                for step in self.steps
+                if slot in step.writes.values()
+                for ref in (
+                    *asset.refs(step.parameters),
+                    *(target for entries in step.sequences.values() for kind, target in entries if kind == "asset"),
+                )
+            ]
             for slot, held in self.values.items()
             if isinstance(held, value.Geometry)
         }
@@ -612,11 +734,19 @@ class Character:
     @property
     def connections(self) -> list[dict[str, Any]]:
         """Each step that reads another slot live: its id, what it writes, and what it reads."""
-        return [
-            {"step": step.id, "writes": sorted(step.writes.values()), "live": dict(step.live), "at": dict(step.at)}
-            for step in self.steps
-            if step.live
-        ]
+        rows: list[dict[str, Any]] = []
+        for step in self.steps:
+            live = dict(step.live)
+            at = dict(step.at)
+            for name, entries in step.sequences.items():
+                for idx, (kind, target) in enumerate(entries):
+                    if kind == "live":
+                        live[f"{name}[{idx}]"] = target
+                    elif kind == "at":
+                        at[f"{name}[{idx}]"] = target
+            if live:
+                rows.append({"step": step.id, "writes": sorted(step.writes.values()), "live": live, "at": at})
+        return rows
 
     def attributes(self, slot: str) -> dict[str, dict[str, Any]]:
         """The attributes of a slot's value: element, type and rows of each."""

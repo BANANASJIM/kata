@@ -183,7 +183,17 @@ impl Attribute {
     }
 }
 
-/// How a built-in column of a part carries, as `assets/standard.json` lists it.
+/// How a vector attribute transforms under deformation or skinning, from `python/kata/core/standard.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorTransform {
+    /// Unit normal vector: rotates by local area/tangent frame or inverse-transpose normal matrix.
+    Normal,
+    /// Unit tangent vector (width 3 or width 4 xyz + handedness w): rotates by linear tangent frame.
+    Tangent,
+}
+
+/// How a built-in column of a part carries, derived from `python/kata/core/standard.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {

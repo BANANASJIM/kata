@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -1264,7 +1264,7 @@ def test_uipc_worker_affine_polar_interpolation_180_deg_scale() -> None:
 
 
 @pytest.mark.solver
-def test_passive_muscle_shortening_continuation_and_uipc_stark_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_passive_muscle_shortening_continuation_and_uipc_stark_parity() -> None:
     bar_geo, vol, surf_pts, bot_ids, top_ids, top_targets, _ = _tet_bar_fixture()
     # Rigid obstacle shaft beside the belly (z in [0.03, 0.13]) starting at x = -0.024 and advancing +0.004 m to -0.020.
     bone_start = Geometry.polygons(
@@ -1288,14 +1288,13 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity(monkeypatc
     tendon_mask = (surf_pts[:, 2] > 0.02) & (surf_pts[:, 2] < 0.03)
     target_arr = np.asarray(top_targets, dtype=np.float64)
 
-    backends = ["stark"]
+    backends: list[Literal["stark", "uipc"]] = ["stark"]
     if _uipc_cuda_available():
         backends.append("uipc")
 
     metrics: dict[str, dict[str, float]] = {}
     positions: dict[str, np.ndarray] = {}
     for backend in backends:
-        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
         res, rep = simulate.soft_solve(
             bodies={
                 "muscle": {
@@ -1317,6 +1316,7 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity(monkeypatc
             contacts=[["muscle", "bone"]],
             pair_friction=[0.1],
             start=start_bundle,
+            backend=backend,
             continuation_steps=10,
             iterations=120,
             tolerance_n=1e-3,
@@ -1350,8 +1350,8 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity(monkeypatc
 
 
 @pytest.mark.solver
-def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: pytest.MonkeyPatch) -> None:
-    backends = ["stark"]
+def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem() -> None:
+    backends: list[Literal["stark", "uipc"]] = ["stark"]
     if _uipc_cuda_available():
         backends.append("uipc")
 
@@ -1400,10 +1400,10 @@ def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: py
     # Case 1: FEM -> rigid moving support
     rigid_pos: dict[str, np.ndarray] = {}
     for backend in backends:
-        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
         res, rep = simulate.soft_solve(
             bodies={"driven": {"density_kg_m2": 0.25}, "support": {}},
             attachments=attachments,
+            backend=backend,
             continuation_steps=6,
             iterations=100,
             tolerance_n=1e-4,
@@ -1418,7 +1418,6 @@ def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: py
     sup_soft = simulate.soften(sup_start, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
     ff_pos: dict[str, np.ndarray] = {}
     for backend in backends:
-        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
         res, rep = simulate.soft_solve(
             bodies={
                 "driven": {"density_kg_m2": 0.25},
@@ -1435,6 +1434,7 @@ def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem(monkeypatch: py
                 },
             },
             attachments=attachments,
+            backend=backend,
             continuation_steps=6,
             iterations=100,
             tolerance_n=1e-4,
@@ -1789,8 +1789,8 @@ def _mirror_lobe_x(geo: Geometry, vol: Data) -> tuple[Geometry, Data]:
 
 
 @pytest.mark.solver
-def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPatch) -> None:
-    backends = ["stark"]
+def test_uipc_nodal_loads_links_and_contact_regions() -> None:
+    backends: list[Literal["stark", "uipc"]] = ["stark"]
     if _uipc_cuda_available():
         backends.append("uipc")
 
@@ -1804,7 +1804,6 @@ def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPa
     )
     tip_pos: dict[str, np.ndarray] = {}
     for backend in backends:
-        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
         res, rep = simulate.soft_solve(
             bodies={
                 "pad": {"fixed": [0, 1, 2], "density_kg_m3": 1000.0, "loads_n": {3: [0.4, -0.2, 0.0]}},
@@ -1812,6 +1811,7 @@ def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPa
             },
             volumes=vol,
             links=[{"bodies": ["pad", "anchor"], "a": 3, "b": 10, "rest_m": 0.06, "stiffness_n_m": 120.0}],
+            backend=backend,
             continuation_steps=4,
             iterations=120,
             tolerance_n=1e-4,
@@ -1848,7 +1848,6 @@ def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPa
         ).replace(face={"region/active": np.array([True, False])}),
         material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
     )
-    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
     c_res, c_rep = simulate.soft_solve(
         bodies={
             "floor": {"thickness_m": 0.001},
@@ -1856,6 +1855,7 @@ def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPa
         },
         contacts=[["floor", "sheet"]],
         gravity=[0.0, -9.81, 0.0],
+        backend="uipc",
         iterations=20,
         tolerance_n=1e-3,
         floor=floor,
@@ -1868,7 +1868,7 @@ def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.solver
-def test_uipc_coupled_dual_lobe_membrane_self_contact_valley(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_uipc_coupled_dual_lobe_membrane_self_contact_valley() -> None:
     if not _uipc_cuda_available():
         return
     ys = [-0.03, 0.0, 0.03]
@@ -1932,7 +1932,6 @@ def test_uipc_coupled_dual_lobe_membrane_self_contact_valley(monkeypatch: pytest
         for col, lobe_name, l_ix, stiff in tether_specs
     ]
 
-    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "auto")
     k_res, k_rep = simulate.soft_solve(
         bodies={
             "left": {"fixed": back_pins, "density_kg_m3": 1000.0, "thickness_m": 0.001, "loads_n": left_loads},
@@ -1949,6 +1948,7 @@ def test_uipc_coupled_dual_lobe_membrane_self_contact_valley(monkeypatch: pytest
         links=coupled_links,
         contacts=[["shell", "shell"], ["left", "right"], ["left", "shell"], ["right", "shell"]],
         pair_friction=[0.1, 0.1, 0.1, 0.1],
+        backend="auto",
         continuation_steps=8,
         iterations=80,
         tolerance_n=1e-3,
@@ -2018,7 +2018,7 @@ def test_uipc_worker_quasistatic_step_metrics_and_dt() -> None:
 
 
 @pytest.mark.solver
-def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_uipc_quasistatic_hanging_curtain_convergence() -> None:
     if not _uipc_cuda_available():
         pytest.skip("uipc CUDA backend unavailable")
 
@@ -2039,12 +2039,12 @@ def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.Monkey
     rest_pos = cage_geom.point["position"].astype(np.float64)
 
     # 1. Contact-free hanging curtain: kinetic damping converges rapidly to static equilibrium matching Stark.
-    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "stark")
     s_res, s_rep = simulate.soft_solve(
         bodies={"curtain": {"fixed": top_ids, "density_kg_m3": 300.0}},
         gravity=[0.0, -9.81, -6.0],
         iterations=120,
         tolerance_n=1e-3,
+        backend="stark",
         threads=1,
         volumes=cage_vol,
         curtain=soft_cage,
@@ -2053,12 +2053,12 @@ def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.Monkey
     s_pos = s_res["curtain"].arrays["position"].astype(np.float64)
     s_disp = float(np.linalg.norm(s_pos - rest_pos, axis=1).max())
 
-    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
     u_res, u_rep = simulate.soft_solve(
         bodies={"curtain": {"fixed": top_ids, "density_kg_m3": 300.0}},
         gravity=[0.0, -9.81, -6.0],
         iterations=120,
         tolerance_n=1e-3,
+        backend="uipc",
         threads=1,
         volumes=cage_vol,
         curtain=soft_cage,
@@ -2087,6 +2087,7 @@ def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.Monkey
         contacts=[["curtain", "wall"]],
         pair_friction=[0.2],
         gravity=[0.0, -9.81, -6.0],
+        backend="uipc",
         iterations=120,
         tolerance_n=1e-3,
         threads=1,
@@ -2100,3 +2101,61 @@ def test_uipc_quasistatic_hanging_curtain_convergence(monkeypatch: pytest.Monkey
     assert c_rep["progress"]["newton_steps"] < 60
     assert c_rep["geometry"]["crossing_free"] is True
     assert float(c_res["curtain"].arrays["position"][:, 2].min()) > -0.19
+
+
+@pytest.mark.solver
+def test_soft_solve_backend_param_ignores_env_and_enters_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kata.core.asset import Library  # noqa: PLC0415
+    from kata.core.character import Character  # noqa: PLC0415
+
+    # Setting removed KATA_PHYSICS_BACKEND env var must have zero effect on soft_solve.
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "nonexistent_env_backend")
+    sheet = Geometry.polygons([[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]], [[0, 1, 2]])
+    soft = simulate.soften(sheet, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
+    _, rep = simulate.soft_solve(
+        bodies={"film": {"fixed": [0, 1]}},
+        iterations=30,
+        tolerance_n=1e-5,
+        backend="stark",
+        film=soft,
+    )
+    assert rep["solver"]["name"] == "stark"
+    assert rep["solver"]["requested_backend"] == "stark"
+
+    with pytest.raises(ValueError, match="backend must be"):
+        simulate.soft_solve(
+            bodies={"film": {"fixed": [0, 1]}},
+            iterations=10,
+            tolerance_n=1e-5,
+            backend="bogus",
+            film=soft,
+        )
+
+    # Backend enters the Character step fingerprint so switching backend invalidates cache cleanly.
+    lib = Library(tmp_path / "lib")
+    soft_asset = lib.add("film", soft, kind="geometry", source="test", author="test", license="MIT")
+    base = Character(lib).apply(source.load, "film", value=soft_asset)
+    c_auto = base.apply(
+        simulate.soft_solve,
+        {"film": "state"},
+        bodies={"film": {"fixed": [0, 1]}},
+        iterations=20,
+        tolerance_n=1e-5,
+        backend="auto",
+        film="film",
+    )
+    c_stark = base.apply(
+        simulate.soft_solve,
+        {"film": "state"},
+        bodies={"film": {"fixed": [0, 1]}},
+        iterations=20,
+        tolerance_n=1e-5,
+        backend="stark",
+        film="film",
+    )
+    assert c_auto._evaluation.fingerprint("soft_solve") != c_stark._evaluation.fingerprint("soft_solve")  # noqa: SLF001
+    stark_rep = c_stark.report("soft_solve")
+    assert stark_rep is not None
+    assert stark_rep["solver"]["requested_backend"] == "stark"

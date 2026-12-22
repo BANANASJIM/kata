@@ -32,6 +32,13 @@ _MAT_DIM = 4
 
 def from_skeleton(skeleton: Skeleton) -> dict[str, Any]:
     """The kernel skeleton: the fields `kata._kata.Skeleton` takes, including `inherit_scale` and `follow`."""
+    missing = [name for name in JOINT_FIELDS if name not in skeleton.joint]
+    if missing:
+        message = (
+            f"skeleton is missing required joint column(s) {missing}; "
+            "construct skeletons with rig.append_chains(...) or kata.io.external.read(...)"
+        )
+        raise ValueError(message)
     rig: dict[str, Any] = {"names": list(skeleton.names)} | {
         field: skeleton.joint[name] for name, field in JOINT_FIELDS.items()
     }

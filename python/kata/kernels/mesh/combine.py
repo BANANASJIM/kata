@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 MIN_COMBINE_PARTS = 2
 _UV_DIM = 2
+_DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "strand_index"})
+_UNSIGNED_INT32_MAX_ITEMSIZE = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,24 +86,75 @@ def _table_of(tables: MeshTables, element: Literal["point", "corner", "face", "e
     return tables.edge
 
 
+def _signed_id_dtype(dtype: np.dtype[Any]) -> np.dtype[Any]:
+    if np.issubdtype(dtype, np.signedinteger):
+        return dtype
+    if np.issubdtype(dtype, np.unsignedinteger):
+        return np.dtype(np.int64) if dtype.itemsize >= _UNSIGNED_INT32_MAX_ITEMSIZE else np.dtype(np.int32)
+    return dtype
+
+
+def compute_discrete_id_offsets(tables_list: Sequence[MeshTables]) -> dict[str, list[int]]:
+    """Compute per-part non-negative offsets so discrete group/structure ID columns never collide across parts."""
+    present = sorted(
+        {col for t in tables_list for table in (t.point, t.face, t.edge) for col in table if col in _DISCRETE_ID_COLS}
+    )
+    offsets_by_col: dict[str, list[int]] = {}
+    for col in present:
+        used: set[int] = set()
+        next_id = 0
+        part_offsets: list[int] = []
+        for t in tables_list:
+            part_vals: set[int] = set()
+            for table in (t.point, t.face, t.edge):
+                if col in table:
+                    arr = np.asarray(table[col])
+                    if np.issubdtype(arr.dtype, np.integer) and arr.size > 0:
+                        nonneg = arr[arr >= 0]
+                        if nonneg.size > 0:
+                            part_vals.update(int(v) for v in np.unique(nonneg))
+            if not part_vals:
+                part_offsets.append(0)
+                continue
+            shift = next_id - min(part_vals) if (part_vals & used) else 0
+            part_offsets.append(shift)
+            shifted = {v + shift for v in part_vals}
+            used.update(shifted)
+            next_id = max(next_id, max(shifted) + 1)
+        offsets_by_col[col] = part_offsets
+    return offsets_by_col
+
+
 def _concat_union_column(
     tables_list: Sequence[MeshTables],
     element: Literal["point", "corner", "face", "edge"],
     col_name: str,
     counts: Sequence[int],
+    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
 ) -> NDArray[Any]:
     sample = next(_table_of(t, element)[col_name] for t in tables_list if col_name in _table_of(t, element))
     tail = sample.shape[1:]
-    dtype = sample.dtype
+    is_discrete_id = col_name in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
+    dtype = _signed_id_dtype(sample.dtype) if is_discrete_id else sample.dtype
+    offsets = (
+        discrete_offsets[col_name]
+        if is_discrete_id and discrete_offsets is not None and col_name in discrete_offsets
+        else [0] * len(tables_list)
+    )
     chunks: list[NDArray[Any]] = []
-    for t, count in zip(tables_list, counts, strict=True):
+    for t, count, shift in zip(tables_list, counts, offsets, strict=True):
         table = _table_of(t, element)
         if col_name in table:
             arr = table[col_name]
             if arr.shape[1:] != tail:
                 message = f"{element} attribute {col_name!r} has mismatched shape {arr.shape[1:]} vs {tail}"
                 raise ValueError(message)
-            chunks.append(arr.astype(dtype, copy=False))
+            casted = arr.astype(dtype, copy=bool(is_discrete_id and shift != 0))
+            if is_discrete_id and shift != 0:
+                casted[casted >= 0] += shift
+            chunks.append(casted)
+        elif is_discrete_id:
+            chunks.append(np.full((count, *tail), -1, dtype=dtype))
         else:
             chunks.append(np.zeros((count, *tail), dtype=dtype))
     return np.concatenate(chunks, axis=0)
@@ -208,8 +261,11 @@ def combine_points(
     ctx: CombineContext,
     derived_ids: NDArray[np.uint64],
     weld_res: WeldResult,
+    *,
+    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, int], list[str] | None, dict[str, list[int]]]:
     """Concatenate and weld point columns, unifying morphs and skin joint tables."""
+    offsets = compute_discrete_id_offsets(ctx.tables) if discrete_offsets is None else discrete_offsets
     pt_counts = [len(t.point["position"]) for t in ctx.tables]
     positions_all = np.concatenate([t.point["position"] for t in ctx.tables], axis=0)
     full_cols: dict[str, NDArray[Any]] = {}
@@ -225,7 +281,7 @@ def combine_points(
 
     handled = {"id", "position", "rest", "skin_joint", "skin_weight", *morph_names}
     for key in sorted({k for t in ctx.tables for k in t.point if k not in handled}):
-        full_cols[key] = _concat_union_column(ctx.tables, "point", key, pt_counts)
+        full_cols[key] = _concat_union_column(ctx.tables, "point", key, pt_counts, discrete_offsets=offsets)
 
     differing: dict[str, int] = {}
     point: dict[str, Any] = {
@@ -400,8 +456,10 @@ def combine_faces(
     derived_face_ids: Sequence[NDArray[np.uint64]],
     *,
     tag_parts: bool,
+    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
 ) -> tuple[dict[str, Any], list[str] | None, dict[str, list[int]], list[dict[int, int]]]:
     """Concatenate face columns, region masks, and unified material indices."""
+    offsets = compute_discrete_id_offsets(ctx.tables) if discrete_offsets is None else discrete_offsets
     face_counts = [len(t.face.get("size", ())) for t in ctx.tables]
     raw_ids = np.concatenate(list(derived_face_ids), axis=0) if derived_face_ids else np.empty(0, dtype=np.uint64)
     final_ids = ensure_unique_u64(raw_ids)
@@ -420,7 +478,7 @@ def combine_faces(
 
     handled = {"id", "size", "material", *region_keys}
     for key in sorted({k for t in ctx.tables for k in t.face if k not in handled}):
-        face[key] = _concat_union_column(ctx.tables, "face", key, face_counts)
+        face[key] = _concat_union_column(ctx.tables, "face", key, face_counts, discrete_offsets=offsets)
     return face, unified_mats, mat_remap, face_id_remaps
 
 
@@ -440,11 +498,37 @@ def _merge_duplicate_edge(
             edge_diffs[key] = edge_diffs.get(key, 0) + 1
 
 
+def _edge_attr_value(
+    tables: MeshTables,
+    key: str,
+    row_idx: int,
+    meta: tuple[tuple[int, ...], np.dtype[Any]],
+    *,
+    shift: int,
+) -> Any:
+    shape, dtype = meta
+    is_discrete_id = key in _DISCRETE_ID_COLS and np.issubdtype(dtype, np.integer)
+    if key not in tables.edge:
+        if is_discrete_id:
+            return np.full(shape, -1, dtype=dtype) if shape else dtype.type(-1)
+        return np.zeros(shape, dtype=dtype) if shape else dtype.type(0)
+    raw = tables.edge[key][row_idx]
+    if not is_discrete_id:
+        return raw
+    arr = np.asarray(raw, dtype=dtype)
+    if shift != 0:
+        arr = arr.copy()
+        arr[arr >= 0] += shift
+    return arr if shape else arr.item()
+
+
 def _append_part_edges(
     table: _EdgeTable,
     tables: MeshTables,
     offset: int,
     remap: NDArray[np.uint32],
+    *,
+    part_shifts: Mapping[str, int],
 ) -> None:
     raw_pts = tables.edge.get("point")
     if raw_pts is None or len(raw_pts) == 0:
@@ -455,7 +539,7 @@ def _append_part_edges(
             continue
         ekey = (u, v) if u < v else (v, u)
         vals = {
-            key: tables.edge[key][row_idx] if key in tables.edge else np.zeros(meta[0], dtype=meta[1])
+            key: _edge_attr_value(tables, key, row_idx, meta, shift=part_shifts.get(key, 0))
             for key, meta in table.attr_meta.items()
         }
         if ekey not in table.edge_index:
@@ -473,19 +557,28 @@ def combine_edges(
     pt_offsets: Sequence[int],
     remap: NDArray[np.uint32],
     differing: dict[str, int],
+    *,
+    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
 ) -> dict[str, Any]:
     """Deduplicate and merge edge tables across combined parts."""
     if not any("point" in t.edge and len(t.edge["point"]) > 0 for t in ctx.tables):
         return {}
+    offsets = compute_discrete_id_offsets(ctx.tables) if discrete_offsets is None else discrete_offsets
     attr_keys = sorted({k for t in ctx.tables for k in t.edge if k != "point"})
     attr_meta = {
-        key: (sample.shape[1:], sample.dtype)
+        key: (
+            sample.shape[1:],
+            _signed_id_dtype(sample.dtype)
+            if key in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
+            else sample.dtype,
+        )
         for key in attr_keys
         for sample in (next(t.edge[key] for t in ctx.tables if key in t.edge),)
     }
     table = _EdgeTable(attr_meta, {}, [], {key: [] for key in attr_keys}, {})
-    for t, offset in zip(ctx.tables, pt_offsets, strict=True):
-        _append_part_edges(table, t, offset, remap)
+    for part_idx, (t, offset) in enumerate(zip(ctx.tables, pt_offsets, strict=True)):
+        part_shifts = {col: shifts[part_idx] for col, shifts in offsets.items()}
+        _append_part_edges(table, t, offset, remap, part_shifts=part_shifts)
     for key, count in table.edge_diffs.items():
         differing[f"edge/{key}"] = count
         ctx.warnings.append(f"deduplicated edges had {count} differing value(s) in edge[{key!r}]")

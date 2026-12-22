@@ -637,3 +637,100 @@ def test_pose_rigid_transforms_curve_normal_and_reflection_twist() -> None:
     expected_ref = [[-1.0 / np.sqrt(2.0), 1.0 / np.sqrt(2.0), 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
     np.testing.assert_allclose(reflected.point["curve_normal"], expected_ref, atol=1e-6)
     np.testing.assert_allclose(reflected.point["curve_twist"], -curve.point["curve_twist"], atol=1e-6)
+
+
+def test_cluster_chains_receipt_chain_groups_group_source_and_single_bundle_role() -> None:
+    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    pts = []
+    edges = []
+    for i, (x, z) in enumerate([(0.02, 0.08), (0.04, 0.08), (0.06, 0.08), (0.02, -0.08), (0.04, -0.08), (0.06, -0.08)]):
+        base = i * 3
+        pts.extend([[x, 1.0, z], [x, 0.85, z], [x, 0.7, z]])
+        edges.extend([[base, base + 1], [base + 1, base + 2]])
+    n_e = len(edges)
+    # Single-curve bundle_wisp inside front must NOT hijack primary front/back regions under auto-discovery.
+    curves = Geometry(
+        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
+        edge={
+            "point": np.array(edges, dtype=np.uint32),
+            "region/front": np.array([i < 6 for i in range(n_e)], dtype=bool),
+            "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
+            "region/bundle_wisp": np.array([i in {0, 1} for i in range(n_e)], dtype=bool),
+        },
+    )
+    _, reg_rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="hair")
+    assert reg_rep["group_source"] == "auto:regions"
+    assert set(reg_rep["chains"]) == {"hair_front_00", "hair_back_00"}
+    assert reg_rep["chain_groups"] == {"hair_front_00": "front", "hair_back_00": "back"}
+
+    # Integer curve_group reports integer chain_groups and attr source directly.
+    with_attr = curves.replace(point={"curve_group": np.array([0] * 9 + [1] * 9, dtype=np.int32)})
+    _, attr_rep = rig.cluster_chains(with_attr, skel, parent="root", count=2, joints_per_chain=3, prefix="hair")
+    assert attr_rep["group_source"] == "auto:attr:curve_group"
+    assert attr_rep["chain_groups"] == {"hair_g0_00": 0, "hair_g1_00": 1}
+
+    # Ungrouped curves return empty chain_groups and group_source="none".
+    bare = Geometry(
+        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
+        edge={"point": np.array(edges, dtype=np.uint32)},
+    )
+    _, bare_rep = rig.cluster_chains(bare, skel, parent="root", count=2, joints_per_chain=3)
+    assert bare_rep["group_source"] == "none"
+    assert bare_rep["chain_groups"] == {}
+
+
+def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data() -> None:
+    import kata  # noqa: PLC0415
+    from kata.algorithms import simulate  # noqa: PLC0415
+
+    skel = rig.append_chains(
+        chains=[
+            [("root", [0.0, 1.0, 0.0]), ("c0", [0.0, 0.9, 0.0]), ("c1", [0.08, 0.8, 0.0]), ("c2", [0.16, 0.7, 0.0])]
+        ]
+    )
+    tri = Geometry.polygons([[0.0, 1.0, 0.0], [0.05, 1.0, 0.0], [0.0, 1.05, 0.0]], [0, 1, 2])
+    cols, _ = rig.fit_colliders(tri, skel, joints=["root"], kind="sphere", margin_m=0.01)
+
+    sb_data, sb_rep = rig.spring_bones(
+        skel,
+        chains={"strand": ["c0", "c1", "c2"]},
+        colliders=cols,
+        stiffness_force=(1.5, 0.5),
+        drag_force=(0.3, 0.6),
+        gravity_power=(0.2, 0.8),
+        hit_radius=(0.03, 0.01),
+        center="root",
+    )
+    assert sb_rep["springs"] == 1
+    assert sb_rep["spring_joints"] == 3
+    assert sb_rep["colliders"] == 1
+    spring = sb_data.value["springs"][0]
+    assert spring["center"] == "root"
+    assert [j["stiffness"] for j in spring["joints"]] == pytest.approx([1.5, 1.0, 0.5])
+    assert [j["drag_force"] for j in spring["joints"]] == pytest.approx([0.3, 0.45, 0.6])
+    assert [j["gravity_power"] for j in spring["joints"]] == pytest.approx([0.2, 0.5, 0.8])
+    assert [j["hit_radius"] for j in spring["joints"]] == pytest.approx([0.03, 0.02, 0.01])
+
+    # spring_settle with rig.spring_bones Data matches inline chain parameters bit-for-bit.
+    settled_via_data, rep_a = simulate.spring_settle(skel, spring_bones=sb_data)
+    settled_inline, rep_b = simulate.spring_settle(
+        skel,
+        chains={"strand": ["c0", "c1", "c2"]},
+        colliders=cols,
+        stiffness_force=(1.5, 0.5),
+        drag_force=(0.3, 0.6),
+        gravity_power=(0.2, 0.8),
+        hit_radius=(0.03, 0.01),
+        center="root",
+    )
+    np.testing.assert_array_equal(settled_via_data.joint["rotation"], settled_inline.joint["rotation"])
+    assert rep_a == rep_b
+
+    # Direct Data pass-through to export_glb succeeds without TypeError and preserves spring bones.
+    glb, glb_rep = kata.export_glb({"part/tri": tri, "skeleton": skel}, spring_bones=sb_data)
+    assert len(glb) > 0
+    assert not any("spring_bones" in loss for loss in glb_rep["losses"])
+
+    # Invalid joint name against skeleton raises actionable ValueError.
+    with pytest.raises(ValueError, match="missing_joint"):
+        rig.spring_bones(skel, chains={"bad": ["c0", "missing_joint"]})

@@ -65,12 +65,15 @@ def assemble_combined(
     ]
     pt_offsets = [s.pt_offset for s in slices]
 
-    point, differing, unified_joints, joint_remap = mesh_combine.combine_points(ctx, derived_pt_ids, weld_res)
+    discrete_offsets = mesh_combine.compute_discrete_id_offsets(ctx.tables)
+    point, differing, unified_joints, joint_remap = mesh_combine.combine_points(
+        ctx, derived_pt_ids, weld_res, discrete_offsets=discrete_offsets
+    )
     corner = mesh_combine.combine_corners(ctx, pt_offsets, weld_res.remap)
     face, unified_mats, mat_remap, face_id_remaps = mesh_combine.combine_faces(
-        ctx, derived_face_ids, tag_parts=options.tag_parts
+        ctx, derived_face_ids, tag_parts=options.tag_parts, discrete_offsets=discrete_offsets
     )
-    edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing)
+    edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, discrete_offsets=discrete_offsets)
     whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats))
 
     seams: list[dict[str, Any]] = []
