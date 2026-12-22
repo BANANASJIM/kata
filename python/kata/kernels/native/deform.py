@@ -223,6 +223,8 @@ def surface_relax(  # noqa: PLR0913
     max_aspect: float = 3.5,
     fixed: ArrayLike | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
+    feature_edges: ArrayLike | None = None,
+    corner_angle_deg: float = 45.0,
     boundary: str = "fix",
     max_slide_m: float | None = None,
     min_normal_dot: float = 0.2,
@@ -232,7 +234,7 @@ def surface_relax(  # noqa: PLR0913
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Relax a kernel mesh tangentially along a target surface with optional plane/curve slides."""
+    """Relax a kernel mesh tangentially along a target surface with optional plane/curve/feature locks."""
     part, report = _kata.kernel_surface_relax(
         _part(mesh),
         _part(target),
@@ -243,6 +245,8 @@ def surface_relax(  # noqa: PLR0913
         max_aspect=max_aspect,
         fixed=fixed,
         slides=slides,
+        feature_edges=feature_edges,
+        corner_angle_deg=corner_angle_deg,
         boundary=boundary,
         max_slide_m=max_slide_m,
         min_normal_dot=min_normal_dot,

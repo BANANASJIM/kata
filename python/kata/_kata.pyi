@@ -427,6 +427,8 @@ def kernel_surface_relax(
     max_aspect: float = 3.5,
     fixed: ArrayLike | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
+    feature_edges: ArrayLike | None = None,
+    corner_angle_deg: float = 45.0,
     boundary: str = "fix",
     max_slide_m: float | None = None,
     min_normal_dot: float = 0.2,

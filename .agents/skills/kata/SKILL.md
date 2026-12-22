@@ -160,7 +160,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
 | `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
-| `surface_relax` | step | Relax `geometry` tangentially along `target` while preserving connectivity, topology, and attributes. |
+| `surface_relax` | step | Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes. |
 
 ### `kata.algorithms.expression`
 
