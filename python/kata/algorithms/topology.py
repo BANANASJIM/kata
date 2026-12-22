@@ -1,5 +1,6 @@
 """Polygon cage queries and edits addressed by stable point and face IDs."""
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
 from typing import Any
@@ -272,6 +273,87 @@ def surface_layer(
     6
     """
     return _edit(cage, "surface_layer", polygons=_rows(cage, faces, "face"), offset=offset, region=region)
+
+
+@register(id="inset")
+def inset(
+    cage: Geometry,
+    faces: Sequence[int],
+    *,
+    thickness_m: float,
+    depth_m: float = 0.0,
+    boundary: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Inset or extrude a selected face region with all-quad border walls and per-sector manifold splitting.
+
+    Set `thickness_m > 0` to offset the rim inward along an even-thickness miter bisector, `depth_m != 0` to
+    displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`), and
+    `boundary=False` to slide along un-inset open mesh boundaries without adding border walls there.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], range(4), 4)
+    >>> _, r = inset(g, faces=[0], thickness_m=0.2)
+    >>> (r["after"]["quad_count"], r["after"]["tri_count"], r["after"]["valid"])
+    (5, 0, True)
+    """
+    thickness = float(thickness_m)
+    depth = float(depth_m)
+    if not math.isfinite(thickness) or thickness < 0.0:
+        msg = "inset thickness_m must be finite and non-negative"
+        raise ValueError(msg)
+    if not math.isfinite(depth):
+        msg = "inset depth_m must be finite"
+        raise ValueError(msg)
+    return _edit(
+        cage,
+        "inset",
+        polygons=_rows(cage, faces, "face"),
+        thickness_m=thickness,
+        depth_m=depth,
+        boundary=bool(boundary),
+    )
+
+
+@register(id="bevel")
+def bevel(
+    cage: Geometry,
+    *,
+    vertices: Sequence[int],
+    width_m: float,
+    closed: bool = False,
+    segments: int = 1,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Bevel an ordered interior edge chain into an all-quad strip (`segments=1`) or dual support loops (`segments=2`).
+
+    Compatible with `trace_loop(cage, seed_edge)["point_ids"]`. Use `segments=1` on closed loops or
+    boundary-to-boundary open chains; use `segments=2` to preserve the center chain and add all-quad kite
+    terminations at interior endpoints.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[i % 3, i // 3, 0] for i in range(9)],
+    ...     [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]],
+    ...     4,
+    ... )
+    >>> _, r = bevel(g, vertices=[1, 4, 7], width_m=0.2, segments=1)
+    >>> (r["after"]["quad_count"], r["after"]["tri_count"], r["after"]["valid"])
+    (6, 0, True)
+    """
+    width = float(width_m)
+    if not math.isfinite(width) or width <= 0.0:
+        msg = "bevel width_m must be finite and strictly positive"
+        raise ValueError(msg)
+    if segments not in (1, 2):
+        msg = f"bevel segments must be 1 or 2, got {segments}"
+        raise ValueError(msg)
+    return _edit(
+        cage,
+        "bevel",
+        vertices=_rows(cage, vertices),
+        width_m=width,
+        closed=bool(closed),
+        segments=int(segments),
+    )
 
 
 def _controls(cage: Geometry) -> dict[str, Any]:

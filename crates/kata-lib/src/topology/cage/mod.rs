@@ -3,8 +3,10 @@
     clippy::cast_precision_loss,
     clippy::many_single_char_names
 )]
+mod bevel;
 mod bridge;
 pub mod guide;
+mod inset;
 mod inspect;
 mod plan;
 mod rotate;
@@ -180,6 +182,18 @@ impl Cage {
                 p.region = Some(region);
                 bridge::layer(&mut p, &polygons, offset)?;
             }
+            Action::Inset {
+                polygons,
+                thickness_m,
+                depth_m,
+                boundary,
+            } => inset::inset(&mut p, &polygons, thickness_m, depth_m, boundary)?,
+            Action::Bevel {
+                vertices,
+                width_m,
+                closed,
+                segments,
+            } => bevel::bevel(&mut p, &vertices, width_m, closed, segments)?,
             Action::Crease { sharpness } => crate::subd::crease::check(f64::from(sharpness))?,
         }
         let (stencil, mut report) = p.finish()?;
@@ -191,6 +205,10 @@ impl Cage {
 
 const fn default_true() -> bool {
     true
+}
+
+const fn default_one() -> usize {
+    1
 }
 
 #[derive(Deserialize)]
@@ -240,6 +258,22 @@ enum Action {
         polygons: Vec<usize>,
         offset: [f32; 3],
         region: String,
+    },
+    Inset {
+        polygons: Vec<usize>,
+        thickness_m: f32,
+        #[serde(default)]
+        depth_m: f32,
+        #[serde(default = "default_true")]
+        boundary: bool,
+    },
+    Bevel {
+        vertices: Vec<u32>,
+        width_m: f32,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default = "default_one")]
+        segments: usize,
     },
     Crease {
         sharpness: f32,
@@ -314,5 +348,122 @@ mod tests {
 
         assert!(cage.trace([0, 5], "loop").is_err());
         assert!(cage.trace([0, 1], "bad").is_err());
+    }
+
+    fn tube_cage(n: usize, rings: usize) -> Cage {
+        let mut positions = Vec::new();
+        let mut point_ids = Vec::new();
+        for z in 0..rings {
+            for i in 0..n {
+                let angle = (i as f32) * std::f32::consts::TAU / (n as f32);
+                positions.push([angle.cos(), angle.sin(), z as f32]);
+                point_ids.push((100 + z * n + i) as u64);
+            }
+        }
+        let mut corner_points = Vec::new();
+        let mut face_sizes = Vec::new();
+        let mut face_ids = Vec::new();
+        for z in 0..(rings - 1) {
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let a = (z * n + i) as u32;
+                let b = (z * n + j) as u32;
+                let c = ((z + 1) * n + j) as u32;
+                let d = ((z + 1) * n + i) as u32;
+                corner_points.extend([a, b, c, d]);
+                face_sizes.push(4);
+                face_ids.push((700 + z * n + i) as u64);
+            }
+        }
+        let corner_groups = corner_points.clone();
+        Cage {
+            positions,
+            point_ids,
+            corner_points,
+            corner_groups,
+            face_sizes,
+            face_ids,
+            face_regions: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn inset_bowtie_and_open_boundary_stay_manifold_all_quad() {
+        let cage = grid_cage(3);
+        let (_, report) = cage
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0, 3], "thickness_m": 0.2, "depth_m": 0.0, "boundary": true}),
+            )
+            .expect("bowtie inset");
+        assert_eq!(report["after"]["valid"], true);
+        assert_eq!(report["after"]["tri_count"], 0);
+        assert_eq!(report["after"]["ngon_count"], 0);
+        assert_eq!(report["after"]["quad_count"], 12);
+        assert_eq!(report["inner_vertices"].as_array().expect("inner_vertices").len(), 8);
+
+        let (stencil, open_rep) = cage
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [0, 2], "thickness_m": 0.2, "depth_m": 0.0, "boundary": false}),
+            )
+            .expect("open boundary inset");
+        assert_eq!(open_rep["after"]["valid"], true);
+        assert_eq!(open_rep["after"]["tri_count"], 0);
+        assert_eq!(open_rep["after"]["ngon_count"], 0);
+        assert_eq!(open_rep["border_faces"].as_array().expect("border_faces").len(), 2);
+        // Every point on the x=0 midline remains bit-exact at 0.0.
+        let midline_count = stencil.cage.positions.iter().filter(|p| p[0] == 0.0).count();
+        assert_eq!(midline_count, 3);
+    }
+
+    #[test]
+    fn bevel_closed_boundary_and_interior_kite_are_all_quad() {
+        let tube = tube_cage(8, 4);
+        let loop_verts: Vec<u32> = (8..16).collect();
+        for segments in [1usize, 2] {
+            let (_, rep) = tube
+                .edit(
+                    "bevel",
+                    &serde_json::json!({"vertices": loop_verts, "width_m": 0.2, "closed": true, "segments": segments}),
+                )
+                .expect("closed bevel");
+            assert_eq!(rep["after"]["valid"], true);
+            assert_eq!(rep["after"]["tri_count"], 0);
+            assert_eq!(rep["after"]["ngon_count"], 0);
+            assert_eq!(rep["bevel_faces"].as_array().expect("bevel_faces").len(), 8 * segments);
+        }
+
+        let grid = grid_cage(5);
+        // Interior 2-edge chain: vertices 6 -> 11 -> 16 (column 1, rows 1..=3).
+        assert!(
+            grid.edit(
+                "bevel",
+                &serde_json::json!({"vertices": [6, 11, 16], "width_m": 0.2, "closed": false, "segments": 1}),
+            )
+            .is_err()
+        );
+        let (_, rep2) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [6, 11, 16], "width_m": 0.2, "closed": false, "segments": 2}),
+            )
+            .expect("interior bevel segments=2");
+        assert_eq!(rep2["after"]["valid"], true);
+        assert_eq!(rep2["after"]["tri_count"], 0);
+        assert_eq!(rep2["after"]["ngon_count"], 0);
+        assert_eq!(rep2["after"]["non_manifold_edges"], serde_json::json!([]));
+        assert_eq!(rep2["after"]["flipped_faces"], serde_json::json!([]));
+
+        // Single interior edge: vertices 6 -> 11.
+        let (_, rep1) = grid
+            .edit(
+                "bevel",
+                &serde_json::json!({"vertices": [6, 11], "width_m": 0.2, "closed": false, "segments": 2}),
+            )
+            .expect("single interior edge bevel");
+        assert_eq!(rep1["after"]["valid"], true);
+        assert_eq!(rep1["after"]["tri_count"], 0);
+        assert_eq!(rep1["after"]["ngon_count"], 0);
     }
 }

@@ -14,6 +14,11 @@ pub fn sides(row: &[u32]) -> impl Iterator<Item = Edge> {
         .map(Into::into)
 }
 
+pub struct VertexFan {
+    pub faces: Vec<usize>,
+    pub closed: bool,
+}
+
 pub struct Plan<'a> {
     pub old: &'a Cage,
     pub faces: Vec<Polygon>,
@@ -127,6 +132,111 @@ impl<'a> Plan<'a> {
         self.added.push((corners, parents.iter().map(|&i| i as u32).collect()));
     }
 
+    pub fn add_id(&mut self, corners: Vec<u32>, parents: &[usize]) -> u64 {
+        let key: Vec<_> = std::iter::once(self.step)
+            .chain(corners.iter().map(|&i| self.ids[i as usize]))
+            .collect();
+        let id = element_id(&key);
+        self.add(corners, parents);
+        id
+    }
+
+    pub fn vertex_faces(&self) -> Vec<Vec<usize>> {
+        let mut incident = vec![Vec::new(); self.old.positions.len()];
+        for (f, poly) in self.faces.iter().enumerate() {
+            for &v in &poly.corners {
+                incident[v as usize].push(f);
+            }
+        }
+        incident
+    }
+
+    pub fn face_neighbors(&self, f: usize, v: u32) -> (u32, u32) {
+        let corners = &self.faces[f].corners;
+        let n = corners.len();
+        let pos = corners.iter().position(|&c| c == v).expect("vertex in face");
+        (corners[(pos + n - 1) % n], corners[(pos + 1) % n])
+    }
+
+    pub fn face_normal_area(&self, f: usize) -> Vec3 {
+        let corners = &self.faces[f].corners;
+        let mut sum = Vec3::ZERO;
+        for [a, b, c] in super::fan(corners) {
+            let pa = Vec3::from(self.old.positions[a as usize]);
+            let pb = Vec3::from(self.old.positions[b as usize]);
+            let pc = Vec3::from(self.old.positions[c as usize]);
+            sum += (pb - pa).cross(pc - pa);
+        }
+        sum
+    }
+
+    pub fn uv_uniform_flags(&self, vert_faces: &[Vec<usize>]) -> Vec<bool> {
+        let mut uniform = vec![true; self.old.positions.len()];
+        for (v, faces) in vert_faces.iter().enumerate() {
+            if let Some(&first_f) = faces.first() {
+                let g0 = self.old.corner_groups[self.corner(first_f, v as u32)];
+                uniform[v] = faces
+                    .iter()
+                    .all(|&f| self.old.corner_groups[self.corner(f, v as u32)] == g0);
+            }
+        }
+        uniform
+    }
+
+    pub fn sector_uv_consistent(&self, v: u32, faces: &[usize]) -> bool {
+        let Some(&first) = faces.first() else {
+            return true;
+        };
+        let first_group = self.old.corner_groups[self.corner(first, v)];
+        if faces
+            .iter()
+            .any(|&f| self.old.corner_groups[self.corner(f, v)] != first_group)
+        {
+            return false;
+        }
+        for pair in faces.windows(2) {
+            let (f0, f1) = (pair[0], pair[1]);
+            let (shared, _) = self.face_neighbors(f0, v);
+            if self.old.corner_groups[self.corner(f0, shared)] != self.old.corner_groups[self.corner(f1, shared)] {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn vertex_fan(&self, v: u32, vert_faces: &[Vec<usize>]) -> Result<VertexFan, String> {
+        let mut by_next: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
+        for &f in &vert_faces[v as usize] {
+            let (prev_u, next_u) = self.face_neighbors(f, v);
+            if by_next.insert(next_u, (f, prev_u)).is_some() {
+                return Err(format!("non-manifold vertex fan at point {}", self.ids[v as usize]));
+            }
+        }
+        if by_next.is_empty() {
+            return Err(format!("isolated vertex {}", self.ids[v as usize]));
+        }
+        let open_start = by_next
+            .keys()
+            .copied()
+            .find(|&next_u| self.around.get(&self.key([v, next_u])).map_or(0, Vec::len) == 1);
+        let (closed, mut cur_next) = open_start.map_or_else(
+            || (true, *by_next.keys().next().expect("non-empty fan")),
+            |start| (false, start),
+        );
+        let mut faces = Vec::with_capacity(by_next.len());
+        while let Some(&(f, prev_u)) = by_next.get(&cur_next) {
+            faces.push(f);
+            cur_next = prev_u;
+            if faces.len() == by_next.len() {
+                break;
+            }
+        }
+        if faces.len() != by_next.len() {
+            return Err(format!("non-manifold vertex fan at point {}", self.ids[v as usize]));
+        }
+        Ok(VertexFan { faces, closed })
+    }
+
     pub fn stable(&self, row: &[u32]) -> Vec<u64> {
         row.iter().map(|&v| self.ids[v as usize]).collect()
     }
@@ -142,7 +252,7 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    fn corner(&self, f: usize, v: u32) -> usize {
+    pub(super) fn corner(&self, f: usize, v: u32) -> usize {
         let poly = &self.faces[f];
         poly.triangles.start + 2 * f + poly.corners.iter().position(|&i| i == v).expect("edge endpoint")
     }
