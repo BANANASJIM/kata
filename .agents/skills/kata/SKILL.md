@@ -241,13 +241,14 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 
 ### `kata.algorithms.sculpt`
 
-Soft selection, sculpt brushes and partial point holds. Import via `from kata.algorithms.sculpt import <fn>`.
+Soft selection, sculpt brushes, curve-guided strokes and partial point holds. Import via `from kata.algorithms.sculpt import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. |
-| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, or `flatten`) over weighted vertices. |
+| `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. |
 | `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. |
+| `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. |
 
 ### `kata.algorithms.shading`
 

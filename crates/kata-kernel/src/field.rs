@@ -4,6 +4,7 @@ mod joints;
 mod mesh;
 pub mod sculpt;
 mod similarity;
+pub mod stroke;
 
 pub use carry::{curve_edges, displace_mesh, morph_target, referenced};
 use glam::{Mat3, Vec3};

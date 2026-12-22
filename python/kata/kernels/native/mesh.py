@@ -126,6 +126,17 @@ def sculpt_brush(
     return _kata.kernel_sculpt_brush(_part(mesh), weights, mirror_share, brush, scale)
 
 
+def sculpt_stroke(
+    mesh: Mesh,
+    spec: Mapping[str, Any],
+    pin_free: ArrayLike,
+    *,
+    region_faces: ArrayLike | None = None,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Per-vertex displacement and stats for a curve-guided surface sculpt stroke."""
+    return _kata.kernel_sculpt_stroke(_part(mesh), spec, pin_free, region_faces=region_faces)
+
+
 def displace_mesh(
     mesh: Mesh, deltas: ArrayLike, *, transport: str = "surface"
 ) -> tuple[dict[str, Any], dict[str, Any]]:
