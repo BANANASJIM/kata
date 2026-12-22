@@ -38,6 +38,8 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
     assert {
         "kata.save",
         "kata.open",
+        "kata.gc",
+        "kata.compare",
         "kata.render",
         "kata.export",
         "kata.export_glb",

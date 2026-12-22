@@ -156,7 +156,7 @@ class Store:
     """
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
-    kept: dict[str, Entry] = field(default_factory=dict)
+    kept: MutableMapping[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=dict)
 
     def has_entry(self, fingerprint: str) -> bool:

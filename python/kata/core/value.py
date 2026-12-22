@@ -15,6 +15,7 @@ from kata.core import standard
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from typing import IO
 
     from numpy.typing import NDArray
 
@@ -231,7 +232,7 @@ def digest(value: Value) -> str:
     return sha.hexdigest()
 
 
-def save(file: Path, values: Mapping[str, Value], extra: Any = None) -> None:
+def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None) -> None:
     """Write named values, and plain data beside them, as one NumPy archive."""
     metas: dict[str, Any] = {}
     columns: dict[str, Any] = {}

@@ -1,28 +1,100 @@
-"""The native format: recipe and store written to a folder and read back."""
+"""The native format: atomic two-level CAS store, shared stores, GC, and concurrency."""
 
+from __future__ import annotations
+
+import multiprocessing
+import os
 import shutil
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pytest
 
 import kata
+from kata.algorithms import shape, source
+from kata.io import native
 from tests.core import toy
+
+if TYPE_CHECKING:
+    from multiprocessing.queues import Queue
+    from multiprocessing.synchronize import Barrier
+
+
+def _stamp_cache_dir(store_root: Path) -> Path:
+    return store_root / "cache" / native._stamp_hash()  # noqa: SLF001
+
+
+def _mp_branch_and_library_worker(
+    config: tuple[str, str, str, str, int, int],
+    barrier: Barrier,
+    results: Queue[dict[str, Any]],
+) -> None:
+    """Top-level spawn worker: barrier-synchronized shared-store open/edit/save + concurrent Library.add."""
+    lib_root_s, store_root_s, base_folder_s, out_prefix_s, worker_id, rounds = config
+    lib = kata.Library(lib_root_s)
+    store_root = Path(store_root_s)
+    base_folder = Path(base_folder_s)
+
+    # 1. Open shared ancestor from shared CAS store; ancestor steps must hit cache (0 recompute).
+    opened = kata.open(base_folder, lib, store=store_root)
+    assert opened.plan(opened.recipe) == []
+
+    versions: list[int] = []
+    shas: list[str] = []
+    final_xs: list[float] = []
+    for round_idx in range(rounds):
+        dx = float(worker_id + 1 + round_idx * 10)
+        # Pass an ndarray matrix so Store.intern offloads it into shared_store/arrays/ concurrently.
+        matrix = np.asarray(
+            [[1.0, 0.0, 0.0, dx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        branched = opened.apply(shape.transform, "mesh", id=f"shift_{worker_id}_{round_idx}", matrix=matrix)
+        assert branched.receipt.recomputed == (f"shift_{worker_id}_{round_idx}",)
+
+        out_folder = Path(f"{out_prefix_s}_r{round_idx}")
+        barrier.wait()
+        kata.save(branched, out_folder, cache="reachable", store=store_root)
+
+        reopened = kata.open(out_folder, lib, store=store_root)
+        assert reopened.plan(reopened.recipe) == []
+        geom = reopened["mesh"]
+        assert isinstance(geom, kata.Geometry)
+        final_xs = geom.point["position"][:, 0].tolist()
+
+        # Synchronize all workers right before Library.add under the same asset ID to maximize version contention.
+        tri = kata.Geometry.polygons([[dx, 0.0, 0.0], [dx + 1.0, 0.0, 0.0], [dx, 1.0, 0.0]], [[0, 1, 2]])
+        barrier.wait()
+        added = lib.add("concurrent-mesh", tri, kind="geometry", source="test", author="test", license="MIT")
+        loaded = lib.get("concurrent-mesh", added.version)
+        assert loaded.sha256 == added.sha256
+        versions.append(added.version)
+        shas.append(added.sha256)
+
+    results.put({"worker_id": worker_id, "xs": final_xs, "versions": versions, "shas": shas})
 
 
 def test_a_saved_character_opens_from_its_cache_without_running(tmp_path: Path) -> None:
     c = toy.bone_and_muscle(tmp_path).apply(toy.scale, "B", id="longer", factor=2)
-    kata.save(c, tmp_path / "saved")
+    folder = tmp_path / "saved"
+    kata.save(c, folder)
     toy.CALLS.clear()
-    opened = kata.open(tmp_path / "saved", c.library)
+    opened = kata.open(folder, c.library)
     assert opened.recipe == c.recipe
     assert toy.xs(opened["M"]) == [0.8, 20.8]
     assert toy.CALLS == []
-    assert (tmp_path / "saved" / "recipe.json").read_text().startswith("{")
+    assert (folder / "recipe.json").read_text().startswith("{")
+    # Two-level CAS layout has no legacy digests.json or cache/written-by files.
+    assert not (folder / "cache" / "digests.json").exists()
+    assert not (folder / "cache" / "written-by").exists()
+    assert not (folder / "kept" / "digests.json").exists()
+    assert list((folder / "blobs").glob("*.npz"))
+    assert list(_stamp_cache_dir(folder).glob("*.ref"))
 
 
 def test_without_its_cache_a_character_rebuilds_and_keeps_frozen_values_and_large_parameters(tmp_path: Path) -> None:
-    import numpy as np  # noqa: PLC0415
-
     c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
     c = c.freeze("follow").apply(toy.scale, "B", id="longer", factor=2)
     kata.save(c, tmp_path / "saved")
@@ -32,28 +104,36 @@ def test_without_its_cache_a_character_rebuilds_and_keeps_frozen_values_and_larg
     assert toy.xs(opened.unfreeze("follow")["M"]) == [1.8, 22.8]
 
 
-def test_a_cache_written_by_another_kata_is_not_used(tmp_path: Path) -> None:
+def test_a_cache_written_by_another_kata_is_not_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from importlib import metadata  # noqa: PLC0415
 
     c = toy.bone_and_muscle(tmp_path)
-    kata.save(c, tmp_path / "saved")
-    stamp_file = tmp_path / "saved" / "cache" / "written-by"
-    recorded = stamp_file.read_text()
+    folder = tmp_path / "saved"
+    kata.save(c, folder)
+    recorded = native._native_stamp()  # noqa: SLF001
     version = metadata.version("kata")
     assert recorded.startswith(f"{version}+")
     assert len(recorded.removeprefix(f"{version}+")) == 64
 
-    # Both an older package version and a rebuilt native binary (same version, different digest) invalidate cache.
-    for stale_stamp in ("0.0.0", version, f"{version}+{'0' * 64}"):
-        stamp_file.write_text(stale_stamp)
+    current_dir = _stamp_cache_dir(folder)
+    assert current_dir.is_dir()
+    assert len(list(current_dir.glob("*.ref"))) == 5
+
+    # Both an older package version and a rebuilt native binary hash to a different cache/<stamp_hash>/ subdir.
+    for other_stamp in ("0.0.0", version, f"{version}+{'0' * 64}"):
+        monkeypatch.setattr(native, "_native_stamp", lambda s=other_stamp: s)
         toy.CALLS.clear()
-        assert toy.xs(kata.open(tmp_path / "saved", c.library)["M"]) == [0.8, 10.8]
+        opened = kata.open(folder, c.library)
+        assert toy.xs(opened["M"]) == [0.8, 10.8]
         assert toy.CALLS == ["bind", "follow", "shift"]
+        # Saving under another build stamp writes into its own subdir without clobbering the original stamp dir.
+        kata.save(opened, folder, cache="reachable")
+        assert current_dir.is_dir()
+        assert _stamp_cache_dir(folder).is_dir()
+        assert _stamp_cache_dir(folder) != current_dir
 
 
 def test_save_skips_rewriting_existing_store_arrays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import numpy as np  # noqa: PLC0415
-
     c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
     folder = tmp_path / "saved"
     kata.save(c, folder)
@@ -77,7 +157,7 @@ def test_open_loads_disk_cache_entries_lazily(tmp_path: Path, monkeypatch: pytes
     c = toy.bone_and_muscle(tmp_path).apply(toy.scale, "B", id="longer", factor=2)
     folder = tmp_path / "saved"
     kata.save(c, folder, cache="reachable")
-    total_cached = len(list((folder / "cache").glob("*.npz")))
+    total_cached = len(list(_stamp_cache_dir(folder).glob("*.ref")))
     assert total_cached == 6
 
     loaded_files: list[Path] = []
@@ -96,11 +176,12 @@ def test_open_loads_disk_cache_entries_lazily(tmp_path: Path, monkeypatch: pytes
     assert opened.to_dot().startswith('digraph "recipe"')
     assert loaded_files == []
 
-    # Re-saving an unopened lazy cache to another folder copies without decoding `.npz`.
+    # Re-saving an unopened lazy cache to another folder copies blobs atomically without decoding `.npz`.
     copied = tmp_path / "copied"
     kata.save(opened, copied, cache="reachable")
     assert loaded_files == []
-    assert len(list((copied / "cache").glob("*.npz"))) == total_cached
+    assert len(list(_stamp_cache_dir(copied).glob("*.ref"))) == total_cached
+    assert len(list((copied / "blobs").glob("*.npz"))) > 0
 
     # Reading final values loads only the 3 final-slot entries (B, M, bind/c1), not the 3 intermediate ones.
     toy.CALLS.clear()
@@ -123,12 +204,9 @@ def test_save_cache_modes_reachable_all_and_none(tmp_path: Path) -> None:
     kata.save(c2, dir_reach, cache="reachable")
     kata.save(c2, dir_all, cache="all")
 
-    none_files = list((dir_none / "cache").glob("*.npz"))
-    reach_files = list((dir_reach / "cache").glob("*.npz"))
-    all_files = list((dir_all / "cache").glob("*.npz"))
-    assert len(none_files) == 0
-    assert len(reach_files) == 6
-    assert len(all_files) == len(c2.store.cache)
+    assert not _stamp_cache_dir(dir_none).exists()
+    assert len(list(_stamp_cache_dir(dir_reach).glob("*.ref"))) == 6
+    assert len(list(_stamp_cache_dir(dir_all).glob("*.ref"))) == len(c2.store.cache)
 
     # Opening cache="none" rebuilds cold and matches values.
     toy.CALLS.clear()
@@ -145,41 +223,16 @@ def test_save_cache_modes_reachable_all_and_none(tmp_path: Path) -> None:
     assert toy.xs(revised["M"]) == [0.5, 30.5]
     assert toy.CALLS == ["shift"]
 
-    # Overwriting an existing folder with cache="none" prunes stale cache files.
+    # save() is purely additive: re-saving with cache="none" does not delete existing cache refs.
+    before_count = len(list(_stamp_cache_dir(dir_all).glob("*.ref")))
     kata.save(c2, dir_all, cache="none")
-    assert list((dir_all / "cache").glob("*.npz")) == []
+    assert len(list(_stamp_cache_dir(dir_all).glob("*.ref"))) == before_count
 
     with pytest.raises(ValueError, match="unknown cache mode"):
         kata.save(c2, tmp_path / "bad", cache="invalid")  # type: ignore[arg-type]
 
 
-def test_inplace_save_overwrites_stale_cache_entries(tmp_path: Path) -> None:
-    from kata.core import value as core_value  # noqa: PLC0415
-
-    c = toy.bone_and_muscle(tmp_path)
-    folder = tmp_path / "saved"
-    kata.save(c, folder, cache="reachable")
-
-    # Poison the leaf cache `.npz` on disk and mark `written-by` stale to simulate an older build.
-    thin_fp = c._evaluation.fingerprint("thin")  # noqa: SLF001
-    core_value.save(folder / "cache" / f"{thin_fp}.npz", {"value": toy.points(999.0, 999.0)})
-    (folder / "cache" / "written-by").write_text("0.0.0")
-
-    # Opening ignores the stale cache, recomputes fresh values, and in-place save must overwrite the stale `.npz`.
-    toy.CALLS.clear()
-    opened = kata.open(folder, c.library)
-    assert toy.xs(opened["M"]) == [0.8, 10.8]
-    assert toy.CALLS == ["bind", "follow", "shift"]
-    kata.save(opened, folder, cache="reachable")
-
-    # Re-opening hits the freshly written cache and returns fresh values, never the poisoned v1 entry.
-    toy.CALLS.clear()
-    reopened = kata.open(folder, c.library)
-    assert toy.xs(reopened["M"]) == [0.8, 10.8]
-    assert toy.CALLS == []
-
-
-def test_lazy_cache_iteration_equality_and_post_prune_consistency(tmp_path: Path) -> None:
+def test_lazy_cache_iteration_equality_and_post_gc_consistency(tmp_path: Path) -> None:
     c = toy.bone_and_muscle(tmp_path)
     folder = tmp_path / "saved"
     kata.save(c, folder, cache="reachable")
@@ -190,24 +243,24 @@ def test_lazy_cache_iteration_equality_and_post_prune_consistency(tmp_path: Path
     assert len(items) == 5
     assert opened.store.cache == dict(items)
 
-    # After an in-place prune removes `.npz` files from disk, stale keys vanish cleanly from an earlier lazy cache.
+    # After GC removes cache refs and blobs from disk, stale keys vanish cleanly from an earlier lazy cache.
     opened2 = kata.open(folder, c.library)
     first_key = next(iter(opened2.store.cache))
-    kata.save(opened2, folder, cache="none")
+    receipt = kata.gc(folder, roots=[], min_age_seconds=0.0)
+    assert receipt["removed_cache_refs"] == 5
+    assert receipt["removed_blobs"] > 0
     assert len(opened2.store.cache) == 0
     assert list(opened2.store.cache) == []
     with pytest.raises(KeyError):
         del opened2.store.cache[first_key]
     kata.save(opened2, tmp_path / "copy", cache="all")
-    assert list((tmp_path / "copy" / "cache").glob("*.npz")) == []
+    assert not _stamp_cache_dir(tmp_path / "copy").exists()
 
 
 def test_native_stamp_falls_back_when_module_has_no_spec(monkeypatch: pytest.MonkeyPatch) -> None:
     import sys  # noqa: PLC0415
     import types  # noqa: PLC0415
     from importlib import metadata  # noqa: PLC0415
-
-    from kata.io import native  # noqa: PLC0415
 
     fake = types.ModuleType("kata._kata")
     fake.__spec__ = None
@@ -222,7 +275,6 @@ def test_native_stamp_falls_back_when_module_has_no_spec(monkeypatch: pytest.Mon
 def test_save_rejects_non_finite_recipe_arguments(tmp_path: Path) -> None:
     from kata.core import recipe as core_recipe  # noqa: PLC0415
     from kata.core.store import Store  # noqa: PLC0415
-    from kata.io import native  # noqa: PLC0415
 
     bad_step = core_recipe.Step(
         id="s1",
@@ -237,27 +289,25 @@ def test_save_rejects_non_finite_recipe_arguments(tmp_path: Path) -> None:
         native.write(tmp_path / "bad_nan", bad_recipe, Store())
 
 
-def test_tampered_cache_blobs_fail_sha256_verification(tmp_path: Path) -> None:
-    import numpy as np  # noqa: PLC0415
-
+def test_tampered_cas_blobs_and_refs_fail_sha256_verification(tmp_path: Path) -> None:
     from kata.core import store as core_store  # noqa: PLC0415
     from kata.core import value as core_value  # noqa: PLC0415
 
     c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
     folder = tmp_path / "saved"
     kata.save(c, folder, cache="reachable")
-    assert (folder / "cache" / "digests.json").is_file()
 
-    # Direct store digest/verification primitives work and catch mismatches.
     push_fp = c._evaluation.fingerprint("push")  # noqa: SLF001
-    cache_blob = folder / "cache" / f"{push_fp}.npz"
-    recorded_sha = core_store.file_digest(cache_blob)
-    core_store.verify_file(cache_blob, recorded_sha)
+    ref_file = _stamp_cache_dir(folder) / f"{push_fp}.ref"
+    blob_sha = ref_file.read_text(encoding="utf-8")
+    assert len(blob_sha) == 64
+    cache_blob = folder / "blobs" / f"{blob_sha}.npz"
+    core_store.verify_file(cache_blob, blob_sha)
     with pytest.raises(ValueError, match="corrupt store blob"):
         core_store.verify_file(cache_blob, "0" * 64)
 
-    # 1. Forged valid `.npz` in cache/ is caught on read AND on lazy re-save copy.
-    original_cache_bytes = cache_blob.read_bytes()
+    # 1. Forged valid `.npz` in blobs/ is caught on read AND on lazy re-save copy.
+    original_blob_bytes = cache_blob.read_bytes()
     core_value.save(cache_blob, {"value": toy.points(999.0, 999.0)})
     opened_forged = kata.open(folder, c.library)
     with pytest.raises(ValueError, match="corrupt store blob"):
@@ -265,64 +315,57 @@ def test_tampered_cache_blobs_fail_sha256_verification(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="corrupt store blob"):
         kata.save(opened_forged, tmp_path / "copied_forged", cache="reachable")
 
-    # 2. Single flipped raw byte in cache `.npz` is caught before NumPy reads it.
-    flipped = bytearray(original_cache_bytes)
+    # 2. Single flipped raw byte in blobs/<sha>.npz is caught before NumPy reads it.
+    flipped = bytearray(original_blob_bytes)
     flipped[len(flipped) // 2] ^= 0xFF
     cache_blob.write_bytes(bytes(flipped))
     opened_bitflip = kata.open(folder, c.library)
     with pytest.raises(ValueError, match="corrupt store blob"):
         _ = opened_bitflip["M"]
 
-    # 3. Missing cache digests.json degrades cleanly to cold rebuild.
-    cache_blob.write_bytes(original_cache_bytes)
-    (folder / "cache" / "digests.json").unlink()
-    toy.CALLS.clear()
-    rebuilt = kata.open(folder, c.library)
-    assert toy.xs(rebuilt["M"]) == toy.xs(c["M"])
-    assert "shift" in toy.CALLS
+    # 3. Corrupt ref file raises clear ValueError.
+    cache_blob.write_bytes(original_blob_bytes)
+    ref_file.write_text("not-a-valid-sha256", encoding="utf-8")
+    with pytest.raises(ValueError, match="corrupt store ref"):
+        kata.open(folder, c.library)
+    ref_file.write_text(blob_sha, encoding="utf-8")
 
 
-def test_inplace_save_overwrites_tampered_cache_when_digests_missing(tmp_path: Path) -> None:
-    import numpy as np  # noqa: PLC0415
+def test_nondeterministic_writes_to_same_fingerprint_never_corrupt_cas_digests(tmp_path: Path) -> None:
+    from kata.core.store import Entry  # noqa: PLC0415
 
-    from kata.core import value as core_value  # noqa: PLC0415
-
-    c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
+    c = toy.bone_and_muscle(tmp_path)
     folder = tmp_path / "saved"
     kata.save(c, folder, cache="reachable")
+    thin_fp = c._evaluation.fingerprint("thin")  # noqa: SLF001
 
-    push_fp = c._evaluation.fingerprint("push")  # noqa: SLF001
-    cache_blob = folder / "cache" / f"{push_fp}.npz"
-    core_value.save(cache_blob, {"value": toy.points(999.0, 999.0)})
-    (folder / "cache" / "digests.json").unlink()
+    # Two distinct serialized outputs (H1 != H2) published under the same fingerprint produce two distinct blobs.
+    blobs_dir = folder / "blobs"
+    refs_dir = _stamp_cache_dir(folder)
+    sha1 = native._write_blob_atomic(blobs_dir, Entry({"value": toy.points(1.0, 2.0)}))  # noqa: SLF001
+    sha2 = native._write_blob_atomic(blobs_dir, Entry({"value": toy.points(1.0, 2.0001)}))  # noqa: SLF001
+    assert sha1 != sha2
+    assert (blobs_dir / f"{sha1}.npz").is_file()
+    assert (blobs_dir / f"{sha2}.npz").is_file()
 
-    # Cold rebuild ignores the unverified cache, and in-place save must overwrite the tampered blob
-    # rather than hashing it into a fresh digests.json.
-    toy.CALLS.clear()
-    rebuilt = kata.open(folder, c.library)
-    assert toy.xs(rebuilt["M"]) == toy.xs(c["M"])
-    assert "shift" in toy.CALLS
+    native._publish_ref(refs_dir, thin_fp, sha1)  # noqa: SLF001
+    assert toy.xs(kata.open(folder, c.library)["M"]) == [1.0, 2.0]
 
-    kata.save(rebuilt, folder, cache="reachable")
-    assert (folder / "cache" / "digests.json").is_file()
-    assert list((folder / "cache").glob("*.tmp")) == []
-
-    toy.CALLS.clear()
-    reopened = kata.open(folder, c.library)
-    assert toy.xs(reopened["M"]) == toy.xs(c["M"])
-    assert toy.CALLS == []
+    native._publish_ref(refs_dir, thin_fp, sha2)  # noqa: SLF001
+    assert toy.xs(kata.open(folder, c.library)["M"]) == [1.0, 2.0001]
+    # First blob remains intact and uncorrupted on disk even after ref moved to sha2.
+    assert (blobs_dir / f"{sha1}.npz").is_file()
 
 
 def test_tampered_kept_and_array_blobs_fail_sha256_verification(tmp_path: Path) -> None:
-    import numpy as np  # noqa: PLC0415
-
     c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0])).freeze("follow")
     folder = tmp_path / "saved"
     kata.save(c, folder, cache="reachable")
-    assert (folder / "kept" / "digests.json").is_file()
 
-    # Tampered kept/ (frozen) `.npz` is caught immediately on kata.open.
-    kept_blob = next((folder / "kept").glob("*.npz"))
+    # Tampered kept blob (referenced by kept/<fp>.ref) is caught immediately on kata.open.
+    kept_ref = next((folder / "kept").glob("*.ref"))
+    kept_sha = kept_ref.read_text(encoding="utf-8")
+    kept_blob = folder / "blobs" / f"{kept_sha}.npz"
     kept_orig = kept_blob.read_bytes()
     kept_blob.write_bytes(kept_orig[:-1] + bytes([kept_orig[-1] ^ 0xFF]))
     with pytest.raises(ValueError, match="corrupt store blob"):
@@ -341,6 +384,370 @@ def test_tampered_kept_and_array_blobs_fail_sha256_verification(tmp_path: Path) 
     toy.CALLS.clear()
     assert toy.xs(kata.open(folder, c.library)["M"]) == toy.xs(c["M"])
     assert toy.CALLS == []
+
+
+def test_shared_external_store_reuses_common_ancestor_cache_and_compares_branches(tmp_path: Path) -> None:
+    base = toy.bone_and_muscle(tmp_path)
+    branch_a = base.apply(toy.scale, "B", id="longer", factor=2)
+    branch_b = base.apply(toy.scale, "B", id="longer", factor=3).apply(toy.shift, "M", id="extra", delta=0.5)
+
+    shared_store = tmp_path / "shared_store"
+    dir_base = tmp_path / "base"
+    dir_a = tmp_path / "branch_a"
+    dir_b = tmp_path / "branch_b"
+
+    kata.save(base, dir_base, cache="reachable", store=shared_store)
+    kata.save(branch_a, dir_a, cache="reachable", store=shared_store)
+    kata.save(branch_b, dir_b, cache="reachable", store=shared_store)
+
+    # Character folders hold only recipe.json; all store subdirectories live in shared_store.
+    for char_dir in (dir_base, dir_a, dir_b):
+        assert sorted(p.name for p in char_dir.iterdir()) == ["recipe.json"]
+    assert (shared_store / "blobs").is_dir()
+    assert _stamp_cache_dir(shared_store).is_dir()
+
+    # Opening both branches from shared_store executes zero steps.
+    toy.CALLS.clear()
+    opened_a = kata.open(dir_a, base.library, store=shared_store)
+    opened_b = kata.open(dir_b, base.library, store=shared_store)
+    assert toy.xs(opened_a["M"]) == [0.8, 20.8]
+    assert toy.xs(opened_b["M"]) == [1.3, 31.3]
+    assert toy.CALLS == []
+
+    # kata.compare compares two Character branches cleanly and returns a Receipt.
+    diff = kata.compare(opened_a, opened_b)
+    assert isinstance(diff, kata.Receipt)
+    assert diff.created == ()
+    assert diff.removed == ()
+    assert set(diff.changed) == {"B", "M"}
+    assert diff.changed["M"]["point/position"]["rows"] == 2
+    assert diff.changed["M"]["point/position"]["largest"] == pytest.approx(10.5)
+
+    # Identical characters produce an empty Receipt.
+    same = kata.compare(opened_a, opened_a)
+    assert same.created == ()
+    assert same.removed == ()
+    assert same.changed == {}
+
+
+def test_gc_default_grace_window_and_stale_stamps(tmp_path: Path) -> None:
+    shared_store = tmp_path / "shared_store"
+    dir_a = tmp_path / "branch_a"
+    dir_b = tmp_path / "branch_b"
+
+    base = toy.bone_and_muscle(tmp_path)
+    a = base.apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0])).freeze("follow")
+    b = base.apply(toy.shift, "M", id="push", delta=np.array([5.0, 6.0])).apply(toy.scale, "B", id="longer", factor=2)
+    b_superseded = b.revise("longer", factor=3)
+
+    kata.save(a, dir_a, cache="reachable", store=shared_store)
+    kata.save(b_superseded, dir_b, cache="all", store=shared_store)
+
+    stale_stamp_dir = shared_store / "cache" / "0000000000000000"
+    stale_stamp_dir.mkdir(parents=True)
+    (stale_stamp_dir / f"{'a' * 64}.ref").write_text("b" * 64, encoding="utf-8")
+
+    # Shared store without recipe.json refuses include_arrays/include_kept when roots=None.
+    with pytest.raises(ValueError, match="require explicit roots"):
+        kata.gc(shared_store, include_arrays=True, min_age_seconds=0.0)
+    with pytest.raises(ValueError, match="require explicit roots"):
+        kata.gc(shared_store, include_kept=True, min_age_seconds=0.0)
+    with pytest.raises(ValueError, match=r"does not contain recipe\.json"):
+        kata.gc(shared_store, roots=[tmp_path / "missing"], min_age_seconds=0.0)
+    with pytest.raises(ValueError, match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=-1.0)
+    with pytest.raises((TypeError, ValueError), match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=False)
+    with pytest.raises((TypeError, ValueError), match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=True)
+    with pytest.raises(ValueError, match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=float("nan"))
+    with pytest.raises(ValueError, match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=float("inf"))
+
+    # Default min_age_seconds=3600.0 skips all recently created files (TOCTOU grace window).
+    recent_report = kata.gc(shared_store, roots=[dir_b])
+    assert recent_report["skipped_recent"] > 0
+    assert recent_report["removed_cache_refs"] == 0
+    assert recent_report["removed_blobs"] == 0
+    assert recent_report["removed_stamps"] == 0
+    assert stale_stamp_dir.is_dir()
+
+    # Default include_arrays=False, include_kept=False with min_age_seconds=0.0 prunes ONLY cache & unref blobs.
+    cache_only = kata.gc(shared_store, roots=[dir_b], min_age_seconds=0.0)
+    assert cache_only["removed_stamps"] == 1
+    assert not stale_stamp_dir.exists()
+    assert cache_only["removed_cache_refs"] > 0
+    assert cache_only["removed_blobs"] > 0
+    assert cache_only["removed_kept_refs"] == 0
+    assert cache_only["removed_arrays"] == 0
+    assert cache_only["freed_bytes"] > 0
+    assert len(list((shared_store / "kept").glob("*.ref"))) == 1
+    assert len(list((shared_store / "arrays").glob("*.npy"))) == 2
+
+
+def test_gc_mtime_refresh_protection_and_explicit_arrays_kept_cleanup(tmp_path: Path) -> None:
+    shared_store = tmp_path / "shared_store"
+    dir_a = tmp_path / "branch_a"
+    dir_b = tmp_path / "branch_b"
+
+    base = toy.bone_and_muscle(tmp_path)
+    a = base.apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0])).freeze("follow")
+    b = base.apply(toy.shift, "M", id="push", delta=np.array([5.0, 6.0])).apply(toy.scale, "B", id="longer", factor=3)
+
+    kata.save(a, dir_a, cache="reachable", store=shared_store)
+    kata.save(b, dir_b, cache="reachable", store=shared_store)
+
+    # Backdate branch A's kept ref & array, then refresh mtime by re-saving A -> grace window protects refreshed files.
+    old_time = time.time() - 7200.0
+    for file in (*(shared_store / "kept").glob("*.ref"), *(shared_store / "arrays").glob("*.npy")):
+        os.utime(file, (old_time, old_time))
+    kata.save(a, dir_a, cache="reachable", store=shared_store)
+    protected = kata.gc(
+        shared_store,
+        roots=[dir_b],
+        min_age_seconds=60.0,
+        include_arrays=True,
+        include_kept=True,
+    )
+    assert protected["skipped_recent"] > 0
+    assert protected["removed_kept_refs"] == 0
+    assert protected["removed_arrays"] == 0
+
+    # With min_age_seconds=0.0 and roots=[dir_b] (dropping dir_a), explicit include_arrays & include_kept prune A.
+    full_gc = kata.gc(
+        shared_store,
+        roots=[dir_b],
+        min_age_seconds=0.0,
+        include_arrays=True,
+        include_kept=True,
+    )
+    assert full_gc["removed_kept_refs"] == 1
+    assert full_gc["removed_arrays"] == 1
+    assert full_gc["removed_blobs"] > 0
+    assert list((shared_store / "kept").glob("*.ref")) == []
+    assert len(list((shared_store / "arrays").glob("*.npy"))) == 1
+
+    # Branch B still opens cleanly from cache with zero recompute.
+    toy.CALLS.clear()
+    reopened_b = kata.open(dir_b, base.library, store=shared_store)
+    assert toy.xs(reopened_b["M"]) == toy.xs(b["M"])
+    assert toy.CALLS == []
+
+
+def test_multiprocess_shared_store_and_library_add_concurrency(tmp_path: Path) -> None:
+    lib_root = tmp_path / "library"
+    store_root = tmp_path / "shared_store"
+    base_folder = tmp_path / "base"
+
+    lib = kata.Library(lib_root)
+    tri = kata.Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[0, 1, 2]])
+    mesh = lib.add("base-mesh", tri, kind="geometry", source="test", author="test", license="MIT")
+    base = kata.Character(lib).apply(source.load, "mesh", id="load_mesh", value=mesh)
+    kata.save(base, base_folder, cache="reachable", store=store_root)
+
+    workers = 8
+    rounds = 2
+    ctx = multiprocessing.get_context("spawn")
+    barrier = ctx.Barrier(workers)
+    queue: Queue[dict[str, Any]] = ctx.Queue()
+    procs = [
+        ctx.Process(
+            target=_mp_branch_and_library_worker,
+            args=(
+                (str(lib_root), str(store_root), str(base_folder), str(tmp_path / f"branch_{i}"), i, rounds),
+                barrier,
+                queue,
+            ),
+        )
+        for i in range(workers)
+    ]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(timeout=120)
+        assert proc.exitcode == 0
+
+    results = [queue.get(timeout=5) for _ in range(workers)]
+
+    # Shared arrays/ directory was actually created and populated by concurrent offloaded ndarray saves.
+    assert len(list((store_root / "arrays").glob("*.npy"))) == workers * rounds
+
+    # Every worker succeeded with exact branch output and unique sequential Library versions 1..(workers * rounds).
+    versions = sorted(ver for item in results for ver in item["versions"])
+    assert versions == list(range(1, workers * rounds + 1))
+    assert lib.versions("concurrent-mesh") == list(range(1, workers * rounds + 1))
+
+    # Zero leftover staging directories or temp files in Library or shared store.
+    assert not list((lib_root / "concurrent-mesh").glob(".tmp.*"))
+    assert not list(store_root.rglob("*.tmp"))
+
+    # Every published version in Library verifies cleanly and every branch opens from shared_store with 0 recompute.
+    for item in results:
+        for ver, sha in zip(item["versions"], item["shas"], strict=True):
+            loaded = lib.get("concurrent-mesh", ver)
+            assert loaded.sha256 == sha
+        dx = float(item["worker_id"] + 1 + (rounds - 1) * 10)
+        assert item["xs"] == pytest.approx([dx, dx + 1.0, dx])
+        for round_idx in range(rounds):
+            branch_char = kata.open(tmp_path / f"branch_{item['worker_id']}_r{round_idx}", lib, store=store_root)
+            assert branch_char.plan(branch_char.recipe) == []
+
+
+def test_shared_store_kept_isolation_gc_and_frozen_integrity(tmp_path: Path) -> None:
+    shared_store = tmp_path / "shared_store"
+    dir_a = tmp_path / "branch_a"
+    dir_b = tmp_path / "branch_b"
+
+    base = toy.bone_and_muscle(tmp_path)
+    branch_a = base.apply(toy.shift, "M", id="push_a", delta=1.0).freeze("push_a")
+    branch_b = base.apply(toy.scale, "B", id="longer", factor=2)
+    kata.save(branch_a, dir_a, cache="none", store=shared_store)
+    kata.save(branch_b, dir_b, cache="reachable", store=shared_store)
+
+    kept_refs = list((shared_store / "kept").glob("*.ref"))
+    assert len(kept_refs) == 1
+    kept_ref_a = kept_refs[0]
+    kept_blob_a = shared_store / "blobs" / f"{kept_ref_a.read_text(encoding='utf-8')}.npz"
+    old_time = time.time() - 7200.0
+    os.utime(kept_ref_a, (old_time, old_time))
+    os.utime(kept_blob_a, (old_time, old_time))
+
+    # Opening and re-saving Branch B must not pull in or touch Branch A's kept ref/blob.
+    opened_b = kata.open(dir_b, base.library, store=shared_store)
+    assert isinstance(opened_b.store.kept, dict)
+    assert opened_b.store.kept == {}
+    kata.save(opened_b, dir_b, cache="reachable", store=shared_store)
+    assert kept_ref_a.stat().st_mtime <= old_time + 1.0
+    assert kept_blob_a.stat().st_mtime <= old_time + 1.0
+
+    # Corrupt unrelated kept ref does not break opening Branch B.
+    rogue_ref = shared_store / "kept" / f"{'f' * 64}.ref"
+    rogue_ref.write_text("not-hex", encoding="utf-8")
+    os.utime(rogue_ref, (old_time, old_time))
+    assert toy.xs(kata.open(dir_b, base.library, store=shared_store)["M"]) == [0.8, 20.8]
+
+    # GC with roots=[dir_b] and min_age_seconds=3600.0 cleanly prunes expired Branch A kept ref, rogue ref & blob.
+    gc_report = kata.gc(shared_store, roots=[dir_b], min_age_seconds=3600.0, include_kept=True)
+    assert gc_report["removed_kept_refs"] == 2
+    assert gc_report["removed_blobs"] == 1
+    assert not kept_blob_a.exists()
+    assert list((shared_store / "kept").glob("*.ref")) == []
+    assert toy.xs(kata.open(dir_b, base.library, store=shared_store)["M"]) == [0.8, 20.8]
+
+    # Opening Branch A after its frozen kept ref was deleted raises ValueError immediately.
+    with pytest.raises(ValueError, match="missing store kept ref"):
+        kata.open(dir_a, base.library, store=shared_store)
+
+    # Unfreezing a frozen step after changing upstream and re-saving drops the stale kept entry.
+    unfrozen = branch_a.revise("push_a", delta=2.0).unfreeze("push_a")
+    dir_unfrozen = tmp_path / "unfrozen"
+    kata.save(unfrozen, dir_unfrozen, cache="reachable", store=shared_store)
+    assert list((shared_store / "kept").glob("*.ref")) == []
+
+
+def test_gc_preserves_fresh_empty_stale_stamp_and_removes_expired_stamp(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    dir_a = tmp_path / "char_a"
+    c = toy.bone_and_muscle(tmp_path)
+    kata.save(c, dir_a, cache="reachable", store=store)
+
+    # Fresh empty stale stamp dir must be preserved under min_age_seconds=3600.0.
+    fresh_empty = store / "cache" / "1111111111111111"
+    fresh_empty.mkdir(parents=True)
+    rep1 = kata.gc(store, roots=[dir_a], min_age_seconds=3600.0)
+    assert fresh_empty.is_dir()
+    assert rep1["removed_stamps"] == 0
+    assert rep1["skipped_recent"] >= 1
+
+    # Old stale stamp dir containing an old .ref is removed completely in a single GC pass.
+    old_time = time.time() - 7200.0
+    expired_stamp = store / "cache" / "2222222222222222"
+    expired_stamp.mkdir(parents=True)
+    old_ref = expired_stamp / f"{'c' * 64}.ref"
+    old_ref.write_text("d" * 64, encoding="utf-8")
+    os.utime(old_ref, (old_time, old_time))
+    os.utime(expired_stamp, (old_time, old_time))
+    os.utime(fresh_empty, (old_time, old_time))
+
+    rep2 = kata.gc(store, roots=[dir_a], min_age_seconds=3600.0)
+    assert rep2["removed_cache_refs"] == 1
+    assert rep2["removed_stamps"] == 2
+    assert not expired_stamp.exists()
+    assert not fresh_empty.exists()
+
+
+def test_gc_preserves_non_reachable_step_freeze_and_sweeps_expired_tmp_files(tmp_path: Path) -> None:
+    c = toy.bone_and_muscle(tmp_path).freeze("follow")
+    replacement = c.library.add("fresh_muscle", toy.points(50, 60), kind="geometry", **toy.ABOUT)
+    shadowed = c.apply(source.load, "M", id="overwrite_m", value=replacement)
+
+    frozen_fp = next(step.freeze for step in shadowed.steps if step.id == "follow")
+    assert frozen_fp is not None
+    assert frozen_fp not in shadowed._evaluation.reachable_fingerprints()  # noqa: SLF001
+
+    folder = tmp_path / "saved"
+    kata.save(shadowed, folder, cache="reachable")
+    assert (folder / "kept" / f"{frozen_fp}.ref").is_file()
+
+    # Non-reachable step.freeze is preserved by gc(..., include_kept=True, min_age_seconds=0.0).
+    report = kata.gc(folder, min_age_seconds=0.0, include_kept=True)
+    assert report["removed_kept_refs"] == 0
+    assert (folder / "kept" / f"{frozen_fp}.ref").is_file()
+    reopened = kata.open(folder, c.library)
+    assert toy.xs(reopened["M"]) == [50.0, 60.0]
+    assert toy.xs(reopened.at("follow")["M"]) == [1.0, 11.0]
+
+    # Expired crashed-writer *.tmp files in blobs/, arrays/, kept/, and cache/<current>/ are swept.
+    old_time = time.time() - 7200.0
+    (folder / "arrays").mkdir(exist_ok=True)
+    tmp_dirs = (folder / "blobs", folder / "arrays", folder / "kept", _stamp_cache_dir(folder))
+    expired_tmps: list[Path] = []
+    fresh_tmps: list[Path] = []
+    for idx, directory in enumerate(tmp_dirs):
+        old_tmp = directory / f".orphan.{idx}.tmp"
+        old_tmp.write_bytes(b"crashed")
+        os.utime(old_tmp, (old_time, old_time))
+        expired_tmps.append(old_tmp)
+
+        new_tmp = directory / f".active.{idx}.tmp"
+        new_tmp.write_bytes(b"active")
+        fresh_tmps.append(new_tmp)
+
+    sweep = kata.gc(folder, min_age_seconds=3600.0)
+    assert sweep["freed_bytes"] >= sum(len(b"crashed") for _ in expired_tmps)
+    assert sweep["skipped_recent"] >= len(fresh_tmps)
+    for old_tmp in expired_tmps:
+        assert not old_tmp.exists()
+    for new_tmp in fresh_tmps:
+        assert new_tmp.is_file()
+
+
+def test_write_entries_skips_concurrently_vanished_lazy_cache_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = toy.bone_and_muscle(tmp_path)
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    kata.save(c, src, cache="reachable")
+
+    opened = kata.open(src, c.library)
+    cache = opened.store.cache
+    assert isinstance(cache, native._LazyCache)  # noqa: SLF001
+    vanished_fp = next(iter(cache))
+    vanished_blob = cache._refs[vanished_fp][1]  # noqa: SLF001
+
+    real_source_blob = native._LazyCache.source_blob  # noqa: SLF001
+
+    def unlink_on_first(self: native._LazyCache, key: str) -> tuple[str, Path] | None:
+        if key == vanished_fp and vanished_blob.exists():
+            vanished_blob.unlink()
+        return real_source_blob(self, key)
+
+    monkeypatch.setattr(native._LazyCache, "source_blob", unlink_on_first)  # noqa: SLF001
+    kata.save(opened, dst, cache="reachable")
+    assert not (_stamp_cache_dir(dst) / f"{vanished_fp}.ref").exists()
+    assert len(list(_stamp_cache_dir(dst).glob("*.ref"))) == 4
 
 
 def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_format(tmp_path: Path) -> None:
@@ -377,8 +784,6 @@ def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_form
 
 def test_large_numeric_list_parameters_offload_round_trip_share_and_verify_sha256(tmp_path: Path) -> None:
     import importlib.util  # noqa: PLC0415
-
-    import numpy as np  # noqa: PLC0415
 
     from kata.core.store import is_ref  # noqa: PLC0415
 

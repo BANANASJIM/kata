@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
+import os
+import shutil
+import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -111,6 +115,18 @@ def _format_recipe(content: Mapping[str, Any]) -> str:
     return f'{prefix}{sep}"entries":[\n{lines}\n]}}\n'
 
 
+def _stage_content(folder: Path, form: str, content: Any) -> str:
+    if form == "value":
+        value.save(folder / FILES[form], {"": content})
+        return ""
+    if form == "code":
+        (folder / FILES[form]).write_text(content, encoding="utf-8")
+        return ""
+    recipe_text = _format_recipe(content)
+    (folder / FILES[form]).write_text(recipe_text, encoding="utf-8")
+    return recipe_text
+
+
 @dataclass(frozen=True, init=False)
 class Library:
     """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
@@ -126,6 +142,25 @@ class Library:
         """The versions of `id` across every folder."""
         folders = [root / id for root in self.roots if (root / id).is_dir()]
         return sorted({int(path.name) for folder in folders for path in folder.iterdir() if path.name.isdigit()})
+
+    def _publish_dir(self, tmp_dir: Path, id_dir: Path, template: Asset) -> tuple[Asset, Path]:
+        while True:
+            version = max(self.versions(template.id), default=0) + 1
+            published = replace(template, version=version)
+            described = {
+                key: item for key, item in asdict(replace(published, content=None)).items() if key != "content"
+            }
+            (tmp_dir / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False), encoding="utf-8")
+            folder = id_dir / str(version)
+            try:
+                tmp_dir.rename(folder)
+            except OSError as err:
+                if err.errno not in (errno.ENOTEMPTY, errno.EEXIST) and not (
+                    err.errno == errno.EACCES and folder.exists()
+                ):
+                    raise
+            else:
+                return published, folder
 
     def add(  # noqa: PLR0913
         self,
@@ -147,9 +182,9 @@ class Library:
         optional `public`, `uses`, and `extra` record provenance and dependencies.
         """
         form = _form(content)
-        asset = Asset(
+        template = Asset(
             id,
-            max(self.versions(id), default=0) + 1,
+            0,
             kind,
             form,
             _digest(form, content),
@@ -161,18 +196,16 @@ class Library:
             extra or {},
             content,
         )
-        folder = self.roots[0] / id / str(asset.version)
-        folder.mkdir(parents=True)
-        recipe_text = ""
-        if form == "value":
-            value.save(folder / FILES[form], {"": content})
-        elif form == "code":
-            (folder / FILES[form]).write_text(content)
-        else:
-            recipe_text = _format_recipe(content)
-            (folder / FILES[form]).write_text(recipe_text)
-        described = {key: item for key, item in asdict(replace(asset, content=None)).items() if key != "content"}
-        (folder / "asset.json").write_text(json.dumps(described, indent=1, allow_nan=False))
+        id_dir = self.roots[0] / id
+        id_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = id_dir / f".tmp.{os.getpid()}.{uuid.uuid4().hex}"
+        tmp_dir.mkdir()
+        try:
+            recipe_text = _stage_content(tmp_dir, form, content)
+            asset, folder = self._publish_dir(tmp_dir, id_dir, template)
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
         sig = _disk_sig((folder,), form)
         if sig is not None:
             cached_content = json.loads(recipe_text) if form == "recipe" else content
