@@ -153,6 +153,30 @@ def resolve_clearance(  # noqa: PLR0913
     return _mesh(part), report
 
 
+def envelope_relief(  # noqa: PLR0913
+    mesh: Mesh,
+    groups: Sequence[tuple[Sequence[Mesh], Mapping[str, Any]]],
+    *,
+    max_outward_m: float | None = None,
+    max_inward_m: float | None = None,
+    min_clearance_m: float | None = None,
+    weights: ArrayLike | None = None,
+    update_rest: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Transfer smooth band-passed envelope relief from grouped obstacles onto a kernel mesh."""
+    packed_groups = [([_part(obs) for obs in obs_list], dict(cfg)) for obs_list, cfg in groups]
+    part, report = _kata.kernel_envelope_relief(
+        _part(mesh),
+        packed_groups,
+        max_outward_m=max_outward_m,
+        max_inward_m=max_inward_m,
+        min_clearance_m=min_clearance_m,
+        weights=weights,
+        update_rest=update_rest,
+    )
+    return _mesh(part), report
+
+
 def surface_conform(  # noqa: PLR0913
     mesh: Mesh,
     support: Mesh,

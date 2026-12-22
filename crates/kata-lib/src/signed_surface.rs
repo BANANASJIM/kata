@@ -13,7 +13,7 @@ use crate::project::{Projection, Projector, selection};
 
 const OPEN_RIM_TANGENT_TOL: f64 = 1e-4;
 const BARY_EDGE_EPS: f32 = 1e-5;
-const OBSTACLE_CACHE_CAPACITY: usize = 256;
+const OBSTACLE_CACHE_CAPACITY: usize = 2048;
 const SAME_SIDE_FLIP_DOT: f64 = 0.1;
 const SAME_SIDE_ALIGN_DOT: f32 = 0.5;
 
@@ -521,6 +521,7 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries;
+        assert!(entries >= 300, "entries = {entries}");
         assert!(entries <= OBSTACLE_CACHE_CAPACITY, "entries = {entries}");
     }
 }

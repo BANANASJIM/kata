@@ -134,6 +134,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `deform_skeleton` | step | Move skeleton joints to follow a deformed skinned geometry and update inverse bind matrices. |
 | `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. |
 | `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
+| `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
 | `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
 | `surface_relax` | step | Relax `geometry` tangentially along `target` while preserving connectivity, topology, and attributes. |

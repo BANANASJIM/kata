@@ -87,6 +87,7 @@ def test_only_modifying_and_field_ops_are_registered() -> None:
         "deform_skeleton",
         "cage_bind",
         "cage_deform",
+        "envelope_relief",
         "resolve_clearance",
         "surface_conform",
         "surface_relax",

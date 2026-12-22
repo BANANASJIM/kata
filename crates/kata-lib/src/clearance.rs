@@ -2,7 +2,7 @@
 
 use crate::bvh::{Aabb, AabbBvh};
 use crate::signed_surface::SignedSurface;
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use kata_model::Mesh;
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -16,6 +16,32 @@ const OPEN_BACK_DEPTH_FACTOR: f64 = 2.0;
 const MAX_RESOLVE_ITERS: usize = 6;
 const PUSH_LEN_EPS: f64 = 1e-12;
 const STEP_SQ_EPS: f64 = 1e-24;
+const MAX_SMOOTH_MIN_TOP_K: usize = 3;
+
+fn cubic_smin(a: f64, b: f64, blend_m: f64) -> f64 {
+    if blend_m <= 0.0 {
+        return a.min(b);
+    }
+    let h = (blend_m - (a - b).abs()).max(0.0) / blend_m;
+    ((blend_m / 6.0) * h * h).mul_add(-h, a.min(b))
+}
+
+fn insert_top_k(best: &mut [f64; MAX_SMOOTH_MIN_TOP_K], count: &mut usize, cap: usize, value: f64) {
+    let mut pos = *count;
+    if pos == cap && value >= best[cap - 1] {
+        return;
+    }
+    if pos < cap {
+        *count += 1;
+    } else {
+        pos = cap - 1;
+    }
+    while pos > 0 && value < best[pos - 1] {
+        best[pos] = best[pos - 1];
+        pos -= 1;
+    }
+    best[pos] = value;
+}
 
 fn open_back_depth(clearance_m: f64) -> f64 {
     (clearance_m * OPEN_BACK_DEPTH_FACTOR).max(OPEN_BACK_DEPTH_MIN)
@@ -399,6 +425,60 @@ impl ObstacleSet {
             })
             .collect()
     }
+
+    /// Evaluates overlap-capped `C^2` cubic polynomial smooth-min signed distances to the nearest `top_k`
+    /// (`1..=3`) obstacles within `reach_m` for each active point in parallel.
+    #[must_use]
+    pub fn smooth_min_signed_distances(
+        &self,
+        points: &[[f32; 3]],
+        active: &[bool],
+        reach_m: f64,
+        blend_m: f64,
+        top_k: usize,
+    ) -> Vec<Option<f64>> {
+        if self.is_empty() || points.is_empty() {
+            return vec![None; points.len()];
+        }
+        let k_cap = top_k.clamp(1, MAX_SMOOTH_MIN_TOP_K);
+        let blend = blend_m.max(0.0);
+        let max_open_depth = open_back_depth(reach_m);
+        let query_pad = max_open_depth.max(reach_m + blend) + AABB_PAD;
+
+        points
+            .par_iter()
+            .zip(active.par_iter())
+            .map_init(Vec::new, |candidates, (&raw_pt, &is_active)| {
+                if !is_active {
+                    return None;
+                }
+                let pt = Vec3::from(raw_pt).as_dvec3();
+                self.bvh.query(pt, query_pad, candidates);
+                if candidates.is_empty() {
+                    return None;
+                }
+                let mut best = [f64::INFINITY; MAX_SMOOTH_MIN_TOP_K];
+                let mut count = 0_usize;
+                for &obs_idx in candidates.iter() {
+                    if let Some((signed, _, _)) = self.obstacles[obs_idx].signed_clearance_bounded(pt, max_open_depth) {
+                        insert_top_k(&mut best, &mut count, k_cap, signed);
+                    }
+                }
+                if count == 0 {
+                    return None;
+                }
+                let mut dist = best[0];
+                if blend > 0.0 && count >= 2 {
+                    for &next in &best[1..count] {
+                        if next - best[0] < blend {
+                            dist = cubic_smin(dist, next, blend);
+                        }
+                    }
+                }
+                (dist <= reach_m).then_some(dist)
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -481,5 +561,59 @@ mod tests {
         let pushes = set.resolve_points(&pts, &active, 0.005);
         assert!((pts[0].x + pushes[0].x - 0.105).abs() < 1e-4);
         assert_eq!(pushes[1], DVec3::ZERO);
+    }
+
+    #[test]
+    fn smooth_min_top_k_caps_multi_overlap_and_fillets_adjacent_seams() {
+        let box_a = box_mesh(DVec3::new(-0.04, -0.04, -0.04), DVec3::new(0.0, 0.04, 0.0));
+        let box_b = box_mesh(DVec3::new(0.0, -0.04, -0.04), DVec3::new(0.04, 0.04, 0.0));
+        let pair_set = ObstacleSet::new(&[&box_a, &box_b]).expect("pair set");
+
+        // Point directly above the seam x=0, z=0.01 has equal distance 0.01 to both boxes.
+        let pts = [
+            [0.0_f32, 0.0, 0.01],
+            [-0.03, 0.0, 0.01],
+            [0.0, 0.0, 0.01],
+            [0.5, 0.0, 0.5],
+        ];
+        let active = [true, true, false, true];
+        let blend_m = 0.006;
+
+        let hard = pair_set.smooth_min_signed_distances(&pts, &active, 0.05, 0.0, 2);
+        let smooth = pair_set.smooth_min_signed_distances(&pts, &active, 0.05, blend_m, 2);
+
+        // Seam point gets exact cubic smin fillet: d - blend_m / 6.
+        let d_hard = hard[0].expect("hard seam");
+        let d_smooth = smooth[0].expect("smooth seam");
+        assert!((d_hard - 0.01).abs() < 1e-5, "d_hard = {d_hard}");
+        assert!(
+            (d_smooth - (0.01 - blend_m / 6.0)).abs() < 1e-5,
+            "d_smooth = {d_smooth}"
+        );
+
+        // Far from box_b (x=-0.03, d_a=0.01, d_b=hypot(0.03, 0.01)=0.0316 > d_a + blend_m), no fillet shift.
+        let d_single = smooth[1].expect("single side");
+        assert!((d_single - 0.01).abs() < 1e-5, "d_single = {d_single}");
+
+        // Inactive point and out-of-reach point both return None.
+        assert!(smooth[2].is_none());
+        assert!(smooth[3].is_none());
+
+        // Overlap-capped stability: 12 identical overlapping boxes with top_k=2 must match 2 overlapping boxes.
+        let duplicates: Vec<Mesh> = (0..12)
+            .map(|_| box_mesh(DVec3::new(-0.04, -0.04, -0.04), DVec3::new(0.04, 0.04, 0.0)))
+            .collect();
+        let pair_refs: Vec<&Mesh> = duplicates.iter().take(2).collect();
+        let crowd_refs: Vec<&Mesh> = duplicates.iter().collect();
+        let set_pair = ObstacleSet::new(&pair_refs).expect("set pair");
+        let set_crowd = ObstacleSet::new(&crowd_refs).expect("set crowd");
+        let probe = [[0.0_f32, 0.0, 0.01]];
+        let d_pair = set_pair.smooth_min_signed_distances(&probe, &[true], 0.05, blend_m, 2)[0].expect("d_pair");
+        let d_crowd = set_crowd.smooth_min_signed_distances(&probe, &[true], 0.05, blend_m, 2)[0].expect("d_crowd");
+        assert!(
+            (d_pair - d_crowd).abs() < 1e-12,
+            "d_pair = {d_pair}, d_crowd = {d_crowd}"
+        );
+        assert!((d_crowd - (0.01 - blend_m / 6.0)).abs() < 1e-5);
     }
 }

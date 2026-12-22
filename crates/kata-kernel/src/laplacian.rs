@@ -125,6 +125,72 @@ fn axis_ratios(active: &mut [bool; 3], num: [f64; 3], den: [f64; 3]) -> ([f64; 3
     (ratio, mask)
 }
 
+struct ScreenedOp<'a> {
+    lap: &'a FreeLaplacian,
+    mass: &'a [f64],
+    inv_mass: Vec<f64>,
+    inv_diag_c: Vec<f64>,
+    alpha1: f64,
+    alpha2: f64,
+}
+
+impl<'a> ScreenedOp<'a> {
+    fn new(lap: &'a FreeLaplacian, mass: &'a [f64], alpha1: f64, alpha2: f64) -> Self {
+        let precond_scale = if alpha2 > 0.0 {
+            alpha2.sqrt().max(0.5 * alpha1)
+        } else {
+            alpha1
+        };
+        let inv_diag_c = lap
+            .diag
+            .iter()
+            .zip(mass)
+            .map(|(&d, &m)| {
+                let shifted = d + m / precond_scale;
+                if shifted > 0.0 { shifted.recip() } else { 0.0 }
+            })
+            .collect();
+        let inv_mass = mass.iter().map(|&m| if m > 0.0 { m.recip() } else { 0.0 }).collect();
+        Self {
+            lap,
+            mass,
+            inv_mass,
+            inv_diag_c,
+            alpha1,
+            alpha2,
+        }
+    }
+
+    fn mul(&self, x: &[f64], out: &mut [f64], lx: &mut [f64], minv_lx: &mut [f64]) {
+        self.lap.mul(x, lx);
+        if self.alpha2 > 0.0 {
+            for ((dst, &val), &im) in minv_lx.iter_mut().zip(lx.iter()).zip(&self.inv_mass) {
+                *dst = val * im;
+            }
+            self.lap.mul(minv_lx, out);
+            for i in 0..self.lap.n_free {
+                out[i] = self.mass[i].mul_add(x[i], self.alpha1.mul_add(lx[i], self.alpha2 * out[i]));
+            }
+        } else {
+            for i in 0..self.lap.n_free {
+                out[i] = self.mass[i].mul_add(x[i], self.alpha1 * lx[i]);
+            }
+        }
+    }
+
+    fn precond(&self, r: &[f64], z: &mut [f64], work: &mut [f64]) {
+        if self.alpha2 > 0.0 {
+            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, r, work);
+            for (slot, &m) in work.iter_mut().zip(self.mass) {
+                *slot *= m;
+            }
+            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, work, z);
+        } else {
+            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, r, z);
+        }
+    }
+}
+
 impl FreeLaplacian {
     /// Builds the CSR operator from sorted unique undirected edges `(first, second, weight)`
     /// (`first < second`) and a monotone `free_of` map into `0..n_free`, ignoring non-positive weights.
@@ -300,14 +366,14 @@ impl FreeLaplacian {
         }
     }
 
-    fn apply_ssor(&self, rhs: &[f64], out: &mut [f64]) {
+    fn apply_ssor_with_inv_diag(&self, inv_diag: &[f64], rhs: &[f64], out: &mut [f64]) {
         for row in 0..self.n_free {
             let mut sum = rhs[row];
             let range = self.row_ptr[row]..self.split[row];
             for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
                 sum = weight.mul_add(out[col], sum);
             }
-            out[row] = sum * self.inv_diag[row];
+            out[row] = sum * inv_diag[row];
         }
         for row in (0..self.n_free).rev() {
             let mut sum = 0.0;
@@ -315,7 +381,104 @@ impl FreeLaplacian {
             for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
                 sum = weight.mul_add(out[col], sum);
             }
-            out[row] = sum.mul_add(self.inv_diag[row], out[row]);
+            out[row] = sum.mul_add(inv_diag[row], out[row]);
+        }
+    }
+
+    fn apply_ssor(&self, rhs: &[f64], out: &mut [f64]) {
+        self.apply_ssor_with_inv_diag(&self.inv_diag, rhs, out);
+    }
+
+    /// Solves the SPD screened membrane + thin-plate biharmonic system
+    /// `(M + alpha1 * L + alpha2 * L * M^{-1} * L) sol = rhs` for a single scalar channel
+    /// using matrix-free PCG with factored SSOR preconditioning.
+    ///
+    /// Expects `self` to be an unshifted symmetric positive semi-definite Laplacian `L`
+    /// (`diag_shift = None`), `mass.len() == self.n_free()`, every `mass[i] > 0.0`,
+    /// `alpha1 >= 0.0`, and `alpha2 >= 0.0`.
+    pub fn solve_screened_biharmonic(
+        &self,
+        mass: &[f64],
+        alpha1: f64,
+        alpha2: f64,
+        rhs: &[f64],
+        sol: &mut [f64],
+    ) -> SolveStats {
+        let n = self.n_free;
+        sol.fill(0.0);
+        if n == 0 {
+            return SolveStats::default();
+        }
+        debug_assert_eq!(mass.len(), n);
+        debug_assert_eq!(rhs.len(), n);
+        debug_assert_eq!(sol.len(), n);
+
+        let rhs_norm_sq = dot(rhs, rhs);
+        if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
+            return SolveStats::default();
+        }
+        if alpha1 <= 0.0 && alpha2 <= 0.0 {
+            for ((slot, &b), &m) in sol.iter_mut().zip(rhs).zip(mass) {
+                *slot = if m > 0.0 { b / m } else { 0.0 };
+            }
+            return SolveStats {
+                iters: 1,
+                rel_residual: 0.0,
+            };
+        }
+
+        let op = ScreenedOp::new(self, mass, alpha1, alpha2);
+        let mut scratch = PcgScratch::new(n);
+        let mut tmp_l = vec![0.0_f64; n];
+        let mut tmp_m = vec![0.0_f64; n];
+
+        let tol_sq = PCG_REL_TOL_SQ * rhs_norm_sq;
+        scratch.residual.copy_from_slice(rhs);
+        op.precond(&scratch.residual, &mut scratch.precond, &mut tmp_l);
+        scratch.dir.copy_from_slice(&scratch.precond);
+        let mut rz = dot(&scratch.residual, &scratch.precond);
+        let max_iters = (2 * n).clamp(MIN_PCG_ITERS, MAX_PCG_ITERS);
+        let mut iters = 0_usize;
+        let mut err_norm_sq = rhs_norm_sq;
+        for iter in 0..max_iters {
+            if rz <= 0.0 || !rz.is_finite() {
+                break;
+            }
+            op.mul(&scratch.dir, &mut scratch.mat_dir, &mut tmp_l, &mut tmp_m);
+            let pap = dot(&scratch.dir, &scratch.mat_dir);
+            if pap <= 0.0 || !pap.is_finite() {
+                break;
+            }
+            let alpha = rz / pap;
+            iters = iter + 1;
+            err_norm_sq = 0.0;
+            for ((sol_i, res_i), (&dir_i, &ap_i)) in sol
+                .iter_mut()
+                .zip(scratch.residual.iter_mut())
+                .zip(scratch.dir.iter().zip(&scratch.mat_dir))
+            {
+                *sol_i = alpha.mul_add(dir_i, *sol_i);
+                let next_res = (-alpha).mul_add(ap_i, *res_i);
+                *res_i = next_res;
+                err_norm_sq = next_res.mul_add(next_res, err_norm_sq);
+            }
+            if err_norm_sq <= tol_sq {
+                break;
+            }
+            op.precond(&scratch.residual, &mut scratch.precond, &mut tmp_l);
+            let rz_next = dot(&scratch.residual, &scratch.precond);
+            if rz_next <= 0.0 || !rz_next.is_finite() {
+                break;
+            }
+            let beta = rz_next / rz;
+            for (dir_i, &prec_i) in scratch.dir.iter_mut().zip(&scratch.precond) {
+                *dir_i = beta.mul_add(*dir_i, prec_i);
+            }
+            rz = rz_next;
+        }
+        SolveStats {
+            iters,
+            rel_residual: (err_norm_sq / rhs_norm_sq).sqrt(),
         }
     }
 
@@ -560,6 +723,48 @@ mod tests {
             for (row, &exp) in expected.iter().enumerate() {
                 assert!((sol[row].to_array()[axis] - exp).abs() < 1e-11);
             }
+        }
+    }
+
+    #[test]
+    fn screened_biharmonic_matches_dense_oracle_and_preserves_constants() {
+        // 3-node unpinned graph with symmetric cotangent weights and non-uniform lumped masses.
+        let edges = vec![(0, 1, 1.5), (0, 2, 0.7), (1, 2, 2.0)];
+        let free_of = [Some(0), Some(1), Some(2)];
+        let lap = FreeLaplacian::build(&edges, &free_of, 3, None);
+        let mass = [0.25, 0.5, 0.4];
+        let raw = [1.2, -0.6, 0.3];
+        let rhs: Vec<f64> = mass.iter().zip(&raw).map(|(&m, &h)| m * h).collect();
+
+        // Dense L = [[2.2, -1.5, -0.7], [-1.5, 3.5, -2.0], [-0.7, -2.0, 2.7]].
+        let l_mat = glam::DMat3::from_cols(
+            DVec3::new(2.2, -1.5, -0.7),
+            DVec3::new(-1.5, 3.5, -2.0),
+            DVec3::new(-0.7, -2.0, 2.7),
+        );
+        let m_mat = glam::DMat3::from_diagonal(DVec3::from_array(mass));
+        let m_inv = glam::DMat3::from_diagonal(DVec3::new(1.0 / mass[0], 1.0 / mass[1], 1.0 / mass[2]));
+        let l2 = l_mat * m_inv * l_mat;
+
+        for (alpha1, alpha2) in [(0.3, 0.0), (0.25, 0.08), (0.0, 0.15)] {
+            let mut sol = vec![0.0; 3];
+            let stats = lap.solve_screened_biharmonic(&mass, alpha1, alpha2, &rhs, &mut sol);
+            assert!(stats.rel_residual < 1e-10, "res = {}", stats.rel_residual);
+
+            let dense_a = m_mat + l_mat * alpha1 + l2 * alpha2;
+            let expected = (dense_a.inverse() * DVec3::from_array(rhs.as_slice().try_into().expect("3"))).to_array();
+            for (got, exp) in sol.iter().zip(expected) {
+                assert!((got - exp).abs() < 1e-10, "got = {got}, exp = {exp}");
+            }
+        }
+
+        // Constant signal is preserved identically since L * 1 = 0.
+        let const_rhs: Vec<f64> = mass.iter().map(|&m| m * 2.5).collect();
+        let mut const_sol = vec![0.0; 3];
+        let stats = lap.solve_screened_biharmonic(&mass, 0.4, 0.12, &const_rhs, &mut const_sol);
+        assert!(stats.rel_residual < 1e-10);
+        for &val in &const_sol {
+            assert!((val - 2.5).abs() < 1e-10, "val = {val}");
         }
     }
 }
