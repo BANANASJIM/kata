@@ -1213,6 +1213,7 @@ def resolve_clearance(  # noqa: PLR0913
     return packing.to_geometry(moved, geometry.whole), report
 
 
+_RELAX_MODES = frozenset({"laplacian", "equalize", "isotropic"})
 _RELAX_BOUNDARIES = frozenset({"fix", "slide", "free"})
 _RELAX_TRANSPORTS = frozenset({"surface", "vertex"})
 _SLIDE_KEYS = frozenset({"ids", "plane", "curve", "closed"})
@@ -1230,51 +1231,63 @@ def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
     return arr.astype(np.float64, copy=False)
 
 
+def _validate_real_param(
+    name: str,
+    value: Any,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+    strict_lo: bool = False,
+) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    val = float(value)
+    if not math.isfinite(val):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    if lo is not None and (val <= lo if strict_lo else val < lo):
+        op = ">" if strict_lo else ">="
+        message = f"{name} must be {op} {lo}, got {value!r}"
+        raise ValueError(message)
+    if hi is not None and val > hi:
+        message = f"{name} must be <= {hi}, got {value!r}"
+        raise ValueError(message)
+    return val
+
+
 def _validate_relax_params(  # noqa: PLR0913
     *,
     iterations: int,
     step: float,
+    mode: str,
+    max_aspect: float,
     boundary: str,
     max_slide_m: float | None,
     min_normal_dot: float,
     transport: str,
     update_rest: bool,
-) -> tuple[int, float, float | None, float, bool]:
+) -> tuple[int, float, float, float | None, float, bool]:
     if isinstance(iterations, bool | np.bool_) or not isinstance(iterations, int | np.integer) or iterations < 0:
         message = f"iterations must be a non-negative integer, got {iterations!r}"
         raise ValueError(message)
     step_val = selection.validate_unit_float(step, "step")
+    if mode not in _RELAX_MODES:
+        message = f"unknown mode {mode!r}; expected 'laplacian', 'equalize' or 'isotropic'"
+        raise ValueError(message)
+    aspect_val = _validate_real_param("max_aspect", max_aspect, lo=1.0)
     if boundary not in _RELAX_BOUNDARIES:
         message = f"unknown boundary {boundary!r}; expected 'fix', 'slide' or 'free'"
         raise ValueError(message)
-    cap_val: float | None = None
-    if max_slide_m is not None:
-        if isinstance(max_slide_m, bool | np.bool_) or not isinstance(
-            max_slide_m, int | float | np.integer | np.floating
-        ):
-            message = f"max_slide_m must be a real number, got {type(max_slide_m).__name__}"
-            raise TypeError(message)
-        cap = float(max_slide_m)
-        if not math.isfinite(cap) or cap <= 0.0:
-            message = f"max_slide_m must be finite and positive, got {max_slide_m}"
-            raise ValueError(message)
-        cap_val = cap
-    if isinstance(min_normal_dot, bool | np.bool_) or not isinstance(
-        min_normal_dot, int | float | np.integer | np.floating
-    ):
-        message = f"min_normal_dot must be a real number, got {type(min_normal_dot).__name__}"
-        raise TypeError(message)
-    dot_val = float(min_normal_dot)
-    if not math.isfinite(dot_val) or not (-1.0 <= dot_val <= 1.0):
-        message = f"min_normal_dot must be finite and in [-1, 1], got {min_normal_dot!r}"
-        raise ValueError(message)
+    cap_val = None if max_slide_m is None else _validate_real_param("max_slide_m", max_slide_m, lo=0.0, strict_lo=True)
+    dot_val = _validate_real_param("min_normal_dot", min_normal_dot, lo=-1.0, hi=1.0)
     if transport not in _RELAX_TRANSPORTS:
         message = f"unknown transport {transport!r}; expected 'surface' or 'vertex'"
         raise ValueError(message)
     if not isinstance(update_rest, bool | np.bool_):
         message = f"update_rest must be a bool, got {type(update_rest).__name__}"
         raise TypeError(message)
-    return int(iterations), step_val, cap_val, dot_val, bool(update_rest)
+    return int(iterations), step_val, aspect_val, cap_val, dot_val, bool(update_rest)
 
 
 def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
@@ -1400,6 +1413,8 @@ def surface_relax(  # noqa: PLR0913
     target_region: str | None = None,
     iterations: int = 10,
     step: float = 0.4,
+    mode: str = "laplacian",
+    max_aspect: float = 3.5,
     fixed: Sequence[int] | NDArray[np.uint64] | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
     boundary: str = "fix",
@@ -1415,10 +1430,18 @@ def surface_relax(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Relax `geometry` tangentially along `target` while preserving connectivity, topology, and attributes.
 
-    Iteratively applies polygon 1-ring uniform Laplacian relaxation (excluding triangulation diagonals on quads
-    and n-gons) projected into each vertex's local tangent plane, then re-projects onto `target` with a
-    normal-alignment cone guard (`min_normal_dot`, preventing opposite-side snaps on thin slabs or adjacent
-    parts) and per-step triangle fold backtracking.
+    `mode` selects the tangential step objective:
+    - `"laplacian"` (default): polygon 1-ring uniform Laplacian (excluding triangulation diagonals on quads
+      and n-gons).
+    - `"equalize"`: clamped-anisotropic Knupp TMOP (`mu_2`) quad shape optimization that preserves intentional
+      elongated quads up to `max_aspect` (default `3.5`) while reducing corner skew toward `0` deg and pulling
+      high-aspect slivers down toward `max_aspect`. Non-quad polygons blend with scale-matched Laplacian.
+    - `"isotropic"`: isotropic Knupp TMOP (`W = I`) driving quads toward `1:1` orthogonal squares.
+
+    Every mode projects steps into each vertex's tangent plane, re-projects onto `target` with a normal-alignment
+    cone guard (`min_normal_dot`, preventing opposite-side snaps on thin slabs or adjacent parts), and applies
+    per-step triangle fold backtracking. Reports include `quad_aspect_max_before/after` and
+    `quad_skew_max_deg_before/after` (`0.0` when no quad faces exist).
 
     Pin vertices bit-for-bit with `fixed` (stable point IDs; takes precedence over `slides` and `boundary`).
     Constrain subsets to slide along planes or target polylines via `slides`, a list of mappings with:
@@ -1442,9 +1465,11 @@ def surface_relax(  # noqa: PLR0913
     True
     """
     _require_geometry(target, "target")
-    iters, step_val, cap_val, dot_val, upd_rest = _validate_relax_params(
+    iters, step_val, aspect_val, cap_val, dot_val, upd_rest = _validate_relax_params(
         iterations=iterations,
         step=step,
+        mode=mode,
+        max_aspect=max_aspect,
         boundary=boundary,
         max_slide_m=max_slide_m,
         min_normal_dot=min_normal_dot,
@@ -1477,6 +1502,8 @@ def surface_relax(  # noqa: PLR0913
         target_region=target_region,
         iterations=iters,
         step=step_val,
+        mode=mode,
+        max_aspect=aspect_val,
         fixed=fixed_ids,
         slides=resolved_slides,
         boundary=boundary,

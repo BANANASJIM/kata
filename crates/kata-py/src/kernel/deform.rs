@@ -2,7 +2,9 @@ use kata_connections::FIELD_TOOLS;
 use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform as deform_cage_mesh};
 use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
-use kata_connections::relax::{BoundaryMode, Options as RelaxOptions, SlideConstraint, relax as surface_relax_mesh};
+use kata_connections::relax::{
+    BoundaryMode, Options as RelaxOptions, RelaxMode, SlideConstraint, relax as surface_relax_mesh,
+};
 use kata_connections::relief::{
     Options as ReliefOptions, ReliefGroup, ReliefGroupConfig, apply as envelope_relief_mesh,
 };
@@ -65,6 +67,17 @@ fn parse_boundary_mode(mode: &str) -> PyResult<BoundaryMode> {
         "free" => Ok(BoundaryMode::Free),
         other => Err(input(format!(
             "unknown boundary {other}; expected 'fix', 'slide' or 'free'"
+        ))),
+    }
+}
+
+fn parse_relax_mode(mode: &str) -> PyResult<RelaxMode> {
+    match mode {
+        "laplacian" => Ok(RelaxMode::Laplacian),
+        "equalize" => Ok(RelaxMode::Equalize),
+        "isotropic" => Ok(RelaxMode::Isotropic),
+        other => Err(input(format!(
+            "unknown mode {other}; expected 'laplacian', 'equalize' or 'isotropic'"
         ))),
     }
 }
@@ -524,7 +537,7 @@ pub(super) fn kernel_resolve_clearance<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, fixed=None, slides=None, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
+#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_surface_relax<'py>(
     py: Python<'py>,
@@ -533,6 +546,8 @@ pub(super) fn kernel_surface_relax<'py>(
     target_region: Option<&str>,
     iterations: usize,
     step: f64,
+    mode: &str,
+    max_aspect: f64,
     fixed: Option<&Bound<'py, PyAny>>,
     slides: Option<&Bound<'py, PyAny>>,
     boundary: &str,
@@ -553,6 +568,8 @@ pub(super) fn kernel_surface_relax<'py>(
     let opts = RelaxOptions {
         iterations,
         step,
+        mode: parse_relax_mode(mode)?,
+        max_aspect,
         boundary: parse_boundary_mode(boundary)?,
         max_slide_m,
         min_normal_dot,

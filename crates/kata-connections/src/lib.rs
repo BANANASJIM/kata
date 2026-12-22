@@ -18,6 +18,7 @@ mod replay;
 mod shells;
 mod slide;
 pub mod surface;
+mod tmop;
 
 use amount::{Amount, Channel, Inherit};
 use anchors::Sample;

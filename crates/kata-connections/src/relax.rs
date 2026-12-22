@@ -2,6 +2,7 @@
 //! normal-alignment cone guarding, and per-step triangle fold backtracking.
 
 use crate::clearance::restore_frozen_vertices;
+use crate::tmop::TmopTargets;
 use crate::{FIELD_TOOLS, labels};
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{MeshReport, Transport, Unclosed, displace_mesh_arrays, referenced};
@@ -9,6 +10,7 @@ use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::signed_surface::{RegionSurface, SignedSurface};
+use kata_lib::topology::quad_quality;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +42,16 @@ pub enum BoundaryMode {
     Free,
 }
 
+/// Tangential displacement objective for [`relax`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelaxMode {
+    #[default]
+    Laplacian,
+    Equalize,
+    Isotropic,
+}
+
 /// Optional per-vertex slide manifold constraint for [`relax`].
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -62,6 +74,8 @@ pub enum SlideConstraint {
 pub struct Options {
     pub iterations: usize,
     pub step: f64,
+    pub mode: RelaxMode,
+    pub max_aspect: f64,
     pub boundary: BoundaryMode,
     pub max_slide_m: Option<f64>,
     pub min_normal_dot: f64,
@@ -82,6 +96,10 @@ pub struct RelaxReport {
     pub mean_target_error_m: f64,
     pub edge_length_cv_before: f64,
     pub edge_length_cv_after: f64,
+    pub quad_aspect_max_before: f64,
+    pub quad_aspect_max_after: f64,
+    pub quad_skew_max_deg_before: f64,
+    pub quad_skew_max_deg_after: f64,
     pub normal_guard_rejections: usize,
     pub fold_guard_rejections: usize,
     pub folds: MeshFolds,
@@ -288,17 +306,27 @@ struct PolygonTopology {
     is_boundary: Vec<bool>,
     bdy_adj: Vec<Vec<usize>>,
     canon_tris: Vec<[usize; 3]>,
+    quads: Vec<[usize; 4]>,
+    non_quad_polys: Vec<Vec<usize>>,
     mean_edge_len: Vec<f64>,
+    max_edge_len: Vec<f64>,
 }
 
 impl PolygonTopology {
     fn build(mesh: &Mesh, twins: &[u32], positions: &[DVec3]) -> Self {
         let n = twins.len();
         let mut raw_edges = Vec::new();
+        let mut quads = Vec::new();
+        let mut non_quad_polys = Vec::new();
         for poly in mesh.polygons() {
             let k = poly.corners.len();
             if k < 3 {
                 continue;
+            }
+            if k == 4 {
+                quads.push([0, 1, 2, 3].map(|i| twins[poly.corners[i] as usize] as usize));
+            } else {
+                non_quad_polys.push(poly.corners.iter().map(|&c| twins[c as usize] as usize).collect());
             }
             for i in 0..k {
                 let a = twins[poly.corners[i] as usize] as usize;
@@ -342,17 +370,22 @@ impl PolygonTopology {
             })
             .collect();
 
-        let mean_edge_len: Vec<f64> = (0..n)
-            .map(|u| {
-                if poly_adj[u].is_empty() {
-                    0.0
-                } else {
-                    let sum: f64 = poly_adj[u].iter().map(|&v| positions[u].distance(positions[v])).sum();
-                    let deg = u32::try_from(poly_adj[u].len()).unwrap_or(u32::MAX);
-                    sum / f64::from(deg)
+        let mut mean_edge_len = vec![0.0_f64; n];
+        let mut max_edge_len = vec![0.0_f64; n];
+        for u in 0..n {
+            if !poly_adj[u].is_empty() {
+                let mut sum = 0.0_f64;
+                let mut max_l = 0.0_f64;
+                for &v in &poly_adj[u] {
+                    let len = positions[u].distance(positions[v]);
+                    sum += len;
+                    max_l = max_l.max(len);
                 }
-            })
-            .collect();
+                let deg = u32::try_from(poly_adj[u].len()).unwrap_or(u32::MAX);
+                mean_edge_len[u] = sum / f64::from(deg);
+                max_edge_len[u] = max_l;
+            }
+        }
 
         Self {
             unique_edges,
@@ -360,7 +393,10 @@ impl PolygonTopology {
             is_boundary,
             bdy_adj,
             canon_tris,
+            quads,
+            non_quad_polys,
             mean_edge_len,
+            max_edge_len,
         }
     }
 }
@@ -426,9 +462,23 @@ fn canonical_weights(twins: &[u32], weights: Option<&[f64]>) -> Vec<f64> {
     canon
 }
 
+fn quad_metrics(positions: &[DVec3], quads: &[[usize; 4]]) -> (f64, f64) {
+    let mut max_aspect = 0.0_f64;
+    let mut max_skew_deg = 0.0_f64;
+    for &corners in quads {
+        let (aspect, skew) = quad_quality(corners.map(|v| positions[v]));
+        max_aspect = max_aspect.max(aspect);
+        max_skew_deg = max_skew_deg.max(skew);
+    }
+    (max_aspect, max_skew_deg)
+}
+
 fn validate_inputs(mesh: &Mesh, weights: Option<&[f64]>, opts: Options) -> Result<(), String> {
     if !opts.step.is_finite() || !(0.0..=1.0).contains(&opts.step) {
         return Err("step must be finite and in [0, 1]".into());
+    }
+    if !opts.max_aspect.is_finite() || opts.max_aspect < 1.0 {
+        return Err("max_aspect must be finite and >= 1.0".into());
     }
     if let Some(cap) = opts.max_slide_m
         && (!cap.is_finite() || cap <= 0.0)
@@ -613,6 +663,7 @@ struct RelaxContext<'a> {
     curve_adj: &'a [Vec<usize>],
     target: &'a RelaxTarget,
     base_dist: &'a [f64],
+    tmop: Option<TmopTargets>,
     opts: Options,
 }
 
@@ -683,6 +734,44 @@ impl RelaxContext<'_> {
             }
         }
         best
+    }
+
+    fn project_step_to_constraint(&self, u: usize, delta: DVec3, cur_pos: &[DVec3], normals: &[DVec3]) -> DVec3 {
+        match self.constraints[u] {
+            VertexConstraint::Fixed => DVec3::ZERO,
+            VertexConstraint::FreeSurface => {
+                let n = normals[u];
+                delta - n * delta.dot(n)
+            }
+            VertexConstraint::PlaneSlide { normal: plane_n, .. } => {
+                normals[u].cross(plane_n).try_normalize().map_or_else(
+                    || delta - plane_n * delta.dot(plane_n),
+                    |line_dir| line_dir * delta.dot(line_dir),
+                )
+            }
+            VertexConstraint::CurveSlide { curve_idx } => {
+                let (_, tangent) = self.curves[curve_idx].closest(cur_pos[u]);
+                tangent * delta.dot(tangent)
+            }
+            VertexConstraint::BoundarySlide { .. } => {
+                let b0 = self.topo.bdy_adj[u][0];
+                let b1 = self.topo.bdy_adj[u][1];
+                (cur_pos[b1] - cur_pos[b0])
+                    .try_normalize()
+                    .map_or(DVec3::ZERO, |tangent| tangent * delta.dot(tangent))
+            }
+        }
+    }
+
+    fn compute_step_dirs(&self, cur_pos: &[DVec3], normals: &[DVec3]) -> Vec<DVec3> {
+        let n = cur_pos.len();
+        if let Some(tmop) = &self.tmop {
+            let raw = tmop.compute_raw_deltas(cur_pos, normals, &self.topo.max_edge_len);
+            return (0..n)
+                .map(|u| self.project_step_to_constraint(u, raw[u], cur_pos, normals))
+                .collect();
+        }
+        (0..n).map(|u| self.tangential_delta(u, cur_pos, normals)).collect()
     }
 
     fn tangential_delta(&self, u: usize, cur_pos: &[DVec3], normals: &[DVec3]) -> DVec3 {
@@ -896,7 +985,7 @@ fn run_relax_iterations(ctx: &RelaxContext<'_>) -> (Vec<DVec3>, SolveStats) {
 
     for _ in 0..ctx.opts.iterations {
         normals = compute_vertex_normals(&cur_pos, &ctx.topo.canon_tris, &normals);
-        let step_dirs: Vec<DVec3> = (0..n).map(|u| ctx.tangential_delta(u, &cur_pos, &normals)).collect();
+        let step_dirs = ctx.compute_step_dirs(&cur_pos, &normals);
 
         for u in 0..n {
             if ctx.constraints[u].is_fixed() {
@@ -956,8 +1045,8 @@ fn target_errors(out_pos: &[DVec3], constraints: &[VertexConstraint], target: &R
 
 const fn empty_report(
     cv: f64,
-    max_target_error_m: f64,
-    mean_target_error_m: f64,
+    quad: (f64, f64),
+    target_err: (f64, f64),
     folds: MeshFolds,
     unclosed: Vec<Unclosed>,
     warnings: Vec<String>,
@@ -967,10 +1056,14 @@ const fn empty_report(
         moved: 0,
         peak_move_m: 0.0,
         mean_move_m: 0.0,
-        max_target_error_m,
-        mean_target_error_m,
+        max_target_error_m: target_err.0,
+        mean_target_error_m: target_err.1,
         edge_length_cv_before: cv,
         edge_length_cv_after: cv,
+        quad_aspect_max_before: quad.0,
+        quad_aspect_max_after: quad.0,
+        quad_skew_max_deg_before: quad.1,
+        quad_skew_max_deg_after: quad.1,
         normal_guard_rejections: 0,
         fold_guard_rejections: 0,
         folds,
@@ -1058,6 +1151,45 @@ fn build_curve_adjacency(
     curve_adj
 }
 
+fn build_tmop_targets(opts: Options, topo: &PolygonTopology, orig_pos: &[DVec3]) -> Option<TmopTargets> {
+    match opts.mode {
+        RelaxMode::Laplacian => None,
+        RelaxMode::Equalize => Some(TmopTargets::build(
+            &topo.quads,
+            &topo.non_quad_polys,
+            orig_pos,
+            false,
+            opts.max_aspect,
+        )),
+        RelaxMode::Isotropic => Some(TmopTargets::build(
+            &topo.quads,
+            &topo.non_quad_polys,
+            orig_pos,
+            true,
+            opts.max_aspect,
+        )),
+    }
+}
+
+fn apply_relax_shifts(mesh: &Mesh, summary: &ShiftSummary, opts: Options) -> Result<(Mesh, MeshReport), String> {
+    let mut working = mesh.clone();
+    let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
+    let (mut out, mesh_report): (Mesh, MeshReport) = displace_mesh_arrays(
+        &working,
+        &summary.shifts,
+        opts.transport,
+        opts.folds,
+        opts.gap,
+        FIELD_TOOLS,
+    )
+    .map_err(|e| e.to_string())?;
+    restore_frozen_vertices(&mut out, mesh, &summary.frozen_row);
+    if let Some(rest) = saved_rest {
+        out.attributes.insert("rest".into(), rest);
+    }
+    Ok((out, mesh_report))
+}
+
 /// Connectivity-preserving tangential on-surface relaxation of `mesh` onto `target`.
 #[allow(clippy::too_many_arguments)]
 pub fn relax(
@@ -1074,7 +1206,14 @@ pub fn relax(
     if mesh.positions.is_empty() || mesh.indices.is_empty() {
         return Ok((
             mesh.clone(),
-            empty_report(0.0, 0.0, 0.0, MeshFolds::default(), Vec::new(), Vec::new()),
+            empty_report(
+                0.0,
+                (0.0, 0.0),
+                (0.0, 0.0),
+                MeshFolds::default(),
+                Vec::new(),
+                Vec::new(),
+            ),
         ));
     }
 
@@ -1084,6 +1223,7 @@ pub fn relax(
     let orig_pos: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     let topo = PolygonTopology::build(mesh, &twins, &orig_pos);
     let cv_before = edge_length_cv(&orig_pos, &topo.unique_edges);
+    let quad_before = quad_metrics(&orig_pos, &topo.quads);
     let canon_w = canonical_weights(&twins, weights);
     let (slide_map, curves) = parse_slide_constraints(slides, &lookup, &twins, &used)?;
     let constraints = build_constraints(
@@ -1099,13 +1239,13 @@ pub fn relax(
     );
 
     if opts.iterations == 0 || opts.step == 0.0 || constraints.iter().all(|c| c.is_fixed()) {
-        let (max_target_error_m, mean_target_error_m) = target_errors(&orig_pos, &constraints, &relax_target);
+        let target_err = target_errors(&orig_pos, &constraints, &relax_target);
         return Ok((
             mesh.clone(),
             empty_report(
                 cv_before,
-                max_target_error_m,
-                mean_target_error_m,
+                quad_before,
+                target_err,
                 MeshFolds::default(),
                 Vec::new(),
                 Vec::new(),
@@ -1123,7 +1263,6 @@ pub fn relax(
         })
         .collect();
     let curve_adj = build_curve_adjacency(&orig_pos, &topo, &constraints, &curves);
-
     let ctx = RelaxContext {
         orig_pos: &orig_pos,
         canon_w: &canon_w,
@@ -1133,30 +1272,17 @@ pub fn relax(
         curve_adj: &curve_adj,
         target: &relax_target,
         base_dist: &base_dist,
+        tmop: build_tmop_targets(opts, &topo, &orig_pos),
         opts,
     };
 
     let (final_pos, stats) = run_relax_iterations(&ctx);
     let summary = build_relax_shifts(mesh, &twins, &constraints, &orig_pos, &final_pos);
-
-    let mut working = mesh.clone();
-    let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mesh_report): (Mesh, MeshReport) = displace_mesh_arrays(
-        &working,
-        &summary.shifts,
-        opts.transport,
-        opts.folds,
-        opts.gap,
-        FIELD_TOOLS,
-    )
-    .map_err(|e| e.to_string())?;
-    restore_frozen_vertices(&mut out, mesh, &summary.frozen_row);
-    if let Some(rest) = saved_rest {
-        out.attributes.insert("rest".into(), rest);
-    }
+    let (out, mesh_report) = apply_relax_shifts(mesh, &summary, opts)?;
 
     let out_pos: Vec<DVec3> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     let cv_after = edge_length_cv(&out_pos, &topo.unique_edges);
+    let (quad_aspect_max_after, quad_skew_max_deg_after) = quad_metrics(&out_pos, &topo.quads);
     let (max_target_error_m, mean_target_error_m) = target_errors(&out_pos, &constraints, &relax_target);
 
     Ok((
@@ -1170,6 +1296,10 @@ pub fn relax(
             mean_target_error_m,
             edge_length_cv_before: cv_before,
             edge_length_cv_after: cv_after,
+            quad_aspect_max_before: quad_before.0,
+            quad_aspect_max_after,
+            quad_skew_max_deg_before: quad_before.1,
+            quad_skew_max_deg_after,
             normal_guard_rejections: stats.normal_guard_rejections,
             fold_guard_rejections: stats.fold_guard_rejections,
             folds: mesh_report.folds,
@@ -1223,6 +1353,8 @@ mod tests {
         Options {
             iterations: 25,
             step: 0.4,
+            mode: RelaxMode::Laplacian,
+            max_aspect: 3.5,
             boundary: BoundaryMode::Fix,
             max_slide_m: None,
             min_normal_dot: 0.2,
@@ -1624,6 +1756,234 @@ mod tests {
             assert_eq!(report.iterations_run, 0);
             assert!((report.max_target_error_m - 0.02).abs() < 1e-5);
             assert!((report.mean_target_error_m - 0.02).abs() < 1e-5);
+            assert!((report.quad_aspect_max_before - 1.0).abs() < 1e-5);
+            assert!((report.quad_aspect_max_after - report.quad_aspect_max_before).abs() < 1e-12);
+            assert!(report.quad_skew_max_deg_before < 1e-5);
         }
+    }
+
+    #[test]
+    fn equalize_reduces_severe_skew_on_fixed_and_free_patches() {
+        let target = quad_grid_mesh(&[-2.0, 2.0], &[-2.0, 2.0], |_, _| 0.0);
+
+        // 1. Severely skewed 5x5 quad grid (interior shear > 55 deg): equalize drives skew < 12 deg.
+        let mut skewed = quad_grid_mesh(&[0.0, 0.25, 0.5, 0.75, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0], |_, _| 0.0);
+        let mut pos = skewed.positions.to_vec();
+        for r in 1..4 {
+            let shift = if r % 2 == 1 { 0.19_f32 } else { -0.19_f32 };
+            for c in 1..4 {
+                pos[r * 5 + c][0] += shift;
+            }
+        }
+        skewed.positions = pos.into();
+        let opts_eq = Options {
+            iterations: 40,
+            step: 0.5,
+            mode: RelaxMode::Equalize,
+            max_aspect: 3.5,
+            ..default_opts()
+        };
+        let (_, rep_skew) = relax(&skewed, &target, None, &[], &[], None, opts_eq).expect("equalize skewed");
+        assert!(
+            rep_skew.quad_skew_max_deg_before > 55.0,
+            "before skew={}",
+            rep_skew.quad_skew_max_deg_before
+        );
+        assert!(
+            rep_skew.quad_skew_max_deg_after < 12.0,
+            "after skew={}",
+            rep_skew.quad_skew_max_deg_after
+        );
+        assert_eq!(rep_skew.folds.inverted, 0);
+        let (_, rep_skew_iso) = relax(
+            &skewed,
+            &target,
+            None,
+            &[],
+            &[],
+            None,
+            Options {
+                mode: RelaxMode::Isotropic,
+                ..opts_eq
+            },
+        )
+        .expect("isotropic skewed");
+        assert!(
+            rep_skew_iso.quad_skew_max_deg_after < 1.0,
+            "isotropic after skew={}",
+            rep_skew_iso.quad_skew_max_deg_after
+        );
+
+        // 2. Uniformly sheared 60-deg parallelogram patch (free boundary): equalize drives skew < 1 deg.
+        let shear = 60.0_f64.to_radians().tan();
+        let mut sheared = quad_grid_mesh(&[0.0, 0.25, 0.5, 0.75], &[0.0, 0.25, 0.5, 0.75], |_, _| 0.0);
+        let mut s_pos = sheared.positions.to_vec();
+        for p in &mut s_pos {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                p[0] += (f64::from(p[1]) * shear) as f32;
+            }
+        }
+        sheared.positions = s_pos.into();
+        let (_, rep_para) = relax(
+            &sheared,
+            &target,
+            None,
+            &[],
+            &[],
+            None,
+            Options {
+                iterations: 50,
+                step: 0.5,
+                mode: RelaxMode::Equalize,
+                max_aspect: 3.5,
+                boundary: BoundaryMode::Free,
+                ..default_opts()
+            },
+        )
+        .expect("equalize parallelogram");
+        assert!(rep_para.quad_skew_max_deg_before > 59.0);
+        assert!(
+            rep_para.quad_skew_max_deg_after < 1.0,
+            "parallelogram after skew={}",
+            rep_para.quad_skew_max_deg_after
+        );
+    }
+
+    #[test]
+    fn equalize_preserves_clamped_anisotropy_and_fixes_slivers() {
+        let target = quad_grid_mesh(&[-2.0, 2.0], &[-2.0, 2.0], |_, _| 0.0);
+
+        // 1. Intentional 2:1 grid with free boundary: equalize preserves ~2:1, isotropic drives toward 1:1.
+        let rect_2_1 = quad_grid_mesh(&[0.0, 0.2, 0.4, 0.6], &[0.0, 0.1, 0.2, 0.3], |_, _| 0.0);
+        let (_, rep_keep) = relax(
+            &rect_2_1,
+            &target,
+            None,
+            &[],
+            &[],
+            None,
+            Options {
+                iterations: 30,
+                step: 0.5,
+                mode: RelaxMode::Equalize,
+                max_aspect: 3.5,
+                boundary: BoundaryMode::Free,
+                ..default_opts()
+            },
+        )
+        .expect("equalize 2:1");
+        assert!(
+            (rep_keep.quad_aspect_max_after - 2.0).abs() < 0.05,
+            "equalize drifted 2:1 aspect to {}",
+            rep_keep.quad_aspect_max_after
+        );
+        let (_, rep_iso) = relax(
+            &rect_2_1,
+            &target,
+            None,
+            &[],
+            &[],
+            None,
+            Options {
+                iterations: 30,
+                step: 0.5,
+                mode: RelaxMode::Isotropic,
+                max_aspect: 3.5,
+                boundary: BoundaryMode::Free,
+                ..default_opts()
+            },
+        )
+        .expect("isotropic 2:1");
+        assert!(
+            rep_iso.quad_aspect_max_after < 1.15,
+            "isotropic failed to equalize 2:1 aspect: {}",
+            rep_iso.quad_aspect_max_after
+        );
+
+        // 2. Severe 8:1 sliver strip with free boundary: equalize (max_aspect=3.5) pulls aspect down to <= 3.55.
+        let sliver = quad_grid_mesh(&[0.0, 0.4, 0.8, 1.2], &[0.0, 0.05, 0.10], |_, _| 0.0);
+        let (_, rep_sliver) = relax(
+            &sliver,
+            &target,
+            None,
+            &[],
+            &[],
+            None,
+            Options {
+                iterations: 50,
+                step: 0.5,
+                mode: RelaxMode::Equalize,
+                max_aspect: 3.5,
+                boundary: BoundaryMode::Free,
+                ..default_opts()
+            },
+        )
+        .expect("equalize sliver");
+        assert!(rep_sliver.quad_aspect_max_before > 7.9);
+        assert!(
+            rep_sliver.quad_aspect_max_after <= 3.55,
+            "sliver aspect stayed high: {}",
+            rep_sliver.quad_aspect_max_after
+        );
+        assert!(rep_sliver.quad_skew_max_deg_after < 1.0);
+    }
+
+    #[test]
+    fn equalize_is_scale_invariant_across_millimeters_and_meters() {
+        let mut results = Vec::new();
+        for scale in [1e-3_f64, 1.0_f64] {
+            let target = quad_grid_mesh(&[-2.0 * scale, 2.0 * scale], &[-2.0 * scale, 2.0 * scale], |_, _| 0.0);
+            let xs: Vec<f64> = [0.0, 0.25, 0.5, 0.75, 1.0].map(|v| v * scale).to_vec();
+            let mut src = quad_grid_mesh(&xs, &xs, |_, _| 0.0);
+            let mut pos = src.positions.to_vec();
+            for r in 1..4 {
+                #[allow(clippy::cast_possible_truncation)]
+                let shift = (if r % 2 == 1 { 0.18 } else { -0.18 } * scale) as f32;
+                for c in 1..4 {
+                    pos[r * 5 + c][0] += shift;
+                }
+            }
+            src.positions = pos.into();
+            let (_, rep) = relax(
+                &src,
+                &target,
+                None,
+                &[],
+                &[],
+                None,
+                Options {
+                    iterations: 25,
+                    step: 0.5,
+                    mode: RelaxMode::Equalize,
+                    max_aspect: 3.5,
+                    ..default_opts()
+                },
+            )
+            .expect("scaled equalize");
+            results.push((rep.quad_skew_max_deg_after, rep.quad_aspect_max_after));
+        }
+        assert!((results[0].0 - results[1].0).abs() < 0.1, "skew differed: {results:?}");
+        assert!(
+            (results[0].1 - results[1].1).abs() < 1e-3,
+            "aspect differed: {results:?}"
+        );
+    }
+
+    #[test]
+    fn pure_triangle_mesh_reports_zero_quad_metrics() {
+        let target = quad_grid_mesh(&[-1.0, 1.0], &[-1.0, 1.0], |_, _| 0.0);
+        let tri_mesh = Mesh {
+            point_ids: Some(vec![1, 2, 3, 4].into()),
+            face_ids: Some(vec![10, 11].into()),
+            positions: vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 0.5, 0.0]].into(),
+            indices: vec![[0, 1, 2], [0, 2, 3]].into(),
+            ..Mesh::default()
+        };
+        let (_, rep) = relax(&tri_mesh, &target, None, &[], &[], None, default_opts()).expect("tri relax");
+        assert_eq!(rep.quad_aspect_max_before, 0.0);
+        assert_eq!(rep.quad_aspect_max_after, 0.0);
+        assert_eq!(rep.quad_skew_max_deg_before, 0.0);
+        assert_eq!(rep.quad_skew_max_deg_after, 0.0);
     }
 }

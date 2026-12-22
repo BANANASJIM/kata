@@ -7,9 +7,10 @@ from typing import Any
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 import kata
-from kata.algorithms import connect, deform, face, shape, source, volume
+from kata.algorithms import connect, deform, face, shape, source, topology, volume
 
 
 def _cylinder(
@@ -2014,3 +2015,219 @@ def test_surface_relax_curved_clamp_sharp_corners_and_duplicate_curve_points() -
     _, rep_zero = deform.surface_relax(lifted, plane, iterations=0)
     assert abs(rep_zero["max_target_error_m"] - 0.02) < 1e-5
     assert abs(rep_zero["mean_target_error_m"] - 0.02) < 1e-5
+
+
+def _quad_cylinder(
+    radius: float,
+    ys: NDArray[np.float64],
+    sides: int,
+    *,
+    twist_rad: float = 0.0,
+    id_base: int = 0,
+) -> kata.Geometry:
+    angles = np.linspace(0.0, 2.0 * np.pi, sides, endpoint=False, dtype=np.float64)
+    pts: list[list[float]] = []
+    for r_idx, y in enumerate(ys):
+        phase = twist_rad * (r_idx / max(len(ys) - 1, 1))
+        pts.extend([radius * float(np.cos(a + phase)), float(y), radius * float(np.sin(a + phase))] for a in angles)
+    quads: list[list[int]] = []
+    for r in range(len(ys) - 1):
+        base0 = r * sides
+        base1 = (r + 1) * sides
+        for s in range(sides):
+            sn = (s + 1) % sides
+            quads.append([base0 + s, base0 + sn, base1 + sn, base1 + s])
+    pids = np.arange(id_base, id_base + len(pts), dtype=np.uint64)
+    return kata.Geometry.polygons(np.asarray(pts, dtype=np.float32), quads, 4, point_ids=pids)
+
+
+def test_surface_relax_equalize_skew_clamped_anisotropy_and_isotropic() -> None:
+    plane = kata.Geometry.polygons([[-3, -3, 0], [3, -3, 0], [3, 3, 0], [-3, 3, 0]], [[0, 1, 2, 3]], 4)
+
+    # 1. Severely skewed quad patch (skew > 55 deg): equalize reduces skew < 15 deg on target, zero folds,
+    #    and report metrics match topology.cage_topology exactly.
+    xs = [0.0, 0.25, 0.5, 0.75, 1.0]
+    skew_pts = np.array([[x, y, 0.0] for y in xs for x in xs], dtype=np.float32)
+    for r in range(1, 4):
+        skew_pts[r * 5 + 1 : r * 5 + 4, 0] += 0.19 if r % 2 == 1 else -0.19
+    quads_5 = [[r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c] for r in range(4) for c in range(4)]
+    skew_mesh = kata.Geometry.polygons(skew_pts, quads_5, 4)
+
+    before_topo = topology.cage_topology(skew_mesh)
+    eq_skew, rep_skew = deform.surface_relax(skew_mesh, plane, iterations=40, step=0.5, mode="equalize", max_aspect=3.5)
+    after_topo = topology.cage_topology(eq_skew)
+
+    assert rep_skew["quad_skew_max_deg_before"] > 55.0
+    assert rep_skew["quad_skew_max_deg_after"] < 15.0
+    assert rep_skew["max_target_error_m"] < 1e-4
+    assert rep_skew["folds"]["inverted"] == 0
+    assert rep_skew["folds"]["collapsed"] == 0
+    assert rep_skew["quad_aspect_max_before"] == pytest.approx(before_topo["quad_aspect_max"], rel=1e-6, abs=1e-6)
+    assert rep_skew["quad_skew_max_deg_before"] == pytest.approx(before_topo["quad_skew_max_deg"], rel=1e-6, abs=1e-6)
+    assert rep_skew["quad_aspect_max_after"] == pytest.approx(after_topo["quad_aspect_max"], rel=1e-6, abs=1e-6)
+    assert rep_skew["quad_skew_max_deg_after"] == pytest.approx(after_topo["quad_skew_max_deg"], rel=1e-6, abs=1e-6)
+
+    # 2. Intentional 2:1 elongated quad grid on a curved cylinder:
+    #    equalize (max_aspect=3.5) preserves ~2:1 aspect, whereas isotropic drives aspect toward 1.0.
+    radius = 0.10
+    sides = 16
+    chord = 2.0 * radius * float(np.sin(np.pi / sides))
+    dy_2_1 = chord / 2.0
+    cyl_target = _quad_cylinder(radius, np.linspace(-0.30, 0.30, 49), sides=48, id_base=1000)
+    cyl_2_1 = _quad_cylinder(radius, np.arange(5, dtype=np.float64) * dy_2_1 - 2.0 * dy_2_1, sides=sides, id_base=5000)
+
+    _, rep_cyl_eq = deform.surface_relax(
+        cyl_2_1, cyl_target, iterations=30, step=0.5, mode="equalize", max_aspect=3.5, boundary="free"
+    )
+    _, rep_cyl_iso = deform.surface_relax(
+        cyl_2_1, cyl_target, iterations=40, step=0.5, mode="isotropic", boundary="free"
+    )
+    assert rep_cyl_eq["quad_aspect_max_before"] == pytest.approx(2.0, abs=0.05)
+    assert rep_cyl_eq["quad_aspect_max_after"] == pytest.approx(2.0, abs=0.08)
+    assert rep_cyl_eq["max_target_error_m"] < 5e-4
+    assert rep_cyl_eq["folds"]["inverted"] == 0
+    assert rep_cyl_iso["quad_aspect_max_after"] < 1.20
+    assert rep_cyl_iso["max_target_error_m"] < 5e-4
+    assert rep_cyl_iso["folds"]["inverted"] == 0
+
+    # 3. Severe 8:1 sliver quad strip: equalize (max_aspect=3.5) pulls aspect cleanly down toward <= 3.5.
+    sliver_pts = [[x, y, 0.0] for y in (0.0, 0.05, 0.10) for x in (0.0, 0.4, 0.8, 1.2)]
+    sliver_quads = [
+        [r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(2) for c in range(3)
+    ]
+    sliver = kata.Geometry.polygons(sliver_pts, sliver_quads, 4)
+    _, rep_sliver = deform.surface_relax(
+        sliver, plane, iterations=50, step=0.5, mode="equalize", max_aspect=3.5, boundary="free"
+    )
+    assert rep_sliver["quad_aspect_max_before"] > 7.9
+    assert rep_sliver["quad_aspect_max_after"] <= 3.55
+    assert rep_sliver["quad_skew_max_deg_after"] < 1.0
+    assert rep_sliver["max_target_error_m"] < 1e-4
+    assert rep_sliver["folds"]["inverted"] == 0
+
+
+def test_surface_relax_equalize_mixed_mesh_constraints_and_curved_dome() -> None:
+    plane = kata.Geometry.polygons([[-2, -2, 0], [3, -2, 0], [3, 3, 0], [-2, 3, 0]], [[0, 1, 2, 3]], 4)
+
+    # 1. Mixed tri+quad mesh with fixed pins, plane slide, boundary="slide", and full attribute preservation.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.75, 0.0, 0.0],
+            [0.0, 0.25, 0.0],
+            [0.42, 0.25, 0.0],
+            [0.5, 0.25, 0.0],
+            [0.75, 0.25, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.25, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [0.75, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    # Left 2x2 block of quads + right column split into triangles (mixed tri+quad mesh).
+    polys = [
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [4, 5, 9, 8],
+        [5, 6, 10, 9],
+        [2, 3, 7],
+        [2, 7, 6],
+        [6, 7, 11],
+        [6, 11, 10],
+    ]
+    sizes = [4, 4, 4, 4, 3, 3, 3, 3]
+    pids = np.arange(800, 812, dtype=np.uint64)
+    uv = np.zeros((sum(sizes), 2), dtype=np.float32)
+    uv[:, 0] = np.linspace(0.0, 1.0, len(uv), dtype=np.float32)
+    mixed = kata.Geometry.polygons(pts, [v for poly in polys for v in poly], sizes, point_ids=pids).replace(
+        point={"rest": pts.copy(), "morph/shift": np.tile([0.0, 0.0, 0.02], (len(pts), 1)).astype(np.float32)},
+        corner={"uv": uv},
+    )
+    out_mixed, rep_mixed = deform.surface_relax(
+        mixed,
+        plane,
+        iterations=25,
+        step=0.4,
+        mode="equalize",
+        max_aspect=3.5,
+        fixed=[800],
+        slides=[{"ids": [806], "plane": [[0.5, 0.0, 0.0], [1.0, 0.0, 0.0]]}],
+        boundary="slide",
+        update_rest=False,
+    )
+    assert rep_mixed["quad_skew_max_deg_after"] < rep_mixed["quad_skew_max_deg_before"]
+    assert rep_mixed["folds"]["inverted"] == 0
+    np.testing.assert_array_equal(out_mixed.point["position"][0], mixed.point["position"][0])
+    assert abs(float(out_mixed.point["position"][6, 0]) - 0.5) < 1e-6
+    np.testing.assert_array_equal(out_mixed.point["id"], mixed.point["id"])
+    np.testing.assert_array_equal(out_mixed.corner["uv"], uv)
+    np.testing.assert_array_equal(out_mixed.point["rest"], mixed.point["rest"])
+    assert "morph/shift" in out_mixed.point
+
+    # 2. Pure-triangle mesh reports 0.0 for all four quad quality fields.
+    tri_only = _ellipsoid_stub(7, 8, bunched_lat=True)
+    tri_target = _ellipsoid_stub(13, 16, bunched_lat=False)
+    _, rep_tri = deform.surface_relax(tri_only, tri_target, iterations=10, step=0.4, mode="equalize")
+    assert rep_tri["quad_aspect_max_before"] == 0.0
+    assert rep_tri["quad_aspect_max_after"] == 0.0
+    assert rep_tri["quad_skew_max_deg_before"] == 0.0
+    assert rep_tri["quad_skew_max_deg_after"] == 0.0
+
+    # 3. Curved dome target with equalize keeps vertices on-surface with zero folds and reduced skew.
+    dome_target = _dome_quad_mesh(25, 25, radius=0.20, bunched=False, id_base=100)
+    dome_src = _dome_quad_mesh(9, 9, radius=0.20, bunched=True, id_base=3000)
+    _, rep_dome = deform.surface_relax(dome_src, dome_target, iterations=30, step=0.4, mode="equalize")
+    assert rep_dome["max_target_error_m"] < 1e-3
+    assert rep_dome["folds"]["inverted"] == 0
+    assert rep_dome["quad_skew_max_deg_after"] < rep_dome["quad_skew_max_deg_before"]
+
+
+def test_surface_relax_equalize_validation_and_recipe_replay(tmp_path: Path) -> None:
+    plane = kata.Geometry.polygons([[-2, -2, 0], [3, -2, 0], [3, 3, 0], [-2, 3, 0]], [[0, 1, 2, 3]], 4)
+    xs = [0.0, 0.1, 0.6, 1.0]
+    pts = [[x, y, 0.0] for y in xs for x in xs]
+    quads = [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)]
+    pids = np.arange(800, 816, dtype=np.uint64)
+    grid = kata.Geometry.polygons(pts, quads, 4, point_ids=pids)
+
+    with pytest.raises(ValueError, match="mode"):
+        deform.surface_relax(grid, plane, mode="tmop")
+    with pytest.raises(ValueError, match="max_aspect"):
+        deform.surface_relax(grid, plane, mode="equalize", max_aspect=0.5)
+    with pytest.raises(ValueError, match="max_aspect"):
+        deform.surface_relax(grid, plane, mode="equalize", max_aspect=float("nan"))
+    with pytest.raises(TypeError, match="max_aspect"):
+        deform.surface_relax(grid, plane, mode="equalize", max_aspect=True)
+    with pytest.raises(TypeError, match="max_aspect"):
+        deform.surface_relax(grid, plane, mode="equalize", max_aspect="3.5")
+
+    lib = kata.Library(tmp_path / "lib")
+    m_a = lib.add("grid", grid, kind="geometry", source="test", author="test", license="MIT")
+    p_a = lib.add("plane", plane, kind="geometry", source="test", author="test", license="MIT")
+    ch = (
+        kata.Character(lib)
+        .apply(source.load, "grid", value=m_a)
+        .apply(source.load, "plane", value=p_a)
+        .apply(
+            deform.surface_relax,
+            "grid",
+            id="relax_eq",
+            target="plane",
+            iterations=20,
+            step=0.4,
+            mode="equalize",
+            max_aspect=3.5,
+            fixed=[800],
+        )
+    )
+    saved = tmp_path / "saved_relax_eq"
+    kata.save(ch, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)
+    orig_g, reb_g = ch["grid"], rebuilt["grid"]
+    assert isinstance(orig_g, kata.Geometry)
+    assert isinstance(reb_g, kata.Geometry)
+    np.testing.assert_array_equal(reb_g.point["position"], orig_g.point["position"])
