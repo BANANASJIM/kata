@@ -12,6 +12,7 @@ mod plan;
 mod rotate;
 mod row;
 mod strip;
+pub mod subdivide_region;
 mod trace;
 use kata_model::{Mesh, Polygon};
 use plan::{Edge, Plan};
@@ -137,6 +138,10 @@ impl Cage {
     pub fn trace(&self, edge: Edge, mode: &str) -> Result<Value, String> {
         let mesh = self.parse_mesh()?;
         trace::trace_loop(&Plan::new(self, mesh.polygons(), ""), edge, mode)
+    }
+
+    pub fn subdivide_region(&self, spec: &subdivide_region::SubdivideRegionSpec) -> Result<(Stencil, Value), String> {
+        subdivide_region::subdivide_region(self, spec)
     }
 
     pub fn edit(&self, name: &str, params: &Value) -> Result<(Stencil, Value), String> {

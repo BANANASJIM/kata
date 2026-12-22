@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
-from kata.core import packing, transfer
+from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
@@ -16,6 +16,8 @@ from kata.kernels import native
 type Edge = tuple[int, int]
 type Vector = Sequence[float]
 _EDGE_ARITY = 2
+_MAX_SUBDIVIDE_LEVELS = 3
+_SUBDIVIDE_MODES = frozenset({"3x", "2x"})
 
 
 def _arrays(cage: Geometry) -> dict[str, Any]:
@@ -273,6 +275,116 @@ def surface_layer(
     6
     """
     return _edit(cage, "surface_layer", polygons=_rows(cage, faces, "face"), offset=offset, region=region)
+
+
+def _resolve_face_rows(
+    cage: Geometry,
+    *,
+    ids: Sequence[int] | None,
+    region: str | None,
+    mask: ArrayLike | None,
+) -> list[int]:
+    count = sum(item is not None for item in (ids, region, mask))
+    if count != 1:
+        msg = "specify exactly one of ids, region, or mask"
+        raise ValueError(msg)
+    if ids is not None:
+        rows, _ = selection.lookup_ids(
+            cage.face["id"],
+            ids,
+            name="ids",
+            label="face",
+            allow_empty=False,
+            require_unique=True,
+        )
+        return [int(r) for r in rows.tolist()]
+    if region is not None:
+        face_mask = selection.region_face_mask(cage, region, strip_prefix=True)
+        rows_arr = np.flatnonzero(face_mask)
+        if len(rows_arr) == 0:
+            msg = f"region {region!r} has no faces to subdivide"
+            raise ValueError(msg)
+        return [int(r) for r in rows_arr.tolist()]
+    if isinstance(mask, str | bytes | bytearray):
+        msg = "mask must be a 1D boolean sequence matching face count"
+        raise TypeError(msg)
+    mask_arr = np.asarray(mask)
+    if mask_arr.ndim != 1 or len(mask_arr) != len(cage.face["size"]):
+        msg = f"mask must have shape ({len(cage.face['size'])},), got {mask_arr.shape}"
+        raise ValueError(msg)
+    if mask_arr.dtype != np.dtype(bool):
+        msg = f"mask must have bool dtype, got {mask_arr.dtype}"
+        raise TypeError(msg)
+    rows_arr = np.flatnonzero(mask_arr)
+    if len(rows_arr) == 0:
+        msg = "select at least one face to subdivide"
+        raise ValueError(msg)
+    return [int(r) for r in rows_arr.tolist()]
+
+
+def _creased_edges(cage: Geometry) -> list[list[int]]:
+    if "crease" not in cage.edge or "point" not in cage.edge:
+        return []
+    creases = np.asarray(cage.edge["crease"], dtype=np.float32)
+    edges = np.asarray(cage.edge["point"], dtype=np.int64)
+    return [[int(a), int(b)] for (a, b), sharpness in zip(edges, creases, strict=True) if sharpness > 0.0]
+
+
+@register(id="subdivide_region")
+def subdivide_region(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    ids: Sequence[int] | None = None,
+    region: str | None = None,
+    mask: ArrayLike | None = None,
+    levels: int = 1,
+    mode: str = "3x",
+    smooth: bool = True,
+    preserve_boundary: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions.
+
+    Select faces via exactly one of `ids` (stable face IDs), `region` (`face["region/<name>"]`), or boolean `mask`.
+    `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates with zero selection expansion on any selection;
+    `mode="2x"` uses 1-to-2 templates with minimal dual parity closure so every transition quad remains all-quad.
+    `smooth=True` applies Catmull-Clark interior stencils; `preserve_boundary=True` keeps open and selection boundaries
+    pinned and linear.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[i % 4, i // 4, 0] for i in range(16)],
+    ...     [[i, i + 1, i + 5, i + 4] for i in range(12) if i % 4 != 3],
+    ...     4,
+    ... )
+    >>> _, r = subdivide_region(g, ids=[4], levels=1, mode="3x")
+    >>> (r["after"]["tri_count"], r["after"]["ngon_count"], r["after"]["valid"])
+    (0, 0, True)
+    """
+    if isinstance(levels, bool) or not isinstance(levels, int) or not (1 <= levels <= _MAX_SUBDIVIDE_LEVELS):
+        msg = f"levels must be an integer in 1..={_MAX_SUBDIVIDE_LEVELS}, got {levels!r}"
+        raise ValueError(msg)
+    if mode not in _SUBDIVIDE_MODES:
+        msg = f"mode must be one of {sorted(_SUBDIVIDE_MODES)}, got {mode!r}"
+        raise ValueError(msg)
+    polygons = _resolve_face_rows(cage, ids=ids, region=region, mask=mask)
+    spec = {
+        "polygons": polygons,
+        "levels": levels,
+        "mode": mode,
+        "smooth": bool(smooth),
+        "preserve_boundary": bool(preserve_boundary),
+        "creased_edges": _creased_edges(cage),
+    }
+    stencil, report = native.subdivide_region(_arrays(cage), spec)
+    result, dropped = transfer.apply(cage, stencil)
+    report["dropped_attributes"] = dropped
+    if dropped:
+        report["warnings"].append(f"dropped attributes: {', '.join(dropped)}")
+    if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
+        report["after"] = native.cage_topology(_arrays(result))
+        report["max_valence"] = report["after"]["max_valence"]
+        report["quad_aspect_max"] = report["after"]["quad_aspect_max"]
+    return result, report
 
 
 @register(id="inset")
