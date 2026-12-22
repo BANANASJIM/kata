@@ -442,12 +442,13 @@ def test_deform_operators_conserve_and_rotate_attributes() -> None:
     np.testing.assert_array_equal(relieved.corner["tangent"][:, 3], base.corner["tangent"][:, 3])
 
     # deform.surface_relax onto a tilted surface rotates normal, shading_normal, outline_normal, and tangent.xyz.
-    relaxed, _ = deform.surface_relax(base, tilted_plane, iterations=8, step=0.4, boundary="free")
-    _assert_canonical_invariants(relaxed, label="deform.surface_relax")
-    assert not np.allclose(relaxed.corner["shading_normal"], base.corner["shading_normal"])
-    assert not np.allclose(relaxed.point["outline_normal"], base.point["outline_normal"])
-    assert not np.allclose(relaxed.corner["tangent"][:, :3], base.corner["tangent"][:, :3])
-    np.testing.assert_array_equal(relaxed.corner["tangent"][:, 3], base.corner["tangent"][:, 3])
+    for mode in ("laplacian", "equalize", "isotropic"):
+        relaxed, _ = deform.surface_relax(base, tilted_plane, iterations=8, step=0.4, mode=mode, boundary="free")
+        _assert_canonical_invariants(relaxed, label=f"deform.surface_relax[{mode}]")
+        assert not np.allclose(relaxed.corner["shading_normal"], base.corner["shading_normal"])
+        assert not np.allclose(relaxed.point["outline_normal"], base.point["outline_normal"])
+        assert not np.allclose(relaxed.corner["tangent"][:, :3], base.corner["tangent"][:, :3])
+        np.testing.assert_array_equal(relaxed.corner["tangent"][:, 3], base.corner["tangent"][:, 3])
 
 
 def test_rig_and_shading_operators_conserve_and_rotate_attributes() -> None:

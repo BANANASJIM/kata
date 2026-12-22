@@ -5,34 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::plan::{Key, Plan, sides};
 
-const DEGENERATE_LEN: f64 = 1e-12;
-
 fn quad_quality(positions: &[[f32; 3]], corners: &[u32]) -> (f64, f64) {
     let pts: [DVec3; 4] = [0, 1, 2, 3].map(|k| DVec3::from(positions[corners[k] as usize].map(f64::from)));
-    let lens: [f64; 4] = [0, 1, 2, 3].map(|k| (pts[(k + 1) % 4] - pts[k]).length());
-    let max_len = lens.iter().copied().fold(0.0_f64, f64::max);
-    let min_len = lens.iter().copied().fold(f64::INFINITY, f64::min);
-    let aspect = if max_len <= DEGENERATE_LEN {
-        1.0
-    } else {
-        max_len / min_len.max(DEGENERATE_LEN)
-    };
-
-    let mut max_skew = 0.0_f64;
-    for k in 0..4 {
-        let u = pts[(k + 1) % 4] - pts[k];
-        let v = pts[(k + 3) % 4] - pts[k];
-        let lu = u.length();
-        let lv = v.length();
-        let skew = if lu <= DEGENERATE_LEN || lv <= DEGENERATE_LEN {
-            90.0
-        } else {
-            let cos_theta = (u.dot(v) / (lu * lv)).clamp(-1.0, 1.0);
-            (cos_theta.acos().to_degrees() - 90.0).abs()
-        };
-        max_skew = max_skew.max(skew);
-    }
-    (aspect, max_skew)
+    crate::topology::quad_quality(pts)
 }
 
 #[allow(clippy::cast_sign_loss)]

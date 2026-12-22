@@ -2,7 +2,38 @@ pub mod cage;
 pub mod patch;
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
+
+const DEGENERATE_QUAD_LEN: f64 = 1e-12;
+
+/// Return `(aspect_ratio, max_corner_skew_deg)` for a quad given its four corner points in order.
+#[must_use]
+pub fn quad_quality(pts: [DVec3; 4]) -> (f64, f64) {
+    let lens: [f64; 4] = [0, 1, 2, 3].map(|k| (pts[(k + 1) % 4] - pts[k]).length());
+    let max_len = lens.iter().copied().fold(0.0_f64, f64::max);
+    let min_len = lens.iter().copied().fold(f64::INFINITY, f64::min);
+    let aspect = if max_len <= DEGENERATE_QUAD_LEN {
+        1.0
+    } else {
+        max_len / min_len.max(DEGENERATE_QUAD_LEN)
+    };
+
+    let mut max_skew = 0.0_f64;
+    for k in 0..4 {
+        let u = pts[(k + 1) % 4] - pts[k];
+        let v = pts[(k + 3) % 4] - pts[k];
+        let lu = u.length();
+        let lv = v.length();
+        let skew = if lu <= DEGENERATE_QUAD_LEN || lv <= DEGENERATE_QUAD_LEN {
+            90.0
+        } else {
+            let cos_theta = (u.dot(v) / (lu * lv)).clamp(-1.0, 1.0);
+            (cos_theta.acos().to_degrees() - 90.0).abs()
+        };
+        max_skew = max_skew.max(skew);
+    }
+    (aspect, max_skew)
+}
 
 /// The undirected key of the edge between two vertices.
 #[must_use]
