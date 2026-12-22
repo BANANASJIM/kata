@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::noise::CurlNoise3D;
 
 use super::rmf::{compute_graph_rmf, compute_polyline_rmf, compute_vertex_rmf};
-use super::{CurveGraph, SplitMix64, smoothstep, to_f32};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, SplitMix64, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -161,6 +161,8 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
     let mut out_edges = Vec::new();
     let mut out_regions: BTreeMap<String, Vec<bool>> =
         graph.edge_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
+    let mut point_carry = PointCarryBuilder::from_graph(&graph);
+    let mut edge_carry = EdgeCarryBuilder::from_graph(&graph);
 
     if spec.include_parents {
         let parent_frames = compute_vertex_rmf(&graph);
@@ -171,8 +173,12 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
         for (i, nrm) in graph.normals.iter().enumerate() {
             let unit = nrm.try_normalize().unwrap_or(parent_frames[i].normal);
             out_n.push(unit);
+            point_carry.push_copy(&graph, i);
         }
         out_edges.extend_from_slice(&graph.edges);
+        for ei in 0..graph.edges.len() {
+            edge_carry.push_copy(&graph, ei);
+        }
         for (name, mask) in &graph.edge_regions {
             if let Some(dst) = out_regions.get_mut(name) {
                 dst.extend_from_slice(mask);
@@ -218,6 +224,8 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
             let mut sub_th = Vec::with_capacity(sub_samples);
             let mut sub_tw = Vec::with_capacity(sub_samples);
             let mut ref_n = Vec::with_capacity(sub_samples);
+            let mut sub_src_interp = Vec::with_capacity(sub_samples);
+            let mut sub_src_edges = Vec::with_capacity(sub_samples);
 
             let mut cur = 0_usize;
             for k in 0..sub_samples {
@@ -281,6 +289,8 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 sub_th.push(to_f32((parent_th * spec.thickness_scale * w_env).max(1e-4)));
                 sub_tw.push(parent_tw);
                 ref_n.push(f_n);
+                sub_src_interp.push((va, vb, alpha));
+                sub_src_edges.push(seg.edge_indices[cur.min(seg.edge_indices.len() - 1)]);
             }
 
             let sub_frames = compute_polyline_rmf(&sub_pts, ref_n.first().copied());
@@ -291,9 +301,12 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 out_th.push(sub_th[k]);
                 out_tw.push(sub_tw[k]);
                 out_n.push(sub_frames[k].normal);
+                let (va, vb, alpha) = sub_src_interp[k];
+                point_carry.push_linear(&graph, va, vb, alpha);
             }
-            for k in 0..(sub_samples - 1) {
+            for (k, &src_eid) in sub_src_edges.iter().enumerate().take(sub_samples - 1) {
                 out_edges.push([base + k, base + k + 1]);
+                edge_carry.push_copy(&graph, src_eid);
                 for (name, flag) in &active_regions {
                     if let Some(mask) = out_regions.get_mut(name) {
                         mask.push(*flag);
@@ -304,7 +317,14 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
         }
     }
 
-    let out_graph = CurveGraph::from_parts(out_pos, out_w, out_th, out_tw, out_n, true, out_edges, out_regions)?;
+    let mut out_graph = CurveGraph::from_parts(out_pos, out_w, out_th, out_tw, out_n, true, out_edges, out_regions)?;
+    let (extra_point_attrs, morphs, joints, weights) = point_carry.finish();
+    out_graph.extra_point_attrs = extra_point_attrs;
+    out_graph.extra_edge_attrs = edge_carry.finish();
+    out_graph.morphs = morphs;
+    out_graph.joints = joints;
+    out_graph.weights = weights;
+    out_graph.copy_metadata_from(&graph);
     let report = SubStrandsReport {
         parent_segments: segments.len(),
         generated_strands: generated,

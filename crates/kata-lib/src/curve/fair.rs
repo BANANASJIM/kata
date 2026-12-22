@@ -523,9 +523,9 @@ fn segment_pin_flags(
     let v_start = seg.vertices[0];
     let v_end = seg.vertices[m - 1];
     let start_is_root = graph.in_deg[v_start] == 0;
-    let start_is_junction = graph.out_edges[v_start].len() >= 2;
-    let end_is_tip = graph.out_edges[v_end].is_empty();
-    let end_is_junction = graph.out_edges[v_end].len() >= 2;
+    let start_is_junction = graph.out_degree(v_start) >= 2;
+    let end_is_tip = graph.out_degree(v_end) == 0;
+    let end_is_junction = graph.out_degree(v_end) >= 2;
 
     let mut attr_pinned: Vec<bool> = seg_weights.iter().map(|&w| w <= MIN_WEIGHT).collect();
     if (start_is_root && spec.pin_roots) || (start_is_junction && lock_junctions) {
@@ -817,7 +817,11 @@ fn restore_tree_lengths(graph: &mut CurveGraph, rest_lengths: &[f64]) {
     let order = graph.topological_order();
     for &u in &order {
         let p_u = graph.positions[u];
-        for (&v, &eid) in graph.out_edges[u].iter().zip(graph.out_edge_ids[u].iter()) {
+        let start = graph.out_offsets[u];
+        let end = graph.out_offsets[u + 1];
+        for idx in start..end {
+            let v = graph.out_targets[idx];
+            let eid = graph.out_edge_ids[idx];
             let rest = rest_lengths[eid];
             if rest <= MIN_LEN {
                 graph.positions[v] = p_u;
@@ -874,7 +878,7 @@ pub fn curve_fair(mesh: &Mesh, spec: &FairSpec) -> Result<(Mesh, FairReport), St
                 &junction_attr_override,
             )?;
             for (local, &v) in seg.vertices.iter().enumerate() {
-                if graph.out_edges[v].len() >= 2 && weights[v] > MIN_WEIGHT {
+                if graph.out_degree(v) >= 2 && weights[v] > MIN_WEIGHT {
                     pos_sum[v] += solved.positions[local];
                     attr_sum[v][0] += solved.widths[local];
                     attr_sum[v][1] += solved.thicknesses[local];
@@ -945,7 +949,7 @@ pub fn curve_fair(mesh: &Mesh, spec: &FairSpec) -> Result<(Mesh, FairReport), St
                 let seg_pins: Vec<bool> = seg
                     .vertices
                     .iter()
-                    .map(|&v| global_pos_pinned[v] || (graph.out_edges[v].len() >= 2 && lock_junctions))
+                    .map(|&v| global_pos_pinned[v] || (graph.out_degree(v) >= 2 && lock_junctions))
                     .collect();
                 let seg_rest: Vec<f64> = seg.edge_indices.iter().map(|&eid| rest_lengths[eid]).collect();
                 restore_segment_lengths(&mut seg_pts, &seg_pins, &seg_rest);
@@ -980,7 +984,7 @@ pub fn curve_fair(mesh: &Mesh, spec: &FairSpec) -> Result<(Mesh, FairReport), St
         preserved_length: spec.preserve_length,
         transport: spec.transport.clone(),
     };
-    Ok((graph.to_mesh_with_point_ids(point_ids)?, report))
+    Ok((graph.to_mesh()?, report))
 }
 
 #[cfg(test)]

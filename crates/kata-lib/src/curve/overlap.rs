@@ -190,7 +190,7 @@ fn tree_ancestry(graph: &CurveGraph) -> (Vec<usize>, Vec<Option<usize>>, Vec<usi
         root_id[u] = ri;
         parent[u] = p;
         depth[u] = d;
-        for &v in &graph.out_edges[u] {
+        for &v in graph.out_children(u) {
             stack.push((v, ri, Some(u), d + 1));
         }
     }
@@ -588,7 +588,7 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
     };
 
     let mut positions = graph.positions.clone();
-    let normals = graph.normals.clone();
+    let mut normals = graph.normals.clone();
     let initial_contacts = ctx.detect_contacts(&positions, &normals);
     let (overlaps_before, max_pen_before) = measure_overlaps(&initial_contacts);
 
@@ -638,7 +638,7 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
         if spec.preserve_length {
             for &u in &topo_order {
                 let p_u = positions[u];
-                for (&v, &eid) in graph.out_edges[u].iter().zip(graph.out_edge_ids[u].iter()) {
+                for (&v, &eid) in graph.out_children(u).iter().zip(graph.out_edges_of(u).iter()) {
                     let rest = rest_lengths[eid];
                     if rest <= 1e-9 {
                         positions[v] = p_u;
@@ -650,6 +650,19 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
                         cand = project_sphere_ball(p_u, cand, rest, orig_positions[v], limit);
                     }
                     positions[v] = cand;
+                }
+            }
+        }
+
+        if any_moved && mode == RadiusMode::Anisotropic {
+            for &[u, v] in &graph.edges {
+                if let Some(t) = (positions[v] - positions[u]).try_normalize() {
+                    if let Some(n_u) = (normals[u] - t * normals[u].dot(t)).try_normalize() {
+                        normals[u] = n_u;
+                    }
+                    if let Some(n_v) = (normals[v] - t * normals[v].dot(t)).try_normalize() {
+                        normals[v] = n_v;
+                    }
                 }
             }
         }

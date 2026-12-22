@@ -472,3 +472,84 @@ def test_hair_sheet_reversed_rails_keep_positive_signed_volume() -> None:
     assert rep["pairs"] == 1
     assert _manifold_audit(sheet) == (0, 0, 0)
     assert _signed_volume(sheet) > 0.0
+
+
+def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_and_morphs() -> None:
+    # Build 20 thin strands (length 0.25m, width 0.05m -> physical aspect 5:1) with a morph target.
+    specs: dict[str, dict[str, object]] = {}
+    for idx in range(20):
+        x = (idx - 9.5) * 0.03
+        specs[f"s{idx}"] = {
+            "points": [[x, 0.25, 0.0], [x, 0.1875, 0.01], [x, 0.125, 0.015], [x, 0.0625, 0.01], [x, 0.0, 0.0]],
+            "width": 0.05,
+            "thickness": 0.001,
+        }
+    guides = hair.hair_guides(guides=specs)
+    n_pts = len(guides.point["position"])
+    morph_delta = np.tile(np.array([0.02, -0.01, 0.04], dtype=np.float32), (n_pts, 1))
+    guides = guides.replace(point={"morph/wind": morph_delta})
+
+    # Default atlas_rows layout vs single_row vs shared_slots.
+    atlas, rep_atlas = hair.hair_cards(guides, section="crescent", tip="welded_point", uv_layout="atlas_rows")
+    single, rep_single = hair.hair_cards(guides, section="crescent", tip="welded_point", uv_layout="single_row")
+    shared, rep_shared = hair.hair_cards(
+        guides, section="crescent", tip="welded_point", uv_layout="shared_slots", uv_slots=4
+    )
+
+    _assert_shading_and_dual_uv(atlas)
+    _assert_shading_and_dual_uv(single)
+    _assert_shading_and_dual_uv(shared)
+    assert _manifold_audit(atlas) == (0, 0, 0)
+
+    # face["region/outer"] & face["region/inner"] cleanly partition all faces and match report counts.
+    outer = atlas.face["region/outer"]
+    inner = atlas.face["region/inner"]
+    assert int(outer.sum()) == rep_atlas["outer_faces"]
+    assert int(inner.sum()) == rep_atlas["inner_faces"]
+    assert bool(np.logical_xor(outer, inner).all())
+
+    # point["curve_u"] spans [0, 1] and face["strand_index"] covers all 20 strands.
+    curve_u = atlas.point["curve_u"]
+    assert float(curve_u.min()) == pytest.approx(0.0, abs=1e-6)
+    assert float(curve_u.max()) == pytest.approx(1.0, abs=1e-6)
+    assert set(np.unique(atlas.face["strand_index"]).tolist()) == set(range(20))
+
+    # morph/* propagated cleanly onto all swept card vertices.
+    assert "morph/wind" in atlas.point
+    np.testing.assert_allclose(
+        atlas.point["morph/wind"],
+        np.broadcast_to([0.02, -0.01, 0.04], atlas.point["morph/wind"].shape),
+        atol=1e-6,
+    )
+
+    # UV layout metrics: atlas_rows & shared_slots provide wider 1K pixel strips than single_row.
+    assert rep_atlas["min_uv_width_px_at_1k"] > rep_single["min_uv_width_px_at_1k"]
+    assert rep_atlas["max_aspect_distortion"] < rep_single["max_aspect_distortion"]
+    assert rep_shared["min_uv_width_px_at_1k"] >= 240.0
+
+    # Configurable root_thickness_floor removes the hardcoded hw * 0.08 thickness cliff.
+    thin_cards, _ = hair.hair_cards(guides, section="crescent", root_thickness_floor=0.0)
+    thick_cards, _ = hair.hair_cards(guides, section="crescent", root_thickness_floor=0.12)
+    thin_z_span = float(np.ptp(thin_cards.point["position"][:, 2]))
+    thick_z_span = float(np.ptp(thick_cards.point["position"][:, 2]))
+    assert thin_z_span < thick_z_span - 0.001
+
+    # hair_sheet also emits region/outer, region/inner, curve_u, strand_index, and propagates morph/*.
+    rails = hair.hair_guides(
+        guides={
+            "l": {"points": [[-0.03, 1.0, 0.0], [-0.02, 0.5, 0.0], [-0.01, 0.0, 0.0]], "thickness": 0.002},
+            "r": {"points": [[0.03, 1.0, 0.0], [0.02, 0.5, 0.0], [0.01, 0.0, 0.0]], "thickness": 0.002},
+        }
+    )
+    rails = rails.replace(point={"morph/wind": np.tile(np.array([0.0, 0.03, 0.0], dtype=np.float32), (6, 1))})
+    lofted, loft_rep = hair.hair_sheet(rails, section="crescent", tip="quad_chisel", samples=5)
+    assert int(lofted.face["region/outer"].sum()) == loft_rep["outer_faces"]
+    assert int(lofted.face["region/inner"].sum()) == loft_rep["inner_faces"]
+    assert float(lofted.point["curve_u"].min()) == pytest.approx(0.0, abs=1e-6)
+    assert float(lofted.point["curve_u"].max()) == pytest.approx(1.0, abs=1e-6)
+    assert set(np.unique(lofted.face["strand_index"]).tolist()) == {0}
+    np.testing.assert_allclose(
+        lofted.point["morph/wind"],
+        np.broadcast_to([0.0, 0.03, 0.0], lofted.point["morph/wind"].shape),
+        atol=1e-6,
+    )

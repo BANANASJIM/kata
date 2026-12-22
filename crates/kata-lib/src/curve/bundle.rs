@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::noise::CurlNoise3D;
 
 use super::rmf::{RmfFrame, compute_graph_rmf, compute_polyline_rmf, compute_vertex_rmf};
-use super::{CurveGraph, Segment, SplitMix64, smoothstep, to_f32};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, Segment, SplitMix64, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
 const MIN_WIDTH: f64 = 1e-4;
@@ -131,6 +131,9 @@ struct SampledStation {
     width: f64,
     thickness: f64,
     twist: f32,
+    va: usize,
+    vb: usize,
+    alpha: f64,
 }
 
 impl<'a> SegmentSampler<'a> {
@@ -208,6 +211,9 @@ impl<'a> SegmentSampler<'a> {
             width,
             thickness,
             twist,
+            va,
+            vb,
+            alpha,
         }
     }
 
@@ -229,11 +235,14 @@ struct BundleBuilder {
     normals: Vec<DVec3>,
     edges: Vec<[usize; 2]>,
     regions: BTreeMap<String, Vec<bool>>,
+    point_carry: PointCarryBuilder,
+    edge_carry: EdgeCarryBuilder,
 }
 
 impl BundleBuilder {
-    fn new(parent_regions: &BTreeMap<String, Vec<bool>>) -> Self {
-        let mut regions: BTreeMap<String, Vec<bool>> = parent_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
+    fn new(graph: &CurveGraph) -> Self {
+        let mut regions: BTreeMap<String, Vec<bool>> =
+            graph.edge_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
         for tag in [REGION_LEAD, REGION_FLANK, REGION_LINER, REGION_WISP] {
             regions.entry(tag.to_owned()).or_default();
         }
@@ -245,6 +254,8 @@ impl BundleBuilder {
             normals: Vec::new(),
             edges: Vec::new(),
             regions,
+            point_carry: PointCarryBuilder::from_graph(graph),
+            edge_carry: EdgeCarryBuilder::from_graph(graph),
         }
     }
 
@@ -257,8 +268,12 @@ impl BundleBuilder {
         self.twists.extend_from_slice(&graph.twists);
         for (i, nrm) in graph.normals.iter().enumerate() {
             self.normals.push(nrm.try_normalize().unwrap_or(frames[i].normal));
+            self.point_carry.push_copy(graph, i);
         }
         self.edges.extend_from_slice(&graph.edges);
+        for ei in 0..edge_count {
+            self.edge_carry.push_copy(graph, ei);
+        }
         for (name, dst) in &mut self.regions {
             if name == REGION_LEAD {
                 dst.resize(dst.len() + edge_count, true);
@@ -281,6 +296,7 @@ impl BundleBuilder {
         twists: &[f32],
         ref_normal: Option<DVec3>,
         sample_us: &[f64],
+        src_interp: &[(usize, usize, f64)],
         sampler: &SegmentSampler<'_>,
         role_region: &str,
     ) {
@@ -296,11 +312,14 @@ impl BundleBuilder {
             self.thicknesses.push(thicknesses[k]);
             self.twists.push(twists[k]);
             self.normals.push(frames[k].normal);
+            let (va, vb, alpha) = src_interp[k];
+            self.point_carry.push_linear(sampler.graph, va, vb, alpha);
         }
         for k in 0..(n - 1) {
             let mid_u = f64::midpoint(sample_us[k], sample_us[k + 1]);
             let src_eid = sampler.source_edge_at_u(mid_u);
             self.edges.push([base + k, base + k + 1]);
+            self.edge_carry.push_copy(sampler.graph, src_eid);
             for (name, dst) in &mut self.regions {
                 let flag = if name == role_region {
                     true
@@ -384,7 +403,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
     let segments = graph.segments();
     let seg_frames = compute_graph_rmf(&graph);
     let mut rng = SplitMix64::new(i64::from(spec.seed).cast_unsigned());
-    let mut builder = BundleBuilder::new(&graph.edge_regions);
+    let mut builder = BundleBuilder::new(&graph);
 
     let lead_strands = if spec.include_lead {
         builder.append_lead_graph(&graph);
@@ -434,6 +453,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
             let mut thick = Vec::with_capacity(samples);
             let mut tws = Vec::with_capacity(samples);
             let mut us = Vec::with_capacity(samples);
+            let mut src_interp = Vec::with_capacity(samples);
             let mut ref_n0 = None;
             let mut cursor = 0_usize;
 
@@ -461,9 +481,20 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 thick.push(to_f32(th));
                 tws.push(st.twist);
                 us.push(u);
+                src_interp.push((st.va, st.vb, st.alpha));
             }
 
-            builder.append_chain(&pts, &ws, &thick, &tws, ref_n0, &us, &sampler, REGION_FLANK);
+            builder.append_chain(
+                &pts,
+                &ws,
+                &thick,
+                &tws,
+                ref_n0,
+                &us,
+                &src_interp,
+                &sampler,
+                REGION_FLANK,
+            );
             flank_strands += 1;
         }
 
@@ -483,6 +514,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
             let mut thick = Vec::with_capacity(samples);
             let mut tws = Vec::with_capacity(samples);
             let mut us = Vec::with_capacity(samples);
+            let mut src_interp = Vec::with_capacity(samples);
             let mut ref_n0 = None;
             let mut cursor = 0_usize;
 
@@ -504,9 +536,20 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 thick.push(to_f32(th));
                 tws.push(st.twist);
                 us.push(u);
+                src_interp.push((st.va, st.vb, st.alpha));
             }
 
-            builder.append_chain(&pts, &ws, &thick, &tws, ref_n0, &us, &sampler, REGION_LINER);
+            builder.append_chain(
+                &pts,
+                &ws,
+                &thick,
+                &tws,
+                ref_n0,
+                &us,
+                &src_interp,
+                &sampler,
+                REGION_LINER,
+            );
             liner_strands += 1;
         }
 
@@ -522,6 +565,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
             let mut thick = Vec::with_capacity(samples);
             let mut tws = Vec::with_capacity(samples);
             let mut us = Vec::with_capacity(samples);
+            let mut src_interp = Vec::with_capacity(samples);
             let mut ref_n0 = None;
             let mut cursor = 0_usize;
 
@@ -549,9 +593,10 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 thick.push(to_f32(th));
                 tws.push(st.twist);
                 us.push(u);
+                src_interp.push((st.va, st.vb, st.alpha));
             }
 
-            builder.append_chain(&pts, &ws, &thick, &tws, ref_n0, &us, &sampler, REGION_WISP);
+            builder.append_chain(&pts, &ws, &thick, &tws, ref_n0, &us, &src_interp, &sampler, REGION_WISP);
             wisp_strands += 1;
         }
     }
@@ -560,7 +605,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
         return Err("curve_clump_bundle found no non-degenerate segments to expand".into());
     }
 
-    let out_graph = CurveGraph::from_parts(
+    let mut out_graph = CurveGraph::from_parts(
         builder.pos,
         builder.widths,
         builder.thicknesses,
@@ -570,6 +615,13 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
         builder.edges,
         builder.regions,
     )?;
+    let (extra_point_attrs, morphs, joints, weights) = builder.point_carry.finish();
+    out_graph.extra_point_attrs = extra_point_attrs;
+    out_graph.extra_edge_attrs = builder.edge_carry.finish();
+    out_graph.morphs = morphs;
+    out_graph.joints = joints;
+    out_graph.weights = weights;
+    out_graph.copy_metadata_from(&graph);
     let report = ClumpBundleReport {
         parent_segments: segments.len(),
         lead_strands,

@@ -387,8 +387,17 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
     let mut stack: Vec<(usize, usize)> = graph.roots.iter().map(|&r| (r, r)).collect();
     while let Some((u, r)) = stack.pop() {
         vertex_root[u] = r;
-        for &v in &graph.out_edges[u] {
+        for &v in graph.out_children(u) {
             stack.push((v, r));
+        }
+    }
+
+    // Track per-root longest path length so branched trees share a continuous arc-length domain in `pitch_m` mode.
+    let mut root_max_s = vec![0.0_f64; graph.positions.len()];
+    for i in 0..graph.positions.len() {
+        let r = vertex_root[i];
+        if s_root[i] > root_max_s[r] {
+            root_max_s[r] = s_root[i];
         }
     }
 
@@ -419,9 +428,11 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
         let root_p = orig_positions[vertex_root[i]];
         let spatial_off = spec.spatial_phase * (root_p.x + root_p.y + root_p.z);
         let angle_cycles = spec.pitch_m.map_or(spec.turns * local_u, |pitch| {
-            // Clamp arc-length progression to the active [start_u, end_u] span just like `turns * local_u`.
-            let total_path_len = if u > 1e-12 { s_root[i] / u } else { 0.0 };
-            let active_arc = (u - spec.start_u).clamp(0.0, spec.end_u - spec.start_u) * total_path_len;
+            // Use continuous tree arc length `s_root[i]` clamped to the active span so branches stay phase-continuous.
+            let span_len = root_max_s[vertex_root[i]];
+            let s_start = spec.start_u * span_len;
+            let s_end = spec.end_u * span_len;
+            let active_arc = (s_root[i] - s_start).clamp(0.0, (s_end - s_start).max(0.0));
             active_arc / pitch
         });
         let theta = (sign * TAU).mul_add(angle_cycles, spec.phase_deg.to_radians()) + spatial_off;
@@ -479,6 +490,8 @@ pub struct GatherSpec {
     pub center: [f64; 3],
     #[serde(default)]
     pub axis: Option<[f64; 3]>,
+    #[serde(default = "default_gather_mode")]
+    pub mode: String,
     #[serde(default = "default_gather_radius")]
     pub radius_m: f64,
     #[serde(default = "default_gather_u")]
@@ -499,6 +512,9 @@ pub struct GatherSpec {
     pub min_clearance_m: f64,
 }
 
+fn default_gather_mode() -> String {
+    "u".to_owned()
+}
 const fn default_gather_radius() -> f64 {
     0.015
 }
@@ -514,14 +530,57 @@ const fn default_gather_width() -> f64 {
 pub struct GatherReport {
     pub vertices: usize,
     pub roots: usize,
+    pub mode: String,
     pub max_displacement_m: f64,
     pub min_cinch_radius_m: f64,
 }
 
-/// Gathers a bundle of curves smoothly toward a cinch point/ring with asymmetric Gaussian waist envelope,
-/// optional radial packing clearance, and coherent outward `curve_normal`.
+/// Solves the exact intersection of sphere `|q - p_u| = rest` with cylinder exterior `r_perp(q) >= floor_r`
+/// around `(center, axis)` so edge length and anti-collapse radial clearance hold simultaneously.
+fn project_sphere_outside_cylinder(
+    p_u: DVec3,
+    cand: DVec3,
+    rest: f64,
+    center: DVec3,
+    axis: DVec3,
+    floor_r: f64,
+    fallback_dir: DVec3,
+) -> DVec3 {
+    let rel_q = cand - center;
+    let axial_q = rel_q.dot(axis);
+    let radial_q = rel_q - axis * axial_q;
+    if floor_r <= 1e-12 || radial_q.length_squared() >= floor_r * floor_r {
+        return cand;
+    }
+    let dir = radial_q.try_normalize().unwrap_or(fallback_dir);
+    let q_perp = dir * floor_r;
+    let rel_u = p_u - center;
+    let axial_u = rel_u.dot(axis);
+    let radial_u = rel_u - axis * axial_u;
+    let perp_diff_sq = (q_perp - radial_u).length_squared();
+    if perp_diff_sq <= rest * rest {
+        let sign: f64 = if axial_q >= axial_u { 1.0 } else { -1.0 };
+        let delta_a = rest.mul_add(rest, -perp_diff_sq).max(0.0).sqrt();
+        center + axis * sign.mul_add(delta_a, axial_u) + q_perp
+    } else {
+        // Cylinder wall lies farther than one edge length radially from `p_u`: move straight toward the target
+        // radial point on the sphere so exact arc length still holds.
+        let target = center + axis * axial_q + q_perp;
+        (target - p_u).try_normalize().map_or(cand, |unit| p_u + unit * rest)
+    }
+}
+
+/// Gathers a bundle of curves smoothly toward a cinch point or plane.
+///
+/// Supports normalized-`u` or world-space plane weighting, coupled arc-length and anti-collapse radial
+/// packing clearance, optional post-cinch flare, and coherent outward `curve_normal`.
 #[allow(clippy::too_many_lines)]
 pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherReport), String> {
+    let world_plane = match spec.mode.as_str() {
+        "u" => false,
+        "world_plane" => true,
+        other => return Err(format!("mode must be 'u' or 'world_plane', got {other:?}")),
+    };
     let center = check_finite3(spec.center, "center")?;
     if !spec.radius_m.is_finite() || spec.radius_m < 0.0 {
         return Err("radius_m must be finite and nonnegative".into());
@@ -543,9 +602,10 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
     }
 
     let mut graph = CurveGraph::from_mesh(mesh)?;
+    let n = graph.positions.len();
     let orig_positions = graph.positions.clone();
     let rest_lengths = graph.edge_lengths();
-    let (_, u_norm) = graph.vertex_arc_parameters();
+    let (s_root, u_norm) = graph.vertex_arc_parameters();
     let orig_frames = compute_vertex_rmf(&graph);
     if !graph.has_normals {
         for (i, frame) in orig_frames.iter().enumerate() {
@@ -560,9 +620,23 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
             .ok_or_else(|| "axis must be nonzero".to_owned())?
     } else {
         let mut sum = DVec3::ZERO;
-        for (i, f) in orig_frames.iter().enumerate() {
-            if (u_norm[i] - spec.gather_u).abs() <= 0.2 {
-                sum += f.tangent;
+        if world_plane {
+            let band = spec.width_before.max(spec.width_after);
+            for (i, f) in orig_frames.iter().enumerate() {
+                if orig_positions[i].distance(center) <= 2.0 * band {
+                    sum += f.tangent;
+                }
+            }
+            if sum.length_squared() <= MIN_LEN {
+                for f in &orig_frames {
+                    sum += f.tangent;
+                }
+            }
+        } else {
+            for (i, f) in orig_frames.iter().enumerate() {
+                if (u_norm[i] - spec.gather_u).abs() <= 0.2 {
+                    sum += f.tangent;
+                }
             }
         }
         sum.try_normalize().unwrap_or(DVec3::NEG_Y)
@@ -572,18 +646,28 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
     let e1 = super::stable_orthogonal(axis);
     let e2 = axis.cross(e1).normalize();
 
-    // Map each vertex to its root index, and compute per-root radial angle around the cinch axis.
-    let mut vertex_root_idx = vec![0_usize; graph.positions.len()];
+    // Map each vertex to its root index, and compute per-root radial angle and max downstream distance.
+    let mut vertex_root_idx = vec![0_usize; n];
     let mut stack: Vec<(usize, usize)> = graph.roots.iter().enumerate().map(|(ri, &r)| (r, ri)).collect();
     while let Some((u, ri)) = stack.pop() {
         vertex_root_idx[u] = ri;
-        for &v in &graph.out_edges[u] {
+        for &v in graph.out_children(u) {
             stack.push((v, ri));
         }
     }
 
     let n_roots = graph.roots.len();
     let mut root_angles = vec![0.0_f64; n_roots];
+    let mut root_max_len = vec![0.0_f64; n_roots];
+    let mut root_max_pos_axial = vec![0.0_f64; n_roots];
+    for i in 0..n {
+        let ri = vertex_root_idx[i];
+        root_max_len[ri] = root_max_len[ri].max(s_root[i]);
+        let ax_d = (orig_positions[i] - center).dot(axis);
+        if ax_d > root_max_pos_axial[ri] {
+            root_max_pos_axial[ri] = ax_d;
+        }
+    }
     for (ri, &r) in graph.roots.iter().enumerate() {
         let rel = orig_positions[r] - center;
         let perp = rel - axis * rel.dot(axis);
@@ -616,28 +700,58 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
         }
     }
 
-    for i in 0..graph.positions.len() {
+    let slot_dirs: Vec<DVec3> = root_angles
+        .iter()
+        .map(|&a| {
+            let (sin_a, cos_a) = a.sin_cos();
+            (e1 * cos_a + e2 * sin_a).normalize()
+        })
+        .collect();
+
+    // Unified per-vertex cinch envelope weight for both `"u"` and `"world_plane"` modes.
+    let mut weights = vec![0.0_f64; n];
+    let mut axial_coords = vec![0.0_f64; n];
+    for i in 0..n {
+        let rel = orig_positions[i] - center;
+        let axial_coord = rel.dot(axis);
+        axial_coords[i] = axial_coord;
         let u = u_norm[i];
         if spec.pin_root && u <= 1e-12 {
             continue;
         }
-        let du = u - spec.gather_u;
-        let sigma = if du < 0.0 { spec.width_before } else { spec.width_after };
-        let mut gauss = (-0.5 * (du / sigma) * (du / sigma)).exp();
+        let delta = if world_plane { axial_coord } else { u - spec.gather_u };
+        let sigma = if delta < 0.0 {
+            spec.width_before
+        } else {
+            spec.width_after
+        };
+        let mut gauss = (-0.5 * (delta / sigma) * (delta / sigma)).exp();
         if spec.pin_root {
-            let root_fade = smoothstep(0.0, (spec.gather_u * 0.5).max(0.05), u);
-            gauss *= root_fade;
+            let fade = if world_plane {
+                let ri = vertex_root_idx[i];
+                let fade_dist = (0.5 * spec.width_before).min(0.25 * root_max_len[ri]).max(1e-4);
+                smoothstep(0.0, fade_dist, s_root[i])
+            } else {
+                smoothstep(0.0, (spec.gather_u * 0.5).max(0.05), u)
+            };
+            gauss *= fade;
         }
-        let w = (spec.strength * gauss).clamp(0.0, 1.0);
+        weights[i] = (spec.strength * gauss).clamp(0.0, 1.0);
+    }
 
+    for i in 0..n {
+        let u = u_norm[i];
+        if spec.pin_root && u <= 1e-12 {
+            continue;
+        }
+        let w = weights[i];
         let p = orig_positions[i];
+        let axial_coord = axial_coords[i];
         let rel = p - center;
-        let axial_coord = rel.dot(axis);
         let radial_vec = rel - axis * axial_coord;
 
         let ri = vertex_root_idx[i];
-        let (sin_a, cos_a) = root_angles[ri].sin_cos();
-        let slot_dir = (e1 * cos_a + e2 * sin_a).normalize();
+        let slot_dir = slot_dirs[ri];
         let radial_dir = if spec.min_clearance_m > 0.0 && n_roots > 1 {
             slot_dir
         } else {
@@ -649,43 +763,74 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
         let mut p_new = p.lerp(cinch_point, w);
 
         // Optional post-cinch radial flare.
-        if spec.flare.abs() > 0.0 && u > spec.gather_u {
-            let tail_u = ((u - spec.gather_u) / (1.0 - spec.gather_u).max(1e-6)).clamp(0.0, 1.0);
-            p_new += radial_dir * (spec.flare * tail_u * tail_u);
+        if spec.flare.abs() > 0.0 {
+            let tail_u = if world_plane {
+                if axial_coord > 0.0 {
+                    let denom = root_max_pos_axial[ri].max(spec.width_after).max(1e-6);
+                    (axial_coord / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            } else if u > spec.gather_u {
+                ((u - spec.gather_u) / (1.0 - spec.gather_u).max(1e-6)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if tail_u > 0.0 {
+                p_new += radial_dir * (spec.flare * tail_u * tail_u);
+            }
         }
 
         graph.positions[i] = p_new;
     }
 
+    // Coupled arc-length preservation + radial anti-collapse clearance in one exact root-to-tip pass.
     if spec.preserve_length {
-        graph.restore_edge_lengths(&rest_lengths);
-    }
-
-    // Smoothly enforce anti-collapse radial clearance around the cinch axis without threshold snapping.
-    if spec.min_clearance_m > 0.0 && packed_radius > 0.0 {
-        for i in 0..graph.positions.len() {
-            let u = u_norm[i];
-            if spec.pin_root && u <= 1e-12 {
+        let order = graph.topological_order();
+        for &u in &order {
+            let p_u = graph.positions[u];
+            let start = graph.out_offsets[u];
+            let end = graph.out_offsets[u + 1];
+            for idx in start..end {
+                let v = graph.out_targets[idx];
+                let eid = graph.out_edge_ids[idx];
+                let rest = rest_lengths[eid];
+                if rest <= MIN_LEN {
+                    graph.positions[v] = p_u;
+                    continue;
+                }
+                let dir = graph.positions[v] - p_u;
+                if let Some(unit) = dir.try_normalize() {
+                    let cand = p_u + unit * rest;
+                    let floor_r = if spec.min_clearance_m > 0.0 && packed_radius > 0.0 {
+                        packed_radius * weights[v]
+                    } else {
+                        0.0
+                    };
+                    graph.positions[v] = project_sphere_outside_cylinder(
+                        p_u,
+                        cand,
+                        rest,
+                        center,
+                        axis,
+                        floor_r,
+                        slot_dirs[vertex_root_idx[v]],
+                    );
+                }
+            }
+        }
+    } else if spec.min_clearance_m > 0.0 && packed_radius > 0.0 {
+        for i in 0..n {
+            if spec.pin_root && u_norm[i] <= 1e-12 {
                 continue;
             }
-            let du = u - spec.gather_u;
-            let sigma = if du < 0.0 { spec.width_before } else { spec.width_after };
-            let mut gauss = (-0.5 * (du / sigma) * (du / sigma)).exp();
-            if spec.pin_root {
-                gauss *= smoothstep(0.0, (spec.gather_u * 0.5).max(0.05), u);
-            }
-            let w = (spec.strength * gauss).clamp(0.0, 1.0);
-            let floor_r = packed_radius * w;
+            let floor_r = packed_radius * weights[i];
             if floor_r > 1e-12 {
                 let rel = graph.positions[i] - center;
                 let axial = rel.dot(axis);
                 let radial = rel - axis * axial;
-                let cur_r = radial.length();
-                if cur_r < floor_r {
-                    let ri = vertex_root_idx[i];
-                    let (sin_a, cos_a) = root_angles[ri].sin_cos();
-                    let slot_dir = (e1 * cos_a + e2 * sin_a).normalize();
-                    let dir = radial.try_normalize().unwrap_or(slot_dir);
+                if radial.length() < floor_r {
+                    let dir = radial.try_normalize().unwrap_or(slot_dirs[vertex_root_idx[i]]);
                     graph.positions[i] = center + axis * axial + dir * floor_r;
                 }
             }
@@ -694,18 +839,50 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
 
     // Compute final reported minimum cinch radius from the post-restoration, post-clearance positions.
     let mut min_cinch_r = f64::INFINITY;
-    for i in 0..graph.positions.len() {
-        if (u_norm[i] - spec.gather_u).abs() < 0.1 {
-            let rel = graph.positions[i] - center;
-            let r_final = (rel - axis * rel.dot(axis)).length();
-            min_cinch_r = min_cinch_r.min(r_final);
+    if world_plane {
+        // Measure radius at vertices near the cinch plane (or closest vertex per root if coarse).
+        let plane_band = 0.25 * spec.width_before.min(spec.width_after);
+        for &p in &graph.positions {
+            let rel = p - center;
+            let ax_d = rel.dot(axis);
+            if ax_d.abs() <= plane_band {
+                let r_final = (rel - axis * ax_d).length();
+                min_cinch_r = min_cinch_r.min(r_final);
+            }
+        }
+        if !min_cinch_r.is_finite() {
+            for ri in 0..n_roots {
+                let mut best_i: Option<(usize, f64)> = None;
+                for i in 0..n {
+                    if vertex_root_idx[i] != ri {
+                        continue;
+                    }
+                    let ax_abs = (graph.positions[i] - center).dot(axis).abs();
+                    if best_i.is_none_or(|(_, d)| ax_abs < d) {
+                        best_i = Some((i, ax_abs));
+                    }
+                }
+                if let Some((bi, _)) = best_i {
+                    let rel = graph.positions[bi] - center;
+                    let r_final = (rel - axis * rel.dot(axis)).length();
+                    min_cinch_r = min_cinch_r.min(r_final);
+                }
+            }
+        }
+    } else {
+        for i in 0..n {
+            if (u_norm[i] - spec.gather_u).abs() < 0.1 {
+                let rel = graph.positions[i] - center;
+                let r_final = (rel - axis * rel.dot(axis)).length();
+                min_cinch_r = min_cinch_r.min(r_final);
+            }
         }
     }
 
     // Transport normals smoothly and align outward from cinch axis near the tie.
     transport_graph_normals(&mut graph, &orig_frames);
     let segments = graph.segments();
-    let mut tangents = vec![DVec3::NEG_Y; graph.positions.len()];
+    let mut tangents = vec![DVec3::NEG_Y; n];
     for seg in &segments {
         let pts: Vec<DVec3> = seg.vertices.iter().map(|&v| graph.positions[v]).collect();
         let ts = polyline_tangents(&pts);
@@ -713,11 +890,8 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
             tangents[v] = t;
         }
     }
-    for i in 0..graph.positions.len() {
-        let u = u_norm[i];
-        let du = u - spec.gather_u;
-        let sigma = if du < 0.0 { spec.width_before } else { spec.width_after };
-        let w = (spec.strength * (-0.5 * (du / sigma) * (du / sigma)).exp()).clamp(0.0, 1.0);
+    for i in 0..n {
+        let w = weights[i];
         if w > 0.05 {
             let rel = graph.positions[i] - center;
             let radial = rel - axis * rel.dot(axis);
@@ -740,8 +914,9 @@ pub fn curve_gather(mesh: &Mesh, spec: &GatherSpec) -> Result<(Mesh, GatherRepor
         .fold(0.0_f64, f64::max);
 
     let report = GatherReport {
-        vertices: graph.positions.len(),
+        vertices: n,
         roots: n_roots,
+        mode: spec.mode.clone(),
         max_displacement_m: max_disp,
         min_cinch_radius_m: if min_cinch_r.is_finite() { min_cinch_r } else { 0.0 },
     };

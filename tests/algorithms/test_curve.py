@@ -420,3 +420,392 @@ def test_curve_deform_gather_helix_sub_strands_edge_cases() -> None:
     actual_min_r = float(np.hypot(cinch_pts[:, 0], cinch_pts[:, 2]).min())
     assert actual_min_r >= 0.0195
     assert rep["min_cinch_radius_m"] == pytest.approx(actual_min_r, abs=2e-3)
+
+
+def _sphere_mesh(center: tuple[float, float, float] = (0.0, 0.0, 0.0), radius: float = 0.06) -> Geometry:
+    cx, cy, cz = center
+    rings, sectors = 12, 24
+    pts: list[list[float]] = [[cx, cy + radius, cz]]
+    for r in range(1, rings):
+        theta = math.pi * r / rings
+        st, ct = math.sin(theta), math.cos(theta)
+        for s in range(sectors):
+            phi = 2.0 * math.pi * s / sectors
+            pts.append([cx + radius * st * math.cos(phi), cy + radius * ct, cz + radius * st * math.sin(phi)])
+    pts.append([cx, cy - radius, cz])
+    south = len(pts) - 1
+    tris: list[list[int]] = []
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([0, 1 + nxt, 1 + s])
+    for r in range(1, rings - 1):
+        row0 = 1 + (r - 1) * sectors
+        row1 = 1 + r * sectors
+        for s in range(sectors):
+            nxt = (s + 1) % sectors
+            a, b, c, d = row0 + s, row0 + nxt, row1 + nxt, row1 + s
+            tris.extend([[a, b, c], [a, c, d]])
+    last_row = 1 + (rings - 2) * sectors
+    for s in range(sectors):
+        nxt = (s + 1) % sectors
+        tris.append([south, last_row + s, last_row + nxt])
+    return Geometry.polygons(pts, tris)
+
+
+def _box_mesh(lo: tuple[float, float, float], hi: tuple[float, float, float]) -> Geometry:
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    pts = [
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y1, z0],
+        [x0, y1, z0],
+        [x0, y0, z1],
+        [x1, y0, z1],
+        [x1, y1, z1],
+        [x0, y1, z1],
+    ]
+    tris = [
+        [0, 3, 2],
+        [0, 2, 1],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 3, 7],
+        [2, 7, 6],
+        [0, 4, 7],
+        [0, 7, 3],
+        [1, 2, 6],
+        [1, 6, 5],
+    ]
+    return Geometry.polygons(pts, tris)
+
+
+def test_curve_graph_attribute_carry_and_stable_point_ids() -> None:
+    n = 7
+    pts = np.array([[0.0, 1.0 - float(i) / (n - 1), 0.0] for i in range(n)], dtype=np.float32)
+    custom_ids = [100 + 10 * i for i in range(n)]
+    edges = np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)
+    pin = np.linspace(0.0, 1.0, n, dtype=np.float32)
+    root_uv = np.tile(np.array([0.25, 0.75], dtype=np.float32), (n, 1))
+    morph_delta = np.tile(np.array([0.01, -0.02, 0.03], dtype=np.float32), (n, 1))
+    edge_stiff = np.linspace(0.2, 0.8, n - 1, dtype=np.float32)
+    edge_tag = np.full(n - 1, 7, dtype=np.int32)
+
+    g = Geometry.polygons(pts, [], point_ids=custom_ids).replace(
+        point={
+            "curve_width": np.full(n, 0.03, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.008, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+            "curve_pin": pin,
+            "curve_root_uv": root_uv,
+            "curve_structure": np.full(n, 42, dtype=np.int32),
+            "curve_group": np.full(n, 5, dtype=np.int32),
+            "morph/shift": morph_delta,
+        },
+        edge={
+            "point": edges,
+            "region/main": np.ones(n - 1, dtype=bool),
+            "edge_stiffness": edge_stiff,
+            "edge_tag": edge_tag,
+        },
+        whole={"deliver": False},
+    )
+
+    # Every topology-preserving curve op preserves exact stable point_ids, custom point/edge attrs, and morphs.
+    preserved_outputs = [
+        curve.curve_field_deform(g, wave_amplitude=0.02)[0],
+        curve.curve_helix(g, radius_m=0.01, turns=1.0)[0],
+        curve.curve_gather(g, center=[0.0, 0.5, 0.0], radius_m=0.01)[0],
+        curve.curve_resolve_overlap(g, min_clearance_m=0.001)[0],
+        curve.curve_fair(g, smooth=0.2)[0],
+    ]
+    for out in preserved_outputs:
+        assert out.point["id"].tolist() == custom_ids
+        np.testing.assert_allclose(out.point["curve_pin"], pin, atol=1e-6)
+        np.testing.assert_allclose(out.point["curve_root_uv"], root_uv, atol=1e-6)
+        np.testing.assert_array_equal(out.point["curve_structure"], np.full(n, 42, dtype=np.int32))
+        np.testing.assert_array_equal(out.point["curve_group"], np.full(n, 5, dtype=np.int32))
+        np.testing.assert_allclose(out.point["morph/shift"], morph_delta, atol=1e-6)
+        np.testing.assert_allclose(out.edge["edge_stiffness"], edge_stiff, atol=1e-6)
+        np.testing.assert_array_equal(out.edge["edge_tag"], edge_tag)
+        assert bool(out.edge["region/main"].all())
+
+    # Resampling interpolates continuous point attrs/morphs, keeps discrete attrs, and preserves endpoint point_ids.
+    for mode in ("linear", "catmull_rom", "cubic_bspline"):
+        res, _ = curve.curve_resample(g, count=13, interpolation=mode)
+        assert len(res.point["id"]) == 13
+        assert len(set(res.point["id"].tolist())) == 13
+        assert {custom_ids[0], custom_ids[-1]} <= set(res.point["id"].tolist())
+        assert float(res.point["curve_pin"].min()) >= -1e-5
+        assert float(res.point["curve_pin"].max()) <= 1.0 + 1e-5
+        np.testing.assert_allclose(res.point["curve_root_uv"], np.broadcast_to([0.25, 0.75], (13, 2)), atol=1e-5)
+        np.testing.assert_allclose(res.point["morph/shift"], np.broadcast_to([0.01, -0.02, 0.03], (13, 3)), atol=1e-5)
+        np.testing.assert_array_equal(res.point["curve_structure"], np.full(13, 42, dtype=np.int32))
+        np.testing.assert_array_equal(res.edge["edge_tag"], np.full(12, 7, dtype=np.int32))
+
+    # Spawning ops carry custom attrs & morphs too.
+    sub, _ = curve.curve_sub_strands(g, count=2, seed=1)
+    assert "morph/shift" in sub.point
+    assert "edge_tag" in sub.edge
+    np.testing.assert_allclose(
+        sub.point["morph/shift"], np.broadcast_to([0.01, -0.02, 0.03], sub.point["morph/shift"].shape), atol=1e-5
+    )
+
+    bundled, _ = curve.curve_clump_bundle(g, flank_count=2, liner_count=1, wisp_count=1, seed=2)
+    assert "morph/shift" in bundled.point
+    assert "edge_tag" in bundled.edge
+    np.testing.assert_array_equal(
+        bundled.point["curve_structure"], np.full(len(bundled.point["position"]), 42, dtype=np.int32)
+    )
+
+
+def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns() -> None:
+    spine = _straight_curve(n=17, width=0.04, region="weave")
+    spine = spine.replace(point={"curve_structure": np.full(17, 9, dtype=np.int32)})
+
+    # All patterns: zero residual amplitude at end_u, strictly in_degree <= 1, collision-free core strands,
+    # domain-agnostic curve_structure & curve_group tags without polluting edge["region/*"].
+    pattern_specs = [
+        ("three_strand", 3, 3),
+        ("dutch", 3, 3),
+        ("fishtail", 4, 4),
+        ("rope_twist", 2, 2),
+        ("four_strand_flat", 4, 4),
+        ("four_strand_round", 4, 4),
+    ]
+    for pattern, expected_strands, core_count in pattern_specs:
+        braid, rep = curve.curve_braid(
+            spine,
+            pattern=pattern,
+            crossings=4.0,
+            start_u=0.05,
+            end_u=0.90,
+            samples=49,
+            feed_pairs=0,
+        )
+        _assert_curve_ir_valid(braid)
+        assert rep["output_strands"] == expected_strands
+        assert {k for k in braid.edge if k.startswith("region/")} == {"region/weave"}
+        # Strictly in_degree <= 1 across all vertices.
+        in_deg = np.bincount(braid.edge["point"][:, 1], minlength=len(braid.point["position"]))
+        assert int(in_deg.max()) <= 1
+        # Inherited curve_structure=9 and distinct per-strand curve_group in 0..expected_strands-1.
+        np.testing.assert_array_equal(
+            braid.point["curve_structure"], np.full(len(braid.point["position"]), 9, dtype=np.int32)
+        )
+        assert set(np.unique(braid.point["curve_group"]).tolist()) == set(range(expected_strands))
+
+        pos = braid.point["position"]
+        strands = [pos[k * 49 : (k + 1) * 49] for k in range(core_count)]
+        # Exact zero weave residual at u >= end_u (last 3 samples lie at x=0, z=0 on spine).
+        for s_pts in strands:
+            assert float(np.hypot(s_pts[-1, 0], s_pts[-1, 2])) < 1e-5, f"{pattern} left residual offset at end_u"
+        # Strict non-zero separation in active interior across all strand pairs.
+        min_dist = float("inf")
+        for i in range(core_count):
+            for j in range(i + 1, core_count):
+                dists = np.linalg.norm(strands[i][10:36] - strands[j][10:36], axis=1)
+                min_dist = min(min_dist, float(dists.min()))
+        assert min_dist > 1e-3, f"{pattern} strands collided: min_dist={min_dist}"
+
+    # French and Dutch feed-ins terminate cleanly inside the braid envelope (zero dangling tips).
+    for pattern in ("french", "dutch"):
+        fed, rep = curve.curve_braid(spine, pattern=pattern, crossings=5.0, samples=49, feed_pairs=3)
+        _assert_curve_ir_valid(fed)
+        assert rep["output_strands"] == 9
+        pos = fed.point["position"]
+        core_end = 3 * 49
+        core_pts = pos[:core_end]
+        # Walk each feed-in strand (groups 3..8) and check its tip sits inside the braid envelope.
+        groups = fed.point["curve_group"]
+        for gid in range(3, 9):
+            f_pts = pos[groups == gid]
+            tip = f_pts[-1]
+            # Distance from feed-in tip to closest point on core strands must be small (seated inside envelope).
+            nearest = float(np.linalg.norm(core_pts - tip, axis=1).min())
+            assert nearest < 0.015, f"{pattern} feed-in {gid} dangled at distance {nearest}"
+
+    # Curvature cusp clamp: tight circular arc with radius R=0.03m (kappa=33.3) and large requested width_m=0.06m.
+    radius = 0.03
+    arc_n = 33
+    arc_pts = [
+        [radius * math.cos(math.pi * i / (arc_n - 1)), radius * math.sin(math.pi * i / (arc_n - 1)), 0.0]
+        for i in range(arc_n)
+    ]
+    tight_arc = Geometry.polygons(arc_pts, []).replace(
+        point={
+            "curve_width": np.full(arc_n, 0.04, dtype=np.float32),
+            "curve_thickness": np.full(arc_n, 0.008, dtype=np.float32),
+            "curve_twist": np.zeros(arc_n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (arc_n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(arc_n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    curved_braid, _ = curve.curve_braid(
+        tight_arc, pattern="three_strand", crossings=4.0, width_m=0.06, depth_m=0.02, samples=49
+    )
+    c_pos = curved_braid.point["position"].astype(np.float64)
+    # Verify zero foldback along every strand (every consecutive segment dot with spine tangent > 0).
+    for s_idx in range(3):
+        s_pts = c_pos[s_idx * 49 : (s_idx + 1) * 49]
+        for k in range(1, 48):
+            theta = math.pi * k / 48.0
+            spine_t = np.array([-math.sin(theta), math.cos(theta), 0.0])
+            seg_dir = s_pts[k + 1] - s_pts[k]
+            assert float(np.dot(seg_dir, spine_t)) > 0.0, f"cusp foldback on tight arc at strand {s_idx}, k={k}"
+
+
+def test_curve_gather_world_plane_mixed_lengths_and_coupled_length_clearance() -> None:
+    # Two long strands (y: 1.0 -> 0.2, length 0.8m) and two short strands (y: 0.7 -> 0.4, length 0.3m),
+    # all passing through the same world-space cinch plane y = 0.55 at radius 0.12m.
+    pts_list: list[list[float]] = []
+    edges_list: list[list[int]] = []
+    n_pts = 17
+    specs = [
+        (0.12, 0.0, 1.0, 0.2),
+        (-0.12, 0.0, 1.0, 0.2),
+        (0.0, 0.12, 0.7, 0.4),
+        (0.0, -0.12, 0.7, 0.4),
+    ]
+    for idx, (rx, rz, y0, y1) in enumerate(specs):
+        base = idx * n_pts
+        for i in range(n_pts):
+            t = i / (n_pts - 1)
+            pts_list.append([rx, y0 + (y1 - y0) * t, rz])
+        edges_list.extend([base + i, base + i + 1] for i in range(n_pts - 1))
+
+    mixed = Geometry.polygons(pts_list, []).replace(
+        edge={"point": np.array(edges_list, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    orig_pos = mixed.point["position"].astype(np.float64)
+    edges_np = mixed.edge["point"].astype(np.int64)
+    orig_lens = np.linalg.norm(orig_pos[edges_np[:, 1]] - orig_pos[edges_np[:, 0]], axis=1)
+
+    gathered, rep = curve.curve_gather(
+        mixed,
+        center=[0.0, 0.55, 0.0],
+        axis=[0.0, -1.0, 0.0],
+        mode="world_plane",
+        radius_m=0.015,
+        width_before=0.12,
+        width_after=0.15,
+        min_clearance_m=0.02,
+        preserve_length=True,
+    )
+    _assert_curve_ir_valid(gathered)
+    assert rep["mode"] == "world_plane"
+    pos = gathered.point["position"].astype(np.float64)
+
+    # Every strand's vertex closest to y = 0.55 must cinch into the shared tie plane (< 0.035m radius, >= 0.014m).
+    for idx in range(4):
+        chain_pos = pos[idx * n_pts : (idx + 1) * n_pts]
+        nearest_i = int(np.argmin(np.abs(chain_pos[:, 1] - 0.55)))
+        r_tie = float(np.hypot(chain_pos[nearest_i, 0], chain_pos[nearest_i, 2]))
+        assert 0.013 < r_tie < 0.035, f"strand {idx} missed world_plane cinch: r={r_tie}"
+
+    # Coupled arc-length preservation holds strictly even with active min_clearance_m!
+    new_lens = np.linalg.norm(pos[edges_np[:, 1]] - pos[edges_np[:, 0]], axis=1)
+    max_rel_err = float(np.max(np.abs(new_lens - orig_lens) / np.maximum(orig_lens, 1e-9)))
+    assert max_rel_err < 1e-4, f"preserve_length violated after clearance push: rel_err={max_rel_err}"
+
+
+def test_curve_indent_by_collider_clearance_compression_bulge_and_length() -> None:
+    backing = _box_mesh((-0.5, -0.5, -0.1), (0.5, 0.5, 0.0))
+    presser = _box_mesh((-0.5, -0.08, 0.008), (0.5, 0.08, 0.025))
+
+    n = 21
+    pts = np.array([[0.0, 0.4 - 0.8 * i / (n - 1), 0.02] for i in range(n)], dtype=np.float32)
+    edges = np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)
+    custom_ids = [500 + i for i in range(n)]
+    g = Geometry.polygons(pts, [], point_ids=custom_ids).replace(
+        point={
+            "curve_width": np.full(n, 0.025, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.010, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+            "curve_structure": np.full(n, 3, dtype=np.int32),
+        },
+        edge={"point": edges, "region/strip": np.ones(n - 1, dtype=bool)},
+        whole={"deliver": False},
+    )
+
+    out, rep = curve.curve_indent_by_collider(
+        g,
+        surface=backing,
+        pressers=presser,
+        min_surface_clearance_m=0.002,
+        presser_clearance_m=0.0005,
+        band_falloff_m=0.05,
+        thickness_compress=0.6,
+        shoulder_bulge=0.004,
+        preserve_length=True,
+    )
+    _assert_curve_ir_valid(out)
+    assert rep["indented_vertices"] >= 3
+    assert rep["max_indent_m"] > 0.01
+    assert rep["max_bulge_m"] > 0.002
+    assert rep["min_surface_clearance_m"] >= 0.0019
+    assert rep["min_thickness_ratio"] == pytest.approx(0.4, abs=0.05)
+
+    pos = out.point["position"].astype(np.float64)
+    # Contact band (middle vertex i=10 at y=0) indented below presser underside while clearing backing z>=0.002.
+    assert 0.0019 <= float(pos[10, 2]) <= 0.0085
+    # Thickness compressed under presser and untouched far away.
+    assert float(out.point["curve_thickness"][10]) == pytest.approx(0.004, abs=5e-4)
+    assert float(out.point["curve_thickness"][0]) == pytest.approx(0.010, abs=1e-4)
+    # Shoulder bulge lifts vertices just outside presser band above original z=0.02.
+    assert float(pos[:, 2].max()) > 0.022
+    # Exact arc-length preservation and stable IDs/attrs carried through.
+    orig_lens = np.linalg.norm(np.diff(pts.astype(np.float64), axis=0), axis=1)
+    new_lens = np.linalg.norm(np.diff(pos, axis=0), axis=1)
+    assert float(np.max(np.abs(new_lens - orig_lens) / orig_lens)) < 1e-3
+    assert out.point["id"].tolist() == custom_ids
+    np.testing.assert_array_equal(out.point["curve_structure"], np.full(n, 3, dtype=np.int32))
+
+
+def test_curve_wrap_surface_uniform_spacing_tuck_and_no_penetration() -> None:
+    center = (0.1, 0.2, -0.05)
+    radius = 0.06
+    shell = _sphere_mesh(center=center, radius=radius)
+
+    wrapped, rep = curve.curve_wrap_surface(
+        shell,
+        strands=8,
+        turns=1.5,
+        samples=32,
+        clearance_m=0.002,
+        width_m=0.018,
+        thickness_m=0.005,
+        tuck_depth_m=0.004,
+        tuck_u=0.2,
+    )
+    _assert_curve_ir_valid(wrapped)
+    assert rep["strands"] == 8
+    assert rep["output_points"] == 8 * 32
+    assert rep["output_edges"] == 8 * 31
+    assert rep["min_surface_clearance_m"] >= 0.0019
+    assert rep["min_inter_strand_distance_m"] > 0.005
+
+    pos = wrapped.point["position"].astype(np.float64)
+    c_arr = np.array(center, dtype=np.float64)
+    radial_dists = np.linalg.norm(pos - c_arr, axis=1)
+    # Strictly outside the target sphere (zero penetration).
+    assert float(radial_dists.min()) >= radius + 0.0015
+
+    # Tip tuck pulls tips inward by ~tuck_depth_m relative to the mid-body wrap while staying above clearance_m.
+    mid_r = float(np.mean([radial_dists[k * 32 + 16] for k in range(8)]))
+    tip_r = float(np.mean([radial_dists[k * 32 + 31] for k in range(8)]))
+    assert mid_r - tip_r == pytest.approx(0.004, abs=0.0015)
+
+    # Uniform angular spacing at start across the 8 strands.
+    start_pts = pos[0::32] - c_arr
+    angles = np.sort(np.arctan2(start_pts[:, 2], start_pts[:, 0]))
+    diffs = np.diff(np.append(angles, angles[0] + 2.0 * math.pi))
+    np.testing.assert_allclose(diffs, 2.0 * math.pi / 8.0, atol=1e-2)
+    assert set(np.unique(wrapped.point["curve_group"]).tolist()) == set(range(8))
+    np.testing.assert_array_equal(wrapped.point["curve_structure"], np.zeros(8 * 32, dtype=np.int32))

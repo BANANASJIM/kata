@@ -6,7 +6,7 @@ from kata import _kata
 from kata.kernels.native.conversion import Mesh, _mesh, _part
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     import numpy as np
     from numpy.typing import ArrayLike, NDArray
@@ -80,3 +80,23 @@ def curve_fair(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], d
 
 def curve_curvature(curves: Mesh) -> dict[str, Any]:
     return _kata.kernel_curve_curvature(_part(curves))
+
+
+def curve_indent_by_collider(
+    curves: Mesh,
+    surface: Mesh,
+    pressers: Sequence[Mesh],
+    spec: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_indent_by_collider(
+        _part(curves),
+        _part(surface),
+        [_part(p) for p in pressers],
+        spec,
+    )
+    return _mesh(part), report
+
+
+def curve_wrap_surface(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_wrap_surface(_part(surface), spec)
+    return _mesh(part), report

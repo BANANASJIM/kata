@@ -3,11 +3,14 @@ use kata_lib::curve::{
     bundle::{ClumpBundleSpec, curve_clump_bundle},
     deform::{FieldDeformSpec, GatherSpec, HelixSpec, curve_field_deform, curve_gather, curve_helix},
     fair::{FairSpec, curve_curvature, curve_fair},
+    indent::{IndentSpec, curve_indent_by_collider},
     overlap::{ResolveOverlapSpec, curve_resolve_overlap},
     rmf::{ResampleSpec, curve_resample},
     sub_strands::{SubStrandsSpec, curve_sub_strands},
+    wrap::{WrapSpec, curve_wrap_surface},
 };
 use kata_lib::noise;
+use kata_model::Mesh;
 use pyo3::prelude::*;
 
 use super::super::{Part, column, owned, to_python};
@@ -135,4 +138,31 @@ pub(super) fn kernel_curve_fair<'py>(
 pub(super) fn kernel_curve_curvature<'py>(py: Python<'py>, curves: &Part) -> PyResult<Bound<'py, PyAny>> {
     let report = py.detach(|| curve_curvature(&curves.0)).map_err(input)?;
     to_python(py, &report)
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_indent_by_collider<'py>(
+    py: Python<'py>,
+    curves: &Part,
+    surface: &Part,
+    pressers: Vec<PyRef<'py, Part>>,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: IndentSpec = from_python(spec, "spec")?;
+    let presser_meshes: Vec<Mesh> = pressers.iter().map(|p| p.0.clone()).collect();
+    let (mesh, report) = py
+        .detach(|| curve_indent_by_collider(&curves.0, &surface.0, &presser_meshes, &spec))
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_wrap_surface<'py>(
+    py: Python<'py>,
+    surface: &Part,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: WrapSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py.detach(|| curve_wrap_surface(&surface.0, &spec)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
 }
