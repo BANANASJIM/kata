@@ -822,6 +822,22 @@ fn max_single_tile_scale(islands: &[IslandMesh], candidates: &[Vec<IslandCandida
     s_hi
 }
 
+fn max_per_island_tile_scale(candidates: &[Vec<IslandCandidate>], border: usize, grid_size: usize) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let safe_avail = (((grid_size - 2 * border) as f64) - 1e-6).max(1.0) / (grid_size as f64);
+    let mut s_tile = 1.0_f64;
+    for cands in candidates {
+        let min_side = cands
+            .iter()
+            .map(|c| c.extent[0].max(c.extent[1]))
+            .fold(f64::INFINITY, f64::min);
+        if min_side > 1e-12 {
+            s_tile = s_tile.min(safe_avail / min_side);
+        }
+    }
+    s_tile
+}
+
 pub(super) fn pack_islands(
     islands: &mut [IslandMesh],
     margin: f32,
@@ -1016,11 +1032,19 @@ fn run_pack_layout(
             apply_placements(islands, placements, best_scale, grid_size);
             1
         }
-    } else if options.udim && try_pack_single_tile(islands, &order, &candidates, 1.0, border, pad, grid_size).is_none()
-    {
-        let (tiles, placements) = pack_udim_tiles(islands, &order, &candidates, 1.0, border, pad, grid_size)?;
-        apply_placements(islands, placements, 1.0, grid_size);
-        tiles
+    } else if options.udim {
+        let s_tile = max_per_island_tile_scale(&candidates, border, grid_size);
+        if try_pack_single_tile(islands, &order, &candidates, s_tile, border, pad, grid_size).is_none() {
+            let (tiles, placements) = pack_udim_tiles(islands, &order, &candidates, s_tile, border, pad, grid_size)?;
+            apply_placements(islands, placements, s_tile, grid_size);
+            tiles
+        } else {
+            let s_hi = max_single_tile_scale(islands, &candidates, avail_frac);
+            let (best_scale, placements) =
+                search_best_pack(islands, &order, &candidates, s_hi, border, pad, grid_size)?;
+            apply_placements(islands, placements, best_scale, grid_size);
+            1
+        }
     } else {
         let s_hi = max_single_tile_scale(islands, &candidates, avail_frac);
         let (best_scale, placements) = search_best_pack(islands, &order, &candidates, s_hi, border, pad, grid_size)?;

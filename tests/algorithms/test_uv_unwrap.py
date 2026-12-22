@@ -581,3 +581,71 @@ def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:
     assert root_rep["max_root_distance_m"] < 1e-5
     np.testing.assert_allclose(with_root.point["curve_root_uv"][:3], np.tile([0.25, 0.5], (3, 1)), atol=1e-5)
     np.testing.assert_allclose(with_root.point["curve_root_uv"][3:], np.tile([0.75, 0.25], (3, 1)), atol=1e-5)
+
+
+def test_uv_pack_udim_without_target_density_on_unit_and_rectified_islands() -> None:
+    # Two unit [0, 1]^2 quads: udim=True with target_texel_density=None must not fail on margin,
+    # and must spill cleanly onto 2 UDIM tiles with zero flips.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    uv_in = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32), (2, 1))
+    two_quads = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(corner={"uv": uv_in})
+    packed_q, rep_q = texture.uv_pack(two_quads, udim=True)
+    assert rep_q["islands"] == 2
+    assert rep_q["udim_tiles"] == 2
+    assert rep_q["flipped_triangles"] == 0
+    assert float(packed_q.corner["uv"][:, 0].max()) > 1.0
+
+    # Two rectified ribbons piped directly into uv_pack(udim=True) without target_texel_density.
+    r_pts: list[list[float]] = []
+    r_corners: list[int] = []
+    for offset_x in (0.0, 2.0):
+        base = len(r_pts)
+        r_pts.extend([offset_x + c * 0.25, r * 0.25, 0.0] for r in range(5) for c in range(2))
+        for r in range(4):
+            a = base + 2 * r
+            r_corners.extend([a, a + 1, a + 3, a + 2])
+    ribbons = Geometry.polygons(r_pts, r_corners, 4)
+    rect, _ = texture.uv_rectify(ribbons)
+    packed_r, rep_r = texture.uv_pack(rect, udim=True)
+    assert rep_r["islands"] == 2
+    assert rep_r["flipped_triangles"] == 0
+    assert rep_r["udim_tiles"] >= 1
+    assert texture.uv_inspect(packed_r)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_uv_rectify_extraordinary_five_valent_pole_splits_without_overlap() -> None:
+    # 5-quad ring around a central 5-valent pole vertex 0.
+    pts: list[list[float]] = [[0.0, 0.0, 0.0]]
+    for k in range(5):
+        a = 2.0 * math.pi * k / 5.0
+        pts.append([math.cos(a), math.sin(a), 0.0])
+    for k in range(5):
+        a = 2.0 * math.pi * (k + 0.5) / 5.0
+        pts.append([1.8 * math.cos(a), 1.8 * math.sin(a), 0.0])
+    quads = [[0, 1 + k, 6 + k, 1 + (k + 1) % 5] for k in range(5)]
+    pole_mesh = Geometry.polygons(pts, quads, 4)
+
+    rect, rep = texture.uv_rectify(pole_mesh)
+    assert rep["rectified_quads"] == 5
+    assert rep["rectified_islands"] >= 2
+    assert rep["flipped_triangles"] == 0
+    assert any("pole" in w for w in rep["warnings"])
+
+    packed, pack_rep = texture.uv_pack(rect, rotation="cardinal", align="keep")
+    assert pack_rep["islands"] >= 2
+    assert pack_rep["flipped_triangles"] == 0
+    stats = texture.uv_inspect(packed)
+    assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert stats["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)

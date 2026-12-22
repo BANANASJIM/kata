@@ -125,8 +125,10 @@ fn bfs_quad_grid(
     poly: &PolyMesh<'_>,
     adj: &[Vec<Option<EdgeLink>>],
     visited_quad: &mut [bool],
-) -> Vec<(usize, QuadPlacement)> {
+) -> (Vec<(usize, QuadPlacement)>, usize) {
     let mut placements = Vec::new();
+    let mut occupied: HashSet<(i32, i32)> = HashSet::from([(0, 0)]);
+    let mut pole_collisions = 0_usize;
     let mut queue = VecDeque::new();
     visited_quad[seed] = true;
     queue.push_back((seed, QuadPlacement { rot: 0, gi: 0, gj: 0 }));
@@ -151,18 +153,23 @@ fn bfs_quad_grid(
                 3 => (-1, 0),
                 _ => unreachable!(),
             };
+            let next_cell = (pl.gi + di, pl.gj + dj);
+            if !occupied.insert(next_cell) {
+                pole_collisions += 1;
+                continue;
+            }
             visited_quad[nb] = true;
             queue.push_back((
                 nb,
                 QuadPlacement {
                     rot: nb_rot,
-                    gi: pl.gi + di,
-                    gj: pl.gj + dj,
+                    gi: next_cell.0,
+                    gj: next_cell.1,
                 },
             ));
         }
     }
-    placements
+    (placements, pole_collisions)
 }
 
 fn pos3(positions: &[[f32; 3]], idx: u32) -> DVec3 {
@@ -627,13 +634,15 @@ pub fn uv_rectify(
     let mut rectified_islands = 0_usize;
     let mut rectified_quads = 0_usize;
     let mut rectified_tri_tips = 0_usize;
+    let mut total_pole_collisions = 0_usize;
     let mut warnings = Vec::new();
 
     for seed in 0..n_faces {
         if !selected[seed] || face_sizes[seed] != 4 || visited_quad[seed] {
             continue;
         }
-        let placements = bfs_quad_grid(seed, &poly, &adj, &mut visited_quad);
+        let (placements, pole_collisions) = bfs_quad_grid(seed, &poly, &adj, &mut visited_quad);
+        total_pole_collisions += pole_collisions;
         let (w, h, quad_corners) = rotate_grid_coords(&placements, &poly, options.axis);
         let (u_coords, v_coords, _, _) = compute_axis_coords(w, h, &quad_corners, &poly, options.spacing);
 
@@ -668,6 +677,12 @@ pub fn uv_rectify(
 
     if rectified_quads == 0 {
         return Err("uv_rectify found no quad faces in the selected region".into());
+    }
+
+    if total_pole_collisions > 0 {
+        warnings.push(format!(
+            "split {total_pole_collisions} extraordinary-pole grid collision(s) into separate rectified islands to prevent UV overlap"
+        ));
     }
 
     let skipped_faces = (0..n_faces).filter(|&f| selected[f] && !rectified_face[f]).count();
