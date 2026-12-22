@@ -404,6 +404,7 @@ Polygon cage queries and edits addressed by stable point and face IDs. Import vi
 | `ring_insert` | step | Split a quad strip at a fraction along the directed seed edge. |
 | `ring_remove` | step | Dissolve an ordered point chain between two quad strips. |
 | `roll_in` | step | Extend a boundary loop by rows of offsets from the original points, one vector per row or point. |
+| `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. |
 | `trace_loop` | query | Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs. |
 

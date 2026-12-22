@@ -136,6 +136,7 @@ from kata.kernels.native.surface import (
     vector_heat_field,
 )
 from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_unwrap, uv_wireframe
+from kata.kernels.native.topology import subdivide_region
 from kata.kernels.native.volume import (
     tet_audit,
     tet_boundary,
@@ -254,6 +255,7 @@ __all__ = [
     "subd_fair",
     "subd_fit",
     "subd_measure",
+    "subdivide_region",
     "surface_basis",
     "surface_clearance",
     "surface_conform",
