@@ -1,7 +1,7 @@
 """Procedural texture authoring: solid fills, SVG rasterization, 2D noise, compositing, packing and UV tools."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -874,7 +874,72 @@ def apply_uv(
 
 _UNWRAP_METHODS = frozenset({"slim", "bff", "lscm"})
 _PACK_ROTATIONS = frozenset({"none", "cardinal", "free"})
+_PACK_ALIGNS = frozenset({"upright_y", "min_bbox", "keep"})
+_RECTIFY_AXES = frozenset({"longest", "3d_y", "edge_loop"})
+_RECTIFY_SPACINGS = frozenset({"arc_length", "uniform"})
+_PROJECT_MODES = frozenset({"frontal_ortho", "cylindrical", "surface_root"})
 _MAX_UNWRAP_MARGIN = 0.25
+_MIN_PACK_GRID = 64
+_MAX_PACK_GRID = 2048
+_REGION_PREFIX = "region/"
+
+
+def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
+    return {
+        col.removeprefix(_REGION_PREFIX): np.asarray(arr, dtype=bool)
+        for col, arr in sorted(geometry.face.items())
+        if col.startswith(_REGION_PREFIX)
+    }
+
+
+def _check_margin(margin: float) -> float:
+    if (
+        isinstance(margin, bool | np.bool_)
+        or not isinstance(margin, int | float | np.integer | np.floating)
+        or not math.isfinite(float(margin))
+        or not 0.0 <= float(margin) < _MAX_UNWRAP_MARGIN
+    ):
+        message = f"margin must be finite and in [0.0, {_MAX_UNWRAP_MARGIN}), got {margin!r}"
+        raise ValueError(message)
+    return float(margin)
+
+
+def _check_grid_size(grid_size: int) -> int:
+    if not _is_strict_int(grid_size) or not _MIN_PACK_GRID <= int(grid_size) <= _MAX_PACK_GRID:
+        message = f"grid_size must be an integer in [{_MIN_PACK_GRID}, {_MAX_PACK_GRID}], got {grid_size!r}"
+        raise ValueError(message)
+    return int(grid_size)
+
+
+def _check_uv_set_name(uv_set: str) -> None:
+    if not uv_set or uv_set == "point":
+        message = f"uv_set must be a non-empty corner column name other than 'point', got {uv_set!r}"
+        raise ValueError(message)
+
+
+def _normalize_region_weights(
+    region_weights: Mapping[str, float] | None,
+    regions: Mapping[str, NDArray[np.bool_]],
+) -> dict[str, float] | None:
+    if region_weights is None:
+        return None
+    normalized: dict[str, float] = {}
+    for raw_name, raw_weight in region_weights.items():
+        name = str(raw_name).removeprefix(_REGION_PREFIX)
+        if name not in regions:
+            message = f"unknown region {raw_name!r} in region_weights; available: {sorted(regions)}"
+            raise ValueError(message)
+        if isinstance(raw_weight, bool | np.bool_) or not isinstance(
+            raw_weight, int | float | np.integer | np.floating
+        ):
+            message = f"region weight for {raw_name!r} must be a positive number, got {raw_weight!r}"
+            raise TypeError(message)
+        weight = float(raw_weight)
+        if not math.isfinite(weight) or weight <= 0.0:
+            message = f"region weight for {raw_name!r} must be finite and > 0, got {raw_weight!r}"
+            raise ValueError(message)
+        normalized[name] = weight
+    return normalized
 
 
 def _existing_seam_pairs(geometry: Geometry) -> set[tuple[int, int]]:
@@ -929,22 +994,26 @@ def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) 
 def uv_unwrap(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    method: str = "slim",
+    method: Literal["slim", "bff", "lscm"] = "slim",
     seams: Sequence[Sequence[int]] | None = None,
     margin: float = 0.004,
-    rotation: str = "cardinal",
+    rotation: Literal["none", "cardinal", "free"] = "cardinal",
+    align: Literal["upright_y", "min_bbox", "keep"] = "min_bbox",
     equalize_scale: bool = True,
     iterations: int = 20,
+    grid_size: int = 512,
     uv_set: str = "uv",
 ) -> tuple[Geometry, dict[str, Any]]:
     """Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
     Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (`[point_id_a, point_id_b]`
     pairs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free line
-    search), BFF, or LSCM with automatic Tutte convex-disk fallback, equalizes texel density across islands when
-    `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2`. Preserves polygons (quads and
-    ngons) and all upstream columns bit-for-bit, modifying only `corner[uv_set]` (and `edge["seam"]` when explicit
-    `seams` are supplied).
+    search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` (when
+    `rotation="none"` with default `align="min_bbox"`, orients each island so 3D `+Y` maps to UV `+V` instead of
+    rotating sideways), equalizes texel density across islands when `equalize_scale=True`, and packs exact concave
+    island footprints into `[0, 1]^2` on a `grid_size` bitmap grid. Preserves polygons (quads and ngons) and all
+    upstream columns bit-for-bit, modifying only `corner[uv_set]` (and `edge["seam"]` when explicit `seams` are
+    supplied).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -958,20 +1027,15 @@ def uv_unwrap(  # noqa: PLR0913
     if rotation not in _PACK_ROTATIONS:
         message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
         raise ValueError(message)
-    if (
-        isinstance(margin, bool | np.bool_)
-        or not isinstance(margin, int | float | np.integer | np.floating)
-        or not math.isfinite(float(margin))
-        or not 0.0 <= float(margin) < _MAX_UNWRAP_MARGIN
-    ):
-        message = f"margin must be finite and in [0.0, {_MAX_UNWRAP_MARGIN}), got {margin!r}"
+    if align not in _PACK_ALIGNS:
+        message = f"unknown align {align!r}; expected one of {sorted(_PACK_ALIGNS)}"
         raise ValueError(message)
+    margin_f = _check_margin(margin)
     if not _is_strict_int(iterations) or int(iterations) < 0:
         message = f"iterations must be a nonnegative integer, got {iterations!r}"
         raise ValueError(message)
-    if not uv_set or uv_set == "point":
-        message = f"uv_set must be a non-empty corner column name other than 'point', got {uv_set!r}"
-        raise ValueError(message)
+    grid_i = _check_grid_size(grid_size)
+    _check_uv_set_name(uv_set)
 
     seam_pairs = _existing_seam_pairs(geometry)
     edge_updates: dict[str, Any] = {}
@@ -986,10 +1050,12 @@ def uv_unwrap(  # noqa: PLR0913
         geometry.corner["point"],
         seam_edges=seam_array,
         method=method,
-        margin=float(margin),
+        margin=margin_f,
         rotation=rotation,
+        align=align,
         equalize_scale=bool(equalize_scale),
         iterations=int(iterations),
+        grid_size=grid_i,
     )
     report["uv_set"] = uv_set
     out = (
@@ -998,6 +1064,382 @@ def uv_unwrap(  # noqa: PLR0913
         else geometry.replace(corner={uv_set: uvs})
     )
     return out, report
+
+
+@register(id="uv_pack")
+def uv_pack(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    uv_set: str = "uv",
+    region_weights: Mapping[str, float] | None = None,
+    margin: float = 0.004,
+    rotation: Literal["none", "cardinal", "free"] = "cardinal",
+    align: Literal["upright_y", "min_bbox", "keep"] = "keep",
+    target_texel_density: float | None = None,
+    grid_size: int = 512,
+    udim: bool = False,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Pack existing UV islands using the 64-bit concave `BitImage` packer with optional region weights and UDIM tiles.
+
+    Extracts UV-connected islands from `corner[uv_set]`, optionally applies pre-pack alignment (`align`), scales
+    islands by per-region texel density weights (`region_weights`) and/or `target_texel_density`, and packs exact
+    concave footprints into `[0, 1]^2` (or multi-tile UDIM `[0, 1]x[0, 1], [1, 2]x[0, 1], ...` when `udim=True`).
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 1]]})
+    >>> packed, report = uv_pack(g)
+    >>> report["islands"], report["flipped_triangles"], report["udim_tiles"]
+    (1, 0, 1)
+    """
+    _check_uv_set_name(uv_set)
+    if rotation not in _PACK_ROTATIONS:
+        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
+        raise ValueError(message)
+    if align not in _PACK_ALIGNS:
+        message = f"unknown align {align!r}; expected one of {sorted(_PACK_ALIGNS)}"
+        raise ValueError(message)
+    margin_f = _check_margin(margin)
+    grid_i = _check_grid_size(grid_size)
+    td: float | None = None
+    if target_texel_density is not None:
+        if isinstance(target_texel_density, bool | np.bool_) or not isinstance(
+            target_texel_density, int | float | np.integer | np.floating
+        ):
+            message = f"target_texel_density must be a positive number, got {target_texel_density!r}"
+            raise TypeError(message)
+        td = float(target_texel_density)
+        if not math.isfinite(td) or td <= 0.0:
+            message = f"target_texel_density must be finite and > 0, got {target_texel_density!r}"
+            raise ValueError(message)
+
+    uvs_in = _uv_array(geometry, uv_set)
+    regions = _geometry_regions(geometry)
+    norm_weights = _normalize_region_weights(region_weights, regions)
+    uvs_out, report = native.uv_pack(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        uvs_in,
+        regions=regions or None,
+        region_weights=norm_weights,
+        margin=margin_f,
+        rotation=rotation,
+        align=align,
+        target_texel_density=td,
+        grid_size=grid_i,
+        udim=bool(udim),
+    )
+    report["uv_set"] = uv_set
+    return geometry.replace(corner={uv_set: uvs_out}), report
+
+
+@register(id="uv_rectify")
+def uv_rectify(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    region: str | None = None,
+    uv_set: str = "uv",
+    axis: Literal["longest", "3d_y", "edge_loop"] = "longest",
+    spacing: Literal["arc_length", "uniform"] = "arc_length",
+    preserve_aspect: bool = True,
+    handle_tri_tips: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length.
+
+    Optional `region` restricts rectification to one named face region while preserving existing `corner[uv_set]`
+    values on unselected faces. Explicitly handles tapered triangle tips attached to quad strips when
+    `handle_tri_tips=True`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1.2, 1, 0], [0.2, 1, 0], [1.6, 2, 0], [0.6, 2, 0]],
+    ...     [[0, 1, 2, 3], [3, 2, 4, 5]],
+    ...     4,
+    ... )
+    >>> rect, report = uv_rectify(g)
+    >>> report["rectified_quads"], report["flipped_triangles"]
+    (2, 0)
+    """
+    _check_uv_set_name(uv_set)
+    if axis not in _RECTIFY_AXES:
+        message = f"unknown axis {axis!r}; expected one of {sorted(_RECTIFY_AXES)}"
+        raise ValueError(message)
+    if spacing not in _RECTIFY_SPACINGS:
+        message = f"unknown spacing {spacing!r}; expected one of {sorted(_RECTIFY_SPACINGS)}"
+        raise ValueError(message)
+
+    face_mask = _region_face_mask(geometry, region)
+    existing_uvs = _uv_array(geometry, uv_set) if uv_set in geometry.corner else None
+    seam_pairs = _existing_seam_pairs(geometry)
+    seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
+    uvs_out, report = native.uv_rectify(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        existing_uvs=existing_uvs,
+        selected_faces=face_mask,
+        seam_edges=seam_array,
+        axis=axis,
+        spacing=spacing,
+        preserve_aspect=bool(preserve_aspect),
+        handle_tri_tips=bool(handle_tri_tips),
+    )
+    report["uv_set"] = uv_set
+    return geometry.replace(corner={uv_set: uvs_out}), report
+
+
+def _project_bounds(
+    geometry: Geometry,
+    bounds_from: Geometry | Sequence[Geometry] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    sources = (
+        [geometry]
+        if bounds_from is None
+        else ([bounds_from] if isinstance(bounds_from, Geometry) else list(bounds_from))
+    )
+    if not sources:
+        message = "bounds_from must contain at least one Geometry"
+        raise ValueError(message)
+    arrays = []
+    for item in sources:
+        if not isinstance(item, Geometry):
+            message = f"bounds_from entries must be Geometry, got {type(item).__name__}"
+            raise TypeError(message)
+        pos = np.asarray(item.point["position"], dtype=np.float64)
+        if len(pos) > 0:
+            arrays.append(pos)
+    if not arrays:
+        message = "cannot compute projection bounds from empty geometry"
+        raise ValueError(message)
+    stacked = np.vstack(arrays)
+    return stacked.min(axis=0), stacked.max(axis=0)
+
+
+def _build_curve_graphs(
+    n_points: int,
+    edge_points: NDArray[np.int64],
+) -> tuple[list[list[int]], list[list[int]], NDArray[np.int64]]:
+    adj: list[list[int]] = [[] for _ in range(n_points)]
+    undir: list[list[int]] = [[] for _ in range(n_points)]
+    in_deg = np.zeros(n_points, dtype=np.int64)
+    for u_raw, v_raw in edge_points:
+        u, v = int(u_raw), int(v_raw)
+        if not (0 <= u < n_points and 0 <= v < n_points):
+            message = f"edge ({u}, {v}) references out-of-range point for {n_points} points"
+            raise ValueError(message)
+        adj[u].append(v)
+        undir[u].append(v)
+        undir[v].append(u)
+        in_deg[v] += 1
+    return adj, undir, in_deg
+
+
+def _propagate_root_owner(start: int, root_slot: int, graph: list[list[int]], owner: NDArray[np.intp]) -> None:
+    stack = [start]
+    owner[start] = root_slot
+    while stack:
+        cur = stack.pop()
+        for nb in graph[cur]:
+            if owner[nb] == -1:
+                owner[nb] = root_slot
+                stack.append(nb)
+
+
+def _curve_root_assignments(n_points: int, edge_points: NDArray[np.int64] | None) -> tuple[list[int], NDArray[np.intp]]:
+    if edge_points is None or len(edge_points) == 0:
+        return list(range(n_points)), np.arange(n_points, dtype=np.intp)
+    adj, undir, in_deg = _build_curve_graphs(n_points, edge_points)
+    owner = np.full(n_points, -1, dtype=np.intp)
+    roots: list[int] = []
+    for pt in range(n_points):
+        if in_deg[pt] == 0 and owner[pt] == -1:
+            roots.append(pt)
+            _propagate_root_owner(pt, len(roots) - 1, adj, owner)
+    for pt in range(n_points):
+        if owner[pt] == -1:
+            roots.append(pt)
+            _propagate_root_owner(pt, len(roots) - 1, undir, owner)
+    return roots, owner
+
+
+def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -> tuple[Geometry, dict[str, Any]]:
+    if source_surface is None:
+        message = "uv_project(mode='surface_root') requires source_surface"
+        raise ValueError(message)
+    if not isinstance(source_surface, Geometry):
+        message = f"source_surface must be a Geometry, got {type(source_surface).__name__}"
+        raise TypeError(message)
+    if len(source_surface.face.get("size", ())) == 0:
+        message = "source_surface has no faces"
+        raise ValueError(message)
+    surf_uv = _uv_array(source_surface, "uv")
+    positions = np.asarray(geometry.point["position"], dtype=np.float32)
+    edge_pts = (
+        np.asarray(geometry.edge["point"], dtype=np.int64).reshape(-1, _UV_COMPONENTS)
+        if "point" in geometry.edge and len(geometry.edge["point"]) > 0
+        else None
+    )
+    roots, owner = _curve_root_assignments(len(positions), edge_pts)
+    if not roots:
+        empty = np.empty((0, _UV_COMPONENTS), dtype=np.float32)
+        return geometry.replace(point={"curve_root_uv": empty}), {
+            "mode": "surface_root",
+            "attribute": "curve_root_uv",
+            "curves": 0,
+            "points": 0,
+            "max_root_distance_m": 0.0,
+            "mean_root_distance_m": 0.0,
+        }
+
+    tri_corners = _corner_triangles(source_surface.face["size"])
+    root_pos = positions[np.asarray(roots, dtype=np.intp)]
+    hits = native.closest_points(
+        packing.from_geometry(source_surface),
+        root_pos,
+        np.arange(len(tri_corners), dtype=np.uint32),
+    )
+    tri_idx = np.asarray(hits["triangle"], dtype=np.intp)
+    bary = np.asarray(hits["barycentric"], dtype=np.float64)
+    c0, c1, c2 = tri_corners[tri_idx, 0], tri_corners[tri_idx, 1], tri_corners[tri_idx, 2]
+    root_uvs = (
+        bary[:, 0:1] * surf_uv[c0].astype(np.float64)
+        + bary[:, 1:2] * surf_uv[c1].astype(np.float64)
+        + bary[:, 2:3] * surf_uv[c2].astype(np.float64)
+    ).astype(np.float32)
+    point_uvs = root_uvs[owner]
+    dists = np.asarray(hits["distance"], dtype=np.float64)
+    return geometry.replace(point={"curve_root_uv": point_uvs}), {
+        "mode": "surface_root",
+        "attribute": "curve_root_uv",
+        "curves": len(roots),
+        "points": len(positions),
+        "max_root_distance_m": float(dists.max()),
+        "mean_root_distance_m": float(dists.mean()),
+    }
+
+
+def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]) -> NDArray[np.float32]:
+    out = corner_uv.copy()
+    cursor = 0
+    for sz_raw in sizes:
+        sz = int(sz_raw)
+        u_slice = out[cursor : cursor + sz, 0]
+        if sz > 0 and float(u_slice.max() - u_slice.min()) > _OVERLAY_MID:
+            u_slice[u_slice < _OVERLAY_MID] += np.float32(1.0)
+        cursor += sz
+    return out
+
+
+@register(id="uv_project")
+def uv_project(
+    geometry: Geometry,
+    *,
+    mode: Literal["frontal_ortho", "cylindrical", "surface_root"] = "frontal_ortho",
+    uv_set: str = "uv2",
+    bounds_from: Geometry | Sequence[Geometry] | None = None,
+    source_surface: Geometry | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface.
+
+    Modes:
+    - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
+      sharing global bounding box from `bounds_from`.
+    - `"cylindrical"`: cylindrical projection around `+Y` with seam-aware polygon wrap correction.
+    - `"surface_root"`: for edge-curve or point geometry + `source_surface`, sample the nearest surface triangle's
+      `corner["uv"]` at each curve root and write `point["curve_root_uv"]`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
+    >>> proj, report = uv_project(g, mode="frontal_ortho", uv_set="uv2")
+    >>> report["mode"], report["uv_set"], proj.corner["uv2"].shape
+    ('frontal_ortho', 'uv2', (4, 2))
+    """
+    if mode not in _PROJECT_MODES:
+        message = f"unknown projection mode {mode!r}; expected one of {sorted(_PROJECT_MODES)}"
+        raise ValueError(message)
+    if mode == "surface_root":
+        return _project_surface_root(geometry, source_surface)
+
+    _check_uv_set_name(uv_set)
+    if len(geometry.face.get("size", ())) == 0 or len(geometry.corner.get("point", ())) == 0:
+        message = f"uv_project(mode={mode!r}) requires polygon geometry with faces and corners"
+        raise ValueError(message)
+
+    lo, hi = _project_bounds(geometry, bounds_from)
+    pos = np.asarray(geometry.point["position"], dtype=np.float64)
+    corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+    if mode == "frontal_ortho":
+        span = float(max(hi[0] - lo[0], hi[1] - lo[1], 1e-8))
+        cx = 0.5 * float(lo[0] + hi[0])
+        u = 0.5 + (pos[:, 0] - cx) / span
+        v = (float(hi[1]) - pos[:, 1]) / span
+        corner_uv = np.column_stack([u, v])[corner_pts].astype(np.float32)
+        report: dict[str, Any] = {
+            "mode": "frontal_ortho",
+            "uv_set": uv_set,
+            "bounds_min": lo.tolist(),
+            "bounds_max": hi.tolist(),
+            "span_m": span,
+        }
+        return geometry.replace(corner={uv_set: corner_uv}), report
+
+    cx = 0.5 * float(lo[0] + hi[0])
+    cz = 0.5 * float(lo[2] + hi[2])
+    span_y = float(max(hi[1] - lo[1], 1e-8))
+    u = 0.5 + np.arctan2(pos[:, 0] - cx, pos[:, 2] - cz) / (2.0 * math.pi)
+    v = (float(hi[1]) - pos[:, 1]) / span_y
+    corner_uv = _unwrap_cylindrical_seam(
+        np.column_stack([u, v])[corner_pts].astype(np.float32),
+        geometry.face["size"],
+    )
+    report = {
+        "mode": "cylindrical",
+        "uv_set": uv_set,
+        "bounds_min": lo.tolist(),
+        "bounds_max": hi.tolist(),
+    }
+    return geometry.replace(corner={uv_set: corner_uv}), report
+
+
+@query(id="uv_inspect")
+def uv_inspect(
+    geometry: Geometry,
+    *,
+    uv_set: str = "uv",
+    region: str | None = None,
+    resolution: int = 2048,
+) -> dict[str, Any]:
+    """Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics.
+
+    Returns `islands`, `utilization`, `overlap_fraction`, `mean_stack_depth`, `flipped_triangles`, `stretch_l2`,
+    `stretch_linf`, `hv_aligned_fraction`, `upright_fraction`, `texel_density_by_region`, `out_of_unit_fraction`,
+    and `min_border_px`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]})
+    >>> stats = uv_inspect(g)
+    >>> stats["islands"], stats["flipped_triangles"], round(stats["overlap_fraction"], 3)
+    (1, 0, 0.0)
+    """
+    if not _is_strict_int(resolution) or int(resolution) <= 0:
+        message = f"resolution must be a positive integer, got {resolution!r}"
+        raise ValueError(message)
+    uvs = _uv_array(geometry, uv_set)
+    face_mask = _region_face_mask(geometry, region)
+    regions = _geometry_regions(geometry)
+    return native.uv_inspect(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        uvs,
+        regions=regions or None,
+        face_mask=face_mask,
+        resolution=int(resolution),
+    )
 
 
 _BAKE_LEVELS = frozenset({"auto", "point", "corner"})

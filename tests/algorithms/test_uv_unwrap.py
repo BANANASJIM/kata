@@ -375,3 +375,277 @@ def test_uv_unwrap_validation_errors() -> None:
     dup_quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[1, 1, 3, 4])
     with pytest.raises(ValueError, match="duplicate point ID"):
         texture.uv_unwrap(dup_quad, seams=[[1, 3]])
+
+
+def test_uv_unwrap_upright_orientation_when_rotation_none() -> None:
+    # Tall upright panel (width 0.3, height 1.5 along +Y): min_bbox rotates sideways,
+    # whereas rotation="none" with default align must keep +Y aligned along +V.
+    panel = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [0.3, 0.0, 0.0], [0.3, 1.5, 0.0], [0.0, 1.5, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    )
+    out, rep = texture.uv_unwrap(panel, rotation="none")
+    assert rep["flipped_triangles"] == 0
+    uv = out.corner["uv"]
+    span_u = abs(float(uv[1, 0] - uv[0, 0]))
+    span_v = abs(float(uv[3, 1] - uv[0, 1]))
+    assert span_v > span_u * 3.0
+    assert float(uv[3, 1]) > float(uv[0, 1])
+    assert float(uv[2, 1]) > float(uv[1, 1])
+    stats = texture.uv_inspect(out)
+    assert stats["upright_fraction"] > 0.99
+
+
+def test_uv_pack_region_weights_udim_and_inspect() -> None:
+    # Three 1x1 vertical panels representing distinct regions with requested density ratio 1.8 : 1.4 : 1.0.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 2.0],
+            [1.0, 0.0, 2.0],
+            [1.0, 1.0, 2.0],
+            [0.0, 1.0, 2.0],
+        ],
+        dtype=np.float32,
+    )
+    uv_in = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32), (3, 1))
+    geom = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], 4).replace(
+        corner={"uv": uv_in},
+        face={
+            "region/hands": [True, False, False],
+            "region/torso_front": [False, True, False],
+            "region/legs": [False, False, True],
+        },
+    )
+
+    # Before packing: all 3 islands stack on [0, 1]^2 -> overlap_fraction ~ 1.0, mean_stack_depth ~ 3.0.
+    before_stats = texture.uv_inspect(geom)
+    assert before_stats["islands"] == 3
+    assert before_stats["overlap_fraction"] > 0.95
+    assert before_stats["mean_stack_depth"] == pytest.approx(3.0, abs=0.1)
+
+    packed, rep = texture.uv_pack(
+        geom,
+        region_weights={"hands": 1.8, "torso_front": 1.4, "legs": 1.0},
+        rotation="none",
+        align="upright_y",
+        margin=0.004,
+        grid_size=512,
+    )
+    assert rep["islands"] == 3
+    assert rep["flipped_triangles"] == 0
+    assert rep["udim_tiles"] == 1
+    assert rep["min_border_px"] > 0.0
+    td = rep["texel_density_by_region"]
+    assert abs((td["hands"] / td["legs"]) - 1.8) / 1.8 < 0.05
+    assert abs((td["torso_front"] / td["legs"]) - 1.4) / 1.4 < 0.05
+
+    after_stats = texture.uv_inspect(packed, resolution=2048)
+    assert after_stats["islands"] == 3
+    assert after_stats["flipped_triangles"] == 0
+    assert after_stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert after_stats["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)
+    assert after_stats["upright_fraction"] > 0.95
+    assert after_stats["out_of_unit_fraction"] == 0.0
+    assert after_stats["min_border_px"] > 1.0
+    assert set(after_stats["texel_density_by_region"]) == {"hands", "torso_front", "legs"}
+
+    # UDIM multi-tile spill when target_texel_density exceeds a single tile.
+    udim_geom, udim_rep = texture.uv_pack(geom, target_texel_density=0.8, udim=True)
+    assert udim_rep["udim_tiles"] == 3
+    assert udim_rep["flipped_triangles"] == 0
+    udim_stats = texture.uv_inspect(udim_geom)
+    assert udim_stats["out_of_unit_fraction"] > 0.5
+
+
+def test_uv_rectify_curved_ribbon_with_tri_tips_and_mixed_region() -> None:
+    rows, cols = 8, 2
+    pts: list[list[float]] = []
+    for r in range(rows + 1):
+        t = r / rows
+        angle = t * 1.15
+        cx = 0.25 * math.sin(angle)
+        cy = 0.6 * t
+        cz = 0.25 * (1.0 - math.cos(angle))
+        width = 0.14 * (1.0 - 0.55 * t)
+        for c in range(cols + 1):
+            s = c / cols - 0.5
+            pts.append([cx + s * width, cy, cz])
+    tip_idx = len(pts)
+    pts.append([0.25 * math.sin(1.3), 0.72, 0.25 * (1.0 - math.cos(1.3))])
+    # Add a disconnected organic quad island that must remain untouched when region="strip" is rectified.
+    org_base = len(pts)
+    pts.extend([[2.0, 0.0, 0.0], [2.5, 0.0, 0.0], [2.5, 0.5, 0.0], [2.0, 0.5, 0.0]])
+
+    stride = cols + 1
+    sizes: list[int] = []
+    corners: list[int] = []
+    is_strip: list[bool] = []
+    for r in range(rows):
+        for c in range(cols):
+            a = r * stride + c
+            b = a + 1
+            d = (r + 1) * stride + c
+            e = d + 1
+            sizes.append(4)
+            corners.extend([a, b, e, d])
+            is_strip.append(True)
+    for c in range(cols):
+        a = rows * stride + c
+        b = a + 1
+        sizes.append(3)
+        corners.extend([a, b, tip_idx])
+        is_strip.append(True)
+    sizes.append(4)
+    corners.extend([org_base, org_base + 1, org_base + 2, org_base + 3])
+    is_strip.append(False)
+
+    mesh = Geometry.polygons(pts, corners, sizes).replace(
+        face={"region/strip": is_strip, "region/organic": [not f for f in is_strip]}
+    )
+    unwrapped, _ = texture.uv_unwrap(mesh)
+    organic_uv_before = unwrapped.corner["uv"][-4:].copy()
+
+    rect, rep = texture.uv_rectify(
+        unwrapped, region="strip", axis="longest", spacing="arc_length", handle_tri_tips=True
+    )
+    assert rep["rectified_islands"] == 1
+    assert rep["rectified_quads"] == rows * cols
+    assert rep["rectified_tri_tips"] == cols
+    assert rep["flipped_triangles"] == 0
+    assert rep["hv_aligned_fraction"] > 0.62
+    np.testing.assert_array_equal(rect.corner["uv"][-4:], organic_uv_before)
+
+    # Rectified strip packs cleanly together with organic island.
+    packed, pack_rep = texture.uv_pack(rect, rotation="none", align="keep")
+    assert pack_rep["islands"] == 2
+    assert pack_rep["flipped_triangles"] == 0
+    stats_strip = texture.uv_inspect(packed, region="strip")
+    assert stats_strip["hv_aligned_fraction"] > 0.62
+    assert stats_strip["flipped_triangles"] == 0
+
+
+def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:
+    lower = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    upper = Geometry.polygons([[0, 1, 0], [1, 1, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
+
+    lower_p, _ = texture.uv_project(lower, mode="frontal_ortho", uv_set="uv2", bounds_from=[lower, upper])
+    upper_p, _ = texture.uv_project(upper, mode="frontal_ortho", uv_set="uv2", bounds_from=[lower, upper])
+    # Shared bounding box guarantees identical UV on the shared y=1 seam and corr(X,U)=+1, corr(Y,V)=-1.
+    np.testing.assert_allclose(lower_p.corner["uv2"][3], upper_p.corner["uv2"][0], atol=1e-6)
+    np.testing.assert_allclose(lower_p.corner["uv2"][2], upper_p.corner["uv2"][1], atol=1e-6)
+    all_pts = np.vstack([lower.point["position"], upper.point["position"]])
+    all_uv = np.vstack([lower_p.corner["uv2"], upper_p.corner["uv2"]])
+    assert float(np.corrcoef(all_pts[:, 0], all_uv[:, 0])[0, 1]) == pytest.approx(1.0, abs=1e-5)
+    assert float(np.corrcoef(all_pts[:, 1], all_uv[:, 1])[0, 1]) == pytest.approx(-1.0, abs=1e-5)
+
+    cyl = _open_quad_cylinder(segs=12, rows=3)
+    cyl_proj, cyl_rep = texture.uv_project(cyl, mode="cylindrical", uv_set="uv2")
+    assert cyl_rep["mode"] == "cylindrical"
+    assert cyl_proj.corner["uv2"].shape == (len(cyl.corner["point"]), 2)
+    assert bool(np.all(np.isfinite(cyl_proj.corner["uv2"])))
+
+    # Surface-root sampling on edge-curve geometry writes point["curve_root_uv"] from source_surface.corner["uv"].
+    surface = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(corner={"uv": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]})
+    curves = Geometry(
+        point={
+            "id": np.arange(6, dtype=np.uint64),
+            "position": np.array(
+                [
+                    [0.25, 0.0, 0.5],
+                    [0.25, 0.2, 0.5],
+                    [0.25, 0.4, 0.5],
+                    [0.75, 0.0, 0.25],
+                    [0.75, 0.2, 0.25],
+                    [0.75, 0.4, 0.25],
+                ],
+                dtype=np.float32,
+            ),
+        },
+        edge={"point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32)},
+    )
+    with_root, root_rep = texture.uv_project(curves, mode="surface_root", source_surface=surface)
+    assert root_rep["curves"] == 2
+    assert root_rep["max_root_distance_m"] < 1e-5
+    np.testing.assert_allclose(with_root.point["curve_root_uv"][:3], np.tile([0.25, 0.5], (3, 1)), atol=1e-5)
+    np.testing.assert_allclose(with_root.point["curve_root_uv"][3:], np.tile([0.75, 0.25], (3, 1)), atol=1e-5)
+
+
+def test_uv_pack_udim_without_target_density_on_unit_and_rectified_islands() -> None:
+    # Two unit [0, 1]^2 quads: udim=True with target_texel_density=None must not fail on margin,
+    # and must spill cleanly onto 2 UDIM tiles with zero flips.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    uv_in = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32), (2, 1))
+    two_quads = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(corner={"uv": uv_in})
+    packed_q, rep_q = texture.uv_pack(two_quads, udim=True)
+    assert rep_q["islands"] == 2
+    assert rep_q["udim_tiles"] == 2
+    assert rep_q["flipped_triangles"] == 0
+    assert float(packed_q.corner["uv"][:, 0].max()) > 1.0
+
+    # Two rectified ribbons piped directly into uv_pack(udim=True) without target_texel_density.
+    r_pts: list[list[float]] = []
+    r_corners: list[int] = []
+    for offset_x in (0.0, 2.0):
+        base = len(r_pts)
+        r_pts.extend([offset_x + c * 0.25, r * 0.25, 0.0] for r in range(5) for c in range(2))
+        for r in range(4):
+            a = base + 2 * r
+            r_corners.extend([a, a + 1, a + 3, a + 2])
+    ribbons = Geometry.polygons(r_pts, r_corners, 4)
+    rect, _ = texture.uv_rectify(ribbons)
+    packed_r, rep_r = texture.uv_pack(rect, udim=True)
+    assert rep_r["islands"] == 2
+    assert rep_r["flipped_triangles"] == 0
+    assert rep_r["udim_tiles"] >= 1
+    assert texture.uv_inspect(packed_r)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_uv_rectify_extraordinary_five_valent_pole_splits_without_overlap() -> None:
+    # 5-quad ring around a central 5-valent pole vertex 0.
+    pts: list[list[float]] = [[0.0, 0.0, 0.0]]
+    for k in range(5):
+        a = 2.0 * math.pi * k / 5.0
+        pts.append([math.cos(a), math.sin(a), 0.0])
+    for k in range(5):
+        a = 2.0 * math.pi * (k + 0.5) / 5.0
+        pts.append([1.8 * math.cos(a), 1.8 * math.sin(a), 0.0])
+    quads = [[0, 1 + k, 6 + k, 1 + (k + 1) % 5] for k in range(5)]
+    pole_mesh = Geometry.polygons(pts, quads, 4)
+
+    rect, rep = texture.uv_rectify(pole_mesh)
+    assert rep["rectified_quads"] == 5
+    assert rep["rectified_islands"] >= 2
+    assert rep["flipped_triangles"] == 0
+    assert any("pole" in w for w in rep["warnings"])
+
+    packed, pack_rep = texture.uv_pack(rect, rotation="cardinal", align="keep")
+    assert pack_rep["islands"] >= 2
+    assert pack_rep["flipped_triangles"] == 0
+    stats = texture.uv_inspect(packed)
+    assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert stats["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)

@@ -8,7 +8,7 @@ use super::plan::{Edge, Key, Plan, sides};
 use super::{Cage, Sources, Stencil, inspect};
 
 const MAX_LEVELS: usize = 3;
-const SYM_TOL: f64 = 1e-6;
+const SYM_TOL: f64 = 1e-4;
 const BOUNDARY_NODE: usize = usize::MAX;
 const HIGH_ASPECT_WARN: f64 = 6.0;
 
@@ -944,11 +944,33 @@ const fn canonical_rotation(mask: u8) -> usize {
     }
 }
 
+fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize) {
+    let Some(sym) = detect_x_symmetry(work) else {
+        return;
+    };
+    for i in 0..work.positions.len() {
+        let m = sym.mirror_vert[i] as usize;
+        if m == i {
+            work.positions[i].x = 0.0;
+        } else if i < m && (i >= orig_len || m >= orig_len) {
+            let pa = work.positions[i];
+            let pb = work.positions[m];
+            let ax = f64::midpoint(pa.x.abs(), pb.x.abs());
+            let sign = if pa.x >= 0.0 { 1.0 } else { -1.0 };
+            let ay = f64::midpoint(pa.y, pb.y);
+            let az = f64::midpoint(pa.z, pb.z);
+            work.positions[i] = DVec3::new(sign * ax, ay, az);
+            work.positions[m] = DVec3::new(-sign * ax, ay, az);
+        }
+    }
+}
+
 fn refine_once(
     work: &WorkCage,
     spec: &SubdivideRegionSpec,
     level: usize,
     base_step: u64,
+    input_symmetric: bool,
 ) -> Result<(WorkCage, usize, bool), String> {
     let around = work.around();
     let mut split_edges: BTreeSet<Key> = BTreeSet::new();
@@ -960,14 +982,37 @@ fn refine_once(
         }
     }
 
+    let sym = detect_x_symmetry(work);
     let (expanded, broke_sym) = if spec.mode == SubdivideMode::X2 {
-        let sym = detect_x_symmetry(work);
         solve_2x_parity(work, &around, sym.as_ref(), &mut split_edges)?
     } else {
         (0, false)
     };
 
-    let cc = compute_cc_net(work, &around, spec.smooth, spec.preserve_boundary);
+    let mut cc = compute_cc_net(work, &around, spec.smooth, spec.preserve_boundary);
+    if let Some(ref s) = sym {
+        for (v, &m) in s.mirror_vert.iter().enumerate() {
+            if m as usize == v {
+                cc.verts[v].x = 0.0;
+            }
+        }
+        for (fi, &mf) in s.mirror_face.iter().enumerate() {
+            if mf == fi {
+                cc.face_centers[fi].x = 0.0;
+            }
+        }
+        for quad in &work.faces {
+            for e in sides(quad) {
+                let key = work.key(e);
+                if s.mirror_key(work, e) == key
+                    && let Some(mid) = cc.edge_mids.get_mut(&key)
+                {
+                    mid.x = 0.0;
+                }
+            }
+        }
+    }
+
     let level_step = element_id(&[base_step, level as u64]);
     let mut builder = LevelBuilder::new(work, &cc, level_step);
     let next_creases = builder.populate_edge_splits(&split_edges, spec.mode);
@@ -989,21 +1034,22 @@ fn refine_once(
         }
     }
 
-    Ok((
-        WorkCage {
-            positions: builder.positions,
-            point_ids: builder.point_ids,
-            point_rows: builder.point_rows,
-            faces: builder.faces,
-            face_ids: builder.face_ids,
-            face_orig_parent: builder.face_orig_parent,
-            face_is_refined: builder.face_is_refined,
-            face_is_transition: builder.face_is_transition,
-            creased_edges: next_creases,
-        },
-        expanded,
-        broke_sym,
-    ))
+    let mut next_work = WorkCage {
+        positions: builder.positions,
+        point_ids: builder.point_ids,
+        point_rows: builder.point_rows,
+        faces: builder.faces,
+        face_ids: builder.face_ids,
+        face_orig_parent: builder.face_orig_parent,
+        face_is_refined: builder.face_is_refined,
+        face_is_transition: builder.face_is_transition,
+        creased_edges: next_creases,
+    };
+    if input_symmetric || sym.is_some() {
+        snap_x_symmetry(&mut next_work, work.positions.len());
+    }
+
+    Ok((next_work, expanded, broke_sym))
 }
 
 fn validate_spec(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<BTreeSet<usize>, String> {
@@ -1142,11 +1188,12 @@ pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Sten
         creased_edges,
     };
 
+    let input_symmetric = detect_x_symmetry(&work).is_some();
     let base_step = element_id(&b"subdivide_region".iter().map(|&b| u64::from(b)).collect::<Vec<_>>());
     let mut total_parity_expanded = 0usize;
     let mut any_broke_sym = false;
     for level in 1..=spec.levels {
-        let (next_work, expanded, broke_sym) = refine_once(&work, spec, level, base_step)?;
+        let (next_work, expanded, broke_sym) = refine_once(&work, spec, level, base_step, input_symmetric)?;
         total_parity_expanded += expanded;
         any_broke_sym |= broke_sym;
         work = next_work;

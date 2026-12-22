@@ -149,6 +149,40 @@ _USD_CORNER_COLS = (
 )
 
 
+def _usd_mesh_edges(part: Mapping[str, Any]) -> dict[str, Any]:
+    crease_edges = part.get("crease_edges")
+    crease_sharp = part.get("crease_sharpness")
+    seam_edges = part.get("seam_edges")
+    has_crease = crease_edges is not None and crease_sharp is not None and len(crease_edges) > 0
+    has_seam = seam_edges is not None and len(seam_edges) > 0
+    if not has_crease and not has_seam:
+        return {}
+    if has_crease and not has_seam:
+        return {"point": crease_edges, "crease": crease_sharp}
+    if has_seam and not has_crease and seam_edges is not None:
+        return {"point": seam_edges, "seam": np.ones(len(seam_edges), dtype=bool)}
+    if crease_edges is None or crease_sharp is None or seam_edges is None:
+        return {}
+    seam_keys = {(int(u), int(v)) if int(u) <= int(v) else (int(v), int(u)) for u, v in seam_edges}
+    merged_pts: list[tuple[int, int]] = [(int(u), int(v)) for u, v in crease_edges]
+    merged_crease: list[float] = [float(s) for s in crease_sharp]
+    seen = {(u, v) if u <= v else (v, u) for u, v in merged_pts}
+    merged_seam: list[bool] = [((u, v) if u <= v else (v, u)) in seam_keys for u, v in merged_pts]
+    for u_raw, v_raw in seam_edges:
+        u, v = int(u_raw), int(v_raw)
+        key = (u, v) if u <= v else (v, u)
+        if key not in seen:
+            seen.add(key)
+            merged_pts.append((u, v))
+            merged_crease.append(0.0)
+            merged_seam.append(True)
+    return {
+        "point": np.asarray(merged_pts, dtype=np.uint32),
+        "crease": np.asarray(merged_crease, dtype=np.float32),
+        "seam": np.asarray(merged_seam, dtype=bool),
+    }
+
+
 def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
     points = part["points"]
     point_ids = part["point_ids"] if part["point_ids"] is not None else np.arange(len(points), dtype=np.uint64)
@@ -194,11 +228,7 @@ def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
         | ({"material": part["face_materials"]} if part.get("face_materials") is not None else {})
         | {f"region/{name}": mask for name, mask in (part.get("regions") or {}).items()}
     )
-    edge_cols = (
-        {"point": part["crease_edges"], "crease": part["crease_sharpness"]}
-        if part.get("crease_edges") is not None and part.get("crease_sharpness") is not None
-        else {}
-    )
+    edge_cols = _usd_mesh_edges(part)
     return Geometry(point=point_cols, corner=corner_cols, face=face_cols, edge=edge_cols, whole=whole)
 
 

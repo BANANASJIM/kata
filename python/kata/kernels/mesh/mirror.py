@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from kata.kernels.mesh.topology import MeshTables
 
 AXES = {"x": 0, "y": 1, "z": 2}
+UV_MODES = frozenset({"flip", "offset_u", "keep"})
 _NDIM_2D = 2
 _TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
@@ -108,7 +109,7 @@ def _mirror_corners(
     face_table: Mapping[str, Any],
     col: int,
     *,
-    flip_u: bool,
+    uv_mode: str,
 ) -> dict[str, Any]:
     if "point" not in corner_table or "size" not in face_table or len(face_table["size"]) == 0:
         return {}
@@ -120,9 +121,12 @@ def _mirror_corners(
             reordered[:, col] = -reordered[:, col]
             if name == "tangent" and reordered.ndim == _NDIM_2D and reordered.shape[1] == _TANGENT4_DIM:
                 reordered[:, 3] = -reordered[:, 3]
-        elif _is_uv_column(name) and flip_u and reordered.ndim == _NDIM_2D and reordered.shape[1] >= 1:
-            reordered[:, 0] = 1.0 - reordered[:, 0]
-        elif name == "flow" and flip_u:
+        elif _is_uv_column(name) and reordered.ndim == _NDIM_2D and reordered.shape[1] >= 1:
+            if uv_mode == "flip":
+                reordered[:, 0] = 1.0 - reordered[:, 0]
+            elif uv_mode == "offset_u":
+                reordered[:, 0] = reordered[:, 0] + 1.0
+        elif name == "flow" and uv_mode == "flip":
             reordered[:, 0] = -reordered[:, 0]
         corner[name] = reordered
     return corner
@@ -177,19 +181,22 @@ def mirror_tables(
     tables: MeshTables,
     *,
     axis: str = "x",
-    flip_u: bool = True,
+    uv_mode: str = "flip",
     swap_sides: bool = True,
 ) -> dict[str, Mapping[str, Any]]:
     """Compute replacement point, corner, face, edge, and whole tables for a mirrored polygon mesh."""
     if axis not in AXES:
         message = f"axis must be one of {sorted(AXES)}, got {axis!r}"
         raise ValueError(message)
+    if uv_mode not in UV_MODES:
+        message = f"uv_mode must be one of {sorted(UV_MODES)}, got {uv_mode!r}"
+        raise ValueError(message)
     col = AXES[axis]
     changes: dict[str, Mapping[str, Any]] = {}
     point = _mirror_points(tables.point, col)
     if point:
         changes["point"] = point
-    corner = _mirror_corners(tables.corner, tables.face, col, flip_u=flip_u)
+    corner = _mirror_corners(tables.corner, tables.face, col, uv_mode=uv_mode)
     if corner:
         changes["corner"] = corner
     face = _mirror_regions(tables.face, swap_sides=swap_sides)

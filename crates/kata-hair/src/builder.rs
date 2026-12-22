@@ -301,6 +301,7 @@ impl CardBuilder {
         v0_range: [f64; 2],
         uv1_outer_u: [f64; 2],
         uv1_inner_u: [f64; 2],
+        uv1_v_range: [f64; 2],
         tangents: ([DVec3; 2], [DVec3; 2]), // ([s_a, s_b], [t_a, t_b])
         strip_groups: &[u32],
         regions: &[usize],
@@ -315,8 +316,8 @@ impl CardBuilder {
 
         let v0_a = map_v0(v0_range, va);
         let v0_b = map_v0(v0_range, vb);
-        let v1_a = to_f32(va);
-        let v1_b = to_f32(vb);
+        let v1_a = map_v0(uv1_v_range, va);
+        let v1_b = map_v0(uv1_v_range, vb);
 
         for j in 0..face_count {
             let j1 = (j + 1) % m;
@@ -391,6 +392,7 @@ impl CardBuilder {
         u0_range: [f64; 2],
         v0_range: [f64; 2],
         uv1_inner_u: [f64; 2],
+        uv1_v_range: [f64; 2],
         binormal: DVec3,
         tangent: DVec3,
         is_root: bool,
@@ -404,7 +406,7 @@ impl CardBuilder {
         let du0 = u0_range[1] - u0_range[0];
         let du1 = uv1_inner_u[1] - uv1_inner_u[0];
         let v0_f = map_v0(v0_range, v_coord);
-        let v1_f = to_f32(v_coord);
+        let v1_f = map_v0(uv1_v_range, v_coord);
         let mk_corner = |idx: usize| -> PolyCorner {
             let pv = section.vertices[idx];
             PolyCorner {
@@ -465,6 +467,7 @@ impl CardBuilder {
         v0_range: [f64; 2],
         uv1_outer_u: [f64; 2],
         uv1_inner_u: [f64; 2],
+        uv1_v_range: [f64; 2],
         strip_groups: &[u32],
         regions: &[usize],
         strand_index: i32,
@@ -483,8 +486,8 @@ impl CardBuilder {
                 let du1_in = uv1_inner_u[1] - uv1_inner_u[0];
                 let v0_p = map_v0(v0_range, v_prev);
                 let v0_t = map_v0(v0_range, v_tip);
-                let v1_p = to_f32(v_prev);
-                let v1_t = to_f32(v_tip);
+                let v1_p = map_v0(uv1_v_range, v_prev);
+                let v1_t = map_v0(uv1_v_range, v_tip);
                 let u0_mid = to_f32(f64::midpoint(u0_range[0], u0_range[1]));
 
                 for j in 0..face_count {
@@ -556,6 +559,7 @@ impl CardBuilder {
                     v0_range,
                     uv1_outer_u,
                     uv1_inner_u,
+                    uv1_v_range,
                     ([s_tip, s_tip], [t_tip, t_tip]),
                     strip_groups,
                     regions,
@@ -569,6 +573,7 @@ impl CardBuilder {
                         u0_range,
                         v0_range,
                         uv1_inner_u,
+                        uv1_v_range,
                         s_tip,
                         t_tip,
                         false,
@@ -598,6 +603,7 @@ impl CardBuilder {
                     v0_range,
                     uv1_outer_u,
                     uv1_inner_u,
+                    uv1_v_range,
                     ([s_tip, s_tip], [t_tip, t_tip]),
                     strip_groups,
                     regions,
@@ -611,6 +617,7 @@ impl CardBuilder {
                         u0_range,
                         v0_range,
                         uv1_inner_u,
+                        uv1_v_range,
                         s_tip,
                         t_tip,
                         false,
