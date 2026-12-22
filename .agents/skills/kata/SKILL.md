@@ -233,6 +233,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | --- | --- | --- |
 | `append_chains` | step | Append chains of named model-space pivots under a common parent. |
 | `cluster_chains` | step | Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`. |
+| `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
 | `pose_skeleton` | step | Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind. |
@@ -293,6 +294,7 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | `soft_state` | step | Bundle named results from `soft_solve` into one `start` value for a later solve. |
 | `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
 | `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. |
+| `spring_settle` | step | Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders. |
 
 ### `kata.algorithms.skin`
 
@@ -331,6 +333,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
+| `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_evaluate` | step | Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian. |

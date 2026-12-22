@@ -282,3 +282,13 @@ def soft_solve(
     """Quasi-static equilibrium of soft and pinned bodies in contact."""
     vol_dict = None if volumes is None else {name: dict(vol) for name, vol in volumes.items()}
     return _kata.kernel_soft_solve(dict(settings), {name: _part(mesh) for name, mesh in meshes.items()}, vol_dict)
+
+
+def spring_settle(
+    rig: Mapping[str, Any],
+    spring_bones: Mapping[str, Any],
+    spec: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Deterministic damped Verlet/PBD spring-chain settling with collider repulsion."""
+    settled, report = _kata.kernel_spring_settle(_skeleton(rig), spring_bones, spec)
+    return _rig(settled), report

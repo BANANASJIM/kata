@@ -7,6 +7,7 @@ mod backend;
 mod material;
 mod prepare;
 mod rest;
+pub mod spring_settle;
 mod start;
 mod volume;
 mod weld;

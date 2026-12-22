@@ -16,6 +16,7 @@ mod render;
 mod rest;
 mod rig;
 mod sculpt;
+mod simulate;
 mod skin;
 mod surface;
 mod texture;
@@ -152,10 +153,12 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_coupling,
         rig::kernel_chains,
         rig::kernel_cluster_chains,
+        rig::kernel_fit_colliders,
         rig::kernel_prune,
         rig::kernel_refit,
         rig::kernel_retarget,
         rig::kernel_pose,
+        simulate::kernel_spring_settle,
         skin::kernel_pose_skin,
         skin::kernel_closest_points,
         skin::kernel_transfer_weights,
@@ -223,6 +226,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_stripe_polylines,
         surface::kernel_surface_trace_guides,
         surface::kernel_surface_grid_curves,
+        surface::kernel_extract_strands,
         topology::kernel_quad_patch,
         topology::kernel_topology_edit,
         topology::kernel_cage_topology,

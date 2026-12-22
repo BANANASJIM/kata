@@ -192,3 +192,65 @@ pub(super) fn kernel_cluster_chains<'py>(
     });
     Ok((Skeleton::from_model(result.skeleton), to_python(py, &report)?))
 }
+
+#[pyfunction(signature = (positions, skeleton, joint_subsets, *, kind = "auto", margin_m = 0.005, max_colliders_per_joint = 1, capsule_aspect = 1.35, groups = None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_fit_colliders<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    skeleton: &Skeleton,
+    joint_subsets: &Bound<'py, PyAny>,
+    kind: &str,
+    margin_m: f64,
+    max_colliders_per_joint: usize,
+    capsule_aspect: f64,
+    groups: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
+    let subsets: BTreeMap<String, Vec<usize>> = from_python(joint_subsets, "joint_subsets")?;
+    let fit_kind = kata_rig::colliders::FitKind::parse(kind).map_err(input)?;
+    let parsed_groups: Option<BTreeMap<String, Vec<String>>> = from_python_opt(groups, "groups")?;
+    let skel = skeleton.inner.clone();
+
+    let output = py
+        .detach(|| {
+            kata_rig::colliders::fit_colliders(
+                &pts,
+                &skel,
+                &subsets,
+                fit_kind,
+                margin_m,
+                max_colliders_per_joint,
+                capsule_aspect,
+                parsed_groups.as_ref(),
+            )
+        })
+        .map_err(input)?;
+
+    let per_collider: BTreeMap<String, serde_json::Value> = output
+        .per_collider
+        .into_iter()
+        .map(|(k, st)| {
+            (
+                k,
+                serde_json::json!({
+                    "joint": st.joint,
+                    "kind": st.kind,
+                    "points": st.points,
+                    "radius_m": st.radius_m,
+                    "length_m": st.length_m,
+                    "max_slack_m": st.max_slack_m,
+                }),
+            )
+        })
+        .collect();
+    let report = serde_json::json!({
+        "collider_count": output.spring_bones.colliders.len(),
+        "sphere_count": output.sphere_count,
+        "capsule_count": output.capsule_count,
+        "joints_fitted": output.joints_fitted,
+        "per_collider": per_collider,
+        "warnings": output.warnings,
+    });
+    Ok((to_python(py, &output.spring_bones)?, to_python(py, &report)?))
+}

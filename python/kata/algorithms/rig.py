@@ -246,6 +246,180 @@ def cluster_chains(  # noqa: PLR0913
     return packing.appended_skeleton(skeleton, raw_rig), report
 
 
+def _region_point_indices(geometry: Geometry, region_name: str) -> list[int]:
+    col = f"{selection.REGION_PREFIX}{region_name}"
+    if col not in geometry.face:
+        message = f"unknown face region {region_name!r}"
+        raise ValueError(message)
+    face_mask = np.asarray(geometry.face[col], dtype=bool)
+    tris = packing.triangles(geometry)
+    tri_faces = packing.triangle_faces(geometry)
+    sel_tris = tris[face_mask[tri_faces]]
+    if len(sel_tris) == 0:
+        return []
+    return [int(v) for v in np.unique(sel_tris)]
+
+
+def _subsets_from_mapping(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    mapping: Mapping[str, str | Sequence[int]],
+) -> dict[str, list[int]]:
+    point_ids = geometry.point["id"]
+    subsets: dict[str, list[int]] = {}
+    for joint_name, target in mapping.items():
+        skin_kernel.joint_index(skeleton.names, joint_name)
+        if isinstance(target, str):
+            subsets[joint_name] = _region_point_indices(geometry, target)
+        else:
+            rows, _ = selection.lookup_ids(
+                point_ids,
+                target,
+                name=f"joints[{joint_name!r}]",
+                label="point",
+                allow_empty=True,
+                require_unique=False,
+            )
+            subsets[joint_name] = [int(r) for r in np.unique(rows)]
+    return subsets
+
+
+def _subsets_from_skin(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    target_names: list[str],
+    min_weight: float,
+) -> dict[str, list[int]]:
+    target_indices = {skeleton.names.index(name): name for name in target_names}
+    joints_arr = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+    weights_arr = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
+    if "joints" in geometry.whole:
+        local_names = tuple(geometry.whole["joints"])
+        joints_arr = packing.remap_skin_joints(joints_arr, weights_arr, local_names, skeleton.names, "geometry")
+    subsets: dict[str, list[int]] = {name: [] for name in target_names}
+    for vi, (row_j, row_w) in enumerate(zip(joints_arr.tolist(), weights_arr.tolist(), strict=True)):
+        for ji, w in zip(row_j, row_w, strict=True):
+            if w > 0.0 and w >= min_weight and ji in target_indices:
+                subsets[target_indices[ji]].append(vi)
+    return subsets
+
+
+def _subsets_from_voronoi(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    target_names: list[str],
+) -> dict[str, list[int]]:
+    if not target_names:
+        return {}
+    worlds = world_matrices(skeleton)[:, :3, 3].astype(np.float64)
+    pivots = worlds[[skeleton.names.index(name) for name in target_names]]
+    pts = np.asarray(geometry.point["position"], dtype=np.float64)
+    dists = np.linalg.norm(pts[:, None, :] - pivots[None, :, :], axis=2)
+    nearest = np.argmin(dists, axis=1)
+    subsets: dict[str, list[int]] = {name: [] for name in target_names}
+    for vi, col in enumerate(nearest.tolist()):
+        subsets[target_names[col]].append(vi)
+    return subsets
+
+
+def _subsets_from_skin_or_voronoi(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    requested: Sequence[str] | None,
+    min_weight: float,
+) -> dict[str, list[int]]:
+    if requested is not None:
+        target_names = [str(name) for name in requested]
+        for name in target_names:
+            skin_kernel.joint_index(skeleton.names, name)
+    else:
+        target_names = list(skeleton.names)
+
+    if "skin_joint" in geometry.point and "skin_weight" in geometry.point:
+        subsets = _subsets_from_skin(geometry, skeleton, target_names, min_weight)
+    else:
+        subsets = _subsets_from_voronoi(geometry, skeleton, target_names)
+    return {name: idxs for name, idxs in subsets.items() if idxs} if requested is None else subsets
+
+
+@register(id="fit_colliders")
+def fit_colliders(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    joints: Sequence[str] | Mapping[str, str | Sequence[int]] | None = None,
+    regions: Mapping[str, str] | None = None,
+    kind: str = "auto",
+    margin_m: float = 0.005,
+    max_colliders_per_joint: int = 1,
+    capsule_aspect: float = 1.35,
+    min_weight: float = 0.25,
+    groups: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[Data, dict[str, Any]]:
+    """Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames.
+
+    Associates mesh vertices with skeleton joints via explicit `regions` (`{joint: region_name}`), an explicit
+    `joints` mapping (`{joint: region_name | [point_ids]}`), a `joints` sequence using skin weights (`>= min_weight`)
+    or nearest-joint assignment when unskinned, or `None` to fit every weighted joint. Computes exact local-space
+    offsets, tails, and radii relative to each joint's world transform.
+
+    Returns `(Data(spring_bones), report)` where `Data.value` matches the `VRMC_springBone` 1.0 schema consumed
+    directly by `kata.export_vrm(..., spring_bones=...)` and `simulate.spring_settle`.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> from kata.core.value import Geometry
+    >>> s = append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    >>> g = Geometry.polygons(
+    ...     [[0.05, 1.0, 0.0], [-0.05, 1.0, 0.0], [0.0, 1.05, 0.0], [0.0, 0.95, 0.0]],
+    ...     [[0, 1, 2], [0, 2, 3]],
+    ... )
+    >>> cols, report = fit_colliders(g, s, joints=["root"], kind="sphere", margin_m=0.005)
+    >>> report["sphere_count"], "root_col" in cols.value["colliders"]
+    (1, True)
+    """
+    if kind not in ("sphere", "capsule", "auto"):
+        message = f"kind must be 'sphere', 'capsule', or 'auto'; got {kind!r}"
+        raise ValueError(message)
+    if (
+        isinstance(max_colliders_per_joint, bool)
+        or not isinstance(max_colliders_per_joint, int)
+        or max_colliders_per_joint < 1
+    ):
+        message = f"max_colliders_per_joint must be an integer >= 1, got {max_colliders_per_joint!r}"
+        raise ValueError(message)
+    if not np.isfinite(min_weight) or not (0.0 <= float(min_weight) <= 1.0):
+        message = f"min_weight must be in [0, 1], got {min_weight!r}"
+        raise ValueError(message)
+
+    joint_subsets: dict[str, list[int]]
+    if regions is not None:
+        if isinstance(joints, Mapping):
+            message = "pass either a joints mapping or regions, not both"
+            raise ValueError(message)
+        joint_subsets = _subsets_from_mapping(geometry, skeleton, regions)
+        if joints is not None:
+            extra_names = [name for name in joints if name not in joint_subsets]
+            if extra_names:
+                joint_subsets |= _subsets_from_skin_or_voronoi(geometry, skeleton, extra_names, float(min_weight))
+    elif isinstance(joints, Mapping):
+        joint_subsets = _subsets_from_mapping(geometry, skeleton, joints)
+    else:
+        joint_subsets = _subsets_from_skin_or_voronoi(geometry, skeleton, joints, float(min_weight))
+
+    parsed_groups = None if groups is None else {str(k): [str(j) for j in v] for k, v in groups.items()}
+    sb_dict, report = native.fit_colliders(
+        geometry.point["position"],
+        _columns(skeleton),
+        joint_subsets,
+        kind=kind,
+        margin_m=float(margin_m),
+        max_colliders_per_joint=int(max_colliders_per_joint),
+        capsule_aspect=float(capsule_aspect),
+        groups=parsed_groups,
+    )
+    return Data(sb_dict), report
+
+
 def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
     if "point" in spec:
         return np.asarray(spec["point"], float)
