@@ -7,7 +7,7 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
-import inspect
+import inspect as _inspect
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -21,6 +21,7 @@ from kata.core.error import Failed, Refused
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step
 from kata.core.value import Data, Geometry, Image, Skeleton
+from kata.inspect import compare_images, contact_sheet, orbit_camera, render_orbit, write_review_html
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
@@ -53,6 +54,8 @@ __all__ = [
     "algorithm",
     "algorithms",
     "compare",
+    "compare_images",
+    "contact_sheet",
     "export",
     "export_glb",
     "export_mtlx",
@@ -63,11 +66,14 @@ __all__ = [
     "map_for_export",
     "note",
     "open",
+    "orbit_camera",
     "read_image",
     "render",
+    "render_orbit",
     "save",
     "spec",
     "write_image",
+    "write_review_html",
 ]
 
 
@@ -115,7 +121,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
 
 
 def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = False) -> dict[str, Any]:
-    sig = inspect.signature(obj)
+    sig = _inspect.signature(obj)
     if drop_self and "self" in sig.parameters:
         sig = sig.replace(parameters=[param for key, param in sig.parameters.items() if key != "self"])
     entry: dict[str, Any] = {
@@ -124,8 +130,8 @@ def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = Fal
         "summary": algorithm.doc_summary(obj),
     }
     if full:
-        entry["doc"] = inspect.getdoc(obj)
-        entry["returns"] = obj.__name__ if inspect.isclass(obj) else algorithm.format_annotation(sig.return_annotation)
+        entry["doc"] = _inspect.getdoc(obj)
+        entry["returns"] = obj.__name__ if _inspect.isclass(obj) else algorithm.format_annotation(sig.return_annotation)
     return entry
 
 
@@ -136,6 +142,11 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.gc", gc),
         ("kata.compare", compare),
         ("kata.render", render),
+        ("kata.orbit_camera", orbit_camera),
+        ("kata.compare_images", compare_images),
+        ("kata.render_orbit", render_orbit),
+        ("kata.contact_sheet", contact_sheet),
+        ("kata.write_review_html", write_review_html),
         ("kata.export", export),
         ("kata.export_glb", export_glb),
         ("kata.export_vrm", export_vrm),
@@ -254,7 +265,7 @@ def _entry_rank(
         return 0
     id_lower = entry.id.lower()
     fn_lower = entry.function.__name__.lower()
-    doc_lower = (inspect.getdoc(entry.function) or "").lower()
+    doc_lower = (_inspect.getdoc(entry.function) or "").lower()
     return _search_rank(
         needle,
         exact_keys=(id_lower, fn_lower),
@@ -280,7 +291,7 @@ def _search_api_entries(
         bare_lower = name_lower.removeprefix("kata.")
         leaf_lower = name_lower.rsplit(".", 1)[-1]
         summary_lower = algorithm.doc_summary(obj).lower()
-        doc_lower = (inspect.getdoc(obj) or "").lower()
+        doc_lower = (_inspect.getdoc(obj) or "").lower()
         rank = _search_rank(
             needle,
             exact_keys=(name_lower, bare_lower, leaf_lower),
