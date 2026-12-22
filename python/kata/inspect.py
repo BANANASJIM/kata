@@ -6,6 +6,7 @@ import base64
 import html
 import json
 import math
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -32,8 +33,9 @@ type OverlayMode = Literal["red_cyan", "diff"]
 _DEFAULT_DISTANCE_M = 2.5
 _FULL_FRAME_HEIGHT_MM = 24.0
 _FRAME_MARGIN = 0.05
-_MIN_FALLBACK_RADIUS = 0.5
+_MIN_FALLBACK_RADIUS = 1e-3
 _DIFF_GAIN = 4.0
+_TEMPLATE_TOKEN_RE = re.compile(r"__TITLE__|__PLATES_JSON__")
 _LUMA_WEIGHTS = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 _COMPARE_MODES = frozenset({"triptych", "side_by_side", "red_cyan", "diff"})
 _OVERLAY_MODES = frozenset({"red_cyan", "diff"})
@@ -543,7 +545,7 @@ footer { border-top: 1px solid var(--border); flex-direction: column; align-item
 (() => {
   const PLATES = __PLATES_JSON__;
   const state = {
-    group: "All", filtered: PLATES.map((_, i) => i), cursor: 0, side: "a",
+    group: null, filtered: PLATES.map((_, i) => i), cursor: 0, side: "a",
     overlayOpacity: 0, lastOverlayOpacity: 80, zoom: 1, panX: 0, panY: 0,
     dragging: false, dragStartX: 0, dragStartY: 0,
   };
@@ -592,7 +594,8 @@ footer { border-top: 1px solid var(--border); flex-direction: column; align-item
     const plate = currentPlate();
     if (!plate.bSrc) state.side = "a";
     el.baseImg.src = state.side === "b" && plate.bSrc ? plate.bSrc : plate.aSrc;
-    el.overlayImg.src = plate.overlaySrc || ""; el.overlayImg.style.display = plate.overlaySrc ? "block" : "none";
+    if (plate.overlaySrc) { el.overlayImg.src = plate.overlaySrc; el.overlayImg.style.display = "block"; }
+    else { el.overlayImg.removeAttribute("src"); el.overlayImg.style.display = "none"; }
     el.abBtn.disabled = !plate.bSrc;
     el.abBtn.textContent = plate.bSrc ? `${plate.labelA} / ${plate.labelB} (Space)` : plate.labelA;
     el.abBtn.classList.toggle("active", state.side === "b" && Boolean(plate.bSrc));
@@ -621,19 +624,20 @@ footer { border-top: 1px solid var(--border); flex-direction: column; align-item
   function setGroup(group) {
     state.group = group;
     const prevIdx = state.filtered[state.cursor];
-    state.filtered = PLATES.map((_, i) => i).filter((i) => group === "All" || PLATES[i].group === group);
+    state.filtered = PLATES.map((_, i) => i).filter((i) => group === null || PLATES[i].group === group);
     const keepPos = state.filtered.indexOf(prevIdx);
     state.cursor = keepPos >= 0 ? keepPos : 0;
     if (!el.keepZoom.checked) resetView();
     renderPills(); renderPlate();
   }
   function renderPills() {
-    const groups = ["All"];
+    const groups = [null];
     PLATES.forEach((p) => { if (p.group && !groups.includes(p.group)) groups.push(p.group); });
     el.pills.textContent = "";
     groups.forEach((group) => {
       const pill = document.createElement("button");
-      pill.type = "button"; pill.className = group === state.group ? "pill active" : "pill"; pill.textContent = group;
+      pill.type = "button"; pill.className = group === state.group ? "pill active" : "pill";
+      pill.textContent = group === null ? "All" : group;
       pill.addEventListener("click", () => setGroup(group));
       el.pills.appendChild(pill);
     });
@@ -675,6 +679,7 @@ footer { border-top: 1px solid var(--border); flex-direction: column; align-item
   el.viewport.addEventListener("pointerup", stopDrag);
   el.viewport.addEventListener("pointercancel", stopDrag);
   window.addEventListener("keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target && event.target.tagName === "INPUT" && event.target.type === "range") return;
     if (event.code === "Space") { event.preventDefault(); toggleSide(); }
     else if (event.key === "ArrowLeft") { event.preventDefault(); selectCursor(state.cursor - 1); }
@@ -711,10 +716,11 @@ def write_review_html(
         message = "write_review_html requires at least one plate"
         raise ValueError(message)
     serialized = [_serialize_plate(plate, idx) for idx, plate in enumerate(plate_list)]
-    escaped_title = html.escape(title, quote=True)
-    document = _REVIEW_HTML_TEMPLATE.replace("__TITLE__", escaped_title).replace(
-        "__PLATES_JSON__", _safe_json_for_script(serialized)
-    )
+    replacements = {
+        "__TITLE__": html.escape(title, quote=True),
+        "__PLATES_JSON__": _safe_json_for_script(serialized),
+    }
+    document = _TEMPLATE_TOKEN_RE.sub(lambda match: replacements[match.group(0)], _REVIEW_HTML_TEMPLATE)
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(document, encoding="utf-8")

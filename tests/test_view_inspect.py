@@ -263,7 +263,7 @@ def test_write_review_html_offline_xss_safe_and_controls(tmp_path: Path) -> None
         decoded = base64.b64decode(uri.split(",", 1)[1])
         assert decoded[:8] == b"\x89PNG\r\n\x1a\n"
 
-    # Interactive control hooks are wired.
+    # Interactive control hooks and JS edge-case guards are wired.
     for token in (
         "Space",
         "ArrowLeft",
@@ -273,8 +273,21 @@ def test_write_review_html_offline_xss_safe_and_controls(tmp_path: Path) -> None
         "groupPills",
         "wheel",
         "pointerdown",
+        "event.ctrlKey || event.metaKey || event.altKey",
+        'removeAttribute("src")',
+        "group: null",
     ):
         assert token in content
+
+    # Placeholder tokens in title must not be re-expanded into HTML headings or <title>.
+    placeholder_out = kata.write_review_html(
+        [{"a": img_a, "b": img_b, "label": "p1", "group": "All"}],
+        tmp_path / "placeholder.html",
+        title="Bug __PLATES_JSON__ Test",
+    )
+    placeholder_html = placeholder_out.read_text(encoding="utf-8")
+    assert "<title>Bug __PLATES_JSON__ Test</title>" in placeholder_html
+    assert "<h1>Bug __PLATES_JSON__ Test</h1>" in placeholder_html
 
     with pytest.raises(ValueError, match="at least one plate"):
         kata.write_review_html([], tmp_path / "empty.html")
@@ -344,6 +357,16 @@ def test_render_orbit_poles_compare_contact_sheet_and_html(tmp_path: Path) -> No
     )
     assert html_path.is_file()
     assert "data:image/png;base64," in html_path.read_text(encoding="utf-8")
+
+    # Sub-meter mesh auto-framing uses true bounding radius instead of clamping to 0.5 m.
+    tiny_values = {"prop/tiny": _box(center=(0.0, 0.0, 0.0), half=0.05)}
+    tiny_shots = kata.render_orbit(tiny_values, azimuths=(0.0,), looks=({"shader": "clay"},), size=(64, 64))
+    tiny_cam_pos = np.array(tiny_shots[0].camera.value["view"])
+    # Distance from origin for a 0.10 m cube (radius=0.0866 m) at 35 deg FOV should be ~0.30 m, not ~1.75 m.
+    cam_dist = float(np.linalg.norm(tiny_cam_pos[:3, 3]))
+    assert 0.2 < cam_dist < 0.45
+    hit_fraction = float(np.mean(tiny_shots[0].images["id"].pixels[:, :, 0] >= 0))
+    assert hit_fraction > 0.2
 
     with pytest.raises(ValueError, match="non-empty Geometry"):
         kata.render_orbit({}, azimuths=(0,), looks=(None,), size=(32, 32))
