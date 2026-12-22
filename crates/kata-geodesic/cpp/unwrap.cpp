@@ -80,9 +80,10 @@ inline Svd2 svd2_positive(const Mat2& j) {
     const double q = std::hypot(e, h);
     const double r = std::hypot(f, g);
     const double s1 = q + r;
-    const double s2 = std::max(q - r, 0.0);
-    const double a1 = (r > 1e-15) ? std::atan2(g, f) : 0.0;
-    const double a2 = (q > 1e-15) ? std::atan2(h, e) : 0.0;
+    const double det = mat2_det(j);
+    const double s2 = (s1 > 0.0 && det > 0.0) ? (det / s1) : 0.0;
+    const double a1 = (r > 1e-15 * s1) ? std::atan2(g, f) : 0.0;
+    const double a2 = (q > 1e-15 * s1) ? std::atan2(h, e) : 0.0;
     const double phi = 0.5 * (a1 + a2);
     const double theta = 0.5 * (a1 - a2);
     const double cp = std::cos(phi);
@@ -202,16 +203,25 @@ bool compute_tutte(ManifoldSurfaceMesh& mesh, const std::vector<Vector3>& positi
     BoundaryLoop loop = *mesh.boundaryLoops().begin();
     std::vector<size_t> bdy_verts;
     std::vector<double> edge_lens;
-    double perimeter = 0.0;
+    double raw_perimeter = 0.0;
     for (Halfedge he : loop.adjacentHalfedges()) {
         size_t u = he.tailVertex().getIndex();
         size_t v = he.tipVertex().getIndex();
-        double len = std::max(norm(positions[v] - positions[u]), 1e-12);
+        double len = norm(positions[v] - positions[u]);
         bdy_verts.push_back(u);
         edge_lens.push_back(len);
+        raw_perimeter += len;
+    }
+    if (bdy_verts.size() < 3)
+        return false;
+    const double avg_len = raw_perimeter / static_cast<double>(bdy_verts.size());
+    const double len_floor = (avg_len > 0.0) ? (1e-9 * avg_len) : 1e-12;
+    double perimeter = 0.0;
+    for (double& len : edge_lens) {
+        len = std::max(len, len_floor);
         perimeter += len;
     }
-    if (bdy_verts.size() < 3 || perimeter <= 0.0)
+    if (perimeter <= 0.0)
         return false;
 
     // BoundaryLoop halfedges orbit clockwise relative to interior faces; negative angles yield CCW interior faces.
@@ -377,8 +387,9 @@ bool compute_lscm(ManifoldSurfaceMesh& mesh, const std::vector<Vector3>& positio
             }
         }
     }
+    const double lscm_reg = 1e-14 / total_area3d;
     for (int i = 0; i < n_dof; i++) {
-        triplets.emplace_back(i, i, 1e-14);
+        triplets.emplace_back(i, i, lscm_reg);
     }
 
     Eigen::SparseMatrix<double> mat(n_dof, n_dof);
@@ -415,6 +426,8 @@ bool compute_bff(ManifoldSurfaceMesh& mesh, VertexPositionGeometry& geo, const s
         }
         return has_all_positive_area(uv, frames, total_area3d);
     } catch (const std::exception&) {
+        return false;
+    } catch (...) {
         return false;
     }
 }
@@ -507,7 +520,8 @@ double max_flip_free_step(const std::vector<std::array<double, 2>>& uv, const st
     return t_max;
 }
 
-size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFrame>& frames, size_t max_iterations) {
+size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFrame>& frames, double total_area3d,
+                size_t max_iterations) {
     const size_t n_verts = uv.size();
     if (n_verts <= 1 || max_iterations == 0)
         return 0;
@@ -521,6 +535,8 @@ size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFra
     // Pin vertex 0 to fix translation; free unknowns are [du_1..du_{V-1}, dv_1..dv_{V-1}].
     const int n_free = static_cast<int>(n_verts - 1);
     const int n_dof = 2 * n_free;
+    const double diag_reg = 1e-9 / total_area3d;
+    const double step_norm_sq_tol = 1e-24 * total_area3d;
 
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> solver;
     bool analyzed = false;
@@ -533,10 +549,17 @@ size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFra
     for (size_t iter = 0; iter < max_iterations; iter++) {
         triplets.clear();
         Eigen::VectorXd rhs = Eigen::VectorXd::Zero(n_dof);
+        bool assembly_ok = true;
 
         for (const TriFrame& tf : frames) {
             Mat2 j = tri_jacobian(uv, tf);
             Svd2 svd = svd2_positive(j);
+            constexpr double kMinSafeSingular = 1e-100;
+            if (!std::isfinite(svd.s1) || !std::isfinite(svd.s2) || svd.s1 <= kMinSafeSingular ||
+                svd.s2 <= kMinSafeSingular) {
+                assembly_ok = false;
+                break;
+            }
 
             // Symmetric Dirichlet proxy weights w_i^2 = (s_i - s_i^-3) / (s_i - 1) = 1 + s_i^-1 + s_i^-2 + s_i^-3.
             auto proxy_weight_sq = [](double s) {
@@ -554,8 +577,14 @@ size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFra
             double m11 = svd.u.m10 * svd.u.m10 * w1_sq + svd.u.m11 * svd.u.m11 * w2_sq;
 
             // Exact half-gradient of Symmetric Dirichlet wrt J: D = U * diag(s1 - s1^-3, s2 - s2^-3) * V^T.
-            double g1 = svd.s1 - 1.0 / (svd.s1 * svd.s1 * svd.s1);
-            double g2 = svd.s2 - 1.0 / (svd.s2 * svd.s2 * svd.s2);
+            double s1_inv = 1.0 / svd.s1;
+            double s2_inv = 1.0 / svd.s2;
+            double g1 = svd.s1 - (s1_inv * s1_inv) * s1_inv;
+            double g2 = svd.s2 - (s2_inv * s2_inv) * s2_inv;
+            if (!std::isfinite(w1_sq) || !std::isfinite(w2_sq) || !std::isfinite(g1) || !std::isfinite(g2)) {
+                assembly_ok = false;
+                break;
+            }
             Mat2 d_grad{
                 svd.u.m00 * g1 * svd.vt.m00 + svd.u.m01 * g2 * svd.vt.m10,
                 svd.u.m00 * g1 * svd.vt.m01 + svd.u.m01 * g2 * svd.vt.m11,
@@ -585,9 +614,11 @@ size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFra
                 }
             }
         }
+        if (!assembly_ok)
+            break;
 
         for (int i = 0; i < n_dof; i++) {
-            triplets.emplace_back(i, i, 1e-9);
+            triplets.emplace_back(i, i, diag_reg);
         }
 
         Eigen::SparseMatrix<double> hess(n_dof, n_dof);
@@ -603,7 +634,7 @@ size_t run_slim(std::vector<std::array<double, 2>>& uv, const std::vector<TriFra
         Eigen::VectorXd delta = solver.solve(rhs);
         if (solver.info() != Eigen::Success || !delta.allFinite())
             break;
-        if (delta.squaredNorm() <= 1e-24)
+        if (delta.squaredNorm() <= step_norm_sq_tol)
             break;
 
         step[0] = {0.0, 0.0};
@@ -648,7 +679,7 @@ extern "C" {
 // method: 0 = bff, 1 = lscm, 2 = slim. Returns 0 on success.
 int32_t kata_unwrap_island(const double* xyz, size_t vertices, const uint32_t* triangles, size_t faces, int32_t method,
                            size_t iterations, double* out_uv, int32_t* out_used_tutte_fallback,
-                           size_t* out_iterations_run, char* error, size_t error_length) {
+                           size_t* out_iterations_run, char* error, size_t error_length) noexcept {
     try {
         if (vertices < 3 || faces == 0) {
             copy_error("island must have at least 3 vertices and 1 triangle", error, error_length);
@@ -754,7 +785,7 @@ int32_t kata_unwrap_island(const double* xyz, size_t vertices, const uint32_t* t
                 }
                 used_tutte = true;
             }
-            iters_run = run_slim(uv, frames, iterations);
+            iters_run = run_slim(uv, frames, total_area3d, iterations);
         } else {
             copy_error("unknown unwrap method", error, error_length);
             return 1;
@@ -774,6 +805,9 @@ int32_t kata_unwrap_island(const double* xyz, size_t vertices, const uint32_t* t
         return 0;
     } catch (const std::exception& problem) {
         copy_error(problem.what(), error, error_length);
+        return 1;
+    } catch (...) {
+        copy_error("unknown C++ exception in kata_unwrap_island", error, error_length);
         return 1;
     }
 }

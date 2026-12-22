@@ -740,7 +740,14 @@ def _write_seam_edges(geometry: Geometry, seam_pairs: set[tuple[int, int]]) -> d
         if not seam_pairs:
             return {}
         ordered = sorted(seam_pairs)
-        return {"point": np.asarray(ordered, dtype=np.uint32), "seam": np.ones(len(ordered), dtype=bool)}
+        out_edges: dict[str, Any] = {
+            "point": np.asarray(ordered, dtype=np.uint32),
+            "seam": np.ones(len(ordered), dtype=bool),
+        }
+        for col, arr in geometry.edge.items():
+            if col not in ("point", "seam"):
+                out_edges[col] = np.zeros((len(ordered), *arr.shape[1:]), dtype=arr.dtype)
+        return out_edges
 
     existing_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
     existing_keys = [(int(u), int(v)) if u <= v else (int(v), int(u)) for u, v in existing_pts]
@@ -750,7 +757,7 @@ def _write_seam_edges(geometry: Geometry, seam_pairs: set[tuple[int, int]]) -> d
         if added
         else existing_pts.astype(np.uint32)
     )
-    out_edges: dict[str, Any] = {
+    out_edges = {
         "point": all_pts,
         "seam": np.array([key in seam_pairs for key in existing_keys + added], dtype=bool),
     }
@@ -883,6 +890,10 @@ def _existing_seam_pairs(geometry: Geometry) -> set[tuple[int, int]]:
     return pairs
 
 
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int | np.integer) and not isinstance(value, bool | np.bool_)
+
+
 def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) -> set[tuple[int, int]]:
     if "id" not in geometry.point:
         message = "explicit seams require point['id'] on geometry"
@@ -894,7 +905,7 @@ def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) 
             message = f"seams[{idx}] must be a [point_id_a, point_id_b] pair, got length {len(pair)}"
             raise ValueError(message)
         pid_a, pid_b = pair[0], pair[1]
-        if isinstance(pid_a, bool) or isinstance(pid_b, bool):
+        if not _is_strict_int(pid_a) or not _is_strict_int(pid_b):
             message = f"seams[{idx}] point IDs must be integers"
             raise TypeError(message)
         rows_a = row_lookup.get(int(pid_a))
@@ -902,7 +913,11 @@ def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) 
         if rows_a is None or rows_b is None:
             message = f"seams[{idx}] references unknown point ID ({pid_a}, {pid_b})"
             raise ValueError(message)
-        u, v = rows_a[-1], rows_b[-1]
+        if len(rows_a) > 1 or len(rows_b) > 1:
+            dup_id = int(pid_a) if len(rows_a) > 1 else int(pid_b)
+            message = f"seams[{idx}] references ambiguous duplicate point ID {dup_id}"
+            raise ValueError(message)
+        u, v = rows_a[0], rows_b[0]
         if u == v:
             message = f"seams[{idx}] endpoints must be distinct points, got {pid_a}"
             raise ValueError(message)
@@ -943,10 +958,15 @@ def uv_unwrap(  # noqa: PLR0913
     if rotation not in _PACK_ROTATIONS:
         message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
         raise ValueError(message)
-    if isinstance(margin, bool) or not math.isfinite(margin) or not 0.0 <= margin < _MAX_UNWRAP_MARGIN:
+    if (
+        isinstance(margin, bool | np.bool_)
+        or not isinstance(margin, int | float | np.integer | np.floating)
+        or not math.isfinite(float(margin))
+        or not 0.0 <= float(margin) < _MAX_UNWRAP_MARGIN
+    ):
         message = f"margin must be finite and in [0.0, {_MAX_UNWRAP_MARGIN}), got {margin!r}"
         raise ValueError(message)
-    if isinstance(iterations, bool) or iterations < 0:
+    if not _is_strict_int(iterations) or int(iterations) < 0:
         message = f"iterations must be a nonnegative integer, got {iterations!r}"
         raise ValueError(message)
     if not uv_set or uv_set == "point":

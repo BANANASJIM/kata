@@ -309,6 +309,46 @@ def test_uv_unwrap_custom_uv_set_and_recipe_replay_determinism(tmp_path: Path) -
     assert char.receipt.reports["unwrap_dome"] == direct_rep
 
 
+def test_uv_unwrap_empty_edge_table_with_extra_columns_and_explicit_seams() -> None:
+    segs, rows = 8, 2
+    cyl = _open_quad_cylinder(segs=segs, rows=rows).replace(
+        edge={
+            "point": np.empty((0, 2), dtype=np.uint32),
+            "crease": np.empty((0,), dtype=np.float32),
+        }
+    )
+    pids = cyl.point["id"]
+    seams = [[int(pids[r * segs]), int(pids[(r + 1) * segs])] for r in range(rows)]
+    out, rep = texture.uv_unwrap(cyl, seams=seams)
+    assert rep["islands"] == 1
+    assert rep["flipped_triangles"] == 0
+    assert out.edge["point"].shape == (rows, 2)
+    assert out.edge["seam"].shape == (rows,)
+    assert bool(np.all(out.edge["seam"]))
+    assert out.edge["crease"].shape == (rows,)
+    assert out.edge["crease"].dtype == np.float32
+    np.testing.assert_array_equal(out.edge["crease"], np.zeros(rows, dtype=np.float32))
+
+
+def test_uv_unwrap_zero_margin_packs_without_overlap() -> None:
+    mesh = _concave_multi_island_mesh()
+    out, rep = texture.uv_unwrap(mesh, margin=0.0, rotation="cardinal")
+    assert rep["islands"] == 2
+    assert rep["flipped_triangles"] == 0
+    uvs = out.corner["uv"]
+    assert float(uvs.min()) >= 0.0
+    assert float(uvs.max()) <= 1.0
+
+    uvs64 = uvs.astype(np.float64)
+    tri_corners = packing.fan(np.arange(len(uvs64), dtype=np.int64), mesh.face["size"])
+    tri_faces = packing.triangle_faces(mesh)
+    island0_tris = [uvs64[c] for c, f in zip(tri_corners, tri_faces, strict=True) if int(f) < 3]
+    island1_tris = [uvs64[c] for c, f in zip(tri_corners, tri_faces, strict=True) if int(f) == 3]
+    for ta in island0_tris:
+        for tb in island1_tris:
+            assert not _tris_strictly_overlap_2d(ta, tb)
+
+
 def test_uv_unwrap_validation_errors() -> None:
     quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[1, 2, 3, 4])
     with pytest.raises(ValueError, match="unwrap method"):
@@ -319,7 +359,19 @@ def test_uv_unwrap_validation_errors() -> None:
         texture.uv_unwrap(quad, margin=-0.01)
     with pytest.raises(ValueError, match="iterations"):
         texture.uv_unwrap(quad, iterations=-1)
+    with pytest.raises(ValueError, match="iterations"):
+        texture.uv_unwrap(quad, iterations=2.5)
+    with pytest.raises(ValueError, match="iterations"):
+        texture.uv_unwrap(quad, iterations=True)
     with pytest.raises(ValueError, match="uv_set"):
         texture.uv_unwrap(quad, uv_set="point")
     with pytest.raises(ValueError, match="unknown point ID"):
         texture.uv_unwrap(quad, seams=[[1, 999]])
+    with pytest.raises(TypeError, match="integers"):
+        texture.uv_unwrap(quad, seams=[[1.5, 2]])
+    with pytest.raises(TypeError, match="integers"):
+        texture.uv_unwrap(quad, seams=[[True, 2]])
+
+    dup_quad = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4, point_ids=[1, 1, 3, 4])
+    with pytest.raises(ValueError, match="duplicate point ID"):
+        texture.uv_unwrap(dup_quad, seams=[[1, 3]])

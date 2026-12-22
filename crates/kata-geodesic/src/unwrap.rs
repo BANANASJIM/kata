@@ -289,4 +289,91 @@ mod tests {
             "unexpected error: {err}"
         );
     }
+
+    #[test]
+    fn slim_strictly_improves_high_anisotropy_tutte_fallback_without_nan() {
+        // Deep folded-rim anisotropic cap where conformal BFF and LSCM both fail and fall back to
+        // Tutte convex-disk embedding with extreme singular-value ratio s1/s2.
+        let (mut pts, tris) = deep_spherical_cap(6, 12, 3.05);
+        for (i, p) in pts.iter_mut().enumerate().skip(1) {
+            p[2] *= 15.0;
+            if i % 12 == 0 {
+                p[0] *= -0.9;
+                p[2] -= 12.0;
+            }
+        }
+
+        let tutte_only = unwrap_island(&pts, &tris, UnwrapMethod::Slim, 0).expect("tutte init");
+        let slim = unwrap_island(&pts, &tris, UnwrapMethod::Slim, 25).expect("tutte then slim");
+
+        assert!(tutte_only.used_tutte_fallback, "expected Tutte fallback on folded cap");
+        assert!(slim.used_tutte_fallback, "expected Tutte fallback before SLIM");
+        assert!(
+            slim.iterations_run > 0,
+            "SLIM should make progress after Tutte fallback"
+        );
+        assert!(slim.uvs.iter().all(|uv| uv[0].is_finite() && uv[1].is_finite()));
+        assert!(tris.iter().all(|&t| signed_area_2d(&slim.uvs, t) > 0.0));
+
+        let e_tutte = symmetric_dirichlet(&pts, &tris, &tutte_only.uvs);
+        let e_slim = symmetric_dirichlet(&pts, &tris, &slim.uvs);
+        assert!(e_tutte.is_finite() && e_slim.is_finite());
+        assert!(
+            e_slim < e_tutte,
+            "SLIM ({e_slim:.4}) must strictly reduce Symmetric Dirichlet energy from Tutte ({e_tutte:.4})"
+        );
+    }
+
+    #[test]
+    fn huge_scale_tutte_and_slim_are_scale_invariant() {
+        let (unit_pts, tris) = deep_spherical_cap(6, 12, 3.05);
+        let mut folded_unit = unit_pts;
+        for (i, p) in folded_unit.iter_mut().enumerate().skip(1) {
+            if i % 12 == 0 {
+                p[0] *= -0.9;
+                p[2] -= 0.8;
+            }
+        }
+        let scale = 1e5_f64;
+        let folded_huge: Vec<[f64; 3]> = folded_unit
+            .iter()
+            .map(|p| [p[0] * scale, p[1] * scale, p[2] * scale])
+            .collect();
+
+        let unit_res = unwrap_island(&folded_unit, &tris, UnwrapMethod::Slim, 25).expect("unit scale slim");
+        let huge_res = unwrap_island(&folded_huge, &tris, UnwrapMethod::Slim, 25).expect("huge scale slim");
+
+        assert!(unit_res.used_tutte_fallback && huge_res.used_tutte_fallback);
+        assert!(huge_res.iterations_run > 0);
+        assert!(huge_res.uvs.iter().all(|uv| uv[0].is_finite() && uv[1].is_finite()));
+        assert!(tris.iter().all(|&t| signed_area_2d(&huge_res.uvs, t) > 0.0));
+
+        let e_unit = symmetric_dirichlet(&folded_unit, &tris, &unit_res.uvs);
+        let e_huge = symmetric_dirichlet(&folded_huge, &tris, &huge_res.uvs);
+        let rel_diff = (e_huge - e_unit).abs() / e_unit.max(1.0);
+        assert!(
+            rel_diff < 1e-3,
+            "expected scale-invariant SLIM energy: unit={e_unit:.6}, huge={e_huge:.6} (rel_diff={rel_diff:.6})"
+        );
+    }
+
+    #[test]
+    fn bff_handles_zero_interior_vertices_strip() {
+        // Two-quad ribbon (6 vertices, 4 triangles): every vertex lies on the boundary loop.
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.2],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.2],
+        ];
+        let tris = [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]];
+
+        let res = unwrap_island(&pts, &tris, UnwrapMethod::Bff, 0).expect("zero-interior bff");
+        assert!(res.uvs.iter().all(|uv| uv[0].is_finite() && uv[1].is_finite()));
+        assert!(tris.iter().all(|&t| signed_area_2d(&res.uvs, t) > 0.0));
+        let energy = symmetric_dirichlet(&pts, &tris, &res.uvs);
+        assert!(energy.is_finite() && energy < 4.5, "unexpected energy {energy:.4}");
+    }
 }

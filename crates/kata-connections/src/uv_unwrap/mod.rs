@@ -362,7 +362,8 @@ fn triangle_stretch(isl: &IslandMesh, tri: [u32; 3], global_scale: f64) -> Optio
     let sv_q = diag_sum.hypot(off_diff);
     let sv_r = diag_diff.hypot(off_sum);
     let s1 = (sv_q + sv_r).max(1e-12);
-    let s2 = (sv_q - sv_r).abs().max(1e-12);
+    let det = jac[0][0].mul_add(jac[1][1], -jac[0][1] * jac[1][0]).abs();
+    let s2 = (det / s1).max(1e-12);
     let gamma_max = 1.0 / s2;
     let gamma_min = 1.0 / s1;
     let area3d = 0.5 * two_area;
@@ -488,6 +489,23 @@ pub fn uv_unwrap(
     }
 
     pack_islands(&mut islands, options.margin, options.rotation)?;
+
+    // Quantize packed island UVs to returned f32 precision before metrics so reported
+    // flipped_triangles, utilization, stretch, and texel_density_cv match corner["uv"] exactly.
+    for isl in &mut islands {
+        for uv in &mut isl.uvs {
+            #[allow(clippy::cast_possible_truncation)]
+            let u = uv[0] as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let v = uv[1] as f32;
+            *uv = [f64::from(u), f64::from(v)];
+        }
+        isl.area_2d = isl
+            .triangles
+            .iter()
+            .map(|&t| tri_signed_area_2d(&isl.uvs, t).max(0.0))
+            .sum();
+    }
 
     let (flipped_triangles, utilization, stretch_l2, stretch_linf, texel_density_cv) = compute_metrics(&islands);
     let mut corner_uvs = Vec::with_capacity(corners.len());
@@ -707,5 +725,60 @@ mod tests {
         assert_eq!(out.report.flipped_triangles, 0);
         // Corner 1 of quad 0 (vertex 1) and corner 0 of quad 1 (vertex 1) were split across the dart seam.
         assert_eq!(out.corner_uvs.len(), 16);
+    }
+
+    #[test]
+    fn metrics_match_quantized_f32_uvs_and_zero_margin_packs_cleanly() {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.5, 0.0, 1.0],
+            [0.5, 0.5, 1.0],
+            [0.0, 0.5, 1.0],
+        ];
+        let sizes = [4_u32, 4];
+        let corners = [0, 1, 2, 3, 4, 5, 6, 7];
+        let out = uv_unwrap(
+            &pts,
+            &sizes,
+            &corners,
+            &[],
+            UvUnwrapOptions {
+                method: UnwrapMethod::Slim,
+                margin: 0.0,
+                rotation: PackRotation::Cardinal,
+                equalize_scale: true,
+                iterations: 10,
+            },
+        )
+        .expect("zero-margin unwrap");
+
+        assert_eq!(out.report.islands, 2);
+        assert_eq!(out.report.flipped_triangles, 0);
+        for &[u, v] in &out.corner_uvs {
+            assert!((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v));
+        }
+
+        // Recompute total 2D area directly from returned f32 corner UVs; must match report.utilization.
+        let mut f32_area = 0.0_f64;
+        for q in 0..2 {
+            let c0 = out.corner_uvs[4 * q];
+            let c1 = out.corner_uvs[4 * q + 1];
+            let c2 = out.corner_uvs[4 * q + 2];
+            let c3 = out.corner_uvs[4 * q + 3];
+            for [a, b, c] in [[c0, c1, c2], [c0, c2, c3]] {
+                let area = 0.5
+                    * (f64::from(b[0]) - f64::from(a[0])).mul_add(
+                        f64::from(c[1]) - f64::from(a[1]),
+                        -(f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0])),
+                    );
+                assert!(area > 0.0);
+                f32_area += area;
+            }
+        }
+        assert!((out.report.utilization - f32_area).abs() < 1e-12);
     }
 }
