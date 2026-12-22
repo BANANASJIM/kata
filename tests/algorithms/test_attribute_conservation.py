@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import deform, mesh, rig, shading, shape, skin, topology, volume
+from kata.algorithms import deform, mesh, rig, shading, shape, skin, texture, topology, volume
 from kata.core.value import Geometry, Skeleton, Value
 
 if TYPE_CHECKING:
@@ -482,6 +482,23 @@ def test_rig_and_shading_operators_conserve_and_rotate_attributes() -> None:
     np.testing.assert_array_equal(proxied.corner["tangent"], base.corner["tangent"])
     np.testing.assert_array_equal(proxied.corner["uv1"], base.corner["uv1"])
     np.testing.assert_array_equal(proxied.corner["color"], base.corner["color"])
+
+    unwrapped, unwrap_rep = texture.uv_unwrap(base, method="slim", rotation="cardinal")
+    assert unwrap_rep["flipped_triangles"] == 0
+    _assert_canonical_invariants(unwrapped, label="texture.uv_unwrap")
+    np.testing.assert_array_equal(unwrapped.point["position"], base.point["position"])
+    np.testing.assert_array_equal(unwrapped.point["id"], base.point["id"])
+    np.testing.assert_array_equal(unwrapped.face["id"], base.face["id"])
+    np.testing.assert_array_equal(unwrapped.face["size"], base.face["size"])
+    np.testing.assert_array_equal(unwrapped.point["morph/smile"], base.point["morph/smile"])
+    np.testing.assert_array_equal(unwrapped.point["skin_joint"], base.point["skin_joint"])
+    np.testing.assert_array_equal(unwrapped.point["skin_weight"], base.point["skin_weight"])
+    np.testing.assert_array_equal(unwrapped.point["outline_normal"], base.point["outline_normal"])
+    np.testing.assert_array_equal(unwrapped.corner["normal"], base.corner["normal"])
+    np.testing.assert_array_equal(unwrapped.corner["shading_normal"], base.corner["shading_normal"])
+    np.testing.assert_array_equal(unwrapped.corner["uv1"], base.corner["uv1"])
+    np.testing.assert_array_equal(unwrapped.corner["color"], base.corner["color"])
+    np.testing.assert_array_equal(unwrapped.corner["tangent"], base.corner["tangent"])
 
 
 def test_glb_and_usd_roundtrip_conserve_canonical_attributes(tmp_path: Path) -> None:

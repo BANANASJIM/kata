@@ -735,19 +735,19 @@ def _extract_seam_pairs(
     return seam_pairs
 
 
-def _merge_seams(
-    geometry: Geometry,
-    uv_source: Geometry,
-    src_pt_to_dst_pt: dict[int, int] | None,
-) -> tuple[dict[str, Any], int]:
-    if "seam" not in uv_source.edge or "point" not in uv_source.edge:
-        return {}, 0
-    seam_pairs = _extract_seam_pairs(uv_source, src_pt_to_dst_pt)
+def _write_seam_edges(geometry: Geometry, seam_pairs: set[tuple[int, int]]) -> dict[str, Any]:
     if "point" not in geometry.edge or len(geometry.edge["point"]) == 0:
         if not seam_pairs:
-            return {}, 0
+            return {}
         ordered = sorted(seam_pairs)
-        return {"point": np.asarray(ordered, dtype=np.uint32), "seam": np.ones(len(ordered), dtype=bool)}, len(ordered)
+        out_edges: dict[str, Any] = {
+            "point": np.asarray(ordered, dtype=np.uint32),
+            "seam": np.ones(len(ordered), dtype=bool),
+        }
+        for col, arr in geometry.edge.items():
+            if col not in ("point", "seam"):
+                out_edges[col] = np.zeros((len(ordered), *arr.shape[1:]), dtype=arr.dtype)
+        return out_edges
 
     existing_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
     existing_keys = [(int(u), int(v)) if u <= v else (int(v), int(u)) for u, v in existing_pts]
@@ -757,7 +757,7 @@ def _merge_seams(
         if added
         else existing_pts.astype(np.uint32)
     )
-    out_edges: dict[str, Any] = {
+    out_edges = {
         "point": all_pts,
         "seam": np.array([key in seam_pairs for key in existing_keys + added], dtype=bool),
     }
@@ -766,7 +766,18 @@ def _merge_seams(
             out_edges[col] = (
                 np.concatenate([arr, np.zeros((len(added), *arr.shape[1:]), dtype=arr.dtype)], axis=0) if added else arr
             )
-    return out_edges, len(seam_pairs)
+    return out_edges
+
+
+def _merge_seams(
+    geometry: Geometry,
+    uv_source: Geometry,
+    src_pt_to_dst_pt: dict[int, int] | None,
+) -> tuple[dict[str, Any], int]:
+    if "seam" not in uv_source.edge or "point" not in uv_source.edge:
+        return {}, 0
+    seam_pairs = _extract_seam_pairs(uv_source, src_pt_to_dst_pt)
+    return _write_seam_edges(geometry, seam_pairs), len(seam_pairs)
 
 
 def _validate_uv_source_columns(uv_source: Geometry) -> list[str]:
@@ -859,3 +870,131 @@ def apply_uv(
         else geometry.replace(corner=corner_updates)
     )
     return out, {"matched_by": matched_by, "uv_sets": uv_cols, "copied_seams": copied_seams}
+
+
+_UNWRAP_METHODS = frozenset({"slim", "bff", "lscm"})
+_PACK_ROTATIONS = frozenset({"none", "cardinal", "free"})
+_MAX_UNWRAP_MARGIN = 0.25
+
+
+def _existing_seam_pairs(geometry: Geometry) -> set[tuple[int, int]]:
+    if "seam" not in geometry.edge or "point" not in geometry.edge:
+        return set()
+    pts = np.asarray(geometry.edge["point"], dtype=np.int64)
+    flags = np.asarray(geometry.edge["seam"], dtype=bool)
+    pairs: set[tuple[int, int]] = set()
+    for (u_raw, v_raw), is_seam in zip(pts, flags, strict=True):
+        if bool(is_seam) and int(u_raw) != int(v_raw):
+            u, v = int(u_raw), int(v_raw)
+            pairs.add((u, v) if u < v else (v, u))
+    return pairs
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int | np.integer) and not isinstance(value, bool | np.bool_)
+
+
+def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) -> set[tuple[int, int]]:
+    if "id" not in geometry.point:
+        message = "explicit seams require point['id'] on geometry"
+        raise ValueError(message)
+    row_lookup = packing.rows_by_id(geometry.point["id"])
+    resolved: set[tuple[int, int]] = set()
+    for idx, pair in enumerate(seams):
+        if len(pair) != _UV_COMPONENTS:
+            message = f"seams[{idx}] must be a [point_id_a, point_id_b] pair, got length {len(pair)}"
+            raise ValueError(message)
+        pid_a, pid_b = pair[0], pair[1]
+        if not _is_strict_int(pid_a) or not _is_strict_int(pid_b):
+            message = f"seams[{idx}] point IDs must be integers"
+            raise TypeError(message)
+        rows_a = row_lookup.get(int(pid_a))
+        rows_b = row_lookup.get(int(pid_b))
+        if rows_a is None or rows_b is None:
+            message = f"seams[{idx}] references unknown point ID ({pid_a}, {pid_b})"
+            raise ValueError(message)
+        if len(rows_a) > 1 or len(rows_b) > 1:
+            dup_id = int(pid_a) if len(rows_a) > 1 else int(pid_b)
+            message = f"seams[{idx}] references ambiguous duplicate point ID {dup_id}"
+            raise ValueError(message)
+        u, v = rows_a[0], rows_b[0]
+        if u == v:
+            message = f"seams[{idx}] endpoints must be distinct points, got {pid_a}"
+            raise ValueError(message)
+        resolved.add((u, v) if u < v else (v, u))
+    return resolved
+
+
+@register(id="uv_unwrap")
+def uv_unwrap(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    method: str = "slim",
+    seams: Sequence[Sequence[int]] | None = None,
+    margin: float = 0.004,
+    rotation: str = "cardinal",
+    equalize_scale: bool = True,
+    iterations: int = 20,
+    uv_set: str = "uv",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
+
+    Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (`[point_id_a, point_id_b]`
+    pairs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free line
+    search), BFF, or LSCM with automatic Tutte convex-disk fallback, equalizes texel density across islands when
+    `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2`. Preserves polygons (quads and
+    ngons) and all upstream columns bit-for-bit, modifying only `corner[uv_set]` (and `edge["seam"]` when explicit
+    `seams` are supplied).
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> unwrapped, report = uv_unwrap(g)
+    >>> report["islands"], report["flipped_triangles"], report["uv_set"]
+    (1, 0, 'uv')
+    """
+    if method not in _UNWRAP_METHODS:
+        message = f"unknown unwrap method {method!r}; expected one of {sorted(_UNWRAP_METHODS)}"
+        raise ValueError(message)
+    if rotation not in _PACK_ROTATIONS:
+        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
+        raise ValueError(message)
+    if (
+        isinstance(margin, bool | np.bool_)
+        or not isinstance(margin, int | float | np.integer | np.floating)
+        or not math.isfinite(float(margin))
+        or not 0.0 <= float(margin) < _MAX_UNWRAP_MARGIN
+    ):
+        message = f"margin must be finite and in [0.0, {_MAX_UNWRAP_MARGIN}), got {margin!r}"
+        raise ValueError(message)
+    if not _is_strict_int(iterations) or int(iterations) < 0:
+        message = f"iterations must be a nonnegative integer, got {iterations!r}"
+        raise ValueError(message)
+    if not uv_set or uv_set == "point":
+        message = f"uv_set must be a non-empty corner column name other than 'point', got {uv_set!r}"
+        raise ValueError(message)
+
+    seam_pairs = _existing_seam_pairs(geometry)
+    edge_updates: dict[str, Any] = {}
+    if seams is not None:
+        seam_pairs |= _resolve_explicit_seams(geometry, seams)
+        edge_updates = _write_seam_edges(geometry, seam_pairs)
+
+    seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
+    uvs, report = native.uv_unwrap(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        seam_edges=seam_array,
+        method=method,
+        margin=float(margin),
+        rotation=rotation,
+        equalize_scale=bool(equalize_scale),
+        iterations=int(iterations),
+    )
+    report["uv_set"] = uv_set
+    out = (
+        geometry.replace(corner={uv_set: uvs}, edge=edge_updates)
+        if edge_updates
+        else geometry.replace(corner={uv_set: uvs})
+    )
+    return out, report

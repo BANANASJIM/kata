@@ -114,7 +114,7 @@ from kata.kernels.native.surface import (
     topology_edit,
     trace_loop,
 )
-from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_wireframe
+from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_unwrap, uv_wireframe
 from kata.kernels.native.volume import (
     tet_audit,
     tet_boundary,
@@ -244,6 +244,7 @@ __all__ = [
     "transfer_weights",
     "uv_bleed",
     "uv_mask",
+    "uv_unwrap",
     "uv_wireframe",
     "vertex_normals",
     "world_matrices",

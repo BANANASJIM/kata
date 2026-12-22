@@ -582,3 +582,15 @@ def kernel_uv_wireframe(
     fill_mask: ArrayLike | None = None,
     fill_color: Sequence[int] | None = None,
 ) -> NDArray[np.uint8]: ...
+def kernel_uv_unwrap(
+    positions: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    *,
+    seam_edges: ArrayLike | None = None,
+    method: str = "slim",
+    margin: float = 0.004,
+    rotation: str = "cardinal",
+    equalize_scale: bool = True,
+    iterations: int = 20,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
