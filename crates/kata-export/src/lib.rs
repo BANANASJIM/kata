@@ -10,16 +10,29 @@ use humanoid::{edge, humanoid};
 use rest::{faces_backward, rest};
 use std::collections::{BTreeMap, BTreeSet};
 
+use glam::Vec3;
 pub use kata_kernel::NormalPolicy;
 use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
-use kata_model::{MToon, Mapping, PartTree, SemanticPath, TextureRef};
+use kata_model::{Attribute, Column, Level, MToon, Mapping, PartTree, SemanticPath, TextureRef, Values};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use profile::MetaType;
 pub use profile::Profile;
+
+/// How per-corner `shading_normal` is emitted into glTF / VRM vertex attributes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadingNormalPolicy {
+    /// Bake `shading_normal` into glTF `NORMAL` so standard viewers render stylized normals directly.
+    #[default]
+    BakeToNormal,
+    /// Keep geometric `NORMAL` and export `shading_normal` as custom glTF attribute `_SHADING_NORMAL`.
+    Keep,
+}
+
+const ALLOWED_CUSTOM_ATTRIBUTES: &[&str] = &["_OUTLINE_NORMAL", "_SHADING_NORMAL", "_OUTLINE_WIDTH"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -115,10 +128,116 @@ fn distribution(tree: &mut PartTree, extra_textures: &[&TextureRef]) -> Result<g
     Ok(gltf::build_with_textures(tree, extra_textures)?)
 }
 
+fn unit_vec3_column(values: &[f32]) -> Column<[f32; 3]> {
+    values
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[x, y, z]| {
+            let v = Vec3::new(x, y, z);
+            if v.is_finite() {
+                v.try_normalize().unwrap_or(Vec3::Z).to_array()
+            } else {
+                Vec3::Z.to_array()
+            }
+        })
+        .collect()
+}
+
+fn unit_vec3_attribute(values: &[f32], level: Level) -> Attribute {
+    let unit = unit_vec3_column(values);
+    let mut attr = Attribute::floats(3, unit.as_flattened().to_vec());
+    attr.level = level;
+    attr
+}
+
+fn map_normal_and_outline_attributes(
+    tree: &mut PartTree,
+    shading_normals: ShadingNormalPolicy,
+    manifest: &mut Manifest,
+) {
+    for (path, mesh) in &mut tree.parts {
+        let vertex_count = mesh.positions.len();
+        if let Some(attr) = mesh.attributes.get("shading_normal")
+            && attr.is_vertex_floats()
+            && attr.width == 3
+            && attr.rows() == vertex_count
+        {
+            let attr = mesh.attributes.remove("shading_normal").expect("checked present");
+            let values = attr.as_floats().expect("vertex floats");
+            match shading_normals {
+                ShadingNormalPolicy::BakeToNormal => {
+                    mesh.normals = Some(unit_vec3_column(values));
+                    entry(
+                        manifest,
+                        Kind::Converted,
+                        format!("part {path}"),
+                        "baked shading_normal into glTF NORMAL (shading_normals='bake_to_normal')",
+                    );
+                }
+                ShadingNormalPolicy::Keep => {
+                    mesh.attributes
+                        .insert("_SHADING_NORMAL".into(), unit_vec3_attribute(values, Level::Corner));
+                    entry(
+                        manifest,
+                        Kind::Converted,
+                        format!("part {path}"),
+                        "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
+                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader",
+                    );
+                }
+            }
+        }
+
+        let mut exported_outline = Vec::new();
+        if let Some(attr) = mesh.attributes.get("outline_normal")
+            && attr.is_vertex_floats()
+            && attr.width == 3
+            && attr.rows() == vertex_count
+        {
+            let attr = mesh.attributes.remove("outline_normal").expect("checked present");
+            let values = attr.as_floats().expect("vertex floats");
+            mesh.attributes
+                .insert("_OUTLINE_NORMAL".into(), unit_vec3_attribute(values, Level::Point));
+            exported_outline.push("_OUTLINE_NORMAL");
+        }
+        if let Some(attr) = mesh.attributes.get("outline_width")
+            && attr.is_vertex_floats()
+            && attr.width == 1
+            && attr.rows() == vertex_count
+        {
+            let mut attr = mesh.attributes.remove("outline_width").expect("checked present");
+            if let Values::F32(ref mut col) = attr.values {
+                let sanitized: Vec<f32> = col
+                    .iter()
+                    .map(|&v| if v.is_finite() && v >= 0.0 { v } else { 0.0 })
+                    .collect();
+                *col = sanitized.into();
+            }
+            mesh.attributes.insert("_OUTLINE_WIDTH".into(), attr);
+            exported_outline.push("_OUTLINE_WIDTH");
+        }
+        if !exported_outline.is_empty() {
+            entry(
+                manifest,
+                Kind::Converted,
+                format!("part {path}"),
+                format!(
+                    "exported {} as custom glTF attribute(s); standard external viewers such as three-vrm / MToon 1.0 \
+                     may ignore custom _OUTLINE_* vertex semantics unless read by a custom shader",
+                    exported_outline.join(", ")
+                ),
+            );
+        }
+    }
+}
+
 /// Standard metallic-roughness GLB, in the authored rest pose.
-pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
+pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
-    let mut copy = strip(tree, &mut manifest);
+    let mut prepared = tree.clone();
+    map_normal_and_outline_attributes(&mut prepared, shading_normals, &mut manifest);
+    let mut copy = strip(&prepared, &mut manifest);
     for target in std::mem::take(&mut copy.drivers).keys() {
         entry(
             &mut manifest,
@@ -169,6 +288,7 @@ pub fn export_mtoon(
     meta: &Map<String, Value>,
     mtoons: &BTreeMap<String, MToon>,
     normals: NormalPolicy,
+    shading_normals: ShadingNormalPolicy,
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
@@ -184,8 +304,9 @@ pub fn export_mtoon(
         ),
     );
     let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let tree = &rest(tree, profile, &humanoid, backward, normals, &mut manifest)?;
-    for (name, material) in &tree.materials {
+    let mut rested = rest(tree, profile, &humanoid, backward, normals, &mut manifest)?;
+    map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest);
+    for (name, material) in &rested.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
             entry(
@@ -196,7 +317,7 @@ pub fn export_mtoon(
             );
         }
     }
-    let mut target = strip(tree, &mut manifest);
+    let mut target = strip(&rested, &mut manifest);
     let materials = mtoon::prepare_direct(&target, mtoons, profile, &mut manifest)?;
     let has_mtoon = !materials.is_empty();
     let extra: Vec<&TextureRef> = materials.iter().flat_map(|(_, _, mat)| mtoon::textures(mat)).collect();
@@ -316,7 +437,10 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         let custom: Vec<String> = mesh
             .attributes
             .iter()
-            .filter(|(name, attribute)| name.starts_with('_') || !gltf::vertex_attribute(name, attribute))
+            .filter(|(name, attribute)| {
+                (name.starts_with('_') && !ALLOWED_CUSTOM_ATTRIBUTES.contains(&name.as_str()))
+                    || !gltf::vertex_attribute(name, attribute)
+            })
             .map(|(name, _)| name.clone())
             .collect();
         mesh.attributes.retain(|name, _| !custom.contains(name));

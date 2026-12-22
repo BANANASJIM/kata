@@ -1119,3 +1119,172 @@ def test_remap_skin_joints_validates_shapes_and_preserves_1d() -> None:
         bad_geo = tri.replace(point={"skin_joint": bad_j, "skin_weight": bad_w})
         with pytest.raises(ValueError, match="skin_joint shape"):
             _remap_skin_joints(bad_geo, skeleton, "part/bad")
+
+
+def _values_with_dual_normals() -> tuple[dict[str, Value], NDArray[np.float32], NDArray[np.float32]]:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_pts, n_corners = len(face.point["id"]), len(face.corner["point"])
+    geo_n = np.tile([[0.0, 0.0, 1.0]], (n_corners, 1)).astype(np.float32)
+    shading_n = np.tile([[0.0, 1.0, 0.0]], (n_corners, 1)).astype(np.float32)
+    values["part/head/face"] = face.replace(
+        point={
+            "outline_normal": np.tile([[1.0, 0.0, 0.0]], (n_pts, 1)).astype(np.float32),
+            "outline_width": np.linspace(1.0, 0.0, n_pts, dtype=np.float32),
+        },
+        corner={"normal": geo_n, "shading_normal": shading_n},
+    )
+    return values, geo_n, shading_n
+
+
+def test_export_glb_and_vrm_dual_stream_normals_and_outline_attributes(tmp_path: Path) -> None:
+    values, geo_n, shading_n = _values_with_dual_normals()
+
+    glb_baked, rep_baked = kata.export_glb(values)
+    root_baked = _gltf_json(glb_baked)
+    attrs_baked = root_baked["meshes"][0]["primitives"][0]["attributes"]
+    assert "NORMAL" in attrs_baked
+    assert "_SHADING_NORMAL" not in attrs_baked
+    assert root_baked["accessors"][attrs_baked["_OUTLINE_NORMAL"]]["type"] == "VEC3"
+    assert root_baked["accessors"][attrs_baked["_OUTLINE_WIDTH"]]["type"] == "SCALAR"
+    assert any("bake_to_normal" in e["note"] for e in rep_baked["manifest"])
+    assert any("three-vrm" in e["note"] and "_OUTLINE_NORMAL" in e["note"] for e in rep_baked["manifest"])
+
+    baked_path = tmp_path / "baked.glb"
+    baked_path.write_bytes(glb_baked)
+    reloaded_baked = kata.io.external.read(baked_path)[0]["part/head.face"]
+    assert isinstance(reloaded_baked, Geometry)
+    np.testing.assert_allclose(reloaded_baked.corner["normal"], shading_n, atol=1e-5)
+
+    glb_kept, rep_kept = kata.export_glb(values, shading_normals="keep")
+    root_kept = _gltf_json(glb_kept)
+    attrs_kept = root_kept["meshes"][0]["primitives"][0]["attributes"]
+    assert root_kept["accessors"][attrs_kept["_SHADING_NORMAL"]]["type"] == "VEC3"
+    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH"} <= set(attrs_kept)
+    assert any("_SHADING_NORMAL" in e["note"] for e in rep_kept["manifest"])
+
+    kept_path = tmp_path / "kept.glb"
+    kept_path.write_bytes(glb_kept)
+    reloaded_kept = kata.io.external.read(kept_path)[0]["part/head.face"]
+    assert isinstance(reloaded_kept, Geometry)
+    np.testing.assert_allclose(reloaded_kept.corner["normal"], geo_n, atol=1e-5)
+
+    vrm_baked, vrm_rep_baked = kata.export_vrm(values, meta=META, shading_normals="bake_to_normal")
+    vrm_kept, vrm_rep_kept = kata.export_vrm(values, meta=META, shading_normals="keep")
+    vrm_attrs_baked = _gltf_json(vrm_baked)["meshes"][0]["primitives"][0]["attributes"]
+    assert "_SHADING_NORMAL" not in vrm_attrs_baked
+    assert {"_OUTLINE_NORMAL", "_OUTLINE_WIDTH"} <= set(vrm_attrs_baked)
+    assert "_SHADING_NORMAL" in _gltf_json(vrm_kept)["meshes"][0]["primitives"][0]["attributes"]
+    assert any("bake_to_normal" in e["note"] for e in vrm_rep_baked["manifest"])
+    assert any("_SHADING_NORMAL" in e["note"] for e in vrm_rep_kept["manifest"])
+
+    vrm_path = tmp_path / "baked.vrm"
+    vrm_path.write_bytes(vrm_baked)
+    _validate_vrm(vrm_path)
+    reloaded_vrm = kata.io.external.read(vrm_path)[0]["part/head.face"]
+    assert isinstance(reloaded_vrm, Geometry)
+    np.testing.assert_allclose(reloaded_vrm.corner["normal"], shading_n, atol=1e-5)
+
+    with pytest.raises(ValueError, match="shading_normals"):
+        kata.export_glb(values, shading_normals="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="shading_normals"):
+        kata.export_vrm(values, meta=META, shading_normals="invalid")  # type: ignore[arg-type]
+
+
+def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    head_idx = skeleton.names.index("Head")
+
+    def _make_shell(z_offset: float, mat_slot: str) -> Geometry:
+        pts = np.array(
+            [
+                [-0.08, 1.62, z_offset],
+                [0.08, 1.62, z_offset],
+                [0.08, 1.78, z_offset],
+                [-0.08, 1.78, z_offset],
+            ],
+            dtype=np.float32,
+        )
+        uv0 = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+        uv1 = np.array([[0.1, 0.2], [0.9, 0.2], [0.9, 0.8], [0.1, 0.8]], dtype=np.float32)
+        g = Geometry.polygons(pts, [0, 1, 2, 3], 4).replace(
+            point={
+                "skin_joint": np.tile([head_idx, 0, 0, 0], (4, 1)).astype(np.uint16),
+                "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (4, 1)).astype(np.float32),
+            },
+            corner={"uv": uv0, "uv1": uv1},
+            face={"material": np.array([0], dtype=np.uint16)},
+            whole={"joints": list(skeleton.names), "materials": (mat_slot,)},
+        )
+        g = shading.recompute_normals(g)
+        g, _ = shading.transfer_proxy_normals(
+            g,
+            radial_center=[0.0, 1.70, 0.0],
+            radial_axes=[0.12, 0.14, 0.12],
+            min_dot=-0.1,
+            min_dot_softness=0.2,
+            transfer_flow=True,
+        )
+        out = shading.outline_normals(g, widths=[1.0, 1.0, 0.2, 0.2])
+        assert isinstance(out, Geometry)
+        return out
+
+    primary = _make_shell(0.10, "material/shell_main")
+    coat = _make_shell(0.105, "material/shell_coat")
+    # Both shells keep both UV0 and UV1 intact alongside transferred shading_normal, flow, and outline columns.
+    for shell in (primary, coat):
+        assert {"uv", "uv1", "normal", "shading_normal", "flow"} <= set(shell.corner)
+        assert {"outline_normal", "outline_width"} <= set(shell.point)
+
+    values["part/shell/main"] = primary
+    values["part/shell/coat"] = coat
+    values["material/shell_main"] = Data(
+        {
+            "open_pbr": {"base_color": [0.3, 0.3, 0.4], "specular_roughness": 0.5},
+            "kata_toon": {"shade_color": [0.15, 0.15, 0.2]},
+            "draw": {"double_sided": True},
+        }
+    )
+    values["material/shell_coat"] = Data(
+        {
+            "open_pbr": {"base_color": [0.4, 0.4, 0.5], "geometry_opacity": 0.45},
+            "kata_toon": {"shade_color": [0.2, 0.2, 0.3]},
+            "draw": {"alpha_mode": "blend", "double_sided": True},
+        }
+    )
+
+    for mode in ("bake_to_normal", "keep"):
+        glb_bytes, _ = kata.export_glb(values, shading_normals=mode)
+        vrm_bytes, _ = kata.export_vrm(values, meta=META, shading_normals=mode)
+        for label, blob in (("glb", glb_bytes), ("vrm", vrm_bytes)):
+            root = _gltf_json(blob)
+            by_name = {mesh["name"]: mesh["primitives"][0]["attributes"] for mesh in root["meshes"]}
+            for part_name in ("shell.main", "shell.coat"):
+                attrs = by_name[part_name]
+                assert "TEXCOORD_0" in attrs, (label, mode, part_name)
+                assert "TEXCOORD_1" in attrs, (label, mode, part_name)
+                assert "NORMAL" in attrs, (label, mode, part_name)
+                assert "_OUTLINE_NORMAL" in attrs, (label, mode, part_name)
+                assert "_OUTLINE_WIDTH" in attrs, (label, mode, part_name)
+                if mode == "keep":
+                    assert "_SHADING_NORMAL" in attrs, (label, mode, part_name)
+                else:
+                    assert "_SHADING_NORMAL" not in attrs, (label, mode, part_name)
+
+        # Read back VRM and verify both UV sets and exported NORMAL match on primary and coat shells.
+        out_path = tmp_path / f"shells_{mode}.vrm"
+        out_path.write_bytes(vrm_bytes)
+        _validate_vrm(out_path)
+        reloaded, _ = kata.io.external.read(out_path)
+        for part_slot, src_shell in (("part/shell.main", primary), ("part/shell.coat", coat)):
+            back = reloaded[part_slot]
+            assert isinstance(back, Geometry)
+            assert "uv" in back.corner
+            assert "uv1" in back.corner
+            expected_n = src_shell.corner["shading_normal"] if mode == "bake_to_normal" else src_shell.corner["normal"]
+            # Quad splits into two triangles [0,1,2] and [0,2,3] -> 6 corners indexing [0,1,2,0,2,3].
+            np.testing.assert_allclose(back.corner["normal"], expected_n[[0, 1, 2, 0, 2, 3]], atol=1e-5)
+            np.testing.assert_allclose(back.corner["uv1"], src_shell.corner["uv1"][[0, 1, 2, 0, 2, 3]], atol=1e-5)

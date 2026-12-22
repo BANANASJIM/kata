@@ -1,5 +1,5 @@
 use glam::Vec3;
-use kata_export::{Kind, NormalPolicy, Profile, export_mtoon};
+use kata_export::{Kind, NormalPolicy, Profile, ShadingNormalPolicy, export_mtoon};
 use kata_kernel::smooth_vertex_normals;
 use kata_lib::gltf;
 use kata_model::{Mapping, Mesh, Morph, PartTree, Skeleton, skin_columns};
@@ -84,6 +84,7 @@ fn the_rest_pose_leaves_unskinned_parts_in_place() {
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
     )
     .expect("exports");
     let (back, _) = gltf::read(&bytes, None).expect("reads");
@@ -161,6 +162,7 @@ fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
     )
     .expect("transform export");
     let (bytes_rc, manifest_rc) = export_mtoon(
@@ -170,6 +172,7 @@ fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Recompute,
+        ShadingNormalPolicy::BakeToNormal,
     )
     .expect("recompute export");
 
@@ -234,6 +237,7 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
     )
     .expect("transform export");
     let (bytes_rc, _) = export_mtoon(
@@ -243,6 +247,7 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Recompute,
+        ShadingNormalPolicy::BakeToNormal,
     )
     .expect("recompute export");
 
@@ -285,4 +290,117 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
         max_delta_diff > 0.2,
         "expected morph normal delta divergence, got {max_delta_diff}"
     );
+}
+
+#[test]
+fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
+    let (mut tree, mapping) = skinned_arm_tree();
+    let arm = tree.parts.values_mut().next().expect("arm");
+    let n = arm.positions.len();
+    let stylized = Vec3::new(0.0, 1.0, 0.0);
+    let outline = Vec3::new(0.0, 0.0, 1.0);
+    let mut shading_attr = kata_model::Attribute::floats(3, stylized.to_array().repeat(n));
+    shading_attr.level = kata_model::Level::Corner;
+    let mut outline_dir_attr = kata_model::Attribute::floats(3, outline.to_array().repeat(n));
+    outline_dir_attr.level = kata_model::Level::Point;
+    let widths: Vec<f32> = (0..n)
+        .map(|i| f32::from(u16::try_from(i).expect("u16")) / f32::from(u16::try_from(n).expect("u16")))
+        .collect();
+    let last_width = *widths.last().expect("non-empty widths");
+    let mut outline_scale_attr = kata_model::Attribute::floats(1, widths);
+    outline_scale_attr.level = kata_model::Level::Point;
+    arm.attributes.insert("shading_normal".into(), shading_attr);
+    arm.attributes.insert("outline_normal".into(), outline_dir_attr);
+    arm.attributes.insert("outline_width".into(), outline_scale_attr);
+
+    let meta = json!({"name": "Synthetic", "authors": ["tests"]});
+    let profile = Profile::builtin("vrm1").expect("profile");
+
+    let (baked_bytes, baked_manifest) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
+    )
+    .expect("bake_to_normal export");
+    assert!(
+        baked_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("bake_to_normal"))
+    );
+    assert!(
+        baked_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("_OUTLINE_NORMAL"))
+    );
+
+    let (kept_bytes, kept_manifest) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+        ShadingNormalPolicy::Keep,
+    )
+    .expect("keep export");
+    assert!(
+        kept_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("_SHADING_NORMAL"))
+    );
+
+    let (baked_back, _) = gltf::read(&baked_bytes, None).expect("read baked");
+    let (kept_back, _) = gltf::read(&kept_bytes, None).expect("read kept");
+    let baked_part = baked_back.parts.values().next().expect("part");
+    let kept_part = kept_back.parts.values().next().expect("part");
+
+    // In bake_to_normal, glTF NORMAL carries the rest-rotated shading_normal (which differs from unrotated [0, 1, 0]
+    // on vertices skinned to the rotated upper_arm.L, e.g. vertex 2).
+    let baked_n = baked_part.normals.as_ref().expect("baked normals");
+    let kept_geo_normals = kept_part.normals.as_ref().expect("kept normals");
+    let kept_shading_floats = kept_part
+        .attributes
+        .get("_SHADING_NORMAL")
+        .and_then(kata_model::Attribute::as_floats)
+        .expect("_SHADING_NORMAL present");
+    assert!(!baked_part.attributes.contains_key("_SHADING_NORMAL"));
+
+    // Vertex 2 is 100% skinned to upper_arm.L, which rest_to() rotates ~40 deg upward into T-pose.
+    let baked_v2 = Vec3::from(baked_n[2]);
+    let kept_sn_v2 = Vec3::new(kept_shading_floats[6], kept_shading_floats[7], kept_shading_floats[8]);
+    let kept_geo_v2 = Vec3::from(kept_geo_normals[2]);
+    assert!(
+        (baked_v2 - kept_sn_v2).length() < 1e-5,
+        "bake NORMAL must match kept _SHADING_NORMAL: {baked_v2:?} vs {kept_sn_v2:?}"
+    );
+    assert!(
+        (baked_v2 - stylized).length() > 0.2,
+        "shading_normal must be rotated by rest_to() before baking: {baked_v2:?}"
+    );
+    assert!(
+        (baked_v2 - kept_geo_v2).length() > 0.2,
+        "keep mode must preserve geometric NORMAL distinct from _SHADING_NORMAL"
+    );
+
+    // _OUTLINE_NORMAL and _OUTLINE_WIDTH survive strip() in both modes.
+    for part in [baked_part, kept_part] {
+        let on = part
+            .attributes
+            .get("_OUTLINE_NORMAL")
+            .and_then(kata_model::Attribute::as_floats)
+            .expect("_OUTLINE_NORMAL present");
+        let ow = part
+            .attributes
+            .get("_OUTLINE_WIDTH")
+            .and_then(kata_model::Attribute::as_floats)
+            .expect("_OUTLINE_WIDTH present");
+        assert_eq!(on.len(), n * 3);
+        assert_eq!(ow.len(), n);
+        assert!((ow[0] - 0.0).abs() < 1e-6);
+        assert!((ow[n - 1] - last_width).abs() < 1e-6);
+    }
 }

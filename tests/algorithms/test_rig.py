@@ -309,3 +309,159 @@ def test_pose_rigid_transforms_tangents_and_refit_uses_anchor_rows() -> None:
     bad_quad = quad.replace(whole={"landmarks": {"bad": {"face": big_face, "triangle": 5, "barycentric": [1, 0, 0]}}})
     with pytest.raises(ValueError, match="unknown face"):
         rig.rig_refit(s, anchors={"mid": {"landmark": ["body", "bad"]}}, body=bad_quad)
+
+
+def test_cluster_chains_symmetric_vrm_spring_bone_validation() -> None:
+    # Build a minimal VRM-valid humanoid skeleton and 24 symmetric 4-point directed curves under "Head".
+    joints_spec = [
+        ("Hips", None, [0.0, 1.0, 0.0]),
+        ("Spine", "Hips", [0.0, 0.2, 0.0]),
+        ("Head", "Spine", [0.0, 0.5, 0.0]),
+        ("UpperArm.L", "Spine", [0.2, 0.4, 0.0]),
+        ("LowerArm.L", "UpperArm.L", [0.3, 0.0, 0.0]),
+        ("Hand.L", "LowerArm.L", [0.3, 0.0, 0.0]),
+        ("UpperArm.R", "Spine", [-0.2, 0.4, 0.0]),
+        ("LowerArm.R", "UpperArm.R", [-0.3, 0.0, 0.0]),
+        ("Hand.R", "LowerArm.R", [-0.3, 0.0, 0.0]),
+        ("Thigh.L", "Hips", [0.1, -0.05, 0.0]),
+        ("Shin.L", "Thigh.L", [0.0, -0.45, 0.0]),
+        ("Foot.L", "Shin.L", [0.0, -0.45, 0.0]),
+        ("Thigh.R", "Hips", [-0.1, -0.05, 0.0]),
+        ("Shin.R", "Thigh.R", [0.0, -0.45, 0.0]),
+        ("Foot.R", "Shin.R", [0.0, -0.45, 0.0]),
+    ]
+    names = tuple(name for name, _, _ in joints_spec)
+    parents = np.array(
+        [-1 if parent is None else names.index(parent) for _, parent, _ in joints_spec],
+        dtype=np.int32,
+    )
+    offsets = np.array([offset for _, _, offset in joints_spec], dtype=np.float32)
+    world = offsets.copy()
+    for i, p in enumerate(parents):
+        if p >= 0:
+            world[i] += world[p]
+    binds = np.tile(np.eye(4, dtype=np.float32), (len(names), 1, 1))
+    binds[:, :3, 3] = -world
+    skel = Skeleton(
+        names,
+        {
+            "parent": parents,
+            "translation": offsets,
+            "rotation": np.tile([0.0, 0.0, 0.0, 1.0], (len(names), 1)).astype(np.float32),
+            "scale": np.ones((len(names), 3), dtype=np.float32),
+            "inverse_bind": binds,
+            "inherit_scale": np.ones(len(names), dtype=bool),
+            "follow": np.full(len(names), -1, dtype=np.int32),
+        },
+    )
+
+    pts: list[list[float]] = []
+    edges: list[list[int]] = []
+    for side in (-1.0, 1.0):
+        for k in range(12):
+            ang = 0.2 + 0.12 * k
+            base = len(pts)
+            for s_idx in range(4):
+                t = s_idx / 3.0
+                pts.append([side * (0.06 + 0.05 * np.sin(ang)), 1.75 - 0.35 * t, 0.08 * np.cos(ang)])
+            edges.extend([[base, base + 1], [base + 1, base + 2], [base + 2, base + 3]])
+    curves = Geometry(
+        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
+        edge={"point": np.array(edges, dtype=np.uint32)},
+    )
+
+    out_skel, report = rig.cluster_chains(
+        curves,
+        skel,
+        parent="Head",
+        count=4,
+        joints_per_chain=5,
+        prefix="ribbon",
+        symmetry_axis="x",
+    )
+    assert len(report["chains"]) == 4
+    assert len(report["leaf_joints"]) == 4
+    assert len(report["curve_assignments"]) == 24
+    assert sum(report["cluster_sizes"].values()) == 24
+    left_keys = [k for k in report["chains"] if "_L_" in k]
+    right_keys = [k for k in report["chains"] if "_R_" in k]
+    assert len(left_keys) == 2
+    assert len(right_keys) == 2
+
+    # Every chain has 5 active joints + 1 terminal leaf joint and passes VRM 1.0 VRMC_springBone validation.
+    springs = []
+    for cname, jnames in report["chains"].items():
+        assert len(jnames) == 6
+        assert jnames[-1] in report["leaf_joints"]
+        springs.append(
+            {
+                "name": cname,
+                "joints": [
+                    {
+                        "joint": j,
+                        "hit_radius": 0.02,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.2,
+                        "gravity_dir": [0.0, -1.0, 0.0],
+                        "drag_force": 0.4,
+                    }
+                    for j in jnames
+                ],
+                "collider_groups": [],
+            }
+        )
+
+    mesh = Geometry.polygons(
+        [[0.0, 1.6, 0.0], [0.1, 1.6, 0.0], [0.0, 1.7, 0.0]],
+        [0, 1, 2],
+    ).replace(
+        point={
+            "skin_joint": np.tile([out_skel.names.index("Head"), 0, 0, 0], (3, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (3, 1)).astype(np.float32),
+        },
+        whole={"joints": list(out_skel.names)},
+    )
+    bone_map = {
+        "pelvis": "Hips",
+        "spine": "Spine",
+        "head": "Head",
+        "upper_arm.L": "UpperArm.L",
+        "forearm.L": "LowerArm.L",
+        "hand.L": "Hand.L",
+        "upper_arm.R": "UpperArm.R",
+        "forearm.R": "LowerArm.R",
+        "hand.R": "Hand.R",
+        "thigh.L": "Thigh.L",
+        "shin.L": "Shin.L",
+        "foot.L": "Foot.L",
+        "thigh.R": "Thigh.R",
+        "shin.R": "Shin.R",
+        "foot.R": "Foot.R",
+    }
+    import kata  # noqa: PLC0415
+
+    vrm_bytes, vrm_report = kata.export_vrm(
+        {"skeleton": out_skel, "part/curtain": mesh},
+        meta={"name": "ChainTest", "authors": ["tests"]},
+        mapping={"bones": bone_map, "expressions": {}},
+        spring_bones={"colliders": {}, "collider_groups": {}, "springs": springs},
+    )
+    assert vrm_bytes[:4] == b"glTF"
+    assert not any("spring" in loss.lower() for loss in vrm_report["losses"])
+    assert any(e["subject"] == "spring_bones" and e["kind"] == "converted" for e in vrm_report["manifest"])
+
+    # Edge region/* auto-isolation prevents distinct parting groups from merging.
+    reg_a = np.array([i < 36 for i in range(len(edges))], dtype=bool)
+    reg_b = ~reg_a
+    grouped_curves = curves.replace(edge={"region/front": reg_a, "region/back": reg_b})
+    _, g_rep = rig.cluster_chains(grouped_curves, skel, parent="Head", count=4, joints_per_chain=3)
+    assert any("_front_" in k for k in g_rep["chains"])
+    assert any("_back_" in k for k in g_rep["chains"])
+
+    # Validation errors.
+    with pytest.raises(ValueError, match="count"):
+        rig.cluster_chains(curves, skel, parent="Head", count=0)
+    with pytest.raises(ValueError, match="joints_per_chain"):
+        rig.cluster_chains(curves, skel, parent="Head", count=2, joints_per_chain=1)
+    with pytest.raises(ValueError, match="symmetry_axis"):
+        rig.cluster_chains(curves, skel, parent="Head", count=2, symmetry_axis="w")

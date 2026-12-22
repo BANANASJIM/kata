@@ -605,6 +605,7 @@ def export_glb(
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
 
@@ -618,10 +619,19 @@ def export_glb(
       "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
       "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
       "collider_groups": [group, ...], "center": joint|None}]}`.
+    - `shading_normals`: `"bake_to_normal"` (default, writes `corner["shading_normal"]` into glTF `NORMAL`) or
+      `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
+      `_OUTLINE_NORMAL` and `_OUTLINE_WIDTH` attributes are exported when present.
 
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
-    return io_export.export_glb(_values(target), mapping=mapping, drivers=drivers, spring_bones=spring_bones)
+    return io_export.export_glb(
+        _values(target),
+        mapping=mapping,
+        drivers=drivers,
+        spring_bones=spring_bones,
+        shading_normals=shading_normals,
+    )
 
 
 def export_vrm(  # noqa: PLR0913
@@ -633,6 +643,7 @@ def export_vrm(  # noqa: PLR0913
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -651,6 +662,8 @@ def export_vrm(  # noqa: PLR0913
       "collider_groups": [group, ...], "center": joint|None}]}` (strict descendant chains, exclusive across springs).
 
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
+    `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
+    or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     return io_export.export_vrm(
@@ -661,6 +674,7 @@ def export_vrm(  # noqa: PLR0913
         spring_bones=spring_bones,
         profile=profile,
         normals=normals,
+        shading_normals=shading_normals,
     )
 
 
@@ -709,6 +723,7 @@ def export(
     meta: Mapping[str, Any] | None = None,
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -724,6 +739,7 @@ def export(
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -766,6 +782,7 @@ def export(  # noqa: PLR0913
     image_files: Mapping[str, str] | None = None,
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
     values = _values(target)
@@ -778,9 +795,16 @@ def export(  # noqa: PLR0913
             spring_bones=spring_bones,
             profile=format,
             normals=normals,
+            shading_normals=shading_normals,
         )
     if format == "gltf":
-        return io_export.export_glb(values, mapping=mapping, drivers=drivers, spring_bones=spring_bones)
+        return io_export.export_glb(
+            values,
+            mapping=mapping,
+            drivers=drivers,
+            spring_bones=spring_bones,
+            shading_normals=shading_normals,
+        )
     if format == "mtlx":
         return io_export.export_mtlx(values, image_files=image_files)
     if format in ("usd", "usda", "usdc", "usdz"):

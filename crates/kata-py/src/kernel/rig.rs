@@ -1,4 +1,4 @@
-use super::super::{Skeleton, owned, skin_rows, to_python};
+use super::super::{Skeleton, column, owned, skin_rows, to_python};
 use super::{from_python, from_python_opt, input};
 use kata_kernel::{inverse_binds, world_matrices};
 use pyo3::prelude::*;
@@ -137,4 +137,58 @@ pub(super) fn kernel_pose(
         out.inverse_binds = inverse_binds(&out);
     }
     Ok(Skeleton::with_meta(out, s))
+}
+
+#[pyfunction(signature = (positions, edges, skeleton, parent, count, *, joints_per_chain = 5, prefix = "chain", symmetry_axis = None, groups = None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_cluster_chains<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    edges: &Bound<'py, PyAny>,
+    skeleton: &Skeleton,
+    parent: &str,
+    count: usize,
+    joints_per_chain: usize,
+    prefix: &str,
+    symmetry_axis: Option<&str>,
+    groups: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
+    let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
+    let edge_pairs: Vec<[u32; 2]> = column::<u32, 2>(edges, "edges", "uint32")?.to_vec();
+    let sym = match symmetry_axis {
+        None => None,
+        Some(text) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c),
+                _ => return Err(input(format!("symmetry_axis must be 'x', 'y', or 'z'; got {text:?}"))),
+            }
+        }
+    };
+    let parsed_groups: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(groups, "groups")?;
+    let skel = skeleton.inner.clone();
+    let parent_name = parent.to_owned();
+    let prefix_name = prefix.to_owned();
+    let result = py
+        .detach(|| {
+            kata_rig::chains::cluster_chains(
+                &pts,
+                &edge_pairs,
+                &skel,
+                &parent_name,
+                count,
+                joints_per_chain,
+                &prefix_name,
+                sym,
+                parsed_groups.as_ref(),
+            )
+        })
+        .map_err(input)?;
+    let report = serde_json::json!({
+        "chains": result.chains,
+        "cluster_sizes": result.cluster_sizes,
+        "leaf_joints": result.leaf_joints,
+        "curve_assignments": result.curve_assignments,
+    });
+    Ok((Skeleton::from_model(result.skeleton), to_python(py, &report)?))
 }

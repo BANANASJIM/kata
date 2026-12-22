@@ -12,8 +12,14 @@ if TYPE_CHECKING:
 
 _ANGLE_COS_EPS = 1e-12
 _NORM_EPS = 1e-12
+_POLE_DOT_LIMIT = 0.999
+_ALT_AXIS_LIMIT = 0.9
+_DET_EPS = 1e-10
 _FALLBACK_NORMAL = (0.0, 0.0, 1.0)
+_FALLBACK_FLOW = (0.0, 1.0)
+_VEC2_DIM = 2
 _VEC3_DIM = 3
+_VEC4_DIM = 4
 _MIN_POLY_EDGES = 2
 _LAPLACIAN_RELAX = 0.5
 _HALF = 0.5
@@ -351,3 +357,286 @@ def blend_normals(
     dots = np.clip(np.einsum("ij,ij->i", base_unit, blended), -1.0, 1.0)
     angles_deg = np.degrees(np.arccos(dots))
     return out, n_active, float(angles_deg.mean()), float(angles_deg.max())
+
+
+def smoothstep(edge0: float, edge1: float, x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Evaluate C1 cubic smoothstep from 0 at `edge0` to 1 at `edge1`."""
+    span = edge1 - edge0
+    if span <= 0.0:
+        return np.asarray((x > edge1).astype(np.float64), dtype=np.float64)
+    t = np.clip((x - edge0) / span, 0.0, 1.0)
+    return np.asarray(t * t * (3.0 - 2.0 * t), dtype=np.float64)
+
+
+def distance_attenuation(
+    distances: NDArray[np.float64],
+    max_distance_m: float,
+    falloff_m: float,
+) -> NDArray[np.float64]:
+    """Compute `1 - smoothstep(max_distance_m - falloff_m, max_distance_m, distances)` in `[0, 1]`."""
+    return np.asarray(1.0 - smoothstep(max_distance_m - falloff_m, max_distance_m, distances), dtype=np.float64)
+
+
+def radial_vertex_normals(
+    positions: NDArray[np.float64],
+    center: NDArray[np.float64],
+    axes: NDArray[np.float64],
+    fallback: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute analytic ellipsoidal radial unit normals `normalize((p - center) / axes)` and distances."""
+    delta = positions - center[None, :]
+    distances = np.asarray(np.linalg.norm(delta, axis=1), dtype=np.float64)
+    unit, valid = _safe_normalize(delta / axes[None, :])
+    if not bool(valid.all()):
+        fb_unit, fb_ok = _safe_normalize(fallback[~valid])
+        fb_unit[~fb_ok] = _FALLBACK_NORMAL
+        unit[~valid] = fb_unit
+    return unit, distances
+
+
+def inner_wall_weights(
+    geo_normals: NDArray[np.float64],
+    proxy_normals: NDArray[np.float64],
+    min_dot: float,
+    min_dot_softness: float,
+) -> NDArray[np.float64]:
+    """Smooth inner-wall protection weight `smoothstep(min_dot, min_dot + min_dot_softness, dot(geo_n, proxy_n))`."""
+    geo_unit, _ = _safe_normalize(geo_normals)
+    proxy_unit, _ = _safe_normalize(proxy_normals)
+    dots = np.asarray(np.einsum("ij,ij->i", geo_unit, proxy_unit), dtype=np.float64)
+    if min_dot_softness <= 0.0:
+        return np.asarray((dots >= min_dot).astype(np.float64), dtype=np.float64)
+    return smoothstep(min_dot, min_dot + min_dot_softness, dots)
+
+
+def crease_edge_corner_mask(
+    data: CornerData,
+    corner_pts: NDArray[np.intp],
+    sizes: NDArray[np.int64],
+    inverse: NDArray[np.intp],
+    cos_thresh: float,
+) -> NDArray[np.bool_]:
+    """Return a boolean corner mask marking corners incident to any welded edge exceeding the crease angle."""
+    n_corners = len(corner_pts)
+    if n_corners == 0 or len(sizes) == 0:
+        return np.zeros(n_corners, dtype=bool)
+    valid_face = sizes >= _MIN_POLY_EDGES
+    if not bool(valid_face.any()):
+        return np.zeros(n_corners, dtype=bool)
+
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    face_of = data.face_of
+    local = np.arange(n_corners, dtype=np.int64) - starts[face_of]
+    face_len = sizes[face_of]
+    next_idx = starts[face_of] + (local + 1) % face_len
+    prev_idx = starts[face_of] + (local - 1) % face_len
+
+    g_cur = inverse[corner_pts]
+    g_next = inverse[corner_pts[next_idx]]
+    lo = np.minimum(g_cur, g_next).astype(np.uint64)
+    hi = np.maximum(g_cur, g_next).astype(np.uint64)
+    pairs = np.ascontiguousarray(np.stack([lo, hi], axis=1))
+    edge_keys = pairs.view(_EDGE_PAIR).ravel()
+
+    valid_edge = valid_face[face_of] & (g_cur != g_next) & data.valid
+    valid_idx = np.flatnonzero(valid_edge)
+    if len(valid_idx) == 0:
+        return np.zeros(n_corners, dtype=bool)
+
+    order = np.argsort(edge_keys[valid_idx], kind="mergesort")
+    sorted_corners = valid_idx[order]
+    sorted_keys = edge_keys[sorted_corners]
+    change = np.empty(len(sorted_keys) + 1, dtype=bool)
+    change[0] = True
+    change[-1] = True
+    change[1:-1] = sorted_keys[1:] != sorted_keys[:-1]
+    bounds = np.flatnonzero(change)
+    grp_starts = bounds[:-1]
+    grp_counts = np.diff(bounds)
+
+    threshold = cos_thresh - _ANGLE_COS_EPS
+    edge_is_crease = np.zeros(n_corners, dtype=bool)
+    for k in np.unique(grp_counts):
+        valence = int(k)
+        if valence < _MIN_POLY_EDGES:
+            continue
+        starts_k = grp_starts[grp_counts == valence]
+        offsets = np.arange(valence, dtype=np.intp)
+        idx_2d = sorted_corners[starts_k[:, None] + offsets[None, :]]
+        n_2d = data.face_normal[idx_2d]
+        dots = n_2d @ np.swapaxes(n_2d, 1, 2)
+        creased_grp = np.any(dots < threshold, axis=(1, 2))
+        if bool(creased_grp.any()):
+            edge_is_crease[idx_2d[creased_grp]] = True
+
+    return np.asarray(edge_is_crease | edge_is_crease[prev_idx], dtype=bool)
+
+
+def uv_corner_basis(
+    positions: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    sizes: NDArray[np.int64],
+    uv: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute per-corner unit UV tangent basis `(e_u, e_v)` from polygon positions and UVs."""
+    n_corners = len(corner_pts)
+    if n_corners == 0 or len(sizes) == 0:
+        empty = np.empty((0, _VEC3_DIM), dtype=np.float64)
+        return empty, empty
+    starts = np.cumsum(sizes, dtype=np.int64) - sizes
+    face_of = np.repeat(np.arange(len(sizes), dtype=np.intp), sizes)
+    local = np.arange(n_corners, dtype=np.int64) - starts[face_of]
+    face_len = sizes[face_of]
+    prev_idx = starts[face_of] + (local - 1) % face_len
+    next_idx = starts[face_of] + (local + 1) % face_len
+
+    dp1 = positions[corner_pts[next_idx]] - positions[corner_pts]
+    dp2 = positions[corner_pts[prev_idx]] - positions[corner_pts]
+    duv1 = uv[next_idx] - uv
+    duv2 = uv[prev_idx] - uv
+
+    det = duv1[:, 0] * duv2[:, 1] - duv1[:, 1] * duv2[:, 0]
+    valid = np.isfinite(det) & (np.abs(det) > _NORM_EPS)
+    inv_det = np.divide(1.0, det, out=np.zeros_like(det), where=valid)
+    raw_u = (duv2[:, 1:2] * dp1 - duv1[:, 1:2] * dp2) * inv_det[:, None]
+    raw_v = (-duv2[:, 0:1] * dp1 + duv1[:, 0:1] * dp2) * inv_det[:, None]
+    e_u, _ = _safe_normalize(raw_u)
+    e_v, _ = _safe_normalize(raw_v)
+    return e_u, e_v
+
+
+def analytic_meridian_tangent(
+    normals: NDArray[np.float64],
+    up_axis: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Compute unit meridian tangents orthogonal to `normals` from `up_axis`, with pole singularity handling."""
+    if len(normals) == 0:
+        return np.empty((0, _VEC3_DIM), dtype=np.float64)
+    n_unit, n_ok = _safe_normalize(normals)
+    n_unit[~n_ok] = _FALLBACK_NORMAL
+    up = np.asarray(up_axis, dtype=np.float64)
+    up_norm = float(np.linalg.norm(up))
+    up_unit = up / up_norm if up_norm > _NORM_EPS else np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    alt_axis = (
+        np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        if abs(float(up_unit[0])) < _ALT_AXIS_LIMIT
+        else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    )
+    dots = np.einsum("ij,j->i", n_unit, up_unit)
+    is_pole = np.abs(dots) > _POLE_DOT_LIMIT
+    ref = np.where(is_pole[:, None], alt_axis[None, :], up_unit[None, :])
+    proj = ref - n_unit * np.einsum("ij,ij->i", ref, n_unit)[:, None]
+    unit, ok = _safe_normalize(proj)
+    if not bool(ok.all()):
+        backup = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        if abs(float(alt_axis[2])) > _ALT_AXIS_LIMIT:
+            backup = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        bad_n = n_unit[~ok]
+        proj2 = backup[None, :] - bad_n * np.einsum("ij,j->i", bad_n, backup)[:, None]
+        unit2, _ = _safe_normalize(proj2)
+        unit[~ok] = unit2
+    return unit
+
+
+def orthogonalize_tangents(
+    tangents: NDArray[np.float64],
+    normals: NDArray[np.float64],
+    up_axis: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Project 3D tangents orthogonally onto `normals` tangent planes with pole-safe meridian fallback."""
+    if len(normals) == 0:
+        return np.empty((0, _VEC3_DIM), dtype=np.float64)
+    n_unit, n_ok = _safe_normalize(normals)
+    n_unit[~n_ok] = _FALLBACK_NORMAL
+    proj = tangents - n_unit * np.einsum("ij,ij->i", tangents, n_unit)[:, None]
+    unit, ok = _safe_normalize(proj)
+    if not bool(ok.all()):
+        unit[~ok] = analytic_meridian_tangent(n_unit[~ok], up_axis)
+    return unit
+
+
+def world_tangent_to_uv_flow(
+    tangents: NDArray[np.float64],
+    e_u: NDArray[np.float64],
+    e_v: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    """Project 3D world-space unit tangents into 2D UV-space flow vectors for `tbn * flow`."""
+    n = len(tangents)
+    if n == 0:
+        return np.empty((0, _VEC2_DIM), dtype=np.float64)
+    g00 = np.einsum("ij,ij->i", e_u, e_u)
+    g01 = np.einsum("ij,ij->i", e_u, e_v)
+    g11 = np.einsum("ij,ij->i", e_v, e_v)
+    rhs0 = np.einsum("ij,ij->i", tangents, e_u)
+    rhs1 = np.einsum("ij,ij->i", tangents, e_v)
+    det = g00 * g11 - g01 * g01
+    good = np.isfinite(det) & (np.abs(det) > _DET_EPS)
+    fu = np.where(good, (g11 * rhs0 - g01 * rhs1) / np.where(good, det, 1.0), rhs0)
+    fv = np.where(good, (-g01 * rhs0 + g00 * rhs1) / np.where(good, det, 1.0), rhs1)
+    raw = np.stack([fu, fv], axis=1)
+    lengths = np.asarray(np.linalg.norm(raw, axis=1, keepdims=True), dtype=np.float64)
+    valid = np.asarray(np.isfinite(lengths[:, 0]) & (lengths[:, 0] > _NORM_EPS), dtype=bool)
+    out = np.divide(raw, lengths, out=np.broadcast_to(_FALLBACK_FLOW, (n, _VEC2_DIM)).copy(), where=valid[:, None])
+    return np.asarray(out, dtype=np.float64)
+
+
+def blend_flow_2d(
+    base: NDArray[np.float32] | None,
+    target: NDArray[np.float64],
+    weights: NDArray[np.float64],
+) -> NDArray[np.float32]:
+    """Blend 2D unit UV flow vectors, preserving zero-weight entries bit-for-bit when `base` exists."""
+    if len(target) == 0:
+        return np.empty((0, _VEC2_DIM), dtype=np.float32)
+    if base is None:
+        return np.asarray(target, dtype=np.float32)
+    out = np.asarray(base, dtype=np.float32).copy()
+    active = weights > 0.0
+    if not bool(active.any()):
+        return out
+    w_act = weights[active]
+    base_act = base[active].astype(np.float64)
+    base_len = np.asarray(np.linalg.norm(base_act, axis=1, keepdims=True), dtype=np.float64)
+    base_ok = np.asarray(np.isfinite(base_len[:, 0]) & (base_len[:, 0] > _NORM_EPS), dtype=bool)
+    base_unit = np.divide(base_act, base_len, out=target[active].copy(), where=base_ok[:, None])
+    mixed = (1.0 - w_act[:, None]) * base_unit + w_act[:, None] * target[active]
+    mix_len = np.asarray(np.linalg.norm(mixed, axis=1, keepdims=True), dtype=np.float64)
+    mix_ok = np.asarray(np.isfinite(mix_len[:, 0]) & (mix_len[:, 0] > _NORM_EPS), dtype=bool)
+    fallback = np.where((w_act >= _HALF)[:, None], target[active], base_unit)
+    unit = np.divide(mixed, mix_len, out=fallback, where=mix_ok[:, None])
+    out[active] = unit.astype(np.float32)
+    return out
+
+
+def blend_tangents_4d(
+    base: NDArray[np.float32] | None,
+    target_xyz: NDArray[np.float64],
+    shading_normals: NDArray[np.float64],
+    up_axis: NDArray[np.float64],
+    weights: NDArray[np.float64],
+) -> NDArray[np.float32]:
+    """Blend 3D tangents projected onto `shading_normals` and emit `(N, 4)` float32 tangents."""
+    n = len(target_xyz)
+    if n == 0:
+        return np.empty((0, _VEC4_DIM), dtype=np.float32)
+    if base is None:
+        w_sign = np.ones((n, 1), dtype=np.float32)
+        return np.concatenate([target_xyz.astype(np.float32), w_sign], axis=1)
+    base_f32 = np.asarray(base, dtype=np.float32)
+    if base_f32.shape[1] == _VEC4_DIM:
+        out = base_f32.copy()
+        base_xyz = base_f32[:, :3]
+    else:
+        w_sign = np.ones((n, 1), dtype=np.float32)
+        out = np.concatenate([base_f32[:, :3], w_sign], axis=1)
+        base_xyz = base_f32[:, :3]
+    active = weights > 0.0
+    if not bool(active.any()):
+        return out
+    w_act = weights[active]
+    base_unit, base_ok = _safe_normalize(base_xyz[active].astype(np.float64))
+    base_unit[~base_ok] = target_xyz[active][~base_ok]
+    mixed = (1.0 - w_act[:, None]) * base_unit + w_act[:, None] * target_xyz[active]
+    orth = orthogonalize_tangents(mixed, shading_normals[active], up_axis)
+    out[active, :3] = orth.astype(np.float32)
+    return out

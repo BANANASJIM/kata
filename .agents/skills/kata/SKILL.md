@@ -42,9 +42,9 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.gc` | `gc(store_or_folder: 'str \| Path', *, roots: 'Iterable[str \| Path] \| None' = None, min_age_seconds: 'float' = 3600.0, include_arrays: 'bool' = False, include_kept: 'bool' = False) -> 'dict[str, int]'` | Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store. |
 | `kata.compare` | `compare(before: 'Character \| Mapping[str, Value]', after: 'Character \| Mapping[str, Value]') -> 'Receipt'` | Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences. |
 | `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
-| `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
-| `kata.export_glb` | `export_glb(target: 'Character \| Mapping[str, Value]', *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report. |
-| `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report. |
+| `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal') -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
+| `kata.export_glb` | `export_glb(target: 'Character \| Mapping[str, Value]', *, mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report. |
+| `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Mapping[str, Any] \| None' = None, drivers: 'Mapping[str, Any] \| None' = None, spring_bones: 'Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report. |
 | `kata.export_mtlx` | `export_mtlx(target: 'Character \| Mapping[str, Value]', *, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[dict[str, str], dict[str, Any]]'` | Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML. |
 | `kata.export_usd` | `export_usd(target: 'Character \| Mapping[str, Value]', *, path: 'str \| Path \| None' = None, format: "Literal['usd', 'usda', 'usdc', 'usdz'] \| None" = None, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report. |
 | `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`. |
@@ -232,6 +232,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `append_chains` | step | Append chains of named model-space pivots under a common parent. |
+| `cluster_chains` | step | Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
 | `pose_skeleton` | step | Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind. |
@@ -264,7 +265,7 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
 | `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. |
 | `recompute_normals` | step | Recompute unit `float32` `corner["normal"]` from polygon positions using corner-angle-weighted normals. |
-| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface or internal Laplacian proxy. |
+| `transfer_proxy_normals` | step | Transfer smooth stylized shading normals from a proxy surface, analytic dome, or internal Laplacian proxy. |
 
 ### `kata.algorithms.shape`
 
@@ -299,6 +300,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `bind_chains` | step | Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending. |
 | `closest_points` | query | Closest points and barycentric coordinates. Triangle rows index packing.triangles. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
 | `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |

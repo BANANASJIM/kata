@@ -150,6 +150,18 @@ def kernel_frames(
 ) -> dict[str, Any]: ...
 def kernel_coupling(s: Skeleton | None, rules: Mapping[str, Any], controls: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_chains(s: Skeleton | None, parent: int | None, chains: Sequence[Any]) -> Skeleton: ...
+def kernel_cluster_chains(
+    positions: ArrayLike,
+    edges: ArrayLike,
+    skeleton: Skeleton,
+    parent: str,
+    count: int,
+    *,
+    joints_per_chain: int = 5,
+    prefix: str = "chain",
+    symmetry_axis: str | None = None,
+    groups: Mapping[str, Sequence[int]] | None = None,
+) -> tuple[Skeleton, dict[str, Any]]: ...
 def kernel_prune(s: Skeleton | None, keep: Sequence[str]) -> Skeleton: ...
 def kernel_refit(s: Skeleton | None, shifts: ArrayLike) -> Skeleton: ...
 def kernel_retarget(
@@ -206,6 +218,22 @@ def kernel_skin_correctives(
     base_morphs: Mapping[str, float] | None = None,
 ) -> NDArray[np.float32]: ...
 def kernel_skin_report(mesh: Part, positions: ArrayLike, reference: ArrayLike, faces: ArrayLike) -> dict[str, Any]: ...
+def kernel_bind_chains(
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    face_sizes: ArrayLike,
+    skeleton: Skeleton,
+    chains: Sequence[Sequence[str]],
+    root_joint: str,
+    *,
+    falloff_m: float = 0.04,
+    root_blend_m: float = 0.03,
+    smooth_iters: int = 2,
+    max_influences: int = 4,
+    mask_weights: ArrayLike | None = None,
+    existing_joints: ArrayLike | None = None,
+    existing_weights: ArrayLike | None = None,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
 def kernel_intersecting_faces(
@@ -508,6 +536,7 @@ def kernel_export_glb(
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
+    shading_normals: str = "bake_to_normal",
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_export_vrm(
     parts: Mapping[str, Part],
@@ -522,6 +551,7 @@ def kernel_export_vrm(
     spring_bones: Mapping[str, Any] | None = None,
     profile: str = "vrm1",
     normals: str = "transform",
+    shading_normals: str = "bake_to_normal",
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],

@@ -6,11 +6,13 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
+
+_MIN_CHAIN_JOINTS = 2
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -128,6 +130,124 @@ def transfer_weights(
     whole = {"joints": tuple(source.whole["joints"]) if "joints" in source.whole else None}
     transferred = native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
     return _weighted(geometry, transferred, whole=whole)
+
+
+def _validate_chain_lists(
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    skeleton: Skeleton,
+    root_joint: str,
+) -> list[list[str]]:
+    if isinstance(chains, str | bytes | bytearray):
+        message = "chains must be a mapping of chain names or sequence of joint-name sequences"
+        raise TypeError(message)
+    raw_chains = list(chains.values()) if isinstance(chains, Mapping) else list(chains)
+    if not raw_chains:
+        message = "chains must contain at least one chain"
+        raise ValueError(message)
+    chain_lists: list[list[str]] = []
+    for idx, chain in enumerate(raw_chains):
+        if isinstance(chain, str | bytes | bytearray) or not isinstance(chain, Sequence):
+            message = f"chains[{idx}] must be a sequence of joint names"
+            raise TypeError(message)
+        names_list = [str(j) for j in chain]
+        if len(names_list) < _MIN_CHAIN_JOINTS:
+            message = f"chains[{idx}] must contain at least 2 joints (including leaf)"
+            raise ValueError(message)
+        for jname in names_list:
+            skin_kernel.joint_index(skeleton.names, jname)
+        chain_lists.append(names_list)
+    skin_kernel.joint_index(skeleton.names, root_joint)
+    return chain_lists
+
+
+def _validate_bind_scalars(
+    falloff_m: float,
+    root_blend_m: float,
+    smooth_iters: int,
+    max_influences: int,
+) -> None:
+    if isinstance(falloff_m, bool) or not np.isfinite(falloff_m) or float(falloff_m) <= 0.0:
+        message = f"falloff_m must be finite and > 0.0, got {falloff_m!r}"
+        raise ValueError(message)
+    if isinstance(root_blend_m, bool) or not np.isfinite(root_blend_m) or float(root_blend_m) < 0.0:
+        message = f"root_blend_m must be finite and >= 0.0, got {root_blend_m!r}"
+        raise ValueError(message)
+    if isinstance(smooth_iters, bool) or not isinstance(smooth_iters, int) or smooth_iters < 0:
+        message = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
+        raise ValueError(message)
+    if isinstance(max_influences, bool) or not isinstance(max_influences, int) or max_influences < 1:
+        message = f"max_influences must be an integer >= 1, got {max_influences!r}"
+        raise ValueError(message)
+
+
+@register(id="bind_chains")
+def bind_chains(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    root_joint: str,
+    falloff_m: float = 0.04,
+    root_blend_m: float = 0.03,
+    smooth_iters: int = 2,
+    max_influences: int = 4,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending.
+
+    Computes shortest point-to-segment distances to every non-leaf bone segment across `chains`, assigns smooth
+    Gaussian weights `exp(-(d / falloff_m)^2)` across neighboring chains, smoothly transitions near-root vertices
+    into `root_joint` over `root_blend_m`, runs `smooth_iters` passes of polygon 1-ring Laplacian smoothing, clamps
+    each vertex to at most `max_influences` (default 4) joints, and renormalizes strictly to `1.0`. Preserves all
+    upstream geometry attributes (`id`, polygons, UVs, normals, `shading_normal`, `outline_normal`, morphs, `rest`).
+
+    Optional `ids`, `region`, or `weights` restrict binding to a subset or weighted mask while keeping untouched
+    vertices' existing skin weights bit-for-bit.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> from kata.core.value import Geometry
+    >>> chain = [("root", [0, 1, 0]), ("c0", [0, 0.9, 0]), ("c1", [0, 0.7, 0]), ("c_leaf", [0, 0.6, 0])]
+    >>> s = append_chains(chains=[chain])
+    >>> g = Geometry.polygons([[0, 0.9, 0], [0.05, 0.9, 0], [0, 0.7, 0]], [0, 1, 2])
+    >>> out, report = bind_chains(g, s, chains=[["c0", "c1", "c_leaf"]], root_joint="root")
+    >>> out.point["skin_weight"].sum(axis=1).round(5).tolist(), report["bound_points"]
+    ([1.0, 1.0, 1.0], 3)
+    """
+    chain_lists = _validate_chain_lists(chains, skeleton, root_joint)
+    _validate_bind_scalars(falloff_m, root_blend_m, smooth_iters, max_influences)
+
+    partial = ids is not None or region is not None or weights is not None
+    _check_joint_palette(geometry, skeleton, partial=partial)
+    mask_weights, _ = selection.resolve_point_weights(
+        geometry, ids=ids, region=region, weights=weights, default_all=False
+    )
+
+    existing_joints = None
+    existing_weights = None
+    if partial and "skin_joint" in geometry.point and "skin_weight" in geometry.point:
+        existing_joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+        existing_weights = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
+
+    corner_pts = np.asarray(geometry.corner.get("point", ()), dtype=np.uint32)
+    face_sizes = np.asarray(geometry.face.get("size", ()), dtype=np.uint32)
+    out_joints, out_weights, report = native.bind_chains(
+        geometry.point["position"],
+        corner_pts,
+        face_sizes,
+        packing.from_skeleton(skeleton),
+        chains=chain_lists,
+        root_joint=root_joint,
+        falloff_m=float(falloff_m),
+        root_blend_m=float(root_blend_m),
+        smooth_iters=smooth_iters,
+        max_influences=max_influences,
+        mask_weights=mask_weights,
+        existing_joints=existing_joints,
+        existing_weights=existing_weights,
+    )
+    return _with_skin(geometry, skeleton, out_joints, out_weights), report
 
 
 @register(id="skin_paint")

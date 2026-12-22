@@ -45,14 +45,19 @@ fn charlie_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
     return nl * density / max(4.0 * (nl + nv - nl * nv), 1e-5);
 }
 
-// Generic shifted-tangent anisotropic specular band using vertex tangent or UV flow.
+// Generic shifted-tangent anisotropic specular band preferring UV flow over vertex tangent.
 fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat2x3<f32>) -> vec3<f32> {
     let strength = read_spec_band_strength(uv_spec_band_strength(g));
     var raw_t = tbn[0];
-    if length(g.tangent.xyz) > 1e-5 {
+    if length(g.flow) > 1e-5 {
+        let flow_t = tbn * g.flow;
+        if length(flow_t) > 1e-5 {
+            raw_t = flow_t;
+        } else if length(g.tangent.xyz) > 1e-5 {
+            raw_t = g.tangent.xyz;
+        }
+    } else if length(g.tangent.xyz) > 1e-5 {
         raw_t = g.tangent.xyz;
-    } else if length(g.flow) > 1e-5 {
-        raw_t = tbn * g.flow;
     }
     let t = unit(raw_t - n * dot(raw_t, n));
     let shift = read_spec_band_shift(uv_spec_band_shift(g));
