@@ -71,3 +71,12 @@ def curve_clump_bundle(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str,
 def curve_resolve_overlap(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_curve_resolve_overlap(_part(curves), spec)
     return _mesh(part), report
+
+
+def curve_fair(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_fair(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_curvature(curves: Mesh) -> dict[str, Any]:
+    return _kata.kernel_curve_curvature(_part(curves))
