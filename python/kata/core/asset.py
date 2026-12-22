@@ -155,7 +155,9 @@ class Library:
             try:
                 tmp_dir.rename(folder)
             except OSError as err:
-                if err.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.EACCES):
+                if err.errno not in (errno.ENOTEMPTY, errno.EEXIST) and not (
+                    err.errno == errno.EACCES and folder.exists()
+                ):
                     raise
             else:
                 return published, folder

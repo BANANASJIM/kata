@@ -508,13 +508,23 @@ def save(
         message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
         raise ValueError(message)
     character._require_editable("save")  # noqa: SLF001
-    if cache == "all":
-        store_obj = character.store
-    elif cache == "none":
-        store_obj = replace(character.store, cache={})
+    reachable = (
+        character._evaluation.reachable_fingerprints()  # noqa: SLF001
+        if cache == "reachable" or character.store.kept
+        else set()
+    )
+    if character.store.kept:
+        kept_fps = reachable | {step.freeze for step in character.steps if step.freeze}
+        scoped_kept = {fp: entry for fp, entry in character.store.kept.items() if fp in kept_fps}
     else:
-        reachable = character._evaluation.reachable_fingerprints()  # noqa: SLF001
-        store_obj = replace(character.store, cache=native.filter_cache(character.store.cache, reachable))
+        scoped_kept = {}
+    if cache == "all":
+        scoped_cache = character.store.cache
+    elif cache == "none":
+        scoped_cache = {}
+    else:
+        scoped_cache = native.filter_cache(character.store.cache, reachable)
+    store_obj = replace(character.store, kept=scoped_kept, cache=scoped_cache)
     native.write(Path(folder), character.recipe, store_obj, store_dir=None if store is None else Path(store))
     if events.has_listeners():
         events.emit("native.saved", {"folder": Path(folder).name, "character": character})
@@ -529,6 +539,9 @@ def open(
     """Read a character saved by `save` (from `store` when shared). Cached steps do not run again."""
     recipe, loaded_store = native.read(Path(folder), store_dir=None if store is None else Path(store))
     character = Character(library, recipe, loaded_store)
+    frozen_fps = {step.freeze for step in character.steps if step.freeze}
+    own_fps = character._evaluation.reachable_fingerprints() | frozen_fps  # noqa: SLF001
+    loaded_store.kept = native.materialize_kept(loaded_store.kept, own_fps, required=frozen_fps)
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character

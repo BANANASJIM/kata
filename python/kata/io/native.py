@@ -254,14 +254,17 @@ class _LazyCache(MutableMapping[str, Entry]):
         if key in self._loaded:
             return self._loaded[key]
         item = self._refs.get(key)
-        if item is None or not item[1].exists():
-            self._refs.pop(key, None)
+        if item is None:
             raise KeyError(key)
         blob_sha, blob_path = item
-        verify_file(blob_path, blob_sha)
-        entry = Entry(*value.load(blob_path))
+        try:
+            verify_file(blob_path, blob_sha)
+            entry = Entry(*value.load(blob_path))
+        except FileNotFoundError as err:
+            self._refs.pop(key, None)
+            raise KeyError(key) from err
         self._loaded[key] = entry
-        del self._refs[key]
+        self._refs.pop(key, None)
         return entry
 
     def __setitem__(self, key: str, item: Entry) -> None:
@@ -290,11 +293,12 @@ class _LazyCache(MutableMapping[str, Entry]):
         if item is None:
             return None
         blob_sha, blob_path = item
-        if blob_path.exists():
+        try:
             verify_file(blob_path, blob_sha)
-            return blob_sha, blob_path
-        del self._refs[key]
-        return None
+        except FileNotFoundError:
+            self._refs.pop(key, None)
+            return None
+        return blob_sha, blob_path
 
     def subset(self, keys: Collection[str]) -> _LazyCache:
         """A lazy view restricted to `keys`, without loading unread files."""
@@ -305,6 +309,108 @@ class _LazyCache(MutableMapping[str, Entry]):
         )
 
 
+class _LazyKept(MutableMapping[str, Entry]):
+    """On-demand reader for `kept/` that touches only requested fingerprints without scanning unrelated refs."""
+
+    def __init__(self, refs_dir: Path, blobs_dir: Path) -> None:
+        self._refs_dir = refs_dir
+        self._blobs_dir = blobs_dir
+        self._loaded: dict[str, Entry] = {}
+
+    def _ref_path(self, key: str) -> Path | None:
+        if not key or "/" in key or "\\" in key or key in (".", ".."):
+            return None
+        return self._refs_dir / f"{key}.ref"
+
+    def _load_one(self, key: str) -> Entry:
+        ref_file = self._ref_path(key)
+        if ref_file is None:
+            raise KeyError(key)
+        try:
+            blob_sha = _read_ref(ref_file)
+        except FileNotFoundError as err:
+            raise KeyError(key) from err
+        blob_file = self._blobs_dir / f"{blob_sha}.npz"
+        try:
+            verify_file(blob_file, blob_sha)
+            entry = Entry(*value.load(blob_file))
+        except FileNotFoundError as err:
+            message = f"missing store blob {blob_file.name} referenced by {ref_file.name}"
+            raise ValueError(message) from err
+        self._loaded[key] = entry
+        return entry
+
+    def __contains__(self, key: object) -> bool:
+        if key in self._loaded:
+            return True
+        if not isinstance(key, str):
+            return False
+        ref_file = self._ref_path(key)
+        if ref_file is None:
+            return False
+        try:
+            blob_sha = _read_ref(ref_file)
+        except FileNotFoundError:
+            return False
+        return (self._blobs_dir / f"{blob_sha}.npz").is_file()
+
+    def __getitem__(self, key: str) -> Entry:
+        if key in self._loaded:
+            return self._loaded[key]
+        return self._load_one(key)
+
+    def __setitem__(self, key: str, item: Entry) -> None:
+        self._loaded[key] = item
+
+    def __delitem__(self, key: str) -> None:
+        if key in self._loaded:
+            del self._loaded[key]
+            return
+        raise KeyError(key)
+
+    def _disk_keys(self) -> tuple[str, ...]:
+        if not self._refs_dir.is_dir():
+            return ()
+        return tuple(p.stem for p in sorted(self._refs_dir.glob("*.ref")) if p.stem not in self._loaded)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(tuple(self._loaded) + self._disk_keys())
+
+    def __len__(self) -> int:
+        return len(self._loaded) + len(self._disk_keys())
+
+
+def _load_kept_entry(kept: Mapping[str, Entry], fingerprint: str, *, is_required: bool) -> Entry | None:
+    if is_required:
+        try:
+            return kept[fingerprint]
+        except KeyError as err:
+            message = f"missing store kept ref {fingerprint}.ref referenced by frozen step"
+            raise ValueError(message) from err
+    if fingerprint not in kept:
+        return None
+    try:
+        return kept[fingerprint]
+    except KeyError:
+        return None
+
+
+def materialize_kept(
+    kept: Mapping[str, Entry],
+    fingerprints: Collection[str],
+    *,
+    required: Collection[str] = (),
+) -> dict[str, Entry]:
+    """Load and SHA-256-verify only the kept entries belonging to this character into a plain dict."""
+    required_set = set(required)
+    out: dict[str, Entry] = {}
+    for fp in sorted(set(fingerprints) | required_set):
+        entry = _load_kept_entry(kept, fp, is_required=fp in required_set)
+        if entry is not None:
+            out[fp] = entry
+    return out
+
+
 def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> MutableMapping[str, Entry]:
     """Restrict a cache mapping to `keys` without forcing lazy disk entries to load."""
     if isinstance(cache, _LazyCache):
@@ -313,34 +419,32 @@ def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> Mu
     return {k: v for k, v in cache.items() if k in wanted}
 
 
+def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry], fingerprint: str) -> None:
+    source = entries.source_blob(fingerprint) if isinstance(entries, _LazyCache) else None
+    if source is not None:
+        blob_sha, source_path = source
+        try:
+            _copy_blob_atomic(source_path, blobs_dir / f"{blob_sha}.npz")
+        except FileNotFoundError:
+            return
+    else:
+        try:
+            entry = entries[fingerprint]
+        except KeyError:
+            if isinstance(entries, _LazyCache):
+                return
+            raise
+        blob_sha = _write_blob_atomic(blobs_dir, entry)
+    _publish_ref(refs_dir, fingerprint, blob_sha)
+
+
 def _write_entries(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry]) -> None:
     if not entries:
         return
     blobs_dir.mkdir(parents=True, exist_ok=True)
     refs_dir.mkdir(parents=True, exist_ok=True)
     for fingerprint in entries:
-        source = entries.source_blob(fingerprint) if isinstance(entries, _LazyCache) else None
-        if source is not None:
-            blob_sha, source_path = source
-            _copy_blob_atomic(source_path, blobs_dir / f"{blob_sha}.npz")
-        else:
-            blob_sha = _write_blob_atomic(blobs_dir, entries[fingerprint])
-        _publish_ref(refs_dir, fingerprint, blob_sha)
-
-
-def _read_kept(refs_dir: Path, blobs_dir: Path) -> dict[str, Entry]:
-    if not refs_dir.is_dir():
-        return {}
-    out: dict[str, Entry] = {}
-    for ref_file in sorted(refs_dir.glob("*.ref")):
-        blob_sha = _read_ref(ref_file)
-        blob_file = blobs_dir / f"{blob_sha}.npz"
-        if not blob_file.is_file():
-            message = f"missing store blob {blob_file.name} referenced by {ref_file.name}"
-            raise ValueError(message)
-        verify_file(blob_file, blob_sha)
-        out[ref_file.stem] = Entry(*value.load(blob_file))
-    return out
+        _write_one_entry(refs_dir, blobs_dir, entries, fingerprint)
 
 
 def _recipe_array_refs(recipe: Recipe) -> list[str]:
@@ -389,7 +493,7 @@ def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]
             if file.is_file():
                 arrays[sha] = _load_array(file)
     blobs_dir = root / BLOBS
-    kept = _read_kept(root / KEPT, blobs_dir)
+    kept: MutableMapping[str, Entry] = _LazyKept(root / KEPT, blobs_dir)
     cache: MutableMapping[str, Entry] = _LazyCache.from_folder(root / CACHE / _stamp_hash(), blobs_dir)
     return recipe, Store(arrays, kept, cache)
 
@@ -509,6 +613,7 @@ class _StepGraph:
             fp, children = self._memo[node]
             fps.add(fp)
             todo.extend(children)
+        fps.update(step.freeze for step in self.steps if step.freeze)
         return fps
 
 
@@ -598,8 +703,47 @@ def _try_remove_file(path: Path, cutoff: float, min_age_seconds: float, stats: _
     return True
 
 
+def _sweep_tmp(directory: Path, cutoff: float, min_age_seconds: float, stats: _GcStats) -> None:
+    if not directory.is_dir():
+        return
+    try:
+        items = list(directory.iterdir())
+    except FileNotFoundError:
+        return
+    for item in items:
+        if item.is_file() and item.suffix == ".tmp":
+            _try_remove_file(item, cutoff, min_age_seconds, stats)
+
+
+def _try_rmdir_stale_stamp(
+    stamp_dir: Path,
+    dir_mtime: float,
+    cutoff: float,
+    min_age_seconds: float,
+    stats: _GcStats,
+) -> None:
+    try:
+        if any(stamp_dir.iterdir()):
+            return
+    except FileNotFoundError:
+        return
+    if min_age_seconds > 0.0 and dir_mtime > cutoff:
+        stats.skipped_recent += 1
+        return
+    try:
+        stamp_dir.rmdir()
+    except OSError:
+        return
+    stats.removed_stamps += 1
+
+
 def _prune_stale_stamp(stamp_dir: Path, cutoff: float, min_age_seconds: float, stats: _GcStats) -> None:
-    for item in stamp_dir.iterdir():
+    try:
+        dir_mtime = stamp_dir.stat().st_mtime
+        items = list(stamp_dir.iterdir())
+    except FileNotFoundError:
+        return
+    for item in items:
         if not item.is_file():
             continue
         if item.suffix == ".ref":
@@ -607,12 +751,7 @@ def _prune_stale_stamp(stamp_dir: Path, cutoff: float, min_age_seconds: float, s
                 stats.removed_cache_refs += 1
         elif item.suffix == ".tmp":
             _try_remove_file(item, cutoff, min_age_seconds, stats)
-    if not any(stamp_dir.iterdir()):
-        try:
-            stamp_dir.rmdir()
-        except OSError:
-            return
-        stats.removed_stamps += 1
+    _try_rmdir_stale_stamp(stamp_dir, dir_mtime, cutoff, min_age_seconds, stats)
 
 
 def _prune_cache(
@@ -630,10 +769,12 @@ def _prune_cache(
             continue
         if stamp_dir.name != current:
             _prune_stale_stamp(stamp_dir, cutoff, min_age_seconds, stats)
-        elif live_fps is not None:
-            for ref_file in stamp_dir.glob("*.ref"):
-                if ref_file.stem not in live_fps and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
-                    stats.removed_cache_refs += 1
+        else:
+            _sweep_tmp(stamp_dir, cutoff, min_age_seconds, stats)
+            if live_fps is not None:
+                for ref_file in stamp_dir.glob("*.ref"):
+                    if ref_file.stem not in live_fps and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
+                        stats.removed_cache_refs += 1
 
 
 def _prune_kept(
@@ -705,6 +846,9 @@ def gc(
     include_kept: bool = False,
 ) -> dict[str, int]:
     """Collect unreferenced cache refs, expired build stamps, and orphaned blobs/arrays safely."""
+    if isinstance(min_age_seconds, bool) or not isinstance(min_age_seconds, (int, float)):
+        message = f"min_age_seconds must be a finite non-negative number, got {min_age_seconds!r}"
+        raise TypeError(message)
     if not math.isfinite(min_age_seconds) or min_age_seconds < 0.0:
         message = f"min_age_seconds must be a finite non-negative number, got {min_age_seconds!r}"
         raise ValueError(message)
@@ -714,10 +858,13 @@ def gc(
     cutoff = time.time() - min_age_seconds
     stats = _GcStats()
     _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)
+    _sweep_tmp(store_root / KEPT, cutoff, min_age_seconds, stats)
     if include_kept:
         _prune_kept(store_root / KEPT, live_fps, cutoff, min_age_seconds, stats)
     live_blobs = _referenced_blobs(store_root)
+    _sweep_tmp(store_root / BLOBS, cutoff, min_age_seconds, stats)
     _prune_blobs(store_root / BLOBS, live_blobs, cutoff, min_age_seconds, stats)
+    _sweep_tmp(store_root / ARRAYS, cutoff, min_age_seconds, stats)
     if include_arrays:
         _prune_arrays(store_root / ARRAYS, live_arrays, cutoff, min_age_seconds, stats)
     return stats.to_dict()

@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -17,44 +17,63 @@ from kata.algorithms import shape, source
 from kata.io import native
 from tests.core import toy
 
+if TYPE_CHECKING:
+    from multiprocessing.queues import Queue
+    from multiprocessing.synchronize import Barrier
+
 
 def _stamp_cache_dir(store_root: Path) -> Path:
     return store_root / "cache" / native._stamp_hash()  # noqa: SLF001
 
 
-def _mp_branch_and_library_worker(args: tuple[str, str, str, str, int]) -> dict[str, Any]:
-    """Top-level spawn worker: concurrent shared-store open/edit/save + concurrent Library.add."""
-    lib_root_s, store_root_s, base_folder_s, out_folder_s, worker_id = args
+def _mp_branch_and_library_worker(
+    config: tuple[str, str, str, str, int, int],
+    barrier: Barrier,
+    results: Queue[dict[str, Any]],
+) -> None:
+    """Top-level spawn worker: barrier-synchronized shared-store open/edit/save + concurrent Library.add."""
+    lib_root_s, store_root_s, base_folder_s, out_prefix_s, worker_id, rounds = config
     lib = kata.Library(lib_root_s)
     store_root = Path(store_root_s)
     base_folder = Path(base_folder_s)
-    out_folder = Path(out_folder_s)
 
     # 1. Open shared ancestor from shared CAS store; ancestor steps must hit cache (0 recompute).
     opened = kata.open(base_folder, lib, store=store_root)
     assert opened.plan(opened.recipe) == []
 
-    # 2. Apply a distinct branch edit (including an offloaded array) and save to our own folder + shared store.
-    dx = float(worker_id + 1)
-    matrix = [[1.0, 0.0, 0.0, dx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
-    branched = opened.apply(shape.transform, "mesh", id=f"shift_{worker_id}", matrix=matrix)
-    assert branched.receipt.recomputed == (f"shift_{worker_id}",)
-    kata.save(branched, out_folder, cache="reachable", store=store_root)
+    versions: list[int] = []
+    shas: list[str] = []
+    final_xs: list[float] = []
+    for round_idx in range(rounds):
+        dx = float(worker_id + 1 + round_idx * 10)
+        # Pass an ndarray matrix so Store.intern offloads it into shared_store/arrays/ concurrently.
+        matrix = np.asarray(
+            [[1.0, 0.0, 0.0, dx], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+        branched = opened.apply(shape.transform, "mesh", id=f"shift_{worker_id}_{round_idx}", matrix=matrix)
+        assert branched.receipt.recomputed == (f"shift_{worker_id}_{round_idx}",)
 
-    # 3. Re-open our branch from the shared store and verify zero recompute + exact transformed coordinates.
-    reopened = kata.open(out_folder, lib, store=store_root)
-    assert reopened.plan(reopened.recipe) == []
-    geom = reopened["mesh"]
-    assert isinstance(geom, kata.Geometry)
-    xs = geom.point["position"][:, 0].tolist()
+        out_folder = Path(f"{out_prefix_s}_r{round_idx}")
+        barrier.wait()
+        kata.save(branched, out_folder, cache="reachable", store=store_root)
 
-    # 4. Concurrently publish a new version under the SAME Library asset ID.
-    tri = kata.Geometry.polygons([[dx, 0.0, 0.0], [dx + 1.0, 0.0, 0.0], [dx, 1.0, 0.0]], [[0, 1, 2]])
-    added = lib.add("concurrent-mesh", tri, kind="geometry", source="test", author="test", license="MIT")
-    loaded = lib.get("concurrent-mesh", added.version)
-    assert loaded.sha256 == added.sha256
+        reopened = kata.open(out_folder, lib, store=store_root)
+        assert reopened.plan(reopened.recipe) == []
+        geom = reopened["mesh"]
+        assert isinstance(geom, kata.Geometry)
+        final_xs = geom.point["position"][:, 0].tolist()
 
-    return {"worker_id": worker_id, "xs": xs, "version": added.version, "sha256": added.sha256}
+        # Synchronize all workers right before Library.add under the same asset ID to maximize version contention.
+        tri = kata.Geometry.polygons([[dx, 0.0, 0.0], [dx + 1.0, 0.0, 0.0], [dx, 1.0, 0.0]], [[0, 1, 2]])
+        barrier.wait()
+        added = lib.add("concurrent-mesh", tri, kind="geometry", source="test", author="test", license="MIT")
+        loaded = lib.get("concurrent-mesh", added.version)
+        assert loaded.sha256 == added.sha256
+        versions.append(added.version)
+        shas.append(added.sha256)
+
+    results.put({"worker_id": worker_id, "xs": final_xs, "versions": versions, "shas": shas})
 
 
 def test_a_saved_character_opens_from_its_cache_without_running(tmp_path: Path) -> None:
@@ -437,6 +456,14 @@ def test_gc_default_grace_window_and_stale_stamps(tmp_path: Path) -> None:
         kata.gc(shared_store, roots=[tmp_path / "missing"], min_age_seconds=0.0)
     with pytest.raises(ValueError, match="min_age_seconds"):
         kata.gc(shared_store, min_age_seconds=-1.0)
+    with pytest.raises((TypeError, ValueError), match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=False)
+    with pytest.raises((TypeError, ValueError), match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=True)
+    with pytest.raises(ValueError, match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=float("nan"))
+    with pytest.raises(ValueError, match="min_age_seconds"):
+        kata.gc(shared_store, min_age_seconds=float("inf"))
 
     # Default min_age_seconds=3600.0 skips all recently created files (TOCTOU grace window).
     recent_report = kata.gc(shared_store, roots=[dir_b])
@@ -520,17 +547,36 @@ def test_multiprocess_shared_store_and_library_add_concurrency(tmp_path: Path) -
     kata.save(base, base_folder, cache="reachable", store=store_root)
 
     workers = 8
-    tasks = [
-        (str(lib_root), str(store_root), str(base_folder), str(tmp_path / f"branch_{i}"), i) for i in range(workers)
-    ]
+    rounds = 2
     ctx = multiprocessing.get_context("spawn")
-    with ctx.Pool(processes=workers) as pool:
-        results = pool.map(_mp_branch_and_library_worker, tasks)
+    barrier = ctx.Barrier(workers)
+    queue: Queue[dict[str, Any]] = ctx.Queue()
+    procs = [
+        ctx.Process(
+            target=_mp_branch_and_library_worker,
+            args=(
+                (str(lib_root), str(store_root), str(base_folder), str(tmp_path / f"branch_{i}"), i, rounds),
+                barrier,
+                queue,
+            ),
+        )
+        for i in range(workers)
+    ]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(timeout=120)
+        assert proc.exitcode == 0
 
-    # Every worker succeeded with exact branch output and unique sequential Library version 1..workers.
-    versions = sorted(item["version"] for item in results)
-    assert versions == list(range(1, workers + 1))
-    assert lib.versions("concurrent-mesh") == list(range(1, workers + 1))
+    results = [queue.get(timeout=5) for _ in range(workers)]
+
+    # Shared arrays/ directory was actually created and populated by concurrent offloaded ndarray saves.
+    assert len(list((store_root / "arrays").glob("*.npy"))) == workers * rounds
+
+    # Every worker succeeded with exact branch output and unique sequential Library versions 1..(workers * rounds).
+    versions = sorted(ver for item in results for ver in item["versions"])
+    assert versions == list(range(1, workers * rounds + 1))
+    assert lib.versions("concurrent-mesh") == list(range(1, workers * rounds + 1))
 
     # Zero leftover staging directories or temp files in Library or shared store.
     assert not list((lib_root / "concurrent-mesh").glob(".tmp.*"))
@@ -538,12 +584,170 @@ def test_multiprocess_shared_store_and_library_add_concurrency(tmp_path: Path) -
 
     # Every published version in Library verifies cleanly and every branch opens from shared_store with 0 recompute.
     for item in results:
-        loaded = lib.get("concurrent-mesh", item["version"])
-        assert loaded.sha256 == item["sha256"]
-        dx = float(item["worker_id"] + 1)
+        for ver, sha in zip(item["versions"], item["shas"], strict=True):
+            loaded = lib.get("concurrent-mesh", ver)
+            assert loaded.sha256 == sha
+        dx = float(item["worker_id"] + 1 + (rounds - 1) * 10)
         assert item["xs"] == pytest.approx([dx, dx + 1.0, dx])
-        branch_char = kata.open(tmp_path / f"branch_{item['worker_id']}", lib, store=store_root)
-        assert branch_char.plan(branch_char.recipe) == []
+        for round_idx in range(rounds):
+            branch_char = kata.open(tmp_path / f"branch_{item['worker_id']}_r{round_idx}", lib, store=store_root)
+            assert branch_char.plan(branch_char.recipe) == []
+
+
+def test_shared_store_kept_isolation_gc_and_frozen_integrity(tmp_path: Path) -> None:
+    shared_store = tmp_path / "shared_store"
+    dir_a = tmp_path / "branch_a"
+    dir_b = tmp_path / "branch_b"
+
+    base = toy.bone_and_muscle(tmp_path)
+    branch_a = base.apply(toy.shift, "M", id="push_a", delta=1.0).freeze("push_a")
+    branch_b = base.apply(toy.scale, "B", id="longer", factor=2)
+    kata.save(branch_a, dir_a, cache="none", store=shared_store)
+    kata.save(branch_b, dir_b, cache="reachable", store=shared_store)
+
+    kept_refs = list((shared_store / "kept").glob("*.ref"))
+    assert len(kept_refs) == 1
+    kept_ref_a = kept_refs[0]
+    kept_blob_a = shared_store / "blobs" / f"{kept_ref_a.read_text(encoding='utf-8')}.npz"
+    old_time = time.time() - 7200.0
+    os.utime(kept_ref_a, (old_time, old_time))
+    os.utime(kept_blob_a, (old_time, old_time))
+
+    # Opening and re-saving Branch B must not pull in or touch Branch A's kept ref/blob.
+    opened_b = kata.open(dir_b, base.library, store=shared_store)
+    assert isinstance(opened_b.store.kept, dict)
+    assert opened_b.store.kept == {}
+    kata.save(opened_b, dir_b, cache="reachable", store=shared_store)
+    assert kept_ref_a.stat().st_mtime <= old_time + 1.0
+    assert kept_blob_a.stat().st_mtime <= old_time + 1.0
+
+    # Corrupt unrelated kept ref does not break opening Branch B.
+    rogue_ref = shared_store / "kept" / f"{'f' * 64}.ref"
+    rogue_ref.write_text("not-hex", encoding="utf-8")
+    os.utime(rogue_ref, (old_time, old_time))
+    assert toy.xs(kata.open(dir_b, base.library, store=shared_store)["M"]) == [0.8, 20.8]
+
+    # GC with roots=[dir_b] and min_age_seconds=3600.0 cleanly prunes expired Branch A kept ref, rogue ref & blob.
+    gc_report = kata.gc(shared_store, roots=[dir_b], min_age_seconds=3600.0, include_kept=True)
+    assert gc_report["removed_kept_refs"] == 2
+    assert gc_report["removed_blobs"] == 1
+    assert not kept_blob_a.exists()
+    assert list((shared_store / "kept").glob("*.ref")) == []
+    assert toy.xs(kata.open(dir_b, base.library, store=shared_store)["M"]) == [0.8, 20.8]
+
+    # Opening Branch A after its frozen kept ref was deleted raises ValueError immediately.
+    with pytest.raises(ValueError, match="missing store kept ref"):
+        kata.open(dir_a, base.library, store=shared_store)
+
+    # Unfreezing a frozen step after changing upstream and re-saving drops the stale kept entry.
+    unfrozen = branch_a.revise("push_a", delta=2.0).unfreeze("push_a")
+    dir_unfrozen = tmp_path / "unfrozen"
+    kata.save(unfrozen, dir_unfrozen, cache="reachable", store=shared_store)
+    assert list((shared_store / "kept").glob("*.ref")) == []
+
+
+def test_gc_preserves_fresh_empty_stale_stamp_and_removes_expired_stamp(tmp_path: Path) -> None:
+    store = tmp_path / "store"
+    dir_a = tmp_path / "char_a"
+    c = toy.bone_and_muscle(tmp_path)
+    kata.save(c, dir_a, cache="reachable", store=store)
+
+    # Fresh empty stale stamp dir must be preserved under min_age_seconds=3600.0.
+    fresh_empty = store / "cache" / "1111111111111111"
+    fresh_empty.mkdir(parents=True)
+    rep1 = kata.gc(store, roots=[dir_a], min_age_seconds=3600.0)
+    assert fresh_empty.is_dir()
+    assert rep1["removed_stamps"] == 0
+    assert rep1["skipped_recent"] >= 1
+
+    # Old stale stamp dir containing an old .ref is removed completely in a single GC pass.
+    old_time = time.time() - 7200.0
+    expired_stamp = store / "cache" / "2222222222222222"
+    expired_stamp.mkdir(parents=True)
+    old_ref = expired_stamp / f"{'c' * 64}.ref"
+    old_ref.write_text("d" * 64, encoding="utf-8")
+    os.utime(old_ref, (old_time, old_time))
+    os.utime(expired_stamp, (old_time, old_time))
+    os.utime(fresh_empty, (old_time, old_time))
+
+    rep2 = kata.gc(store, roots=[dir_a], min_age_seconds=3600.0)
+    assert rep2["removed_cache_refs"] == 1
+    assert rep2["removed_stamps"] == 2
+    assert not expired_stamp.exists()
+    assert not fresh_empty.exists()
+
+
+def test_gc_preserves_non_reachable_step_freeze_and_sweeps_expired_tmp_files(tmp_path: Path) -> None:
+    c = toy.bone_and_muscle(tmp_path).freeze("follow")
+    replacement = c.library.add("fresh_muscle", toy.points(50, 60), kind="geometry", **toy.ABOUT)
+    shadowed = c.apply(source.load, "M", id="overwrite_m", value=replacement)
+
+    frozen_fp = next(step.freeze for step in shadowed.steps if step.id == "follow")
+    assert frozen_fp is not None
+    assert frozen_fp not in shadowed._evaluation.reachable_fingerprints()  # noqa: SLF001
+
+    folder = tmp_path / "saved"
+    kata.save(shadowed, folder, cache="reachable")
+    assert (folder / "kept" / f"{frozen_fp}.ref").is_file()
+
+    # Non-reachable step.freeze is preserved by gc(..., include_kept=True, min_age_seconds=0.0).
+    report = kata.gc(folder, min_age_seconds=0.0, include_kept=True)
+    assert report["removed_kept_refs"] == 0
+    assert (folder / "kept" / f"{frozen_fp}.ref").is_file()
+    reopened = kata.open(folder, c.library)
+    assert toy.xs(reopened["M"]) == [50.0, 60.0]
+    assert toy.xs(reopened.at("follow")["M"]) == [1.0, 11.0]
+
+    # Expired crashed-writer *.tmp files in blobs/, arrays/, kept/, and cache/<current>/ are swept.
+    old_time = time.time() - 7200.0
+    (folder / "arrays").mkdir(exist_ok=True)
+    tmp_dirs = (folder / "blobs", folder / "arrays", folder / "kept", _stamp_cache_dir(folder))
+    expired_tmps: list[Path] = []
+    fresh_tmps: list[Path] = []
+    for idx, directory in enumerate(tmp_dirs):
+        old_tmp = directory / f".orphan.{idx}.tmp"
+        old_tmp.write_bytes(b"crashed")
+        os.utime(old_tmp, (old_time, old_time))
+        expired_tmps.append(old_tmp)
+
+        new_tmp = directory / f".active.{idx}.tmp"
+        new_tmp.write_bytes(b"active")
+        fresh_tmps.append(new_tmp)
+
+    sweep = kata.gc(folder, min_age_seconds=3600.0)
+    assert sweep["freed_bytes"] >= sum(len(b"crashed") for _ in expired_tmps)
+    assert sweep["skipped_recent"] >= len(fresh_tmps)
+    for old_tmp in expired_tmps:
+        assert not old_tmp.exists()
+    for new_tmp in fresh_tmps:
+        assert new_tmp.is_file()
+
+
+def test_write_entries_skips_concurrently_vanished_lazy_cache_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = toy.bone_and_muscle(tmp_path)
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    kata.save(c, src, cache="reachable")
+
+    opened = kata.open(src, c.library)
+    cache = opened.store.cache
+    assert isinstance(cache, native._LazyCache)  # noqa: SLF001
+    vanished_fp = next(iter(cache))
+    vanished_blob = cache._refs[vanished_fp][1]  # noqa: SLF001
+
+    real_source_blob = native._LazyCache.source_blob  # noqa: SLF001
+
+    def unlink_on_first(self: native._LazyCache, key: str) -> tuple[str, Path] | None:
+        if key == vanished_fp and vanished_blob.exists():
+            vanished_blob.unlink()
+        return real_source_blob(self, key)
+
+    monkeypatch.setattr(native._LazyCache, "source_blob", unlink_on_first)  # noqa: SLF001
+    kata.save(opened, dst, cache="reachable")
+    assert not (_stamp_cache_dir(dst) / f"{vanished_fp}.ref").exists()
+    assert len(list(_stamp_cache_dir(dst).glob("*.ref"))) == 4
 
 
 def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_format(tmp_path: Path) -> None:

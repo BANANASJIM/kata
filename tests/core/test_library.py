@@ -120,7 +120,9 @@ def test_library_caches_assets_and_invalidates_on_disk_mutation(
         multi.get("shared", 1)
 
 
-def test_library_add_stages_atomically_and_cleans_up_on_error(tmp_path: Path) -> None:
+def test_library_add_stages_atomically_and_cleans_up_on_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno  # noqa: PLC0415
+
     lib = kata.Library(tmp_path / "lib")
     with pytest.raises(ValueError, match="JSON compliant"):
         lib.add("bad", toy.points(0, 1), kind="geometry", extra={"x": float("nan")}, **toy.ABOUT)
@@ -135,3 +137,12 @@ def test_library_add_stages_atomically_and_cleans_up_on_error(tmp_path: Path) ->
     assert added.version == 1
     assert lib.versions("mesh") == [1]
     assert lib.get("mesh", 1).sha256 == added.sha256
+
+    # Genuine EACCES when destination does not exist raises immediately instead of spinning forever.
+    def deny_rename(self: Path, target: Path) -> Path:
+        raise PermissionError(errno.EACCES, "permission denied", str(self), None, str(target))
+
+    monkeypatch.setattr(Path, "rename", deny_rename)
+    with pytest.raises(PermissionError, match="permission denied"):
+        lib.add("denied", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    assert not list((tmp_path / "lib" / "denied").glob(".tmp.*"))
