@@ -392,10 +392,13 @@ def _build_spring_bones_data(fitted_cols: Data, chains: dict[str, list[str]]) ->
 
 
 @pytest.mark.solver
-def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path) -> None:
+def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """End-to-end bake loop: soft_solve (Stark CPU) -> cage_deform -> cluster_chains + bind_chains ->
     fit_bone_transforms -> fit_colliders -> export_vrm (passing vrm-validator).
     """
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "stark")
     base_skel = _make_humanoid_skeleton()
     cage_geom, cage_vol, guides, strands_mesh = _build_proxy_curtain_and_strands()
     binding, _ = deform.cage_bind(strands_mesh, cage_geom, volume=cage_vol)
@@ -416,6 +419,7 @@ def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path
         volumes=cage_vol,
         curtain=soft_cage,
     )
+    assert sim_rep["solver"]["name"] == "stark"
     assert sim_rep["progress"]["converged"] is True
     sim_cage_pos = solved["curtain"].arrays["position"]
     assert float(np.linalg.norm(sim_cage_pos - cage_geom.point["position"], axis=1).max()) > 0.005
