@@ -291,7 +291,7 @@ def _read_curves(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any
     parsed = read_basis_curves(pxr, prim, xform=(m_world, normal_mat), subject=subject, report=ctx.report)
     if parsed is None:
         return None
-    curve_data, unique_rows = parsed
+    curve_data, raw_keep_rows = parsed
 
     raw_n_points = len(pxr.usd_geom.BasisCurves(prim).GetPointsAttr().Get() or ())
     skin_joints, skin_weights = (
@@ -320,12 +320,12 @@ def _read_curves(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any
         if binding is not None
         else {}
     )
-    if unique_rows is not None:
+    if raw_keep_rows is not None:
         if skin_joints is not None:
-            skin_joints = skin_joints[unique_rows]
+            skin_joints = skin_joints[raw_keep_rows]
         if skin_weights is not None:
-            skin_weights = skin_weights[unique_rows]
-        morphs = {name: deltas[unique_rows] for name, deltas in morphs.items()}
+            skin_weights = skin_weights[raw_keep_rows]
+        morphs = {name: deltas[raw_keep_rows] for name, deltas in morphs.items()}
 
     mat_names: list[str] = []
     bound_mat, _ = pxr.usd_shade.MaterialBindingAPI(prim).ComputeBoundMaterial()

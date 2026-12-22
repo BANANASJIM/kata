@@ -689,8 +689,10 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
     assert y_taper_tip < y_stiff_tip - 0.01
     assert y_taper_c1 > y_soft_c1 + 0.02
 
-    # Invalid profile length or invalid center rejected cleanly.
+    # Invalid profile length, bool entries, or invalid center rejected cleanly.
     with pytest.raises(ValueError, match="profile"):
         simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[1.0, 0.5, 0.2])
+    with pytest.raises(TypeError, match="real numbers"):
+        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
     with pytest.raises(ValueError, match="center"):
         simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")

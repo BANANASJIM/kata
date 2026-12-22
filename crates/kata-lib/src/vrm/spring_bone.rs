@@ -300,7 +300,7 @@ impl EncodeContext<'_> {
         if indices.len() < 2 || spring.collider_groups.is_empty() {
             return;
         }
-        let mut active_colliders: Vec<&str> = Vec::new();
+        let mut active_colliders: BTreeSet<&str> = BTreeSet::new();
         for group in &spring.collider_groups {
             if let Some(members) = self.spring_bones.collider_groups.get(group) {
                 active_colliders.extend(members.iter().map(String::as_str));
@@ -1083,5 +1083,24 @@ mod tests {
         assert!(diag.initial_penetrations >= 1);
         assert!(warnings.iter().any(|w| w.contains("without a center reference joint")));
         assert!(warnings.iter().any(|w| w.contains("rest-pose collider penetration")));
+
+        // Sharing the same collider across two collider_groups on one spring must not double-count
+        // initial_penetrations or emit duplicate penetration warnings.
+        let mut shared_sb = sb;
+        shared_sb
+            .collider_groups
+            .insert("body_dup".into(), vec!["torso".into()]);
+        shared_sb.springs[0].collider_groups = vec!["body".into(), "body_dup".into()];
+        let (_, shared_diag, shared_warnings) =
+            super::encode_with_diagnostics(Some(&rig), &joint_nodes, &shared_sb, &BTreeMap::new())
+                .expect("shared encode");
+        assert_eq!(shared_diag.initial_penetrations, diag.initial_penetrations);
+        assert_eq!(
+            shared_warnings
+                .iter()
+                .filter(|w| w.contains("rest-pose collider penetration"))
+                .count(),
+            diag.initial_penetrations
+        );
     }
 }

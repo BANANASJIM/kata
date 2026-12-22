@@ -40,6 +40,12 @@ def test_shading_bake_ao_deterministic_self_and_external_occluders() -> None:
     far, _ = shading.bake_ao(floor, occluders=[lid], rays=32, max_distance_m=0.01, seed=7)
     np.testing.assert_allclose(far.point["ao"], 1.0, atol=1e-6)
 
+    # Very small max_distance_m scales ray origin bias proportionally instead of overshooting.
+    # For an infinite plane at height h = 0.5 * max_distance_m, analytic cosine-weighted AO is (h / R)^2 = 0.25.
+    micro_lid = _quad(5e-7, -1.0, 2.0, -1.0, 2.0)
+    micro_occ, _ = shading.bake_ao(floor, occluders=[micro_lid], rays=16, max_distance_m=1e-6, seed=7)
+    np.testing.assert_allclose(micro_occ.point["ao"], 0.25, atol=0.1)
+
     with pytest.raises(ValueError, match="rays"):
         shading.bake_ao(floor, rays=0)
     with pytest.raises(ValueError, match="max_distance_m"):
@@ -103,6 +109,8 @@ def test_texture_bake_attribute_ao_outline_width_and_rgb() -> None:
 
     with pytest.raises(ValueError, match="no point or corner attribute"):
         texture.bake_attribute(quad, "missing_attr", width=4, height=4)
+    with pytest.raises(TypeError, match="real numbers"):
+        texture.bake_attribute(quad, "color", width=4, height=4, background=[True, False, True])
 
 
 def test_surface_coverage_raycast_full_partial_region_and_empty() -> None:

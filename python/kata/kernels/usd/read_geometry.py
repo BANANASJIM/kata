@@ -690,4 +690,11 @@ def read_basis_curves(
         "curve_width": _read_curve_widths(curves, layout, m_world[:3, :3]),
         **pv_cols,
     }
-    return data, _apply_curve_dedup(data)
+    dedup_rows = _apply_curve_dedup(data)
+    if layout.vert_keep is not None and dedup_rows is not None:
+        raw_keep_rows: NDArray[np.intp] | None = layout.vert_keep[dedup_rows]
+    elif layout.vert_keep is not None:
+        raw_keep_rows = layout.vert_keep
+    else:
+        raw_keep_rows = dedup_rows
+    return data, raw_keep_rows

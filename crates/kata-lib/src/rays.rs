@@ -288,7 +288,7 @@ pub fn bake_ao(
     }
     let bvh = Rays::from_triangles(&all_positions, all_triangles, None)?;
 
-    let bias = (max_distance_m * 1e-4).clamp(1e-5, 1e-3);
+    let bias = (max_distance_m * 1e-4).min(1e-3);
     let inv_rays = 1.0 / (rays as f64);
 
     let ao: Vec<f32> = (0..positions.len())

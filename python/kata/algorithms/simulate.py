@@ -1047,23 +1047,27 @@ def _unwrap_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]
     raise TypeError(msg)
 
 
+def _parse_finite_real(item: Any, label: str) -> float:
+    if isinstance(item, bool | np.bool_) or not isinstance(item, int | float | np.integer | np.floating):
+        msg = f"{label} must be real numbers, got {type(item).__name__}"
+        raise TypeError(msg)
+    val = float(item)
+    if not math.isfinite(val):
+        msg = f"{label} must be finite, got {item!r}"
+        raise ValueError(msg)
+    return val
+
+
 def _resolve_joint_profile(value: float | Sequence[float], count: int, name: str) -> list[float]:
     if isinstance(value, bool | np.bool_):
         msg = f"{name} must be a real number or sequence of real numbers, got bool"
         raise TypeError(msg)
     if isinstance(value, int | float | np.integer | np.floating):
-        scalar = float(value)
-        if not math.isfinite(scalar):
-            msg = f"{name} must be finite, got {value!r}"
-            raise ValueError(msg)
-        return [scalar] * count
+        return [_parse_finite_real(value, name)] * count
     if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence | np.ndarray):
         msg = f"{name} must be a real number, (root, tip) pair, or per-joint sequence, got {type(value).__name__}"
         raise TypeError(msg)
-    items = [float(item) for item in value]
-    if any(not math.isfinite(v) for v in items):
-        msg = f"{name} profile values must be finite"
-        raise ValueError(msg)
+    items = [_parse_finite_real(item, f"{name} profile entries") for item in value]
     if len(items) == count:
         return items
     if len(items) == 2:  # noqa: PLR2004

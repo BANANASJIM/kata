@@ -1343,3 +1343,85 @@ def test_usd_read_basis_curves_z_up_and_cm_scaling(tmp_path: Path) -> None:
     np.testing.assert_allclose(back.point["curve_width"], [0.02, 0.01], atol=1e-5)
     np.testing.assert_allclose(back.point["curve_normal"], [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], atol=1e-5)
     np.testing.assert_array_equal(back.edge["point"], [[0, 1]])
+
+
+def test_usd_read_basis_curves_degenerate_with_skin(tmp_path: Path) -> None:
+    # Non-branching BasisCurves with a dropped degenerate curve (count=1) + UsdSkel skinning.
+    usda_skin = tmp_path / "curves_degen_skin.usda"
+    stage = Usd.Stage.CreateNew(str(usda_skin))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdSkel.Root.Define(stage, "/Character")
+    skel = UsdSkel.Skeleton.Define(stage, "/Character/Skeleton")
+    skel.CreateJointsAttr().Set(["root", "root/tip"])
+    skel.CreateBindTransformsAttr().Set([Gf.Matrix4d(1.0), Gf.Matrix4d(1.0)])
+    skel.CreateRestTransformsAttr().Set([Gf.Matrix4d(1.0), Gf.Matrix4d(1.0)])
+
+    bc = UsdGeom.BasisCurves.Define(stage, "/Character/Geometry/strands")
+    bc.CreateTypeAttr().Set(UsdGeom.Tokens.linear)
+    bc.CreateWrapAttr().Set(UsdGeom.Tokens.nonperiodic)
+    bc.CreateCurveVertexCountsAttr().Set([1, 3])
+    bc.CreatePointsAttr().Set(
+        [Gf.Vec3f(9.0, 9.0, 9.0), Gf.Vec3f(0.0, 1.0, 0.0), Gf.Vec3f(0.0, 0.9, 0.0), Gf.Vec3f(0.0, 0.8, 0.0)]
+    )
+    binding = UsdSkel.BindingAPI.Apply(bc.GetPrim())
+    binding.CreateSkeletonRel().SetTargets([skel.GetPath()])
+    binding.CreateJointIndicesPrimvar(constant=False, elementSize=2).Set([0, 1, 0, 1, 0, 1, 0, 1])
+    binding.CreateJointWeightsPrimvar(constant=False, elementSize=2).Set([1.0, 0.0, 0.8, 0.2, 0.5, 0.5, 0.2, 0.8])
+    stage.SetDefaultPrim(root.GetPrim())
+    stage.GetRootLayer().Save()
+
+    vals_skin, rep_skin = kata.io.external.read(usda_skin)
+    assert any("degenerate curve" in loss for loss in rep_skin["losses"])
+    back_skin = vals_skin["part/strands"]
+    assert isinstance(back_skin, Geometry)
+    assert len(back_skin.point["position"]) == 3
+    assert len(back_skin.point["skin_joint"]) == 3
+    np.testing.assert_allclose(back_skin.point["skin_weight"], [[0.8, 0.2], [0.5, 0.5], [0.2, 0.8]], atol=1e-5)
+
+
+def test_usd_read_basis_curves_degenerate_with_branching_morphs(tmp_path: Path) -> None:
+    # Branching BasisCurves with a dropped degenerate curve (count=1) + BlendShape morph.
+    usda_morph = tmp_path / "curves_degen_branch_morph.usda"
+    stage_m = Usd.Stage.CreateNew(str(usda_morph))
+    UsdGeom.SetStageUpAxis(stage_m, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage_m, 1.0)
+    root_m = UsdSkel.Root.Define(stage_m, "/Character")
+    bc_m = UsdGeom.BasisCurves.Define(stage_m, "/Character/Geometry/branched")
+    bc_m.CreateTypeAttr().Set(UsdGeom.Tokens.linear)
+    bc_m.CreateWrapAttr().Set(UsdGeom.Tokens.nonperiodic)
+    bc_m.CreateCurveVertexCountsAttr().Set([1, 2, 2])
+    bc_m.CreatePointsAttr().Set(
+        [
+            Gf.Vec3f(9.0, 9.0, 9.0),
+            Gf.Vec3f(0.0, 1.0, 0.0),
+            Gf.Vec3f(0.0, 0.9, 0.0),
+            Gf.Vec3f(0.0, 1.0, 0.0),
+            Gf.Vec3f(0.1, 0.9, 0.0),
+        ]
+    )
+    pv_m = UsdGeom.PrimvarsAPI(bc_m)
+    pv_m.CreatePrimvar("kata:pointId", Sdf.ValueTypeNames.UInt64Array, UsdGeom.Tokens.vertex).Set([99, 10, 11, 10, 12])
+    bs = UsdSkel.BlendShape.Define(stage_m, "/Character/Geometry/branched/Smile")
+    bs.CreatePointIndicesAttr().Set([0, 1, 2, 3, 4])
+    bs.CreateOffsetsAttr().Set(
+        [
+            Gf.Vec3f(99.0, 0.0, 0.0),
+            Gf.Vec3f(1.0, 0.0, 0.0),
+            Gf.Vec3f(2.0, 0.0, 0.0),
+            Gf.Vec3f(1.0, 0.0, 0.0),
+            Gf.Vec3f(3.0, 0.0, 0.0),
+        ]
+    )
+    bind_m = UsdSkel.BindingAPI.Apply(bc_m.GetPrim())
+    bind_m.CreateBlendShapesAttr().Set(["Smile"])
+    bind_m.CreateBlendShapeTargetsRel().SetTargets([bs.GetPath()])
+    stage_m.SetDefaultPrim(root_m.GetPrim())
+    stage_m.GetRootLayer().Save()
+
+    vals_m, rep_m = kata.io.external.read(usda_morph)
+    assert any("degenerate curve" in loss for loss in rep_m["losses"])
+    back_m = vals_m["part/branched"]
+    assert isinstance(back_m, Geometry)
+    assert back_m.point["id"].tolist() == [10, 11, 12]
+    np.testing.assert_allclose(back_m.point["morph/Smile"], [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])

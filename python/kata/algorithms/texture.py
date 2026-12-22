@@ -1057,7 +1057,12 @@ def _parse_bake_background(background: float | Sequence[float], channels: int) -
             message = f"background must be finite, got {background!r}"
             raise ValueError(message)
         return [val] * channels
-    items = [float(v) for v in background]
+    items: list[float] = []
+    for v in background:
+        if isinstance(v, bool | np.bool_) or not isinstance(v, int | float | np.integer | np.floating):
+            message = f"background entries must be real numbers, got {type(v).__name__}"
+            raise TypeError(message)
+        items.append(float(v))
     if any(not math.isfinite(v) for v in items):
         message = "background values must be finite"
         raise ValueError(message)
