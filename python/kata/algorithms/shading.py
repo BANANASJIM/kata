@@ -647,12 +647,13 @@ def assign_material(
 def outline_normals(
     geometry: Geometry,
     *,
-    widths: Mapping[str, float] | ArrayLike | None = None,
+    widths: float | Mapping[str, float] | ArrayLike | None = None,
     z_offsets: float | Mapping[str, float] | ArrayLike | None = None,
 ) -> Geometry:
     """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
-    `widths` accepts either:
+    `widths` accepts:
+    - a non-negative finite scalar float applied uniformly to all points,
     - a mapping `{region_name: multiplier}` where the smallest multiplier wins across shared points and equal
       welded 3D positions (defaulting to `1.0` elsewhere), or
     - a per-point 1D non-negative finite float array/sequence of length `len(geometry.point["id"])`, welded
@@ -687,6 +688,12 @@ def outline_normals(
                     np.minimum.at(group_widths, inverse[pts], np.float32(width))
                 group_widths[np.isinf(group_widths)] = np.float32(1.0)
                 updates["outline_width"] = group_widths[inverse]
+        elif isinstance(widths, bool | np.bool_):
+            message = f"widths must be a non-negative real number, mapping, or 1D sequence, got {type(widths).__name__}"
+            raise TypeError(message)
+        elif isinstance(widths, int | float | np.integer | np.floating):
+            scalar = _validate_nonneg_float(widths, "widths")
+            updates["outline_width"] = np.full(len(positions), np.float32(scalar), dtype=np.float32)
         else:
             per_point = _parse_nonneg_point_widths(widths, len(positions))
             if len(positions) == 0:
@@ -1086,6 +1093,8 @@ def _merge_occluder_triangles(
         if not isinstance(occ, Geometry):
             message = f"occluders[{idx}] must be a Geometry, got {type(occ).__name__}"
             raise TypeError(message)
+        if "position" not in occ.point or "point" not in occ.corner or len(occ.face.get("size", ())) == 0:
+            continue
         tris = np.asarray(packing.triangles(occ), dtype=np.uint32)
         if len(tris) == 0:
             continue
@@ -1129,6 +1138,13 @@ def bake_ao(
     max_dist = _parse_real_scalar(max_distance_m, "max_distance_m")
     if max_dist <= 0.0:
         message = f"max_distance_m must be > 0.0, got {max_distance_m!r}"
+        raise ValueError(message)
+
+    if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
+        message = (
+            "bake_ao requires a polygonal geometry with at least one face "
+            "(faceless or edge-only geometries have no surface triangles for hemisphere raycasting)"
+        )
         raise ValueError(message)
 
     positions = np.asarray(geometry.point["position"], dtype=np.float32)

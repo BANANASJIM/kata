@@ -464,12 +464,34 @@ def _expand_curve_values(
     return out
 
 
+def _read_curve_edge_attrs(
+    prim: Any,
+    edge_keep: NDArray[np.intp] | None,
+    n_raw_edges: int,
+) -> dict[str, NDArray[Any]]:
+    edge_attrs: dict[str, NDArray[Any]] = {}
+    for attr in prim.GetAttributes():
+        name = attr.GetName()
+        if not name.startswith("kata:edge:") or not attr.HasAuthoredValue():
+            continue
+        raw = attr.Get()
+        if raw is None:
+            continue
+        arr = np.asarray(raw)
+        if arr.dtype.kind == "O":
+            arr = np.asarray([str(item) for item in raw])
+        if len(arr) == n_raw_edges:
+            col_name = name.removeprefix("kata:edge:")
+            edge_attrs[col_name] = arr if edge_keep is None else arr[edge_keep]
+    return edge_attrs
+
+
 def _read_curve_edges_and_regions(
     prim: Any,
     kept_counts: NDArray[np.int64],
     edge_keep: NDArray[np.intp] | None,
     n_raw_edges: int,
-) -> tuple[NDArray[np.uint32], dict[str, NDArray[np.bool_]]]:
+) -> tuple[NDArray[np.uint32], dict[str, NDArray[np.bool_]], dict[str, NDArray[Any]]]:
     n_edges = int(np.sum(kept_counts - 1)) if len(kept_counts) else 0
     edges = np.empty((n_edges, _VEC2_LEN), dtype=np.uint32)
     v_off = 0
@@ -494,7 +516,8 @@ def _read_curve_edges_and_regions(
             raw_flags = np.asarray(reg_attr.Get(), dtype=bool).reshape(-1)
             if len(raw_flags) == n_raw_edges:
                 edge_regions[str(reg_name)] = raw_flags if edge_keep is None else raw_flags[edge_keep]
-    return edges, edge_regions
+
+    return edges, edge_regions, _read_curve_edge_attrs(prim, edge_keep, n_raw_edges)
 
 
 def _deduplicate_curve_vertices(
@@ -585,9 +608,10 @@ def _read_curve_primvars(
     layout: _CurveLayout,
     xform: tuple[NDArray[np.float64], NDArray[np.float64]],
     subject: str,
-    report: dict[str, list[str]],
+    report_and_edges: tuple[dict[str, list[str]], set[str]],
 ) -> dict[str, Any]:
     m_world, normal_mat = xform
+    report, mirrored_edge = report_and_edges
     pid = _read_typed_curve_primvar(pv_api, "kata:pointId", layout, np.uint64)
     rest_raw = _read_typed_curve_primvar(pv_api, "rest", layout, np.float64, (_VEC3_LEN,))
     cn_raw = _read_typed_curve_primvar(pv_api, "curve_normal", layout, np.float32, (_VEC3_LEN,))
@@ -599,6 +623,8 @@ def _read_curve_primvars(
             continue
         if not pv_name.startswith("curve_"):
             report["losses"].append(f"{subject}: dropped unsupported primvar {pv_name!r}")
+            continue
+        if pv_name in mirrored_edge and str(pv.GetInterpolation()) == "uniform":
             continue
         if (flat := pv.ComputeFlattened()) is not None:
             exp = _expand_curve_values(
@@ -671,9 +697,15 @@ def read_basis_curves(
     m_world, _ = xform
     kept_pts_raw = points_raw if layout.vert_keep is None else points_raw[layout.vert_keep]
     points = (kept_pts_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32)
-    pv_cols = _read_curve_primvars(pxr.usd_geom.PrimvarsAPI(curves), layout, xform, subject, report)
-    edge_points, edge_regions = _read_curve_edges_and_regions(
+    edge_points, edge_regions, edge_attrs = _read_curve_edges_and_regions(
         prim, layout.kept_counts, layout.edge_keep, layout.n_raw_edges
+    )
+    pv_cols = _read_curve_primvars(
+        pxr.usd_geom.PrimvarsAPI(curves),
+        layout,
+        xform,
+        subject,
+        (report, set(edge_attrs)),
     )
 
     if curves.GetPointsAttr().GetNumTimeSamples() > 1:
@@ -687,6 +719,7 @@ def read_basis_curves(
         "face_ids": np.empty(0, dtype=np.uint64),
         "edge_points": edge_points,
         "edge_regions": edge_regions,
+        "edge_attrs": edge_attrs,
         "curve_width": _read_curve_widths(curves, layout, m_world[:3, :3]),
         **pv_cols,
     }

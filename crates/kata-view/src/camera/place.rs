@@ -144,12 +144,17 @@ impl Camera {
             }
         };
         let (lens, distance) = fov.map_or_else(
-            || (Lens::Height(2. * along.max(across / aspect)), deep.max(back)),
+            || {
+                let half_height = along.max(across / aspect).max(1e-3);
+                let dist = deep.max(back);
+                let distance = if dist > 1e-6 { dist } else { half_height };
+                (Lens::Height(2. * half_height), distance)
+            },
             |fov| {
                 let tangent = (fov.to_radians() * 0.5).tan();
                 let distance = match hold {
-                    Hold::Sphere(radius) => radius / (tangent * aspect.min(1.)).atan().sin(),
-                    Hold::Upright { .. } => (along / tangent).max(across / (tangent * aspect)) + deep,
+                    Hold::Sphere(radius) => radius.max(1e-3) / (tangent * aspect.min(1.)).atan().sin(),
+                    Hold::Upright { .. } => (along / tangent).max(across / (tangent * aspect)).max(1e-3) + deep,
                 };
                 (Lens::Fov(fov), distance)
             },

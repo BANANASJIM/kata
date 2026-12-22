@@ -85,6 +85,53 @@ fn kata_varying(vertex: KataVertex) -> KataVarying {
 @vertex
 fn kata_vertex(vertex: KataVertex) -> KataVarying { return kata_varying(vertex); }
 
+// Expand an edge-curve centerline vertex along the camera-facing ribbon side vector.
+// `vertex.normal` holds the curve tangent, `vertex.width_z.x` holds signed half-width,
+// and `vertex.art` holds an optional reference shading normal (zero falls back to camera-facing normal).
+@vertex
+fn kata_ribbon_vertex(vertex: KataVertex) -> KataVarying {
+    let t_len = length(vertex.normal);
+    let tangent = select(vec3<f32>(0.0, 1.0, 0.0), vertex.normal / t_len, t_len > 1e-6);
+    let perspective = kata_host.params.y > 0.5;
+    let to_eye = kata_host.eye.xyz - vertex.position;
+    let to_eye_len = length(to_eye);
+    let view_dir = select(
+        -kata_host.forward.xyz,
+        select(-kata_host.forward.xyz, to_eye / to_eye_len, to_eye_len > 1e-6),
+        perspective,
+    );
+    let side_raw = cross(view_dir, tangent);
+    let side_len = length(side_raw);
+    var side: vec3<f32>;
+    if side_len > 1e-5 {
+        side = side_raw / side_len;
+    } else {
+        let alt = cross(kata_host.up.xyz, tangent);
+        let alt_len = length(alt);
+        side = select(kata_host.right.xyz, alt / alt_len, alt_len > 1e-5);
+    }
+    let world_pos = vertex.position + side * vertex.width_z.x;
+    let n_raw = cross(tangent, side);
+    let n_len = length(n_raw);
+    let face_normal = select(view_dir, n_raw / n_len, n_len > 1e-6);
+    let art_len = length(vertex.art);
+    let art_normal = select(face_normal, vertex.art / art_len, art_len > 1e-6);
+
+    var out: KataVarying;
+    out.clip = kata_host.view_proj * vec4<f32>(world_pos, 1.0);
+    out.world = world_pos;
+    out.normal = face_normal;
+    out.uv = vertex.uv;
+    out.part = vertex.part;
+    out.art = art_normal;
+    out.flow = vertex.flow;
+    out.tangent = vec4<f32>(tangent, 1.0);
+    out.uv1 = vertex.uv1;
+    out.width = 0.0;
+    out.color = vertex.color;
+    return out;
+}
+
 fn kata_uv(uv: vec2<f32>, st: vec4<f32>, tr: vec4<f32>) -> vec2<f32> {
     let v = uv * st.xy;
     return st.zw + vec2<f32>(tr.x * v.x - tr.y * v.y, tr.y * v.x + tr.x * v.y);

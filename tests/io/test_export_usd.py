@@ -1425,3 +1425,60 @@ def test_usd_read_basis_curves_degenerate_with_branching_morphs(tmp_path: Path) 
     assert isinstance(back_m, Geometry)
     assert back_m.point["id"].tolist() == [10, 11, 12]
     np.testing.assert_allclose(back_m.point["morph/Smile"], [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+
+
+def test_usd_export_include_non_deliver_warnings_and_edge_curve_attrs(tmp_path: Path) -> None:
+    curves = Geometry(
+        point={
+            "id": np.array([10, 11, 12, 20, 21], dtype=np.uint64),
+            "position": np.array(
+                [[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.2, 0.0, 0.0], [0.2, 0.5, 0.0]],
+                dtype=np.float32,
+            ),
+            "curve_width": np.array([0.02, 0.015, 0.01, 0.02, 0.01], dtype=np.float32),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 2], [3, 4]], dtype=np.uint32),
+            "curve_group": np.array([1, 1, 2], dtype=np.int32),
+            "curve_weight": np.array([0.25, 0.75, 0.5], dtype=np.float32),
+            "custom_dropped": np.array([9, 8, 7], dtype=np.int32),
+        },
+        whole={"deliver": False},
+    )
+
+    # Default export skips deliver=False parts and warns explicitly (especially when exported stage is empty).
+    _, rep_default = kata.export_usd({"part/guides": curves}, format="usda")
+    assert rep_default["skipped"] == ["part/guides"]
+    assert any("deliver" in w and "include_non_deliver=True" in w for w in rep_default["warnings"])
+    assert any("no geometry" in w for w in rep_default["warnings"])
+
+    # include_non_deliver=True exports the BasisCurves with edge["curve_*"] attributes and logs dropped columns.
+    out_path = tmp_path / "guides.usda"
+    _, rep_inc = kata.export_usd({"part/guides": curves}, path=out_path, include_non_deliver=True)
+    assert rep_inc["skipped"] == []
+    assert any("edge.custom_dropped omitted from USD" in loss for loss in rep_inc["losses"])
+    assert not any("curve_group" in loss or "curve_weight" in loss for loss in rep_inc["losses"])
+
+    stage = Usd.Stage.Open(str(out_path))
+    prim = stage.GetPrimAtPath("/Character/Geometry/guides")
+    assert prim.IsValid()
+    assert prim.GetTypeName() == "BasisCurves"
+    pv_api = UsdGeom.PrimvarsAPI(prim)
+    # Constant-per-curve edge["curve_group"] also authors a uniform USD primvar for external DCCs.
+    group_pv = pv_api.GetPrimvar("curve_group")
+    assert group_pv
+    assert group_pv.GetInterpolation() == UsdGeom.Tokens.uniform
+    assert list(group_pv.Get()) == [1, 2]
+
+    # Round-trip restores edge["curve_group"] and edge["curve_weight"] cleanly without duplicating onto point.
+    reloaded, read_rep = kata.io.external.read(out_path)
+    assert not read_rep["losses"], read_rep["losses"]
+    back = reloaded["part/guides"]
+    assert isinstance(back, Geometry)
+    np.testing.assert_array_equal(back.edge["curve_group"], [1, 1, 2])
+    np.testing.assert_allclose(back.edge["curve_weight"], [0.25, 0.75, 0.5], atol=1e-6)
+    assert "curve_group" not in back.point
+
+    # kata.export(..., "usda", include_non_deliver=True) forwards the option cleanly.
+    _, rep_top = kata.export({"part/guides": curves}, "usda", include_non_deliver=True)
+    assert rep_top["skipped"] == []

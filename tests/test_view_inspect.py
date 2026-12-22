@@ -1,11 +1,8 @@
-"""Tests for `kata.inspect`: orbit cameras, image comparison, orbit sweeps, contact sheets, and offline review HTML."""
+"""Tests for `kata.inspect`: orbit cameras, image comparison, and orbit sweeps."""
 
 from __future__ import annotations
 
-import base64
-import json
 import math
-import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -176,137 +173,18 @@ def test_compare_images_layouts_dtypes_and_validation() -> None:
         kata.compare_images(img_a, img_b, overlay="invalid")  # type: ignore[arg-type]
 
 
-def test_contact_sheet_layout_mixed_sizes_and_validation() -> None:
-    t0 = kata.Image(np.full((10, 12, 3), [255, 0, 0], dtype=np.uint8), "srgb")
-    t1 = kata.Image(np.full((10, 12, 3), [0, 255, 0], dtype=np.uint8), "srgb")
-    t2 = kata.Image(np.full((6, 8, 3), [0, 0, 255], dtype=np.uint8), "srgb")
-    t3 = kata.Image(np.full((10, 12, 3), [255, 255, 0], dtype=np.uint8), "srgb")
-    t4 = kata.Image(np.full((10, 12, 3), [0, 255, 255], dtype=np.uint8), "srgb")
-
-    bg = (10, 20, 30)
-    sheet = kata.contact_sheet([t0, t1, t2, t3, t4], columns=3, pad=2, background=bg)
-    assert sheet.pixels.shape == (2 * 10 + 3 * 2, 3 * 12 + 4 * 2, 3)
-    assert tuple(sheet.pixels[0, 0]) == bg
-    assert tuple(sheet.pixels[2, 2]) == (255, 0, 0)
-    # Centered smaller tile t2 in row 0, col 2: y0 = 2 + (10 - 6)//2 = 4, x0 = 2 + 2*(12 + 2) + (12 - 8)//2 = 32.
-    assert tuple(sheet.pixels[4, 32]) == (0, 0, 255)
-    assert tuple(sheet.pixels[2, 30]) == bg
-    # Empty trailing cell in row 1, col 2 stays background.
-    assert tuple(sheet.pixels[14, 34]) == bg
-
-    # Fewer tiles than columns trims sheet width to actual tile count.
-    two_sheet = kata.contact_sheet([t0, t1], columns=4, pad=0)
-    assert two_sheet.pixels.shape == (10, 24, 3)
-
-    with pytest.raises(ValueError, match="at least one image"):
-        kata.contact_sheet([])
-    with pytest.raises(ValueError, match="columns"):
-        kata.contact_sheet([t0], columns=0)
-    with pytest.raises(ValueError, match="pad"):
-        kata.contact_sheet([t0], pad=-1)
-    with pytest.raises(ValueError, match="background"):
-        kata.contact_sheet([t0], background=(0, 0, 256))
-
-
-def test_write_review_html_offline_xss_safe_and_controls(tmp_path: Path) -> None:
-    img_a = kata.Image(np.full((16, 16, 3), [220, 40, 40], dtype=np.uint8), "srgb")
-    img_b = kata.Image(np.full((16, 16, 3), [40, 180, 220], dtype=np.uint8), "srgb")
-    evil = '</script><script>alert("xss")</script><img src=x onerror=alert(1)>'
-
-    out = kata.write_review_html(
-        [
-            {
-                "a": img_a,
-                "b": img_b,
-                "label": f"Angle 0 {evil}",
-                "group": f"grp-{evil}",
-                "label_a": "Baseline",
-                "label_b": "Candidate",
-                "notes": f"Notes {evil}",
-            },
-            {
-                "a": img_b,
-                "label": "Solo View",
-                "group": "solo",
-            },
-        ],
-        tmp_path / "nested" / "review.html",
-        title=f"Review {evil}",
-    )
-    assert out == tmp_path / "nested" / "review.html"
-    assert out.is_file()
-    content = out.read_text(encoding="utf-8")
-
-    # Zero external links or network dependencies.
-    assert "http://" not in content
-    assert "https://" not in content
-    assert "<link " not in content
-    assert "<script src=" not in content
-
-    # XSS payloads must never appear raw in HTML or script blocks.
-    assert "</script><script>" not in content
-    assert "<img src=x onerror=alert(1)>" not in content
-    assert "&lt;/script&gt;" in content
-
-    # Extract embedded JSON payload and verify valid base64 PNG images.
-    match = re.search(r"const PLATES = (\[.*?\]);", content, re.DOTALL)
-    assert match is not None
-    plates_data = json.loads(match.group(1))
-    assert len(plates_data) == 2
-    assert plates_data[0]["label"] == f"Angle 0 {evil}"
-    assert plates_data[0]["bSrc"] is not None
-    assert plates_data[0]["overlaySrc"] is not None
-    assert plates_data[1]["bSrc"] is None
-    assert plates_data[1]["overlaySrc"] is None
-    for uri in (plates_data[0]["aSrc"], plates_data[0]["bSrc"], plates_data[0]["overlaySrc"], plates_data[1]["aSrc"]):
-        assert uri.startswith("data:image/png;base64,")
-        decoded = base64.b64decode(uri.split(",", 1)[1])
-        assert decoded[:8] == b"\x89PNG\r\n\x1a\n"
-
-    # Interactive control hooks and JS edge-case guards are wired.
-    for token in (
-        "Space",
-        "ArrowLeft",
-        "ArrowRight",
-        "overlaySlider",
-        "keepZoom",
-        "groupPills",
-        "wheel",
-        "pointerdown",
-        "event.ctrlKey || event.metaKey || event.altKey",
-        'removeAttribute("src")',
-        "group: null",
-    ):
-        assert token in content
-
-    # Placeholder tokens in title must not be re-expanded into HTML headings or <title>.
-    placeholder_out = kata.write_review_html(
-        [{"a": img_a, "b": img_b, "label": "p1", "group": "All"}],
-        tmp_path / "placeholder.html",
-        title="Bug __PLATES_JSON__ Test",
-    )
-    placeholder_html = placeholder_out.read_text(encoding="utf-8")
-    assert "<title>Bug __PLATES_JSON__ Test</title>" in placeholder_html
-    assert "<h1>Bug __PLATES_JSON__ Test</h1>" in placeholder_html
-
-    with pytest.raises(ValueError, match="at least one plate"):
-        kata.write_review_html([], tmp_path / "empty.html")
-    with pytest.raises(ValueError, match="unknown key"):
-        kata.write_review_html([{"a": img_a, "bogus": 1}], tmp_path / "bad.html")
-    with pytest.raises(ValueError, match="requires key 'a'"):
-        kata.write_review_html([{"label": "missing"}], tmp_path / "missing.html")
-
-
 def test_top_level_exports_and_spec_api() -> None:
     expected = {
         "kata.orbit_camera",
         "kata.compare_images",
         "kata.render_orbit",
-        "kata.contact_sheet",
-        "kata.write_review_html",
     }
     api_names = {entry["name"] for entry in kata.spec("api")["functions"]}
     assert expected <= api_names
+    assert "kata.contact_sheet" not in api_names
+    assert "kata.write_review_html" not in api_names
+    assert not hasattr(kata, "contact_sheet")
+    assert not hasattr(kata, "write_review_html")
     found = kata.spec("orbit_camera")
     assert found["name"] == "kata.orbit_camera"
     assert "azimuth_deg" in found["signature"]
@@ -315,7 +193,7 @@ def test_top_level_exports_and_spec_api() -> None:
 
 
 @pytest.mark.gpu
-def test_render_orbit_poles_compare_contact_sheet_and_html(tmp_path: Path) -> None:
+def test_render_orbit_poles_compare_and_curve_framing(tmp_path: Path) -> None:
     lib = kata.Library(tmp_path / "lib")
     box = lib.add("box", _box(), kind="geometry", **toy.ABOUT)
     character = kata.Character(lib).apply(source.load, "prop/box", value=box)
@@ -343,26 +221,28 @@ def test_render_orbit_poles_compare_contact_sheet_and_html(tmp_path: Path) -> No
         assert np.allclose(base_pic.camera.value["view"], zebra_pic.camera.value["view"])
         assert not np.array_equal(base_pic.images["color"].pixels, zebra_pic.images["color"].pixels)
 
-    # Compose Picture objects directly into compare_images, contact_sheet, and write_review_html.
     triptych = kata.compare_images(default_shots[0], zebra_shots[0], mode="triptych")
     assert triptych.pixels.shape == (48, 144, 3)
 
-    sheet = kata.contact_sheet(shots, columns=4, pad=2)
-    assert sheet.pixels.shape == (2 * 48 + 3 * 2, 4 * 48 + 5 * 2, 3)
-
-    html_path = kata.write_review_html(
-        [{"a": default_shots[i], "b": zebra_shots[i], "label": f"az {i * 90}", "group": "orbit"} for i in range(4)],
-        tmp_path / "orbit_review.html",
-        title="Orbit Sweep Review",
+    # Faceless edge-curve geometry frames cleanly with render_orbit.
+    curve = kata.Geometry(
+        point={
+            "id": np.array([1, 2, 3], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            "curve_width": np.array([0.08, 0.08, 0.08], dtype=np.float32),
+        },
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
     )
-    assert html_path.is_file()
-    assert "data:image/png;base64," in html_path.read_text(encoding="utf-8")
+    curve_shots = kata.render_orbit(
+        {"guides/c": curve}, azimuths=(0.0, 90.0), looks=({"shader": "clay"},), size=(48, 48)
+    )
+    assert len(curve_shots) == 2
+    assert all(bool(np.any(pic.images["id"].pixels[:, :, 0] >= 0)) for pic in curve_shots)
 
     # Sub-meter mesh auto-framing uses true bounding radius instead of clamping to 0.5 m.
     tiny_values = {"prop/tiny": _box(center=(0.0, 0.0, 0.0), half=0.05)}
     tiny_shots = kata.render_orbit(tiny_values, azimuths=(0.0,), looks=({"shader": "clay"},), size=(64, 64))
     tiny_cam_pos = np.array(tiny_shots[0].camera.value["view"])
-    # Distance from origin for a 0.10 m cube (radius=0.0866 m) at 35 deg FOV should be ~0.30 m, not ~1.75 m.
     cam_dist = float(np.linalg.norm(tiny_cam_pos[:3, 3]))
     assert 0.2 < cam_dist < 0.45
     hit_fraction = float(np.mean(tiny_shots[0].images["id"].pixels[:, :, 0] >= 0))

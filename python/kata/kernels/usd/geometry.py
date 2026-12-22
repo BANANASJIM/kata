@@ -440,6 +440,56 @@ def build_mesh(ctx: MeshBuildContext, mesh_path: str, part: Mapping[str, Any]) -
     return mesh
 
 
+def _per_curve_constant_values(arr: np.ndarray[Any, Any], curve_counts: Any) -> np.ndarray[Any, Any] | None:
+    counts = np.asarray(curve_counts, dtype=np.int64)
+    if len(counts) == 0:
+        return None
+    per_curve: list[Any] = []
+    cursor = 0
+    for count in counts:
+        seg = int(count) - 1
+        if seg <= 0 or cursor + seg > len(arr):
+            return None
+        chunk = arr[cursor : cursor + seg]
+        if seg > 1 and not bool(np.all(chunk == chunk[0])):
+            return None
+        per_curve.append(chunk[0])
+        cursor += seg
+    if cursor != len(arr):
+        return None
+    return np.asarray(per_curve, dtype=arr.dtype)
+
+
+def _author_curve_edge_data(
+    pxr: PxrModules,
+    prim: Any,
+    primvars: Any,
+    part: Mapping[str, Any],
+    curve_attrs: Mapping[str, Any],
+) -> None:
+    tokens = pxr.usd_geom.Tokens
+    sdf = pxr.sdf.ValueTypeNames
+    edge_curve_attrs: Mapping[str, Any] = part.get("edge_curve_attrs") or {}
+    for attr_name in sorted(edge_curve_attrs):
+        arr = np.asarray(edge_curve_attrs[attr_name])
+        vtype, packed = _pack_primvar_typed(pxr, attr_name, arr)
+        prim.CreateAttribute(f"kata:edge:{attr_name}", vtype, custom=True).Set(packed)
+        if attr_name not in curve_attrs:
+            uniform_vals = _per_curve_constant_values(arr, part["curve_counts"])
+            if uniform_vals is not None:
+                u_vtype, u_packed = _pack_primvar_typed(pxr, attr_name, uniform_vals)
+                primvars.CreatePrimvar(attr_name, u_vtype, tokens.uniform).Set(u_packed)
+
+    edge_regions: Mapping[str, Any] = part.get("edge_regions") or {}
+    if edge_regions:
+        names = sorted(edge_regions)
+        prim.CreateAttribute("kata:edgeRegionNames", sdf.StringArray, custom=True).Set(_string_array(pxr, names))
+        for idx, reg_name in enumerate(names):
+            prim.CreateAttribute(f"kata:edgeRegion_{idx}", sdf.BoolArray, custom=True).Set(
+                _bool_array(pxr, edge_regions[reg_name])
+            )
+
+
 def build_curves(ctx: MeshBuildContext, prim_path: str, part: Mapping[str, Any]) -> Any:
     """Author a `UsdGeom.BasisCurves` linear-polyline prim with widths, `curve_*` primvars, and edge regions."""
     pxr = ctx.pxr
@@ -476,15 +526,7 @@ def build_curves(ctx: MeshBuildContext, prim_path: str, part: Mapping[str, Any])
     for attr_name in sorted(curve_attrs):
         _author_generic_vertex_primvar(pxr, primvars, attr_name, curve_attrs[attr_name])
 
-    edge_regions: Mapping[str, Any] = part.get("edge_regions") or {}
-    if edge_regions:
-        prim = curves.GetPrim()
-        names = sorted(edge_regions)
-        prim.CreateAttribute("kata:edgeRegionNames", sdf.StringArray, custom=True).Set(_string_array(pxr, names))
-        for idx, reg_name in enumerate(names):
-            prim.CreateAttribute(f"kata:edgeRegion_{idx}", sdf.BoolArray, custom=True).Set(
-                _bool_array(pxr, edge_regions[reg_name])
-            )
+    _author_curve_edge_data(pxr, curves.GetPrim(), primvars, part, curve_attrs)
 
     mat_names: Sequence[str] = part.get("material_names") or ()
     if len(mat_names) == 1 and mat_names[0] in ctx.materials:

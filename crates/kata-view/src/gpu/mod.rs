@@ -22,7 +22,7 @@ use readback::read_images;
 use textures::{load_images, texture_descriptor};
 use uniforms::camera_group;
 
-use crate::draw::{Draw, PipelineKey, schedule};
+use crate::draw::{Draw, PipelineKey, VertexEntry, schedule};
 use crate::light::{Basis, Frames, Lit};
 use crate::material::StructuredMaterial;
 use crate::program::Program;
@@ -111,8 +111,8 @@ fn draw_with(
     let appearance_groups = clay_groups.as_ref().unwrap_or(&groups);
     let needs_extrude = commands
         .iter()
-        .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.vertex_extrude));
-    let (vertices, indices, draws) = geometry(device, scene, needs_extrude);
+        .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.vertex == VertexEntry::Extrude));
+    let (vertices, indices, draws) = geometry(device, scene, needs_extrude, options.shading.curve_width);
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
             size,
@@ -129,7 +129,7 @@ fn draw_with(
         .background
         .map(|channel| f64::from(crate::image::decode(channel)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let (geometry, id_clear) = measurement_pass(materials.len());
+    let (geometry, id_clear) = measurement_pass(scene);
     let passes = [
         (
             geometry,
@@ -190,24 +190,37 @@ fn geometry(
     device: &wgpu::Device,
     scene: &Scene,
     extrude: bool,
+    default_curve_width: f32,
 ) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut draws = Vec::new();
-    let mut offsets = Vec::new();
+    let mut offsets = BTreeMap::new();
     for part in &scene.shown {
-        if part.original == offsets.len() {
-            offsets.push(i32::try_from(vertices.len()).expect("vertices fit"));
-            vertices::append(&mut vertices, part, extrude);
-        }
-        let base_vertex = offsets[part.original];
-        let first = u32::try_from(indices.len()).expect("indices fit");
-        if part.triangles.is_empty() {
-            indices.extend(part.mesh.indices.as_flattened());
+        if part.is_curves() {
+            let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
+            let first = u32::try_from(indices.len()).expect("indices fit");
+            vertices::append_ribbon(&mut vertices, &mut indices, part, default_curve_width);
+            draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
+        } else if !part.triangle_colors.is_empty() {
+            let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
+            let first = u32::try_from(indices.len()).expect("indices fit");
+            vertices::append_colored_triangles(&mut vertices, &mut indices, part, extrude);
+            draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
         } else {
-            indices.extend(part.triangles.iter().flat_map(|&i| part.mesh.indices[i]));
+            let base_vertex = *offsets.entry(part.original).or_insert_with(|| {
+                let offset = i32::try_from(vertices.len()).expect("vertices fit");
+                vertices::append(&mut vertices, part, extrude);
+                offset
+            });
+            let first = u32::try_from(indices.len()).expect("indices fit");
+            if part.triangles.is_empty() {
+                indices.extend(part.mesh.indices.as_flattened());
+            } else {
+                indices.extend(part.triangles.iter().flat_map(|&i| part.mesh.indices[i]));
+            }
+            draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
         }
-        draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
     }
     let buffer = |contents: &[u8], usage| {
         device.create_buffer_init(&BufferInitDescriptor {
@@ -223,17 +236,22 @@ fn geometry(
     )
 }
 
-fn measurement_pass(count: usize) -> (Vec<Draw>, wgpu::Color) {
+fn measurement_pass(scene: &Scene) -> (Vec<Draw>, wgpu::Color) {
     let id_clear = wgpu::Color {
         r: f64::from(u32::MAX),
         g: f64::from(u32::MAX),
         b: 0.0,
         a: 0.0,
     };
-    let geometry: Vec<_> = (0..count)
-        .map(|part| Draw {
+    let geometry: Vec<_> = scene
+        .shown
+        .iter()
+        .enumerate()
+        .map(|(part, shown)| Draw {
             part,
-            pipeline: PipelineKey::Geometry,
+            pipeline: PipelineKey::Geometry {
+                ribbon: shown.is_curves(),
+            },
             reference: 0,
         })
         .collect();

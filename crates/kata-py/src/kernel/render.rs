@@ -1,7 +1,7 @@
 //! Value-based rendering kernel: plain mesh arrays, materials, images, camera and look straight to `kata-view`.
 use std::collections::BTreeMap;
 
-use kata_model::{Attribute, ColorSpace, Mesh};
+use kata_model::{Attribute, ColorSpace, Column, Mesh};
 use kata_view::{
     Backend, Error as ViewError, Frames, LightingChoice, Options, OutlineScale, Output, PartInput, Present, Recipe,
     SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
@@ -61,7 +61,16 @@ fn view_error(error: ViewError) -> PyErr {
     }
 }
 
-fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<(Mesh, Vec<String>, Vec<usize>)> {
+struct ExtractedPart {
+    mesh: Mesh,
+    slots: Vec<String>,
+    assignments: Vec<usize>,
+    edges: Column<[u32; 2]>,
+    triangle_colors: Column<[f32; 4]>,
+    edge_colors: Column<[f32; 4]>,
+}
+
+fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<ExtractedPart> {
     let dict = value
         .cast::<PyDict>()
         .map_err(|_| input(format!("meshes[{name:?}] must be a dict")))?;
@@ -124,7 +133,26 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<(Mesh, Vec<Str
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or_default();
-    Ok((mesh, slots, assignments))
+    let edges = opt("edges")?
+        .map(|v| column::<u32, 2>(&v, &label("edges"), "uint32"))
+        .transpose()?
+        .unwrap_or_default();
+    let triangle_colors = opt("triangle_colors")?
+        .map(|v| column::<f32, 4>(&v, &label("triangle_colors"), "float32"))
+        .transpose()?
+        .unwrap_or_default();
+    let edge_colors = opt("edge_colors")?
+        .map(|v| column::<f32, 4>(&v, &label("edge_colors"), "float32"))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(ExtractedPart {
+        mesh,
+        slots,
+        assignments,
+        edges,
+        triangle_colors,
+        edge_colors,
+    })
 }
 
 fn expand_rgba<T: Copy>(src: &[T], channels: usize, alpha: T) -> Vec<T> {
@@ -347,13 +375,16 @@ pub(super) fn kernel_render<'py>(
         .detach(|| {
             let parts: Vec<PartInput<'_>> = parsed_meshes
                 .iter()
-                .map(|(name, (mesh, slots, assignments))| PartInput {
-                    slots,
-                    assignments,
+                .map(|(name, part)| PartInput {
+                    slots: &part.slots,
+                    assignments: &part.assignments,
                     name: name.as_str(),
-                    mesh,
-                    positions: &mesh.positions,
-                    normals: mesh.normals.clone(),
+                    mesh: &part.mesh,
+                    positions: &part.mesh.positions,
+                    normals: part.mesh.normals.clone(),
+                    edges: &part.edges,
+                    triangle_colors: &part.triangle_colors,
+                    edge_colors: &part.edge_colors,
                 })
                 .collect();
             let input = SceneInput {
