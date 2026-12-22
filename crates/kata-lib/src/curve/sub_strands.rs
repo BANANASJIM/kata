@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::CurlNoise3D;
 
-use super::rmf::{compute_graph_rmf, compute_polyline_rmf, compute_vertex_rmf};
-use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, SplitMix64, smoothstep, to_f32};
+use super::rmf::{compute_polyline_rmf, compute_vertex_rmf, resolve_graph_frames};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, SplitMix64, rotated_section_axes, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -142,7 +142,7 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
             2,
             2.0,
             0.5,
-            "simplex",
+            "perlin",
         )?)
     } else {
         None
@@ -150,7 +150,7 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
 
     let graph = CurveGraph::from_mesh(mesh)?;
     let segments = graph.segments();
-    let seg_frames = compute_graph_rmf(&graph);
+    let seg_frames = resolve_graph_frames(&graph);
     let mut rng = SplitMix64::new(i64::from(spec.seed).cast_unsigned());
 
     let mut out_pos = Vec::new();
@@ -244,16 +244,16 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 let va = seg.vertices[cur];
                 let vb = seg.vertices[cur + 1];
                 let p_base = seg_pts[cur].lerp(seg_pts[cur + 1], alpha);
-                let f_n = frames[cur]
+                let f_t = frames[cur]
+                    .tangent
+                    .lerp(frames[cur + 1].tangent, alpha)
+                    .try_normalize()
+                    .unwrap_or(frames[cur].tangent);
+                let f_n_raw = frames[cur]
                     .normal
                     .lerp(frames[cur + 1].normal, alpha)
                     .try_normalize()
                     .unwrap_or(frames[cur].normal);
-                let f_s = frames[cur]
-                    .binormal
-                    .lerp(frames[cur + 1].binormal, alpha)
-                    .try_normalize()
-                    .unwrap_or(frames[cur].binormal);
 
                 let a_f = to_f32(alpha);
                 let parent_w = f64::from(f32::mul_add(graph.widths[vb] - graph.widths[va], a_f, graph.widths[va]));
@@ -263,6 +263,7 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                     graph.thicknesses[va],
                 ));
                 let parent_tw = f32::mul_add(graph.twists[vb] - graph.twists[va], a_f, graph.twists[va]);
+                let (f_n, f_s) = rotated_section_axes(f_t, f_n_raw, f64::from(parent_tw));
 
                 let lat_mag = spec.lateral_offset_m.unwrap_or(0.5 * parent_w);
                 // Smooth lift off parent from root t=0 to full offset.
@@ -288,7 +289,8 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 sub_w.push(to_f32((parent_w * spec.width_scale * w_env).max(1e-4)));
                 sub_th.push(to_f32((parent_th * spec.thickness_scale * w_env).max(1e-4)));
                 sub_tw.push(parent_tw);
-                ref_n.push(f_n);
+                // Keep untwisted parent curve_normal alongside copied curve_twist so twist is not doubled.
+                ref_n.push(f_n_raw);
                 sub_src_interp.push((va, vb, alpha));
                 sub_src_edges.push(seg.edge_indices[cur.min(seg.edge_indices.len() - 1)]);
             }
@@ -296,11 +298,19 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
             let sub_frames = compute_polyline_rmf(&sub_pts, ref_n.first().copied());
             let base = out_pos.len();
             for k in 0..sub_samples {
+                let t = sub_frames[k].tangent;
+                let n_ref = ref_n[k];
+                let proj = n_ref - t * n_ref.dot(t);
+                let normal = if proj.length_squared() > 1e-8 {
+                    proj.normalize()
+                } else {
+                    sub_frames[k].normal
+                };
                 out_pos.push(sub_pts[k]);
                 out_w.push(sub_w[k]);
                 out_th.push(sub_th[k]);
                 out_tw.push(sub_tw[k]);
-                out_n.push(sub_frames[k].normal);
+                out_n.push(normal);
                 let (va, vb, alpha) = sub_src_interp[k];
                 point_carry.push_linear(&graph, va, vb, alpha);
             }

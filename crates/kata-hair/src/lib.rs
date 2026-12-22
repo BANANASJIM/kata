@@ -7,12 +7,12 @@ pub mod section;
 use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
-use kata_lib::curve::rmf::{RmfFrame, compute_graph_rmf};
+use kata_lib::curve::rmf::{RmfFrame, resolve_graph_frames};
 use kata_lib::curve::{CurveGraph, Segment, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use builder::{CardBuilder, PolyCorner, map_v0};
+use builder::{CardBuilder, DiscreteIntSource, PolyCorner, collect_discrete_int_columns, map_v0, subset_discrete_ints};
 use section::{SectionProfile, TipMode};
 
 const MIN_LEN: f64 = 1e-9;
@@ -118,6 +118,7 @@ struct SweepContext<'a> {
     spec: &'a CardsSpec,
     buckets: &'a [u32],
     region_idx: &'a BTreeMap<String, usize>,
+    discrete_ints: &'a [(String, DiscreteIntSource<'a>)],
 }
 
 struct BranchState {
@@ -145,11 +146,14 @@ fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
     (frame.tangent, r, s)
 }
 
-fn station_dims(graph: &CurveGraph, v: usize, section: &SectionProfile, spec: &CardsSpec) -> (f64, f64) {
+fn station_dims(graph: &CurveGraph, v: usize, u_val: f64, section: &SectionProfile, spec: &CardsSpec) -> (f64, f64) {
     let hw = (0.5 * f64::from(graph.widths[v]) * spec.width_scale).max(1e-4);
     let raw_hth = 0.5 * f64::from(graph.thicknesses[v]) * spec.thickness_scale;
+    // Root thickness floor tapers linearly from full floor at root (u = 0) to 0 at tip (u = 1) so roots keep
+    // solid volume while tips taper cleanly without a blunt thickness shelf.
+    let root_floor = hw * spec.root_thickness_floor * (1.0 - u_val.clamp(0.0, 1.0));
     let hth = if section.closed {
-        raw_hth.max(hw * spec.root_thickness_floor).max(1e-4)
+        raw_hth.max(root_floor).max(1e-4)
     } else {
         raw_hth.max(0.0)
     };
@@ -266,7 +270,7 @@ fn emit_manifold_split(
     let junc_pos = ctx.graph.positions[junc_v];
     let junc_u = ctx.u_norm[junc_v];
     let (t_p, r_p, s_p) = rotated_frame(parent_frame, ctx.graph.twists[junc_v]);
-    let (p_hw, p_hth) = station_dims(ctx.graph, junc_v, ctx.section, ctx.spec);
+    let (p_hw, p_hth) = station_dims(ctx.graph, junc_v, junc_u, ctx.section, ctx.spec);
 
     // 1. Order children left-to-right by projecting each child's initial tangent onto parent's transverse axis `s_p`.
     let mut ordered: Vec<(usize, f64)> = child_seg_indices
@@ -938,6 +942,11 @@ fn sweep_segment(
     let has_children = !children.is_empty();
     let n = seg.vertices.len();
     let regions = segment_regions(ctx.graph, seg, ctx.region_idx);
+    builder.set_active_int_attrs(subset_discrete_ints(
+        ctx.discrete_ints,
+        &seg.vertices,
+        &seg.edge_indices,
+    ));
 
     if !has_children {
         *min_uv_width_u = (*min_uv_width_u).min((state.u0_range[1] - state.u0_range[0]).max(0.0));
@@ -956,7 +965,7 @@ fn sweep_segment(
     } else {
         let v0 = seg.vertices[0];
         let (t0, r0, s0) = rotated_frame(frames[0], ctx.graph.twists[v0]);
-        let (hw0, hth0) = station_dims(ctx.graph, v0, ctx.section, ctx.spec);
+        let (hw0, hth0) = station_dims(ctx.graph, v0, ctx.u_norm[v0], ctx.section, ctx.spec);
         let m0 = morph_at_vertex(ctx.graph, v0);
         let r_ids = builder.emit_ring(
             ctx.section,
@@ -995,7 +1004,7 @@ fn sweep_segment(
     for i in 1..body_end {
         let vi = seg.vertices[i];
         let (ti, ri, si) = rotated_frame(frames[i], ctx.graph.twists[vi]);
-        let (hwi, hthi) = station_dims(ctx.graph, vi, ctx.section, ctx.spec);
+        let (hwi, hthi) = station_dims(ctx.graph, vi, ctx.u_norm[vi], ctx.section, ctx.spec);
         let mi = morph_at_vertex(ctx.graph, vi);
         rings.push(builder.emit_ring(
             ctx.section,
@@ -1018,8 +1027,8 @@ fn sweep_segment(
         let alpha = 0.65_f64;
         let pos = ctx.graph.positions[va].lerp(ctx.graph.positions[vb], alpha);
         let (ta, ra, sa) = rotated_frame(frames[0], ctx.graph.twists[va]);
-        let (hwa, htha) = station_dims(ctx.graph, va, ctx.section, ctx.spec);
-        let (hwb, hthb) = station_dims(ctx.graph, vb, ctx.section, ctx.spec);
+        let (hwa, htha) = station_dims(ctx.graph, va, ctx.u_norm[va], ctx.section, ctx.spec);
+        let (hwb, hthb) = station_dims(ctx.graph, vb, ctx.u_norm[vb], ctx.section, ctx.spec);
         let hw = f64::mul_add(hwb - hwa, alpha, hwa);
         let hth = f64::mul_add(hthb - htha, alpha, htha);
         let u_mid = (ctx.u_norm[vb] - ctx.u_norm[va]).mul_add(alpha, ctx.u_norm[va]);
@@ -1097,7 +1106,7 @@ fn sweep_segment(
                 );
             }
         } else {
-            let (hwl, hthl) = station_dims(ctx.graph, vl, ctx.section, ctx.spec);
+            let (hwl, hthl) = station_dims(ctx.graph, vl, ctx.u_norm[vl], ctx.section, ctx.spec);
             let ml = morph_at_vertex(ctx.graph, vl);
             builder.finish_tip(
                 ctx.section,
@@ -1268,7 +1277,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
 
     let graph = CurveGraph::from_mesh(curves)?;
     let segments = graph.segments();
-    let seg_frames = compute_graph_rmf(&graph);
+    let seg_frames = resolve_graph_frames(&graph);
     let (_, u_norm) = graph.vertex_arc_parameters();
 
     let mut children_of_seg: Vec<Vec<usize>> = vec![Vec::new(); segments.len()];
@@ -1302,6 +1311,8 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         .collect();
     let region_idx: BTreeMap<String, usize> = region_names.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
     let morph_names: Vec<String> = graph.morphs.iter().map(|(name, _)| name.clone()).collect();
+    let discrete_ints = collect_discrete_int_columns(&graph);
+    let face_int_names: Vec<String> = discrete_ints.iter().map(|(name, _)| name.clone()).collect();
     let buckets = section.strip_smooth_buckets();
 
     let ctx = SweepContext {
@@ -1315,9 +1326,11 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         spec,
         buckets: &buckets,
         region_idx: &region_idx,
+        discrete_ints: &discrete_ints,
     };
 
-    let mut builder = CardBuilder::new(region_names, morph_names);
+    let mut builder = CardBuilder::new(region_names, morph_names, face_int_names);
+    builder.copy_metadata_from(&graph);
     let mut splits = 0_usize;
     let mut min_uv_width_u = f64::INFINITY;
     let mut max_aspect_distortion = 1.0_f64;

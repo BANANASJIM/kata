@@ -6,7 +6,7 @@ use glam::DVec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, stable_orthogonal, to_f32};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, polyline_curvatures, stable_orthogonal, to_f32};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 const MIN_SEG_LEN: f64 = 1e-9;
@@ -193,26 +193,57 @@ pub fn compute_vertex_rmf(graph: &CurveGraph) -> Vec<RmfFrame> {
     frames
 }
 
-/// Transports root normals from `orig_frames` to the current tangents and propagates Wang 2008 RMF across `graph`.
-pub fn transport_graph_normals(graph: &mut CurveGraph, orig_frames: &[RmfFrame]) {
-    for &root in &graph.roots {
-        if let Some(&child) = graph.out_children(root).first() {
-            let new_t0 = (graph.positions[child] - graph.positions[root])
-                .try_normalize()
-                .unwrap_or(orig_frames[root].tangent);
-            let old_n0 = if graph.has_normals && graph.normals[root].length_squared() > 1e-12 {
-                graph.normals[root]
-            } else {
-                orig_frames[root].normal
-            };
-            graph.normals[root] = transport_normal_across_tangent(orig_frames[root].tangent, old_n0, new_t0);
+/// Computes per-segment frames honoring explicit per-point `curve_normal` when present.
+///
+/// Projects each vertex's `curve_normal` onto its tangent plane, falling back to Wang 2008 Bishop RMF
+/// only when `curve_normal` is absent or collinear with the local tangent.
+#[must_use]
+pub fn resolve_graph_frames(graph: &CurveGraph) -> Vec<Vec<RmfFrame>> {
+    let mut result = compute_graph_rmf(graph);
+    if !graph.has_normals {
+        return result;
+    }
+    let segments = graph.segments();
+    for (seg, sframes) in segments.iter().zip(&mut result) {
+        for (&v, frame) in seg.vertices.iter().zip(sframes.iter_mut()) {
+            let n_raw = graph.normals[v];
+            if n_raw.length_squared() <= MIN_VEC_SQ {
+                continue;
+            }
+            let proj = n_raw - frame.tangent * n_raw.dot(frame.tangent);
+            if proj.length_squared() > 1e-8 {
+                let n = proj.normalize();
+                let s = n.cross(frame.tangent).try_normalize().unwrap_or(frame.binormal);
+                frame.normal = n;
+                frame.binormal = s;
+            }
         }
     }
-    graph.has_normals = true;
+    result
+}
+
+/// Transports per-point `curve_normal` incrementally by each vertex's local tangent rotation from `orig_frames`.
+///
+/// Curves whose local tangents do not change keep exact 0.0-degree normal change instead of being overwritten by a
+/// root-only Bishop RMF sweep. Vertices lacking a valid input normal fall back cleanly to Wang 2008 Bishop RMF.
+pub fn transport_graph_normals(graph: &mut CurveGraph, orig_frames: &[RmfFrame]) {
     let new_frames = compute_vertex_rmf(graph);
-    for (i, frame) in new_frames.iter().enumerate() {
-        graph.normals[i] = frame.normal;
+    let had_normals = graph.has_normals;
+    for (i, new_f) in new_frames.iter().enumerate() {
+        let old_n = graph.normals[i];
+        if !had_normals || old_n.length_squared() <= MIN_VEC_SQ {
+            graph.normals[i] = new_f.normal;
+            continue;
+        }
+        let old_t = orig_frames[i].tangent;
+        let new_t = new_f.tangent;
+        if (new_t - old_t).length_squared() <= MIN_VEC_SQ {
+            // Exact zero tangent change: keep existing per-point normal untouched (0.0 deg change).
+            continue;
+        }
+        graph.normals[i] = transport_normal_across_tangent(old_t, old_n, new_t);
     }
+    graph.has_normals = true;
 }
 
 /// Parameters for [`curve_resample`].
@@ -285,23 +316,10 @@ fn normalized_curvature(points: &[DVec3], s: &[f64]) -> Vec<f64> {
     if n < 3 || total <= MIN_SEG_LEN {
         return vec![0.0; n];
     }
-    let mut raw = vec![0.0_f64; n];
-    for i in 1..(n - 1) {
-        let d0 = points[i] - points[i - 1];
-        let d1 = points[i + 1] - points[i];
-        let l0 = d0.length();
-        let l1 = d1.length();
-        if l0 > MIN_SEG_LEN && l1 > MIN_SEG_LEN {
-            let t0 = d0 / l0;
-            let t1 = d1 / l1;
-            let cos_a = t0.dot(t1).clamp(-1.0, 1.0);
-            let angle = cos_a.acos();
-            let ds = f64::midpoint(l0, l1);
-            raw[i] = ((angle / ds) * total).min(MAX_NORM_CURVATURE);
-        }
-    }
-    raw[0] = raw[1];
-    raw[n - 1] = raw[n - 2];
+    let raw: Vec<f64> = polyline_curvatures(points)
+        .into_iter()
+        .map(|k| (k * total).min(MAX_NORM_CURVATURE))
+        .collect();
     // Mild 3-tap smoothing so curvature-adaptive spacing transitions smoothly into bends.
     let mut smoothed = raw.clone();
     for i in 1..(n - 1) {
@@ -435,6 +453,91 @@ fn sample_catmull_rom_vec(pts: &[DVec3], seg: usize, w: [f64; 4]) -> DVec3 {
     let p0 = if seg == 0 { p1 * 2.0 - p2 } else { pts[seg - 1] };
     let p3 = if seg + 2 >= n { p2 * 2.0 - p1 } else { pts[seg + 2] };
     p0 * w[0] + p1 * w[1] + p2 * w[2] + p3 * w[3]
+}
+
+/// Uniformly arc-length samples an ordered control polyline along its smooth centripetal Catmull-Rom spline.
+///
+/// Returns `(positions, u_vals, span_interp)` where each `span_interp[k] = (seg_idx, alpha)` identifies the
+/// original control segment `[seg_idx, seg_idx + 1]` and linear parameter `alpha in [0, 1]`.
+#[allow(clippy::cast_precision_loss)]
+#[must_use]
+pub fn sample_catmull_rom_polyline(orig_pts: &[DVec3], samples: usize) -> (Vec<DVec3>, Vec<f64>, Vec<(usize, f64)>) {
+    let m = orig_pts.len();
+    let count = samples.max(2);
+    if m < 3 {
+        let mut positions = Vec::with_capacity(count);
+        let mut u_vals = Vec::with_capacity(count);
+        let mut interp = Vec::with_capacity(count);
+        let denom = (count - 1) as f64;
+        for k in 0..count {
+            let u = k as f64 / denom;
+            positions.push(orig_pts[0].lerp(orig_pts[m - 1], u));
+            u_vals.push(u);
+            interp.push((0, u));
+        }
+        return (positions, u_vals, interp);
+    }
+
+    let u_bar = centripetal_params(orig_pts);
+    let dense_n = MIN_SPLINE_DENSE_SAMPLES.max(8 * (m - 1)).max(4 * count);
+    let dense_params: Vec<f64> = (0..dense_n).map(|i| (i as f64) / ((dense_n - 1) as f64)).collect();
+    let dense_pts: Vec<DVec3> = dense_params
+        .iter()
+        .map(|&u| {
+            let (seg, w) = eval_catmull_rom_basis(&u_bar, u);
+            sample_catmull_rom_vec(orig_pts, seg, w)
+        })
+        .collect();
+    let dense_arcs = segment_arc_lengths(&dense_pts);
+    let dense_total = dense_arcs[dense_n - 1];
+
+    let mut positions = Vec::with_capacity(count);
+    let mut u_vals = Vec::with_capacity(count);
+    let mut interp = Vec::with_capacity(count);
+    let denom = (count - 1) as f64;
+    let mut dense_cursor = 0_usize;
+
+    for k in 0..count {
+        let frac = k as f64 / denom;
+        u_vals.push(frac);
+        if k == 0 {
+            positions.push(orig_pts[0]);
+            interp.push((0, 0.0));
+            continue;
+        }
+        if k + 1 == count {
+            positions.push(orig_pts[m - 1]);
+            interp.push((m - 2, 1.0));
+            continue;
+        }
+        let target_arc = frac * dense_total;
+        while dense_cursor + 1 < dense_n - 1 && dense_arcs[dense_cursor + 1] < target_arc {
+            dense_cursor += 1;
+        }
+        let s0 = dense_arcs[dense_cursor];
+        let s1 = dense_arcs[dense_cursor + 1];
+        let a_d = if (s1 - s0) > MIN_SEG_LEN {
+            ((target_arc - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let u = f64::mul_add(
+            a_d,
+            dense_params[dense_cursor + 1] - dense_params[dense_cursor],
+            dense_params[dense_cursor],
+        )
+        .clamp(0.0, 1.0);
+        let (seg, w) = eval_catmull_rom_basis(&u_bar, u);
+        positions.push(sample_catmull_rom_vec(orig_pts, seg, w));
+        let dt = u_bar[seg + 1] - u_bar[seg];
+        let alpha = if dt > 1e-12 {
+            ((u - u_bar[seg]) / dt).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        interp.push((seg, alpha));
+    }
+    (positions, u_vals, interp)
 }
 
 fn sample_catmull_rom_scalar(vals: &[f64], seg: usize, w: [f64; 4]) -> f64 {

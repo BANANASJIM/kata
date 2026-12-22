@@ -71,17 +71,18 @@ def _resolve_curve_weights(
 def curl_noise_3d(  # noqa: PLR0913
     points: ArrayLike,
     *,
-    kind: str = "simplex",
+    kind: str = "perlin",
     seed: int = 0,
     frequency: float = 4.0,
     octaves: int = 2,
     lacunarity: float = 2.0,
     gain: float = 0.5,
 ) -> NDArray[np.float32]:
-    """Evaluate deterministic divergence-free 3D curl-noise vectors at `(N, 3)` positions.
+    """Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions.
 
-    Uses three decorrelated 3D noise potentials and central finite-difference curl normalized by
-    `frequency`, returning `(N, 3)` finite `float32` vectors.
+    Uses exact analytical derivatives of C2 quintic 3D Perlin (`"perlin"`, default) or C3 3D Simplex
+    (`"simplex"`) potentials normalized to unit RMS (`rms(||v||) == 1.0`), returning `(N, 3)` finite
+    `float32` vectors.
 
     >>> import numpy as np
     >>> vecs = curl_noise_3d([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], seed=7, frequency=3.0)
@@ -150,7 +151,7 @@ def curve_field_deform(  # noqa: PLR0913
     curl_octaves: int = 2,
     curl_lacunarity: float = 2.0,
     curl_gain: float = 0.5,
-    curl_kind: str = "simplex",
+    curl_kind: str = "perlin",
     vortex_angle_deg: float = 0.0,
     vortex_origin: Sequence[float] = (0.0, 0.0, 0.0),
     vortex_axis: Sequence[float] = (0.0, 1.0, 0.0),
@@ -233,7 +234,9 @@ def curve_helix(  # noqa: PLR0913
     """Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning.
 
     `eccentricity=0` produces circular cylindrical or conical spirals; `eccentricity=1` produces planar
-    transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned.
+    transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned, clamps radius against
+    local spine curvature to avoid foldback, and validates at least 6 edges per turn so undersampled
+    curves raise an actionable `ValueError`.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
@@ -279,10 +282,13 @@ def curve_braid(  # noqa: PLR0913
     """Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space.
 
     Supports `pattern` values `"three_strand"`, `"fishtail"`, `"french"`, `"dutch"`, `"rope_twist"`,
-    `"four_strand_flat"`, and `"four_strand_round"`. Clamps weave amplitude against local spine curvature
-    (`kappa * amplitude < 0.85`), decays amplitude to exact zero at `end_u`, preserves/tags domain-agnostic
-    `curve_structure` and `curve_group` point attributes without polluting `edge["region/*"]`, and rejects
-    branched trees (`out_degree >= 2`) or cyclic topologies with `ValueError`.
+    `"four_strand_flat"`, and `"four_strand_round"`. Evaluates spine positions and curvature on a smooth
+    centripetal Catmull-Rom spline, clamps weave amplitude against local spine curvature
+    (`kappa * amplitude < 0.85`), sizes default weave depth for thickness-aware crossing clearance
+    (reported as `min_strand_clearance_m`), decays amplitude to exact zero at `end_u`, writes per-strand
+    indices to `point["curve_braid_strand"]` without clobbering input `curve_group`, preserves or assigns
+    non-colliding `curve_structure` tags without polluting `edge["region/*"]`, and rejects branched trees
+    (`out_degree >= 2`) or cyclic topologies with `ValueError`.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
@@ -327,10 +333,11 @@ def curve_gather(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff.
 
-    Supports `mode="u"` (per-chain normalized arc parameter around `gather_u`) and `mode="world_plane"`
-    (signed world-space axial distance to the plane `(center, axis)` so mixed-length chains cinch into the
-    exact same plane). Enforces coupled arc-length preservation and anti-collapse radial packing clearance
-    (`min_clearance_m`), optional post-cinch `flare`, and coherent outward `curve_normal`.
+    Supports `mode="u"` (where `width_before` and `width_after` are in normalized arc-parameter `u` units
+    around `gather_u`) and `mode="world_plane"` (where `width_before` and `width_after` are in meters `m`
+    along `axis` from `center` so mixed-length chains cinch into the exact same plane). When
+    `min_clearance_m > 0`, aligns angular slots by circular-mean phase so radial packing introduces zero
+    net bundle twist while preserving arc length. Reports effective `axis` and `width_units` (`"u"` or `"m"`).
 
     >>> from kata import Geometry
     >>> pts = [[-0.1, 1.0, 0.0], [-0.1, 0.5, 0.0], [-0.1, 0.0, 0.0],
@@ -338,8 +345,8 @@ def curve_gather(  # noqa: PLR0913
     >>> g = Geometry(point={"id": list(range(6)), "position": pts},
     ...              edge={"point": [[0, 1], [1, 2], [3, 4], [4, 5]]}, whole={"deliver": False})
     >>> out, report = curve_gather(g, center=[0.0, 0.5, 0.0], radius_m=0.01, gather_u=0.5)
-    >>> bool(report["max_displacement_m"] > 0.05), report["roots"]
-    (True, 2)
+    >>> bool(report["max_displacement_m"] > 0.05), report["roots"], report["width_units"]
+    (True, 2, 'u')
     """
     spec: dict[str, Any] = {
         "center": list(center),
@@ -430,12 +437,13 @@ def curve_clump_bundle(  # noqa: PLR0913
     seed: int = 0,
     include_lead: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Expand directed-tree curves into multi-blade bundles in local Wang 2008 RMF frame.
+    """Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths.
 
-    Emits lead blades (`edge["region/bundle_lead"]`), flanking lateral staggered blades converging at `u = 0`
-    (`edge["region/bundle_flank"]`), recessed inner liner blades along `-curve_normal`
-    (`edge["region/bundle_liner"]`), and outer 3D curl-noise wisps (`edge["region/bundle_wisp"]`), while
-    preserving parent `edge["region/*"]` masks per edge.
+    Traces continuous root-to-tip paths across Y-junctions, honors `curve_twist`, tapers staggered flank
+    and liner tips smoothly to match the parent tip taper, and records blade roles in
+    `point["curve_bundle_role"]` (`0=lead`, `1=flank`, `2=liner`, `3=wisp`, also reported in
+    `report["role_codes"]`) without polluting `edge["region/*"]` while preserving parent `edge["region/*"]`
+    masks per edge.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.2 * i, 0.0] for i in range(6)]
@@ -472,24 +480,30 @@ def curve_resolve_overlap(  # noqa: PLR0913
     curves: Geometry,
     *,
     min_clearance_m: float = 0.001,
-    layer_order: Sequence[str] = (),
-    radius_mode: str = "thickness",
+    surface: Geometry | None = None,
+    min_surface_clearance_m: float = 0.002,
+    layer_order: Sequence[str | int] = (),
+    layer_attr: str | None = None,
+    radius_mode: Literal["thickness", "width", "anisotropic"] = "thickness",
     iterations: int = 24,
     stiffness: float = 0.75,
     root_pin_u: float = 0.15,
+    root_fade_u: float = 0.0,
     pin_root: bool = True,
     preserve_length: bool = True,
     max_push_m: float | None = None,
-    adjacent_skip: int = 2,
     convergence_tol_m: float = 1e-5,
+    transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
     """Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
 
-    Separates non-adjacent curve segments using `curve_thickness` / `curve_width` (`radius_mode` in
-    `"thickness"`, `"width"`, `"anisotropic"`) plus `min_clearance_m`. Respects `layer_order` region
-    priority from outermost (highest priority, immovable against inner layers) to innermost, splitting
-    same-layer overlaps 50/50 while pinning roots (`u = 0`), preserving arc length, and transporting
-    `curve_normal` via Wang 2008 RMF.
+    Uses arc-length same-tree adjacency (`arc_dist < (pi / 2) * (r1 + r2 + clearance)`) so dense thick
+    curves never self-collide, true rotated anisotropic ribbon separation accounting for `curve_width`,
+    `curve_thickness`, and `curve_twist` (`radius_mode="anisotropic"`), optional backing `surface`
+    clearance (`min_surface_clearance_m`) enforced inside the PBD loop, and optional `root_fade_u` for
+    tight crown root nesting with zero exposed mid/tip piercings. Respects `layer_order` over edge regions
+    (or integer `layer_attr` such as `"curve_bundle_role"`), raising `ValueError` on unknown names, and
+    transports `curve_normal` incrementally (`transport="rmf"` or `"none"`).
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.25 * i, 0.0] for i in range(5)] + [[0.0, 1.0 - 0.25 * i, 0.002] for i in range(5)]
@@ -502,18 +516,25 @@ def curve_resolve_overlap(  # noqa: PLR0913
     """
     spec: dict[str, Any] = {
         "min_clearance_m": min_clearance_m,
-        "layer_order": list(layer_order),
+        "min_surface_clearance_m": min_surface_clearance_m,
+        "layer_order": [str(item) for item in layer_order],
+        "layer_attr": layer_attr,
         "radius_mode": radius_mode,
         "iterations": iterations,
         "stiffness": stiffness,
         "root_pin_u": root_pin_u,
+        "root_fade_u": root_fade_u,
         "pin_root": pin_root,
         "preserve_length": preserve_length,
         "max_push_m": max_push_m,
-        "adjacent_skip": adjacent_skip,
         "convergence_tol_m": convergence_tol_m,
+        "transport": transport,
     }
-    mesh, report = native.curve_resolve_overlap(_pack_curves(curves), spec)
+    mesh, report = native.curve_resolve_overlap(
+        _pack_curves(curves),
+        spec,
+        surface=None if surface is None else packing.from_geometry(surface),
+    )
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 

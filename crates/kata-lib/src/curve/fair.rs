@@ -5,7 +5,7 @@ use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
 use super::rmf::{compute_vertex_rmf, transport_graph_normals};
-use super::{CurveGraph, Segment, to_f32};
+use super::{CurveGraph, Segment, discrete_turn_curvature, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
 const MIN_EDGE_RATIO: f64 = 0.05;
@@ -284,19 +284,11 @@ fn compute_chain_curvature(
         let v_prev = seg.vertices[j - 1];
         let v_cur = seg.vertices[j];
         let v_next = seg.vertices[j + 1];
-        let e0 = graph.positions[v_cur] - graph.positions[v_prev];
-        let e1 = graph.positions[v_next] - graph.positions[v_cur];
-        let l0 = e0.length();
-        let l1 = e1.length();
-        if l0 <= MIN_LEN || l1 <= MIN_LEN {
+        let Some((kappa, kink_deg, cos_theta, t0, t1)) =
+            discrete_turn_curvature(graph.positions[v_prev], graph.positions[v_cur], graph.positions[v_next])
+        else {
             continue;
-        }
-        let t0 = e0 / l0;
-        let t1 = e1 / l1;
-        let cos_theta = t0.dot(t1).clamp(-1.0, 1.0);
-        let chord_turn = (t1 - t0).length(); // Exact 2 * sin(theta / 2).
-        let kappa = chord_turn / f64::midpoint(l0, l1);
-        let kink_deg = (2.0 * (0.5 * chord_turn).min(1.0).asin()).to_degrees();
+        };
         let pid = point_ids
             .and_then(|ids| ids.get(v_cur).copied())
             .unwrap_or(v_cur as u64);

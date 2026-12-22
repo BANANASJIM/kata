@@ -3,12 +3,75 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec3;
-use kata_lib::curve::to_f32;
+use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
 use crate::section::{SectionProfile, TipMode};
 
 const MIN_VEC_SQ: f64 = 1e-20;
+
+/// Source column of a discrete scalar `i32` curve attribute propagated onto swept card/sheet faces.
+pub enum DiscreteIntSource<'a> {
+    Point(&'a [i32]),
+    Edge(&'a [i32]),
+}
+
+/// Collects all discrete scalar `i32` point/edge attributes from `graph` (such as `curve_group`,
+/// `curve_structure`, `curve_bundle_role`, `curve_braid_strand`, or user integer tags) for majority carry to `face[...]`.
+#[must_use]
+pub fn collect_discrete_int_columns(graph: &CurveGraph) -> Vec<(String, DiscreteIntSource<'_>)> {
+    let mut cols = Vec::new();
+    for (name, attr) in &graph.extra_point_attrs {
+        if name == "strand_index" || name.starts_with("region/") || attr.width != 1 {
+            continue;
+        }
+        if let Values::I32(vals) = &attr.values {
+            cols.push((name.clone(), DiscreteIntSource::Point(vals)));
+        }
+    }
+    for (name, attr) in &graph.extra_edge_attrs {
+        if name == "strand_index"
+            || name.starts_with("region/")
+            || attr.width != 1
+            || graph.extra_point_attrs.contains_key(name)
+        {
+            continue;
+        }
+        if let Values::I32(vals) = &attr.values {
+            cols.push((name.clone(), DiscreteIntSource::Edge(vals)));
+        }
+    }
+    cols
+}
+
+/// Deterministic majority over a slice of integer values (tie-broken by smallest value).
+#[must_use]
+pub fn majority_i32(values: impl Iterator<Item = i32>) -> i32 {
+    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+    for v in values {
+        *counts.entry(v).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|(va, ca), (vb, cb)| ca.cmp(cb).then_with(|| vb.cmp(va)))
+        .map_or(0, |(v, _)| v)
+}
+
+/// Computes majority integer attribute values for one subset of curve vertices and edges.
+#[must_use]
+pub fn subset_discrete_ints(
+    sources: &[(String, DiscreteIntSource<'_>)],
+    vertices: &[usize],
+    edge_indices: &[usize],
+) -> Vec<i32> {
+    sources
+        .iter()
+        .map(|(_, src)| match src {
+            DiscreteIntSource::Point(vals) => majority_i32(vertices.iter().map(|&v| vals[v])),
+            DiscreteIntSource::Edge(vals) => majority_i32(edge_indices.iter().map(|&ei| vals[ei])),
+        })
+        .collect()
+}
 
 /// One corner of a polygon before normal accumulation and vertex deduplication.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +89,7 @@ pub struct PolyCorner {
 struct PolyFace {
     corners: Vec<PolyCorner>,
     regions: Vec<usize>,
+    int_attrs: Vec<i32>,
     is_outer: bool,
     strand_index: i32,
 }
@@ -56,6 +120,12 @@ pub struct CardBuilder {
     morph_deltas: Vec<Vec<[f32; 3]>>,
     faces: Vec<PolyFace>,
     region_names: Vec<String>,
+    face_int_names: Vec<String>,
+    active_int_attrs: Vec<i32>,
+    part_attrs: BTreeMap<String, Attribute>,
+    material: Option<String>,
+    layer: Option<i32>,
+    smooth_grazing: Option<bool>,
     next_group: u32,
     outer_faces: usize,
     inner_faces: usize,
@@ -63,12 +133,13 @@ pub struct CardBuilder {
 
 impl CardBuilder {
     #[must_use]
-    pub fn new(region_names: Vec<String>, morph_names: Vec<String>) -> Self {
+    pub fn new(region_names: Vec<String>, morph_names: Vec<String>, face_int_names: Vec<String>) -> Self {
         let filtered_regions = region_names
             .into_iter()
             .filter(|name| name != "region/outer" && name != "region/inner")
             .collect();
         let morph_deltas = vec![Vec::new(); morph_names.len()];
+        let active_int_attrs = vec![0; face_int_names.len()];
         Self {
             points: Vec::new(),
             point_u: Vec::new(),
@@ -76,10 +147,29 @@ impl CardBuilder {
             morph_deltas,
             faces: Vec::new(),
             region_names: filtered_regions,
+            face_int_names,
+            active_int_attrs,
+            part_attrs: BTreeMap::new(),
+            material: None,
+            layer: None,
+            smooth_grazing: None,
             next_group: 1,
             outer_faces: 0,
             inner_faces: 0,
         }
+    }
+
+    /// Sets the active per-face discrete integer attributes stamped onto subsequently emitted faces.
+    pub fn set_active_int_attrs(&mut self, values: Vec<i32>) {
+        self.active_int_attrs = values;
+    }
+
+    /// Copies part-level metadata (`material`, `layer`, `smooth_grazing`, `part_attrs`) from `graph`.
+    pub fn copy_metadata_from(&mut self, graph: &CurveGraph) {
+        self.part_attrs.clone_from(&graph.part_attrs);
+        self.material.clone_from(&graph.material);
+        self.layer = graph.layer;
+        self.smooth_grazing = graph.smooth_grazing;
     }
 
     pub fn alloc_point(&mut self, pos: DVec3, curve_u: f64, morphs: &[[f32; 3]]) -> u64 {
@@ -123,6 +213,7 @@ impl CardBuilder {
         self.faces.push(PolyFace {
             corners: corners.to_vec(),
             regions: regions.to_vec(),
+            int_attrs: self.active_int_attrs.clone(),
             is_outer,
             strand_index,
         });
@@ -137,6 +228,7 @@ impl CardBuilder {
         self.faces.push(PolyFace {
             corners: corners.to_vec(),
             regions: regions.to_vec(),
+            int_attrs: self.active_int_attrs.clone(),
             is_outer,
             strand_index,
         });
@@ -574,6 +666,7 @@ impl CardBuilder {
         let mut indices: Vec<[u32; 3]> = Vec::new();
         let mut polygon_sizes: Vec<u32> = Vec::with_capacity(self.faces.len());
         let mut region_masks: Vec<Vec<i32>> = vec![vec![0; self.faces.len()]; self.region_names.len()];
+        let mut face_int_cols: Vec<Vec<i32>> = vec![Vec::with_capacity(self.faces.len()); self.face_int_names.len()];
         let mut outer_mask: Vec<i32> = Vec::with_capacity(self.faces.len());
         let mut inner_mask: Vec<i32> = Vec::with_capacity(self.faces.len());
         let mut strand_indices: Vec<i32> = Vec::with_capacity(self.faces.len());
@@ -632,6 +725,9 @@ impl CardBuilder {
             for &ri in &face.regions {
                 region_masks[ri][fi] = 1;
             }
+            for (ci, dst) in face_int_cols.iter_mut().enumerate() {
+                dst.push(face.int_attrs.get(ci).copied().unwrap_or(0));
+            }
             outer_mask.push(i32::from(face.is_outer));
             inner_mask.push(i32::from(!face.is_outer));
             strand_indices.push(face.strand_index);
@@ -639,6 +735,9 @@ impl CardBuilder {
 
         let face_ids: Vec<u64> = (0..polygon_sizes.len() as u64).collect();
         let mut attributes = BTreeMap::new();
+        for (name, attr) in self.part_attrs {
+            attributes.insert(name, attr);
+        }
         attributes.insert(
             "curve_u".to_owned(),
             Attribute {
@@ -709,6 +808,18 @@ impl CardBuilder {
                 edges: None,
             },
         );
+        for (name, col) in self.face_int_names.into_iter().zip(face_int_cols) {
+            attributes.insert(
+                name,
+                Attribute {
+                    level: Level::Face,
+                    carry: Carry::Majority,
+                    width: 1,
+                    values: Values::I32(col.into()),
+                    edges: None,
+                },
+            );
+        }
         for (name, mask) in self.region_names.into_iter().zip(region_masks) {
             if mask.iter().any(|&v| v != 0) {
                 attributes.insert(
@@ -749,6 +860,9 @@ impl CardBuilder {
             uvs: Some(uvs.into()),
             attributes,
             morphs,
+            material: self.material,
+            layer: self.layer,
+            smooth_grazing: self.smooth_grazing,
             ..Mesh::default()
         };
         mesh.validate()?;

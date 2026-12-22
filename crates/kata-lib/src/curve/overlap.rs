@@ -1,21 +1,28 @@
 //! Deterministic BVH-accelerated layered PBD curve-to-curve overlap clearance solver.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 
 use glam::DVec3;
-use kata_model::Mesh;
+use kata_model::{Mesh, Values};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::bvh::{Aabb, AabbBvh};
+use crate::signed_surface::SignedSurface;
 
-use super::rmf::{RmfFrame, compute_vertex_rmf, transport_graph_normals};
-use super::{CurveGraph, smoothstep, stable_orthogonal};
+use super::rmf::{RmfFrame, compute_vertex_rmf, transport_graph_normals, transport_normal_across_tangent};
+use super::{CurveGraph, rotated_section_axes, section_support_radius, smoothstep, stable_orthogonal};
 
 const MIN_LEN_SQ: f64 = 1e-24;
+const MTV_REFINE_ITERS: usize = 6;
 
 const fn default_min_clearance_m() -> f64 {
     0.001
+}
+const fn default_min_surface_clearance_m() -> f64 {
+    0.002
 }
 fn default_radius_mode() -> String {
     "thickness".to_owned()
@@ -32,11 +39,11 @@ const fn default_root_pin_u() -> f64 {
 const fn default_true() -> bool {
     true
 }
-const fn default_adjacent_skip() -> usize {
-    2
-}
 const fn default_convergence_tol_m() -> f64 {
     1e-5
+}
+fn default_transport() -> String {
+    "rmf".to_owned()
 }
 
 /// Parameters for [`curve_resolve_overlap`].
@@ -45,8 +52,12 @@ const fn default_convergence_tol_m() -> f64 {
 pub struct ResolveOverlapSpec {
     #[serde(default = "default_min_clearance_m")]
     pub min_clearance_m: f64,
+    #[serde(default = "default_min_surface_clearance_m")]
+    pub min_surface_clearance_m: f64,
     #[serde(default)]
     pub layer_order: Vec<String>,
+    #[serde(default)]
+    pub layer_attr: Option<String>,
     #[serde(default = "default_radius_mode")]
     pub radius_mode: String,
     #[serde(default = "default_iterations")]
@@ -55,16 +66,18 @@ pub struct ResolveOverlapSpec {
     pub stiffness: f64,
     #[serde(default = "default_root_pin_u")]
     pub root_pin_u: f64,
+    #[serde(default)]
+    pub root_fade_u: f64,
     #[serde(default = "default_true")]
     pub pin_root: bool,
     #[serde(default = "default_true")]
     pub preserve_length: bool,
     #[serde(default)]
     pub max_push_m: Option<f64>,
-    #[serde(default = "default_adjacent_skip")]
-    pub adjacent_skip: usize,
     #[serde(default = "default_convergence_tol_m")]
     pub convergence_tol_m: f64,
+    #[serde(default = "default_transport")]
+    pub transport: String,
 }
 
 /// Structured convergence receipt returned by [`curve_resolve_overlap`].
@@ -77,8 +90,10 @@ pub struct ResolveOverlapReport {
     pub max_penetration_before_m: f64,
     pub max_penetration_after_m: f64,
     pub max_push_m: f64,
+    pub min_surface_clearance_m: Option<f64>,
     pub iterations: usize,
     pub converged: bool,
+    pub transport: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,6 +122,12 @@ fn validate_spec(spec: &ResolveOverlapSpec) -> Result<RadiusMode, String> {
             spec.min_clearance_m
         ));
     }
+    if !spec.min_surface_clearance_m.is_finite() || spec.min_surface_clearance_m < 0.0 {
+        return Err(format!(
+            "min_surface_clearance_m must be finite and nonnegative, got {}",
+            spec.min_surface_clearance_m
+        ));
+    }
     if spec.iterations == 0 {
         return Err("iterations must be at least 1".into());
     }
@@ -116,19 +137,22 @@ fn validate_spec(spec: &ResolveOverlapSpec) -> Result<RadiusMode, String> {
     if !spec.root_pin_u.is_finite() || !(0.0..=1.0).contains(&spec.root_pin_u) {
         return Err(format!("root_pin_u must be in [0, 1], got {}", spec.root_pin_u));
     }
+    if !spec.root_fade_u.is_finite() || !(0.0..=1.0).contains(&spec.root_fade_u) {
+        return Err(format!("root_fade_u must be in [0, 1], got {}", spec.root_fade_u));
+    }
     if let Some(limit) = spec.max_push_m
         && (!limit.is_finite() || limit <= 0.0)
     {
         return Err(format!("max_push_m must be finite and positive, got {limit}"));
-    }
-    if spec.adjacent_skip == 0 {
-        return Err("adjacent_skip must be at least 1".into());
     }
     if !spec.convergence_tol_m.is_finite() || spec.convergence_tol_m < 0.0 {
         return Err(format!(
             "convergence_tol_m must be finite and nonnegative, got {}",
             spec.convergence_tol_m
         ));
+    }
+    if !matches!(spec.transport.as_str(), "rmf" | "none") {
+        return Err(format!("transport must be 'rmf' or 'none', got {:?}", spec.transport));
     }
     Ok(mode)
 }
@@ -197,112 +221,355 @@ fn tree_ancestry(graph: &CurveGraph) -> (Vec<usize>, Vec<Option<usize>>, Vec<usi
     (root_id, parent, depth)
 }
 
-/// Checks whether two vertices in the same tree are separated by strictly fewer than `max_dist` edges.
-const fn tree_within_distance(
-    mut a: usize,
-    mut b: usize,
-    parent: &[Option<usize>],
-    depth: &[usize],
-    max_dist: usize,
-) -> bool {
-    let diff = depth[a].abs_diff(depth[b]);
-    if diff >= max_dist {
-        return false;
-    }
-    let mut steps = 0_usize;
+/// Lowest common ancestor of two vertices in the same directed tree.
+const fn tree_lca(mut a: usize, mut b: usize, parent: &[Option<usize>], depth: &[usize]) -> usize {
     while depth[a] > depth[b] {
-        let Some(p) = parent[a] else { return false };
+        let Some(p) = parent[a] else { break };
         a = p;
-        steps += 1;
     }
     while depth[b] > depth[a] {
-        let Some(p) = parent[b] else { return false };
+        let Some(p) = parent[b] else { break };
         b = p;
-        steps += 1;
     }
     while a != b {
-        steps += 2;
-        if steps >= max_dist {
-            return false;
-        }
         let (Some(pa), Some(pb)) = (parent[a], parent[b]) else {
-            return false;
+            break;
         };
         a = pa;
         b = pb;
     }
-    steps < max_dist
+    a
 }
 
-fn edge_pair_adjacent(
-    ea: [usize; 2],
-    eb: [usize; 2],
-    root_id: &[usize],
+/// Exact intrinsic arc-length distance along a curve tree between points on edges `(ua, va)` and `(ub, vb)`
+/// at root-relative arc coordinates `s_a in [s_root[ua], s_root[va]]` and `s_b in [s_root[ub], s_root[vb]]`.
+fn tree_arc_distance(
+    va: usize,
+    vb: usize,
+    s_a: f64,
+    s_b: f64,
     parent: &[Option<usize>],
     depth: &[usize],
-    adjacent_skip: usize,
-) -> bool {
-    if root_id[ea[0]] != root_id[eb[0]] {
-        return false;
+    s_root: &[f64],
+) -> f64 {
+    let j = tree_lca(va, vb, parent, depth);
+    if j == va {
+        (s_b - s_a).max(0.0)
+    } else if j == vb {
+        (s_a - s_b).max(0.0)
+    } else {
+        ((s_a - s_root[j]) + (s_b - s_root[j])).max(0.0)
     }
-    for &va in &ea {
-        for &vb in &eb {
-            if tree_within_distance(va, vb, parent, depth, adjacent_skip) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
-/// Assigns each edge a priority rank: smaller rank = higher priority (outer layer).
-fn compute_edge_ranks(graph: &CurveGraph, layer_order: &[String]) -> Vec<usize> {
+/// Assigns each edge a priority rank (smaller rank = outer, immovable against inner layers).
+///
+/// Raises an error on any unknown region name or attribute value rather than silently ignoring typos.
+fn compute_edge_ranks(
+    graph: &CurveGraph,
+    layer_order: &[String],
+    layer_attr: Option<&str>,
+) -> Result<Vec<usize>, String> {
     let default_rank = layer_order.len();
     let mut ranks = vec![default_rank; graph.edges.len()];
+    if layer_order.is_empty() {
+        return Ok(ranks);
+    }
+
+    if let Some(attr_name) = layer_attr {
+        let edge_vals: Vec<i32> = if let Some(attr) = graph.extra_edge_attrs.get(attr_name) {
+            if attr.width != 1 {
+                return Err(format!(
+                    "layer_attr {attr_name:?} must have width 1, got {}",
+                    attr.width
+                ));
+            }
+            match &attr.values {
+                Values::I32(vals) => vals.to_vec(),
+                Values::F32(_) => return Err(format!("layer_attr {attr_name:?} must hold integer values")),
+            }
+        } else if let Some(attr) = graph.extra_point_attrs.get(attr_name) {
+            if attr.width != 1 {
+                return Err(format!(
+                    "layer_attr {attr_name:?} must have width 1, got {}",
+                    attr.width
+                ));
+            }
+            match &attr.values {
+                Values::I32(vals) => graph.edges.iter().map(|&[u, _]| vals[u]).collect(),
+                Values::F32(_) => return Err(format!("layer_attr {attr_name:?} must hold integer values")),
+            }
+        } else {
+            return Err(format!(
+                "unknown layer_attr {attr_name:?} on curve point or edge attributes"
+            ));
+        };
+
+        let mut present: Vec<i32> = edge_vals.clone();
+        present.sort_unstable();
+        present.dedup();
+
+        for (rank, raw_val) in layer_order.iter().enumerate() {
+            let target: i32 = raw_val.parse().map_err(|_| {
+                format!("layer_order entry {raw_val:?} must be an integer for layer_attr {attr_name:?}")
+            })?;
+            if !present.contains(&target) {
+                return Err(format!(
+                    "unknown value {target} in layer_order for layer_attr {attr_name:?}; available values: {present:?}"
+                ));
+            }
+            for (ei, &val) in edge_vals.iter().enumerate() {
+                if val == target && rank < ranks[ei] {
+                    ranks[ei] = rank;
+                }
+            }
+        }
+        return Ok(ranks);
+    }
+
     for (rank, raw_name) in layer_order.iter().enumerate() {
         let region_key = if raw_name.starts_with("region/") {
             raw_name.clone()
         } else {
             format!("region/{raw_name}")
         };
-        if let Some(mask) = graph.edge_regions.get(&region_key) {
-            for (ei, &active) in mask.iter().enumerate() {
-                if active && rank < ranks[ei] {
-                    ranks[ei] = rank;
-                }
+        let Some(mask) = graph.edge_regions.get(&region_key) else {
+            let mut available: Vec<&str> = graph
+                .edge_regions
+                .keys()
+                .map(|k| k.strip_prefix("region/").unwrap_or(k.as_str()))
+                .collect();
+            available.sort_unstable();
+            return Err(format!(
+                "unknown region {raw_name:?} in layer_order; available edge regions: {available:?}"
+            ));
+        };
+        for (ei, &active) in mask.iter().enumerate() {
+            if active && rank < ranks[ei] {
+                ranks[ei] = rank;
             }
         }
     }
-    ranks
+    Ok(ranks)
 }
 
-fn directional_radius(mode: RadiusMode, thickness: f64, width: f64, tangent: DVec3, normal: DVec3, dir: DVec3) -> f64 {
-    match mode {
-        RadiusMode::Thickness => 0.5 * thickness,
-        RadiusMode::Width => 0.5 * width,
-        RadiusMode::Anisotropic => {
-            let half_th = 0.5 * thickness;
-            let half_w = 0.5 * width;
-            let n = (normal - tangent * normal.dot(tangent))
-                .try_normalize()
-                .unwrap_or_else(|| stable_orthogonal(tangent));
-            let s = n
-                .cross(tangent)
-                .try_normalize()
-                .unwrap_or_else(|| stable_orthogonal(tangent));
-            let d_perp = dir - tangent * dir.dot(tangent);
-            let dn = d_perp.dot(n);
-            let ds = d_perp.dot(s);
-            let len_sq = dn.mul_add(dn, ds * ds);
-            if len_sq <= 1e-18 {
-                half_th
-            } else {
-                let cos_sq = (dn * dn) / len_sq;
-                let sin_sq = (ds * ds) / len_sq;
-                (half_th * half_th).mul_add(cos_sq, half_w * half_w * sin_sq).sqrt()
-            }
+#[derive(Clone, Copy)]
+struct EllipsoidSection {
+    r: DVec3,
+    s: DVec3,
+    t: DVec3,
+    a: f64, // half_thickness along r
+    b: f64, // half_width along s
+    c: f64, // endcap radius min(a, b) along t
+}
+
+impl EllipsoidSection {
+    fn new(half_w: f64, half_th: f64, tangent: DVec3, normal: DVec3, twist_deg: f64) -> Self {
+        let tang = tangent.try_normalize().unwrap_or(DVec3::NEG_Y);
+        let (nrm, binrm) = rotated_section_axes(tang, normal, twist_deg);
+        let semi_a = half_th.max(0.0);
+        let semi_b = half_w.max(0.0);
+        Self {
+            r: nrm,
+            s: binrm,
+            t: tang,
+            a: semi_a,
+            b: semi_b,
+            c: semi_a.min(semi_b),
         }
     }
+
+    #[inline]
+    fn support(&self, u: DVec3) -> f64 {
+        let ur = u.dot(self.r);
+        let us = u.dot(self.s);
+        let ut = u.dot(self.t);
+        (self.a * ur)
+            .mul_add(
+                self.a * ur,
+                (self.b * us).mul_add(self.b * us, (self.c * ut) * (self.c * ut)),
+            )
+            .sqrt()
+    }
+
+    #[inline]
+    fn support_and_grad(&self, u: DVec3) -> (f64, DVec3) {
+        let ur = u.dot(self.r);
+        let us = u.dot(self.s);
+        let ut = u.dot(self.t);
+        let h = (self.a * ur)
+            .mul_add(
+                self.a * ur,
+                (self.b * us).mul_add(self.b * us, (self.c * ut) * (self.c * ut)),
+            )
+            .sqrt();
+        if h <= 1e-15 {
+            return (0.0, DVec3::ZERO);
+        }
+        let inv_h = 1.0 / h;
+        let grad =
+            (self.r * (self.a * self.a * ur) + self.s * (self.b * self.b * us) + self.t * (self.c * self.c * ut))
+                * inv_h;
+        (h, grad)
+    }
+}
+
+/// Finds the exact minimum-translation-vector `(dir, pen, r_a, r_b)` separating two twisted elliptical sections
+/// via Minkowski-sum support minimization `min_{||n||=1} ((h_A(n) + h_B(n) + clearance) * scale - delta . n)`.
+///
+/// Returns `None` as soon as a separating axis with `pen <= tol` is discovered (e.g. shingled side-by-side ribbons).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines, clippy::similar_names)]
+fn anisotropic_mtv(
+    sec_a: EllipsoidSection,
+    sec_b: EllipsoidSection,
+    delta: DVec3,
+    clearance: f64,
+    scale: f64,
+    tol: f64,
+    ra_rank: usize,
+    rb_rank: usize,
+    coherent_tie_sign: f64,
+) -> Option<(DVec3, f64, f64, f64)> {
+    let eval = |n: DVec3| -> (f64, f64, f64) {
+        let ha = sec_a.support(n);
+        let hb = sec_b.support(n);
+        let pen = (ha + hb + clearance).mul_add(scale, -delta.dot(n));
+        (pen, ha, hb)
+    };
+
+    // Preferred fallback direction for coincident or nearly coplanar ribbons:
+    // outer layer pushes inner behind `-r_outer`; same-rank ribbons shingle coherently along `coherent_tie_sign * r`.
+    let default_dir = match ra_rank.cmp(&rb_rank) {
+        Ordering::Less => -sec_a.r,
+        Ordering::Greater => sec_b.r,
+        Ordering::Equal => sec_a.r * coherent_tie_sign,
+    };
+
+    let mut candidates = [DVec3::ZERO; 12];
+    let mut count = 0_usize;
+    let mut push_cand = |v: DVec3| {
+        if let Some(u) = v.try_normalize()
+            && count < candidates.len()
+        {
+            candidates[count] = u;
+            count += 1;
+        }
+    };
+    push_cand(delta);
+    push_cand(default_dir);
+    push_cand(sec_a.r);
+    push_cand(-sec_a.r);
+    push_cand(sec_b.r);
+    push_cand(-sec_b.r);
+    push_cand(sec_a.s);
+    push_cand(-sec_a.s);
+    push_cand(sec_b.s);
+    push_cand(-sec_b.s);
+    push_cand(sec_a.r + sec_b.r);
+    push_cand(sec_a.s + sec_b.s);
+
+    let mut best_n = default_dir;
+    let (mut best_pen, mut best_ha, mut best_hb) = eval(best_n);
+    if best_pen <= tol {
+        return None;
+    }
+
+    for &cand in &candidates[..count] {
+        let ha_c = sec_a.support(cand);
+        let hb_c = sec_b.support(cand);
+        let proj = delta.dot(cand);
+        // When centerlines are nearly coplanar along `cand`, break ±cand symmetry coherently using the
+        // tree-pair shingle sign so adjacent stations never zig-zag across each other like a zipper.
+        let oriented = if proj.abs() <= 0.25 * (ha_c + hb_c) {
+            let align = cand.dot(default_dir);
+            if align < -1e-12 {
+                -cand
+            } else if align > 1e-12 {
+                cand
+            } else if proj < -1e-12 {
+                -cand
+            } else {
+                cand
+            }
+        } else if proj < 0.0 {
+            -cand
+        } else {
+            cand
+        };
+        let (p, ha, hb) = eval(oriented);
+        if p <= tol {
+            return None;
+        }
+        if p < best_pen {
+            best_pen = p;
+            best_n = oriented;
+            best_ha = ha;
+            best_hb = hb;
+        }
+    }
+
+    // Refine on the unit sphere S^2 via damped Riemannian gradient descent on `pen(n)`.
+    for _ in 0..MTV_REFINE_ITERS {
+        let (ha, ga) = sec_a.support_and_grad(best_n);
+        let (hb, gb) = sec_b.support_and_grad(best_n);
+        let grad = (ga + gb) * scale - delta;
+        let tang_grad = grad - best_n * grad.dot(best_n);
+        let g_norm = tang_grad.length();
+        if g_norm <= 1e-10 {
+            break;
+        }
+        let mut step = 1.0 / scale.mul_add((ha + hb).max(1e-5), g_norm);
+        let mut improved = false;
+        for _ in 0..5 {
+            if let Some(next_n) = (best_n - tang_grad * step).try_normalize() {
+                let (p, nha, nhb) = eval(next_n);
+                if p <= tol {
+                    return None;
+                }
+                if p < best_pen - 1e-12 {
+                    best_pen = p;
+                    best_n = next_n;
+                    best_ha = nha;
+                    best_hb = nhb;
+                    improved = true;
+                    break;
+                }
+            }
+            step *= 0.5;
+        }
+        if !improved {
+            break;
+        }
+    }
+
+    // Layer-priority anti-piercing tuck: if an inner strand has poked into the front belly of an outer ribbon,
+    // push it inward behind the outer ribbon (`-r_outer`) rather than popping it further out the front face.
+    if ra_rank < rb_rank && delta.dot(sec_a.s).abs() < sec_a.b + sec_b.a && best_n.dot(sec_a.r) > 0.0 {
+        let tuck = -sec_a.r;
+        let (p, ha, hb) = eval(tuck);
+        if p > tol {
+            return Some((tuck, p, ha, hb));
+        }
+    } else if rb_rank < ra_rank && delta.dot(sec_b.s).abs() < sec_b.b + sec_a.a && best_n.dot(sec_b.r) < 0.0 {
+        // Outer B pushes inner A along `-dir = -r_b`, i.e., `dir = +r_b`.
+        let tuck = sec_b.r;
+        let (p, ha, hb) = eval(tuck);
+        if p > tol {
+            return Some((tuck, p, ha, hb));
+        }
+    } else if ra_rank == rb_rank
+        && sec_a.r.dot(sec_b.r) > 0.5
+        && delta.dot(sec_a.s).abs() < sec_a.b + sec_b.b
+        && best_n.dot(default_dir) < -0.5
+    {
+        // Same-rank shingling consistency: prevent parallel ribbons from flipping front/back mid-shaft.
+        let (p, ha, hb) = eval(default_dir);
+        if p > tol {
+            return Some((default_dir, p, ha, hb));
+        }
+    }
+
+    Some((best_n, best_pen, best_ha, best_hb))
 }
 
 struct ContactCorrection {
@@ -321,14 +588,18 @@ struct SolverContext<'a> {
     edges: &'a [[usize; 2]],
     widths: &'a [f32],
     thicknesses: &'a [f32],
+    twists: &'a [f32],
     edge_ranks: &'a [usize],
     mobility: &'a [f64],
+    u_norm: &'a [f64],
+    s_root: &'a [f64],
     root_id: &'a [usize],
     parent: &'a [Option<usize>],
     depth: &'a [usize],
+    shingle_signs: &'a BTreeMap<(usize, usize), f64>,
     mode: RadiusMode,
     min_clearance_m: f64,
-    adjacent_skip: usize,
+    root_fade_u: f64,
     convergence_tol_m: f64,
 }
 
@@ -344,7 +615,7 @@ impl SolverContext<'_> {
         }
     }
 
-    #[allow(clippy::similar_names)]
+    #[allow(clippy::similar_names, clippy::too_many_lines)]
     fn evaluate_pair(
         &self,
         ea_idx: usize,
@@ -352,13 +623,12 @@ impl SolverContext<'_> {
         positions: &[DVec3],
         normals: &[DVec3],
     ) -> Option<ContactCorrection> {
-        let ea = self.edges[ea_idx];
-        let eb = self.edges[eb_idx];
-        if edge_pair_adjacent(ea, eb, self.root_id, self.parent, self.depth, self.adjacent_skip) {
+        let [ua, va] = self.edges[ea_idx];
+        let [ub, vb] = self.edges[eb_idx];
+        // Fast-path skip for edges sharing an endpoint vertex.
+        if ua == ub || ua == vb || va == ub || va == vb {
             return None;
         }
-        let [ua, va] = ea;
-        let [ub, vb] = eb;
         let (p0, p1) = (positions[ua], positions[va]);
         let (q0, q1) = (positions[ub], positions[vb]);
         let (s, t) = closest_segment_params(p0, p1, q0, q1);
@@ -369,11 +639,20 @@ impl SolverContext<'_> {
         let rb_rank = self.edge_ranks[eb_idx];
 
         // Scale target clearance by the movable side's root-pin mobility so convergent roots do not deadlock.
-        let clearance_scale = match ra_rank.cmp(&rb_rank) {
+        let mut clearance_scale = match ra_rank.cmp(&rb_rank) {
             Ordering::Less => mob_b,
             Ordering::Greater => mob_a,
             Ordering::Equal => mob_a.max(mob_b),
         };
+        if self.root_fade_u > 1e-12 {
+            let u_a = (self.u_norm[va] - self.u_norm[ua]).mul_add(s, self.u_norm[ua]);
+            let u_b = (self.u_norm[vb] - self.u_norm[ub]).mul_add(t, self.u_norm[ub]);
+            // Only fade when BOTH endpoints sit buried inside the crown canopy; any exposed mid/tip stays at 1.0.
+            let u_max = u_a.max(u_b);
+            if u_max < self.root_fade_u {
+                clearance_scale *= smoothstep(0.0, self.root_fade_u, u_max);
+            }
+        }
         if clearance_scale <= 1e-9 {
             return None;
         }
@@ -394,32 +673,81 @@ impl SolverContext<'_> {
             .try_normalize()
             .unwrap_or_else(|| stable_orthogonal(tb));
 
-        let dir = if dist > 1e-12 {
-            delta / dist
-        } else if ra_rank < rb_rank {
-            // Outer A pushes coincident inner B inward along -na.
-            -na
-        } else if rb_rank < ra_rank {
-            // Outer B pushes coincident inner A inward along -nb (A moves along -dir).
-            nb
-        } else {
-            na
-        };
-
         let th_a = (f64::from(self.thicknesses[va]) - f64::from(self.thicknesses[ua]))
             .mul_add(s, f64::from(self.thicknesses[ua]));
         let w_a = (f64::from(self.widths[va]) - f64::from(self.widths[ua])).mul_add(s, f64::from(self.widths[ua]));
+        let tw_a = (f64::from(self.twists[va]) - f64::from(self.twists[ua])).mul_add(s, f64::from(self.twists[ua]));
         let th_b = (f64::from(self.thicknesses[vb]) - f64::from(self.thicknesses[ub]))
             .mul_add(t, f64::from(self.thicknesses[ub]));
         let w_b = (f64::from(self.widths[vb]) - f64::from(self.widths[ub])).mul_add(t, f64::from(self.widths[ub]));
+        let tw_b = (f64::from(self.twists[vb]) - f64::from(self.twists[ub])).mul_add(t, f64::from(self.twists[ub]));
 
-        let r_a = directional_radius(self.mode, th_a, w_a, ta, na, dir);
-        let r_b = directional_radius(self.mode, th_b, w_b, tb, nb, dir);
+        let (dir, pen, r_a, r_b) = match self.mode {
+            RadiusMode::Thickness | RadiusMode::Width => {
+                let (r_a, r_b) = if self.mode == RadiusMode::Thickness {
+                    (0.5 * th_a, 0.5 * th_b)
+                } else {
+                    (0.5 * w_a, 0.5 * w_b)
+                };
+                let target_dist = (r_a + r_b + self.min_clearance_m) * clearance_scale;
+                let base_pen = target_dist - dist;
+                if base_pen <= self.convergence_tol_m {
+                    return None;
+                }
+                let (ra_rot, _) = rotated_section_axes(ta, na, tw_a);
+                let (rb_rot, _) = rotated_section_axes(tb, nb, tw_b);
+                let (dir, pen) = if dist > 1e-12 {
+                    if ra_rank < rb_rank && delta.dot(ra_rot) > 0.0 {
+                        let tuck = -ra_rot;
+                        let tuck_pen = target_dist - delta.dot(tuck);
+                        (tuck, tuck_pen)
+                    } else if rb_rank < ra_rank && delta.dot(rb_rot) < 0.0 {
+                        let tuck = rb_rot;
+                        let tuck_pen = target_dist - delta.dot(tuck);
+                        (tuck, tuck_pen)
+                    } else {
+                        (delta / dist, base_pen)
+                    }
+                } else if ra_rank < rb_rank {
+                    (-ra_rot, base_pen)
+                } else if rb_rank < ra_rank {
+                    (rb_rot, base_pen)
+                } else {
+                    (ra_rot, base_pen)
+                };
+                (dir, pen, r_a, r_b)
+            }
+            RadiusMode::Anisotropic => {
+                let sec_a = EllipsoidSection::new(0.5 * w_a, 0.5 * th_a, ta, na, tw_a);
+                let sec_b = EllipsoidSection::new(0.5 * w_b, 0.5 * th_b, tb, nb, tw_b);
+                let ra = self.root_id[ua];
+                let rb = self.root_id[ub];
+                let canon = if ra <= rb { (ra, rb) } else { (rb, ra) };
+                let base_sign = self.shingle_signs.get(&canon).copied().unwrap_or(1.0);
+                let coherent_tie_sign = if ra <= rb { base_sign } else { -base_sign };
+                anisotropic_mtv(
+                    sec_a,
+                    sec_b,
+                    delta,
+                    self.min_clearance_m,
+                    clearance_scale,
+                    self.convergence_tol_m,
+                    ra_rank,
+                    rb_rank,
+                    coherent_tie_sign,
+                )?
+            }
+        };
 
-        let target_dist = (r_a + r_b + self.min_clearance_m) * clearance_scale;
-        let pen = target_dist - dist;
-        if pen <= self.convergence_tol_m {
-            return None;
+        // Arc-length same-tree adjacency: two points on the same curve separated by less than pi/2 * (r_a + r_b + c)
+        // belong to the same local tube neighborhood (including curved bends) and cannot be in genuine self-contact.
+        if self.root_id[ua] == self.root_id[ub] {
+            let s_a = (self.s_root[va] - self.s_root[ua]).mul_add(s, self.s_root[ua]);
+            let s_b = (self.s_root[vb] - self.s_root[ub]).mul_add(t, self.s_root[ub]);
+            let arc_dist = tree_arc_distance(va, vb, s_a, s_b, self.parent, self.depth, self.s_root);
+            if arc_dist < FRAC_PI_2 * (r_a + r_b + self.min_clearance_m) {
+                return None;
+            }
         }
 
         // Layer priority split: outer (smaller rank) pushes inner cleanly; equal rank splits 50/50.
@@ -449,6 +777,77 @@ impl SolverContext<'_> {
             d_vb,
             pen,
         })
+    }
+
+    #[allow(clippy::similar_names)]
+    fn compute_shingle_signs(&self, positions: &[DVec3], normals: &[DVec3]) -> BTreeMap<(usize, usize), f64> {
+        let mut sums: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+        if self.mode != RadiusMode::Anisotropic {
+            return sums;
+        }
+        let e_count = self.edges.len();
+        let aabbs: Vec<Aabb> = (0..e_count)
+            .map(|ei| {
+                let [u, v] = self.edges[ei];
+                let pad = 0.5f64.mul_add(self.min_clearance_m, self.edge_max_radius(ei)).max(0.0);
+                Aabb::from_points([positions[u], positions[v]]).padded(pad)
+            })
+            .collect();
+        let bvh = AabbBvh::build(&aabbs);
+        let mut candidates = Vec::new();
+        for ea_idx in 0..e_count {
+            let [ua, va] = self.edges[ea_idx];
+            let ra = self.root_id[ua];
+            let rank_a = self.edge_ranks[ea_idx];
+            candidates.clear();
+            bvh.query_aabb(aabbs[ea_idx], &mut candidates);
+            for &eb_idx in &candidates {
+                if eb_idx <= ea_idx || self.edge_ranks[eb_idx] != rank_a {
+                    continue;
+                }
+                let [ub, vb] = self.edges[eb_idx];
+                let rb = self.root_id[ub];
+                if ra == rb {
+                    continue;
+                }
+                let (p0, p1) = (positions[ua], positions[va]);
+                let (q0, q1) = (positions[ub], positions[vb]);
+                let (s, t) = closest_segment_params(p0, p1, q0, q1);
+                let ca = p0.lerp(p1, s);
+                let cb = q0.lerp(q1, t);
+                let ta = (p1 - p0).try_normalize().unwrap_or(DVec3::NEG_Y);
+                let tb = (q1 - q0).try_normalize().unwrap_or(DVec3::NEG_Y);
+                let na = normals[ua]
+                    .lerp(normals[va], s)
+                    .try_normalize()
+                    .unwrap_or_else(|| stable_orthogonal(ta));
+                let nb = normals[ub]
+                    .lerp(normals[vb], t)
+                    .try_normalize()
+                    .unwrap_or_else(|| stable_orthogonal(tb));
+                let tw_a =
+                    (f64::from(self.twists[va]) - f64::from(self.twists[ua])).mul_add(s, f64::from(self.twists[ua]));
+                let tw_b =
+                    (f64::from(self.twists[vb]) - f64::from(self.twists[ub])).mul_add(t, f64::from(self.twists[ub]));
+                let (ra_rot, _) = rotated_section_axes(ta, na, tw_a);
+                let (rb_rot, _) = rotated_section_axes(tb, nb, tw_b);
+                if ra_rot.dot(rb_rot) <= 0.0 {
+                    continue;
+                }
+                let Some(r_avg) = (ra_rot + rb_rot).try_normalize() else {
+                    continue;
+                };
+                let (canon, signed) = if ra < rb {
+                    ((ra, rb), (cb - ca).dot(r_avg))
+                } else {
+                    ((rb, ra), (ca - cb).dot(r_avg))
+                };
+                *sums.entry(canon).or_insert(0.0) += signed;
+            }
+        }
+        sums.into_iter()
+            .map(|(k, v)| (k, if v >= 0.0 { 1.0 } else { -1.0 }))
+            .collect()
     }
 
     fn detect_contacts(&self, positions: &[DVec3], normals: &[DVec3]) -> Vec<ContactCorrection> {
@@ -536,18 +935,84 @@ fn project_sphere_ball(p_u: DVec3, cand: DVec3, rest: f64, orig_v: DVec3, limit:
     }
 }
 
-/// Resolves curve-to-curve overlaps with deterministic BVH PBD clearance, layer priority, root pinning, and arc-length preservation.
+fn backing_clearance(backing: &SignedSurface, p: DVec3) -> Option<(f64, DVec3, DVec3)> {
+    backing.signed_clearance(p)
+}
+
+fn vertex_surface_support(
+    graph: &CurveGraph,
+    v: usize,
+    tangent: DVec3,
+    normal: DVec3,
+    surf_n: DVec3,
+    mode: RadiusMode,
+) -> f64 {
+    let half_th = 0.5 * f64::from(graph.thicknesses[v]);
+    let half_w = 0.5 * f64::from(graph.widths[v]);
+    match mode {
+        RadiusMode::Thickness => half_th,
+        RadiusMode::Width => half_w,
+        RadiusMode::Anisotropic => {
+            section_support_radius(half_w, half_th, tangent, normal, f64::from(graph.twists[v]), surf_n)
+        }
+    }
+}
+
+/// Projects `cand` on sphere `|q - p_u| = rest` above the backing surface height floor `h_min`.
+fn project_sphere_above_surface(p_u: DVec3, cand: DVec3, rest: f64, backing: &SignedSurface, h_min: f64) -> DVec3 {
+    let Some((sd_q, foot_q, n_q)) = backing_clearance(backing, cand) else {
+        return cand;
+    };
+    if sd_q >= h_min {
+        return cand;
+    }
+    let du = (p_u - foot_q).dot(n_q) - h_min;
+    if du.abs() < rest {
+        let circle_center = p_u - n_q * du;
+        let radius = du.mul_add(-du, rest * rest).max(0.0).sqrt();
+        let rel = cand - circle_center;
+        let tang = rel - n_q * rel.dot(n_q);
+        let dir = tang.try_normalize().unwrap_or_else(|| stable_orthogonal(n_q));
+        circle_center + dir * radius
+    } else {
+        let sign = if du > 0.0 { -1.0 } else { 1.0 };
+        p_u + n_q * (sign * rest)
+    }
+}
+
+/// Resolves curve-to-curve overlaps with deterministic BVH PBD clearance and optional backing surface support.
+///
+/// Accounts for rotated anisotropic ribbons (`curve_width`, `curve_thickness`, `curve_twist`), layer priority,
+/// arc-length same-tree adjacency, root pinning/fading, and arc-length preservation.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
-pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(Mesh, ResolveOverlapReport), String> {
+pub fn curve_resolve_overlap(
+    mesh: &Mesh,
+    surface: Option<&Mesh>,
+    spec: &ResolveOverlapSpec,
+) -> Result<(Mesh, ResolveOverlapReport), String> {
     let mode = validate_spec(spec)?;
+
+    let backing = if let Some(surf_mesh) = surface {
+        if surf_mesh.positions.is_empty() || surf_mesh.indices.is_empty() {
+            return Err("backing surface mesh must contain triangles".into());
+        }
+        Some(
+            SignedSurface::from_obstacle_cached(surf_mesh, 0.0)?
+                .ok_or_else(|| "backing surface mesh must contain triangles".to_owned())?
+                .0,
+        )
+    } else {
+        None
+    };
 
     let mut graph = CurveGraph::from_mesh(mesh)?;
     let n = graph.positions.len();
     let e_count = graph.edges.len();
     let orig_positions = graph.positions.clone();
     let rest_lengths = graph.edge_lengths();
-    let (_, u_norm) = graph.vertex_arc_parameters();
+    let (s_root, u_norm) = graph.vertex_arc_parameters();
     let orig_frames: Vec<RmfFrame> = compute_vertex_rmf(&graph);
+    let had_input_normals = graph.has_normals;
     if !graph.has_normals {
         for (i, frame) in orig_frames.iter().enumerate() {
             graph.normals[i] = frame.normal;
@@ -557,7 +1022,7 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
 
     let (root_id, parent, depth) = tree_ancestry(&graph);
     let topo_order = graph.topological_order();
-    let edge_ranks = compute_edge_ranks(&graph, &spec.layer_order);
+    let edge_ranks = compute_edge_ranks(&graph, &spec.layer_order, spec.layer_attr.as_deref())?;
     let mobility: Vec<f64> = (0..n)
         .map(|i| {
             if !spec.pin_root {
@@ -572,32 +1037,98 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
         })
         .collect();
 
-    let ctx = SolverContext {
+    let empty_signs = BTreeMap::new();
+    let init_ctx = SolverContext {
         edges: &graph.edges,
         widths: &graph.widths,
         thicknesses: &graph.thicknesses,
+        twists: &graph.twists,
         edge_ranks: &edge_ranks,
         mobility: &mobility,
+        u_norm: &u_norm,
+        s_root: &s_root,
         root_id: &root_id,
         parent: &parent,
         depth: &depth,
+        shingle_signs: &empty_signs,
         mode,
         min_clearance_m: spec.min_clearance_m,
-        adjacent_skip: spec.adjacent_skip,
+        root_fade_u: spec.root_fade_u,
         convergence_tol_m: spec.convergence_tol_m,
     };
 
     let mut positions = graph.positions.clone();
-    let mut normals = graph.normals.clone();
+    let orig_normals = graph.normals.clone();
+    let mut normals = orig_normals.clone();
+    let shingle_signs = init_ctx.compute_shingle_signs(&positions, &normals);
+    let ctx = SolverContext {
+        shingle_signs: &shingle_signs,
+        ..init_ctx
+    };
+    let mut tangents: Vec<DVec3> = orig_frames.iter().map(|f| f.tangent).collect();
     let initial_contacts = ctx.detect_contacts(&positions, &normals);
     let (overlaps_before, max_pen_before) = measure_overlaps(&initial_contacts);
+
+    let enforce_surface_positions = |pos: &mut [DVec3], nrms: &[DVec3], tangs: &[DVec3]| -> bool {
+        let Some(surf) = backing.as_deref() else {
+            return false;
+        };
+        let mut pushed = false;
+        for v in 0..n {
+            if spec.pin_root && graph.in_deg[v] == 0 {
+                continue;
+            }
+            let Some((sd, foot, n_s)) = backing_clearance(surf, pos[v]) else {
+                continue;
+            };
+            let surf_r = vertex_surface_support(&graph, v, tangs[v], nrms[v], n_s, mode);
+            let h_min = spec.min_surface_clearance_m + surf_r;
+            if sd < h_min - 1e-9 {
+                let mut next_p = foot + n_s * h_min;
+                if let Some(limit) = spec.max_push_m {
+                    let off = next_p - orig_positions[v];
+                    let mag = off.length();
+                    if mag > limit {
+                        next_p = orig_positions[v] + off * (limit / mag);
+                    }
+                }
+                if next_p.distance_squared(pos[v]) > MIN_LEN_SQ {
+                    pos[v] = next_p;
+                    pushed = true;
+                }
+            }
+        }
+        pushed
+    };
+
+    let has_surface_penetration = |pos: &[DVec3], nrms: &[DVec3], tangs: &[DVec3]| -> bool {
+        let Some(surf) = backing.as_deref() else {
+            return false;
+        };
+        for v in 0..n {
+            if spec.pin_root && graph.in_deg[v] == 0 {
+                continue;
+            }
+            let Some((sd, _, n_s)) = backing_clearance(surf, pos[v]) else {
+                continue;
+            };
+            let surf_r = vertex_surface_support(&graph, v, tangs[v], nrms[v], n_s, mode);
+            if sd < spec.min_surface_clearance_m + surf_r - spec.convergence_tol_m {
+                return true;
+            }
+        }
+        false
+    };
 
     let mut contacts = initial_contacts;
     let mut iterations_done = 0_usize;
     let mut delta_sum = vec![DVec3::ZERO; n];
     let mut delta_count = vec![0_usize; n];
+    let mut total_moved = false;
 
-    while iterations_done < spec.iterations && !contacts.is_empty() {
+    while iterations_done < spec.iterations
+        && (!contacts.is_empty() || has_surface_penetration(&positions, &normals, &tangents))
+    {
         iterations_done += 1;
         delta_sum.fill(DVec3::ZERO);
         delta_count.fill(0);
@@ -635,7 +1166,11 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
             }
         }
 
-        if spec.preserve_length {
+        if enforce_surface_positions(&mut positions, &normals, &tangents) {
+            any_moved = true;
+        }
+
+        if spec.preserve_length && any_moved {
             for &u in &topo_order {
                 let p_u = positions[u];
                 for (&v, &eid) in graph.out_children(u).iter().zip(graph.out_edges_of(u).iter()) {
@@ -646,6 +1181,14 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
                     }
                     let dir = positions[v] - p_u;
                     let mut cand = dir.try_normalize().map_or(positions[v], |unit| p_u + unit * rest);
+                    if let Some(surf) = backing.as_deref()
+                        && let Some((_, _, n_s)) = backing_clearance(surf, cand)
+                    {
+                        let surf_r = vertex_surface_support(&graph, v, tangents[v], normals[v], n_s, mode);
+                        let h_min = spec.min_surface_clearance_m + surf_r;
+                        cand = project_sphere_above_surface(p_u, cand, rest, surf, h_min);
+                        cand = project_sphere_above_surface(p_u, cand, rest, surf, h_min);
+                    }
                     if let Some(limit) = spec.max_push_m {
                         cand = project_sphere_ball(p_u, cand, rest, orig_positions[v], limit);
                     }
@@ -654,14 +1197,22 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
             }
         }
 
-        if any_moved && mode == RadiusMode::Anisotropic {
+        if any_moved {
+            total_moved = true;
+            // Recompute centered vertex tangents and transport each vertex's original normal cleanly
+            // without accumulating drift across PBD iterations.
+            let mut tan_accum = vec![DVec3::ZERO; n];
             for &[u, v] in &graph.edges {
                 if let Some(t) = (positions[v] - positions[u]).try_normalize() {
-                    if let Some(n_u) = (normals[u] - t * normals[u].dot(t)).try_normalize() {
-                        normals[u] = n_u;
-                    }
-                    if let Some(n_v) = (normals[v] - t * normals[v].dot(t)).try_normalize() {
-                        normals[v] = n_v;
+                    tan_accum[u] += t;
+                    tan_accum[v] += t;
+                }
+            }
+            for i in 0..n {
+                if let Some(t) = tan_accum[i].try_normalize() {
+                    tangents[i] = t;
+                    if mode == RadiusMode::Anisotropic {
+                        normals[i] = transport_normal_across_tangent(orig_frames[i].tangent, orig_normals[i], t);
                     }
                 }
             }
@@ -674,7 +1225,25 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
     }
 
     graph.positions = positions;
-    transport_graph_normals(&mut graph, &orig_frames);
+    if spec.transport == "rmf" && (total_moved || !had_input_normals) {
+        transport_graph_normals(&mut graph, &orig_frames);
+    }
+
+    let min_surface_clearance_m = backing.as_deref().and_then(|surf| {
+        let final_frames = compute_vertex_rmf(&graph);
+        let mut min_clr = f64::INFINITY;
+        for v in 0..n {
+            if spec.pin_root && graph.in_deg[v] == 0 {
+                continue;
+            }
+            let Some((sd, _, n_s)) = backing_clearance(surf, graph.positions[v]) else {
+                continue;
+            };
+            let surf_r = vertex_surface_support(&graph, v, final_frames[v].tangent, graph.normals[v], n_s, mode);
+            min_clr = min_clr.min(sd - surf_r);
+        }
+        min_clr.is_finite().then_some(min_clr)
+    });
 
     let (overlaps_after, max_pen_after) = measure_overlaps(&contacts);
     let max_push = orig_positions
@@ -682,6 +1251,8 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
         .zip(&graph.positions)
         .map(|(a, b)| a.distance(*b))
         .fold(0.0_f64, f64::max);
+    let surface_converged =
+        min_surface_clearance_m.is_none_or(|c| c >= spec.min_surface_clearance_m - spec.convergence_tol_m);
 
     let report = ResolveOverlapReport {
         vertices: n,
@@ -691,8 +1262,10 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
         max_penetration_before_m: max_pen_before,
         max_penetration_after_m: max_pen_after,
         max_push_m: max_push,
+        min_surface_clearance_m,
         iterations: iterations_done,
-        converged: overlaps_after == 0,
+        converged: overlaps_after == 0 && surface_converged,
+        transport: spec.transport.clone(),
     };
     Ok((graph.to_mesh()?, report))
 }
