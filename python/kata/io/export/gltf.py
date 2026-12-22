@@ -49,6 +49,7 @@ def export_glb(
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to standard metallic-roughness GLB bytes and a loss report.
 
@@ -62,9 +63,15 @@ def export_glb(
       "collider_groups": {group: [collider_name, ...]}, "springs": [{"name": str|None, "joints": [{"joint": str,
       "hit_radius": float, "stiffness": float, "gravity_power": float, "gravity_dir": [x,y,z], "drag_force": float}],
       "collider_groups": [group, ...], "center": joint|None}]}`.
+    - `shading_normals`: `"bake_to_normal"` (default, writes `corner["shading_normal"]` into glTF `NORMAL`) or
+      `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
+      `_OUTLINE_NORMAL` and `_OUTLINE_WIDTH` attributes are exported when present.
 
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
+    if shading_normals not in ("bake_to_normal", "keep"):
+        message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
+        raise ValueError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
     collected = _collect_parts(values, skeleton, manifest)
@@ -84,6 +91,7 @@ def export_glb(
         mapping=resolved_mapping,
         drivers=resolved_drivers,
         spring_bones=resolved_spring_bones,
+        shading_normals=shading_normals,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, collected.skipped)
@@ -98,6 +106,7 @@ def export_vrm(  # noqa: PLR0913
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
+    shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -116,10 +125,15 @@ def export_vrm(  # noqa: PLR0913
       "collider_groups": [group, ...], "center": joint|None}]}` (strict descendant chains, exclusive across springs).
 
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
+    `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
+    or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     if normals not in ("transform", "recompute"):
         message = f"unknown normals policy {normals!r}; expected 'transform' or 'recompute'"
+        raise ValueError(message)
+    if shading_normals not in ("bake_to_normal", "keep"):
+        message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
@@ -144,6 +158,7 @@ def export_vrm(  # noqa: PLR0913
         spring_bones=resolved_spring_bones,
         profile=profile,
         normals=normals,
+        shading_normals=shading_normals,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, collected.skipped)

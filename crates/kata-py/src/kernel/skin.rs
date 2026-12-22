@@ -1,4 +1,4 @@
-use super::super::{array, column, skin_rows};
+use super::super::{Skeleton, array, column, skin_rows};
 use super::owned;
 use super::{Geometry, Part, input, to_python, vectors};
 use kata_kernel::{
@@ -360,4 +360,78 @@ pub(super) fn kernel_skin_report(
         py,
         &kata_kernel::report::measure_skin(&mesh.0, &positions, &reference, faces).map_err(input)?,
     )
+}
+
+#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_bind_chains<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    corner_points: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    skeleton: &Skeleton,
+    chains: Vec<Vec<String>>,
+    root_joint: &str,
+    falloff_m: f64,
+    root_blend_m: f64,
+    smooth_iters: usize,
+    max_influences: usize,
+    mask_weights: Option<&Bound<'py, PyAny>>,
+    existing_joints: Option<&Bound<'py, PyAny>>,
+    existing_weights: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
+    let corners: Vec<u32> = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
+    let sizes: Vec<u32> = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let mask: Option<Vec<f64>> = mask_weights
+        .filter(|v| !v.is_none())
+        .map(|v| array::<f64>(v, "mask_weights", "float64", &[]))
+        .transpose()?;
+    let ej = existing_joints
+        .map(|v| skin_rows::<u16>(v, "existing_joints", "uint16"))
+        .transpose()?
+        .flatten();
+    let ew = existing_weights
+        .map(|v| skin_rows::<f32>(v, "existing_weights", "float32"))
+        .transpose()?
+        .flatten();
+    if ej.is_some() != ew.is_some() {
+        return Err(input("existing_joints and existing_weights must be passed together"));
+    }
+    let skel = skeleton.inner.clone();
+    let root_name = root_joint.to_owned();
+    let result = py
+        .detach(|| {
+            let existing = ej.as_ref().zip(ew.as_ref());
+            kata_rig::chains::bind_chains(
+                &pts,
+                &corners,
+                &sizes,
+                &skel,
+                &chains,
+                &root_name,
+                falloff_m,
+                root_blend_m,
+                smooth_iters,
+                max_influences,
+                mask.as_deref(),
+                existing,
+            )
+        })
+        .map_err(input)?;
+    let (joints, weights) = result.skin;
+    let shape = [joints.len(), joints.width];
+    let report = serde_json::json!({
+        "bound_points": result.bound_points,
+        "chains": result.chains,
+        "segments": result.segments,
+        "max_influences": result.max_influences,
+        "mean_root_weight": result.mean_root_weight,
+        "max_dropped_weight": result.max_dropped_weight,
+    });
+    Ok((
+        owned(py, &joints.values, &shape)?,
+        owned(py, &weights.values, &shape)?,
+        to_python(py, &report)?,
+    ))
 }

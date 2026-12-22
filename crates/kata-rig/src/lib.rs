@@ -1,5 +1,6 @@
 //! Skeleton edits that keep every part's skin in step, joint coupling and sliding clearance fits.
 pub mod bone_fit;
+pub mod chains;
 pub mod coupling;
 mod glide;
 pub mod posing;

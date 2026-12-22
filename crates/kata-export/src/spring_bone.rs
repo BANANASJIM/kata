@@ -52,7 +52,7 @@ mod tests {
     };
     use serde_json::{Map, Value, json};
 
-    use crate::{Kind, NormalPolicy, Profile, core, export_mtoon};
+    use crate::{Kind, NormalPolicy, Profile, ShadingNormalPolicy, core, export_mtoon};
 
     fn humanoid_skeleton() -> (Skeleton, BTreeMap<String, String>) {
         let defs: &[(&str, &str, Option<usize>, [f32; 3])] = &[
@@ -208,6 +208,7 @@ mod tests {
             &meta,
             &BTreeMap::new(),
             NormalPolicy::Transform,
+            ShadingNormalPolicy::BakeToNormal,
         )
         .expect("vrm");
         assert!(
@@ -237,7 +238,7 @@ mod tests {
         assert!(back.spring_bones.collider_groups.contains_key("head_grp"));
 
         // Plain GLB export also writes VRMC_springBone 1.0 cleanly and round-trips symmetrically.
-        let (glb_bytes, glb_manifest) = core(&tree).expect("glb");
+        let (glb_bytes, glb_manifest) = core(&tree, ShadingNormalPolicy::BakeToNormal).expect("glb");
         assert!(
             glb_manifest
                 .iter()

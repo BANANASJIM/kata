@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -792,3 +793,237 @@ def test_smooth_weights_locks_boundary_enforces_limit_and_replays_cold(tmp_path:
     assert cold_mesh.whole["joints"] == live_mesh.whole["joints"]
     np.testing.assert_array_equal(cold_mesh.point["skin_joint"], live_mesh.point["skin_joint"])
     np.testing.assert_array_equal(cold_mesh.point["skin_weight"], live_mesh.point["skin_weight"])
+
+
+def _curtain_fixture() -> tuple[Geometry, Skeleton, dict[str, Any]]:
+    base_skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0]), ("anchor", [0.0, 1.5, 0.0])]])
+    curves = Geometry(
+        point={
+            "id": np.arange(8, dtype=np.uint64),
+            "position": np.array(
+                [
+                    [-0.03, 1.5, 0.0],
+                    [-0.03, 1.35, 0.0],
+                    [-0.03, 1.2, 0.0],
+                    [-0.03, 1.05, 0.0],
+                    [0.03, 1.5, 0.0],
+                    [0.03, 1.35, 0.0],
+                    [0.03, 1.2, 0.0],
+                    [0.03, 1.05, 0.0],
+                ],
+                dtype=np.float32,
+            ),
+        },
+        edge={"point": np.array([[0, 1], [1, 2], [2, 3], [4, 5], [5, 6], [6, 7]], dtype=np.uint32)},
+    )
+    skel, cl_rep = rig.cluster_chains(
+        curves, base_skel, parent="anchor", count=2, joints_per_chain=4, prefix="curtain", symmetry_axis="x"
+    )
+    xs = [-0.03, 0.0, 0.03]
+    ys = [1.5, 1.35, 1.2, 1.05]
+    pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
+    quads = [[r * 3 + c, r * 3 + c + 1, (r + 1) * 3 + c + 1, (r + 1) * 3 + c] for r in range(3) for c in range(2)]
+    corners = np.array(quads, dtype=np.uint32).reshape(-1)
+    n_pts, n_corners = len(pts), len(corners)
+    uv = np.column_stack([(pts[corners, 0] + 0.03) / 0.06, (1.5 - pts[corners, 1]) / 0.45]).astype(np.float32)
+    curtain = Geometry.polygons(
+        pts,
+        corners,
+        4,
+        point_ids=np.arange(200, 200 + n_pts, dtype=np.uint64),
+        face_ids=np.arange(900, 900 + len(quads), dtype=np.uint64),
+    ).replace(
+        point={
+            "rest": pts.copy(),
+            "outline_normal": np.tile([[0.0, 0.0, 1.0]], (n_pts, 1)).astype(np.float32),
+            "outline_width": np.linspace(1.0, 0.0, n_pts, dtype=np.float32),
+            "morph/sway": np.tile([[0.0, 0.0, 0.02]], (n_pts, 1)).astype(np.float32),
+        },
+        corner={
+            "uv": uv,
+            "normal": np.tile([[0.0, 0.0, 1.0]], (n_corners, 1)).astype(np.float32),
+            "shading_normal": np.tile([[0.0, 0.2, 0.9797959]], (n_corners, 1)).astype(np.float32),
+        },
+        face={"region/lower": np.array([False, False, True, True, True, True], dtype=bool)},
+        whole={"materials": ("material/curtain",), "smooth_grazing": True},
+    )
+    return curtain, skel, cl_rep
+
+
+def test_bind_chains_curtain_weights_root_blend_and_attribute_conservation() -> None:
+    curtain, skel, cl_rep = _curtain_fixture()
+    n_pts = len(curtain.point["id"])
+    bound, rep = skin.bind_chains(
+        curtain,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.05,
+        smooth_iters=2,
+        max_influences=4,
+    )
+    assert rep["bound_points"] == n_pts
+    assert rep["chains"] == 2
+    assert rep["max_influences"] == 4
+
+    j_arr, w_arr = bound.point["skin_joint"], bound.point["skin_weight"]
+    assert j_arr.shape[1] <= 4
+    assert bound.whole["joints"] == skel.names
+    np.testing.assert_allclose(w_arr.sum(axis=1), 1.0, atol=1e-6)
+    assert np.all(j_arr[w_arr == 0.0] == 0)
+
+    leaf_indices = {skel.names.index(leaf) for leaf in cl_rep["leaf_joints"]}
+    assert not (set(j_arr[w_arr > 0.0].tolist()) & leaf_indices)
+
+    anchor_idx = skel.names.index("anchor")
+    root_anchor_w = np.array([w_arr[v, j_arr[v] == anchor_idx].sum() for v in (0, 1, 2)])
+    tip_anchor_w = np.array([w_arr[v, j_arr[v] == anchor_idx].sum() for v in (9, 10, 11)])
+    assert np.all(root_anchor_w > 0.5)
+    assert np.all(tip_anchor_w < 0.05)
+
+    left_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if "_L_" in k for n in v[:-1]}
+    right_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if "_R_" in k for n in v[:-1]}
+    assert sum(float(w) for j, w in zip(j_arr[7], w_arr[7], strict=True) if int(j) in left_set) > 0.2
+    assert sum(float(w) for j, w in zip(j_arr[7], w_arr[7], strict=True) if int(j) in right_set) > 0.2
+
+    for col in ("id", "rest", "outline_normal", "outline_width", "morph/sway"):
+        np.testing.assert_array_equal(bound.point[col], curtain.point[col])
+    for col in ("uv", "normal", "shading_normal"):
+        np.testing.assert_array_equal(bound.corner[col], curtain.corner[col])
+    np.testing.assert_array_equal(bound.face["size"], curtain.face["size"])
+    assert bound.whole["materials"] == ("material/curtain",)
+    assert bound.whole["smooth_grazing"] is True
+
+
+def test_bind_chains_partial_region_and_validation() -> None:
+    curtain, skel, cl_rep = _curtain_fixture()
+    n_pts = len(curtain.point["id"])
+    pre_bound = curtain.replace(
+        point={
+            "skin_joint": np.zeros((n_pts, 1), dtype=np.uint16),
+            "skin_weight": np.ones((n_pts, 1), dtype=np.float32),
+        },
+        whole={"joints": skel.names},
+    )
+    partial_out, partial_rep = skin.bind_chains(
+        pre_bound,
+        skel,
+        chains=list(cl_rep["chains"].values()),
+        root_joint="anchor",
+        region="lower",
+    )
+    assert partial_rep["bound_points"] == 9
+    for v in (0, 1, 2):
+        assert partial_out.point["skin_joint"][v, 0] == 0
+        assert partial_out.point["skin_weight"][v, 0] == pytest.approx(1.0)
+        assert np.all(partial_out.point["skin_weight"][v, 1:] == 0.0)
+
+    with pytest.raises(ValueError, match="falloff_m"):
+        skin.bind_chains(curtain, skel, chains=cl_rep["chains"], root_joint="anchor", falloff_m=0.0)
+    with pytest.raises(ValueError, match="max_influences"):
+        skin.bind_chains(curtain, skel, chains=cl_rep["chains"], root_joint="anchor", max_influences=0)
+    with pytest.raises(ValueError, match="at least 2 joints"):
+        skin.bind_chains(curtain, skel, chains=[["anchor"]], root_joint="anchor")
+
+
+def test_bind_chains_fractional_masks_relax_scaling_mean_root_and_validation() -> None:
+    curtain, skel, cl_rep = _curtain_fixture()
+    n_pts = len(curtain.point["id"])
+    anchor_idx = skel.names.index("anchor")
+
+    # 1. Partial/fractional mask on unskinned geometry initializes inactive vertices to root_joint=1.0,
+    #    blends fractional mw=0.25 with root_joint, and computes mean_root_weight from finalized active rows.
+    frac_w = np.zeros(n_pts, dtype=np.float32)
+    frac_w[10] = 0.25
+    frac_w[11] = 1.0
+    out_exact, _ = skin.bind_chains(
+        curtain,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=0,
+        max_influences=16,
+        weights=frac_w,
+    )
+    j_e, w_e = out_exact.point["skin_joint"], out_exact.point["skin_weight"]
+    assert float(w_e[10, j_e[10] == anchor_idx].sum()) == pytest.approx(0.75, abs=1e-5)
+
+    # With max_influences=4 truncation, renormalized anchor weight rises above 0.75 and report matches finalized rows.
+    out_unskinned, rep_unskinned = skin.bind_chains(
+        curtain,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=0,
+        max_influences=4,
+        weights=frac_w,
+    )
+    j_u, w_u = out_unskinned.point["skin_joint"], out_unskinned.point["skin_weight"]
+    assert float(w_u[10, j_u[10] == anchor_idx].sum()) > 0.75
+    assert float(w_u[0, j_u[0] == anchor_idx].sum()) == pytest.approx(1.0)
+    active_anchor_mean = float(np.mean([w_u[v, j_u[v] == anchor_idx].sum() for v in (10, 11)]))
+    assert rep_unskinned["mean_root_weight"] == pytest.approx(active_anchor_mean, abs=1e-5)
+
+    # 2. Tiny fractional mask mw=0.01 with existing_skin and smooth_iters=2 scales Laplacian relax by mw,
+    #    keeping prior joint weight close to 1.0 rather than dragging it toward 0.6.
+    pre_bound = curtain.replace(
+        point={
+            "skin_joint": np.zeros((n_pts, 1), dtype=np.uint16),
+            "skin_weight": np.ones((n_pts, 1), dtype=np.float32),
+        },
+        whole={"joints": skel.names},
+    )
+    tiny_mask = np.ones(n_pts, dtype=np.float32)
+    tiny_mask[7] = 0.01
+    out_tiny, rep_tiny = skin.bind_chains(
+        pre_bound,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=2,
+        weights=tiny_mask,
+    )
+    j_t, w_t = out_tiny.point["skin_joint"], out_tiny.point["skin_weight"]
+    prior_root_w = float(w_t[7, j_t[7] == 0].sum())
+    assert prior_root_w > 0.97
+    final_anchor_mean = float(np.mean([w_t[v, j_t[v] == anchor_idx].sum() for v in range(n_pts)]))
+    assert rep_tiny["mean_root_weight"] == pytest.approx(final_anchor_mean, abs=1e-5)
+
+    # 3. Numpy scalar handling and non-finite / negative input rejection.
+    np_out, _ = skin.bind_chains(
+        curtain,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="anchor",
+        falloff_m=np.float32(0.05),
+        root_blend_m=np.float32(0.02),
+        smooth_iters=np.int64(1),
+        max_influences=np.int32(4),
+    )
+    np.testing.assert_allclose(np_out.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+
+    with pytest.raises(ValueError, match="smooth_iters"):
+        skin.bind_chains(curtain, skel, chains=cl_rep["chains"], root_joint="anchor", smooth_iters=np.True_)
+    bad_pos = curtain.point["position"].copy()
+    bad_pos[0, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        skin.bind_chains(
+            curtain.replace(point={"position": bad_pos}), skel, chains=cl_rep["chains"], root_joint="anchor"
+        )
+    bad_w = pre_bound.point["skin_weight"].copy()
+    bad_w[0, 0] = -0.5
+    with pytest.raises(ValueError, match="finite and >= 0"):
+        skin.bind_chains(
+            pre_bound.replace(point={"skin_weight": bad_w}),
+            skel,
+            chains=cl_rep["chains"],
+            root_joint="anchor",
+            region="lower",
+        )

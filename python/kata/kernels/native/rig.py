@@ -34,6 +34,65 @@ def append_chains(rig: Mapping[str, Any] | None, parent: int | None, chains: Seq
     return _rig(_kata.kernel_chains(_optional_skeleton(rig), parent, chains))
 
 
+def cluster_chains(  # noqa: PLR0913
+    positions: ArrayLike,
+    edges: ArrayLike,
+    rig: Mapping[str, Any],
+    parent: str,
+    count: int,
+    *,
+    joints_per_chain: int = 5,
+    prefix: str = "chain",
+    symmetry_axis: str | None = None,
+    groups: Mapping[str, Sequence[int]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    skeleton, report = _kata.kernel_cluster_chains(
+        positions,
+        edges,
+        _skeleton(rig),
+        parent,
+        count,
+        joints_per_chain=joints_per_chain,
+        prefix=prefix,
+        symmetry_axis=symmetry_axis,
+        groups=groups,
+    )
+    return _rig(skeleton), report
+
+
+def bind_chains(  # noqa: PLR0913
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    face_sizes: ArrayLike,
+    rig: Mapping[str, Any],
+    *,
+    chains: Sequence[Sequence[str]],
+    root_joint: str,
+    falloff_m: float = 0.04,
+    root_blend_m: float = 0.03,
+    smooth_iters: int = 2,
+    max_influences: int = 4,
+    mask_weights: ArrayLike | None = None,
+    existing_joints: ArrayLike | None = None,
+    existing_weights: ArrayLike | None = None,
+) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]:
+    return _kata.kernel_bind_chains(
+        positions,
+        corner_points,
+        face_sizes,
+        _skeleton(rig),
+        chains,
+        root_joint,
+        falloff_m=falloff_m,
+        root_blend_m=root_blend_m,
+        smooth_iters=smooth_iters,
+        max_influences=max_influences,
+        mask_weights=mask_weights,
+        existing_joints=existing_joints,
+        existing_weights=existing_weights,
+    )
+
+
 def prune(rig: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
     return _rig(_kata.kernel_prune(_optional_skeleton(rig), keep))
 

@@ -66,6 +66,7 @@ def export_glb(  # noqa: PLR0913
     mapping: Mapping[str, Any] | None = None,
     drivers: Mapping[str, Any] | None = None,
     spring_bones: Mapping[str, Any] | None = None,
+    shading_normals: str = "bake_to_normal",
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, materials, images and optional skeleton to standard metallic-roughness GLB bytes."""
     return _kata.kernel_export_glb(
@@ -76,6 +77,7 @@ def export_glb(  # noqa: PLR0913
         mapping=mapping,
         drivers=drivers,
         spring_bones=spring_bones,
+        shading_normals=shading_normals,
     )
 
 
@@ -92,6 +94,7 @@ def export_vrm(  # noqa: PLR0913
     spring_bones: Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
     normals: str = "transform",
+    shading_normals: str = "bake_to_normal",
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
     return _kata.kernel_export_vrm(
@@ -106,4 +109,5 @@ def export_vrm(  # noqa: PLR0913
         spring_bones=spring_bones,
         profile=str(profile),
         normals=normals,
+        shading_normals=shading_normals,
     )

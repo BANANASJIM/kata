@@ -15,6 +15,7 @@ from kata.kernels import skin as skin_kernel
 type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
 _MAT_SIZE = 4
+_MIN_CHAIN_JOINTS = 2
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -102,6 +103,147 @@ def append_chains(
     return packing.appended_skeleton(
         skeleton, native.append_chains(_columns(skeleton) if skeleton is not None else None, index, chains)
     )
+
+
+def _validated_edge_graph(n_pts: int, edges: NDArray[np.uint32]) -> tuple[list[list[tuple[int, list[int]]]], list[int]]:
+    if edges.ndim != _MIN_CHAIN_JOINTS or edges.shape[1] != _MIN_CHAIN_JOINTS:
+        message = f"edge['point'] must have shape (E, 2), got {edges.shape}"
+        raise ValueError(message)
+    pair_indices: dict[tuple[int, int], list[int]] = {}
+    in_deg = [0] * n_pts
+    for ei, (u, v) in enumerate(edges.tolist()):
+        if u < 0 or v < 0 or u >= n_pts or v >= n_pts:
+            message = f"edge {ei} references vertex out of range ({u}, {v}) for {n_pts} points"
+            raise ValueError(message)
+        if u == v:
+            message = f"edge {ei} is a self-loop on vertex {u}"
+            raise ValueError(message)
+        pair_indices.setdefault((u, v), []).append(ei)
+        in_deg[v] += 1
+    out_edges: list[list[tuple[int, list[int]]]] = [[] for _ in range(n_pts)]
+    for (u, v), idxs in sorted(pair_indices.items()):
+        out_edges[u].append((v, idxs))
+    return out_edges, in_deg
+
+
+def _trace_curve_edges(n_pts: int, edges: NDArray[np.uint32]) -> list[list[int]]:
+    out_edges, in_deg = _validated_edge_graph(n_pts, edges)
+    roots = [u for u in range(n_pts) if in_deg[u] == 0 and out_edges[u]]
+    curve_edge_lists: list[list[int]] = []
+
+    def _walk(u: int, acc: list[int], stack: set[int]) -> None:
+        if u in stack:
+            return
+        if not out_edges[u]:
+            if acc:
+                curve_edge_lists.append(list(acc))
+            return
+        stack.add(u)
+        for nxt, idxs in out_edges[u]:
+            acc.extend(idxs)
+            _walk(nxt, acc, stack)
+            del acc[-len(idxs) :]
+        stack.remove(u)
+
+    for root in roots:
+        _walk(root, [], set())
+    return curve_edge_lists
+
+
+def _edge_region_groups(curves: Geometry, edges: NDArray[np.uint32]) -> dict[str, list[int]] | None:
+    region_cols = sorted(name for name in curves.edge if name.startswith(selection.REGION_PREFIX))
+    if not region_cols or len(edges) == 0:
+        return None
+    curve_edge_lists = _trace_curve_edges(len(curves.point["position"]), edges)
+    grouped: dict[str, list[int]] = {}
+    for ci, edge_ids in enumerate(curve_edge_lists):
+        hits = [(int(np.asarray(curves.edge[col], dtype=bool)[edge_ids].sum()), col) for col in region_cols]
+        best_hits, best_col = max(hits, key=lambda item: item[0])
+        if best_hits > 0:
+            grouped.setdefault(best_col.removeprefix(selection.REGION_PREFIX), []).append(ci)
+    return grouped or None
+
+
+@register(id="cluster_chains")
+def cluster_chains(  # noqa: PLR0913
+    curves: Geometry,
+    skeleton: Skeleton,
+    *,
+    parent: str,
+    count: int,
+    joints_per_chain: int = 5,
+    prefix: str = "chain",
+    symmetry_axis: str | None = None,
+    groups: Mapping[str, Sequence[int]] | None = None,
+) -> tuple[Skeleton, dict[str, Any]]:
+    """Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`.
+
+    Extracts ordered root-to-tip polylines from `curves.edge["point"]`, resamples each curve to uniform arc
+    stations, runs deterministic Ward hierarchical clustering on `(root_azimuth, sampled_curve_L2)` within each
+    isolated group/hemisphere bucket, computes each cluster's arc-length-weighted centroid polyline, samples
+    `joints_per_chain` active joints plus one terminal leaf joint along the end tangent, and appends strict
+    non-overlapping descendant chains under `parent`.
+
+    When `symmetry_axis` is `"x"`, `"y"`, or `"z"`, curves on opposite sides of the symmetry plane are isolated
+    and never merged across zero. When `groups` is provided (mapping group names to 0-based curve indices) or
+    `curves.edge` carries `region/*` boolean columns, distinct parting groups are similarly isolated.
+
+    Returns `(skeleton, report)` where `report` contains `chains` (`{chain_name: [joint_names...]}`),
+    `cluster_sizes` (`{chain_name: int}`), `leaf_joints` (`[leaf_joint_name, ...]`), and `curve_assignments`
+    (`[chain_name_for_curve_i, ...]`).
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> from kata.core.value import Geometry
+    >>> skel = append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    >>> pts = [[0.1, 1.0, 0.0], [0.1, 0.7, 0.0], [-0.1, 1.0, 0.0], [-0.1, 0.7, 0.0]]
+    >>> curves = Geometry(point={"id": [0, 1, 2, 3], "position": pts}, edge={"point": [[0, 1], [2, 3]]})
+    >>> out, report = cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, symmetry_axis="x")
+    >>> len(report["chains"]), len(report["leaf_joints"])
+    (2, 2)
+    """
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        message = f"count must be an integer >= 1, got {count!r}"
+        raise ValueError(message)
+    if (
+        isinstance(joints_per_chain, bool)
+        or not isinstance(joints_per_chain, int)
+        or joints_per_chain < _MIN_CHAIN_JOINTS
+    ):
+        message = f"joints_per_chain must be an integer >= 2, got {joints_per_chain!r}"
+        raise ValueError(message)
+    if not isinstance(prefix, str) or not prefix:
+        message = f"prefix must be a non-empty string, got {prefix!r}"
+        raise ValueError(message)
+    if symmetry_axis is not None and symmetry_axis.lower() not in ("x", "y", "z"):
+        message = f"symmetry_axis must be 'x', 'y', 'z', or None, got {symmetry_axis!r}"
+        raise ValueError(message)
+    skin_kernel.joint_index(skeleton.names, parent)
+    if "point" not in curves.edge or len(curves.edge["point"]) == 0:
+        message = "curves geometry must contain at least one edge in edge['point']"
+        raise ValueError(message)
+
+    edges = np.asarray(curves.edge["point"], dtype=np.uint32)
+    resolved_groups: Mapping[str, Sequence[int]] | None = groups
+    if resolved_groups is None:
+        resolved_groups = _edge_region_groups(curves, edges)
+    elif not isinstance(resolved_groups, Mapping):
+        message = f"groups must be a mapping or None, got {type(resolved_groups).__name__}"
+        raise TypeError(message)
+    else:
+        resolved_groups = {str(k): [int(i) for i in v] for k, v in resolved_groups.items()}
+
+    raw_rig, report = native.cluster_chains(
+        curves.point["position"],
+        edges,
+        _columns(skeleton),
+        parent,
+        count,
+        joints_per_chain=joints_per_chain,
+        prefix=prefix,
+        symmetry_axis=None if symmetry_axis is None else symmetry_axis.lower(),
+        groups=resolved_groups,
+    )
+    return packing.appended_skeleton(skeleton, raw_rig), report
 
 
 def _anchor(spec: Settings, refs: Mapping[str, Geometry], pivots: Settings) -> NDArray[np.float64]:
