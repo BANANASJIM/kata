@@ -397,6 +397,12 @@ def _resolve_bind_groups(  # noqa: PLR0913
             explicit_priority=group_regions is not None,
         )
 
+    if chain_groups is not None:
+        unknown_labels = sorted({label for label in chain_labels if label is not None and label not in label_to_id})
+        if unknown_labels:
+            message = f"chain_groups references unknown group(s): {unknown_labels}; available: {sorted(label_to_id)}"
+            raise ValueError(message)
+
     resolved_chain_groups = np.array(
         [-1 if label is None else label_to_id.get(label, -1) for label in chain_labels],
         dtype=np.int32,

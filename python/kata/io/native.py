@@ -243,11 +243,21 @@ class _LazyCache(MutableMapping[str, Entry]):
         self._loaded[key] = (entry, size)
         self._loaded.move_to_end(key)
         self._total_bytes += size
-        while len(self._loaded) > 1 and (
-            (self._max_bytes is not None and self._total_bytes > self._max_bytes)
-            or (self._max_entries is not None and len(self._loaded) > self._max_entries)
+        self._evict_clean(keep=key)
+
+    def _evict_clean(self, *, keep: str) -> None:
+        if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
+            self._max_entries is None or len(self._loaded) <= self._max_entries
         ):
-            _, (_, evicted_size) = self._loaded.popitem(last=False)
+            return
+        # Only evict disk-backed entries so unsaved in-memory entries are never silently dropped.
+        evictable = [k for k in self._loaded if k != keep and k in self._refs]
+        for victim in evictable:
+            if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
+                self._max_entries is None or len(self._loaded) <= self._max_entries
+            ):
+                break
+            _, evicted_size = self._loaded.pop(victim)
             self._total_bytes -= evicted_size
 
     @classmethod

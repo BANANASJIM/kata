@@ -983,7 +983,7 @@ pub fn bind_chains(
         let p = DVec3::new(f64::from(raw_pos[0]), f64::from(raw_pos[1]), f64::from(raw_pos[2]));
         let mut d2_min = f64::INFINITY;
         for (si, seg) in segments.iter().enumerate() {
-            let allowed = v_group.is_none_or(|vg| seg.group == vg);
+            let allowed = v_group.is_none_or(|vg| vg >= 0 && seg.group == vg);
             seg_match[si] = allowed;
             if !allowed {
                 continue;
@@ -1055,7 +1055,11 @@ pub fn bind_chains(
         if let Some(pg) = point_groups {
             for (v, neighbors) in adj.iter_mut().enumerate() {
                 let vg = pg[v];
-                neighbors.retain(|&nb| pg[nb] == vg);
+                if vg < 0 {
+                    neighbors.clear();
+                } else {
+                    neighbors.retain(|&nb| pg[nb] == vg);
+                }
             }
         }
         let mut next = dense.clone();
@@ -1570,6 +1574,41 @@ mod tests {
                 .filter_map(|(&j, &w)| (j != anchor_u16 && forbidden.contains(&j)).then_some(w))
                 .sum();
             assert_eq!(bleed, 0.0, "vertex {v} in group {g} bled {bleed} into other group");
+        }
+
+        // Negative sentinel (-1) unassigned vertices must never match (-1) unmatched chains or smooth across each other.
+        let unassigned_pts = vec![0, 0, -1, 0, -1, -1];
+        let unmatched_chains = vec![0, -1];
+        let sentinel_bound = bind_chains(
+            &mesh_pts,
+            &corners,
+            &sizes,
+            &clustered.skeleton,
+            &chain_lists,
+            "anchor",
+            0.05,
+            0.0,
+            3,
+            4,
+            None,
+            None,
+            Some(&unassigned_pts),
+            Some(&unmatched_chains),
+        )
+        .expect("sentinel bind");
+        let (sj, sw) = &sentinel_bound.skin;
+        for (v, &g) in unassigned_pts.iter().enumerate() {
+            if g < 0 {
+                let anchor_w: f32 = skin_row(sj, v)
+                    .iter()
+                    .zip(skin_row(sw, v).iter())
+                    .filter_map(|(&j, &w)| (j == anchor_u16).then_some(w))
+                    .sum();
+                assert!(
+                    (anchor_w - 1.0).abs() < 1e-6,
+                    "unassigned vertex {v} must stay 100% on root_joint, got anchor_w={anchor_w}"
+                );
+            }
         }
     }
 }

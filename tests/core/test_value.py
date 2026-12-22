@@ -619,7 +619,22 @@ def test_hybrid_face_edge_packing_bool_attributes_and_id_rows() -> None:
         assert direct_part.attribute_specs[col]["carry"] == "majority"
         np.testing.assert_array_equal(direct_part.attributes[col], [[1], [0], [1]])
 
-    # 3. packing.id_rows identity fast-path, unsorted guard, sorted non-identity, and missing-ID validation.
+    # 3. Fortran-contiguous and transposed views keep exact logical row-major layout in _kata.Part.
+    c_pos = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    f_pos = np.asfortranarray(c_pos)
+    t_pos = c_pos.T.copy().T
+    c_idx = np.array([[0, 1, 2]], dtype=np.uint32)
+    f_idx = np.asfortranarray(c_idx)
+    assert f_pos.flags.f_contiguous
+    assert not f_pos.flags.c_contiguous
+    assert t_pos.flags.f_contiguous
+    assert not t_pos.flags.c_contiguous
+    for pos_in, idx_in in ((f_pos, f_idx), (t_pos, c_idx)):
+        part_view = _kata.Part(pos_in, idx_in)
+        np.testing.assert_array_equal(part_view.positions, c_pos)
+        np.testing.assert_array_equal(part_view.indices, c_idx)
+
+    # 4. packing.id_rows identity fast-path, unsorted guard, sorted non-identity, and missing-ID validation.
     ident = np.arange(5, dtype=np.uint64)
     np.testing.assert_array_equal(packing.id_rows(ident, np.array([4, 0, 2], dtype=np.uint64)), [4, 0, 2])
     with pytest.raises(ValueError, match="not found"):
@@ -655,6 +670,19 @@ def test_receipt_bytewise_shortcut_and_compressed_save(tmp_path: Path) -> None:
     diff_rep = receipt.compare({"m": g_a}, {"m": g_diff}).changed["m"]
     assert diff_rep["point/position"]["rows"] == 1
     assert diff_rep["point/position"]["largest"] == pytest.approx(0.5)
+    obj_a = np.array([{"a": 1}], dtype=object)
+    obj_b = np.array([{"a": 1}], dtype=object)
+    assert receipt._same_bytes(obj_a, obj_b) is False  # noqa: SLF001
+
+    # Exporting a polygon mesh carrying edge["point"] does not report a spurious "attributes: point" loss.
+    import kata  # noqa: PLC0415
+
+    edged_mesh = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0, 1, 2]],
+    ).replace(edge={"point": np.array([[0, 1]], dtype=np.uint32), "seam": np.array([True], dtype=bool)})
+    _, glb_rep = kata.export_glb({"part/tri": edged_mesh})
+    assert not any("attributes: point" in loss or ", point" in loss for loss in glb_rep["losses"]), glb_rep["losses"]
 
     # value.save writes compressed ZIP_DEFLATED .npz archives that round-trip bit-identically.
     mask = np.zeros(8192, dtype=bool)

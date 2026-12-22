@@ -1155,6 +1155,38 @@ def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
     np.testing.assert_allclose(by_regions.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
     np.testing.assert_array_equal(by_regions.point["skin_joint"], isolated.point["skin_joint"])
 
+    # Unassigned vertices (-1) never collide with unmatched chains (-1) and stay 100% on root_joint.
+    partial_region_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+        face={"region/front": np.array([True, False], dtype=bool)},
+    )
+    unmatched_chains = {front_name: cl_rep["chains"][front_name], "unrelated_00": cl_rep["chains"][back_name]}
+    sentinel_out, _ = skin.bind_chains(
+        partial_region_geo,
+        skel,
+        chains=unmatched_chains,
+        root_joint="anchor",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=3,
+        isolate_groups=True,
+    )
+    anchor_idx = skel.names.index("anchor")
+    s_j, s_w = sentinel_out.point["skin_joint"], sentinel_out.point["skin_weight"]
+    for v in range(4, 8):
+        anchor_w = sum(float(w) for j, w in zip(s_j[v], s_w[v], strict=True) if int(j) == anchor_idx)
+        assert anchor_w == pytest.approx(1.0, abs=1e-6)
+
+    # Typo in explicit chain_groups raises ValueError cleanly instead of silently matching unassigned vertices.
+    with pytest.raises(ValueError, match="unknown group"):
+        skin.bind_chains(
+            partial_region_geo,
+            skel,
+            chains=cl_rep["chains"],
+            root_joint="anchor",
+            chain_groups={front_name: "front", back_name: "typo_region"},
+            isolate_groups=True,
+        )
+
     # Validation errors.
     bare_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4)
     with pytest.raises(ValueError, match="region"):

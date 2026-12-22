@@ -90,6 +90,12 @@ def _slice_geometry(geometry: Geometry, face_mask: NDArray[np.bool_]) -> Geometr
 def _pack_part(geometry: Geometry, mat_name: str | None) -> dict[str, Any]:
     clean = geometry.replace(face={"material": None}) if "material" in geometry.face else geometry
     mesh = packing.from_geometry(clean)
+    if (
+        len(mesh["indices"]) > 0
+        and "point" in mesh["attributes"]
+        and mesh["attributes"]["point"].get("level") == "edge"
+    ):
+        mesh["attributes"].pop("point")
     sizes = mesh.get("polygon_sizes")
     if sizes is not None and bool(np.all(sizes == _TRI_CORNERS)):
         mesh.pop("polygon_sizes")

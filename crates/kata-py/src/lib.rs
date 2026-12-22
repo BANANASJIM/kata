@@ -38,10 +38,11 @@ fn validate_shape<T: Element>(typed: &PyReadonlyArrayDyn<'_, T>, name: &str, tai
 
 fn copy_typed<T: Element + Copy>(typed: &PyReadonlyArrayDyn<'_, T>, name: &str, tail: &[usize]) -> PyResult<Vec<T>> {
     validate_shape(typed, name, tail)?;
-    if let Ok(slice) = typed.as_slice() {
+    let view = typed.as_array();
+    if let Some(slice) = view.as_slice() {
         return Ok(slice.to_vec());
     }
-    Ok(typed.as_array().iter().copied().collect())
+    Ok(view.iter().copied().collect())
 }
 
 fn array<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str, tail: &[usize]) -> PyResult<Vec<T>> {

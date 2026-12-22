@@ -915,3 +915,14 @@ def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
         next(iter(first_val.outputs.values()))
     )
     assert second_val is not None
+
+    # Dirty unbacked in-memory entries must never be silently evicted before save(); only disk-backed entries evict.
+    lazy2 = native._LazyCache.from_folder(_stamp_cache_dir(folder), folder / "blobs", max_entries=2)  # noqa: SLF001
+    _ = lazy2[keys[0]]  # Load one disk-backed entry into _loaded.
+    for idx, entry_val in enumerate((e1, e2, e3)):
+        lazy2[f"dirty_{idx}"] = entry_val
+    assert keys[0] not in lazy2._loaded  # noqa: SLF001
+    assert keys[0] in lazy2  # Still backed on disk and reloadable.
+    for idx, entry_val in enumerate((e1, e2, e3)):
+        assert f"dirty_{idx}" in lazy2
+        assert lazy2[f"dirty_{idx}"] is entry_val

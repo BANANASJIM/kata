@@ -33,7 +33,12 @@ def _row_count(array: Any) -> int | None:
 
 
 def _same_bytes(a: Any, b: Any) -> bool:
-    if a.dtype != b.dtype or not (a.flags.c_contiguous and b.flags.c_contiguous):
+    if (
+        a.dtype != b.dtype
+        or a.dtype.hasobject
+        or a.dtype.kind not in ("b", "i", "u", "f", "U", "S")
+        or not (a.flags.c_contiguous and b.flags.c_contiguous)
+    ):
         return False
     if a.nbytes == 0:
         return True
