@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kata import algorithms, io, record
-from kata.core import algorithm, events
+from kata.core import algorithm, events, receipt
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
@@ -28,7 +28,7 @@ from kata.record import note
 from kata.view import Picture, render
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from kata.core.algorithm import Query
     from kata.core.value import Value
@@ -52,11 +52,13 @@ __all__ = [
     "Skeleton",
     "algorithm",
     "algorithms",
+    "compare",
     "export",
     "export_glb",
     "export_mtlx",
     "export_usd",
     "export_vrm",
+    "gc",
     "io",
     "map_for_export",
     "note",
@@ -131,6 +133,8 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
     return (
         ("kata.save", save),
         ("kata.open", open),
+        ("kata.gc", gc),
+        ("kata.compare", compare),
         ("kata.render", render),
         ("kata.export", export),
         ("kata.export_glb", export_glb),
@@ -488,37 +492,94 @@ def save(
     folder: str | Path,
     *,
     cache: Literal["reachable", "all", "none"] = "reachable",
+    store: str | Path | None = None,
 ) -> None:
-    """Write a character in the native format: its recipe and its store.
+    """Write a character atomically in the native format: its recipe and content-addressed store.
 
     `cache` controls which cached step entries are persisted:
     - `"reachable"` (default): only entries reachable from the character's current recipe evaluation;
     - `"all"`: every entry currently in `character.store.cache`;
     - `"none"`: an empty cache.
+
+    When `store` is given, `recipe.json` is written to `folder` while `arrays/`, `blobs/`, `kept/`, and `cache/`
+    are written additively to `store`, allowing multiple characters to share one content-addressed store.
     """
     if cache not in ("reachable", "all", "none"):
         message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
         raise ValueError(message)
     character._require_editable("save")  # noqa: SLF001
     if cache == "all":
-        store = character.store
+        store_obj = character.store
     elif cache == "none":
-        store = replace(character.store, cache={})
+        store_obj = replace(character.store, cache={})
     else:
         reachable = character._evaluation.reachable_fingerprints()  # noqa: SLF001
-        store = replace(character.store, cache=native.filter_cache(character.store.cache, reachable))
-    native.write(Path(folder), character.recipe, store)
+        store_obj = replace(character.store, cache=native.filter_cache(character.store.cache, reachable))
+    native.write(Path(folder), character.recipe, store_obj, store_dir=None if store is None else Path(store))
     if events.has_listeners():
         events.emit("native.saved", {"folder": Path(folder).name, "character": character})
 
 
-def open(folder: str | Path, library: Library) -> Character:
-    """Read a character saved by `save`. Steps whose fingerprint the saved cache holds do not run again."""
-    recipe, store = native.read(Path(folder))
-    character = Character(library, recipe, store)
+def open(
+    folder: str | Path,
+    library: Library,
+    *,
+    store: str | Path | None = None,
+) -> Character:
+    """Read a character saved by `save` (from `store` when shared). Cached steps do not run again."""
+    recipe, loaded_store = native.read(Path(folder), store_dir=None if store is None else Path(store))
+    character = Character(library, recipe, loaded_store)
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character
+
+
+def gc(
+    store_or_folder: str | Path,
+    *,
+    roots: Iterable[str | Path] | None = None,
+    min_age_seconds: float = 3600.0,
+    include_arrays: bool = False,
+    include_kept: bool = False,
+) -> dict[str, int]:
+    """Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store.
+
+    By default (`include_arrays=False, include_kept=False`), only prunes `cache/` and unreferenced `blobs/*.npz`
+    while respecting the `min_age_seconds` grace window on file mtimes so concurrent writers never race with GC.
+    Pass `include_arrays=True` or `include_kept=True` with `roots` covering every character folder sharing the
+    store (optional for a self-contained character folder containing `recipe.json`) to prune unreferenced arrays
+    or kept entries as well.
+    """
+    return native.gc(
+        store_or_folder,
+        roots=roots,
+        min_age_seconds=min_age_seconds,
+        include_arrays=include_arrays,
+        include_kept=include_kept,
+    )
+
+
+def compare(
+    before: Character | Mapping[str, Value],
+    after: Character | Mapping[str, Value],
+) -> Receipt:
+    """Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences.
+
+    >>> import tempfile
+    >>> import kata
+    >>> from kata.algorithms.shape import transform
+    >>> from kata.algorithms.source import load
+    >>> with tempfile.TemporaryDirectory() as root:
+    ...     lib = kata.Library(root)
+    ...     tri = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    ...     mesh = lib.add("tri", tri, kind="geometry", source="test", author="test", license="MIT")
+    ...     a = kata.Character(lib).apply(load, "m", value=mesh)
+    ...     b = a.apply(transform, "m", matrix=[[1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+    ...     r = kata.compare(a, b)
+    ...     (r.created, r.removed, sorted(r.changed))
+    ((), (), ['m'])
+    """
+    return receipt.compare(_values(before), _values(after))
 
 
 def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:

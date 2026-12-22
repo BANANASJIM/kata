@@ -118,3 +118,20 @@ def test_library_caches_assets_and_invalidates_on_disk_mutation(
     kata.Library(root_b).add("shared", toy.points(0, 9), kind="geometry", **toy.ABOUT)
     with pytest.raises(kata.Refused, match="different content"):
         multi.get("shared", 1)
+
+
+def test_library_add_stages_atomically_and_cleans_up_on_error(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    with pytest.raises(ValueError, match="JSON compliant"):
+        lib.add("bad", toy.points(0, 1), kind="geometry", extra={"x": float("nan")}, **toy.ABOUT)
+    assert lib.versions("bad") == []
+    assert not list((tmp_path / "lib" / "bad").glob(".tmp.*"))
+
+    # A stale hidden .tmp.* directory is invisible to versions() and get().
+    stale = tmp_path / "lib" / "mesh" / ".tmp.1234.deadbeef"
+    stale.mkdir(parents=True)
+    assert lib.versions("mesh") == []
+    added = lib.add("mesh", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    assert added.version == 1
+    assert lib.versions("mesh") == [1]
+    assert lib.get("mesh", 1).sha256 == added.sha256

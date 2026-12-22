@@ -1,4 +1,4 @@
-"""The native format: a folder holding the recipe as text and the store beside it."""
+"""The native format: a folder holding the recipe as text and an atomic content-addressed store beside or shared."""
 
 from __future__ import annotations
 
@@ -6,10 +6,15 @@ import functools
 import hashlib
 import importlib.util
 import json
+import math
+import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Collection, Iterator, Mapping, MutableMapping
+import time
+from bisect import bisect_right
+from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
+from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,15 +22,22 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import value
-from kata.core.recipe import Recipe, format_json
+from kata.core.recipe import Recipe, Step, Use, format_json
 from kata.core.store import Entry, Store, file_digest, verify_array, verify_file
+from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 RECIPE = "recipe.json"
-STAMP = "written-by"
-DIGESTS = "digests.json"
+ARRAYS = "arrays"
+BLOBS = "blobs"
+KEPT = "kept"
+CACHE = "cache"
+_STAMP_HASH_LEN = 16
+_SHA256_LEN = 64
+_HEX_CHARS = frozenset("0123456789abcdef")
+_DEFAULT_GC_MIN_AGE = 3600.0
 
 
 @functools.cache
@@ -51,125 +63,244 @@ def _native_stamp() -> str:
     return f"{version}+{digest}"
 
 
-def _read_digests(folder: Path) -> dict[str, str] | None:
-    manifest = folder / DIGESTS
-    if not manifest.is_file():
-        return None
-    try:
-        raw = json.loads(manifest.read_text())
-    except (OSError, json.JSONDecodeError) as err:
-        message = f"corrupt store digest manifest {manifest}: {err}"
-        raise ValueError(message) from err
-    if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
-        message = f"corrupt store digest manifest {manifest}: expected mapping of str to str"
+def _stamp_hash(stamp: str | None = None) -> str:
+    raw = _native_stamp() if stamp is None else stamp
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_STAMP_HASH_LEN]
+
+
+def _parse_sha256(text: str, source: Path) -> str:
+    sha = text.strip()
+    if len(sha) != _SHA256_LEN or not all(ch in _HEX_CHARS for ch in sha):
+        message = f"corrupt store ref {source.name}: expected {_SHA256_LEN}-character hex SHA-256"
         raise ValueError(message)
-    return dict(raw)
+    return sha
+
+
+def _read_ref(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as err:
+        message = f"corrupt store ref {path.name}: {err}"
+        raise ValueError(message) from err
+    return _parse_sha256(text, path)
+
+
+def _touch(path: Path) -> bool:
+    """Refresh mtime to protect an existing file from concurrent GC; return False if missing."""
+    try:
+        os.utime(path, None)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _write_atomic_text(path: Path, text: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+        tmp_path.replace(path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _publish_array(arrays_dir: Path, sha: str, array: NDArray[Any]) -> None:
+    dest = arrays_dir / f"{sha}.npy"
+    if _touch(dest):
+        return
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{sha[:12]}.",
+            suffix=".tmp",
+            dir=arrays_dir,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            np.save(handle, array)
+            handle.flush()
+        tmp_path.replace(dest)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _copy_blob_atomic(source: Path, dest: Path) -> None:
+    if _touch(dest):
+        return
+    tmp_path: Path | None = None
+    try:
+        with (
+            source.open("rb") as src,
+            tempfile.NamedTemporaryFile(
+                mode="wb",
+                prefix=".blob.",
+                suffix=".tmp",
+                dir=dest.parent,
+                delete=False,
+            ) as dst,
+        ):
+            tmp_path = Path(dst.name)
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+        tmp_path.replace(dest)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_blob_atomic(blobs_dir: Path, entry: Entry) -> str:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=".blob.",
+            suffix=".tmp",
+            dir=blobs_dir,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            value.save(handle, entry.outputs, entry.report)
+            handle.flush()
+        blob_sha = file_digest(tmp_path)
+        dest = blobs_dir / f"{blob_sha}.npz"
+        try:
+            tmp_path.replace(dest)
+        except PermissionError:
+            if not _touch(dest):
+                raise
+            tmp_path.unlink(missing_ok=True)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return blob_sha
+
+
+def _publish_ref(refs_dir: Path, fingerprint: str, blob_sha: str) -> None:
+    dest = refs_dir / f"{fingerprint}.ref"
+    try:
+        if dest.read_text(encoding="utf-8") == blob_sha and _touch(dest):
+            return
+    except OSError:
+        pass
+    _write_atomic_text(dest, blob_sha)
 
 
 class _LazyCache(MutableMapping[str, Entry]):
-    """On-demand disk cache that verifies SHA-256 digests and loads `.npz` entries only when accessed."""
+    """On-demand disk cache that verifies blob SHA-256 digests and loads `.npz` entries only when accessed."""
 
     def __init__(
         self,
-        files: dict[str, Path],
-        digests: Mapping[str, str],
+        refs: dict[str, tuple[str, Path]],
         loaded: dict[str, Entry] | None = None,
     ) -> None:
         self._loaded: dict[str, Entry] = {} if loaded is None else dict(loaded)
-        self._files: dict[str, Path] = {k: v for k, v in files.items() if k not in self._loaded}
-        self._digests: dict[str, str] = dict(digests)
+        self._refs: dict[str, tuple[str, Path]] = {k: v for k, v in refs.items() if k not in self._loaded}
 
     @classmethod
-    def from_folder(cls, folder: Path) -> _LazyCache | None:
-        digests = _read_digests(folder)
-        if digests is None:
-            return None
-        return cls({file.stem: file for file in folder.glob("*.npz")}, digests)
+    def from_folder(cls, refs_dir: Path, blobs_dir: Path) -> _LazyCache:
+        if not refs_dir.is_dir():
+            return cls({})
+        refs: dict[str, tuple[str, Path]] = {}
+        for ref_file in refs_dir.glob("*.ref"):
+            try:
+                blob_sha = _read_ref(ref_file)
+            except FileNotFoundError:
+                continue
+            refs[ref_file.stem] = (blob_sha, blobs_dir / f"{blob_sha}.npz")
+        return cls(refs)
 
-    def _live_files(self) -> tuple[str, ...]:
+    def _live_keys(self) -> tuple[str, ...]:
         live: list[str] = []
         stale: list[str] = []
-        for key, file in self._files.items():
-            if file.exists():
+        for key, (_, blob_path) in self._refs.items():
+            if blob_path.exists():
                 live.append(key)
             else:
                 stale.append(key)
         for key in stale:
-            del self._files[key]
+            del self._refs[key]
         return tuple(live)
-
-    def _verify_blob(self, key: str, file: Path) -> None:
-        expected = self._digests.get(key)
-        if expected is None:
-            message = f"missing SHA-256 digest for store blob {file.name}"
-            raise ValueError(message)
-        verify_file(file, expected)
 
     def __contains__(self, key: object) -> bool:
         if key in self._loaded:
             return True
         if not isinstance(key, str):
             return False
-        file = self._files.get(key)
-        if file is None:
+        item = self._refs.get(key)
+        if item is None:
             return False
-        if file.exists():
+        if item[1].exists():
             return True
-        del self._files[key]
+        del self._refs[key]
         return False
 
     def __getitem__(self, key: str) -> Entry:
         if key in self._loaded:
             return self._loaded[key]
-        file = self._files.get(key)
-        if file is None or not file.exists():
-            self._files.pop(key, None)
+        item = self._refs.get(key)
+        if item is None or not item[1].exists():
+            self._refs.pop(key, None)
             raise KeyError(key)
-        self._verify_blob(key, file)
-        entry = Entry(*value.load(file))
+        blob_sha, blob_path = item
+        verify_file(blob_path, blob_sha)
+        entry = Entry(*value.load(blob_path))
         self._loaded[key] = entry
-        del self._files[key]
+        del self._refs[key]
         return entry
 
     def __setitem__(self, key: str, item: Entry) -> None:
-        self._files.pop(key, None)
-        self._digests.pop(key, None)
+        self._refs.pop(key, None)
         self._loaded[key] = item
 
     def __delitem__(self, key: str) -> None:
-        self._digests.pop(key, None)
         if key in self._loaded:
             del self._loaded[key]
-        elif key in self._files:
-            file = self._files.pop(key)
-            if not file.exists():
+        elif key in self._refs:
+            _, blob_path = self._refs.pop(key)
+            if not blob_path.exists():
                 raise KeyError(key)
         else:
             raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
-        return iter(tuple(self._loaded) + self._live_files())
+        return iter(tuple(self._loaded) + self._live_keys())
 
     def __len__(self) -> int:
-        return len(self._loaded) + len(self._live_files())
+        return len(self._loaded) + len(self._live_keys())
 
-    def source_file(self, key: str) -> Path | None:
-        """Unread `.npz` path for `key` if still on disk and verified against its SHA-256 digest."""
-        file = self._files.get(key)
-        if file is None:
+    def source_blob(self, key: str) -> tuple[str, Path] | None:
+        """Unread `(sha256, path)` for `key` if still on disk and verified against its SHA-256 digest."""
+        item = self._refs.get(key)
+        if item is None:
             return None
-        if file.exists():
-            self._verify_blob(key, file)
-            return file
-        del self._files[key]
+        blob_sha, blob_path = item
+        if blob_path.exists():
+            verify_file(blob_path, blob_sha)
+            return blob_sha, blob_path
+        del self._refs[key]
         return None
 
     def subset(self, keys: Collection[str]) -> _LazyCache:
         """A lazy view restricted to `keys`, without loading unread files."""
         wanted = set(keys)
         return _LazyCache(
-            {k: self._files[k] for k in self._live_files() if k in wanted},
-            {k: v for k, v in self._digests.items() if k in wanted},
+            {k: self._refs[k] for k in self._live_keys() if k in wanted},
             {k: v for k, v in self._loaded.items() if k in wanted},
         )
 
@@ -182,86 +313,43 @@ def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> Mu
     return {k: v for k, v in cache.items() if k in wanted}
 
 
-def _write_digests(folder: Path, digests: Mapping[str, str]) -> None:
-    payload = json.dumps(digests, sort_keys=True, indent=1, allow_nan=False)
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=f".{DIGESTS}.",
-            suffix=".tmp",
-            dir=folder,
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(payload)
-        tmp_path.replace(folder / DIGESTS)
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def _write(folder: Path, entries: Mapping[str, Entry], *, prune: bool = False, overwrite: bool = False) -> None:
-    folder.mkdir(exist_ok=True)
-    digests = {} if overwrite else (_read_digests(folder) or {})
-    kept_stems: set[str] = set()
+def _write_entries(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry]) -> None:
+    if not entries:
+        return
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+    refs_dir.mkdir(parents=True, exist_ok=True)
     for fingerprint in entries:
-        kept_stems.add(fingerprint)
-        file = folder / f"{fingerprint}.npz"
-        if overwrite or not file.exists() or fingerprint not in digests:
-            source = entries.source_file(fingerprint) if isinstance(entries, _LazyCache) else None
-            if source is not None:
-                if not (file.exists() and source.samefile(file)):
-                    shutil.copyfile(source, file)
-            else:
-                entry = entries[fingerprint]
-                value.save(file, entry.outputs, entry.report)
-            digests[fingerprint] = file_digest(file)
-    if prune:
-        for existing in folder.glob("*.npz"):
-            if existing.stem not in kept_stems:
-                existing.unlink()
-        digests = {k: v for k, v in digests.items() if k in kept_stems}
-    _write_digests(folder, digests)
+        source = entries.source_blob(fingerprint) if isinstance(entries, _LazyCache) else None
+        if source is not None:
+            blob_sha, source_path = source
+            _copy_blob_atomic(source_path, blobs_dir / f"{blob_sha}.npz")
+        else:
+            blob_sha = _write_blob_atomic(blobs_dir, entries[fingerprint])
+        _publish_ref(refs_dir, fingerprint, blob_sha)
 
 
-def _read(folder: Path) -> dict[str, Entry]:
-    npz_files = sorted(folder.glob("*.npz"))
-    if not npz_files:
+def _read_kept(refs_dir: Path, blobs_dir: Path) -> dict[str, Entry]:
+    if not refs_dir.is_dir():
         return {}
-    digests = _read_digests(folder)
-    if digests is None:
-        message = f"missing SHA-256 digest manifest in {folder}"
-        raise ValueError(message)
     out: dict[str, Entry] = {}
-    for file in npz_files:
-        expected = digests.get(file.stem)
-        if expected is None:
-            message = f"missing SHA-256 digest for store blob {file.name}"
+    for ref_file in sorted(refs_dir.glob("*.ref")):
+        blob_sha = _read_ref(ref_file)
+        blob_file = blobs_dir / f"{blob_sha}.npz"
+        if not blob_file.is_file():
+            message = f"missing store blob {blob_file.name} referenced by {ref_file.name}"
             raise ValueError(message)
-        verify_file(file, expected)
-        out[file.stem] = Entry(*value.load(file))
+        verify_file(blob_file, blob_sha)
+        out[ref_file.stem] = Entry(*value.load(blob_file))
     return out
 
 
-def write(folder: Path, recipe: Recipe, store: Store) -> None:
-    """Save a character. The cache is written too, marked with the Kata version and native binary digest."""
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / RECIPE).write_text(format_json(recipe.to_json()))
-    (folder / "arrays").mkdir(exist_ok=True)
-    for sha, array in store.arrays.items():
-        file = folder / "arrays" / f"{sha}.npy"
-        if not file.exists():
-            np.save(file, array)
-    _write(folder / "kept", store.kept)
-    cache_dir = folder / "cache"
-    stamp_file = cache_dir / STAMP
-    current_stamp = _native_stamp()
-    stale = not (stamp_file.exists() and stamp_file.read_text() == current_stamp and (cache_dir / DIGESTS).is_file())
-    _write(cache_dir, store.cache, prune=True, overwrite=stale)
-    stamp_file.write_text(current_stamp)
+def _recipe_array_refs(recipe: Recipe) -> list[str]:
+    targets: list[Any] = []
+    for item in recipe.entries:
+        targets.append(item.parameters)
+        if isinstance(item, Use):
+            targets.append(item.changes)
+    return store_refs(targets)
 
 
 def _load_array(file: Path) -> NDArray[Any]:
@@ -272,13 +360,364 @@ def _load_array(file: Path) -> NDArray[Any]:
     return array
 
 
-def read(folder: Path) -> tuple[Recipe, Store]:
-    """Open a saved character. A cache written by another Kata build is left unread, so its steps run again."""
-    recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text()))
-    arrays = {file.stem: _load_array(file) for file in (folder / "arrays").glob("*.npy")}
-    cache_dir = folder / "cache"
-    stamp = cache_dir / STAMP
-    current = stamp.exists() and stamp.read_text() == _native_stamp()
-    lazy = _LazyCache.from_folder(cache_dir) if current else None
-    cache: MutableMapping[str, Entry] = {} if lazy is None else lazy
-    return recipe, Store(arrays, _read(folder / "kept"), cache)
+def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None = None) -> None:
+    """Save a character atomically. Publishes arrays, blobs, and refs strictly before `recipe.json`."""
+    recipe_text = format_json(recipe.to_json())
+    root = folder if store_dir is None else store_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    if store.arrays:
+        arrays_dir = root / ARRAYS
+        arrays_dir.mkdir(exist_ok=True)
+        for sha, array in store.arrays.items():
+            _publish_array(arrays_dir, sha, array)
+    blobs_dir = root / BLOBS
+    _write_entries(root / KEPT, blobs_dir, store.kept)
+    _write_entries(root / CACHE / _stamp_hash(), blobs_dir, store.cache)
+    _write_atomic_text(folder / RECIPE, recipe_text)
+
+
+def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]:
+    """Open a saved character. Cache entries written under another Kata build stamp are left unread."""
+    root = folder if store_dir is None else store_dir
+    recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text(encoding="utf-8")))
+    arrays_dir = root / ARRAYS
+    arrays: dict[str, NDArray[Any]] = {}
+    if arrays_dir.is_dir():
+        for sha in _recipe_array_refs(recipe):
+            file = arrays_dir / f"{sha}.npy"
+            if file.is_file():
+                arrays[sha] = _load_array(file)
+    blobs_dir = root / BLOBS
+    kept = _read_kept(root / KEPT, blobs_dir)
+    cache: MutableMapping[str, Entry] = _LazyCache.from_folder(root / CACHE / _stamp_hash(), blobs_dir)
+    return recipe, Store(arrays, kept, cache)
+
+
+class _StepGraph:
+    """Fingerprint reachability over a `Step`-only recipe, matching `Evaluation.reachable_fingerprints`."""
+
+    def __init__(self, steps: tuple[Step, ...]) -> None:
+        self.steps = steps
+        self.index = {step.id: idx for idx, step in enumerate(steps)}
+        self.writers: dict[str, list[int]] = {}
+        self.live_sensitive: list[bool] = []
+        self.first_live_writer: dict[str, int] = {}
+        for idx, step in enumerate(steps):
+            for slot in step.writes.values():
+                self.writers.setdefault(slot, []).append(idx)
+            sensitive = (
+                False
+                if step.freeze
+                else bool(step.live) or any(slot in self.first_live_writer for slot in step.previous.values())
+            )
+            self.live_sensitive.append(sensitive)
+            if sensitive:
+                for slot in step.writes.values():
+                    self.first_live_writer.setdefault(slot, idx)
+        self._memo: dict[tuple[int, int], tuple[str, tuple[tuple[int, int], ...]]] = {}
+
+    def _writer(self, slot: str, cut: int) -> int | None:
+        writers = self.writers.get(slot, [])
+        count = bisect_right(writers, cut)
+        return writers[count - 1] if count else None
+
+    def _resolve_read(self, slot: str, cut: int, horizon: int) -> tuple[int, int, str] | None:
+        writer = self._writer(slot, cut)
+        if writer is None:
+            return None
+        first_live = self.first_live_writer.get(slot)
+        seen = horizon if first_live is not None and first_live <= writer else writer
+        step_horizon = seen if self.live_sensitive[writer] else writer
+        output = next(name for name, path in self.steps[writer].writes.items() if path == slot)
+        return writer, step_horizon, output
+
+    def _wanted_reads(self, idx: int, horizon: int) -> dict[str, tuple[str, int, int]] | None:
+        step = self.steps[idx]
+        wanted: dict[str, tuple[str, int, int]] = {
+            name: (slot, idx - 1, horizon) for name, slot in step.previous.items()
+        }
+        for name, (slot, at) in step.at.items():
+            if at is not None and at not in self.index:
+                return None
+            cut = idx - 1 if at is None else self.index[at]
+            wanted[name] = (slot, cut, cut)
+        wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
+        return wanted
+
+    def _compute_reads(
+        self,
+        wanted: Mapping[str, tuple[str, int, int]],
+        active: set[tuple[int, int]],
+    ) -> tuple[dict[str, str], tuple[tuple[int, int], ...]] | None:
+        reads_fp: dict[str, str] = {}
+        children: list[tuple[int, int]] = []
+        for name, (slot, cut, seen) in wanted.items():
+            resolved = self._resolve_read(slot, cut, seen)
+            if resolved is None:
+                return None
+            child_idx, child_horizon, output = resolved
+            child_key = (child_idx, child_horizon)
+            child_fp = self._fingerprint(child_key, active)
+            if child_fp is None:
+                return None
+            reads_fp[name] = f"{child_fp}:{output}"
+            children.append(child_key)
+        return reads_fp, tuple(children)
+
+    def _fingerprint(self, key: tuple[int, int], active: set[tuple[int, int]]) -> str | None:
+        if key in self._memo:
+            return self._memo[key][0]
+        idx, horizon = key
+        step = self.steps[idx]
+        if step.freeze:
+            self._memo[key] = (step.freeze, ())
+            return step.freeze
+        if key in active or (wanted := self._wanted_reads(idx, horizon)) is None:
+            return None
+        active.add(key)
+        try:
+            computed = self._compute_reads(wanted, active)
+        finally:
+            active.discard(key)
+        if computed is None:
+            return None
+        reads_fp, children = computed
+        described = [step.algorithm, step.version, step.sha256, step.parameters, reads_fp]
+        fp = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
+        self._memo[key] = (fp, children)
+        return fp
+
+    def reachable(self) -> set[str] | None:
+        last = len(self.steps) - 1
+        todo: list[tuple[int, int]] = []
+        for slot in self.writers:
+            resolved = self._resolve_read(slot, last, last)
+            if resolved is None:
+                return None
+            root_key = (resolved[0], resolved[1])
+            if self._fingerprint(root_key, set()) is None:
+                return None
+            todo.append(root_key)
+        seen: set[tuple[int, int]] = set()
+        fps: set[str] = set()
+        while todo:
+            node = todo.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            fp, children = self._memo[node]
+            fps.add(fp)
+            todo.extend(children)
+        return fps
+
+
+def _recipe_reachable_fingerprints(recipe: Recipe) -> set[str] | None:
+    if any(isinstance(item, Use) for item in recipe.entries):
+        return None
+    steps = tuple(item for item in recipe.entries if isinstance(item, Step))
+    return _StepGraph(steps).reachable()
+
+
+@dataclass
+class _GcStats:
+    removed_cache_refs: int = 0
+    removed_kept_refs: int = 0
+    removed_blobs: int = 0
+    removed_arrays: int = 0
+    removed_stamps: int = 0
+    freed_bytes: int = 0
+    skipped_recent: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "removed_cache_refs": self.removed_cache_refs,
+            "removed_kept_refs": self.removed_kept_refs,
+            "removed_blobs": self.removed_blobs,
+            "removed_arrays": self.removed_arrays,
+            "removed_stamps": self.removed_stamps,
+            "freed_bytes": self.freed_bytes,
+            "skipped_recent": self.skipped_recent,
+        }
+
+
+def _resolve_gc_roots(
+    store_root: Path,
+    roots: Iterable[str | Path] | None,
+    *,
+    require_roots: bool,
+) -> list[Path] | None:
+    if roots is not None:
+        if isinstance(roots, (str, Path)):
+            message = "roots must be an iterable of character folder paths, not a single path"
+            raise TypeError(message)
+        resolved = [Path(root) for root in roots]
+        for root in resolved:
+            if not (root / RECIPE).is_file():
+                message = f"gc root {root} does not contain {RECIPE}"
+                raise ValueError(message)
+        return resolved
+    if (store_root / RECIPE).is_file():
+        return [store_root]
+    if require_roots:
+        message = "include_arrays and include_kept require explicit roots covering all characters sharing this store"
+        raise ValueError(message)
+    return None
+
+
+def _scan_gc_roots(root_paths: list[Path] | None) -> tuple[set[str] | None, set[str] | None]:
+    if root_paths is None:
+        return None, None
+    live_arrays: set[str] = set()
+    live_fps: set[str] | None = set()
+    for root in root_paths:
+        recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
+        live_arrays.update(_recipe_array_refs(recipe))
+        if live_fps is not None:
+            fps = _recipe_reachable_fingerprints(recipe)
+            if fps is None:
+                live_fps = None
+            else:
+                live_fps.update(fps)
+    return live_fps, live_arrays
+
+
+def _try_remove_file(path: Path, cutoff: float, min_age_seconds: float, stats: _GcStats) -> bool:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return False
+    if min_age_seconds > 0.0 and st.st_mtime > cutoff:
+        stats.skipped_recent += 1
+        return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    stats.freed_bytes += st.st_size
+    return True
+
+
+def _prune_stale_stamp(stamp_dir: Path, cutoff: float, min_age_seconds: float, stats: _GcStats) -> None:
+    for item in stamp_dir.iterdir():
+        if not item.is_file():
+            continue
+        if item.suffix == ".ref":
+            if _try_remove_file(item, cutoff, min_age_seconds, stats):
+                stats.removed_cache_refs += 1
+        elif item.suffix == ".tmp":
+            _try_remove_file(item, cutoff, min_age_seconds, stats)
+    if not any(stamp_dir.iterdir()):
+        try:
+            stamp_dir.rmdir()
+        except OSError:
+            return
+        stats.removed_stamps += 1
+
+
+def _prune_cache(
+    cache_dir: Path,
+    live_fps: set[str] | None,
+    cutoff: float,
+    min_age_seconds: float,
+    stats: _GcStats,
+) -> None:
+    if not cache_dir.is_dir():
+        return
+    current = _stamp_hash()
+    for stamp_dir in sorted(cache_dir.iterdir()):
+        if not stamp_dir.is_dir():
+            continue
+        if stamp_dir.name != current:
+            _prune_stale_stamp(stamp_dir, cutoff, min_age_seconds, stats)
+        elif live_fps is not None:
+            for ref_file in stamp_dir.glob("*.ref"):
+                if ref_file.stem not in live_fps and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
+                    stats.removed_cache_refs += 1
+
+
+def _prune_kept(
+    kept_dir: Path,
+    live_fps: set[str] | None,
+    cutoff: float,
+    min_age_seconds: float,
+    stats: _GcStats,
+) -> None:
+    if live_fps is None or not kept_dir.is_dir():
+        return
+    for ref_file in kept_dir.glob("*.ref"):
+        if ref_file.stem not in live_fps and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
+            stats.removed_kept_refs += 1
+
+
+def _referenced_blobs(store_root: Path) -> set[str]:
+    live: set[str] = set()
+    ref_dirs: list[Path] = []
+    kept_dir = store_root / KEPT
+    if kept_dir.is_dir():
+        ref_dirs.append(kept_dir)
+    cache_dir = store_root / CACHE
+    if cache_dir.is_dir():
+        ref_dirs.extend(p for p in cache_dir.iterdir() if p.is_dir())
+    for directory in ref_dirs:
+        for ref_file in directory.glob("*.ref"):
+            try:
+                live.add(_read_ref(ref_file))
+            except (FileNotFoundError, ValueError):
+                continue
+    return live
+
+
+def _prune_blobs(
+    blobs_dir: Path,
+    live_blobs: set[str],
+    cutoff: float,
+    min_age_seconds: float,
+    stats: _GcStats,
+) -> None:
+    if not blobs_dir.is_dir():
+        return
+    for blob_file in blobs_dir.glob("*.npz"):
+        if blob_file.stem not in live_blobs and _try_remove_file(blob_file, cutoff, min_age_seconds, stats):
+            stats.removed_blobs += 1
+
+
+def _prune_arrays(
+    arrays_dir: Path,
+    live_arrays: set[str] | None,
+    cutoff: float,
+    min_age_seconds: float,
+    stats: _GcStats,
+) -> None:
+    if live_arrays is None or not arrays_dir.is_dir():
+        return
+    for arr_file in arrays_dir.glob("*.npy"):
+        if arr_file.stem not in live_arrays and _try_remove_file(arr_file, cutoff, min_age_seconds, stats):
+            stats.removed_arrays += 1
+
+
+def gc(
+    store_or_folder: str | Path,
+    *,
+    roots: Iterable[str | Path] | None = None,
+    min_age_seconds: float = _DEFAULT_GC_MIN_AGE,
+    include_arrays: bool = False,
+    include_kept: bool = False,
+) -> dict[str, int]:
+    """Collect unreferenced cache refs, expired build stamps, and orphaned blobs/arrays safely."""
+    if not math.isfinite(min_age_seconds) or min_age_seconds < 0.0:
+        message = f"min_age_seconds must be a finite non-negative number, got {min_age_seconds!r}"
+        raise ValueError(message)
+    store_root = Path(store_or_folder)
+    root_paths = _resolve_gc_roots(store_root, roots, require_roots=include_arrays or include_kept)
+    live_fps, live_arrays = _scan_gc_roots(root_paths)
+    cutoff = time.time() - min_age_seconds
+    stats = _GcStats()
+    _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)
+    if include_kept:
+        _prune_kept(store_root / KEPT, live_fps, cutoff, min_age_seconds, stats)
+    live_blobs = _referenced_blobs(store_root)
+    _prune_blobs(store_root / BLOBS, live_blobs, cutoff, min_age_seconds, stats)
+    if include_arrays:
+        _prune_arrays(store_root / ARRAYS, live_arrays, cutoff, min_age_seconds, stats)
+    return stats.to_dict()

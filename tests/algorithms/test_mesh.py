@@ -1,5 +1,6 @@
 """Mesh algorithms (`weld`, `flip_caps`, `sheets`, `cap_holes`, `mirror`) and read-only mesh queries."""
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -1489,8 +1490,7 @@ def test_tag_region_validation_and_cold_replay(tmp_path: Path) -> None:
     assert ch.receipt.reports["tag_p"] == {"region": "belt", "faces": 2}
     saved = tmp_path / "saved_tag"
     kata.save(ch, saved)
-    for item in (saved / "cache").iterdir():
-        item.unlink()
+    shutil.rmtree(saved / "cache")
     replayed = kata.open(saved, lib)
     out = replayed["part/strip"]
     assert isinstance(out, kata.Geometry)
