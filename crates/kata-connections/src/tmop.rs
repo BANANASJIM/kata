@@ -106,7 +106,18 @@ impl TmopTargets {
         }
     }
 
+    #[cfg(test)]
     pub fn compute_raw_deltas(&self, cur_pos: &[DVec3], normals: &[DVec3], max_edge_len: &[f64]) -> Vec<DVec3> {
+        self.compute_projected_deltas(cur_pos, normals, max_edge_len, |_, delta| delta)
+    }
+
+    pub fn compute_projected_deltas(
+        &self,
+        cur_pos: &[DVec3],
+        normals: &[DVec3],
+        max_edge_len: &[f64],
+        project: impl Fn(usize, DVec3) -> DVec3,
+    ) -> Vec<DVec3> {
         let n = cur_pos.len();
         let mut neg_grad = vec![DVec3::ZERO; n];
         let mut stiff = vec![0.0_f64; n];
@@ -154,7 +165,13 @@ impl TmopTargets {
                 if stiff[u] <= AREA_EPS {
                     return DVec3::ZERO;
                 }
-                let delta = neg_grad[u] / stiff[u];
+                let raw = neg_grad[u] / stiff[u];
+                if !raw.is_finite() {
+                    return DVec3::ZERO;
+                }
+                // Project onto the active constraint manifold before capping step magnitude so large
+                // off-manifold normal components on 3D creases never shrink tangential steps.
+                let delta = project(u, raw);
                 if !delta.is_finite() {
                     return DVec3::ZERO;
                 }

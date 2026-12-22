@@ -1223,6 +1223,9 @@ _PLANE_SHAPE = (2, 3)
 _CURVE_NDIM = 2
 _MIN_CURVE_POINTS = 2
 _COORD_COLS = 3
+_EDGE_PAIR_COLS = 2
+_MIN_POLY_CORNERS = 3
+_MAX_CORNER_ANGLE_DEG = 180.0
 
 
 def _as_real_array(raw: Any, label: str) -> NDArray[np.float64]:
@@ -1264,12 +1267,13 @@ def _validate_relax_params(  # noqa: PLR0913
     step: float,
     mode: str,
     max_aspect: float,
+    corner_angle_deg: float,
     boundary: str,
     max_slide_m: float | None,
     min_normal_dot: float,
     transport: str,
     update_rest: bool,
-) -> tuple[int, float, float, float | None, float, bool]:
+) -> tuple[int, float, float, float, float | None, float, bool]:
     if isinstance(iterations, bool | np.bool_) or not isinstance(iterations, int | np.integer) or iterations < 0:
         message = f"iterations must be a non-negative integer, got {iterations!r}"
         raise ValueError(message)
@@ -1278,6 +1282,7 @@ def _validate_relax_params(  # noqa: PLR0913
         message = f"unknown mode {mode!r}; expected 'laplacian', 'equalize' or 'isotropic'"
         raise ValueError(message)
     aspect_val = _validate_real_param("max_aspect", max_aspect, lo=1.0)
+    corner_val = _validate_real_param("corner_angle_deg", corner_angle_deg, lo=0.0, hi=_MAX_CORNER_ANGLE_DEG)
     if boundary not in _RELAX_BOUNDARIES:
         message = f"unknown boundary {boundary!r}; expected 'fix', 'slide' or 'free'"
         raise ValueError(message)
@@ -1289,7 +1294,7 @@ def _validate_relax_params(  # noqa: PLR0913
     if not isinstance(update_rest, bool | np.bool_):
         message = f"update_rest must be a bool, got {type(update_rest).__name__}"
         raise TypeError(message)
-    return int(iterations), step_val, aspect_val, cap_val, dot_val, bool(update_rest)
+    return int(iterations), step_val, aspect_val, corner_val, cap_val, dot_val, bool(update_rest)
 
 
 def _parse_plane_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[int]) -> dict[str, Any]:
@@ -1407,6 +1412,199 @@ def _mesh_weights_for_rows(
     return np.asarray(dense_w[rows], dtype=np.float64)
 
 
+def _polygon_edge_set(geometry: Geometry) -> set[tuple[int, int]]:
+    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        return set()
+    corners = np.asarray(geometry.corner["point"], dtype=np.int64)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    edges: set[tuple[int, int]] = set()
+    offset = 0
+    for size in sizes.tolist():
+        if size >= _MIN_POLY_CORNERS:
+            poly = corners[offset : offset + size].tolist()
+            for i in range(size):
+                u, v = poly[i], poly[(i + 1) % size]
+                if u != v:
+                    edges.add((u, v) if u < v else (v, u))
+        offset += size
+    return edges
+
+
+def _face_region_boundary_edges(geometry: Geometry, face_mask: NDArray[np.bool_]) -> set[tuple[int, int]]:
+    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        return set()
+    corners = np.asarray(geometry.corner["point"], dtype=np.int64)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    in_edges: set[tuple[int, int]] = set()
+    out_edges: set[tuple[int, int]] = set()
+    offset = 0
+    for size, inside in zip(sizes.tolist(), face_mask.tolist(), strict=True):
+        if size >= _MIN_POLY_CORNERS:
+            poly = corners[offset : offset + size].tolist()
+            bucket = in_edges if inside else out_edges
+            for i in range(size):
+                u, v = poly[i], poly[(i + 1) % size]
+                if u != v:
+                    bucket.add((u, v) if u < v else (v, u))
+        offset += size
+    return in_edges & out_edges
+
+
+def _collect_edge_table_pairs(
+    geometry: Geometry,
+    poly_edges: set[tuple[int, int]],
+    mask: NDArray[np.bool_],
+) -> set[tuple[int, int]]:
+    edge_pts = np.asarray(geometry.edge["point"], dtype=np.int64)
+    pairs: set[tuple[int, int]] = set()
+    for (u_raw, v_raw), keep in zip(edge_pts.tolist(), mask.tolist(), strict=True):
+        if keep and u_raw != v_raw:
+            key = (u_raw, v_raw) if u_raw < v_raw else (v_raw, u_raw)
+            if key in poly_edges:
+                pairs.add(key)
+    return pairs
+
+
+def _resolve_feature_regions(
+    geometry: Geometry,
+    poly_edges: set[tuple[int, int]],
+    feature_regions: Sequence[str] | None,
+) -> set[tuple[int, int]]:
+    if feature_regions is None:
+        return set()
+    if isinstance(feature_regions, str | bytes | bytearray) or not isinstance(feature_regions, Sequence):
+        message = f"feature_regions must be a sequence of region names, got {type(feature_regions).__name__}"
+        raise TypeError(message)
+    selected: set[tuple[int, int]] = set()
+    for idx, name in enumerate(feature_regions):
+        if not isinstance(name, str):
+            message = f"feature_regions[{idx}] must be a str, got {type(name).__name__}"
+            raise TypeError(message)
+        if not name:
+            message = f"feature_regions[{idx}] must be a non-empty region name"
+            raise ValueError(message)
+        key = f"{selection.REGION_PREFIX}{name}"
+        in_edge = "point" in geometry.edge and key in geometry.edge
+        in_face = key in geometry.face
+        if not in_edge and not in_face:
+            edge_known = sorted(
+                col.removeprefix(selection.REGION_PREFIX)
+                for col in geometry.edge
+                if col.startswith(selection.REGION_PREFIX)
+            )
+            face_known = sorted(
+                col.removeprefix(selection.REGION_PREFIX)
+                for col in geometry.face
+                if col.startswith(selection.REGION_PREFIX)
+            )
+            message = f"no feature region {name!r}; edge regions: {edge_known}, face regions: {face_known}"
+            raise ValueError(message)
+        if in_edge:
+            selected |= _collect_edge_table_pairs(geometry, poly_edges, np.asarray(geometry.edge[key], dtype=bool))
+        if in_face:
+            selected |= _face_region_boundary_edges(geometry, np.asarray(geometry.face[key], dtype=bool))
+    return selected
+
+
+def _parse_feature_edge_ids(
+    feature_edges: Sequence[Sequence[int]] | NDArray[Any],
+) -> NDArray[np.uint64]:
+    if isinstance(feature_edges, str | bytes | bytearray | Mapping):
+        message = (
+            f"feature_edges must be a sequence or (E, 2) array of point-ID pairs, got {type(feature_edges).__name__}"
+        )
+        raise TypeError(message)
+    if isinstance(feature_edges, np.ndarray):
+        if feature_edges.size == 0 and feature_edges.shape in ((0,), (0, _EDGE_PAIR_COLS)):
+            return np.empty((0, _EDGE_PAIR_COLS), dtype=np.uint64)
+        if feature_edges.ndim != _EDGE_PAIR_COLS or feature_edges.shape[1] != _EDGE_PAIR_COLS:
+            message = f"feature_edges must have shape (E, 2), got {feature_edges.shape}"
+            raise ValueError(message)
+        flat = packing.parse_uint64_ids(feature_edges.ravel(), name="feature_edges", allow_empty=True)
+        return flat.reshape(-1, _EDGE_PAIR_COLS)
+    if not isinstance(feature_edges, Sequence):
+        message = (
+            f"feature_edges must be a sequence or (E, 2) array of point-ID pairs, got {type(feature_edges).__name__}"
+        )
+        raise TypeError(message)
+    if len(feature_edges) == 0:
+        return np.empty((0, _EDGE_PAIR_COLS), dtype=np.uint64)
+    flat_items: list[Any] = []
+    for idx, pair in enumerate(feature_edges):
+        if isinstance(pair, str | bytes | bytearray | Mapping) or not isinstance(pair, Sequence | np.ndarray):
+            message = f"feature_edges[{idx}] must be a [point_id_a, point_id_b] pair"
+            raise TypeError(message)
+        if len(pair) != _EDGE_PAIR_COLS:
+            message = f"feature_edges[{idx}] must have length 2, got {len(pair)}"
+            raise ValueError(message)
+        flat_items.extend((pair[0], pair[1]))
+    flat = packing.parse_uint64_ids(flat_items, name="feature_edges", allow_empty=True)
+    return flat.reshape(-1, _EDGE_PAIR_COLS)
+
+
+def _parse_explicit_feature_edges(
+    geometry: Geometry,
+    poly_edges: set[tuple[int, int]],
+    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None,
+) -> set[tuple[int, int]]:
+    if feature_edges is None:
+        return set()
+    id_pairs = _parse_feature_edge_ids(feature_edges)
+    if len(id_pairs) == 0:
+        return set()
+    rows, _ = selection.lookup_ids(
+        geometry.point["id"],
+        id_pairs.ravel(),
+        name="feature_edges",
+        label="feature edge point",
+        allow_empty=True,
+    )
+    row_pairs = rows.reshape(-1, _EDGE_PAIR_COLS)
+    selected: set[tuple[int, int]] = set()
+    for idx, ((pid_a, pid_b), (r_a, r_b)) in enumerate(zip(id_pairs.tolist(), row_pairs.tolist(), strict=True)):
+        if r_a == r_b:
+            message = f"feature_edges[{idx}] endpoints must be distinct, got {pid_a}"
+            raise ValueError(message)
+        key = (r_a, r_b) if r_a < r_b else (r_b, r_a)
+        if key not in poly_edges:
+            message = f"feature_edges[{idx}] ({pid_a}, {pid_b}) is not a polygon edge of geometry"
+            raise ValueError(message)
+        selected.add(key)
+    return selected
+
+
+def _resolve_feature_edges(
+    geometry: Geometry,
+    *,
+    preserve_creases: bool,
+    preserve_seams: bool,
+    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None,
+    feature_regions: Sequence[str] | None,
+) -> NDArray[np.uint64] | None:
+    if not isinstance(preserve_creases, bool | np.bool_):
+        message = f"preserve_creases must be a bool, got {type(preserve_creases).__name__}"
+        raise TypeError(message)
+    if not isinstance(preserve_seams, bool | np.bool_):
+        message = f"preserve_seams must be a bool, got {type(preserve_seams).__name__}"
+        raise TypeError(message)
+    if not preserve_creases and not preserve_seams and feature_edges is None and feature_regions is None:
+        return None
+    poly_edges = _polygon_edge_set(geometry)
+    selected: set[tuple[int, int]] = set()
+    if preserve_creases and "point" in geometry.edge and "crease" in geometry.edge:
+        creases = np.asarray(geometry.edge["crease"], dtype=np.float64)
+        selected |= _collect_edge_table_pairs(geometry, poly_edges, np.isfinite(creases) & (creases > 0.0))
+    if preserve_seams and "point" in geometry.edge and "seam" in geometry.edge:
+        selected |= _collect_edge_table_pairs(geometry, poly_edges, np.asarray(geometry.edge["seam"], dtype=bool))
+    selected |= _resolve_feature_regions(geometry, poly_edges, feature_regions)
+    selected |= _parse_explicit_feature_edges(geometry, poly_edges, feature_edges)
+    if not selected:
+        return None
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    ordered = sorted(selected)
+    return np.array([[point_ids[u], point_ids[v]] for u, v in ordered], dtype=np.uint64)
+
+
 @register(id="surface_relax")
 def surface_relax(  # noqa: PLR0913
     geometry: Geometry,
@@ -1419,6 +1617,11 @@ def surface_relax(  # noqa: PLR0913
     max_aspect: float = 3.5,
     fixed: Sequence[int] | NDArray[np.uint64] | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
+    preserve_creases: bool = False,
+    preserve_seams: bool = False,
+    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None = None,
+    feature_regions: Sequence[str] | None = None,
+    corner_angle_deg: float = 45.0,
     boundary: str = "fix",
     max_slide_m: float | None = None,
     min_normal_dot: float = 0.2,
@@ -1430,7 +1633,7 @@ def surface_relax(  # noqa: PLR0913
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Relax `geometry` tangentially along `target` while preserving connectivity, topology, and attributes.
+    """Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes.
 
     `mode` selects the tangential step objective:
     - `"laplacian"` (default): polygon 1-ring uniform Laplacian (excluding triangulation diagonals on quads
@@ -1440,20 +1643,34 @@ def surface_relax(  # noqa: PLR0913
       high-aspect slivers down toward `max_aspect`. Non-quad polygons blend with scale-matched Laplacian.
     - `"isotropic"`: isotropic Knupp TMOP (`W = I`) driving quads toward `1:1` orthogonal squares.
 
-    Every mode projects steps into each vertex's tangent plane, re-projects onto `target` with a normal-alignment
-    cone guard (`min_normal_dot`, preventing opposite-side snaps on thin slabs or adjacent parts), and applies
-    per-step triangle fold backtracking. Reports include `quad_aspect_max_before/after` and
-    `quad_skew_max_deg_before/after` (`0.0` when no quad faces exist).
+    Every mode projects steps into each vertex's active constraint manifold, re-projects onto `target` with a
+    normal-alignment cone guard (`min_normal_dot`, preventing opposite-side snaps on thin slabs or adjacent
+    parts), and applies per-step triangle fold backtracking. Reports include `quad_aspect_max_before/after`,
+    `quad_skew_max_deg_before/after` (`0.0` when no quad faces exist), `feature_vertices_sliding`,
+    `feature_vertices_pinned`, and `feature_max_curve_deviation_m`.
 
-    Pin vertices bit-for-bit with `fixed` (stable point IDs; takes precedence over `slides` and `boundary`).
-    Constrain subsets to slide along planes or target polylines via `slides`, a list of mappings with:
+    1D feature-curve sliding lock keeps tagged feature edges strictly on their original 1D polylines while
+    allowing smooth interior vertices (`deg == 2`, bend angle `< corner_angle_deg`, default `45.0`) to slide
+    tangentially along the curve and relax adjacent quads; endpoints (`deg == 1`), junctions (`deg >= 3`),
+    sharp corners (`bend >= corner_angle_deg`), and transverse plane-slide intersections stay 0D pinned.
+    Select feature edges with any combination of:
+    - `preserve_creases=True`: lock polygon edges where `edge["crease"] > 0`
+    - `preserve_seams=True`: lock polygon edges where `edge["seam"]` is true
+    - `feature_edges`: explicit `[point_id_a, point_id_b]` pairs
+    - `feature_regions`: region names matching `edge["region/<name>"]` and/or boundary edges of
+      `face["region/<name>"]`
+
+    Pin vertices bit-for-bit with `fixed` (stable point IDs; takes precedence over `slides`, feature curves,
+    and `boundary`). Constrain subsets to slide along planes or target polylines via `slides`, a list of
+    mappings with:
     - plane slide: `{"ids": [...], "plane": [origin, normal]}` (e.g. `[[0, 0, 0], [1, 0, 0]]` for `X=0` midline)
     - curve slide: `{"ids": [...], "curve": [[x, y, z], ...], "closed": False}`
-    `boundary` controls open polygon boundary loops not in `fixed` or `slides`: `"fix"` (default, pins loops),
-    `"slide"` (slides along boundary tangent and re-projects onto target boundary/surface), or `"free"`.
-    Optionally localize with at most one of `ids`, `region`, or `weights` (dense 1D array in `[0, 1]` or
-    `{"ids", "weights"}`). Preserves quads, UV seams, `normal`, `shading_normal`, `outline_normal`, `tangent`
-    (keeping `.w`), `uv*`, `color`, `morph/*`, `skin_*`, and optional `rest`.
+    `boundary` controls open polygon boundary loops not in `fixed`, `slides`, or feature curves: `"fix"`
+    (default, pins loops), `"slide"` (slides along boundary tangent and re-projects onto target
+    boundary/surface), or `"free"`. Optionally localize with at most one of `ids`, `region`, or `weights`
+    (dense 1D array in `[0, 1]` or `{"ids", "weights"}`). Preserves quads, UV seams, `normal`,
+    `shading_normal`, `outline_normal`, `tangent` (keeping `.w`), `uv*`, `color`, `morph/*`, `skin_*`, and
+    optional `rest`.
     See also: `deform.surface_conform`, `shape.fair`.
 
     >>> from kata.core.value import Geometry
@@ -1467,11 +1684,12 @@ def surface_relax(  # noqa: PLR0913
     True
     """
     _require_geometry(target, "target")
-    iters, step_val, aspect_val, cap_val, dot_val, upd_rest = _validate_relax_params(
+    iters, step_val, aspect_val, corner_val, cap_val, dot_val, upd_rest = _validate_relax_params(
         iterations=iterations,
         step=step,
         mode=mode,
         max_aspect=max_aspect,
+        corner_angle_deg=corner_angle_deg,
         boundary=boundary,
         max_slide_m=max_slide_m,
         min_normal_dot=min_normal_dot,
@@ -1490,6 +1708,13 @@ def surface_relax(  # noqa: PLR0913
         )
         fixed_ids = np.asarray(geometry.point["id"][fixed_rows], dtype=np.uint64)
     resolved_slides = _resolve_relax_slides(geometry, slides)
+    resolved_features = _resolve_feature_edges(
+        geometry,
+        preserve_creases=preserve_creases,
+        preserve_seams=preserve_seams,
+        feature_edges=feature_edges,
+        feature_regions=feature_regions,
+    )
     dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
 
     mesh = packing.from_geometry(geometry)
@@ -1508,6 +1733,8 @@ def surface_relax(  # noqa: PLR0913
         max_aspect=aspect_val,
         fixed=fixed_ids,
         slides=resolved_slides,
+        feature_edges=resolved_features,
+        corner_angle_deg=corner_val,
         boundary=boundary,
         max_slide_m=cap_val,
         min_normal_dot=dot_val,

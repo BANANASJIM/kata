@@ -2,6 +2,7 @@
 //! normal-alignment cone guarding, and per-step triangle fold backtracking.
 
 use crate::clearance::restore_frozen_vertices;
+use crate::feature_curves::{FeatureCurve, FeatureGraphInput, FeatureNetwork, FeatureVertexRole, SlideHint};
 use crate::tmop::TmopTargets;
 use crate::{FIELD_TOOLS, labels};
 use glam::{DVec3, Vec3};
@@ -76,6 +77,7 @@ pub struct Options {
     pub step: f64,
     pub mode: RelaxMode,
     pub max_aspect: f64,
+    pub corner_angle_deg: f64,
     pub boundary: BoundaryMode,
     pub max_slide_m: Option<f64>,
     pub min_normal_dot: f64,
@@ -100,6 +102,9 @@ pub struct RelaxReport {
     pub quad_aspect_max_after: f64,
     pub quad_skew_max_deg_before: f64,
     pub quad_skew_max_deg_after: f64,
+    pub feature_vertices_sliding: usize,
+    pub feature_vertices_pinned: usize,
+    pub feature_max_curve_deviation_m: f64,
     pub normal_guard_rejections: usize,
     pub fold_guard_rejections: usize,
     pub folds: MeshFolds,
@@ -405,9 +410,21 @@ impl PolygonTopology {
 enum VertexConstraint {
     Fixed,
     FreeSurface,
-    BoundarySlide { target_boundary_bound: bool },
-    PlaneSlide { origin: DVec3, normal: DVec3 },
-    CurveSlide { curve_idx: usize },
+    BoundarySlide {
+        target_boundary_bound: bool,
+    },
+    PlaneSlide {
+        origin: DVec3,
+        normal: DVec3,
+    },
+    CurveSlide {
+        curve_idx: usize,
+    },
+    FeatureCurveSlide {
+        curve_idx: usize,
+        plane: Option<(DVec3, DVec3)>,
+        s_range: Option<(f64, f64)>,
+    },
 }
 
 impl VertexConstraint {
@@ -479,6 +496,9 @@ fn validate_inputs(mesh: &Mesh, weights: Option<&[f64]>, opts: Options) -> Resul
     }
     if !opts.max_aspect.is_finite() || opts.max_aspect < 1.0 {
         return Err("max_aspect must be finite and >= 1.0".into());
+    }
+    if !opts.corner_angle_deg.is_finite() || !(0.0..=180.0).contains(&opts.corner_angle_deg) {
+        return Err("corner_angle_deg must be finite and in [0, 180]".into());
     }
     if let Some(cap) = opts.max_slide_m
         && (!cap.is_finite() || cap <= 0.0)
@@ -580,14 +600,39 @@ fn build_constraints(
     canon_w: &[f64],
     topo: &PolygonTopology,
     slide_map: &BTreeMap<usize, VertexConstraint>,
+    features: &FeatureNetwork,
     orig_pos: &[DVec3],
     target: &RelaxTarget,
     boundary: BoundaryMode,
-) -> Vec<VertexConstraint> {
+) -> (Vec<VertexConstraint>, Vec<f64>) {
     let mut constraints = vec![VertexConstraint::Fixed; twins.len()];
+    let mut initial_s = vec![0.0_f64; twins.len()];
     for u in 0..twins.len() {
         if twins[u] as usize != u || !used[u] || fixed_canon[u] || canon_w[u] <= 0.0 || topo.poly_adj[u].is_empty() {
             continue;
+        }
+        if let Some(&role) = features.roles.get(&u) {
+            match role {
+                FeatureVertexRole::Pinned => {
+                    constraints[u] = VertexConstraint::Fixed;
+                    continue;
+                }
+                FeatureVertexRole::Slide {
+                    curve_idx,
+                    initial_s: s0,
+                    plane,
+                    s_range,
+                } => {
+                    constraints[u] = VertexConstraint::FeatureCurveSlide {
+                        curve_idx,
+                        plane,
+                        s_range,
+                    };
+                    initial_s[u] = s0;
+                    continue;
+                }
+                FeatureVertexRole::ExternalSlide => {}
+            }
         }
         if let Some(&slide) = slide_map.get(&u) {
             constraints[u] = slide;
@@ -616,7 +661,7 @@ fn build_constraints(
             constraints[u] = VertexConstraint::FreeSurface;
         }
     }
-    constraints
+    (constraints, initial_s)
 }
 
 fn compute_vertex_normals(positions: &[DVec3], canon_tris: &[[usize; 3]], prev: &[DVec3]) -> Vec<DVec3> {
@@ -656,10 +701,12 @@ fn intersect_plane_and_target(q: DVec3, origin: DVec3, plane_n: DVec3, hit_pt: D
 
 struct RelaxContext<'a> {
     orig_pos: &'a [DVec3],
+    initial_s: &'a [f64],
     canon_w: &'a [f64],
     topo: &'a PolygonTopology,
     constraints: &'a [VertexConstraint],
     curves: &'a [CurvePolyline],
+    feature_curves: &'a [FeatureCurve],
     curve_adj: &'a [Vec<usize>],
     target: &'a RelaxTarget,
     base_dist: &'a [f64],
@@ -676,7 +723,7 @@ impl RelaxContext<'_> {
         search_r: f64,
     ) -> Option<DVec3> {
         match constraint {
-            VertexConstraint::Fixed => Some(q),
+            VertexConstraint::Fixed | VertexConstraint::FeatureCurveSlide { .. } => Some(q),
             VertexConstraint::CurveSlide { curve_idx } => Some(self.curves[curve_idx].closest(q).0),
             VertexConstraint::BoundarySlide {
                 target_boundary_bound: true,
@@ -736,7 +783,14 @@ impl RelaxContext<'_> {
         best
     }
 
-    fn project_step_to_constraint(&self, u: usize, delta: DVec3, cur_pos: &[DVec3], normals: &[DVec3]) -> DVec3 {
+    fn project_step_to_constraint(
+        &self,
+        u: usize,
+        delta: DVec3,
+        cur_pos: &[DVec3],
+        cur_s: &[f64],
+        normals: &[DVec3],
+    ) -> DVec3 {
         match self.constraints[u] {
             VertexConstraint::Fixed => DVec3::ZERO,
             VertexConstraint::FreeSurface => {
@@ -753,6 +807,10 @@ impl RelaxContext<'_> {
                 let (_, tangent) = self.curves[curve_idx].closest(cur_pos[u]);
                 tangent * delta.dot(tangent)
             }
+            VertexConstraint::FeatureCurveSlide { curve_idx, .. } => {
+                let (_, tangent) = self.feature_curves[curve_idx].eval_at_s(cur_s[u]);
+                tangent * delta.dot(tangent)
+            }
             VertexConstraint::BoundarySlide { .. } => {
                 let b0 = self.topo.bdy_adj[u][0];
                 let b1 = self.topo.bdy_adj[u][1];
@@ -763,18 +821,19 @@ impl RelaxContext<'_> {
         }
     }
 
-    fn compute_step_dirs(&self, cur_pos: &[DVec3], normals: &[DVec3]) -> Vec<DVec3> {
+    fn compute_step_dirs(&self, cur_pos: &[DVec3], cur_s: &[f64], normals: &[DVec3]) -> Vec<DVec3> {
         let n = cur_pos.len();
         if let Some(tmop) = &self.tmop {
-            let raw = tmop.compute_raw_deltas(cur_pos, normals, &self.topo.max_edge_len);
-            return (0..n)
-                .map(|u| self.project_step_to_constraint(u, raw[u], cur_pos, normals))
-                .collect();
+            return tmop.compute_projected_deltas(cur_pos, normals, &self.topo.max_edge_len, |u, raw| {
+                self.project_step_to_constraint(u, raw, cur_pos, cur_s, normals)
+            });
         }
-        (0..n).map(|u| self.tangential_delta(u, cur_pos, normals)).collect()
+        (0..n)
+            .map(|u| self.tangential_delta(u, cur_pos, cur_s, normals))
+            .collect()
     }
 
-    fn tangential_delta(&self, u: usize, cur_pos: &[DVec3], normals: &[DVec3]) -> DVec3 {
+    fn tangential_delta(&self, u: usize, cur_pos: &[DVec3], cur_s: &[f64], normals: &[DVec3]) -> DVec3 {
         let p = cur_pos[u];
         match self.constraints[u] {
             VertexConstraint::Fixed => DVec3::ZERO,
@@ -800,6 +859,11 @@ impl RelaxContext<'_> {
                 let (_, tangent) = self.curves[curve_idx].closest(p);
                 tangent * delta.dot(tangent)
             }
+            VertexConstraint::FeatureCurveSlide { curve_idx, .. } => {
+                let delta = mean_neighbors(cur_pos, &self.topo.poly_adj[u]) - p;
+                let (_, tangent) = self.feature_curves[curve_idx].eval_at_s(cur_s[u]);
+                tangent * delta.dot(tangent)
+            }
             VertexConstraint::BoundarySlide { .. } => {
                 let b0 = self.topo.bdy_adj[u][0];
                 let b1 = self.topo.bdy_adj[u][1];
@@ -812,7 +876,16 @@ impl RelaxContext<'_> {
         }
     }
 
-    fn project_candidate(&self, u: usize, cur_p: DVec3, delta_tan: DVec3, n_src: DVec3, alpha: f64) -> (DVec3, bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn project_candidate(
+        &self,
+        u: usize,
+        cur_p: DVec3,
+        cur_s: f64,
+        delta_tan: DVec3,
+        n_src: DVec3,
+        alpha: f64,
+    ) -> (DVec3, f64, bool) {
         let w = self.canon_w[u];
         let constraint = self.constraints[u];
         let step_scale = self.opts.step * w;
@@ -821,7 +894,19 @@ impl RelaxContext<'_> {
             .max(SEARCH_MIN_M);
 
         match constraint {
-            VertexConstraint::Fixed => (cur_p, false),
+            VertexConstraint::Fixed => (cur_p, cur_s, false),
+            VertexConstraint::FeatureCurveSlide {
+                curve_idx,
+                plane,
+                s_range,
+            } => {
+                let curve = &self.feature_curves[curve_idx];
+                let (_, tangent) = curve.eval_at_s(cur_s);
+                let delta_s = delta_tan.dot(tangent) * (alpha * step_scale);
+                let (cand, next_s) =
+                    curve.advance(cur_s, delta_s, self.orig_pos[u], plane, s_range, self.opts.max_slide_m);
+                (cand, next_s, false)
+            }
             VertexConstraint::CurveSlide { curve_idx } => {
                 let q = cur_p + delta_tan * (alpha * step_scale);
                 let (proj, _) = self.curves[curve_idx].closest(q);
@@ -832,7 +917,7 @@ impl RelaxContext<'_> {
                     proj
                 };
                 let clamped = self.clamp_max_slide(u, cur_p, cand, n_src, max_base);
-                (clamped, false)
+                (clamped, cur_s, false)
             }
             VertexConstraint::BoundarySlide {
                 target_boundary_bound: true,
@@ -840,14 +925,14 @@ impl RelaxContext<'_> {
                 let q = cur_p + delta_tan * (alpha * step_scale);
                 let search_r = q.distance(cur_p).mul_add(2.0, max_base).max(SEARCH_MIN_M);
                 let Some((bdy_pt, dist)) = self.target.closest_boundary(q) else {
-                    return (cur_p, false);
+                    return (cur_p, cur_s, false);
                 };
                 if dist > search_r {
-                    return (cur_p, false);
+                    return (cur_p, cur_s, false);
                 }
                 let cand = if w < 1.0 { cur_p.lerp(bdy_pt, w) } else { bdy_pt };
                 let clamped = self.clamp_max_slide(u, cur_p, cand, n_src, search_r);
-                (clamped, false)
+                (clamped, cur_s, false)
             }
             VertexConstraint::FreeSurface
             | VertexConstraint::BoundarySlide {
@@ -879,11 +964,11 @@ impl RelaxContext<'_> {
                             projected
                         };
                         let clamped = self.clamp_max_slide(u, cur_p, cand, n_src, search_r);
-                        return (clamped, attempt > 0);
+                        return (clamped, cur_s, attempt > 0);
                     }
                     cur_alpha *= 0.5;
                 }
-                (cur_p, true)
+                (cur_p, cur_s, true)
             }
         }
     }
@@ -925,12 +1010,15 @@ fn mark_folded_vertices(
     any_bad
 }
 
+#[allow(clippy::too_many_arguments)]
 fn guard_step_folds(
     ctx: &RelaxContext<'_>,
     cur_pos: &[DVec3],
+    cur_s: &[f64],
     step_dirs: &[DVec3],
     normals: &[DVec3],
     proposed: &mut [DVec3],
+    proposed_s: &mut [f64],
 ) -> usize {
     let n = cur_pos.len();
     let mut alphas = vec![1.0_f64; n];
@@ -944,8 +1032,10 @@ fn guard_step_folds(
         for (u, &bad) in offending.iter().enumerate() {
             if bad {
                 alphas[u] *= 0.5;
-                let (cand, _) = ctx.project_candidate(u, cur_pos[u], step_dirs[u], normals[u], alphas[u]);
+                let (cand, next_s, _) =
+                    ctx.project_candidate(u, cur_pos[u], cur_s[u], step_dirs[u], normals[u], alphas[u]);
                 proposed[u] = cand;
+                proposed_s[u] = next_s;
             }
         }
     }
@@ -957,6 +1047,7 @@ fn guard_step_folds(
         for (u, &bad) in offending.iter().enumerate() {
             if bad {
                 proposed[u] = cur_pos[u];
+                proposed_s[u] = cur_s[u];
                 rejections += 1;
                 any_reverted = true;
             }
@@ -977,7 +1068,9 @@ struct SolveStats {
 fn run_relax_iterations(ctx: &RelaxContext<'_>) -> (Vec<DVec3>, SolveStats) {
     let n = ctx.orig_pos.len();
     let mut cur_pos = ctx.orig_pos.to_vec();
+    let mut cur_s = ctx.initial_s.to_vec();
     let mut proposed = cur_pos.clone();
+    let mut proposed_s = cur_s.clone();
     let mut normals = vec![DVec3::Y; n];
     let mut iterations_run = 0_usize;
     let mut normal_guard_rejections = 0_usize;
@@ -985,27 +1078,39 @@ fn run_relax_iterations(ctx: &RelaxContext<'_>) -> (Vec<DVec3>, SolveStats) {
 
     for _ in 0..ctx.opts.iterations {
         normals = compute_vertex_normals(&cur_pos, &ctx.topo.canon_tris, &normals);
-        let step_dirs = ctx.compute_step_dirs(&cur_pos, &normals);
+        let step_dirs = ctx.compute_step_dirs(&cur_pos, &cur_s, &normals);
 
         for u in 0..n {
             if ctx.constraints[u].is_fixed() {
                 proposed[u] = cur_pos[u];
+                proposed_s[u] = cur_s[u];
                 continue;
             }
-            let (cand, rejected) = ctx.project_candidate(u, cur_pos[u], step_dirs[u], normals[u], 1.0);
+            let (cand, next_s, rejected) =
+                ctx.project_candidate(u, cur_pos[u], cur_s[u], step_dirs[u], normals[u], 1.0);
             if rejected {
                 normal_guard_rejections += 1;
             }
             proposed[u] = cand;
+            proposed_s[u] = next_s;
         }
 
-        fold_guard_rejections += guard_step_folds(ctx, &cur_pos, &step_dirs, &normals, &mut proposed);
+        fold_guard_rejections += guard_step_folds(
+            ctx,
+            &cur_pos,
+            &cur_s,
+            &step_dirs,
+            &normals,
+            &mut proposed,
+            &mut proposed_s,
+        );
 
         let mut max_step = 0.0_f64;
         for (cur, &next) in cur_pos.iter_mut().zip(&proposed) {
             max_step = max_step.max(cur.distance(next));
             *cur = next;
         }
+        cur_s.copy_from_slice(&proposed_s);
         iterations_run += 1;
         if max_step < CONVERGENCE_M {
             break;
@@ -1047,6 +1152,7 @@ const fn empty_report(
     cv: f64,
     quad: (f64, f64),
     target_err: (f64, f64),
+    feature_counts: (usize, usize),
     folds: MeshFolds,
     unclosed: Vec<Unclosed>,
     warnings: Vec<String>,
@@ -1064,6 +1170,9 @@ const fn empty_report(
         quad_aspect_max_after: quad.0,
         quad_skew_max_deg_before: quad.1,
         quad_skew_max_deg_after: quad.1,
+        feature_vertices_sliding: feature_counts.0,
+        feature_vertices_pinned: feature_counts.1,
+        feature_max_curve_deviation_m: 0.0,
         normal_guard_rejections: 0,
         fold_guard_rejections: 0,
         folds,
@@ -1190,6 +1299,161 @@ fn apply_relax_shifts(mesh: &Mesh, summary: &ShiftSummary, opts: Options) -> Res
     Ok((out, mesh_report))
 }
 
+fn build_slide_hints(slide_map: &BTreeMap<usize, VertexConstraint>) -> BTreeMap<usize, SlideHint> {
+    slide_map
+        .iter()
+        .filter_map(|(&u, &c)| match c {
+            VertexConstraint::PlaneSlide { origin, normal } => Some((u, SlideHint::Plane { origin, normal })),
+            VertexConstraint::CurveSlide { .. } => Some((u, SlideHint::ExternalCurve)),
+            VertexConstraint::Fixed
+            | VertexConstraint::FreeSurface
+            | VertexConstraint::BoundarySlide { .. }
+            | VertexConstraint::FeatureCurveSlide { .. } => None,
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_relax_report(
+    stats: &SolveStats,
+    summary: &ShiftSummary,
+    mesh_report: MeshReport,
+    orig_pos: &[DVec3],
+    out_pos: &[DVec3],
+    topo: &PolygonTopology,
+    constraints: &[VertexConstraint],
+    features: &FeatureNetwork,
+    relax_target: &RelaxTarget,
+    cv_before: f64,
+    quad_before: (f64, f64),
+) -> RelaxReport {
+    let cv_after = edge_length_cv(out_pos, &topo.unique_edges);
+    let (quad_aspect_max_after, quad_skew_max_deg_after) = quad_metrics(out_pos, &topo.quads);
+    let (max_target_error_m, mean_target_error_m) = target_errors(out_pos, constraints, relax_target);
+    let feature_max_curve_deviation_m = features.max_curve_deviation_m(orig_pos, out_pos);
+    RelaxReport {
+        iterations_run: stats.iterations_run,
+        moved: summary.moved,
+        peak_move_m: summary.peak_move_m,
+        mean_move_m: summary.mean_move_m,
+        max_target_error_m,
+        mean_target_error_m,
+        edge_length_cv_before: cv_before,
+        edge_length_cv_after: cv_after,
+        quad_aspect_max_before: quad_before.0,
+        quad_aspect_max_after,
+        quad_skew_max_deg_before: quad_before.1,
+        quad_skew_max_deg_after,
+        feature_vertices_sliding: features.sliding_count,
+        feature_vertices_pinned: features.pinned_count,
+        feature_max_curve_deviation_m,
+        normal_guard_rejections: stats.normal_guard_rejections,
+        fold_guard_rejections: stats.fold_guard_rejections,
+        folds: mesh_report.folds,
+        unclosed: mesh_report.unclosed,
+        warnings: mesh_report.warnings,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_feature_network(
+    feature_edges: &[[u64; 2]],
+    lookup: &crate::Rows,
+    twins: &[u32],
+    used: &[bool],
+    fixed_canon: &[bool],
+    canon_w: &[f64],
+    topo: &PolygonTopology,
+    slide_map: &BTreeMap<usize, VertexConstraint>,
+    orig_pos: &[DVec3],
+    opts: Options,
+) -> Result<FeatureNetwork, String> {
+    let slide_hints = build_slide_hints(slide_map);
+    FeatureNetwork::build(
+        feature_edges,
+        &FeatureGraphInput {
+            lookup,
+            twins,
+            used,
+            fixed_canon,
+            canon_w,
+            unique_edges: &topo.unique_edges,
+            is_boundary: &topo.is_boundary,
+            bdy_adj: &topo.bdy_adj,
+            boundary_mode: opts.boundary,
+            slide_hints: &slide_hints,
+            orig_pos,
+            corner_angle_deg: opts.corner_angle_deg,
+        },
+    )
+}
+
+fn compute_base_dist(orig_pos: &[DVec3], constraints: &[VertexConstraint], target: &RelaxTarget) -> Vec<f64> {
+    orig_pos
+        .iter()
+        .zip(constraints)
+        .map(|(&p, c)| {
+            if c.is_fixed() {
+                0.0
+            } else {
+                target.closest_unconstrained_dist(p)
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_and_apply(
+    mesh: &Mesh,
+    twins: &[u32],
+    orig_pos: &[DVec3],
+    initial_s: &[f64],
+    canon_w: &[f64],
+    topo: &PolygonTopology,
+    constraints: &[VertexConstraint],
+    curves: &[CurvePolyline],
+    features: &FeatureNetwork,
+    relax_target: &RelaxTarget,
+    cv_before: f64,
+    quad_before: (f64, f64),
+    opts: Options,
+) -> Result<(Mesh, RelaxReport), String> {
+    let base_dist = compute_base_dist(orig_pos, constraints, relax_target);
+    let curve_adj = build_curve_adjacency(orig_pos, topo, constraints, curves);
+    let ctx = RelaxContext {
+        orig_pos,
+        initial_s,
+        canon_w,
+        topo,
+        constraints,
+        curves,
+        feature_curves: &features.curves,
+        curve_adj: &curve_adj,
+        target: relax_target,
+        base_dist: &base_dist,
+        tmop: build_tmop_targets(opts, topo, orig_pos),
+        opts,
+    };
+    let (final_pos, stats) = run_relax_iterations(&ctx);
+    let summary = build_relax_shifts(mesh, twins, constraints, orig_pos, &final_pos);
+    let (out, mesh_report) = apply_relax_shifts(mesh, &summary, opts)?;
+    let out_pos: Vec<DVec3> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
+    let report = build_relax_report(
+        &stats,
+        &summary,
+        mesh_report,
+        orig_pos,
+        &out_pos,
+        topo,
+        constraints,
+        features,
+        relax_target,
+        cv_before,
+        quad_before,
+    );
+    Ok((out, report))
+}
+
 /// Connectivity-preserving tangential on-surface relaxation of `mesh` onto `target`.
 #[allow(clippy::too_many_arguments)]
 pub fn relax(
@@ -1198,18 +1462,23 @@ pub fn relax(
     target_region: Option<&str>,
     fixed_ids: &[u64],
     slides: &[SlideConstraint],
+    feature_edges: &[[u64; 2]],
     weights: Option<&[f64]>,
     opts: Options,
 ) -> Result<(Mesh, RelaxReport), String> {
     validate_inputs(mesh, weights, opts)?;
     let relax_target = RelaxTarget::new(target, target_region)?;
     if mesh.positions.is_empty() || mesh.indices.is_empty() {
+        if !feature_edges.is_empty() {
+            return Err("feature_edges cannot be used on an empty mesh".into());
+        }
         return Ok((
             mesh.clone(),
             empty_report(
                 0.0,
                 (0.0, 0.0),
                 (0.0, 0.0),
+                (0, 0),
                 MeshFolds::default(),
                 Vec::new(),
                 Vec::new(),
@@ -1226,7 +1495,9 @@ pub fn relax(
     let quad_before = quad_metrics(&orig_pos, &topo.quads);
     let canon_w = canonical_weights(&twins, weights);
     let (slide_map, curves) = parse_slide_constraints(slides, &lookup, &twins, &used)?;
-    let constraints = build_constraints(
+    let features = build_feature_network(
+        feature_edges,
+        &lookup,
         &twins,
         &used,
         &fixed_canon,
@@ -1234,18 +1505,31 @@ pub fn relax(
         &topo,
         &slide_map,
         &orig_pos,
+        opts,
+    )?;
+    let (constraints, initial_s) = build_constraints(
+        &twins,
+        &used,
+        &fixed_canon,
+        &canon_w,
+        &topo,
+        &slide_map,
+        &features,
+        &orig_pos,
         &relax_target,
         opts.boundary,
     );
 
     if opts.iterations == 0 || opts.step == 0.0 || constraints.iter().all(|c| c.is_fixed()) {
         let target_err = target_errors(&orig_pos, &constraints, &relax_target);
+        let counts = (features.sliding_count, features.pinned_count);
         return Ok((
             mesh.clone(),
             empty_report(
                 cv_before,
                 quad_before,
                 target_err,
+                counts,
                 MeshFolds::default(),
                 Vec::new(),
                 Vec::new(),
@@ -1253,60 +1537,21 @@ pub fn relax(
         ));
     }
 
-    let base_dist: Vec<f64> = (0..orig_pos.len())
-        .map(|u| {
-            if constraints[u].is_fixed() {
-                0.0
-            } else {
-                relax_target.closest_unconstrained_dist(orig_pos[u])
-            }
-        })
-        .collect();
-    let curve_adj = build_curve_adjacency(&orig_pos, &topo, &constraints, &curves);
-    let ctx = RelaxContext {
-        orig_pos: &orig_pos,
-        canon_w: &canon_w,
-        topo: &topo,
-        constraints: &constraints,
-        curves: &curves,
-        curve_adj: &curve_adj,
-        target: &relax_target,
-        base_dist: &base_dist,
-        tmop: build_tmop_targets(opts, &topo, &orig_pos),
+    solve_and_apply(
+        mesh,
+        &twins,
+        &orig_pos,
+        &initial_s,
+        &canon_w,
+        &topo,
+        &constraints,
+        &curves,
+        &features,
+        &relax_target,
+        cv_before,
+        quad_before,
         opts,
-    };
-
-    let (final_pos, stats) = run_relax_iterations(&ctx);
-    let summary = build_relax_shifts(mesh, &twins, &constraints, &orig_pos, &final_pos);
-    let (out, mesh_report) = apply_relax_shifts(mesh, &summary, opts)?;
-
-    let out_pos: Vec<DVec3> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
-    let cv_after = edge_length_cv(&out_pos, &topo.unique_edges);
-    let (quad_aspect_max_after, quad_skew_max_deg_after) = quad_metrics(&out_pos, &topo.quads);
-    let (max_target_error_m, mean_target_error_m) = target_errors(&out_pos, &constraints, &relax_target);
-
-    Ok((
-        out,
-        RelaxReport {
-            iterations_run: stats.iterations_run,
-            moved: summary.moved,
-            peak_move_m: summary.peak_move_m,
-            mean_move_m: summary.mean_move_m,
-            max_target_error_m,
-            mean_target_error_m,
-            edge_length_cv_before: cv_before,
-            edge_length_cv_after: cv_after,
-            quad_aspect_max_before: quad_before.0,
-            quad_aspect_max_after,
-            quad_skew_max_deg_before: quad_before.1,
-            quad_skew_max_deg_after,
-            normal_guard_rejections: stats.normal_guard_rejections,
-            fold_guard_rejections: stats.fold_guard_rejections,
-            folds: mesh_report.folds,
-            unclosed: mesh_report.unclosed,
-            warnings: mesh_report.warnings,
-        },
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -1355,6 +1600,7 @@ mod tests {
             step: 0.4,
             mode: RelaxMode::Laplacian,
             max_aspect: 3.5,
+            corner_angle_deg: 45.0,
             boundary: BoundaryMode::Fix,
             max_slide_m: None,
             min_normal_dot: 0.2,
@@ -1413,7 +1659,7 @@ mod tests {
             iterations: 40,
             ..default_opts()
         };
-        let (out, report) = relax(&bunched, &target, None, &[], &[], None, opts).expect("relax");
+        let (out, report) = relax(&bunched, &target, None, &[], &[], &[], None, opts).expect("relax");
         assert!(report.moved > 0);
         assert!(
             report.edge_length_cv_after < report.edge_length_cv_before * 0.65,
@@ -1455,7 +1701,7 @@ mod tests {
             normal: [1.0, 0.0, 0.0],
         }];
 
-        let (out, report) = relax(&src, &target, None, &[], &slides, None, default_opts()).expect("relax");
+        let (out, report) = relax(&src, &target, None, &[], &slides, &[], None, default_opts()).expect("relax");
         assert!(report.edge_length_cv_after < report.edge_length_cv_before);
         for r in 1..4 {
             let idx = r * 5 + 2;
@@ -1515,7 +1761,7 @@ mod tests {
             points: curve_pts,
             closed: false,
         }];
-        let (out, _) = relax(&src, &target, None, &[0, 4], &slides, None, default_opts()).expect("relax");
+        let (out, _) = relax(&src, &target, None, &[0, 4], &slides, &[], None, default_opts()).expect("relax");
         let angles_out: Vec<f64> = (0..5)
             .map(|i| f64::from(out.positions[i][1]).atan2(f64::from(out.positions[i][0])))
             .collect();
@@ -1572,7 +1818,7 @@ mod tests {
             update_rest: false,
             ..default_opts()
         };
-        let (out, _) = relax(&src, &target, None, &[fixed_id], &[], None, opts).expect("relax");
+        let (out, _) = relax(&src, &target, None, &[fixed_id], &[], &[], None, opts).expect("relax");
         // Fixed interior vertex stays bit-exact.
         assert_eq!(out.positions[5].map(f32::to_bits), src.positions[5].map(f32::to_bits));
         // Free interior vertices (6, 9, 10) snap to TOP sheet (+0.002), NOT bottom (-0.002)!
@@ -1616,7 +1862,7 @@ mod tests {
             boundary: BoundaryMode::Free,
             ..default_opts()
         };
-        let (_, report) = relax(&src, &target, None, &fixed_left, &[], None, opts).expect("relax");
+        let (_, report) = relax(&src, &target, None, &fixed_left, &[], &[], None, opts).expect("relax");
         assert!(report.fold_guard_rejections > 0);
         assert_eq!(report.folds.inverted, 0);
     }
@@ -1631,7 +1877,7 @@ mod tests {
             boundary: BoundaryMode::Slide,
             ..default_opts()
         };
-        let (out_rect, _) = relax(&src_rect, &target_plane, None, &[], &[], None, opts).expect("relax rect");
+        let (out_rect, _) = relax(&src_rect, &target_plane, None, &[], &[], &[], None, opts).expect("relax rect");
         for corner in [0_usize, 3, 12, 15] {
             assert_eq!(
                 out_rect.positions[corner].map(f32::to_bits),
@@ -1672,7 +1918,7 @@ mod tests {
             polygon_sizes: Some(rim_sizes.into()),
             ..Mesh::default()
         };
-        let (out_rim, rep_rim) = relax(&rim, &target_plane, None, &[], &[], None, opts).expect("relax rim");
+        let (out_rim, rep_rim) = relax(&rim, &target_plane, None, &[], &[], &[], None, opts).expect("relax rim");
         assert!(rep_rim.moved > 0);
         let inner_edges: Vec<(usize, usize)> = (0..n_seg).map(|i| (i, (i + 1) % n_seg)).collect();
         let before_pos: Vec<DVec3> = rim.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
@@ -1691,7 +1937,7 @@ mod tests {
             max_slide_m: Some(0.01),
             ..default_opts()
         };
-        let (_, report) = relax(&bunched, &target, None, &[], &[], None, opts).expect("relax");
+        let (_, report) = relax(&bunched, &target, None, &[], &[], &[], None, opts).expect("relax");
         assert!(report.moved > 0);
         assert!(report.peak_move_m <= 0.01 + 1e-5, "peak {}", report.peak_move_m);
         assert!(
@@ -1712,7 +1958,7 @@ mod tests {
             points: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
             closed: false,
         }];
-        let (out, report) = relax(&src, &target, None, &[], &slides, None, default_opts()).expect("relax");
+        let (out, report) = relax(&src, &target, None, &[], &slides, &[], None, default_opts()).expect("relax");
         assert!(report.moved > 0);
         assert!(
             out.positions[1][0] > 0.05,
@@ -1752,7 +1998,7 @@ mod tests {
                 ..default_opts()
             },
         ] {
-            let (_, report) = relax(&src, &target, None, &[], &[], None, opts).expect("relax");
+            let (_, report) = relax(&src, &target, None, &[], &[], &[], None, opts).expect("relax");
             assert_eq!(report.iterations_run, 0);
             assert!((report.max_target_error_m - 0.02).abs() < 1e-5);
             assert!((report.mean_target_error_m - 0.02).abs() < 1e-5);
@@ -1783,7 +2029,7 @@ mod tests {
             max_aspect: 3.5,
             ..default_opts()
         };
-        let (_, rep_skew) = relax(&skewed, &target, None, &[], &[], None, opts_eq).expect("equalize skewed");
+        let (_, rep_skew) = relax(&skewed, &target, None, &[], &[], &[], None, opts_eq).expect("equalize skewed");
         assert!(
             rep_skew.quad_skew_max_deg_before > 55.0,
             "before skew={}",
@@ -1799,6 +2045,7 @@ mod tests {
             &skewed,
             &target,
             None,
+            &[],
             &[],
             &[],
             None,
@@ -1829,6 +2076,7 @@ mod tests {
             &sheared,
             &target,
             None,
+            &[],
             &[],
             &[],
             None,
@@ -1862,6 +2110,7 @@ mod tests {
             None,
             &[],
             &[],
+            &[],
             None,
             Options {
                 iterations: 30,
@@ -1882,6 +2131,7 @@ mod tests {
             &rect_2_1,
             &target,
             None,
+            &[],
             &[],
             &[],
             None,
@@ -1907,6 +2157,7 @@ mod tests {
             &sliver,
             &target,
             None,
+            &[],
             &[],
             &[],
             None,
@@ -1951,6 +2202,7 @@ mod tests {
                 None,
                 &[],
                 &[],
+                &[],
                 None,
                 Options {
                     iterations: 25,
@@ -1980,7 +2232,7 @@ mod tests {
             indices: vec![[0, 1, 2], [0, 2, 3]].into(),
             ..Mesh::default()
         };
-        let (_, rep) = relax(&tri_mesh, &target, None, &[], &[], None, default_opts()).expect("tri relax");
+        let (_, rep) = relax(&tri_mesh, &target, None, &[], &[], &[], None, default_opts()).expect("tri relax");
         assert_eq!(rep.quad_aspect_max_before, 0.0);
         assert_eq!(rep.quad_aspect_max_after, 0.0);
         assert_eq!(rep.quad_skew_max_deg_before, 0.0);
@@ -2043,6 +2295,7 @@ mod tests {
                 None,
                 &[],
                 &[],
+                &[],
                 None,
                 Options {
                     iterations: 20,
@@ -2101,6 +2354,7 @@ mod tests {
                 &tri_mesh,
                 &target,
                 None,
+                &[],
                 &[],
                 &[],
                 None,
@@ -2191,8 +2445,8 @@ mod tests {
             mode: RelaxMode::Equalize,
             ..default_opts()
         };
-        let (out_unsplit, _) = relax(&unsplit, &target, None, &[], &[], None, opts).expect("unsplit");
-        let (out_split, _) = relax(&split_mesh, &target, None, &[], &[], None, opts).expect("split");
+        let (out_unsplit, _) = relax(&unsplit, &target, None, &[], &[], &[], None, opts).expect("unsplit");
+        let (out_split, _) = relax(&split_mesh, &target, None, &[], &[], &[], None, opts).expect("split");
 
         for row in 0..25 {
             assert_eq!(
@@ -2207,6 +2461,70 @@ mod tests {
                 out_split.positions[orig_row].map(f32::to_bits),
                 "seam twin {twin_row} separated from {orig_row}"
             );
+        }
+    }
+
+    #[test]
+    fn feature_curve_lock_preserves_3d_ridge_across_all_modes() {
+        let z_fn = |x: f64, y: f64| {
+            let u = x / 0.4;
+            0.02_f64.mul_add(u.mul_add(-u, 1.0), 0.08 * (1.0 - y.abs() / 0.2))
+        };
+        let target = quad_grid_mesh(
+            &[-0.4, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4],
+            &[-0.2, -0.15, -0.1, -0.05, 0.0, 0.05, 0.1, 0.15, 0.2],
+            z_fn,
+        );
+        let xs = [-0.4, -0.24, -0.08, 0.08, 0.24, 0.4];
+        let ys = [-0.2, -0.1, 0.0, 0.1, 0.2];
+        let mut src = quad_grid_mesh(&xs, &ys, z_fn);
+        // Bunch interior ridge vertices and shear interior slope rows along the exact surface.
+        let mut pos = src.positions.to_vec();
+        let row_xs = [
+            xs,
+            [-0.4, -0.14, 0.02, 0.18, 0.32, 0.4],
+            [-0.4, -0.34, -0.24, -0.06, 0.24, 0.4],
+            [-0.4, -0.32, -0.18, -0.02, 0.14, 0.4],
+            xs,
+        ];
+        for (r, &y) in ys.iter().enumerate() {
+            for (c, &x) in row_xs[r].iter().enumerate() {
+                pos[r * 6 + c] = DVec3::new(x, y, z_fn(x, y)).as_vec3().to_array();
+            }
+        }
+        src.positions = pos.into();
+        let keys = src.point_keys();
+        let ridge_edges: Vec<[u64; 2]> = (0..5).map(|c| [keys[2 * 6 + c], keys[2 * 6 + c + 1]]).collect();
+
+        for mode in [RelaxMode::Laplacian, RelaxMode::Equalize, RelaxMode::Isotropic] {
+            let opts = Options {
+                iterations: 35,
+                step: 0.45,
+                mode,
+                ..default_opts()
+            };
+            let (out, rep) = relax(&src, &target, None, &[], &[], &ridge_edges, None, opts).expect("feature relax");
+            assert_eq!(rep.feature_vertices_sliding, 4);
+            assert_eq!(rep.feature_vertices_pinned, 2);
+            assert!(
+                rep.feature_max_curve_deviation_m < 1e-6,
+                "mode={mode:?} deviation={}",
+                rep.feature_max_curve_deviation_m
+            );
+            assert_eq!(rep.folds.inverted, 0);
+            assert!(
+                rep.quad_skew_max_deg_after < rep.quad_skew_max_deg_before * 0.5,
+                "mode={mode:?} skew {} -> {}",
+                rep.quad_skew_max_deg_before,
+                rep.quad_skew_max_deg_after
+            );
+            // Endpoints stay bit-exact.
+            for end in [2 * 6, 2 * 6 + 5] {
+                assert_eq!(
+                    out.positions[end].map(f32::to_bits),
+                    src.positions[end].map(f32::to_bits)
+                );
+            }
         }
     }
 }

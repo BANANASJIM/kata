@@ -538,7 +538,7 @@ pub(super) fn kernel_resolve_clearance<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
+#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, feature_edges=None, corner_angle_deg=45.0, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_surface_relax<'py>(
     py: Python<'py>,
@@ -551,6 +551,8 @@ pub(super) fn kernel_surface_relax<'py>(
     max_aspect: f64,
     fixed: Option<&Bound<'py, PyAny>>,
     slides: Option<&Bound<'py, PyAny>>,
+    feature_edges: Option<&Bound<'py, PyAny>>,
+    corner_angle_deg: f64,
     boundary: &str,
     max_slide_m: Option<f64>,
     min_normal_dot: f64,
@@ -565,12 +567,17 @@ pub(super) fn kernel_surface_relax<'py>(
         None => Vec::new(),
     };
     let slides_vec: Vec<SlideConstraint> = from_python_opt(slides, "slides")?.unwrap_or_default();
+    let feature_edge_pairs: Vec<[u64; 2]> = match feature_edges.filter(|v| !v.is_none()) {
+        Some(v) => column::<u64, 2>(v, "feature_edges", "uint64")?.to_vec(),
+        None => Vec::new(),
+    };
     let blend_weights = optional_weights(weights)?;
     let opts = RelaxOptions {
         iterations,
         step,
         mode: parse_relax_mode(mode)?,
         max_aspect,
+        corner_angle_deg,
         boundary: parse_boundary_mode(boundary)?,
         max_slide_m,
         min_normal_dot,
@@ -587,6 +594,7 @@ pub(super) fn kernel_surface_relax<'py>(
                 target_region,
                 &fixed_ids,
                 &slides_vec,
+                &feature_edge_pairs,
                 blend_weights.as_deref(),
                 opts,
             )

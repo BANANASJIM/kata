@@ -6,6 +6,7 @@ pub mod cage;
 pub mod clearance;
 pub mod conform;
 pub mod extract;
+mod feature_curves;
 mod field;
 mod follow;
 mod harmonic;
