@@ -510,7 +510,6 @@ struct ChainPinFlags {
     pos_pinned: Vec<bool>,
     attr_pinned: Vec<bool>,
     free_root_tangent: bool,
-    free_tip_tangent: bool,
 }
 
 fn segment_pin_flags(
@@ -538,7 +537,6 @@ fn segment_pin_flags(
 
     let mut pos_pinned = attr_pinned.clone();
     let mut free_root_tangent = false;
-    let mut free_tip_tangent = false;
     if spec.pin_tangents && m >= 3 {
         if start_is_root {
             if pos_pinned[0] {
@@ -547,12 +545,8 @@ fn segment_pin_flags(
                 free_root_tangent = true;
             }
         }
-        if end_is_tip && m >= 4 {
-            if pos_pinned[m - 1] && spec.pin_tips {
-                pos_pinned[m - 2] = true;
-            } else if !pos_pinned[m - 1] && spec.pin_tips {
-                free_tip_tangent = true;
-            }
+        if end_is_tip && spec.pin_tips && m >= 4 {
+            pos_pinned[m - 2] = true;
         }
     }
 
@@ -560,7 +554,6 @@ fn segment_pin_flags(
         pos_pinned,
         attr_pinned,
         free_root_tangent,
-        free_tip_tangent,
     }
 }
 
@@ -644,16 +637,6 @@ fn solve_segment(
             for (axis, delta) in [d0.x, d0.y, d0.z].into_iter().enumerate() {
                 rhs[axis][0] = FREE_TANGENT_PENALTY.mul_add(-delta, rhs[axis][0]);
                 rhs[axis][1] = FREE_TANGENT_PENALTY.mul_add(delta, rhs[axis][1]);
-            }
-        }
-        if flags.free_tip_tangent && m >= 2 {
-            let d_end = orig_pts[m - 1] - orig_pts[m - 2];
-            pos_mat.add_sym(m - 2, m - 2, FREE_TANGENT_PENALTY);
-            pos_mat.add_sym(m - 1, m - 1, FREE_TANGENT_PENALTY);
-            pos_mat.add_sym(m - 2, m - 1, -FREE_TANGENT_PENALTY);
-            for (axis, delta) in [d_end.x, d_end.y, d_end.z].into_iter().enumerate() {
-                rhs[axis][m - 2] = FREE_TANGENT_PENALTY.mul_add(-delta, rhs[axis][m - 2]);
-                rhs[axis][m - 1] = FREE_TANGENT_PENALTY.mul_add(delta, rhs[axis][m - 1]);
             }
         }
 

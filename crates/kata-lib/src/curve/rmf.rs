@@ -474,24 +474,25 @@ fn clamped_bspline_knots(u_bar: &[f64], degree: usize) -> Vec<f64> {
 /// Cox-de Boor non-vanishing basis functions (Piegl & Tiller Algorithms A2.1 & A2.2) for `degree <= 3`.
 fn bspline_basis(n_ctrl: usize, degree: usize, knots: &[f64], u: f64) -> (usize, [f64; 4]) {
     let u_clamped = u.clamp(0.0, 1.0);
-    let span = if u_clamped >= knots[n_ctrl] {
-        n_ctrl - 1
-    } else if u_clamped <= knots[degree] {
-        degree
-    } else {
-        let mut lo = degree;
-        let mut hi = n_ctrl;
-        let mut mid = usize::midpoint(lo, hi);
-        while u_clamped < knots[mid] || u_clamped >= knots[mid + 1] {
-            if u_clamped < knots[mid] {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-            mid = usize::midpoint(lo, hi);
+    if u_clamped <= knots[degree] {
+        return (degree, [1.0, 0.0, 0.0, 0.0]);
+    }
+    if u_clamped >= knots[n_ctrl] {
+        let mut basis = [0.0_f64; 4];
+        basis[degree] = 1.0;
+        return (n_ctrl - 1, basis);
+    }
+    let mut lo = degree;
+    let mut hi = n_ctrl;
+    let mut span = usize::midpoint(lo, hi);
+    while u_clamped < knots[span] || u_clamped >= knots[span + 1] {
+        if u_clamped < knots[span] {
+            hi = span;
+        } else {
+            lo = span;
         }
-        mid
-    };
+        span = usize::midpoint(lo, hi);
+    }
 
     let mut basis = [0.0_f64; 4];
     let mut left = [0.0_f64; 4];
@@ -534,7 +535,10 @@ struct SampledSegment {
     thicknesses: Vec<f32>,
     twists: Vec<f32>,
     normals: Vec<DVec3>,
-    source_u: Vec<f64>,
+    /// Sample station coordinates in the same monotonic domain as `orig_edge_bounds`.
+    region_coords: Vec<f64>,
+    /// Original vertex coordinates delimiting `seg.edge_indices` for per-edge region lookup.
+    orig_edge_bounds: Vec<f64>,
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -568,16 +572,9 @@ fn resample_segment_linear(
     let mut thicknesses = Vec::with_capacity(target_n);
     let mut twists = Vec::with_capacity(target_n);
     let mut normals = Vec::with_capacity(target_n);
-    let mut source_u = Vec::with_capacity(target_n);
     let mut cursor = 0_usize;
 
     for (k, &arc) in sample_arcs.iter().enumerate() {
-        let u = if total_len > MIN_SEG_LEN {
-            (arc / total_len).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        source_u.push(u);
         if k == 0 {
             let v0 = seg_verts[0];
             pts.push(graph.positions[v0]);
@@ -634,7 +631,8 @@ fn resample_segment_linear(
         thicknesses,
         twists,
         normals,
-        source_u,
+        region_coords: sample_arcs,
+        orig_edge_bounds: orig_s.to_vec(),
     }
 }
 
@@ -766,13 +764,30 @@ fn resample_segment_spline(
         }
     }
 
+    // Catmull-Rom interpolates each control point at u_bar[k]; B-spline approximates the polyline,
+    // so normalized arc-length correspondence keeps edge regions aligned with original segment lengths.
+    let (region_coords, orig_edge_bounds) = match mode {
+        InterpolationMode::CatmullRom => (sample_us, u_bar),
+        InterpolationMode::CubicBspline => {
+            let norm_arcs = if dense_total > MIN_SEG_LEN {
+                sample_arcs.iter().map(|&a| (a / dense_total).clamp(0.0, 1.0)).collect()
+            } else {
+                vec![0.0; sample_arcs.len()]
+            };
+            let norm_orig = orig_s.iter().map(|&s| (s / total_chord).clamp(0.0, 1.0)).collect();
+            (norm_arcs, norm_orig)
+        }
+        InterpolationMode::Linear => unreachable!(),
+    };
+
     SampledSegment {
         pts,
         widths,
         thicknesses,
         twists,
         normals,
-        source_u: sample_us,
+        region_coords,
+        orig_edge_bounds,
     }
 }
 
@@ -836,7 +851,6 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
     for (seg_idx, seg) in segments.iter().enumerate() {
         let orig_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| graph.positions[v]).collect();
         let orig_s = segment_arc_lengths(&orig_pts);
-        let orig_total = orig_s[orig_s.len() - 1];
 
         let sampled = match mode {
             InterpolationMode::Linear => resample_segment_linear(&graph, &seg.vertices, &orig_pts, &orig_s, spec),
@@ -901,12 +915,11 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             normal_written[end_new] = true;
         }
 
-        // Map each resampled edge's region membership from the original edge spanning its midpoint parameter.
+        // Map each resampled edge's region membership from the original edge spanning its midpoint coordinate.
         let mut mid_cursor = 0_usize;
         for (edge_idx, pair) in seg_new_verts.windows(2).enumerate() {
-            let mid_u = f64::midpoint(sampled.source_u[edge_idx], sampled.source_u[edge_idx + 1]);
-            let mid_arc = mid_u * orig_total;
-            while mid_cursor + 1 < seg.edge_indices.len() && orig_s[mid_cursor + 1] < mid_arc {
+            let mid_coord = f64::midpoint(sampled.region_coords[edge_idx], sampled.region_coords[edge_idx + 1]);
+            while mid_cursor + 1 < seg.edge_indices.len() && sampled.orig_edge_bounds[mid_cursor + 1] < mid_coord {
                 mid_cursor += 1;
             }
             let src_eid = seg.edge_indices[mid_cursor.min(seg.edge_indices.len() - 1)];

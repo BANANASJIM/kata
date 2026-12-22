@@ -458,6 +458,44 @@ def test_curve_resample_spline_interpolation_catmull_rom_and_cubic_bspline() -> 
         _assert_curve_ir_valid(res_three)
 
 
+def test_curve_resample_repeated_endpoints_and_nonuniform_edge_regions() -> None:
+    # Repeated coincident points away from origin must not teleport dense B-spline samples to (0, 0, 0).
+    for pts in (
+        [[1.0, 2.0, 3.0]] * 4 + [[1.0, 1.0, 3.0]],
+        [[1.0, 2.0, 3.0]] + [[1.0, 1.0, 3.0]] * 4,
+    ):
+        g = _make_chain(pts)
+        for mode in ("catmull_rom", "cubic_bspline"):
+            by_count, rep_c = curve.curve_resample(g, count=11, interpolation=mode)
+            _assert_curve_ir_valid(by_count)
+            assert rep_c["output_points"] == 11
+            ordered = _ordered_chain_points(by_count)
+            np.testing.assert_allclose(ordered[:, 0], 1.0, atol=1e-5)
+            np.testing.assert_allclose(ordered[:, 2], 3.0, atol=1e-5)
+            np.testing.assert_allclose(ordered[:, 1], np.linspace(2.0, 1.0, 11), atol=1e-3)
+
+            by_step, rep_s = curve.curve_resample(g, step_m=0.1, interpolation=mode)
+            _assert_curve_ir_valid(by_step)
+            assert rep_s["output_points"] == 11
+            ordered_s = _ordered_chain_points(by_step)
+            np.testing.assert_allclose(ordered_s[:, 1], np.linspace(2.0, 1.0, 11), atol=1e-3)
+
+    # Non-uniform edge lengths preserve narrow edge regions across all interpolation modes.
+    narrow_pts = [[0.0, 1.0, 0.0], [0.0, 0.99, 0.0], [0.0, 0.66, 0.0], [0.0, 0.33, 0.0], [0.0, 0.0, 0.0]]
+    narrow = _make_chain(narrow_pts, edge_regions={"root_cap": [True, False, False, False]})
+    for mode in ("linear", "catmull_rom", "cubic_bspline"):
+        res_narrow, _ = curve.curve_resample(narrow, count=101, interpolation=mode)
+        assert "region/root_cap" in res_narrow.edge
+        assert int(res_narrow.edge["region/root_cap"].sum()) == 1
+
+    five_pct_pts = [[0.0, 1.0, 0.0], [0.0, 0.95, 0.0], [0.0, 0.65, 0.0], [0.0, 0.35, 0.0], [0.0, 0.0, 0.0]]
+    five_pct = _make_chain(five_pct_pts, edge_regions={"root_cap": [True, False, False, False]})
+    for mode in ("linear", "catmull_rom", "cubic_bspline"):
+        res_five, _ = curve.curve_resample(five_pct, count=101, interpolation=mode)
+        assert "region/root_cap" in res_five.edge
+        assert int(res_five.edge["region/root_cap"].sum()) == 5
+
+
 def test_curve_fair_and_resample_validation_errors() -> None:
     g = _make_chain([[0.0, 1.0 - 0.25 * i, 0.0] for i in range(5)], edge_regions={"main": [True] * 4})
 
