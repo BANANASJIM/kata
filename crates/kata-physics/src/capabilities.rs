@@ -34,8 +34,10 @@ pub struct Capabilities {
     pub nodal_loads: bool,
     /// Soft/elastic pins, guide/proximal springs, or prescribed pin displacements (`target != start`).
     pub soft_pins: bool,
-    /// Per-body contact face subsets (`contact_triangles`) or selective contact channels.
+    /// Per-body contact face subsets (`Body.contact_triangles`).
     pub contact_subsets: bool,
+    /// Selective disabling of triangle-point or edge-edge contact channels (`ContactParams`).
+    pub contact_primitive_filter: bool,
 }
 
 impl Capabilities {
@@ -57,6 +59,7 @@ impl Capabilities {
             nodal_loads: true,
             soft_pins: true,
             contact_subsets: true,
+            contact_primitive_filter: true,
         }
     }
 
@@ -77,6 +80,7 @@ impl Capabilities {
             && (!required.nodal_loads || self.nodal_loads)
             && (!required.soft_pins || self.soft_pins)
             && (!required.contact_subsets || self.contact_subsets)
+            && (!required.contact_primitive_filter || self.contact_primitive_filter)
     }
 
     /// Names every capability requested in `required` that `self` does not support.
@@ -110,6 +114,11 @@ impl Capabilities {
             ("nodal_loads", required.nodal_loads, self.nodal_loads),
             ("soft_pins", required.soft_pins, self.soft_pins),
             ("contact_subsets", required.contact_subsets, self.contact_subsets),
+            (
+                "contact_primitive_filter",
+                required.contact_primitive_filter,
+                self.contact_primitive_filter,
+            ),
         ] {
             if req && !have {
                 out.push(name);
@@ -327,7 +336,7 @@ impl Problem {
                 .any(|att| attachment_needs_arbitrary_barycentric(att, &self.bodies)),
             cross_links: !self.links.is_empty(),
             tension_only: self.links.iter().any(|link| link.tension_only),
-            contact_subsets: !self.contact.triangle_point_enabled || !self.contact.edge_edge_enabled,
+            contact_primitive_filter: !self.contact.triangle_point_enabled || !self.contact.edge_edge_enabled,
             ..Capabilities::default()
         };
         for body in &self.bodies {

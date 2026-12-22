@@ -37,11 +37,12 @@ impl Solver for Uipc {
             quasistatic: false,
             attachments: true,
             arbitrary_barycentric_attachments: false,
-            cross_links: false,
+            cross_links: true,
             segments: false,
-            nodal_loads: false,
+            nodal_loads: true,
             soft_pins: true,
-            contact_subsets: false,
+            contact_subsets: true,
+            contact_primitive_filter: false,
         }
     }
 
@@ -139,6 +140,10 @@ mod tests {
         assert!(caps.pair_contact_matrix);
         assert!(caps.soft_pins);
         assert!(caps.attachments);
+        assert!(caps.cross_links);
+        assert!(caps.nodal_loads);
+        assert!(caps.contact_subsets);
+        assert!(!caps.contact_primitive_filter);
         assert!(!caps.arbitrary_barycentric_attachments);
         assert!(!caps.composite_body);
         assert!(!caps.active_prestrain);
@@ -147,10 +152,39 @@ mod tests {
         assert!(!caps.tension_only);
         assert!(!caps.quasistatic);
         assert!(!caps.segments);
-        assert!(!caps.nodal_loads);
 
         let mut problem = sample_tet_problem();
         assert!(caps.satisfies(&problem.required_capabilities()));
+
+        // Disabling primitive contact channels requires contact_primitive_filter and must be rejected.
+        let mut filtered = problem.clone();
+        filtered.contact.edge_edge_enabled = false;
+        let filter_err = Uipc
+            .solve(&filtered, &sample_config())
+            .expect_err("must reject contact_primitive_filter");
+        assert!(
+            matches!(filter_err, Error::Invalid(ref m) if m.contains("contact_primitive_filter")),
+            "unexpected error: {filter_err:?}"
+        );
+
+        // Tension-only cross-link still requires tension_only and must be rejected.
+        let mut unilateral = problem.clone();
+        unilateral.links.push(kata_physics::CrossLink {
+            body_a: 0,
+            node_a: 0,
+            body_b: 0,
+            node_b: 3,
+            rest_m: 0.08,
+            stiffness_n_m: 100.0,
+            tension_only: true,
+        });
+        let uni_err = Uipc
+            .solve(&unilateral, &sample_config())
+            .expect_err("must reject tension_only link");
+        assert!(
+            matches!(uni_err, Error::Invalid(ref m) if m.contains("tension_only")),
+            "unexpected error: {uni_err:?}"
+        );
 
         // Active prestrain must be refused with Error::Invalid naming the capability.
         problem.bodies[0].shape[0] = [12.0, 0.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 9.0];
@@ -641,6 +675,142 @@ mod tests {
         assert!(
             min_tet_y > 0.003,
             "expected full 4 mm contact thickness to keep tet above y=0.003 m, got min_y={min_tet_y}"
+        );
+    }
+
+    #[test]
+    fn live_cuda_contact_subsets() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // Floor at y = 0; cloth has two disconnected triangles at y = 0.015.
+        // Only triangle 0 is listed in contact_triangles, so triangle 0 stops on the floor
+        // while triangle 1 falls cleanly through it.
+        let floor_pts = vec![[-0.4, 0.0, -0.4], [0.4, 0.0, -0.4], [0.4, 0.0, 0.4], [-0.4, 0.0, 0.4]];
+        let floor = pinned_mesh(floor_pts.clone(), floor_pts, vec![[0, 2, 1], [0, 3, 2]], 0.001);
+        let cloth_pts = vec![
+            [-0.15, 0.015, -0.05],
+            [-0.05, 0.015, -0.05],
+            [-0.10, 0.015, 0.05],
+            [0.05, 0.015, -0.05],
+            [0.15, 0.015, -0.05],
+            [0.10, 0.015, 0.05],
+        ];
+        let cloth = Body {
+            kind: Kind::Soft,
+            rest: cloth_pts.clone(),
+            start: cloth_pts.clone(),
+            target: cloth_pts,
+            triangles: vec![[0, 2, 1], [3, 5, 4]],
+            contact_triangles: vec![[0, 2, 1]],
+            surface_points: 6,
+            thickness_m: 0.001,
+            volume_density: 0.0,
+            surface_density: 0.25,
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: [20.0, 40.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        };
+        let problem = Problem {
+            tolerance_n: 1e-3,
+            iterations: 20,
+            gravity: [0.0, -9.81, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![floor, cloth],
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![0.0],
+            pairs: vec![[0, 1]],
+        };
+        let reply = Uipc.solve(&problem, &sample_config()).expect("contact_subsets solve");
+        let tri0_min_y = reply.positions[1][..3]
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
+        let tri1_max_y = reply.positions[1][3..]
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            tri0_min_y > 0.0,
+            "included contact triangle penetrated floor: min_y={tri0_min_y}"
+        );
+        assert!(
+            tri1_max_y < -0.05,
+            "excluded triangle should pass through floor, got max_y={tri1_max_y}"
+        );
+    }
+
+    #[test]
+    fn live_cuda_sanity_checker_diagnostics() {
+        if !Uipc.available() {
+            assert!(
+                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        // SanityChecker error reporting must surface concrete libuipc checker details on initial intersection.
+        let tri_a = vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        let tri_b = vec![[0.02, 0.02, -0.05], [0.02, 0.02, 0.05], [0.2, 0.02, 0.0]];
+        let make_shell = |pts: Vec<[f64; 3]>| Body {
+            kind: Kind::Soft,
+            rest: pts.clone(),
+            start: pts.clone(),
+            target: pts,
+            triangles: vec![[0, 1, 2]],
+            contact_triangles: vec![],
+            surface_points: 3,
+            thickness_m: 0.001,
+            volume_density: 0.0,
+            surface_density: 0.25,
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: [20.0, 40.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        };
+        let bad_prob = Problem {
+            tolerance_n: 1e-3,
+            iterations: 10,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![make_shell(tri_a), make_shell(tri_b)],
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![0.0],
+            pairs: vec![[0, 1]],
+        };
+        let err = Uipc
+            .solve(&bad_prob, &sample_config())
+            .expect_err("intersecting initial meshes must fail SanityCheck");
+        assert!(
+            matches!(err, Error::Failed(ref m) if m.contains("SanityCheck") && m.contains("Intersection")),
+            "expected detailed SanityCheck intersection error, got: {err:?}"
         );
     }
 }
