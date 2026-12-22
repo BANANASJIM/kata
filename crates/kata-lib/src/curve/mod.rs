@@ -1,7 +1,9 @@
 //! Part-agnostic directed-tree edge-curve IR, Wang 2008 double-reflection RMF, and curve modifiers.
 
 pub mod braid;
+pub mod bundle;
 pub mod deform;
+pub mod overlap;
 pub mod rmf;
 pub mod sub_strands;
 
@@ -614,4 +616,31 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * 2.0f64.mul_add(-t, 3.0)
+}
+
+/// Deterministic `SplitMix64` PRNG for repeatable procedural curve sampling.
+pub(crate) struct SplitMix64(u64);
+
+impl SplitMix64 {
+    pub(crate) const fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
+    }
+
+    pub(crate) const fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn next_unit(&mut self) -> f64 {
+        let bits = self.next_u64() >> 11;
+        (bits as f64) * (1.0 / ((1_u64 << 53) as f64))
+    }
+
+    pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        (hi - lo).mul_add(self.next_unit(), lo)
+    }
 }

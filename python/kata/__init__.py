@@ -632,7 +632,7 @@ def export_glb(
       "collider_groups": [group, ...], "center": joint|None}]}`.
     - `shading_normals`: `"bake_to_normal"` (default, writes `corner["shading_normal"]` into glTF `NORMAL`) or
       `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
-      `_OUTLINE_NORMAL` and `_OUTLINE_WIDTH` attributes are exported when present.
+      `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, and `_FLOW` (`VEC2`) attributes are exported when present.
 
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
@@ -675,6 +675,7 @@ def export_vrm(  # noqa: PLR0913
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
+    Custom `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, and `_FLOW` (`VEC2`) attributes are exported when present.
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     return io_export.export_vrm(

@@ -61,3 +61,13 @@ def curve_gather(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any],
 def curve_sub_strands(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_curve_sub_strands(_part(curves), spec)
     return _mesh(part), report
+
+
+def curve_clump_bundle(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_clump_bundle(_part(curves), spec)
+    return _mesh(part), report
+
+
+def curve_resolve_overlap(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_resolve_overlap(_part(curves), spec)
+    return _mesh(part), report

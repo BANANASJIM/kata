@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::CurlNoise3D;
 
-use super::rmf::{compute_graph_rmf, compute_vertex_rmf, polyline_tangents, transport_normal_across_tangent};
+use super::rmf::{compute_graph_rmf, compute_vertex_rmf, polyline_tangents, transport_graph_normals};
 use super::{CurveGraph, smoothstep};
 
 const MIN_LEN: f64 = 1e-9;
@@ -280,29 +280,6 @@ pub fn curve_field_deform(mesh: &Mesh, spec: &FieldDeformSpec) -> Result<(Mesh, 
         transport: spec.transport.clone(),
     };
     Ok((graph.to_mesh()?, report))
-}
-
-fn transport_graph_normals(graph: &mut CurveGraph, orig_frames: &[super::rmf::RmfFrame]) {
-    // Transport each root's reference normal from original root tangent to deformed root tangent,
-    // then propagate Wang 2008 double-reflection RMF across the entire deformed tree.
-    for &root in &graph.roots {
-        if let Some(&child) = graph.out_edges[root].first() {
-            let new_t0 = (graph.positions[child] - graph.positions[root])
-                .try_normalize()
-                .unwrap_or(orig_frames[root].tangent);
-            let old_n0 = if graph.has_normals && graph.normals[root].length_squared() > 1e-12 {
-                graph.normals[root]
-            } else {
-                orig_frames[root].normal
-            };
-            graph.normals[root] = transport_normal_across_tangent(orig_frames[root].tangent, old_n0, new_t0);
-        }
-    }
-    graph.has_normals = true;
-    let new_frames = compute_vertex_rmf(graph);
-    for (i, frame) in new_frames.iter().enumerate() {
-        graph.normals[i] = frame.normal;
-    }
 }
 
 /// Parameters for [`curve_helix`].

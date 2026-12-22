@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::noise::CurlNoise3D;
 
 use super::rmf::{compute_graph_rmf, compute_polyline_rmf, compute_vertex_rmf};
-use super::{CurveGraph, smoothstep, to_f32};
+use super::{CurveGraph, SplitMix64, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -83,34 +83,6 @@ pub struct SubStrandsReport {
     pub generated_strands: usize,
     pub output_points: usize,
     pub output_edges: usize,
-}
-
-/// Deterministic `SplitMix64` PRNG for repeatable sub-strand sampling.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    const fn new(seed: u64) -> Self {
-        Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
-    }
-
-    const fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    #[allow(clippy::cast_precision_loss)]
-    fn next_unit(&mut self) -> f64 {
-        // Uniform in [0, 1).
-        let bits = self.next_u64() >> 11;
-        (bits as f64) * (1.0 / ((1_u64 << 53) as f64))
-    }
-
-    fn range(&mut self, lo: f64, hi: f64) -> f64 {
-        (hi - lo).mul_add(self.next_unit(), lo)
-    }
 }
 
 /// Pure curve-to-curve generator producing secondary sub-strands offset in local RMF frame with curl-noise jitter.

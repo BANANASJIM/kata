@@ -1,6 +1,8 @@
 use kata_lib::curve::{
     braid::{BraidSpec, curve_braid},
+    bundle::{ClumpBundleSpec, curve_clump_bundle},
     deform::{FieldDeformSpec, GatherSpec, HelixSpec, curve_field_deform, curve_gather, curve_helix},
+    overlap::{ResolveOverlapSpec, curve_resolve_overlap},
     rmf::{ResampleSpec, curve_resample},
     sub_strands::{SubStrandsSpec, curve_sub_strands},
 };
@@ -92,5 +94,27 @@ pub(super) fn kernel_curve_sub_strands<'py>(
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: SubStrandsSpec = from_python(spec, "spec")?;
     let (mesh, report) = py.detach(|| curve_sub_strands(&curves.0, &spec)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_clump_bundle<'py>(
+    py: Python<'py>,
+    curves: &Part,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: ClumpBundleSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py.detach(|| curve_clump_bundle(&curves.0, &spec)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_resolve_overlap<'py>(
+    py: Python<'py>,
+    curves: &Part,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: ResolveOverlapSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py.detach(|| curve_resolve_overlap(&curves.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }

@@ -4,10 +4,12 @@ from kata.kernels.native.conversion import CHANNELS, MESH, SKELETON, Mesh
 from kata.kernels.native.curve import (
     curl_noise_3d,
     curve_braid,
+    curve_clump_bundle,
     curve_field_deform,
     curve_gather,
     curve_helix,
     curve_resample,
+    curve_resolve_overlap,
     curve_sub_strands,
 )
 from kata.kernels.native.deform import (
@@ -168,11 +170,13 @@ __all__ = [
     "curve_bind_fit",
     "curve_bind_refine",
     "curve_braid",
+    "curve_clump_bundle",
     "curve_field_deform",
     "curve_fit",
     "curve_gather",
     "curve_helix",
     "curve_resample",
+    "curve_resolve_overlap",
     "curve_sample",
     "curve_sub_strands",
     "decode_image",

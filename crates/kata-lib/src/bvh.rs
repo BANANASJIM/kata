@@ -47,6 +47,16 @@ impl Aabb {
             && p.z <= self.max.z + pad
     }
 
+    #[must_use]
+    pub const fn overlaps(&self, other: Self) -> bool {
+        self.min.x <= other.max.x
+            && self.max.x >= other.min.x
+            && self.min.y <= other.max.y
+            && self.max.y >= other.min.y
+            && self.min.z <= other.max.z
+            && self.max.z >= other.min.z
+    }
+
     fn centroid(&self) -> DVec3 {
         (self.min + self.max) * 0.5
     }
@@ -124,6 +134,30 @@ impl AabbBvh {
                         top += 1;
                         stack[top] = left;
                         top += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn query_aabb(&self, query: Aabb, out: &mut Vec<usize>) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = Vec::with_capacity(64);
+        stack.push(0usize);
+        while let Some(node_idx) = stack.pop() {
+            match self.nodes[node_idx] {
+                BvhNode::Leaf { bounds, start, len } => {
+                    if bounds.overlaps(query) {
+                        out.extend_from_slice(&self.order[start..start + len]);
+                    }
+                }
+                BvhNode::Branch { bounds, left, right } => {
+                    if bounds.overlaps(query) {
+                        stack.push(right);
+                        stack.push(left);
                     }
                 }
             }

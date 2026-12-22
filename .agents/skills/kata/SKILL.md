@@ -135,10 +135,12 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 | --- | --- | --- |
 | `curl_noise_3d` | query | Evaluate deterministic divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
 | `curve_braid` | step | Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space. |
+| `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles in local Wang 2008 RMF frame. |
 | `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |
 | `curve_gather` | step | Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff. |
 | `curve_helix` | step | Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning. |
 | `curve_resample` | step | Resample directed-tree curves along arc length with Bishop RMF and optional curvature adaptation. |
+| `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. |
 | `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. |
 
 ### `kata.algorithms.deform`
