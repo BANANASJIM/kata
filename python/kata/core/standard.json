@@ -16,6 +16,7 @@
       "skin_weight": {"type": "float32", "transfer": "weights"},
       "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
       "outline_width": {"type": "float32", "transfer": "linear"},
+      "outline_z": {"type": "float32", "transfer": "linear"},
       "color": {"type": "float32", "transfer": "linear"}
     },
     "corner": {

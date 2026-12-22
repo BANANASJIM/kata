@@ -56,6 +56,7 @@ _HANDLED_POINT_COLS = frozenset(
         "skin_weight",
         "outline_normal",
         "outline_width",
+        "outline_z",
         "corner_sharpness",
         "color",
     }
@@ -423,6 +424,7 @@ def _pack_part_for_usd(
         "rest": geo.point.get("rest"),
         "outline_normal": geo.point.get("outline_normal"),
         "outline_width": geo.point.get("outline_width"),
+        "outline_z": geo.point.get("outline_z"),
         "crease_edges": geo.edge.get("point"),
         "crease_sharpness": geo.edge.get("crease"),
         "corner_sharpness": geo.point.get("corner_sharpness"),

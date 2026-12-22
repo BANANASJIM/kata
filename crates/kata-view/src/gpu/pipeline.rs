@@ -100,7 +100,8 @@ pub(super) fn pipeline(
                     5 => Float32x2,
                     6 => Float32x2,
                     7 => Float32x4,
-                    8 => Float32x2
+                    8 => Float32x2,
+                    9 => Float32x4
                 ],
             })],
         },
@@ -127,6 +128,7 @@ pub(super) fn pipeline(
         }),
         multisample: wgpu::MultisampleState {
             count: samples,
+            alpha_to_coverage_enabled: samples > 1 && key.alpha_to_coverage(),
             ..Default::default()
         },
         multiview_mask: None,

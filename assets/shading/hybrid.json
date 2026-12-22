@@ -51,6 +51,15 @@
       "cull": "front",
       "depth_write": true,
       "require": "outline"
+    },
+    {
+      "id": "overlay",
+      "entry": "shade",
+      "phase": "overlay",
+      "blend": "alpha",
+      "depth_write": false,
+      "depth_compare": "always",
+      "require": "stencil_opt_in"
     }
   ]
 }

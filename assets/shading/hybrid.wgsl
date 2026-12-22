@@ -45,19 +45,25 @@ fn charlie_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
     return nl * density / max(4.0 * (nl + nv - nl * nv), 1e-5);
 }
 
-// Generic shifted-tangent anisotropic specular band preferring UV flow over vertex tangent.
+// Generic shifted-tangent anisotropic specular band preferring the vertex tangent basis over UV derivatives.
 fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat2x3<f32>) -> vec3<f32> {
     let strength = read_spec_band_strength(uv_spec_band_strength(g));
-    var raw_t = tbn[0];
+    var basis_t = tbn[0];
+    var basis_b = tbn[1];
+    if length(g.tangent.xyz) >= 1e-4 {
+        let projected = g.tangent.xyz - n * dot(g.tangent.xyz, n);
+        if length(projected) >= 1e-4 {
+            let handedness = select(1.0, g.tangent.w, abs(g.tangent.w) >= 1e-4);
+            basis_t = unit(projected);
+            basis_b = cross(n, basis_t) * handedness;
+        }
+    }
+    var raw_t = basis_t;
     if length(g.flow) > 1e-5 {
-        let flow_t = tbn * g.flow;
+        let flow_t = basis_t * g.flow.x + basis_b * g.flow.y;
         if length(flow_t) > 1e-5 {
             raw_t = flow_t;
-        } else if length(g.tangent.xyz) > 1e-5 {
-            raw_t = g.tangent.xyz;
         }
-    } else if length(g.tangent.xyz) > 1e-5 {
-        raw_t = g.tangent.xyz;
     }
     let t = unit(raw_t - n * dot(raw_t, n));
     let shift = read_spec_band_shift(uv_spec_band_shift(g));
@@ -107,16 +113,20 @@ fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
 }
 
 fn ink(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
-    let color = select(params.outline_tint * s.base.rgb, read_outline_color(uv_outline_color(g)), has_outline_color());
+    let color = select(
+        params.outline_tint * s.base.rgb * g.color.rgb,
+        read_outline_color(uv_outline_color(g)),
+        has_outline_color(),
+    );
     let key = select(vec3<f32>(1.0), ctx.lights[0].color * ctx.lights[0].intensity, ctx.light_count > 0u);
     let lit = mix(vec3<f32>(1.0), key, read_outline_lighting_mix(g.uv0));
-    return ShadeResult(select(color * lit, vec3<f32>(1.0), params.debug == 6u), s.base.a);
+    return ShadeResult(select(color * lit, vec3<f32>(1.0), params.debug == 6u), s.base.a * g.color.a);
 }
 
 fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let uv = g.uv0;
     let base_uv = animate_uv(g, ctx, g.base_uv);
-    let base_rgba = select(s.base, read_base(base_uv), any(base_uv != g.base_uv));
+    let base_rgba = select(s.base, read_base(base_uv), any(base_uv != g.base_uv)) * g.color;
     let base = base_rgba.rgb;
     let tbn = basis(g, base_uv);
     let normal_tbn = basis(g, uv_normal_map(g));

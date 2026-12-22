@@ -132,6 +132,7 @@ def _author_extra_primvars(pxr: PxrModules, primvars: Any, part: Mapping[str, An
         ("face_ids", "kata:faceId", sdf.UInt64Array, tokens.uniform, _uint64_array),
         ("outline_normal", "kata:outlineNormal", sdf.Normal3fArray, tokens.vertex, _vec3f_array),
         ("outline_width", "kata:outlineWidth", sdf.FloatArray, tokens.vertex, _float_array),
+        ("outline_z", "kata:outlineZ", sdf.FloatArray, tokens.vertex, _float_array),
     )
     for key, name, value_type, interp, pack_fn in specs:
         val = part.get(key)

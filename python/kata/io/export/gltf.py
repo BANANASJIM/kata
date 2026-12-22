@@ -65,7 +65,7 @@ def export_glb(
       "collider_groups": [group, ...], "center": joint|None}]}`.
     - `shading_normals`: `"bake_to_normal"` (default, writes `corner["shading_normal"]` into glTF `NORMAL`) or
       `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
-      `_OUTLINE_NORMAL` and `_OUTLINE_WIDTH` attributes are exported when present.
+      `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
 
     Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """

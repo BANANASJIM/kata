@@ -406,6 +406,52 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
 }
 
 #[test]
+fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
+    let (mut tree, mapping) = skinned_arm_tree();
+    let arm = tree.parts.values_mut().next().expect("arm");
+    let n = arm.positions.len();
+    let mut z_offsets: Vec<f32> = (0..n)
+        .map(|i| (f32::from(u16::try_from(i).expect("u16")) - 1.0) * 0.002)
+        .collect();
+    z_offsets[1] = f32::NAN;
+    let first_z = z_offsets[0];
+    let last_z = *z_offsets.last().expect("non-empty");
+    let mut outline_z_attr = kata_model::Attribute::floats(1, z_offsets);
+    outline_z_attr.level = kata_model::Level::Point;
+    arm.attributes.insert("outline_z".into(), outline_z_attr);
+
+    let meta = json!({"name": "Synthetic", "authors": ["tests"]});
+    let profile = Profile::builtin("vrm1").expect("profile");
+    let (bytes, manifest) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
+    )
+    .expect("vrm export");
+    assert!(
+        manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("_OUTLINE_Z"))
+    );
+
+    let (back, _) = gltf::read(&bytes, None).expect("read vrm");
+    let part = back.parts.values().next().expect("part");
+    let oz = part
+        .attributes
+        .get("_OUTLINE_Z")
+        .and_then(kata_model::Attribute::as_floats)
+        .expect("_OUTLINE_Z present");
+    assert_eq!(oz.len(), n);
+    assert!((oz[0] - first_z).abs() < 1e-6);
+    assert!((oz[1] - 0.0).abs() < 1e-6);
+    assert!((oz[n - 1] - last_z).abs() < 1e-6);
+}
+
+#[test]
 fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_accurate_note() {
     let mut mesh = Mesh {
         positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
