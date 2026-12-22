@@ -105,6 +105,48 @@ def ray_hits(  # noqa: PLR0913
     return _kata.kernel_ray_hits(positions, triangles, origins, directions, subset=subset, all_hits=all_hits)
 
 
+def bake_ao(  # noqa: PLR0913
+    positions: ArrayLike,
+    triangles: ArrayLike,
+    *,
+    occluder_positions: ArrayLike | None = None,
+    occluder_triangles: ArrayLike | None = None,
+    rays: int = 32,
+    max_distance_m: float = 0.25,
+    seed: int = 0,
+) -> NDArray[np.float32]:
+    """Deterministic cosine-weighted hemisphere ambient occlusion per vertex in `[0, 1]`."""
+    return _kata.kernel_bake_ao(
+        positions,
+        triangles,
+        occluder_positions=occluder_positions,
+        occluder_faces=occluder_triangles,
+        rays=rays,
+        max_distance_m=max_distance_m,
+        seed=seed,
+    )
+
+
+def coverage_raycast(  # noqa: PLR0913
+    base_positions: ArrayLike,
+    base_triangles: ArrayLike,
+    cover_positions: ArrayLike,
+    cover_triangles: ArrayLike,
+    *,
+    sample_vertices: ArrayLike | None = None,
+    max_distance_m: float = 0.05,
+) -> dict[str, Any]:
+    """Read-only outward raycast coverage probe from base vertices onto cover triangles."""
+    return _kata.kernel_coverage_raycast(
+        base_positions,
+        base_triangles,
+        cover_positions,
+        cover_triangles,
+        sample_vertices=sample_vertices,
+        max_distance_m=max_distance_m,
+    )
+
+
 def sheets(grids: Mapping[str, Any]) -> dict[str, Any]:
     """Triangulate named sample grids into raw arrays, morph deltas, regions and chart metadata."""
     return _kata.kernel_sheets(grids)

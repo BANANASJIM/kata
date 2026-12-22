@@ -259,11 +259,89 @@ def _collect_uv_sets(corner: Mapping[str, Any]) -> tuple[dict[str, Any], set[str
     return uvs, handled
 
 
+def _is_faceless_curve_geometry(geo: Geometry) -> bool:
+    return len(geo.face.get("size", ())) == 0 and "point" in geo.edge and len(geo.edge["point"]) > 0
+
+
+def _build_edge_adjacency(
+    edges: Any,
+    n_points: int,
+) -> tuple[list[list[tuple[int, int]]], Any]:
+    adj: list[list[tuple[int, int]]] = [[] for _ in range(n_points)]
+    in_deg = np.zeros(n_points, dtype=np.int64)
+    for e_idx, (u_raw, v_raw) in enumerate(edges):
+        u, v = int(u_raw), int(v_raw)
+        if not (0 <= u < n_points and 0 <= v < n_points):
+            message = f"edge {e_idx} references out-of-range vertex ({u}, {v}) for {n_points} points"
+            raise ValueError(message)
+        adj[u].append((e_idx, v))
+        in_deg[v] += 1
+    return adj, in_deg
+
+
+def _trace_polyline_component(
+    start: tuple[int, int, int],
+    adj: list[list[tuple[int, int]]],
+    visited: Any,
+    out: tuple[list[int], list[int], list[int]],
+) -> None:
+    counts, vert_order, edge_order = out
+    pending: list[tuple[int, int, int]] = [start]
+    while pending:
+        u, e_idx, v = pending.pop(0)
+        if visited[e_idx]:
+            continue
+        visited[e_idx] = True
+        chain_verts = [u, v]
+        edge_order.append(e_idx)
+        cur = v
+        while True:
+            next_edges = [(ne, nv) for ne, nv in adj[cur] if not visited[ne]]
+            if not next_edges:
+                break
+            primary_e, primary_v = next_edges[0]
+            pending.extend((cur, be, bv) for be, bv in next_edges[1:])
+            visited[primary_e] = True
+            chain_verts.append(primary_v)
+            edge_order.append(primary_e)
+            cur = primary_v
+        counts.append(len(chain_verts))
+        vert_order.extend(chain_verts)
+
+
+def _extract_polylines(edge_points: Any, n_points: int) -> tuple[Any, Any, Any]:
+    """Decompose directed edges `(u, v)` into ordered polylines, visiting every edge exactly once."""
+    edges = np.asarray(edge_points, dtype=np.int64).reshape(-1, 2)
+    adj, in_deg = _build_edge_adjacency(edges, n_points)
+    visited = np.zeros(len(edges), dtype=bool)
+    counts: list[int] = []
+    vert_order: list[int] = []
+    edge_order: list[int] = []
+    out = (counts, vert_order, edge_order)
+
+    for u in range(n_points):
+        if in_deg[u] == 0:
+            for e_idx, v in adj[u]:
+                if not visited[e_idx]:
+                    _trace_polyline_component((u, e_idx, v), adj, visited, out)
+    for e_idx in range(len(edges)):
+        if not visited[e_idx]:
+            _trace_polyline_component((int(edges[e_idx, 0]), e_idx, int(edges[e_idx, 1])), adj, visited, out)
+
+    return (
+        np.asarray(counts, dtype=np.int32),
+        np.asarray(vert_order, dtype=np.intp),
+        np.asarray(edge_order, dtype=np.intp),
+    )
+
+
 def _record_dropped_geometry_data(
     geo: Geometry,
     raw_name: str,
     handled_uvs: set[str],
     manifest: list[dict[str, Any]],
+    *,
+    is_curves: bool = False,
 ) -> None:
     subject = f"part {raw_name}"
     marks = geo.whole.get("landmarks")
@@ -274,15 +352,17 @@ def _record_dropped_geometry_data(
     if "seam" in geo.edge and bool(np.asarray(geo.edge["seam"], dtype=bool).any()):
         _manifest_entry(manifest, "dropped", subject, "edge.seam omitted from USD")
 
+    point_prefixes = ("morph/", "curve_") if is_curves else ("morph/",)
+    edge_prefixes = ("region/",) if is_curves else ()
     tables = (
-        ("point", geo.point, _HANDLED_POINT_COLS, "morph/"),
-        ("corner", geo.corner, _HANDLED_CORNER_COLS | handled_uvs, None),
-        ("face", geo.face, _HANDLED_FACE_COLS, "region/"),
-        ("edge", geo.edge, _HANDLED_EDGE_COLS, None),
+        ("point", geo.point, _HANDLED_POINT_COLS, point_prefixes),
+        ("corner", geo.corner, _HANDLED_CORNER_COLS | handled_uvs, ()),
+        ("face", geo.face, _HANDLED_FACE_COLS, ("region/",)),
+        ("edge", geo.edge, _HANDLED_EDGE_COLS, edge_prefixes),
     )
-    for elem, columns, known, prefix in tables:
+    for elem, columns, known, prefixes in tables:
         for col in sorted(columns):
-            if col not in known and (prefix is None or not col.startswith(prefix)):
+            if col not in known and not any(col.startswith(p) for p in prefixes):
                 _manifest_entry(manifest, "dropped", subject, f"{elem}.{col} omitted from USD")
 
 
@@ -386,12 +466,63 @@ def _prepare_skin(
     return _validate_and_normalize_skin(ctx, slot, subject, joints, weights)
 
 
+def _pack_curves_for_usd(
+    ctx: _UsdExportContext,
+    slot: str,
+    raw_name: str,
+    geo: Geometry,
+) -> dict[str, Any]:
+    mat_slots = tuple(geo.whole.get("materials", ()))
+    skin_joints, skin_weights = _prepare_skin(ctx, slot, raw_name, geo)
+    _record_dropped_geometry_data(geo, raw_name, set(), ctx.manifest, is_curves=True)
+
+    positions = geo.point["position"]
+    curve_counts, vert_order, edge_order = _extract_polylines(geo.edge["point"], len(positions))
+    mat_names = [_material_name(_canonical_material_slot(ref)) if ref else "" for ref in mat_slots]
+    _, fallback_color, fallback_opacity = _material_fallbacks(mat_names, ctx.materials)
+
+    curve_attrs = {
+        col: np.asarray(arr)[vert_order]
+        for col, arr in geo.point.items()
+        if col.startswith("curve_") and col not in ("curve_width", "curve_normal")
+    }
+    edge_regions = {
+        col.removeprefix("region/"): np.asarray(arr, dtype=bool)[edge_order]
+        for col, arr in geo.edge.items()
+        if col.startswith("region/")
+    }
+    return {
+        "kind": "curves",
+        "curve_counts": curve_counts,
+        "points": np.asarray(positions)[vert_order],
+        "widths": np.asarray(geo.point["curve_width"])[vert_order] if "curve_width" in geo.point else None,
+        "curve_normal": np.asarray(geo.point["curve_normal"])[vert_order] if "curve_normal" in geo.point else None,
+        "curve_attrs": curve_attrs,
+        "edge_regions": edge_regions,
+        "point_ids": np.asarray(geo.point["id"])[vert_order] if "id" in geo.point else None,
+        "point_color": np.asarray(geo.point["color"])[vert_order] if "color" in geo.point else None,
+        "rest": np.asarray(geo.point["rest"])[vert_order] if "rest" in geo.point else None,
+        "material_names": mat_names,
+        "skin_joints": skin_joints[vert_order] if skin_joints is not None else None,
+        "skin_weights": skin_weights[vert_order] if skin_weights is not None else None,
+        "morphs": {
+            k.removeprefix("morph/"): np.asarray(arr)[vert_order]
+            for k, arr in geo.point.items()
+            if k.startswith("morph/")
+        },
+        "fallback_color": fallback_color,
+        "fallback_opacity": fallback_opacity,
+    }
+
+
 def _pack_part_for_usd(
     ctx: _UsdExportContext,
     slot: str,
     raw_name: str,
     geo: Geometry,
 ) -> dict[str, Any]:
+    if _is_faceless_curve_geometry(geo):
+        return _pack_curves_for_usd(ctx, slot, raw_name, geo)
     mat_slots = tuple(geo.whole.get("materials", ()))
     if "material" in geo.face and len(geo.face["material"]) > 0:
         for idx in (int(i) for i in np.unique(geo.face["material"])):

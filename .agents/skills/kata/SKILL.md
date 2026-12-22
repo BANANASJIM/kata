@@ -284,6 +284,7 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region. |
+| `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. |
 | `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. |
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
 | `outline_normals` | step | Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`. |
@@ -353,6 +354,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
+| `coverage_raycast` | query | Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
@@ -385,6 +387,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
+| `bake_attribute` | step | Rasterize a scalar or multi-channel point/corner attribute onto a UV-space `Image`. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
 | `image_from_svg` | step | Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image. |
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |

@@ -3,8 +3,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import packing
-from kata.core.value import Data
-from kata.io.export.common import _MATERIAL_PREFIX, _build_report, _material_name, _thaw
+from kata.core.value import Data, Geometry
+from kata.io.export.common import (
+    _MATERIAL_PREFIX,
+    _build_report,
+    _manifest_entry,
+    _material_name,
+    _normalize_path,
+    _thaw,
+)
 from kata.io.export.geometry import _collect_parts, _extract_skeleton, _remap_mapping, _resolve_optional_data
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
@@ -16,6 +23,31 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from kata.core.value import Value
+
+
+def _filter_faceless_geometries(
+    values: Mapping[str, Value],
+    manifest: list[dict[str, Any]],
+) -> dict[str, Value]:
+    filtered: dict[str, Value] = {}
+    for slot, val in values.items():
+        if isinstance(val, Geometry) and val.whole.get("deliver") is not False:
+            has_positions = "position" in val.point and len(val.point["position"]) > 0
+            has_faces = "size" in val.face and len(val.face["size"]) > 0
+            if not has_positions or not has_faces:
+                path = _normalize_path(slot)
+                has_edges = "point" in val.edge and len(val.edge["point"]) > 0
+                note = (
+                    "faceless edge-curve geometry skipped: mesh-only glTF/VRM does not support "
+                    "faceless curve primitives"
+                    if has_edges
+                    else "faceless geometry skipped: mesh-only glTF/VRM requires at least one triangle "
+                    "and forbids count=0 accessors"
+                )
+                _manifest_entry(manifest, "dropped", f"part {path}", note)
+                continue
+        filtered[slot] = val
+    return filtered
 
 
 def _collect_materials(
@@ -74,7 +106,8 @@ def export_glb(
         raise ValueError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
-    collected = _collect_parts(values, skeleton, manifest)
+    export_values = _filter_faceless_geometries(values, manifest)
+    collected = _collect_parts(export_values, skeleton, manifest)
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
@@ -137,7 +170,8 @@ def export_vrm(  # noqa: PLR0913
         raise ValueError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
-    collected = _collect_parts(values, skeleton, manifest)
+    export_values = _filter_faceless_geometries(values, manifest)
+    collected = _collect_parts(export_values, skeleton, manifest)
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,

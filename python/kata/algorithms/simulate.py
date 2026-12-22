@@ -1047,19 +1047,51 @@ def _unwrap_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]
     raise TypeError(msg)
 
 
+def _resolve_joint_profile(value: float | Sequence[float], count: int, name: str) -> list[float]:
+    if isinstance(value, bool | np.bool_):
+        msg = f"{name} must be a real number or sequence of real numbers, got bool"
+        raise TypeError(msg)
+    if isinstance(value, int | float | np.integer | np.floating):
+        scalar = float(value)
+        if not math.isfinite(scalar):
+            msg = f"{name} must be finite, got {value!r}"
+            raise ValueError(msg)
+        return [scalar] * count
+    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence | np.ndarray):
+        msg = f"{name} must be a real number, (root, tip) pair, or per-joint sequence, got {type(value).__name__}"
+        raise TypeError(msg)
+    items = [float(item) for item in value]
+    if any(not math.isfinite(v) for v in items):
+        msg = f"{name} profile values must be finite"
+        raise ValueError(msg)
+    if len(items) == count:
+        return items
+    if len(items) == 2:  # noqa: PLR2004
+        root_v, tip_v = items
+        if count <= 1:
+            return [root_v] * count
+        return [root_v + (tip_v - root_v) * (idx / (count - 1)) for idx in range(count)]
+    msg = f"{name} profile must be a scalar, a (root, tip) pair, or match chain length {count}; got length {len(items)}"
+    raise ValueError(msg)
+
+
 def _normalize_chains_to_springs(  # noqa: PLR0913
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
     *,
     collider_groups: Sequence[str],
-    stiffness_force: float,
-    drag_force: float,
-    gravity_power: float,
+    stiffness_force: float | Sequence[float],
+    drag_force: float | Sequence[float],
+    gravity_power: float | Sequence[float],
     gravity_dir: Sequence[float],
-    hit_radius: float,
+    hit_radius: float | Sequence[float],
+    center: str | None = None,
 ) -> list[dict[str, Any]]:
     if isinstance(chains, str | bytes | bytearray):
         msg = "chains must be a mapping of chain names or sequence of joint-name sequences"
         raise TypeError(msg)
+    if center is not None and (not isinstance(center, str) or not center):
+        msg = f"center must be a non-empty joint name or None, got {center!r}"
+        raise ValueError(msg)
     gdir = [float(v) for v in gravity_dir]
     if len(gdir) != 3:  # noqa: PLR2004
         msg = f"gravity_dir must have length 3, got {len(gdir)}"
@@ -1071,23 +1103,28 @@ def _normalize_chains_to_springs(  # noqa: PLR0913
     )
     springs: list[dict[str, Any]] = []
     for name, seq in items:
+        count = len(seq)
+        stiff_prof = _resolve_joint_profile(stiffness_force, count, "stiffness_force")
+        drag_prof = _resolve_joint_profile(drag_force, count, "drag_force")
+        grav_prof = _resolve_joint_profile(gravity_power, count, "gravity_power")
+        rad_prof = _resolve_joint_profile(hit_radius, count, "hit_radius")
         joints_list = [
             {
                 "joint": str(j),
-                "hit_radius": float(hit_radius),
-                "stiffness": float(stiffness_force),
-                "gravity_power": float(gravity_power),
+                "hit_radius": rad_prof[idx],
+                "stiffness": stiff_prof[idx],
+                "gravity_power": grav_prof[idx],
                 "gravity_dir": gdir,
-                "drag_force": float(drag_force),
+                "drag_force": drag_prof[idx],
             }
-            for j in seq
+            for idx, j in enumerate(seq)
         ]
         springs.append(
             {
                 "name": name,
                 "joints": joints_list,
                 "collider_groups": list(collider_groups),
-                "center": None,
+                "center": center,
             }
         )
     return springs
@@ -1100,11 +1137,12 @@ def spring_settle(  # noqa: PLR0913
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
     colliders: Data | Mapping[str, Any] | None = None,
-    stiffness_force: float = 1.0,
-    drag_force: float = 0.4,
-    gravity_power: float = 0.5,
+    stiffness_force: float | Sequence[float] = 1.0,
+    drag_force: float | Sequence[float] = 0.4,
+    gravity_power: float | Sequence[float] = 0.5,
     gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
-    hit_radius: float = 0.02,
+    hit_radius: float | Sequence[float] = 0.02,
+    center: str | None = None,
     dt: float = 1.0 / 60.0,
     max_steps: int = 240,
     tolerance_m: float = 1e-5,
@@ -1112,9 +1150,12 @@ def spring_settle(  # noqa: PLR0913
     """Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders.
 
     Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
-    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping. Solves damped Verlet/PBD equilibrium with
-    exact bone-length preservation and bit-identical determinism, returning the posed `Skeleton` and a
-    convergence receipt (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
+    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping. When using `chains`, each of
+    `stiffness_force`, `drag_force`, `gravity_power`, and `hit_radius` accepts a scalar, a `(root, tip)`
+    linear gradient pair, or a per-joint sequence matching chain length, and optional `center` names the
+    `VRMC_springBone` reference-frame joint. Solves damped Verlet/PBD equilibrium with exact bone-length
+    preservation and bit-identical determinism, returning the posed `Skeleton` and a convergence receipt
+    (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 1, 0]), ("c1", [0.1, 1, 0])]])
@@ -1127,6 +1168,9 @@ def spring_settle(  # noqa: PLR0913
         raise ValueError(msg)
     if chains is not None and spring_bones is not None:
         msg = "provide only one of chains or spring_bones"
+        raise ValueError(msg)
+    if spring_bones is not None and center is not None:
+        msg = "center can only be set when using chains; specify center inside spring_bones instead"
         raise ValueError(msg)
     if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
         msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
@@ -1158,6 +1202,7 @@ def spring_settle(  # noqa: PLR0913
             gravity_power=gravity_power,
             gravity_dir=gravity_dir,
             hit_radius=hit_radius,
+            center=center,
         )
 
     spec = {"dt": float(dt), "max_steps": int(max_steps), "tolerance_m": float(tolerance_m)}

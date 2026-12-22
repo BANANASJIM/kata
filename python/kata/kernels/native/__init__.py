@@ -55,7 +55,9 @@ from kata.kernels.native.garment import (
 from kata.kernels.native.hair import hair_cards, hair_sheet
 from kata.kernels.native.io import decode_image, encode_image, export_glb, export_vrm, import_file, render
 from kata.kernels.native.mesh import (
+    bake_ao,
     boundary_loops,
+    coverage_raycast,
     displace_mesh,
     fair,
     flip_caps,
@@ -141,7 +143,15 @@ from kata.kernels.native.surface import (
     tufted_fiedler,
     vector_heat_field,
 )
-from kata.kernels.native.texture import noise_2d, svg_raster, uv_bleed, uv_mask, uv_unwrap, uv_wireframe
+from kata.kernels.native.texture import (
+    noise_2d,
+    svg_raster,
+    uv_bake_attribute,
+    uv_bleed,
+    uv_mask,
+    uv_unwrap,
+    uv_wireframe,
+)
 from kata.kernels.native.topology import subdivide_region
 from kata.kernels.native.volume import (
     tet_audit,
@@ -160,6 +170,7 @@ __all__ = [
     "anatomy_extract",
     "annotate",
     "append_chains",
+    "bake_ao",
     "bind_chains",
     "body_proportion",
     "boundary_loops",
@@ -171,6 +182,7 @@ __all__ = [
     "connect_bind",
     "connect_follow",
     "coupling",
+    "coverage_raycast",
     "curl_noise_3d",
     "curve_bind_fit",
     "curve_bind_refine",
@@ -293,6 +305,7 @@ __all__ = [
     "trace_loop",
     "transfer_weights",
     "tufted_fiedler",
+    "uv_bake_attribute",
     "uv_bleed",
     "uv_mask",
     "uv_unwrap",

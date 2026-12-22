@@ -1214,3 +1214,132 @@ def test_export_usd_dispatch_records_explicit_mapping_drivers_and_spring_bones_l
     assert "mapping" in losses
     assert "drivers" in losses
     assert "spring_bones" in losses
+
+
+def test_export_and_read_usd_basis_curves_roundtrip_and_branching(tmp_path: Path) -> None:
+    # Two chains plus a branch off point 1:
+    # Chain A: 0 -> 1 -> 2, Branch A2: 1 -> 3, Chain B: 4 -> 5 -> 6.
+    pts = np.array(
+        [
+            [0.0, 1.5, 0.0],
+            [0.0, 1.4, 0.02],
+            [0.0, 1.3, 0.05],
+            [0.03, 1.32, 0.04],
+            [0.1, 1.5, -0.05],
+            [0.1, 1.4, -0.06],
+            [0.1, 1.3, -0.08],
+        ],
+        dtype=np.float32,
+    )
+    edges = np.array([[0, 1], [1, 2], [1, 3], [4, 5], [5, 6]], dtype=np.uint32)
+    point_ids = np.array([101, 102, 103, 104, 201, 202, 203], dtype=np.uint64)
+    curve_width = np.array([0.02, 0.018, 0.008, 0.006, 0.022, 0.016, 0.005], dtype=np.float32)
+    curve_thickness = np.array([0.004, 0.004, 0.002, 0.002, 0.005, 0.004, 0.002], dtype=np.float32)
+    curve_twist = np.array([0.0, 0.1, 0.25, -0.15, 0.0, -0.1, -0.2], dtype=np.float32)
+    raw_normals = np.array(
+        [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.1, 0.99],
+            [0.0, 0.2, 0.98],
+            [0.3, 0.1, 0.95],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.1, -0.99],
+            [0.0, 0.2, -0.98],
+        ],
+        dtype=np.float32,
+    )
+    curve_normal = (raw_normals / np.linalg.norm(raw_normals, axis=1, keepdims=True)).astype(np.float32)
+    curve_structure = np.array([1, 1, 1, 1, 2, 2, 2], dtype=np.int32)
+    curve_group = np.array([10, 10, 10, 11, 20, 20, 20], dtype=np.int32)
+    curve_root_uv = np.array(
+        [[0.2, 0.8], [0.2, 0.8], [0.2, 0.8], [0.2, 0.8], [0.7, 0.3], [0.7, 0.3], [0.7, 0.3]],
+        dtype=np.float32,
+    )
+    reg_front = np.array([True, True, True, False, False], dtype=bool)
+    reg_back = ~reg_front
+
+    curves = Geometry(
+        point={
+            "id": point_ids,
+            "position": pts,
+            "curve_width": curve_width,
+            "curve_thickness": curve_thickness,
+            "curve_twist": curve_twist,
+            "curve_normal": curve_normal,
+            "curve_structure": curve_structure,
+            "curve_group": curve_group,
+            "curve_root_uv": curve_root_uv,
+        },
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        edge={"point": edges, "region/front": reg_front, "region/back": reg_back},
+        whole={"materials": ("material/strand",)},
+    )
+    mat = Data({"open_pbr": {"base_color": [0.15, 0.1, 0.25]}, "kata_toon": {}, "draw": {}})
+    values: dict[str, Value] = {"part/strands": curves, "material/strand": mat}
+
+    for ext in ("usda", "usdz"):
+        out_path = tmp_path / f"curves.{ext}"
+        _, report = kata.export_usd(values, path=out_path)
+        assert not report["losses"], f"unexpected losses on BasisCurves export: {report['losses']}"
+        if ext == "usdz":
+            _assert_usdz_compliant(out_path)
+
+        stage = Usd.Stage.Open(str(out_path))
+        prim = stage.GetPrimAtPath("/Character/Geometry/strands")
+        assert prim.IsValid()
+        assert prim.GetTypeName() == "BasisCurves"
+        bc = UsdGeom.BasisCurves(prim)
+        assert bc.GetTypeAttr().Get() == UsdGeom.Tokens.linear
+        assert bc.GetWrapAttr().Get() == UsdGeom.Tokens.nonperiodic
+        assert list(bc.GetCurveVertexCountsAttr().Get()) == [3, 2, 3]
+        assert bc.GetWidthsInterpolation() == UsdGeom.Tokens.vertex
+
+        reloaded, read_report = kata.io.external.read(out_path)
+        assert not read_report["losses"], f"unexpected read losses: {read_report['losses']}"
+        back = reloaded["part/strands"]
+        assert isinstance(back, Geometry)
+        assert len(back.face["size"]) == 0
+        assert len(back.point["id"]) == len(point_ids)
+        assert back.point["id"].tolist() == point_ids.tolist()
+        np.testing.assert_allclose(back.point["position"], pts, atol=1e-5)
+        np.testing.assert_allclose(back.point["curve_width"], curve_width, atol=1e-5)
+        np.testing.assert_allclose(back.point["curve_thickness"], curve_thickness, atol=1e-5)
+        np.testing.assert_allclose(back.point["curve_twist"], curve_twist, atol=1e-5)
+        np.testing.assert_allclose(back.point["curve_normal"], curve_normal, atol=1e-5)
+        np.testing.assert_array_equal(back.point["curve_structure"], curve_structure)
+        np.testing.assert_array_equal(back.point["curve_group"], curve_group)
+        np.testing.assert_allclose(back.point["curve_root_uv"], curve_root_uv, atol=1e-5)
+        np.testing.assert_array_equal(back.edge["point"], edges)
+        np.testing.assert_array_equal(back.edge["region/front"], reg_front)
+        np.testing.assert_array_equal(back.edge["region/back"], reg_back)
+        assert back.whole.get("materials") == ("material/strand",)
+
+
+def test_usd_read_basis_curves_z_up_and_cm_scaling(tmp_path: Path) -> None:
+    usda = tmp_path / "z_up_cm_curves.usda"
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+
+    bc = UsdGeom.BasisCurves.Define(stage, "/Curves")
+    bc.CreateTypeAttr().Set(UsdGeom.Tokens.linear)
+    bc.CreateWrapAttr().Set(UsdGeom.Tokens.nonperiodic)
+    bc.CreateCurveVertexCountsAttr().Set([2, 1])  # second curve is degenerate -> dropped
+    bc.CreatePointsAttr().Set([Gf.Vec3f(0.0, 0.0, 100.0), Gf.Vec3f(0.0, 0.0, 200.0), Gf.Vec3f(5.0, 5.0, 5.0)])
+    bc.CreateWidthsAttr().Set([2.0, 1.0, 1.0])
+    bc.SetWidthsInterpolation(UsdGeom.Tokens.vertex)
+    pv = UsdGeom.PrimvarsAPI(bc)
+    pv.CreatePrimvar("curve_normal", Sdf.ValueTypeNames.Normal3fArray, UsdGeom.Tokens.vertex).Set(
+        [Gf.Vec3f(0.0, 0.0, 1.0), Gf.Vec3f(0.0, 0.0, 1.0), Gf.Vec3f(0.0, 0.0, 1.0)]
+    )
+    stage.GetRootLayer().Save()
+
+    values, report = kata.io.external.read(usda)
+    assert any("degenerate curve" in loss for loss in report["losses"])
+    back = values["part/Curves"]
+    assert isinstance(back, Geometry)
+    np.testing.assert_allclose(back.point["position"], [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0]], atol=1e-5)
+    np.testing.assert_allclose(back.point["curve_width"], [0.02, 0.01], atol=1e-5)
+    np.testing.assert_allclose(back.point["curve_normal"], [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], atol=1e-5)
+    np.testing.assert_array_equal(back.edge["point"], [[0, 1]])

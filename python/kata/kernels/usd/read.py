@@ -13,6 +13,7 @@ from kata.kernels.usd.read_geometry import (
     MeshTopo,
     filter_valid_faces,
     flip_corner_perm,
+    read_basis_curves,
     read_corner_sharpness,
     read_creases,
     read_mesh_primvars,
@@ -32,6 +33,7 @@ _SUPPORTED_TYPES = frozenset(
         "Xform",
         "Scope",
         "Mesh",
+        "BasisCurves",
         "GeomSubset",
         "SkelRoot",
         "Skeleton",
@@ -281,8 +283,72 @@ def _part_name_for_prim(prim: Any, taken: set[str]) -> str:
     return _unique_key(str(prim.GetName()), taken, "mesh")
 
 
-def _collect_stage_prims(stage: Any, report: dict[str, list[str]]) -> tuple[list[Any], list[Any], list[Any]]:
+def _read_curves(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] | None:
+    pxr = ctx.pxr
+    subject = f"part/{part_name}"
+    binding = pxr.usd_skel.BindingAPI(prim) if prim.HasAPI(pxr.usd_skel.BindingAPI) else None
+    m_world, normal_mat, _ = _read_mesh_world_transform(ctx, prim, binding)
+    parsed = read_basis_curves(pxr, prim, xform=(m_world, normal_mat), subject=subject, report=ctx.report)
+    if parsed is None:
+        return None
+    curve_data, unique_rows = parsed
+
+    raw_n_points = len(pxr.usd_geom.BasisCurves(prim).GetPointsAttr().Get() or ())
+    skin_joints, skin_weights = (
+        read_skin(
+            binding,
+            ctx.skel_prim,
+            raw_n_points,
+            skel_joint_tokens=ctx.skel_joint_tokens,
+            skel_joint_names=ctx.skel_joint_names,
+            subject=subject,
+            report=ctx.report,
+        )
+        if binding is not None
+        else (None, None)
+    )
+    morphs = (
+        read_morphs(
+            pxr,
+            ctx.stage,
+            binding,
+            n_points=raw_n_points,
+            linear_world=m_world[:3, :3],
+            subject=subject,
+            report=ctx.report,
+        )
+        if binding is not None
+        else {}
+    )
+    if unique_rows is not None:
+        if skin_joints is not None:
+            skin_joints = skin_joints[unique_rows]
+        if skin_weights is not None:
+            skin_weights = skin_weights[unique_rows]
+        morphs = {name: deltas[unique_rows] for name, deltas in morphs.items()}
+
+    mat_names: list[str] = []
+    bound_mat, _ = pxr.usd_shade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+    if bound_mat and bound_mat.GetPrim().IsValid():
+        mat_name = ctx.mat_path_to_name.get(str(bound_mat.GetPrim().GetPath()))
+        if mat_name is not None:
+            mat_names = [mat_name]
+
+    return {
+        **curve_data,
+        "material_names": mat_names,
+        "face_materials": None,
+        "regions": {},
+        "skin_joints": skin_joints,
+        "skin_weights": skin_weights,
+        "morphs": morphs,
+        "joints": ctx.skel_joint_names if skin_joints is not None else None,
+    }
+
+
+def _collect_stage_prims(stage: Any, report: dict[str, list[str]]) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
     mesh_prims: list[Any] = []
+    curve_prims: list[Any] = []
     mat_prims: list[Any] = []
     skel_prims: list[Any] = []
     dropped_counts: dict[str, int] = {}
@@ -290,6 +356,8 @@ def _collect_stage_prims(stage: Any, report: dict[str, list[str]]) -> tuple[list
         type_name = str(prim.GetTypeName())
         if type_name == "Mesh":
             mesh_prims.append(prim)
+        elif type_name == "BasisCurves":
+            curve_prims.append(prim)
         elif type_name == "Material":
             mat_prims.append(prim)
         elif type_name == "Skeleton":
@@ -298,7 +366,25 @@ def _collect_stage_prims(stage: Any, report: dict[str, list[str]]) -> tuple[list
             dropped_counts[type_name] = dropped_counts.get(type_name, 0) + 1
     for type_name, count in sorted(dropped_counts.items()):
         report["losses"].append(f"USD: dropped {count} {type_name} prim(s)")
-    return mesh_prims, mat_prims, skel_prims
+    return mesh_prims, curve_prims, mat_prims, skel_prims
+
+
+def _read_all_parts(
+    ctx: _StageContext,
+    mesh_prims: list[Any],
+    curve_prims: list[Any],
+) -> dict[str, dict[str, Any]]:
+    parts: dict[str, dict[str, Any]] = {}
+    taken_parts: set[str] = set()
+    for prim in mesh_prims:
+        part_name = _part_name_for_prim(prim, taken_parts)
+        if (mesh_data := _read_mesh(ctx, prim, part_name)) is not None:
+            parts[part_name] = mesh_data
+    for prim in curve_prims:
+        part_name = _part_name_for_prim(prim, taken_parts)
+        if (curve_data := _read_curves(ctx, prim, part_name)) is not None:
+            parts[part_name] = curve_data
+    return parts
 
 
 def read_stage(path: str | Path) -> dict[str, Any]:
@@ -316,7 +402,7 @@ def read_stage(path: str | Path) -> dict[str, Any]:
     report: dict[str, list[str]] = {"losses": [], "defaults": [], "warnings": []}
     axis_rot, meters_per_unit = _stage_axes_and_units(pxr, stage, report)
     xform_cache = pxr.usd_geom.XformCache()
-    mesh_prims, mat_prims, skel_prims = _collect_stage_prims(stage, report)
+    mesh_prims, curve_prims, mat_prims, skel_prims = _collect_stage_prims(stage, report)
 
     skeleton: dict[str, Any] | None = None
     skel_prim: Any | None = None
@@ -355,15 +441,8 @@ def read_stage(path: str | Path) -> dict[str, Any]:
         mat_path_to_name=mat_path_to_name,
         report=report,
     )
-    parts: dict[str, dict[str, Any]] = {}
-    taken_parts: set[str] = set()
-    for prim in mesh_prims:
-        part_name = _part_name_for_prim(prim, taken_parts)
-        if (mesh_data := _read_mesh(ctx, prim, part_name)) is not None:
-            parts[part_name] = mesh_data
-
     return {
-        "parts": parts,
+        "parts": _read_all_parts(ctx, mesh_prims, curve_prims),
         "skeleton": skeleton,
         "materials": materials,
         "textures": collector.textures,

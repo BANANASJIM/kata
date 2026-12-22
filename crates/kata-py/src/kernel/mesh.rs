@@ -5,7 +5,7 @@ use kata_kernel::fair::{FairMode, FairParams, fair_mesh};
 use kata_lib::intersect::{self, Hits};
 use kata_lib::mesh;
 use kata_lib::panels::{Sheet, build_sheets};
-use kata_lib::rays::{Hit, Rays};
+use kata_lib::rays::{Hit, Rays, bake_ao, coverage_raycast};
 use kata_lib::topology::hinge_faults;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -384,6 +384,71 @@ pub(super) fn kernel_ray_hits<'py>(
     out.set_item("distance", owned(py, &distances, &[distances.len()])?)?;
     out.set_item("normal", rows(|h| h.normal)?)?;
     Ok(out)
+}
+
+#[pyfunction(signature=(positions, faces, *, occluder_positions=None, occluder_faces=None, rays=32, max_distance_m=0.25, seed=0))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_bake_ao<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+    occluder_positions: Option<&Bound<'py, PyAny>>,
+    occluder_faces: Option<&Bound<'py, PyAny>>,
+    rays: usize,
+    max_distance_m: f64,
+    seed: u64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    check_faces("faces", &positions, &faces)?;
+    let (occ_pos, occ_faces) = match (occluder_positions, occluder_faces) {
+        (None, None) => (Arc::from([]), Arc::from([])),
+        (Some(p), Some(f)) => {
+            let p = column::<f32, 3>(p, "occluder_positions", "float32")?;
+            let f = column::<u32, 3>(f, "occluder_faces", "uint32")?;
+            check_faces("occluder_faces", &p, &f)?;
+            (p, f)
+        }
+        _ => return Err(input("give occluder_positions and occluder_faces together, or neither")),
+    };
+    let values = py
+        .detach(|| bake_ao(&positions, &faces, &occ_pos, &occ_faces, rays, max_distance_m, seed))
+        .map_err(input)?;
+    owned(py, &values, &[values.len()])
+}
+
+#[pyfunction(signature=(base_positions, base_faces, cover_positions, cover_faces, *, sample_vertices=None, max_distance_m=0.05))]
+pub(super) fn kernel_coverage_raycast<'py>(
+    py: Python<'py>,
+    base_positions: &Bound<'py, PyAny>,
+    base_faces: &Bound<'py, PyAny>,
+    cover_positions: &Bound<'py, PyAny>,
+    cover_faces: &Bound<'py, PyAny>,
+    sample_vertices: Option<&Bound<'py, PyAny>>,
+    max_distance_m: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let base_positions = column::<f32, 3>(base_positions, "base_positions", "float32")?;
+    let base_faces = column::<u32, 3>(base_faces, "base_faces", "uint32")?;
+    check_faces("base_faces", &base_positions, &base_faces)?;
+    let cover_positions = column::<f32, 3>(cover_positions, "cover_positions", "float32")?;
+    let cover_faces = column::<u32, 3>(cover_faces, "cover_faces", "uint32")?;
+    check_faces("cover_faces", &cover_positions, &cover_faces)?;
+    let samples = sample_vertices
+        .map(|ids| array::<u32>(ids, "sample_vertices", "uint32", &[]))
+        .transpose()?;
+    let report = py
+        .detach(|| {
+            coverage_raycast(
+                &base_positions,
+                &base_faces,
+                samples.as_deref(),
+                &cover_positions,
+                &cover_faces,
+                max_distance_m,
+            )
+        })
+        .map_err(input)?;
+    to_python(py, &report)
 }
 
 #[pyfunction]

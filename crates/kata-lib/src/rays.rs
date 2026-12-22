@@ -2,10 +2,14 @@ use glam::DVec3;
 use parry3d::bounding_volume::Aabb;
 use parry3d::math::Vector;
 use parry3d::partitioning::{Bvh, BvhBuildStrategy, BvhNode};
+use parry3d_f64::query::PointQuery as _;
+use parry3d_f64::shape::TriMesh;
 use rayon::prelude::*;
 use robust::Coord3D;
+use serde::Serialize;
 
 use crate::intersect::{Sides, sides};
+use crate::mesh::vertex_normals;
 
 /// Where a ray meets one triangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +92,46 @@ impl<'a> Rays<'a> {
             .collect())
     }
 
+    /// Early-exit occlusion test: returns `true` iff any triangle intersects the ray segment
+    /// `origin + t * direction` for `t in [t_min, t_max]`.
+    #[must_use]
+    pub fn any_hit_within(&self, origin: DVec3, direction: DVec3, t_min: f64, t_max: f64) -> bool {
+        if self.triangles.is_empty() || !t_max.is_finite() || t_max < t_min {
+            return false;
+        }
+        let target = origin + direction;
+        let step = target - origin;
+        let length = step.length();
+        if length <= 0.0 || !length.is_finite() {
+            return false;
+        }
+        let t_min_norm = t_min / length;
+        let t_max_norm = t_max / length;
+        self.bvh
+            .leaves(|node| meets_box_segment(node, origin, step, t_min_norm, t_max_norm))
+            .any(|order| self.hit_within(order, origin, target, t_min_norm, t_max_norm))
+    }
+
+    fn hit_within(&self, order: u32, origin: DVec3, target: DVec3, t_min: f64, t_max: f64) -> bool {
+        let corners = self.triangles[order as usize].map(|i| self.positions[i as usize]);
+        let [a, b, c] = corners.map(|p| Coord3D {
+            x: f64::from(p[0]),
+            y: f64::from(p[1]),
+            z: f64::from(p[2]),
+        });
+        let Sides {
+            edges: weights,
+            ends: [start, end],
+        } = sides(coord(origin), coord(target), [a, b, c]);
+        let inside = weights.iter().all(|&w| w >= 0.) || weights.iter().all(|&w| w <= 0.);
+        let sum: f64 = weights.iter().sum();
+        if !inside || sum == 0. {
+            return false;
+        }
+        let along = if start == 0. { 0. } else { start / (start - end) };
+        along.is_finite() && along >= t_min && along <= t_max
+    }
+
     fn along(&self, ray: u32, origin: DVec3, direction: DVec3) -> Vec<Ordered> {
         // Both the box test and the face test use the line through these two points, so they agree.
         let target = origin + direction;
@@ -154,6 +198,10 @@ const fn coord(p: DVec3) -> Coord3D<f64> {
 /// Whether the half line from `origin` along `step` meets the node's box. Boxes are widened slightly so rounding in
 /// this test never drops a face the exact face test would hit.
 fn meets_box(node: &BvhNode, origin: DVec3, step: DVec3) -> bool {
+    meets_box_segment(node, origin, step, 0.0, f64::INFINITY)
+}
+
+fn meets_box_segment(node: &BvhNode, origin: DVec3, step: DVec3, t_min: f64, t_max: f64) -> bool {
     let (mins, maxs) = (node.mins(), node.maxs());
     let (mins, maxs) = (
         DVec3::new(mins.x.into(), mins.y.into(), mins.z.into()),
@@ -161,7 +209,7 @@ fn meets_box(node: &BvhNode, origin: DVec3, step: DVec3) -> bool {
     );
     let pad = 1e-9 * (1. + mins.abs().max(maxs.abs()).max_element());
     let (mins, maxs) = (mins - pad, maxs + pad);
-    let (mut near, mut far) = (0_f64, f64::INFINITY);
+    let (mut near, mut far) = (t_min.max(0.0), t_max);
     for axis in 0..3 {
         let (o, s) = (origin[axis], step[axis]);
         if s == 0. {
@@ -175,4 +223,303 @@ fn meets_box(node: &BvhNode, origin: DVec3, step: DVec3) -> bool {
         far = far.min(u.max(v));
     }
     near <= far
+}
+
+const fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn unit_f64(bits: u64) -> f64 {
+    ((bits >> 11) as f64) * (1.0 / ((1_u64 << 53) as f64))
+}
+
+/// Duff et al. (2017) branchless orthonormal basis for a unit normal `n`.
+fn orthonormal_basis(n: DVec3) -> (DVec3, DVec3) {
+    let sign = 1.0_f64.copysign(n.z);
+    let a = -1.0 / (sign + n.z);
+    let b = n.x * n.y * a;
+    let t = DVec3::new((sign * n.x * n.x).mul_add(a, 1.0), sign * b, -sign * n.x);
+    let bi = DVec3::new(b, (n.y * n.y).mul_add(a, sign), -n.y);
+    (t, bi)
+}
+
+const GOLDEN_CONJ: f64 = 0.618_033_988_749_894_9;
+
+/// Deterministic cosine-weighted hemisphere ambient occlusion baked per vertex in `[0, 1]`.
+///
+/// Casts `rays` stratified hemisphere rays per vertex up to `max_distance_m` against `positions`/`triangles`
+/// merged with any optional external `occluder_positions`/`occluder_triangles`. Returns `1.0` when completely
+/// unoccluded and `0.0` when completely occluded.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn bake_ao(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    occluder_positions: &[[f32; 3]],
+    occluder_triangles: &[[u32; 3]],
+    rays: usize,
+    max_distance_m: f64,
+    seed: u64,
+) -> Result<Vec<f32>, String> {
+    if rays == 0 {
+        return Err("rays must be >= 1".to_owned());
+    }
+    if !max_distance_m.is_finite() || max_distance_m <= 0.0 {
+        return Err(format!("max_distance_m must be finite and > 0; got {max_distance_m}"));
+    }
+    if positions.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let normals = vertex_normals(positions, triangles);
+
+    let mut all_positions = Vec::with_capacity(positions.len() + occluder_positions.len());
+    all_positions.extend_from_slice(positions);
+    let occ_offset = u32::try_from(positions.len()).map_err(|_| "too many vertices".to_owned())?;
+    all_positions.extend_from_slice(occluder_positions);
+
+    let mut all_triangles = Vec::with_capacity(triangles.len() + occluder_triangles.len());
+    all_triangles.extend_from_slice(triangles);
+    for &[a, b, c] in occluder_triangles {
+        all_triangles.push([a + occ_offset, b + occ_offset, c + occ_offset]);
+    }
+    let bvh = Rays::from_triangles(&all_positions, all_triangles, None)?;
+
+    let bias = (max_distance_m * 1e-4).clamp(1e-5, 1e-3);
+    let inv_rays = 1.0 / (rays as f64);
+
+    let ao: Vec<f32> = (0..positions.len())
+        .into_par_iter()
+        .map(|v| {
+            let n = DVec3::from(normals[v].map(f64::from));
+            let Some(n) = n.try_normalize() else {
+                return 1.0_f32;
+            };
+            let origin = DVec3::from(positions[v].map(f64::from)) + n * bias;
+            let (tangent, bitangent) = orthonormal_basis(n);
+
+            let h1 = splitmix64(seed ^ (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let h2 = splitmix64(h1);
+            let jitter_u = unit_f64(h1);
+            let jitter_phi = unit_f64(h2);
+
+            let mut unoccluded = 0_usize;
+            for r in 0..rays {
+                let u1 = (((r as f64) + jitter_u) * inv_rays).clamp(0.0, 1.0 - 1e-12);
+                let u2 = ((r as f64).mul_add(GOLDEN_CONJ, jitter_phi)).fract();
+                let sin_theta = u1.sqrt();
+                let cos_theta = (1.0 - u1).sqrt();
+                let phi = std::f64::consts::TAU * u2;
+                let dir = tangent * (sin_theta * phi.cos()) + bitangent * (sin_theta * phi.sin()) + n * cos_theta;
+                if !bvh.any_hit_within(origin, dir, 0.0, max_distance_m) {
+                    unoccluded += 1;
+                }
+            }
+            ((unoccluded as f64) * inv_rays).clamp(0.0, 1.0) as f32
+        })
+        .collect();
+    Ok(ao)
+}
+
+/// Summary of read-only outward raycast coverage from a base surface onto covering geometry.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CoverageReport {
+    pub total_count: usize,
+    pub covered_count: usize,
+    pub uncovered_count: usize,
+    pub uncovered_ratio: f64,
+    pub max_gap_pos: Option<[f32; 3]>,
+    pub max_gap_distance_m: Option<f64>,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn deepest_uncovered_gap(
+    base_positions: &[[f32; 3]],
+    uncovered: &[usize],
+    cover_positions: &[[f32; 3]],
+    cover_triangles: &[[u32; 3]],
+) -> Result<(Option<[f32; 3]>, Option<f64>), String> {
+    if uncovered.is_empty() {
+        return Ok((None, Some(0.0)));
+    }
+    if cover_triangles.is_empty() {
+        let centroid = uncovered.iter().fold(DVec3::ZERO, |acc, &v| {
+            acc + DVec3::from(base_positions[v].map(f64::from))
+        }) / (uncovered.len() as f64);
+        let best_v = uncovered
+            .iter()
+            .copied()
+            .min_by(|&a, &b| {
+                let da = DVec3::from(base_positions[a].map(f64::from)).distance_squared(centroid);
+                let db = DVec3::from(base_positions[b].map(f64::from)).distance_squared(centroid);
+                da.total_cmp(&db).then(a.cmp(&b))
+            })
+            .expect("non-empty uncovered");
+        return Ok((Some(base_positions[best_v]), None));
+    }
+    let verts_f64: Vec<DVec3> = cover_positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let trimesh = TriMesh::new(verts_f64, cover_triangles.to_vec())
+        .map_err(|err| format!("failed to build cover TriMesh: {err}"))?;
+    let dists: Vec<(usize, f64)> = uncovered
+        .par_iter()
+        .map(|&v| {
+            let p = DVec3::from(base_positions[v].map(f64::from));
+            (v, trimesh.distance_to_local_point(p, true))
+        })
+        .collect();
+    let (best_v, best_d) = dists
+        .into_iter()
+        .max_by(|(va, da), (vb, db)| da.total_cmp(db).then(vb.cmp(va)))
+        .expect("non-empty uncovered");
+    Ok((Some(base_positions[best_v]), Some(best_d)))
+}
+
+/// Measure outward raycast coverage from base vertices onto covering triangles.
+///
+/// Casts outward rays from `base` vertices (optionally restricted to `sample_vertices`) up to
+/// `max_distance_m` against `cover_positions`/`cover_triangles`, reporting uncovered ratio,
+/// count, and the deepest uncovered gap position.
+#[allow(clippy::cast_precision_loss)]
+pub fn coverage_raycast(
+    base_positions: &[[f32; 3]],
+    base_triangles: &[[u32; 3]],
+    sample_vertices: Option<&[u32]>,
+    cover_positions: &[[f32; 3]],
+    cover_triangles: &[[u32; 3]],
+    max_distance_m: f64,
+) -> Result<CoverageReport, String> {
+    if !max_distance_m.is_finite() || max_distance_m < 0.0 {
+        return Err(format!("max_distance_m must be finite and >= 0; got {max_distance_m}"));
+    }
+    let samples: Vec<usize> = match sample_vertices {
+        Some(indices) => {
+            for &idx in indices {
+                if idx as usize >= base_positions.len() {
+                    return Err(format!(
+                        "sample vertex {idx} out of range for {} base vertices",
+                        base_positions.len()
+                    ));
+                }
+            }
+            indices.iter().map(|&i| i as usize).collect()
+        }
+        None => (0..base_positions.len()).collect(),
+    };
+    let total_count = samples.len();
+    if total_count == 0 {
+        return Ok(CoverageReport {
+            total_count: 0,
+            covered_count: 0,
+            uncovered_count: 0,
+            uncovered_ratio: 0.0,
+            max_gap_pos: None,
+            max_gap_distance_m: None,
+        });
+    }
+
+    let normals = vertex_normals(base_positions, base_triangles);
+    let cover_rays = Rays::from_triangles(cover_positions, cover_triangles.to_vec(), None)?;
+    let covered_flags: Vec<bool> = samples
+        .par_iter()
+        .map(|&v| {
+            if cover_triangles.is_empty() {
+                return false;
+            }
+            let Some(dir) = DVec3::from(normals[v].map(f64::from)).try_normalize() else {
+                return false;
+            };
+            let origin = DVec3::from(base_positions[v].map(f64::from));
+            cover_rays.any_hit_within(origin, dir, 0.0, max_distance_m)
+        })
+        .collect();
+
+    let uncovered: Vec<usize> = samples
+        .iter()
+        .zip(covered_flags.iter())
+        .filter_map(|(&v, &covered)| (!covered).then_some(v))
+        .collect();
+    let uncovered_count = uncovered.len();
+    let covered_count = total_count - uncovered_count;
+    let uncovered_ratio = (uncovered_count as f64) / (total_count as f64);
+    let (max_gap_pos, max_gap_distance_m) =
+        deepest_uncovered_gap(base_positions, &uncovered, cover_positions, cover_triangles)?;
+
+    Ok(CoverageReport {
+        total_count,
+        covered_count,
+        uncovered_count,
+        uncovered_ratio,
+        max_gap_pos,
+        max_gap_distance_m,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_quad(z: f32, x0: f32, x1: f32, y0: f32, y1: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let pts = vec![[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
+        let tris = vec![[0, 1, 2], [0, 2, 3]];
+        (pts, tris)
+    }
+
+    #[test]
+    fn bake_ao_flat_plane_unoccluded_and_occluded_by_lid() {
+        let (pts, tris) = flat_quad(0.0, 0.0, 1.0, 0.0, 1.0);
+        let open_a = bake_ao(&pts, &tris, &[], &[], 32, 0.5, 42).expect("open AO");
+        let open_b = bake_ao(&pts, &tris, &[], &[], 32, 0.5, 42).expect("deterministic AO");
+        assert_eq!(open_a, open_b);
+        assert!(open_a.iter().all(|&v| (v - 1.0).abs() < 1e-6), "open_a={open_a:?}");
+
+        // Place a huge occluder plane directly above at z = 0.05 (well within max_distance_m = 0.5).
+        let (lid_pts, lid_tris) = flat_quad(0.05, -10.0, 10.0, -10.0, 10.0);
+        let closed = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.5, 42).expect("occluded AO");
+        assert!(
+            closed.iter().all(|&v| v < 0.1),
+            "expected near-zero AO under lid, got {closed:?}"
+        );
+
+        // Beyond max_distance_m, the lid does not occlude.
+        let far = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.02, 42).expect("far AO");
+        assert!(far.iter().all(|&v| (v - 1.0).abs() < 1e-6), "far={far:?}");
+    }
+
+    #[test]
+    fn coverage_raycast_reports_exact_ratio_and_deepest_gap() {
+        // 3x1 grid of vertices along X = [0.0, 0.5, 1.0], Y in [0, 1], normal +Z.
+        let base_pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.5, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let base_tris = vec![[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]];
+
+        // Cover only x in [-0.1, 0.25] at z = 0.02 -> vertices 0 and 3 covered, 1,2,4,5 uncovered.
+        let (cover_pts, cover_tris) = flat_quad(0.02, -0.1, 0.25, -0.1, 1.1);
+        let rep = coverage_raycast(&base_pts, &base_tris, None, &cover_pts, &cover_tris, 0.05).expect("coverage");
+        assert_eq!(rep.total_count, 6);
+        assert_eq!(rep.covered_count, 2);
+        assert_eq!(rep.uncovered_count, 4);
+        assert!((rep.uncovered_ratio - 4.0 / 6.0).abs() < 1e-12);
+        let gap_pos = rep.max_gap_pos.expect("gap pos");
+        assert!(
+            (gap_pos[0] - 1.0).abs() < 1e-6,
+            "deepest gap must be at x=1.0, got {gap_pos:?}"
+        );
+        assert!(rep.max_gap_distance_m.expect("gap dist") > 0.7);
+
+        // Full cover -> uncovered_count == 0, max_gap_pos == None.
+        let (full_pts, full_tris) = flat_quad(0.02, -0.1, 1.1, -0.1, 1.1);
+        let full_rep = coverage_raycast(&base_pts, &base_tris, None, &full_pts, &full_tris, 0.05).expect("full");
+        assert_eq!(full_rep.uncovered_count, 0);
+        assert_eq!(full_rep.uncovered_ratio, 0.0);
+        assert_eq!(full_rep.max_gap_pos, None);
+    }
 }

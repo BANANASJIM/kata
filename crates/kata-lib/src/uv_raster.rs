@@ -97,6 +97,110 @@ pub fn uv_mask(uvs: &[[f32; 2]], tris: &[[u32; 3]], width: u32, height: u32) -> 
     mask
 }
 
+/// Rasterize per-corner float attributes across UV triangles into a `(height * width * channels)`
+/// `f32` image and `(height * width)` `u8` coverage mask (`0` outside, `255` inside).
+///
+/// Uses top-left `(u=0, v=0)` UV origin matching `uv_mask` and glTF textures.
+#[allow(clippy::cast_possible_truncation)]
+#[must_use]
+pub fn uv_bake_attribute(
+    uvs: &[[f32; 2]],
+    values: &[f32],
+    channels: usize,
+    tris: &[[u32; 3]],
+    width: u32,
+    height: u32,
+    background: &[f32],
+) -> (Vec<f32>, Vec<u8>) {
+    if width == 0 || height == 0 || channels == 0 || background.len() != channels {
+        return (Vec::new(), Vec::new());
+    }
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let Some(pixel_count) = width_usize.checked_mul(height_usize) else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(total_floats) = pixel_count.checked_mul(channels) else {
+        return (Vec::new(), Vec::new());
+    };
+    if values.len() != uvs.len().saturating_mul(channels) {
+        return (Vec::new(), Vec::new());
+    }
+    let wf = f64::from(width);
+    let hf = f64::from(height);
+    let mut out = Vec::with_capacity(total_floats);
+    for _ in 0..pixel_count {
+        out.extend_from_slice(background);
+    }
+    let mut mask = vec![0_u8; pixel_count];
+
+    for &[i0, mut i1, mut i2] in tris {
+        let Some(&p0) = uvs.get(i0 as usize) else { continue };
+        let Some(&p1) = uvs.get(i1 as usize) else { continue };
+        let Some(&p2) = uvs.get(i2 as usize) else { continue };
+        let (ax, ay) = (f64::from(p0[0]) * wf, f64::from(p0[1]) * hf);
+        let (mut bx, mut by) = (f64::from(p1[0]) * wf, f64::from(p1[1]) * hf);
+        let (mut cx, mut cy) = (f64::from(p2[0]) * wf, f64::from(p2[1]) * hf);
+        if !all_finite([ax, ay, bx, by, cx, cy]) {
+            continue;
+        }
+        let mut area = edge_fn(ax, ay, bx, by, cx, cy);
+        if area.abs() <= 1e-12 {
+            continue;
+        }
+        if area < 0.0 {
+            std::mem::swap(&mut bx, &mut cx);
+            std::mem::swap(&mut by, &mut cy);
+            std::mem::swap(&mut i1, &mut i2);
+            area = -area;
+        }
+        let min_x = clamp_pixel_bound(ax.min(bx).min(cx).floor(), width_usize);
+        let max_x = clamp_pixel_bound(ax.max(bx).max(cx).ceil(), width_usize);
+        let min_y = clamp_pixel_bound(ay.min(by).min(cy).floor(), height_usize);
+        let max_y = clamp_pixel_bound(ay.max(by).max(cy).ceil(), height_usize);
+        if min_x >= max_x || min_y >= max_y {
+            continue;
+        }
+        let off0 = (i0 as usize) * channels;
+        let off1 = (i1 as usize) * channels;
+        let off2 = (i2 as usize) * channels;
+        let v0 = &values[off0..off0 + channels];
+        let v1 = &values[off1..off1 + channels];
+        let v2 = &values[off2..off2 + channels];
+        let tol = -1e-9 * area;
+        for row in min_y..max_y {
+            let py = usize_to_f64(row) + 0.5;
+            let row_offset = row * width_usize;
+            for col in min_x..max_x {
+                let px = usize_to_f64(col) + 0.5;
+                let w2 = edge_fn(ax, ay, bx, by, px, py);
+                let w0 = edge_fn(bx, by, cx, cy, px, py);
+                let w1 = edge_fn(cx, cy, ax, ay, px, py);
+                if w0 >= tol && w1 >= tol && w2 >= tol {
+                    let b0 = w0.max(0.0);
+                    let b1 = w1.max(0.0);
+                    let b2 = w2.max(0.0);
+                    let sum = b0 + b1 + b2;
+                    let (f0, f1, f2) = if sum > 0.0 {
+                        (b0 / sum, b1 / sum, b2 / sum)
+                    } else {
+                        (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+                    };
+                    let idx = row_offset + col;
+                    mask[idx] = 255;
+                    let dst = idx * channels;
+                    for ch in 0..channels {
+                        let interp =
+                            f2.mul_add(f64::from(v2[ch]), f1.mul_add(f64::from(v1[ch]), f0 * f64::from(v0[ch])));
+                        out[dst + ch] = interp as f32;
+                    }
+                }
+            }
+        }
+    }
+    (out, mask)
+}
+
 fn horizontal_pass(mask: &[u8], width: usize, height: usize) -> (Vec<f64>, Vec<u32>) {
     let mut dist = vec![f64::INFINITY; width * height];
     let mut src = vec![u32::MAX; width * height];
@@ -435,7 +539,36 @@ pub fn uv_wireframe(
 
 #[cfg(test)]
 mod tests {
-    use super::{uv_bleed, uv_mask, uv_wireframe};
+    use super::{uv_bake_attribute, uv_bleed, uv_mask, uv_wireframe};
+
+    #[test]
+    fn uv_bake_attribute_interpolates_scalar_and_rgb_cleanly() {
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let tris = [[0, 1, 2], [0, 2, 3]];
+        // Linear scalar ramp along U: 0.0 on left, 1.0 on right.
+        let scalar = [0.0_f32, 1.0, 1.0, 0.0];
+        let (img, mask) = uv_bake_attribute(&uvs, &scalar, 1, &tris, 8, 8, &[0.0]);
+        assert!(mask.iter().all(|&m| m == 255));
+        for row in 0..8_usize {
+            for col in 0..8_u8 {
+                let expected = (f32::from(col) + 0.5) / 8.0;
+                assert!((img[row * 8 + usize::from(col)] - expected).abs() < 1e-5);
+            }
+        }
+
+        // Flipped UV winding must still interpolate identically.
+        let flipped_tris = [[0, 2, 1], [0, 3, 2]];
+        let rgb = [
+            1.0_f32, 0.0, 0.0, // (0, 0)
+            0.0, 1.0, 0.0, // (1, 0)
+            0.0, 1.0, 1.0, // (1, 1)
+            1.0, 0.0, 1.0, // (0, 1)
+        ];
+        let (rgb_img, rgb_mask) = uv_bake_attribute(&uvs, &rgb, 3, &flipped_tris, 4, 4, &[0.0, 0.0, 0.0]);
+        assert!(rgb_mask.iter().all(|&m| m == 255));
+        let off = (3 * 4 + 3) * 3;
+        assert!(rgb_img[off] < 0.25 && rgb_img[off + 1] > 0.75 && rgb_img[off + 2] > 0.75);
+    }
 
     fn exact_bits(actual: &[f32], expected: &[f32]) -> bool {
         actual.len() == expected.len() && actual.iter().zip(expected).all(|(a, b)| a.to_bits() == b.to_bits())

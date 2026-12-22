@@ -1073,3 +1073,83 @@ def transfer_proxy_normals(  # noqa: PLR0913
     return geometry.replace(point=point_updates, corner=corner_updates), _transfer_report(
         updated_corners, mean_deg, max_deg, backfacing, opts
     )
+
+
+def _merge_occluder_triangles(
+    occluders: Geometry | Sequence[Geometry],
+) -> tuple[NDArray[np.float32] | None, NDArray[np.uint32] | None]:
+    items = (occluders,) if isinstance(occluders, Geometry) else tuple(occluders)
+    pos_parts: list[NDArray[np.float32]] = []
+    tri_parts: list[NDArray[np.uint32]] = []
+    offset = 0
+    for idx, occ in enumerate(items):
+        if not isinstance(occ, Geometry):
+            message = f"occluders[{idx}] must be a Geometry, got {type(occ).__name__}"
+            raise TypeError(message)
+        tris = np.asarray(packing.triangles(occ), dtype=np.uint32)
+        if len(tris) == 0:
+            continue
+        pos = np.asarray(occ.point["position"], dtype=np.float32)
+        pos_parts.append(pos)
+        tri_parts.append(tris + np.uint32(offset))
+        offset += len(pos)
+    if not tri_parts:
+        return None, None
+    return np.vstack(pos_parts), np.vstack(tri_parts)
+
+
+@register(id="bake_ao")
+def bake_ao(
+    geometry: Geometry,
+    *,
+    occluders: Geometry | Sequence[Geometry] = (),
+    rays: int = 32,
+    max_distance_m: float = 0.25,
+    seed: int = 0,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`.
+
+    Casts `rays` cosine-weighted stratified hemisphere rays per vertex up to `max_distance_m` against
+    `geometry` merged with optional external `occluders`. Writes `1.0` for completely unoccluded vertices
+    and `0.0` for completely occluded vertices while preserving all existing topology and attributes.
+    See also: `texture.bake_attribute`, `surface.coverage_raycast`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> out, report = bake_ao(g, rays=16, max_distance_m=0.25, seed=0)
+    >>> round(float(out.point["ao"].mean()), 4), report["rays"]
+    (1.0, 16)
+    """
+    if isinstance(rays, bool | np.bool_) or not isinstance(rays, int | np.integer) or int(rays) < 1:
+        message = f"rays must be an integer >= 1, got {rays!r}"
+        raise ValueError(message)
+    if isinstance(seed, bool | np.bool_) or not isinstance(seed, int | np.integer) or int(seed) < 0:
+        message = f"seed must be a non-negative integer, got {seed!r}"
+        raise ValueError(message)
+    max_dist = _parse_real_scalar(max_distance_m, "max_distance_m")
+    if max_dist <= 0.0:
+        message = f"max_distance_m must be > 0.0, got {max_distance_m!r}"
+        raise ValueError(message)
+
+    positions = np.asarray(geometry.point["position"], dtype=np.float32)
+    triangles = np.asarray(packing.triangles(geometry), dtype=np.uint32)
+    occ_pos, occ_tris = _merge_occluder_triangles(occluders)
+    ao = native.bake_ao(
+        positions,
+        triangles,
+        occluder_positions=occ_pos,
+        occluder_triangles=occ_tris,
+        rays=int(rays),
+        max_distance_m=max_dist,
+        seed=int(seed),
+    )
+    report: dict[str, Any] = {
+        "rays": int(rays),
+        "max_distance_m": max_dist,
+        "seed": int(seed),
+        "occluder_triangles": 0 if occ_tris is None else len(occ_tris),
+        "mean_ao": float(ao.mean()) if len(ao) else 1.0,
+        "min_ao": float(ao.min()) if len(ao) else 1.0,
+        "max_ao": float(ao.max()) if len(ao) else 1.0,
+    }
+    return geometry.replace(point={"ao": ao}), report

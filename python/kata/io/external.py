@@ -151,11 +151,33 @@ _USD_CORNER_COLS = (
 
 def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
     points = part["points"]
-    face_counts = part["face_counts"]
     point_ids = part["point_ids"] if part["point_ids"] is not None else np.arange(len(points), dtype=np.uint64)
-    face_ids = part["face_ids"] if part["face_ids"] is not None else np.arange(len(face_counts), dtype=np.uint64)
+    whole: dict[str, Any] = ({"joints": list(part["joints"])} if part.get("joints") is not None else {}) | (
+        {"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {}
+    )
+    if part.get("kind") == "curves":
+        point_cols: dict[str, Any] = (
+            {"id": point_ids, "position": points}
+            | {col: part[key] for col, key in _USD_POINT_COLS if part.get(key) is not None}
+            | ({"curve_width": part["curve_width"]} if part.get("curve_width") is not None else {})
+            | ({"curve_normal": part["curve_normal"]} if part.get("curve_normal") is not None else {})
+            | dict(part.get("curve_attrs") or {})
+            | {f"morph/{name}": deltas for name, deltas in (part.get("morphs") or {}).items()}
+        )
+        edge_cols: dict[str, Any] = {"point": part["edge_points"]} | {
+            f"region/{name}": mask for name, mask in (part.get("edge_regions") or {}).items()
+        }
+        return Geometry(
+            point=point_cols,
+            corner={"point": np.empty(0, dtype=np.uint32)},
+            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+            edge=edge_cols,
+            whole=whole,
+        )
 
-    point_cols: dict[str, Any] = (
+    face_counts = part["face_counts"]
+    face_ids = part["face_ids"] if part["face_ids"] is not None else np.arange(len(face_counts), dtype=np.uint64)
+    point_cols = (
         {"id": point_ids, "position": points}
         | {col: part[key] for col, key in _USD_POINT_COLS if part.get(key) is not None}
         | {f"morph/{name}": deltas for name, deltas in (part.get("morphs") or {}).items()}
@@ -170,13 +192,10 @@ def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
         | ({"material": part["face_materials"]} if part.get("face_materials") is not None else {})
         | {f"region/{name}": mask for name, mask in (part.get("regions") or {}).items()}
     )
-    edge_cols: dict[str, Any] = (
+    edge_cols = (
         {"point": part["crease_edges"], "crease": part["crease_sharpness"]}
         if part.get("crease_edges") is not None and part.get("crease_sharpness") is not None
         else {}
-    )
-    whole: dict[str, Any] = ({"joints": list(part["joints"])} if part.get("joints") is not None else {}) | (
-        {"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {}
     )
     return Geometry(point=point_cols, corner=corner_cols, face=face_cols, edge=edge_cols, whole=whole)
 
