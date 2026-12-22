@@ -32,7 +32,7 @@ pub enum ShadingNormalPolicy {
     Keep,
 }
 
-const ALLOWED_CUSTOM_ATTRIBUTES: &[&str] = &["_OUTLINE_NORMAL", "_SHADING_NORMAL", "_OUTLINE_WIDTH"];
+const ALLOWED_CUSTOM_ATTRIBUTES: &[&str] = &["_OUTLINE_NORMAL", "_SHADING_NORMAL", "_OUTLINE_WIDTH", "_FLOW"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -229,6 +229,27 @@ fn map_normal_and_outline_attributes(
                      may ignore custom _OUTLINE_* vertex semantics unless read by a custom shader",
                     exported_outline.join(", ")
                 ),
+            );
+        }
+
+        if let Some(attr) = mesh.attributes.get("flow")
+            && attr.is_vertex_floats()
+            && attr.width == 2
+            && attr.rows() == vertex_count
+        {
+            let mut attr = mesh.attributes.remove("flow").expect("checked present");
+            attr.level = Level::Corner;
+            if let Values::F32(ref mut col) = attr.values {
+                let sanitized: Vec<f32> = col.iter().map(|&v| if v.is_finite() { v } else { 0.0 }).collect();
+                *col = sanitized.into();
+            }
+            mesh.attributes.insert("_FLOW".into(), attr);
+            entry(
+                manifest,
+                Kind::Converted,
+                format!("part {path}"),
+                "exported flow as custom glTF attribute _FLOW (VEC2); standard external viewers such as three-vrm / \
+                 MToon 1.0 may ignore _FLOW unless read by a custom shader",
             );
         }
     }

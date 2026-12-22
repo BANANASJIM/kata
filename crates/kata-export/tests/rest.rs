@@ -443,3 +443,70 @@ fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_a
     assert!(kept_part.normals.is_none());
     assert!(kept_part.attributes.contains_key("_SHADING_NORMAL"));
 }
+
+#[test]
+fn export_maps_corner_flow_to_custom_gltf_vec2_attribute_and_sanitizes_nonfinite() {
+    let (mut tree, mapping) = skinned_arm_tree();
+    let arm = tree.parts.values_mut().next().expect("arm");
+    let n = arm.positions.len();
+    let mut flow_vals = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        if i == 1 {
+            flow_vals.extend_from_slice(&[f32::NAN, f32::INFINITY]);
+        } else {
+            flow_vals.extend_from_slice(&[0.6, 0.8]);
+        }
+    }
+    let mut flow_attr = kata_model::Attribute::floats(2, flow_vals);
+    flow_attr.level = kata_model::Level::Corner;
+    arm.attributes.insert("flow".into(), flow_attr);
+
+    let (glb_bytes, glb_manifest) = kata_export::core(&tree, ShadingNormalPolicy::BakeToNormal).expect("glb");
+    assert!(
+        glb_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("_FLOW (VEC2)"))
+    );
+    assert!(
+        !glb_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Dropped) && e.note.contains("flow"))
+    );
+
+    let meta = json!({"name": "Synthetic", "authors": ["tests"]});
+    let profile = Profile::builtin("vrm1").expect("profile");
+    let (vrm_bytes, vrm_manifest) = export_mtoon(
+        &tree,
+        &profile,
+        &mapping,
+        meta.as_object().expect("object"),
+        &BTreeMap::new(),
+        NormalPolicy::Transform,
+        ShadingNormalPolicy::BakeToNormal,
+    )
+    .expect("vrm");
+    assert!(
+        vrm_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("_FLOW (VEC2)"))
+    );
+    assert!(
+        !vrm_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Dropped) && e.note.contains("flow"))
+    );
+
+    for bytes in [&glb_bytes, &vrm_bytes] {
+        let (back, _) = gltf::read(bytes, None).expect("read back");
+        let part = back.parts.values().next().expect("part");
+        let flow = part.attributes.get("_FLOW").expect("_FLOW present");
+        assert_eq!(flow.width, 2);
+        let vals = flow.as_floats().expect("_FLOW f32");
+        assert_eq!(vals.len(), n * 2);
+        assert!((vals[0] - 0.6).abs() < 1e-6);
+        assert!((vals[1] - 0.8).abs() < 1e-6);
+        assert_eq!(vals[2], 0.0);
+        assert_eq!(vals[3], 0.0);
+        assert!(vals.iter().all(|v| v.is_finite()));
+    }
+}

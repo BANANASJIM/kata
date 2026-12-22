@@ -1,7 +1,9 @@
 //! Part-agnostic directed-tree edge-curve IR, Wang 2008 double-reflection RMF, and curve modifiers.
 
 pub mod braid;
+pub mod bundle;
 pub mod deform;
+pub mod overlap;
 pub mod rmf;
 pub mod sub_strands;
 
@@ -57,7 +59,7 @@ pub struct Chain {
     pub edge_indices: Vec<usize>,
 }
 
-fn read_point_f32(mesh: &Mesh, name: &str, default: f32) -> Result<Vec<f32>, String> {
+fn read_point_f32(mesh: &Mesh, name: &str, default: f32, nonnegative: bool) -> Result<Vec<f32>, String> {
     let n = mesh.positions.len();
     let Some(attr) = mesh.attributes.get(name) else {
         return Ok(vec![default; n]);
@@ -73,6 +75,9 @@ fn read_point_f32(mesh: &Mesh, name: &str, default: f32) -> Result<Vec<f32>, Str
     }
     if vals.iter().any(|v| !v.is_finite()) {
         return Err(format!("{name} contains non-finite values"));
+    }
+    if nonnegative && vals.iter().any(|&v| v < 0.0) {
+        return Err(format!("{name} must be nonnegative"));
     }
     Ok(vals.to_vec())
 }
@@ -217,9 +222,9 @@ impl CurveGraph {
         if edges.is_empty() {
             return Err("curve geometry must contain at least one edge".into());
         }
-        let widths = read_point_f32(mesh, "curve_width", DEFAULT_CURVE_WIDTH)?;
-        let thicknesses = read_point_f32(mesh, "curve_thickness", DEFAULT_CURVE_THICKNESS)?;
-        let twists = read_point_f32(mesh, "curve_twist", 0.0)?;
+        let widths = read_point_f32(mesh, "curve_width", DEFAULT_CURVE_WIDTH, true)?;
+        let thicknesses = read_point_f32(mesh, "curve_thickness", DEFAULT_CURVE_THICKNESS, true)?;
+        let twists = read_point_f32(mesh, "curve_twist", 0.0, false)?;
         let (normals, has_normals) = read_point_normals(mesh)?;
         let edge_regions = read_edge_regions(mesh, &edges);
 
@@ -249,6 +254,12 @@ impl CurveGraph {
         let n = positions.len();
         if edges.is_empty() {
             return Err("curve graph must contain at least one edge".into());
+        }
+        if widths.iter().any(|&v| !v.is_finite() || v < 0.0) {
+            return Err("curve_width must be finite and nonnegative".into());
+        }
+        if thicknesses.iter().any(|&v| !v.is_finite() || v < 0.0) {
+            return Err("curve_thickness must be finite and nonnegative".into());
         }
         let mut in_deg = vec![0_usize; n];
         let mut out_edges = vec![Vec::new(); n];
@@ -614,4 +625,31 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     }
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * 2.0f64.mul_add(-t, 3.0)
+}
+
+/// Deterministic `SplitMix64` PRNG for repeatable procedural curve sampling.
+pub(crate) struct SplitMix64(u64);
+
+impl SplitMix64 {
+    pub(crate) const fn new(seed: u64) -> Self {
+        Self(seed.wrapping_add(0x9E37_79B9_7F4A_7C15))
+    }
+
+    pub(crate) const fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn next_unit(&mut self) -> f64 {
+        let bits = self.next_u64() >> 11;
+        (bits as f64) * (1.0 / ((1_u64 << 53) as f64))
+    }
+
+    pub(crate) fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        (hi - lo).mul_add(self.next_unit(), lo)
+    }
 }

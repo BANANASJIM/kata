@@ -362,3 +362,111 @@ def curve_sub_strands(  # noqa: PLR0913
     }
     mesh, report = native.curve_sub_strands(_pack_curves(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_clump_bundle")
+def curve_clump_bundle(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    flank_count: int = 2,
+    flank_spread_scale: float = 0.75,
+    flank_width_scale: float = 0.62,
+    flank_length_stagger: float = 0.15,
+    flank_phase_jitter: float = 0.25,
+    flank_tip_splay: float = 0.35,
+    liner_count: int = 1,
+    liner_offset_m: float = 0.006,
+    liner_width_scale: float = 0.95,
+    wisp_count: int = 1,
+    wisp_curl_amplitude_m: float = 0.008,
+    wisp_curl_frequency: float = 6.0,
+    wisp_width_scale: float = 0.22,
+    asymmetry: float = 0.2,
+    seed: int = 0,
+    include_lead: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Expand directed-tree curves into multi-blade bundles in local Wang 2008 RMF frame.
+
+    Emits lead blades (`edge["region/bundle_lead"]`), flanking lateral staggered blades converging at `u = 0`
+    (`edge["region/bundle_flank"]`), recessed inner liner blades along `-curve_normal`
+    (`edge["region/bundle_liner"]`), and outer 3D curl-noise wisps (`edge["region/bundle_wisp"]`), while
+    preserving parent `edge["region/*"]` masks per edge.
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0 - 0.2 * i, 0.0] for i in range(6)]
+    >>> g = Geometry(point={"id": list(range(6)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(5)]}, whole={"deliver": False})
+    >>> out, report = curve_clump_bundle(g, flank_count=2, liner_count=1, wisp_count=1, seed=7)
+    >>> (report["lead_strands"], report["flank_strands"], report["liner_strands"], report["wisp_strands"])
+    (1, 2, 1, 1)
+    """
+    spec: dict[str, Any] = {
+        "flank_count": flank_count,
+        "flank_spread_scale": flank_spread_scale,
+        "flank_width_scale": flank_width_scale,
+        "flank_length_stagger": flank_length_stagger,
+        "flank_phase_jitter": flank_phase_jitter,
+        "flank_tip_splay": flank_tip_splay,
+        "liner_count": liner_count,
+        "liner_offset_m": liner_offset_m,
+        "liner_width_scale": liner_width_scale,
+        "wisp_count": wisp_count,
+        "wisp_curl_amplitude_m": wisp_curl_amplitude_m,
+        "wisp_curl_frequency": wisp_curl_frequency,
+        "wisp_width_scale": wisp_width_scale,
+        "asymmetry": asymmetry,
+        "seed": seed,
+        "include_lead": include_lead,
+    }
+    mesh, report = native.curve_clump_bundle(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_resolve_overlap")
+def curve_resolve_overlap(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    min_clearance_m: float = 0.001,
+    layer_order: Sequence[str] = (),
+    radius_mode: str = "thickness",
+    iterations: int = 24,
+    stiffness: float = 0.75,
+    root_pin_u: float = 0.15,
+    pin_root: bool = True,
+    preserve_length: bool = True,
+    max_push_m: float | None = None,
+    adjacent_skip: int = 2,
+    convergence_tol_m: float = 1e-5,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver.
+
+    Separates non-adjacent curve segments using `curve_thickness` / `curve_width` (`radius_mode` in
+    `"thickness"`, `"width"`, `"anisotropic"`) plus `min_clearance_m`. Respects `layer_order` region
+    priority from outermost (highest priority, immovable against inner layers) to innermost, splitting
+    same-layer overlaps 50/50 while pinning roots (`u = 0`), preserving arc length, and transporting
+    `curve_normal` via Wang 2008 RMF.
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0 - 0.25 * i, 0.0] for i in range(5)] + [[0.0, 1.0 - 0.25 * i, 0.002] for i in range(5)]
+    >>> edges = [[i, i + 1] for i in range(4)] + [[5 + i, 6 + i] for i in range(4)]
+    >>> g = Geometry(point={"id": list(range(10)), "position": pts},
+    ...              edge={"point": edges}, whole={"deliver": False})
+    >>> out, report = curve_resolve_overlap(g, min_clearance_m=0.002, iterations=16)
+    >>> bool(report["overlaps_before"] > 0 and report["overlaps_after"] == 0 and report["converged"])
+    True
+    """
+    spec: dict[str, Any] = {
+        "min_clearance_m": min_clearance_m,
+        "layer_order": list(layer_order),
+        "radius_mode": radius_mode,
+        "iterations": iterations,
+        "stiffness": stiffness,
+        "root_pin_u": root_pin_u,
+        "pin_root": pin_root,
+        "preserve_length": preserve_length,
+        "max_push_m": max_push_m,
+        "adjacent_skip": adjacent_skip,
+        "convergence_tol_m": convergence_tol_m,
+    }
+    mesh, report = native.curve_resolve_overlap(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report

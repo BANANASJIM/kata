@@ -1269,6 +1269,9 @@ def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path:
                 assert "NORMAL" in attrs, (label, mode, part_name)
                 assert "_OUTLINE_NORMAL" in attrs, (label, mode, part_name)
                 assert "_OUTLINE_WIDTH" in attrs, (label, mode, part_name)
+                assert "_FLOW" in attrs, (label, mode, part_name)
+                assert root["accessors"][attrs["_FLOW"]]["type"] == "VEC2"
+                assert root["accessors"][attrs["_FLOW"]]["componentType"] == 5126
                 if mode == "keep":
                     assert "_SHADING_NORMAL" in attrs, (label, mode, part_name)
                 else:
@@ -1288,3 +1291,48 @@ def test_export_multi_uv_primary_and_coat_shells_preserve_dual_streams(tmp_path:
             # Quad splits into two triangles [0,1,2] and [0,2,3] -> 6 corners indexing [0,1,2,0,2,3].
             np.testing.assert_allclose(back.corner["normal"], expected_n[[0, 1, 2, 0, 2, 3]], atol=1e-5)
             np.testing.assert_allclose(back.corner["uv1"], src_shell.corner["uv1"][[0, 1, 2, 0, 2, 3]], atol=1e-5)
+
+
+def test_export_glb_and_vrm_native_flow_attribute(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_corners = len(face.corner["point"])
+    flow = np.array(
+        [[0.0, 1.0], [0.6, 0.8], [1.0, 0.0], [1.0, 0.0], [0.6, 0.8], [-0.8, 0.6]][:n_corners],
+        dtype=np.float32,
+    )
+    values["part/head/face"] = face.replace(corner={"flow": flow})
+
+    glb_bytes, glb_rep = kata.export_glb(values)
+    glb_root = _gltf_json(glb_bytes)
+    glb_attrs = glb_root["meshes"][0]["primitives"][0]["attributes"]
+    assert "_FLOW" in glb_attrs
+    flow_acc = glb_root["accessors"][glb_attrs["_FLOW"]]
+    assert flow_acc["type"] == "VEC2"
+    assert flow_acc["componentType"] == 5126
+    assert any(e["kind"] == "converted" and "_FLOW (VEC2)" in e["note"] for e in glb_rep["manifest"])
+    assert not any("attributes: flow" in loss or ", flow" in loss for loss in glb_rep["losses"])
+
+    vrm_bytes, vrm_rep = kata.export_vrm(values, meta=META)
+    vrm_root = _gltf_json(vrm_bytes)
+    vrm_attrs = vrm_root["meshes"][0]["primitives"][0]["attributes"]
+    assert "_FLOW" in vrm_attrs
+    assert vrm_root["accessors"][vrm_attrs["_FLOW"]]["type"] == "VEC2"
+    assert any(e["kind"] == "converted" and "_FLOW (VEC2)" in e["note"] for e in vrm_rep["manifest"])
+
+    vrm_path = tmp_path / "flow.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    vrm_val = _validate_vrm(vrm_path)
+    assert vrm_val["issues"]["numErrors"] == 0
+
+    reloaded, _ = kata.io.external.read(vrm_path)
+    back = reloaded["part/head.face"]
+    assert isinstance(back, Geometry)
+    assert "_FLOW" in back.point
+    assert back.point["_FLOW"].shape[1] == 2
+    assert np.isfinite(back.point["_FLOW"]).all()
+    # Every exported corner flow vector survives intact on its vertex.
+    exported_rows = {tuple(np.round(row, 4)) for row in back.point["_FLOW"].tolist()}
+    expected_rows = {tuple(np.round(row, 4)) for row in flow.tolist()}
+    assert expected_rows <= exported_rows

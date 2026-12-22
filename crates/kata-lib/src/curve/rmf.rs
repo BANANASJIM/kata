@@ -192,6 +192,28 @@ pub fn compute_vertex_rmf(graph: &CurveGraph) -> Vec<RmfFrame> {
     frames
 }
 
+/// Transports root normals from `orig_frames` to the current tangents and propagates Wang 2008 RMF across `graph`.
+pub fn transport_graph_normals(graph: &mut CurveGraph, orig_frames: &[RmfFrame]) {
+    for &root in &graph.roots {
+        if let Some(&child) = graph.out_edges[root].first() {
+            let new_t0 = (graph.positions[child] - graph.positions[root])
+                .try_normalize()
+                .unwrap_or(orig_frames[root].tangent);
+            let old_n0 = if graph.has_normals && graph.normals[root].length_squared() > 1e-12 {
+                graph.normals[root]
+            } else {
+                orig_frames[root].normal
+            };
+            graph.normals[root] = transport_normal_across_tangent(orig_frames[root].tangent, old_n0, new_t0);
+        }
+    }
+    graph.has_normals = true;
+    let new_frames = compute_vertex_rmf(graph);
+    for (i, frame) in new_frames.iter().enumerate() {
+        graph.normals[i] = frame.normal;
+    }
+}
+
 /// Parameters for [`curve_resample`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
