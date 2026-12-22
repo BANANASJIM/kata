@@ -166,7 +166,11 @@ def _record_direct_input(
 
 
 def _is_hybrid_parameter(found: Algorithm, name: str, given: Any) -> bool:
-    if given is None or isinstance(given, (str, At, Live)) or not found.accepts_parameter(name):
+    if (
+        given is None
+        or isinstance(given, (str, At, Live, asset.Asset, *value.KINDS.values()))
+        or not found.accepts_parameter(name)
+    ):
         return False
     if isinstance(given, (list, tuple)) and found.takes_sequence(name) is not None:
         return not all(isinstance(item, (str, At, Live, asset.Asset)) for item in given)

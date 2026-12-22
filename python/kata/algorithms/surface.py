@@ -686,14 +686,26 @@ def surface_contact_review(
     )
 
 
+def _validate_discrete_region_array(vals: NDArray[Any], label: str) -> NDArray[Any]:
+    if vals.ndim != 1:
+        message = f"{label} must be 1D, got shape {vals.shape}"
+        raise ValueError(message)
+    if not (np.issubdtype(vals.dtype, np.integer) or vals.dtype == np.dtype(bool)):
+        message = f"{label} must have an integer or bool dtype, got {vals.dtype}"
+        raise ValueError(message)
+    return vals
+
+
 def _resolve_heat_regions(surface: Geometry, region_attr: str | None) -> tuple[list[int] | None, list[int] | None]:
     if region_attr is None:
         return None, None
-    if region_attr in surface.point:
-        vals = np.asarray(surface.point[region_attr])
-        if vals.ndim != 1:
-            message = f"point attribute {region_attr!r} must be 1D, got shape {vals.shape}"
-            raise ValueError(message)
+    point_key = (
+        region_attr
+        if region_attr in surface.point
+        else (f"region/{region_attr}" if f"region/{region_attr}" in surface.point else None)
+    )
+    if point_key is not None:
+        vals = _validate_discrete_region_array(np.asarray(surface.point[point_key]), f"point attribute {point_key!r}")
         return [int(v) for v in vals.tolist()], None
     face_key = (
         region_attr
@@ -701,10 +713,7 @@ def _resolve_heat_regions(surface: Geometry, region_attr: str | None) -> tuple[l
         else (f"region/{region_attr}" if f"region/{region_attr}" in surface.face else None)
     )
     if face_key is not None:
-        vals = np.asarray(surface.face[face_key])
-        if vals.ndim != 1:
-            message = f"face attribute {face_key!r} must be 1D, got shape {vals.shape}"
-            raise ValueError(message)
+        vals = _validate_discrete_region_array(np.asarray(surface.face[face_key]), f"face attribute {face_key!r}")
         tri_faces = packing.triangle_faces(surface)
         return None, [int(v) for v in vals[tri_faces].tolist()]
     available = sorted(set(surface.point) | set(surface.face))

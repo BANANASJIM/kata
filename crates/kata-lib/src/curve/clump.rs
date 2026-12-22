@@ -398,6 +398,7 @@ pub fn curve_clump(
         mismatches * 2 <= indices.len()
     });
 
+    let orig_positions = graph.positions.clone();
     let orig_frames = compute_vertex_rmf(&graph);
     let rest_lengths = graph.edge_lengths();
     let (_, u_norm) = graph.vertex_arc_parameters();
@@ -406,7 +407,6 @@ pub fn curve_clump(
     let mut assigned_guides = vec![0_i32; graph.positions.len()];
     let mut curve_u_out = vec![0.0_f32; graph.positions.len()];
     let mut crossovers = 0_usize;
-    let mut max_disp = 0.0_f64;
 
     for (ci, chain) in chains.iter().enumerate() {
         let grp = chain_groups[ci];
@@ -462,7 +462,6 @@ pub fn curve_clump(
                 delta
             };
             let p_new = p_guide + delta_rot * (1.0 - w);
-            max_disp = max_disp.max(p_new.distance(p_orig));
             graph.positions[v] = p_new;
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             {
@@ -475,6 +474,12 @@ pub fn curve_clump(
     if spec.preserve_length {
         graph.restore_edge_lengths(&rest_lengths);
     }
+    let max_disp = graph
+        .positions
+        .iter()
+        .zip(&orig_positions)
+        .map(|(&after, &before)| after.distance(before))
+        .fold(0.0_f64, f64::max);
     transport_graph_normals(&mut graph, &orig_frames);
 
     graph.extra_point_attrs.insert(

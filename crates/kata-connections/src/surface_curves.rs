@@ -278,6 +278,30 @@ fn slit_mesh_along_edges(pos: &[[f64; 3]], triangles: &[[u32; 3]], barrier_edges
     }
 }
 
+fn pick_aligned_triangle(
+    pos: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    cands: &[usize],
+    p_d: DVec3,
+    unit: DVec3,
+    fallback: usize,
+) -> usize {
+    let mut best_ti = fallback;
+    let mut best_score = f64::NEG_INFINITY;
+    for &cand_ti in cands {
+        let t = triangles[cand_ti];
+        let centroid =
+            (DVec3::from(pos[t[0] as usize]) + DVec3::from(pos[t[1] as usize]) + DVec3::from(pos[t[2] as usize])) / 3.0;
+        let score = (centroid - p_d).dot(unit);
+        if score > best_score {
+            best_score = score;
+            best_ti = cand_ti;
+        }
+    }
+    best_ti
+}
+
+#[allow(clippy::too_many_lines)]
 fn solve_slit_submesh(
     pos: &[[f64; 3]],
     triangles: &[[u32; 3]],
@@ -292,8 +316,13 @@ fn solve_slit_submesh(
     let slit = slit_mesh_along_edges(pos, triangles, barrier_edges);
 
     let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+    let mut vert_tris: Vec<Vec<usize>> = Vec::new();
     if !barrier_edges.is_empty() {
+        vert_tris.resize_with(pos.len(), Vec::new);
         for (ti, &tri) in triangles.iter().enumerate() {
+            for v in tri {
+                vert_tris[v as usize].push(ti);
+            }
             for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
                 let key = canonical_edge(a, b);
                 if barrier_edges.contains(&key) {
@@ -302,11 +331,6 @@ fn solve_slit_submesh(
             }
         }
     }
-
-    let tri_centroid = |ti: usize| -> DVec3 {
-        let t = triangles[ti];
-        (DVec3::from(pos[t[0] as usize]) + DVec3::from(pos[t[1] as usize]) + DVec3::from(pos[t[2] as usize])) / 3.0
-    };
 
     let mut accum: BTreeMap<u32, DVec3> = BTreeMap::new();
     for &(pt, unit) in constraints {
@@ -317,37 +341,42 @@ fn solve_slit_submesh(
         let mut chosen_ti = hit.anchor.face as usize;
         let bary = hit.anchor.barycentric;
         let orig_tri = triangles[chosen_ti];
+        let mut pinned_orig_v: Option<u32> = None;
 
-        // If the constraint point lands right on a barrier edge, orient into the triangle aligned with `unit`.
+        // If the constraint lands on a split seam vertex or barrier edge, orient into the triangle aligned with `unit`.
         if !barrier_edges.is_empty() {
             let p_d = DVec3::from(pt);
-            for (opp_k, [a, b]) in [
-                (2_usize, [orig_tri[0], orig_tri[1]]),
-                (0_usize, [orig_tri[1], orig_tri[2]]),
-                (1_usize, [orig_tri[2], orig_tri[0]]),
-            ] {
-                let key = canonical_edge(a, b);
-                if bary[opp_k] < 1e-4
-                    && let Some(cands) = edge_to_tris.get(&key)
-                    && cands.len() >= 2
-                {
-                    let mut best_ti = chosen_ti;
-                    let mut best_score = f64::NEG_INFINITY;
-                    for &cand_ti in cands {
-                        let score = (tri_centroid(cand_ti) - p_d).dot(unit);
-                        if score > best_score {
-                            best_score = score;
-                            best_ti = cand_ti;
-                        }
-                    }
-                    chosen_ti = best_ti;
+            let mut disambiguated = false;
+            for (k, &v) in orig_tri.iter().enumerate() {
+                if bary[k] > 1.0 - 1e-4 && slit.orig_to_copies[v as usize].len() >= 2 {
+                    chosen_ti = pick_aligned_triangle(pos, triangles, &vert_tris[v as usize], p_d, unit, chosen_ti);
+                    pinned_orig_v = Some(v);
+                    disambiguated = true;
                     break;
+                }
+            }
+            if !disambiguated {
+                for (opp_k, [a, b]) in [
+                    (2_usize, [orig_tri[0], orig_tri[1]]),
+                    (0_usize, [orig_tri[1], orig_tri[2]]),
+                    (1_usize, [orig_tri[2], orig_tri[0]]),
+                ] {
+                    let key = canonical_edge(a, b);
+                    if bary[opp_k] < 1e-4
+                        && let Some(cands) = edge_to_tris.get(&key)
+                        && cands.len() >= 2
+                    {
+                        chosen_ti = pick_aligned_triangle(pos, triangles, cands, p_d, unit, chosen_ti);
+                        break;
+                    }
                 }
             }
         }
 
         let slit_tri = slit.triangles[chosen_ti];
-        let best_k = if chosen_ti == hit.anchor.face as usize {
+        let best_k = if let Some(ov) = pinned_orig_v {
+            triangles[chosen_ti].iter().position(|&v| v == ov).unwrap_or(0)
+        } else if chosen_ti == hit.anchor.face as usize {
             if bary[0] >= bary[1] && bary[0] >= bary[2] {
                 0
             } else if bary[1] >= bary[2] {
@@ -493,16 +522,15 @@ pub fn vector_heat_field_with_barriers(
                 tris_by_reg.entry(r).or_default().push(tri);
             }
             let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+            let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); pos.len()];
             for (ti, &tri) in surface.indices.iter().enumerate() {
+                for v in tri {
+                    vert_tris[v as usize].push(ti);
+                }
                 for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
                     edge_to_tris.entry(canonical_edge(a, b)).or_default().push(ti);
                 }
             }
-            let tri_centroid = |ti: usize| -> DVec3 {
-                let t = surface.indices[ti];
-                (DVec3::from(pos[t[0] as usize]) + DVec3::from(pos[t[1] as usize]) + DVec3::from(pos[t[2] as usize]))
-                    / 3.0
-            };
             let mut cons_by_reg: BTreeMap<i32, Vec<([f64; 3], DVec3)>> = BTreeMap::new();
             for &(pt, unit) in &parsed_constraints {
                 let hit = projector.closest(to_f32_3(pt));
@@ -510,27 +538,31 @@ pub fn vector_heat_field_with_barriers(
                 let bary = hit.anchor.barycentric;
                 let tri = surface.indices[chosen_ti];
                 let p_d = DVec3::from(pt);
-                for (opp_k, [a, b]) in [
-                    (2_usize, [tri[0], tri[1]]),
-                    (0_usize, [tri[1], tri[2]]),
-                    (1_usize, [tri[2], tri[0]]),
-                ] {
-                    if bary[opp_k] < 1e-4
-                        && let Some(cands) = edge_to_tris.get(&canonical_edge(a, b))
-                        && cands.len() >= 2
-                        && cands.iter().any(|&c| tri_regs[c] != tri_regs[chosen_ti])
-                    {
-                        let mut best_ti = chosen_ti;
-                        let mut best_score = f64::NEG_INFINITY;
-                        for &cand_ti in cands {
-                            let score = (tri_centroid(cand_ti) - p_d).dot(unit);
-                            if score > best_score {
-                                best_score = score;
-                                best_ti = cand_ti;
-                            }
+                let mut disambiguated = false;
+                for (k, &v) in tri.iter().enumerate() {
+                    if bary[k] > 1.0 - 1e-4 {
+                        let cands = &vert_tris[v as usize];
+                        if cands.iter().any(|&c| tri_regs[c] != tri_regs[chosen_ti]) {
+                            chosen_ti = pick_aligned_triangle(&pos, &surface.indices, cands, p_d, unit, chosen_ti);
+                            disambiguated = true;
+                            break;
                         }
-                        chosen_ti = best_ti;
-                        break;
+                    }
+                }
+                if !disambiguated {
+                    for (opp_k, [a, b]) in [
+                        (2_usize, [tri[0], tri[1]]),
+                        (0_usize, [tri[1], tri[2]]),
+                        (1_usize, [tri[2], tri[0]]),
+                    ] {
+                        if bary[opp_k] < 1e-4
+                            && let Some(cands) = edge_to_tris.get(&canonical_edge(a, b))
+                            && cands.len() >= 2
+                            && cands.iter().any(|&c| tri_regs[c] != tri_regs[chosen_ti])
+                        {
+                            chosen_ti = pick_aligned_triangle(&pos, &surface.indices, cands, p_d, unit, chosen_ti);
+                            break;
+                        }
                     }
                 }
                 let r = tri_regs[chosen_ti];

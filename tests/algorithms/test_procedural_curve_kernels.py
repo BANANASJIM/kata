@@ -293,3 +293,84 @@ def test_procedural_kernels_compose_in_character_dag(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="count must be at least 1"):
         surface.scatter_points(sheet, count=0)
+
+    # Inline Geometry passed to hybrid `Geometry | ArrayLike` input must raise canonical Refused, not TypeError.
+    with pytest.raises(kata.Refused, match=r"takes a slot path, At, Live or Asset, not Geometry"):
+        char.apply(
+            surface.surface_trace_guides,
+            "bad_inline_roots",
+            surface="scalp",
+            roots=sheet,
+            field_constraints=[([2.0, 2.0, 0.0], [1.0, 0.0, 0.0])],
+        )
+
+
+def test_vector_heat_field_seam_vertex_constraints_and_region_attr_validation() -> None:
+    nx, ny = 6, 4
+    sheet = _grid_sheet(nx, ny, with_uv=False)
+    xs = sheet.point["position"][:, 0]
+    # Place opposite tangent constraints directly on seam vertex (3.0, 2.0, 0.0).
+    seam_constraints = [
+        ([3.0, 2.0, 0.0], [-1.0, 0.0, 0.0]),
+        ([3.0, 2.0, 0.0], [1.0, 0.0, 0.0]),
+    ]
+
+    # 1. parting_edges topological slit must split the seam vertex into left/right banks without cancelling.
+    ys = sheet.point["position"][:, 1]
+    interior = (ys > 0.5) & (ys < ny - 0.5) & (xs > 0.5) & (xs < nx - 0.5)
+    parting_edges = [(j * (nx + 1) + 3, (j + 1) * (nx + 1) + 3) for j in range(ny)]
+    slit_field = surface.vector_heat_field(sheet, seam_constraints, parting_edges=parting_edges)
+    assert bool((slit_field[(xs < 2.5) & interior, 0] < -0.98).all())
+    assert bool((slit_field[(xs > 3.5) & interior, 0] > 0.98).all())
+    assert bool((slit_field[xs < 2.5, 0] < -0.85).all())
+    assert bool((slit_field[xs > 3.5, 0] > 0.85).all())
+
+    # 2. Triangle-level region_attr must also disambiguate opposite constraints on a seam vertex.
+    tris = sheet.corner["point"].reshape(-1, 3)
+    tri_cx = sheet.point["position"][tris, 0].mean(axis=1)
+    face_sheet = sheet.replace(face={"curve_group": np.where(tri_cx < 3.0, 0, 1).astype(np.int32)})
+    face_field = surface.vector_heat_field(face_sheet, seam_constraints, region_attr="curve_group")
+    assert bool((face_field[(xs < 2.5) & interior, 0] < -0.98).all())
+    assert bool((face_field[(xs > 3.5) & interior, 0] > 0.98).all())
+    assert bool((face_field[xs < 2.5, 0] < -0.85).all())
+    assert bool((face_field[xs > 3.5, 0] > 0.85).all())
+
+    # 3. Point-level `region/<name>` shorthand works symmetrically with face-level shorthand.
+    pt_flag_sheet = sheet.replace(point={"region/right": (xs >= 3.0)})
+    pt_flag_field = surface.vector_heat_field(
+        pt_flag_sheet,
+        [([1.0, 2.0, 0.0], [-1.0, 0.0, 0.0]), ([5.0, 2.0, 0.0], [1.0, 0.0, 0.0])],
+        region_attr="right",
+    )
+    assert bool((pt_flag_field[xs <= 2.5, 0] < -0.80).all())
+    assert bool((pt_flag_field[xs >= 3.0, 0] > 0.80).all())
+
+    # 4. Float region_attr columns must be rejected instead of silently truncated.
+    float_sheet = sheet.replace(point={"ao": np.linspace(0.0, 1.0, len(xs), dtype=np.float32)})
+    with pytest.raises(ValueError, match="integer or bool dtype"):
+        surface.vector_heat_field(float_sheet, [([2.0, 2.0, 0.0], [1.0, 0.0, 0.0])], region_attr="ao")
+
+
+def test_clump_max_displacement_matches_post_preserve_length_geometry() -> None:
+    # Short 0.10 m curve clumped toward a long 0.50 m guide with preserve_length=True.
+    short_pts = [[0.01, 1.0 - 0.02 * k, 0.0] for k in range(6)]
+    long_pts = [[0.0, 1.0 - 0.10 * k, 0.0] for k in range(6)]
+    short_curve = Geometry(
+        point={"id": list(range(6)), "position": short_pts},
+        edge={"point": [[k, k + 1] for k in range(5)]},
+        whole={"deliver": False},
+    )
+    long_guide = Geometry(
+        point={"id": list(range(6)), "position": long_pts},
+        edge={"point": [[k, k + 1] for k in range(5)]},
+        whole={"deliver": False},
+    )
+    out, rep = curve.clump(short_curve, clump_guides=long_guide, preserve_length=True)
+    actual_max = float(
+        np.linalg.norm(
+            out.point["position"].astype(np.float64) - short_curve.point["position"].astype(np.float64),
+            axis=1,
+        ).max()
+    )
+    assert abs(rep["max_displacement_m"] - actual_max) < 1e-5
+    assert actual_max < 0.02
