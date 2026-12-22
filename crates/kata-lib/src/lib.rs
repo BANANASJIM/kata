@@ -2,6 +2,7 @@
 pub mod bvh;
 pub mod cage;
 pub mod clearance;
+pub mod curve;
 pub mod distance;
 mod fbx;
 pub mod gltf;

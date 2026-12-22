@@ -1,0 +1,331 @@
+//! Paired-rail hair sheet loft sharing the exact directed-tree curve IR, cross-sections, tips, and dual UV core.
+
+use std::collections::BTreeMap;
+
+use glam::DVec3;
+use kata_lib::curve::CurveGraph;
+use kata_lib::curve::rmf::{compute_polyline_rmf, polyline_tangents};
+use kata_model::Mesh;
+use serde::{Deserialize, Serialize};
+
+use crate::builder::CardBuilder;
+use crate::section::{SectionProfile, TipMode};
+
+const MIN_LEN: f64 = 1e-9;
+
+fn default_section() -> String {
+    "crescent".to_owned()
+}
+fn default_tip() -> String {
+    "welded_point".to_owned()
+}
+const fn default_uv_pad() -> f64 {
+    0.005
+}
+
+/// Parameters for [`sheet`].
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SheetSpec {
+    #[serde(default)]
+    pub pairs: Option<Vec<[usize; 2]>>,
+    #[serde(default = "default_section")]
+    pub section: String,
+    #[serde(default)]
+    pub custom_section: Option<Vec<[f64; 2]>>,
+    #[serde(default = "default_true")]
+    pub custom_closed: bool,
+    #[serde(default = "default_tip")]
+    pub tip: String,
+    #[serde(default)]
+    pub thickness_m: Option<f64>,
+    #[serde(default)]
+    pub samples: Option<usize>,
+    #[serde(default = "default_uv_pad")]
+    pub uv_pad: f64,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Report returned by [`sheet`].
+#[derive(Clone, Debug, Serialize)]
+pub struct SheetReport {
+    pub pairs: usize,
+    pub section: String,
+    pub tip: String,
+    pub polygons: usize,
+    pub outer_faces: usize,
+    pub inner_faces: usize,
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn sample_rail(graph: &CurveGraph, verts: &[usize], samples: usize) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>) {
+    let orig: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
+    let mut s = Vec::with_capacity(orig.len());
+    s.push(0.0_f64);
+    for pair in orig.windows(2) {
+        s.push(s[s.len() - 1] + pair[0].distance(pair[1]));
+    }
+    let total = s[s.len() - 1];
+    let mut pts = Vec::with_capacity(samples);
+    let mut thick_vals = Vec::with_capacity(samples);
+    let mut nrms = Vec::with_capacity(samples);
+    let mut cur = 0_usize;
+    let denom = (samples - 1).max(1) as f64;
+    for k in 0..samples {
+        let u = k as f64 / denom;
+        let arc = u * total;
+        while cur + 1 < s.len() - 1 && s[cur + 1] < arc {
+            cur += 1;
+        }
+        let ds = s[cur + 1] - s[cur];
+        let alpha = if ds > MIN_LEN {
+            ((arc - s[cur]) / ds).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let va = verts[cur];
+        let vb = verts[cur + 1];
+        pts.push(orig[cur].lerp(orig[cur + 1], alpha));
+        let th = f64::mul_add(
+            f64::from(graph.thicknesses[vb] - graph.thicknesses[va]),
+            alpha,
+            f64::from(graph.thicknesses[va]),
+        );
+        thick_vals.push(th);
+        let n = graph.normals[va]
+            .lerp(graph.normals[vb], alpha)
+            .try_normalize()
+            .unwrap_or(graph.normals[va]);
+        nrms.push(n);
+    }
+    (pts, thick_vals, nrms)
+}
+
+/// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
+    let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
+    let tip_mode = TipMode::parse(&spec.tip)?;
+    if let Some(th) = spec.thickness_m
+        && (!th.is_finite() || th < 0.0)
+    {
+        return Err("thickness_m must be finite and nonnegative".into());
+    }
+    if let Some(s) = spec.samples
+        && s < 2
+    {
+        return Err("samples must be at least 2".into());
+    }
+    if !spec.uv_pad.is_finite() || !(0.0..0.45).contains(&spec.uv_pad) {
+        return Err("uv_pad must be in [0, 0.45)".into());
+    }
+
+    let graph = CurveGraph::from_mesh(rails)?;
+    let chains = graph
+        .unbranched_chains()
+        .map_err(|e| format!("hair_sheet requires unbranched rail chains: {e}"))?;
+
+    let pairs: Vec<[usize; 2]> = if let Some(explicit) = &spec.pairs {
+        if explicit.is_empty() {
+            return Err("pairs must not be empty".into());
+        }
+        for &[l, r] in explicit {
+            if l >= chains.len() || r >= chains.len() || l == r {
+                return Err(format!("invalid rail pair ({l}, {r}) for {} chains", chains.len()));
+            }
+        }
+        explicit.clone()
+    } else {
+        if chains.len() < 2 || !chains.len().is_multiple_of(2) {
+            return Err(format!(
+                "without explicit pairs, hair_sheet requires an even number of rail chains >= 2; got {}",
+                chains.len()
+            ));
+        }
+        (0..chains.len() / 2).map(|k| [2 * k, 2 * k + 1]).collect()
+    };
+
+    let region_names: Vec<String> = graph.edge_regions.keys().cloned().collect();
+    let region_idx: BTreeMap<String, usize> = region_names.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
+    let mut builder = CardBuilder::new(region_names);
+    let buckets = section.strip_smooth_buckets();
+    let n_pairs = pairs.len();
+
+    for (pi, &[li, ri]) in pairs.iter().enumerate() {
+        let left_chain = &chains[li];
+        let right_chain = &chains[ri];
+        let count = spec
+            .samples
+            .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
+        let (mut l_pts, mut l_th, l_nrm) = sample_rail(&graph, &left_chain.vertices, count);
+        let (mut r_pts, mut r_th, r_nrm) = sample_rail(&graph, &right_chain.vertices, count);
+
+        let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
+        let tangents = polyline_tangents(&centers);
+        let init_n = (l_nrm[0] + r_nrm[0]).try_normalize();
+        let rmf = compute_polyline_rmf(&centers, init_n);
+
+        // Ensure left -> right rail ordering produces an outward right-handed frame `(t, s, r = t x s)`.
+        // If rails were supplied in reversed order relative to `rmf[0].normal`, swap left/right for the whole pair.
+        let init_span = r_pts[0] - l_pts[0];
+        let init_s = (init_span - tangents[0] * init_span.dot(tangents[0]))
+            .try_normalize()
+            .unwrap_or(rmf[0].binormal);
+        if tangents[0].cross(init_s).dot(rmf[0].normal) < 0.0 {
+            std::mem::swap(&mut l_pts, &mut r_pts);
+            std::mem::swap(&mut l_th, &mut r_th);
+        }
+
+        // Compute normalized arc length v along centerline.
+        let mut s_arc = vec![0.0_f64; count];
+        for i in 1..count {
+            s_arc[i] = s_arc[i - 1] + centers[i - 1].distance(centers[i]);
+        }
+        let total_arc = s_arc[count - 1].max(MIN_LEN);
+
+        // UV0 and UV1 slots for this rail pair.
+        let slot_w = 1.0 / (n_pairs as f64);
+        let pad = (spec.uv_pad * slot_w).min(slot_w * 0.25);
+        let u0_range = [
+            (pi as f64).mul_add(slot_w, pad),
+            ((pi + 1) as f64).mul_add(slot_w, -pad),
+        ];
+        let uv1_outer_u = [0.5 * (pi as f64 * slot_w), 0.5 * ((pi + 1) as f64 * slot_w)];
+        let uv1_inner_u = [0.5 + uv1_outer_u[0], 0.5 + uv1_outer_u[1]];
+
+        let mut active_regions = Vec::new();
+        for (name, mask) in &graph.edge_regions {
+            let hit = left_chain.edge_indices.iter().any(|&ei| mask[ei])
+                || right_chain.edge_indices.iter().any(|&ei| mask[ei]);
+            if hit && let Some(&idx) = region_idx.get(name) {
+                active_regions.push(idx);
+            }
+        }
+
+        // Allocate unique smooth groups per bucket for this lock.
+        let max_bucket = buckets.iter().copied().max().unwrap_or(0) as usize;
+        let group_ids: Vec<u32> = (0..=max_bucket).map(|_| builder.alloc_group()).collect();
+        let strip_groups: Vec<u32> = buckets.iter().map(|&b| group_ids[b as usize]).collect();
+
+        // Build strictly right-handed per-station frames `(t, s, r = t x s)` aligned to left->right rail span.
+        let mut station_s = Vec::with_capacity(count);
+        let mut station_r = Vec::with_capacity(count);
+        let mut station_hw = Vec::with_capacity(count);
+        let mut station_hth = Vec::with_capacity(count);
+        for i in 0..count {
+            let span = r_pts[i] - l_pts[i];
+            let width = span.length();
+            let t = tangents[i];
+            let s_vec = (span - t * span.dot(t)).try_normalize().unwrap_or(rmf[i].binormal);
+            let r_vec = t.cross(s_vec).try_normalize().unwrap_or(rmf[i].normal);
+            let hw = (width * 0.5).max(1e-4);
+            let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
+            let hth = if section.closed {
+                (raw_th * 0.5).max(hw * 0.08).max(1e-4)
+            } else {
+                raw_th * 0.5
+            };
+            station_s.push(s_vec);
+            station_r.push(r_vec);
+            station_hw.push(hw);
+            station_hth.push(hth);
+        }
+
+        let body_end = if tip_mode == TipMode::WeldedPoint || tip_mode == TipMode::QuadChisel {
+            count - 1
+        } else {
+            count
+        };
+        let mut rings = Vec::with_capacity(body_end);
+        for i in 0..body_end {
+            rings.push(builder.emit_ring(
+                &section,
+                centers[i],
+                station_s[i],
+                station_r[i],
+                station_hw[i],
+                station_hth[i],
+            ));
+        }
+
+        if section.closed {
+            builder.cap_closed_ring(
+                &section,
+                &rings[0],
+                0.0,
+                u0_range,
+                uv1_inner_u,
+                station_s[0],
+                tangents[0],
+                true,
+                &active_regions,
+            );
+        }
+
+        for i in 0..(rings.len() - 1) {
+            builder.bridge_rings(
+                &section,
+                &rings[i],
+                &rings[i + 1],
+                s_arc[i] / total_arc,
+                s_arc[i + 1] / total_arc,
+                u0_range,
+                uv1_outer_u,
+                uv1_inner_u,
+                ([station_s[i], station_s[i + 1]], [tangents[i], tangents[i + 1]]),
+                &strip_groups,
+                &active_regions,
+            );
+        }
+
+        let last = count - 1;
+        if tip_mode == TipMode::BluntCap {
+            if section.closed {
+                builder.cap_closed_ring(
+                    &section,
+                    &rings[last],
+                    1.0,
+                    u0_range,
+                    uv1_inner_u,
+                    station_s[last],
+                    tangents[last],
+                    false,
+                    &active_regions,
+                );
+            }
+        } else {
+            let prev_idx = rings.len() - 1;
+            builder.finish_tip(
+                &section,
+                tip_mode,
+                &rings[prev_idx],
+                s_arc[prev_idx] / total_arc,
+                centers[last],
+                (tangents[last], station_r[last], station_s[last]),
+                (station_hw[last], station_hth[last]),
+                u0_range,
+                uv1_outer_u,
+                uv1_inner_u,
+                &strip_groups,
+                &active_regions,
+            );
+        }
+    }
+
+    let outer_faces = builder.outer_face_count();
+    let inner_faces = builder.inner_face_count();
+    let mesh = builder.build()?;
+    let polygons = mesh.polygon_count();
+    let report = SheetReport {
+        pairs: n_pairs,
+        section: section.name,
+        tip: spec.tip.clone(),
+        polygons,
+        outer_faces,
+        inner_faces,
+    };
+    Ok((mesh, report))
+}

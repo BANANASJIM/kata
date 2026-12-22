@@ -2,6 +2,7 @@
 mod anatomy;
 mod body;
 mod connect;
+mod curve;
 mod deform;
 mod export;
 mod expression;
@@ -118,9 +119,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         face::kernel_eye_layers,
         face::kernel_face_measure,
         hair::kernel_hair_cards,
-        hair::kernel_hair_style_resolve,
-        hair::kernel_hair_style_edit,
-        hair::kernel_hair_sheet_build,
+        hair::kernel_hair_sheet,
         layer::kernel_layer_strip,
         layer::kernel_layer_transfer,
         layer::kernel_layer_seat,
@@ -201,6 +200,13 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_resolve_clearance,
         deform::kernel_surface_conform,
         deform::kernel_surface_relax,
+        curve::kernel_curl_noise_3d,
+        curve::kernel_curve_resample,
+        curve::kernel_curve_field_deform,
+        curve::kernel_curve_helix,
+        curve::kernel_curve_braid,
+        curve::kernel_curve_gather,
+        curve::kernel_curve_sub_strands,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,

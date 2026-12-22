@@ -1,0 +1,364 @@
+"""Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers."""
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+from kata.core import packing
+from kata.core.algorithm import query, register
+from kata.core.value import Geometry
+from kata.kernels import native
+
+
+def _curve_whole(curves: Geometry) -> dict[str, Any]:
+    return {**curves.whole, "deliver": False}
+
+
+def _pack_curves(curves: Geometry) -> dict[str, Any]:
+    if "point" not in curves.corner or "size" not in curves.face:
+        curves = curves.replace(
+            corner={"point": np.empty(0, dtype=np.uint32)},
+            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        )
+    return packing.from_geometry(curves)
+
+
+def _to_float_list(value: float | Sequence[float]) -> list[float]:
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return [float(value)]
+    return [float(v) for v in value]
+
+
+@query(id="curl_noise_3d")
+def curl_noise_3d(  # noqa: PLR0913
+    points: ArrayLike,
+    *,
+    kind: str = "simplex",
+    seed: int = 0,
+    frequency: float = 4.0,
+    octaves: int = 2,
+    lacunarity: float = 2.0,
+    gain: float = 0.5,
+) -> NDArray[np.float32]:
+    """Evaluate deterministic divergence-free 3D curl-noise vectors at `(N, 3)` positions.
+
+    Uses three decorrelated 3D noise potentials and central finite-difference curl normalized by
+    `frequency`, returning `(N, 3)` finite `float32` vectors.
+
+    >>> import numpy as np
+    >>> vecs = curl_noise_3d([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], seed=7, frequency=3.0)
+    >>> vecs.shape, bool(np.isfinite(vecs).all())
+    ((2, 3), True)
+    """
+    return native.curl_noise_3d(
+        points,
+        kind=kind,
+        seed=seed,
+        frequency=frequency,
+        octaves=octaves,
+        lacunarity=lacunarity,
+        gain=gain,
+    )
+
+
+@register(id="curve_resample")
+def curve_resample(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    step_m: float | None = None,
+    count: int | None = None,
+    curvature_weight: float = 0.0,
+    smooth_positions: bool = True,
+    recompute_normals: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Resample directed-tree curves along arc length with Bishop RMF and optional curvature adaptation.
+
+    Treats `degree != 2` vertices (roots, tips, branch junctions) as exact segment endpoints. When
+    `curvature_weight > 0`, sample density increases smoothly in high-curvature bends while remaining
+    sparser along straight shafts. Transports `curve_normal` via Wang 2008 double-reflection RMF.
+
+    >>> from kata import Geometry
+    >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 1, 0], [0, 0.5, 0.1], [0, 0, 0]]},
+    ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
+    >>> out, report = curve_resample(g, count=5, curvature_weight=1.0)
+    >>> report["output_points"], out.whole["deliver"]
+    (5, False)
+    """
+    spec: dict[str, Any] = {
+        "step_m": step_m,
+        "count": count,
+        "curvature_weight": curvature_weight,
+        "smooth_positions": smooth_positions,
+        "recompute_normals": recompute_normals,
+    }
+    mesh, report = native.curve_resample(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_field_deform")
+def curve_field_deform(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    wave_amplitude: float = 0.0,
+    wave_frequency: float = 1.0,
+    wave_direction: Sequence[float] = (0.0, -1.0, 0.0),
+    wave_axis: Sequence[float] = (1.0, 0.0, 0.0),
+    wave_phase: float = 0.0,
+    curl_amplitude: float = 0.0,
+    curl_frequency: float = 4.0,
+    curl_seed: int = 0,
+    curl_octaves: int = 2,
+    curl_lacunarity: float = 2.0,
+    curl_gain: float = 0.5,
+    curl_kind: str = "simplex",
+    vortex_angle_deg: float = 0.0,
+    vortex_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    vortex_axis: Sequence[float] = (0.0, 1.0, 0.0),
+    vortex_falloff_m: float | None = None,
+    gravity: float | Sequence[float] = (0.0, 0.0, 0.0),
+    radial_expand: float = 0.0,
+    radial_origin: Sequence[float] = (0.0, 0.0, 0.0),
+    start_u: float = 0.0,
+    end_u: float = 1.0,
+    envelope_power: float = 1.5,
+    pin_root: bool = True,
+    preserve_length: bool = True,
+    transport: str = "rmf",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields.
+
+    Evaluates fields from world position so adjacent curves deform coherently without tearing, weighted
+    by a root-to-tip envelope pinning `u = 0` when `pin_root=True`. Supports `transport="rmf"` or `"none"`.
+
+    >>> from kata import Geometry
+    >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]]},
+    ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
+    >>> out, report = curve_field_deform(g, wave_amplitude=0.05, wave_frequency=1.0)
+    >>> bool(report["max_displacement_m"] > 0.0), out.point["position"][0].tolist()
+    (True, [0.0, 1.0, 0.0])
+    """
+    grav = (
+        [0.0, -float(gravity), 0.0]
+        if isinstance(gravity, (int, float, np.integer, np.floating))
+        else [float(c) for c in gravity]
+    )
+    spec: dict[str, Any] = {
+        "wave_amplitude": wave_amplitude,
+        "wave_frequency": wave_frequency,
+        "wave_direction": list(wave_direction),
+        "wave_axis": list(wave_axis),
+        "wave_phase": wave_phase,
+        "curl_amplitude": curl_amplitude,
+        "curl_frequency": curl_frequency,
+        "curl_seed": curl_seed,
+        "curl_octaves": curl_octaves,
+        "curl_lacunarity": curl_lacunarity,
+        "curl_gain": curl_gain,
+        "curl_kind": curl_kind,
+        "vortex_angle_deg": vortex_angle_deg,
+        "vortex_origin": list(vortex_origin),
+        "vortex_axis": list(vortex_axis),
+        "vortex_falloff_m": vortex_falloff_m,
+        "gravity": grav,
+        "radial_expand": radial_expand,
+        "radial_origin": list(radial_origin),
+        "start_u": start_u,
+        "end_u": end_u,
+        "envelope_power": envelope_power,
+        "pin_root": pin_root,
+        "preserve_length": preserve_length,
+        "transport": transport,
+    }
+    mesh, report = native.curve_field_deform(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_helix")
+def curve_helix(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    radius_m: float | Sequence[float] = 0.02,
+    turns: float = 2.0,
+    pitch_m: float | None = None,
+    eccentricity: float = 0.0,
+    phase_deg: float = 0.0,
+    spatial_phase: float = 0.0,
+    taper: float = 0.0,
+    start_u: float = 0.0,
+    end_u: float = 1.0,
+    ramp_u: float = 0.15,
+    handedness: float = 1.0,
+    outward_normal: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning.
+
+    `eccentricity=0` produces circular cylindrical or conical spirals; `eccentricity=1` produces planar
+    transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned.
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
+    >>> g = Geometry(point={"id": list(range(11)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(10)]}, whole={"deliver": False})
+    >>> out, report = curve_helix(g, radius_m=0.03, turns=1.5)
+    >>> bool(report["max_offset_m"] > 0.01), out.point["position"][0].tolist()
+    (True, [0.0, 1.0, 0.0])
+    """
+    spec: dict[str, Any] = {
+        "radius_m": _to_float_list(radius_m),
+        "turns": turns,
+        "pitch_m": pitch_m,
+        "eccentricity": eccentricity,
+        "phase_deg": phase_deg,
+        "spatial_phase": spatial_phase,
+        "taper": taper,
+        "start_u": start_u,
+        "end_u": end_u,
+        "ramp_u": ramp_u,
+        "handedness": handedness,
+        "outward_normal": outward_normal,
+    }
+    mesh, report = native.curve_helix(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_braid")
+def curve_braid(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    pattern: str = "three_strand",
+    crossings: float = 6.0,
+    width_m: float | None = None,
+    depth_m: float | None = None,
+    taper: float = 0.35,
+    start_u: float = 0.05,
+    end_u: float = 0.95,
+    samples: int | None = None,
+    strand_width_scale: float = 0.55,
+    feed_pairs: int = 3,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space.
+
+    Supports `pattern` values `"three_strand"`, `"fishtail"`, and `"french"`. Explicitly rejects branched
+    trees (`out_degree >= 2`) or invalid cyclic topologies with `ValueError`.
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
+    >>> g = Geometry(point={"id": list(range(11)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(10)]}, whole={"deliver": False})
+    >>> out, report = curve_braid(g, pattern="three_strand", crossings=4.0)
+    >>> report["output_strands"], out.whole["deliver"]
+    (3, False)
+    """
+    spec: dict[str, Any] = {
+        "pattern": pattern,
+        "crossings": crossings,
+        "width_m": width_m,
+        "depth_m": depth_m,
+        "taper": taper,
+        "start_u": start_u,
+        "end_u": end_u,
+        "samples": samples,
+        "strand_width_scale": strand_width_scale,
+        "feed_pairs": feed_pairs,
+    }
+    mesh, report = native.curve_braid(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_gather")
+def curve_gather(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    center: Sequence[float],
+    axis: Sequence[float] | None = None,
+    radius_m: float = 0.015,
+    gather_u: float = 0.35,
+    width_before: float = 0.25,
+    width_after: float = 0.25,
+    strength: float = 1.0,
+    pin_root: bool = True,
+    preserve_length: bool = True,
+    flare: float = 0.0,
+    min_clearance_m: float = 0.0,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff.
+
+    Supports optional radial packing clearance (`min_clearance_m`) to prevent collapse and optional post-cinch
+    radial `flare`, while maintaining coherent outward `curve_normal`.
+
+    >>> from kata import Geometry
+    >>> pts = [[-0.1, 1.0, 0.0], [-0.1, 0.5, 0.0], [-0.1, 0.0, 0.0],
+    ...        [0.1, 1.0, 0.0], [0.1, 0.5, 0.0], [0.1, 0.0, 0.0]]
+    >>> g = Geometry(point={"id": list(range(6)), "position": pts},
+    ...              edge={"point": [[0, 1], [1, 2], [3, 4], [4, 5]]}, whole={"deliver": False})
+    >>> out, report = curve_gather(g, center=[0.0, 0.5, 0.0], radius_m=0.01, gather_u=0.5)
+    >>> bool(report["max_displacement_m"] > 0.05), report["roots"]
+    (True, 2)
+    """
+    spec: dict[str, Any] = {
+        "center": list(center),
+        "axis": None if axis is None else list(axis),
+        "radius_m": radius_m,
+        "gather_u": gather_u,
+        "width_before": width_before,
+        "width_after": width_after,
+        "strength": strength,
+        "pin_root": pin_root,
+        "preserve_length": preserve_length,
+        "flare": flare,
+        "min_clearance_m": min_clearance_m,
+    }
+    mesh, report = native.curve_gather(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_sub_strands")
+def curve_sub_strands(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    count: int = 2,
+    width_scale: float = 0.35,
+    thickness_scale: float = 0.5,
+    lateral_offset_m: float | None = None,
+    normal_offset_m: float = 0.003,
+    jitter_amplitude_m: float = 0.008,
+    jitter_frequency: float = 6.0,
+    start_u_range: tuple[float, float] = (0.0, 0.2),
+    end_u_range: tuple[float, float] = (0.75, 1.0),
+    root_taper: float = 0.6,
+    tip_taper: float = 0.1,
+    seed: int = 0,
+    include_parents: bool = False,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter.
+
+    Pure curve-to-curve generator preserving segment boundaries and `edge["region/*"]` masks. Set
+    `include_parents=True` to return parents and generated sub-strands merged into one curve `Geometry`.
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0 - 0.2 * i, 0.0] for i in range(6)]
+    >>> g = Geometry(point={"id": list(range(6)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(5)]}, whole={"deliver": False})
+    >>> out, report = curve_sub_strands(g, count=3, seed=42)
+    >>> report["generated_strands"], out.whole["deliver"]
+    (3, False)
+    """
+    spec: dict[str, Any] = {
+        "count": count,
+        "width_scale": width_scale,
+        "thickness_scale": thickness_scale,
+        "lateral_offset_m": lateral_offset_m,
+        "normal_offset_m": normal_offset_m,
+        "jitter_amplitude_m": jitter_amplitude_m,
+        "jitter_frequency": jitter_frequency,
+        "start_u_range": [float(start_u_range[0]), float(start_u_range[1])],
+        "end_u_range": [float(end_u_range[0]), float(end_u_range[1])],
+        "root_taper": root_taper,
+        "tip_taper": tip_taper,
+        "seed": seed,
+        "include_parents": include_parents,
+    }
+    mesh, report = native.curve_sub_strands(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
