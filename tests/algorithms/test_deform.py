@@ -2199,6 +2199,8 @@ def test_surface_relax_equalize_validation_and_recipe_replay(tmp_path: Path) -> 
         deform.surface_relax(grid, plane, mode="equalize", max_aspect=0.5)
     with pytest.raises(ValueError, match="max_aspect"):
         deform.surface_relax(grid, plane, mode="equalize", max_aspect=float("nan"))
+    with pytest.raises(ValueError, match="max_aspect"):
+        deform.surface_relax(grid, plane, mode="equalize", max_aspect=float("inf"))
     with pytest.raises(TypeError, match="max_aspect"):
         deform.surface_relax(grid, plane, mode="equalize", max_aspect=True)
     with pytest.raises(TypeError, match="max_aspect"):
@@ -2231,3 +2233,82 @@ def test_surface_relax_equalize_validation_and_recipe_replay(tmp_path: Path) -> 
     assert isinstance(orig_g, kata.Geometry)
     assert isinstance(reb_g, kata.Geometry)
     np.testing.assert_array_equal(reb_g.point["position"], orig_g.point["position"])
+
+
+def test_surface_relax_equalize_multiscale_triangle_invariance_and_uv_seam_parity() -> None:
+    # 1. Multi-scale mesh (0.1 m coarse quads + 2x2 grid of 0.001 m fine square quads):
+    #    fine 2.0 mm square patch retains > 99.9% of its size under equalize and isotropic.
+    plane = kata.Geometry.polygons([[-1, -1, 0], [2, -1, 0], [2, 2, 0], [-1, 2, 0]], [[0, 1, 2, 3]], 4)
+    coarse_pts = [[c * 0.1, r * 0.1, 0.0] for r in range(3) for c in range(3)]
+    fine_pts = [[0.5 + c * 0.001, r * 0.001, 0.0] for r in range(3) for c in range(3)]
+    coarse_quads = [
+        [r * 3 + c, r * 3 + c + 1, (r + 1) * 3 + c + 1, (r + 1) * 3 + c] for r in range(2) for c in range(2)
+    ]
+    fine_quads = [
+        [9 + r * 3 + c, 9 + r * 3 + c + 1, 9 + (r + 1) * 3 + c + 1, 9 + (r + 1) * 3 + c]
+        for r in range(2)
+        for c in range(2)
+    ]
+    multiscale = kata.Geometry.polygons(coarse_pts + fine_pts, coarse_quads + fine_quads, 4)
+
+    for mode in ("equalize", "isotropic"):
+        out_ms, rep_ms = deform.surface_relax(multiscale, plane, iterations=20, step=0.4, mode=mode, boundary="free")
+        assert rep_ms["folds"]["inverted"] == 0
+        fine_out = out_ms.point["position"][9:].astype(np.float64)
+        span_x = float(fine_out[:, 0].max() - fine_out[:, 0].min())
+        span_y = float(fine_out[:, 1].max() - fine_out[:, 1].min())
+        assert span_x > 0.002 * 0.999
+        assert span_y > 0.002 * 0.999
+
+    # 2. Pure-triangle scale invariance (scale=1e-3 vs scale=10.0) under mode="equalize".
+    tri_norm_outputs: list[NDArray[np.float64]] = []
+    for scale in (1e-3, 10.0):
+        s_plane = kata.Geometry.polygons(
+            [
+                [-2 * scale, -2 * scale, 0],
+                [3 * scale, -2 * scale, 0],
+                [3 * scale, 3 * scale, 0],
+                [-2 * scale, 3 * scale, 0],
+            ],
+            [[0, 1, 2, 3]],
+            4,
+        )
+        xs = [0.0, 0.12 * scale, 0.55 * scale, scale]
+        ys = [0.0, 0.15 * scale, 0.60 * scale, scale]
+        t_pts = [[x, y, 0.0] for y in ys for x in xs]
+        t_tris = [
+            tri
+            for r in range(3)
+            for c in range(3)
+            for tri in (
+                [r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1],
+                [r * 4 + c, (r + 1) * 4 + c + 1, (r + 1) * 4 + c],
+            )
+        ]
+        tri_mesh = kata.Geometry.polygons(t_pts, t_tris, 3)
+        out_tri, rep_tri = deform.surface_relax(
+            tri_mesh, s_plane, iterations=15, step=0.4, mode="equalize", boundary="fix"
+        )
+        assert rep_tri["moved"] > 0
+        tri_norm_outputs.append(out_tri.point["position"].astype(np.float64) / scale)
+    np.testing.assert_allclose(tri_norm_outputs[0], tri_norm_outputs[1], atol=1e-6, rtol=0.0)
+
+    # 3. UV-seam bit-parity in mode="equalize": split seam twins stay welded identically to unsplit mesh.
+    xs_u = [0.0, 0.25, 0.5, 0.75, 1.0]
+    skew_pts = np.array([[x, y, 0.0] for y in xs_u for x in xs_u], dtype=np.float32)
+    for r in range(1, 4):
+        skew_pts[r * 5 + 1 : r * 5 + 4, 0] += 0.14 if r % 2 == 1 else -0.14
+    quads_5 = [[r * 5 + c, r * 5 + c + 1, (r + 1) * 5 + c + 1, (r + 1) * 5 + c] for r in range(4) for c in range(4)]
+    unsplit = kata.Geometry.polygons(skew_pts, quads_5, 4)
+    seam_uv = np.zeros((len(quads_5) * 4, 2), dtype=np.float32)
+    for q_idx, q in enumerate(quads_5):
+        col = q_idx % 4
+        u_shift = 0.5 if col >= 2 else 0.0
+        for k, v in enumerate(q):
+            seam_uv[q_idx * 4 + k] = [skew_pts[v, 0] + u_shift, skew_pts[v, 1]]
+    seamed = unsplit.replace(corner={"uv": seam_uv})
+
+    out_unsplit, _ = deform.surface_relax(unsplit, plane, iterations=20, step=0.4, mode="equalize")
+    out_seamed, _ = deform.surface_relax(seamed, plane, iterations=20, step=0.4, mode="equalize")
+    np.testing.assert_array_equal(out_seamed.point["position"], out_unsplit.point["position"])
+    np.testing.assert_array_equal(out_seamed.corner["uv"], seam_uv)

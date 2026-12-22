@@ -1986,4 +1986,227 @@ mod tests {
         assert_eq!(rep.quad_skew_max_deg_before, 0.0);
         assert_eq!(rep.quad_skew_max_deg_after, 0.0);
     }
+
+    #[test]
+    fn multiscale_fine_quad_patch_retains_size_under_equalize_and_isotropic() {
+        let target = quad_grid_mesh(&[-1.0, 2.0], &[-1.0, 2.0], |_, _| 0.0);
+        // Coarse 2x2 grid of 0.1 m quads + separate fine 2x2 grid of 0.001 m square quads (2.0 mm span).
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        let mut polygon_sizes = Vec::new();
+
+        for r in 0..3_u16 {
+            for c in 0..3_u16 {
+                positions.push([f32::from(c) * 0.1, f32::from(r) * 0.1, 0.0]);
+            }
+        }
+        for r in 0..2_u32 {
+            for c in 0..2_u32 {
+                let i00 = r * 3 + c;
+                indices.push([i00, i00 + 1, i00 + 4]);
+                indices.push([i00, i00 + 4, i00 + 3]);
+                polygon_sizes.push(4);
+            }
+        }
+
+        let fine_start = positions.len();
+        for r in 0..3_u16 {
+            for c in 0..3_u16 {
+                positions.push([f32::from(c).mul_add(0.001, 0.5), f32::from(r) * 0.001, 0.0]);
+            }
+        }
+        for r in 0..2_u32 {
+            for c in 0..2_u32 {
+                let base = u32::try_from(fine_start).expect("fine_start");
+                let i00 = base + r * 3 + c;
+                indices.push([i00, i00 + 1, i00 + 4]);
+                indices.push([i00, i00 + 4, i00 + 3]);
+                polygon_sizes.push(4);
+            }
+        }
+
+        let n = positions.len();
+        let mesh = Mesh {
+            point_ids: Some((100..).take(n).collect()),
+            face_ids: Some((500..).take(polygon_sizes.len()).collect()),
+            positions: positions.into(),
+            indices: indices.into(),
+            polygon_sizes: Some(polygon_sizes.into()),
+            normals: Some(vec![[0.0, 0.0, 1.0]; n].into()),
+            ..Mesh::default()
+        };
+
+        for mode in [RelaxMode::Equalize, RelaxMode::Isotropic] {
+            let (out, rep) = relax(
+                &mesh,
+                &target,
+                None,
+                &[],
+                &[],
+                None,
+                Options {
+                    iterations: 20,
+                    step: 0.4,
+                    mode,
+                    boundary: BoundaryMode::Free,
+                    ..default_opts()
+                },
+            )
+            .expect("multiscale relax");
+            assert_eq!(rep.folds.inverted, 0);
+            let fine = &out.positions[fine_start..];
+            let min_x = fine.iter().map(|p| f64::from(p[0])).fold(f64::INFINITY, f64::min);
+            let max_x = fine.iter().map(|p| f64::from(p[0])).fold(f64::NEG_INFINITY, f64::max);
+            let min_y = fine.iter().map(|p| f64::from(p[1])).fold(f64::INFINITY, f64::min);
+            let max_y = fine.iter().map(|p| f64::from(p[1])).fold(f64::NEG_INFINITY, f64::max);
+            let width = max_x - min_x;
+            let height = max_y - min_y;
+            assert!(
+                width > 0.002 * 0.999 && height > 0.002 * 0.999,
+                "mode={mode:?} fine patch imploded: width={width} height={height}"
+            );
+        }
+    }
+
+    #[test]
+    fn pure_triangle_equalize_is_scale_invariant() {
+        let mut normalized_positions = Vec::new();
+        for scale in [1e-3_f64, 10.0_f64] {
+            let target = quad_grid_mesh(&[-2.0 * scale, 3.0 * scale], &[-2.0 * scale, 3.0 * scale], |_, _| 0.0);
+            let xs = [0.0, 0.12 * scale, 0.55 * scale, scale];
+            let ys = [0.0, 0.15 * scale, 0.60 * scale, scale];
+            let mut positions = Vec::with_capacity(16);
+            for &y in &ys {
+                for &x in &xs {
+                    positions.push(DVec3::new(x, y, 0.0).as_vec3().to_array());
+                }
+            }
+            let mut indices = Vec::with_capacity(18);
+            for r in 0..3_u32 {
+                for c in 0..3_u32 {
+                    let i00 = r * 4 + c;
+                    indices.push([i00, i00 + 1, i00 + 5]);
+                    indices.push([i00, i00 + 5, i00 + 4]);
+                }
+            }
+            let tri_mesh = Mesh {
+                point_ids: Some((1..=16).collect()),
+                face_ids: Some((1..=18).collect()),
+                positions: positions.into(),
+                indices: indices.into(),
+                normals: Some(vec![[0.0, 0.0, 1.0]; 16].into()),
+                ..Mesh::default()
+            };
+            let (out, rep) = relax(
+                &tri_mesh,
+                &target,
+                None,
+                &[],
+                &[],
+                None,
+                Options {
+                    iterations: 15,
+                    step: 0.4,
+                    mode: RelaxMode::Equalize,
+                    boundary: BoundaryMode::Fix,
+                    ..default_opts()
+                },
+            )
+            .expect("pure tri equalize");
+            assert!(rep.moved > 0);
+            let norm_pos: Vec<[f64; 3]> = out
+                .positions
+                .iter()
+                .map(|p| {
+                    [
+                        f64::from(p[0]) / scale,
+                        f64::from(p[1]) / scale,
+                        f64::from(p[2]) / scale,
+                    ]
+                })
+                .collect();
+            normalized_positions.push(norm_pos);
+        }
+        let max_diff = normalized_positions[0]
+            .iter()
+            .zip(&normalized_positions[1])
+            .flat_map(|(a, b)| [(a[0] - b[0]).abs(), (a[1] - b[1]).abs(), (a[2] - b[2]).abs()])
+            .fold(0.0_f64, f64::max);
+        assert!(max_diff < 1e-6, "pure-triangle scale drift: max_diff={max_diff}");
+    }
+
+    #[test]
+    fn equalize_uv_seam_twins_stay_bit_identical_to_unsplit_mesh() {
+        let target = quad_grid_mesh(&[-1.0, 2.0], &[-1.0, 2.0], |_, _| 0.0);
+        let mut unsplit = quad_grid_mesh(&[0.0, 0.25, 0.5, 0.75, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0], |_, _| 0.0);
+        let mut pos = unsplit.positions.to_vec();
+        for r in 1..4 {
+            let shift = if r % 2 == 1 { 0.14_f32 } else { -0.14_f32 };
+            for c in 1..4 {
+                pos[r * 5 + c][0] += shift;
+            }
+        }
+        unsplit.positions = pos.clone().into();
+
+        // Split column 2 (x ~ 0.5) into seam twin rows sharing identical point_ids for columns 2..4 quads.
+        let mut split_pos = pos;
+        let mut split_ids = unsplit.point_keys().into_owned();
+        let mut split_uvs: Vec<[f32; 2]> = split_pos.iter().map(|p| [p[0], p[1]]).collect();
+        let mut seam_twin = BTreeMap::new();
+        for r in 0..5_usize {
+            let orig_row = r * 5 + 2;
+            let twin_row = split_pos.len();
+            split_pos.push(split_pos[orig_row]);
+            split_ids.push(split_ids[orig_row]);
+            split_uvs.push([split_uvs[orig_row][0] + 0.5, split_uvs[orig_row][1]]);
+            seam_twin.insert(orig_row, twin_row);
+        }
+        let mut split_indices = unsplit.indices.to_vec();
+        for (q_idx, tri_pair) in split_indices.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let col = q_idx % 4;
+            if col >= 2 {
+                for tri in tri_pair {
+                    for corner in tri {
+                        if let Some(&twin) = seam_twin.get(&(*corner as usize)) {
+                            *corner = u32::try_from(twin).expect("twin");
+                        }
+                    }
+                }
+            }
+        }
+        let split_mesh = Mesh {
+            point_ids: Some(split_ids.into()),
+            face_ids: unsplit.face_ids.clone(),
+            positions: split_pos.into(),
+            indices: split_indices.into(),
+            polygon_sizes: unsplit.polygon_sizes.clone(),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 30].into()),
+            uvs: Some(split_uvs.into()),
+            ..Mesh::default()
+        };
+
+        let opts = Options {
+            iterations: 20,
+            step: 0.4,
+            mode: RelaxMode::Equalize,
+            ..default_opts()
+        };
+        let (out_unsplit, _) = relax(&unsplit, &target, None, &[], &[], None, opts).expect("unsplit");
+        let (out_split, _) = relax(&split_mesh, &target, None, &[], &[], None, opts).expect("split");
+
+        for row in 0..25 {
+            assert_eq!(
+                out_split.positions[row].map(f32::to_bits),
+                out_unsplit.positions[row].map(f32::to_bits),
+                "row {row} diverged from unsplit"
+            );
+        }
+        for (orig_row, twin_row) in seam_twin {
+            assert_eq!(
+                out_split.positions[twin_row].map(f32::to_bits),
+                out_split.positions[orig_row].map(f32::to_bits),
+                "seam twin {twin_row} separated from {orig_row}"
+            );
+        }
+    }
 }

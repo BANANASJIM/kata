@@ -5,6 +5,7 @@ use glam::DVec3;
 const AREA_EPS: f64 = 1e-18;
 const DIR_EPS: f64 = 1e-12;
 const REG_SCALE: f64 = 1e-4;
+const COLLAPSED_EDGE_SCALE: f64 = 1e-4;
 const MAX_STEP_EDGE_MULT: f64 = 2.0;
 
 struct QuadTarget {
@@ -22,6 +23,31 @@ pub struct TmopTargets {
     non_quad_h2: Vec<f64>,
 }
 
+fn mean_quad_edge_sq(quads: &[[usize; 4]], pos: &[DVec3]) -> Option<f64> {
+    let mut sum = 0.0_f64;
+    let mut count = 0_u32;
+    for &q in quads {
+        for k in 0..4 {
+            sum += pos[q[k]].distance_squared(pos[q[(k + 1) % 4]]);
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / f64::from(count)).filter(|&h| h > AREA_EPS)
+}
+
+fn mean_poly_edge_sq(polys: &[Vec<usize>], pos: &[DVec3]) -> Option<f64> {
+    let mut sum = 0.0_f64;
+    let mut count = 0_u32;
+    for poly in polys {
+        let m = poly.len();
+        for i in 0..m {
+            sum += pos[poly[i]].distance_squared(pos[poly[(i + 1) % m]]);
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / f64::from(count)).filter(|&h| h > AREA_EPS)
+}
+
 impl TmopTargets {
     pub fn build(
         quads: &[[usize; 4]],
@@ -30,19 +56,9 @@ impl TmopTargets {
         isotropic: bool,
         max_aspect: f64,
     ) -> Self {
-        let mut edge_sq_sum = 0.0_f64;
-        let mut edge_count = 0_u32;
-        for &q in quads {
-            for k in 0..4 {
-                edge_sq_sum += orig_pos[q[k]].distance_squared(orig_pos[q[(k + 1) % 4]]);
-                edge_count += 1;
-            }
-        }
-        let mesh_h2 = if edge_count > 0 {
-            (edge_sq_sum / f64::from(edge_count)).max(AREA_EPS)
-        } else {
-            1.0
-        };
+        let mesh_h2 = mean_quad_edge_sq(quads, orig_pos)
+            .or_else(|| mean_poly_edge_sq(non_quad_polys, orig_pos))
+            .unwrap_or(1.0);
 
         let inv_max_aspect = 1.0 / max_aspect;
         let quad_targets = quads
@@ -59,7 +75,9 @@ impl TmopTargets {
                 } else {
                     (lu.max(DIR_EPS) / lv.max(DIR_EPS)).clamp(inv_max_aspect, max_aspect)
                 };
-                let area_scale = (lu * lv).max(mesh_h2).max(AREA_EPS);
+                // Keep regularization proportional to each quad's own scale; fall back to mesh_h2 only if zero-sized.
+                let local_scale = (lu * lv).max(COLLAPSED_EDGE_SCALE * lu.max(lv).powi(2));
+                let area_scale = if local_scale > AREA_EPS { local_scale } else { mesh_h2 };
                 QuadTarget {
                     corners,
                     s_u: a_tgt.sqrt(),
@@ -76,7 +94,8 @@ impl TmopTargets {
                     .map(|i| orig_pos[poly[i]].distance_squared(orig_pos[poly[(i + 1) % m]]))
                     .sum();
                 let count = u32::try_from(m).unwrap_or(u32::MAX);
-                (sum / f64::from(count)).max(mesh_h2).max(AREA_EPS)
+                let mean_sq = if count > 0 { sum / f64::from(count) } else { 0.0 };
+                if mean_sq > AREA_EPS { mean_sq } else { mesh_h2 }
             })
             .collect();
 
@@ -363,5 +382,50 @@ mod tests {
             -perturb,
             deltas[4]
         );
+    }
+
+    #[test]
+    fn collapsed_edge_and_all_coincident_quads_remain_finite_and_locally_scaled() {
+        let pos = vec![
+            // Coarse 0.1 m quad (0..4)
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.1, 0.0, 0.0),
+            DVec3::new(0.1, 0.1, 0.0),
+            DVec3::new(0.0, 0.1, 0.0),
+            // Collapsed-edge quad: lu = 0.01, lv = 0.0 (4..8)
+            DVec3::new(0.5, 0.0, 0.0),
+            DVec3::new(0.51, 0.0, 0.0),
+            DVec3::new(0.51, 0.0, 0.0),
+            DVec3::new(0.5, 0.0, 0.0),
+            // All-coincident quad: lu = 0.0, lv = 0.0 (8..12)
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            // Fine 0.001 m triangle alongside the coarse quad (12..15)
+            DVec3::new(1.5, 0.0, 0.0),
+            DVec3::new(1.501, 0.0, 0.0),
+            DVec3::new(1.5, 0.001, 0.0),
+        ];
+        let quads = vec![[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]];
+        let tris = vec![vec![12, 13, 14]];
+        let targets = TmopTargets::build(&quads, &tris, &pos, false, 3.5);
+        // Collapsed-edge quad uses COLLAPSED_EDGE_SCALE * lu^2, not coarse mesh_h2.
+        let expected_collapsed_delta = REG_SCALE * COLLAPSED_EDGE_SCALE * 0.01_f64.powi(2);
+        assert!((targets.quads[1].delta - expected_collapsed_delta).abs() < 1e-18);
+        // All-coincident quad falls back to positive mesh_h2.
+        assert!(targets.quads[2].delta > 0.0 && targets.quads[2].delta.is_finite());
+        // Fine triangle keeps its own local scale (~1.33e-6) rather than coarse mesh_h2 (~3.4e-3).
+        assert!(targets.non_quad_h2[0] < 1e-5);
+
+        let normals = vec![DVec3::Z; pos.len()];
+        let max_edges = vec![
+            0.1, 0.1, 0.1, 0.1, 0.01, 0.01, 0.01, 0.01, 0.0, 0.0, 0.0, 0.0, 0.002, 0.002, 0.002,
+        ];
+        let deltas = targets.compute_raw_deltas(&pos, &normals, &max_edges);
+        assert!(deltas.iter().all(|d| d.is_finite()));
+        for d in &deltas[8..12] {
+            assert_eq!(*d, DVec3::ZERO);
+        }
     }
 }
