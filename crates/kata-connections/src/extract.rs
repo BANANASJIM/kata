@@ -477,40 +477,80 @@ fn summarize_slice(
     })
 }
 
-fn endpoint_slice(comp: &WeldedComponent, field: &[f64], at_max: bool, fallback_thickness_m: f64) -> Option<SliceInfo> {
+fn endpoint_slices(comp: &WeldedComponent, field: &[f64], at_max: bool, fallback_thickness_m: f64) -> Vec<SliceInfo> {
     let target = if at_max { 1.0 } else { 0.0 };
-    let mut pts = Vec::new();
-    let mut nrm_sum = DVec3::ZERO;
-    for (i, &val) in field.iter().enumerate() {
-        let dist = (val - target).abs();
-        if dist <= LEVEL_CAP_EPS {
-            pts.push(DVec3::from(comp.local_pos[i]));
-            nrm_sum += comp.local_nrm[i];
-        }
-    }
-    if pts.is_empty() {
-        let best_idx = field
+    let mut cap_verts: Vec<usize> = field
+        .iter()
+        .enumerate()
+        .filter(|&(_, &val)| (val - target).abs() <= LEVEL_CAP_EPS)
+        .map(|(i, _)| i)
+        .collect();
+    if cap_verts.is_empty() {
+        let Some((best_idx, _)) = field
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| (**a - target).abs().total_cmp(&(**b - target).abs()))?
-            .0;
-        pts.push(DVec3::from(comp.local_pos[best_idx]));
-        nrm_sum = comp.local_nrm[best_idx];
+            .min_by(|(_, a), (_, b)| (**a - target).abs().total_cmp(&(**b - target).abs()))
+        else {
+            return Vec::new();
+        };
+        cap_verts.push(best_idx);
     }
-    let centroid = pts.iter().copied().sum::<DVec3>() / usize_to_f64(pts.len());
-    let (span_major, span_minor) = cross_section_extents(&pts, centroid, None);
-    let avg_len = nrm_sum.length() / usize_to_f64(pts.len());
-    let normal_hint = (avg_len > 0.25).then(|| nrm_sum.normalize());
-    Some(SliceInfo {
-        level: target,
-        points: pts,
-        centroid,
-        is_closed: false,
-        arc_len: span_major,
-        width_m: span_major.max(MIN_WIDTH_M),
-        thickness_m: span_minor.max(fallback_thickness_m),
-        normal_hint,
-    })
+
+    let n_local = comp.local_pos.len();
+    let mut in_cap = vec![false; n_local];
+    for &v in &cap_verts {
+        in_cap[v] = true;
+    }
+    let mut cap_adj: HashMap<usize, Vec<usize>> = HashMap::with_capacity(cap_verts.len());
+    for &[a, b, c] in &comp.local_tris {
+        let tri = [a as usize, b as usize, c as usize];
+        for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            if in_cap[u] && in_cap[v] {
+                cap_adj.entry(u).or_default().push(v);
+                cap_adj.entry(v).or_default().push(u);
+            }
+        }
+    }
+
+    let mut visited = vec![false; n_local];
+    let mut slices = Vec::new();
+    for &seed in &cap_verts {
+        if visited[seed] {
+            continue;
+        }
+        let mut queue = VecDeque::new();
+        queue.push_back(seed);
+        visited[seed] = true;
+        let mut group = Vec::new();
+        while let Some(u) = queue.pop_front() {
+            group.push(u);
+            if let Some(nbs) = cap_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited[nb] {
+                        visited[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        let pts: Vec<DVec3> = group.iter().map(|&v| DVec3::from(comp.local_pos[v])).collect();
+        let nrm_sum: DVec3 = group.iter().map(|&v| comp.local_nrm[v]).sum();
+        let centroid = pts.iter().copied().sum::<DVec3>() / usize_to_f64(pts.len());
+        let (span_major, span_minor) = cross_section_extents(&pts, centroid, None);
+        let avg_len = nrm_sum.length() / usize_to_f64(pts.len());
+        let normal_hint = (avg_len > 0.25).then(|| nrm_sum.normalize());
+        slices.push(SliceInfo {
+            level: target,
+            points: pts,
+            centroid,
+            is_closed: false,
+            arc_len: span_major,
+            width_m: span_major.max(MIN_WIDTH_M),
+            thickness_m: span_minor.max(fallback_thickness_m),
+            normal_hint,
+        });
+    }
+    slices
 }
 
 fn slice_component_levels(
@@ -522,19 +562,11 @@ fn slice_component_levels(
     let mut levels = Vec::with_capacity(n_levels);
     for k in 0..n_levels {
         if k == 0 {
-            let mut v = Vec::new();
-            if let Some(s) = endpoint_slice(comp, field, false, fallback_thickness_m) {
-                v.push(s);
-            }
-            levels.push(v);
+            levels.push(endpoint_slices(comp, field, false, fallback_thickness_m));
             continue;
         }
         if k + 1 == n_levels {
-            let mut v = Vec::new();
-            if let Some(s) = endpoint_slice(comp, field, true, fallback_thickness_m) {
-                v.push(s);
-            }
-            levels.push(v);
+            levels.push(endpoint_slices(comp, field, true, fallback_thickness_m));
             continue;
         }
         let iso = usize_to_f64(k) / usize_to_f64(n_levels - 1);
@@ -550,7 +582,7 @@ fn slice_component_levels(
     Ok(levels)
 }
 
-fn uv_gradient_alignment(comp: &WeldedComponent, mesh: &Mesh, field: &[f64], centroids: &[DVec3]) -> f64 {
+fn uv_gradient_alignment(comp: &WeldedComponent, mesh: &Mesh, field: &[f64], centroids: &[(f64, DVec3)]) -> f64 {
     let mut total_area = 0.0_f64;
     let mut aligned_area = 0.0_f64;
     for &ti in &comp.raw_tris {
@@ -571,11 +603,11 @@ fn uv_gradient_alignment(comp: &WeldedComponent, mesh: &Mesh, field: &[f64], cen
             continue;
         };
         let mean_s = (va + vb + vc) / 3.0;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let seg_idx = ((mean_s * usize_to_f64(centroids.len() - 1)).floor() as usize).min(centroids.len() - 2);
-        let seg_dir = (centroids[seg_idx + 1] - centroids[seg_idx])
-            .try_normalize()
-            .unwrap_or(grad_dir);
+        let hi_pos = centroids.partition_point(|&(lvl, _)| lvl <= mean_s);
+        let seg_idx = hi_pos.saturating_sub(1).min(centroids.len() - 2);
+        let Some(seg_dir) = (centroids[seg_idx + 1].1 - centroids[seg_idx].1).try_normalize() else {
+            continue;
+        };
         if grad_dir.dot(seg_dir) > 0.2 {
             aligned_area += area;
         }
@@ -633,19 +665,19 @@ fn check_uv_axis(
 
     let probe_levels = spec.samples.clamp(6, 16);
     let levels = slice_component_levels(comp, &field, probe_levels, spec.fallback_thickness_m).ok()?;
-    let centroids: Vec<DVec3> = levels
+    let centroids: Vec<(f64, DVec3)> = levels
         .iter()
         .filter_map(|slices| {
             slices
                 .iter()
                 .max_by(|a, b| a.arc_len.total_cmp(&b.arc_len))
-                .map(|s| s.centroid)
+                .map(|s| (s.level, s.centroid))
         })
         .collect();
     if centroids.len() < 3 {
         return None;
     }
-    let arc_len: f64 = centroids.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let arc_len: f64 = centroids.windows(2).map(|w| w[0].1.distance(w[1].1)).sum();
     if arc_len < spec.min_length_m {
         return None;
     }
@@ -656,7 +688,7 @@ fn check_uv_axis(
     let mut reverse_steps = 0_usize;
     let mut valid_pairs = 0_usize;
     for w in centroids.windows(3) {
-        if let (Some(d0), Some(d1)) = ((w[1] - w[0]).try_normalize(), (w[2] - w[1]).try_normalize()) {
+        if let (Some(d0), Some(d1)) = ((w[1].1 - w[0].1).try_normalize(), (w[2].1 - w[1].1).try_normalize()) {
             valid_pairs += 1;
             if d0.dot(d1) < -0.5 {
                 reverse_steps += 1;
@@ -670,30 +702,11 @@ fn check_uv_axis(
     Some((field, arc_len))
 }
 
-fn try_tier1_uv_field(comp: &WeldedComponent, mesh: &Mesh, spec: &ExtractStrandsSpec) -> Option<Vec<f64>> {
-    let uvs = mesh.uvs.as_deref()?;
-    let cand_v = check_uv_axis(comp, mesh, uvs, 1, spec);
-    let cand_u = check_uv_axis(comp, mesh, uvs, 0, spec);
-    match (cand_v, cand_u) {
-        (Some((fv, lv)), Some((fu, lu))) => {
-            if lv >= lu {
-                Some(fv)
-            } else {
-                Some(fu)
-            }
-        }
-        (Some((fv, _)), None) => Some(fv),
-        (None, Some((fu, _))) => Some(fu),
-        (None, None) => None,
-    }
-}
-
-fn orient_field(comp: &WeldedComponent, field: &mut [f64], anchor: Option<&Projector>) {
+fn field_endpoint_centroids(comp: &WeldedComponent, field: &[f64]) -> Option<(DVec3, DVec3)> {
     let mut low_sum = DVec3::ZERO;
     let mut low_cnt = 0_usize;
     let mut high_sum = DVec3::ZERO;
     let mut high_cnt = 0_usize;
-
     for (i, &val) in field.iter().enumerate() {
         let p = DVec3::from(comp.local_pos[i]);
         if val <= 0.15 {
@@ -705,10 +718,56 @@ fn orient_field(comp: &WeldedComponent, field: &mut [f64], anchor: Option<&Proje
         }
     }
     if low_cnt == 0 || high_cnt == 0 {
-        return;
+        return None;
     }
-    let low_c = low_sum / usize_to_f64(low_cnt);
-    let high_c = high_sum / usize_to_f64(high_cnt);
+    Some((low_sum / usize_to_f64(low_cnt), high_sum / usize_to_f64(high_cnt)))
+}
+
+fn try_tier1_uv_field(
+    comp: &WeldedComponent,
+    mesh: &Mesh,
+    spec: &ExtractStrandsSpec,
+    anchor: Option<&Projector>,
+) -> Option<Vec<f64>> {
+    let uvs = mesh.uvs.as_deref()?;
+    let cand_v = check_uv_axis(comp, mesh, uvs, 1, spec);
+    let cand_u = check_uv_axis(comp, mesh, uvs, 0, spec);
+    match (cand_v, cand_u) {
+        (Some((fv, lv)), Some((fu, lu))) => {
+            if let (Some((low_v, high_v)), Some((low_u, high_u))) =
+                (field_endpoint_centroids(comp, &fv), field_endpoint_centroids(comp, &fu))
+            {
+                let sig_thresh = 0.12 * lv.max(lu).max(1e-3);
+                if let Some(proj) = anchor {
+                    let sep_v = (f64::from(proj.closest(high_v.as_vec3().to_array()).distance)
+                        - f64::from(proj.closest(low_v.as_vec3().to_array()).distance))
+                    .abs();
+                    let sep_u = (f64::from(proj.closest(high_u.as_vec3().to_array()).distance)
+                        - f64::from(proj.closest(low_u.as_vec3().to_array()).distance))
+                    .abs();
+                    if (sep_v - sep_u).abs() > 1e-3 && sep_v.max(sep_u) > sig_thresh {
+                        return Some(if sep_v >= sep_u { fv } else { fu });
+                    }
+                } else {
+                    let dy_v = (high_v.y - low_v.y).abs();
+                    let dy_u = (high_u.y - low_u.y).abs();
+                    if (dy_v - dy_u).abs() > 1e-3 && dy_v.max(dy_u) > sig_thresh {
+                        return Some(if dy_v >= dy_u { fv } else { fu });
+                    }
+                }
+            }
+            Some(if lv >= lu { fv } else { fu })
+        }
+        (Some((fv, _)), None) => Some(fv),
+        (None, Some((fu, _))) => Some(fu),
+        (None, None) => None,
+    }
+}
+
+fn orient_field(comp: &WeldedComponent, field: &mut [f64], anchor: Option<&Projector>) {
+    let Some((low_c, high_c)) = field_endpoint_centroids(comp, field) else {
+        return;
+    };
 
     let should_flip = anchor.map_or(high_c.y > low_c.y, |proj| {
         let d_low = proj.closest(low_c.as_vec3().to_array()).distance;
@@ -948,8 +1007,6 @@ fn build_reeb_tree(levels: &[Vec<SliceInfo>], persistence_ratio: f64) -> Option<
         prev_level_opt = Some(k);
     }
 
-    let root = (0..nodes.len()).find(|&i| !has_parent[i])?;
-
     // Compute downstream scalar reach for every node (bottom-up by reverse level order).
     let mut max_reach = vec![0.0_f64; nodes.len()];
     for i in (0..nodes.len()).rev() {
@@ -960,8 +1017,25 @@ fn build_reeb_tree(levels: &[Vec<SliceInfo>], persistence_ratio: f64) -> Option<
         max_reach[i] = reach;
     }
 
-    // Prune short noise branches whose scalar persistence < persistence_ratio, always keeping the longest child.
+    // Pick the primary root with maximum downstream reach when level 0 splits into >1 cap component.
+    let roots: Vec<usize> = (0..nodes.len()).filter(|&i| !has_parent[i]).collect();
+    let root = *roots
+        .iter()
+        .max_by(|&&a, &&b| max_reach[a].total_cmp(&max_reach[b]).then_with(|| b.cmp(&a)))?;
     let mut pruned_branches = 0_usize;
+    for &other_root in &roots {
+        if other_root == root {
+            continue;
+        }
+        if (max_reach[other_root] - nodes[other_root].scalar) < persistence_ratio {
+            pruned_branches += 1;
+        } else {
+            let children = std::mem::take(&mut nodes[other_root].children);
+            nodes[root].children.extend(children);
+        }
+    }
+
+    // Prune short noise branches whose scalar persistence < persistence_ratio, always keeping the longest child.
     for node in &mut nodes {
         if node.children.len() <= 1 {
             continue;
@@ -1506,7 +1580,7 @@ pub fn extract_strands(
             continue;
         }
 
-        let (field, mode_tag) = if let Some(mut uv_field) = try_tier1_uv_field(comp, mesh, spec) {
+        let (field, mode_tag) = if let Some(mut uv_field) = try_tier1_uv_field(comp, mesh, spec, anchor_proj.as_ref()) {
             orient_field(comp, &mut uv_field, anchor_proj.as_ref());
             (uv_field, "tier1_uv")
         } else {

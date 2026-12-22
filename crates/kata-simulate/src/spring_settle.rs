@@ -113,10 +113,10 @@ impl WorldCollider {
 
 struct ChainSegment {
     joint_idx: usize,
-    child_idx: usize,
     bone_len: f64,
     bone_axis_local: DVec3,
     init_local_rot: DQuat,
+    inter_rot_to_child: DQuat,
     stiffness: f64,
     drag_force: f64,
     gravity_power: f64,
@@ -125,7 +125,6 @@ struct ChainSegment {
 }
 
 struct PreparedChain {
-    root_idx: usize,
     parent_world_rot: DQuat,
     root_world_pos: DVec3,
     segments: Vec<ChainSegment>,
@@ -173,6 +172,9 @@ fn build_world_colliders(
         let s = world_scale_max(&w);
         let wc = match col.shape {
             ColliderShape::Sphere { offset, radius } => {
+                if !offset.iter().all(|v| v.is_finite()) {
+                    return Err(format!("collider {name:?} offset must contain finite numbers"));
+                }
                 if !radius.is_finite() || radius < 0.0 {
                     return Err(format!("collider {name:?} radius must be finite and >= 0"));
                 }
@@ -183,6 +185,12 @@ fn build_world_colliders(
                 }
             }
             ColliderShape::Capsule { offset, radius, tail } => {
+                if !offset.iter().all(|v| v.is_finite()) {
+                    return Err(format!("collider {name:?} offset must contain finite numbers"));
+                }
+                if !tail.iter().all(|v| v.is_finite()) {
+                    return Err(format!("collider {name:?} tail must contain finite numbers"));
+                }
                 if !radius.is_finite() || radius < 0.0 {
                     return Err(format!("collider {name:?} radius must be finite and >= 0"));
                 }
@@ -198,6 +206,37 @@ fn build_world_colliders(
         out.insert(name.clone(), wc);
     }
     Ok(out)
+}
+
+fn local_quat(skeleton: &Skeleton, idx: usize) -> DQuat {
+    let q = skeleton.rotations[idx];
+    DQuat::from_xyzw(f64::from(q[0]), f64::from(q[1]), f64::from(q[2]), f64::from(q[3])).normalize()
+}
+
+fn validate_spring_joint_params(sj: &kata_model::SpringJoint) -> Result<DVec3, String> {
+    if !sj.stiffness.is_finite() || sj.stiffness < 0.0 {
+        return Err(format!("joint {:?} stiffness must be finite and >= 0", sj.joint));
+    }
+    if !sj.drag_force.is_finite() || !(0.0..=1.0).contains(&sj.drag_force) {
+        return Err(format!("joint {:?} drag_force must be finite in [0, 1]", sj.joint));
+    }
+    if !sj.gravity_power.is_finite() || sj.gravity_power < 0.0 {
+        return Err(format!("joint {:?} gravity_power must be finite and >= 0", sj.joint));
+    }
+    if !sj.hit_radius.is_finite() || sj.hit_radius < 0.0 {
+        return Err(format!("joint {:?} hit_radius must be finite and >= 0", sj.joint));
+    }
+    if !sj.gravity_dir.iter().all(|v| v.is_finite()) {
+        return Err(format!("joint {:?} gravity_dir must contain finite numbers", sj.joint));
+    }
+    let g_raw = DVec3::new(
+        f64::from(sj.gravity_dir[0]),
+        f64::from(sj.gravity_dir[1]),
+        f64::from(sj.gravity_dir[2]),
+    );
+    g_raw
+        .try_normalize()
+        .ok_or_else(|| format!("joint {:?} gravity_dir must be non-zero", sj.joint))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -221,23 +260,44 @@ fn prepare_chains(
             continue;
         }
         let mut joint_indices = Vec::with_capacity(spring.joints.len());
+        let mut gravity_dirs = Vec::with_capacity(spring.joints.len());
         for sj in &spring.joints {
             let idx = skeleton
                 .index(&sj.joint)
                 .ok_or_else(|| format!("spring[{si}] references unknown joint {:?}", sj.joint))?;
-            if !claimed.insert(idx) {
-                return Err(format!("joint {:?} appears in more than one spring chain", sj.joint));
-            }
+            gravity_dirs.push(validate_spring_joint_params(sj)?);
             joint_indices.push(idx);
         }
 
-        // Validate descendant chain order.
+        // Validate descendant order, claim all explicit + skipped intermediate joints,
+        // and accumulate local rotations of skipped intermediate joints per segment.
+        let mut owned = joint_indices.clone();
+        let mut inter_rots = Vec::with_capacity(joint_indices.len() - 1);
         for pair in joint_indices.windows(2) {
             let (parent, child) = (pair[0], pair[1]);
-            if !skeleton.ancestors(child).any(|ancestor| ancestor == parent) {
+            let mut inter_rot = DQuat::IDENTITY;
+            let mut found = false;
+            for ancestor in skeleton.ancestors(child) {
+                if ancestor == parent {
+                    found = true;
+                    break;
+                }
+                owned.push(ancestor);
+                inter_rot = (local_quat(skeleton, ancestor) * inter_rot).normalize();
+            }
+            if !found {
                 return Err(format!(
                     "spring[{si}]: joint {:?} is not a descendant of {:?}",
                     skeleton.names[child], skeleton.names[parent]
+                ));
+            }
+            inter_rots.push(inter_rot);
+        }
+        for idx in owned {
+            if !claimed.insert(idx) {
+                return Err(format!(
+                    "joint {:?} is already claimed by another spring chain",
+                    skeleton.names[idx]
                 ));
             }
         }
@@ -254,26 +314,7 @@ fn prepare_chains(
             let j_idx = joint_indices[k];
             let c_idx = joint_indices[k + 1];
             let sj = &spring.joints[k];
-            if !sj.stiffness.is_finite() || sj.stiffness < 0.0 {
-                return Err(format!("joint {:?} stiffness must be finite and >= 0", sj.joint));
-            }
-            if !sj.drag_force.is_finite() || !(0.0..=1.0).contains(&sj.drag_force) {
-                return Err(format!("joint {:?} drag_force must be finite in [0, 1]", sj.joint));
-            }
-            if !sj.gravity_power.is_finite() || sj.gravity_power < 0.0 {
-                return Err(format!("joint {:?} gravity_power must be finite and >= 0", sj.joint));
-            }
-            if !sj.hit_radius.is_finite() || sj.hit_radius < 0.0 {
-                return Err(format!("joint {:?} hit_radius must be finite and >= 0", sj.joint));
-            }
-            let g_raw = DVec3::new(
-                f64::from(sj.gravity_dir[0]),
-                f64::from(sj.gravity_dir[1]),
-                f64::from(sj.gravity_dir[2]),
-            );
-            let gravity_dir = g_raw
-                .try_normalize()
-                .ok_or_else(|| format!("joint {:?} gravity_dir must be non-zero", sj.joint))?;
+            let gravity_dir = gravity_dirs[k];
 
             let pivot_w = worlds[j_idx].w_axis.truncate();
             let tail_w = worlds[c_idx].w_axis.truncate();
@@ -287,16 +328,14 @@ fn prepare_chains(
             }
             let joint_world_rot = world_rot_of(&worlds[j_idx]);
             let bone_axis_local = (joint_world_rot.conjugate() * (bone_vec_w / bone_len)).normalize();
-            let q = skeleton.rotations[j_idx];
-            let init_local_rot =
-                DQuat::from_xyzw(f64::from(q[0]), f64::from(q[1]), f64::from(q[2]), f64::from(q[3])).normalize();
+            let init_local_rot = local_quat(skeleton, j_idx);
 
             segments.push(ChainSegment {
                 joint_idx: j_idx,
-                child_idx: c_idx,
                 bone_len,
                 bone_axis_local,
                 init_local_rot,
+                inter_rot_to_child: inter_rots[k],
                 stiffness: f64::from(sj.stiffness),
                 drag_force: f64::from(sj.drag_force),
                 gravity_power: f64::from(sj.gravity_power),
@@ -321,7 +360,6 @@ fn prepare_chains(
         }
 
         prepared.push(PreparedChain {
-            root_idx,
             parent_world_rot,
             root_world_pos,
             segments,
@@ -416,7 +454,7 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             let local_rot = (parent_rot.conjugate() * world_rot).normalize();
             final_rots[k] = local_rot;
 
-            parent_rot = world_rot;
+            parent_rot = (world_rot * seg.inter_rot_to_child).normalize();
             pivot = next_tail;
         }
 
@@ -424,7 +462,7 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
         final_contacts = step_contacts;
         max_bone_len_err = step_len_err;
 
-        if iterations >= MIN_SETTLE_STEPS && step_delta <= spec.tolerance_m {
+        if iterations >= MIN_SETTLE_STEPS.min(spec.max_steps) && step_delta <= spec.tolerance_m {
             converged = true;
             break;
         }
@@ -497,10 +535,6 @@ pub fn settle_springs(
         joints_settled += res.local_rotations.len();
         for (j_idx, q) in res.local_rotations {
             rotations[j_idx] = q;
-        }
-        let _ = chain.root_idx;
-        for seg in &chain.segments {
-            let _ = seg.child_idx;
         }
     }
 

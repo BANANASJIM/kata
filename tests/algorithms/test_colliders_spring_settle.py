@@ -495,3 +495,123 @@ def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path
     vrm_path = tmp_path / "baked_strands.vrm"
     vrm_path.write_bytes(vrm_bytes)
     _validate_vrm(vrm_path)
+
+
+def test_fit_colliders_collinear_auto_capsule_and_min_weight_zero_guard() -> None:
+    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0]), ("child", [0.0, 1.2, 0.0])]])
+
+    # 1. Strictly collinear 1D points must select a tight capsule in kind="auto", not a bloated sphere.
+    collinear_pts = np.array([[0.0, 0.9 + 0.1 * i, 0.0] for i in range(5)], dtype=np.float32)
+    collinear_geom = Geometry.polygons(collinear_pts, [[0, 1, 2]])
+    cols, rep = rig.fit_colliders(collinear_geom, skel, joints={"root": [0, 1, 2, 3, 4]}, kind="auto", margin_m=0.01)
+    assert rep["capsule_count"] == 1
+    assert rep["sphere_count"] == 0
+    shape = cols.value["colliders"]["root_col"]["shape"]
+    assert shape["kind"] == "capsule"
+    assert float(shape["radius"]) == pytest.approx(0.01, abs=1e-4)
+
+    # 2. min_weight=0.0 must never assign unused zero-weight skin slots (skin_joint == 0) to joint 0.
+    sph = _sphere_mesh((0.0, 1.25, 0.0), 0.05)
+    n_pts = len(sph.point["position"])
+    skinned = sph.replace(
+        point={
+            "skin_joint": np.tile([1, 0, 0, 0], (n_pts, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (n_pts, 1)).astype(np.float32),
+        },
+        whole={"joints": list(skel.names)},
+    )
+    cols_skin, rep_skin = rig.fit_colliders(skinned, skel, joints=None, min_weight=0.0, margin_m=0.005)
+    assert rep_skin["joints_fitted"] == ["child"]
+    assert "root_col" not in cols_skin.value["colliders"]
+    assert "child_col" in cols_skin.value["colliders"]
+
+
+def test_spring_settle_skipped_intermediate_joint_exclusivity_and_low_max_steps() -> None:
+    # Build hierarchy: root -> a -> mid (rotated 45 deg around Z) -> b -> c, plus side branch off mid.
+    base = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("a", [0.0, 1.0, 0.0]),
+                ("mid", [0.05, 1.0, 0.0]),
+                ("b", [0.10, 1.0, 0.0]),
+                ("c", [0.20, 1.0, 0.0]),
+            ],
+        ]
+    )
+    base = rig.append_chains(base, parent="mid", chains=[[("side", [0.05, 1.0, 0.1])]])
+    posed_mid = rig.pose_skeleton(base, turns={"mid": {"axis": [0.0, 0.0, 1.0], "degrees": 45.0}})
+    mid_idx = posed_mid.names.index("mid")
+    mid_rot_before = posed_mid.joint["rotation"][mid_idx].copy()
+
+    # 1. Chain skipping rotated intermediate joint `mid`: settles cleanly downward and preserves `mid` rotation.
+    settled, rep = simulate.spring_settle(
+        posed_mid,
+        chains=[["a", "b", "c"]],
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep["converged"] is True
+    np.testing.assert_array_equal(settled.joint["rotation"][mid_idx], mid_rot_before)
+    worlds = rig.world_matrices(settled)[:, :3, 3]
+    a_pos = worlds[settled.names.index("a")]
+    b_pos = worlds[settled.names.index("b")]
+    c_pos = worlds[settled.names.index("c")]
+    # Both `a -> b` and `b -> c` must hang straight down along -Y under pure gravity.
+    np.testing.assert_allclose(b_pos[:1], a_pos[:1], atol=2e-3)
+    np.testing.assert_allclose(c_pos[:1], a_pos[:1], atol=2e-3)
+    assert float(b_pos[1]) < float(a_pos[1]) - 0.09
+    assert float(c_pos[1]) < float(b_pos[1]) - 0.09
+
+    # 2. Overlapping skipped intermediate joint claimed by two springs must be rejected.
+    with pytest.raises(ValueError, match="already claimed"):
+        simulate.spring_settle(posed_mid, chains=[["a", "b", "c"], ["mid", "side"]])
+
+    # 3. max_steps < 8 on an already-equilibrated vertical chain must converge cleanly without warning.
+    vertical = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0]), ("v0", [0.0, 1.0, 0.0]), ("v1", [0.0, 0.9, 0.0])]])
+    _, short_rep = simulate.spring_settle(
+        vertical,
+        chains=[["v0", "v1"]],
+        stiffness_force=1.0,
+        gravity_power=0.0,
+        max_steps=3,
+        tolerance_m=1e-5,
+    )
+    assert short_rep["converged"] is True
+    assert short_rep["warnings"] == []
+
+    # 4. Terminal tail joint parameter validation matches non-tail joints.
+    bad_sb = {
+        "colliders": {},
+        "collider_groups": {},
+        "springs": [
+            {
+                "name": "bad_tail",
+                "joints": [
+                    {
+                        "joint": "v0",
+                        "hit_radius": 0.01,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.0,
+                        "gravity_dir": [0, -1, 0],
+                        "drag_force": 0.5,
+                    },
+                    {
+                        "joint": "v1",
+                        "hit_radius": -0.01,
+                        "stiffness": 1.0,
+                        "gravity_power": 0.0,
+                        "gravity_dir": [0, -1, 0],
+                        "drag_force": 0.5,
+                    },
+                ],
+                "collider_groups": [],
+                "center": None,
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="hit_radius"):
+        simulate.spring_settle(vertical, spring_bones=bad_sb)

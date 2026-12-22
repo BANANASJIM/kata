@@ -299,7 +299,7 @@ def _subsets_from_skin(
     subsets: dict[str, list[int]] = {name: [] for name in target_names}
     for vi, (row_j, row_w) in enumerate(zip(joints_arr.tolist(), weights_arr.tolist(), strict=True)):
         for ji, w in zip(row_j, row_w, strict=True):
-            if w >= min_weight and ji in target_indices:
+            if w > 0.0 and w >= min_weight and ji in target_indices:
                 subsets[target_indices[ji]].append(vi)
     return subsets
 

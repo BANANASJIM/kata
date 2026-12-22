@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
 from kata.algorithms import mesh, surface
 from kata.core.value import Geometry
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _ribbon_geometry(  # noqa: PLR0913
@@ -280,3 +284,99 @@ def test_extract_strands_validation_errors() -> None:
         surface.extract_strands(strip, max_aspect_ratio=0.0)
     with pytest.raises(ValueError, match="persistence_ratio"):
         surface.extract_strands(strip, persistence_ratio=1.5)
+
+
+def test_wide_uv_curtain_and_180_deg_curved_curtain_fallback_with_and_without_anchor() -> None:
+    top_anchor = _ribbon_geometry(width=0.50, length=0.10, with_uv=False, y_top=0.28, z_offset=0.0)
+    wide_flat = _ribbon_geometry(width=0.40, length=0.20, nu=8, nv=8, with_uv=True, y_top=0.25)
+    curved_180 = _curved_open_curtain(radius=0.11, arc_deg=180.0, length=0.18, nu=16, nv=8, serrated=False)
+
+    for label, geom in (("wide_flat_0.40x0.20", wide_flat), ("curved_180deg", curved_180)):
+        for anchor in (None, top_anchor):
+            out, report = surface.extract_strands(geom, surface=anchor, samples=10)
+            assert report["fallback_shell_count"] == 1, f"{label} anchor={anchor is not None}: {report}"
+            assert report["curves"] == 0, f"{label} rotated into strand: {report}"
+            assert len(out["fallback_shell"].face["size"]) > 0
+
+
+def _symmetric_y_fork_geometry() -> Geometry:
+    """Connected manifold ribbon that starts as a trunk at y=0.26 and splits into two separated branches at y=0.14."""
+    pts: list[list[float]] = []
+    tris: list[list[int]] = []
+
+    def add_strip(
+        x_fn: Callable[[float], float], y0: float, y1: float, half_w: float, steps: int
+    ) -> list[tuple[int, int]]:
+        rows: list[tuple[int, int]] = []
+        for s in range(steps + 1):
+            t = s / steps
+            y = y0 + (y1 - y0) * t
+            cx = float(x_fn(t))
+            li = len(pts)
+            pts.append([cx - half_w, y, 0.0])
+            ri = len(pts)
+            pts.append([cx + half_w, y, 0.0])
+            rows.append((li, ri))
+        for s in range(steps):
+            a, b = rows[s]
+            d, c = rows[s + 1]
+            tris.extend([[a, b, c], [a, c, d]])
+        return rows
+
+    # Shared trunk from y=0.26 down to y=0.14 (width 0.04, splits at midpoint x=0).
+    trunk_steps = 6
+    trunk_rows: list[tuple[int, int, int]] = []
+    for s in range(trunk_steps + 1):
+        t = s / trunk_steps
+        y = 0.26 - 0.12 * t
+        l_i = len(pts)
+        pts.append([-0.02, y, 0.0])
+        m_i = len(pts)
+        pts.append([0.0, y, 0.0])
+        r_i = len(pts)
+        pts.append([0.02, y, 0.0])
+        trunk_rows.append((l_i, m_i, r_i))
+    for s in range(trunk_steps):
+        l0, m0, r0 = trunk_rows[s]
+        l1, m1, r1 = trunk_rows[s + 1]
+        tris.extend([[l0, m0, m1], [l0, m1, l1], [m0, r0, r1], [m0, r1, m1]])
+
+    # Left and right branches from y=0.14 down to y=0.0, diverging to x=-0.08 and x=+0.08 (width 0.02 each).
+    fl, fm, fr = trunk_rows[-1]
+    left_rows = add_strip(lambda t: -0.01 - 0.07 * t, 0.14, 0.0, 0.01, 6)
+    right_rows = add_strip(lambda t: 0.01 + 0.07 * t, 0.14, 0.0, 0.01, 6)
+    # Stitch trunk bottom edge directly to branch top edges so the mesh is a single connected component.
+    tris.extend([[fl, fm, left_rows[0][1]], [fl, left_rows[0][1], left_rows[0][0]]])
+    tris.extend([[fm, fr, right_rows[0][1]], [fm, right_rows[0][1], right_rows[0][0]]])
+    return Geometry.polygons(pts, tris)
+
+
+def test_symmetric_y_fork_keeps_separate_tip_leaves_and_accurate_widths() -> None:
+    y_fork = _symmetric_y_fork_geometry()
+    top_anchor = _ribbon_geometry(width=0.20, length=0.06, with_uv=False, y_top=0.27, z_offset=0.0)
+
+    out, report = surface.extract_strands(
+        y_fork,
+        surface=top_anchor,
+        samples=10,
+        max_aspect_ratio=1.2,
+        persistence_ratio=0.15,
+    )
+    assert report["tier2_heat_count"] == 1
+    assert report["fork_count"] >= 1
+    assert report["curves"] == 1
+    _assert_curve_ir(out["curves"], expected_curves=1)
+
+    edges = out["curves"].edge["point"]
+    pos = out["curves"].point["position"]
+    widths = out["curves"].point["curve_width"]
+    out_deg = np.bincount(edges[:, 0], minlength=len(pos))
+    leaves = np.flatnonzero(out_deg == 0)
+    assert len(leaves) == 2
+
+    leaf_xs = sorted(float(pos[idx, 0]) for idx in leaves)
+    assert leaf_xs[0] < -0.05, f"left leaf merged toward center: {leaf_xs}"
+    assert leaf_xs[1] > 0.05, f"right leaf merged toward center: {leaf_xs}"
+    for idx in leaves:
+        assert float(pos[idx, 1]) < 0.03
+        assert float(widths[idx]) < 0.04, f"bloated leaf width: {widths[idx]}"

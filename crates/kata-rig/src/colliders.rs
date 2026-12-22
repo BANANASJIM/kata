@@ -248,24 +248,19 @@ fn fit_tight_capsule(points: &[DVec3], margin_local: f64) -> (DVec3, DVec3, f64,
     // Center the capsule line in the perpendicular plane using the midpoint of min/max projections.
     let (mut u_lo, mut u_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut v_lo, mut v_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut t_lo, mut t_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for &p in points {
         let rel = p - mean;
-        let t = rel.dot(main_dir);
         let u = rel.dot(u_ax);
         let v = rel.dot(v_ax);
-        t_lo = t_lo.min(t);
-        t_hi = t_hi.max(t);
         u_lo = u_lo.min(u);
         u_hi = u_hi.max(u);
         v_lo = v_lo.min(v);
         v_hi = v_hi.max(v);
     }
     let line_origin = mean + u_ax * f64::midpoint(u_lo, u_hi) + v_ax * f64::midpoint(v_lo, v_hi);
-    let t_mid = f64::midpoint(t_lo, t_hi);
 
-    // Exact minimum enclosing segment at radius r_perp: every point (t_i, d_perp_i) requires
-    // t_a <= t_i + sqrt(r_perp^2 - d_perp_i^2) and t_b >= t_i - sqrt(r_perp^2 - d_perp_i^2).
+    // Exact minimum enclosing segment at radius r_perp: every point (proj, d_perp) requires
+    // t_a <= proj + sqrt(r_perp^2 - d_perp^2) and t_b >= proj - sqrt(r_perp^2 - d_perp^2).
     let r_perp = points
         .iter()
         .map(|&p| {
@@ -274,8 +269,8 @@ fn fit_tight_capsule(points: &[DVec3], margin_local: f64) -> (DVec3, DVec3, f64,
         })
         .fold(0.0_f64, f64::max);
 
-    let mut t_a = t_mid;
-    let mut t_b = t_mid;
+    let mut t_a = f64::INFINITY;
+    let mut t_b = f64::NEG_INFINITY;
     for &p in points {
         let rel = p - line_origin;
         let proj = rel.dot(main_dir);
@@ -330,7 +325,9 @@ fn fit_single_cluster(
     let want_capsule = match kind {
         FitKind::Sphere => false,
         FitKind::Capsule => true,
-        FitKind::Auto => spans[1] > 1e-6 && (spans[0] / spans[1]) >= capsule_aspect,
+        FitKind::Auto => {
+            spans[0] >= MIN_CAPSULE_AXIS_LEN && (spans[1] <= 1e-6 || (spans[0] / spans[1]) >= capsule_aspect)
+        }
     };
 
     if want_capsule {
@@ -398,7 +395,7 @@ fn fit_joint_colliders(
     capsule_aspect: f64,
 ) -> Vec<(ColliderShape, usize, f64, f64)> {
     let (single_shape, single_len, single_slack) = fit_single_cluster(points, kind, margin_local, capsule_aspect);
-    if max_per_joint <= 1 || points.len() < 4 * max_per_joint {
+    if max_per_joint <= 1 || points.len() < 6 {
         return vec![(single_shape, points.len(), single_len, single_slack)];
     }
 
