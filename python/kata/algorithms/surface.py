@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing
 from kata.core.algorithm import query, register
@@ -610,3 +610,166 @@ def surface_contact_review(
         contacts,
         _prepare_colliders(contacts, colliders),
     )
+
+
+@query(id="vector_heat_field")
+def vector_heat_field(
+    surface: Geometry,
+    constraints: Sequence[tuple[ArrayLike, ArrayLike]],
+) -> NDArray[np.float32]:
+    """Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface.
+
+    Projects each constraint direction into the nearest surface vertex tangent plane and solves tangent
+    transport via the Vector Heat Method, returning `(N, 3)` unit 3D tangent vectors aligned with
+    `surface.point["position"]`. Rejects non-manifold surfaces explicitly.
+
+    >>> from kata import Geometry
+    >>> pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
+    >>> tris = [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [3, 4, 7], [3, 7, 6], [4, 5, 8], [4, 8, 7]]
+    >>> sheet = Geometry.polygons(pts, tris)
+    >>> field = vector_heat_field(sheet, [([1.0, 1.0, 0.0], [1.0, 0.0, 0.0])])
+    >>> field.shape, round(float(field[4, 0]), 3)
+    ((9, 3), 1.0)
+    """
+    return native.vector_heat_field(packing.surface(surface), constraints)
+
+
+@query(id="heat_distance")
+def heat_distance(surface: Geometry, seeds: ArrayLike) -> NDArray[np.float64]:
+    """Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method.
+
+    Each seed point is projected onto the nearest surface vertex. Returns `(N,)` non-negative distances
+    in metres aligned with `surface.point["position"]`.
+
+    >>> from kata import Geometry
+    >>> pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
+    >>> tris = [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [3, 4, 7], [3, 7, 6], [4, 5, 8], [4, 8, 7]]
+    >>> sheet = Geometry.polygons(pts, tris)
+    >>> dists = heat_distance(sheet, [[0.0, 0.0, 0.0]])
+    >>> dists.shape, bool(dists[8] > dists[0])
+    ((9,), True)
+    """
+    return native.heat_distance(packing.surface(surface), seeds)
+
+
+@query(id="tufted_fiedler")
+def tufted_fiedler(surface: Geometry) -> NDArray[np.float64]:
+    """Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian.
+
+    Supports open boundaries and non-manifold triangle surfaces; requires a single connected component.
+
+    >>> from kata import Geometry
+    >>> pts = [[x, y, 0.0] for y in range(2) for x in range(4)]
+    >>> tris = [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6]]
+    >>> strip = Geometry.polygons(pts, tris)
+    >>> vals = tufted_fiedler(strip)
+    >>> round(float(vals.min()), 4), round(float(vals.max()), 4)
+    (0.0, 1.0)
+    """
+    return native.tufted_fiedler(packing.surface(surface))
+
+
+@register(id="surface_trace_guides")
+def surface_trace_guides(  # noqa: PLR0913
+    surface: Geometry,
+    *,
+    roots: ArrayLike,
+    field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
+    field: ArrayLike | None = None,
+    length_m: float = 0.2,
+    step_m: float = 0.02,
+    lift_profile: Sequence[float] = (0.0,),
+    detach_u: float | None = None,
+    free_dir: Sequence[float] = (0.0, -1.0, 0.0),
+    width_m: float = 0.02,
+    thickness_m: float = 0.005,
+    clearance_m: float = 0.002,
+    obstacles: Sequence[Geometry] = (),
+) -> tuple[Geometry, dict[str, Any]]:
+    """Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation.
+
+    Rejects non-manifold `surface` meshes explicitly. Pins each root on `surface`, fades non-surface
+    `obstacles` clearance smoothly from `0` to `1` away from the root, enforces `surface` lift clearance
+    separately, and runs iterative root-to-tip arc-length preservation. Outputs a directed edge-curve
+    `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`, `curve_twist` and
+    `curve_normal`.
+
+    >>> from kata import Geometry
+    >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
+    >>> tris = [
+    ...     tri
+    ...     for y in range(3)
+    ...     for x in range(3)
+    ...     for a, b, c, d in [(y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x + 1, (y + 1) * 4 + x)]
+    ...     for tri in ([a, b, c], [a, c, d])
+    ... ]
+    >>> sheet = Geometry.polygons(pts, tris)
+    >>> curves, report = surface_trace_guides(
+    ...     sheet,
+    ...     roots=[[0.05, 0.15, 0.0]],
+    ...     field_constraints=[([0.15, 0.15, 0.0], [1.0, 0.0, 0.0])],
+    ...     length_m=0.15,
+    ...     step_m=0.05,
+    ... )
+    >>> report["curves"], curves.whole["deliver"]
+    (1, False)
+    """
+    spec: dict[str, Any] = {
+        "roots": roots,
+        "field_constraints": field_constraints,
+        "field": field,
+        "length_m": length_m,
+        "step_m": step_m,
+        "lift_profile": list(lift_profile),
+        "detach_u": detach_u,
+        "free_dir": list(free_dir),
+        "width_m": width_m,
+        "thickness_m": thickness_m,
+        "clearance_m": clearance_m,
+    }
+    obs_meshes = [packing.surface(obs) for obs in obstacles] if obstacles else None
+    mesh, report = native.surface_trace_guides(packing.surface(surface), spec, obstacles=obs_meshes)
+    return packing.to_geometry(mesh, {"deliver": False}), report
+
+
+@register(id="surface_grid_curves")
+def surface_grid_curves(  # noqa: PLR0913
+    surface: Geometry,
+    *,
+    mode: str = "grid",
+    count: int | None = None,
+    steps: int | None = None,
+    root_point: Sequence[float] | None = None,
+    width_overlap: float = 1.0,
+    thickness_m: float = 0.005,
+    spacing_m: float | None = None,
+    field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
+    field: ArrayLike | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Extract editable directed edge-curve `Geometry` from a quad-grid or sculpted manifold surface shell.
+
+    In `mode="grid"`, traces meridian quad chains from the open boundary nearest `root_point` (or highest
+    `+Y`) and computes per-station `curve_width` from local lateral spacing times `width_overlap`.
+    In `mode="stripes"`, solves a tangent field and extracts evenly spaced flow-aligned polylines via
+    Stripe Patterns oriented root to tip. Outputs `whole["deliver"] == False` with standard curve columns.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> sheet = subd_cage([[[x * 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
+    >>> curves, report = surface_grid_curves(sheet, mode="grid", count=3, steps=4)
+    >>> report["curves"], curves.whole["deliver"]
+    (3, False)
+    """
+    spec: dict[str, Any] = {
+        "mode": mode,
+        "count": count,
+        "steps": steps,
+        "root_point": None if root_point is None else list(root_point),
+        "width_overlap": width_overlap,
+        "thickness_m": thickness_m,
+        "spacing_m": spacing_m,
+        "field_constraints": field_constraints,
+        "field": field,
+    }
+    packed = packing.surface(surface) if mode == "stripes" else packing.from_geometry(surface)
+    mesh, report = native.surface_grid_curves(packed, spec)
+    return packing.to_geometry(mesh, {"deliver": False}), report

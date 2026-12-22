@@ -149,14 +149,39 @@ def _transform_tangents(raw: NDArray[Any], linear: NDArray[np.float64], *, det_n
     return unit_xyz.astype(np.float32)
 
 
+_TWIST_PSEUDOSCALARS = ("curve_twist", "hair_twist")
+_ROTATION_EPS = 1e-12
+_PARALLEL_AXIS_CUTOFF = 0.9
+
+
+def _transform_normals(
+    geometry: Geometry, linear: NDArray[np.float64], point_updates: dict[str, Any]
+) -> dict[str, Any]:
+    corner_updates: dict[str, Any] = {}
+    normal_targets = (
+        (geometry.corner, corner_updates, "normal"),
+        (geometry.corner, corner_updates, "shading_normal"),
+        (geometry.point, point_updates, "outline_normal"),
+        (geometry.point, point_updates, "curve_normal"),
+    )
+    if any(key in columns for columns, _, key in normal_targets):
+        normal_matrix = np.linalg.inv(linear).T
+        for columns, updates, key in normal_targets:
+            if key in columns:
+                rows = columns[key].astype(np.float64) @ normal_matrix.T
+                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
+    return corner_updates
+
+
 @register(id="transform", parallel=True)
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
     Transforms `point["morph/*"]` and `corner["tangent"]` (flipping handedness `w` on reflections) by the
-    linear part and renormalizes `corner["normal"]`, `corner["shading_normal"]` and `point["outline_normal"]`
-    by the inverse transpose. Set `update_rest=True` to also transform `point["rest"]` (default False
-    preserves pose semantics).
+    linear part and renormalizes `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`
+    and `point["curve_normal"]` by the inverse transpose. Negates axial twist pseudoscalars on reflections.
+    Set `update_rest=True` to also transform `point["rest"]` (default False preserves pose semantics).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
@@ -175,24 +200,15 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
     for key, delta in geometry.point.items():
         if key.startswith(MORPH_PREFIX):
             point_updates[key] = (delta.astype(np.float64) @ linear.T).astype(np.float32)
-    corner_updates: dict[str, Any] = {}
-    normal_targets = (
-        (geometry.corner, corner_updates, "normal"),
-        (geometry.corner, corner_updates, "shading_normal"),
-        (geometry.point, point_updates, "outline_normal"),
-    )
-    if any(key in columns for columns, _, key in normal_targets):
-        normal_matrix = np.linalg.inv(linear).T
-        for columns, updates, key in normal_targets:
-            if key in columns:
-                rows = columns[key].astype(np.float64) @ normal_matrix.T
-                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
-                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
+    corner_updates = _transform_normals(geometry, linear, point_updates)
     for columns, updates in ((geometry.corner, corner_updates), (geometry.point, point_updates)):
         if "tangent" in columns:
             updates["tangent"] = _transform_tangents(columns["tangent"], linear, det_neg=det_neg)
     whole_updates: dict[str, Any] = {}
     if det_neg:
+        for twist_key in _TWIST_PSEUDOSCALARS:
+            if twist_key in geometry.point:
+                point_updates[twist_key] = -geometry.point[twist_key]
         corner_updates, whole_updates = packing.flip_winding(geometry, corner_updates)
     return geometry.replace(point=point_updates, corner=corner_updates, whole=whole_updates)
 
@@ -653,6 +669,70 @@ def _rotate_masked(
     return out
 
 
+def _has_edges(geometry: Geometry) -> bool:
+    return "point" in geometry.edge and len(geometry.edge["point"]) > 0
+
+
+def _rotation_arcs(old_dirs: NDArray[np.float64], new_dirs: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Minimal-angle SO(3) matrices rotating each unit row of `old_dirs` to `new_dirs`."""
+    n = len(old_dirs)
+    mats = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
+    for i in range(n):
+        a = old_dirs[i]
+        b = new_dirs[i]
+        dot = float(np.clip(np.dot(a, b), -1.0, 1.0))
+        if dot > 1.0 - _ROTATION_EPS:
+            continue
+        if dot < -1.0 + _ROTATION_EPS:
+            ref = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < _PARALLEL_AXIS_CUTOFF else np.array([0.0, 1.0, 0.0])
+            axis = np.cross(a, ref)
+            axis = axis / float(np.linalg.norm(axis))
+            mats[i] = 2.0 * np.outer(axis, axis) - np.eye(3)
+            continue
+        v = np.cross(a, b)
+        skew = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]], dtype=np.float64)
+        mats[i] = np.eye(3) + skew + (skew @ skew) / (1.0 + dot)
+    return mats
+
+
+def _curve_local_rotations(
+    before: NDArray[np.float64],
+    after: NDArray[np.float64],
+    edges: NDArray[np.uint32],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    n = len(before)
+    rot = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
+    if len(edges) == 0:
+        return rot, np.zeros(n, dtype=bool)
+    old_sum = np.zeros((n, 3), dtype=np.float64)
+    new_sum = np.zeros((n, 3), dtype=np.float64)
+    u = edges[:, 0]
+    v = edges[:, 1]
+    e_old = before[v] - before[u]
+    e_new = after[v] - after[u]
+    len_old = np.linalg.norm(e_old, axis=1, keepdims=True)
+    len_new = np.linalg.norm(e_new, axis=1, keepdims=True)
+    unit_old = np.divide(e_old, len_old, out=np.zeros_like(e_old), where=len_old > 0.0)
+    unit_new = np.divide(e_new, len_new, out=np.zeros_like(e_new), where=len_new > 0.0)
+    np.add.at(old_sum, u, unit_old)
+    np.add.at(old_sum, v, unit_old)
+    np.add.at(new_sum, u, unit_new)
+    np.add.at(new_sum, v, unit_new)
+    norm_old = np.linalg.norm(old_sum, axis=1)
+    norm_new = np.linalg.norm(new_sum, axis=1)
+    active = np.flatnonzero(
+        (norm_old > _ROTATION_EPS) & (norm_new > _ROTATION_EPS) & np.any(old_sum != new_sum, axis=1)
+    )
+    touched = np.zeros(n, dtype=bool)
+    if len(active) > 0:
+        rot[active] = _rotation_arcs(
+            old_sum[active] / norm_old[active, None],
+            new_sum[active] / norm_new[active, None],
+        )
+        touched[active] = True
+    return rot, touched
+
+
 def _transport_placed(
     geometry: Geometry,
     after: NDArray[np.float32],
@@ -660,14 +740,19 @@ def _transport_placed(
     corner_updates: dict[str, Any],
 ) -> None:
     normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
-    point_keys = [key for key in geometry.point if key == "outline_normal" or key.startswith(MORPH_PREFIX)]
+    point_keys = [
+        key for key in geometry.point if key in ("outline_normal", "curve_normal") or key.startswith(MORPH_PREFIX)
+    ]
     if not normal_corners and not point_keys:
         return
-    rot, touched = _local_rotations(
-        geometry.point["position"].astype(np.float64),
-        after.astype(np.float64),
-        _triangles(geometry),
-    )
+    before_f64 = geometry.point["position"].astype(np.float64)
+    after_f64 = after.astype(np.float64)
+    if _has_faces(geometry):
+        rot, touched = _local_rotations(before_f64, after_f64, _triangles(geometry))
+    else:
+        rot, touched = _curve_local_rotations(
+            before_f64, after_f64, np.asarray(geometry.edge["point"], dtype=np.uint32)
+        )
     if not np.any(touched):
         return
     if normal_corners:
@@ -688,15 +773,15 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
     """Put points where a result says: `result` holds the stable `id` and the `position` of each point it places.
 
     IDs the geometry no longer has are left out and listed in the report as `missing`. When `update_normals=True`,
-    local SO(3) polar rotations carry `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`
-    and `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
+    local SO(3) rotations carry `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`,
+    `point["curve_normal"]` and `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
     """
     rows, found = selection.match_ids(geometry.point["id"], result.arrays["id"])
     position = geometry.point["position"].copy()
     position[rows] = result.arrays["position"][found]
     point_updates: dict[str, Any] = {"position": position}
     corner_updates: dict[str, Any] = {}
-    if update_normals and len(rows) > 0 and _has_faces(geometry):
+    if update_normals and len(rows) > 0 and (_has_faces(geometry) or _has_edges(geometry)):
         _transport_placed(geometry, position, point_updates, corner_updates)
     return geometry.replace(point=point_updates, corner=corner_updates), {
         "moved": len(rows),
@@ -977,7 +1062,7 @@ def _symmetrize_attributes(
     for key, arr in geometry.point.items():
         if key.startswith(MORPH_PREFIX):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=False)
-        elif key in ("normal", "outline_normal"):
+        elif key in ("normal", "outline_normal", "curve_normal"):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=True)
 
     corner_updates: dict[str, Any] = {}

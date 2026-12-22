@@ -331,6 +331,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
+| `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_evaluate` | step | Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian. |
 | `subd_fair` | step | Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples. |
@@ -338,6 +339,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `subd_measure` | query | Measure distances from limit samples to a target, with optional region, curve and coverage settings. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
 | `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |
+| `surface_grid_curves` | step | Extract editable directed edge-curve `Geometry` from a quad-grid or sculpted manifold surface shell. |
 | `surface_loft` | step | Loft named sections at v stations with optional guides at u stations. Use cage or limit space. |
 | `surface_loft_grid` | step | Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u. |
 | `surface_offset` | step | Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres. |
@@ -347,6 +349,9 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. |
 | `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. |
 | `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. |
+| `surface_trace_guides` | step | Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation. |
+| `tufted_fiedler` | query | Compute the normalized `[0, 1]` Fiedler scalar field via the tufted intrinsic Delaunay Laplacian. |
+| `vector_heat_field` | query | Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface. |
 
 ### `kata.algorithms.texture`
 

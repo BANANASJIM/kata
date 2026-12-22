@@ -3,8 +3,10 @@
 //! needs a manifold mesh; anything else is refused with its reason.
 #![allow(unsafe_code)] // The FFI boundary to the C++ shims; every call is wrapped below.
 
+mod fields;
 mod flip;
 mod unwrap;
+pub use fields::{heat_distance, marching_isolines, stripe_polylines, tufted_fiedler, vector_heat_field};
 pub use flip::{Flip, Flipped, flip_caps};
 pub use unwrap::{IslandUnwrap, UnwrapMethod, unwrap_island};
 

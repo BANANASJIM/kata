@@ -43,8 +43,9 @@ fn parse_transport(transport: &str) -> PyResult<Transport> {
     match transport {
         "surface" => Ok(Transport::Surface),
         "vertex" => Ok(Transport::Vertex),
+        "none" => Ok(Transport::None),
         other => Err(input(format!(
-            "unknown transport {other}; expected 'surface' or 'vertex'"
+            "unknown transport {other}; expected 'surface', 'vertex' or 'none'"
         ))),
     }
 }

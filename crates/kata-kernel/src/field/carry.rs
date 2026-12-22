@@ -92,17 +92,72 @@ fn rotate_dir(old: DVec3, new: DVec3, dir: [f32; 3]) -> [f32; 3] {
     }
 }
 
+fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
+    let mut sums = vec![DVec3::ZERO; positions.len()];
+    let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    // Prefer the canonical directed edge["point"] table so extra undirected edge attributes
+    // (stored sorted [min, max]) never cancel descending directed edges.
+    if let Some(edges) = mesh.attributes.get("point").and_then(|a| a.edges.as_deref()) {
+        for pair in edges {
+            let [a, b] = pair.map(|id| rows[&id]);
+            let pa = Vec3::from(positions[a]).as_dvec3();
+            let pb = Vec3::from(positions[b]).as_dvec3();
+            if let Some(dir) = (pb - pa).try_normalize() {
+                sums[a] += dir;
+                sums[b] += dir;
+            }
+        }
+        return sums;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for [a, b] in curve_edges(mesh) {
+        if !seen.insert((a.min(b), a.max(b))) {
+            continue;
+        }
+        let pa = Vec3::from(positions[a]).as_dvec3();
+        let pb = Vec3::from(positions[b]).as_dvec3();
+        if let Some(dir) = (pb - pa).try_normalize() {
+            sums[a] += dir;
+            sums[b] += dir;
+        }
+    }
+    sums
+}
+
 fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
-    let has_vectors = ["outline_normal", "shading_normal", "tangent", "TANGENT"]
+    let has_vectors = ["outline_normal", "curve_normal", "shading_normal", "tangent", "TANGENT"]
         .iter()
         .any(|name| out.attributes.contains_key(*name));
-    if !has_vectors || out.indices.is_empty() {
+    if !has_vectors {
+        return;
+    }
+    let n = out.positions.len();
+    if out.indices.is_empty() {
+        let old_t = curve_tangent_sums(mesh, &mesh.positions);
+        let new_t = curve_tangent_sums(out, &out.positions);
+        for name in ["curve_normal", "outline_normal"] {
+            if let Some(attr) = out.attributes.get_mut(name)
+                && attr.level == Level::Point
+                && attr.width == 3
+                && let Values::F32(vals) = &mut attr.values
+                && vals.len() == n * 3
+            {
+                let mut next = vals.to_vec();
+                for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old_t).zip(&new_t) {
+                    *chunk = rotate_dir(o, nw, *chunk);
+                }
+                *vals = next.into();
+            }
+        }
         return;
     }
     let old = area_sums_f64(&mesh.indices, &mesh.positions);
     let new = area_sums_f64(&out.indices, &out.positions);
-    let n = out.positions.len();
-    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+    for (name, level) in [
+        ("outline_normal", Level::Point),
+        ("curve_normal", Level::Point),
+        ("shading_normal", Level::Corner),
+    ] {
         if let Some(attr) = out.attributes.get_mut(name)
             && attr.level == level
             && attr.width == 3
@@ -259,5 +314,60 @@ mod tests {
         assert_eq!(shifted.positions[3], mesh.positions[3]);
         assert_eq!(shifted.normals, mesh.normals);
         assert_eq!(shifted.morphs, mesh.morphs);
+    }
+
+    #[test]
+    fn curve_normal_ignores_extra_undirected_edge_attributes_on_descending_ids() {
+        use kata_model::{Attribute, Carry};
+
+        // Faceless directed curve with descending point IDs [10, 9, 8] plus an undirected
+        // edge["seam"] attribute stored sorted [min, max].
+        let mut attributes = std::collections::BTreeMap::new();
+        attributes.insert(
+            "point".into(),
+            Attribute {
+                level: Level::Edge,
+                carry: Carry::Derive,
+                width: 1,
+                values: Values::I32(vec![1, 1].into()),
+                edges: Some(vec![[10, 9], [9, 8]].into()),
+            },
+        );
+        attributes.insert(
+            "seam".into(),
+            Attribute {
+                level: Level::Edge,
+                carry: Carry::EdgeSplit,
+                width: 1,
+                values: Values::I32(vec![1, 1].into()),
+                edges: Some(vec![[9, 10], [8, 9]].into()),
+            },
+        );
+        attributes.insert(
+            "curve_normal".into(),
+            Attribute {
+                level: Level::Point,
+                carry: Carry::Linear,
+                width: 3,
+                values: Values::F32(vec![1., 0., 0., 1., 0., 0., 1., 0., 0.].into()),
+                edges: None,
+            },
+        );
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [0., 1., 0.], [0., 2., 0.]].into(),
+            indices: vec![].into(),
+            point_ids: Some(vec![10, 9, 8].into()),
+            attributes,
+            ..Mesh::default()
+        };
+        // Rotate curve 90 deg around Z: (0, y, 0) -> (-y, 0, 0), so curve_normal (1, 0, 0) -> (0, 1, 0).
+        let out = displace_mesh(&mesh, &|_, p| Vec3::new(-p.y - p.x, p.x - p.y, 0.)).expect("moved");
+        let Values::F32(vals) = &out.attributes["curve_normal"].values else {
+            panic!("expected f32 curve_normal");
+        };
+        for chunk in vals.as_chunks::<3>().0 {
+            let n = Vec3::from(*chunk);
+            assert!(n.abs_diff_eq(Vec3::Y, 1e-5), "expected +Y normal, got {n:?}");
+        }
     }
 }
