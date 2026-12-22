@@ -71,7 +71,7 @@ def _resolve_curve_weights(
 def curl_noise_3d(  # noqa: PLR0913
     points: ArrayLike,
     *,
-    kind: str = "perlin",
+    kind: Literal["perlin", "simplex", "cellular", "value"] = "perlin",
     seed: int = 0,
     frequency: float = 4.0,
     octaves: int = 2,
@@ -151,7 +151,7 @@ def curve_field_deform(  # noqa: PLR0913
     curl_octaves: int = 2,
     curl_lacunarity: float = 2.0,
     curl_gain: float = 0.5,
-    curl_kind: str = "perlin",
+    curl_kind: Literal["perlin", "simplex", "cellular", "value"] = "perlin",
     vortex_angle_deg: float = 0.0,
     vortex_origin: Sequence[float] = (0.0, 0.0, 0.0),
     vortex_axis: Sequence[float] = (0.0, 1.0, 0.0),
@@ -164,7 +164,7 @@ def curve_field_deform(  # noqa: PLR0913
     envelope_power: float = 1.5,
     pin_root: bool = True,
     preserve_length: bool = True,
-    transport: str = "rmf",
+    transport: Literal["rmf", "none"] = "rmf",
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields.
 
@@ -268,7 +268,15 @@ def curve_helix(  # noqa: PLR0913
 def curve_braid(  # noqa: PLR0913
     curves: Geometry,
     *,
-    pattern: str = "three_strand",
+    pattern: Literal[
+        "three_strand",
+        "fishtail",
+        "french",
+        "dutch",
+        "rope_twist",
+        "four_strand_flat",
+        "four_strand_round",
+    ] = "three_strand",
     crossings: float = 6.0,
     width_m: float | None = None,
     depth_m: float | None = None,
@@ -721,3 +729,149 @@ def curve_wrap_surface(  # noqa: PLR0913
     }
     mesh, report = native.curve_wrap_surface(packing.from_geometry(surface), spec)
     return packing.to_geometry(mesh, {"deliver": False}), report
+
+
+@register(id="interpolate_guides")
+def interpolate_guides(  # noqa: PLR0913
+    guides: Geometry,
+    roots: Geometry,
+    surface: Geometry,
+    *,
+    group_attr: str | None = None,
+    k: int = 3,
+    length_jitter: float = 0.0,
+    seed: int = 0,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames.
+
+    Never bridges across different `group_attr` partitions. Writes `point["guide_index"]` (`int32`),
+    `point["guide_weight"]` (`float32`), `point["curve_u"]` (`float32`), and propagates `group_attr`
+    and `root_uv` so downstream `curve.clump` consumes them directly.
+
+    >>> from kata import Geometry
+    >>> surf = Geometry.polygons([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]], [[0, 2, 1], [0, 3, 2]])
+    >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 0, 0], [0.1, 0, 0], [0.2, 0, 0]]},
+    ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
+    >>> roots = Geometry(point={"id": [0, 1], "position": [[0.0, 0.0, 0.1], [0.0, 0.0, -0.1]]},
+    ...                  whole={"deliver": False})
+    >>> out, report = interpolate_guides(g, roots, surf, k=1)
+    >>> report["output_curves"], "guide_index" in out.point, "guide_weight" in out.point
+    (2, True, True)
+    """
+    spec: dict[str, Any] = {
+        "group_attr": group_attr,
+        "k": int(k),
+        "length_jitter": float(length_jitter),
+        "seed": int(seed),
+    }
+    mesh, report = native.curve_interpolate_guides(
+        _pack_curves(guides),
+        _pack_curves(roots),
+        packing.from_geometry(surface),
+        spec,
+    )
+    return packing.to_geometry(mesh, _curve_whole(guides)), report
+
+
+_DEFAULT_CLUMP_PROFILE: tuple[tuple[float, float], ...] = (
+    (0.0, 0.0),
+    (0.35, 0.45),
+    (0.85, 0.85),
+    (1.0, 0.98),
+)
+
+
+@register(id="clump")
+def clump(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    clump_guides: Geometry | None = None,
+    clump_count: int | None = None,
+    clump_profile: Sequence[tuple[float, float]] | None = None,
+    twist_deg: float = 0.0,
+    crossover_rate: float = 0.0,
+    group_attr: str | None = None,
+    preserve_length: bool = True,
+    seed: int = 0,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation.
+
+    Pulls each curve toward its assigned clump center along `clump_profile` (`[(u, weight), ...]`,
+    defaulting to `[(0.0, 0.0), (0.35, 0.45), (0.85, 0.85), (1.0, 0.98)]` so roots remain pinned).
+    When `clump_guides` is omitted, deterministically selects `clump_count` sparse subset centers per
+    `group_attr` partition. `crossover_rate` reassigns a fraction of strands to their second-nearest
+    center strictly within the same `group_attr` partition (zero crossover across group boundaries).
+
+    >>> from kata import Geometry
+    >>> pts = [[-0.05, 1.0, 0.0], [-0.05, 0.5, 0.0], [-0.05, 0.0, 0.0],
+    ...        [0.05, 1.0, 0.0], [0.05, 0.5, 0.0], [0.05, 0.0, 0.0]]
+    >>> g = Geometry(point={"id": list(range(6)), "position": pts},
+    ...              edge={"point": [[0, 1], [1, 2], [3, 4], [4, 5]]}, whole={"deliver": False})
+    >>> out, report = clump(g, clump_count=1, seed=0)
+    >>> report["clump_guides"], out.point["position"][0].tolist()
+    (1, [-0.05000000074505806, 1.0, 0.0])
+    """
+    profile = _DEFAULT_CLUMP_PROFILE if clump_profile is None else clump_profile
+    spec: dict[str, Any] = {
+        "clump_count": clump_count,
+        "clump_profile": [[float(u), float(w)] for u, w in profile],
+        "twist_deg": float(twist_deg),
+        "crossover_rate": float(crossover_rate),
+        "group_attr": group_attr,
+        "preserve_length": bool(preserve_length),
+        "seed": int(seed),
+    }
+    packed_guides = None if clump_guides is None else _pack_curves(clump_guides)
+    mesh, report = native.curve_clump(_pack_curves(curves), spec, clump_guides=packed_guides)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+_DEFAULT_ALIGN_PROFILE: tuple[tuple[float, float], ...] = (
+    (0.0, 1.0),
+    (0.35, 1.0),
+    (0.6, 0.3),
+    (1.0, 0.0),
+)
+
+
+@register(id="align_normal")
+def align_normal(  # noqa: PLR0913
+    curves: Geometry,
+    surface: Geometry,
+    *,
+    align_profile: Sequence[tuple[float, float]] | None = None,
+    outer_shell: Geometry | None = None,
+    min_inner_clearance_m: float | None = None,
+    max_outer_clearance_m: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF.
+
+    Uses BVH closest-point queries against `surface`, blending strongly near the root (`align_profile`
+    defaults to `[(0.0, 1.0), (0.35, 1.0), (0.6, 0.3), (1.0, 0.0)]`) and relaxing smoothly into RMF
+    parallel transport along the free tip. Optionally clamps vertices inside the nested-shell corridor
+    bounded by `min_inner_clearance_m` outside `surface` and `max_outer_clearance_m` inward from
+    `outer_shell` (or outward ceiling above `surface` when `outer_shell` is omitted).
+
+    >>> from kata import Geometry
+    >>> surf = Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [[0, 1, 2], [0, 2, 3]])
+    >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 0.5, 0.01], [0, 0, 0.01], [0, -0.5, 0.01]],
+    ...                     "curve_normal": [[1, 0, 0], [1, 0, 0], [1, 0, 0]]},
+    ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
+    >>> out, report = align_normal(g, surf)
+    >>> round(float(out.point["curve_normal"][0, 2]), 3), bool(report["mean_root_alignment_dot"] > 0.99)
+    (1.0, True)
+    """
+    profile = _DEFAULT_ALIGN_PROFILE if align_profile is None else align_profile
+    spec: dict[str, Any] = {
+        "align_profile": [[float(u), float(w)] for u, w in profile],
+        "min_inner_clearance_m": min_inner_clearance_m,
+        "max_outer_clearance_m": max_outer_clearance_m,
+    }
+    packed_outer = None if outer_shell is None else packing.from_geometry(outer_shell)
+    mesh, report = native.curve_align_normal(
+        _pack_curves(curves),
+        packing.from_geometry(surface),
+        spec,
+        outer_shell=packed_outer,
+    )
+    return packing.to_geometry(mesh, _curve_whole(curves)), report

@@ -165,6 +165,18 @@ def _record_direct_input(
         raise Refused(message)
 
 
+def _is_hybrid_parameter(found: Algorithm, name: str, given: Any) -> bool:
+    if (
+        given is None
+        or isinstance(given, (str, At, Live, asset.Asset, *value.KINDS.values()))
+        or not found.accepts_parameter(name)
+    ):
+        return False
+    if isinstance(given, (list, tuple)) and found.takes_sequence(name) is not None:
+        return not all(isinstance(item, (str, At, Live, asset.Asset)) for item in given)
+    return True
+
+
 def _record_input(
     found: Algorithm,
     fields: dict[str, dict[str, Any]],
@@ -338,7 +350,7 @@ class Character:
         for name, given in arguments.items():
             _validate_keyword_and_literal(found, name, given)
             taken = found.takes(name)
-            if taken is None:
+            if taken is None or _is_hybrid_parameter(found, name, given):
                 fields["parameters"][name] = self._parameter(given)
             elif isinstance(given, asset.Asset):
                 if found.takes_direct(name) is None and found.takes_sequence(name) is not None:

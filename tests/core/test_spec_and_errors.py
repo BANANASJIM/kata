@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, rig, skin, volume
+from kata.algorithms import curve, hair, mesh, rig, sculpt, shape, skin, volume
 from kata.core.value import Geometry
 from tests.core import toy
 
@@ -162,7 +162,7 @@ def test_spec_search_includes_api_and_ranks_by_relevance() -> None:
     assert {"kata.read_image", "kata.write_image"} <= set(png_api_names)
 
     normal_step_ids = [entry["id"] for entry in kata.spec(search="normal")["steps"]]
-    assert normal_step_ids[:3] == ["outline_normals", "recompute_normals", "transfer_proxy_normals"]
+    assert normal_step_ids[:4] == ["align_normal", "outline_normals", "recompute_normals", "transfer_proxy_normals"]
     normal_query_ids = [entry["id"] for entry in kata.spec(search="normal")["queries"]]
     assert normal_query_ids[0] == "vertex_normals"
 
@@ -394,3 +394,71 @@ def test_spec_publish_report_unknown_module_and_synonym_search() -> None:
     assert "curve_gather" in {item["id"] for item in kata.spec(search="ponytail")["steps"]}
     assert "coverage_raycast" in {item["id"] for item in kata.spec(search="bald")["queries"]}
     assert "coverage_raycast" in {item["id"] for item in kata.spec(search="scalp")["queries"]}
+
+
+def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
+    expected_schemas = {
+        "soft_solve": {
+            "SoftBodySpec",
+            "SoftPinSpec",
+            "SoftSeamSpec",
+            "SoftAttachmentSpec",
+            "SoftLinkSpec",
+            "SoftSolverSpec",
+        },
+        "bind": {"BindConnectionSpec", "BindPolicySpec", "BindMeetSpec", "BindCoverSpec"},
+        "soft_select": {"SurfaceAnchorSpec", "PinSpec"},
+        "sculpt": {"SculptBrushSpec", "SoftSelectionSpec", "FrozenWeightsSpec", "PinSpec", "FoldPolicySpec"},
+        "surface_settle": {"SettleContactSpec"},
+        "subd_fit": {"SubdFitSettings", "SubdStageSpec", "SubdRegionSpec", "SubdCurveSpec", "SubdSlideSpec"},
+    }
+    for alg_id, required_names in expected_schemas.items():
+        info = kata.spec(alg_id)
+        assert "schemas" in info, f"{alg_id} missing structured schemas"
+        assert required_names <= set(info["schemas"]), (alg_id, sorted(info["schemas"]))
+        for schema_name in required_names:
+            fields = info["schemas"][schema_name]
+            assert isinstance(fields, dict), (alg_id, schema_name)
+            assert fields, (alg_id, schema_name)
+            for field_meta in fields.values():
+                assert set(field_meta) >= {"type", "required"}
+
+    # Check concrete fields on high-value TypedDicts.
+    assert "thickness_m" in kata.spec("soft_solve")["schemas"]["SoftBodySpec"]
+    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["part"]["required"] is True
+    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["side"]["options"] == [
+        "closed",
+        "normal",
+        "reverse",
+        "unsigned",
+    ]
+    assert kata.spec("hair_cards")["parameters"]["section"]["options"] == [
+        "flat",
+        "crescent",
+        "diamond",
+        "m_ridge",
+        "fluted_canopy",
+    ]
+    assert kata.spec("fair")["parameters"]["mode"]["options"] == ["cotangent", "uniform"]
+
+
+def test_build_time_literal_validation_catches_enum_typos(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    tri_asset = lib.add("tri", tri, kind="geometry", source="test", author="test", license="MIT")
+    char = kata.Character(lib).apply(kata.algorithms.source.load, "mesh", value=tri_asset)
+
+    with pytest.raises(kata.Refused, match=r"parameter 'section' of 'hair_cards' must be one of .* got 'cresant'"):
+        char.apply(hair.hair_cards, "cards", guides="mesh", section="cresant")
+
+    with pytest.raises(kata.Refused, match=r"parameter 'pattern' of 'curve_braid' must be one of .* got 'four_strand'"):
+        char.apply(curve.curve_braid, "braid", curves="mesh", pattern="four_strand")
+
+    with pytest.raises(kata.Refused, match=r"parameter 'mode' of 'fair' must be one of .* got 'cotan'"):
+        char.apply(shape.fair, "faired", geometry="mesh", mode="cotan", radius_m=0.1)
+
+    with pytest.raises(kata.Refused, match=r"parameter 'brush' of 'stroke' must be one of .* got 'carve'"):
+        char.apply(sculpt.stroke, "stroked", geometry="mesh", curve=[[0, 0, 0], [1, 0, 0]], brush="carve", radius_m=0.2)
+
+    with pytest.raises(kata.Refused, match=r"parameter 'on_inversion' of 'tet_update' must be one of .* got 'ignore'"):
+        char.apply(volume.tet_update, "vol", volume="mesh", geometry="mesh", on_inversion="ignore")

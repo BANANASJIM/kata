@@ -1,10 +1,13 @@
 //! Part-agnostic directed-tree edge-curve IR, Wang 2008 double-reflection RMF, and curve modifiers.
 
+pub mod align;
 pub mod braid;
 pub mod bundle;
+pub mod clump;
 pub mod deform;
 pub mod fair;
 pub mod indent;
+pub mod interpolate;
 pub mod overlap;
 pub mod rmf;
 pub mod sub_strands;

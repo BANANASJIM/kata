@@ -3,7 +3,7 @@
 //! All `kata-geodesic` (L1) surface-field and geodesic-tracing entry points are wrapped here so higher
 //! layers (`kata-py`, domain crates) never depend on `kata-geodesic` directly.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use glam::{DQuat, DVec3, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
@@ -139,22 +139,269 @@ fn nearest_vertex_on_surface(projector: &Projector, mesh: &Mesh, point: [f64; 3]
     Ok(tri[best_k])
 }
 
-/// Solves a smooth unit tangent vector field on `surface` from sparse `(point_xyz, direction_xyz)` constraints.
-pub fn vector_heat_field(surface: &Mesh, constraints: &[([f64; 3], [f64; 3])]) -> Result<Vec<[f32; 3]>, String> {
-    if constraints.is_empty() {
-        return Err("vector_heat_field requires at least one constraint".into());
+const fn canonical_edge(a: u32, b: u32) -> [u32; 2] {
+    if a <= b { [a, b] } else { [b, a] }
+}
+
+fn resolve_parting_edges(surface: &Mesh, parting_edges: &[[u64; 2]]) -> Result<BTreeSet<[u32; 2]>, String> {
+    let n = surface.positions.len();
+    let id_to_row: Option<HashMap<u64, u32>> = surface.point_ids.as_deref().map(|ids| {
+        let mut map = HashMap::with_capacity(ids.len());
+        for (row, &pid) in ids.iter().enumerate() {
+            #[allow(clippy::cast_possible_truncation)]
+            map.entry(pid).or_insert(row as u32);
+        }
+        map
+    });
+    let resolve = |pid: u64| -> Result<u32, String> {
+        if let Some(map) = &id_to_row {
+            map.get(&pid)
+                .copied()
+                .ok_or_else(|| format!("parting_edges references unknown point ID {pid}"))
+        } else {
+            let idx = u32::try_from(pid).map_err(|_| format!("parting_edges index {pid} out of range"))?;
+            if (idx as usize) >= n {
+                return Err(format!("parting_edges index {idx} out of range for {n} vertices"));
+            }
+            Ok(idx)
+        }
+    };
+
+    let mut barrier = BTreeSet::new();
+    for &[a_id, b_id] in parting_edges {
+        let a = resolve(a_id)?;
+        let b = resolve(b_id)?;
+        if a == b {
+            return Err(format!("parting_edges contains degenerate self-edge ({a_id}, {b_id})"));
+        }
+        barrier.insert(canonical_edge(a, b));
     }
-    let pos = positions_f64(surface)?;
-    let projector = Projector::new(surface, None)?;
-    let mut accum: BTreeMap<u32, DVec3> = BTreeMap::new();
-    for &(pt, dir) in constraints {
-        let v = DVec3::from(dir);
-        let Some(unit) = v.try_normalize() else {
-            return Err("constraint direction must be finite and nonzero".into());
+    Ok(barrier)
+}
+
+struct SlitMesh {
+    positions: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+    orig_to_copies: Vec<Vec<u32>>,
+}
+
+/// Topologically slits a manifold triangle mesh along undirected `barrier_edges` by splitting vertex fans
+/// that are disconnected when barrier edges are removed from dual edge adjacency.
+fn slit_mesh_along_edges(pos: &[[f64; 3]], triangles: &[[u32; 3]], barrier_edges: &BTreeSet<[u32; 2]>) -> SlitMesh {
+    let n = pos.len();
+    if barrier_edges.is_empty() {
+        #[allow(clippy::cast_possible_truncation)]
+        let orig_to_copies = (0..n).map(|i| vec![i as u32]).collect();
+        return SlitMesh {
+            positions: pos.to_vec(),
+            triangles: triangles.to_vec(),
+            orig_to_copies,
         };
-        let vi = nearest_vertex_on_surface(&projector, surface, pt)?;
-        *accum.entry(vi).or_insert(DVec3::ZERO) += unit;
     }
+
+    let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::with_capacity(triangles.len() * 2);
+    for (ti, &tri) in triangles.iter().enumerate() {
+        for v in tri {
+            vert_tris[v as usize].push(ti);
+        }
+        for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
+            edge_to_tris.entry(canonical_edge(a, b)).or_default().push(ti);
+        }
+    }
+
+    let mut new_pos: Vec<[f64; 3]> = Vec::with_capacity(n + barrier_edges.len() * 2);
+    let mut new_tris: Vec<[u32; 3]> = triangles.to_vec();
+    let mut orig_to_copies: Vec<Vec<u32>> = vec![Vec::new(); n];
+
+    for v in 0..n {
+        #[allow(clippy::cast_possible_truncation)]
+        let v_u32 = v as u32;
+        let inc = &vert_tris[v];
+        if inc.is_empty() {
+            #[allow(clippy::cast_possible_truncation)]
+            let copy_id = new_pos.len() as u32;
+            new_pos.push(pos[v]);
+            orig_to_copies[v].push(copy_id);
+            continue;
+        }
+        let mut visited = vec![false; inc.len()];
+        let tri_to_local: HashMap<usize, usize> = inc.iter().enumerate().map(|(li, &ti)| (ti, li)).collect();
+        let mut queue = VecDeque::new();
+
+        for start_li in 0..inc.len() {
+            if visited[start_li] {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let copy_id = new_pos.len() as u32;
+            new_pos.push(pos[v]);
+            orig_to_copies[v].push(copy_id);
+
+            visited[start_li] = true;
+            queue.push_back(start_li);
+            while let Some(li) = queue.pop_front() {
+                let ti = inc[li];
+                let orig_tri = triangles[ti];
+                for corner in 0..3 {
+                    if orig_tri[corner] == v_u32 {
+                        new_tris[ti][corner] = copy_id;
+                    }
+                }
+                for other in orig_tri {
+                    if other == v_u32 {
+                        continue;
+                    }
+                    let key = canonical_edge(v_u32, other);
+                    if barrier_edges.contains(&key) {
+                        continue;
+                    }
+                    if let Some(adj_tris) = edge_to_tris.get(&key) {
+                        for &adj_ti in adj_tris {
+                            if let Some(&adj_li) = tri_to_local.get(&adj_ti)
+                                && !visited[adj_li]
+                            {
+                                visited[adj_li] = true;
+                                queue.push_back(adj_li);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SlitMesh {
+        positions: new_pos,
+        triangles: new_tris,
+        orig_to_copies,
+    }
+}
+
+fn pick_aligned_triangle(
+    pos: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    cands: &[usize],
+    p_d: DVec3,
+    unit: DVec3,
+    fallback: usize,
+) -> usize {
+    let mut best_ti = fallback;
+    let mut best_score = f64::NEG_INFINITY;
+    for &cand_ti in cands {
+        let t = triangles[cand_ti];
+        let centroid =
+            (DVec3::from(pos[t[0] as usize]) + DVec3::from(pos[t[1] as usize]) + DVec3::from(pos[t[2] as usize])) / 3.0;
+        let score = (centroid - p_d).dot(unit);
+        if score > best_score {
+            best_score = score;
+            best_ti = cand_ti;
+        }
+    }
+    best_ti
+}
+
+#[allow(clippy::too_many_lines)]
+fn solve_slit_submesh(
+    pos: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    constraints: &[([f64; 3], DVec3)],
+    barrier_edges: &BTreeSet<[u32; 2]>,
+) -> Result<Vec<[f64; 3]>, String> {
+    if constraints.is_empty() {
+        return Err("vector_heat_field partition has zero constraints".into());
+    }
+    let pos_f32: Vec<[f32; 3]> = pos.iter().map(|&p| to_f32_3(p)).collect();
+    let projector = Projector::from_triangles(&pos_f32, triangles.to_vec(), None)?;
+    let slit = slit_mesh_along_edges(pos, triangles, barrier_edges);
+
+    let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+    let mut vert_tris: Vec<Vec<usize>> = Vec::new();
+    if !barrier_edges.is_empty() {
+        vert_tris.resize_with(pos.len(), Vec::new);
+        for (ti, &tri) in triangles.iter().enumerate() {
+            for v in tri {
+                vert_tris[v as usize].push(ti);
+            }
+            for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
+                let key = canonical_edge(a, b);
+                if barrier_edges.contains(&key) {
+                    edge_to_tris.entry(key).or_default().push(ti);
+                }
+            }
+        }
+    }
+
+    let mut accum: BTreeMap<u32, DVec3> = BTreeMap::new();
+    for &(pt, unit) in constraints {
+        if !pt.iter().all(|v| v.is_finite()) {
+            return Err("constraint point must be finite".into());
+        }
+        let hit = projector.closest(to_f32_3(pt));
+        let mut chosen_ti = hit.anchor.face as usize;
+        let bary = hit.anchor.barycentric;
+        let orig_tri = triangles[chosen_ti];
+        let mut pinned_orig_v: Option<u32> = None;
+
+        // If the constraint lands on a split seam vertex or barrier edge, orient into the triangle aligned with `unit`.
+        if !barrier_edges.is_empty() {
+            let p_d = DVec3::from(pt);
+            let mut disambiguated = false;
+            for (k, &v) in orig_tri.iter().enumerate() {
+                if bary[k] > 1.0 - 1e-4 && slit.orig_to_copies[v as usize].len() >= 2 {
+                    chosen_ti = pick_aligned_triangle(pos, triangles, &vert_tris[v as usize], p_d, unit, chosen_ti);
+                    pinned_orig_v = Some(v);
+                    disambiguated = true;
+                    break;
+                }
+            }
+            if !disambiguated {
+                for (opp_k, [a, b]) in [
+                    (2_usize, [orig_tri[0], orig_tri[1]]),
+                    (0_usize, [orig_tri[1], orig_tri[2]]),
+                    (1_usize, [orig_tri[2], orig_tri[0]]),
+                ] {
+                    let key = canonical_edge(a, b);
+                    if bary[opp_k] < 1e-4
+                        && let Some(cands) = edge_to_tris.get(&key)
+                        && cands.len() >= 2
+                    {
+                        chosen_ti = pick_aligned_triangle(pos, triangles, cands, p_d, unit, chosen_ti);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let slit_tri = slit.triangles[chosen_ti];
+        let best_k = if let Some(ov) = pinned_orig_v {
+            triangles[chosen_ti].iter().position(|&v| v == ov).unwrap_or(0)
+        } else if chosen_ti == hit.anchor.face as usize {
+            if bary[0] >= bary[1] && bary[0] >= bary[2] {
+                0
+            } else if bary[1] >= bary[2] {
+                1
+            } else {
+                2
+            }
+        } else {
+            // Choose the vertex of `chosen_ti` nearest to `pt`.
+            let p_d = DVec3::from(pt);
+            let mut best = 0_usize;
+            let mut best_d2 = f64::INFINITY;
+            for (k, &sv) in slit_tri.iter().enumerate() {
+                let d2 = DVec3::from(slit.positions[sv as usize]).distance_squared(p_d);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best = k;
+                }
+            }
+            best
+        };
+        let sv = slit_tri[best_k];
+        *accum.entry(sv).or_insert(DVec3::ZERO) += unit;
+    }
+
     let mut seed_verts = Vec::with_capacity(accum.len());
     let mut seed_vecs = Vec::with_capacity(accum.len());
     for (vi, sum) in accum {
@@ -164,8 +411,252 @@ pub fn vector_heat_field(surface: &Mesh, constraints: &[([f64; 3], [f64; 3])]) -
         seed_verts.push(vi);
         seed_vecs.push(unit.to_array());
     }
-    let field = vector_heat_field_vertices(&pos, &surface.indices, &seed_verts, &seed_vecs)?;
-    Ok(field.into_iter().map(to_f32_3).collect())
+
+    let slit_field = vector_heat_field_vertices(&slit.positions, &slit.triangles, &seed_verts, &seed_vecs)?;
+    let mut out = vec![[0.0_f64; 3]; pos.len()];
+    for (orig_v, copies) in slit.orig_to_copies.iter().enumerate() {
+        out[orig_v] = slit_field[copies[0] as usize];
+    }
+    Ok(out)
+}
+
+struct CompactSubmesh {
+    positions: Vec<[f64; 3]>,
+    triangles: Vec<[u32; 3]>,
+    local_to_orig: Vec<usize>,
+    barriers: BTreeSet<[u32; 2]>,
+}
+
+fn compact_submesh(pos: &[[f64; 3]], sub_tris: &[[u32; 3]], barrier_edges: &BTreeSet<[u32; 2]>) -> CompactSubmesh {
+    let mut orig_to_local: HashMap<u32, u32> = HashMap::new();
+    let mut local_to_orig: Vec<usize> = Vec::new();
+    let mut local_pos: Vec<[f64; 3]> = Vec::new();
+    let mut local_tris: Vec<[u32; 3]> = Vec::with_capacity(sub_tris.len());
+
+    for &tri in sub_tris {
+        let mut lt = [0_u32; 3];
+        for (k, &ov) in tri.iter().enumerate() {
+            let lv = *orig_to_local.entry(ov).or_insert_with(|| {
+                #[allow(clippy::cast_possible_truncation)]
+                let idx = local_pos.len() as u32;
+                local_pos.push(pos[ov as usize]);
+                local_to_orig.push(ov as usize);
+                idx
+            });
+            lt[k] = lv;
+        }
+        local_tris.push(lt);
+    }
+
+    let mut local_barriers = BTreeSet::new();
+    for &[a, b] in barrier_edges {
+        if let (Some(&la), Some(&lb)) = (orig_to_local.get(&a), orig_to_local.get(&b)) {
+            local_barriers.insert(canonical_edge(la, lb));
+        }
+    }
+    CompactSubmesh {
+        positions: local_pos,
+        triangles: local_tris,
+        local_to_orig,
+        barriers: local_barriers,
+    }
+}
+
+/// Optional discrete region labels for independent per-region Vector Heat solves.
+pub enum HeatRegionLabels<'a> {
+    Point(&'a [i32]),
+    Triangle(&'a [i32]),
+}
+
+/// Solves a smooth unit tangent vector field on `surface` with optional parting-barrier isolation.
+///
+/// Supports `parting_edges` topological slits and per-region independent Connection Laplacian solves
+/// so opposing tangent constraints across a parting seam never cancel or blur across the barrier.
+#[allow(clippy::too_many_lines)]
+pub fn vector_heat_field_with_barriers(
+    surface: &Mesh,
+    constraints: &[([f64; 3], [f64; 3])],
+    parting_edges: Option<&[[u64; 2]]>,
+    regions: Option<HeatRegionLabels<'_>>,
+) -> Result<Vec<[f32; 3]>, String> {
+    if constraints.is_empty() {
+        return Err("vector_heat_field requires at least one constraint".into());
+    }
+    let pos = positions_f64(surface)?;
+    let mut parsed_constraints: Vec<([f64; 3], DVec3)> = Vec::with_capacity(constraints.len());
+    for &(pt, dir) in constraints {
+        if !pt.iter().all(|v| v.is_finite()) {
+            return Err("constraint point must be finite".into());
+        }
+        let Some(unit) = DVec3::from(dir).try_normalize() else {
+            return Err("constraint direction must be finite and nonzero".into());
+        };
+        parsed_constraints.push((pt, unit));
+    }
+
+    let barrier_edges = match parting_edges {
+        Some(edges) if !edges.is_empty() => resolve_parting_edges(surface, edges)?,
+        _ => BTreeSet::new(),
+    };
+
+    let Some(region_labels) = regions else {
+        let field = solve_slit_submesh(&pos, &surface.indices, &parsed_constraints, &barrier_edges)?;
+        return Ok(field.into_iter().map(to_f32_3).collect());
+    };
+
+    let projector = Projector::new(surface, None)?;
+    let mut out = vec![[0.0_f32; 3]; pos.len()];
+    let mut filled = vec![false; pos.len()];
+
+    match region_labels {
+        HeatRegionLabels::Triangle(tri_regs) => {
+            if tri_regs.len() != surface.indices.len() {
+                return Err(format!(
+                    "triangle region labels length ({}) does not match triangle count ({})",
+                    tri_regs.len(),
+                    surface.indices.len()
+                ));
+            }
+            let mut tris_by_reg: BTreeMap<i32, Vec<[u32; 3]>> = BTreeMap::new();
+            for (&tri, &r) in surface.indices.iter().zip(tri_regs) {
+                tris_by_reg.entry(r).or_default().push(tri);
+            }
+            let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
+            let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); pos.len()];
+            for (ti, &tri) in surface.indices.iter().enumerate() {
+                for v in tri {
+                    vert_tris[v as usize].push(ti);
+                }
+                for [a, b] in [[tri[0], tri[1]], [tri[1], tri[2]], [tri[2], tri[0]]] {
+                    edge_to_tris.entry(canonical_edge(a, b)).or_default().push(ti);
+                }
+            }
+            let mut cons_by_reg: BTreeMap<i32, Vec<([f64; 3], DVec3)>> = BTreeMap::new();
+            for &(pt, unit) in &parsed_constraints {
+                let hit = projector.closest(to_f32_3(pt));
+                let mut chosen_ti = hit.anchor.face as usize;
+                let bary = hit.anchor.barycentric;
+                let tri = surface.indices[chosen_ti];
+                let p_d = DVec3::from(pt);
+                let mut disambiguated = false;
+                for (k, &v) in tri.iter().enumerate() {
+                    if bary[k] > 1.0 - 1e-4 {
+                        let cands = &vert_tris[v as usize];
+                        if cands.iter().any(|&c| tri_regs[c] != tri_regs[chosen_ti]) {
+                            chosen_ti = pick_aligned_triangle(&pos, &surface.indices, cands, p_d, unit, chosen_ti);
+                            disambiguated = true;
+                            break;
+                        }
+                    }
+                }
+                if !disambiguated {
+                    for (opp_k, [a, b]) in [
+                        (2_usize, [tri[0], tri[1]]),
+                        (0_usize, [tri[1], tri[2]]),
+                        (1_usize, [tri[2], tri[0]]),
+                    ] {
+                        if bary[opp_k] < 1e-4
+                            && let Some(cands) = edge_to_tris.get(&canonical_edge(a, b))
+                            && cands.len() >= 2
+                            && cands.iter().any(|&c| tri_regs[c] != tri_regs[chosen_ti])
+                        {
+                            chosen_ti = pick_aligned_triangle(&pos, &surface.indices, cands, p_d, unit, chosen_ti);
+                            break;
+                        }
+                    }
+                }
+                let r = tri_regs[chosen_ti];
+                cons_by_reg.entry(r).or_default().push((pt, unit));
+            }
+            for (r, sub_tris) in tris_by_reg {
+                let Some(sub_cons) = cons_by_reg.get(&r) else {
+                    return Err(format!(
+                        "region {r} has zero vector_heat_field constraints; provide at least one constraint per region"
+                    ));
+                };
+                let sub = compact_submesh(&pos, &sub_tris, &barrier_edges);
+                let field = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
+                for (lv, &ov) in sub.local_to_orig.iter().enumerate() {
+                    if !filled[ov] {
+                        out[ov] = to_f32_3(field[lv]);
+                        filled[ov] = true;
+                    }
+                }
+            }
+        }
+        HeatRegionLabels::Point(pt_regs) => {
+            if pt_regs.len() != pos.len() {
+                return Err(format!(
+                    "point region labels length ({}) does not match vertex count ({})",
+                    pt_regs.len(),
+                    pos.len()
+                ));
+            }
+            let mut unique_regs = BTreeSet::new();
+            for &r in pt_regs {
+                unique_regs.insert(r);
+            }
+            let mut cons_by_reg: BTreeMap<i32, Vec<([f64; 3], DVec3)>> = BTreeMap::new();
+            for &(pt, unit) in &parsed_constraints {
+                let vi = nearest_vertex_on_surface(&projector, surface, pt)?;
+                let r = pt_regs[vi as usize];
+                cons_by_reg.entry(r).or_default().push((pt, unit));
+            }
+            for r in unique_regs {
+                let Some(sub_cons) = cons_by_reg.get(&r) else {
+                    return Err(format!(
+                        "region {r} has zero vector_heat_field constraints; provide at least one constraint per region"
+                    ));
+                };
+                let mut sub_tris: Vec<[u32; 3]> = surface
+                    .indices
+                    .iter()
+                    .copied()
+                    .filter(|t| {
+                        pt_regs[t[0] as usize] == r && pt_regs[t[1] as usize] == r && pt_regs[t[2] as usize] == r
+                    })
+                    .collect();
+                let mut covered = vec![false; pos.len()];
+                for &t in &sub_tris {
+                    covered[t[0] as usize] = true;
+                    covered[t[1] as usize] = true;
+                    covered[t[2] as usize] = true;
+                }
+                let needs_bridge = (0..pos.len()).any(|v| pt_regs[v] == r && !covered[v]);
+                if needs_bridge {
+                    for &t in surface.indices.iter() {
+                        let any_uncovered = t.iter().any(|&v| pt_regs[v as usize] == r && !covered[v as usize]);
+                        if any_uncovered {
+                            sub_tris.push(t);
+                        }
+                    }
+                }
+                if sub_tris.is_empty() {
+                    return Err(format!("region {r} has no incident triangles"));
+                }
+                let sub = compact_submesh(&pos, &sub_tris, &barrier_edges);
+                let field = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
+                for (lv, &ov) in sub.local_to_orig.iter().enumerate() {
+                    if pt_regs[ov] == r {
+                        out[ov] = to_f32_3(field[lv]);
+                        filled[ov] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(missing) = filled.iter().position(|&f| !f) {
+        return Err(format!(
+            "surface vertex {missing} was not covered by any region partition"
+        ));
+    }
+    Ok(out)
+}
+
+/// Solves a smooth unit tangent vector field on `surface` from sparse `(point_xyz, direction_xyz)` constraints.
+pub fn vector_heat_field(surface: &Mesh, constraints: &[([f64; 3], [f64; 3])]) -> Result<Vec<[f32; 3]>, String> {
+    vector_heat_field_with_barriers(surface, constraints, None, None)
 }
 
 /// Computes smooth geodesic distances on `surface` from 3D `seeds` projected to nearest surface vertices.
@@ -1915,5 +2406,111 @@ mod tests {
         let (stripe_curves, stripe_report) = surface_grid_curves(&dome, &stripe_spec).expect("stripes mode");
         assert!(stripe_report.curves >= 2, "got {} stripe curves", stripe_report.curves);
         assert!(stripe_curves.attributes.contains_key("curve_normal"));
+    }
+
+    #[test]
+    fn vector_heat_field_parting_edges_and_regions_prevent_cross_seam_blur() {
+        // Build a 6x4 planar grid spanning x in [0, 6], y in [0, 4]; parting seam along x = 3 (col 3).
+        let nx = 6_usize;
+        let ny = 4_usize;
+        let mut positions = Vec::new();
+        for j in 0..=ny {
+            for i in 0..=nx {
+                #[allow(clippy::cast_precision_loss)]
+                positions.push([i as f32, j as f32, 0.0]);
+            }
+        }
+        let mut indices = Vec::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                #[allow(clippy::cast_possible_truncation)]
+                let a = (j * (nx + 1) + i) as u32;
+                let b = a + 1;
+                #[allow(clippy::cast_possible_truncation)]
+                let c = ((j + 1) * (nx + 1) + i + 1) as u32;
+                let d = c - 1;
+                indices.push([a, b, c]);
+                indices.push([a, c, d]);
+            }
+        }
+        let point_ids: Vec<u64> = (0..positions.len() as u64).collect();
+        let sheet = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            point_ids: Some(point_ids.into()),
+            ..Mesh::default()
+        };
+
+        // Opposite tangent constraints on left (x=1.5 -> -X) and right (x=4.5 -> +X).
+        let constraints = [
+            ([1.5_f64, 2.0, 0.0], [-1.0_f64, 0.0, 0.0]),
+            ([4.5_f64, 2.0, 0.0], [1.0_f64, 0.0, 0.0]),
+        ];
+
+        // 1. Topological slit along vertical seam col = 3.
+        let parting_edges: Vec<[u64; 2]> = (0..ny)
+            .map(|j| {
+                let u = (j * (nx + 1) + 3) as u64;
+                let v = ((j + 1) * (nx + 1) + 3) as u64;
+                [u, v]
+            })
+            .collect();
+        let slit_field =
+            vector_heat_field_with_barriers(&sheet, &constraints, Some(&parting_edges), None).expect("slit heat");
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let idx = j * (nx + 1) + i;
+                let v = slit_field[idx];
+                if i < 3 {
+                    assert!(v[0] < -0.95, "left side ({i},{j}) blurred: {v:?}");
+                } else if i > 3 {
+                    assert!(v[0] > 0.95, "right side ({i},{j}) blurred: {v:?}");
+                }
+            }
+        }
+
+        // 2. Point-level region partition: left cols <= 2 -> region 0, right cols >= 3 -> region 1.
+        let pt_regs: Vec<i32> = (0..sheet.positions.len())
+            .map(|idx| i32::from((idx % (nx + 1)) > 2))
+            .collect();
+        let reg_field =
+            vector_heat_field_with_barriers(&sheet, &constraints, None, Some(HeatRegionLabels::Point(&pt_regs)))
+                .expect("point region heat");
+        for (idx, &v) in reg_field.iter().enumerate() {
+            let col = idx % (nx + 1);
+            let row = idx / (nx + 1);
+            let is_interior = row > 0 && row < ny && col > 0 && col < nx;
+            if col <= 2 {
+                let thresh = if is_interior { -0.98 } else { -0.80 };
+                assert!(v[0] < thresh, "point-region left ({col},{row}) blurred: {v:?}");
+            } else {
+                let thresh = if is_interior { 0.98 } else { 0.80 };
+                assert!(v[0] > thresh, "point-region right ({col},{row}) blurred: {v:?}");
+            }
+        }
+
+        // 3. Triangle-level region partition: left quads (i < 3) -> 0, right quads (i >= 3) -> 1.
+        let tri_regs: Vec<i32> = (0..ny)
+            .flat_map(|_| {
+                (0..nx).flat_map(|i| {
+                    let r = i32::from(i >= 3);
+                    [r, r]
+                })
+            })
+            .collect();
+        let tri_field =
+            vector_heat_field_with_barriers(&sheet, &constraints, None, Some(HeatRegionLabels::Triangle(&tri_regs)))
+                .expect("tri region heat");
+        for j in 0..=ny {
+            for i in 0..=nx {
+                let idx = j * (nx + 1) + i;
+                let v = tri_field[idx];
+                if i < 3 {
+                    assert!(v[0] < -0.95, "tri-region left ({i},{j}) blurred: {v:?}");
+                } else if i > 3 {
+                    assert!(v[0] > 0.95, "tri-region right ({i},{j}) blurred: {v:?}");
+                }
+            }
+        }
     }
 }

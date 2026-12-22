@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -436,20 +436,148 @@ def _validate_soft_solve_inputs(
     return gravity_vec
 
 
+class SoftSurfaceModuliSpec(TypedDict):
+    """2D composite membrane skin moduli in N/m for solid bodies."""
+
+    tension_n_m: float
+    area_n_m: float
+
+
+class SoftPinSpec(TypedDict, total=False):
+    """One pin group on a soft body."""
+
+    points: Sequence[int]
+    interior: Sequence[int]
+    targets: Sequence[Sequence[float]]
+    stiffness_n_m: float
+    tolerance_m: float | None
+
+
+class SoftTriRestSpec(TypedDict):
+    """Explicit triangle rest metric entry."""
+
+    dm_inv: Sequence[float]
+    area: float
+
+
+class SoftSegmentSpec(TypedDict, total=False):
+    """Explicit 1D spring/cable segment entry."""
+
+    a: Required[int | Mapping[str, int]]
+    b: Required[int | Mapping[str, int]]
+    rest_m: Required[float]
+    stiffness_n_m: Required[float]
+    tension_only: bool
+
+
+class SoftHingeSpec(TypedDict):
+    """Explicit discrete-shell bending hinge entry."""
+
+    verts: Sequence[int]
+    rest_angle: float
+    edge_over_height: float
+    stiffness: float
+
+
+class SoftBodySpec(TypedDict, total=False):
+    """Per-body configuration inside `soft_solve(bodies=...)`."""
+
+    thickness_m: float
+    fixed: Sequence[int]
+    fixed_interior: Sequence[int]
+    pins: Sequence[SoftPinSpec]
+    surface_moduli_n_m: SoftSurfaceModuliSpec
+    bending_nm: float
+    density_kg_m3: float
+    density_kg_m2: float
+    loads_n: Mapping[str, Sequence[float]]
+    guide_n_m: float
+    proximal_n_m: float
+    fiber: Sequence[float] | Sequence[Sequence[float]]
+    stretch: float
+    cell_moduli_pa: Sequence[Sequence[float]]
+    tri_rest: Sequence[SoftTriRestSpec]
+    segments: Sequence[SoftSegmentSpec]
+    hinges: Sequence[SoftHingeSpec]
+    contact_faces: Sequence[int]
+    exclude_contact_faces: Sequence[int]
+    contact_regions: Sequence[str]
+    exclude_contact_regions: Sequence[str]
+
+
+class SoftSeamSpec(TypedDict, total=False):
+    """Seam coupling between two soft bodies."""
+
+    bodies: Required[tuple[str, str] | Sequence[str]]
+    pairs: Required[Sequence[Sequence[int]]]
+    stiffness: float
+    tolerance: float
+
+
+class SoftAttachmentSpec(TypedDict, total=False):
+    """Barycentric attachment group coupling a driven body to a support body."""
+
+    body: Required[str]
+    support: Required[str]
+    kind: Required[Literal["point_point", "point_edge", "point_triangle"]]
+    points: Required[Sequence[int | Mapping[str, int]]]
+    targets: Required[Sequence[Sequence[int | Mapping[str, int]]]]
+    bary: Sequence[Sequence[float]]
+    stiffness_n_m: float
+    tolerance_m: float | None
+
+
+class SoftLinkSpec(TypedDict, total=False):
+    """1D spring or tension-only cable link between two bodies (or same body)."""
+
+    bodies: Required[tuple[str, str] | Sequence[str]]
+    a: Required[int | Mapping[str, int]]
+    b: Required[int | Mapping[str, int]]
+    rest_m: Required[float]
+    stiffness_n_m: Required[float]
+    tension_only: bool
+
+
+class SoftSolverSpec(TypedDict, total=False):
+    """Low-level solver tuning overrides for `soft_solve(solver=...)`."""
+
+    near_m: float
+    min_gap_m: float
+    attempts: int
+    halvings: int
+    timeout_s: float
+    pin_stiffness_n_m: float
+    pin_tolerance_m: float | None
+    step_reach_m: float
+    continuation_steps: int
+    min_contact_stiffness: float
+    max_contact_stiffness: float
+    friction_stick_slide_threshold: float
+    triangle_point_enabled: bool
+    edge_edge_enabled: bool
+
+
+type SoftBodies = Mapping[str, SoftBodySpec | Mapping[str, Any]]
+type SoftSeams = Sequence[SoftSeamSpec | Mapping[str, Any]]
+type SoftAttachments = Sequence[SoftAttachmentSpec | Mapping[str, Any]]
+type SoftLinks = Sequence[SoftLinkSpec | Mapping[str, Any]]
+type SoftSolver = SoftSolverSpec | Mapping[str, Any] | None
+
+
 @register(id="soft_solve")
 def soft_solve(  # noqa: PLR0913
     *,
-    bodies: Any,
+    bodies: SoftBodies,
     iterations: int,
     tolerance_n: float,
-    contacts: Any = (),
-    audit_contacts: Any = (),
-    pair_friction: Any = (),
-    seams: Any = (),
-    attachments: Any = (),
-    links: Any = (),
-    gravity: Any = (0.0, 0.0, 0.0),
-    solver: Any = None,
+    contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
+    audit_contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
+    pair_friction: Sequence[float] = (),
+    seams: SoftSeams = (),
+    attachments: SoftAttachments = (),
+    links: SoftLinks = (),
+    gravity: Sequence[float] = (0.0, 0.0, 0.0),
+    solver: SoftSolver = None,
     backend: Literal["auto", "uipc", "stark"] = "auto",
     continuation_steps: int = 1,
     threads: int | None = None,

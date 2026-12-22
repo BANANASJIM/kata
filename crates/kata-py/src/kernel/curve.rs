@@ -1,9 +1,12 @@
 use kata_lib::curve::{
+    align::{AlignNormalSpec, curve_align_normal},
     braid::{BraidSpec, curve_braid},
     bundle::{ClumpBundleSpec, curve_clump_bundle},
+    clump::{ClumpSpec, curve_clump},
     deform::{FieldDeformSpec, GatherSpec, HelixSpec, curve_field_deform, curve_gather, curve_helix},
     fair::{FairSpec, curve_curvature, curve_fair},
     indent::{IndentSpec, curve_indent_by_collider},
+    interpolate::{InterpolateGuidesSpec, curve_interpolate_guides},
     overlap::{ResolveOverlapSpec, curve_resolve_overlap},
     rmf::{ResampleSpec, curve_resample},
     sub_strands::{SubStrandsSpec, curve_sub_strands},
@@ -168,5 +171,51 @@ pub(super) fn kernel_curve_wrap_surface<'py>(
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: WrapSpec = from_python(spec, "spec")?;
     let (mesh, report) = py.detach(|| curve_wrap_surface(&surface.0, &spec)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_curve_interpolate_guides<'py>(
+    py: Python<'py>,
+    guides: &Part,
+    roots: &Part,
+    surface: &Part,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: InterpolateGuidesSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py
+        .detach(|| curve_interpolate_guides(&guides.0, &roots.0, &surface.0, &spec))
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction(signature = (curves, spec, *, clump_guides = None))]
+pub(super) fn kernel_curve_clump<'py>(
+    py: Python<'py>,
+    curves: &Part,
+    spec: &Bound<'py, PyAny>,
+    clump_guides: Option<&Part>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: ClumpSpec = from_python(spec, "spec")?;
+    let guides_mesh = clump_guides.map(|p| &p.0);
+    let (mesh, report) = py
+        .detach(|| curve_clump(&curves.0, guides_mesh, &spec))
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction(signature = (curves, surface, spec, *, outer_shell = None))]
+pub(super) fn kernel_curve_align_normal<'py>(
+    py: Python<'py>,
+    curves: &Part,
+    surface: &Part,
+    spec: &Bound<'py, PyAny>,
+    outer_shell: Option<&Part>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: AlignNormalSpec = from_python(spec, "spec")?;
+    let outer_mesh = outer_shell.map(|p| &p.0);
+    let (mesh, report) = py
+        .detach(|| curve_align_normal(&curves.0, &surface.0, outer_mesh, &spec))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }

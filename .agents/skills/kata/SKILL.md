@@ -134,6 +134,8 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `align_normal` | step | Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF. |
+| `clump` | step | Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation. |
 | `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
 | `curve_braid` | step | Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space. |
 | `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. |
@@ -147,6 +149,7 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 | `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. |
 | `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. |
 | `curve_wrap_surface` | step | Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`. |
+| `interpolate_guides` | step | Interpolate guide curves onto scattered `roots` via group-isolated kNN in local surface tangent frames. |
 
 ### `kata.algorithms.deform`
 
@@ -361,6 +364,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
+| `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_evaluate` | step | Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian. |
 | `subd_fair` | step | Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples. |
