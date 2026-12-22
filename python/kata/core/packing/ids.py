@@ -100,12 +100,42 @@ def first_unique(ids: NDArray[Any]) -> NDArray[Any]:
     return np.sort(np.unique(ids, return_index=True)[1])
 
 
-def id_rows(ids: NDArray[Any], wanted: NDArray[Any]) -> NDArray[np.intp]:
+def id_rows(
+    ids: NDArray[Any],
+    wanted: NDArray[Any],
+    *,
+    order: NDArray[np.intp] | None = None,
+) -> NDArray[np.intp]:
     """The row index in `ids` of each ID in `wanted` (every wanted ID must exist in `ids`)."""
     if wanted.size == 0:
         return np.empty(wanted.shape, dtype=np.intp)
-    order = np.argsort(ids)
-    return np.asarray(order[np.searchsorted(ids, wanted, sorter=order)], dtype=np.intp)
+    n = len(ids)
+    if n == 0:
+        message = "wanted IDs are missing from empty ids array"
+        raise ValueError(message)
+    if (
+        order is None
+        and np.issubdtype(ids.dtype, np.integer)
+        and np.issubdtype(wanted.dtype, np.integer)
+        and int(ids[0]) == 0
+        and int(ids[-1]) == n - 1
+        and (n == 1 or bool(np.all(ids[:-1] < ids[1:])))
+    ):
+        if (np.issubdtype(wanted.dtype, np.signedinteger) and bool(np.any(wanted < 0))) or bool(np.any(wanted >= n)):
+            message = "wanted ID(s) not found in ids"
+            raise ValueError(message)
+        return np.asarray(wanted, dtype=np.intp)
+    if order is None and (n == 1 or bool(np.all(ids[:-1] <= ids[1:]))):
+        pos = np.searchsorted(ids, wanted)
+        rows = np.asarray(np.clip(pos, 0, n - 1), dtype=np.intp)
+    else:
+        sorter = np.argsort(ids) if order is None else order
+        pos = np.searchsorted(ids, wanted, sorter=sorter)
+        rows = np.asarray(sorter[np.clip(pos, 0, n - 1)], dtype=np.intp)
+    if not bool(np.all(ids[rows] == wanted)):
+        message = "wanted ID(s) not found in ids"
+        raise ValueError(message)
+    return rows
 
 
 def rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:

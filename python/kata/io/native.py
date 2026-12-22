@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from bisect import bisect_right
+from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from importlib import metadata
@@ -23,7 +24,16 @@ import numpy as np
 
 from kata.core import value
 from kata.core.recipe import Recipe, Step, Use, format_json
-from kata.core.store import Entry, Store, file_digest, verify_array, verify_file
+from kata.core.store import (
+    DEFAULT_CACHE_MAX_BYTES,
+    Entry,
+    LruCache,
+    Store,
+    entry_bytes,
+    file_digest,
+    verify_array,
+    verify_file,
+)
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
@@ -202,20 +212,65 @@ def _publish_ref(refs_dir: Path, fingerprint: str, blob_sha: str) -> None:
 
 
 class _LazyCache(MutableMapping[str, Entry]):
-    """On-demand disk cache that verifies blob SHA-256 digests and loads `.npz` entries only when accessed."""
+    """On-demand disk cache with bounded LRU in-memory residency and verified disk reload."""
 
     def __init__(
         self,
         refs: dict[str, tuple[str, Path]],
-        loaded: dict[str, Entry] | None = None,
+        loaded: Mapping[str, Entry] | None = None,
+        *,
+        max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
+        max_entries: int | None = None,
     ) -> None:
-        self._loaded: dict[str, Entry] = {} if loaded is None else dict(loaded)
-        self._refs: dict[str, tuple[str, Path]] = {k: v for k, v in refs.items() if k not in self._loaded}
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+        self._loaded: OrderedDict[str, tuple[Entry, int]] = OrderedDict()
+        self._total_bytes = 0
+        self._refs: dict[str, tuple[str, Path]] = dict(refs)
+        if loaded is not None:
+            for key, entry in loaded.items():
+                self._put_loaded(key, entry)
+
+    @property
+    def total_bytes(self) -> int:
+        return self._total_bytes
+
+    def _put_loaded(self, key: str, entry: Entry) -> None:
+        size = entry_bytes(entry)
+        if key in self._loaded:
+            _, old_size = self._loaded[key]
+            self._total_bytes -= old_size
+        self._loaded[key] = (entry, size)
+        self._loaded.move_to_end(key)
+        self._total_bytes += size
+        self._evict_clean(keep=key)
+
+    def _evict_clean(self, *, keep: str) -> None:
+        if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
+            self._max_entries is None or len(self._loaded) <= self._max_entries
+        ):
+            return
+        # Only evict disk-backed entries so unsaved in-memory entries are never silently dropped.
+        evictable = [k for k in self._loaded if k != keep and k in self._refs]
+        for victim in evictable:
+            if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
+                self._max_entries is None or len(self._loaded) <= self._max_entries
+            ):
+                break
+            _, evicted_size = self._loaded.pop(victim)
+            self._total_bytes -= evicted_size
 
     @classmethod
-    def from_folder(cls, refs_dir: Path, blobs_dir: Path) -> _LazyCache:
+    def from_folder(
+        cls,
+        refs_dir: Path,
+        blobs_dir: Path,
+        *,
+        max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
+        max_entries: int | None = None,
+    ) -> _LazyCache:
         if not refs_dir.is_dir():
-            return cls({})
+            return cls({}, max_bytes=max_bytes, max_entries=max_entries)
         refs: dict[str, tuple[str, Path]] = {}
         for ref_file in refs_dir.glob("*.ref"):
             try:
@@ -223,12 +278,14 @@ class _LazyCache(MutableMapping[str, Entry]):
             except FileNotFoundError:
                 continue
             refs[ref_file.stem] = (blob_sha, blobs_dir / f"{blob_sha}.npz")
-        return cls(refs)
+        return cls(refs, max_bytes=max_bytes, max_entries=max_entries)
 
-    def _live_keys(self) -> tuple[str, ...]:
+    def _live_ref_keys(self) -> tuple[str, ...]:
         live: list[str] = []
         stale: list[str] = []
         for key, (_, blob_path) in self._refs.items():
+            if key in self._loaded:
+                continue
             if blob_path.exists():
                 live.append(key)
             else:
@@ -252,7 +309,9 @@ class _LazyCache(MutableMapping[str, Entry]):
 
     def __getitem__(self, key: str) -> Entry:
         if key in self._loaded:
-            return self._loaded[key]
+            entry, _ = self._loaded[key]
+            self._loaded.move_to_end(key)
+            return entry
         item = self._refs.get(key)
         if item is None:
             raise KeyError(key)
@@ -263,32 +322,30 @@ class _LazyCache(MutableMapping[str, Entry]):
         except FileNotFoundError as err:
             self._refs.pop(key, None)
             raise KeyError(key) from err
-        self._loaded[key] = entry
-        self._refs.pop(key, None)
+        self._put_loaded(key, entry)
         return entry
 
     def __setitem__(self, key: str, item: Entry) -> None:
         self._refs.pop(key, None)
-        self._loaded[key] = item
+        self._put_loaded(key, item)
 
     def __delitem__(self, key: str) -> None:
-        if key in self._loaded:
-            del self._loaded[key]
-        elif key in self._refs:
-            _, blob_path = self._refs.pop(key)
-            if not blob_path.exists():
-                raise KeyError(key)
-        else:
+        removed_loaded = key in self._loaded
+        if removed_loaded:
+            _, old_size = self._loaded.pop(key)
+            self._total_bytes -= old_size
+        ref = self._refs.pop(key, None)
+        if not removed_loaded and (ref is None or not ref[1].exists()):
             raise KeyError(key)
 
     def __iter__(self) -> Iterator[str]:
-        return iter(tuple(self._loaded) + self._live_keys())
+        return iter(tuple(self._loaded) + self._live_ref_keys())
 
     def __len__(self) -> int:
-        return len(self._loaded) + len(self._live_keys())
+        return len(self._loaded) + len(self._live_ref_keys())
 
     def source_blob(self, key: str) -> tuple[str, Path] | None:
-        """Unread `(sha256, path)` for `key` if still on disk and verified against its SHA-256 digest."""
+        """Disk `(sha256, path)` for `key` if backed on disk and verified against its SHA-256 digest."""
         item = self._refs.get(key)
         if item is None:
             return None
@@ -303,10 +360,9 @@ class _LazyCache(MutableMapping[str, Entry]):
     def subset(self, keys: Collection[str]) -> _LazyCache:
         """A lazy view restricted to `keys`, without loading unread files."""
         wanted = set(keys)
-        return _LazyCache(
-            {k: self._refs[k] for k in self._live_keys() if k in wanted},
-            {k: v for k, v in self._loaded.items() if k in wanted},
-        )
+        live_refs = {k: v for k, v in self._refs.items() if k in wanted and (k in self._loaded or v[1].exists())}
+        loaded = {k: entry for k, (entry, _) in self._loaded.items() if k in wanted}
+        return _LazyCache(live_refs, loaded, max_bytes=self._max_bytes, max_entries=self._max_entries)
 
 
 class _LazyKept(MutableMapping[str, Entry]):
@@ -416,7 +472,10 @@ def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> Mu
     if isinstance(cache, _LazyCache):
         return cache.subset(keys)
     wanted = set(keys)
-    return {k: v for k, v in cache.items() if k in wanted}
+    filtered = {k: v for k, v in cache.items() if k in wanted}
+    if isinstance(cache, LruCache):
+        return LruCache(filtered, max_bytes=cache.max_bytes, max_entries=cache.max_entries)
+    return filtered
 
 
 def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry], fingerprint: str) -> None:

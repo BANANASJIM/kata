@@ -382,3 +382,68 @@ def test_combine_seam_warnings_and_recipe_integration(tmp_path: Path) -> None:
     assert isinstance(again, kata.Geometry)
     assert isinstance(expected, kata.Geometry)
     np.testing.assert_array_equal(again.point["position"], expected.point["position"])
+
+
+def test_combine_preserves_directed_curve_trees_and_attributes() -> None:
+    from kata.algorithms import curve, rig  # noqa: PLC0415
+
+    # Descending-index directed branched tree: root=4 -> 2 -> (1 -> 3, 0).
+    pts_a = np.array(
+        [
+            [-0.08, 0.5, 0.0],
+            [0.08, 0.5, 0.0],
+            [0.0, 0.75, 0.0],
+            [0.12, 0.25, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    edges_a = np.array([[4, 2], [2, 1], [2, 0], [1, 3]], dtype=np.uint32)
+    tree_a = kata.Geometry.polygons(pts_a, []).replace(
+        point={
+            "curve_width": np.full(len(pts_a), 0.02, dtype=np.float32),
+            "curve_thickness": np.full(len(pts_a), 0.005, dtype=np.float32),
+            "curve_twist": np.zeros(len(pts_a), dtype=np.float32),
+            "curve_normal": np.tile([0.0, 0.0, 1.0], (len(pts_a), 1)).astype(np.float32),
+        },
+        edge={"point": edges_a, "region/front": np.ones(len(edges_a), dtype=bool)},
+        whole={"deliver": False},
+    )
+
+    # Second curve constructed as bare faceless Geometry(point=..., edge=...) with descending indices 2->1->0.
+    pts_b = np.array(
+        [
+            [0.3, 0.4, 0.0],
+            [0.3, 0.7, 0.0],
+            [0.3, 1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    edges_b = np.array([[2, 1], [1, 0]], dtype=np.uint32)
+    tree_b = kata.Geometry(
+        point={
+            "id": np.arange(3, dtype=np.uint64),
+            "position": pts_b,
+            "curve_width": np.full(len(pts_b), 0.015, dtype=np.float32),
+            "curve_thickness": np.full(len(pts_b), 0.004, dtype=np.float32),
+            "curve_twist": np.zeros(len(pts_b), dtype=np.float32),
+            "curve_normal": np.tile([0.0, 0.0, 1.0], (len(pts_b), 1)).astype(np.float32),
+        },
+        edge={"point": edges_b, "region/back": np.ones(len(edges_b), dtype=bool)},
+        whole={"deliver": False},
+    )
+
+    combined, _ = mesh.combine(order=["a", "b"], a=tree_a, b=tree_b)
+    expected_edges = np.array([[4, 2], [2, 1], [2, 0], [1, 3], [7, 6], [6, 5]], dtype=np.uint32)
+    np.testing.assert_array_equal(combined.edge["point"], expected_edges)
+    assert combined.edge["region/front"].tolist() == [True, True, True, True, False, False]
+    assert combined.edge["region/back"].tolist() == [False, False, False, False, True, True]
+
+    # Downstream directed-tree consumers (curve_resample and cluster_chains) accept the combined tree cleanly.
+    resampled, _ = curve.curve_resample(combined, count=5)
+    assert len(resampled.edge["point"]) > 0
+    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
+    _, cl_rep = rig.cluster_chains(combined, skel, parent="root", count=2, joints_per_chain=3)
+    assert len(cl_rep["chains"]) == 2
+    assert any("_front_" in k for k in cl_rep["chains"])
+    assert any("_back_" in k for k in cl_rep["chains"])

@@ -584,3 +584,115 @@ def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan
         value.digest(nan_data)
     with pytest.raises(ValueError, match="JSON compliant"):
         value.save(tmp_path / "nan.npz", {"d": nan_data})
+
+
+def test_hybrid_face_edge_packing_bool_attributes_and_id_rows() -> None:
+    # 1. Hybrid geometry with BOTH faces and explicit directed edge["point"] (no other edge attrs) round-trips intact.
+    hybrid = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[40, 10, 30, 20],
+    ).replace(edge={"point": np.array([[3, 1], [1, 0]], dtype=np.uint32)})
+    part = conversion._part(packing.from_geometry(hybrid))  # noqa: SLF001
+    assert part.point_ids.flags.writeable is False
+    assert part.face_ids.flags.writeable is False
+    rebuilt = packing.to_geometry(conversion._mesh(part), hybrid.whole)  # noqa: SLF001
+    assert "point" in rebuilt.edge
+    np.testing.assert_array_equal(rebuilt.edge["point"], hybrid.edge["point"])
+    assert value.digest(rebuilt) == value.digest(hybrid)
+
+    # 2. Custom bool attributes passed directly to _kata.Part stay i32/majority and are never coerced to f32.
+    positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    indices = np.array([[0, 1, 2]], dtype=np.uint32)
+    flags = np.array([True, False, True], dtype=bool)
+    direct_part = _kata.Part(
+        positions,
+        indices,
+        attributes={
+            "custom_dict_bool": {"values": flags, "level": "point"},
+            "custom_bare_bool": flags,
+        },
+    )
+    for col in ("custom_dict_bool", "custom_bare_bool"):
+        assert direct_part.attribute_specs[col]["type"] == "i32"
+        assert direct_part.attribute_specs[col]["carry"] == "majority"
+        np.testing.assert_array_equal(direct_part.attributes[col], [[1], [0], [1]])
+
+    # 3. Fortran-contiguous and transposed views keep exact logical row-major layout in _kata.Part.
+    c_pos = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
+    f_pos = np.asfortranarray(c_pos)
+    t_pos = c_pos.T.copy().T
+    c_idx = np.array([[0, 1, 2]], dtype=np.uint32)
+    f_idx = np.asfortranarray(c_idx)
+    assert f_pos.flags.f_contiguous
+    assert not f_pos.flags.c_contiguous
+    assert t_pos.flags.f_contiguous
+    assert not t_pos.flags.c_contiguous
+    for pos_in, idx_in in ((f_pos, f_idx), (t_pos, c_idx)):
+        part_view = _kata.Part(pos_in, idx_in)
+        np.testing.assert_array_equal(part_view.positions, c_pos)
+        np.testing.assert_array_equal(part_view.indices, c_idx)
+
+    # 4. packing.id_rows identity fast-path, unsorted guard, sorted non-identity, and missing-ID validation.
+    ident = np.arange(5, dtype=np.uint64)
+    np.testing.assert_array_equal(packing.id_rows(ident, np.array([4, 0, 2], dtype=np.uint64)), [4, 0, 2])
+    with pytest.raises(ValueError, match="not found"):
+        packing.id_rows(ident, np.array([0, 5], dtype=np.uint64))
+    # Unsorted array with ids[0]==0 and ids[-1]==n-1 must NOT take identity shortcut.
+    tricky = np.array([0, 3, 1, 2, 4], dtype=np.uint64)
+    np.testing.assert_array_equal(packing.id_rows(tricky, np.array([3, 1, 2], dtype=np.uint64)), [1, 2, 3])
+    # Sorted non-identity array and missing ID error.
+    sorted_non_id = np.array([10, 20, 40, 80], dtype=np.uint64)
+    np.testing.assert_array_equal(packing.id_rows(sorted_non_id, np.array([80, 10], dtype=np.uint64)), [3, 0])
+    with pytest.raises(ValueError, match="not found"):
+        packing.id_rows(sorted_non_id, np.array([10, 30], dtype=np.uint64))
+
+
+def test_receipt_bytewise_shortcut_and_compressed_save(tmp_path: Path) -> None:
+    import zipfile  # noqa: PLC0415
+
+    from kata.core import receipt  # noqa: PLC0415
+
+    # receipt.compare bytewise shortcut handles identical fresh arrays, -0.0/+0.0, NaNs, and real diffs.
+    arr_a = np.array([[0.0, np.nan, 1.0], [2.0, 3.0, 4.0]], dtype=np.float32)
+    arr_b = arr_a.copy()
+    arr_neg_zero = arr_a.copy()
+    arr_neg_zero[0, 0] = -0.0
+    arr_diff = arr_a.copy()
+    arr_diff[1, 2] = 4.5
+    g_a = Geometry(point={"id": [0, 1], "position": arr_a})
+    g_b = Geometry(point={"id": [0, 1], "position": arr_b})
+    g_nz = Geometry(point={"id": [0, 1], "position": arr_neg_zero})
+    g_diff = Geometry(point={"id": [0, 1], "position": arr_diff})
+    assert receipt.compare({"m": g_a}, {"m": g_b}).changed == {}
+    assert receipt.compare({"m": g_a}, {"m": g_nz}).changed == {}
+    diff_rep = receipt.compare({"m": g_a}, {"m": g_diff}).changed["m"]
+    assert diff_rep["point/position"]["rows"] == 1
+    assert diff_rep["point/position"]["largest"] == pytest.approx(0.5)
+    obj_a = np.array([{"a": 1}], dtype=object)
+    obj_b = np.array([{"a": 1}], dtype=object)
+    assert receipt._same_bytes(obj_a, obj_b) is False  # noqa: SLF001
+
+    # Exporting a polygon mesh carrying edge["point"] does not report a spurious "attributes: point" loss.
+    import kata  # noqa: PLC0415
+
+    edged_mesh = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0, 1, 2]],
+    ).replace(edge={"point": np.array([[0, 1]], dtype=np.uint32), "seam": np.array([True], dtype=bool)})
+    _, glb_rep = kata.export_glb({"part/tri": edged_mesh})
+    assert not any("attributes: point" in loss or ", point" in loss for loss in glb_rep["losses"]), glb_rep["losses"]
+
+    # value.save writes compressed ZIP_DEFLATED .npz archives that round-trip bit-identically.
+    mask = np.zeros(8192, dtype=bool)
+    mask[::128] = True
+    big = value.Data({"tag": "sparse"}, {"mask": mask, "ids": np.arange(8192, dtype=np.uint64)})
+    out_npz = tmp_path / "compressed.npz"
+    value.save(out_npz, {"d": big}, extra={"k": 1})
+    with zipfile.ZipFile(out_npz, "r") as zf:
+        assert all(info.compress_type == zipfile.ZIP_DEFLATED for info in zf.infolist())
+    assert out_npz.stat().st_size < (mask.nbytes + 8192 * 8) // 2
+    loaded, extra = value.load(out_npz)
+    assert extra == {"k": 1}
+    assert value.digest(loaded["d"]) == value.digest(big)

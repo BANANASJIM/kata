@@ -2258,3 +2258,74 @@ def test_intersecting_pairs_detail_diagnostics_and_capping() -> None:
         mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, touch=-0.01)
     with pytest.raises(ValueError, match="touch"):
         mesh.intersecting_pairs({"a": quad_a, "b": quad_b}, detail=True, touch=float("nan"))
+
+
+def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
+    pts = np.array(
+        [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [1.0, 1.0, 0.0], [3.0, 0.0, 0.0], [3.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    quads = [[0, 1, 2, 3], [1, 4, 5, 2]]
+    uv0 = np.array(
+        [[0.1, 0.0], [0.4, 0.0], [0.4, 1.0], [0.1, 1.0], [0.4, 0.0], [0.7, 0.0], [0.7, 1.0], [0.4, 1.0]],
+        dtype=np.float32,
+    )
+    uv1 = np.array(
+        [[0.2, 0.1], [0.3, 0.1], [0.3, 0.9], [0.2, 0.9], [0.6, 0.2], [0.8, 0.2], [0.8, 0.8], [0.6, 0.8]],
+        dtype=np.float32,
+    )
+    uv2 = (uv1 * 0.5).astype(np.float32)
+    g = kata.Geometry.polygons(pts, quads, 4).replace(
+        corner={"uv": uv0, "uv1": uv1, "uv2": uv2},
+        face={
+            "region/arm.L": np.array([True, False], dtype=bool),
+            "region/side_L": np.array([True, False], dtype=bool),
+            "region/side_R": np.array([False, True], dtype=bool),
+            "region/center": np.array([True, True], dtype=bool),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 4]], dtype=np.uint32),
+            "region/seam.L": np.array([True, False], dtype=bool),
+            "region/sleeve/L": np.array([False, True], dtype=bool),
+            "region/shared": np.array([True, True], dtype=bool),
+        },
+    )
+
+    mirrored = mesh.mirror(g, axis="x", flip_u=True, swap_sides=True)
+    order = [0, 3, 2, 1, 4, 7, 6, 5]
+    for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
+        expected = orig[order].copy()
+        expected[:, 0] = 1.0 - expected[:, 0]
+        np.testing.assert_allclose(mirrored.corner[uv_key], expected, atol=1e-6)
+
+    assert "region/arm.L" not in mirrored.face
+    assert mirrored.face["region/arm.R"].tolist() == [True, False]
+    assert mirrored.face["region/side_L"].tolist() == [False, True]
+    assert mirrored.face["region/side_R"].tolist() == [True, False]
+    assert mirrored.face["region/center"].tolist() == [True, True]
+
+    assert "region/seam.L" not in mirrored.edge
+    assert "region/sleeve/L" not in mirrored.edge
+    assert mirrored.edge["region/seam.R"].tolist() == [True, False]
+    assert mirrored.edge["region/sleeve/R"].tolist() == [False, True]
+    assert mirrored.edge["region/shared"].tolist() == [True, True]
+
+    # Double mirror is an exact identity on all UV sets and region tags.
+    twice = mesh.mirror(mirrored, axis="x", flip_u=True, swap_sides=True)
+    for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
+        np.testing.assert_allclose(twice.corner[uv_key], orig, atol=1e-6)
+    assert set(twice.face) == set(g.face)
+    assert set(twice.edge) == set(g.edge)
+    for key in g.face:
+        np.testing.assert_array_equal(twice.face[key], g.face[key])
+    for key in g.edge:
+        np.testing.assert_array_equal(twice.edge[key], g.edge[key])
+
+    # Disabling flip_u and swap_sides preserves unflipped uv1/uv2 values and original region names.
+    plain = mesh.mirror(g, axis="x", flip_u=False, swap_sides=False)
+    np.testing.assert_allclose(plain.corner["uv1"], uv1[order], atol=1e-6)
+    np.testing.assert_allclose(plain.corner["uv2"], uv2[order], atol=1e-6)
+    assert "region/arm.L" in plain.face
+    assert "region/arm.R" not in plain.face
+    assert "region/seam.L" in plain.edge
+    assert "region/seam.R" not in plain.edge

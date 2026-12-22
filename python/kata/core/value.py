@@ -232,15 +232,26 @@ def digest(value: Value) -> str:
     return sha.hexdigest()
 
 
+def nbytes(item: Value) -> int:
+    """Total byte footprint of NumPy arrays held by `item`."""
+    if isinstance(item, Geometry):
+        return sum(int(arr.nbytes) for element in standard.ELEMENTS for arr in getattr(item, element).values())
+    if isinstance(item, Skeleton):
+        return sum(int(arr.nbytes) for arr in item.joint.values())
+    if isinstance(item, Image):
+        return int(item.pixels.nbytes)
+    return sum(int(arr.nbytes) for arr in item.arrays.values())
+
+
 def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None) -> None:
-    """Write named values, and plain data beside them, as one NumPy archive."""
+    """Write named values, and plain data beside them, as one compressed NumPy archive."""
     metas: dict[str, Any] = {}
     columns: dict[str, Any] = {}
     for name, item in values.items():
         metas[name], arrays = pack(item)
         columns |= {f"{name}|{key}": array for key, array in arrays.items()}
     columns["|"] = np.array(json.dumps({"values": metas, "extra": extra}, allow_nan=False))
-    np.savez(file, **columns)
+    np.savez_compressed(file, **columns)
 
 
 def load(file: Path) -> tuple[dict[str, Value], Any]:
