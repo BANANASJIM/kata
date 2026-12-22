@@ -396,7 +396,11 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
 | `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |
 | `uv_bleed` | step | Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy. |
+| `uv_inspect` | query | Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics. |
 | `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. |
+| `uv_pack` | step | Pack existing UV islands using the 64-bit concave `BitImage` packer with optional region weights and UDIM tiles. |
+| `uv_project` | step | Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface. |
+| `uv_rectify` | step | Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length. |
 | `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. |
 | `uv_unwrap` | step | Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. |
 

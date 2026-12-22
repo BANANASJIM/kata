@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 from kata import _kata
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     import numpy as np
     from numpy.typing import ArrayLike, NDArray
@@ -115,8 +115,10 @@ def uv_unwrap(  # noqa: PLR0913
     method: str = "slim",
     margin: float = 0.004,
     rotation: str = "cardinal",
+    align: str = "min_bbox",
     equalize_scale: bool = True,
     iterations: int = 20,
+    grid_size: int = 512,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:
     """Unwrap polygon corners into non-overlapping `[0, 1]^2` UVs and return `(uvs, report)`."""
     return _kata.kernel_uv_unwrap(
@@ -127,6 +129,90 @@ def uv_unwrap(  # noqa: PLR0913
         method=method,
         margin=margin,
         rotation=rotation,
+        align=align,
         equalize_scale=equalize_scale,
         iterations=iterations,
+        grid_size=grid_size,
+    )
+
+
+def uv_pack(  # noqa: PLR0913
+    positions: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    corner_uvs: ArrayLike,
+    *,
+    regions: Mapping[str, ArrayLike] | None = None,
+    region_weights: Mapping[str, float] | None = None,
+    margin: float = 0.004,
+    rotation: str = "cardinal",
+    align: str = "keep",
+    target_texel_density: float | None = None,
+    grid_size: int = 512,
+    udim: bool = False,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Pack existing UV islands into `[0, 1]^2` or multi-tile UDIM layout and return `(uvs, report)`."""
+    return _kata.kernel_uv_pack(
+        positions,
+        face_sizes,
+        corners,
+        corner_uvs,
+        regions=regions,
+        region_weights=region_weights,
+        margin=margin,
+        rotation=rotation,
+        align=align,
+        target_texel_density=target_texel_density,
+        grid_size=grid_size,
+        udim=udim,
+    )
+
+
+def uv_rectify(  # noqa: PLR0913
+    positions: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    *,
+    existing_uvs: ArrayLike | None = None,
+    selected_faces: ArrayLike | None = None,
+    seam_edges: ArrayLike | None = None,
+    axis: str = "longest",
+    spacing: str = "arc_length",
+    preserve_aspect: bool = True,
+    handle_tri_tips: bool = True,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Rectify quad strips/grids into axis-aligned UV rectangles and return `(uvs, report)`."""
+    return _kata.kernel_uv_rectify(
+        positions,
+        face_sizes,
+        corners,
+        existing_uvs=existing_uvs,
+        selected_faces=selected_faces,
+        seam_edges=seam_edges,
+        axis=axis,
+        spacing=spacing,
+        preserve_aspect=preserve_aspect,
+        handle_tri_tips=handle_tri_tips,
+    )
+
+
+def uv_inspect(  # noqa: PLR0913
+    positions: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    corner_uvs: ArrayLike,
+    *,
+    regions: Mapping[str, ArrayLike] | None = None,
+    face_mask: ArrayLike | None = None,
+    resolution: int = 2048,
+) -> dict[str, Any]:
+    """Compute quantitative UV inspection metrics for a corner UV channel."""
+    return _kata.kernel_uv_inspect(
+        positions,
+        face_sizes,
+        corners,
+        corner_uvs,
+        regions=regions,
+        face_mask=face_mask,
+        resolution=resolution,
     )

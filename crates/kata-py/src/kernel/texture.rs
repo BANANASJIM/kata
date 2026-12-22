@@ -1,7 +1,13 @@
-use kata_connections::uv_unwrap::{PackRotation, UnwrapMethod, UvUnwrapOptions, uv_unwrap};
+use std::collections::BTreeMap;
+
+use kata_connections::uv_unwrap::{
+    PackAlign, PackRotation, RectifyAxis, RectifySpacing, UnwrapMethod, UvPackOptions, UvRectifyOptions,
+    UvUnwrapOptions, uv_inspect, uv_pack, uv_rectify, uv_unwrap,
+};
 use kata_lib::{noise, svg, uv_raster};
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
+use pyo3::types::PyMapping;
 
 use super::super::{array, column, owned, to_python};
 use super::input;
@@ -40,6 +46,65 @@ fn extract_mask(value: &Bound<'_, PyAny>, name: &str, height: usize, width: usiz
     let contiguous = numpy.call_method1("ascontiguousarray", (nonzero, "uint8"))?;
     let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
     Ok(typed.as_slice()?.to_vec())
+}
+
+fn extract_bool_array(value: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<bool>> {
+    let numpy = value.py().import("numpy")?;
+    let contiguous = numpy.call_method1("ascontiguousarray", (value, "bool"))?;
+    let typed: PyReadonlyArrayDyn<'_, bool> = contiguous.extract()?;
+    if typed.ndim() != 1 {
+        return Err(input(format!("{name} must be 1D, got shape {:?}", typed.shape())));
+    }
+    Ok(typed.as_slice()?.to_vec())
+}
+
+fn extract_regions(regions: Option<&Bound<'_, PyAny>>) -> PyResult<BTreeMap<String, Vec<bool>>> {
+    let Some(obj) = regions.filter(|v| !v.is_none()) else {
+        return Ok(BTreeMap::new());
+    };
+    let mapping = obj.cast::<PyMapping>()?;
+    let mut out = BTreeMap::new();
+    for item in mapping.items()?.iter() {
+        let (k, v): (String, Bound<'_, PyAny>) = item.extract()?;
+        let mask = extract_bool_array(&v, &format!("regions[{k:?}]"))?;
+        out.insert(k, mask);
+    }
+    Ok(out)
+}
+
+fn extract_region_weights(weights: Option<&Bound<'_, PyAny>>) -> PyResult<BTreeMap<String, f64>> {
+    let Some(obj) = weights.filter(|v| !v.is_none()) else {
+        return Ok(BTreeMap::new());
+    };
+    let mapping = obj.cast::<PyMapping>()?;
+    let mut out = BTreeMap::new();
+    for item in mapping.items()?.iter() {
+        let (k, v): (String, f64) = item.extract()?;
+        out.insert(k, v);
+    }
+    Ok(out)
+}
+
+fn parse_rotation(rotation: &str) -> PyResult<PackRotation> {
+    match rotation {
+        "none" => Ok(PackRotation::None),
+        "cardinal" => Ok(PackRotation::Cardinal),
+        "free" => Ok(PackRotation::Free),
+        _ => Err(input(format!(
+            "unknown pack rotation {rotation:?}; expected 'none', 'cardinal', or 'free'"
+        ))),
+    }
+}
+
+fn parse_align(align: &str) -> PyResult<PackAlign> {
+    match align {
+        "upright_y" => Ok(PackAlign::UprightY),
+        "min_bbox" => Ok(PackAlign::MinBbox),
+        "keep" => Ok(PackAlign::Keep),
+        _ => Err(input(format!(
+            "unknown align {align:?}; expected 'upright_y', 'min_bbox', or 'keep'"
+        ))),
+    }
 }
 
 #[pyfunction(signature=(svg, width, height, *, background=None))]
@@ -218,7 +283,7 @@ pub(super) fn kernel_uv_bake_attribute<'py>(
     owned(py, &baked, &out_shape)
 }
 
-#[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", equalize_scale=true, iterations=20))]
+#[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", align="min_bbox", equalize_scale=true, iterations=20, grid_size=512))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_uv_unwrap<'py>(
     py: Python<'py>,
@@ -229,8 +294,10 @@ pub(super) fn kernel_uv_unwrap<'py>(
     method: &str,
     margin: f32,
     rotation: &str,
+    align: &str,
     equalize_scale: bool,
     iterations: usize,
+    grid_size: usize,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let parsed_method = match method {
         "bff" => UnwrapMethod::Bff,
@@ -242,16 +309,8 @@ pub(super) fn kernel_uv_unwrap<'py>(
             )));
         }
     };
-    let parsed_rotation = match rotation {
-        "none" => PackRotation::None,
-        "cardinal" => PackRotation::Cardinal,
-        "free" => PackRotation::Free,
-        _ => {
-            return Err(input(format!(
-                "unknown pack rotation {rotation:?}; expected 'none', 'cardinal', or 'free'"
-            )));
-        }
-    };
+    let parsed_rotation = parse_rotation(rotation)?;
+    let parsed_align = parse_align(align)?;
     let pos = column::<f32, 3>(positions, "positions", "float32")?;
     let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
     let corner_pts = array::<u32>(corners, "corners", "uint32", &[])?;
@@ -264,8 +323,10 @@ pub(super) fn kernel_uv_unwrap<'py>(
         method: parsed_method,
         margin,
         rotation: parsed_rotation,
+        align: parsed_align,
         equalize_scale,
         iterations,
+        grid_size,
     };
     let out = py
         .detach(|| uv_unwrap(&pos, &sizes, &corner_pts, &seams, options))
@@ -273,4 +334,155 @@ pub(super) fn kernel_uv_unwrap<'py>(
     let uvs = owned(py, out.corner_uvs.as_flattened(), &[out.corner_uvs.len(), 2])?;
     let report = to_python(py, &out.report)?;
     Ok((uvs, report))
+}
+
+#[pyfunction(signature=(positions, face_sizes, corners, corner_uvs, *, regions=None, region_weights=None, margin=0.004, rotation="cardinal", align="keep", target_texel_density=None, grid_size=512, udim=false))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_pack<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    corners: &Bound<'py, PyAny>,
+    corner_uvs: &Bound<'py, PyAny>,
+    regions: Option<&Bound<'py, PyAny>>,
+    region_weights: Option<&Bound<'py, PyAny>>,
+    margin: f32,
+    rotation: &str,
+    align: &str,
+    target_texel_density: Option<f64>,
+    grid_size: usize,
+    udim: bool,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let corner_pts = array::<u32>(corners, "corners", "uint32", &[])?;
+    let uvs_in = column::<f32, 2>(corner_uvs, "corner_uvs", "float32")?;
+    let parsed_regions = extract_regions(regions)?;
+    let parsed_weights = extract_region_weights(region_weights)?;
+    let options = UvPackOptions {
+        margin,
+        rotation: parse_rotation(rotation)?,
+        align: parse_align(align)?,
+        target_texel_density,
+        grid_size,
+        udim,
+        region_weights: parsed_weights,
+    };
+    let out = py
+        .detach(|| uv_pack(&pos, &sizes, &corner_pts, &uvs_in, &parsed_regions, &options))
+        .map_err(input)?;
+    let uvs = owned(py, out.corner_uvs.as_flattened(), &[out.corner_uvs.len(), 2])?;
+    let report = to_python(py, &out.report)?;
+    Ok((uvs, report))
+}
+
+#[pyfunction(signature=(positions, face_sizes, corners, *, existing_uvs=None, selected_faces=None, seam_edges=None, axis="longest", spacing="arc_length", preserve_aspect=true, handle_tri_tips=true))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_rectify<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    corners: &Bound<'py, PyAny>,
+    existing_uvs: Option<&Bound<'py, PyAny>>,
+    selected_faces: Option<&Bound<'py, PyAny>>,
+    seam_edges: Option<&Bound<'py, PyAny>>,
+    axis: &str,
+    spacing: &str,
+    preserve_aspect: bool,
+    handle_tri_tips: bool,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let parsed_axis = match axis {
+        "longest" => RectifyAxis::Longest,
+        "3d_y" => RectifyAxis::WorldY,
+        "edge_loop" => RectifyAxis::EdgeLoop,
+        _ => {
+            return Err(input(format!(
+                "unknown axis {axis:?}; expected 'longest', '3d_y', or 'edge_loop'"
+            )));
+        }
+    };
+    let parsed_spacing = match spacing {
+        "arc_length" => RectifySpacing::ArcLength,
+        "uniform" => RectifySpacing::Uniform,
+        _ => {
+            return Err(input(format!(
+                "unknown spacing {spacing:?}; expected 'arc_length' or 'uniform'"
+            )));
+        }
+    };
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let corner_pts = array::<u32>(corners, "corners", "uint32", &[])?;
+    let prev_uvs = existing_uvs
+        .filter(|v| !v.is_none())
+        .map(|v| column::<f32, 2>(v, "existing_uvs", "float32"))
+        .transpose()?;
+    let sel_mask = selected_faces
+        .filter(|v| !v.is_none())
+        .map(|v| extract_bool_array(v, "selected_faces"))
+        .transpose()?;
+    let seams = seam_edges
+        .filter(|v| !v.is_none())
+        .map(|v| column::<u32, 2>(v, "seam_edges", "uint32"))
+        .transpose()?
+        .unwrap_or_default();
+    let options = UvRectifyOptions {
+        axis: parsed_axis,
+        spacing: parsed_spacing,
+        preserve_aspect,
+        handle_tri_tips,
+    };
+    let out = py
+        .detach(|| {
+            uv_rectify(
+                &pos,
+                &sizes,
+                &corner_pts,
+                prev_uvs.as_deref(),
+                sel_mask.as_deref(),
+                &seams,
+                options,
+            )
+        })
+        .map_err(input)?;
+    let uvs = owned(py, out.corner_uvs.as_flattened(), &[out.corner_uvs.len(), 2])?;
+    let report = to_python(py, &out.report)?;
+    Ok((uvs, report))
+}
+
+#[pyfunction(signature=(positions, face_sizes, corners, corner_uvs, *, regions=None, face_mask=None, resolution=2048))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_inspect<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    corners: &Bound<'py, PyAny>,
+    corner_uvs: &Bound<'py, PyAny>,
+    regions: Option<&Bound<'py, PyAny>>,
+    face_mask: Option<&Bound<'py, PyAny>>,
+    resolution: u32,
+) -> PyResult<Bound<'py, PyAny>> {
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let corner_pts = array::<u32>(corners, "corners", "uint32", &[])?;
+    let uvs = column::<f32, 2>(corner_uvs, "corner_uvs", "float32")?;
+    let parsed_regions = extract_regions(regions)?;
+    let mask = face_mask
+        .filter(|v| !v.is_none())
+        .map(|v| extract_bool_array(v, "face_mask"))
+        .transpose()?;
+    let report = py
+        .detach(|| {
+            uv_inspect(
+                &pos,
+                &sizes,
+                &corner_pts,
+                &uvs,
+                &parsed_regions,
+                mask.as_deref(),
+                resolution,
+            )
+        })
+        .map_err(input)?;
+    to_python(py, &report)
 }

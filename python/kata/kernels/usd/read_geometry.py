@@ -286,6 +286,30 @@ def read_creases(
     return np.asarray(edges_list, dtype=np.uint32), np.asarray(sharp_list, dtype=np.float32)
 
 
+def read_seams(mesh: Any, n_points: int, subject: str, report: dict[str, list[str]]) -> NDArray[np.uint32] | None:
+    """Read `kata:seamEdges` vertex index pairs from a USD mesh."""
+    attr = mesh.GetPrim().GetAttribute("kata:seamEdges")
+    if not attr or not attr.HasAuthoredValue():
+        return None
+    raw = attr.Get()
+    if raw is None or len(raw) == 0:
+        return None
+    pairs = np.asarray(raw, dtype=np.int64).reshape(-1, _VEC2_LEN)
+    valid_list: list[tuple[int, int]] = []
+    dropped = 0
+    for u_raw, v_raw in pairs:
+        u, v = int(u_raw), int(v_raw)
+        if 0 <= u < n_points and 0 <= v < n_points and u != v:
+            valid_list.append((u, v))
+        else:
+            dropped += 1
+    if dropped > 0:
+        report["losses"].append(f"{subject}: dropped {dropped} seam edge(s) with invalid vertex indices")
+    if not valid_list:
+        return None
+    return np.asarray(valid_list, dtype=np.uint32)
+
+
 def read_corner_sharpness(mesh: Any, n_points: int) -> NDArray[np.float32] | None:
     """Read per-vertex subdivision corner sharpnesses from a USD mesh."""
     v_idx = mesh.GetCornerIndicesAttr().Get()

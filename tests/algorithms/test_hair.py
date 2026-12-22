@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, surface
+from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, surface, texture
 from kata.core import packing
 from kata.core.value import Geometry, Skeleton
 from kata.io.export import export_glb
@@ -757,3 +757,55 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     assert set(np.unique(braid_cards.face["curve_group"]).tolist()) == {9}
     assert set(np.unique(braid_cards.face["curve_structure"]).tolist()) == {2}
     assert set(np.unique(braid_cards.face["curve_braid_strand"]).tolist()) == {0, 1, 2}
+
+
+def test_hair_cards_uv1_padded_atlas_rows_and_hair_sheet_layout_parity() -> None:
+    # 48 strands: single-row UV1 would squeeze each strand to <= 10.6 px @ 1k with zero padding.
+    # Padded atlas_rows UV1 keeps outer [0, 0.5] / inner [0.5, 1.0] separated, zero overlap, and >= 25 px @ 1k.
+    specs = {
+        f"s{idx:02d}": {
+            "points": [[idx * 0.02, 0.4, 0.0], [idx * 0.02, 0.2, 0.01], [idx * 0.02, 0.0, 0.0]],
+            "width": 0.04,
+            "thickness": 0.01,
+        }
+        for idx in range(48)
+    }
+    guides = hair.hair_guides(guides=specs)
+    cards, rep = hair.hair_cards(guides, section="crescent", tip="welded_point", uv_layout="shared_slots", uv_slots=6)
+    assert rep["min_uv1_width_px_at_1k"] > 24.0
+
+    # Inspect UV1 directly: zero overlap, outer/inner strictly separated by padding, and non-zero border margin.
+    stats_uv1 = texture.uv_inspect(cards, uv_set="uv1", resolution=1024)
+    assert stats_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert stats_uv1["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)
+    assert stats_uv1["min_border_px"] > 1.0
+    uv1 = cards.corner["uv1"]
+    outer_faces = cards.face["region/outer"]
+    sizes = cards.face["size"]
+    corner_outer = np.repeat(outer_faces, sizes)
+    assert float(uv1[corner_outer, 0].max()) < 0.5 - 1e-3
+    assert float(uv1[~corner_outer, 0].min()) > 0.5 + 1e-3
+
+    # hair_sheet shares compute_uv_slots for single_row / atlas_rows / shared_slots parity.
+    rail_specs: dict[str, dict[str, object]] = {}
+    for idx in range(16):
+        x0 = idx * 0.06
+        rail_specs[f"l{idx:02d}"] = {"points": [[x0 - 0.02, 0.4, 0.0], [x0 - 0.02, 0.2, 0.0], [x0 - 0.01, 0.0, 0.0]]}
+        rail_specs[f"r{idx:02d}"] = {"points": [[x0 + 0.02, 0.4, 0.0], [x0 + 0.02, 0.2, 0.0], [x0 + 0.01, 0.0, 0.0]]}
+    rails = hair.hair_guides(guides=rail_specs)
+    pairs = [(2 * k, 2 * k + 1) for k in range(16)]
+    sheet_single, rep_s = hair.hair_sheet(rails, pairs=pairs, uv_layout="single_row")
+    sheet_atlas, rep_a = hair.hair_sheet(rails, pairs=pairs, uv_layout="atlas_rows")
+    sheet_shared, rep_sh = hair.hair_sheet(rails, pairs=pairs, uv_layout="shared_slots", uv_slots=4)
+
+    assert rep_s["uv_layout"] == "single_row"
+    assert rep_a["uv_layout"] == "atlas_rows"
+    assert rep_sh["uv_layout"] == "shared_slots"
+    assert rep_a["min_uv_width_px_at_1k"] > rep_s["min_uv_width_px_at_1k"]
+    assert rep_sh["min_uv_width_px_at_1k"] >= 240.0
+    assert rep_a["min_uv1_width_px_at_1k"] > 40.0
+    assert rep_sh["min_uv1_width_px_at_1k"] == pytest.approx(rep_a["min_uv1_width_px_at_1k"], rel=1e-6)
+    for sh in (sheet_single, sheet_atlas, sheet_shared):
+        sh_uv1 = texture.uv_inspect(sh, uv_set="uv1", resolution=1024)
+        assert sh_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+        assert sh_uv1["min_border_px"] > 1.0

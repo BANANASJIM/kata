@@ -57,6 +57,13 @@ def _float_array(pxr: PxrModules, values: Any) -> Any:
     return pxr.vt.FloatArray.FromNumpy(arr)
 
 
+def _vec2i_array(pxr: PxrModules, values: Any) -> Any:
+    arr = np.ascontiguousarray(values, dtype=np.int32)
+    if len(arr) == 0:
+        return pxr.vt.Vec2iArray()
+    return pxr.vt.Vec2iArray.FromNumpy(arr.reshape(-1, _VEC2_LEN))
+
+
 def _int_array(pxr: PxrModules, values: Any) -> Any:
     arr = np.ascontiguousarray(values, dtype=np.int32).reshape(-1)
     if len(arr) == 0:
@@ -250,6 +257,14 @@ def _author_creases_and_corners(pxr: PxrModules, mesh: Any, part: Mapping[str, A
         if len(idx) > 0:
             mesh.CreateCornerIndicesAttr().Set(_int_array(pxr, idx))
             mesh.CreateCornerSharpnessesAttr().Set(_float_array(pxr, c_sharp[idx]))
+
+    seam_edges = part.get("seam_edges")
+    if seam_edges is not None:
+        seams = np.asarray(seam_edges, dtype=np.int32).reshape(-1, _VEC2_LEN)
+        if len(seams) > 0:
+            mesh.GetPrim().CreateAttribute("kata:seamEdges", pxr.sdf.ValueTypeNames.Int2Array, custom=True).Set(
+                _vec2i_array(pxr, seams)
+            )
 
 
 def _unique_material_indices(part: Mapping[str, Any]) -> list[int]:

@@ -1482,3 +1482,50 @@ def test_usd_export_include_non_deliver_warnings_and_edge_curve_attrs(tmp_path: 
     # kata.export(..., "usda", include_non_deliver=True) forwards the option cleanly.
     _, rep_top = kata.export({"part/guides": curves}, "usda", include_non_deliver=True)
     assert rep_top["skipped"] == []
+
+
+def test_usd_edge_seam_lossless_roundtrip_with_and_without_creases(tmp_path: Path) -> None:
+    base = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+        [[0, 1, 2, 3], [1, 4, 5, 2]],
+        4,
+    )
+    # Part A: seams only; Part B: seams + creases sharing one edge (1, 2).
+    part_seam_only = base.replace(
+        edge={
+            "point": np.array([[1, 2], [0, 3]], dtype=np.uint32),
+            "seam": np.array([True, False], dtype=bool),
+        }
+    )
+    part_both = base.replace(
+        edge={
+            "point": np.array([[0, 1], [1, 2], [2, 5]], dtype=np.uint32),
+            "crease": np.array([2.5, 1.5, 0.0], dtype=np.float32),
+            "seam": np.array([False, True, True], dtype=bool),
+        }
+    )
+
+    usda = tmp_path / "seams.usda"
+    _, exp_rep = kata.export_usd({"part/a": part_seam_only, "part/b": part_both}, path=usda)
+    assert not any("edge.seam" in loss for loss in exp_rep["losses"])
+
+    reloaded, read_rep = kata.io.external.read(usda)
+    assert not read_rep["losses"], read_rep["losses"]
+
+    back_a = reloaded["part/a"]
+    assert isinstance(back_a, Geometry)
+    np.testing.assert_array_equal(back_a.edge["point"], [[1, 2]])
+    np.testing.assert_array_equal(back_a.edge["seam"], [True])
+
+    back_b = reloaded["part/b"]
+    assert isinstance(back_b, Geometry)
+    by_edge = {
+        (min(int(u), int(v)), max(int(u), int(v))): (float(c), bool(s))
+        for (u, v), c, s in zip(back_b.edge["point"], back_b.edge["crease"], back_b.edge["seam"], strict=True)
+    }
+    assert by_edge[(0, 1)][0] == pytest.approx(2.5)
+    assert by_edge[(0, 1)][1] is False
+    assert by_edge[(1, 2)][0] == pytest.approx(1.5)
+    assert by_edge[(1, 2)][1] is True
+    assert by_edge[(2, 5)][0] == pytest.approx(0.0)
+    assert by_edge[(2, 5)][1] is True

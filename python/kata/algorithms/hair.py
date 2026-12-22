@@ -288,14 +288,18 @@ def hair_sheet(  # noqa: PLR0913
     root_thickness_floor: float = 0.01,
     samples: int | None = None,
     uv_pad: float = 0.005,
+    uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
+    uv_slots: int = 8,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core.
 
-    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided. Uses
-    per-point rail `curve_normal` for sheet orientation, tapers `root_thickness_floor` from root (`u = 0`)
-    to zero at tip (`u = 1`), propagates discrete integer curve attributes onto `face[...]`, and preserves
+    Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided. Shares
+    `uv_layout` (`"single_row"`, `"atlas_rows"`, or `"shared_slots"`) and `uv_slots` with `hair_cards`,
+    emits padded multi-row `uv1` (outer `[0, 0.5]`, inner `[0.5, 1.0]`, zero overlap), uses per-point rail
+    `curve_normal` for sheet orientation, tapers `root_thickness_floor` from root (`u = 0`) to zero at tip
+    (`u = 1`), propagates discrete integer curve attributes onto `face[...]`, and preserves
     `whole["materials"]`.
 
     >>> from kata.algorithms.hair import hair_guides
@@ -317,6 +321,8 @@ def hair_sheet(  # noqa: PLR0913
         "root_thickness_floor": root_thickness_floor,
         "samples": samples,
         "uv_pad": uv_pad,
+        "uv_layout": uv_layout,
+        "uv_slots": uv_slots,
     }
     mesh, report = native.hair_sheet(_pack_curves(rails), spec)
     return packing.to_geometry(mesh, _surface_whole(rails)), report

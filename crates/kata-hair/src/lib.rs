@@ -86,17 +86,18 @@ pub struct CardsReport {
     pub outer_faces: usize,
     pub inner_faces: usize,
     pub min_uv_width_px_at_1k: f64,
+    pub min_uv1_width_px_at_1k: f64,
     pub max_aspect_distortion: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum UvLayout {
+pub(crate) enum UvLayout {
     SingleRow,
     AtlasRows,
     SharedSlots,
 }
 
-fn parse_uv_layout(raw: &str) -> Result<UvLayout, String> {
+pub(crate) fn parse_uv_layout(raw: &str) -> Result<UvLayout, String> {
     match raw {
         "single_row" => Ok(UvLayout::SingleRow),
         "atlas_rows" => Ok(UvLayout::AtlasRows),
@@ -127,6 +128,7 @@ struct BranchState {
     v0_range: [f64; 2],
     uv1_outer_u: [f64; 2],
     uv1_inner_u: [f64; 2],
+    uv1_v_range: [f64; 2],
     /// Pre-emitted start ring when this segment begins at a manifold Y-split junction.
     start_ring: Option<Vec<u64>>,
     start_v: Option<f64>,
@@ -422,6 +424,7 @@ fn emit_closed_manifold_split(
     let du1_out = parent_state.uv1_outer_u[1] - parent_state.uv1_outer_u[0];
     let du1_in = parent_state.uv1_inner_u[1] - parent_state.uv1_inner_u[0];
     let v0_range = parent_state.v0_range;
+    let v1_range = parent_state.uv1_v_range;
     let si = parent_state.strand_index;
 
     let outer_group = builder.alloc_group();
@@ -451,12 +454,12 @@ fn emit_closed_manifold_split(
         let u1_so = to_f32(du1_out.mul_add(u_frac, parent_state.uv1_outer_u[0]));
         let u1_si = to_f32(du1_in.mul_add(u_frac, parent_state.uv1_inner_u[0]));
         let v0_j = map_v0(v0_range, junc_u);
-        let v1_j = to_f32(junc_u);
+        let v1_j = map_v0(v1_range, junc_u);
 
         let l_v0 = map_v0(v0_range, left.v_start);
-        let l_v1 = to_f32(left.v_start);
+        let l_v1 = map_v0(v1_range, left.v_start);
         let r_v0 = map_v0(v0_range, right.v_start);
-        let r_v1 = to_f32(right.v_start);
+        let r_v1 = map_v0(v1_range, right.v_start);
         let l_du0 = left.u0_range[1] - left.u0_range[0];
         let r_du0 = right.u0_range[1] - right.u0_range[0];
         let l_du1_o = left.uv1_outer_u[1] - left.uv1_outer_u[0];
@@ -615,7 +618,7 @@ fn emit_closed_manifold_split(
         let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
         let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
         let cv0 = map_v0(v0_range, child.v_start);
-        let cv1 = to_f32(child.v_start);
+        let cv1 = map_v0(v1_range, child.v_start);
         for j in start_j..end_j {
             let us = sec.vertices[j].u_s;
             merged.push(LoopNode {
@@ -635,7 +638,7 @@ fn emit_closed_manifold_split(
                 u1_out: to_f32(du1_out.mul_add(uf, parent_state.uv1_outer_u[0])),
                 u1_in: to_f32(du1_in.mul_add(uf, parent_state.uv1_inner_u[0])),
                 v0: map_v0(v0_range, junc_u),
-                v1: to_f32(junc_u),
+                v1: map_v0(v1_range, junc_u),
             });
         }
     }
@@ -646,7 +649,7 @@ fn emit_closed_manifold_split(
         let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
         let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
         let cv0 = map_v0(v0_range, child.v_start);
-        let cv1 = to_f32(child.v_start);
+        let cv1 = map_v0(v1_range, child.v_start);
         for j in (r_idx + 1)..m {
             let us = sec.vertices[j].u_s;
             merged.push(LoopNode {
@@ -666,7 +669,7 @@ fn emit_closed_manifold_split(
                 u1_out: to_f32(du1_out.mul_add(uf, parent_state.uv1_outer_u[0])),
                 u1_in: to_f32(du1_in.mul_add(uf, parent_state.uv1_inner_u[0])),
                 v0: map_v0(v0_range, junc_u),
-                v1: to_f32(junc_u),
+                v1: map_v0(v1_range, junc_u),
             });
         }
     }
@@ -674,7 +677,7 @@ fn emit_closed_manifold_split(
     debug_assert_eq!(merged.len(), k_count * m);
 
     let v0_p = map_v0(v0_range, parent_v);
-    let v1_p = to_f32(parent_v);
+    let v1_p = map_v0(v1_range, parent_v);
     let total_merged = merged.len();
     for j in 0..m {
         let j1 = (j + 1) % m;
@@ -774,18 +777,19 @@ fn emit_open_split(
     let du0 = parent_state.u0_range[1] - parent_state.u0_range[0];
     let du1 = parent_state.uv1_outer_u[1] - parent_state.uv1_outer_u[0];
     let v0_range = parent_state.v0_range;
+    let v1_range = parent_state.uv1_v_range;
     let sg = parent_state.strip_groups[0];
     let si = parent_state.strand_index;
     let v0_p = map_v0(v0_range, parent_v);
-    let v1_p = to_f32(parent_v);
+    let v1_p = map_v0(v1_range, parent_v);
     let v0_j = map_v0(v0_range, junc_u);
-    let v1_j = to_f32(junc_u);
+    let v1_j = map_v0(v1_range, junc_u);
 
     let child_corner = |child: &ChildSplitInfo, j: usize| -> PolyCorner {
         let c_du0 = child.u0_range[1] - child.u0_range[0];
         let c_du1 = child.uv1_outer_u[1] - child.uv1_outer_u[0];
         let cv0 = map_v0(v0_range, child.v_start);
-        let cv1 = to_f32(child.v_start);
+        let cv1 = map_v0(v1_range, child.v_start);
         let us = sec.vertices[j].u_s;
         PolyCorner {
             point_id: child.ring[j],
@@ -935,6 +939,7 @@ fn sweep_segment(
     state: &BranchState,
     splits: &mut usize,
     min_uv_width_u: &mut f64,
+    min_uv1_width_u: &mut f64,
 ) {
     let seg = &ctx.segments[seg_idx];
     let frames = &ctx.seg_frames[seg_idx];
@@ -950,6 +955,10 @@ fn sweep_segment(
 
     if !has_children {
         *min_uv_width_u = (*min_uv_width_u).min((state.u0_range[1] - state.u0_range[0]).max(0.0));
+        let uv1_w = (state.uv1_outer_u[1] - state.uv1_outer_u[0])
+            .min(state.uv1_inner_u[1] - state.uv1_inner_u[0])
+            .max(0.0);
+        *min_uv1_width_u = (*min_uv1_width_u).min(uv1_w);
     }
 
     let mut rings: Vec<Vec<u64>> = Vec::with_capacity(n);
@@ -985,6 +994,7 @@ fn sweep_segment(
                 state.u0_range,
                 state.v0_range,
                 state.uv1_inner_u,
+                state.uv1_v_range,
                 s0,
                 t0,
                 true,
@@ -1050,6 +1060,7 @@ fn sweep_segment(
             state.v0_range,
             state.uv1_outer_u,
             state.uv1_inner_u,
+            state.uv1_v_range,
             ([ring_s[i], ring_s[i + 1]], [ring_t[i], ring_t[i + 1]]),
             &state.strip_groups,
             &regions,
@@ -1078,13 +1089,22 @@ fn sweep_segment(
                 v0_range: state.v0_range,
                 uv1_outer_u: info.uv1_outer_u,
                 uv1_inner_u: info.uv1_inner_u,
+                uv1_v_range: state.uv1_v_range,
                 start_ring: Some(info.ring),
                 start_v: Some(info.v_start),
                 start_s: Some(info.s_start),
                 start_t: Some(info.t_start),
                 strip_groups: info.strip_groups,
             };
-            sweep_segment(ctx, builder, info.seg_idx, &child_state, splits, min_uv_width_u);
+            sweep_segment(
+                ctx,
+                builder,
+                info.seg_idx,
+                &child_state,
+                splits,
+                min_uv_width_u,
+                min_uv1_width_u,
+            );
         }
     } else {
         let vl = seg.vertices[n - 1];
@@ -1098,6 +1118,7 @@ fn sweep_segment(
                     state.u0_range,
                     state.v0_range,
                     state.uv1_inner_u,
+                    state.uv1_v_range,
                     sl,
                     tl,
                     false,
@@ -1121,6 +1142,7 @@ fn sweep_segment(
                 state.v0_range,
                 state.uv1_outer_u,
                 state.uv1_inner_u,
+                state.uv1_v_range,
                 &state.strip_groups,
                 &regions,
                 state.strand_index,
@@ -1129,20 +1151,73 @@ fn sweep_segment(
     }
 }
 
-struct StrandUvSlot {
-    u0_range: [f64; 2],
-    v0_range: [f64; 2],
-    uv1_outer_u: [f64; 2],
-    uv1_inner_u: [f64; 2],
+pub(crate) struct StrandUvSlot {
+    pub(crate) u0_range: [f64; 2],
+    pub(crate) v0_range: [f64; 2],
+    pub(crate) uv1_outer_u: [f64; 2],
+    pub(crate) uv1_inner_u: [f64; 2],
+    pub(crate) uv1_v_range: [f64; 2],
 }
 
-/// Computes per-strand UV0/UV1 slots according to `layout`.
+/// Computes unique, padded `atlas_rows` UV1 slots separating outer `[0, 0.5]` and inner `[0.5, 1.0]` walls.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn compute_uv_slots(
+fn compute_uv1_atlas_rows(
+    root_weights: &[f64],
+    phys_aspects: &[f64],
+    uv_pad: f64,
+) -> Vec<([f64; 2], [f64; 2], [f64; 2])> {
+    let n = root_weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mean_ar = (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5);
+    // Each wall (outer/inner) occupies width 0.5, so effective width-to-height ratio doubles the row target.
+    let rows = (((2.0 * (n as f64)) / mean_ar).sqrt().round() as usize).clamp(1, n);
+    let base_per_row = n / rows;
+    let extra = n % rows;
+    let row_h = 1.0 / (rows as f64);
+    let row_margin = (0.5 * uv_pad).min(row_h * 0.15);
+
+    let mut out = Vec::with_capacity(n);
+    let mut idx = 0_usize;
+    for r in 0..rows {
+        let count = base_per_row + usize::from(r < extra);
+        let row_end = idx + count;
+        let row_w_sum: f64 = root_weights[idx..row_end].iter().sum::<f64>().max(MIN_LEN);
+        let v1_range = [
+            (r as f64).mul_add(row_h, row_margin),
+            ((r + 1) as f64).mul_add(row_h, -row_margin),
+        ];
+        let mut cursor = 0.0_f64;
+        for (ri, &rw) in root_weights.iter().enumerate().take(row_end).skip(idx) {
+            let half_span = 0.5 * (rw / row_w_sum);
+            let raw_u0 = cursor;
+            let raw_u1 = if ri + 1 == row_end { 0.5 } else { cursor + half_span };
+            cursor = raw_u1;
+            let col_margin = (0.5 * uv_pad).min(half_span * 0.2);
+            let outer_u = [raw_u0 + col_margin, raw_u1 - col_margin];
+            let inner_u = [0.5 + raw_u0 + col_margin, 0.5 + raw_u1 - col_margin];
+            out.push((outer_u, inner_u, v1_range));
+        }
+        idx = row_end;
+    }
+    out
+}
+
+/// Computes per-strand UV0/UV1 slots according to `layout`.
+///
+/// UV1 always uses padded `atlas_rows` with outer `[0, 0.5]` and inner `[0.5, 1.0]` strictly separated
+/// for zero-overlap baking regardless of UV0 layout.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub(crate) fn compute_uv_slots(
     root_weights: &[f64],
     phys_aspects: &[f64],
     layout: UvLayout,
@@ -1151,20 +1226,7 @@ fn compute_uv_slots(
 ) -> Vec<StrandUvSlot> {
     let n = root_weights.len();
     let total_rw: f64 = root_weights.iter().sum::<f64>().max(MIN_LEN);
-
-    // UV1 always partitions outer [0, 0.5] and inner [0.5, 1.0] proportionally across strands with v1 in [0, 1].
-    let mut uv1_ranges = Vec::with_capacity(n);
-    let mut outer_cursor = 0.0_f64;
-    for (ri, &rw) in root_weights.iter().enumerate() {
-        let span = rw / total_rw;
-        let raw_u0 = outer_cursor;
-        let raw_u1 = if ri + 1 == n { 1.0 } else { outer_cursor + span };
-        outer_cursor = raw_u1;
-        uv1_ranges.push((
-            [0.5 * raw_u0, 0.5 * raw_u1],
-            [0.5_f64.mul_add(raw_u0, 0.5), 0.5_f64.mul_add(raw_u1, 0.5)],
-        ));
-    }
+    let uv1_ranges = compute_uv1_atlas_rows(root_weights, phys_aspects, uv_pad);
 
     let mut out = Vec::with_capacity(n);
     match layout {
@@ -1176,12 +1238,13 @@ fn compute_uv_slots(
                 let raw_u1 = if ri + 1 == n { 1.0 } else { row_u + span };
                 row_u = raw_u1;
                 let pad = (uv_pad * span).min(span * 0.25);
-                let (uv1_outer_u, uv1_inner_u) = uv1_ranges[ri];
+                let (uv1_outer_u, uv1_inner_u, uv1_v_range) = uv1_ranges[ri];
                 out.push(StrandUvSlot {
                     u0_range: [raw_u0 + pad, raw_u1 - pad],
                     v0_range: [0.0, 1.0],
                     uv1_outer_u,
                     uv1_inner_u,
+                    uv1_v_range,
                 });
             }
         }
@@ -1216,12 +1279,13 @@ fn compute_uv_slots(
                     let raw_u1 = if ri + 1 == row_end { 1.0 } else { row_u + span };
                     row_u = raw_u1;
                     let pad = (uv_pad * span).min(span * 0.25);
-                    let (uv1_outer_u, uv1_inner_u) = uv1_ranges[ri];
+                    let (uv1_outer_u, uv1_inner_u, uv1_v_range) = uv1_ranges[ri];
                     out.push(StrandUvSlot {
                         u0_range: [raw_u0 + pad, raw_u1 - pad],
                         v0_range,
                         uv1_outer_u,
                         uv1_inner_u,
+                        uv1_v_range,
                     });
                 }
                 idx = row_end;
@@ -1231,7 +1295,7 @@ fn compute_uv_slots(
             let n_slots = uv_slots.min(n).max(1);
             let slot_w = 1.0 / (n_slots as f64);
             let pad = (uv_pad * slot_w).min(slot_w * 0.25);
-            for (ri, &(uv1_outer_u, uv1_inner_u)) in uv1_ranges.iter().enumerate() {
+            for (ri, &(uv1_outer_u, uv1_inner_u, uv1_v_range)) in uv1_ranges.iter().enumerate() {
                 let slot = ri % n_slots;
                 let u0_range = [
                     (slot as f64).mul_add(slot_w, pad),
@@ -1242,6 +1306,7 @@ fn compute_uv_slots(
                     v0_range: [0.0, 1.0],
                     uv1_outer_u,
                     uv1_inner_u,
+                    uv1_v_range,
                 });
             }
         }
@@ -1254,7 +1319,7 @@ fn compute_uv_slots(
 /// Supports closed 6-8-vert cross-sections, crease-split ridge normals, manifold `out_degree >= 2`
 /// Y-splits, clean anime tips, dual UV0/UV1 (`single_row`, `atlas_rows`, `shared_slots`), `tangent`,
 /// `flow`, `curve_u`, `strand_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
-#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines, clippy::similar_names)]
 pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), String> {
     let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
     let tip_mode = TipMode::parse(&spec.tip)?;
@@ -1333,6 +1398,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
     builder.copy_metadata_from(&graph);
     let mut splits = 0_usize;
     let mut min_uv_width_u = f64::INFINITY;
+    let mut min_uv1_width_u = f64::INFINITY;
     let mut max_aspect_distortion = 1.0_f64;
 
     for (ri, (&si, slot)) in root_segs.iter().zip(&uv_slots).enumerate() {
@@ -1351,13 +1417,22 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             v0_range: slot.v0_range,
             uv1_outer_u: slot.uv1_outer_u,
             uv1_inner_u: slot.uv1_inner_u,
+            uv1_v_range: slot.uv1_v_range,
             start_ring: None,
             start_v: None,
             start_s: None,
             start_t: None,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
         };
-        sweep_segment(&ctx, &mut builder, si, &state, &mut splits, &mut min_uv_width_u);
+        sweep_segment(
+            &ctx,
+            &mut builder,
+            si,
+            &state,
+            &mut splits,
+            &mut min_uv_width_u,
+            &mut min_uv1_width_u,
+        );
     }
 
     let outer_faces = builder.outer_face_count();
@@ -1377,6 +1452,11 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         inner_faces,
         min_uv_width_px_at_1k: if min_uv_width_u.is_finite() {
             min_uv_width_u * 1024.0
+        } else {
+            0.0
+        },
+        min_uv1_width_px_at_1k: if min_uv1_width_u.is_finite() {
+            min_uv1_width_u * 1024.0
         } else {
             0.0
         },

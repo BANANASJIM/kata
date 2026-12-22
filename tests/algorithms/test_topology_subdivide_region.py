@@ -542,3 +542,22 @@ def test_subdivide_region_recipe_integration(tmp_path: Path) -> None:
     report = ch.receipt.reports["sub"]
     assert report["after"]["tri_count"] == 0
     assert report["after"]["ngon_count"] == 0
+
+
+def test_subdivide_region_3x_levels2_pins_symmetry_midline_exact_zero() -> None:
+    # 4x4 grid (n=5) has explicit midline vertices lying on X=0; add slight sub-1e-5 drift
+    # representative of upstream numerical solves and verify levels=2 pins midline to exact x == 0.0.
+    grid = _centered_grid(5, z_bump=0.35)
+    pos = grid.point["position"].copy()
+    midline = np.abs(pos[:, 0]) < 1e-6
+    assert int(midline.sum()) == 5
+    pos[midline, 0] = np.float32(3e-6)
+    noisy = grid.replace(point={"position": pos})
+
+    for selected in ([705, 706, 709, 710], [705, 706]):
+        out, rep = topo.subdivide_region(noisy, ids=selected, levels=2, mode="3x", smooth=True, preserve_boundary=True)
+        _assert_clean_all_quad(out, rep, expected_loops=1)
+        _assert_exact_x_symmetry(out, atol=0.0)
+        near_mid = np.abs(out.point["position"][:, 0]) < 1e-3
+        assert int(near_mid.sum()) >= 5
+        assert np.all(out.point["position"][near_mid, 0] == 0.0)

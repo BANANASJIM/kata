@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::builder::{CardBuilder, collect_discrete_int_columns, subset_discrete_ints};
 use crate::section::{SectionProfile, TipMode};
+use crate::{compute_uv_slots, parse_uv_layout};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -21,6 +22,12 @@ fn default_tip() -> String {
 }
 const fn default_uv_pad() -> f64 {
     0.005
+}
+fn default_uv_layout() -> String {
+    "atlas_rows".to_owned()
+}
+const fn default_uv_slots() -> usize {
+    8
 }
 const fn default_root_thickness_floor() -> f64 {
     0.01
@@ -48,6 +55,10 @@ pub struct SheetSpec {
     pub samples: Option<usize>,
     #[serde(default = "default_uv_pad")]
     pub uv_pad: f64,
+    #[serde(default = "default_uv_layout")]
+    pub uv_layout: String,
+    #[serde(default = "default_uv_slots")]
+    pub uv_slots: usize,
 }
 
 const fn default_true() -> bool {
@@ -60,9 +71,12 @@ pub struct SheetReport {
     pub pairs: usize,
     pub section: String,
     pub tip: String,
+    pub uv_layout: String,
     pub polygons: usize,
     pub outer_faces: usize,
     pub inner_faces: usize,
+    pub min_uv_width_px_at_1k: f64,
+    pub min_uv1_width_px_at_1k: f64,
 }
 
 #[allow(clippy::cast_precision_loss, clippy::type_complexity)]
@@ -134,6 +148,7 @@ fn sample_rail(
 pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
     let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
     let tip_mode = TipMode::parse(&spec.tip)?;
+    let uv_layout = parse_uv_layout(&spec.uv_layout)?;
     if let Some(th) = spec.thickness_m
         && (!th.is_finite() || th < 0.0)
     {
@@ -149,6 +164,9 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     }
     if !spec.uv_pad.is_finite() || !(0.0..0.45).contains(&spec.uv_pad) {
         return Err("uv_pad must be in [0, 0.45)".into());
+    }
+    if spec.uv_slots == 0 {
+        return Err("uv_slots must be at least 1".into());
     }
 
     let graph = CurveGraph::from_mesh(rails)?;
@@ -191,7 +209,32 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let buckets = section.strip_smooth_buckets();
     let n_pairs = pairs.len();
 
-    for (pi, &[li, ri]) in pairs.iter().enumerate() {
+    let mut pair_weights = Vec::with_capacity(n_pairs);
+    let mut pair_aspects = Vec::with_capacity(n_pairs);
+    for &[li, ri] in &pairs {
+        let left_chain = &chains[li];
+        let right_chain = &chains[ri];
+        let count = spec
+            .samples
+            .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
+        let (l_pts, _, _, _) = sample_rail(&graph, &left_chain.vertices, count);
+        let (r_pts, _, _, _) = sample_rail(&graph, &right_chain.vertices, count);
+        let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
+        let total_arc: f64 = centers
+            .windows(2)
+            .map(|w| w[0].distance(w[1]))
+            .sum::<f64>()
+            .max(MIN_LEN);
+        let mean_w: f64 =
+            (l_pts.iter().zip(&r_pts).map(|(a, b)| a.distance(*b)).sum::<f64>() / (count as f64)).max(1e-4);
+        pair_weights.push(l_pts[0].distance(r_pts[0]).max(1e-4));
+        pair_aspects.push((total_arc / mean_w).max(0.5));
+    }
+    let uv_slots = compute_uv_slots(&pair_weights, &pair_aspects, uv_layout, spec.uv_pad, spec.uv_slots);
+    let mut min_uv_width_u = f64::INFINITY;
+    let mut min_uv1_width_u = f64::INFINITY;
+
+    for (pi, (&[li, ri], slot)) in pairs.iter().zip(&uv_slots).enumerate() {
         let left_chain = &chains[li];
         let right_chain = &chains[ri];
         let count = spec
@@ -244,15 +287,17 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         }
         let total_arc = s_arc[count - 1].max(MIN_LEN);
 
-        let slot_w = 1.0 / (n_pairs as f64);
-        let pad = (spec.uv_pad * slot_w).min(slot_w * 0.25);
-        let u0_range = [
-            (pi as f64).mul_add(slot_w, pad),
-            ((pi + 1) as f64).mul_add(slot_w, -pad),
-        ];
-        let v0_range = [0.0, 1.0];
-        let uv1_outer_u = [0.5 * (pi as f64 * slot_w), 0.5 * ((pi + 1) as f64 * slot_w)];
-        let uv1_inner_u = [0.5 + uv1_outer_u[0], 0.5 + uv1_outer_u[1]];
+        let u0_range = slot.u0_range;
+        let v0_range = slot.v0_range;
+        let uv1_outer_u = slot.uv1_outer_u;
+        let uv1_inner_u = slot.uv1_inner_u;
+        let uv1_v_range = slot.uv1_v_range;
+        min_uv_width_u = min_uv_width_u.min((u0_range[1] - u0_range[0]).max(0.0));
+        min_uv1_width_u = min_uv1_width_u.min(
+            (uv1_outer_u[1] - uv1_outer_u[0])
+                .min(uv1_inner_u[1] - uv1_inner_u[0])
+                .max(0.0),
+        );
         let strand_index = i32::try_from(pi).unwrap_or(i32::MAX);
 
         let mut active_regions = Vec::new();
@@ -329,6 +374,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 u0_range,
                 v0_range,
                 uv1_inner_u,
+                uv1_v_range,
                 station_s[0],
                 tangents[0],
                 true,
@@ -348,6 +394,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
+                uv1_v_range,
                 ([station_s[i], station_s[i + 1]], [tangents[i], tangents[i + 1]]),
                 &strip_groups,
                 &active_regions,
@@ -365,6 +412,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                     u0_range,
                     v0_range,
                     uv1_inner_u,
+                    uv1_v_range,
                     station_s[last],
                     tangents[last],
                     false,
@@ -398,6 +446,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
+                uv1_v_range,
                 &strip_groups,
                 &active_regions,
                 strand_index,
@@ -413,9 +462,20 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         pairs: n_pairs,
         section: section.name,
         tip: spec.tip.clone(),
+        uv_layout: spec.uv_layout.clone(),
         polygons,
         outer_faces,
         inner_faces,
+        min_uv_width_px_at_1k: if min_uv_width_u.is_finite() {
+            min_uv_width_u * 1024.0
+        } else {
+            0.0
+        },
+        min_uv1_width_px_at_1k: if min_uv1_width_u.is_finite() {
+            min_uv1_width_u * 1024.0
+        } else {
+            0.0
+        },
     };
     Ok((mesh, report))
 }

@@ -137,7 +137,7 @@ def test_combine_preserves_quads_welds_two_and_five_parts_and_never_welds_interi
 
 def test_combine_mirror_centerline_open_chain_and_stable_id_invariance() -> None:
     half = _quad_tile(0.0, 0.0, id_base=50, u_span=(0.5, 1.0))
-    mirrored = mesh.mirror(half, axis="x", flip_u=True)
+    mirrored = mesh.mirror(half, axis="x", uv_mode="flip")
     merged, report = mesh.combine(weld_tolerance_m=1e-5, left=half, right=mirrored)
     assert report["vertices"] == [8, 6]
     assert report["welded_points"] == 2

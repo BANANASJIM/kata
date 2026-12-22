@@ -17,6 +17,7 @@ from kata.kernels.usd.read_geometry import (
     read_corner_sharpness,
     read_creases,
     read_mesh_primvars,
+    read_seams,
 )
 from kata.kernels.usd.read_materials import TextureCollector, read_material
 from kata.kernels.usd.read_skel import mat4d_to_col, read_morphs, read_skeleton, read_skin
@@ -212,6 +213,7 @@ def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] 
         pxr, mesh, topo, xform=(m_world, normal_mat, det_neg), subject=subject, report=ctx.report
     )
     crease_edges, crease_sharp = read_creases(mesh, topo.n_points, subject, ctx.report)
+    seam_edges = read_seams(mesh, topo.n_points, subject, ctx.report)
     corner_sharp = read_corner_sharpness(mesh, topo.n_points)
     old_to_new = {int(old): new for new, old in enumerate(face_keep)} if face_keep is not None else None
     regions = _read_region_subsets(ctx, mesh, topo, old_to_new)
@@ -253,6 +255,7 @@ def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] 
         **primvar_cols,
         "crease_edges": crease_edges,
         "crease_sharpness": crease_sharp,
+        "seam_edges": seam_edges,
         "corner_sharpness": corner_sharp,
         "material_names": mat_names,
         "face_materials": face_materials,

@@ -12,6 +12,7 @@
       "curve_twist": {"type": "float32", "transfer": "linear"},
       "curve_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "curve_u": {"type": "float32", "transfer": "linear"},
+      "curve_root_uv": {"type": "float32", "width": 2, "transfer": "linear"},
       "curve_group": {"type": "int32", "transfer": "majority"},
       "curve_structure": {"type": "int32", "transfer": "majority"},
       "curve_braid_strand": {"type": "int32", "transfer": "majority"},

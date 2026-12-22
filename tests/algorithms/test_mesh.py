@@ -892,10 +892,14 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
     assert twice.whole["joints"] == g.whole["joints"]
 
     # Toggle options and other axes.
-    no_flip = mesh.mirror(g, flip_u=False, swap_sides=False)
+    no_flip = mesh.mirror(g, uv_mode="keep", swap_sides=False)
     assert no_flip.whole["joints"] == g.whole["joints"]
-    np.testing.assert_allclose(mesh.mirror(no_flip, flip_u=False, swap_sides=False).corner["uv"], g.corner["uv"])
+    np.testing.assert_allclose(mesh.mirror(no_flip, uv_mode="keep", swap_sides=False).corner["uv"], g.corner["uv"])
     assert not np.allclose(no_flip.corner["uv"][:, 0], mirrored.corner["uv"][:, 0])
+
+    offset_u = mesh.mirror(g, uv_mode="offset_u", swap_sides=False)
+    np.testing.assert_allclose(offset_u.corner["uv"][:, 0], no_flip.corner["uv"][:, 0] + 1.0, atol=1e-6)
+    np.testing.assert_allclose(offset_u.corner["uv"][:, 1], no_flip.corner["uv"][:, 1], atol=1e-6)
 
     for axis, col in (("y", 1), ("z", 2)):
         m_axis = mesh.mirror(g, axis=axis)
@@ -904,6 +908,8 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
 
     with pytest.raises(ValueError, match="axis"):
         mesh.mirror(g, axis="w")
+    with pytest.raises(ValueError, match="uv_mode"):
+        mesh.mirror(g, uv_mode="invalid")
 
 
 def _landmark_world_pos(geometry: kata.Geometry, name: str) -> np.ndarray:
@@ -964,7 +970,7 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 0], -flow[[0, 3, 2, 1], 0])
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 1], flow[[0, 3, 2, 1], 1])
 
-    no_flip = mesh.mirror(g, flip_u=False)
+    no_flip = mesh.mirror(g, uv_mode="keep")
     np.testing.assert_array_equal(no_flip.corner["flow"][:4], flow[[0, 3, 2, 1]])
 
     assert mirrored.whole["joints"] == (
@@ -1890,7 +1896,7 @@ def _mirrored_vneck_half_panel(half_angle_deg: float, *, edge_len: float = 0.05)
 def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
     # Variant 1: open neck + closed bottom -> 1 single boundary loop on each half, 1 shared midline chain.
     half_neck = _half_torso_quad_mesh(cap_bottom=True)
-    mirrored_neck = mesh.mirror(half_neck, axis="x", flip_u=True)
+    mirrored_neck = mesh.mirror(half_neck, axis="x", uv_mode="flip")
 
     # Default partial=False does NOT silently fall back; it fails full-loop matching and prints a partial=True hint.
     default_rep = mesh.seam_check(half_neck, mirrored_neck)
@@ -1918,7 +1924,7 @@ def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
 
     # Variant 2: open neck + open waist -> 1 single boundary loop on each half, 2 disjoint midline chains.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
     rep_open = mesh.seam_check(half_open, mirrored_open, check_subd=True, partial=True, expected_open_loops=2)
     assert rep_open["compatible"] is True
     assert rep_open["partial"] is True
@@ -1934,7 +1940,7 @@ def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
 
 def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
 
     # Defect on partial chain (reversed face winding on mirrored half) is still caught.
     inv_corners = mirrored_open.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
@@ -2039,7 +2045,7 @@ def test_seam_check_partial_midline_tears_bulged_tjunctions_vnecks_and_isolated(
     tol = 1e-5
     # 1. Partial-seam (partial=True, expected_open_loops=2): interior midline tear at 2*tol, 0.55*L, and 0.7*L.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
     mid_edge_len = float(np.linalg.norm(mirrored_open.point["position"][18] - mirrored_open.point["position"][9]))
     for shift in (2.0 * tol, 0.55 * mid_edge_len, 0.7 * mid_edge_len):
         slit_pos = mirrored_open.point["position"].copy()
@@ -2127,7 +2133,7 @@ def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() ->
     # Clean coarse and dense mirrored open-neck/open-waist half-torsos still pass without false positives.
     for segs_theta, segs_y in ((6, 2), (16, 4), (32, 2)):
         half_var = _half_torso_quad_mesh(cap_bottom=False, segs_theta=segs_theta, segs_y=segs_y)
-        mir_var = mesh.mirror(half_var, axis="x", flip_u=True)
+        mir_var = mesh.mirror(half_var, axis="x", uv_mode="flip")
         rep_var = mesh.seam_check(
             half_var, mir_var, tolerance_m=tol, check_subd=True, partial=True, expected_open_loops=2
         )
@@ -2138,7 +2144,7 @@ def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() ->
 
 def test_seam_check_partial_chain_subd_handles_duplicate_point_id_seam_copy() -> None:
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", flip_u=True)
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
 
     # Prepend a duplicate point["id"] seam copy at row 0 (testing both row 0 and interior midline row 18).
     for dup_src in (0, 18):
@@ -2291,7 +2297,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
         },
     )
 
-    mirrored = mesh.mirror(g, axis="x", flip_u=True, swap_sides=True)
+    mirrored = mesh.mirror(g, axis="x", uv_mode="flip", swap_sides=True)
     order = [0, 3, 2, 1, 4, 7, 6, 5]
     for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
         expected = orig[order].copy()
@@ -2311,7 +2317,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
     assert mirrored.edge["region/shared"].tolist() == [True, True]
 
     # Double mirror is an exact identity on all UV sets and region tags.
-    twice = mesh.mirror(mirrored, axis="x", flip_u=True, swap_sides=True)
+    twice = mesh.mirror(mirrored, axis="x", uv_mode="flip", swap_sides=True)
     for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
         np.testing.assert_allclose(twice.corner[uv_key], orig, atol=1e-6)
     assert set(twice.face) == set(g.face)
@@ -2321,11 +2327,18 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
     for key in g.edge:
         np.testing.assert_array_equal(twice.edge[key], g.edge[key])
 
-    # Disabling flip_u and swap_sides preserves unflipped uv1/uv2 values and original region names.
-    plain = mesh.mirror(g, axis="x", flip_u=False, swap_sides=False)
+    # uv_mode="keep" and swap_sides=False preserve unflipped uv1/uv2 values and original region names.
+    plain = mesh.mirror(g, axis="x", uv_mode="keep", swap_sides=False)
     np.testing.assert_allclose(plain.corner["uv1"], uv1[order], atol=1e-6)
     np.testing.assert_allclose(plain.corner["uv2"], uv2[order], atol=1e-6)
     assert "region/arm.L" in plain.face
     assert "region/arm.R" not in plain.face
     assert "region/seam.L" in plain.edge
     assert "region/seam.R" not in plain.edge
+
+    # uv_mode="offset_u" shifts every UV set by +1.0 along U into [1, 2].
+    offset = mesh.mirror(g, axis="x", uv_mode="offset_u", swap_sides=False)
+    for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
+        expected = orig[order].copy()
+        expected[:, 0] += 1.0
+        np.testing.assert_allclose(offset.corner[uv_key], expected, atol=1e-6)

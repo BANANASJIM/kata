@@ -2,7 +2,7 @@
 
 import functools
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -388,8 +388,8 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
 def mirror(
     geometry: Geometry,
     *,
-    axis: str = "x",
-    flip_u: bool = True,
+    axis: Literal["x", "y", "z"] = "x",
+    uv_mode: Literal["flip", "offset_u", "keep"] = "flip",
     swap_sides: bool = True,
 ) -> Geometry:
     """Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding.
@@ -398,8 +398,9 @@ def mirror(
     `point["outline_normal"]`, `corner["normal"]`, and `corner["tangent"]` along `axis`. Reverses each
     polygon keeping corner 0 fixed (`[v0, v_{m-1}, ..., v1]`) so winding stays outward and quad fan diagonals
     stay unchanged, remaps `whole["landmarks"]` accordingly (`triangle = (m - 3) - k`,
-    `barycentric = [w0, w2, w1]`), optionally flips `corner["uv"]` (and numbered UV sets `uv1`, `uv2`, ...)
-    u-coordinates to `1 - u` and negates `corner["flow"][:, 0]` when `flip_u=True`, and optionally swaps
+    `barycentric = [w0, w2, w1]`), transforms `corner["uv"]` (and numbered UV sets `uv1`, `uv2`, ...) per
+    `uv_mode` (`"flip"`: `1 - u` and negate `corner["flow"][:, 0]`; `"offset_u"`: shift `u += 1.0` into `[1, 2]`
+    for zero-overlap baking with Repeat sampling; `"keep"`: leave UVs unchanged), and optionally swaps
     left/right tokens in `whole["joints"]`, `whole["landmarks"]`, `face["region/*"]`, and `edge["region/*"]`
     when `swap_sides=True`.
     See also: `mesh.symmetry_map`, `shape.symmetrize`.
@@ -410,7 +411,7 @@ def mirror(
     >>> m.point["position"][:, 0].tolist(), m.corner["point"].tolist()
     ([-1.0, -2.0, -1.0], [0, 2, 1])
     """
-    changes = mesh_mirror.mirror_tables(_tables(geometry), axis=axis, flip_u=flip_u, swap_sides=swap_sides)
+    changes = mesh_mirror.mirror_tables(_tables(geometry), axis=axis, uv_mode=uv_mode, swap_sides=swap_sides)
     return geometry.replace(**changes) if changes else geometry
 
 

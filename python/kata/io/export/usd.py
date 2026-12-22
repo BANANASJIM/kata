@@ -361,8 +361,6 @@ def _record_dropped_geometry_data(
         _manifest_entry(manifest, "dropped", subject, f"landmarks: {', '.join(sorted(str(k) for k in marks))}")
     if geo.whole.get("soft"):
         _manifest_entry(manifest, "dropped", subject, "whole.soft simulation metadata omitted from USD")
-    if "seam" in geo.edge and bool(np.asarray(geo.edge["seam"], dtype=bool).any()):
-        _manifest_entry(manifest, "dropped", subject, "edge.seam omitted from USD")
 
     point_prefixes = ("morph/", "curve_") if is_curves else ("morph/",)
     edge_prefixes = ("region/", "curve_") if is_curves else ()
@@ -576,6 +574,11 @@ def _pack_part_for_usd(
 
     mat_names = [_material_name(_canonical_material_slot(ref)) if ref else "" for ref in mat_slots]
     double_sided, fallback_color, fallback_opacity = _material_fallbacks(mat_names, ctx.materials)
+    seam_edges: Any = None
+    if "point" in geo.edge and "seam" in geo.edge:
+        seam_mask = np.asarray(geo.edge["seam"], dtype=bool)
+        if bool(seam_mask.any()):
+            seam_edges = np.asarray(geo.edge["point"], dtype=np.int32)[seam_mask]
     return {
         "points": geo.point["position"],
         "face_counts": geo.face["size"],
@@ -595,6 +598,7 @@ def _pack_part_for_usd(
         "outline_z": geo.point.get("outline_z"),
         "crease_edges": geo.edge.get("point"),
         "crease_sharpness": geo.edge.get("crease"),
+        "seam_edges": seam_edges,
         "corner_sharpness": geo.point.get("corner_sharpness"),
         "face_materials": geo.face.get("material"),
         "material_names": mat_names,
