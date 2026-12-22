@@ -75,6 +75,60 @@ def _literal_spec(hint: Any) -> tuple[tuple[Any, ...], bool] | None:
     return (tuple(options), allows_none) if options else None
 
 
+def _collect_typeddict_schemas(hint: Any, schemas: dict[str, dict[str, Any]], seen: set[type]) -> None:
+    if hint is None:
+        return
+    if isinstance(hint, typing.TypeAliasType):
+        _collect_typeddict_schemas(hint.__value__, schemas, seen)
+        return
+    if typing.is_typeddict(hint):
+        if hint in seen:
+            return
+        seen.add(hint)
+        required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
+        field_hints = typing.get_type_hints(hint)
+        fields: dict[str, Any] = {}
+        for field_name, field_type in field_hints.items():
+            entry: dict[str, Any] = {
+                "type": format_annotation(field_type),
+                "required": field_name in required_keys,
+            }
+            lit = _literal_spec(field_type)
+            if lit is not None:
+                entry["options"] = list(lit[0])
+            fields[field_name] = entry
+            _collect_typeddict_schemas(field_type, schemas, seen)
+        schemas[hint.__name__] = fields
+        return
+    for arg in typing.get_args(hint):
+        _collect_typeddict_schemas(arg, schemas, seen)
+
+
+def _parameter_specs(
+    signature: inspect.Signature,
+    hints: Mapping[str, Any],
+    *,
+    exclude: Iterable[str] = (),
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    excluded = set(exclude)
+    params: dict[str, dict[str, Any]] = {}
+    schemas: dict[str, dict[str, Any]] = {}
+    seen: set[type] = set()
+    for name, parameter in signature.parameters.items():
+        if name in excluded:
+            continue
+        hint = hints.get(name, parameter.annotation)
+        entry: dict[str, Any] = {"type": str(parameter.annotation)}
+        if parameter.default is not parameter.empty:
+            entry["default"] = parameter.default
+        lit = _literal_spec(hint)
+        if lit is not None:
+            entry["options"] = list(lit[0])
+        _collect_typeddict_schemas(hint, schemas, seen)
+        params[name] = entry
+    return params, dict(sorted(schemas.items()))
+
+
 def _collect_value_types(hint: Any) -> tuple[type, ...]:
     if isinstance(hint, typing.TypeAliasType):
         return _collect_value_types(hint.__value__)
@@ -138,7 +192,8 @@ class Query:
     @property
     def spec(self) -> dict[str, Any]:
         signature = self.signature
-        return {
+        params, schemas = _parameter_specs(signature, self._type_hints)
+        out: dict[str, Any] = {
             "id": self.id,
             "kind": "query",
             "module": self.function.__module__,
@@ -146,12 +201,11 @@ class Query:
             "signature": f"{self.function.__name__}{signature}",
             "returns": _format_annotation(signature.return_annotation),
             "doc": inspect.getdoc(self.function),
-            "parameters": {
-                name: {"type": str(parameter.annotation)}
-                | ({} if parameter.default is parameter.empty else {"default": parameter.default})
-                for name, parameter in signature.parameters.items()
-            },
+            "parameters": params,
         }
+        if schemas:
+            out["schemas"] = schemas
+        return out
 
 
 @dataclass(frozen=True)
@@ -284,6 +338,20 @@ class Algorithm:
             return True
         return types.NoneType in _flatten_hint(self._type_hints.get(key))
 
+    def accepts_parameter(self, name: str) -> bool:
+        """Whether a hybrid `Value | plain` input parameter also accepts a non-Value parameter branch."""
+        key = self._parameter_name(name)
+        hint = self._type_hints.get(key)
+        if hint is None:
+            return False
+        for branch in _flatten_hint(hint):
+            if branch is types.NoneType or branch in VALUES:
+                continue
+            if _sequence_value_types(branch):
+                continue
+            return True
+        return False
+
     @cached_property
     def summary(self) -> str:
         """First non-empty docstring line of the algorithm."""
@@ -300,7 +368,8 @@ class Algorithm:
         """Everything an agent needs to call it, read from the function itself."""
         signature = self.signature
         inputs = self.inputs
-        return {
+        params, schemas = _parameter_specs(signature, self._type_hints, exclude=inputs)
+        out: dict[str, Any] = {
             "id": self.id,
             "kind": "step",
             "version": self.version,
@@ -319,13 +388,11 @@ class Algorithm:
                 )
                 for name, kinds in inputs.items()
             },
-            "parameters": {
-                name: {"type": str(parameter.annotation)}
-                | ({} if parameter.default is parameter.empty else {"default": parameter.default})
-                for name, parameter in signature.parameters.items()
-                if name not in inputs
-            },
+            "parameters": params,
         }
+        if schemas:
+            out["schemas"] = schemas
+        return out
 
 
 def register[F: Callable[..., Any]](

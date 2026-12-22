@@ -3,7 +3,7 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -282,7 +282,9 @@ def _capture_pairs(before: Geometry, after: Geometry, match: str) -> list[tuple[
 
 
 @query(id="capture_offset")
-def capture_offset(before: Geometry, after: Geometry, *, match: str = "auto") -> dict[str, Any]:
+def capture_offset(
+    before: Geometry, after: Geometry, *, match: Literal["auto", "id", "topology"] = "auto"
+) -> dict[str, Any]:
     """Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors.
 
     Matches points by stable `point["id"]` when preserved (`match="id"` or `"auto"`), or falls back to
@@ -495,10 +497,10 @@ def offset(  # noqa: PLR0913
     *,
     ids: Any,
     delta: Any,
-    frame: str = "surface",
+    frame: Literal["surface", "world"] = "surface",
     anchors: Mapping[str, Any] | None = None,
     world: Any = None,
-    transport: str = "vertex",
+    transport: Literal["surface", "vertex"] = "vertex",
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Move chosen points, named by stable ID, each by its own delta in meters.
@@ -866,14 +868,14 @@ def fair(  # noqa: PLR0913
     geometry: Geometry,
     *,
     radius_m: float | None = None,
-    mode: str = "cotangent",
+    mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: float | None = None,
     ids: Sequence[int] | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
-    boundary: str = "fixed",
-    transport: str = "surface",
+    boundary: Literal["fixed", "free"] = "fixed",
+    transport: Literal["surface", "vertex"] = "surface",
     folds: Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation.
@@ -1080,9 +1082,9 @@ def _symmetrize_attributes(
 def symmetrize(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    axis: str = "x",
+    axis: Literal["x", "y", "z"] = "x",
     center: float = 0.0,
-    source: str = "average",
+    source: Literal["average", "positive", "negative"] = "average",
     blend: float = 1.0,
     tolerance_m: float = 1e-4,
     pairs: Mapping[str, Any] | ArrayLike | None = None,

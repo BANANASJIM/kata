@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -89,13 +90,16 @@ def test_curl_noise_3d_divergence_free_and_deterministic() -> None:
         dtype=np.float32,
     )
 
-    def _eval(p: np.ndarray, *, seed: int, kind: str | None) -> np.ndarray:
+    def _eval(
+        p: np.ndarray, *, seed: int, kind: Literal["perlin", "simplex", "cellular", "value"] | None
+    ) -> np.ndarray:
         if kind is None:
             return curve.curl_noise_3d(p, seed=seed, frequency=2.5, octaves=2)
         return curve.curl_noise_3d(p, seed=seed, frequency=2.5, octaves=2, kind=kind)
 
     # Test default kind (no kind kwarg) as well as explicit "simplex".
-    for kind in (None, "simplex"):
+    kinds: tuple[Literal["perlin", "simplex", "cellular", "value"] | None, ...] = (None, "simplex")
+    for kind in kinds:
         a = _eval(pts, seed=17, kind=kind)
         b = _eval(pts, seed=17, kind=kind)
         c = _eval(pts, seed=99, kind=kind)

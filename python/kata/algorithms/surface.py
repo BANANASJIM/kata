@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -169,9 +169,78 @@ def _moved(cage: Geometry, mesh: Mapping[str, Any]) -> Geometry:
     return cage.replace(point={"position": mesh["positions"]}, corner={"normal": mesh["normals"][cage.corner["point"]]})
 
 
+class SubdStageSpec(TypedDict, total=False):
+    """One coarse-to-fine optimization stage for `subd_fit`."""
+
+    level: int
+    iterations: int
+    fair: float
+    hinge: float
+    bend: float
+    stretch: float
+    tangent: float
+    step_m: float
+    huber_m: float
+
+
+class SubdRegionSpec(TypedDict, total=False):
+    """Region pairing and tolerance override inside `SubdFitSettings`."""
+
+    target: str
+    feature: bool
+    weight: float
+    tolerance_m: float
+
+
+class SubdCurveSpec(TypedDict, total=False):
+    """Target curve constraint on stable cage point IDs inside `SubdFitSettings`."""
+
+    vertices: Required[Sequence[int]]
+    points: Required[Sequence[Sequence[float]]]
+    paired: bool
+    weight: float
+    tolerance_m: float
+
+
+class SubdSlideSpec(TypedDict, total=False):
+    """Directional or planar slide constraint on stable cage point IDs."""
+
+    vertices: Required[Sequence[int]]
+    direction: Sequence[float]
+    normal: Sequence[float]
+
+
+class SubdFitSettings(TypedDict, total=False):
+    """Structured settings schema for `subd_fit` and `subd_measure`."""
+
+    backend: Literal["auto", "cpu", "gpu"]
+    stages: Sequence[SubdStageSpec]
+    regions: Mapping[str, SubdRegionSpec]
+    feature_regions: Sequence[str]
+    curves: Mapping[str, SubdCurveSpec]
+    fixed: Sequence[int]
+    slides: Sequence[SubdSlideSpec]
+    tolerance_m: float
+    feature_m: float
+    cg_iterations: int
+    maps: bool
+    separate: Mapping[str, Any]
+    coverage: Mapping[str, Any]
+
+
+class SettleContactSpec(TypedDict, total=False):
+    """One collider contact rule for `surface_settle` and `surface_contact_review`."""
+
+    part: Required[str]
+    region: str | None
+    side: Literal["closed", "normal", "reverse", "unsigned"]
+    clearance: float
+    reach: float | None
+
+
 @register(id="subd_fit")
 def subd_fit(
-    cage: Geometry, target: Geometry, *, settings: Mapping[str, Any] | None = None
+    cage: Geometry, target: Geometry, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
     """Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices.
 
@@ -190,7 +259,11 @@ def subd_fit(
 
 @query(id="subd_measure")
 def subd_measure(
-    cage: Geometry, target: Geometry, *, settings: Mapping[str, Any] | None = None, level: int = 2
+    cage: Geometry,
+    target: Geometry,
+    *,
+    settings: SubdFitSettings | Mapping[str, Any] | None = None,
+    level: int = 2,
 ) -> dict[str, Any]:
     """Measure distances from limit samples to a target, with optional region, curve and coverage settings.
 
@@ -522,7 +595,7 @@ def _resolve_mobility(
 def surface_settle(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    contacts: Sequence[Mapping[str, Any]],
+    contacts: Sequence[SettleContactSpec | Mapping[str, Any]],
     iterations: int,
     mobility: float | ArrayLike | Mapping[int, float] | None = None,
     initial: ArrayLike | None = None,
@@ -587,7 +660,7 @@ def surface_settle(  # noqa: PLR0913
 def surface_contact_review(
     geometry: Geometry,
     *,
-    contacts: Sequence[Mapping[str, Any]] = (),
+    contacts: Sequence[SettleContactSpec | Mapping[str, Any]] = (),
     rest: Geometry | None = None,
     **colliders: Geometry,
 ) -> dict[str, Any]:
@@ -613,16 +686,48 @@ def surface_contact_review(
     )
 
 
+def _resolve_heat_regions(surface: Geometry, region_attr: str | None) -> tuple[list[int] | None, list[int] | None]:
+    if region_attr is None:
+        return None, None
+    if region_attr in surface.point:
+        vals = np.asarray(surface.point[region_attr])
+        if vals.ndim != 1:
+            message = f"point attribute {region_attr!r} must be 1D, got shape {vals.shape}"
+            raise ValueError(message)
+        return [int(v) for v in vals.tolist()], None
+    face_key = (
+        region_attr
+        if region_attr in surface.face
+        else (f"region/{region_attr}" if f"region/{region_attr}" in surface.face else None)
+    )
+    if face_key is not None:
+        vals = np.asarray(surface.face[face_key])
+        if vals.ndim != 1:
+            message = f"face attribute {face_key!r} must be 1D, got shape {vals.shape}"
+            raise ValueError(message)
+        tri_faces = packing.triangle_faces(surface)
+        return None, [int(v) for v in vals[tri_faces].tolist()]
+    available = sorted(set(surface.point) | set(surface.face))
+    message = f"region_attr {region_attr!r} not found in surface.point or surface.face; available: {available}"
+    raise ValueError(message)
+
+
 @query(id="vector_heat_field")
 def vector_heat_field(
     surface: Geometry,
     constraints: Sequence[tuple[ArrayLike, ArrayLike]],
+    *,
+    parting_edges: Sequence[tuple[int, int]] | None = None,
+    region_attr: str | None = None,
 ) -> NDArray[np.float32]:
     """Interpolate sparse `(point_xyz, direction_xyz)` tangent constraints across a manifold surface.
 
     Projects each constraint direction into the nearest surface vertex tangent plane and solves tangent
     transport via the Vector Heat Method, returning `(N, 3)` unit 3D tangent vectors aligned with
-    `surface.point["position"]`. Rejects non-manifold surfaces explicitly.
+    `surface.point["position"]`. Optional `parting_edges` (undirected pairs of stable surface point IDs)
+    slits the mesh topologically along the barrier seam, and optional `region_attr` (discrete `point` or
+    `face` integer/bool attribute) runs independent per-region Connection Laplacian solves so opposing
+    tangent constraints across a parting seam never blur or cancel to zero. Rejects non-manifold surfaces.
 
     >>> from kata import Geometry
     >>> pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
@@ -632,7 +737,54 @@ def vector_heat_field(
     >>> field.shape, round(float(field[4, 0]), 3)
     ((9, 3), 1.0)
     """
-    return native.vector_heat_field(packing.surface(surface), constraints)
+    packed = packing.surface(surface)
+    packed["point_ids"] = surface.point["id"]
+    point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
+    edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
+    return native.vector_heat_field(
+        packed,
+        constraints,
+        parting_edges=edges_payload,
+        point_regions=point_regions,
+        triangle_regions=triangle_regions,
+    )
+
+
+@register(id="scatter_points")
+def scatter_points(  # noqa: PLR0913
+    surface: Geometry,
+    *,
+    count: int | None = None,
+    min_spacing_m: float | None = None,
+    density_attr: str | None = None,
+    region_attr: str | None = None,
+    seed: int = 0,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface.
+
+    Provide `count` (exact-count weighted sample elimination), `min_spacing_m` (strict spatial-hash
+    Poisson-disk minimum spacing in metres), or both. Optional `density_attr` (nonnegative point or face
+    scalar) weights sampling density and optional `region_attr` (discrete point or face label) populates
+    the output `region` column. Returns a faceless point-cloud `Geometry` (`whole["deliver"] == False`)
+    carrying `position`, `normal`, `face_id` (0-based triangle index), `barycentric`, `region`, and
+    `root_uv` (barycentrically interpolated from `surface.corner["uv"]` when present), directly consumable
+    as `roots` by `surface.surface_trace_guides` and `curve.interpolate_guides`.
+
+    >>> from kata import Geometry
+    >>> sheet = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2], [0, 2, 3]])
+    >>> pts, report = scatter_points(sheet, count=16, seed=7)
+    >>> report["points"], pts.point["position"].shape, pts.whole["deliver"]
+    (16, (16, 3), False)
+    """
+    spec: dict[str, Any] = {
+        "count": count,
+        "min_spacing_m": min_spacing_m,
+        "density_attr": density_attr,
+        "region_attr": region_attr,
+        "seed": int(seed),
+    }
+    mesh, report = native.surface_scatter_points(packing.from_geometry(surface), spec)
+    return packing.to_geometry(mesh, {"deliver": False}), report
 
 
 @query(id="heat_distance")
@@ -674,7 +826,7 @@ def tufted_fiedler(surface: Geometry) -> NDArray[np.float64]:
 def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
     *,
-    roots: ArrayLike,
+    roots: Geometry | ArrayLike,
     field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
     field: ArrayLike | None = None,
     length_m: float = 0.2,
@@ -689,11 +841,12 @@ def surface_trace_guides(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation.
 
-    Rejects non-manifold `surface` meshes explicitly. Pins each root on `surface`, fades non-surface
-    `obstacles` clearance smoothly from `0` to `1` away from the root, enforces `surface` lift clearance
-    separately, and runs iterative root-to-tip arc-length preservation. Outputs a directed edge-curve
-    `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`, `curve_twist` and
-    `curve_normal`.
+    Accepts `roots` either as an `(M, 3)` array or as a faceless point-cloud `Geometry` (such as the output
+    of `surface.scatter_points`). Rejects non-manifold `surface` meshes explicitly. Pins each root on
+    `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1` away from the root, enforces
+    `surface` lift clearance separately, and runs iterative root-to-tip arc-length preservation. Outputs a
+    directed edge-curve `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`,
+    `curve_twist` and `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -715,8 +868,9 @@ def surface_trace_guides(  # noqa: PLR0913
     >>> report["curves"], curves.whole["deliver"]
     (1, False)
     """
+    roots_array: ArrayLike = roots.point["position"].tolist() if isinstance(roots, Geometry) else roots
     spec: dict[str, Any] = {
-        "roots": roots,
+        "roots": roots_array,
         "field_constraints": field_constraints,
         "field": field,
         "length_m": length_m,

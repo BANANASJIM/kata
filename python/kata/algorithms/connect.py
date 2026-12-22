@@ -1,6 +1,7 @@
 """Making one geometry follow others."""
 
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, Required, TypedDict
 
 from kata.core import packing
 from kata.core.algorithm import register
@@ -8,13 +9,58 @@ from kata.core.value import Data, Geometry
 from kata.kernels import native
 
 
+class BindConnectionSpec(TypedDict, total=False):
+    """One driven-to-support attachment group inside `connect.bind`."""
+
+    id: Required[str]
+    support: Required[str]
+    point_ids: Required[Sequence[int]]
+    kind: Literal["stick", "pivot", "slide"]
+    weight: float | Sequence[float]
+    morphs: Sequence[str] | Mapping[str, Any]
+
+
+class BindMeetSpec(TypedDict, total=False):
+    """Post-placement seam closure between two ordered stable point-ID lines."""
+
+    id: str
+    a: Required[Sequence[int]]
+    b: Required[Sequence[int]]
+    at: float
+    gap_m: float
+    fade_m: float
+    morph: str | None
+
+
+class BindPolicySpec(TypedDict, total=False):
+    """Whole-geometry response policy for `connect.bind`."""
+
+    mode: Literal["soft", "rigid", "translate"]
+    primary: str | None
+    meets: Sequence[BindMeetSpec]
+    fixed: Sequence[int]
+
+
+class BindCoverSpec(TypedDict, total=False):
+    """Surface coverage capture settings for `connect.bind`."""
+
+    supports: Required[Sequence[str]]
+    reach_m: Required[float]
+    fat_m: float
+    point_ids: Sequence[int] | None
+    fixed: Sequence[int]
+    patches: Mapping[str, Mapping[str, Any]]
+    smooth: int
+    details: bool
+
+
 @register(id="bind")
 def bind(
     driven: Geometry,
     *,
-    connections: Any = None,
-    policy: Any = None,
-    cover: Any = None,
+    connections: Sequence[BindConnectionSpec | Mapping[str, Any]] | None = None,
+    policy: BindPolicySpec | Mapping[str, Any] | None = None,
+    cover: BindCoverSpec | Mapping[str, Any] | None = None,
     **supports: Geometry,
 ) -> Data:
     """Capture how `driven` sits on its supports; `follow` reads the binding. Each support goes by a name.

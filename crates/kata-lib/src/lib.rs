@@ -18,6 +18,7 @@ mod pmx;
 pub mod polyline;
 pub mod project;
 pub mod rays;
+pub mod scatter;
 pub mod seat;
 pub mod section;
 pub mod signed_surface;

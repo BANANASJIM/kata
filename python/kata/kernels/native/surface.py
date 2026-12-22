@@ -169,8 +169,26 @@ def surface_contact_review(
     )
 
 
-def vector_heat_field(surface: Mesh, constraints: Sequence[tuple[ArrayLike, ArrayLike]]) -> NDArray[np.float32]:
-    return _kata.kernel_vector_heat_field(_part(surface), constraints)
+def vector_heat_field(
+    surface: Mesh,
+    constraints: Sequence[tuple[ArrayLike, ArrayLike]],
+    *,
+    parting_edges: Sequence[Sequence[int]] | None = None,
+    point_regions: Sequence[int] | None = None,
+    triangle_regions: Sequence[int] | None = None,
+) -> NDArray[np.float32]:
+    return _kata.kernel_vector_heat_field(
+        _part(surface),
+        constraints,
+        parting_edges=parting_edges,
+        point_regions=point_regions,
+        triangle_regions=triangle_regions,
+    )
+
+
+def surface_scatter_points(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_scatter_points(_part(surface), spec)
+    return _mesh(part), report
 
 
 def heat_distance(surface: Mesh, seeds: ArrayLike) -> NDArray[np.float64]:

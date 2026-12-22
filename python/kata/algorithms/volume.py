@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -591,7 +591,7 @@ def tet_update(
     geometry: Geometry,
     *,
     untangle_iters: int = 32,
-    on_inversion: str = "remesh",
+    on_inversion: Literal["remesh", "error", "warn"] = "remesh",
 ) -> tuple[Data, dict[str, Any]]:
     """Propagate surface rest and pose edits on `geometry` into a `Volume` `Data`'s interior nodes.
 

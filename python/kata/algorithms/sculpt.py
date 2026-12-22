@@ -1,7 +1,7 @@
 """Soft selection, sculpt brushes, curve-guided strokes and partial point holds."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -196,22 +196,109 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
     return free
 
 
+class SurfaceAnchorSpec(TypedDict):
+    """Triangle-index and barycentric coordinate anchor on a surface."""
+
+    face: int
+    barycentric: Sequence[float]
+
+
+class PinSpec(TypedDict, total=False):
+    """Structured protection pin specification for `soft_select`, `sculpt`, and `stroke`."""
+
+    region: str
+    ids: Sequence[int]
+    weights: Sequence[float]
+    scale: float
+
+
+class SoftSelectionSpec(TypedDict, total=False):
+    """Live selection specification accepted by `sculpt(selection=...)`."""
+
+    at: Sequence[float]
+    anchor: SurfaceAnchorSpec
+    landmark: str
+    region: str
+    faces: Sequence[int]
+    extent: float
+    shape: Sequence[float]
+    axes: Sequence[Sequence[float]]
+    falloff: Sequence[float]
+    geodesic: bool
+    mirror: bool
+
+
+class FrozenWeightsSpec(TypedDict, total=False):
+    """Frozen per-point weights returned by `soft_select` and accepted by `sculpt(weights=...)`."""
+
+    ids: Required[Sequence[int] | NDArray[np.uint64]]
+    weights: Required[Sequence[float] | NDArray[np.float32]]
+    mirror_share: Sequence[float] | NDArray[np.float32]
+
+
+class SmoothBrushSpec(TypedDict):
+    """Parameters for the `smooth` sculpt brush."""
+
+    iterations: int
+    strength: float
+
+
+class FlattenBrushSpec(TypedDict, total=False):
+    """Parameters for the `flatten` sculpt brush."""
+
+    normal: Sequence[float] | None
+    through: Sequence[float] | None
+
+
+class PinchBrushSpec(TypedDict, total=False):
+    """Parameters for the `pinch` sculpt brush."""
+
+    strength: Required[float]
+    toward: Sequence[float] | None
+
+
+class CreaseBrushSpec(TypedDict, total=False):
+    """Parameters for the `crease` sculpt brush."""
+
+    depth_m: Required[float]
+    pinch: float
+    toward: Sequence[float] | None
+
+
+class SculptBrushSpec(TypedDict, total=False):
+    """Single-key brush variant dictionary for `sculpt(brush=...)`."""
+
+    grab: Sequence[float]
+    inflate: float
+    smooth: SmoothBrushSpec
+    flatten: FlattenBrushSpec
+    pinch: PinchBrushSpec
+    crease: CreaseBrushSpec
+
+
+class FoldPolicySpec(TypedDict, total=False):
+    """Optional fold-detection thresholds."""
+
+    min_area_ratio: float
+    squashed: float
+
+
 @query(id="soft_select")
 def soft_select(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    at: Any = None,
-    anchor: Mapping[str, Any] | None = None,
+    at: Sequence[float] | ArrayLike | None = None,
+    anchor: SurfaceAnchorSpec | Mapping[str, Any] | None = None,
     landmark: str | None = None,
     region: str | None = None,
-    faces: Any = None,
+    faces: Sequence[int] | ArrayLike | None = None,
     extent: float | None = None,
-    shape: Any = (1.0, 1.0, 1.0),
-    axes: Any = None,
-    falloff: Any = (0.0, 1.0),
+    shape: Sequence[float] | ArrayLike = (1.0, 1.0, 1.0),
+    axes: Sequence[Sequence[float]] | ArrayLike | None = None,
+    falloff: Sequence[float] | ArrayLike = (0.0, 1.0),
     geodesic: bool = True,
     mirror: bool = False,
-    pin: Any = None,
+    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
 
@@ -341,7 +428,7 @@ def _apply_deltas(
     deltas: NDArray[np.float32],
     *,
     transport: str,
-    folds: Mapping[str, float] | None,
+    folds: FoldPolicySpec | Mapping[str, float] | None,
     warnings: list[str],
 ) -> tuple[Geometry, int, float, dict[str, Any], dict[str, Any]]:
     if transport not in _TRANSPORTS:
@@ -386,13 +473,13 @@ def _apply_deltas(
 def sculpt(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    brush: Mapping[str, Any],
-    selection: Mapping[str, Any] | None = None,
-    weights: Mapping[str, Any] | None = None,
+    brush: SculptBrushSpec | Mapping[str, Any],
+    selection: SoftSelectionSpec | Mapping[str, Any] | None = None,
+    weights: FrozenWeightsSpec | Mapping[str, Any] | None = None,
     scale: float = 1.0,
-    pin: Any = None,
-    transport: str = "surface",
-    folds: Mapping[str, float] | None = None,
+    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    transport: Literal["surface", "vertex"] = "surface",
+    folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices.
 
@@ -487,7 +574,7 @@ def stroke(  # noqa: PLR0913
     geometry: Geometry,
     *,
     curve: ArrayLike,
-    brush: str = "crease",
+    brush: Literal["crease", "pinch", "inflate", "flatten", "smooth"] = "crease",
     radius_m: float,
     depth_m: float = 0.0,
     pinch: float = 0.5,
@@ -496,12 +583,12 @@ def stroke(  # noqa: PLR0913
     falloff: Sequence[float] = (0.0, 1.0),
     taper: Sequence[float] = (0.0, 0.0),
     closed: bool = False,
-    distance: str = "geodesic",
+    distance: Literal["geodesic", "euclidean"] = "geodesic",
     mirror: bool = False,
     region: str | None = None,
-    pin: Any = None,
-    transport: str = "surface",
-    folds: Mapping[str, float] | None = None,
+    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    transport: Literal["surface", "vertex"] = "surface",
+    folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff.
 

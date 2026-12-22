@@ -105,3 +105,43 @@ def curve_indent_by_collider(
 def curve_wrap_surface(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_curve_wrap_surface(_part(surface), spec)
     return _mesh(part), report
+
+
+def curve_interpolate_guides(
+    guides: Mesh,
+    roots: Mesh,
+    surface: Mesh,
+    spec: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_interpolate_guides(_part(guides), _part(roots), _part(surface), spec)
+    return _mesh(part), report
+
+
+def curve_clump(
+    curves: Mesh,
+    spec: Mapping[str, Any],
+    *,
+    clump_guides: Mesh | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_clump(
+        _part(curves),
+        spec,
+        clump_guides=None if clump_guides is None else _part(clump_guides),
+    )
+    return _mesh(part), report
+
+
+def curve_align_normal(
+    curves: Mesh,
+    surface: Mesh,
+    spec: Mapping[str, Any],
+    *,
+    outer_shell: Mesh | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_align_normal(
+        _part(curves),
+        _part(surface),
+        spec,
+        outer_shell=None if outer_shell is None else _part(outer_shell),
+    )
+    return _mesh(part), report

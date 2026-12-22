@@ -404,17 +404,44 @@ pub(super) fn kernel_surface_contact_review<'py>(
     to_python(py, &report)
 }
 
-#[pyfunction]
+#[pyfunction(signature = (surface, constraints, *, parting_edges = None, point_regions = None, triangle_regions = None))]
 pub(super) fn kernel_vector_heat_field<'py>(
     py: Python<'py>,
     surface: Geometry,
     constraints: &Bound<'py, PyAny>,
+    parting_edges: Option<&Bound<'py, PyAny>>,
+    point_regions: Option<Vec<i32>>,
+    triangle_regions: Option<Vec<i32>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let constraints: Vec<([f64; 3], [f64; 3])> = from_python(constraints, "constraints")?;
+    let parting_edges: Option<Vec<[u64; 2]>> = from_python_opt(parting_edges, "parting_edges")?;
+    if point_regions.is_some() && triangle_regions.is_some() {
+        return Err(input("provide at most one of point_regions and triangle_regions"));
+    }
     let field = py
-        .detach(|| surface_curves::vector_heat_field(&surface.0, &constraints))
+        .detach(|| {
+            let regions = match (point_regions.as_deref(), triangle_regions.as_deref()) {
+                (Some(p), None) => Some(surface_curves::HeatRegionLabels::Point(p)),
+                (None, Some(t)) => Some(surface_curves::HeatRegionLabels::Triangle(t)),
+                _ => None,
+            };
+            surface_curves::vector_heat_field_with_barriers(&surface.0, &constraints, parting_edges.as_deref(), regions)
+        })
         .map_err(input)?;
     vectors(py, &field)
+}
+
+#[pyfunction]
+pub(super) fn kernel_surface_scatter_points<'py>(
+    py: Python<'py>,
+    surface: Geometry,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<Edit<'py>> {
+    let spec: kata_lib::scatter::ScatterSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py
+        .detach(|| kata_lib::scatter::scatter_points(&surface.0, &spec))
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
 }
 
 #[pyfunction]
