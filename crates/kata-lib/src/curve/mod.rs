@@ -485,10 +485,15 @@ impl CurveGraph {
                 if v.is_finite() { v.to_array() } else { [0.0; 3] }
             })
             .collect();
+        let fallback_frames = (!self.has_normals || self.normals.iter().any(|nrm| nrm.length_squared() <= 1e-12))
+            .then(|| rmf::compute_vertex_rmf(self));
         let mut normals_flat = Vec::with_capacity(n * 3);
-        for &nrm in &self.normals {
-            let unit = nrm.try_normalize().unwrap_or(DVec3::Y).as_vec3();
-            normals_flat.extend_from_slice(&unit.to_array());
+        for (i, &nrm) in self.normals.iter().enumerate() {
+            let resolved = nrm
+                .try_normalize()
+                .or_else(|| fallback_frames.as_ref().map(|frames| frames[i].normal))
+                .unwrap_or(DVec3::Z);
+            normals_flat.extend_from_slice(&resolved.as_vec3().to_array());
         }
         let mut edge_values = Vec::with_capacity(e * 2);
         let mut edge_ids = Vec::with_capacity(e);

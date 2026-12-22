@@ -98,7 +98,7 @@ struct SampledSpine {
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn sample_spine(graph: &CurveGraph, verts: &[usize], samples: usize) -> SampledSpine {
+fn sample_spine(graph: &CurveGraph, verts: &[usize], samples: usize) -> Result<SampledSpine, String> {
     let orig_pts: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
     let mut s = Vec::with_capacity(orig_pts.len());
     s.push(0.0_f64);
@@ -106,6 +106,9 @@ fn sample_spine(graph: &CurveGraph, verts: &[usize], samples: usize) -> SampledS
         s.push(s[s.len() - 1] + pair[0].distance(pair[1]));
     }
     let total = s[s.len() - 1];
+    if total <= MIN_LEN {
+        return Err("curve_braid: spine has zero length".into());
+    }
 
     let mut positions = Vec::with_capacity(samples);
     let mut widths = Vec::with_capacity(samples);
@@ -143,14 +146,14 @@ fn sample_spine(graph: &CurveGraph, verts: &[usize], samples: usize) -> SampledS
         None
     };
     let frames = compute_polyline_rmf(&positions, init_n);
-    SampledSpine {
+    Ok(SampledSpine {
         positions,
         widths,
         thicknesses,
         twists,
         u_vals,
         frames,
-    }
+    })
 }
 
 struct StrandBuilder {
@@ -270,7 +273,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
 
     for chain in &chains {
         let samples = spec.samples.unwrap_or_else(|| min_samples.max(chain.vertices.len()));
-        let spine = sample_spine(&graph, &chain.vertices, samples);
+        let spine = sample_spine(&graph, &chain.vertices, samples)?;
         let mean_w = f64::from(spine.widths.iter().copied().sum::<f32>()) / (spine.widths.len().max(1) as f64);
         let amp_x = spec.width_m.unwrap_or_else(|| (mean_w * 0.6).max(0.005));
         let amp_y = spec.depth_m.unwrap_or_else(|| (amp_x * 0.45).max(0.002));
@@ -358,7 +361,8 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                 }
             }
             BraidPattern::Fishtail => {
-                // 4-strand herringbone fishtail weave with quarter-period phase stagger and V-crossing harmonic.
+                // 4-strand herringbone fishtail weave with odd-symmetric depth harmonic so every
+                // pairwise crossing (both adjacent and opposite strands) maintains strict 3D separation.
                 let cycles = spec.crossings * 0.5;
                 for strand in 0..4_usize {
                     let phase_k = 0.5 * PI * (strand as f64);
@@ -371,8 +375,8 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         let env = eval_env(u);
                         let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
                         let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = amp_x * env * 0.18f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
-                        let y_off = amp_y * env * (2.0 * phi).sin();
+                        let x_off = amp_x * env * 0.15_f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
+                        let y_off = amp_y * env * (-0.25_f64).mul_add((3.0 * phi).sin(), 0.75 * phi.sin());
                         let f = spine.frames[i];
                         pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                         let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);

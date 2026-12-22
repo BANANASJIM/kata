@@ -163,9 +163,13 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
             chain_ids = new_ids
         else:
             junc_v = _resolve_junction_vertex(name, spec, guide_vertices)
-            parent_pos = np.concatenate(positions, axis=0)[junc_v]
-            ref_pts = np.vstack([parent_pos[None, :], pts])
-            normals.append(_broadcast_normals(spec.get("normal"), ref_pts)[1:])
+            provided_normal = spec.get("normal")
+            if provided_normal is None:
+                parent_pos = np.concatenate(positions, axis=0)[junc_v]
+                ref_pts = np.vstack([parent_pos[None, :], pts])
+                normals.append(_broadcast_normals(None, ref_pts)[1:])
+            else:
+                normals.append(_broadcast_normals(provided_normal, pts))
             chain_ids = [junc_v, *new_ids]
         for a, b in itertools.pairwise(chain_ids):
             edges.append((a, b))

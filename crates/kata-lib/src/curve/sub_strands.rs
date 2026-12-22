@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::CurlNoise3D;
 
-use super::rmf::{compute_graph_rmf, compute_polyline_rmf};
+use super::rmf::{compute_graph_rmf, compute_polyline_rmf, compute_vertex_rmf};
 use super::{CurveGraph, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
@@ -153,9 +153,14 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
         && su_lo <= su_hi
         && eu_lo <= eu_hi
         && eu_hi <= 1.0
-        && su_hi < eu_lo + 1e-6)
+        && su_hi <= eu_lo + 1e-6
+        && su_hi < eu_hi - 1e-4
+        && su_hi < 1.0 - 1e-4)
     {
-        return Err("start_u_range and end_u_range must lie in [0, 1] with start_u_range[1] <= end_u_range[0]".into());
+        return Err(
+            "start_u_range and end_u_range must lie in [0, 1] with positive span (start_u_range[1] < end_u_range[1] and < 1.0)"
+                .into(),
+        );
     }
 
     let curl = if spec.jitter_amplitude_m > 0.0 {
@@ -186,13 +191,13 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
         graph.edge_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
 
     if spec.include_parents {
+        let parent_frames = compute_vertex_rmf(&graph);
         out_pos.extend_from_slice(&graph.positions);
         out_w.extend_from_slice(&graph.widths);
         out_th.extend_from_slice(&graph.thicknesses);
         out_tw.extend_from_slice(&graph.twists);
         for (i, nrm) in graph.normals.iter().enumerate() {
-            let unit = nrm.try_normalize().unwrap_or(DVec3::Y);
-            let _ = i;
+            let unit = nrm.try_normalize().unwrap_or(parent_frames[i].normal);
             out_n.push(unit);
         }
         out_edges.extend_from_slice(&graph.edges);

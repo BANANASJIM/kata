@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
+use kata_lib::curve::CurveGraph;
 use kata_lib::curve::rmf::{compute_polyline_rmf, polyline_tangents};
-use kata_lib::curve::{CurveGraph, stable_orthogonal, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
@@ -160,13 +160,24 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (l_pts, l_th, l_nrm) = sample_rail(&graph, &left_chain.vertices, count);
-        let (r_pts, r_th, r_nrm) = sample_rail(&graph, &right_chain.vertices, count);
+        let (mut l_pts, mut l_th, l_nrm) = sample_rail(&graph, &left_chain.vertices, count);
+        let (mut r_pts, mut r_th, r_nrm) = sample_rail(&graph, &right_chain.vertices, count);
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let tangents = polyline_tangents(&centers);
         let init_n = (l_nrm[0] + r_nrm[0]).try_normalize();
         let rmf = compute_polyline_rmf(&centers, init_n);
+
+        // Ensure left -> right rail ordering produces an outward right-handed frame `(t, s, r = t x s)`.
+        // If rails were supplied in reversed order relative to `rmf[0].normal`, swap left/right for the whole pair.
+        let init_span = r_pts[0] - l_pts[0];
+        let init_s = (init_span - tangents[0] * init_span.dot(tangents[0]))
+            .try_normalize()
+            .unwrap_or(rmf[0].binormal);
+        if tangents[0].cross(init_s).dot(rmf[0].normal) < 0.0 {
+            std::mem::swap(&mut l_pts, &mut r_pts);
+            std::mem::swap(&mut l_th, &mut r_th);
+        }
 
         // Compute normalized arc length v along centerline.
         let mut s_arc = vec![0.0_f64; count];
@@ -199,7 +210,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let group_ids: Vec<u32> = (0..=max_bucket).map(|_| builder.alloc_group()).collect();
         let strip_groups: Vec<u32> = buckets.iter().map(|&b| group_ids[b as usize]).collect();
 
-        // Build per-station frames aligned to left->right rail span.
+        // Build strictly right-handed per-station frames `(t, s, r = t x s)` aligned to left->right rail span.
         let mut station_s = Vec::with_capacity(count);
         let mut station_r = Vec::with_capacity(count);
         let mut station_hw = Vec::with_capacity(count);
@@ -209,10 +220,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let width = span.length();
             let t = tangents[i];
             let s_vec = (span - t * span.dot(t)).try_normalize().unwrap_or(rmf[i].binormal);
-            let mut r_vec = t.cross(s_vec).try_normalize().unwrap_or(rmf[i].normal);
-            if r_vec.dot(rmf[i].normal) < 0.0 {
-                r_vec = -r_vec;
-            }
+            let r_vec = t.cross(s_vec).try_normalize().unwrap_or(rmf[i].normal);
             let hw = (width * 0.5).max(1e-4);
             let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
             let hth = if section.closed {
@@ -305,7 +313,6 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 &active_regions,
             );
         }
-        let _ = (to_f32, stable_orthogonal);
     }
 
     let outer_faces = builder.outer_face_count();

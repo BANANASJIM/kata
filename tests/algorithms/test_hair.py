@@ -287,3 +287,188 @@ def test_end_to_end_pr_h1_h2_h3_pipeline_and_glb_export() -> None:
     glb_bytes, report = export_glb({"hair": skinned, "rig": skel_with_chains}, shading_normals="keep")
     assert len(glb_bytes) > 0
     assert "manifest" in report
+
+
+def _signed_volume(geometry: Geometry) -> float:
+    tris = packing.triangles(geometry)
+    pos = geometry.point["position"].astype(np.float64)
+    v0, v1, v2 = pos[tris[:, 0]], pos[tris[:, 1]], pos[tris[:, 2]]
+    return float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum() / 6.0)
+
+
+def _boundary_loop_count(geometry: Geometry) -> tuple[int, int]:
+    """Return `(boundary_edge_count, connected_boundary_loop_count)` on topological point IDs."""
+    pids = geometry.point["id"][geometry.corner["point"]].tolist()
+    sizes = geometry.face["size"].tolist()
+    undir: dict[tuple[int, int], int] = {}
+    offset = 0
+    for size in sizes:
+        poly = pids[offset : offset + size]
+        offset += size
+        for i in range(size):
+            a, b = poly[i], poly[(i + 1) % size]
+            key = (a, b) if a < b else (b, a)
+            undir[key] = undir.get(key, 0) + 1
+    b_edges = [edge for edge, c in undir.items() if c == 1]
+    adj: dict[int, list[int]] = {}
+    for a, b in b_edges:
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    seen: set[int] = set()
+    loops = 0
+    for node in adj:
+        if node in seen:
+            continue
+        loops += 1
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(adj[cur])
+    return len(b_edges), loops
+
+
+def test_open_section_y_split_has_zero_interior_holes() -> None:
+    # P0 #2: open `flat` and custom 3-vert open Y-splits (2-way and 3-way) must form one single perimeter loop.
+    for branches in (2, 3):
+        specs: dict[str, dict[str, object]] = {
+            "trunk": {"points": [[0.0, 1.0, 0.0], [0.0, 0.75, 0.0], [0.0, 0.5, 0.0]], "width": 0.06}
+        }
+        for idx in range(branches):
+            frac = 2.0 * idx / (branches - 1) - 1.0
+            specs[f"c{idx}"] = {
+                "parent": "trunk",
+                "branch_at": 2,
+                "points": [[frac * 0.04, 0.25, 0.0], [frac * 0.08, 0.0, 0.0]],
+                "width": 0.025,
+            }
+        g = hair.hair_guides(guides=specs)
+        flat_cards, _ = hair.hair_cards(g, section="flat", tip="welded_point")
+        _, non_manifold, _ = _manifold_audit(flat_cards)
+        assert non_manifold == 0
+        b_count, loops = _boundary_loop_count(flat_cards)
+        assert loops == 1, f"flat K={branches} Y-split tore into {loops} boundary loops ({b_count} edges)"
+        if branches == 2:
+            assert b_count == 14
+
+        custom_open, _ = hair.hair_cards(
+            g,
+            section="flat",
+            custom_section=[[-1.0, 0.0], [0.0, 0.3], [1.0, 0.0]],
+            custom_closed=False,
+            tip="quad_chisel",
+        )
+        _, nm_custom, _ = _manifold_audit(custom_open)
+        assert nm_custom == 0
+        _, loops_custom = _boundary_loop_count(custom_open)
+        assert loops_custom == 1
+
+
+def test_cap_normals_outward_and_inner_wall_tangents_aligned() -> None:
+    # P1 #4 + P1 #7: all closed sections (including concave fluted_canopy) have outward caps, positive volume,
+    # and +dP/du-aligned tangents on both outer and inner walls.
+    g = hair.hair_guides(
+        guides={
+            "strand": {
+                "points": [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]],
+                "width": 0.05,
+                "thickness": 0.016,
+            }
+        }
+    )
+    for sec in ("crescent", "diamond", "m_ridge", "fluted_canopy"):
+        cards, _ = hair.hair_cards(g, section=sec, tip="blunt_cap")
+        assert _manifold_audit(cards) == (0, 0, 0)
+        assert _signed_volume(cards) > 0.0
+
+        pos = cards.point["position"].astype(np.float64)
+        c_pts = cards.corner["point"]
+        c_uv = cards.corner["uv"].astype(np.float64)
+        c_tan = cards.corner["tangent"].astype(np.float64)
+        sizes = cards.face["size"]
+        offset = 0
+        cap_count = 0
+        checked_tangents = 0
+        for size in sizes.tolist():
+            idxs = np.arange(offset, offset + size)
+            offset += size
+            p = pos[c_pts[idxs]]
+            uv = c_uv[idxs]
+            # Check triangle areas and cap orientations for faces lying on root (y==1) or tip (y==0) planes.
+            for k in range(1, size - 1):
+                tri_n = np.cross(p[k] - p[0], p[k + 1] - p[0])
+                area = float(np.linalg.norm(tri_n))
+                assert area > 1e-10, f"{sec} emitted degenerate cap/strip triangle"
+                unit_n = tri_n / area
+                if float(np.max(np.abs(p[:, 1] - 1.0))) < 1e-4:
+                    assert float(unit_n[1]) > 0.99, f"{sec} root cap triangle inverted: {unit_n}"
+                    cap_count += 1
+                elif float(np.max(np.abs(p[:, 1] - 0.0))) < 1e-4:
+                    assert float(unit_n[1]) < -0.99, f"{sec} tip cap triangle inverted: {unit_n}"
+                    cap_count += 1
+                else:
+                    # Non-cap strip face (outer or inner wall): verify dP/du aligns with corner tangent.xyz.
+                    du1, dv1 = uv[k, 0] - uv[0, 0], uv[k, 1] - uv[0, 1]
+                    du2, dv2 = uv[k + 1, 0] - uv[0, 0], uv[k + 1, 1] - uv[0, 1]
+                    det = du1 * dv2 - du2 * dv1
+                    if abs(det) > 1e-10:
+                        dp_du = (dv2 * (p[k] - p[0]) - dv1 * (p[k + 1] - p[0])) / det
+                        norm_dp = float(np.linalg.norm(dp_du))
+                        if norm_dp > 1e-8:
+                            dp_unit = dp_du / norm_dp
+                            for ci in (idxs[0], idxs[k], idxs[k + 1]):
+                                dot_t = float(np.dot(dp_unit, c_tan[ci, :3]))
+                                assert dot_t > 0.5, f"{sec} tangent inverted against +dP/du: dot={dot_t}"
+                                checked_tangents += 1
+        assert cap_count >= 8
+        assert checked_tangents > 0
+
+
+def test_sharp_cowlick_child_bend_and_child_per_point_normals() -> None:
+    # P1 #5 + P1 #8: >90-degree child bend keeps manifold positive volume without bowtie twist,
+    # and child guides accept per-point `normal` arrays matching `len(pts)`.
+    g = hair.hair_guides(
+        guides={
+            "trunk": {
+                "points": [[0.0, 1.0, 0.0], [0.0, 0.7, 0.0], [0.0, 0.5, 0.0]],
+                "width": 0.05,
+                "thickness": 0.014,
+            },
+            "down_branch": {
+                "parent": "trunk",
+                "branch_at": 2,
+                "points": [[-0.04, 0.3, 0.01], [-0.06, 0.1, 0.02]],
+                "width": 0.025,
+                "thickness": 0.01,
+                "normal": [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            },
+            "up_cowlick": {
+                "parent": "trunk",
+                "branch_at": 2,
+                "points": [[0.05, 0.62, 0.02], [0.09, 0.78, 0.04]],
+                "width": 0.025,
+                "thickness": 0.01,
+                "normal": [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+            },
+        }
+    )
+    cards, rep = hair.hair_cards(g, section="crescent", tip="blunt_cap")
+    assert rep["splits"] == 1
+    assert _manifold_audit(cards) == (0, 0, 0)
+    assert _signed_volume(cards) > 0.0
+
+
+def test_hair_sheet_reversed_rails_keep_positive_signed_volume() -> None:
+    # P1 #6: passing right rail before left rail must still produce an outward-wound closed sheet.
+    reversed_rails = hair.hair_guides(
+        guides={
+            "rail_a": {"points": [[0.04, 1.0, 0.0], [0.03, 0.5, 0.02], [0.02, 0.0, 0.0]], "thickness": 0.012},
+            "rail_b": {"points": [[-0.04, 1.0, 0.0], [-0.03, 0.5, 0.02], [-0.02, 0.0, 0.0]], "thickness": 0.012},
+        }
+    )
+    sheet, rep = hair.hair_sheet(reversed_rails, section="crescent", tip="blunt_cap", samples=6)
+    assert rep["pairs"] == 1
+    assert _manifold_audit(sheet) == (0, 0, 0)
+    assert _signed_volume(sheet) > 0.0

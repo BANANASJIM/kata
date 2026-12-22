@@ -6,8 +6,7 @@ const CURL_SEED_OFFSET_Y: i32 = 1_597_334_677;
 const CURL_SEED_OFFSET_Z: i32 = -704_602_925;
 const CURL_DOMAIN_OFFSET_Y: [f64; 3] = [3.713_59, -4.785_31, 1.279_37];
 const CURL_DOMAIN_OFFSET_Z: [f64; 3] = [-2.935_13, 1.359_17, -3.772_11];
-const CURL_DEFAULT_EPS_CYCLES: f64 = 5e-3;
-const CURL_MIN_EPS: f64 = 1e-4;
+const CURL_NOISE_EPS: f64 = 5e-3;
 
 fn parse_kind(kind: &str) -> Result<NoiseType, String> {
     match kind {
@@ -127,6 +126,7 @@ pub struct CurlNoise3D {
     psi_x: FastNoiseLite,
     psi_y: FastNoiseLite,
     psi_z: FastNoiseLite,
+    frequency: f64,
     eps: f64,
     inv_scale: f64,
 }
@@ -154,15 +154,16 @@ impl CurlNoise3D {
             return Err("gain must be finite and nonnegative".to_owned());
         }
         let noise_type = parse_kind(kind)?;
-        let freq_f64 = f64::from(frequency);
-        let eps = (CURL_DEFAULT_EPS_CYCLES / freq_f64).max(CURL_MIN_EPS);
-        let inv_scale = 1.0 / (2.0 * eps * freq_f64);
+        // Evaluate potentials in scaled noise space (frequency = 1.0) with fixed noise-space eps so
+        // finite-difference curl never aliases at high frequencies.
+        let eps = CURL_NOISE_EPS;
+        let inv_scale = 1.0 / (2.0 * eps);
         Ok(Self {
-            psi_x: make_generator(seed, noise_type, frequency, octaves, lacunarity, gain),
+            psi_x: make_generator(seed, noise_type, 1.0, octaves, lacunarity, gain),
             psi_y: make_generator(
                 seed.wrapping_add(CURL_SEED_OFFSET_Y),
                 noise_type,
-                frequency,
+                1.0,
                 octaves,
                 lacunarity,
                 gain,
@@ -170,22 +171,23 @@ impl CurlNoise3D {
             psi_z: make_generator(
                 seed.wrapping_add(CURL_SEED_OFFSET_Z),
                 noise_type,
-                frequency,
+                1.0,
                 octaves,
                 lacunarity,
                 gain,
             ),
+            frequency: f64::from(frequency),
             eps,
             inv_scale,
         })
     }
 
     #[allow(clippy::cast_possible_truncation)]
-    fn sample_component(noise: &FastNoiseLite, p: [f64; 3], offset: [f64; 3]) -> f64 {
+    fn sample_component(noise: &FastNoiseLite, q: [f64; 3], offset: [f64; 3]) -> f64 {
         f64::from(noise.get_noise_3d(
-            (p[0] + offset[0]) as f32,
-            (p[1] + offset[1]) as f32,
-            (p[2] + offset[2]) as f32,
+            (q[0] + offset[0]) as f32,
+            (q[1] + offset[1]) as f32,
+            (q[2] + offset[2]) as f32,
         ))
     }
 
@@ -196,21 +198,22 @@ impl CurlNoise3D {
         if !p.iter().all(|c| c.is_finite()) {
             return [0.0; 3];
         }
+        let q = [p[0] * self.frequency, p[1] * self.frequency, p[2] * self.frequency];
         let h = self.eps;
-        let d_pz_dy = Self::sample_component(&self.psi_z, [p[0], p[1] + h, p[2]], CURL_DOMAIN_OFFSET_Z)
-            - Self::sample_component(&self.psi_z, [p[0], p[1] - h, p[2]], CURL_DOMAIN_OFFSET_Z);
-        let d_py_dz = Self::sample_component(&self.psi_y, [p[0], p[1], p[2] + h], CURL_DOMAIN_OFFSET_Y)
-            - Self::sample_component(&self.psi_y, [p[0], p[1], p[2] - h], CURL_DOMAIN_OFFSET_Y);
+        let d_pz_dy = Self::sample_component(&self.psi_z, [q[0], q[1] + h, q[2]], CURL_DOMAIN_OFFSET_Z)
+            - Self::sample_component(&self.psi_z, [q[0], q[1] - h, q[2]], CURL_DOMAIN_OFFSET_Z);
+        let d_py_dz = Self::sample_component(&self.psi_y, [q[0], q[1], q[2] + h], CURL_DOMAIN_OFFSET_Y)
+            - Self::sample_component(&self.psi_y, [q[0], q[1], q[2] - h], CURL_DOMAIN_OFFSET_Y);
 
-        let d_px_dz = Self::sample_component(&self.psi_x, [p[0], p[1], p[2] + h], [0.0; 3])
-            - Self::sample_component(&self.psi_x, [p[0], p[1], p[2] - h], [0.0; 3]);
-        let d_pz_dx = Self::sample_component(&self.psi_z, [p[0] + h, p[1], p[2]], CURL_DOMAIN_OFFSET_Z)
-            - Self::sample_component(&self.psi_z, [p[0] - h, p[1], p[2]], CURL_DOMAIN_OFFSET_Z);
+        let d_px_dz = Self::sample_component(&self.psi_x, [q[0], q[1], q[2] + h], [0.0; 3])
+            - Self::sample_component(&self.psi_x, [q[0], q[1], q[2] - h], [0.0; 3]);
+        let d_pz_dx = Self::sample_component(&self.psi_z, [q[0] + h, q[1], q[2]], CURL_DOMAIN_OFFSET_Z)
+            - Self::sample_component(&self.psi_z, [q[0] - h, q[1], q[2]], CURL_DOMAIN_OFFSET_Z);
 
-        let d_py_dx = Self::sample_component(&self.psi_y, [p[0] + h, p[1], p[2]], CURL_DOMAIN_OFFSET_Y)
-            - Self::sample_component(&self.psi_y, [p[0] - h, p[1], p[2]], CURL_DOMAIN_OFFSET_Y);
-        let d_px_dy = Self::sample_component(&self.psi_x, [p[0], p[1] + h, p[2]], [0.0; 3])
-            - Self::sample_component(&self.psi_x, [p[0], p[1] - h, p[2]], [0.0; 3]);
+        let d_py_dx = Self::sample_component(&self.psi_y, [q[0] + h, q[1], q[2]], CURL_DOMAIN_OFFSET_Y)
+            - Self::sample_component(&self.psi_y, [q[0] - h, q[1], q[2]], CURL_DOMAIN_OFFSET_Y);
+        let d_px_dy = Self::sample_component(&self.psi_x, [q[0], q[1] + h, q[2]], [0.0; 3])
+            - Self::sample_component(&self.psi_x, [q[0], q[1] - h, q[2]], [0.0; 3]);
 
         let out = [
             (d_pz_dy - d_py_dz) * self.inv_scale,

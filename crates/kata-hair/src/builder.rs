@@ -175,14 +175,14 @@ impl CardBuilder {
             };
             let v_a = to_f32(va);
             let v_b = to_f32(vb);
-            let dir_sign = if is_outer { 1.0 } else { -1.0 };
 
+            // Both outer and inner walls have +dP/du aligned with +s because x and u_s reverse together on the inner wall.
             let c00 = PolyCorner {
                 point_id: ring_a[j],
                 smooth_group: sg,
                 uv0: [u0_0, v_a],
                 uv1: [u1_0, v_a],
-                tangent_u: s_a * dir_sign,
+                tangent_u: s_a,
                 tangent_v: t_a,
                 flow: [0.0, 1.0],
             };
@@ -191,7 +191,7 @@ impl CardBuilder {
                 smooth_group: sg,
                 uv0: [u0_0, v_b],
                 uv1: [u1_0, v_b],
-                tangent_u: s_b * dir_sign,
+                tangent_u: s_b,
                 tangent_v: t_b,
                 flow: [0.0, 1.0],
             };
@@ -200,7 +200,7 @@ impl CardBuilder {
                 smooth_group: sg,
                 uv0: [u0_1, v_b],
                 uv1: [u1_1, v_b],
-                tangent_u: s_b * dir_sign,
+                tangent_u: s_b,
                 tangent_v: t_b,
                 flow: [0.0, 1.0],
             };
@@ -209,7 +209,7 @@ impl CardBuilder {
                 smooth_group: sg,
                 uv0: [u0_1, v_a],
                 uv1: [u1_1, v_a],
-                tangent_u: s_a * dir_sign,
+                tangent_u: s_a,
                 tangent_v: t_a,
                 flow: [0.0, 1.0],
             };
@@ -218,10 +218,9 @@ impl CardBuilder {
         }
     }
 
-    /// Caps a closed ring with outward normal `-tangent` (root cap) or `+tangent` (tip cap).
-    ///
-    /// Even rings (`2K` vertices, including all 6- and 8-vert anime sections) are capped with `K - 1` pure quads.
-    #[allow(clippy::too_many_arguments, clippy::many_single_char_names)]
+    /// Caps a closed ring with outward normal `-tangent` (root cap) or `+tangent` (tip cap) using the
+    /// section's precomputed strictly convex cap decomposition.
+    #[allow(clippy::too_many_arguments)]
     pub fn cap_closed_ring(
         &mut self,
         section: &SectionProfile,
@@ -237,7 +236,6 @@ impl CardBuilder {
         if !section.closed || ring.len() < 3 {
             return;
         }
-        let m = ring.len();
         let cap_group = self.alloc_group();
         let du0 = u0_range[1] - u0_range[0];
         let du1 = uv1_inner_u[1] - uv1_inner_u[0];
@@ -255,45 +253,23 @@ impl CardBuilder {
             }
         };
 
-        if m.is_multiple_of(2) && m >= 4 {
-            let k = m / 2;
-            for q in 0..(k - 1) {
-                let a = q;
-                let b = m - 1 - q;
-                let c = m - 2 - q;
-                let d = q + 1;
-                if is_root {
-                    // Outward -tangent normal: opposite of side strip's top edge (ring[j+1] -> ring[j]).
-                    self.push_quad([mk_corner(a), mk_corner(d), mk_corner(c), mk_corner(b)], regions, false);
-                } else {
-                    // Outward +tangent normal: opposite of side strip's bottom edge (ring[j] -> ring[j+1]).
-                    self.push_quad([mk_corner(a), mk_corner(b), mk_corner(c), mk_corner(d)], regions, false);
+        for face in &section.cap_faces {
+            match *face.as_slice() {
+                [a, b, c, d] => {
+                    if is_root {
+                        self.push_quad([mk_corner(d), mk_corner(c), mk_corner(b), mk_corner(a)], regions, false);
+                    } else {
+                        self.push_quad([mk_corner(a), mk_corner(b), mk_corner(c), mk_corner(d)], regions, false);
+                    }
                 }
-            }
-        } else {
-            // Odd custom closed section: watertight triangle fan around ring centroid.
-            let mut center = DVec3::ZERO;
-            for &pid in ring {
-                center += self.point(pid);
-            }
-            #[allow(clippy::cast_precision_loss)]
-            let center_id = self.alloc_point(center / (m as f64));
-            let c_mid = PolyCorner {
-                point_id: center_id,
-                smooth_group: cap_group,
-                uv0: [to_f32(f64::midpoint(u0_range[0], u0_range[1])), v_f],
-                uv1: [to_f32(f64::midpoint(uv1_inner_u[0], uv1_inner_u[1])), v_f],
-                tangent_u: binormal,
-                tangent_v: tangent,
-                flow: [0.0, 1.0],
-            };
-            for j in 0..m {
-                let j1 = (j + 1) % m;
-                if is_root {
-                    self.push_tri([c_mid, mk_corner(j), mk_corner(j1)], regions, false);
-                } else {
-                    self.push_tri([c_mid, mk_corner(j1), mk_corner(j)], regions, false);
+                [a, b, c] => {
+                    if is_root {
+                        self.push_tri([mk_corner(c), mk_corner(b), mk_corner(a)], regions, false);
+                    } else {
+                        self.push_tri([mk_corner(a), mk_corner(b), mk_corner(c)], regions, false);
+                    }
                 }
+                _ => {}
             }
         }
     }
@@ -352,13 +328,12 @@ impl CardBuilder {
                             to_f32(f64::midpoint(uv1_inner_u[0], uv1_inner_u[1])),
                         )
                     };
-                    let dir_sign = if is_outer { 1.0 } else { -1.0 };
                     let c0 = PolyCorner {
                         point_id: prev_ring[j],
                         smooth_group: sg,
                         uv0: [u0_0, v_p],
                         uv1: [u1_0, v_p],
-                        tangent_u: s_tip * dir_sign,
+                        tangent_u: s_tip,
                         tangent_v: t_tip,
                         flow: [0.0, 1.0],
                     };
@@ -367,7 +342,7 @@ impl CardBuilder {
                         smooth_group: sg,
                         uv0: [u0_mid, v_t],
                         uv1: [u1_mid, v_t],
-                        tangent_u: s_tip * dir_sign,
+                        tangent_u: s_tip,
                         tangent_v: t_tip,
                         flow: [0.0, 1.0],
                     };
@@ -376,7 +351,7 @@ impl CardBuilder {
                         smooth_group: sg,
                         uv0: [u0_1, v_p],
                         uv1: [u1_1, v_p],
-                        tangent_u: s_tip * dir_sign,
+                        tangent_u: s_tip,
                         tangent_v: t_tip,
                         flow: [0.0, 1.0],
                     };

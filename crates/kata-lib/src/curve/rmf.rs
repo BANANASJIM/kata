@@ -31,7 +31,11 @@ pub fn polyline_tangents(points: &[DVec3]) -> Vec<DVec3> {
         return vec![DVec3::NEG_Y];
     }
     let mut tangents = Vec::with_capacity(n);
-    let mut last_valid = DVec3::NEG_Y;
+    // Look ahead to the first non-zero edge so coincident leading points inherit the curve's initial direction.
+    let mut last_valid = points
+        .windows(2)
+        .find_map(|pair| (pair[1] - pair[0]).try_normalize())
+        .unwrap_or(DVec3::NEG_Y);
     for i in 0..n {
         let raw = if i == 0 {
             points[1] - points[0]
@@ -265,12 +269,16 @@ fn normalized_curvature(points: &[DVec3], s: &[f64]) -> Vec<f64> {
 fn adaptive_sample_arcs(points: &[DVec3], s: &[f64], target_count: usize, curvature_weight: f64) -> Vec<f64> {
     let n = points.len();
     let total = s[n - 1];
-    if target_count <= 2 || total <= MIN_SEG_LEN {
+    let count = target_count.max(2);
+    if total <= MIN_SEG_LEN {
+        return vec![0.0; count];
+    }
+    if count == 2 {
         return vec![0.0, total];
     }
     if curvature_weight <= 0.0 || n < 3 {
-        let denom = (target_count - 1) as f64;
-        return (0..target_count).map(|k| total * (k as f64 / denom)).collect();
+        let denom = (count - 1) as f64;
+        return (0..count).map(|k| total * (k as f64 / denom)).collect();
     }
     let kappa = normalized_curvature(points, s);
     let mut cdf = vec![0.0_f64; n];
@@ -282,14 +290,14 @@ fn adaptive_sample_arcs(points: &[DVec3], s: &[f64], target_count: usize, curvat
     }
     let total_cdf = cdf[n - 1];
     if total_cdf <= MIN_SEG_LEN {
-        let denom = (target_count - 1) as f64;
-        return (0..target_count).map(|k| total * (k as f64 / denom)).collect();
+        let denom = (count - 1) as f64;
+        return (0..count).map(|k| total * (k as f64 / denom)).collect();
     }
-    let mut out = Vec::with_capacity(target_count);
+    let mut out = Vec::with_capacity(count);
     out.push(0.0);
-    let denom = (target_count - 1) as f64;
+    let denom = (count - 1) as f64;
     let mut seg = 0_usize;
-    for k in 1..(target_count - 1) {
+    for k in 1..(count - 1) {
         let target = total_cdf * (k as f64 / denom);
         while seg + 1 < n - 1 && cdf[seg + 1] < target {
             seg += 1;
@@ -412,8 +420,9 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
         let orig_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| graph.positions[v]).collect();
         let orig_s = segment_arc_lengths(&orig_pts);
         let total_len = orig_s[orig_s.len() - 1];
-        let target_n = target_segment_count(total_len, seg.vertices.len(), spec);
-        let sample_arcs = adaptive_sample_arcs(&orig_pts, &orig_s, target_n, spec.curvature_weight);
+        let requested_n = target_segment_count(total_len, seg.vertices.len(), spec);
+        let sample_arcs = adaptive_sample_arcs(&orig_pts, &orig_s, requested_n, spec.curvature_weight);
+        let target_n = sample_arcs.len();
 
         let mut new_pts = Vec::with_capacity(target_n);
         let mut new_w = Vec::with_capacity(target_n);
@@ -529,21 +538,18 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             normal_written[end_new] = true;
         }
 
-        // Propagate edge region membership from original segment edges (majority/any on this unbranched segment).
-        let seg_region_flags: Vec<(String, bool)> = graph
-            .edge_regions
-            .iter()
-            .map(|(name, mask)| {
-                let active = seg.edge_indices.iter().any(|&ei| mask[ei]);
-                (name.clone(), active)
-            })
-            .collect();
-
-        for pair in seg_new_verts.windows(2) {
+        // Map each resampled edge's region membership from the original edge spanning its midpoint arc.
+        let mut mid_cursor = 0_usize;
+        for (edge_idx, pair) in seg_new_verts.windows(2).enumerate() {
+            let mid_arc = f64::midpoint(sample_arcs[edge_idx], sample_arcs[edge_idx + 1]);
+            while mid_cursor + 1 < seg.edge_indices.len() && orig_s[mid_cursor + 1] < mid_arc {
+                mid_cursor += 1;
+            }
+            let src_eid = seg.edge_indices[mid_cursor.min(seg.edge_indices.len() - 1)];
             out_edges.push([pair[0], pair[1]]);
-            for (name, active) in &seg_region_flags {
+            for (name, mask) in &graph.edge_regions {
                 if let Some(vec) = out_regions.get_mut(name) {
-                    vec.push(*active);
+                    vec.push(mask[src_eid]);
                 }
             }
         }

@@ -299,3 +299,124 @@ def test_curve_sub_strands_deterministic_and_include_parents() -> None:
     _assert_curve_ir_valid(merged)
     assert rep_m["generated_strands"] == 2
     assert len(merged.point["position"]) > len(parent.point["position"])
+
+
+def test_curl_noise_3d_high_frequency_remains_divergence_free() -> None:
+    freq = 120.0
+    pts = np.array([[0.013, -0.021, 0.017], [-0.019, 0.011, -0.023]], dtype=np.float32)
+    base = curve.curl_noise_3d(pts, kind="perlin", seed=11, frequency=freq, octaves=1)
+    max_mag = float(np.linalg.norm(base, axis=1).max())
+    assert max_mag > 0.1
+    h = 2e-3 / freq
+    dx = np.array([h, 0.0, 0.0], dtype=np.float32)
+    dy = np.array([0.0, h, 0.0], dtype=np.float32)
+    dz = np.array([0.0, 0.0, h], dtype=np.float32)
+    max_div = 0.0
+    for p in pts:
+        probe = np.stack([p + dx, p - dx, p + dy, p - dy, p + dz, p - dz])
+        v = curve.curl_noise_3d(probe, kind="perlin", seed=11, frequency=freq, octaves=1).astype(np.float64)
+        div = abs((v[0, 0] - v[1, 0]) / (2 * h) + (v[2, 1] - v[3, 1]) / (2 * h) + (v[4, 2] - v[5, 2]) / (2 * h))
+        max_div = max(max_div, div)
+    assert max_div < 0.05 * max_mag * freq
+
+
+def test_curve_resample_zero_length_and_per_edge_regions() -> None:
+    # P0 #1: coincident points with count > 2 must not panic and must produce finite unit normals.
+    zero_len = Geometry.polygons([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], []).replace(
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    out_zero, rep_zero = curve.curve_resample(zero_len, count=5)
+    _assert_curve_ir_valid(out_zero)
+    assert rep_zero["output_points"] == 5
+
+    # P2 #10: distinct edge regions along one unbranched segment stay localized (no .any() smearing).
+    two_seg = Geometry.polygons([[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]], []).replace(
+        edge={
+            "point": np.array([[0, 1], [1, 2]], dtype=np.uint32),
+            "region/top": np.array([True, False], dtype=bool),
+            "region/bottom": np.array([False, True], dtype=bool),
+        },
+        whole={"deliver": False},
+    )
+    res_two, _ = curve.curve_resample(two_seg, count=9)
+    assert res_two.edge["region/top"].tolist() == [True, True, True, True, False, False, False, False]
+    assert res_two.edge["region/bottom"].tolist() == [False, False, False, False, True, True, True, True]
+
+
+def test_curve_braid_collision_free_and_rejects_zero_length() -> None:
+    spine = _straight_curve(n=17, width=0.04, region="braid_sep")
+    for pattern, core_count in [("three_strand", 3), ("fishtail", 4), ("french", 3)]:
+        braid, _ = curve.curve_braid(spine, pattern=pattern, crossings=4.0, samples=49)
+        pos = braid.point["position"]
+        # First `core_count` strands each have 49 consecutive points.
+        strands = [pos[k * 49 : (k + 1) * 49] for k in range(core_count)]
+        min_dist = float("inf")
+        for i in range(core_count):
+            for j in range(i + 1, core_count):
+                # Check interior active braided region away from onset/tail taper.
+                dists = np.linalg.norm(strands[i][10:39] - strands[j][10:39], axis=1)
+                min_dist = min(min_dist, float(dists.min()))
+        assert min_dist > 1e-3, f"{pattern} strands collided: min_dist={min_dist}"
+
+    zero_spine = Geometry.polygons([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], []).replace(
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    with pytest.raises(ValueError, match="zero length"):
+        curve.curve_braid(zero_spine, pattern="three_strand")
+
+
+def test_curve_deform_gather_helix_sub_strands_edge_cases() -> None:
+    # P2 #12: upfront vortex_falloff_m validation even when vortex_angle_deg == 0.
+    base = _straight_curve(n=11)
+    with pytest.raises(ValueError, match="vortex_falloff_m"):
+        curve.curve_field_deform(base, vortex_angle_deg=0.0, vortex_falloff_m=-0.1)
+
+    # P2 #12: missing curve_normal on a vertical curve initializes orthogonal to tangent (never parallel [0, 1, 0]).
+    no_nrm = Geometry.polygons([[0.0, 1.0 - 0.1 * i, 0.0] for i in range(6)], []).replace(
+        edge={"point": np.array([[i, i + 1] for i in range(5)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    out_none, _ = curve.curve_field_deform(no_nrm, wave_amplitude=0.0, transport="none")
+    assert float(np.abs(out_none.point["curve_normal"][:, 1]).max()) < 1e-4
+    out_sub, _ = curve.curve_sub_strands(no_nrm, count=1, include_parents=True)
+    assert float(np.abs(out_sub.point["curve_normal"][:6, 1]).max()) < 1e-4
+
+    # P2 #13: zero-span start_u_range / end_u_range rejected explicitly.
+    with pytest.raises(ValueError, match="positive span"):
+        curve.curve_sub_strands(base, start_u_range=(1.0, 1.0), end_u_range=(1.0, 1.0))
+
+    # P2 #14: pitch_m clamps helix angle progression at end_u.
+    pitched, _ = curve.curve_helix(base, radius_m=0.03, pitch_m=0.25, start_u=0.0, end_u=0.5, ramp_u=0.05)
+    # Points at u >= 0.5 (indices 5..10) must keep constant lateral (X, Z) offset equal to end_u.
+    xz_tail = pitched.point["position"][5:, [0, 2]]
+    np.testing.assert_allclose(xz_tail, np.broadcast_to(xz_tail[0], xz_tail.shape), atol=1e-5)
+
+    # P2 #9: exact chord clearance & accurate post-restoration min_cinch_radius_m.
+    n_strands = 6
+    n_pts = 11
+    pts_list: list[list[float]] = []
+    edges_list: list[list[int]] = []
+    for k in range(n_strands):
+        angle = 2.0 * math.pi * k / n_strands
+        rx, rz = 0.12 * math.cos(angle), 0.12 * math.sin(angle)
+        base_idx = k * n_pts
+        pts_list.extend([rx, 1.0 - float(i) / (n_pts - 1), rz] for i in range(n_pts))
+        edges_list.extend([base_idx + i, base_idx + i + 1] for i in range(n_pts - 1))
+    bundle = Geometry.polygons(pts_list, []).replace(
+        edge={"point": np.array(edges_list, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    gathered, rep = curve.curve_gather(
+        bundle,
+        center=[0.0, 0.6, 0.0],
+        axis=[0.0, -1.0, 0.0],
+        radius_m=0.01,
+        gather_u=0.4,
+        min_clearance_m=0.02,
+    )
+    cinch_pts = gathered.point["position"][4::n_pts]
+    actual_min_r = float(np.hypot(cinch_pts[:, 0], cinch_pts[:, 2]).min())
+    assert actual_min_r >= 0.0195
+    assert rep["min_cinch_radius_m"] == pytest.approx(actual_min_r, abs=2e-3)

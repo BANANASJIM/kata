@@ -1,4 +1,4 @@
-//! Anime cross-section profiles, crease layout, and tip modes shared by `hair_cards` and `hair_sheet`.
+//! Anime cross-section profiles, crease layout, convex cap decomposition, and tip modes.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,8 @@ pub struct SectionProfile {
     /// Index of the rightmost side-edge vertex separating outer (`0..=right_edge`) and inner (`right_edge..len, 0`).
     pub right_edge: usize,
     pub vertices: Vec<ProfileVertex>,
+    /// Strictly outward-facing tip-cap faces (CCW in 2D `(x, y)`, reversed for root caps).
+    pub cap_faces: Vec<Vec<usize>>,
 }
 
 /// Tip closure mode.
@@ -60,6 +62,105 @@ impl TipMode {
     }
 }
 
+fn cross_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]).mul_add(c[1] - a[1], -(b[1] - a[1]) * (c[0] - a[0]))
+}
+
+fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
+    const EPS: f64 = -1e-12;
+    cross_2d(a, b, p) >= EPS && cross_2d(b, c, p) >= EPS && cross_2d(c, a, p) >= EPS
+}
+
+/// Ear-clips the reversed (CCW) closed profile ring and merges adjacent strictly convex triangle pairs into quads.
+#[allow(clippy::many_single_char_names)]
+fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
+    let m = verts.len();
+    if m < 3 {
+        return Vec::new();
+    }
+    let pt = |i: usize| [verts[i].x, verts[i].y];
+    // Tip cap boundary is the reverse of the ring 0 -> 1 -> ... -> m-1 (i.e. 0, m-1, m-2, ..., 1).
+    let mut poly: Vec<usize> = std::iter::once(0).chain((1..m).rev()).collect();
+    let mut tris: Vec<[usize; 3]> = Vec::with_capacity(m - 2);
+
+    while poly.len() > 3 {
+        let len = poly.len();
+        let mut clipped = false;
+        for i in 0..len {
+            let prev = poly[(i + len - 1) % len];
+            let curr = poly[i];
+            let next = poly[(i + 1) % len];
+            if cross_2d(pt(prev), pt(curr), pt(next)) <= 1e-12 {
+                continue;
+            }
+            let contains_other = poly
+                .iter()
+                .copied()
+                .any(|v| v != prev && v != curr && v != next && point_in_tri_2d(pt(v), pt(prev), pt(curr), pt(next)));
+            if !contains_other {
+                tris.push([prev, curr, next]);
+                poly.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            // Degenerate/collinear fallback: clip the largest-area remaining ear.
+            let best = (0..len)
+                .max_by(|&a, &b| {
+                    let ca = cross_2d(pt(poly[(a + len - 1) % len]), pt(poly[a]), pt(poly[(a + 1) % len]));
+                    let cb = cross_2d(pt(poly[(b + len - 1) % len]), pt(poly[b]), pt(poly[(b + 1) % len]));
+                    ca.total_cmp(&cb)
+                })
+                .unwrap_or(0);
+            tris.push([poly[(best + len - 1) % len], poly[best], poly[(best + 1) % len]]);
+            poly.remove(best);
+        }
+    }
+    if poly.len() == 3 {
+        tris.push([poly[0], poly[1], poly[2]]);
+    }
+
+    // Greedily merge pairs of triangles sharing an opposite diagonal into strictly convex quads.
+    let mut used = vec![false; tris.len()];
+    let mut faces: Vec<Vec<usize>> = Vec::with_capacity(tris.len());
+    for i in 0..tris.len() {
+        if used[i] {
+            continue;
+        }
+        let mut merged_quad: Option<Vec<usize>> = None;
+        let t1 = tris[i];
+        'search: for j in (i + 1)..tris.len() {
+            if used[j] {
+                continue;
+            }
+            let t2 = tris[j];
+            for e1 in 0..3 {
+                let a = t1[e1];
+                let b = t1[(e1 + 1) % 3];
+                let c = t1[(e1 + 2) % 3];
+                for e2 in 0..3 {
+                    if t2[e2] == b && t2[(e2 + 1) % 3] == a {
+                        let d = t2[(e2 + 2) % 3];
+                        // Candidate quad [c, a, d, b] must be strictly convex with positive cross at all 4 corners.
+                        let quad = [c, a, d, b];
+                        let convex =
+                            (0..4).all(|k| cross_2d(pt(quad[k]), pt(quad[(k + 1) % 4]), pt(quad[(k + 2) % 4])) > 1e-12);
+                        if convex {
+                            used[j] = true;
+                            merged_quad = Some(quad.to_vec());
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        used[i] = true;
+        faces.push(merged_quad.unwrap_or_else(|| t1.to_vec()));
+    }
+    faces
+}
+
 impl SectionProfile {
     /// Builds one of the built-in anime cross-sections or a custom 2D profile.
     pub fn resolve(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
@@ -72,6 +173,7 @@ impl SectionProfile {
                 closed: false,
                 right_edge: 1,
                 vertices: vec![pv(-1.0, 0.0, 0.0, true, true), pv(1.0, 0.0, 1.0, true, true)],
+                cap_faces: Vec::new(),
             }),
             "crescent" => Ok(Self {
                 name: "crescent".to_owned(),
@@ -85,6 +187,7 @@ impl SectionProfile {
                     pv(0.40, -0.35, 0.70, false, false),
                     pv(-0.40, -0.35, 0.30, false, false),
                 ],
+                cap_faces: vec![vec![0, 5, 4, 1], vec![1, 4, 3, 2]],
             }),
             "diamond" => Ok(Self {
                 name: "diamond".to_owned(),
@@ -98,6 +201,7 @@ impl SectionProfile {
                     pv(1.0, 0.0, 1.0, true, true),
                     pv(0.0, -0.55, 0.50, false, true),
                 ],
+                cap_faces: vec![vec![0, 5, 2, 1], vec![2, 5, 4, 3]],
             }),
             "m_ridge" => Ok(Self {
                 name: "m_ridge".to_owned(),
@@ -113,6 +217,7 @@ impl SectionProfile {
                     pv(0.0, -0.55, 0.50, false, false),
                     pv(-0.45, -0.45, 0.28, false, false),
                 ],
+                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 5, 2], vec![2, 5, 4, 3]],
             }),
             "fluted_canopy" => Ok(Self {
                 name: "fluted_canopy".to_owned(),
@@ -128,6 +233,7 @@ impl SectionProfile {
                     pv(0.42, -0.45, 0.71, false, false),
                     pv(-0.42, -0.45, 0.29, false, false),
                 ],
+                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 3, 2], vec![3, 6, 5, 4]],
             }),
             other => Err(format!(
                 "unknown section {other:?}; choose 'flat', 'crescent', 'diamond', 'm_ridge', or 'fluted_canopy'"
@@ -166,11 +272,17 @@ impl SectionProfile {
             let crease = i == 0 || i == right_edge;
             vertices.push(pv(x, y, u_s, is_outer, crease));
         }
+        let cap_faces = if closed {
+            ear_clip_cap_faces(&vertices)
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             name: "custom".to_owned(),
             closed,
             right_edge,
             vertices,
+            cap_faces,
         })
     }
 

@@ -4,7 +4,7 @@ pub mod builder;
 pub mod loft;
 pub mod section;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use kata_lib::curve::rmf::{RmfFrame, compute_graph_rmf};
@@ -208,8 +208,7 @@ fn emit_manifold_split(
 
         let c_seg = &ctx.segments[cs];
         let v1 = c_seg.vertices[1];
-        let edge_len = junc_pos.distance(ctx.graph.positions[v1]);
-        // Advance child start ring slightly past the junction along the child's first edge (25% of edge, capped).
+        // Advance child start ring slightly past the junction along the child's first edge (25% of edge).
         let advance_t = 0.25_f64;
         let c_center_base = junc_pos.lerp(ctx.graph.positions[v1], advance_t);
         let v_start = (ctx.u_norm[v1] - junc_u).mul_add(advance_t, junc_u);
@@ -218,12 +217,11 @@ fn emit_manifold_split(
         let c_center = c_center_base + s_p * (slot_mid * 0.65);
 
         let c_frame = ctx.seg_frames[cs][0];
-        let (t_c, r_c, s_c) = rotated_frame(c_frame, ctx.graph.twists[junc_v]);
-        // Keep child's initial orientation coherent with parent so saddle normals never invert.
-        let (r_init, s_init) = if r_c.dot(r_p) < 0.0 { (-r_c, -s_c) } else { (r_c, s_c) };
+        // Keep the minimally transported RMF frame from `compute_graph_rmf` unchanged so ring[0] -> ring[1]
+        // never introduces a 180-degree bowtie twist on >90-degree child bends.
+        let (t_c, r_init, s_init) = rotated_frame(c_frame, ctx.graph.twists[junc_v]);
         let c_hw = (p_hw * (b - a) * 0.92).max(1e-4);
         let c_hth = p_hth.max(1e-4);
-        let _ = edge_len;
 
         let ring = builder.emit_ring(ctx.section, c_center, s_init, r_init, c_hw, c_hth);
         let strip_groups = alloc_strip_groups(builder, ctx.buckets);
@@ -356,12 +354,12 @@ fn emit_closed_manifold_split(
         let l_du1_i = left.uv1_inner_u[1] - left.uv1_inner_u[0];
         let r_du1_i = right.uv1_inner_u[1] - right.uv1_inner_u[0];
 
-        let mk_c = |pid: u64, sg: u32, u0: f32, u1: f32, v: f32, sign: f64| PolyCorner {
+        let mk_c = |pid: u64, sg: u32, u0: f32, u1: f32, v: f32| PolyCorner {
             point_id: pid,
             smooth_group: sg,
             uv0: [u0, v],
             uv1: [u1, v],
-            tangent_u: s_p * sign,
+            tangent_u: s_p,
             tangent_v: t_p,
             flow: [0.0, 1.0],
         };
@@ -376,14 +374,13 @@ fn emit_closed_manifold_split(
         // T1 = [S_out, L_{R-1}, L_R]
         builder.push_tri(
             [
-                mk_c(s_out, outer_group, u0_s, u1_so, v_j, 1.0),
+                mk_c(s_out, outer_group, u0_s, u1_so, v_j),
                 mk_c(
                     left.ring[r_idx - 1],
                     outer_group,
                     to_f32(l_du0.mul_add(pv_rm1, left.u0_range[0])),
                     to_f32(l_du1_o.mul_add(pv_rm1, left.uv1_outer_u[0])),
                     l_v,
-                    1.0,
                 ),
                 mk_c(
                     left.ring[r_idx],
@@ -391,7 +388,6 @@ fn emit_closed_manifold_split(
                     to_f32(l_du0.mul_add(pv_r, left.u0_range[0])),
                     to_f32(l_du1_o.mul_add(pv_r, left.uv1_outer_u[0])),
                     l_v,
-                    1.0,
                 ),
             ],
             regions,
@@ -400,9 +396,9 @@ fn emit_closed_manifold_split(
         // T2 = [S_out, L_R, R_0]
         builder.push_tri(
             [
-                mk_c(s_out, crotch_group, u0_s, u1_so, v_j, 1.0),
-                mk_c(left.ring[r_idx], crotch_group, u0_s, u1_so, l_v, 1.0),
-                mk_c(right.ring[0], crotch_group, u0_s, u1_so, r_v, 1.0),
+                mk_c(s_out, crotch_group, u0_s, u1_so, v_j),
+                mk_c(left.ring[r_idx], crotch_group, u0_s, u1_so, l_v),
+                mk_c(right.ring[0], crotch_group, u0_s, u1_so, r_v),
             ],
             regions,
             true,
@@ -410,14 +406,13 @@ fn emit_closed_manifold_split(
         // T3 = [S_out, R_0, R_1]
         builder.push_tri(
             [
-                mk_c(s_out, outer_group, u0_s, u1_so, v_j, 1.0),
+                mk_c(s_out, outer_group, u0_s, u1_so, v_j),
                 mk_c(
                     right.ring[0],
                     outer_group,
                     to_f32(r_du0.mul_add(pv_0, right.u0_range[0])),
                     to_f32(r_du1_o.mul_add(pv_0, right.uv1_outer_u[0])),
                     r_v,
-                    1.0,
                 ),
                 mk_c(
                     right.ring[1],
@@ -425,7 +420,6 @@ fn emit_closed_manifold_split(
                     to_f32(r_du0.mul_add(pv_1, right.u0_range[0])),
                     to_f32(r_du1_o.mul_add(pv_1, right.uv1_outer_u[0])),
                     r_v,
-                    1.0,
                 ),
             ],
             regions,
@@ -434,14 +428,13 @@ fn emit_closed_manifold_split(
         // T4 = [S_in, R_{M-1}, R_0]
         builder.push_tri(
             [
-                mk_c(s_in, inner_group, u0_s, u1_si, v_j, -1.0),
+                mk_c(s_in, inner_group, u0_s, u1_si, v_j),
                 mk_c(
                     right.ring[m - 1],
                     inner_group,
                     to_f32(r_du0.mul_add(pv_mm1, right.u0_range[0])),
                     to_f32(r_du1_i.mul_add(pv_mm1, right.uv1_inner_u[0])),
                     r_v,
-                    -1.0,
                 ),
                 mk_c(
                     right.ring[0],
@@ -449,7 +442,6 @@ fn emit_closed_manifold_split(
                     to_f32(r_du0.mul_add(pv_0, right.u0_range[0])),
                     to_f32(r_du1_i.mul_add(pv_0, right.uv1_inner_u[0])),
                     r_v,
-                    -1.0,
                 ),
             ],
             regions,
@@ -458,9 +450,9 @@ fn emit_closed_manifold_split(
         // T5 = [S_in, R_0, L_R]
         builder.push_tri(
             [
-                mk_c(s_in, crotch_group, u0_s, u1_si, v_j, -1.0),
-                mk_c(right.ring[0], crotch_group, u0_s, u1_si, r_v, -1.0),
-                mk_c(left.ring[r_idx], crotch_group, u0_s, u1_si, l_v, -1.0),
+                mk_c(s_in, crotch_group, u0_s, u1_si, v_j),
+                mk_c(right.ring[0], crotch_group, u0_s, u1_si, r_v),
+                mk_c(left.ring[r_idx], crotch_group, u0_s, u1_si, l_v),
             ],
             regions,
             false,
@@ -468,14 +460,13 @@ fn emit_closed_manifold_split(
         // T6 = [S_in, L_R, L_{R+1}]
         builder.push_tri(
             [
-                mk_c(s_in, inner_group, u0_s, u1_si, v_j, -1.0),
+                mk_c(s_in, inner_group, u0_s, u1_si, v_j),
                 mk_c(
                     left.ring[r_idx],
                     inner_group,
                     to_f32(l_du0.mul_add(pv_r, left.u0_range[0])),
                     to_f32(l_du1_i.mul_add(pv_r, left.uv1_inner_u[0])),
                     l_v,
-                    -1.0,
                 ),
                 mk_c(
                     left.ring[(r_idx + 1) % m],
@@ -483,7 +474,6 @@ fn emit_closed_manifold_split(
                     to_f32(l_du0.mul_add(pv_rp1, left.u0_range[0])),
                     to_f32(l_du1_i.mul_add(pv_rp1, left.uv1_inner_u[0])),
                     l_v,
-                    -1.0,
                 ),
             ],
             regions,
@@ -562,7 +552,6 @@ fn emit_closed_manifold_split(
         let j1 = (j + 1) % m;
         let is_outer = sec.strip_is_outer(j);
         let sg = parent_state.strip_groups[j];
-        let sign = if is_outer { 1.0 } else { -1.0 };
 
         let us0 = sec.vertices[j].u_s;
         let us1 = sec.vertices[j1].u_s;
@@ -578,7 +567,7 @@ fn emit_closed_manifold_split(
                 }),
                 v_p,
             ],
-            tangent_u: s_p * sign,
+            tangent_u: s_p,
             tangent_v: t_p,
             flow: [0.0, 1.0],
         };
@@ -594,7 +583,7 @@ fn emit_closed_manifold_split(
                 }),
                 v_p,
             ],
-            tangent_u: s_p * sign,
+            tangent_u: s_p,
             tangent_v: t_p,
             flow: [0.0, 1.0],
         };
@@ -606,7 +595,7 @@ fn emit_closed_manifold_split(
                 smooth_group: sg,
                 uv0: [node.u0, node.v],
                 uv1: [if is_outer { node.u1_out } else { node.u1_in }, node.v],
-                tangent_u: s_p * sign,
+                tangent_u: s_p,
                 tangent_v: t_p,
                 flow: [0.0, 1.0],
             }
@@ -632,7 +621,7 @@ fn emit_closed_manifold_split(
     }
 }
 
-/// Clean open-ribbon V-split for `flat` (or custom open) cross-sections.
+/// Clean manifold open-ribbon K-way V-split for `flat` (`m == 2`) and general open (`m >= 3`) cross-sections.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn emit_open_split(
     ctx: &SweepContext<'_>,
@@ -657,81 +646,101 @@ fn emit_open_split(
     let v_p = to_f32(parent_v);
     let v_j = to_f32(junc_u);
 
-    // Build merged open chain from far-left of child 0 to far-right of child K-1 via crotch vertices S_c.
-    let mut merged: Vec<PolyCorner> = Vec::new();
-    for (ci, child) in children.iter().enumerate() {
+    let child_corner = |child: &ChildSplitInfo, j: usize| -> PolyCorner {
         let c_du0 = child.u0_range[1] - child.u0_range[0];
         let c_du1 = child.uv1_outer_u[1] - child.uv1_outer_u[0];
         let cv = to_f32(child.v_start);
-        for j in 0..m {
-            let us = sec.vertices[j].u_s;
-            merged.push(PolyCorner {
-                point_id: child.ring[j],
-                smooth_group: sg,
-                uv0: [to_f32(c_du0.mul_add(us, child.u0_range[0])), cv],
-                uv1: [to_f32(c_du1.mul_add(us, child.uv1_outer_u[0])), cv],
-                tangent_u: s_p,
-                tangent_v: t_p,
-                flow: [0.0, 1.0],
-            });
+        let us = sec.vertices[j].u_s;
+        PolyCorner {
+            point_id: child.ring[j],
+            smooth_group: sg,
+            uv0: [to_f32(c_du0.mul_add(us, child.u0_range[0])), cv],
+            uv1: [to_f32(c_du1.mul_add(us, child.uv1_outer_u[0])), cv],
+            tangent_u: s_p,
+            tangent_v: t_p,
+            flow: [0.0, 1.0],
         }
-        if ci + 1 < k_count {
-            let uf = child.frac_end;
-            let s_id = builder.alloc_point(junc_pos + s_p * (2.0f64.mul_add(uf, -1.0) * p_hw));
-            let s_c = PolyCorner {
-                point_id: s_id,
-                smooth_group: sg,
-                uv0: [to_f32(du0.mul_add(uf, parent_state.u0_range[0])), v_j],
-                uv1: [to_f32(du1.mul_add(uf, parent_state.uv1_outer_u[0])), v_j],
-                tangent_u: s_p,
-                tangent_v: t_p,
-                flow: [0.0, 1.0],
-            };
-            // Connect crotch vertex to left child's right edge and right child's left edge.
-            let left_edge = *merged.last().expect("child vertices added");
-            let right = &children[ci + 1];
-            let r_du0 = right.u0_range[1] - right.u0_range[0];
-            let r_du1 = right.uv1_outer_u[1] - right.uv1_outer_u[0];
-            let rv = to_f32(right.v_start);
-            let right_edge = PolyCorner {
-                point_id: right.ring[0],
-                smooth_group: sg,
-                uv0: [to_f32(r_du0.mul_add(sec.vertices[0].u_s, right.u0_range[0])), rv],
-                uv1: [to_f32(r_du1.mul_add(sec.vertices[0].u_s, right.uv1_outer_u[0])), rv],
-                tangent_u: s_p,
-                tangent_v: t_p,
-                flow: [0.0, 1.0],
-            };
-            builder.push_tri([s_c, left_edge, right_edge], regions, true);
-            merged.push(s_c);
-        }
+    };
+
+    // Allocate the K - 1 crotch vertices S_0 .. S_{K-2}.
+    let mut crotches: Vec<PolyCorner> = Vec::with_capacity(k_count - 1);
+    for child in &children[..(k_count - 1)] {
+        let uf = child.frac_end;
+        let s_id = builder.alloc_point(junc_pos + s_p * (2.0_f64.mul_add(uf, -1.0) * p_hw));
+        crotches.push(PolyCorner {
+            point_id: s_id,
+            smooth_group: sg,
+            uv0: [to_f32(du0.mul_add(uf, parent_state.u0_range[0])), v_j],
+            uv1: [to_f32(du1.mul_add(uf, parent_state.uv1_outer_u[0])), v_j],
+            tangent_u: s_p,
+            tangent_v: t_p,
+            flow: [0.0, 1.0],
+        });
     }
 
-    // Build reduced open boundary for parent stitch: child0[0..m-1], S_0, ..., child_{K-1}[0..m-1].
-    let mut top_chain: Vec<PolyCorner> = Vec::with_capacity(k_count * (m - 1) + 1);
-    for (ci, child) in children.iter().enumerate() {
-        let c_du0 = child.u0_range[1] - child.u0_range[0];
-        let c_du1 = child.uv1_outer_u[1] - child.uv1_outer_u[0];
-        let cv = to_f32(child.v_start);
-        let start_j = usize::from(ci > 0);
-        let end_j = if ci + 1 == k_count { m } else { m - 1 };
-        for j in start_j..end_j {
-            let us = sec.vertices[j].u_s;
-            top_chain.push(PolyCorner {
-                point_id: child.ring[j],
-                smooth_group: sg,
-                uv0: [to_f32(c_du0.mul_add(us, child.u0_range[0])), cv],
-                uv1: [to_f32(c_du1.mul_add(us, child.uv1_outer_u[0])), cv],
-                tangent_u: s_p,
-                tangent_v: t_p,
-                flow: [0.0, 1.0],
-            });
-        }
-        if ci + 1 < k_count {
-            let s_idx = (ci + 1) * m + ci;
-            top_chain.push(merged[s_idx]);
+    // Emit crotch center and left/right fan triangles so every child top edge matches cleanly with zero interior holes.
+    for ci in 0..(k_count - 1) {
+        let s_c = crotches[ci];
+        let left = &children[ci];
+        let right = &children[ci + 1];
+        builder.push_tri([s_c, child_corner(left, m - 1), child_corner(right, 0)], regions, true);
+        if m >= 3 {
+            builder.push_tri(
+                [s_c, child_corner(left, m - 2), child_corner(left, m - 1)],
+                regions,
+                true,
+            );
+            builder.push_tri([s_c, child_corner(right, 0), child_corner(right, 1)], regions, true);
         }
     }
+    if m == 2 {
+        builder.push_tri(
+            [
+                crotches[0],
+                child_corner(&children[0], 0),
+                child_corner(&children[0], 1),
+            ],
+            regions,
+            true,
+        );
+        for ci in 1..(k_count - 1) {
+            let s_l = crotches[ci - 1];
+            let s_r = crotches[ci];
+            let c0 = child_corner(&children[ci], 0);
+            let c1 = child_corner(&children[ci], 1);
+            builder.push_tri([s_l, c0, c1], regions, true);
+            builder.push_tri([s_l, c1, s_r], regions, true);
+        }
+        builder.push_tri(
+            [
+                crotches[k_count - 2],
+                child_corner(&children[k_count - 1], 0),
+                child_corner(&children[k_count - 1], 1),
+            ],
+            regions,
+            true,
+        );
+    }
+
+    // Build top open boundary of exact length K * (m - 1) + 1 matching the parent stitch.
+    let mut top_chain: Vec<PolyCorner> = Vec::with_capacity(k_count * (m - 1) + 1);
+    if m == 2 {
+        top_chain.push(child_corner(&children[0], 0));
+        top_chain.extend_from_slice(&crotches);
+        top_chain.push(child_corner(&children[k_count - 1], 1));
+    } else {
+        for (ci, child) in children.iter().enumerate() {
+            let start_j = usize::from(ci > 0);
+            let end_j = if ci + 1 == k_count { m } else { m - 1 };
+            for j in start_j..end_j {
+                top_chain.push(child_corner(child, j));
+            }
+            if ci + 1 < k_count {
+                top_chain.push(crotches[ci]);
+            }
+        }
+    }
+    debug_assert_eq!(top_chain.len(), k_count * (m - 1) + 1);
 
     // Stitch parent's (m - 1) open edges to top_chain's K * (m - 1) edges.
     for j in 0..(m - 1) {
@@ -1031,7 +1040,6 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         outer_faces,
         inner_faces,
     };
-    let _ = HashMap::<u64, u64>::new;
     Ok((mesh, report))
 }
 
