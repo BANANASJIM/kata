@@ -770,5 +770,6 @@ def surface_grid_curves(  # noqa: PLR0913
         "field_constraints": field_constraints,
         "field": field,
     }
-    mesh, report = native.surface_grid_curves(packing.from_geometry(surface), spec)
+    packed = packing.surface(surface) if mode == "stripes" else packing.from_geometry(surface)
+    mesh, report = native.surface_grid_curves(packed, spec)
     return packing.to_geometry(mesh, {"deliver": False}), report

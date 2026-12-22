@@ -188,7 +188,7 @@ def test_geodesic_field_queries_on_dome_and_non_manifold() -> None:
 def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() -> None:
     radius = 0.12
     dome = _dome_geometry(rings=12, sectors=24, radius=radius)
-    obstacle_mid = _sphere_geometry((radius * 0.85, radius * 0.55, 0.0), 0.035)
+    obstacle_mid = _sphere_geometry((radius * 0.85, radius * 0.55, 0.0), 0.035, rings=24, sectors=48)
     # Also place a small obstacle close to the root to verify p_0 pinning and smooth clearance ramp.
     root = [0.02, math.sqrt(radius * radius - 0.02 * 0.02), 0.0]
     obstacle_near_root = _sphere_geometry((0.02, radius + 0.015, 0.015), 0.02)
@@ -220,8 +220,30 @@ def test_surface_trace_guides_lift_boundary_obstacle_clearance_and_arc_length() 
     total_len = float(seg_lens.sum())
     assert abs(total_len - 0.25) / 0.25 < 0.01
 
+    # Final obstacle clearance strictly satisfied for all points past the root ramp (u >= 0.15)
+    # and curve remains smooth without sharp kinks.
+    # Account for sphere mesh facet sagitta (~0.0002m for rings=24, sectors=48, r=0.035).
+    obs_center = np.array([radius * 0.85, radius * 0.55, 0.0], dtype=np.float64)
+    obs_radius = 0.035
+    u_vals = np.linspace(0.0, 1.0, len(pos))
+    post_ramp_dists = np.linalg.norm(pos[u_vals >= 0.15] - obs_center, axis=1) - obs_radius
+    assert float(post_ramp_dists.min()) >= 0.003 - 3e-4, f"clearance violated: min={post_ramp_dists.min()}"
+    unit_segs = np.diff(pos, axis=0) / np.maximum(seg_lens[:, None], 1e-12)
+    min_turn_cos = float(np.sum(unit_segs[:-1] * unit_segs[1:], axis=1).min())
+    assert min_turn_cos > 0.9, f"curve kinked after clearance: min_turn_cos={min_turn_cos}"
+
     # Free-space descent after equator boundary exit drops below y = 0.
     assert float(pos[-1, 1]) < 0.0
+
+    # Extreme length_m / step_m ratios are rejected before allocating giant polylines.
+    with pytest.raises(ValueError, match="maximum supported"):
+        surface.surface_trace_guides(
+            dome,
+            roots=[root],
+            field_constraints=[([0.04, 0.11, 0.0], [1.0, -0.4, 0.0])],
+            length_m=10.0,
+            step_m=1e-4,
+        )
 
     # Non-manifold surface must be explicitly rejected.
     with pytest.raises(ValueError, match="manifold"):
@@ -488,14 +510,284 @@ def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path)
 def test_curve_normal_transforms_and_mirrors_cleanly() -> None:
     sheet = surface.subd_cage([[[x * 0.1 + 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
     curves, _ = surface.surface_grid_curves(sheet, mode="grid", count=2, steps=3)
-    # Give curve_normal an asymmetric direction to verify both rotation and X-reflection.
-    asym = np.tile(np.array([[0.6, 0.0, 0.8]], dtype=np.float32), (len(curves.point["id"]), 1))
-    curves = curves.replace(point={"curve_normal": asym})
+    # Give curve_normal an asymmetric direction and non-zero curve_twist to verify rotation and reflection.
+    n_pts = len(curves.point["id"])
+    asym = np.tile(np.array([[0.6, 0.0, 0.8]], dtype=np.float32), (n_pts, 1))
+    twist = np.linspace(-0.4, 0.7, n_pts, dtype=np.float32)
+    curves = curves.replace(point={"curve_normal": asym, "curve_twist": twist})
 
     rot_y = [[0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
     rotated = shape.transform(curves, matrix=rot_y)
     np.testing.assert_allclose(rotated.point["curve_normal"], asym @ np.array(rot_y)[:3, :3].T, atol=1e-5)
+    np.testing.assert_allclose(rotated.point["curve_twist"], twist, atol=1e-6)
+
+    reflect_x = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    reflected = shape.transform(curves, matrix=reflect_x)
+    np.testing.assert_allclose(reflected.point["curve_normal"], asym * np.array([-1.0, 1.0, 1.0]), atol=1e-5)
+    np.testing.assert_allclose(reflected.point["curve_twist"], -twist, atol=1e-6)
 
     mirrored = mesh.mirror(curves, axis="x")
     np.testing.assert_allclose(mirrored.point["curve_normal"], asym * np.array([-1.0, 1.0, 1.0]), atol=1e-5)
+    np.testing.assert_allclose(mirrored.point["curve_twist"], -twist, atol=1e-6)
     np.testing.assert_array_equal(mirrored.point["curve_width"], curves.point["curve_width"])
+
+    # shape.place rotates curve_normal on faceless edge-curves (90 deg around Z).
+    rot_z_90 = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    placed_pos = (curves.point["position"].astype(np.float64) @ rot_z_90.T).astype(np.float32)
+    result = kata.Data(arrays={"id": curves.point["id"], "position": placed_pos})
+    placed, report = shape.place(curves, result, update_normals=True)
+    assert report["moved"] == n_pts
+    # Original curve tangents are along -Y; after 90 deg Z rotation they point along +X,
+    # so rotation arc maps (0.6, 0.0, 0.8) -> (0.0, 0.6, 0.8).
+    expected_placed_nrm = asym @ rot_z_90.T
+    np.testing.assert_allclose(placed.point["curve_normal"], expected_placed_nrm, atol=1e-5)
+    np.testing.assert_allclose(np.linalg.norm(placed.point["curve_normal"], axis=1), 1.0, atol=1e-5)
+
+    # Faceless directed edge-curve with descending point IDs + an extra undirected edge["seam"]
+    # attribute must still rotate curve_normal cleanly under deform.displace.
+    desc_curve = Geometry(
+        point={
+            "id": np.array([10, 9, 8], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.2, 0.0]], dtype=np.float32),
+            "curve_width": np.array([0.01, 0.01, 0.01], dtype=np.float32),
+            "curve_thickness": np.array([0.002, 0.002, 0.002], dtype=np.float32),
+            "curve_twist": np.array([0.0, 0.0, 0.0], dtype=np.float32),
+            "curve_normal": np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32),
+        },
+        corner={"point": np.zeros(0, dtype=np.uint32)},
+        face={"size": np.zeros(0, dtype=np.uint32)},
+        edge={
+            "point": np.array([[0, 1], [1, 2]], dtype=np.uint32),
+            "seam": np.array([True, True], dtype=bool),
+        },
+        whole={"deliver": False},
+    )
+    target_pos = np.array([[0.0, 0.0, 0.0], [-0.1, 0.0, 0.0], [-0.2, 0.0, 0.0]], dtype=np.float32)
+    displaced, _ = deform.displace(desc_curve, delta=target_pos - desc_curve.point["position"])
+    np.testing.assert_allclose(
+        displaced.point["curve_normal"],
+        np.tile(np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (3, 1)),
+        atol=1e-5,
+    )
+
+
+def _with_uv_seams(dome: Geometry, *, multi_island: bool = False) -> Geometry:
+    """Attach corner UVs with a hard vertical meridian seam (and optional multi-island split)."""
+    pts = dome.point["position"].astype(np.float64)
+    corners = dome.corner["point"]
+    n_faces = len(dome.face["size"])
+    uvs = np.zeros((len(corners), 2), dtype=np.float32)
+    for f_idx in range(n_faces):
+        tri = corners[3 * f_idx : 3 * f_idx + 3]
+        tri_pts = pts[tri]
+        angles = np.arctan2(tri_pts[:, 2], tri_pts[:, 0])
+        mean_y = float(tri_pts[:, 1].mean())
+        # Introduce a hard seam wrap at phi == 0 across adjacent faces.
+        for k in range(3):
+            u = float((angles[k] + math.pi) / (2.0 * math.pi))
+            if tri_pts[k, 2] >= 0.0 and float(tri_pts[:, 2].mean()) < 0.0:
+                u += 1.0
+            v = float(tri_pts[k, 1])
+            if multi_island and mean_y < 0.06:
+                u += 2.0
+                v -= 0.5
+            uvs[3 * f_idx + k] = [u, v]
+    return dome.replace(corner={"uv": uvs})
+
+
+def test_surface_grid_curves_stripes_uv_seamed_and_multi_island() -> None:
+    dome = _dome_geometry(rings=12, sectors=24, radius=0.15)
+    for multi_island in (False, True):
+        seamed = _with_uv_seams(dome, multi_island=multi_island)
+        # Confirm packing.from_geometry indeed splits vertices across the UV seam.
+        assert len(kata.core.packing.from_geometry(seamed)["positions"]) > len(seamed.point["position"])
+
+        # 1. Explicit vector_heat_field matches welded point count without length mismatch.
+        field = surface.vector_heat_field(seamed, [([0.05, 0.14, 0.0], [1.0, -0.35, 0.0])])
+        curves_f, rep_f = surface.surface_grid_curves(
+            seamed,
+            mode="stripes",
+            field=field,
+            spacing_m=0.045,
+            steps=8,
+        )
+        _assert_standard_curve_ir(curves_f)
+        assert rep_f["curves"] >= 2
+
+        # 2. Default radial mode operates on the welded manifold surface without UV-island splitting.
+        curves_r, rep_r = surface.surface_grid_curves(
+            seamed,
+            mode="stripes",
+            spacing_m=0.045,
+            steps=8,
+            root_point=[0.0, 0.15, 0.0],
+        )
+        _assert_standard_curve_ir(curves_r)
+        assert rep_r["curves"] >= 2
+
+
+def test_adversarial_bowtie_and_cage_deform_edge_cases() -> None:
+    # 1. Bow-tie / pinched non-manifold vertex rejected by surface_trace_guides.
+    bow_tie = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [0.1, 0.1, 0.0],
+            [0.1, 0.0, 0.1],
+            [0.0, 0.1, 0.1],
+            [-0.1, -0.1, 0.0],
+            [-0.1, 0.0, -0.1],
+            [0.0, -0.1, -0.1],
+        ],
+        [
+            [0, 1, 2],
+            [0, 2, 3],
+            [0, 3, 1],
+            [0, 4, 5],
+            [0, 5, 6],
+            [0, 6, 4],
+        ],
+    )
+    with pytest.raises(ValueError, match=r"manifold|non-manifold|vertex"):
+        surface.surface_trace_guides(
+            bow_tie,
+            roots=[[0.05, 0.05, 0.05]],
+            field_constraints=[([0.05, 0.05, 0.05], [1.0, 0.0, 0.0])],
+            length_m=0.05,
+            step_m=0.01,
+        )
+
+    # 2. cage_deform with inverted/degenerate tets and fractional weights on curve_normal.
+    sheet = surface.subd_cage([[[x * 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
+    curves, _ = surface.surface_grid_curves(sheet, mode="grid", count=2, steps=3)
+    cage, vol = _enclosing_tet_cage(curves)
+    binding, _ = deform.cage_bind(curves, cage, volume=vol)
+
+    # Fractional weight 0.5 under 90 deg axial rotation around Y -> 45 deg curve_normal rotation.
+    rot_y_90 = np.array(
+        [[0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    rot_cage = shape.transform(cage, matrix=rot_y_90.tolist())
+    half_w = np.full(len(curves.point["id"]), 0.5, dtype=np.float64)
+    half_out, _ = deform.cage_deform(curves, binding, rot_cage, transport="surface", weights=half_w)
+    _assert_standard_curve_ir(half_out)
+    ang = math.radians(45.0)
+    rot_y_45 = np.array(
+        [[math.cos(ang), 0.0, math.sin(ang)], [0.0, 1.0, 0.0], [-math.sin(ang), 0.0, math.cos(ang)]],
+        dtype=np.float64,
+    )
+    expected_half_nrm = curves.point["curve_normal"].astype(np.float64) @ rot_y_45.T
+    np.testing.assert_allclose(half_out.point["curve_normal"], expected_half_nrm, atol=1e-4)
+
+    # Inverted cage (negative determinant reflection) and collapsed cage (zero-volume tets):
+    # curve_normal stays finite and unit-length with zero NaNs.
+    inv_cage = cage.replace(point={"position": cage.point["position"] * np.array([-1.0, 1.0, 1.0], dtype=np.float32)})
+    inv_out, _ = deform.cage_deform(curves, binding, inv_cage, transport="surface")
+    _assert_standard_curve_ir(inv_out)
+
+    deg_cage = cage.replace(point={"position": np.zeros_like(cage.point["position"])})
+    deg_out, _ = deform.cage_deform(curves, binding, deg_cage, transport="surface")
+    _assert_standard_curve_ir(deg_out)
+
+
+def test_adversarial_isolines_and_grid_rejections() -> None:
+    # 1. marching_isolines: exact vertex hits (SoS), closed loop vs open chain ordering.
+    # Flat 4x4 grid where x = 0.2 hits interior vertices exactly.
+    grid_pts = [[x * 0.1, y * 0.1, 0.0] for y in range(5) for x in range(5)]
+    grid_tris = []
+    for y in range(4):
+        for x in range(4):
+            a, b, c, d = y * 5 + x, y * 5 + x + 1, (y + 1) * 5 + x + 1, (y + 1) * 5 + x
+            grid_tris.extend([[a, b, c], [a, c, d]])
+    flat_grid = Geometry.polygons(grid_pts, grid_tris)
+    packed_flat = kata.core.packing.surface(flat_grid)
+    x_vals = flat_grid.point["position"][:, 0].astype(np.float64).tolist()
+    open_lines = native.marching_isolines(packed_flat, x_vals, [0.2])
+    assert len(open_lines) == 1
+    open_pts = np.asarray(open_lines[0], dtype=np.float64)
+    assert len(open_pts) >= 5
+    assert not np.allclose(open_pts[0], open_pts[-1])
+    np.testing.assert_allclose(open_pts[:, 0], 0.2, atol=1e-4)
+    # Monotone ordering along Y (either strictly increasing or decreasing).
+    dy = np.diff(open_pts[:, 1])
+    assert np.all(dy > -1e-6) or np.all(dy < 1e-6)
+
+    # Closed loop on dome (y == 0.08).
+    dome = _dome_geometry(rings=12, sectors=24, radius=0.15)
+    packed_dome = kata.core.packing.surface(dome)
+    y_vals = dome.point["position"][:, 1].astype(np.float64).tolist()
+    loop_lines = native.marching_isolines(packed_dome, y_vals, [0.08])
+    assert len(loop_lines) == 1
+    loop_pts = np.asarray(loop_lines[0], dtype=np.float64)
+    assert len(loop_pts) >= 24
+    np.testing.assert_allclose(loop_pts[0], loop_pts[-1], atol=1e-6)
+    np.testing.assert_allclose(loop_pts[:, 1], 0.08, atol=1e-4)
+
+    # 4. surface_grid_curves(mode="grid") rejects non-quad, closed-manifold, irregular-boundary,
+    # and irregular-valence lateral-seam-mismatched quad meshes.
+    with pytest.raises(ValueError, match="quad"):
+        surface.surface_grid_curves(dome, mode="grid", count=4, steps=4)
+
+    # Closed quad cube (6 quads, 0 boundary edges).
+    cube_pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ]
+    cube_quads = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [2, 3, 7, 6],
+        [0, 4, 7, 3],
+        [1, 2, 6, 5],
+    ]
+    cube = Geometry.polygons(cube_pts, cube_quads, 4)
+    with pytest.raises(ValueError, match="boundary"):
+        surface.surface_grid_curves(cube, mode="grid", count=4, steps=4)
+
+    # L-shaped quad sheet (3 quads in an L: 6 boundary corners instead of 4).
+    l_pts = [
+        [0.0, 0.0, 0.0],
+        [0.1, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 0.1, 0.0],
+        [0.1, 0.1, 0.0],
+        [0.2, 0.1, 0.0],
+        [0.0, 0.2, 0.0],
+        [0.1, 0.2, 0.0],
+    ]
+    l_quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6]]
+    l_sheet = Geometry.polygons(l_pts, l_quads, 4)
+    with pytest.raises(ValueError, match=r"stripes|rectangular|grid|row"):
+        surface.surface_grid_curves(l_sheet, mode="grid", count=2, steps=3)
+
+    # Irregular-valence quad sheet: two adjacent 2-row strips sharing top edge but splitting
+    # into separate lateral seam vertices at row 1/2 (matching row counts, broken lateral seam).
+    split_pts = [
+        [0.0, 0.2, 0.0],
+        [0.1, 0.2, 0.0],
+        [0.2, 0.2, 0.0],
+        [0.0, 0.1, 0.0],
+        [0.1, 0.1, 0.0],
+        [0.105, 0.1, 0.01],  # split seam vertex on right strip
+        [0.2, 0.1, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.1, 0.0, 0.0],
+        [0.105, 0.0, 0.01],  # split seam vertex on right strip
+        [0.2, 0.0, 0.0],
+    ]
+    split_quads = [
+        [0, 1, 4, 3],
+        [3, 4, 8, 7],
+        [1, 2, 6, 5],
+        [5, 6, 10, 9],
+    ]
+    split_sheet = Geometry.polygons(split_pts, split_quads, 4)
+    with pytest.raises(ValueError, match=r"stripes|lateral seam|boundary|grid"):
+        surface.surface_grid_curves(split_sheet, mode="grid", count=2, steps=3)

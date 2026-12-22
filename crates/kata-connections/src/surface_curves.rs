@@ -20,7 +20,12 @@ const DEFAULT_LENGTH_M: f64 = 0.2;
 const DEFAULT_STEP_M: f64 = 0.02;
 const DEFAULT_SPACING_M: f64 = 0.02;
 const OBSTACLE_RAMP_END_U: f64 = 0.15;
-const CLEARANCE_PRESERVE_ITERS: usize = 4;
+const MAX_CLEARANCE_ITERS: usize = 48;
+const CLEARANCE_POLISH_ITERS: usize = 6;
+const CLEARANCE_SMOOTH_ALPHA: f64 = 0.35;
+const CLEARANCE_SMOOTH_HALO: usize = 3;
+const CLEARANCE_CONVERGE_EPS: f64 = 1e-5;
+const MAX_TRACE_STEPS: usize = 4096;
 const FREE_DIR_BLEND: f64 = 0.35;
 const MIN_POLYLINE_LEN_M: f64 = 1e-6;
 
@@ -452,6 +457,12 @@ fn select_start_face(
         if !matched {
             continue;
         }
+        let cbary_sum: f64 = cbary.iter().sum();
+        if cbary_sum > 0.0 {
+            for weight in &mut cbary {
+                *weight /= cbary_sum;
+            }
+        }
         let Some(cdb) = bary_step_in_face(tri_pts(cand_f), dir_3d, ds) else {
             continue;
         };
@@ -508,6 +519,12 @@ fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize) -> Result<(), Str
     if !spec.step_m.is_finite() || spec.step_m <= 0.0 {
         return Err("step_m must be finite and positive".into());
     }
+    #[allow(clippy::cast_precision_loss)]
+    if spec.length_m / spec.step_m > MAX_TRACE_STEPS as f64 {
+        return Err(format!(
+            "length_m / step_m exceeds maximum supported {MAX_TRACE_STEPS} steps per curve"
+        ));
+    }
     if spec.lift_profile.iter().any(|&v| !v.is_finite() || v < 0.0) {
         return Err("lift_profile values must be finite and non-negative".into());
     }
@@ -562,6 +579,93 @@ struct TraceContext<'a> {
     ds: f64,
 }
 
+fn project_point_clearance(ctx: &TraceContext<'_>, pt: &mut DVec3, u: f64) -> (f64, Option<DVec3>) {
+    let mut push_mag = 0.0_f64;
+    let mut push_dir = None;
+    let w_obs = smoothstep(0.0, OBSTACLE_RAMP_END_U, u);
+    if !ctx.obstacle_set.is_empty() && w_obs > 0.0 {
+        let push = ctx
+            .obstacle_set
+            .resolve_point_with_hints(*pt, ctx.spec.clearance_m, &[]);
+        let applied = push * w_obs;
+        let mag = applied.length();
+        if mag > 0.0 {
+            *pt += applied;
+            push_mag = push_mag.max(mag);
+            push_dir = Some(applied / mag);
+        }
+    }
+    let req_lift = sample_profile(ctx.lift_profile, u);
+    if let Some((sd, foot, n_s)) = ctx.signed_surface.signed_clearance(*pt)
+        && sd < req_lift
+    {
+        let lifted = foot + n_s * req_lift;
+        let delta = lifted - *pt;
+        *pt = lifted;
+        if let Some(dir) = delta.try_normalize() {
+            push_dir = Some(dir);
+        }
+    }
+    (push_mag, push_dir)
+}
+
+fn project_segment_tangential(
+    p_prev: DVec3,
+    pt: DVec3,
+    ds: f64,
+    fwd: DVec3,
+    lift_hint: DVec3,
+    normal_opt: Option<DVec3>,
+) -> DVec3 {
+    let seg = pt - p_prev;
+    if let Some(n_c) = normal_opt {
+        let v_n = seg.dot(n_c);
+        let mut tang = seg - n_c * v_n;
+        // Prevent backward hairpin folds when obstacle push opposes incoming curve flow.
+        if tang.dot(fwd) <= 0.0 || tang.length_squared() < 1e-12 {
+            let fwd_tang = fwd - n_c * fwd.dot(n_c);
+            let lift_tang = lift_hint - n_c * lift_hint.dot(n_c);
+            tang = if fwd_tang.length_squared() > 1e-8 {
+                fwd_tang
+            } else {
+                lift_tang
+            };
+        }
+        if v_n.abs() < ds
+            && let Some(t_dir) = tang.try_normalize()
+        {
+            let rem = v_n.mul_add(-v_n, ds * ds).max(0.0).sqrt();
+            return p_prev + n_c * v_n + t_dir * rem;
+        }
+    }
+    let dir = seg.try_normalize().filter(|d| d.dot(fwd) > 0.0).unwrap_or(fwd);
+    p_prev + dir * ds
+}
+
+fn smooth_pushed_neighborhood(pts: &mut [DVec3], pushed: &[bool]) {
+    let n = pts.len();
+    if n < 3 {
+        return;
+    }
+    let mut active = vec![false; n];
+    for (i, &hit) in pushed.iter().enumerate() {
+        if hit {
+            let lo = i.saturating_sub(CLEARANCE_SMOOTH_HALO).max(1);
+            let hi = (i + CLEARANCE_SMOOTH_HALO).min(n - 2);
+            for slot in &mut active[lo..=hi] {
+                *slot = true;
+            }
+        }
+    }
+    let prev = pts.to_vec();
+    for i in 1..(n - 1) {
+        if active[i] {
+            let mid = (prev[i - 1] + prev[i + 1]) * 0.5;
+            pts[i] = prev[i].lerp(mid, CLEARANCE_SMOOTH_ALPHA);
+        }
+    }
+}
+
 fn apply_clearance_and_normals(
     ctx: &TraceContext<'_>,
     pts: &mut [DVec3],
@@ -570,47 +674,53 @@ fn apply_clearance_and_normals(
     n0: DVec3,
 ) -> f64 {
     let mut max_push = 0.0_f64;
-    let mut fallback_dirs: Vec<DVec3> = pts
+    let init_dirs: Vec<DVec3> = pts
         .windows(2)
         .map(|w| (w[1] - w[0]).try_normalize().unwrap_or(DVec3::NEG_Y))
         .collect();
+    let mut obs_hit = vec![false; pts.len()];
 
-    for _ in 0..CLEARANCE_PRESERVE_ITERS {
+    for iter in 0..MAX_CLEARANCE_ITERS {
         pts[0] = p_root;
-        for (i, pt) in pts.iter_mut().enumerate().skip(1) {
+        let mut max_delta = 0.0_f64;
+        let allow_smooth = iter + CLEARANCE_POLISH_ITERS < MAX_CLEARANCE_ITERS;
+
+        if allow_smooth && obs_hit.iter().any(|&h| h) {
+            smooth_pushed_neighborhood(pts, &obs_hit);
+        }
+
+        for i in 1..pts.len() {
+            let before = pts[i];
             #[allow(clippy::cast_precision_loss)]
             let u = (i as f64) / (ctx.n_steps as f64);
-            let w_obs = smoothstep(0.0, OBSTACLE_RAMP_END_U, u);
-            if !ctx.obstacle_set.is_empty() && w_obs > 0.0 {
-                let push = ctx
-                    .obstacle_set
-                    .resolve_point_with_hints(*pt, ctx.spec.clearance_m, &[]);
-                let applied = push * w_obs;
-                let mag = applied.length();
-                if mag > 0.0 {
-                    *pt += applied;
-                    max_push = max_push.max(mag);
+            let p_prev = pts[i - 1];
+            let fwd = init_dirs[i - 1];
+            let lift_hint = normals[i];
+            let mut cur = project_segment_tangential(p_prev, pts[i], ctx.ds, fwd, lift_hint, None);
+            let (push_a, dir_a) = project_point_clearance(ctx, &mut cur, u);
+            max_push = max_push.max(push_a);
+            if push_a > 0.0 {
+                obs_hit[i] = true;
+            }
+            if dir_a.is_some() {
+                cur = project_segment_tangential(p_prev, cur, ctx.ds, fwd, lift_hint, dir_a);
+                let (push_b, _) = project_point_clearance(ctx, &mut cur, u);
+                max_push = max_push.max(push_b);
+                if push_b > 0.0 {
+                    obs_hit[i] = true;
                 }
             }
-            let req_lift = sample_profile(ctx.lift_profile, u);
-            if let Some((sd, foot, n_s)) = ctx.signed_surface.signed_clearance(*pt)
-                && sd < req_lift
-            {
-                *pt = foot + n_s * req_lift;
-            }
+            pts[i] = cur;
+            max_delta = max_delta.max(cur.distance(before));
         }
-        pts[0] = p_root;
-        for i in 0..ctx.n_steps {
-            let seg = pts[i + 1] - pts[i];
-            let dir = seg.try_normalize().unwrap_or(fallback_dirs[i]);
-            fallback_dirs[i] = dir;
-            pts[i + 1] = pts[i] + dir * ctx.ds;
+        if !allow_smooth && max_delta < CLEARANCE_CONVERGE_EPS {
+            break;
         }
     }
 
     if pts.len() >= 2 {
         let mut prev_t = (pts[1] - pts[0]).try_normalize().unwrap_or(DVec3::NEG_Y);
-        normals[0] = n0;
+        normals[0] = (n0 - prev_t * n0.dot(prev_t)).try_normalize().unwrap_or(n0);
         for i in 1..pts.len() {
             let seg_t = if i + 1 < pts.len() {
                 ((pts[i] - pts[i - 1]).try_normalize().unwrap_or(prev_t)
@@ -1198,6 +1308,18 @@ fn build_quad_grid(surface: &Mesh, root_point: Option<[f64; 3]>) -> Result<QuadG
     let n_v = strip_rows[0].len();
     if strip_rows.iter().any(|r| r.len() != n_v) {
         return Err("quad strips have inconsistent row counts; use mode='stripes'".into());
+    }
+
+    // Verify adjacent strips agree along shared lateral seams at every row.
+    for r in 0..n_v {
+        for s in 0..n_strips {
+            if s + 1 < n_strips && strip_rows[s][r].1 != strip_rows[s + 1][r].0 {
+                return Err("quad strips have mismatched lateral seam vertices; use mode='stripes'".into());
+            }
+        }
+        if periodic_u && strip_rows[n_strips - 1][r].1 != strip_rows[0][r].0 {
+            return Err("periodic quad strips fail to close along seam; use mode='stripes'".into());
+        }
     }
 
     let mut grid = vec![vec![0_usize; n_u]; n_v];

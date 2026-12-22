@@ -21,6 +21,7 @@ _NDIM_2D = 2
 _TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
 _MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent"})
+_MIRROR_POINT_PSEUDOSCALARS = frozenset({"curve_twist", "hair_twist"})
 _SIDE_SWAP = {
     "L": "R",
     "R": "L",
@@ -67,6 +68,8 @@ def _mirror_points(point_table: Mapping[str, Any], col: int) -> dict[str, Any]:
             if name == "tangent" and reflected.ndim == _NDIM_2D and reflected.shape[1] == _TANGENT4_DIM:
                 reflected[:, 3] = -reflected[:, 3]
             point[name] = reflected
+        elif name in _MIRROR_POINT_PSEUDOSCALARS:
+            point[name] = -array
     return point
 
 

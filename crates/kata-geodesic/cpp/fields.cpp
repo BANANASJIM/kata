@@ -689,6 +689,13 @@ KataPolylines* kata_stripe_polylines(const double* xyz, size_t vertices, const u
         std::vector<std::array<size_t, 2>> raw_edges;
         std::tie(raw_pts, raw_edges) = computeStripePatternPolylines(geo, freqs, dir_field, true);
 
+        for (const Vector3& p : raw_pts) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+                copy_error("stripe pattern produced non-finite coordinates", error, error_length);
+                return nullptr;
+            }
+        }
+
         return chain_undirected_edges(raw_pts, raw_edges).release();
     } catch (const std::exception& e) {
         copy_error(e.what(), error, error_length);
