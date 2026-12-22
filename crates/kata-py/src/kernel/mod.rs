@@ -209,6 +209,8 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         curve::kernel_curve_sub_strands,
         curve::kernel_curve_clump_bundle,
         curve::kernel_curve_resolve_overlap,
+        curve::kernel_curve_fair,
+        curve::kernel_curve_curvature,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
         surface::kernel_surface_basis,

@@ -1,4 +1,4 @@
-//! Wang et al. 2008 O(h^4) double-reflection Bishop RMF and curvature-adaptive curve resampling.
+//! Wang et al. 2008 O(h^4) double-reflection Bishop RMF and smooth spline curvature-adaptive resampling.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +11,7 @@ use super::{CurveGraph, stable_orthogonal, to_f32};
 const MIN_VEC_SQ: f64 = 1e-20;
 const MIN_SEG_LEN: f64 = 1e-9;
 const MAX_NORM_CURVATURE: f64 = 50.0;
+const MIN_SPLINE_DENSE_SAMPLES: usize = 64;
 
 /// Orthonormal right-handed frame at one curve station: `(tangent, normal, binormal)` with `binormal = normal x tangent`.
 #[derive(Clone, Copy, Debug)]
@@ -224,14 +225,18 @@ pub struct ResampleSpec {
     pub count: Option<usize>,
     #[serde(default)]
     pub curvature_weight: f64,
-    #[serde(default = "default_true")]
-    pub smooth_positions: bool,
+    #[serde(default = "default_interpolation")]
+    pub interpolation: String,
     #[serde(default = "default_true")]
     pub recompute_normals: bool,
 }
 
 const fn default_true() -> bool {
     true
+}
+
+fn default_interpolation() -> String {
+    "linear".to_owned()
 }
 
 /// Report returned by [`curve_resample`].
@@ -242,6 +247,25 @@ pub struct ResampleReport {
     pub output_points: usize,
     pub output_edges: usize,
     pub branches: usize,
+    pub interpolation: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterpolationMode {
+    Linear,
+    CatmullRom,
+    CubicBspline,
+}
+
+fn parse_interpolation(name: &str) -> Result<InterpolationMode, String> {
+    match name {
+        "linear" => Ok(InterpolationMode::Linear),
+        "catmull_rom" => Ok(InterpolationMode::CatmullRom),
+        "cubic_bspline" => Ok(InterpolationMode::CubicBspline),
+        other => Err(format!(
+            "interpolation must be 'linear', 'catmull_rom', or 'cubic_bspline', got {other:?}"
+        )),
+    }
 }
 
 fn segment_arc_lengths(points: &[DVec3]) -> Vec<f64> {
@@ -338,34 +362,179 @@ fn adaptive_sample_arcs(points: &[DVec3], s: &[f64], target_count: usize, curvat
     out
 }
 
-fn eval_catmull_rom(points: &[DVec3], s: &[f64], seg: usize, alpha: f64) -> DVec3 {
+/// Centripetal (`alpha = 0.5`) cumulative parameters normalized to `[0, 1]`.
+#[allow(clippy::cast_precision_loss)]
+fn centripetal_params(points: &[DVec3]) -> Vec<f64> {
     let n = points.len();
-    let p1 = points[seg];
-    let p2 = points[seg + 1];
-    if n < 3 {
-        return p1.lerp(p2, alpha);
+    let mut t = Vec::with_capacity(n);
+    t.push(0.0);
+    for pair in points.windows(2) {
+        let prev = t[t.len() - 1];
+        t.push(prev + pair[0].distance(pair[1]).sqrt());
     }
-    let ds = (s[seg + 1] - s[seg]).max(MIN_SEG_LEN);
-    let m1 = if seg == 0 {
-        (p2 - p1) / ds
+    let total = t[n - 1];
+    if total > MIN_SEG_LEN {
+        for v in &mut t {
+            *v /= total;
+        }
     } else {
-        let span = (s[seg + 1] - s[seg - 1]).max(MIN_SEG_LEN);
-        (p2 - points[seg - 1]) / span
-    };
-    let m2 = if seg + 2 >= n {
-        (p2 - p1) / ds
+        let denom = (n.saturating_sub(1)).max(1) as f64;
+        for (i, v) in t.iter_mut().enumerate() {
+            *v = (i as f64) / denom;
+        }
+    }
+    t
+}
+
+/// Barry-Goldman centripetal Catmull-Rom 4-point weights `(w0, w1, w2, w3)` at parameter `tau in [t1, t2]`.
+fn catmull_rom_weights(t0: f64, t1: f64, t2: f64, t3: f64, tau: f64) -> [f64; 4] {
+    let dt12 = t2 - t1;
+    if dt12 <= 1e-12 {
+        return [0.0, 1.0, 0.0, 0.0];
+    }
+    let a1_1 = if (t1 - t0) > 1e-12 { (tau - t0) / (t1 - t0) } else { 1.0 };
+    let a1_0 = 1.0 - a1_1;
+    let a2_1 = ((tau - t1) / dt12).clamp(0.0, 1.0);
+    let a2_0 = 1.0 - a2_1;
+    let a3_1 = if (t3 - t2) > 1e-12 { (tau - t2) / (t3 - t2) } else { 0.0 };
+    let a3_0 = 1.0 - a3_1;
+
+    let b1_1 = if (t2 - t0) > 1e-12 { (tau - t0) / (t2 - t0) } else { 1.0 };
+    let b1_0 = 1.0 - b1_1;
+    let b2_1 = if (t3 - t1) > 1e-12 { (tau - t1) / (t3 - t1) } else { 0.0 };
+    let b2_0 = 1.0 - b2_1;
+
+    let c1 = a2_1;
+    let c0 = 1.0 - c1;
+
+    let w0 = c0 * b1_0 * a1_0;
+    let w1 = (c1 * b2_0).mul_add(a2_0, c0 * b1_0.mul_add(a1_1, b1_1 * a2_0));
+    let w2 = c1.mul_add(b2_0.mul_add(a2_1, b2_1 * a3_0), c0 * b1_1 * a2_1);
+    let w3 = c1 * b2_1 * a3_1;
+    [w0, w1, w2, w3]
+}
+
+fn eval_catmull_rom_basis(knots: &[f64], u: f64) -> (usize, [f64; 4]) {
+    let n = knots.len();
+    let u_clamped = u.clamp(0.0, 1.0);
+    let mut seg = 0_usize;
+    while seg + 1 < n - 1 && knots[seg + 1] < u_clamped {
+        seg += 1;
+    }
+    let t1 = knots[seg];
+    let t2 = knots[seg + 1];
+    let t0 = if seg == 0 { t1 - (t2 - t1) } else { knots[seg - 1] };
+    let t3 = if seg + 2 >= n { t2 + (t2 - t1) } else { knots[seg + 2] };
+    (seg, catmull_rom_weights(t0, t1, t2, t3, u_clamped))
+}
+
+fn sample_catmull_rom_vec(pts: &[DVec3], seg: usize, w: [f64; 4]) -> DVec3 {
+    let n = pts.len();
+    let p1 = pts[seg];
+    let p2 = pts[seg + 1];
+    let p0 = if seg == 0 { p1 * 2.0 - p2 } else { pts[seg - 1] };
+    let p3 = if seg + 2 >= n { p2 * 2.0 - p1 } else { pts[seg + 2] };
+    p0 * w[0] + p1 * w[1] + p2 * w[2] + p3 * w[3]
+}
+
+fn sample_catmull_rom_scalar(vals: &[f64], seg: usize, w: [f64; 4]) -> f64 {
+    let n = vals.len();
+    let v1 = vals[seg];
+    let v2 = vals[seg + 1];
+    let v0 = if seg == 0 {
+        2.0f64.mul_add(v1, -v2)
     } else {
-        let span = (s[seg + 2] - s[seg]).max(MIN_SEG_LEN);
-        (points[seg + 2] - p1) / span
+        vals[seg - 1]
     };
-    let t = alpha;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let h00 = 3.0f64.mul_add(-t2, 2.0 * t3) + 1.0;
-    let h10 = 2.0f64.mul_add(-t2, t3) + t;
-    let h01 = 3.0f64.mul_add(t2, -2.0 * t3);
-    let h11 = t3 - t2;
-    p1 * h00 + m1 * (h10 * ds) + p2 * h01 + m2 * (h11 * ds)
+    let v3 = if seg + 2 >= n {
+        2.0f64.mul_add(v2, -v1)
+    } else {
+        vals[seg + 2]
+    };
+    w[3].mul_add(v3, w[2].mul_add(v2, w[1].mul_add(v1, w[0] * v0)))
+}
+
+/// Builds a clamped centripetal-averaged B-spline knot vector (Piegl & Tiller Eq. 9.8).
+fn clamped_bspline_knots(u_bar: &[f64], degree: usize) -> Vec<f64> {
+    let n = u_bar.len();
+    let mut knots = Vec::with_capacity(n + degree + 1);
+    knots.extend(std::iter::repeat_n(0.0, degree + 1));
+    if n > degree + 1 {
+        #[allow(clippy::cast_precision_loss)]
+        let inv_p = 1.0 / (degree as f64);
+        for j in 1..(n - degree) {
+            let sum: f64 = u_bar[j..(j + degree)].iter().sum();
+            knots.push(sum * inv_p);
+        }
+    }
+    knots.extend(std::iter::repeat_n(1.0, degree + 1));
+    knots
+}
+
+/// Cox-de Boor non-vanishing basis functions (Piegl & Tiller Algorithms A2.1 & A2.2) for `degree <= 3`.
+fn bspline_basis(n_ctrl: usize, degree: usize, knots: &[f64], u: f64) -> (usize, [f64; 4]) {
+    let u_clamped = u.clamp(0.0, 1.0);
+    let span = if u_clamped >= knots[n_ctrl] {
+        n_ctrl - 1
+    } else if u_clamped <= knots[degree] {
+        degree
+    } else {
+        let mut lo = degree;
+        let mut hi = n_ctrl;
+        let mut mid = usize::midpoint(lo, hi);
+        while u_clamped < knots[mid] || u_clamped >= knots[mid + 1] {
+            if u_clamped < knots[mid] {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+            mid = usize::midpoint(lo, hi);
+        }
+        mid
+    };
+
+    let mut basis = [0.0_f64; 4];
+    let mut left = [0.0_f64; 4];
+    let mut right = [0.0_f64; 4];
+    basis[0] = 1.0;
+    for j in 1..=degree {
+        left[j] = u_clamped - knots[span + 1 - j];
+        right[j] = knots[span + j] - u_clamped;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let denom = right[r + 1] + left[j - r];
+            let temp = if denom > 1e-15 { basis[r] / denom } else { 0.0 };
+            basis[r] = right[r + 1].mul_add(temp, saved);
+            saved = left[j - r] * temp;
+        }
+        basis[j] = saved;
+    }
+    (span, basis)
+}
+
+fn eval_bspline_vec(pts: &[DVec3], span: usize, degree: usize, basis: [f64; 4]) -> DVec3 {
+    let mut acc = DVec3::ZERO;
+    for k in 0..=degree {
+        acc += pts[span - degree + k] * basis[k];
+    }
+    acc
+}
+
+fn eval_bspline_scalar(vals: &[f64], span: usize, degree: usize, basis: [f64; 4]) -> f64 {
+    let mut acc = 0.0;
+    for k in 0..=degree {
+        acc = basis[k].mul_add(vals[span - degree + k], acc);
+    }
+    acc
+}
+
+struct SampledSegment {
+    pts: Vec<DVec3>,
+    widths: Vec<f32>,
+    thicknesses: Vec<f32>,
+    twists: Vec<f32>,
+    normals: Vec<DVec3>,
+    source_u: Vec<f64>,
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -382,8 +551,233 @@ fn target_segment_count(total_len: f64, orig_len: usize, spec: &ResampleSpec) ->
     orig_len.max(2)
 }
 
-/// Resamples a directed-tree edge-curve `Mesh` along arc length with optional curvature-adaptive density
-/// and Wang 2008 double-reflection Bishop RMF normal transport.
+fn resample_segment_linear(
+    graph: &CurveGraph,
+    seg_verts: &[usize],
+    orig_pts: &[DVec3],
+    orig_s: &[f64],
+    spec: &ResampleSpec,
+) -> SampledSegment {
+    let total_len = orig_s[orig_s.len() - 1];
+    let requested_n = target_segment_count(total_len, seg_verts.len(), spec);
+    let sample_arcs = adaptive_sample_arcs(orig_pts, orig_s, requested_n, spec.curvature_weight);
+    let target_n = sample_arcs.len();
+
+    let mut pts = Vec::with_capacity(target_n);
+    let mut widths = Vec::with_capacity(target_n);
+    let mut thicknesses = Vec::with_capacity(target_n);
+    let mut twists = Vec::with_capacity(target_n);
+    let mut normals = Vec::with_capacity(target_n);
+    let mut source_u = Vec::with_capacity(target_n);
+    let mut cursor = 0_usize;
+
+    for (k, &arc) in sample_arcs.iter().enumerate() {
+        let u = if total_len > MIN_SEG_LEN {
+            (arc / total_len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        source_u.push(u);
+        if k == 0 {
+            let v0 = seg_verts[0];
+            pts.push(graph.positions[v0]);
+            widths.push(graph.widths[v0]);
+            thicknesses.push(graph.thicknesses[v0]);
+            twists.push(graph.twists[v0]);
+            normals.push(graph.normals[v0]);
+            continue;
+        }
+        if k + 1 == target_n {
+            let vl = seg_verts[seg_verts.len() - 1];
+            pts.push(graph.positions[vl]);
+            widths.push(graph.widths[vl]);
+            thicknesses.push(graph.thicknesses[vl]);
+            twists.push(graph.twists[vl]);
+            normals.push(graph.normals[vl]);
+            continue;
+        }
+        while cursor + 1 < orig_s.len() - 1 && orig_s[cursor + 1] < arc {
+            cursor += 1;
+        }
+        let s0 = orig_s[cursor];
+        let s1 = orig_s[cursor + 1];
+        let alpha = if (s1 - s0) > MIN_SEG_LEN {
+            ((arc - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let va = seg_verts[cursor];
+        let vb = seg_verts[cursor + 1];
+        let a_f = to_f32(alpha);
+        pts.push(orig_pts[cursor].lerp(orig_pts[cursor + 1], alpha));
+        widths.push(f32::mul_add(graph.widths[vb] - graph.widths[va], a_f, graph.widths[va]).max(0.0));
+        thicknesses.push(
+            f32::mul_add(
+                graph.thicknesses[vb] - graph.thicknesses[va],
+                a_f,
+                graph.thicknesses[va],
+            )
+            .max(0.0),
+        );
+        twists.push(f32::mul_add(graph.twists[vb] - graph.twists[va], a_f, graph.twists[va]));
+        normals.push(
+            graph.normals[va]
+                .lerp(graph.normals[vb], alpha)
+                .try_normalize()
+                .unwrap_or(graph.normals[va]),
+        );
+    }
+
+    SampledSegment {
+        pts,
+        widths,
+        thicknesses,
+        twists,
+        normals,
+        source_u,
+    }
+}
+
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
+fn resample_segment_spline(
+    graph: &CurveGraph,
+    seg_verts: &[usize],
+    orig_pts: &[DVec3],
+    orig_s: &[f64],
+    mode: InterpolationMode,
+    spec: &ResampleSpec,
+) -> SampledSegment {
+    let m = orig_pts.len();
+    let total_chord = orig_s[m - 1];
+    if m < 3 || total_chord <= MIN_SEG_LEN {
+        return resample_segment_linear(graph, seg_verts, orig_pts, orig_s, spec);
+    }
+
+    let u_bar = centripetal_params(orig_pts);
+    let degree = (m - 1).min(3);
+    let bspline_knots = (mode == InterpolationMode::CubicBspline).then(|| clamped_bspline_knots(&u_bar, degree));
+
+    let eval_pos = |u: f64| -> DVec3 {
+        match mode {
+            InterpolationMode::CatmullRom => {
+                let (seg, w) = eval_catmull_rom_basis(&u_bar, u);
+                sample_catmull_rom_vec(orig_pts, seg, w)
+            }
+            InterpolationMode::CubicBspline => {
+                let knots = bspline_knots.as_deref().unwrap_or(&[]);
+                let (span, basis) = bspline_basis(m, degree, knots, u);
+                eval_bspline_vec(orig_pts, span, degree, basis)
+            }
+            InterpolationMode::Linear => orig_pts[0],
+        }
+    };
+
+    // Build a dense polyline along the analytic spline so arc length and curvature adaptation reflect the smooth curve.
+    let est_n = target_segment_count(total_chord, m, spec);
+    let dense_n = MIN_SPLINE_DENSE_SAMPLES.max(8 * (m - 1)).max(4 * est_n);
+    let dense_params: Vec<f64> = (0..dense_n).map(|i| (i as f64) / ((dense_n - 1) as f64)).collect();
+    let dense_pts: Vec<DVec3> = dense_params.iter().map(|&u| eval_pos(u)).collect();
+    let dense_arcs = segment_arc_lengths(&dense_pts);
+    let dense_total = dense_arcs[dense_n - 1];
+
+    let target_n = target_segment_count(dense_total, m, spec);
+    let sample_arcs = adaptive_sample_arcs(&dense_pts, &dense_arcs, target_n, spec.curvature_weight);
+
+    // Invert dense spline arc-length table back to spline parameter u in [0, 1].
+    let mut sample_us = Vec::with_capacity(sample_arcs.len());
+    let mut dense_cursor = 0_usize;
+    for (k, &arc) in sample_arcs.iter().enumerate() {
+        if k == 0 {
+            sample_us.push(0.0);
+        } else if k + 1 == sample_arcs.len() {
+            sample_us.push(1.0);
+        } else {
+            while dense_cursor + 1 < dense_n - 1 && dense_arcs[dense_cursor + 1] < arc {
+                dense_cursor += 1;
+            }
+            let s0 = dense_arcs[dense_cursor];
+            let s1 = dense_arcs[dense_cursor + 1];
+            let alpha = if (s1 - s0) > MIN_SEG_LEN {
+                ((arc - s0) / (s1 - s0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let u = f64::mul_add(
+                alpha,
+                dense_params[dense_cursor + 1] - dense_params[dense_cursor],
+                dense_params[dense_cursor],
+            );
+            sample_us.push(u.clamp(0.0, 1.0));
+        }
+    }
+
+    let orig_widths: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.widths[v])).collect();
+    let orig_thick: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.thicknesses[v])).collect();
+    let orig_twists: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.twists[v])).collect();
+    let orig_normals: Vec<DVec3> = seg_verts.iter().map(|&v| graph.normals[v]).collect();
+
+    let mut pts = Vec::with_capacity(target_n);
+    let mut widths = Vec::with_capacity(target_n);
+    let mut thicknesses = Vec::with_capacity(target_n);
+    let mut twists = Vec::with_capacity(target_n);
+    let mut normals = Vec::with_capacity(target_n);
+
+    for (k, &u) in sample_us.iter().enumerate() {
+        if k == 0 {
+            let v0 = seg_verts[0];
+            pts.push(graph.positions[v0]);
+            widths.push(graph.widths[v0]);
+            thicknesses.push(graph.thicknesses[v0]);
+            twists.push(graph.twists[v0]);
+            normals.push(graph.normals[v0]);
+            continue;
+        }
+        if k + 1 == target_n {
+            let vl = seg_verts[m - 1];
+            pts.push(graph.positions[vl]);
+            widths.push(graph.widths[vl]);
+            thicknesses.push(graph.thicknesses[vl]);
+            twists.push(graph.twists[vl]);
+            normals.push(graph.normals[vl]);
+            continue;
+        }
+
+        match mode {
+            InterpolationMode::CatmullRom => {
+                let (seg, w) = eval_catmull_rom_basis(&u_bar, u);
+                pts.push(sample_catmull_rom_vec(orig_pts, seg, w));
+                widths.push(to_f32(sample_catmull_rom_scalar(&orig_widths, seg, w).max(0.0)));
+                thicknesses.push(to_f32(sample_catmull_rom_scalar(&orig_thick, seg, w).max(0.0)));
+                twists.push(to_f32(sample_catmull_rom_scalar(&orig_twists, seg, w)));
+                let raw_n = sample_catmull_rom_vec(&orig_normals, seg, w);
+                normals.push(raw_n.try_normalize().unwrap_or(orig_normals[seg]));
+            }
+            InterpolationMode::CubicBspline => {
+                let knots = bspline_knots.as_deref().unwrap_or(&[]);
+                let (span, basis) = bspline_basis(m, degree, knots, u);
+                pts.push(eval_bspline_vec(orig_pts, span, degree, basis));
+                widths.push(to_f32(eval_bspline_scalar(&orig_widths, span, degree, basis).max(0.0)));
+                thicknesses.push(to_f32(eval_bspline_scalar(&orig_thick, span, degree, basis).max(0.0)));
+                twists.push(to_f32(eval_bspline_scalar(&orig_twists, span, degree, basis)));
+                let raw_n = eval_bspline_vec(&orig_normals, span, degree, basis);
+                normals.push(raw_n.try_normalize().unwrap_or_else(|| orig_normals[span.min(m - 1)]));
+            }
+            InterpolationMode::Linear => unreachable!(),
+        }
+    }
+
+    SampledSegment {
+        pts,
+        widths,
+        thicknesses,
+        twists,
+        normals,
+        source_u: sample_us,
+    }
+}
+
+/// Resamples a directed-tree edge-curve `Mesh` along arc length with optional spline interpolation,
+/// curvature-adaptive density, and Wang 2008 double-reflection Bishop RMF normal transport.
 #[allow(clippy::too_many_lines, clippy::similar_names)]
 pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, ResampleReport), String> {
     if spec.step_m.is_some() && spec.count.is_some() {
@@ -405,6 +799,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             spec.curvature_weight
         ));
     }
+    let mode = parse_interpolation(&spec.interpolation)?;
 
     let graph = CurveGraph::from_mesh(mesh)?;
     let segments = graph.segments();
@@ -441,79 +836,25 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
     for (seg_idx, seg) in segments.iter().enumerate() {
         let orig_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| graph.positions[v]).collect();
         let orig_s = segment_arc_lengths(&orig_pts);
-        let total_len = orig_s[orig_s.len() - 1];
-        let requested_n = target_segment_count(total_len, seg.vertices.len(), spec);
-        let sample_arcs = adaptive_sample_arcs(&orig_pts, &orig_s, requested_n, spec.curvature_weight);
-        let target_n = sample_arcs.len();
+        let orig_total = orig_s[orig_s.len() - 1];
 
-        let mut new_pts = Vec::with_capacity(target_n);
-        let mut new_w = Vec::with_capacity(target_n);
-        let mut new_th = Vec::with_capacity(target_n);
-        let mut new_tw = Vec::with_capacity(target_n);
-        let mut new_n = Vec::with_capacity(target_n);
-        let mut orig_cursor = 0_usize;
+        let sampled = match mode {
+            InterpolationMode::Linear => resample_segment_linear(&graph, &seg.vertices, &orig_pts, &orig_s, spec),
+            InterpolationMode::CatmullRom | InterpolationMode::CubicBspline => {
+                resample_segment_spline(&graph, &seg.vertices, &orig_pts, &orig_s, mode, spec)
+            }
+        };
+        let target_n = sampled.pts.len();
 
-        for (k, &arc) in sample_arcs.iter().enumerate() {
-            if k == 0 {
-                let v0 = seg.vertices[0];
-                new_pts.push(graph.positions[v0]);
-                new_w.push(graph.widths[v0]);
-                new_th.push(graph.thicknesses[v0]);
-                new_tw.push(graph.twists[v0]);
-                new_n.push(graph.normals[v0]);
-                continue;
-            }
-            if k + 1 == target_n {
-                let vl = seg.vertices[seg.vertices.len() - 1];
-                new_pts.push(graph.positions[vl]);
-                new_w.push(graph.widths[vl]);
-                new_th.push(graph.thicknesses[vl]);
-                new_tw.push(graph.twists[vl]);
-                new_n.push(graph.normals[vl]);
-                continue;
-            }
-            while orig_cursor + 1 < orig_s.len() - 1 && orig_s[orig_cursor + 1] < arc {
-                orig_cursor += 1;
-            }
-            let s0 = orig_s[orig_cursor];
-            let s1 = orig_s[orig_cursor + 1];
-            let alpha = if (s1 - s0) > MIN_SEG_LEN {
-                ((arc - s0) / (s1 - s0)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let pos = if spec.smooth_positions {
-                eval_catmull_rom(&orig_pts, &orig_s, orig_cursor, alpha)
-            } else {
-                orig_pts[orig_cursor].lerp(orig_pts[orig_cursor + 1], alpha)
-            };
-            let va = seg.vertices[orig_cursor];
-            let vb = seg.vertices[orig_cursor + 1];
-            let a_f = to_f32(alpha);
-            new_pts.push(pos);
-            new_w.push(f32::mul_add(graph.widths[vb] - graph.widths[va], a_f, graph.widths[va]));
-            new_th.push(f32::mul_add(
-                graph.thicknesses[vb] - graph.thicknesses[va],
-                a_f,
-                graph.thicknesses[va],
-            ));
-            new_tw.push(f32::mul_add(graph.twists[vb] - graph.twists[va], a_f, graph.twists[va]));
-            let interp_n = graph.normals[va]
-                .lerp(graph.normals[vb], alpha)
-                .try_normalize()
-                .unwrap_or(graph.normals[va]);
-            new_n.push(interp_n);
-        }
-
-        let new_tangents = polyline_tangents(&new_pts);
+        let new_tangents = polyline_tangents(&sampled.pts);
         let init_rmf_n = if let Some(p_idx) = seg.parent_segment {
             seg_end_frames[p_idx].map(|pf| transport_normal_across_tangent(pf.tangent, pf.normal, new_tangents[0]))
-        } else if graph.has_normals && new_n[0].length_squared() > MIN_VEC_SQ {
-            Some(new_n[0])
+        } else if graph.has_normals && sampled.normals[0].length_squared() > MIN_VEC_SQ {
+            Some(sampled.normals[0])
         } else {
             None
         };
-        let frames = compute_polyline_rmf(&new_pts, init_rmf_n);
+        let frames = compute_polyline_rmf(&sampled.pts, init_rmf_n);
         seg_end_frames[seg_idx] = frames.last().copied();
 
         let start_new = old_to_new[&seg.vertices[0]];
@@ -523,14 +864,14 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
         seg_new_verts.push(start_new);
         for k in 1..(target_n - 1) {
             let idx = out_pos.len();
-            out_pos.push(new_pts[k]);
-            out_width.push(new_w[k]);
-            out_thick.push(new_th[k]);
-            out_twist.push(new_tw[k]);
+            out_pos.push(sampled.pts[k]);
+            out_width.push(sampled.widths[k]);
+            out_thick.push(sampled.thicknesses[k]);
+            out_twist.push(sampled.twists[k]);
             let final_n = if spec.recompute_normals || !graph.has_normals {
                 frames[k].normal
             } else {
-                let proj = new_n[k] - frames[k].tangent * new_n[k].dot(frames[k].tangent);
+                let proj = sampled.normals[k] - frames[k].tangent * sampled.normals[k].dot(frames[k].tangent);
                 proj.try_normalize().unwrap_or(frames[k].normal)
             };
             out_normal.push(final_n);
@@ -543,7 +884,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             out_normal[start_new] = if spec.recompute_normals || !graph.has_normals {
                 frames[0].normal
             } else {
-                let proj = new_n[0] - frames[0].tangent * new_n[0].dot(frames[0].tangent);
+                let proj = sampled.normals[0] - frames[0].tangent * sampled.normals[0].dot(frames[0].tangent);
                 proj.try_normalize().unwrap_or(frames[0].normal)
             };
             normal_written[start_new] = true;
@@ -553,17 +894,18 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             out_normal[end_new] = if spec.recompute_normals || !graph.has_normals {
                 last_f.normal
             } else {
-                let last_n = new_n[new_n.len() - 1];
+                let last_n = sampled.normals[sampled.normals.len() - 1];
                 let proj = last_n - last_f.tangent * last_n.dot(last_f.tangent);
                 proj.try_normalize().unwrap_or(last_f.normal)
             };
             normal_written[end_new] = true;
         }
 
-        // Map each resampled edge's region membership from the original edge spanning its midpoint arc.
+        // Map each resampled edge's region membership from the original edge spanning its midpoint parameter.
         let mut mid_cursor = 0_usize;
         for (edge_idx, pair) in seg_new_verts.windows(2).enumerate() {
-            let mid_arc = f64::midpoint(sample_arcs[edge_idx], sample_arcs[edge_idx + 1]);
+            let mid_u = f64::midpoint(sampled.source_u[edge_idx], sampled.source_u[edge_idx + 1]);
+            let mid_arc = mid_u * orig_total;
             while mid_cursor + 1 < seg.edge_indices.len() && orig_s[mid_cursor + 1] < mid_arc {
                 mid_cursor += 1;
             }
@@ -593,6 +935,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
         output_points: out_graph.positions.len(),
         output_edges: out_graph.edges.len(),
         branches,
+        interpolation: spec.interpolation.clone(),
     };
     Ok((out_graph.to_mesh()?, report))
 }
@@ -602,6 +945,7 @@ mod tests {
     use std::f64::consts::PI;
 
     use super::*;
+    use crate::curve::fair::curve_curvature;
 
     #[test]
     fn bishop_rmf_has_no_inflection_flip_on_vertical_s_curve() {
@@ -664,7 +1008,7 @@ mod tests {
                 step_m: None,
                 count: Some(33),
                 curvature_weight: 2.0,
-                smooth_positions: true,
+                interpolation: "linear".to_owned(),
                 recompute_normals: true,
             },
         )
@@ -675,5 +1019,60 @@ mod tests {
             bend_count > straight_count,
             "expected denser sampling in curved S-bend ({bend_count}) than straight shaft ({straight_count})"
         );
+    }
+
+    #[test]
+    fn spline_interpolation_smooths_coarse_polyline_monotonically() {
+        let pts = vec![
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.15, 0.72, 0.05),
+            DVec3::new(0.18, 0.42, 0.02),
+            DVec3::new(0.05, 0.18, -0.04),
+            DVec3::new(-0.04, 0.0, -0.02),
+        ];
+        let n = pts.len();
+        let edges: Vec<[usize; 2]> = (0..n - 1).map(|i| [i, i + 1]).collect();
+        let mesh = CurveGraph::from_parts(
+            pts,
+            vec![0.03; n],
+            vec![0.006; n],
+            vec![0.0; n],
+            vec![DVec3::Z; n],
+            true,
+            edges,
+            BTreeMap::new(),
+        )
+        .expect("graph")
+        .to_mesh()
+        .expect("mesh");
+
+        let run = |mode: &str| {
+            let (out, _) = curve_resample(
+                &mesh,
+                &ResampleSpec {
+                    step_m: None,
+                    count: Some(33),
+                    curvature_weight: 0.5,
+                    interpolation: mode.to_owned(),
+                    recompute_normals: true,
+                },
+            )
+            .expect("resample");
+            (out.clone(), curve_curvature(&out).expect("curvature"))
+        };
+
+        let (lin, lin_curv) = run("linear");
+        let (cr, cr_curv) = run("catmull_rom");
+        let (bs, bs_curv) = run("cubic_bspline");
+
+        // Endpoint vertices are pre-allocated at indices 0 (root) and 1 (tip).
+        assert_eq!(cr.positions[0], mesh.positions[0]);
+        assert_eq!(cr.positions[1], mesh.positions[n - 1]);
+        assert_eq!(bs.positions[0], mesh.positions[0]);
+        assert_eq!(bs.positions[1], mesh.positions[n - 1]);
+        assert!(cr_curv.curvature_variation < lin_curv.curvature_variation);
+        assert!(bs_curv.curvature_variation < cr_curv.curvature_variation);
+        assert!(bs_curv.min_turn_cos > lin_curv.min_turn_cos);
+        assert_eq!(lin.positions.len(), 33);
     }
 }

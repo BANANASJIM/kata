@@ -3,6 +3,7 @@
 pub mod braid;
 pub mod bundle;
 pub mod deform;
+pub mod fair;
 pub mod overlap;
 pub mod rmf;
 pub mod sub_strands;
@@ -481,13 +482,22 @@ impl CurveGraph {
     }
 
     /// Serializes this curve graph back into a validated directed-tree edge-curve `Mesh`.
-    #[allow(clippy::too_many_lines)]
     pub fn to_mesh(&self) -> Result<Mesh, String> {
+        self.to_mesh_with_point_ids(None)
+    }
+
+    /// Serializes this curve graph back into a validated `Mesh`, optionally preserving existing stable point IDs.
+    #[allow(clippy::too_many_lines)]
+    pub fn to_mesh_with_point_ids(&self, preserved_point_ids: Option<&[u64]>) -> Result<Mesh, String> {
         let n = self.positions.len();
         let e = self.edges.len();
         if n == 0 || e == 0 {
             return Err("curve graph produced zero edges".into());
         }
+        let point_ids: Vec<u64> = match preserved_point_ids {
+            Some(ids) if ids.len() == n => ids.to_vec(),
+            _ => (0..n as u64).collect(),
+        };
         let positions: Vec<[f32; 3]> = self
             .positions
             .iter()
@@ -511,10 +521,9 @@ impl CurveGraph {
         for &[u, v] in &self.edges {
             edge_values.push(i32::try_from(u).map_err(|err| err.to_string())?);
             edge_values.push(i32::try_from(v).map_err(|err| err.to_string())?);
-            edge_ids.push([u as u64, v as u64]);
+            edge_ids.push([point_ids[u], point_ids[v]]);
         }
 
-        let point_ids: Vec<u64> = (0..n as u64).collect();
         let mut attributes = BTreeMap::new();
         attributes.insert(
             "point".to_owned(),
@@ -571,7 +580,7 @@ impl CurveGraph {
             .edges
             .iter()
             .map(|&[u, v]| {
-                let (a, b) = (u as u64, v as u64);
+                let (a, b) = (point_ids[u], point_ids[v]);
                 if a <= b { [a, b] } else { [b, a] }
             })
             .collect();

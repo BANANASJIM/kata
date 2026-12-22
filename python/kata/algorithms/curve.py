@@ -1,12 +1,12 @@
 """Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and curve modifiers."""
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
@@ -29,6 +29,42 @@ def _to_float_list(value: float | Sequence[float]) -> list[float]:
     if isinstance(value, (int, float, np.integer, np.floating)):
         return [float(value)]
     return [float(v) for v in value]
+
+
+def _resolve_curve_weights(
+    curves: Geometry,
+    *,
+    ids: Sequence[int] | NDArray[np.uint64] | None,
+    region: str | None,
+    weights: Mapping[str, Any] | ArrayLike | None,
+) -> list[float] | None:
+    if sum(item is not None for item in (ids, region, weights)) > 1:
+        message = "give at most one of ids, region, or weights"
+        raise ValueError(message)
+    if ids is None and region is None and weights is None:
+        return None
+    if region is not None:
+        if not isinstance(region, str):
+            message = f"region must be a str, got {type(region).__name__}"
+            raise TypeError(message)
+        normalized = region.removeprefix(selection.REGION_PREFIX)
+        key = f"{selection.REGION_PREFIX}{normalized}"
+        if key not in curves.edge:
+            known = sorted(
+                name.removeprefix(selection.REGION_PREFIX)
+                for name in curves.edge
+                if name.startswith(selection.REGION_PREFIX)
+            )
+            message = f"no edge region {region!r} in curve geometry; available: {known}"
+            raise ValueError(message)
+        edge_mask = np.asarray(curves.edge[key], dtype=bool)
+        edge_points = np.asarray(curves.edge["point"], dtype=np.intp)
+        point_mask = np.zeros(len(curves.point["id"]), dtype=bool)
+        if bool(edge_mask.any()):
+            point_mask[edge_points[edge_mask].ravel()] = True
+        return point_mask.astype(np.float64).tolist()
+    dense, _ = selection.resolve_point_weights(curves, ids=ids, weights=weights, default_all=False)
+    return None if dense is None else dense.tolist()
 
 
 @query(id="curl_noise_3d")
@@ -70,27 +106,29 @@ def curve_resample(  # noqa: PLR0913
     step_m: float | None = None,
     count: int | None = None,
     curvature_weight: float = 0.0,
-    smooth_positions: bool = True,
+    interpolation: Literal["linear", "catmull_rom", "cubic_bspline"] = "linear",
     recompute_normals: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Resample directed-tree curves along arc length with Bishop RMF and optional curvature adaptation.
+    """Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF.
 
-    Treats `degree != 2` vertices (roots, tips, branch junctions) as exact segment endpoints. When
+    Treats `degree != 2` vertices (roots, tips, branch junctions) as exact segment endpoints. Supports
+    `interpolation` modes `"linear"` (piecewise linear), `"catmull_rom"` (exact interpolating centripetal
+    C1 arcs), and `"cubic_bspline"` (C2 clamped endpoint-interpolating centripetal cubic B-splines). When
     `curvature_weight > 0`, sample density increases smoothly in high-curvature bends while remaining
     sparser along straight shafts. Transports `curve_normal` via Wang 2008 double-reflection RMF.
 
     >>> from kata import Geometry
     >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 1, 0], [0, 0.5, 0.1], [0, 0, 0]]},
     ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
-    >>> out, report = curve_resample(g, count=5, curvature_weight=1.0)
-    >>> report["output_points"], out.whole["deliver"]
-    (5, False)
+    >>> out, report = curve_resample(g, count=5, curvature_weight=1.0, interpolation="cubic_bspline")
+    >>> report["output_points"], report["interpolation"], out.whole["deliver"]
+    (5, 'cubic_bspline', False)
     """
     spec: dict[str, Any] = {
         "step_m": step_m,
         "count": count,
         "curvature_weight": curvature_weight,
-        "smooth_positions": smooth_positions,
+        "interpolation": interpolation,
         "recompute_normals": recompute_normals,
     }
     mesh, report = native.curve_resample(_pack_curves(curves), spec)
@@ -470,3 +508,77 @@ def curve_resolve_overlap(  # noqa: PLR0913
     }
     mesh, report = native.curve_resolve_overlap(_pack_curves(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_fair")
+def curve_fair(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    smooth: float = 0.25,
+    laplacian_weight: float | None = None,
+    biharmonic_weight: float | None = None,
+    pin_roots: bool = True,
+    pin_tips: bool = False,
+    pin_junctions: bool = True,
+    pin_tangents: bool = False,
+    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    fair_attributes: bool = True,
+    preserve_length: bool = True,
+    transport: Literal["rmf", "none"] = "rmf",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver.
+
+    Solves `(M + alpha1 * L1 + alpha2 * L2) x = M x_orig` per maximal unbranched chain via exact
+    pentadiagonal `L D L^T` factorization in float64, damping curvature oscillations while preserving
+    global curve silhouettes. Supports exact root/tip/junction pinning, C1 endpoint tangent locking
+    (`pin_tangents=True`), partial masking via `ids`/`region`/`weights`, non-negative attribute fairing
+    (`curve_width`, `curve_thickness`, `curve_twist`), arc-length preservation, and Wang 2008 RMF normal
+    transport (`transport="rmf"` or `"none"`).
+
+    >>> from kata import Geometry
+    >>> pts = [[0.0, 1.0, 0.0], [0.02, 0.75, 0.0], [-0.02, 0.5, 0.0], [0.02, 0.25, 0.0], [0.0, 0.0, 0.0]]
+    >>> g = Geometry(point={"id": list(range(5)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(4)]}, whole={"deliver": False})
+    >>> out, report = curve_fair(g, smooth=0.5)
+    >>> bool(report["curvature_variation_after"] < report["curvature_variation_before"]), report["chains_faired"]
+    (True, 1)
+    """
+    resolved_weights = _resolve_curve_weights(curves, ids=ids, region=region, weights=weights)
+    spec: dict[str, Any] = {
+        "smooth": smooth,
+        "laplacian_weight": laplacian_weight,
+        "biharmonic_weight": biharmonic_weight,
+        "pin_roots": pin_roots,
+        "pin_tips": pin_tips,
+        "pin_junctions": pin_junctions,
+        "pin_tangents": pin_tangents,
+        "weights": resolved_weights,
+        "fair_attributes": fair_attributes,
+        "preserve_length": preserve_length,
+        "transport": transport,
+    }
+    mesh, report = native.curve_fair(_pack_curves(curves), spec)
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@query(id="curve_curvature")
+def curve_curvature(curves: Geometry) -> dict[str, Any]:
+    """Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain.
+
+    Evaluates `kappa_i = 2 * sin(theta_i / 2) / s_bar_i` at every interior (`degree == 2`) vertex while
+    cleanly ignoring roots, tips, and branch junctions. Returns global and per-chain `max_curvature`,
+    `mean_curvature`, `curvature_variation`, `min_turn_cos`, `inflection_count`, `worst_point_id`, and
+    `worst_kink_deg`.
+
+    >>> import math
+    >>> from kata import Geometry
+    >>> pts = [[0.5 * math.cos(math.pi * i / 8), 0.5 * math.sin(math.pi * i / 8), 0.0] for i in range(9)]
+    >>> g = Geometry(point={"id": list(range(9)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(8)]}, whole={"deliver": False})
+    >>> report = curve_curvature(g)
+    >>> round(report["mean_curvature"], 2), report["inflection_count"]
+    (2.0, 0)
+    """
+    return native.curve_curvature(_pack_curves(curves))
