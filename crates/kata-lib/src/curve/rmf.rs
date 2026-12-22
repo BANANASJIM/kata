@@ -6,7 +6,7 @@ use glam::DVec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::{CurveGraph, stable_orthogonal, to_f32};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, stable_orthogonal, to_f32};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 const MIN_SEG_LEN: f64 = 1e-9;
@@ -196,7 +196,7 @@ pub fn compute_vertex_rmf(graph: &CurveGraph) -> Vec<RmfFrame> {
 /// Transports root normals from `orig_frames` to the current tangents and propagates Wang 2008 RMF across `graph`.
 pub fn transport_graph_normals(graph: &mut CurveGraph, orig_frames: &[RmfFrame]) {
     for &root in &graph.roots {
-        if let Some(&child) = graph.out_edges[root].first() {
+        if let Some(&child) = graph.out_children(root).first() {
             let new_t0 = (graph.positions[child] - graph.positions[root])
                 .try_normalize()
                 .unwrap_or(orig_frames[root].tangent);
@@ -535,6 +535,8 @@ struct SampledSegment {
     thicknesses: Vec<f32>,
     twists: Vec<f32>,
     normals: Vec<DVec3>,
+    /// Weighted source vertex samples `(vertex, weight)` per resampled station for generic point attribute carry.
+    point_samples: Vec<Vec<(usize, f64)>>,
     /// Sample station coordinates in the same monotonic domain as `orig_edge_bounds`.
     region_coords: Vec<f64>,
     /// Original vertex coordinates delimiting `seg.edge_indices` for per-edge region lookup.
@@ -572,6 +574,7 @@ fn resample_segment_linear(
     let mut thicknesses = Vec::with_capacity(target_n);
     let mut twists = Vec::with_capacity(target_n);
     let mut normals = Vec::with_capacity(target_n);
+    let mut point_samples = Vec::with_capacity(target_n);
     let mut cursor = 0_usize;
 
     for (k, &arc) in sample_arcs.iter().enumerate() {
@@ -582,6 +585,7 @@ fn resample_segment_linear(
             thicknesses.push(graph.thicknesses[v0]);
             twists.push(graph.twists[v0]);
             normals.push(graph.normals[v0]);
+            point_samples.push(vec![(v0, 1.0)]);
             continue;
         }
         if k + 1 == target_n {
@@ -591,6 +595,7 @@ fn resample_segment_linear(
             thicknesses.push(graph.thicknesses[vl]);
             twists.push(graph.twists[vl]);
             normals.push(graph.normals[vl]);
+            point_samples.push(vec![(vl, 1.0)]);
             continue;
         }
         while cursor + 1 < orig_s.len() - 1 && orig_s[cursor + 1] < arc {
@@ -623,6 +628,7 @@ fn resample_segment_linear(
                 .try_normalize()
                 .unwrap_or(graph.normals[va]),
         );
+        point_samples.push(vec![(va, 1.0 - alpha), (vb, alpha)]);
     }
 
     SampledSegment {
@@ -631,6 +637,7 @@ fn resample_segment_linear(
         thicknesses,
         twists,
         normals,
+        point_samples,
         region_coords: sample_arcs,
         orig_edge_bounds: orig_s.to_vec(),
     }
@@ -719,6 +726,7 @@ fn resample_segment_spline(
     let mut thicknesses = Vec::with_capacity(target_n);
     let mut twists = Vec::with_capacity(target_n);
     let mut normals = Vec::with_capacity(target_n);
+    let mut point_samples = Vec::with_capacity(target_n);
 
     for (k, &u) in sample_us.iter().enumerate() {
         if k == 0 {
@@ -728,6 +736,7 @@ fn resample_segment_spline(
             thicknesses.push(graph.thicknesses[v0]);
             twists.push(graph.twists[v0]);
             normals.push(graph.normals[v0]);
+            point_samples.push(vec![(v0, 1.0)]);
             continue;
         }
         if k + 1 == target_n {
@@ -737,6 +746,7 @@ fn resample_segment_spline(
             thicknesses.push(graph.thicknesses[vl]);
             twists.push(graph.twists[vl]);
             normals.push(graph.normals[vl]);
+            point_samples.push(vec![(vl, 1.0)]);
             continue;
         }
 
@@ -749,6 +759,14 @@ fn resample_segment_spline(
                 twists.push(to_f32(sample_catmull_rom_scalar(&orig_twists, seg, w)));
                 let raw_n = sample_catmull_rom_vec(&orig_normals, seg, w);
                 normals.push(raw_n.try_normalize().unwrap_or(orig_normals[seg]));
+                // Linear interpolation along the active knot span keeps carried attrs overshoot-free.
+                let dt = u_bar[seg + 1] - u_bar[seg];
+                let alpha = if dt > 1e-12 {
+                    ((u - u_bar[seg]) / dt).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                point_samples.push(vec![(seg_verts[seg], 1.0 - alpha), (seg_verts[seg + 1], alpha)]);
             }
             InterpolationMode::CubicBspline => {
                 let knots = bspline_knots.as_deref().unwrap_or(&[]);
@@ -759,6 +777,11 @@ fn resample_segment_spline(
                 twists.push(to_f32(eval_bspline_scalar(&orig_twists, span, degree, basis)));
                 let raw_n = eval_bspline_vec(&orig_normals, span, degree, basis);
                 normals.push(raw_n.try_normalize().unwrap_or_else(|| orig_normals[span.min(m - 1)]));
+                let mut ws_vec = Vec::with_capacity(degree + 1);
+                for j in 0..=degree {
+                    ws_vec.push((seg_verts[span - degree + j], basis[j]));
+                }
+                point_samples.push(ws_vec);
             }
             InterpolationMode::Linear => unreachable!(),
         }
@@ -786,6 +809,7 @@ fn resample_segment_spline(
         thicknesses,
         twists,
         normals,
+        point_samples,
         region_coords,
         orig_edge_bounds,
     }
@@ -818,7 +842,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
 
     let graph = CurveGraph::from_mesh(mesh)?;
     let segments = graph.segments();
-    let branches = graph.out_edges.iter().filter(|c| c.len() >= 2).count();
+    let branches = (0..graph.positions.len()).filter(|&u| graph.out_degree(u) >= 2).count();
 
     // Pre-allocate endpoint vertex indices so shared roots and branch junctions remain exact shared vertices.
     let mut old_to_new: BTreeMap<usize, usize> = BTreeMap::new();
@@ -830,6 +854,14 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
     let mut out_edges: Vec<[usize; 2]> = Vec::new();
     let mut out_regions: BTreeMap<String, Vec<bool>> =
         graph.edge_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
+    let mut point_carry = PointCarryBuilder::from_graph(&graph);
+    let mut edge_carry = EdgeCarryBuilder::from_graph(&graph);
+    let mut out_point_ids: Option<Vec<u64>> = graph.point_ids.as_ref().map(|_| Vec::new());
+    let mut next_fresh_id: u64 = graph
+        .point_ids
+        .as_ref()
+        .and_then(|ids| ids.iter().copied().max())
+        .map_or(0, |m| m + 1);
 
     for seg in &segments {
         for &old_v in &[seg.vertices[0], seg.vertices[seg.vertices.len() - 1]] {
@@ -840,6 +872,10 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
                 out_thick.push(graph.thicknesses[old_v]);
                 out_twist.push(graph.twists[old_v]);
                 out_normal.push(graph.normals[old_v]);
+                point_carry.push_copy(&graph, old_v);
+                if let (Some(dst_ids), Some(src_ids)) = (&mut out_point_ids, &graph.point_ids) {
+                    dst_ids.push(src_ids[old_v]);
+                }
                 idx
             });
         }
@@ -889,6 +925,11 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
                 proj.try_normalize().unwrap_or(frames[k].normal)
             };
             out_normal.push(final_n);
+            point_carry.push_weighted(&graph, &sampled.point_samples[k]);
+            if let Some(dst_ids) = &mut out_point_ids {
+                dst_ids.push(next_fresh_id);
+                next_fresh_id += 1;
+            }
             normal_written.push(true);
             seg_new_verts.push(idx);
         }
@@ -924,6 +965,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             }
             let src_eid = seg.edge_indices[mid_cursor.min(seg.edge_indices.len() - 1)];
             out_edges.push([pair[0], pair[1]]);
+            edge_carry.push_copy(&graph, src_eid);
             for (name, mask) in &graph.edge_regions {
                 if let Some(vec) = out_regions.get_mut(name) {
                     vec.push(mask[src_eid]);
@@ -932,7 +974,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
         }
     }
 
-    let out_graph = CurveGraph::from_parts(
+    let mut out_graph = CurveGraph::from_parts(
         out_pos,
         out_width,
         out_thick,
@@ -942,6 +984,14 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
         out_edges,
         out_regions,
     )?;
+    let (extra_point_attrs, morphs, joints, weights) = point_carry.finish();
+    out_graph.point_ids = out_point_ids;
+    out_graph.extra_point_attrs = extra_point_attrs;
+    out_graph.extra_edge_attrs = edge_carry.finish();
+    out_graph.morphs = morphs;
+    out_graph.joints = joints;
+    out_graph.weights = weights;
+    out_graph.copy_metadata_from(&graph);
     let report = ResampleReport {
         segments: segments.len(),
         input_points: graph.positions.len(),

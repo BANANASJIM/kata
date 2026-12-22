@@ -278,8 +278,11 @@ def curve_braid(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space.
 
-    Supports `pattern` values `"three_strand"`, `"fishtail"`, and `"french"`. Explicitly rejects branched
-    trees (`out_degree >= 2`) or invalid cyclic topologies with `ValueError`.
+    Supports `pattern` values `"three_strand"`, `"fishtail"`, `"french"`, `"dutch"`, `"rope_twist"`,
+    `"four_strand_flat"`, and `"four_strand_round"`. Clamps weave amplitude against local spine curvature
+    (`kappa * amplitude < 0.85`), decays amplitude to exact zero at `end_u`, preserves/tags domain-agnostic
+    `curve_structure` and `curve_group` point attributes without polluting `edge["region/*"]`, and rejects
+    branched trees (`out_degree >= 2`) or cyclic topologies with `ValueError`.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
@@ -311,6 +314,7 @@ def curve_gather(  # noqa: PLR0913
     *,
     center: Sequence[float],
     axis: Sequence[float] | None = None,
+    mode: Literal["u", "world_plane"] = "u",
     radius_m: float = 0.015,
     gather_u: float = 0.35,
     width_before: float = 0.25,
@@ -323,8 +327,10 @@ def curve_gather(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff.
 
-    Supports optional radial packing clearance (`min_clearance_m`) to prevent collapse and optional post-cinch
-    radial `flare`, while maintaining coherent outward `curve_normal`.
+    Supports `mode="u"` (per-chain normalized arc parameter around `gather_u`) and `mode="world_plane"`
+    (signed world-space axial distance to the plane `(center, axis)` so mixed-length chains cinch into the
+    exact same plane). Enforces coupled arc-length preservation and anti-collapse radial packing clearance
+    (`min_clearance_m`), optional post-cinch `flare`, and coherent outward `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[-0.1, 1.0, 0.0], [-0.1, 0.5, 0.0], [-0.1, 0.0, 0.0],
@@ -338,6 +344,7 @@ def curve_gather(  # noqa: PLR0913
     spec: dict[str, Any] = {
         "center": list(center),
         "axis": None if axis is None else list(axis),
+        "mode": mode,
         "radius_m": radius_m,
         "gather_u": gather_u,
         "width_before": width_before,
@@ -582,3 +589,114 @@ def curve_curvature(curves: Geometry) -> dict[str, Any]:
     (2.0, 0)
     """
     return native.curve_curvature(_pack_curves(curves))
+
+
+@register(id="curve_indent_by_collider")
+def curve_indent_by_collider(  # noqa: PLR0913
+    curves: Geometry,
+    *,
+    surface: Geometry,
+    pressers: Geometry | Sequence[Geometry],
+    min_surface_clearance_m: float = 0.001,
+    presser_clearance_m: float = 0.0005,
+    band_falloff_m: float = 0.015,
+    thickness_compress: float = 0.5,
+    shoulder_bulge: float = 0.0,
+    pin_root: bool = True,
+    preserve_length: bool = True,
+    transport: Literal["rmf", "none"] = "rmf",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`.
+
+    Respects `min_surface_clearance_m`, compresses `curve_thickness` smoothly across the contact band by
+    `thickness_compress`, optionally adds a smooth outward `shoulder_bulge` just outside the contact rim,
+    preserves arc length, and transports `curve_normal` via Wang 2008 RMF.
+
+    >>> from kata import Geometry
+    >>> backing = Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [[0, 1, 2], [0, 2, 3]])
+    >>> presser = Geometry.polygons(
+    ...     [[-1, -0.1, 0.01], [1, -0.1, 0.01], [1, 0.1, 0.01], [-1, 0.1, 0.01]], [[0, 1, 2], [0, 2, 3]]
+    ... )
+    >>> pts = [[0.0, 0.5 - 0.1 * i, 0.03] for i in range(11)]
+    >>> g = Geometry(point={"id": list(range(11)), "position": pts},
+    ...              edge={"point": [[i, i + 1] for i in range(10)]}, whole={"deliver": False})
+    >>> out, report = curve_indent_by_collider(g, surface=backing, pressers=presser)
+    >>> bool(report["indented_vertices"] > 0 and report["min_surface_clearance_m"] >= 0.0009)
+    True
+    """
+    presser_list = [pressers] if isinstance(pressers, Geometry) else list(pressers)
+    spec: dict[str, Any] = {
+        "min_surface_clearance_m": min_surface_clearance_m,
+        "presser_clearance_m": presser_clearance_m,
+        "band_falloff_m": band_falloff_m,
+        "thickness_compress": thickness_compress,
+        "shoulder_bulge": shoulder_bulge,
+        "pin_root": pin_root,
+        "preserve_length": preserve_length,
+        "transport": transport,
+    }
+    mesh, report = native.curve_indent_by_collider(
+        _pack_curves(curves),
+        packing.from_geometry(surface),
+        [packing.from_geometry(p) for p in presser_list],
+        spec,
+    )
+    return packing.to_geometry(mesh, _curve_whole(curves)), report
+
+
+@register(id="curve_wrap_surface")
+def curve_wrap_surface(  # noqa: PLR0913
+    surface: Geometry,
+    *,
+    strands: int = 8,
+    turns: float = 1.5,
+    samples: int = 32,
+    axis: Sequence[float] | None = None,
+    origin: Sequence[float] | None = None,
+    clearance_m: float = 0.002,
+    width_m: float = 0.02,
+    thickness_m: float = 0.006,
+    start_latitude_deg: float = -65.0,
+    end_latitude_deg: float = 70.0,
+    phase_deg: float = 0.0,
+    handedness: float = 1.0,
+    layer_step_m: float = 0.0,
+    tuck_depth_m: float = 0.0,
+    tuck_u: float = 0.18,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Wrap uniformly angularly spaced spiral/loop curves around a target manifold shell `surface`.
+
+    Produces `in_degree <= 1` directed curves with coherent outward `curve_normal`, `curve_group`, and
+    `curve_structure` tags, optional inward tip tuck (`tuck_depth_m`), and strict non-penetration above
+    the target shell (`clearance_m`).
+
+    >>> from kata import Geometry
+    >>> box = Geometry.polygons(
+    ...     [[-0.1, -0.1, -0.1], [0.1, -0.1, -0.1], [0.1, 0.1, -0.1], [-0.1, 0.1, -0.1],
+    ...      [-0.1, -0.1, 0.1], [0.1, -0.1, 0.1], [0.1, 0.1, 0.1], [-0.1, 0.1, 0.1]],
+    ...     [[0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+    ...      [2, 3, 7], [2, 7, 6], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]],
+    ... )
+    >>> wrapped, report = curve_wrap_surface(box, strands=4, turns=1.0, samples=12, tuck_depth_m=0.003)
+    >>> report["strands"], bool(report["min_surface_clearance_m"] >= 0.0019), wrapped.whole["deliver"]
+    (4, True, False)
+    """
+    spec: dict[str, Any] = {
+        "strands": strands,
+        "turns": turns,
+        "samples": samples,
+        "axis": None if axis is None else list(axis),
+        "origin": None if origin is None else list(origin),
+        "clearance_m": clearance_m,
+        "width_m": width_m,
+        "thickness_m": thickness_m,
+        "start_latitude_deg": start_latitude_deg,
+        "end_latitude_deg": end_latitude_deg,
+        "phase_deg": phase_deg,
+        "handedness": handedness,
+        "layer_step_m": layer_step_m,
+        "tuck_depth_m": tuck_depth_m,
+        "tuck_u": tuck_u,
+    }
+    mesh, report = native.curve_wrap_surface(packing.from_geometry(surface), spec)
+    return packing.to_geometry(mesh, {"deliver": False}), report

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use kata_lib::curve::CurveGraph;
 use kata_lib::curve::rmf::{compute_polyline_rmf, polyline_tangents};
+use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,9 @@ fn default_tip() -> String {
 }
 const fn default_uv_pad() -> f64 {
     0.005
+}
+const fn default_root_thickness_floor() -> f64 {
+    0.01
 }
 
 /// Parameters for [`sheet`].
@@ -39,6 +42,8 @@ pub struct SheetSpec {
     pub tip: String,
     #[serde(default)]
     pub thickness_m: Option<f64>,
+    #[serde(default = "default_root_thickness_floor")]
+    pub root_thickness_floor: f64,
     #[serde(default)]
     pub samples: Option<usize>,
     #[serde(default = "default_uv_pad")]
@@ -60,8 +65,12 @@ pub struct SheetReport {
     pub inner_faces: usize,
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn sample_rail(graph: &CurveGraph, verts: &[usize], samples: usize) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>) {
+#[allow(clippy::cast_precision_loss, clippy::type_complexity)]
+fn sample_rail(
+    graph: &CurveGraph,
+    verts: &[usize],
+    samples: usize,
+) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>, Vec<Vec<[f32; 3]>>) {
     let orig: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
     let mut s = Vec::with_capacity(orig.len());
     s.push(0.0_f64);
@@ -72,6 +81,7 @@ fn sample_rail(graph: &CurveGraph, verts: &[usize], samples: usize) -> (Vec<DVec
     let mut pts = Vec::with_capacity(samples);
     let mut thick_vals = Vec::with_capacity(samples);
     let mut nrms = Vec::with_capacity(samples);
+    let mut morph_vals = Vec::with_capacity(samples);
     let mut cur = 0_usize;
     let denom = (samples - 1).max(1) as f64;
     for k in 0..samples {
@@ -100,12 +110,27 @@ fn sample_rail(graph: &CurveGraph, verts: &[usize], samples: usize) -> (Vec<DVec
             .try_normalize()
             .unwrap_or(graph.normals[va]);
         nrms.push(n);
+        let a_f = to_f32(alpha);
+        let m_row: Vec<[f32; 3]> = graph
+            .morphs
+            .iter()
+            .map(|(_, m)| {
+                let pa = m.positions[va];
+                let pb = m.positions[vb];
+                [
+                    (pb[0] - pa[0]).mul_add(a_f, pa[0]),
+                    (pb[1] - pa[1]).mul_add(a_f, pa[1]),
+                    (pb[2] - pa[2]).mul_add(a_f, pa[2]),
+                ]
+            })
+            .collect();
+        morph_vals.push(m_row);
     }
-    (pts, thick_vals, nrms)
+    (pts, thick_vals, nrms, morph_vals)
 }
 
 /// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
-#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
 pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
     let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
     let tip_mode = TipMode::parse(&spec.tip)?;
@@ -113,6 +138,9 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         && (!th.is_finite() || th < 0.0)
     {
         return Err("thickness_m must be finite and nonnegative".into());
+    }
+    if !spec.root_thickness_floor.is_finite() || !(0.0..=1.0).contains(&spec.root_thickness_floor) {
+        return Err("root_thickness_floor must be finite and in [0, 1]".into());
     }
     if let Some(s) = spec.samples
         && s < 2
@@ -148,9 +176,15 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         (0..chains.len() / 2).map(|k| [2 * k, 2 * k + 1]).collect()
     };
 
-    let region_names: Vec<String> = graph.edge_regions.keys().cloned().collect();
+    let region_names: Vec<String> = graph
+        .edge_regions
+        .keys()
+        .filter(|k| k.as_str() != "region/outer" && k.as_str() != "region/inner")
+        .cloned()
+        .collect();
     let region_idx: BTreeMap<String, usize> = region_names.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
-    let mut builder = CardBuilder::new(region_names);
+    let morph_names: Vec<String> = graph.morphs.iter().map(|(name, _)| name.clone()).collect();
+    let mut builder = CardBuilder::new(region_names, morph_names);
     let buckets = section.strip_smooth_buckets();
     let n_pairs = pairs.len();
 
@@ -160,8 +194,8 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (mut l_pts, mut l_th, l_nrm) = sample_rail(&graph, &left_chain.vertices, count);
-        let (mut r_pts, mut r_th, r_nrm) = sample_rail(&graph, &right_chain.vertices, count);
+        let (mut l_pts, mut l_th, l_nrm, mut l_morphs) = sample_rail(&graph, &left_chain.vertices, count);
+        let (mut r_pts, mut r_th, r_nrm, mut r_morphs) = sample_rail(&graph, &right_chain.vertices, count);
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let tangents = polyline_tangents(&centers);
@@ -169,7 +203,6 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let rmf = compute_polyline_rmf(&centers, init_n);
 
         // Ensure left -> right rail ordering produces an outward right-handed frame `(t, s, r = t x s)`.
-        // If rails were supplied in reversed order relative to `rmf[0].normal`, swap left/right for the whole pair.
         let init_span = r_pts[0] - l_pts[0];
         let init_s = (init_span - tangents[0] * init_span.dot(tangents[0]))
             .try_normalize()
@@ -177,24 +210,25 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         if tangents[0].cross(init_s).dot(rmf[0].normal) < 0.0 {
             std::mem::swap(&mut l_pts, &mut r_pts);
             std::mem::swap(&mut l_th, &mut r_th);
+            std::mem::swap(&mut l_morphs, &mut r_morphs);
         }
 
-        // Compute normalized arc length v along centerline.
         let mut s_arc = vec![0.0_f64; count];
         for i in 1..count {
             s_arc[i] = s_arc[i - 1] + centers[i - 1].distance(centers[i]);
         }
         let total_arc = s_arc[count - 1].max(MIN_LEN);
 
-        // UV0 and UV1 slots for this rail pair.
         let slot_w = 1.0 / (n_pairs as f64);
         let pad = (spec.uv_pad * slot_w).min(slot_w * 0.25);
         let u0_range = [
             (pi as f64).mul_add(slot_w, pad),
             ((pi + 1) as f64).mul_add(slot_w, -pad),
         ];
+        let v0_range = [0.0, 1.0];
         let uv1_outer_u = [0.5 * (pi as f64 * slot_w), 0.5 * ((pi + 1) as f64 * slot_w)];
         let uv1_inner_u = [0.5 + uv1_outer_u[0], 0.5 + uv1_outer_u[1]];
+        let strand_index = i32::try_from(pi).unwrap_or(i32::MAX);
 
         let mut active_regions = Vec::new();
         for (name, mask) in &graph.edge_regions {
@@ -205,12 +239,10 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             }
         }
 
-        // Allocate unique smooth groups per bucket for this lock.
         let max_bucket = buckets.iter().copied().max().unwrap_or(0) as usize;
         let group_ids: Vec<u32> = (0..=max_bucket).map(|_| builder.alloc_group()).collect();
         let strip_groups: Vec<u32> = buckets.iter().map(|&b| group_ids[b as usize]).collect();
 
-        // Build strictly right-handed per-station frames `(t, s, r = t x s)` aligned to left->right rail span.
         let mut station_s = Vec::with_capacity(count);
         let mut station_r = Vec::with_capacity(count);
         let mut station_hw = Vec::with_capacity(count);
@@ -224,7 +256,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let hw = (width * 0.5).max(1e-4);
             let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
             let hth = if section.closed {
-                (raw_th * 0.5).max(hw * 0.08).max(1e-4)
+                (raw_th * 0.5).max(hw * spec.root_thickness_floor).max(1e-4)
             } else {
                 raw_th * 0.5
             };
@@ -241,13 +273,16 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         };
         let mut rings = Vec::with_capacity(body_end);
         for i in 0..body_end {
-            rings.push(builder.emit_ring(
+            rings.push(builder.emit_ring_blended(
                 &section,
                 centers[i],
                 station_s[i],
                 station_r[i],
                 station_hw[i],
                 station_hth[i],
+                s_arc[i] / total_arc,
+                &l_morphs[i],
+                &r_morphs[i],
             ));
         }
 
@@ -257,11 +292,13 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 &rings[0],
                 0.0,
                 u0_range,
+                v0_range,
                 uv1_inner_u,
                 station_s[0],
                 tangents[0],
                 true,
                 &active_regions,
+                strand_index,
             );
         }
 
@@ -273,11 +310,13 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 s_arc[i] / total_arc,
                 s_arc[i + 1] / total_arc,
                 u0_range,
+                v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
                 ([station_s[i], station_s[i + 1]], [tangents[i], tangents[i + 1]]),
                 &strip_groups,
                 &active_regions,
+                strand_index,
             );
         }
 
@@ -289,15 +328,28 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                     &rings[last],
                     1.0,
                     u0_range,
+                    v0_range,
                     uv1_inner_u,
                     station_s[last],
                     tangents[last],
                     false,
                     &active_regions,
+                    strand_index,
                 );
             }
         } else {
             let prev_idx = rings.len() - 1;
+            let tip_morphs: Vec<[f32; 3]> = l_morphs[last]
+                .iter()
+                .zip(&r_morphs[last])
+                .map(|(a, b)| {
+                    [
+                        f32::midpoint(a[0], b[0]),
+                        f32::midpoint(a[1], b[1]),
+                        f32::midpoint(a[2], b[2]),
+                    ]
+                })
+                .collect();
             builder.finish_tip(
                 &section,
                 tip_mode,
@@ -306,11 +358,14 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 centers[last],
                 (tangents[last], station_r[last], station_s[last]),
                 (station_hw[last], station_hth[last]),
+                &tip_morphs,
                 u0_range,
+                v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
                 &strip_groups,
                 &active_regions,
+                strand_index,
             );
         }
     }

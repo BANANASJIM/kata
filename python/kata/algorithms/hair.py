@@ -2,7 +2,7 @@
 
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -210,7 +210,10 @@ def hair_cards(  # noqa: PLR0913
     tip: str = "welded_point",
     width_scale: float = 1.0,
     thickness_scale: float = 1.0,
+    root_thickness_floor: float = 0.01,
     uv_pad: float = 0.005,
+    uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
+    uv_slots: int = 8,
     cap_roots: bool = True,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
@@ -220,8 +223,11 @@ def hair_cards(  # noqa: PLR0913
     Supports closed 6-8-vert anime cross-sections (`"crescent"`, `"diamond"`, `"m_ridge"`,
     `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with crisp crease-split ridge normals,
     manifold `out_degree >= 2` splits, clean tips (`"welded_point"`, `"quad_chisel"`, `"blunt_cap"`),
-    dual UV (`uv` strand atlas + `uv1` highlight band / inner-outer wall split), `tangent`, and `flow`.
-    Bind secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
+    configurable closed-section thickness ratio floor (`root_thickness_floor`), dual UV (`uv` strand atlas
+    supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` + `uv1` highlight band / inner-outer wall
+    split), `tangent`, `flow`, `point["curve_u"]`, `face["strand_index"]`, `face["region/outer"]`,
+    `face["region/inner"]`, and propagated `morph/*` targets. Bind secondary chains generically with
+    `rig.cluster_chains` and `skin.bind_chains`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
@@ -236,7 +242,10 @@ def hair_cards(  # noqa: PLR0913
         "tip": tip,
         "width_scale": width_scale,
         "thickness_scale": thickness_scale,
+        "root_thickness_floor": root_thickness_floor,
         "uv_pad": uv_pad,
+        "uv_layout": uv_layout,
+        "uv_slots": uv_slots,
         "cap_roots": cap_roots,
     }
     mesh, report = native.hair_cards(_pack_curves(guides), spec)
@@ -251,6 +260,7 @@ def hair_sheet(  # noqa: PLR0913
     section: str = "crescent",
     tip: str = "welded_point",
     thickness_m: float | None = None,
+    root_thickness_floor: float = 0.01,
     samples: int | None = None,
     uv_pad: float = 0.005,
     custom_section: Sequence[Sequence[float]] | None = None,
@@ -276,6 +286,7 @@ def hair_sheet(  # noqa: PLR0913
         "custom_closed": custom_closed,
         "tip": tip,
         "thickness_m": thickness_m,
+        "root_thickness_floor": root_thickness_floor,
         "samples": samples,
         "uv_pad": uv_pad,
     }
