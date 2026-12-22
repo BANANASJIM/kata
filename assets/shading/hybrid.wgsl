@@ -53,7 +53,7 @@ fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat
     if length(g.tangent.xyz) >= 1e-4 {
         let projected = g.tangent.xyz - n * dot(g.tangent.xyz, n);
         if length(projected) >= 1e-4 {
-            let handedness = select(1.0, g.tangent.w, abs(g.tangent.w) >= 1e-4);
+            let handedness = select(1.0, sign(g.tangent.w), abs(g.tangent.w) >= 1e-4);
             basis_t = unit(projected);
             basis_b = cross(n, basis_t) * handedness;
         }
