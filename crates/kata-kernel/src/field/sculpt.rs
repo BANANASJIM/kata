@@ -166,6 +166,10 @@ impl Selection {
     }
 }
 
+const fn default_crease_pinch() -> f32 {
+    0.5
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Brush {
@@ -179,14 +183,104 @@ pub enum Brush {
         normal: Option<[f32; 3]>,
         through: Option<[f32; 3]>,
     },
+    Pinch {
+        strength: f32,
+        #[serde(default)]
+        toward: Option<[f32; 3]>,
+    },
+    Crease {
+        depth_m: f32,
+        #[serde(default = "default_crease_pinch")]
+        pinch: f32,
+        #[serde(default)]
+        toward: Option<[f32; 3]>,
+    },
 }
 
-fn normals(points: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Vec<Vec3> {
+pub(super) fn normals(points: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Vec<Vec3> {
     let sums = area_sums_f64(faces, points);
     twins
         .iter()
         .map(|&v| sums[v as usize].normalize_or_zero().as_vec3())
         .collect()
+}
+
+pub(super) fn smooth_offsets(
+    points: &[[f32; 3]],
+    faces: &[[u32; 3]],
+    twins: &[u32],
+    active: &[(usize, f32)],
+    iterations: usize,
+    strength: f32,
+) -> Vec<Vec3> {
+    let n = points.len();
+    let mut shift = vec![Vec3::ZERO; n];
+    if iterations == 0 || active.is_empty() || strength == 0.0 {
+        return shift;
+    }
+    let graph = Graph::from_faces(n, faces);
+    let mut smooth = points.to_vec();
+    for _ in 0..iterations {
+        let directions = normals(&smooth, faces, twins);
+        for &(v, w) in active {
+            let neighbors = &graph.0[twins[v] as usize];
+            if !neighbors.is_empty() {
+                let delta = mean(neighbors.iter().map(|&j| Vec3::from(smooth[j]) - Vec3::from(smooth[v])));
+                let dir = directions[v];
+                shift[v] += dir * (delta.dot(dir) * strength * w);
+            }
+        }
+        for &(v, _) in active {
+            smooth[v] = (Vec3::from(points[v]) + shift[v]).to_array();
+            smooth[twins[v] as usize] = smooth[v];
+        }
+    }
+    shift
+}
+
+fn lobe_targets(points: &[[f32; 3]], mask: &[(usize, f32, f32)], toward: Option<[f32; 3]>) -> (Vec3, Vec3) {
+    if let Some(t) = toward {
+        let primary = Vec3::from(t);
+        return (primary, mirror(primary));
+    }
+    let mut p_sum = Vec3::ZERO;
+    let mut p_w = 0.0_f32;
+    let mut m_sum = Vec3::ZERO;
+    let mut m_w = 0.0_f32;
+    let mut all_sum = Vec3::ZERO;
+    let mut all_w = 0.0_f32;
+    for &(v, w, share) in mask {
+        let pos = Vec3::from(points[v]);
+        all_sum += pos * w;
+        all_w += w;
+        if share < 0.5 {
+            let lw = w * (1.0 - share);
+            p_sum += pos * lw;
+            p_w += lw;
+        } else if share > 0.5 {
+            let lw = w * share;
+            m_sum += pos * lw;
+            m_w += lw;
+        }
+    }
+    let primary = (p_w > 0.0).then(|| p_sum / p_w);
+    let mirrored = (m_w > 0.0).then(|| m_sum / m_w);
+    match (primary, mirrored) {
+        (Some(p), Some(m)) => (p, m),
+        (Some(p), None) => (p, mirror(p)),
+        (None, Some(m)) => (mirror(m), m),
+        (None, None) => {
+            let center = if all_w > 0.0 { all_sum / all_w } else { Vec3::ZERO };
+            (center, mirror(center))
+        }
+    }
+}
+
+pub(super) fn tangential_pinch(pos: Vec3, normal: Vec3, target: Vec3, factor: f32) -> Vec3 {
+    let to_target = target - pos;
+    let tangent = to_target - normal * to_target.dot(normal);
+    let clamped = if factor > 0.0 { factor.min(1.0) } else { factor };
+    tangent * clamped
 }
 
 fn active_mask(weights: &[f32], mirror_share: &[f32], n: usize) -> Result<Vec<(usize, f32, f32)>, FieldError> {
@@ -215,6 +309,54 @@ fn active_mask(weights: &[f32], mirror_share: &[f32], n: usize) -> Result<Vec<(u
         .collect()
 }
 
+fn validate_brush(brush: &Brush) -> Result<(), FieldError> {
+    match *brush {
+        Brush::Grab(delta) => {
+            if !Vec3::from(delta).is_finite() {
+                return Err(FieldError("grab delta must be finite".into()));
+            }
+        }
+        Brush::Inflate(distance) => {
+            if !distance.is_finite() {
+                return Err(FieldError("inflate distance must be finite".into()));
+            }
+        }
+        Brush::Flatten { normal, through } => {
+            if normal.is_some_and(|n| !Vec3::from(n).is_finite()) {
+                return Err(FieldError("flatten normal must be finite".into()));
+            }
+            if through.is_some_and(|p| !Vec3::from(p).is_finite()) {
+                return Err(FieldError("flatten through point must be finite".into()));
+            }
+        }
+        Brush::Smooth { strength, .. } => {
+            if !strength.is_finite() {
+                return Err(FieldError("smooth strength must be finite".into()));
+            }
+        }
+        Brush::Pinch { strength, toward } => {
+            if !strength.is_finite() {
+                return Err(FieldError("pinch strength must be finite".into()));
+            }
+            if toward.is_some_and(|p| !Vec3::from(p).is_finite()) {
+                return Err(FieldError("pinch toward point must be finite".into()));
+            }
+        }
+        Brush::Crease { depth_m, pinch, toward } => {
+            if !depth_m.is_finite() {
+                return Err(FieldError("crease depth_m must be finite".into()));
+            }
+            if !pinch.is_finite() {
+                return Err(FieldError("crease pinch must be finite".into()));
+            }
+            if toward.is_some_and(|p| !Vec3::from(p).is_finite()) {
+                return Err(FieldError("crease toward point must be finite".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Per-vertex displacement for one sculpt brush over weighted vertices.
 pub fn brush_offsets(
     mesh: &Mesh,
@@ -228,6 +370,7 @@ pub fn brush_offsets(
     if !scale.is_finite() {
         return Err(FieldError("give a finite sculpt scale".into()));
     }
+    validate_brush(brush)?;
     let mask = active_mask(weights, mirror_share, n)?;
     if scale == 0.0 || mask.is_empty() {
         return Ok(vec![[0.0; 3]; n]);
@@ -238,20 +381,14 @@ pub fn brush_offsets(
     match *brush {
         Brush::Grab(delta) => {
             let delta = Vec3::from(delta);
-            if !delta.is_finite() {
-                return Err(FieldError("grab delta must be finite".into()));
-            }
             for &(v, w, share) in &mask {
-                shift[v] = delta.lerp(mirror(delta), share) * w;
+                shift[v] = delta.lerp(mirror(delta), share) * (w * scale);
             }
         }
         Brush::Inflate(distance) => {
-            if !distance.is_finite() {
-                return Err(FieldError("inflate distance must be finite".into()));
-            }
             let directions = normals(points, &faces, twins);
             for &(v, w, _) in &mask {
-                shift[v] = directions[v] * (w * distance);
+                shift[v] = directions[v] * (w * distance * scale);
             }
         }
         Brush::Flatten { normal, through } => {
@@ -266,32 +403,168 @@ pub fn brush_offsets(
                     .try_normalize()
                     .ok_or_else(|| FieldError("give a nonzero flatten normal; the patch has no mean normal".into()))?;
                 for &(v, w, _) in &mask {
-                    shift[v] = axis * ((center - Vec3::from(points[v])).dot(axis) * w);
+                    shift[v] = axis * ((center - Vec3::from(points[v])).dot(axis) * w * scale);
                 }
             }
         }
         Brush::Smooth { iterations, strength } => {
-            if !strength.is_finite() {
-                return Err(FieldError("smooth strength must be finite".into()));
+            let active: Vec<(usize, f32)> = mask.iter().map(|&(v, w, _)| (v, w)).collect();
+            shift = smooth_offsets(points, &faces, twins, &active, iterations, strength);
+            for d in &mut shift {
+                *d *= scale;
             }
-            let graph = Graph::from_faces(n, &faces);
-            let mut smooth = points.to_vec();
-            for _ in 0..iterations {
-                let directions = normals(&smooth, &faces, twins);
-                for &(v, w, _) in &mask {
-                    let neighbors = &graph.0[twins[v] as usize];
-                    if !neighbors.is_empty() {
-                        let delta = mean(neighbors.iter().map(|&j| Vec3::from(smooth[j]) - Vec3::from(smooth[v])));
-                        let n = directions[v];
-                        shift[v] += n * (delta.dot(n) * strength * w);
-                    }
-                }
-                for &(v, _, _) in &mask {
-                    smooth[v] = (Vec3::from(points[v]) + shift[v]).to_array();
-                    smooth[twins[v] as usize] = smooth[v];
-                }
+        }
+        Brush::Pinch { strength, toward } => {
+            let directions = normals(points, &faces, twins);
+            let (target_primary, target_mirrored) = lobe_targets(points, &mask, toward);
+            for &(v, w, share) in &mask {
+                let target = target_primary.lerp(target_mirrored, share.clamp(0.0, 1.0));
+                shift[v] = tangential_pinch(Vec3::from(points[v]), directions[v], target, strength * w * scale);
+            }
+        }
+        Brush::Crease { depth_m, pinch, toward } => {
+            let directions = normals(points, &faces, twins);
+            let (target_primary, target_mirrored) = lobe_targets(points, &mask, toward);
+            for &(v, w, share) in &mask {
+                let pos = Vec3::from(points[v]);
+                let dir = directions[v];
+                let target = target_primary.lerp(target_mirrored, share.clamp(0.0, 1.0));
+                let indent = -dir * (depth_m * w * scale);
+                let pull = tangential_pinch(pos, dir, target, pinch * w * scale);
+                shift[v] = indent + pull;
             }
         }
     }
-    Ok(shift.into_iter().map(|d| (d * scale).to_array()).collect())
+    Ok(shift.iter().map(Vec3::to_array).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad_grid(side: usize, z_fn: impl Fn(f32, f32) -> f32) -> (Mesh, Vec<u32>) {
+        let mut positions = Vec::with_capacity(side * side);
+        for y in 0..side {
+            for x in 0..side {
+                #[allow(clippy::cast_precision_loss)]
+                let (px, py) = ((x as f32).mul_add(0.1, -0.2), (y as f32).mul_add(0.1, -0.2));
+                positions.push([px, py, z_fn(px, py)]);
+            }
+        }
+        let mut indices = Vec::new();
+        for y in 0..(side - 1) {
+            for x in 0..(side - 1) {
+                #[allow(clippy::cast_possible_truncation)]
+                let a = (y * side + x) as u32;
+                #[allow(clippy::cast_possible_truncation)]
+                let s = side as u32;
+                indices.push([a, a + 1, a + s + 1]);
+                indices.push([a, a + s + 1, a + s]);
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let twins = (0..positions.len() as u32).collect();
+        (
+            Mesh {
+                positions: positions.into(),
+                indices: indices.into(),
+                ..Mesh::default()
+            },
+            twins,
+        )
+    }
+
+    #[test]
+    fn pinch_is_tangential_and_never_overshoots() {
+        let (mesh, twins) = quad_grid(5, |x, _| -0.5 * x * x);
+        let n = mesh.positions.len();
+        let weights = vec![1.0_f32; n];
+        let share = vec![0.0_f32; n];
+        let deltas = brush_offsets(
+            &mesh,
+            &twins,
+            &weights,
+            &share,
+            &Brush::Pinch {
+                strength: 1.5,
+                toward: Some([0.0, 0.0, 0.0]),
+            },
+            1.0,
+        )
+        .expect("pinch");
+        let faces: Vec<_> = mesh.indices.iter().copied().collect();
+        let dirs = normals(&mesh.positions, &faces, &twins);
+        for v in 0..n {
+            let d = Vec3::from(deltas[v]);
+            // Strictly tangential to the vertex normal.
+            assert!(d.dot(dirs[v]).abs() < 1e-6);
+            // Clamped so it never crosses past the projected target.
+            let to_t = Vec3::ZERO - Vec3::from(mesh.positions[v]);
+            let proj = to_t - dirs[v] * to_t.dot(dirs[v]);
+            assert!((d - proj).length() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn crease_indents_positive_raises_negative_and_pinches_per_mirror_lobe() {
+        // Two symmetric patches centered around x = +0.5 and x = -0.5.
+        let positions = vec![
+            [0.4, 0.0, 0.0],
+            [0.6, 0.0, 0.0],
+            [0.5, 0.2, 0.0],
+            [-0.4, 0.0, 0.0],
+            [-0.6, 0.0, 0.0],
+            [-0.5, 0.2, 0.0],
+        ];
+        let indices = vec![[0, 1, 2], [3, 5, 4]];
+        let twins = vec![0, 1, 2, 3, 4, 5];
+        let mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        let weights = vec![1.0; 6];
+        let share = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+        // Positive depth_m indents along -normal (-Z); each lobe pinches toward its OWN centroid (±0.5), NOT x=0.
+        let groove = brush_offsets(
+            &mesh,
+            &twins,
+            &weights,
+            &share,
+            &Brush::Crease {
+                depth_m: 0.02,
+                pinch: 0.5,
+                toward: None,
+            },
+            1.0,
+        )
+        .expect("groove");
+        assert!((groove[0][2] + 0.02).abs() < 1e-6);
+        assert!((groove[3][2] + 0.02).abs() < 1e-6);
+        // Vertex 0 at x=0.4 pulls toward +0.5 (dx > 0), NOT toward 0.0!
+        assert!(groove[0][0] > 0.04, "got {}", groove[0][0]);
+        // Vertex 1 at x=0.6 pulls toward +0.5 (dx < 0).
+        assert!(groove[1][0] < -0.04, "got {}", groove[1][0]);
+        // Mirrored lobe is symmetric.
+        assert!((groove[3][0] + groove[0][0]).abs() < 1e-6);
+        assert!((groove[4][0] + groove[1][0]).abs() < 1e-6);
+
+        // Negative depth_m raises an outward ridge along +normal (+Z).
+        let ridge = brush_offsets(
+            &mesh,
+            &twins,
+            &weights,
+            &share,
+            &Brush::Crease {
+                depth_m: -0.015,
+                pinch: 0.0,
+                toward: None,
+            },
+            1.0,
+        )
+        .expect("ridge");
+        assert!((ridge[0][2] - 0.015).abs() < 1e-6);
+        assert!((ridge[3][2] - 0.015).abs() < 1e-6);
+    }
 }

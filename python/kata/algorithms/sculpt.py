@@ -1,10 +1,10 @@
-"""Soft selection, sculpt brushes and partial point holds."""
+"""Soft selection, sculpt brushes, curve-guided strokes and partial point holds."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
@@ -13,6 +13,12 @@ from kata.kernels import native
 
 MORPH_PREFIX = "morph/"
 PIN_ATTR = "sculpt_pin"
+_STROKE_BRUSHES = frozenset({"crease", "pinch", "inflate", "flatten", "smooth"})
+_STROKE_DISTANCES = frozenset({"geodesic", "euclidean"})
+_TRANSPORTS = frozenset({"surface", "vertex"})
+_CURVE_NDIM = 2
+_CURVE_MIN_POINTS = 2
+_POINT_DIM = 3
 
 
 def _landmark_anchor(geometry: Geometry, name: str) -> dict[str, Any]:
@@ -291,47 +297,56 @@ def _resolve_weights(
     return dense_w, dense_s, missing
 
 
-@register(id="sculpt")
-def sculpt(  # noqa: PLR0913
+def _check_nonneg_int(value: Any, name: str) -> int:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | np.integer):
+        message = f"{name} must be an integer, got {type(value).__name__}"
+        raise TypeError(message)
+    out = int(value)
+    if out < 0:
+        message = f"{name} must be non-negative, got {out}"
+        raise ValueError(message)
+    return out
+
+
+def _check_pair(value: Any, name: str) -> list[float]:
+    if isinstance(value, str | bytes | bytearray) or _contains_bool(value):
+        message = f"{name} must be a pair of real numbers"
+        raise TypeError(message)
+    arr = np.asarray(value, dtype=np.float64)
+    if arr.shape != (2,):
+        message = f"{name} must have length 2, got shape {arr.shape}"
+        raise ValueError(message)
+    if not np.isfinite(arr).all():
+        message = f"{name} values must be finite"
+        raise ValueError(message)
+    return [float(arr[0]), float(arr[1])]
+
+
+def _check_curve(curve: Any) -> list[list[float]]:
+    if isinstance(curve, str | bytes | bytearray) or _contains_bool(curve):
+        message = "curve must be a sequence of finite 3D points"
+        raise TypeError(message)
+    arr = np.asarray(curve, dtype=np.float64)
+    if arr.ndim != _CURVE_NDIM or arr.shape[1] != _POINT_DIM or arr.shape[0] < _CURVE_MIN_POINTS:
+        message = f"curve must have shape (N, 3) with N >= 2, got {arr.shape}"
+        raise ValueError(message)
+    if not np.isfinite(arr).all():
+        message = "curve points must be finite"
+        raise ValueError(message)
+    return [[float(x), float(y), float(z)] for x, y, z in arr]
+
+
+def _apply_deltas(
     geometry: Geometry,
+    deltas: NDArray[np.float32],
     *,
-    brush: Mapping[str, Any],
-    selection: Mapping[str, Any] | None = None,
-    weights: Mapping[str, Any] | None = None,
-    scale: float = 1.0,
-    pin: Any = None,
-    transport: str = "surface",
-    folds: Mapping[str, float] | None = None,
-) -> tuple[Geometry, dict[str, Any]]:
-    """Apply one sculpt brush (`grab`, `inflate`, `smooth`, or `flatten`) over weighted vertices.
-
-    Give either `weights` (from `soft_select`, frozen by stable point ID so upstream edits keep acting on the same
-    material points) or `selection` (recomputed on the current geometry; omit both for the whole geometry). `pin`
-    protects vertices from moving (point IDs, `{region, scale?}`, `{ids, weights?, scale?}`, or `soft_select`
-    output); `point["sculpt_pin"]`, when present, also protects vertices. Transports morphs and normals, updates
-    `rest` on soft bodies, and reports folded triangles.
-    See also: `shape.fair`, `surface.subd_fair`.
-
-    >>> from kata.core.value import Geometry
-    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    >>> out, report = sculpt(g, brush={"grab": [0, 0, 0.25]})
-    >>> out.point["position"][0].tolist(), report["moved"]
-    ([0.0, 0.0, 0.25], 3)
-    """
-    scale = _check_real_float(scale, "sculpt scale")
-    dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin)
-    warnings: list[str] = []
-    if missing:
-        warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
-    if scale == 0.0 or not (dense_w > 0.0).any():
-        if scale != 0.0:
-            warnings.append("sculpt selected no free vertices")
-        report: dict[str, Any] = {"moved": 0, "max_m": 0.0, "missing": missing}
-        if warnings:
-            report["warnings"] = warnings
-        return geometry, report
-
-    deltas = native.sculpt_brush(_selection_mesh(geometry), dense_w, dense_s, brush, scale)
+    transport: str,
+    folds: Mapping[str, float] | None,
+    warnings: list[str],
+) -> tuple[Geometry, int, float, dict[str, Any], dict[str, Any]]:
+    if transport not in _TRANSPORTS:
+        message = f"unknown transport {transport!r}; use 'surface' or 'vertex'"
+        raise ValueError(message)
     has_extra = (
         "rest" in geometry.point
         or "normal" in geometry.corner
@@ -364,7 +379,205 @@ def sculpt(  # noqa: PLR0913
             f"{fold_report['inverted']} inverted, {fold_report['collapsed']} collapsed triangles on {layers}; "
             "see folds.faces and folds.kinds"
         )
+    return out, moved, max_m, fold_report, notes
+
+
+@register(id="sculpt")
+def sculpt(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    brush: Mapping[str, Any],
+    selection: Mapping[str, Any] | None = None,
+    weights: Mapping[str, Any] | None = None,
+    scale: float = 1.0,
+    pin: Any = None,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices.
+
+    Give either `weights` (from `soft_select`, frozen by stable point ID so upstream edits keep acting on the same
+    material points) or `selection` (recomputed on the current geometry; omit both for the whole geometry). `pinch`
+    (`{strength, toward?}`) pulls vertices tangentially toward `toward` or each mirror lobe's weighted centroid
+    without overshooting. `crease` (`{depth_m, pinch?, toward?}`) combines normal indentation (`-normal * depth_m`,
+    so positive `depth_m` carves an inward groove and negative raises an outward ridge) with tangential pinch. `pin`
+    protects vertices from moving (point IDs, `{region, scale?}`, `{ids, weights?, scale?}`, or `soft_select`
+    output); `point["sculpt_pin"]`, when present, also protects vertices. Transports morphs and normals, updates
+    `rest` on soft bodies, and reports folded triangles.
+    See also: `sculpt.stroke`, `shape.fair`, `surface.subd_fair`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> out, report = sculpt(g, brush={"grab": [0, 0, 0.25]})
+    >>> out.point["position"][0].tolist(), report["moved"]
+    ([0.0, 0.0, 0.25], 3)
+    """
+    scale = _check_real_float(scale, "sculpt scale")
+    dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin)
+    warnings: list[str] = []
+    if missing:
+        warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
+    if scale == 0.0 or not (dense_w > 0.0).any():
+        if scale != 0.0:
+            warnings.append("sculpt selected no free vertices")
+        report: dict[str, Any] = {"moved": 0, "max_m": 0.0, "missing": missing}
+        if warnings:
+            report["warnings"] = warnings
+        return geometry, report
+
+    deltas = native.sculpt_brush(_selection_mesh(geometry), dense_w, dense_s, brush, scale)
+    out, moved, max_m, fold_report, notes = _apply_deltas(
+        geometry, deltas, transport=transport, folds=folds, warnings=warnings
+    )
     report = {"moved": moved, "max_m": max_m, "missing": missing, "folds": fold_report} | notes
+    if warnings:
+        report["warnings"] = warnings
+    return out, report
+
+
+def _build_stroke_spec(  # noqa: PLR0913
+    *,
+    curve: ArrayLike,
+    brush: str,
+    radius_m: float,
+    depth_m: float,
+    pinch: float,
+    strength: float,
+    iterations: int,
+    falloff: Sequence[float],
+    taper: Sequence[float],
+    closed: bool,
+    distance: str,
+    mirror: bool,
+    transport: str,
+) -> dict[str, Any]:
+    if brush not in _STROKE_BRUSHES:
+        message = f"unknown stroke brush {brush!r}; expected one of {sorted(_STROKE_BRUSHES)}"
+        raise ValueError(message)
+    if distance not in _STROKE_DISTANCES:
+        message = f"unknown distance mode {distance!r}; expected 'geodesic' or 'euclidean'"
+        raise ValueError(message)
+    if transport not in _TRANSPORTS:
+        message = f"unknown transport {transport!r}; use 'surface' or 'vertex'"
+        raise ValueError(message)
+    if not isinstance(closed, bool | np.bool_):
+        message = f"closed must be a bool, got {type(closed).__name__}"
+        raise TypeError(message)
+    if not isinstance(mirror, bool | np.bool_):
+        message = f"mirror must be a bool, got {type(mirror).__name__}"
+        raise TypeError(message)
+    return {
+        "curve": _check_curve(curve),
+        "brush": brush,
+        "radius_m": _check_real_float(radius_m, "radius_m"),
+        "depth_m": _check_real_float(depth_m, "depth_m"),
+        "pinch": _check_real_float(pinch, "pinch"),
+        "strength": _check_real_float(strength, "strength"),
+        "iterations": _check_nonneg_int(iterations, "iterations"),
+        "falloff": _check_pair(falloff, "falloff"),
+        "taper": _check_pair(taper, "taper"),
+        "closed": bool(closed),
+        "distance": distance,
+        "mirror": bool(mirror),
+    }
+
+
+@register(id="stroke")
+def stroke(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    curve: ArrayLike,
+    brush: str = "crease",
+    radius_m: float,
+    depth_m: float = 0.0,
+    pinch: float = 0.5,
+    strength: float = 1.0,
+    iterations: int = 1,
+    falloff: Sequence[float] = (0.0, 1.0),
+    taper: Sequence[float] = (0.0, 0.0),
+    closed: bool = False,
+    distance: str = "geodesic",
+    mirror: bool = False,
+    region: str | None = None,
+    pin: Any = None,
+    transport: str = "surface",
+    folds: Mapping[str, float] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff.
+
+    Projects `curve` onto `geometry` (restricted to `region` triangles when given) and evaluates one of five brushes:
+    `crease` (inward groove for positive `depth_m`, outward ridge for negative, plus clamped tangential `pinch` toward
+    the curve), `pinch` (pure clamped tangential pull), `inflate` (outward push along `+normal * depth_m`), `flatten`
+    (toward each local projected curve point along its smooth surface normal), or `smooth` (`iterations` passes of
+    normal-projected Laplacian smoothing). Defaults to `distance="geodesic"` so narrow gaps between facing sheets stay
+    isolated; set `region` to act as both edit mask and geodesic propagation barrier. `taper` ramps open-curve
+    endpoints smoothly from zero over `(start, end)` arc-length fractions in `[0, 0.5]`. `mirror=True` evaluates the
+    X-reflected curve without doubling on `X=0`. Preserves topology, attributes, morphs, normals, and soft `rest`.
+    See also: `sculpt.sculpt`, `shape.fair`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> out, report = stroke(g, curve=[[0, 0, 0], [0.5, 0, 0]], brush="crease", radius_m=0.6, depth_m=0.05, pinch=0.0)
+    >>> bool(report["moved"] > 0 and out.point["position"][0, 2] < 0.0)
+    True
+    """
+    spec = _build_stroke_spec(
+        curve=curve,
+        brush=brush,
+        radius_m=radius_m,
+        depth_m=depth_m,
+        pinch=pinch,
+        strength=strength,
+        iterations=iterations,
+        falloff=falloff,
+        taper=taper,
+        closed=closed,
+        distance=distance,
+        mirror=mirror,
+        transport=transport,
+    )
+    region_faces = None if region is None else selection.region_triangles(geometry, region)
+    deltas, stats = native.sculpt_stroke(
+        _selection_mesh(geometry),
+        spec,
+        _pin_weights(geometry, pin),
+        region_faces=region_faces,
+    )
+    curve_length_m = float(stats["curve_length_m"])
+    active_vertices = int(stats["active_vertices"])
+    warnings: list[str] = []
+
+    if not np.any(deltas):
+        opts = folds or {}
+        fold_report = native.folds(
+            _fold_mesh(geometry),
+            _fold_mesh(geometry),
+            min_area_ratio=opts.get("min_area_ratio"),
+            squashed=opts.get("squashed"),
+        )
+        warnings.append("stroke selected no free vertices" if active_vertices == 0 else "stroke moved no vertices")
+        report: dict[str, Any] = {
+            "moved": 0,
+            "max_m": 0.0,
+            "curve_length_m": curve_length_m,
+            "active_vertices": active_vertices,
+            "folds": fold_report,
+            "warnings": warnings,
+        }
+        return geometry, report
+
+    out, moved, max_m, fold_report, notes = _apply_deltas(
+        geometry, deltas, transport=transport, folds=folds, warnings=warnings
+    )
+    if moved == 0:
+        warnings.append("stroke moved no vertices")
+    report = {
+        "moved": moved,
+        "max_m": max_m,
+        "curve_length_m": curve_length_m,
+        "active_vertices": active_vertices,
+        "folds": fold_report,
+    } | notes
     if warnings:
         report["warnings"] = warnings
     return out, report

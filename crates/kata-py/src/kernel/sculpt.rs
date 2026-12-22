@@ -2,6 +2,7 @@ use glam::{DMat3, Vec3};
 use kata_connections::FIELD_TOOLS;
 use kata_kernel::field::displace_mesh;
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
+use kata_kernel::field::stroke::{StrokeSpec, SurfaceHit, stroke_offsets};
 use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
@@ -44,6 +45,68 @@ pub(super) fn kernel_sculpt_brush<'py>(
         })
         .map_err(input)?;
     vectors(py, &deltas)
+}
+
+#[pyfunction(signature=(mesh, spec, pin_free, *, region_faces=None))]
+pub(super) fn kernel_sculpt_stroke<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    spec: &Bound<'py, PyAny>,
+    pin_free: &Bound<'py, PyAny>,
+    region_faces: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let spec: StrokeSpec = from_python(spec, "stroke")?;
+    let pin_free = array::<f32>(pin_free, "pin_free", "float32", &[])?;
+    let region_faces = region_faces
+        .filter(|v| !v.is_none())
+        .map(|v| array::<u32>(v, "region_faces", "uint32", &[]))
+        .transpose()?;
+    let result = py
+        .detach(|| -> Result<_, String> {
+            let twins = position_remap(&mesh.0.positions);
+            let allowed = region_faces.as_deref();
+            let has_faces = allowed.map_or(!mesh.0.indices.is_empty(), |f| !f.is_empty());
+            if mesh.0.positions.is_empty() || !has_faces {
+                return stroke_offsets(&mesh.0, &twins, &pin_free, allowed, &spec, &|_| SurfaceHit {
+                    face: 0,
+                    point: Vec3::ZERO,
+                    barycentric: [1.0, 0.0, 0.0],
+                })
+                .map_err(|e| e.to_string());
+            }
+            let projector = if let Some(faces) = allowed {
+                let mut tris = Vec::with_capacity(faces.len());
+                for &f in faces {
+                    let &tri = mesh
+                        .0
+                        .indices
+                        .get(f as usize)
+                        .ok_or_else(|| format!("region face index {f} out of range 0..{}", mesh.0.indices.len()))?;
+                    tris.push(tri);
+                }
+                Projector::from_triangles(&mesh.0.positions, tris, Some(faces.to_vec().into()))?
+            } else {
+                Projector::new(&mesh.0, None)?
+            };
+            stroke_offsets(&mesh.0, &twins, &pin_free, allowed, &spec, &|p| {
+                let hit = projector.closest(p);
+                SurfaceHit {
+                    face: hit.anchor.face,
+                    point: Vec3::from(hit.point),
+                    barycentric: hit.anchor.barycentric,
+                }
+            })
+            .map_err(|e| e.to_string())
+        })
+        .map_err(input)?;
+    let stats = to_python(
+        py,
+        &json!({
+            "curve_length_m": result.curve_length_m,
+            "active_vertices": result.active_vertices,
+        }),
+    )?;
+    Ok((vectors(py, &result.deltas)?, stats))
 }
 
 #[pyfunction(signature=(mesh, deltas, *, transport="surface"))]

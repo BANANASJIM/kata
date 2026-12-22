@@ -17,6 +17,7 @@ from kata.kernels import native
 from tests.core import toy
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from numpy.typing import ArrayLike
@@ -85,12 +86,14 @@ def _tetra() -> kata.Geometry:
 
 def test_registration_splits_steps_from_read_only_queries() -> None:
     catalog = kata.spec()
-    assert {"sculpt", "hold_points", "offset"} <= set(catalog["steps"])
+    assert {"sculpt", "stroke", "hold_points", "offset"} <= set(catalog["steps"])
     assert {"soft_select", "capture_offset"} <= set(catalog["queries"])
     assert not ({"soft_select", "capture_offset"} & set(catalog["steps"]))
     assert kata.spec("soft_select")["kind"] == "query"
     assert kata.spec("capture_offset")["kind"] == "query"
     assert kata.spec("sculpt")["kind"] == "step"
+    assert kata.spec("stroke")["kind"] == "step"
+    assert kata.spec("sculpt.stroke")["id"] == "stroke"
 
 
 def test_soft_select_handles_seams_islands_mirror_and_pin() -> None:
@@ -675,3 +678,630 @@ def test_soft_select_resolves_uint64_quad_face_ids_and_rejects_bools() -> None:
         sculpt.soft_select(quads, faces=[int(high_face_ids[0])], pin={"ids": [10, 11], "weights": [True, 0.5]})
     with pytest.raises(TypeError, match="ids must"):
         sculpt.hold_points(quads, quads, ids=[True])
+
+
+def _area_normals(geometry: kata.Geometry) -> np.ndarray:
+    pos = geometry.point["position"].astype(np.float64)
+    tris = packing.triangles(geometry)
+    sums = np.zeros_like(pos)
+    cross = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
+    for col in range(3):
+        np.add.at(sums, tris[:, col], cross)
+    norms = np.linalg.norm(sums, axis=1, keepdims=True)
+    return np.asarray(sums / np.where(norms > 0.0, norms, 1.0), dtype=np.float32)
+
+
+def _plane_mesh(  # noqa: PLR0913
+    nx: int,
+    ny: int,
+    *,
+    step: float = 0.005,
+    z: float = 0.0,
+    x0: float = 0.0,
+    y0: float = 0.0,
+    quads: bool = False,
+    symmetric: bool = False,
+    z_fn: Callable[[float, float], float] | None = None,
+) -> kata.Geometry:
+    pts = []
+    for y in range(ny):
+        for x in range(nx):
+            px = x0 + x * step
+            py = y0 + y * step
+            pz = float(z_fn(px, py)) if z_fn is not None else z
+            pts.append([px, py, pz])
+    pos = np.array(pts, dtype=np.float32)
+    if quads:
+        faces = [
+            [y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x]
+            for y in range(ny - 1)
+            for x in range(nx - 1)
+        ]
+        return kata.Geometry.polygons(
+            pos,
+            faces,
+            4,
+            point_ids=np.arange(1000, 1000 + len(pos), dtype=np.uint64),
+            face_ids=np.arange(2000, 2000 + len(faces), dtype=np.uint64),
+        )
+    tris = []
+    for y in range(ny - 1):
+        for x in range(nx - 1):
+            a = y * nx + x
+            if symmetric and 2 * x + 1 < nx - 1:
+                tris.extend([[a, a + 1, a + nx], [a + 1, a + nx + 1, a + nx]])
+            else:
+                tris.extend([[a, a + 1, a + nx + 1], [a, a + nx + 1, a + nx]])
+    return kata.Geometry.polygons(
+        pos,
+        tris,
+        3,
+        point_ids=np.arange(1000, 1000 + len(pos), dtype=np.uint64),
+        face_ids=np.arange(2000, 2000 + len(tris), dtype=np.uint64),
+    )
+
+
+def test_sculpt_pinch_and_crease_brushes_including_mirrored_lobes() -> None:
+    # Curved patch z = -0.5 * x^2: pinch moves strictly tangentially and clamps against overshoot.
+    curved = _plane_mesh(5, 5, step=0.1, x0=-0.2, y0=-0.2, z_fn=lambda x, _y: -0.5 * x * x)
+    pinched, rep = sculpt.sculpt(curved, brush={"pinch": {"strength": 1.8, "toward": [0.0, 0.0, 0.0]}})
+    assert rep["moved"] > 0
+    deltas = pinched.point["position"] - curved.point["position"]
+    v_normals = _area_normals(curved)
+    for i in range(len(deltas)):
+        assert abs(float(np.dot(deltas[i], v_normals[i]))) < 1e-5
+        to_t = -curved.point["position"][i]
+        proj = to_t - v_normals[i] * float(np.dot(to_t, v_normals[i]))
+        np.testing.assert_allclose(deltas[i], proj, atol=1e-5)
+
+    # Two symmetric off-center patches at x = +0.5 and x = -0.5: mirrored selection pinches each lobe to its own center.
+    right_pts = np.array(
+        [[0.4, 0.0, 0.0], [0.6, 0.0, 0.0], [0.6, 0.2, 0.0], [0.4, 0.2, 0.0], [0.5, 0.1, 0.0]], dtype=np.float32
+    )
+    left_pts = right_pts * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    pts = np.vstack([right_pts, left_pts])
+    tris = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4], [5, 9, 6], [6, 9, 7], [7, 9, 8], [8, 9, 5]]
+    two_lobes = kata.Geometry.polygons(pts, tris, 3)
+
+    sel = sculpt.soft_select(two_lobes, at=[0.5, 0.1, 0.0], extent=0.3, mirror=True)
+    creased, c_rep = sculpt.sculpt(two_lobes, brush={"crease": {"depth_m": 0.02, "pinch": 0.5}}, weights=sel)
+    assert c_rep["moved"] == len(pts)
+    cd = creased.point["position"] - two_lobes.point["position"]
+    # Positive depth_m indents inward (-Z); right outer/inner vertices pull toward x=+0.5, NOT x=0.
+    assert cd[4, 2] == pytest.approx(-0.02, abs=1e-6)
+    assert cd[9, 2] == pytest.approx(-0.02, abs=1e-6)
+    assert cd[0, 0] > 0.0  # x=0.4 pulls right toward +0.5
+    assert cd[1, 0] < 0.0  # x=0.6 pulls left toward +0.5
+    assert cd[5, 0] < 0.0  # x=-0.4 pulls left toward -0.5
+    assert cd[6, 0] > 0.0  # x=-0.6 pulls right toward -0.5
+    np.testing.assert_allclose(cd[5:, 0], -cd[:5, 0], atol=1e-6)
+    np.testing.assert_allclose(cd[5:, 1:], cd[:5, 1:], atol=1e-6)
+
+    # Explicit `toward` mirrors across X=0 for the mirrored lobe; negative depth_m raises an outward ridge (+Z).
+    ridge, _ = sculpt.sculpt(
+        two_lobes,
+        brush={"crease": {"depth_m": -0.015, "pinch": 0.5, "toward": [0.55, 0.1, 0.0]}},
+        weights=sel,
+    )
+    rd = ridge.point["position"] - two_lobes.point["position"]
+    assert rd[4, 2] == pytest.approx(0.015, abs=1e-6)
+    assert rd[4, 0] > 0.0  # center at +0.5 pulls toward +0.55
+    assert rd[9, 0] < 0.0  # mirrored center at -0.5 pulls toward -0.55
+
+    # Centerline symmetric patch (share == 0.5 everywhere): stays symmetric on X=0.
+    center = _plane_mesh(5, 5, step=0.1, x0=-0.2, y0=-0.2)
+    sym_sel = sculpt.soft_select(center, at=[0.0, 0.0, 0.0], extent=0.25, mirror=True)
+    pinched_center, _ = sculpt.sculpt(center, brush={"pinch": {"strength": 0.5}}, weights=sym_sel)
+    assert abs(float(pinched_center.point["position"][12, 0])) < 1e-6
+
+    # Invalid brush parameters are rejected.
+    with pytest.raises(ValueError, match=r"finite|JSON|NaN"):
+        sculpt.sculpt(center, brush={"pinch": {"strength": float("nan")}})
+    with pytest.raises(ValueError, match=r"finite|JSON|Infinity"):
+        sculpt.sculpt(center, brush={"crease": {"depth_m": float("inf"), "pinch": 0.5}})
+
+
+def test_stroke_two_sheet_narrow_gap_geodesic_vs_euclidean() -> None:
+    # Two parallel sheets 2 mm apart, radius_m = 10 mm.
+    s1 = _plane_mesh(11, 11, step=0.005, z=0.0, x0=-0.025, y0=0.0)
+    s2 = _plane_mesh(11, 11, step=0.005, z=0.002, x0=-0.025, y0=0.0)
+    n1 = len(s1.point["position"])
+    pos = np.vstack([s1.point["position"], s2.point["position"]])
+    tris = np.vstack([packing.triangles(s1), packing.triangles(s2) + n1])
+    two_sheets = kata.Geometry.polygons(pos, tris, 3)
+
+    curve = [[0.0, 0.01, 0.0], [0.0, 0.04, 0.0]]
+    # Default distance is "geodesic": facing sheet at z=2 mm has exact 0.0 movement.
+    geo_out, geo_rep = sculpt.stroke(two_sheets, curve=curve, brush="crease", radius_m=0.010, depth_m=0.003, pinch=0.4)
+    geo_delta = geo_out.point["position"] - two_sheets.point["position"]
+    assert geo_rep["moved"] > 0
+    assert geo_rep["curve_length_m"] == pytest.approx(0.03, abs=1e-5)
+    assert np.min(geo_delta[:n1, 2]) < -0.002
+    np.testing.assert_array_equal(geo_delta[n1:], 0.0)
+
+    # Explicit distance="euclidean": 2 mm gap < 10 mm radius, so facing sheet DOES move.
+    euc_out, euc_rep = sculpt.stroke(
+        two_sheets,
+        curve=curve,
+        brush="crease",
+        radius_m=0.010,
+        depth_m=0.003,
+        pinch=0.4,
+        distance="euclidean",
+    )
+    euc_delta = euc_out.point["position"] - two_sheets.point["position"]
+    assert euc_rep["moved"] > geo_rep["moved"]
+    assert np.min(euc_delta[n1:, 2]) < -0.001
+
+
+def test_stroke_tapered_furrow_closed_loop_and_mirror_symmetry() -> None:
+    grid = _plane_mesh(21, 21, step=0.005, z=0.0, x0=-0.05, y0=-0.05, symmetric=True)
+
+    # Tapered furrow profile: smooth 0 at both endpoints, peak depth in the middle.
+    tapered, rep = sculpt.stroke(
+        grid,
+        curve=[[0.0, -0.04, 0.0], [0.0, 0.04, 0.0]],
+        brush="crease",
+        radius_m=0.015,
+        depth_m=0.004,
+        pinch=0.3,
+        taper=(0.25, 0.25),
+    )
+    td = tapered.point["position"] - grid.point["position"]
+    assert rep["curve_length_m"] == pytest.approx(0.08, abs=1e-5)
+    # Row y=-0.04 (index 2*21+10), middle y=0.0 (10*21+10), end y=+0.04 (18*21+10).
+    assert abs(float(td[2 * 21 + 10, 2])) < 1e-6
+    assert abs(float(td[18 * 21 + 10, 2])) < 1e-6
+    assert td[10 * 21 + 10, 2] == pytest.approx(-0.004, abs=1e-5)
+    # Quarter-way (y=-0.03 -> s=0.125) is strictly between 0 and peak.
+    assert -0.004 < float(td[4 * 21 + 10, 2]) < 0.0
+
+    # Closed loop stroke: square ring around origin produces uniform groove on all 4 sides including closing segment.
+    loop_curve = [[-0.02, -0.02, 0.0], [0.02, -0.02, 0.0], [0.02, 0.02, 0.0], [-0.02, 0.02, 0.0]]
+    looped, loop_rep = sculpt.stroke(
+        grid, curve=loop_curve, brush="crease", radius_m=0.012, depth_m=0.003, pinch=0.2, closed=True
+    )
+    ld = looped.point["position"] - grid.point["position"]
+    assert loop_rep["curve_length_m"] == pytest.approx(0.16, abs=1e-5)
+    # Midpoints of all 4 edges: (0,-0.02), (0.02,0), (0,0.02), (-0.02,0).
+    for gx, gy in [(10, 6), (14, 10), (10, 14), (6, 10)]:
+        assert ld[gy * 21 + gx, 2] == pytest.approx(-0.003, abs=1e-5)
+
+    # Mirror symmetry: off-center curve produces full-depth symmetric grooves on both sides.
+    off_curve = [[0.025, -0.02, 0.0], [0.025, 0.02, 0.0]]
+    sym_out, _ = sculpt.stroke(
+        grid, curve=off_curve, brush="crease", radius_m=0.012, depth_m=0.004, pinch=0.4, mirror=True
+    )
+    sd = sym_out.point["position"] - grid.point["position"]
+    # x=+0.025 (col 15) and x=-0.025 (col 5) at y=0 (row 10) both reach exact -0.004 depth.
+    assert sd[10 * 21 + 15, 2] == pytest.approx(-0.004, abs=1e-5)
+    assert sd[10 * 21 + 5, 2] == pytest.approx(-0.004, abs=1e-5)
+    # Full bilateral symmetry across every grid vertex.
+    for gy in range(21):
+        for gx in range(21):
+            a = sd[gy * 21 + gx]
+            b = sd[gy * 21 + (20 - gx)]
+            np.testing.assert_allclose(a, [-b[0], b[1], b[2]], atol=1e-6)
+
+    # Centerline curve on X=0 with mirror=True does NOT double depth.
+    center_curve = [[0.0, -0.02, 0.0], [0.0, 0.02, 0.0]]
+    one_side, _ = sculpt.stroke(
+        grid, curve=center_curve, brush="crease", radius_m=0.015, depth_m=0.004, pinch=0.4, mirror=False
+    )
+    mirrored_center, _ = sculpt.stroke(
+        grid, curve=center_curve, brush="crease", radius_m=0.015, depth_m=0.004, pinch=0.4, mirror=True
+    )
+    np.testing.assert_allclose(mirrored_center.point["position"], one_side.point["position"], atol=1e-6)
+
+
+def test_stroke_region_barrier_and_pin_protection() -> None:
+    # Build an 11x5 grid; mask `region/strips` to left strip (x < 0.03) and right strip (x > 0.05), excluding middle.
+    grid = _plane_mesh(11, 5, step=0.01, z=0.0, x0=0.0, y0=0.0)
+    tris = packing.triangles(grid)
+    pos = grid.point["position"]
+    centroids_x = pos[tris].mean(axis=1)[:, 0]
+    left_mask = centroids_x < 0.03
+    strips_mask = (centroids_x < 0.03) | (centroids_x > 0.05)
+    mesh = grid.replace(face={"region/left": left_mask, "region/strips": strips_mask})
+
+    # Stroke near the region/left boundary: vertices strictly outside region/left have zero movement.
+    out_left, _ = sculpt.stroke(
+        mesh,
+        curve=[[0.02, 0.01, 0.0], [0.02, 0.03, 0.0]],
+        brush="crease",
+        radius_m=0.05,
+        depth_m=0.005,
+        region="left",
+    )
+    delta_left = out_left.point["position"] - pos
+    outside_left = pos[:, 0] > 0.0301
+    np.testing.assert_array_equal(delta_left[outside_left], 0.0)
+    assert np.min(delta_left[~outside_left, 2]) < -0.003
+
+    # Region geodesic barrier: radius_m=0.08 easily crosses the 0.02 m gap in Euclidean space,
+    # but geodesic propagation cannot cross the excluded middle strip to reach the right strip.
+    out_strips, _ = sculpt.stroke(
+        mesh,
+        curve=[[0.01, 0.01, 0.0], [0.01, 0.03, 0.0]],
+        brush="crease",
+        radius_m=0.08,
+        depth_m=0.005,
+        region="strips",
+        distance="geodesic",
+    )
+    delta_strips = out_strips.point["position"] - pos
+    right_strip = pos[:, 0] > 0.0501
+    np.testing.assert_array_equal(delta_strips[right_strip], 0.0)
+    assert np.min(delta_strips[pos[:, 0] < 0.0299, 2]) < -0.003
+
+    # Pin protection: explicit point IDs, region pin, and persistent `point["sculpt_pin"]`.
+    pinned_ids = [int(mesh.point["id"][2 * 11 + 1]), int(mesh.point["id"][2 * 11 + 2])]
+    pin_attr = np.zeros(len(pos), dtype=np.float32)
+    pin_attr[2 * 11 + 3] = 1.0
+    pin_attr[2 * 11 + 4] = 0.5
+    pinned_mesh = mesh.replace(point={"sculpt_pin": pin_attr})
+
+    out_pin, _ = sculpt.stroke(
+        pinned_mesh,
+        curve=[[0.0, 0.02, 0.0], [0.06, 0.02, 0.0]],
+        brush="crease",
+        radius_m=0.02,
+        depth_m=0.004,
+        pinch=0.0,
+        pin=pinned_ids,
+    )
+    dp = out_pin.point["position"] - pos
+    np.testing.assert_array_equal(dp[2 * 11 + 1], 0.0)
+    np.testing.assert_array_equal(dp[2 * 11 + 2], 0.0)
+    np.testing.assert_array_equal(dp[2 * 11 + 3], 0.0)
+    assert dp[2 * 11 + 4, 2] == pytest.approx(-0.002, abs=1e-5)
+    assert dp[2 * 11 + 5, 2] == pytest.approx(-0.004, abs=1e-5)
+
+
+def test_stroke_all_five_brushes_folds_and_warnings() -> None:
+    curved = _plane_mesh(11, 11, step=0.01, x0=-0.05, y0=-0.05, z_fn=lambda x, _y: -2.0 * x * x)
+    curve = [[0.0, -0.03, 0.0], [0.0, 0.03, 0.0]]
+
+    # 1. Crease: inward groove for positive depth_m, outward ridge for negative, clamped pinch.
+    groove, g_rep = sculpt.stroke(curved, curve=curve, brush="crease", radius_m=0.03, depth_m=0.004, pinch=2.0)
+    assert g_rep["moved"] > 0
+    assert groove.point["position"][5 * 11 + 5, 2] == pytest.approx(-0.004, abs=1e-5)
+    # On a flat mesh with pinch=2.0, off-center vertices pull to the curve without crossing x < 0.
+    flat_check = _plane_mesh(11, 11, step=0.01, x0=-0.05, y0=-0.05)
+    flat_groove, _ = sculpt.stroke(flat_check, curve=curve, brush="crease", radius_m=0.03, depth_m=0.004, pinch=2.0)
+    assert float(flat_groove.point["position"][5 * 11 + 6, 0]) >= -1e-6
+    assert float(flat_groove.point["position"][5 * 11 + 4, 0]) <= 1e-6
+
+    ridge, _ = sculpt.stroke(curved, curve=curve, brush="crease", radius_m=0.03, depth_m=-0.004, pinch=0.0)
+    assert ridge.point["position"][5 * 11 + 5, 2] == pytest.approx(0.004, abs=1e-5)
+
+    # 2. Pinch: purely tangential pull toward curve, never crosses curve.
+    pinched, p_rep = sculpt.stroke(curved, curve=curve, brush="pinch", radius_m=0.03, pinch=1.5)
+    assert p_rep["moved"] > 0
+    pd = pinched.point["position"] - curved.point["position"]
+    v_normals = _area_normals(curved)
+    for i in range(len(pd)):
+        assert abs(float(np.dot(pd[i], v_normals[i]))) < 1e-5
+    assert 0.0 <= float(pinched.point["position"][5 * 11 + 6, 0]) < 0.01
+
+    # 3. Inflate: pushes outward along +normal.
+    inflated, i_rep = sculpt.stroke(curved, curve=curve, brush="inflate", radius_m=0.03, depth_m=0.005)
+    assert i_rep["moved"] > 0
+    assert inflated.point["position"][5 * 11 + 5, 2] == pytest.approx(0.005, abs=1e-5)
+
+    # 4. Flatten: flattens off-curve curved ridge points toward the local curve tangent plane (z=0).
+    flattened, f_rep = sculpt.stroke(curved, curve=curve, brush="flatten", radius_m=0.03, strength=1.0)
+    assert f_rep["moved"] > 0
+    # At x=+0.01, initial z = -0.0002; flattening toward z=0 lifts it closer to 0.
+    assert float(flattened.point["position"][5 * 11 + 6, 2]) > float(curved.point["position"][5 * 11 + 6, 2])
+
+    # 5. Smooth: reduces a central bump along the curve while leaving distant corners untouched.
+    flat = _plane_mesh(9, 9, step=0.01, x0=-0.04, y0=-0.04)
+    bumped_pos = flat.point["position"].copy()
+    bumped_pos[4 * 9 + 4, 2] = 0.015
+    bumped = flat.replace(point={"position": bumped_pos})
+    smoothed, s_rep = sculpt.stroke(
+        bumped,
+        curve=[[0.0, -0.02, 0.0], [0.0, 0.02, 0.0]],
+        brush="smooth",
+        radius_m=0.02,
+        strength=0.5,
+        iterations=6,
+    )
+    assert s_rep["moved"] > 0
+    assert 0.0 < float(smoothed.point["position"][4 * 9 + 4, 2]) < 0.015
+    np.testing.assert_array_equal(smoothed.point["position"][0], bumped.point["position"][0])
+
+    # Fold detection & warning when a strong pinch collapses adjacent triangles onto the curve.
+    flat_small = _plane_mesh(5, 5, step=0.01, x0=-0.02, y0=-0.02)
+    _, fold_rep = sculpt.stroke(
+        flat_small,
+        curve=[[0.0, -0.01, 0.0], [0.0, 0.01, 0.0]],
+        brush="crease",
+        radius_m=0.015,
+        depth_m=0.0,
+        pinch=5.0,
+        strength=1.0,
+    )
+    assert fold_rep["folds"]["collapsed"] + fold_rep["folds"]["inverted"] > 0
+    assert fold_rep["warnings"]
+
+    # Zero-movement warning when strength == 0 or inflate depth_m == 0.
+    still, still_rep = sculpt.stroke(
+        flat_small, curve=[[0.0, -0.01, 0.0], [0.0, 0.01, 0.0]], brush="inflate", radius_m=0.02, depth_m=0.0
+    )
+    assert still is flat_small
+    assert still_rep["moved"] == 0
+    assert still_rep["warnings"]
+
+
+def test_stroke_attribute_conservation_and_recipe_replay(tmp_path: Path) -> None:
+    quads = _plane_mesh(7, 7, step=0.01, x0=-0.03, y0=-0.03, quads=True)
+    n_pts = len(quads.point["position"])
+    n_corners = len(quads.corner["point"])
+    n_faces = len(quads.face["size"])
+    uvs = np.column_stack([np.linspace(0.0, 1.0, n_corners), np.linspace(1.0, 0.0, n_corners)]).astype(np.float32)
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n_corners, 1))
+    morph = np.tile(np.array([0.0, 0.0, 0.002], dtype=np.float32), (n_pts, 1))
+    skin_j = np.zeros((n_pts, 2), dtype=np.uint16)
+    skin_w = np.tile(np.array([1.0, 0.0], dtype=np.float32), (n_pts, 1))
+    region = np.ones(n_faces, dtype=bool)
+    rich = quads.replace(
+        point={"morph/lift": morph, "skin_joint": skin_j, "skin_weight": skin_w},
+        corner={"uv": uvs, "normal": normals},
+        face={"region/patch": region},
+        whole={"tag": "keep"},
+    )
+    soft = simulate.soften(rich, material={"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0})
+    rot_z = np.array([[0, -1, 0, 0], [1, 0, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=np.float64)
+    posed = shape.transform(soft, matrix=rot_z)
+
+    out, rep = sculpt.stroke(
+        posed,
+        curve=[[0.0, -0.02, 0.0], [0.0, 0.02, 0.0]],
+        brush="crease",
+        radius_m=0.02,
+        depth_m=0.004,
+        pinch=0.3,
+        taper=(0.2, 0.2),
+    )
+    assert rep["moved"] > 0
+    assert rep["rest_turned_from_pose"] is True
+    # Topology (all quads), stable IDs, UVs, regions, skin weights, morphs, corner normals, whole metadata preserved.
+    np.testing.assert_array_equal(out.face["size"], quads.face["size"])
+    np.testing.assert_array_equal(out.point["id"], quads.point["id"])
+    np.testing.assert_array_equal(out.face["id"], quads.face["id"])
+    np.testing.assert_array_equal(out.corner["uv"], uvs)
+    np.testing.assert_array_equal(out.face["region/patch"], region)
+    np.testing.assert_array_equal(out.point["skin_joint"], skin_j)
+    np.testing.assert_array_equal(out.point["skin_weight"], skin_w)
+    assert "morph/lift" in out.point
+    assert "normal" in out.corner
+    assert out.whole["tag"] == "keep"
+    # Posed rest coordinates moved by the inverse-rotated stroke delta.
+    assert np.linalg.norm(out.point["rest"] - soft.point["rest"]) > 1e-3
+
+    # Recipe replay determinism across save/open and cold cache rebuild.
+    lib = kata.Library(tmp_path / "lib")
+    asset = lib.add("sheet", rich, kind="geometry", **toy.ABOUT)
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "sheet", id="load", value=asset)
+        .apply(
+            sculpt.stroke,
+            "sheet",
+            id="furrow",
+            curve=[[0.0, -0.02, 0.0], [0.0, 0.02, 0.0]],
+            brush="crease",
+            radius_m=0.02,
+            depth_m=0.004,
+            pinch=0.3,
+            taper=(0.2, 0.2),
+            mirror=True,
+        )
+    )
+    expected = c["sheet"]
+    assert isinstance(expected, kata.Geometry)
+    saved = tmp_path / "saved"
+    kata.save(c, saved)
+    shutil.rmtree(saved / "cache")
+    rebuilt = kata.open(saved, lib)["sheet"]
+    assert isinstance(rebuilt, kata.Geometry)
+    np.testing.assert_array_equal(rebuilt.point["position"], expected.point["position"])
+    np.testing.assert_array_equal(rebuilt.face["size"], expected.face["size"])
+
+
+def test_stroke_validation() -> None:
+    g = _plane_mesh(5, 5, step=0.01)
+    line = [[0.0, 0.0, 0.0], [0.02, 0.0, 0.0]]
+
+    with pytest.raises(ValueError, match="unknown stroke brush"):
+        sculpt.stroke(g, curve=line, brush="grab", radius_m=0.01)
+    with pytest.raises(ValueError, match="unknown distance mode"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, distance="manhattan")
+    with pytest.raises(ValueError, match="unknown transport"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, transport="magic")
+    with pytest.raises(ValueError, match="shape"):
+        sculpt.stroke(g, curve=[[0.0, 0.0, 0.0]], radius_m=0.01)
+    with pytest.raises(ValueError, match="positive total length"):
+        sculpt.stroke(g, curve=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], radius_m=0.01)
+    with pytest.raises(ValueError, match="finite"):
+        sculpt.stroke(g, curve=[[0.0, 0.0, float("nan")], [0.01, 0.0, 0.0]], radius_m=0.01)
+    with pytest.raises(TypeError, match="curve"):
+        sculpt.stroke(g, curve=[[True, 0.0, 0.0], [0.01, 0.0, 0.0]], radius_m=0.01)
+    with pytest.raises(ValueError, match="positive"):
+        sculpt.stroke(g, curve=line, radius_m=0.0)
+    with pytest.raises(ValueError, match="falloff"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, falloff=(0.8, 0.2))
+    with pytest.raises(ValueError, match="taper"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, taper=(0.6, 0.0))
+    with pytest.raises(ValueError, match="non-negative"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, iterations=-1)
+    with pytest.raises(TypeError, match="iterations"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, iterations=True)
+    with pytest.raises(TypeError, match="closed"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, closed=1)
+    with pytest.raises(TypeError, match="mirror"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, mirror=1)
+    with pytest.raises(ValueError, match="no region"):
+        sculpt.stroke(g, curve=line, radius_m=0.01, region="missing")
+    with pytest.raises(ValueError, match=r"split the curve|increase radius_m"):
+        sculpt.stroke(g, curve=[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], radius_m=0.001, depth_m=0.001)
+
+
+def test_stroke_region_seam_welding_and_off_region_boundary_guard() -> None:
+    # Split seam twins (2,4) and (3,6) on `_patch()` with region="near" stay welded; unused row 0 and row 5 stay 0.
+    patch = _patch()
+    for distance in ("geodesic", "euclidean"):
+        out, rep = sculpt.stroke(
+            patch,
+            curve=[[0.1, 0.1, 0.0], [0.5, 0.5, 0.0]],
+            brush="crease",
+            radius_m=1.5,
+            depth_m=0.05,
+            pinch=0.2,
+            region="near",
+            distance=distance,
+        )
+        assert rep["moved"] > 0
+        delta = out.point["position"] - patch.point["position"]
+        np.testing.assert_allclose(delta[2], delta[4], atol=1e-6)
+        np.testing.assert_allclose(delta[3], delta[6], atol=1e-6)
+        np.testing.assert_array_equal(delta[0], 0.0)
+        np.testing.assert_array_equal(delta[5], 0.0)
+        assert float(delta[2, 2]) < -1e-3
+        assert float(delta[3, 2]) < -1e-3
+
+    # Bilateral mesh x in [-0.05, 0.05], one-sided region="left" (x >= 0), mirror=True -> zero phantom trench at x=0.
+    grid = _plane_mesh(21, 9, step=0.005, z=0.0, x0=-0.05, y0=0.0)
+    tris = packing.triangles(grid)
+    pos = grid.point["position"]
+    cx = pos[tris].mean(axis=1)[:, 0]
+    mesh = grid.replace(face={"region/left": cx >= 0.0, "region/strip": (cx >= 0.0) & (cx <= 0.03)})
+
+    for distance in ("geodesic", "euclidean"):
+        out_m, _ = sculpt.stroke(
+            mesh,
+            curve=[[0.02, 0.01, 0.0], [0.02, 0.03, 0.0]],
+            brush="crease",
+            radius_m=0.01,
+            depth_m=0.004,
+            pinch=0.3,
+            region="left",
+            mirror=True,
+            distance=distance,
+        )
+        dm = out_m.point["position"] - pos
+        np.testing.assert_array_equal(dm[np.abs(pos[:, 0]) < 1e-6], 0.0)
+        assert dm[4 * 21 + 14, 2] == pytest.approx(-0.004, abs=1e-5)
+
+        # Off-region curve at x=0.08 with region="strip" ending at x=0.03 -> moved == 0.
+        out_off, rep_off = sculpt.stroke(
+            mesh,
+            curve=[[0.08, 0.01, 0.0], [0.08, 0.03, 0.0]],
+            brush="crease",
+            radius_m=0.01,
+            depth_m=0.004,
+            region="strip",
+            distance=distance,
+        )
+        assert out_off is mesh
+        assert rep_off["moved"] == 0
+
+
+def test_stroke_smooth_mirror_pin_euclidean_jump_and_empty_targets() -> None:
+    # Smooth brush with mirror=True and pin: both symmetric bumps smooth down except pinned vertex.
+    flat = _plane_mesh(13, 7, step=0.01, x0=-0.06, y0=-0.03, symmetric=True)
+    pos = flat.point["position"].copy()
+    right_peak = 3 * 13 + 9  # x = +0.03, y = 0.0
+    left_peak = 3 * 13 + 3  # x = -0.03, y = 0.0
+    pos[right_peak, 2] = 0.015
+    pos[left_peak, 2] = 0.015
+    bumped = flat.replace(point={"position": pos})
+
+    both, rep_both = sculpt.stroke(
+        bumped,
+        curve=[[0.03, -0.02, 0.0], [0.03, 0.02, 0.0]],
+        brush="smooth",
+        radius_m=0.02,
+        strength=0.5,
+        iterations=6,
+        mirror=True,
+    )
+    assert rep_both["moved"] > 0
+    assert 0.0 < float(both.point["position"][right_peak, 2]) < 0.015
+    assert both.point["position"][left_peak, 2] == pytest.approx(both.point["position"][right_peak, 2], abs=1e-6)
+
+    pinned_left, _ = sculpt.stroke(
+        bumped,
+        curve=[[0.03, -0.02, 0.0], [0.03, 0.02, 0.0]],
+        brush="smooth",
+        radius_m=0.02,
+        strength=0.5,
+        iterations=6,
+        mirror=True,
+        pin=[int(bumped.point["id"][left_peak])],
+    )
+    assert pinned_left.point["position"][left_peak, 2] == pytest.approx(0.015, abs=1e-6)
+    assert float(pinned_left.point["position"][right_peak, 2]) < 0.015
+
+    # Euclidean max_jump guard prevents phantom bridge across a gap onto a sheet behind the gap.
+    left_s = _plane_mesh(7, 5, step=0.005, z=0.0, x0=-0.045, y0=0.0)
+    right_s = _plane_mesh(7, 5, step=0.005, z=0.0, x0=0.015, y0=0.0)
+    mid_s = _plane_mesh(3, 5, step=0.005, z=0.006, x0=-0.005, y0=0.0)
+    n_left = len(left_s.point["position"])
+    n_mid_start = n_left + len(right_s.point["position"])
+    tri_pos = np.vstack([left_s.point["position"], right_s.point["position"], mid_s.point["position"]])
+    tri_idx = np.vstack(
+        [
+            packing.triangles(left_s),
+            packing.triangles(right_s) + n_left,
+            packing.triangles(mid_s) + n_mid_start,
+        ]
+    )
+    gapped = kata.Geometry.polygons(tri_pos, tri_idx, 3)
+    out_gap, _ = sculpt.stroke(
+        gapped,
+        curve=[[-0.03, 0.01, -0.02], [0.03, 0.01, -0.02]],
+        brush="crease",
+        radius_m=0.008,
+        depth_m=0.004,
+        pinch=0.0,
+        distance="euclidean",
+    )
+    d_gap = out_gap.point["position"] - tri_pos
+    assert np.min(d_gap[:n_left, 2]) < -0.001
+    assert np.min(d_gap[n_left:n_mid_start, 2]) < -0.001
+    np.testing.assert_array_equal(d_gap[n_mid_start:], 0.0)
+
+    # Empty region and 0-triangle point cloud return untouched geometry with warning.
+    empty_reg = flat.replace(face={"region/none": np.zeros(len(flat.face["size"]), dtype=bool)})
+    out_empty_reg, rep_empty_reg = sculpt.stroke(
+        empty_reg,
+        curve=[[0.0, -0.01, 0.0], [0.0, 0.01, 0.0]],
+        brush="crease",
+        radius_m=0.01,
+        depth_m=0.004,
+        region="none",
+    )
+    assert out_empty_reg is empty_reg
+    assert rep_empty_reg["moved"] == 0
+    assert rep_empty_reg["active_vertices"] == 0
+    assert rep_empty_reg["warnings"]
+
+    cloud = kata.Geometry(
+        point={"id": np.array([1, 2], dtype=np.uint64), "position": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    out_cloud, rep_cloud = sculpt.stroke(
+        cloud,
+        curve=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+        brush="crease",
+        radius_m=0.2,
+        depth_m=0.01,
+    )
+    assert out_cloud is cloud
+    assert rep_cloud["moved"] == 0
+    assert rep_cloud["active_vertices"] == 0
+    assert rep_cloud["warnings"]

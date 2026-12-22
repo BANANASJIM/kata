@@ -246,6 +246,13 @@ def kernel_sculpt_brush(
     brush: Mapping[str, Any],
     scale: float = 1.0,
 ) -> NDArray[np.float32]: ...
+def kernel_sculpt_stroke(
+    mesh: Part,
+    spec: Mapping[str, Any],
+    pin_free: ArrayLike,
+    *,
+    region_faces: ArrayLike | None = None,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_displace_mesh(
     mesh: Part, deltas: ArrayLike, *, transport: str = "surface"
 ) -> tuple[Part, dict[str, Any]]: ...
