@@ -65,7 +65,7 @@ pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kata_physics::{AttachmentGroup, AttachmentKind, BackendMeta, Body, ContactParams, Kind, PinGroup};
+    use kata_physics::{AttachmentGroup, AttachmentKind, BackendMeta, Body, ContactParams, CrossLink, Kind, PinGroup};
 
     struct MockSolver {
         name: &'static str,
@@ -597,5 +597,648 @@ mod tests {
                 "{label}: attached vertex must follow moving target triangle to z=0.02, got {z}"
             );
         }
+    }
+
+    fn tet_shape_and_volume(pts: &[[f64; 3]], tet: [u32; 4]) -> ([f64; 9], f64) {
+        let p0 = pts[tet[0] as usize];
+        let e1 = [
+            pts[tet[1] as usize][0] - p0[0],
+            pts[tet[1] as usize][1] - p0[1],
+            pts[tet[1] as usize][2] - p0[2],
+        ];
+        let e2 = [
+            pts[tet[2] as usize][0] - p0[0],
+            pts[tet[2] as usize][1] - p0[1],
+            pts[tet[2] as usize][2] - p0[2],
+        ];
+        let e3 = [
+            pts[tet[3] as usize][0] - p0[0],
+            pts[tet[3] as usize][1] - p0[1],
+            pts[tet[3] as usize][2] - p0[2],
+        ];
+        // Column matrix Dm = [e1 e2 e3].
+        let c00 = e2[1].mul_add(e3[2], -(e2[2] * e3[1]));
+        let c01 = e2[2].mul_add(e3[0], -(e2[0] * e3[2]));
+        let c02 = e2[0].mul_add(e3[1], -(e2[1] * e3[0]));
+        let det = e1[2].mul_add(c02, e1[1].mul_add(c01, e1[0] * c00));
+        assert!(det > 0.0, "expected positive tet volume, got det={det}");
+        let inv = 1.0 / det;
+        let shape = [
+            c00 * inv,
+            c01 * inv,
+            c02 * inv,
+            e3[1].mul_add(e1[2], -(e3[2] * e1[1])) * inv,
+            e3[2].mul_add(e1[0], -(e3[0] * e1[2])) * inv,
+            e3[0].mul_add(e1[1], -(e3[1] * e1[0])) * inv,
+            e1[1].mul_add(e2[2], -(e1[2] * e2[1])) * inv,
+            e1[2].mul_add(e2[0], -(e1[0] * e2[2])) * inv,
+            e1[0].mul_add(e2[1], -(e1[1] * e2[0])) * inv,
+        ];
+        (shape, det / 6.0)
+    }
+
+    fn signed_tet_volume(pts: &[[f64; 3]], tet: [u32; 4]) -> f64 {
+        let p0 = pts[tet[0] as usize];
+        let e1 = [
+            pts[tet[1] as usize][0] - p0[0],
+            pts[tet[1] as usize][1] - p0[1],
+            pts[tet[1] as usize][2] - p0[2],
+        ];
+        let e2 = [
+            pts[tet[2] as usize][0] - p0[0],
+            pts[tet[2] as usize][1] - p0[1],
+            pts[tet[2] as usize][2] - p0[2],
+        ];
+        let e3 = [
+            pts[tet[3] as usize][0] - p0[0],
+            pts[tet[3] as usize][1] - p0[1],
+            pts[tet[3] as usize][2] - p0[2],
+        ];
+        let cx = e2[1].mul_add(e3[2], -(e2[2] * e3[1]));
+        let cy = e2[2].mul_add(e3[0], -(e2[0] * e3[2]));
+        let cz = e2[0].mul_add(e3[1], -(e2[1] * e3[0]));
+        e1[2].mul_add(cz, e1[1].mul_add(cy, e1[0] * cx)) / 6.0
+    }
+
+    fn hex_tets(pts: &[[f64; 3]], nx: usize, ny: usize, nz: usize) -> Vec<[u32; 4]> {
+        let idx =
+            |gx: usize, gy: usize, gz: usize| -> u32 { u32::try_from((gz * ny + gy) * nx + gx).expect("small grid") };
+        let mut tets = Vec::new();
+        for gz in 0..(nz - 1) {
+            for gy in 0..(ny - 1) {
+                for gx in 0..(nx - 1) {
+                    let v000 = idx(gx, gy, gz);
+                    let v100 = idx(gx + 1, gy, gz);
+                    let v010 = idx(gx, gy + 1, gz);
+                    let v110 = idx(gx + 1, gy + 1, gz);
+                    let v001 = idx(gx, gy, gz + 1);
+                    let v101 = idx(gx + 1, gy, gz + 1);
+                    let v011 = idx(gx, gy + 1, gz + 1);
+                    let v111 = idx(gx + 1, gy + 1, gz + 1);
+                    let raw = if (gx + gy + gz).is_multiple_of(2) {
+                        [
+                            [v000, v100, v110, v101],
+                            [v000, v110, v010, v011],
+                            [v000, v011, v001, v101],
+                            [v110, v111, v011, v101],
+                            [v000, v110, v011, v101],
+                        ]
+                    } else {
+                        [
+                            [v100, v110, v010, v111],
+                            [v000, v100, v010, v001],
+                            [v100, v101, v001, v111],
+                            [v010, v011, v111, v001],
+                            [v100, v010, v111, v001],
+                        ]
+                    };
+                    for mut t in raw {
+                        if signed_tet_volume(pts, t) < 0.0 {
+                            t.swap(2, 3);
+                        }
+                        tets.push(t);
+                    }
+                }
+            }
+        }
+        tets
+    }
+
+    fn tet_boundary_triangles(tets: &[[u32; 4]]) -> Vec<[u32; 3]> {
+        let mut face_counts: std::collections::HashMap<[u32; 3], (usize, [u32; 3])> = std::collections::HashMap::new();
+        for &[a, b, c, d] in tets {
+            for tri in [[a, c, b], [a, b, d], [a, d, c], [b, c, d]] {
+                let mut key = tri;
+                key.sort_unstable();
+                let entry = face_counts.entry(key).or_insert((0, tri));
+                entry.0 += 1;
+            }
+        }
+        face_counts
+            .into_values()
+            .filter_map(|(cnt, tri)| (cnt == 1).then_some(tri))
+            .collect()
+    }
+
+    fn build_hex_lobe(xs: &[f64], ys: &[f64], zs: &[f64], solid_moduli: [f64; 2]) -> Body {
+        let (nx, ny, nz) = (xs.len(), ys.len(), zs.len());
+        let mut pts = Vec::with_capacity(nx * ny * nz);
+        for &z in zs {
+            for &y in ys {
+                for &x in xs {
+                    pts.push([x, y, z]);
+                }
+            }
+        }
+        let tets = hex_tets(&pts, nx, ny, nz);
+        let (shape, volume): (Vec<_>, Vec<_>) = tets.iter().map(|&t| tet_shape_and_volume(&pts, t)).unzip();
+        let triangles = tet_boundary_triangles(&tets);
+        let back_pins: Vec<u32> = (0..ny)
+            .flat_map(|gy| (0..nx).map(move |gx| u32::try_from(gy * nx + gx).expect("small grid")))
+            .collect();
+        let n_pts = u32::try_from(pts.len()).expect("small");
+        Body {
+            kind: Kind::Soft,
+            rest: pts.clone(),
+            start: pts.clone(),
+            target: pts,
+            triangles,
+            contact_triangles: vec![],
+            surface_points: n_pts,
+            thickness_m: 0.001,
+            volume_density: 1000.0,
+            surface_density: 0.0,
+            solid_moduli,
+            cell_moduli: vec![],
+            membrane_moduli: [0.0, 0.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets,
+            shape,
+            volume,
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![PinGroup {
+                points: back_pins,
+                targets: vec![],
+                stiffness_n_m: 1e6,
+                tolerance_m: 1e-6,
+            }],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        }
+    }
+
+    fn shifted_tet_body(dx: f64, solid_moduli: [f64; 2], loads: Vec<(u32, [f64; 3])>) -> Body {
+        let rest = vec![[dx, 0.0, 0.0], [dx + 0.1, 0.0, 0.0], [dx, 0.1, 0.0], [dx, 0.0, 0.1]];
+        Body {
+            kind: Kind::Soft,
+            rest: rest.clone(),
+            start: rest.clone(),
+            target: rest,
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            contact_triangles: vec![],
+            surface_points: 4,
+            thickness_m: 0.001,
+            volume_density: 1000.0,
+            surface_density: 0.0,
+            solid_moduli,
+            cell_moduli: vec![],
+            membrane_moduli: [0.0, 0.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![[0, 1, 2, 3]],
+            shape: vec![[10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0]],
+            volume: vec![0.001 / 6.0],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![PinGroup {
+                points: vec![0, 1, 2],
+                targets: vec![],
+                stiffness_n_m: 1e6,
+                tolerance_m: 1e-6,
+            }],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads,
+        }
+    }
+
+    fn test_continuation_config(continuation_steps: u32) -> Config {
+        Config {
+            threads: 1,
+            attempts: 10,
+            halvings: 15,
+            timeout_s: 60.0,
+            drain_s: 2.0,
+            pin_stiffness_n_m: 1e6,
+            pin_tolerance_m: 1e-6,
+            step_reach_m: 0.01,
+            continuation_steps,
+        }
+    }
+
+    fn loaded_shell_body() -> Body {
+        let s_rest = vec![[0.0, 0.1, 0.0], [0.1, 0.1, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, 0.0]];
+        Body {
+            kind: Kind::Soft,
+            rest: s_rest.clone(),
+            start: s_rest.clone(),
+            target: s_rest,
+            triangles: vec![[0, 2, 1], [1, 2, 3]],
+            contact_triangles: vec![],
+            surface_points: 4,
+            thickness_m: 0.001,
+            volume_density: 0.0,
+            surface_density: 0.5,
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: [20.0, 40.0],
+            tri_rest: vec![],
+            bending_nm: 0.0,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![PinGroup {
+                points: vec![0, 1],
+                targets: vec![],
+                stiffness_n_m: 1e6,
+                tolerance_m: 1e-6,
+            }],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![(2, [0.0, -0.3, 0.0]), (3, [0.0, -0.3, 0.0])],
+        }
+    }
+
+    #[test]
+    fn live_uipc_and_stark_agree_on_nodal_loads_tet_and_shell() {
+        if !kata_uipc::Uipc.available() {
+            assert!(
+                env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        let cfg = test_continuation_config(4);
+        let tet_prob = Problem {
+            tolerance_n: 1e-4,
+            iterations: 140,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![shifted_tet_body(
+                0.0,
+                [1000.0, 3000.0],
+                vec![(3, [0.15, -0.075, -0.25])],
+            )],
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        let u_tet = select(BACKENDS, &tet_prob.required_capabilities(), Some("auto"))
+            .expect("auto selects uipc")
+            .solve(&tet_prob, &cfg)
+            .expect("uipc tet load");
+        assert_eq!(u_tet.backend.name, "uipc");
+        assert!(u_tet.converged, "uipc tet load did not converge");
+        let s_tet = select(BACKENDS, &tet_prob.required_capabilities(), Some("stark"))
+            .expect("stark")
+            .solve(&tet_prob, &cfg)
+            .expect("stark tet load");
+        for k in 0..3 {
+            assert!(
+                (u_tet.positions[0][3][k] - s_tet.positions[0][3][k]).abs() < 4e-4,
+                "tet load axis {k} mismatch: uipc={:?} stark={:?}",
+                u_tet.positions[0][3],
+                s_tet.positions[0][3]
+            );
+        }
+
+        let shell_prob = Problem {
+            tolerance_n: 1e-4,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![loaded_shell_body()],
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        let u_sh = select(BACKENDS, &shell_prob.required_capabilities(), Some("auto"))
+            .expect("auto selects uipc")
+            .solve(&shell_prob, &cfg)
+            .expect("uipc shell load");
+        assert_eq!(u_sh.backend.name, "uipc");
+        assert!(u_sh.converged, "uipc shell load did not converge");
+        let s_sh = select(BACKENDS, &shell_prob.required_capabilities(), Some("stark"))
+            .expect("stark")
+            .solve(&shell_prob, &cfg)
+            .expect("stark shell load");
+        for &idx in &[2usize, 3usize] {
+            for k in 0..3 {
+                assert!(
+                    (u_sh.positions[0][idx][k] - s_sh.positions[0][idx][k]).abs() < 1e-3,
+                    "shell load v{idx} axis {k} mismatch: uipc={:?} stark={:?}",
+                    u_sh.positions[0][idx],
+                    s_sh.positions[0][idx]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_uipc_and_stark_agree_on_cross_links_soft_soft_and_soft_pinned() {
+        if !kata_uipc::Uipc.available() {
+            assert!(
+                env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        let cfg = test_continuation_config(4);
+        let anchor_start = vec![[0.08, 0.0, 0.22], [0.18, 0.0, 0.22], [0.08, 0.1, 0.22]];
+        let anchor_target = vec![[0.08, 0.0, 0.25], [0.18, 0.0, 0.25], [0.08, 0.1, 0.25]];
+        let anchor = attachment_shell(Kind::Pinned, anchor_start, anchor_target, true);
+        let problem = Problem {
+            tolerance_n: 1e-4,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![
+                shifted_tet_body(0.0, [5000.0, 15000.0], vec![]),
+                shifted_tet_body(0.16, [5000.0, 15000.0], vec![]),
+                anchor,
+            ],
+            attachments: vec![],
+            links: vec![
+                CrossLink {
+                    body_a: 0,
+                    node_a: 3,
+                    body_b: 1,
+                    node_b: 3,
+                    rest_m: 0.10,
+                    stiffness_n_m: 120.0,
+                    tension_only: false,
+                },
+                CrossLink {
+                    body_a: 0,
+                    node_a: 3,
+                    body_b: 2,
+                    node_b: 0,
+                    rest_m: 0.08,
+                    stiffness_n_m: 80.0,
+                    tension_only: false,
+                },
+                CrossLink {
+                    body_a: 2,
+                    node_a: 1,
+                    body_b: 1,
+                    node_b: 3,
+                    rest_m: 0.12,
+                    stiffness_n_m: 150.0,
+                    tension_only: false,
+                },
+            ],
+            pair_friction: vec![],
+            pairs: vec![],
+        };
+        let u_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
+            .expect("auto selects uipc for two-sided cross_links")
+            .solve(&problem, &cfg)
+            .expect("uipc cross_links");
+        assert_eq!(u_reply.backend.name, "uipc");
+        assert!(u_reply.converged, "uipc cross_links did not converge");
+        let s_reply = select(BACKENDS, &problem.required_capabilities(), Some("stark"))
+            .expect("stark")
+            .solve(&problem, &cfg)
+            .expect("stark cross_links");
+
+        for b_idx in [0usize, 1usize] {
+            for k in 0..3 {
+                assert!(
+                    (u_reply.positions[b_idx][3][k] - s_reply.positions[b_idx][3][k]).abs() < 1.5e-3,
+                    "cross_link body {b_idx} axis {k} mismatch: uipc={:?} stark={:?}",
+                    u_reply.positions[b_idx][3],
+                    s_reply.positions[b_idx][3]
+                );
+            }
+        }
+        assert!(u_reply.positions[0][3][0] > 0.005);
+        assert!(u_reply.positions[1][3][0] < 0.155);
+        assert!(u_reply.positions[0][3][2] > 0.105);
+    }
+
+    fn mirror_lobe_x(src: &Body) -> Body {
+        let mirror_pts = |v: &[[f64; 3]]| -> Vec<[f64; 3]> { v.iter().map(|&[x, y, z]| [-x, y, z]).collect() };
+        let rest = mirror_pts(&src.rest);
+        let start = mirror_pts(&src.start);
+        let target = mirror_pts(&src.target);
+        let triangles = src.triangles.iter().map(|&[a, b, c]| [a, c, b]).collect();
+        let tets: Vec<[u32; 4]> = src.tets.iter().map(|&[a, b, c, d]| [a, b, d, c]).collect();
+        let (shape, volume): (Vec<_>, Vec<_>) = tets.iter().map(|&t| tet_shape_and_volume(&rest, t)).unzip();
+        Body {
+            rest,
+            start,
+            target,
+            triangles,
+            tets,
+            shape,
+            volume,
+            loads: src.loads.iter().map(|&(i, [fx, fy, fz])| (i, [-fx, fy, fz])).collect(),
+            ..src.clone()
+        }
+    }
+
+    fn build_dual_lobe_shell(ys: &[f64]) -> (Body, Vec<u32>) {
+        let sh_profile: [(f64, f64); 9] = [
+            (-0.088, 0.050),
+            (-0.050, 0.053),
+            (-0.012, 0.053),
+            (-0.009, 0.036),
+            (0.000, 0.022),
+            (0.009, 0.036),
+            (0.012, 0.053),
+            (0.050, 0.053),
+            (0.088, 0.050),
+        ];
+        let mut sh_pts = Vec::with_capacity(27);
+        for &y in ys {
+            for &(x, z) in &sh_profile {
+                sh_pts.push([x, y, z]);
+            }
+        }
+        let sh_idx = |col: usize, row: usize| -> u32 { u32::try_from(row * 9 + col).expect("grid") };
+        let mut sh_tris = Vec::with_capacity(32);
+        let mut sh_contact_tris = Vec::new();
+        for row in 0..2 {
+            for col in 0..8 {
+                let a = sh_idx(col, row);
+                let b = sh_idx(col + 1, row);
+                let c = sh_idx(col + 1, row + 1);
+                let d = sh_idx(col, row + 1);
+                let (t0, t1) = if col < 4 {
+                    ([a, b, c], [a, c, d])
+                } else {
+                    ([a, b, d], [b, c, d])
+                };
+                sh_tris.push(t0);
+                sh_tris.push(t1);
+                if (1..7).contains(&col) {
+                    sh_contact_tris.push(t0);
+                    sh_contact_tris.push(t1);
+                }
+            }
+        }
+        let midline_pins: Vec<u32> = (0..3).map(|row| sh_idx(4, row)).collect();
+        let shell = Body {
+            kind: Kind::Soft,
+            rest: sh_pts.clone(),
+            start: sh_pts.clone(),
+            target: sh_pts,
+            triangles: sh_tris,
+            contact_triangles: sh_contact_tris,
+            surface_points: 27,
+            thickness_m: 0.001,
+            volume_density: 0.0,
+            surface_density: 0.25,
+            solid_moduli: [0.0, 0.0],
+            cell_moduli: vec![],
+            membrane_moduli: [10.0, 20.0],
+            tri_rest: vec![],
+            bending_nm: 1e-4,
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            segments: vec![],
+            hinges: vec![],
+            pin_groups: vec![PinGroup {
+                points: midline_pins.clone(),
+                targets: vec![],
+                stiffness_n_m: 1e6,
+                tolerance_m: 1e-6,
+            }],
+            guide_n_m: 0.0,
+            proximal_n_m: 0.0,
+            loads: vec![],
+        };
+        (shell, midline_pins)
+    }
+
+    fn build_dual_lobe_problem() -> (Problem, Vec<u32>) {
+        let ys = [-0.03, 0.0, 0.03];
+        let zs = [0.0, 0.05];
+        let mut left_lobe = build_hex_lobe(&[-0.085, -0.050, -0.015], &ys, &zs, [1200.0, 9600.0]);
+        let lobe_idx =
+            |gx: usize, gy: usize, gz: usize| -> u32 { u32::try_from((gz * 3 + gy) * 3 + gx).expect("grid") };
+        let left_fx = [0.50, 0.25, 0.0];
+        for gy in 0..3 {
+            for (gx, &fx) in left_fx.iter().enumerate() {
+                left_lobe.loads.push((lobe_idx(gx, gy, 1), [fx, 0.0, 0.0]));
+            }
+        }
+        let right_lobe = mirror_lobe_x(&left_lobe);
+        let (shell, midline_pins) = build_dual_lobe_shell(&ys);
+        let sh_idx = |col: usize, row: usize| -> u32 { u32::try_from(row * 9 + col).expect("grid") };
+        let mut links = Vec::new();
+        for row in 0..3 {
+            for (col, lobe_body, l_ix, stiffness_n_m) in [
+                (0usize, 0u32, 0usize, 300.0),
+                (1, 0, 1, 500.0),
+                (2, 0, 2, 600.0),
+                (6, 1, 2, 600.0),
+                (7, 1, 1, 500.0),
+                (8, 1, 0, 300.0),
+            ] {
+                links.push(CrossLink {
+                    body_a: 2,
+                    node_a: sh_idx(col, row),
+                    body_b: lobe_body,
+                    node_b: lobe_idx(l_ix, row, 1),
+                    rest_m: 0.003,
+                    stiffness_n_m,
+                    tension_only: false,
+                });
+            }
+        }
+        let problem = Problem {
+            tolerance_n: 1e-3,
+            iterations: 80,
+            gravity: [0.0, 0.0, 0.0],
+            contact: ContactParams::default(),
+            bodies: vec![left_lobe, right_lobe, shell],
+            attachments: vec![],
+            links,
+            pair_friction: vec![0.1, 0.1, 0.1, 0.1],
+            pairs: vec![[2, 2], [0, 1], [0, 2], [1, 2]],
+        };
+        (problem, midline_pins)
+    }
+
+    #[test]
+    fn coupled_dual_lobe_membrane_self_contact_forms_valley() {
+        if !kata_uipc::Uipc.available() {
+            assert!(
+                env::var_os("KATA_REQUIRE_UIPC").is_none(),
+                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
+            );
+            return;
+        }
+        let (problem, midline_pins) = build_dual_lobe_problem();
+        let cfg = test_continuation_config(8);
+        let reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
+            .expect("auto routes coupled dual-lobe problem to uipc")
+            .solve(&problem, &cfg)
+            .expect("coupled dual-lobe membrane solve");
+        assert_eq!(reply.backend.name, "uipc");
+        assert!(
+            reply.converged,
+            "coupled dual-lobe solve did not converge: residual={} steps={}",
+            reply.residual_n, reply.newton_steps
+        );
+
+        for lobe_i in [0usize, 1usize] {
+            let inv = problem.bodies[lobe_i]
+                .tets
+                .iter()
+                .filter(|&&t| signed_tet_volume(&reply.positions[lobe_i], t) <= 0.0)
+                .count();
+            assert_eq!(inv, 0, "lobe {lobe_i} had {inv} inverted tets");
+        }
+
+        let sh_out = &reply.positions[2];
+        for &p in &midline_pins {
+            let pos = sh_out[p as usize];
+            assert!(
+                pos[0].abs() < 5e-5 && (pos[2] - 0.022).abs() < 5e-5,
+                "midline pin {p} drifted: {pos:?}"
+            );
+        }
+
+        let sh_idx = |col: usize, row: usize| -> usize { row * 9 + col };
+        let mut final_shoulder_gap = f64::INFINITY;
+        let mut final_wall_gap = f64::INFINITY;
+        for row in 0..3 {
+            let left_shoulder = sh_out[sh_idx(2, row)];
+            let right_shoulder = sh_out[sh_idx(6, row)];
+            let left_wall_x = sh_out[sh_idx(3, row)][0];
+            let right_wall_x = sh_out[sh_idx(5, row)][0];
+            let sh_dist = (0..3)
+                .map(|k| (right_shoulder[k] - left_shoulder[k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!(
+                left_wall_x < 0.0 && right_wall_x > 0.0 && right_wall_x - left_wall_x > 5e-4,
+                "row {row} medial walls crossed or penetrated IPC barrier: wall=({left_wall_x}, {right_wall_x})"
+            );
+            assert!(
+                right_shoulder[0] > left_shoulder[0] && sh_dist > 2e-4,
+                "row {row} medial shoulders crossed or penetrated IPC barrier: left={left_shoulder:?} right={right_shoulder:?}"
+            );
+            final_shoulder_gap = final_shoulder_gap.min(right_shoulder[0] - left_shoulder[0]);
+            final_wall_gap = final_wall_gap.min(right_wall_x - left_wall_x);
+        }
+        assert!(
+            final_shoulder_gap < 0.35 * 0.024 && final_wall_gap < 0.6 * 0.018,
+            "medial valley did not narrow enough: shoulder {final_shoulder_gap:.4}, wall {final_wall_gap:.4}"
+        );
+
+        let rest_depth = 0.053 - 0.022;
+        let z_mid = sh_out[sh_idx(4, 1)][2];
+        let z_left_peak = (0..4)
+            .map(|c| sh_out[sh_idx(c, 1)][2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let z_right_peak = (5..9)
+            .map(|c| sh_out[sh_idx(c, 1)][2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let final_depth = f64::midpoint(z_left_peak, z_right_peak) - z_mid;
+        assert!(
+            final_depth > rest_depth + 0.0025,
+            "expected deeper valley than rest ({rest_depth:.4} m), got {final_depth:.4} m"
+        );
     }
 }

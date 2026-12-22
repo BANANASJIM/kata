@@ -926,6 +926,25 @@ mod tests {
         });
         pinned_soft_pin.bodies.push(pinned);
         assert!(pinned_soft_pin.required_capabilities().soft_pins);
+
+        // Per-body contact_triangles sets contact_subsets only; disabling contact channels sets contact_primitive_filter only.
+        let mut subset_prob = sample_solid_problem();
+        subset_prob.bodies[0].contact_triangles = vec![[0, 1, 2]];
+        let subset_caps = subset_prob.required_capabilities();
+        assert!(subset_caps.contact_subsets);
+        assert!(!subset_caps.contact_primitive_filter);
+
+        let mut filter_tp = sample_solid_problem();
+        filter_tp.contact.triangle_point_enabled = false;
+        let filter_tp_caps = filter_tp.required_capabilities();
+        assert!(!filter_tp_caps.contact_subsets);
+        assert!(filter_tp_caps.contact_primitive_filter);
+
+        let mut filter_ee = sample_solid_problem();
+        filter_ee.contact.edge_edge_enabled = false;
+        let filter_ee_caps = filter_ee.required_capabilities();
+        assert!(!filter_ee_caps.contact_subsets);
+        assert!(filter_ee_caps.contact_primitive_filter);
     }
 
     #[test]

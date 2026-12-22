@@ -1718,3 +1718,257 @@ def test_soft_diagnostics_post_soft_solve_agreement() -> None:
     assert diag["anchor_drift_max_m"] < 1e-6
     assert diag["stretch_min"] < 1.0
     assert diag["safe_fraction"] == pytest.approx(1.0)
+
+
+def _hex_lobe_fixture(xs: list[float], ys: list[float], zs: list[float]) -> tuple[Geometry, Data]:
+    nx, ny, nz = len(xs), len(ys), len(zs)
+
+    def idx(gx: int, gy: int, gz: int) -> int:
+        return (gz * ny + gy) * nx + gx
+
+    pts = np.array([[x, y, z] for z in zs for y in ys for x in xs], dtype=np.float64)
+    tets: list[list[int]] = []
+    for gz in range(nz - 1):
+        for gy in range(ny - 1):
+            for gx in range(nx - 1):
+                v000, v100 = idx(gx, gy, gz), idx(gx + 1, gy, gz)
+                v010, v110 = idx(gx, gy + 1, gz), idx(gx + 1, gy + 1, gz)
+                v001, v101 = idx(gx, gy, gz + 1), idx(gx + 1, gy, gz + 1)
+                v011, v111 = idx(gx, gy + 1, gz + 1), idx(gx + 1, gy + 1, gz + 1)
+                raw = (
+                    [
+                        [v000, v100, v110, v101],
+                        [v000, v110, v010, v011],
+                        [v000, v011, v001, v101],
+                        [v110, v111, v011, v101],
+                        [v000, v110, v011, v101],
+                    ]
+                    if (gx + gy + gz) % 2 == 0
+                    else [
+                        [v100, v110, v010, v111],
+                        [v000, v100, v010, v001],
+                        [v100, v101, v001, v111],
+                        [v010, v011, v111, v001],
+                        [v100, v010, v111, v001],
+                    ]
+                )
+                for tet in raw:
+                    a, b, c, d = tet
+                    det = float(np.linalg.det(np.stack([pts[b] - pts[a], pts[c] - pts[a], pts[d] - pts[a]], axis=1)))
+                    tets.append([a, b, d, c] if det < 0 else tet)
+
+    face_map: dict[tuple[int, int, int], tuple[int, list[int]]] = {}
+    for a, b, c, d in tets:
+        for tri in ([a, c, b], [a, b, d], [a, d, c], [b, c, d]):
+            s0, s1, s2 = sorted(tri)
+            key = (s0, s1, s2)
+            cnt, stored = face_map.get(key, (0, tri))
+            face_map[key] = (cnt + 1, stored)
+    tris = [tri for cnt, tri in face_map.values() if cnt == 1]
+    geo = simulate.soften(
+        Geometry.polygons(pts.astype(np.float32), tris),
+        material={"kind": "solid", "mu_pa": 1200.0, "kappa_pa": 9600.0},
+    )
+    vol, _ = volume.tet_volume(geo, cells=tets)
+    assert isinstance(vol, Data)
+    return geo, vol
+
+
+def _mirror_lobe_x(geo: Geometry, vol: Data) -> tuple[Geometry, Data]:
+    pts = geo.point["position"].copy()
+    pts[:, 0] = -pts[:, 0]
+    tris = geo.corner["point"].reshape(-1, 3)[:, [0, 2, 1]]
+    mirrored = simulate.soften(
+        Geometry.polygons(pts, tris),
+        material=geo.whole["soft"],
+    )
+    tets = vol.arrays["cells"][:, [0, 1, 3, 2]].tolist()
+    m_vol, _ = volume.tet_volume(mirrored, cells=tets)
+    assert isinstance(m_vol, Data)
+    return mirrored, m_vol
+
+
+@pytest.mark.solver
+def test_uipc_nodal_loads_links_and_contact_regions(monkeypatch: pytest.MonkeyPatch) -> None:
+    backends = ["stark"]
+    if _uipc_cuda_available():
+        backends.append("uipc")
+
+    # 1. Nodal loads + two-sided cross_links parity between Stark and UIPC.
+    pad = simulate.soften(_pad(), material={"kind": "solid", "mu_pa": 5000.0, "kappa_pa": 15000.0})
+    vol = _pad_volume(pad)
+    anchor = Geometry.polygons(
+        [[0.0, 0.0, 0.22], [0.1, 0.0, 0.22], [0.0, 0.1, 0.22]],
+        [[0, 1, 2]],
+        point_ids=[10, 11, 12],
+    )
+    tip_pos: dict[str, np.ndarray] = {}
+    for backend in backends:
+        monkeypatch.setenv("KATA_PHYSICS_BACKEND", backend)
+        res, rep = simulate.soft_solve(
+            bodies={
+                "pad": {"fixed": [0, 1, 2], "density_kg_m3": 1000.0, "loads_n": {3: [0.4, -0.2, 0.0]}},
+                "anchor": {},
+            },
+            volumes=vol,
+            links=[{"bodies": ["pad", "anchor"], "a": 3, "b": 10, "rest_m": 0.06, "stiffness_n_m": 120.0}],
+            continuation_steps=4,
+            iterations=120,
+            tolerance_n=1e-4,
+            pad=pad,
+            anchor=anchor,
+        )
+        assert rep["solver"]["name"] == backend
+        assert rep["progress"]["converged"]
+        tip_pos[backend] = res["pad"].arrays["position"][3].astype(np.float64)
+        assert tip_pos[backend][0] > 0.002
+        assert tip_pos[backend][2] > 0.105
+
+    if "uipc" in tip_pos:
+        np.testing.assert_allclose(tip_pos["uipc"], tip_pos["stark"], atol=1.5e-3)
+
+    # 2. Per-body contact_regions on live CUDA (included region stops on floor, excluded region passes through).
+    if not _uipc_cuda_available():
+        return
+    floor = Geometry.polygons(
+        [[-0.4, 0.0, -0.4], [0.4, 0.0, -0.4], [0.4, 0.0, 0.4], [-0.4, 0.0, 0.4]],
+        [[0, 2, 1], [0, 3, 2]],
+    )
+    sheet = simulate.soften(
+        Geometry.polygons(
+            [
+                [-0.15, 0.015, -0.05],
+                [-0.05, 0.015, -0.05],
+                [-0.10, 0.015, 0.05],
+                [0.05, 0.015, -0.05],
+                [0.15, 0.015, -0.05],
+                [0.10, 0.015, 0.05],
+            ],
+            [[0, 2, 1], [3, 5, 4]],
+        ).replace(face={"region/active": np.array([True, False])}),
+        material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0},
+    )
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
+    c_res, c_rep = simulate.soft_solve(
+        bodies={
+            "floor": {"thickness_m": 0.001},
+            "sheet": {"thickness_m": 0.001, "density_kg_m2": 0.25, "contact_regions": ["active"]},
+        },
+        contacts=[["floor", "sheet"]],
+        gravity=[0.0, -9.81, 0.0],
+        iterations=20,
+        tolerance_n=1e-3,
+        floor=floor,
+        sheet=sheet,
+    )
+    assert c_rep["solver"]["name"] == "uipc"
+    s_pos = c_res["sheet"].arrays["position"]
+    assert float(s_pos[:3, 1].min()) > 0.0
+    assert float(s_pos[3:, 1].max()) < -0.05
+
+
+@pytest.mark.solver
+def test_uipc_coupled_dual_lobe_membrane_self_contact_valley(monkeypatch: pytest.MonkeyPatch) -> None:
+    if not _uipc_cuda_available():
+        return
+    ys = [-0.03, 0.0, 0.03]
+    zs = [0.0, 0.05]
+    left_geo, left_vol = _hex_lobe_fixture([-0.085, -0.050, -0.015], ys, zs)
+    right_geo, right_vol = _mirror_lobe_x(left_geo, left_vol)
+    vols = simulate.soft_volumes(left=left_vol, right=right_vol)
+
+    def lobe_id(gx: int, gy: int, gz: int) -> int:
+        return (gz * 3 + gy) * 3 + gx
+
+    back_pins = [lobe_id(gx, gy, 0) for gy in range(3) for gx in range(3)]
+    left_fx = (0.50, 0.25, 0.0)
+    left_loads = {lobe_id(gx, gy, 1): [left_fx[gx], 0.0, 0.0] for gy in range(3) for gx in range(3)}
+    right_loads = {lobe_id(gx, gy, 1): [-left_fx[gx], 0.0, 0.0] for gy in range(3) for gx in range(3)}
+
+    profile = [
+        (-0.088, 0.050),
+        (-0.050, 0.053),
+        (-0.012, 0.053),
+        (-0.009, 0.036),
+        (0.000, 0.022),
+        (0.009, 0.036),
+        (0.012, 0.053),
+        (0.050, 0.053),
+        (0.088, 0.050),
+    ]
+    sh_pts = np.array([[x, y, z] for y in ys for x, z in profile], dtype=np.float32)
+    sh_tris: list[list[int]] = []
+    central_mask: list[bool] = []
+    for row in range(2):
+        for col in range(8):
+            a, b = row * 9 + col, row * 9 + col + 1
+            c, d = (row + 1) * 9 + col + 1, (row + 1) * 9 + col
+            tris_pair = [[a, b, c], [a, c, d]] if col < 4 else [[a, b, d], [b, c, d]]
+            sh_tris.extend(tris_pair)
+            in_center = 1 <= col < 7
+            central_mask.extend([in_center, in_center])
+    shell_geo = simulate.soften(
+        Geometry.polygons(sh_pts, sh_tris).replace(face={"region/central": np.array(central_mask)}),
+        material={"kind": "membrane", "tension_n_m": 10.0, "area_n_m": 20.0},
+    )
+    midline = [row * 9 + 4 for row in range(3)]
+    tether_specs = (
+        (0, "left", 0, 300.0),
+        (1, "left", 1, 500.0),
+        (2, "left", 2, 600.0),
+        (6, "right", 2, 600.0),
+        (7, "right", 1, 500.0),
+        (8, "right", 0, 300.0),
+    )
+    coupled_links = [
+        {
+            "bodies": ["shell", lobe_name],
+            "a": row * 9 + col,
+            "b": lobe_id(l_ix, row, 1),
+            "rest_m": 0.003,
+            "stiffness_n_m": stiff,
+        }
+        for row in range(3)
+        for col, lobe_name, l_ix, stiff in tether_specs
+    ]
+
+    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "auto")
+    k_res, k_rep = simulate.soft_solve(
+        bodies={
+            "left": {"fixed": back_pins, "density_kg_m3": 1000.0, "thickness_m": 0.001, "loads_n": left_loads},
+            "right": {"fixed": back_pins, "density_kg_m3": 1000.0, "thickness_m": 0.001, "loads_n": right_loads},
+            "shell": {
+                "fixed": midline,
+                "density_kg_m2": 0.25,
+                "thickness_m": 0.001,
+                "bending_nm": 1e-4,
+                "contact_regions": ["central"],
+            },
+        },
+        volumes=vols,
+        links=coupled_links,
+        contacts=[["shell", "shell"], ["left", "right"], ["left", "shell"], ["right", "shell"]],
+        pair_friction=[0.1, 0.1, 0.1, 0.1],
+        continuation_steps=8,
+        iterations=80,
+        tolerance_n=1e-3,
+        left=left_geo,
+        right=right_geo,
+        shell=shell_geo,
+    )
+    assert k_rep["solver"]["name"] == "uipc"
+    assert k_rep["progress"]["converged"]
+    assert k_rep["geometry"]["crossing_free"]
+    assert k_rep["geometry"]["inverted_cells"] == {"left": [], "right": []}
+    assert simulate.soft_diagnostics(left_geo, volume=left_vol, state=k_res["left"])["inverted_count"] == 0
+    assert simulate.soft_diagnostics(right_geo, volume=right_vol, state=k_res["right"])["inverted_count"] == 0
+
+    sh_out = k_res["shell"].arrays["position"].astype(np.float64)
+    np.testing.assert_allclose(sh_out[midline, 2], 0.022, atol=5e-5)
+    for row in range(3):
+        assert sh_out[row * 9 + 3, 0] < 0.0 < sh_out[row * 9 + 5, 0]
+        assert sh_out[row * 9 + 5, 0] - sh_out[row * 9 + 3, 0] > 5e-4
+        assert sh_out[row * 9 + 6, 0] > sh_out[row * 9 + 2, 0]
+        assert sh_out[row * 9 + 6, 0] - sh_out[row * 9 + 2, 0] < 0.009
+    z_flank = 0.5 * (float(sh_out[9:13, 2].max()) + float(sh_out[14:18, 2].max()))
+    assert z_flank - sh_out[9 + 4, 2] > (0.053 - 0.022) + 0.0025
