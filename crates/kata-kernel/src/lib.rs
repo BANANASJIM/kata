@@ -130,8 +130,16 @@ mod tests {
                 edges: None,
             },
         );
+        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let turning = normal_matrices(&[rot]);
+        let Ok(baked3) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+            return;
+        };
+        let tan3 = baked3.attributes["tangent"].as_floats().expect("floats");
+        assert!((tan3[0]).abs() < 1e-5 && (tan3[1] - 1.0).abs() < 1e-5 && (tan3[2]).abs() < 1e-5);
+
         mesh.attributes.insert(
-            "TANGENT".into(),
+            "tangent".into(),
             Attribute {
                 level: Level::Corner,
                 carry: Carry::Linear,
@@ -140,14 +148,10 @@ mod tests {
                 edges: None,
             },
         );
-        let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turning = normal_matrices(&[rot]);
-        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+        let Ok(baked4) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
             return;
         };
-        let tan3 = baked.attributes["tangent"].as_floats().expect("floats");
-        assert!((tan3[0]).abs() < 1e-5 && (tan3[1] - 1.0).abs() < 1e-5 && (tan3[2]).abs() < 1e-5);
-        let tan4 = baked.attributes["TANGENT"].as_floats().expect("floats");
+        let tan4 = baked4.attributes["tangent"].as_floats().expect("floats");
         assert!((tan4[0] + 1.0).abs() < 1e-5 && (tan4[1]).abs() < 1e-5 && (tan4[3] + 1.0).abs() < 1e-5);
     }
 
@@ -192,16 +196,6 @@ mod tests {
                 edges: None,
             },
         );
-        mesh.attributes.insert(
-            "TANGENT".into(),
-            Attribute {
-                level: Level::Corner,
-                carry: Carry::Linear,
-                width: 4,
-                values: Values::F32(vec![0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0].into()),
-                edges: None,
-            },
-        );
         let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let turning = normal_matrices(&[rot]);
         let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Recompute) else {
@@ -220,13 +214,6 @@ mod tests {
             assert!(row[0].abs() < 1e-5 && (row[1] - 1.0).abs() < 1e-5 && row[2].abs() < 1e-5);
             assert!((row[3] - expected_w).abs() < 1e-5);
         }
-        let tan_upper = baked.attributes["TANGENT"].as_floats().expect("floats");
-        assert!(
-            (tan_upper[0] + 1.0).abs() < 1e-5
-                && tan_upper[1].abs() < 1e-5
-                && tan_upper[2].abs() < 1e-5
-                && (tan_upper[3] + 1.0).abs() < 1e-5
-        );
     }
 
     #[test]

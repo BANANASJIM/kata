@@ -3,7 +3,7 @@ use landmarks::{landmark, polygon_children};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kata_model::standard::standard;
+use kata_model::standard::core_standard;
 use kata_model::{Attribute, Carry, Column, Level, Mesh, Morph, Spec, Values, element_id};
 
 use kata_model::{SkinColumns, SkinRows};
@@ -69,7 +69,7 @@ type Sources = [(u32, f32)];
 /// A new part whose every row, polygon and edge comes from the old part by `stencil`.
 ///
 /// A row that copies one old row with weight 1 is copied exactly; other rows follow the carry of each column, from
-/// `assets/standard.json` for built-in columns and from the attribute itself otherwise. New rows with the same
+/// `python/kata/core/standard.json` for built-in columns and from the attribute itself otherwise. New rows with the same
 /// weights over the same points are one point. A point or polygon that copies one parent keeps its ID; others derive
 /// theirs from the step and their parents. A triangle keeps its parent's regions. A landmark keeps its barycentric
 /// when a child of its triangle has the same corner positions, and otherwise moves to the closest point on the
@@ -81,17 +81,24 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
         (Level::Corner, Some(corners)) => corners,
         _ => rows,
     };
-    let spec = |name: &str| -> Spec {
-        *standard()
-            .attributes
-            .get(name)
-            .unwrap_or_else(|| panic!("the bundled standard lists the built-in column {name}"))
+    let spec = |level: Level, name: &str| -> Spec {
+        core_standard()
+            .carry_spec(level, name)
+            .unwrap_or_else(|| panic!("the canonical core standard lists ({level:?}, {name})"))
     };
-    let fixed = |name: &str, column: &[[f32; 3]]| -> Column<[f32; 3]> {
-        let spec = spec(name);
+    let fixed_spec = |spec: Spec, column: &[[f32; 3]]| -> Column<[f32; 3]> {
         let values = blend(by_level(spec.level), column.as_flattened(), 3, spec.carry, spec.unit)
             .expect("built-in columns blend");
         values.as_chunks().0.into()
+    };
+    let pos_spec = spec(Level::Point, "position");
+    let norm_spec = spec(Level::Corner, "normal");
+    let uv_spec = spec(Level::Corner, "uv");
+    let morph_pos_spec = spec(Level::Point, "morph/*");
+    let morph_norm_spec = Spec {
+        level: Level::Corner,
+        carry: morph_pos_spec.carry,
+        unit: false,
     };
     let (joints, weights) = mesh
         .joints
@@ -105,15 +112,21 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
         positions: stencil
             .placement
             .as_ref()
-            .map_or_else(|| fixed("positions", &mesh.positions), |p| p.positions.clone()),
+            .map_or_else(|| fixed_spec(pos_spec, &mesh.positions), |p| p.positions.clone()),
         indices: stencil.indices.clone(),
         polygon_sizes: stencil.polygon_sizes.clone(),
         point_ids: None,
         face_ids: None,
-        normals: mesh.normals.as_deref().map(|normals| fixed("normals", normals)),
+        normals: mesh.normals.as_deref().map(|normals| fixed_spec(norm_spec, normals)),
         uvs: mesh.uvs.as_deref().map(|uvs| {
-            let spec = spec("uvs");
-            let values = blend(by_level(spec.level), uvs.as_flattened(), 2, spec.carry, spec.unit).expect("uvs blend");
+            let values = blend(
+                by_level(uv_spec.level),
+                uvs.as_flattened(),
+                2,
+                uv_spec.carry,
+                uv_spec.unit,
+            )
+            .expect("uvs blend");
             values.as_chunks().0.into()
         }),
         joints,
@@ -124,8 +137,11 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             .iter()
             .map(|(name, morph)| {
                 let morph = Morph {
-                    positions: fixed("morphs.positions", &morph.positions),
-                    normals: morph.normals.as_deref().map(|normals| fixed("morphs.normals", normals)),
+                    positions: fixed_spec(morph_pos_spec, &morph.positions),
+                    normals: morph
+                        .normals
+                        .as_deref()
+                        .map(|normals| fixed_spec(morph_norm_spec, normals)),
                 };
                 (name.clone(), morph)
             })

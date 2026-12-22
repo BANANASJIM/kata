@@ -105,43 +105,46 @@ def test_material_schema_matches_rust_view_parser() -> None:
     assert set(export_common.VRM_UNSUPPORTED_DRAW) <= material_schema.DRAW_KEYS
 
 
-# Explicit correspondence between Rust `assets/standard.json["attributes"]` (used by `kata-kernel::resample`)
-# and Python `python/kata/core/standard.json["geometry"]` (used by `kata.core.transfer` and `kata.core.packing`).
-# Each tuple is `(python_element, python_column, expected_rust_level_override)`.
-RUST_TO_PYTHON_STANDARD_COLUMNS: dict[str, tuple[str, str, str | None]] = {
-    "positions": ("point", "position", None),
-    "normals": ("corner", "normal", None),
-    "uvs": ("corner", "uv", None),
-    "joints": ("point", "skin_joint", None),
-    "weights": ("point", "skin_weight", None),
-    "morphs.positions": ("point", "morph/*", None),
-    # Rust `Mesh::morphs` stores optional normal deltas at corner level when carried by resampling.
-    "morphs.normals": ("point", "morph/*", "corner"),
-    "point_ids": ("point", "id", None),
-    "face_ids": ("face", "id", None),
-    "regions": ("face", "region/*", None),
-    # Python stores landmarks in `Geometry.whole["landmarks"]` while Rust resamples them per face.
-    "landmarks": ("whole", "landmarks", "face"),
-}
+MODEL_STANDARD_RS = REPO_ROOT / "crates" / "kata-model" / "src" / "standard.rs"
+CARRY_RS = REPO_ROOT / "crates" / "kata-kernel" / "src" / "field" / "carry.rs"
+BAKE_RS = REPO_ROOT / "crates" / "kata-kernel" / "src" / "bake.rs"
 
 
-def test_standard_json_attributes_stay_in_sync_between_rust_and_python() -> None:
-    rust_standard = json.loads(ASSETS_STANDARD_JSON.read_text(encoding="utf-8"))
-    rust_attrs: dict[str, dict[str, object]] = rust_standard["attributes"]
-
-    assert set(rust_attrs) == set(RUST_TO_PYTHON_STANDARD_COLUMNS), (
-        "assets/standard.json['attributes'] changed; update RUST_TO_PYTHON_STANDARD_COLUMNS "
-        "and verify python/kata/core/standard.json"
+def test_single_canonical_attribute_standard_ssot() -> None:
+    # `assets/standard.json` holds domain/character standards only — zero duplicate attribute table.
+    assets_standard = json.loads(ASSETS_STANDARD_JSON.read_text(encoding="utf-8"))
+    assert "attributes" not in assets_standard, (
+        "assets/standard.json must not duplicate attribute specs; python/kata/core/standard.json is the single SSOT"
     )
 
-    for rust_name, (py_element, py_column, rust_level_override) in RUST_TO_PYTHON_STANDARD_COLUMNS.items():
-        rust_spec = rust_attrs[rust_name]
-        py_spec = standard.GEOMETRY[py_element][py_column]
-        expected_level = rust_level_override or py_element
-        assert rust_spec["level"] == expected_level, (rust_name, rust_spec, py_spec)
-        assert rust_spec["carry"] == py_spec["transfer"], (rust_name, rust_spec, py_spec)
-        assert bool(rust_spec.get("unit", False)) == bool(py_spec.get("unit", False)), (rust_name, rust_spec, py_spec)
+    # Rust embeds `python/kata/core/standard.json` directly instead of maintaining a second table.
+    model_standard_src = MODEL_STANDARD_RS.read_text(encoding="utf-8")
+    assert 'include_str!("../../../python/kata/core/standard.json")' in model_standard_src
+
+    # Vector transform loops in Rust read metadata from the single standard rather than hardcoded name lists.
+    for path in (CARRY_RS, BAKE_RS):
+        src = path.read_text(encoding="utf-8")
+        assert "core_standard()" in src, f"{path} must query core_standard() for vector transforms"
+        assert "vector_transform(" in src, f"{path} must query vector_transform() from the single standard"
+        assert '"outline_normal"' not in src, f"{path} must not hardcode vector attribute name lists"
+        assert '"shading_normal"' not in src, f"{path} must not hardcode vector attribute name lists"
 
     # Every native packing field must be registered in `python/kata/core/standard.json`.
     for element, col_name in packing.FIELDS:
         assert col_name in standard.GEOMETRY[element], (element, col_name)
+
+    # All actively used discrete curve/AO/strand attributes are registered once with proper transfer rules.
+    for col_name in ("curve_group", "curve_structure", "curve_braid_strand", "curve_bundle_role"):
+        assert standard.GEOMETRY["point"][col_name] == {"type": "int32", "transfer": "majority"}
+        assert standard.GEOMETRY["face"][col_name] == {"type": "int32", "transfer": "majority"}
+        assert standard.GEOMETRY["edge"][col_name] == {"type": "int32", "transfer": "edge_split"}
+    assert standard.GEOMETRY["point"]["curve_u"] == {"type": "float32", "transfer": "linear"}
+    assert standard.GEOMETRY["face"]["strand_index"] == {"type": "int32", "transfer": "majority"}
+    assert standard.GEOMETRY["point"]["ao"] == {"type": "float32", "transfer": "linear"}
+
+    # Vector attributes declare explicit `transform` metadata in the single standard.
+    assert standard.GEOMETRY["point"]["curve_normal"]["transform"] == "normal"
+    assert standard.GEOMETRY["point"]["outline_normal"]["transform"] == "normal"
+    assert standard.GEOMETRY["corner"]["normal"]["transform"] == "normal"
+    assert standard.GEOMETRY["corner"]["shading_normal"]["transform"] == "normal"
+    assert standard.GEOMETRY["corner"]["tangent"]["transform"] == "tangent"

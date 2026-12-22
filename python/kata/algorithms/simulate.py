@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -11,6 +11,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels import spring as spring_kernel
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
 _BARY_ZERO_EPS = 1e-7
@@ -409,6 +410,32 @@ def _volumes_payload(volumes: Data, parts: Mapping[str, Geometry]) -> tuple[dict
     return payload, warnings
 
 
+def _validate_soft_solve_inputs(
+    bodies: Mapping[str, Any],
+    gravity: Any,
+    continuation_steps: int,
+    backend: str,
+) -> list[float]:
+    for name, cfg in bodies.items():
+        if isinstance(cfg, Mapping) and "volume" in cfg:
+            msg = (
+                f"bodies[{name!r}]['volume'] is removed; pass solid volumes via volumes= "
+                "(tet_mesh, tet_volume, or soft_volumes)"
+            )
+            raise ValueError(msg)
+    gravity_vec = [float(v) for v in gravity]
+    if len(gravity_vec) != 3:  # noqa: PLR2004
+        msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
+        raise ValueError(msg)
+    if isinstance(continuation_steps, bool) or not isinstance(continuation_steps, int) or continuation_steps < 1:
+        msg = f"continuation_steps must be a positive integer, got {continuation_steps!r}"
+        raise ValueError(msg)
+    if backend not in ("auto", "uipc", "stark"):
+        msg = f"backend must be 'auto', 'uipc', or 'stark'; got {backend!r}"
+        raise ValueError(msg)
+    return gravity_vec
+
+
 @register(id="soft_solve")
 def soft_solve(  # noqa: PLR0913
     *,
@@ -423,6 +450,7 @@ def soft_solve(  # noqa: PLR0913
     links: Any = (),
     gravity: Any = (0.0, 0.0, 0.0),
     solver: Any = None,
+    backend: Literal["auto", "uipc", "stark"] = "auto",
     continuation_steps: int = 1,
     threads: int | None = None,
     start: Data | None = None,
@@ -472,11 +500,12 @@ def soft_solve(  # noqa: PLR0913
       "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
       1D cables addressed by stable point IDs or `{"interior": idx}`).
     - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`),
-      `continuation_steps: int = 1` (incremental ramp steps from `start` to `target` for kinematic pins and moving
-      rigid obstacles without inverting tets on large displacements or rotations), `threads: int`, and optional
-      `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`, `pin_stiffness_n_m`,
-      `pin_tolerance_m`, `step_reach_m`, `continuation_steps`, `min_contact_stiffness`, `max_contact_stiffness`,
-      `friction_stick_slide_threshold`, `triangle_point_enabled`, `edge_edge_enabled`).
+      `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
+      fingerprint and solver report), `continuation_steps: int = 1` (incremental ramp steps from `start` to `target`
+      for kinematic pins and moving rigid obstacles without inverting tets on large displacements or rotations),
+      `threads: int`, and optional `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`,
+      `pin_stiffness_n_m`, `pin_tolerance_m`, `step_reach_m`, `continuation_steps`, `min_contact_stiffness`,
+      `max_contact_stiffness`, `friction_stick_slide_threshold`, `triangle_point_enabled`, `edge_edge_enabled`).
 
     >>> from kata.core.value import Geometry
     >>> from kata.algorithms.simulate import soften
@@ -487,23 +516,10 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
-    for name, cfg in bodies.items():
-        if isinstance(cfg, Mapping) and "volume" in cfg:
-            msg = (
-                f"bodies[{name!r}]['volume'] is removed; pass solid volumes via volumes= "
-                "(tet_mesh, tet_volume, or soft_volumes)"
-            )
-            raise ValueError(msg)
+    gravity_vec = _validate_soft_solve_inputs(bodies, gravity, continuation_steps, backend)
     all_attachments = list(attachments)
     if bindings is not None:
         all_attachments = _bindings_payload(bindings) + all_attachments
-    gravity_vec = [float(v) for v in gravity]
-    if len(gravity_vec) != 3:  # noqa: PLR2004
-        msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
-        raise ValueError(msg)
-    if isinstance(continuation_steps, bool) or not isinstance(continuation_steps, int) or continuation_steps < 1:
-        msg = f"continuation_steps must be a positive integer, got {continuation_steps!r}"
-        raise ValueError(msg)
     settings: dict[str, Any] = {
         "bodies": bodies,
         "contacts": list(contacts),
@@ -515,6 +531,7 @@ def soft_solve(  # noqa: PLR0913
         "gravity": gravity_vec,
         "iterations": iterations,
         "tolerance_n": tolerance_n,
+        "backend": backend,
     }
     if solver is not None:
         settings["solver"] = dict(solver)
@@ -1040,98 +1057,11 @@ def _unwrap_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]
         if not isinstance(raw.value, Mapping):
             msg = f"{label} Data must wrap a mapping"
             raise TypeError(msg)
-        return dict(raw.value)
+        return dict(raw.to_plain())
     if isinstance(raw, Mapping):
         return dict(raw)
     msg = f"{label} must be a Data or mapping, got {type(raw).__name__}"
     raise TypeError(msg)
-
-
-def _parse_finite_real(item: Any, label: str) -> float:
-    if isinstance(item, bool | np.bool_) or not isinstance(item, int | float | np.integer | np.floating):
-        msg = f"{label} must be real numbers, got {type(item).__name__}"
-        raise TypeError(msg)
-    val = float(item)
-    if not math.isfinite(val):
-        msg = f"{label} must be finite, got {item!r}"
-        raise ValueError(msg)
-    return val
-
-
-def _resolve_joint_profile(value: float | Sequence[float], count: int, name: str) -> list[float]:
-    if isinstance(value, bool | np.bool_):
-        msg = f"{name} must be a real number or sequence of real numbers, got bool"
-        raise TypeError(msg)
-    if isinstance(value, int | float | np.integer | np.floating):
-        return [_parse_finite_real(value, name)] * count
-    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence | np.ndarray):
-        msg = f"{name} must be a real number, (root, tip) pair, or per-joint sequence, got {type(value).__name__}"
-        raise TypeError(msg)
-    items = [_parse_finite_real(item, f"{name} profile entries") for item in value]
-    if len(items) == count:
-        return items
-    if len(items) == 2:  # noqa: PLR2004
-        root_v, tip_v = items
-        if count <= 1:
-            return [root_v] * count
-        return [root_v + (tip_v - root_v) * (idx / (count - 1)) for idx in range(count)]
-    msg = f"{name} profile must be a scalar, a (root, tip) pair, or match chain length {count}; got length {len(items)}"
-    raise ValueError(msg)
-
-
-def _normalize_chains_to_springs(  # noqa: PLR0913
-    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
-    *,
-    collider_groups: Sequence[str],
-    stiffness_force: float | Sequence[float],
-    drag_force: float | Sequence[float],
-    gravity_power: float | Sequence[float],
-    gravity_dir: Sequence[float],
-    hit_radius: float | Sequence[float],
-    center: str | None = None,
-) -> list[dict[str, Any]]:
-    if isinstance(chains, str | bytes | bytearray):
-        msg = "chains must be a mapping of chain names or sequence of joint-name sequences"
-        raise TypeError(msg)
-    if center is not None and (not isinstance(center, str) or not center):
-        msg = f"center must be a non-empty joint name or None, got {center!r}"
-        raise ValueError(msg)
-    gdir = [float(v) for v in gravity_dir]
-    if len(gdir) != 3:  # noqa: PLR2004
-        msg = f"gravity_dir must have length 3, got {len(gdir)}"
-        raise ValueError(msg)
-    items: list[tuple[str | None, Sequence[str]]] = (
-        [(str(name), seq) for name, seq in chains.items()]
-        if isinstance(chains, Mapping)
-        else [(f"chain_{i}", seq) for i, seq in enumerate(chains)]
-    )
-    springs: list[dict[str, Any]] = []
-    for name, seq in items:
-        count = len(seq)
-        stiff_prof = _resolve_joint_profile(stiffness_force, count, "stiffness_force")
-        drag_prof = _resolve_joint_profile(drag_force, count, "drag_force")
-        grav_prof = _resolve_joint_profile(gravity_power, count, "gravity_power")
-        rad_prof = _resolve_joint_profile(hit_radius, count, "hit_radius")
-        joints_list = [
-            {
-                "joint": str(j),
-                "hit_radius": rad_prof[idx],
-                "stiffness": stiff_prof[idx],
-                "gravity_power": grav_prof[idx],
-                "gravity_dir": gdir,
-                "drag_force": drag_prof[idx],
-            }
-            for idx, j in enumerate(seq)
-        ]
-        springs.append(
-            {
-                "name": name,
-                "joints": joints_list,
-                "collider_groups": list(collider_groups),
-                "center": center,
-            }
-        )
-    return springs
 
 
 @register(id="spring_settle")
@@ -1154,10 +1084,10 @@ def spring_settle(  # noqa: PLR0913
     """Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders.
 
     Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
-    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping. When using `chains`, each of
-    `stiffness_force`, `drag_force`, `gravity_power`, and `hit_radius` accepts a scalar, a `(root, tip)`
-    linear gradient pair, or a per-joint sequence matching chain length, and optional `center` names the
-    `VRMC_springBone` reference-frame joint. Solves damped Verlet/PBD equilibrium with exact bone-length
+    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping (e.g. from `rig.spring_bones`). When using
+    `chains`, each of `stiffness_force`, `drag_force`, `gravity_power`, and `hit_radius` accepts a scalar, a
+    `(root, tip)` linear gradient pair, or a per-joint sequence matching chain length, and optional `center`
+    names the `VRMC_springBone` reference-frame joint. Solves damped Verlet/PBD equilibrium with exact bone-length
     preservation and bit-identical determinism, returning the posed `Skeleton` and a convergence receipt
     (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
 
@@ -1180,34 +1110,17 @@ def spring_settle(  # noqa: PLR0913
         msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
         raise ValueError(msg)
 
-    sb: dict[str, Any] = {"colliders": {}, "collider_groups": {}, "springs": []}
-    if colliders is not None:
-        col_map = _unwrap_mapping(colliders, "colliders")
-        sb["colliders"] = dict(col_map.get("colliders", {}))
-        sb["collider_groups"] = {str(k): list(v) for k, v in col_map.get("collider_groups", {}).items()}
-        if sb["colliders"] and not sb["collider_groups"]:
-            sb["collider_groups"] = {"default": sorted(sb["colliders"])}
-
-    if spring_bones is not None:
-        sb_map = _unwrap_mapping(spring_bones, "spring_bones")
-        sb["colliders"] = {**sb_map.get("colliders", {}), **sb["colliders"]}
-        sb["collider_groups"] = {
-            **{str(k): list(v) for k, v in sb_map.get("collider_groups", {}).items()},
-            **sb["collider_groups"],
-        }
-        sb["springs"] = list(sb_map.get("springs", ()))
-    elif chains is not None:
-        active_groups = sorted(sb["collider_groups"])
-        sb["springs"] = _normalize_chains_to_springs(
-            chains,
-            collider_groups=active_groups,
-            stiffness_force=stiffness_force,
-            drag_force=drag_force,
-            gravity_power=gravity_power,
-            gravity_dir=gravity_dir,
-            hit_radius=hit_radius,
-            center=center,
-        )
+    sb = spring_kernel.merge_spring_bones(
+        chains=chains,
+        base_spring_bones=None if spring_bones is None else _unwrap_mapping(spring_bones, "spring_bones"),
+        colliders=None if colliders is None else _unwrap_mapping(colliders, "colliders"),
+        stiffness_force=stiffness_force,
+        drag_force=drag_force,
+        gravity_power=gravity_power,
+        gravity_dir=gravity_dir,
+        hit_radius=hit_radius,
+        center=center,
+    )
 
     spec = {"dt": float(dt), "max_steps": int(max_steps), "tolerance_m": float(tolerance_m)}
     settled_rig, report = native.spring_settle(packing.from_skeleton(skeleton), sb, spec)

@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -539,7 +539,7 @@ def displace(
     geometry: Geometry,
     *,
     delta: ArrayLike,
-    transport: str = "surface",
+    transport: Literal["surface", "vertex"] = "surface",
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -742,8 +742,8 @@ def cage_bind(  # noqa: PLR0913
     cage: Geometry,
     *,
     volume: Data | None = None,
-    method: str = "auto",
-    exterior: str = "rigid",
+    method: Literal["auto", "tet", "mvc", "green"] = "auto",
+    exterior: Literal["rigid", "affine"] = "rigid",
     ids: Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
@@ -858,7 +858,7 @@ def cage_deform(  # noqa: PLR0913
     binding: Data,
     cage: Geometry | Data,
     *,
-    transport: str = "surface",
+    transport: Literal["surface", "vertex", "none"] = "surface",
     update_rest: bool = False,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
@@ -1003,11 +1003,11 @@ def surface_conform(  # noqa: PLR0913
     points: Sequence[int] | None = None,
     support_region: str | None = None,
     offset_m: float | ArrayLike = 0.0,
-    falloff: str = "arap",
+    falloff: Literal["arap", "poisson", "harmonic"] = "arap",
     falloff_m: float | None = None,
     iterations: int = 8,
     enforce_clearance: bool = True,
-    transport: str = "surface",
+    transport: Literal["surface", "vertex"] = "surface",
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
@@ -1613,7 +1613,7 @@ def surface_relax(  # noqa: PLR0913
     target_region: str | None = None,
     iterations: int = 10,
     step: float = 0.4,
-    mode: str = "laplacian",
+    mode: Literal["laplacian", "equalize", "isotropic"] = "laplacian",
     max_aspect: float = 3.5,
     fixed: Sequence[int] | NDArray[np.uint64] | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
@@ -1622,13 +1622,13 @@ def surface_relax(  # noqa: PLR0913
     feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None = None,
     feature_regions: Sequence[str] | None = None,
     corner_angle_deg: float = 45.0,
-    boundary: str = "fix",
+    boundary: Literal["fix", "slide", "free"] = "fix",
     max_slide_m: float | None = None,
     min_normal_dot: float = 0.2,
     ids: Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
-    transport: str = "surface",
+    transport: Literal["surface", "vertex"] = "surface",
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,

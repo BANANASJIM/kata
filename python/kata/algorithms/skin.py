@@ -14,6 +14,7 @@ from kata.kernels import skin as skin_kernel
 
 _MIN_CHAIN_JOINTS = 2
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
+_SURFACE_SIDE_REGIONS = frozenset({"inner", "outer"})
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -208,12 +209,42 @@ def _match_region_token(chain_name: str, candidates: Sequence[str]) -> str | Non
     return None
 
 
-def _resolve_chain_group_labels(
+def _normalize_int_group_label(raw: str | int, *, has_ungrouped: bool) -> str:
+    if isinstance(raw, bool | np.bool_):
+        message = f"group ID cannot be bool: {raw!r}"
+        raise TypeError(message)
+    if isinstance(raw, int | np.integer):
+        return str(int(raw))
+    text = str(raw).removeprefix(selection.REGION_PREFIX)
+    if has_ungrouped and text == "ungrouped":
+        return "-1"
+    if text.startswith("g") and len(text) > 1 and text[1:].isascii() and text[1:].isdigit():
+        return text[1:]
+    return text
+
+
+def _match_int_group_token(chain_name: str, unique_pos: Sequence[int], *, has_ungrouped: bool) -> str | None:
+    prefixed = [f"g{val}" for val in unique_pos]
+    hit = _match_region_token(chain_name, prefixed)
+    if hit is not None:
+        return hit[1:]
+    if has_ungrouped and _match_region_token(chain_name, ("ungrouped",)) is not None:
+        return "-1"
+    return _match_region_token(chain_name, [str(val) for val in unique_pos])
+
+
+def _resolve_chain_group_labels(  # noqa: PLR0913
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
     chain_count: int,
     chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
     candidates: Sequence[str],
-) -> list[str | None]:
+    *,
+    int_groups: Sequence[int] | None = None,
+    has_ungrouped: bool = False,
+) -> tuple[list[str], list[str | None]]:
+    chain_names = (
+        [str(k) for k in chains] if isinstance(chains, Mapping) else [f"chain[{i}]" for i in range(chain_count)]
+    )
     if chain_groups is not None:
         if isinstance(chain_groups, Mapping):
             if not isinstance(chains, Mapping):
@@ -223,27 +254,36 @@ def _resolve_chain_group_labels(
             if unknown:
                 message = f"chain_groups references unknown chain(s): {unknown}"
                 raise ValueError(message)
-            return [
-                None
-                if chain_groups.get(cname) is None
-                else str(chain_groups[cname]).removeprefix(selection.REGION_PREFIX)
-                for cname in chains
+            raw_items: list[str | int | None] = [chain_groups.get(cname) for cname in chains]
+        else:
+            if isinstance(chain_groups, str | bytes | bytearray):
+                message = "chain_groups must be a mapping or sequence of group names/IDs"
+                raise TypeError(message)
+            raw_items = list(chain_groups)
+            if len(raw_items) != chain_count:
+                message = f"chain_groups length ({len(raw_items)}) does not match chain count ({chain_count})"
+                raise ValueError(message)
+        if int_groups is not None:
+            labels = [
+                None if item is None else _normalize_int_group_label(item, has_ungrouped=has_ungrouped)
+                for item in raw_items
             ]
-        if isinstance(chain_groups, str | bytes | bytearray):
-            message = "chain_groups must be a mapping or sequence of group names/IDs"
-            raise TypeError(message)
-        items = list(chain_groups)
-        if len(items) != chain_count:
-            message = f"chain_groups length ({len(items)}) does not match chain count ({chain_count})"
-            raise ValueError(message)
-        return [None if item is None else str(item).removeprefix(selection.REGION_PREFIX) for item in items]
+        else:
+            labels = [None if item is None else str(item).removeprefix(selection.REGION_PREFIX) for item in raw_items]
+        return chain_names, labels
     if not isinstance(chains, Mapping):
         message = "isolate_groups=True requires chains as a named mapping or explicit chain_groups"
         raise TypeError(message)
-    return [_match_region_token(str(cname), candidates) for cname in chains]
+    if int_groups is not None:
+        return chain_names, [
+            _match_int_group_token(cname, int_groups, has_ungrouped=has_ungrouped) for cname in chain_names
+        ]
+    return chain_names, [_match_region_token(cname, candidates) for cname in chain_names]
 
 
-def _point_groups_from_attr(geometry: Geometry, group_attr: str) -> tuple[NDArray[np.int32], dict[str, int]]:
+def _point_groups_from_attr(
+    geometry: Geometry, group_attr: str
+) -> tuple[NDArray[np.int32], dict[str, int], list[int], NDArray[np.bool_]]:
     if not isinstance(group_attr, str) or not group_attr:
         message = f"group_attr must be a non-empty string, got {group_attr!r}"
         raise ValueError(message)
@@ -273,7 +313,7 @@ def _point_groups_from_attr(geometry: Geometry, group_attr: str) -> tuple[NDArra
     out = np.full(n_pts, -1, dtype=np.int32)
     for val, idx in zip(unique_pos, range(len(unique_pos)), strict=True):
         out[raw_i64 == val] = idx
-    return out, label_to_id
+    return out, label_to_id, unique_pos, (raw_i64 < 0)
 
 
 def _region_columns(
@@ -295,9 +335,20 @@ def _region_columns(
             if col not in cols:
                 cols.append(col)
         return has_faces, cols
-    cols = [name for name in sorted(table) if name.startswith(selection.REGION_PREFIX)]
+    all_cols = [name for name in sorted(table) if name.startswith(selection.REGION_PREFIX)]
+    cols = [name for name in all_cols if name.removeprefix(selection.REGION_PREFIX) not in _SURFACE_SIDE_REGIONS]
+    if cols:
+        primary = [c for c in cols if not c.removeprefix(selection.REGION_PREFIX).startswith("bundle_")]
+        if primary:
+            cols = primary
     if not cols:
-        message = "isolate_groups=True requires group_attr or region/* columns on geometry"
+        ignored = [name.removeprefix(selection.REGION_PREFIX) for name in all_cols]
+        extra = f" (ignored surface-side region/* columns {ignored})" if ignored else ""
+        message = (
+            "isolate_groups=True requires a structural group attribute "
+            f"({', '.join(_STRUCTURAL_GROUP_ATTRS)}) or structural region/* columns on geometry{extra}; "
+            "pass group_attr= or explicit group_regions="
+        )
         raise ValueError(message)
     return has_faces, cols
 
@@ -359,45 +410,18 @@ def _assign_point_regions(
     return point_groups, label_to_id
 
 
-def _resolve_bind_groups(  # noqa: PLR0913
-    geometry: Geometry,
-    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+def _validate_resolved_bind_groups(  # noqa: PLR0913
     *,
-    isolate_groups: bool,
-    group_attr: str | None,
-    group_regions: Sequence[str] | None,
-    chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
-) -> tuple[NDArray[np.int32] | None, NDArray[np.int32] | None]:
-    if not isolate_groups and group_attr is None and group_regions is None and chain_groups is None:
-        return None, None
-    if group_attr is not None and group_regions is not None:
-        message = "pass either group_attr or group_regions, not both"
-        raise ValueError(message)
-
-    chosen_attr = group_attr
-    if chosen_attr is None and group_regions is None:
-        for candidate in _STRUCTURAL_GROUP_ATTRS:
-            if candidate in geometry.point or candidate in geometry.face:
-                chosen_attr = candidate
-                break
-
-    if chosen_attr is not None:
-        point_groups, label_to_id = _point_groups_from_attr(geometry, chosen_attr)
-        chain_labels = _resolve_chain_group_labels(chains, len(chains), chain_groups, sorted(label_to_id))
-    else:
-        has_faces, region_cols = _region_columns(geometry, group_regions)
-        region_names = [col.removeprefix(selection.REGION_PREFIX) for col in region_cols]
-        chain_labels = _resolve_chain_group_labels(chains, len(chains), chain_groups, region_names)
-        matched_names = {label for label in chain_labels if label is not None}
-        point_groups, label_to_id = _assign_point_regions(
-            geometry,
-            region_cols,
-            matched_names,
-            has_faces=has_faces,
-            explicit_priority=group_regions is not None,
-        )
-
-    if chain_groups is not None:
+    n_pts: int,
+    mask_weights: NDArray[np.float64] | None,
+    group_source: str,
+    label_to_id: Mapping[str, int],
+    chain_names: Sequence[str],
+    chain_labels: Sequence[str | None],
+    explicit_chain_groups: bool,
+    point_groups: NDArray[np.int32],
+) -> NDArray[np.int32]:
+    if explicit_chain_groups:
         unknown_labels = sorted({label for label in chain_labels if label is not None and label not in label_to_id})
         if unknown_labels:
             message = f"chain_groups references unknown group(s): {unknown_labels}; available: {sorted(label_to_id)}"
@@ -407,7 +431,107 @@ def _resolve_bind_groups(  # noqa: PLR0913
         [-1 if label is None else label_to_id.get(label, -1) for label in chain_labels],
         dtype=np.int32,
     )
-    return point_groups, resolved_chain_groups
+    unmatched = [cname for cname, gid in zip(chain_names, resolved_chain_groups.tolist(), strict=True) if gid < 0]
+    if unmatched:
+        message = (
+            f"group isolation ({group_source}) failed to match chain(s) {unmatched}; "
+            f"available geometry groups: {sorted(label_to_id)}; "
+            "pass chain_groups=cluster_report['chain_groups'] or check group_attr / group_regions"
+        )
+        raise ValueError(message)
+
+    if n_pts > 0:
+        active = np.ones(n_pts, dtype=bool) if mask_weights is None else (mask_weights > 0.0)
+        if bool(active.any()):
+            valid_gids = list(set(resolved_chain_groups.tolist()))
+            if int(np.isin(point_groups[active], valid_gids).sum()) == 0:
+                message = (
+                    f"group isolation ({group_source}) matched 0 active vertices to any chain group "
+                    f"(chain groups: {sorted({lbl for lbl in chain_labels if lbl is not None})}, "
+                    f"available geometry groups: {sorted(label_to_id)}); "
+                    "refusing to silently weld 100% of vertices to root_joint"
+                )
+                raise ValueError(message)
+    return resolved_chain_groups
+
+
+def _resolve_bind_groups(  # noqa: PLR0913
+    geometry: Geometry,
+    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
+    *,
+    mask_weights: NDArray[np.float64] | None,
+    isolate_groups: bool,
+    group_attr: str | None,
+    group_regions: Sequence[str] | None,
+    chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
+) -> tuple[NDArray[np.int32] | None, NDArray[np.int32] | None, str]:
+    if not isolate_groups and group_attr is None and group_regions is None and chain_groups is None:
+        return None, None, "none"
+    if group_attr is not None and group_regions is not None:
+        message = "pass either group_attr or group_regions, not both"
+        raise ValueError(message)
+
+    chosen_attr = group_attr
+    group_source = f"attr:{group_attr}" if group_attr is not None else ""
+    attr_resolved: tuple[NDArray[np.int32], dict[str, int], list[int], NDArray[np.bool_]] | None = None
+    if chosen_attr is not None:
+        attr_resolved = _point_groups_from_attr(geometry, chosen_attr)
+    elif group_regions is None:
+        for candidate in _STRUCTURAL_GROUP_ATTRS:
+            if candidate in geometry.point or candidate in geometry.face:
+                resolved = _point_groups_from_attr(geometry, candidate)
+                if resolved[2]:
+                    chosen_attr = candidate
+                    group_source = f"auto:attr:{candidate}"
+                    attr_resolved = resolved
+                    break
+
+    if attr_resolved is not None:
+        point_groups, label_to_id, unique_pos, neg_mask = attr_resolved
+        has_ungrouped = bool(neg_mask.any())
+        chain_names, chain_labels = _resolve_chain_group_labels(
+            chains,
+            len(chains),
+            chain_groups,
+            sorted(label_to_id),
+            int_groups=unique_pos,
+            has_ungrouped=has_ungrouped,
+        )
+        if has_ungrouped and "-1" in chain_labels:
+            ungrouped_id = len(label_to_id)
+            label_to_id["-1"] = ungrouped_id
+            point_groups = point_groups.copy()
+            point_groups[neg_mask] = ungrouped_id
+    else:
+        has_faces, region_cols = _region_columns(geometry, group_regions)
+        group_source = "regions" if group_regions is not None else "auto:regions"
+        region_names = [col.removeprefix(selection.REGION_PREFIX) for col in region_cols]
+        chain_names, chain_labels = _resolve_chain_group_labels(chains, len(chains), chain_groups, region_names)
+        matched_names = {label for label in chain_labels if label is not None}
+        active_cols = (
+            region_cols
+            if group_regions is not None
+            else [col for col in region_cols if col.removeprefix(selection.REGION_PREFIX) in matched_names]
+        )
+        point_groups, label_to_id = _assign_point_regions(
+            geometry,
+            active_cols or region_cols,
+            matched_names,
+            has_faces=has_faces,
+            explicit_priority=group_regions is not None,
+        )
+
+    resolved_chain_groups = _validate_resolved_bind_groups(
+        n_pts=len(geometry.point["position"]),
+        mask_weights=mask_weights,
+        group_source=group_source,
+        label_to_id=label_to_id,
+        chain_names=chain_names,
+        chain_labels=chain_labels,
+        explicit_chain_groups=chain_groups is not None,
+        point_groups=point_groups,
+    )
+    return point_groups, resolved_chain_groups, group_source
 
 
 @register(id="bind_chains")
@@ -461,9 +585,10 @@ def bind_chains(  # noqa: PLR0913
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False
     )
-    point_groups, resolved_chain_groups = _resolve_bind_groups(
+    point_groups, resolved_chain_groups, group_source = _resolve_bind_groups(
         geometry,
         chains,
+        mask_weights=mask_weights,
         isolate_groups=isolate_groups,
         group_attr=group_attr,
         group_regions=group_regions,
@@ -495,6 +620,7 @@ def bind_chains(  # noqa: PLR0913
         point_groups=point_groups,
         chain_groups=resolved_chain_groups,
     )
+    report["group_source"] = group_source
     return _with_skin(geometry, skeleton, out_joints, out_weights), report
 
 

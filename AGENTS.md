@@ -48,7 +48,7 @@ Kata uses one data model of values, assets, algorithms and steps. A character is
 
 - `python/kata/kernels/native/` calls the `kernel_*` bindings in `crates/kata-py/src/kernel/`. Keep the extension limited to those functions and the native `Part`, `Morph` and `Skeleton` containers.
 - Crates depend only on lower layers. From lowest to highest, the layers are model and GPU, numerical and rendering libraries, connections, domain crates and recording, then Python bindings. Keep `tests/architecture/test_crate_layers.py` in sync with the workspace.
-- Geometry data follows the attribute model in `assets/standard.json` (`attributes`: level and carry rule per column). Elements keep stable IDs across edits.
+- Geometry data follows the single canonical attribute model in `python/kata/core/standard.json` (`geometry`: element level, type, transfer rule, and vector transform per column). Elements keep stable IDs across edits.
 
 ## Checks
 

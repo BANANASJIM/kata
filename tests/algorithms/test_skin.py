@@ -203,7 +203,7 @@ def test_shading_normal_standard_transfer_and_pose_rigid() -> None:
     from kata.core import packing, standard, transfer  # noqa: PLC0415
 
     spec = standard.attribute(standard.GEOMETRY["corner"], "shading_normal")
-    assert spec == {"type": "float32", "width": 3, "transfer": "linear", "unit": True}
+    assert spec == {"type": "float32", "width": 3, "transfer": "linear", "unit": True, "transform": "normal"}
 
     g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
         corner={"shading_normal": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}
@@ -1155,15 +1155,14 @@ def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
     np.testing.assert_allclose(by_regions.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
     np.testing.assert_array_equal(by_regions.point["skin_joint"], isolated.point["skin_joint"])
 
-    # Unassigned vertices (-1) never collide with unmatched chains (-1) and stay 100% on root_joint.
+    # Unassigned vertices (-1) stay 100% on root_joint when all provided chains match a valid group.
     partial_region_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
         face={"region/front": np.array([True, False], dtype=bool)},
     )
-    unmatched_chains = {front_name: cl_rep["chains"][front_name], "unrelated_00": cl_rep["chains"][back_name]}
     sentinel_out, _ = skin.bind_chains(
         partial_region_geo,
         skel,
-        chains=unmatched_chains,
+        chains={front_name: cl_rep["chains"][front_name]},
         root_joint="anchor",
         falloff_m=0.05,
         root_blend_m=0.0,
@@ -1175,6 +1174,20 @@ def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
     for v in range(4, 8):
         anchor_w = sum(float(w) for j, w in zip(s_j[v], s_w[v], strict=True) if int(j) == anchor_idx)
         assert anchor_w == pytest.approx(1.0, abs=1e-6)
+
+    # Unmatched chains under isolate_groups=True raise actionable ValueError instead of silently welding to root.
+    unmatched_chains = {front_name: cl_rep["chains"][front_name], "unrelated_00": cl_rep["chains"][back_name]}
+    with pytest.raises(ValueError, match="unrelated_00"):
+        skin.bind_chains(
+            partial_region_geo,
+            skel,
+            chains=unmatched_chains,
+            root_joint="anchor",
+            falloff_m=0.05,
+            root_blend_m=0.0,
+            smooth_iters=3,
+            isolate_groups=True,
+        )
 
     # Typo in explicit chain_groups raises ValueError cleanly instead of silently matching unassigned vertices.
     with pytest.raises(ValueError, match="unknown group"):
@@ -1213,3 +1226,157 @@ def test_pose_skin_transforms_curve_normal_on_faceless_curves(*, bake: bool) -> 
     np.testing.assert_allclose(out.point["position"], [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 3.0, 0.0]], atol=1e-5)
     np.testing.assert_allclose(out.point["curve_normal"], [[0.0, 1.0, 0.0]] * 3, atol=1e-5)
     np.testing.assert_array_equal(out.edge["point"], curves.edge["point"])
+
+
+def test_bind_chains_isolate_groups_never_uses_inner_outer_or_silently_welds_to_root() -> None:
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    # Two distinct braids (each starting at curve_structure=0) combined -> disjoint curve_structure {0, 1}.
+    def _braid_curves(x: float) -> Geometry:
+        pts = np.array(
+            [
+                [x, 1.0, 0.0],
+                [x, 0.85, 0.0],
+                [x, 0.70, 0.0],
+                [x + 0.01, 1.0, 0.0],
+                [x + 0.01, 0.85, 0.0],
+                [x + 0.01, 0.70, 0.0],
+            ],
+            dtype=np.float32,
+        )
+        edges = np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32)
+        return Geometry(
+            point={
+                "id": np.arange(6, dtype=np.uint64),
+                "position": pts,
+                "curve_structure": np.zeros(6, dtype=np.int32),
+                "curve_group": np.array([0, 0, 0, 1, 1, 1], dtype=np.int32),
+            },
+            edge={"point": edges},
+        )
+
+    combined, _ = mesh.combine(order=["left", "right"], left=_braid_curves(-0.02), right=_braid_curves(0.02))
+    base_skel = rig.append_chains(chains=[[("head", [0.0, 1.05, 0.0])]])
+    skel, cl_rep = rig.cluster_chains(combined, base_skel, parent="head", count=2, joints_per_chain=3, prefix="braid")
+    assert cl_rep["group_source"] == "auto:attr:curve_structure"
+    assert cl_rep["chain_groups"] == {"braid_g0_00": 0, "braid_g1_00": 1}
+
+    # Build a close pair of quads carrying region/inner and region/outer (as hair_cards does).
+    pts = np.array(
+        [
+            [-0.02, 1.0, 0.0],
+            [-0.01, 1.0, 0.0],
+            [-0.01, 0.7, 0.0],
+            [-0.02, 0.7, 0.0],
+            [0.02, 1.0, 0.0],
+            [0.03, 1.0, 0.0],
+            [0.03, 0.7, 0.0],
+            [0.02, 0.7, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    inner_outer_only = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+        face={
+            "region/outer": np.array([True, True], dtype=bool),
+            "region/inner": np.array([False, False], dtype=bool),
+        }
+    )
+
+    # 1. Mesh with ONLY region/inner & region/outer MUST raise ValueError (never silently weld 100% to head!).
+    with pytest.raises(ValueError, match=r"inner|outer|structural"):
+        skin.bind_chains(
+            inner_outer_only,
+            skel,
+            chains=cl_rep["chains"],
+            root_joint="head",
+            isolate_groups=True,
+        )
+
+    # 2. Mesh carrying face["curve_structure"] binds cleanly BOTH with explicit chain_groups and auto g<id> match.
+    with_struct = inner_outer_only.replace(face={"curve_structure": np.array([0, 1], dtype=np.int32)})
+    bound_explicit, rep_exp = skin.bind_chains(
+        with_struct,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="head",
+        falloff_m=0.08,
+        root_blend_m=0.02,
+        smooth_iters=2,
+        isolate_groups=True,
+        chain_groups=cl_rep["chain_groups"],
+    )
+    bound_auto, rep_auto = skin.bind_chains(
+        with_struct,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="head",
+        falloff_m=0.08,
+        root_blend_m=0.02,
+        smooth_iters=2,
+        isolate_groups=True,
+    )
+    assert rep_exp["mean_root_weight"] < 0.6
+    assert rep_exp["group_source"] == "auto:attr:curve_structure"
+    assert rep_auto["group_source"] == "auto:attr:curve_structure"
+    np.testing.assert_allclose(bound_explicit.point["skin_weight"], bound_auto.point["skin_weight"], atol=1e-6)
+    np.testing.assert_array_equal(bound_explicit.point["skin_joint"], bound_auto.point["skin_joint"])
+    # Strict zero cross-bleed between structure 0 (verts 0..3) and structure 1 (verts 4..7).
+    g1_joints = {skel.names.index(j) for j in cl_rep["chains"]["braid_g1_00"][:-1]}
+    for v in range(4):
+        bleed = sum(
+            float(w)
+            for j, w in zip(bound_auto.point["skin_joint"][v], bound_auto.point["skin_weight"][v], strict=True)
+            if int(j) in g1_joints
+        )
+        assert bleed == 0.0
+
+    # 3. Mesh where 0 active vertices match any chain group raises ValueError instead of silent root weld.
+    all_unassigned = inner_outer_only.replace(face={"curve_structure": np.array([-1, -1], dtype=np.int32)})
+    with pytest.raises(ValueError, match=r"failed to match|0 active vertices|unknown group"):
+        skin.bind_chains(
+            all_unassigned,
+            skel,
+            chains=cl_rep["chains"],
+            root_joint="head",
+            isolate_groups=True,
+            group_attr="curve_structure",
+        )
+
+    # 4. Auto-attr skips all-(-1) curve_structure and falls through to curve_group, matching cluster_chains.
+    fallback_curves = combined.replace(
+        point={
+            "curve_structure": np.full(len(combined.point["position"]), -1, dtype=np.int32),
+            "curve_group": np.array([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], dtype=np.int32),
+        }
+    )
+    skel_fb, cl_fb = rig.cluster_chains(
+        fallback_curves, base_skel, parent="head", count=2, joints_per_chain=3, prefix="grp"
+    )
+    assert cl_fb["group_source"] == "auto:attr:curve_group"
+    fallback_mesh = inner_outer_only.replace(
+        face={
+            "curve_structure": np.array([-1, -1], dtype=np.int32),
+            "curve_group": np.array([0, 1], dtype=np.int32),
+        }
+    )
+    bound_fb, rep_fb = skin.bind_chains(
+        fallback_mesh,
+        skel_fb,
+        chains=cl_fb["chains"],
+        root_joint="head",
+        falloff_m=0.08,
+        root_blend_m=0.02,
+        smooth_iters=2,
+        isolate_groups=True,
+        chain_groups=cl_fb["chain_groups"],
+    )
+    assert rep_fb["group_source"] == "auto:attr:curve_group"
+    assert rep_fb["mean_root_weight"] < 0.6
+    g1_fb_joints = {skel_fb.names.index(j) for j in cl_fb["chains"]["grp_g1_00"][:-1]}
+    for v in range(4):
+        bleed = sum(
+            float(w)
+            for j, w in zip(bound_fb.point["skin_joint"][v], bound_fb.point["skin_weight"][v], strict=True)
+            if int(j) in g1_fb_joints
+        )
+        assert bleed == 0.0

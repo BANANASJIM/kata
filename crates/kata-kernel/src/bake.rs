@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
+use kata_model::standard::core_standard;
 use kata_model::{
-    Column, Level, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values, smooth_vertex_normals,
+    Column, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values, VectorTransform, smooth_vertex_normals,
 };
 
 use crate::lbs::{self, skinned};
@@ -50,31 +51,26 @@ fn transform_normal_attributes(
     skinning: &[Mat4],
     turning: &[Mat4],
 ) -> Result<(), kata_gpu::Error> {
+    let std = core_standard();
     let normal = |values: &[[f32; 3]]| skinned(mesh, values, turning, 0.).map(|n| unit_normals(&n));
-    for (name, level) in [
-        ("outline_normal", Level::Point),
-        ("shading_normal", Level::Corner),
-        ("curve_normal", Level::Point),
-    ] {
-        if let Some(attr) = out.attributes.get_mut(name)
-            && attr.level == level
-            && attr.width == 3
-            && let Some(data) = attr.as_floats()
-        {
-            let values = normal(data.as_chunks::<3>().0)?;
-            attr.values = Values::F32(values.as_flattened().into());
-        }
-    }
     let tangent = |values: &[[f32; 3]]| skinned(mesh, values, skinning, 0.).map(|t| unit_normals(&t));
-    for name in ["tangent", "TANGENT"] {
-        if let Some(attr) = out.attributes.get_mut(name)
-            && matches!(attr.level, Level::Corner | Level::Point)
-            && let Some(data) = attr.as_floats()
-        {
-            if attr.width == 3 {
+    for (name, attr) in &mut out.attributes {
+        let Some(transform) = std.vector_transform(attr.level, name) else {
+            continue;
+        };
+        let Some(data) = attr.as_floats() else {
+            continue;
+        };
+        match transform {
+            VectorTransform::Normal if attr.width == 3 => {
+                let values = normal(data.as_chunks::<3>().0)?;
+                attr.values = Values::F32(values.as_flattened().into());
+            }
+            VectorTransform::Tangent if attr.width == 3 => {
                 let values = tangent(data.as_chunks::<3>().0)?;
                 attr.values = Values::F32(values.as_flattened().into());
-            } else if attr.width == 4 {
+            }
+            VectorTransform::Tangent if attr.width == 4 => {
                 let rows = data.as_chunks::<4>().0;
                 let xyz: Vec<[f32; 3]> = rows.iter().map(|&[x, y, z, _]| [x, y, z]).collect();
                 let turned = tangent(&xyz)?;
@@ -85,6 +81,7 @@ fn transform_normal_attributes(
                     .collect();
                 attr.values = Values::F32(combined.as_flattened().into());
             }
+            _ => {}
         }
     }
     Ok(())

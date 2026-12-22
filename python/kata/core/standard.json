@@ -10,21 +10,27 @@
       "curve_width": {"type": "float32", "transfer": "linear"},
       "curve_thickness": {"type": "float32", "transfer": "linear"},
       "curve_twist": {"type": "float32", "transfer": "linear"},
-      "curve_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "curve_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
+      "curve_u": {"type": "float32", "transfer": "linear"},
+      "curve_group": {"type": "int32", "transfer": "majority"},
+      "curve_structure": {"type": "int32", "transfer": "majority"},
+      "curve_braid_strand": {"type": "int32", "transfer": "majority"},
+      "curve_bundle_role": {"type": "int32", "transfer": "majority"},
+      "ao": {"type": "float32", "transfer": "linear"},
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
-      "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "outline_width": {"type": "float32", "transfer": "linear"},
       "outline_z": {"type": "float32", "transfer": "linear"},
       "color": {"type": "float32", "transfer": "linear"}
     },
     "corner": {
       "point": {"type": "uint32", "transfer": "topology"},
-      "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
-      "shading_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true},
+      "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
+      "shading_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "flow": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
-      "tangent": {"type": "float32", "transfer": "linear", "unit": "xyz"},
+      "tangent": {"type": "float32", "transfer": "linear", "unit": "xyz", "transform": "tangent"},
       "uv": {"type": "float32", "width": 2, "transfer": "linear_in_island"},
       "color": {"type": "float32", "transfer": "linear"}
     },
@@ -32,13 +38,22 @@
       "id": {"type": "uint64", "transfer": "derive"},
       "size": {"type": "uint32", "transfer": "topology"},
       "region/*": {"type": "bool", "transfer": "majority"},
-      "material": {"type": "uint16", "transfer": "majority"}
+      "material": {"type": "uint16", "transfer": "majority"},
+      "strand_index": {"type": "int32", "transfer": "majority"},
+      "curve_group": {"type": "int32", "transfer": "majority"},
+      "curve_structure": {"type": "int32", "transfer": "majority"},
+      "curve_braid_strand": {"type": "int32", "transfer": "majority"},
+      "curve_bundle_role": {"type": "int32", "transfer": "majority"}
     },
     "edge": {
       "point": {"type": "uint32", "width": 2, "transfer": "topology"},
       "crease": {"type": "float32", "transfer": "edge_split"},
       "seam": {"type": "bool", "transfer": "edge_split"},
-      "region/*": {"type": "bool", "transfer": "edge_split"}
+      "region/*": {"type": "bool", "transfer": "edge_split"},
+      "curve_group": {"type": "int32", "transfer": "edge_split"},
+      "curve_structure": {"type": "int32", "transfer": "edge_split"},
+      "curve_braid_strand": {"type": "int32", "transfer": "edge_split"},
+      "curve_bundle_role": {"type": "int32", "transfer": "edge_split"}
     },
     "whole": {
       "joints": {"type": "names", "transfer": "keep"},

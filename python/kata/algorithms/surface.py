@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -259,7 +259,7 @@ def surface_loft(  # noqa: PLR0913
     guides: Mapping[str, float] | None = None,
     ruled: bool = False,
     alignment: Mapping[str, Any] | None = None,
-    space: str = "cage",
+    space: Literal["cage", "limit"] = "cage",
     fairness: Mapping[str, Any] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
@@ -297,7 +297,7 @@ def surface_sweep(  # noqa: PLR0913
     rows: Sequence[float],
     law: ArrayLike | None = None,
     alignment: Mapping[str, Any] | None = None,
-    space: str = "cage",
+    space: Literal["cage", "limit"] = "cage",
     fairness: Mapping[str, Any] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Transport a named profile along a rail. Law rows give station, two scales and twist in degrees.
@@ -737,7 +737,7 @@ def surface_trace_guides(  # noqa: PLR0913
 def surface_grid_curves(  # noqa: PLR0913
     surface: Geometry,
     *,
-    mode: str = "grid",
+    mode: Literal["grid", "stripes"] = "grid",
     count: int | None = None,
     steps: int | None = None,
     root_point: Sequence[float] | None = None,

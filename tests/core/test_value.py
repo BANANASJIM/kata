@@ -696,3 +696,17 @@ def test_receipt_bytewise_shortcut_and_compressed_save(tmp_path: Path) -> None:
     loaded, extra = value.load(out_npz)
     assert extra == {"k": 1}
     assert value.digest(loaded["d"]) == value.digest(big)
+
+
+def test_data_to_plain_and_from_skeleton_actionable_error() -> None:
+    d = value.Data({"nested": {"items": [1, 2, {"flag": True}]}})
+    plain = d.to_plain()
+    assert type(plain) is dict
+    assert type(plain["nested"]["items"]) is list
+    plain["nested"]["items"].append(3)
+    # Mutating plain copy leaves immutable Data untouched.
+    assert len(d.value["nested"]["items"]) == 3
+
+    incomplete = Skeleton(("root",), {"parent": [-1]})
+    with pytest.raises(ValueError, match=r"missing required joint column.*inverse_bind"):
+        packing.from_skeleton(incomplete)

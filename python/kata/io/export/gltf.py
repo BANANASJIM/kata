@@ -78,9 +78,9 @@ def _collect_materials(
 def export_glb(
     values: Mapping[str, Value],
     *,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to standard metallic-roughness GLB bytes and a loss report.
@@ -134,9 +134,9 @@ def export_vrm(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
     meta: Mapping[str, Any],
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",

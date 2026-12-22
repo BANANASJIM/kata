@@ -1015,7 +1015,7 @@ def _uipc_cuda_available() -> bool:
 
 
 @pytest.mark.solver
-def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_moduli_from_pins_stiffens_soft_solve_deflection() -> None:
     geom, cells, interior = _star_cube()
     soft = simulate.soften(geom, material={"kind": "solid", "mu_pa": 1200.0, "kappa_pa": 3600.0})
     base_vol, _ = volume.tet_volume(soft, cells=cells, interior_rest=interior)
@@ -1030,13 +1030,24 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.Mon
     )
 
     # Stark solves exact quasi-static equilibrium on the heavy 1200 Pa cube to 1e-6 N.
-    monkeypatch.setenv("KATA_PHYSICS_BACKEND", "stark")
     bodies = {"part": {"fixed": bottom_ids, "density_kg_m3": 1000.0}}
     soft_res, soft_rep = simulate.soft_solve(
-        bodies=bodies, volumes=base_vol, gravity=[9.81, 0.0, 0.0], iterations=120, tolerance_n=1e-6, part=soft
+        bodies=bodies,
+        volumes=base_vol,
+        gravity=[9.81, 0.0, 0.0],
+        iterations=120,
+        tolerance_n=1e-6,
+        backend="stark",
+        part=soft,
     )
     stiff_res, stiff_rep = simulate.soft_solve(
-        bodies=bodies, volumes=stiff_vol, gravity=[9.81, 0.0, 0.0], iterations=120, tolerance_n=1e-6, part=soft
+        bodies=bodies,
+        volumes=stiff_vol,
+        gravity=[9.81, 0.0, 0.0],
+        iterations=120,
+        tolerance_n=1e-6,
+        backend="stark",
+        part=soft,
     )
     assert soft_rep["solver"]["name"] == "stark"
     assert soft_rep["progress"]["converged"]
@@ -1046,7 +1057,6 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.Mon
 
     if _uipc_cuda_available():
         # uipc advances dynamic BDF1 steps; lower density keeps settling within 120 frames at 1e-6 N.
-        monkeypatch.setenv("KATA_PHYSICS_BACKEND", "uipc")
         uipc_bodies = {"part": {"fixed": bottom_ids, "density_kg_m3": 300.0}}
         u_soft_res, u_soft_rep = simulate.soft_solve(
             bodies=uipc_bodies,
@@ -1054,6 +1064,7 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.Mon
             gravity=[9.81, 0.0, 0.0],
             iterations=120,
             tolerance_n=1e-6,
+            backend="uipc",
             part=soft,
         )
         u_stiff_res, u_stiff_rep = simulate.soft_solve(
@@ -1062,6 +1073,7 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection(monkeypatch: pytest.Mon
             gravity=[9.81, 0.0, 0.0],
             iterations=120,
             tolerance_n=1e-6,
+            backend="uipc",
             part=soft,
         )
         assert u_soft_rep["solver"]["name"] == "uipc"

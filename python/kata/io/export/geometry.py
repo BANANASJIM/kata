@@ -230,10 +230,15 @@ def _collect_parts(
 def _resolve_optional_data(
     values: Mapping[str, Value],
     key: str,
-    explicit: Mapping[str, Any] | None,
+    explicit: Data | Mapping[str, Any] | None,
     manifest: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     if explicit is not None:
+        if isinstance(explicit, Data):
+            if not isinstance(explicit.value, Mapping):
+                message = f"{key} Data must wrap a mapping, got {type(explicit.value).__name__}"
+                raise TypeError(message)
+            return dict(explicit.to_plain())
         return dict(_thaw(explicit))
     held = values.get(key)
     if not isinstance(held, Data) or held.value is None:

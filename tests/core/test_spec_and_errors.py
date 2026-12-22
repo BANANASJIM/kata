@@ -371,3 +371,26 @@ def test_actionable_p1_error_hints(tmp_path: Path) -> None:
 
     rep = mesh.seam_check(sleeve(4, 0.0, 1.0), sleeve(6, 1.0, 2.0))
     assert any("topology.resample" in issue for issue in rep["issues"])
+
+
+def test_spec_publish_report_unknown_module_and_synonym_search() -> None:
+    api = kata.spec("api")
+    assert "kata.algorithm.publish" in {entry["name"] for entry in api["functions"]}
+    assert "Data.to_plain" in {entry["name"] for entry in api["types"]}
+    assert "Character.report" in {entry["name"] for entry in api["character"]}
+    assert kata.spec("publish")["name"] == "kata.algorithm.publish"
+    assert kata.spec("Data.to_plain")["name"] == "Data.to_plain"
+    assert kata.spec("Character.report")["name"] == "Character.report"
+
+    # Unknown module raises Refused listing valid module names instead of returning empty results.
+    with pytest.raises(kata.Refused, match=r"unknown module 'nonexistent'.*valid modules:.*'shading'"):
+        kata.spec(module="nonexistent")
+
+    # Multi-word and synonym queries return actionable results.
+    assert "bake_attribute" in {item["id"] for item in kata.spec(search="bake texture")["steps"]}
+    assert "combine" in {item["id"] for item in kata.spec(search="join meshes")["steps"]}
+    assert "kata.export_usd" in {item["name"] for item in kata.spec(search="export curves")["api"]}
+    assert "kata.render_orbit" in {item["name"] for item in kata.spec(search="turntable")["api"]}
+    assert "curve_gather" in {item["id"] for item in kata.spec(search="ponytail")["steps"]}
+    assert "coverage_raycast" in {item["id"] for item in kata.spec(search="bald")["queries"]}
+    assert "coverage_raycast" in {item["id"] for item in kata.spec(search="scalp")["queries"]}
