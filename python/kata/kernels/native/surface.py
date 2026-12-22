@@ -167,3 +167,39 @@ def surface_contact_review(
     return _kata.kernel_surface_contact_review(
         _part(mesh), _part(rest), contacts, {name: _part(col) for name, col in colliders.items()}
     )
+
+
+def vector_heat_field(surface: Mesh, constraints: Sequence[tuple[ArrayLike, ArrayLike]]) -> NDArray[np.float32]:
+    return _kata.kernel_vector_heat_field(_part(surface), constraints)
+
+
+def heat_distance(surface: Mesh, seeds: ArrayLike) -> NDArray[np.float64]:
+    return _kata.kernel_heat_distance(_part(surface), seeds)
+
+
+def tufted_fiedler(surface: Mesh) -> NDArray[np.float64]:
+    return _kata.kernel_tufted_fiedler(_part(surface))
+
+
+def marching_isolines(surface: Mesh, values: Sequence[float], isovalues: Sequence[float]) -> list[list[list[float]]]:
+    return _kata.kernel_marching_isolines(_part(surface), values, isovalues)
+
+
+def stripe_polylines(surface: Mesh, tangent_field: ArrayLike, frequency: float) -> list[list[list[float]]]:
+    return _kata.kernel_stripe_polylines(_part(surface), tangent_field, frequency)
+
+
+def surface_trace_guides(
+    surface: Mesh,
+    spec: Mapping[str, Any],
+    *,
+    obstacles: Sequence[Mesh] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    obs = None if obstacles is None else [_part(m) for m in obstacles]
+    part, report = _kata.kernel_surface_trace_guides(_part(surface), spec, obs)
+    return _mesh(part), report
+
+
+def surface_grid_curves(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_grid_curves(_part(surface), spec)
+    return _mesh(part), report

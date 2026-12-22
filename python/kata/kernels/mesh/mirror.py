@@ -20,7 +20,7 @@ AXES = {"x": 0, "y": 1, "z": 2}
 _NDIM_2D = 2
 _TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
-_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "tangent"})
+_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent"})
 _SIDE_SWAP = {
     "L": "R",
     "R": "L",

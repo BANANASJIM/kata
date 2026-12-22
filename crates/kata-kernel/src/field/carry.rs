@@ -92,17 +92,53 @@ fn rotate_dir(old: DVec3, new: DVec3, dir: [f32; 3]) -> [f32; 3] {
     }
 }
 
+fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
+    let mut sums = vec![DVec3::ZERO; positions.len()];
+    for [a, b] in curve_edges(mesh) {
+        let pa = Vec3::from(positions[a]).as_dvec3();
+        let pb = Vec3::from(positions[b]).as_dvec3();
+        if let Some(dir) = (pb - pa).try_normalize() {
+            sums[a] += dir;
+            sums[b] += dir;
+        }
+    }
+    sums
+}
+
 fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
-    let has_vectors = ["outline_normal", "shading_normal", "tangent", "TANGENT"]
+    let has_vectors = ["outline_normal", "curve_normal", "shading_normal", "tangent", "TANGENT"]
         .iter()
         .any(|name| out.attributes.contains_key(*name));
-    if !has_vectors || out.indices.is_empty() {
+    if !has_vectors {
+        return;
+    }
+    let n = out.positions.len();
+    if out.indices.is_empty() {
+        let old_t = curve_tangent_sums(mesh, &mesh.positions);
+        let new_t = curve_tangent_sums(out, &out.positions);
+        for name in ["curve_normal", "outline_normal"] {
+            if let Some(attr) = out.attributes.get_mut(name)
+                && attr.level == Level::Point
+                && attr.width == 3
+                && let Values::F32(vals) = &mut attr.values
+                && vals.len() == n * 3
+            {
+                let mut next = vals.to_vec();
+                for ((chunk, &o), &nw) in next.as_chunks_mut::<3>().0.iter_mut().zip(&old_t).zip(&new_t) {
+                    *chunk = rotate_dir(o, nw, *chunk);
+                }
+                *vals = next.into();
+            }
+        }
         return;
     }
     let old = area_sums_f64(&mesh.indices, &mesh.positions);
     let new = area_sums_f64(&out.indices, &out.positions);
-    let n = out.positions.len();
-    for (name, level) in [("outline_normal", Level::Point), ("shading_normal", Level::Corner)] {
+    for (name, level) in [
+        ("outline_normal", Level::Point),
+        ("curve_normal", Level::Point),
+        ("shading_normal", Level::Corner),
+    ] {
         if let Some(attr) = out.attributes.get_mut(name)
             && attr.level == level
             && attr.width == 3

@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from kata.kernels.mesh.topology import MeshTables
 
 _CAP_ZERO_POINT_ATTRS = frozenset({"corner_sharpness"})
-_UNIT_POINT_VECTORS = frozenset({"normal", "outline_normal"})
+_UNIT_POINT_VECTORS = frozenset({"normal", "outline_normal", "curve_normal"})
 
 
 def _loop_mean_skin(

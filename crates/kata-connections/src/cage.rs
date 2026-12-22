@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use glam::{DVec3, Vec3};
+use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays};
 use kata_kernel::fold::{MeshFolds, Policy};
-use kata_lib::cage::{ExteriorMode, eval_green, eval_mvc, eval_tet};
-use kata_model::Mesh;
+use kata_lib::cage::{ExteriorMode, eval_green, eval_mvc, eval_tet, polar_rotation};
+use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 
 use crate::FIELD_TOOLS;
@@ -125,6 +125,67 @@ fn eval_binding(binding: &CageBinding<'_>, cage_curr: &[[f64; 3]], n_bound: usiz
     }
 }
 
+struct TetNormalContext<'a> {
+    mesh_keys: &'a [u64],
+    bound_map: &'a HashMap<u64, usize>,
+    rest: &'a [[f64; 3]],
+    cage_curr: &'a [[f64; 3]],
+    tet_verts: &'a [[u32; 4]],
+    blend_weights: Option<&'a [f64]>,
+}
+
+fn rotate_tet_curve_normals(original: &Mesh, out: &mut Mesh, ctx: &TetNormalContext<'_>) {
+    let vert_count = original.positions.len();
+    for name in ["curve_normal", "outline_normal"] {
+        let Some(orig_attr) = original.attributes.get(name) else {
+            continue;
+        };
+        if orig_attr.level != Level::Point || orig_attr.width != 3 {
+            continue;
+        }
+        let Values::F32(orig_vals) = &orig_attr.values else {
+            continue;
+        };
+        if orig_vals.len() != vert_count * 3 {
+            continue;
+        }
+        let mut rotated = orig_vals.to_vec();
+        for (idx, chunk) in rotated.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let weight = ctx.blend_weights.map_or(1.0, |ws| ws[idx]);
+            if weight <= 0.0 {
+                continue;
+            }
+            let Some(&row) = ctx.bound_map.get(&ctx.mesh_keys[idx]) else {
+                continue;
+            };
+            let tv = ctx.tet_verts[row];
+            let edges = |pts: &[[f64; 3]]| {
+                let [v0, v1, v2, v3] = tv.map(|node| DVec3::from(pts[node as usize]));
+                DMat3::from_cols(v1 - v0, v2 - v0, v3 - v0)
+            };
+            let dm = edges(ctx.rest);
+            if dm.determinant().abs() <= 1e-18 {
+                continue;
+            }
+            let ds = edges(ctx.cage_curr);
+            let rot = polar_rotation(ds * dm.inverse());
+            let quat = DQuat::from_mat3(&rot).normalize();
+            let blended = if weight < 1.0 {
+                DQuat::IDENTITY.slerp(if quat.w < 0.0 { -quat } else { quat }, weight)
+            } else {
+                quat
+            };
+            let vec = Vec3::from(*chunk).as_dvec3();
+            *chunk = (blended * vec).try_normalize().unwrap_or(vec).as_vec3().to_array();
+        }
+        if let Some(out_attr) = out.attributes.get_mut(name)
+            && let Values::F32(out_vals) = &mut out_attr.values
+        {
+            *out_vals = rotated.into();
+        }
+    }
+}
+
 /// Evaluates `binding` at `cage_curr` and transports displacements onto `mesh` with frozen-vertex preservation.
 pub fn deform(
     mesh: &Mesh,
@@ -195,6 +256,23 @@ pub fn deform(
     )
     .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &displacements, opts.update_rest);
+    if working.indices.is_empty()
+        && opts.transport != Transport::None
+        && let CageBinding::Tet { rest, tet_verts, .. } = binding
+    {
+        rotate_tet_curve_normals(
+            mesh,
+            &mut out,
+            &TetNormalContext {
+                mesh_keys: &mesh_keys,
+                bound_map: &bound_map,
+                rest,
+                cage_curr,
+                tet_verts,
+                blend_weights,
+            },
+        );
+    }
     restore_frozen_vertices(&mut out, mesh, &frozen);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);

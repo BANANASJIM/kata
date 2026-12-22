@@ -180,6 +180,7 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
         (geometry.corner, corner_updates, "normal"),
         (geometry.corner, corner_updates, "shading_normal"),
         (geometry.point, point_updates, "outline_normal"),
+        (geometry.point, point_updates, "curve_normal"),
     )
     if any(key in columns for columns, _, key in normal_targets):
         normal_matrix = np.linalg.inv(linear).T
@@ -660,7 +661,9 @@ def _transport_placed(
     corner_updates: dict[str, Any],
 ) -> None:
     normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
-    point_keys = [key for key in geometry.point if key == "outline_normal" or key.startswith(MORPH_PREFIX)]
+    point_keys = [
+        key for key in geometry.point if key in ("outline_normal", "curve_normal") or key.startswith(MORPH_PREFIX)
+    ]
     if not normal_corners and not point_keys:
         return
     rot, touched = _local_rotations(
@@ -977,7 +980,7 @@ def _symmetrize_attributes(
     for key, arr in geometry.point.items():
         if key.startswith(MORPH_PREFIX):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=False)
-        elif key in ("normal", "outline_normal"):
+        elif key in ("normal", "outline_normal", "curve_normal"):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=True)
 
     corner_updates: dict[str, Any] = {}

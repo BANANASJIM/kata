@@ -868,7 +868,9 @@ def cage_deform(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
-    Preserves quads, UV seams, hard normals, `morph/*` targets and `region/*` masks. `update_rest=False`
+    Preserves quads, UV seams, hard normals, `morph/*` targets and `region/*` masks. On faceless edge-curve
+    geometries, rotates `point["curve_normal"]` when `transport` is `"surface"` or `"vertex"`, or keeps normals
+    untouched in pure-position mode when `transport="none"`. `update_rest=False`
     (default) keeps `point["rest"]` intact for simulation/posing; set `update_rest=True` for rest-shape FFD.
     Pass at most one of `weights` (dense 1D `(N,)` array in `[0, 1]` or `{ids, weights}` dict), `region`, or
     `ids` to blend displacements smoothly (`p_out = p_in + w * (p_deformed - p_in)`); vertices with weight `0`

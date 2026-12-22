@@ -18,6 +18,7 @@ mod replay;
 mod shells;
 mod slide;
 pub mod surface;
+pub mod surface_curves;
 mod tmop;
 pub mod uv_unwrap;
 

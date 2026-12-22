@@ -1,6 +1,9 @@
-use super::{Geometry, Part, Parts, from_python, from_python_opt, input, to_python};
+use super::{Geometry, Part, Parts, from_python, from_python_opt, input, to_python, vectors};
 use glam::Vec3;
-use kata_connections::surface as surface_ops;
+use kata_connections::{
+    surface as surface_ops,
+    surface_curves::{self, GridCurvesSpec, TraceGuidesSpec},
+};
 use kata_garment::{
     PanelSpec,
     fit::{self, Collider, Contact, Solve},
@@ -398,4 +401,92 @@ pub(super) fn kernel_surface_contact_review<'py>(
         })
         .map_err(input)?;
     to_python(py, &report)
+}
+
+#[pyfunction]
+pub(super) fn kernel_vector_heat_field<'py>(
+    py: Python<'py>,
+    surface: Geometry,
+    constraints: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let constraints: Vec<([f64; 3], [f64; 3])> = from_python(constraints, "constraints")?;
+    let field = py
+        .detach(|| surface_curves::vector_heat_field(&surface.0, &constraints))
+        .map_err(input)?;
+    vectors(py, &field)
+}
+
+#[pyfunction]
+pub(super) fn kernel_heat_distance<'py>(
+    py: Python<'py>,
+    surface: Geometry,
+    seeds: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let seeds: Vec<[f64; 3]> = from_python(seeds, "seeds")?;
+    let dists = py
+        .detach(|| surface_curves::heat_distance(&surface.0, &seeds))
+        .map_err(input)?;
+    super::owned(py, &dists, &[dists.len()])
+}
+
+#[pyfunction]
+pub(super) fn kernel_tufted_fiedler(py: Python<'_>, surface: Geometry) -> PyResult<Bound<'_, PyAny>> {
+    let values = py
+        .detach(|| surface_curves::tufted_fiedler(&surface.0))
+        .map_err(input)?;
+    super::owned(py, &values, &[values.len()])
+}
+
+#[pyfunction]
+pub(super) fn kernel_marching_isolines(
+    py: Python<'_>,
+    surface: Geometry,
+    values: Vec<f64>,
+    isovalues: Vec<f64>,
+) -> PyResult<Vec<Vec<[f64; 3]>>> {
+    py.detach(|| surface_curves::marching_isolines(&surface.0, &values, &isovalues))
+        .map_err(input)
+}
+
+#[pyfunction]
+pub(super) fn kernel_stripe_polylines(
+    py: Python<'_>,
+    surface: Geometry,
+    tangent_field: &Bound<'_, PyAny>,
+    frequency: f64,
+) -> PyResult<Vec<Vec<[f64; 3]>>> {
+    let tangent_field: Vec<[f64; 3]> = from_python(tangent_field, "tangent_field")?;
+    py.detach(|| surface_curves::stripe_polylines(&surface.0, &tangent_field, frequency))
+        .map_err(input)
+}
+
+#[pyfunction(signature = (surface, spec, obstacles = None))]
+pub(super) fn kernel_surface_trace_guides<'py>(
+    py: Python<'py>,
+    surface: Geometry,
+    spec: &Bound<'py, PyAny>,
+    obstacles: Option<Vec<Geometry>>,
+) -> PyResult<Edit<'py>> {
+    let spec: TraceGuidesSpec = from_python(spec, "spec")?;
+    let obs_owned = obstacles.unwrap_or_default();
+    let (mesh, report) = py
+        .detach(|| {
+            let obs_refs: Vec<&Mesh> = obs_owned.iter().map(|g| &g.0).collect();
+            surface_curves::trace_surface_guides(&surface.0, &spec, &obs_refs)
+        })
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_surface_grid_curves<'py>(
+    py: Python<'py>,
+    surface: Geometry,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<Edit<'py>> {
+    let spec: GridCurvesSpec = from_python(spec, "spec")?;
+    let (mesh, report) = py
+        .detach(|| surface_curves::surface_grid_curves(&surface.0, &spec))
+        .map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
 }

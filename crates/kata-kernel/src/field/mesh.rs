@@ -42,6 +42,7 @@ pub enum Transport {
     #[default]
     Surface,
     Vertex,
+    None,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -350,6 +351,31 @@ pub fn displace_mesh_arrays(
     }
     let used = referenced(mesh);
     let edited = match transport_policy {
+        Transport::None => {
+            let positions: Column<[f32; 3]> = mesh
+                .positions
+                .iter()
+                .zip(&shifts)
+                .enumerate()
+                .map(|(v, (&p, &d))| {
+                    if !used[v] || d == Vec3::ZERO {
+                        p
+                    } else {
+                        (Vec3::from(p) + d).to_array()
+                    }
+                })
+                .collect();
+            if positions == mesh.positions {
+                mesh.clone()
+            } else {
+                let mut out = Mesh {
+                    positions,
+                    ..mesh.clone()
+                };
+                carry_rest_with(&mut out, &used, &|v, _| shifts[v]);
+                out
+            }
+        }
         Transport::Vertex => apply_shift(mesh, &used, &|v, _| shifts[v]),
         Transport::Surface => {
             let projector: OnceCell<Result<Project, String>> = OnceCell::new();
