@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import colorsys
 import fnmatch
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +35,8 @@ _BOOL_TRUE_RGBA = np.array([0.95, 0.65, 0.08, 1.0], dtype=np.float32)
 _GOLDEN_RATIO = 0.6180339887498949
 _SCALAR_2D_NDIM = 2
 _SRGB_LINEAR_THRESHOLD = 0.04045
+_U32_MASK = 0xFFFFFFFF
+_TOPOLOGY_COLUMNS = frozenset({("corner", "point"), ("edge", "point")})
 
 # 9-stop Viridis colormap in sRGB, decoded to linear RGB for the linear renderer.
 _VIRIDIS_SRGB = np.array(
@@ -108,14 +110,31 @@ def _matches_part_pattern(pattern: str, text: str) -> bool:
     return any(fnmatch.fnmatchcase(prefix, pattern) for prefix in prefixes)
 
 
-def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str]:
-    hide = look_dict.get("hide") or ()
-    only = look_dict.get("only")
+def _pattern_list(raw: Any) -> list[str] | None:
+    if raw is None:
+        return []
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        return None
+    if not all(isinstance(item, str) for item in raw):
+        return None
+    return list(raw)
+
+
+def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] | None:
+    hide = _pattern_list(look_dict.get("hide"))
+    raw_only = look_dict.get("only")
+    only = None if raw_only is None else _pattern_list(raw_only)
+    if hide is None or (raw_only is not None and only is None):
+        return None
+    # Defer unknown patterns to native.render so kata-view reports its canonical pattern error.
+    patterns = [*hide, *(only or ())]
+    if any(not any(_matches_part_pattern(pat, slot) for slot in slots) for pat in patterns):
+        return None
     visible: list[str] = []
     for slot in slots:
-        if any(_matches_part_pattern(str(pat), slot) for pat in hide):
+        if any(_matches_part_pattern(pat, slot) for pat in hide):
             continue
-        if only is not None and not any(_matches_part_pattern(str(pat), slot) for pat in only):
+        if only is not None and not any(_matches_part_pattern(pat, slot) for pat in only):
             continue
         visible.append(slot)
     return visible
@@ -232,7 +251,7 @@ def _lookup_scalar_attribute(
         else (("point", geometry.point), ("face", geometry.face), ("corner", geometry.corner))
     )
     for level, table in tables:
-        if attr_name not in table:
+        if (level, attr_name) in _TOPOLOGY_COLUMNS or attr_name not in table:
             continue
         arr = np.asarray(table[attr_name])
         if arr.ndim == _SCALAR_2D_NDIM and arr.shape[1] == 1:
@@ -257,13 +276,15 @@ def _available_scalar_attributes(geometries: Mapping[str, Geometry], slots: list
     names: set[str] = set()
     for slot in slots:
         geometry = geometries[slot]
-        tables: tuple[Mapping[str, Any], ...] = (
-            (geometry.point, geometry.edge)
+        tables: tuple[tuple[str, Mapping[str, Any]], ...] = (
+            (("point", geometry.point), ("edge", geometry.edge))
             if _is_faceless_curves(geometry)
-            else (geometry.point, geometry.face, geometry.corner)
+            else (("point", geometry.point), ("face", geometry.face), ("corner", geometry.corner))
         )
-        for table in tables:
+        for level, table in tables:
             for col, raw in table.items():
+                if (level, col) in _TOPOLOGY_COLUMNS:
+                    continue
                 arr = np.asarray(raw)
                 is_scalar = arr.ndim == 1 or (arr.ndim == _SCALAR_2D_NDIM and arr.shape[1] == 1)
                 if is_scalar and arr.dtype.kind in ("f", "i", "u", "b"):
@@ -301,7 +322,9 @@ def _categorical_color(code: int) -> NDArray[np.float32]:
     if code < len(_CATEGORICAL_LINEAR):
         rgb = _CATEGORICAL_LINEAR[code]
         return np.array([rgb[0], rgb[1], rgb[2], 1.0], dtype=np.float32)
-    hue = (code * _GOLDEN_RATIO) % 1.0
+    # Fold 64-bit IDs into 32 bits before float multiplication so high-bit uint64 IDs retain full hue precision.
+    folded = (code & _U32_MASK) ^ ((code >> 32) & _U32_MASK)
+    hue = (folded * _GOLDEN_RATIO) % 1.0
     sat = 0.78 if (code % 2 == 0) else 0.58
     val = 0.90 if ((code // 2) % 2 == 0) else 0.72
     srgb = np.array(colorsys.hsv_to_rgb(hue, sat, val), dtype=np.float64)
@@ -316,8 +339,8 @@ def _discrete_rgba(values: NDArray[Any]) -> NDArray[np.float32]:
         out[mask] = _BOOL_TRUE_RGBA
         out[~mask] = _BOOL_FALSE_RGBA
         return out
-    int_vals = np.asarray(values, dtype=np.int64)
-    unique, inv = np.unique(int_vals, return_inverse=True)
+    typed = np.asarray(values, dtype=np.uint64 if values.dtype.kind == "u" else np.int64)
+    unique, inv = np.unique(typed, return_inverse=True)
     palette = np.stack([_categorical_color(int(code)) for code in unique], axis=0)
     return np.asarray(palette[inv], dtype=np.float32)
 
@@ -389,7 +412,7 @@ def _apply_attribute_colors(
         bounds = (vmin, vmax)
         defaults.append(f"attribute {attr_name!r}: continuous range [{vmin:.6g}, {vmax:.6g}] (viridis)")
     else:
-        unique_all = np.unique(np.concatenate([np.asarray(arr, dtype=np.int64) for _, arr in found.values()]))
+        unique_all = {int(code) for _, arr in found.values() for code in np.unique(arr)}
         defaults.append(f"attribute {attr_name!r}: categorical palette ({len(unique_all)} unique value(s))")
 
     for slot, mesh in meshes.items():
@@ -561,9 +584,10 @@ def render(
     extra_defaults: list[str] = []
     if parsed.attribute is not None:
         visible = _visible_slots(list(meshes), parsed.look_dict)
-        attr_warnings, attr_defaults = _apply_attribute_colors(parsed.attribute, geometries, meshes, visible)
-        extra_warnings.extend(attr_warnings)
-        extra_defaults.extend(attr_defaults)
+        if visible:
+            attr_warnings, attr_defaults = _apply_attribute_colors(parsed.attribute, geometries, meshes, visible)
+            extra_warnings.extend(attr_warnings)
+            extra_defaults.extend(attr_defaults)
 
     try:
         drawn = native.render(

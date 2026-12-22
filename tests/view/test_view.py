@@ -908,3 +908,41 @@ def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors(
         kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "no_such_col"}, size=(32, 32))
     with pytest.raises(ValueError, match="1D scalar"):
         kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "position"}, size=(32, 32))
+
+    # High-bit uint64 stable IDs (>= 2**63) never wrap negative into dark gray and produce distinct colors.
+    high_id_mesh = kata.Geometry.polygons(
+        [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+        face_ids=np.array([np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)], dtype=np.uint64),
+    ).replace(face={"high_id": np.array([np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)], dtype=np.uint64)})
+    high_pic = kata.render(
+        {"m": high_id_mesh}, cam, look={"shader": "attribute", "attribute": "high_id"}, size=(48, 48)
+    )
+    px_a = high_pic.images["color"].pixels[36, 36, :3]
+    px_b = high_pic.images["color"].pixels[12, 12, :3]
+    assert not np.array_equal(px_a, px_b)
+    # Neither face is painted neutral dark gray (r == g == b ~ 118).
+    assert int(px_a.max()) - int(px_a.min()) > 30
+    assert int(px_b.max()) - int(px_b.min()) > 30
+
+    # Topology column corner["point"] is excluded from available scalar columns and raises actionable ValueError.
+    with pytest.raises(ValueError, match="not found") as exc_point:
+        kata.render({"panel": quad}, cam, look={"shader": "attribute", "attribute": "point"}, size=(32, 32))
+    assert "point" not in str(exc_point.value).split("available scalar columns:")[-1]
+
+    # Unknown `only` pattern with attribute look defers to kata-view's canonical part-matching error.
+    with pytest.raises(ValueError, match="matches no part"):
+        kata.render(
+            {"panel": quad},
+            cam,
+            look={"shader": "attribute", "attribute": "ao", "only": ["nonexistent"]},
+            size=(32, 32),
+        )
+    # Non-sequence `only` string is rejected by native look schema validation instead of iterated char-by-char.
+    with pytest.raises(ValueError, match="sequence"):
+        kata.render(
+            {"panel": quad},
+            cam,
+            look={"shader": "attribute", "attribute": "ao", "only": "panel"},
+            size=(32, 32),
+        )
