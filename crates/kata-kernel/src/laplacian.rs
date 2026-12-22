@@ -130,6 +130,7 @@ struct ScreenedOp<'a> {
     mass: &'a [f64],
     inv_mass: Vec<f64>,
     inv_diag_c: Vec<f64>,
+    precond_scale: f64,
     alpha1: f64,
     alpha2: f64,
 }
@@ -146,8 +147,12 @@ impl<'a> ScreenedOp<'a> {
             .iter()
             .zip(mass)
             .map(|(&d, &m)| {
-                let shifted = d + m / precond_scale;
-                if shifted > 0.0 { shifted.recip() } else { 0.0 }
+                let shifted = precond_scale.mul_add(d, m);
+                if shifted > 0.0 && shifted.is_finite() {
+                    shifted.recip()
+                } else {
+                    0.0
+                }
             })
             .collect();
         let inv_mass = mass.iter().map(|&m| if m > 0.0 { m.recip() } else { 0.0 }).collect();
@@ -156,6 +161,7 @@ impl<'a> ScreenedOp<'a> {
             mass,
             inv_mass,
             inv_diag_c,
+            precond_scale,
             alpha1,
             alpha2,
         }
@@ -180,13 +186,15 @@ impl<'a> ScreenedOp<'a> {
 
     fn precond(&self, r: &[f64], z: &mut [f64], work: &mut [f64]) {
         if self.alpha2 > 0.0 {
-            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, r, work);
+            self.lap
+                .apply_scaled_ssor(self.precond_scale, &self.inv_diag_c, r, work);
             for (slot, &m) in work.iter_mut().zip(self.mass) {
                 *slot *= m;
             }
-            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, work, z);
+            self.lap
+                .apply_scaled_ssor(self.precond_scale, &self.inv_diag_c, work, z);
         } else {
-            self.lap.apply_ssor_with_inv_diag(&self.inv_diag_c, r, z);
+            self.lap.apply_scaled_ssor(self.precond_scale, &self.inv_diag_c, r, z);
         }
     }
 }
@@ -366,27 +374,27 @@ impl FreeLaplacian {
         }
     }
 
-    fn apply_ssor_with_inv_diag(&self, inv_diag: &[f64], rhs: &[f64], out: &mut [f64]) {
+    fn apply_scaled_ssor(&self, scale: f64, inv_diag: &[f64], rhs: &[f64], out: &mut [f64]) {
         for row in 0..self.n_free {
-            let mut sum = rhs[row];
+            let mut lower = 0.0;
             let range = self.row_ptr[row]..self.split[row];
             for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
-                sum = weight.mul_add(out[col], sum);
+                lower = weight.mul_add(out[col], lower);
             }
-            out[row] = sum * inv_diag[row];
+            out[row] = scale.mul_add(lower, rhs[row]) * inv_diag[row];
         }
         for row in (0..self.n_free).rev() {
-            let mut sum = 0.0;
+            let mut upper = 0.0;
             let range = self.split[row]..self.row_ptr[row + 1];
             for (&col, &weight) in self.off_col[range.clone()].iter().zip(&self.off_val[range]) {
-                sum = weight.mul_add(out[col], sum);
+                upper = weight.mul_add(out[col], upper);
             }
-            out[row] = sum.mul_add(inv_diag[row], out[row]);
+            out[row] = (scale * upper).mul_add(inv_diag[row], out[row]);
         }
     }
 
     fn apply_ssor(&self, rhs: &[f64], out: &mut [f64]) {
-        self.apply_ssor_with_inv_diag(&self.inv_diag, rhs, out);
+        self.apply_scaled_ssor(1.0, &self.inv_diag, rhs, out);
     }
 
     /// Solves the SPD screened membrane + thin-plate biharmonic system
@@ -417,7 +425,13 @@ impl FreeLaplacian {
         if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
             return SolveStats::default();
         }
-        if alpha1 <= 0.0 && alpha2 <= 0.0 {
+        if !alpha1.is_finite() || !alpha2.is_finite() || alpha1 < 0.0 || alpha2 < 0.0 {
+            return SolveStats {
+                iters: 0,
+                rel_residual: 1.0,
+            };
+        }
+        if alpha1 == 0.0 && alpha2 == 0.0 {
             for ((slot, &b), &m) in sol.iter_mut().zip(rhs).zip(mass) {
                 *slot = if m > 0.0 { b / m } else { 0.0 };
             }
@@ -766,5 +780,35 @@ mod tests {
         for &val in &const_sol {
             assert!((val - 2.5).abs() < 1e-10, "val = {val}");
         }
+    }
+
+    #[test]
+    fn screened_biharmonic_handles_tiny_and_non_finite_scales() {
+        let edges = vec![(0, 1, 1.5), (0, 2, 0.7), (1, 2, 2.0)];
+        let free_of = [Some(0), Some(1), Some(2)];
+        let lap = FreeLaplacian::build(&edges, &free_of, 3, None);
+        let mass = [0.25, 0.5, 0.4];
+        let raw = [1.2, -0.6, 0.3];
+        let rhs: Vec<f64> = mass.iter().zip(&raw).map(|(&m, &h)| m * h).collect();
+
+        // Tiny radius r = 1e-40 => alpha1 ~ 1e-80, alpha2 ~ 1e-160 must recover h_raw without underflow collapse.
+        let r = 1e-40_f64;
+        let r2 = r * r;
+        for (alpha1, alpha2) in [(r2, 0.0), (0.825 * r2, 0.175 * r2 * r2)] {
+            let mut sol = vec![0.0; 3];
+            let stats = lap.solve_screened_biharmonic(&mass, alpha1, alpha2, &rhs, &mut sol);
+            assert!(stats.iters > 0);
+            assert!(stats.rel_residual < 1e-10, "res = {}", stats.rel_residual);
+            for (&got, &exp) in sol.iter().zip(&raw) {
+                assert!((got - exp).abs() < 1e-12, "got = {got}, exp = {exp}");
+            }
+        }
+
+        // Non-finite alphas bail out cleanly with finite zero solution and residual 1.0.
+        let mut sol = vec![1.0; 3];
+        let stats = lap.solve_screened_biharmonic(&mass, 1.0, f64::INFINITY, &rhs, &mut sol);
+        assert_eq!(stats.iters, 0);
+        assert!((stats.rel_residual - 1.0).abs() < 1e-12);
+        assert!(sol.iter().all(|&v| v == 0.0));
     }
 }

@@ -329,5 +329,22 @@ def test_envelope_relief_recipe_cold_replay_determinism_and_validation(tmp_path:
         deform.envelope_relief(sheet, obs_a, bending_weight=1.5)
     with pytest.raises(ValueError, match="preserve_silhouette"):
         deform.envelope_relief(sheet, obs_a, preserve_silhouette=-0.1)
+    with pytest.raises(ValueError, match="silhouette_radius_m"):
+        deform.envelope_relief(sheet, obs_a, smooth_radius_m=0.0, preserve_silhouette=1.0)
+    with pytest.raises(ValueError, match="silhouette_radius_m"):
+        deform.envelope_relief(
+            sheet,
+            groups=[{"obstacles": [obs_a], "smooth_radius_m": 0.0, "preserve_silhouette": 0.5}],
+        )
+    out_explicit_sil, rep_explicit_sil = deform.envelope_relief(
+        sheet,
+        obs_a,
+        smooth_radius_m=0.0,
+        preserve_silhouette=1.0,
+        silhouette_radius_m=0.05,
+        min_clearance_m=None,
+    )
+    assert rep_explicit_sil["groups_evaluated"] == 1
+    assert np.isfinite(out_explicit_sil.point["position"]).all()
     with pytest.raises(TypeError, match="update_rest"):
         deform.envelope_relief(sheet, obs_a, update_rest="yes")

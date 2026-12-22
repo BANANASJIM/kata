@@ -1550,6 +1550,12 @@ def _validate_relief_group_config(raw: Mapping[str, Any], prefix: str) -> dict[s
     preserve = selection.validate_unit_float(raw["preserve_silhouette"], f"{prefix}preserve_silhouette")
     raw_sil = raw["silhouette_radius_m"]
     sil_radius = None if raw_sil is None else _validate_positive_float(f"{prefix}silhouette_radius_m", raw_sil)
+    if preserve > 0.0 and smooth_radius == 0.0 and sil_radius is None:
+        message = (
+            f"{prefix}preserve_silhouette > 0 with {prefix}smooth_radius_m == 0.0 requires an explicit "
+            f"{prefix}silhouette_radius_m (or set {prefix}preserve_silhouette=0.0)"
+        )
+        raise ValueError(message)
     inward = _validate_nonnegative_float(f"{prefix}inward_scale", raw["inward_scale"])
     weight = _validate_nonnegative_float(f"{prefix}weight", raw["weight"])
     return {

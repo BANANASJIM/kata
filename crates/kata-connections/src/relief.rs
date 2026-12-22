@@ -1,6 +1,6 @@
 //! Multi-group smooth-min envelope relief with blended membrane and thin-plate screened biharmonic filtering.
 
-use crate::clearance::restore_frozen_vertices;
+use crate::clearance::{canonical_weights, restore_frozen_vertices};
 use crate::{FIELD_TOOLS, labels};
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{DEFAULT_GAP, Transport, displace_mesh_arrays};
@@ -14,7 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_COT_WEIGHT: f64 = 1e3;
 const SMOOTH_MIN_TOP_K: usize = 2;
-const MIN_INWARD_CAP_M: f64 = 1e-4;
 const DEFAULT_SILHOUETTE_RATIO: f64 = 4.0;
 
 /// Per-group parameters for one obstacle layer in [`apply`].
@@ -66,6 +65,27 @@ pub struct ReliefReport {
     pub warnings: Vec<String>,
 }
 
+fn filter_coefficients(cfg: ReliefGroupConfig) -> (f64, f64, Option<f64>) {
+    let r = cfg.smooth_radius_m;
+    let r2 = r * r;
+    let beta = cfg.bending_weight;
+    let alpha1 = if r == 0.0 {
+        0.0
+    } else {
+        (-0.5_f64).mul_add(beta, 1.0) * r2
+    };
+    let alpha2 = if beta == 0.0 || r == 0.0 {
+        0.0
+    } else {
+        0.5 * beta * r2 * r2
+    };
+    let alpha_base = (cfg.preserve_silhouette > 0.0).then(|| {
+        let r_base = cfg.silhouette_radius_m.unwrap_or(DEFAULT_SILHOUETTE_RATIO * r);
+        r_base * r_base
+    });
+    (alpha1, alpha2, alpha_base)
+}
+
 fn validate_group_config(idx: usize, cfg: ReliefGroupConfig) -> Result<(), String> {
     if !cfg.thickness_m.is_finite() || cfg.thickness_m < 0.0 {
         return Err(format!("groups[{idx}].thickness_m must be finite and non-negative"));
@@ -96,6 +116,22 @@ fn validate_group_config(idx: usize, cfg: ReliefGroupConfig) -> Result<(), Strin
         && (!sr.is_finite() || sr <= 0.0)
     {
         return Err(format!("groups[{idx}].silhouette_radius_m must be finite and positive"));
+    }
+    if cfg.preserve_silhouette > 0.0 && cfg.smooth_radius_m == 0.0 && cfg.silhouette_radius_m.is_none() {
+        return Err(format!(
+            "groups[{idx}].preserve_silhouette > 0 with smooth_radius_m == 0 requires an explicit silhouette_radius_m (or set preserve_silhouette = 0)"
+        ));
+    }
+    let (alpha1, alpha2, alpha_base) = filter_coefficients(cfg);
+    if !alpha1.is_finite() || !alpha2.is_finite() {
+        return Err(format!(
+            "groups[{idx}].smooth_radius_m is too large; filter coefficients overflow finite f64"
+        ));
+    }
+    if alpha_base.is_some_and(|ab| !ab.is_finite()) {
+        return Err(format!(
+            "groups[{idx}].silhouette_radius_m is too large; filter coefficient overflows finite f64"
+        ));
     }
     if !cfg.inward_scale.is_finite() || cfg.inward_scale < 0.0 {
         return Err(format!("groups[{idx}].inward_scale must be finite and non-negative"));
@@ -149,25 +185,6 @@ fn validate_inputs(
         }
     }
     Ok(())
-}
-
-fn canonical_weights(twins: &[u32], weights: Option<&[f64]>) -> Vec<f64> {
-    let Some(ws) = weights else {
-        return vec![1.0; twins.len()];
-    };
-    let mut canon = vec![f64::INFINITY; twins.len()];
-    for (&twin, &w) in twins.iter().zip(ws) {
-        let idx = twin as usize;
-        if w < canon[idx] {
-            canon[idx] = w;
-        }
-    }
-    for slot in &mut canon {
-        if !slot.is_finite() {
-            *slot = 0.0;
-        }
-    }
-    canon
 }
 
 fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usize, weight: f64) {
@@ -267,7 +284,10 @@ fn raw_height_offset(signed_dist: f64, thickness_m: f64, reach_m: f64) -> f64 {
     if signed_dist <= thickness_m {
         return thickness_m - signed_dist;
     }
-    let inward_cap = (reach_m - thickness_m).max(MIN_INWARD_CAP_M);
+    if reach_m <= thickness_m || signed_dist >= reach_m {
+        return 0.0;
+    }
+    let inward_cap = reach_m - thickness_m;
     let u = ((signed_dist - thickness_m) / inward_cap).clamp(0.0, 1.0);
     // Smoothstep taper joins C^1 continuously with the outward branch at u = 0 and vanishes with zero slope at u = 1.
     let one_minus = 1.0 - u;
@@ -304,11 +324,7 @@ fn evaluate_group(
         return (0, 0.0);
     }
 
-    let r = cfg.smooth_radius_m;
-    let r2 = r * r;
-    let beta = cfg.bending_weight;
-    let alpha1 = (-0.5_f64).mul_add(beta, 1.0) * r2;
-    let alpha2 = 0.5 * beta * r2 * r2;
+    let (alpha1, alpha2, alpha_base) = filter_coefficients(cfg);
 
     let rhs: Vec<f64> = op.mass.iter().zip(&h_raw).map(|(&m, &h)| m * h).collect();
     let mut h_smooth = vec![0.0_f64; n_free];
@@ -318,24 +334,19 @@ fn evaluate_group(
     let mut solver_iters = stats_smooth.iters;
     let mut solver_residual = stats_smooth.rel_residual;
 
-    let h_filtered = if cfg.preserve_silhouette > 0.0 {
-        let r_base = cfg.silhouette_radius_m.unwrap_or(DEFAULT_SILHOUETTE_RATIO * r);
-        if r_base > 0.0 {
-            let rhs_base: Vec<f64> = op.mass.iter().zip(&h_smooth).map(|(&m, &h)| m * h).collect();
-            let mut h_base = vec![0.0_f64; n_free];
-            let stats_base = op
-                .lap
-                .solve_screened_biharmonic(&op.mass, r_base * r_base, 0.0, &rhs_base, &mut h_base);
-            solver_iters += stats_base.iters;
-            solver_residual = solver_residual.max(stats_base.rel_residual);
-            h_smooth
-                .iter()
-                .zip(&h_base)
-                .map(|(&hs, &hb)| (-cfg.preserve_silhouette).mul_add(hb, hs))
-                .collect()
-        } else {
-            h_smooth
-        }
+    let h_filtered = if let Some(alpha_b) = alpha_base {
+        let rhs_base: Vec<f64> = op.mass.iter().zip(&h_smooth).map(|(&m, &h)| m * h).collect();
+        let mut h_base = vec![0.0_f64; n_free];
+        let stats_base = op
+            .lap
+            .solve_screened_biharmonic(&op.mass, alpha_b, 0.0, &rhs_base, &mut h_base);
+        solver_iters += stats_base.iters;
+        solver_residual = solver_residual.max(stats_base.rel_residual);
+        h_smooth
+            .iter()
+            .zip(&h_base)
+            .map(|(&hs, &hb)| (-cfg.preserve_silhouette).mul_add(hb, hs))
+            .collect()
     } else {
         h_smooth
     };
@@ -585,12 +596,10 @@ pub fn apply(
     validate_inputs(mesh, groups, weights, opts)?;
 
     let mut group_sets = Vec::with_capacity(groups.len());
-    let mut all_obstacle_refs = Vec::new();
     let mut obstacles_checked = 0_usize;
     for group in groups {
         let obs_set = ObstacleSet::new(&group.obstacles)?;
         obstacles_checked += obs_set.len();
-        all_obstacle_refs.extend(group.obstacles.iter().copied());
         group_sets.push((obs_set, group.config));
     }
     let groups_evaluated = group_sets.len();
@@ -638,7 +647,13 @@ pub fn apply(
         .filter(|&(&sampled, &w)| sampled && w > 0.0)
         .count();
 
-    let all_obstacles = ObstacleSet::new(&all_obstacle_refs)?;
+    let combined_obstacles = if group_sets.len() == 1 {
+        None
+    } else {
+        let all_refs: Vec<&Mesh> = groups.iter().flat_map(|g| g.obstacles.iter().copied()).collect();
+        Some(ObstacleSet::new(&all_refs)?)
+    };
+    let all_obstacles = combined_obstacles.as_ref().unwrap_or(&group_sets[0].0);
     let active_guard: Vec<bool> = twins
         .iter()
         .zip(&canon_w)
@@ -651,13 +666,12 @@ pub fn apply(
         &canon_w,
         &total_scalar,
         &positions,
-        &all_obstacles,
+        all_obstacles,
         &active_guard,
         opts,
     );
 
-    let frozen: Vec<bool> =
-        weights.map_or_else(|| vec![false; twins.len()], |ws| ws.iter().map(|&w| w <= 0.0).collect());
+    let frozen: Vec<bool> = twins.iter().map(|&twin| canon_w[twin as usize] <= 0.0).collect();
     let keys = mesh.point_keys();
     let summary = summarize_shifts(&twins, &frozen, &keys, &op.normals, &canon_disp, &active_guard);
     let stats = ReliefStats {
@@ -673,7 +687,7 @@ pub fn apply(
         positions: &positions,
         frozen: &frozen,
         active_guard: &active_guard,
-        all_obstacles: &all_obstacles,
+        all_obstacles,
     };
     transport_and_audit(&ctx, &summary, stats, opts)
 }
@@ -950,5 +964,140 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zero_smooth_radius_with_preserve_silhouette_requires_explicit_silhouette_radius() {
+        let sheet = plane_grid(13, 13, [-0.06, 0.06], [-0.06, 0.06], 0.0);
+        let slab = box_mesh(DVec3::new(-0.2, -0.2, -0.05), DVec3::new(0.2, 0.2, -0.002));
+        let opts = Options {
+            max_outward_m: Some(0.01),
+            max_inward_m: Some(0.01),
+            min_clearance_m: None,
+            update_rest: false,
+        };
+
+        let err = apply(
+            &sheet,
+            &[ReliefGroup {
+                obstacles: vec![&slab],
+                config: ReliefGroupConfig {
+                    smooth_radius_m: 0.0,
+                    preserve_silhouette: 1.0,
+                    silhouette_radius_m: None,
+                    ..default_group_cfg()
+                },
+            }],
+            None,
+            opts,
+        )
+        .expect_err("must reject smooth_radius_m == 0 with preserve_silhouette > 0 and no silhouette_radius_m");
+        assert!(err.contains("silhouette_radius_m"), "err = {err}");
+
+        // Explicit silhouette_radius_m works cleanly even when smooth_radius_m == 0.
+        let (_, rep) = apply(
+            &sheet,
+            &[ReliefGroup {
+                obstacles: vec![&slab],
+                config: ReliefGroupConfig {
+                    smooth_radius_m: 0.0,
+                    preserve_silhouette: 1.0,
+                    silhouette_radius_m: Some(0.05),
+                    ..default_group_cfg()
+                },
+            }],
+            None,
+            opts,
+        )
+        .expect("explicit silhouette_radius_m succeeds");
+        assert!(rep.max_outward_m < 1e-6 && rep.max_inward_m < 1e-6);
+    }
+
+    #[test]
+    fn tiny_smooth_radius_recovers_raw_relief_and_extreme_radius_is_rejected() {
+        let sheet = plane_grid(13, 13, [-0.06, 0.06], [-0.06, 0.06], 0.0);
+        let slab = box_mesh(DVec3::new(-0.2, -0.2, -0.05), DVec3::new(0.2, 0.2, -0.002));
+        let opts = Options {
+            max_outward_m: Some(0.01),
+            max_inward_m: Some(0.01),
+            min_clearance_m: None,
+            update_rest: false,
+        };
+
+        let (out_zero, _) = apply(
+            &sheet,
+            &[ReliefGroup {
+                obstacles: vec![&slab],
+                config: ReliefGroupConfig {
+                    smooth_radius_m: 0.0,
+                    preserve_silhouette: 0.0,
+                    ..default_group_cfg()
+                },
+            }],
+            None,
+            opts,
+        )
+        .expect("zero radius");
+
+        let (out_tiny, rep_tiny) = apply(
+            &sheet,
+            &[ReliefGroup {
+                obstacles: vec![&slab],
+                config: ReliefGroupConfig {
+                    smooth_radius_m: 1e-40,
+                    preserve_silhouette: 0.0,
+                    ..default_group_cfg()
+                },
+            }],
+            None,
+            opts,
+        )
+        .expect("tiny radius");
+        assert!(
+            rep_tiny.max_outward_m > 0.002,
+            "max_outward = {}",
+            rep_tiny.max_outward_m
+        );
+        for (p_zero, p_tiny) in out_zero.positions.iter().zip(out_tiny.positions.iter()) {
+            assert!((f64::from(p_zero[2]) - f64::from(p_tiny[2])).abs() < 1e-6);
+        }
+
+        let overflow_err = apply(
+            &sheet,
+            &[ReliefGroup {
+                obstacles: vec![&slab],
+                config: ReliefGroupConfig {
+                    smooth_radius_m: 1e80,
+                    preserve_silhouette: 0.0,
+                    ..default_group_cfg()
+                },
+            }],
+            None,
+            opts,
+        )
+        .expect_err("1e80 radius overflows alpha2 and must be rejected");
+        assert!(overflow_err.contains("overflow"), "err = {overflow_err}");
+    }
+
+    #[test]
+    fn raw_height_offset_vanishes_c1_continuously_for_narrow_inward_band() {
+        let thickness = 0.006;
+        let reach = thickness + 1e-5;
+        assert_eq!(raw_height_offset(reach, thickness, reach), 0.0);
+        assert_eq!(raw_height_offset(reach + 1e-6, thickness, reach), 0.0);
+        // Approaches 0 with zero slope at d = reach_m.
+        let eps = 1e-8;
+        let near_reach = raw_height_offset(reach - eps, thickness, reach);
+        assert!(near_reach.abs() < 1e-9, "near_reach = {near_reach}");
+        assert!((near_reach / eps).abs() < 1e-2, "slope at reach = {}", near_reach / eps);
+        // C^1 join with slope -1 at d = thickness_m.
+        let near_thick = raw_height_offset(thickness + eps, thickness, reach);
+        assert!(
+            ((near_thick / eps) + 1.0).abs() < 1e-3,
+            "slope at thickness = {}",
+            near_thick / eps
+        );
+        // Degenerate reach == thickness returns 0 for d > thickness.
+        assert_eq!(raw_height_offset(thickness + 1e-6, thickness, thickness), 0.0);
     }
 }
