@@ -456,7 +456,7 @@ impl SolverContext<'_> {
         let aabbs: Vec<Aabb> = (0..e_count)
             .map(|ei| {
                 let [u, v] = self.edges[ei];
-                let pad = 0.5f64.mul_add(self.min_clearance_m, self.edge_max_radius(ei));
+                let pad = 0.5f64.mul_add(self.min_clearance_m, self.edge_max_radius(ei)).max(0.0);
                 Aabb::from_points([positions[u], positions[v]]).padded(pad)
             })
             .collect();
@@ -507,6 +507,33 @@ fn distribute_segment_shift(shift: DVec3, param: f64, mob_u: f64, mob_v: f64) ->
 fn measure_overlaps(contacts: &[ContactCorrection]) -> (usize, f64) {
     let max_pen = contacts.iter().map(|c| c.pen).fold(0.0_f64, f64::max);
     (contacts.len(), max_pen)
+}
+
+/// Projects `cand` on sphere `S(p_u, rest)` into the intersection with ball `B(orig_v, limit)` when it exceeds `limit`.
+fn project_sphere_ball(p_u: DVec3, cand: DVec3, rest: f64, orig_v: DVec3, limit: f64) -> DVec3 {
+    let offset = cand - orig_v;
+    if offset.length_squared() <= limit * limit {
+        return cand;
+    }
+    let to_orig = orig_v - p_u;
+    let dist = to_orig.length();
+    if dist <= 1e-12 || dist >= rest + limit || dist <= (rest - limit).abs() {
+        return offset.try_normalize().map_or(orig_v, |dir| orig_v + dir * limit);
+    }
+    let axis = to_orig / dist;
+    let axial = dist.mul_add(dist, rest.mul_add(rest, -(limit * limit))) / (2.0 * dist);
+    let radial = axial.mul_add(-axial, rest * rest).max(0.0).sqrt();
+    let cand_rel = cand - p_u;
+    let perp = cand_rel - axis * cand_rel.dot(axis);
+    let radial_dir = perp.try_normalize().unwrap_or_else(|| stable_orthogonal(axis));
+    let projected = p_u + axis * axial + radial_dir * radial;
+    let final_off = projected - orig_v;
+    let final_mag = final_off.length();
+    if final_mag > limit && final_mag > 1e-12 {
+        orig_v + final_off * (limit / final_mag)
+    } else {
+        projected
+    }
 }
 
 /// Resolves curve-to-curve overlaps with deterministic BVH PBD clearance, layer priority, root pinning, and arc-length preservation.
@@ -618,9 +645,11 @@ pub fn curve_resolve_overlap(mesh: &Mesh, spec: &ResolveOverlapSpec) -> Result<(
                         continue;
                     }
                     let dir = positions[v] - p_u;
-                    if let Some(unit) = dir.try_normalize() {
-                        positions[v] = p_u + unit * rest;
+                    let mut cand = dir.try_normalize().map_or(positions[v], |unit| p_u + unit * rest);
+                    if let Some(limit) = spec.max_push_m {
+                        cand = project_sphere_ball(p_u, cand, rest, orig_positions[v], limit);
                     }
+                    positions[v] = cand;
                 }
             }
         }

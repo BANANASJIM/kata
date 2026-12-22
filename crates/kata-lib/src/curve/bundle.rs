@@ -262,6 +262,8 @@ impl BundleBuilder {
         for (name, dst) in &mut self.regions {
             if name == REGION_LEAD {
                 dst.resize(dst.len() + edge_count, true);
+            } else if matches!(name.as_str(), REGION_FLANK | REGION_LINER | REGION_WISP) {
+                dst.resize(dst.len() + edge_count, false);
             } else if let Some(src) = graph.edge_regions.get(name) {
                 dst.extend_from_slice(src);
             } else {
@@ -404,10 +406,17 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
         let seg_asym = spec.asymmetry * seg_asym_sign * rng.range(0.3, 0.5);
 
         // 1. Flanking lateral staggered blades with convergent root u = 0.
-        let tiers = spec.flank_count.div_ceil(2).max(1) as f64;
+        let tier_count = spec.flank_count.div_ceil(2).max(1);
+        let tiers = tier_count as f64;
         for k in 0..spec.flank_count {
             let side = if k % 2 == 0 { -1.0 } else { 1.0 };
-            let tier_frac = ((k / 2) + 1) as f64 / tiers;
+            let tier_idx = k / 2;
+            let tier_frac = (tier_idx + 1) as f64 / tiers;
+            let outer_tier_frac = if tier_count > 1 {
+                tier_idx as f64 / (tier_count - 1) as f64
+            } else {
+                0.0
+            };
             let side_asym = (side * seg_asym).clamp(-0.45, 0.45);
 
             let spread_jitter =
@@ -443,7 +452,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 let depth_step = -0.35 * st.thickness * tier_frac * depth_jitter * detach;
 
                 let pos = st.pos + st.binormal * (lat_base + tip_splay + phase_ripple) + st.normal * depth_step;
-                let tier_w_decay = 0.12f64.mul_add(-(tier_frac - 1.0).max(0.0), 1.0);
+                let tier_w_decay = 0.25f64.mul_add(-outer_tier_frac, 1.0);
                 let w = (st.width * spec.flank_width_scale * tier_w_decay).max(MIN_WIDTH);
                 let th = (st.thickness * 0.3f64.mul_add(spec.flank_width_scale, 0.7)).max(MIN_WIDTH);
 
@@ -545,6 +554,10 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
             builder.append_chain(&pts, &ws, &thick, &tws, ref_n0, &us, &sampler, REGION_WISP);
             wisp_strands += 1;
         }
+    }
+
+    if builder.edges.is_empty() {
+        return Err("curve_clump_bundle found no non-degenerate segments to expand".into());
     }
 
     let out_graph = CurveGraph::from_parts(

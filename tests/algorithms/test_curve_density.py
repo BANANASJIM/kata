@@ -453,3 +453,83 @@ def test_dense_200_plus_curve_bundle_and_layered_clearance_deterministic() -> No
     in_deg = np.bincount(edges[:, 1], minlength=len(bundled.point["position"]))
     roots = np.where(in_deg == 0)[0]
     np.testing.assert_allclose(resolved_a.point["position"][roots], bundled.point["position"][roots], atol=1e-6)
+
+
+def test_curve_clump_bundle_rebundle_tiers_negative_and_zero_length() -> None:
+    parent = _straight_curve(n=9, width=0.04, thickness=0.008, region="guide")
+
+    # Re-bundling an already-bundled curve keeps bundle role tags strictly disjoint while keeping parent regions.
+    first, _ = curve.curve_clump_bundle(parent, flank_count=1, liner_count=1, wisp_count=1, seed=3)
+    second, _ = curve.curve_clump_bundle(first, flank_count=1, liner_count=0, wisp_count=0, include_lead=True, seed=4)
+    role_keys = [k for k in second.edge if k.startswith("region/bundle_")]
+    role_sum = sum(np.asarray(second.edge[k], dtype=np.int32) for k in role_keys)
+    np.testing.assert_array_equal(role_sum, np.ones(len(second.edge["point"]), dtype=np.int32))
+    assert "region/guide" in second.edge
+    assert bool(second.edge["region/guide"].all())
+
+    # Multi-tier flanks (flank_count=6 -> 3 tiers) strictly narrow outer tiers relative to inner tiers.
+    tiered, _ = curve.curve_clump_bundle(
+        parent,
+        flank_count=6,
+        flank_width_scale=0.6,
+        flank_phase_jitter=0.0,
+        asymmetry=0.0,
+        liner_count=0,
+        wisp_count=0,
+        include_lead=False,
+        seed=1,
+    )
+    mid_widths = [float(tiered.point["curve_width"][k * 9 + 4]) for k in range(6)]
+    assert mid_widths[0] == pytest.approx(mid_widths[1], abs=1e-6)
+    assert mid_widths[2] == pytest.approx(mid_widths[3], abs=1e-6)
+    assert mid_widths[4] == pytest.approx(mid_widths[5], abs=1e-6)
+    assert mid_widths[0] > mid_widths[2] > mid_widths[4]
+
+    # Negative curve_width and curve_thickness are rejected explicitly.
+    neg_w = parent.replace(point={"curve_width": np.full(9, -0.02, dtype=np.float32)})
+    neg_th = parent.replace(point={"curve_thickness": np.full(9, -0.006, dtype=np.float32)})
+    with pytest.raises(ValueError, match="curve_width"):
+        curve.curve_clump_bundle(neg_w)
+    with pytest.raises(ValueError, match="curve_thickness"):
+        curve.curve_clump_bundle(neg_th)
+    with pytest.raises(ValueError, match="curve_width"):
+        curve.curve_resolve_overlap(neg_w)
+    with pytest.raises(ValueError, match="curve_thickness"):
+        curve.curve_resolve_overlap(neg_th)
+
+    # Zero-length segment: include_lead=True preserves lead cleanly; include_lead=False raises a clear error.
+    zero_len = Geometry.polygons([[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]], []).replace(
+        edge={"point": np.array([[0, 1]], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    lead_only, lead_rep = curve.curve_clump_bundle(zero_len, flank_count=2, include_lead=True)
+    assert lead_rep["flank_strands"] == 0
+    assert len(lead_only.edge["point"]) == 1
+    with pytest.raises(ValueError, match="non-degenerate"):
+        curve.curve_clump_bundle(zero_len, flank_count=2, include_lead=False)
+
+
+def test_curve_resolve_overlap_respects_max_push_cap_with_preserve_length() -> None:
+    # Inner chain sandwiched against two orthogonal outer rods so length projection would otherwise exceed max_push_m.
+    rod_a = _straight_curve(x=0.0, z=0.002, n=9, thickness=0.012, region="outer")
+    rod_b = _straight_curve(x=0.002, z=0.0, n=9, thickness=0.012, region="outer")
+    inner = _straight_curve(x=0.0, z=0.0, n=9, thickness=0.012, region="inner")
+    scene = _merge_curves([(rod_a, None), (rod_b, None), (inner, None)])
+
+    limit = 0.005
+    out, rep = curve.curve_resolve_overlap(
+        scene,
+        min_clearance_m=0.004,
+        layer_order=["outer", "inner"],
+        preserve_length=True,
+        max_push_m=limit,
+        iterations=24,
+    )
+    _assert_curve_ir_valid(out)
+    assert rep["max_push_m"] <= limit + 1e-6
+    actual_max = float(np.linalg.norm(out.point["position"] - scene.point["position"], axis=1).max())
+    assert actual_max <= limit + 1e-6
+    # Arc length still preserved strictly within 1%.
+    orig_len = _edge_lengths(scene)
+    new_len = _edge_lengths(out)
+    assert float(np.max(np.abs(new_len - orig_len) / np.maximum(orig_len, 1e-9))) < 0.01
