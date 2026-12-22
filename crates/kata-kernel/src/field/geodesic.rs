@@ -92,6 +92,80 @@ pub fn distances(mesh: &Mesh, twins: &[u32], seeds: impl IntoIterator<Item = (us
     distance
 }
 
+/// Projected surface segment seed with optional endpoint boundary-overshoot offsets.
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentSeed<T> {
+    pub face: u32,
+    pub start: Vec3,
+    pub end: Vec3,
+    pub start_offset: f32,
+    pub end_offset: f32,
+    pub start_tag: T,
+    pub end_tag: T,
+}
+
+/// Vertices that are referenced by the mesh and share a welded position with `allowed_faces`.
+#[must_use]
+pub(super) fn included_vertices(mesh: &Mesh, twins: &[u32], allowed_faces: Option<&[u32]>) -> Vec<bool> {
+    let n = mesh.positions.len();
+    let used = referenced(mesh);
+    let mut rep_included = vec![false; n];
+    if let Some(allowed) = allowed_faces {
+        for &face_idx in allowed {
+            if let Some(&face) = mesh.indices.get(face_idx as usize) {
+                for v in face {
+                    rep_included[twins[v as usize] as usize] = true;
+                }
+            }
+        }
+    } else {
+        for &face in mesh.indices.iter() {
+            for v in face {
+                rep_included[twins[v as usize] as usize] = true;
+            }
+        }
+    }
+    (0..n).map(|v| used[v] && rep_included[twins[v] as usize]).collect()
+}
+
+/// Minimum of `||p - lerp(a, b, t)|| + lerp(oa, ob, t)` for `t in [0, 1]`, returning `(distance, t)`.
+#[must_use]
+pub(super) fn closest_on_offset_segment(p: Vec3, a: Vec3, b: Vec3, oa: f32, ob: f32) -> (f32, f32) {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    if len_sq <= 1e-20 {
+        return if oa <= ob {
+            (p.distance(a) + oa, 0.0)
+        } else {
+            (p.distance(b) + ob, 1.0)
+        };
+    }
+    let len = len_sq.sqrt();
+    let dir = ab / len;
+    let rel = p - a;
+    let along = rel.dot(dir);
+    let slope = (ob - oa) / len;
+    let t = if slope >= 1.0 {
+        0.0
+    } else if slope <= -1.0 {
+        1.0
+    } else {
+        let perp_sq = along.mul_add(-along, rel.length_squared()).max(0.0);
+        let one_minus_s2 = slope.mul_add(-slope, 1.0);
+        if perp_sq <= 1e-24 {
+            (along / len).clamp(0.0, 1.0)
+        } else if one_minus_s2 <= 1e-12 {
+            if slope > 0.0 { 0.0 } else { 1.0 }
+        } else {
+            let shift = slope * perp_sq.sqrt() / one_minus_s2.sqrt();
+            ((along - shift) / len).clamp(0.0, 1.0)
+        }
+    };
+    let closest = a + ab * t;
+    let offset = t.mul_add(ob - oa, oa);
+    (p.distance(closest) + offset, t)
+}
+
 /// Welded midpoint-subdivided surface graph for radius-bounded multi-source geodesic queries.
 pub struct SurfaceGraph {
     points: Vec<Vec3>,
@@ -108,16 +182,13 @@ impl SurfaceGraph {
         let mut points: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
         let mut neighbors = vec![Vec::new(); n];
         let mut midpoints: HashMap<(usize, usize), usize> = HashMap::new();
-        let mut included = vec![false; n];
+        let included = included_vertices(mesh, twins, allowed_faces);
         let cap = allowed_faces.map_or(mesh.indices.len(), <[u32]>::len);
         let mut face_mids = HashMap::with_capacity(cap);
 
         let mut add_face = |face_idx: u32, face: [u32; 3]| {
             if face_mids.contains_key(&face_idx) {
                 return;
-            }
-            for v in face {
-                included[v as usize] = true;
             }
             let corners = face.map(|v| twins[v as usize] as usize);
             let mids = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| {
@@ -172,7 +243,7 @@ impl SurfaceGraph {
         }
     }
 
-    /// Whether original vertex `v` belongs to at least one included triangle.
+    /// Whether original vertex `v` is referenced and belongs to the welded vertex set of the graph.
     #[must_use]
     pub fn includes(&self, v: usize) -> bool {
         self.included.get(v).copied().unwrap_or(false)
@@ -213,17 +284,17 @@ impl SurfaceGraph {
         self.finish_bounded(twins, max_dist, distance, tags, queue)
     }
 
-    /// Early-exit multi-source Dijkstra seeded from projected surface segments `(face, p0, p1, tag0, tag1)`.
+    /// Early-exit multi-source Dijkstra seeded from projected surface segments with endpoint offsets.
     ///
-    /// Each seeded triangle's corners and edge midpoints receive exact distance to segment `(p0, p1)`
-    /// and interpolated tag `lerp_tag(tag0, tag1, t)`.
+    /// Each seeded triangle's corners and edge midpoints receive exact distance to segment `(start, end)`
+    /// plus linearly interpolated boundary-overshoot offset, and interpolated tag `lerp_tag(start_tag, end_tag, t)`.
     #[must_use]
     pub fn bounded_nearest_segments<T: Copy>(
         &self,
         mesh: &Mesh,
         twins: &[u32],
         max_dist: f32,
-        seeds: &[(u32, Vec3, Vec3, T, T)],
+        seeds: &[SegmentSeed<T>],
         lerp_tag: impl Fn(T, T, f32) -> T,
     ) -> Vec<Option<(f32, T)>> {
         let total = self.points.len();
@@ -231,24 +302,17 @@ impl SurfaceGraph {
         let mut tags: Vec<Option<T>> = vec![None; total];
         let mut queue: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
 
-        for &(face_idx, a, b, tag_a, tag_b) in seeds {
-            let Some(&mids) = self.face_mids.get(&face_idx) else {
+        for seed in seeds {
+            let Some(&mids) = self.face_mids.get(&seed.face) else {
                 continue;
             };
-            let ab = b - a;
-            let denom = ab.length_squared();
-            let corners = mesh.indices[face_idx as usize].map(|v| twins[v as usize] as usize);
+            let corners = mesh.indices[seed.face as usize].map(|v| twins[v as usize] as usize);
             for u in corners.into_iter().chain(mids) {
-                let p = self.points[u];
-                let (d0, t) = if denom <= 1e-20 {
-                    (p.distance(a), 0.0)
-                } else {
-                    let t = ((p - a).dot(ab) / denom).clamp(0.0, 1.0);
-                    (p.distance(a + ab * t), t)
-                };
+                let (d0, t) =
+                    closest_on_offset_segment(self.points[u], seed.start, seed.end, seed.start_offset, seed.end_offset);
                 if d0 <= max_dist && d0 < distance[u] {
                     distance[u] = d0;
-                    tags[u] = Some(lerp_tag(tag_a, tag_b, t));
+                    tags[u] = Some(lerp_tag(seed.start_tag, seed.end_tag, t));
                     queue.push(Reverse((d0.to_bits(), u)));
                 }
             }
@@ -361,5 +425,65 @@ mod tests {
         assert!(hit[1].is_some());
         assert!(hit[2].is_some());
         assert_eq!(hit[3], None);
+    }
+
+    #[test]
+    fn surface_graph_welds_seam_twins_and_skips_unreferenced_rows() {
+        // Row 0 is unreferenced at [0, 0, 0] (coincident with row 1); seam twins are (2, 4) and (3, 6).
+        let mesh = Mesh {
+            positions: [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ]
+            .into(),
+            indices: [[1, 2, 3], [6, 4, 5]].into(),
+            ..Mesh::default()
+        };
+        let twins = [0, 0, 2, 3, 2, 5, 3];
+        let graph = SurfaceGraph::new(&mesh, &twins, Some(&[0]));
+        assert!(!graph.includes(0));
+        assert!(graph.includes(1));
+        assert!(graph.includes(2));
+        assert!(graph.includes(3));
+        assert!(graph.includes(4));
+        assert!(!graph.includes(5));
+        assert!(graph.includes(6));
+
+        let seed = SegmentSeed {
+            face: 0,
+            start: Vec3::new(0.2, 0.2, 0.0),
+            end: Vec3::new(0.5, 0.5, 0.0),
+            start_offset: 0.0,
+            end_offset: 0.0,
+            start_tag: 0.0_f32,
+            end_tag: 1.0_f32,
+        };
+        let reached = graph.bounded_nearest_segments(&mesh, &twins, 2.0, &[seed], |a, b, t| t.mul_add(b - a, a));
+        assert_eq!(reached[0], None);
+        assert_eq!(reached[5], None);
+        assert_eq!(reached[2], reached[4]);
+        assert_eq!(reached[3], reached[6]);
+        assert!(reached[2].is_some());
+        assert!(reached[3].is_some());
+    }
+
+    #[test]
+    fn closest_on_offset_segment_minimizes_surface_plus_overshoot() {
+        let a = Vec3::ZERO;
+        let b = Vec3::new(0.0, 0.01, 0.0);
+        let p = Vec3::new(0.004, 0.008, 0.0);
+        let (dist, t) = closest_on_offset_segment(p, a, b, 0.0, 0.006);
+        assert!((t - 0.5).abs() < 1e-5, "got t={t}");
+        assert!((dist - 0.008).abs() < 1e-5, "got dist={dist}");
+
+        // Steep overshoot slope clamps to the lower-offset endpoint.
+        let (d_steep, t_steep) = closest_on_offset_segment(Vec3::ZERO, a, Vec3::new(0.0, 0.001, 0.0), 0.005, 0.0);
+        assert!((t_steep - 1.0).abs() < 1e-6);
+        assert!((d_steep - 0.001).abs() < 1e-6);
     }
 }

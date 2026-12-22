@@ -1145,3 +1145,163 @@ def test_stroke_validation() -> None:
         sculpt.stroke(g, curve=line, radius_m=0.01, mirror=1)
     with pytest.raises(ValueError, match="no region"):
         sculpt.stroke(g, curve=line, radius_m=0.01, region="missing")
+    with pytest.raises(ValueError, match=r"split the curve|increase radius_m"):
+        sculpt.stroke(g, curve=[[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], radius_m=0.001, depth_m=0.001)
+
+
+def test_stroke_region_seam_welding_and_off_region_boundary_guard() -> None:
+    # Split seam twins (2,4) and (3,6) on `_patch()` with region="near" stay welded; unused row 0 and row 5 stay 0.
+    patch = _patch()
+    for distance in ("geodesic", "euclidean"):
+        out, rep = sculpt.stroke(
+            patch,
+            curve=[[0.1, 0.1, 0.0], [0.5, 0.5, 0.0]],
+            brush="crease",
+            radius_m=1.5,
+            depth_m=0.05,
+            pinch=0.2,
+            region="near",
+            distance=distance,
+        )
+        assert rep["moved"] > 0
+        delta = out.point["position"] - patch.point["position"]
+        np.testing.assert_allclose(delta[2], delta[4], atol=1e-6)
+        np.testing.assert_allclose(delta[3], delta[6], atol=1e-6)
+        np.testing.assert_array_equal(delta[0], 0.0)
+        np.testing.assert_array_equal(delta[5], 0.0)
+        assert float(delta[2, 2]) < -1e-3
+        assert float(delta[3, 2]) < -1e-3
+
+    # Bilateral mesh x in [-0.05, 0.05], one-sided region="left" (x >= 0), mirror=True -> zero phantom trench at x=0.
+    grid = _plane_mesh(21, 9, step=0.005, z=0.0, x0=-0.05, y0=0.0)
+    tris = packing.triangles(grid)
+    pos = grid.point["position"]
+    cx = pos[tris].mean(axis=1)[:, 0]
+    mesh = grid.replace(face={"region/left": cx >= 0.0, "region/strip": (cx >= 0.0) & (cx <= 0.03)})
+
+    for distance in ("geodesic", "euclidean"):
+        out_m, _ = sculpt.stroke(
+            mesh,
+            curve=[[0.02, 0.01, 0.0], [0.02, 0.03, 0.0]],
+            brush="crease",
+            radius_m=0.01,
+            depth_m=0.004,
+            pinch=0.3,
+            region="left",
+            mirror=True,
+            distance=distance,
+        )
+        dm = out_m.point["position"] - pos
+        np.testing.assert_array_equal(dm[np.abs(pos[:, 0]) < 1e-6], 0.0)
+        assert dm[4 * 21 + 14, 2] == pytest.approx(-0.004, abs=1e-5)
+
+        # Off-region curve at x=0.08 with region="strip" ending at x=0.03 -> moved == 0.
+        out_off, rep_off = sculpt.stroke(
+            mesh,
+            curve=[[0.08, 0.01, 0.0], [0.08, 0.03, 0.0]],
+            brush="crease",
+            radius_m=0.01,
+            depth_m=0.004,
+            region="strip",
+            distance=distance,
+        )
+        assert out_off is mesh
+        assert rep_off["moved"] == 0
+
+
+def test_stroke_smooth_mirror_pin_euclidean_jump_and_empty_targets() -> None:
+    # Smooth brush with mirror=True and pin: both symmetric bumps smooth down except pinned vertex.
+    flat = _plane_mesh(13, 7, step=0.01, x0=-0.06, y0=-0.03, symmetric=True)
+    pos = flat.point["position"].copy()
+    right_peak = 3 * 13 + 9  # x = +0.03, y = 0.0
+    left_peak = 3 * 13 + 3  # x = -0.03, y = 0.0
+    pos[right_peak, 2] = 0.015
+    pos[left_peak, 2] = 0.015
+    bumped = flat.replace(point={"position": pos})
+
+    both, rep_both = sculpt.stroke(
+        bumped,
+        curve=[[0.03, -0.02, 0.0], [0.03, 0.02, 0.0]],
+        brush="smooth",
+        radius_m=0.02,
+        strength=0.5,
+        iterations=6,
+        mirror=True,
+    )
+    assert rep_both["moved"] > 0
+    assert 0.0 < float(both.point["position"][right_peak, 2]) < 0.015
+    assert both.point["position"][left_peak, 2] == pytest.approx(both.point["position"][right_peak, 2], abs=1e-6)
+
+    pinned_left, _ = sculpt.stroke(
+        bumped,
+        curve=[[0.03, -0.02, 0.0], [0.03, 0.02, 0.0]],
+        brush="smooth",
+        radius_m=0.02,
+        strength=0.5,
+        iterations=6,
+        mirror=True,
+        pin=[int(bumped.point["id"][left_peak])],
+    )
+    assert pinned_left.point["position"][left_peak, 2] == pytest.approx(0.015, abs=1e-6)
+    assert float(pinned_left.point["position"][right_peak, 2]) < 0.015
+
+    # Euclidean max_jump guard prevents phantom bridge across a gap onto a sheet behind the gap.
+    left_s = _plane_mesh(7, 5, step=0.005, z=0.0, x0=-0.045, y0=0.0)
+    right_s = _plane_mesh(7, 5, step=0.005, z=0.0, x0=0.015, y0=0.0)
+    mid_s = _plane_mesh(3, 5, step=0.005, z=0.006, x0=-0.005, y0=0.0)
+    n_left = len(left_s.point["position"])
+    n_mid_start = n_left + len(right_s.point["position"])
+    tri_pos = np.vstack([left_s.point["position"], right_s.point["position"], mid_s.point["position"]])
+    tri_idx = np.vstack(
+        [
+            packing.triangles(left_s),
+            packing.triangles(right_s) + n_left,
+            packing.triangles(mid_s) + n_mid_start,
+        ]
+    )
+    gapped = kata.Geometry.polygons(tri_pos, tri_idx, 3)
+    out_gap, _ = sculpt.stroke(
+        gapped,
+        curve=[[-0.03, 0.01, -0.02], [0.03, 0.01, -0.02]],
+        brush="crease",
+        radius_m=0.008,
+        depth_m=0.004,
+        pinch=0.0,
+        distance="euclidean",
+    )
+    d_gap = out_gap.point["position"] - tri_pos
+    assert np.min(d_gap[:n_left, 2]) < -0.001
+    assert np.min(d_gap[n_left:n_mid_start, 2]) < -0.001
+    np.testing.assert_array_equal(d_gap[n_mid_start:], 0.0)
+
+    # Empty region and 0-triangle point cloud return untouched geometry with warning.
+    empty_reg = flat.replace(face={"region/none": np.zeros(len(flat.face["size"]), dtype=bool)})
+    out_empty_reg, rep_empty_reg = sculpt.stroke(
+        empty_reg,
+        curve=[[0.0, -0.01, 0.0], [0.0, 0.01, 0.0]],
+        brush="crease",
+        radius_m=0.01,
+        depth_m=0.004,
+        region="none",
+    )
+    assert out_empty_reg is empty_reg
+    assert rep_empty_reg["moved"] == 0
+    assert rep_empty_reg["active_vertices"] == 0
+    assert rep_empty_reg["warnings"]
+
+    cloud = kata.Geometry(
+        point={"id": np.array([1, 2], dtype=np.uint64), "position": np.array([[0, 0, 0], [1, 0, 0]], dtype=np.float32)},
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+    )
+    out_cloud, rep_cloud = sculpt.stroke(
+        cloud,
+        curve=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+        brush="crease",
+        radius_m=0.2,
+        depth_m=0.01,
+    )
+    assert out_cloud is cloud
+    assert rep_cloud["moved"] == 0
+    assert rep_cloud["active_vertices"] == 0
+    assert rep_cloud["warnings"]

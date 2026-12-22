@@ -276,7 +276,7 @@ fn lobe_targets(points: &[[f32; 3]], mask: &[(usize, f32, f32)], toward: Option<
     }
 }
 
-fn tangential_pinch(pos: Vec3, normal: Vec3, target: Vec3, factor: f32) -> Vec3 {
+pub(super) fn tangential_pinch(pos: Vec3, normal: Vec3, target: Vec3, factor: f32) -> Vec3 {
     let to_target = target - pos;
     let tangent = to_target - normal * to_target.dot(normal);
     let clamped = if factor > 0.0 { factor.min(1.0) } else { factor };

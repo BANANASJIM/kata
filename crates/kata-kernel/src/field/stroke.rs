@@ -4,13 +4,12 @@ use glam::Vec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::geodesic::SurfaceGraph;
-use super::sculpt::{normals, smooth_offsets};
+use super::geodesic::{SegmentSeed, SurfaceGraph, closest_on_offset_segment, included_vertices};
+use super::sculpt::{normals, smooth_offsets, tangential_pinch};
 use super::{FieldError, mirror, smootherstep};
 
-const MAX_SAMPLES: usize = 4096;
+const MAX_SAMPLES: usize = 65_536;
 const MIN_STEP_M: f32 = 1e-7;
-const GEODESIC_MARGIN: f32 = 1.15;
 const SEG_EPS: f32 = 1e-9;
 
 const fn default_brush() -> StrokeBrush {
@@ -235,13 +234,75 @@ fn mean_edge_length(mesh: &Mesh, region_faces: Option<&[u32]>, fallback: f32) ->
     }
 }
 
-fn densify_curve(segs: &[Segment], total_len: f32, step: f32, closed: bool) -> Vec<(Vec3, f32)> {
-    let mut out = Vec::new();
+fn sample_count(segs: &[Segment], step: f32, closed: bool) -> Option<usize> {
+    if !(step.is_finite() && step > 0.0) {
+        return None;
+    }
+    let mut total = usize::from(!closed);
+    let step_f64 = f64::from(step);
+    #[allow(clippy::cast_precision_loss)]
+    let max_f64 = MAX_SAMPLES as f64;
+    for seg in segs {
+        let raw = (f64::from(seg.len) / step_f64).ceil().max(1.0);
+        if !raw.is_finite() || raw > max_f64 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = raw as usize;
+        total = total.checked_add(steps)?;
+        if total > MAX_SAMPLES {
+            return None;
+        }
+    }
+    Some(total)
+}
+
+fn choose_step(
+    segs: &[Segment],
+    total_len: f32,
+    mean_edge: f32,
+    radius_m: f32,
+    closed: bool,
+) -> Result<f32, FieldError> {
+    let max_allowed_step = (0.5 * radius_m).max(f32::MIN_POSITIVE);
+    if sample_count(segs, max_allowed_step, closed).is_none() {
+        return Err(FieldError(format!(
+            "stroke curve requires more than {MAX_SAMPLES} samples at radius_m={radius_m}; \
+             split the curve or increase radius_m"
+        )));
+    }
+    let ideal_step = (0.25 * mean_edge)
+        .min(0.15 * radius_m)
+        .max(MIN_STEP_M.min(max_allowed_step));
+    if sample_count(segs, ideal_step, closed).is_some() {
+        return Ok(ideal_step);
+    }
+    let min_samples = segs.len() + usize::from(!closed);
+    let extra_budget = MAX_SAMPLES.saturating_sub(min_samples);
+    if extra_budget == 0 {
+        return Ok(max_allowed_step);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let relaxed = (total_len / extra_budget as f32).clamp(ideal_step, max_allowed_step);
+    if sample_count(segs, relaxed, closed).is_some() {
+        Ok(relaxed)
+    } else {
+        Ok(max_allowed_step)
+    }
+}
+
+fn densify_curve(segs: &[Segment], total_len: f32, step: f32, closed: bool) -> Result<Vec<(Vec3, f32)>, FieldError> {
+    let expected = sample_count(segs, step, closed).ok_or_else(|| {
+        FieldError(format!(
+            "stroke curve exceeds maximum {MAX_SAMPLES} samples; split the curve or increase radius_m"
+        ))
+    })?;
+    let mut out = Vec::with_capacity(expected);
     let mut acc = 0.0_f64;
     let inv_total = 1.0 / f64::from(total_len);
     for seg in segs {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = (seg.len / step).ceil().max(1.0) as usize;
+        let steps = (f64::from(seg.len) / f64::from(step)).ceil().max(1.0) as usize;
         for j in 0..steps {
             #[allow(clippy::cast_precision_loss)]
             let frac = j as f32 / steps as f32;
@@ -254,7 +315,7 @@ fn densify_curve(segs: &[Segment], total_len: f32, step: f32, closed: bool) -> V
     if !closed && let Some(last) = segs.last() {
         out.push((last.end, 1.0));
     }
-    out
+    Ok(out)
 }
 
 fn taper_factor(s: f32, taper: [f32; 2], closed: bool) -> f32 {
@@ -273,6 +334,14 @@ fn taper_factor(s: f32, taper: [f32; 2], closed: bool) -> f32 {
     factor
 }
 
+fn face_normal(mesh: &Mesh, face_idx: u32) -> Vec3 {
+    let tri = mesh.indices[face_idx as usize];
+    let a = Vec3::from(mesh.positions[tri[0] as usize]);
+    let b = Vec3::from(mesh.positions[tri[1] as usize]);
+    let c = Vec3::from(mesh.positions[tri[2] as usize]);
+    (b - a).cross(c - a).normalize_or_zero()
+}
+
 fn interpolated_normal(mesh: &Mesh, directions: &[Vec3], hit: SurfaceHit) -> Vec3 {
     let face = mesh.indices[hit.face as usize];
     let n = directions[face[0] as usize] * hit.barycentric[0]
@@ -281,48 +350,119 @@ fn interpolated_normal(mesh: &Mesh, directions: &[Vec3], hit: SurfaceHit) -> Vec
     if let Some(unit) = n.try_normalize() {
         return unit;
     }
-    let pts = face.map(|v| Vec3::from(mesh.positions[v as usize]));
-    (pts[1] - pts[0]).cross(pts[2] - pts[0]).normalize_or_zero()
+    face_normal(mesh, hit.face)
 }
 
-fn closest_point_on_segment(point: Vec3, start: Vec3, end: Vec3) -> (f32, Vec3, f32) {
-    let edge = end - start;
-    let denom = edge.length_squared();
-    if denom <= 1e-20 {
-        return (point.distance(start), start, 0.0);
-    }
-    let param = ((point - start).dot(edge) / denom).clamp(0.0, 1.0);
-    let closest = start + edge * param;
-    (point.distance(closest), closest, param)
+#[derive(Clone, Copy)]
+struct ProjectedSample {
+    face: u32,
+    tag: SampleTag,
+    overshoot: f32,
 }
 
-fn euclidean_nearest(
-    mesh: &Mesh,
-    included: &[bool],
-    samples: &[SampleTag],
-    radius_m: f32,
-    closed: bool,
-) -> Vec<Option<(f32, SampleTag)>> {
-    let count = mesh.positions.len();
-    let mut result = vec![None; count];
-    if samples.is_empty() {
-        return result;
-    }
-    let mut bb_min = Vec3::splat(f32::INFINITY);
-    let mut bb_max = Vec3::splat(f32::NEG_INFINITY);
-    for sample in samples {
-        bb_min = bb_min.min(sample.point);
-        bb_max = bb_max.max(sample.point);
-    }
-    let pad = Vec3::splat(radius_m);
-    bb_min -= pad;
-    bb_max += pad;
+#[derive(Clone, Copy)]
+struct ClippedSegment {
+    face_a: u32,
+    face_b: u32,
+    start: Vec3,
+    end: Vec3,
+    start_offset: f32,
+    end_offset: f32,
+    start_tag: SampleTag,
+    end_tag: SampleTag,
+}
 
+const fn point_segment(sample: ProjectedSample) -> ClippedSegment {
+    ClippedSegment {
+        face_a: sample.face,
+        face_b: sample.face,
+        start: sample.tag.point,
+        end: sample.tag.point,
+        start_offset: sample.overshoot,
+        end_offset: sample.overshoot,
+        start_tag: sample.tag,
+        end_tag: sample.tag,
+    }
+}
+
+fn build_segments(samples: &[ProjectedSample], cutoff: f32, max_jump: f32, closed: bool) -> Vec<ClippedSegment> {
+    let mut out = Vec::with_capacity(samples.len());
     let seg_count = if closed {
         samples.len()
     } else {
         samples.len().saturating_sub(1)
     };
+    if seg_count == 0 {
+        if let Some(&first) = samples.first()
+            && first.overshoot <= cutoff
+        {
+            out.push(point_segment(first));
+        }
+        return out;
+    }
+
+    for i in 0..seg_count {
+        let j = (i + 1) % samples.len();
+        let a = samples[i];
+        let mut b = samples[j];
+        if closed && j == 0 {
+            b.tag.arc_s = 1.0;
+        }
+        if a.overshoot > cutoff && b.overshoot > cutoff {
+            continue;
+        }
+        if a.tag.point.distance(b.tag.point) > max_jump {
+            if a.overshoot <= cutoff {
+                out.push(point_segment(a));
+            }
+            if b.overshoot <= cutoff {
+                out.push(point_segment(b));
+            }
+            continue;
+        }
+        let (sa, oa, sb, ob) = if a.overshoot <= cutoff && b.overshoot <= cutoff {
+            (a.tag, a.overshoot, b.tag, b.overshoot)
+        } else if a.overshoot <= cutoff {
+            let u = ((cutoff - a.overshoot) / (b.overshoot - a.overshoot)).clamp(0.0, 1.0);
+            (a.tag, a.overshoot, lerp_sample(a.tag, b.tag, u), cutoff)
+        } else {
+            let u = ((a.overshoot - cutoff) / (a.overshoot - b.overshoot)).clamp(0.0, 1.0);
+            (lerp_sample(a.tag, b.tag, u), cutoff, b.tag, b.overshoot)
+        };
+        out.push(ClippedSegment {
+            face_a: a.face,
+            face_b: b.face,
+            start: sa.point,
+            end: sb.point,
+            start_offset: oa,
+            end_offset: ob,
+            start_tag: sa,
+            end_tag: sb,
+        });
+    }
+    out
+}
+
+fn euclidean_nearest(
+    mesh: &Mesh,
+    included: &[bool],
+    segments: &[ClippedSegment],
+    cutoff: f32,
+) -> Vec<Option<(f32, SampleTag)>> {
+    let count = mesh.positions.len();
+    let mut result = vec![None; count];
+    if segments.is_empty() {
+        return result;
+    }
+    let mut bb_min = Vec3::splat(f32::INFINITY);
+    let mut bb_max = Vec3::splat(f32::NEG_INFINITY);
+    for seg in segments {
+        bb_min = bb_min.min(seg.start).min(seg.end);
+        bb_max = bb_max.max(seg.start).max(seg.end);
+    }
+    let pad = Vec3::splat(cutoff);
+    bb_min -= pad;
+    bb_max += pad;
 
     for (vert, &raw) in mesh.positions.iter().enumerate() {
         if !included[vert] {
@@ -339,31 +479,15 @@ fn euclidean_nearest(
             continue;
         }
         let mut best_d = f32::INFINITY;
-        let mut best_tag = samples[0];
-        if seg_count == 0 {
-            best_d = pos.distance(samples[0].point);
-        } else {
-            for idx in 0..seg_count {
-                let first_tag = samples[idx];
-                let second_tag = samples[(idx + 1) % samples.len()];
-                let (dist, closest, param) = closest_point_on_segment(pos, first_tag.point, second_tag.point);
-                if dist < best_d {
-                    best_d = dist;
-                    let arc_s = if closed && idx + 1 == samples.len() {
-                        (1.0 - first_tag.arc_s).mul_add(param, first_tag.arc_s)
-                    } else {
-                        param.mul_add(second_tag.arc_s - first_tag.arc_s, first_tag.arc_s)
-                    };
-                    let n_q = first_tag.normal.lerp(second_tag.normal, param).normalize_or_zero();
-                    best_tag = SampleTag {
-                        point: closest,
-                        normal: n_q,
-                        arc_s,
-                    };
-                }
+        let mut best_tag = segments[0].start_tag;
+        for seg in segments {
+            let (dist, t) = closest_on_offset_segment(pos, seg.start, seg.end, seg.start_offset, seg.end_offset);
+            if dist < best_d {
+                best_d = dist;
+                best_tag = lerp_sample(seg.start_tag, seg.end_tag, t);
             }
         }
-        if best_d <= radius_m {
+        if best_d <= cutoff {
             result[vert] = Some((best_d, best_tag));
         }
     }
@@ -378,82 +502,86 @@ fn lerp_sample(a: SampleTag, b: SampleTag, t: f32) -> SampleTag {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct StrokeContext<'a> {
+    mesh: &'a Mesh,
+    twins: &'a [u32],
+    directions: &'a [Vec3],
+    pin_free: &'a [f32],
+    graph: Option<&'a SurfaceGraph>,
+    included: &'a [bool],
+    region_bounded: bool,
+}
+
 fn evaluate_pass(
-    mesh: &Mesh,
-    twins: &[u32],
-    directions: &[Vec3],
-    pin_free: &[f32],
+    ctx: &StrokeContext<'_>,
     spec: &StrokeSpec,
     curve: &[[f32; 3]],
     step: f32,
-    graph: Option<&SurfaceGraph>,
-    included: &[bool],
     project: &dyn Fn([f32; 3]) -> SurfaceHit,
 ) -> Result<Vec<VertexField>, FieldError> {
     let (segs, total_len) = polyline_segments(curve, spec.closed)?;
-    let dense = densify_curve(&segs, total_len, step, spec.closed);
-    let mut faces: Vec<u32> = Vec::with_capacity(dense.len());
-    let mut tags: Vec<SampleTag> = Vec::with_capacity(dense.len());
+    let dense = densify_curve(&segs, total_len, step, spec.closed)?;
+    let mut samples: Vec<ProjectedSample> = Vec::with_capacity(dense.len());
     for (raw_pos, arc_s) in dense {
         let hit = project(raw_pos.to_array());
-        let normal = interpolated_normal(mesh, directions, hit);
-        faces.push(hit.face);
-        tags.push(SampleTag {
-            point: hit.point,
-            normal,
-            arc_s,
+        let normal = interpolated_normal(ctx.mesh, ctx.directions, hit);
+        let overshoot = if ctx.region_bounded {
+            let fn_n = face_normal(ctx.mesh, hit.face);
+            let offset = raw_pos - hit.point;
+            (offset - fn_n * offset.dot(fn_n)).length()
+        } else {
+            0.0
+        };
+        samples.push(ProjectedSample {
+            face: hit.face,
+            tag: SampleTag {
+                point: hit.point,
+                normal,
+                arc_s,
+            },
+            overshoot,
         });
     }
 
+    let cutoff = spec.radius_m * spec.falloff[1];
+    let max_jump = (3.0 * step).max(1e-4);
+    let segments = build_segments(&samples, cutoff, max_jump, spec.closed);
+
     let nearest = match spec.distance {
-        StrokeDistance::Geodesic => graph.map_or_default(|g| {
-            let mut seg_seeds: Vec<(u32, Vec3, Vec3, SampleTag, SampleTag)> = Vec::with_capacity(tags.len() * 2);
-            let seg_count = if spec.closed {
-                tags.len()
-            } else {
-                tags.len().saturating_sub(1)
-            };
-            let max_jump = (3.0 * step).max(1e-4);
-            if seg_count == 0 {
-                if let (Some(&f), Some(&t)) = (faces.first(), tags.first()) {
-                    seg_seeds.push((f, t.point, t.point, t, t));
-                }
-            } else {
-                for i in 0..seg_count {
-                    let j = (i + 1) % tags.len();
-                    let a = tags[i];
-                    let b = if spec.closed && j == 0 {
-                        SampleTag { arc_s: 1.0, ..tags[0] }
-                    } else {
-                        tags[j]
-                    };
-                    let fa = faces[i];
-                    let fb = faces[j];
-                    if a.point.distance(b.point) <= max_jump {
-                        seg_seeds.push((fa, a.point, b.point, a, b));
-                        if fb != fa {
-                            seg_seeds.push((fb, a.point, b.point, a, b));
-                        }
-                    } else {
-                        seg_seeds.push((fa, a.point, a.point, a, a));
-                        seg_seeds.push((fb, b.point, b.point, b, b));
-                    }
+        StrokeDistance::Geodesic => ctx.graph.map_or_default(|g| {
+            let mut seg_seeds = Vec::with_capacity(segments.len() * 2);
+            for seg in &segments {
+                let seed = SegmentSeed {
+                    face: seg.face_a,
+                    start: seg.start,
+                    end: seg.end,
+                    start_offset: seg.start_offset,
+                    end_offset: seg.end_offset,
+                    start_tag: seg.start_tag,
+                    end_tag: seg.end_tag,
+                };
+                seg_seeds.push(seed);
+                if seg.face_b != seg.face_a {
+                    seg_seeds.push(SegmentSeed {
+                        face: seg.face_b,
+                        ..seed
+                    });
                 }
             }
-            g.bounded_nearest_segments(mesh, twins, spec.radius_m * GEODESIC_MARGIN, &seg_seeds, lerp_sample)
+            let max_dist = 1e-6_f32.mul_add(spec.radius_m, cutoff);
+            g.bounded_nearest_segments(ctx.mesh, ctx.twins, max_dist, &seg_seeds, lerp_sample)
         }),
-        StrokeDistance::Euclidean => euclidean_nearest(mesh, included, &tags, spec.radius_m, spec.closed),
+        StrokeDistance::Euclidean => euclidean_nearest(ctx.mesh, ctx.included, &segments, cutoff),
     };
 
-    let mut fields = vec![VertexField::default(); mesh.positions.len()];
+    let mut fields = vec![VertexField::default(); ctx.mesh.positions.len()];
     for (v, hit) in nearest.into_iter().enumerate() {
         let Some((dist, tag)) = hit else {
             continue;
         };
         let radial = (1.0 - smootherstep(spec.falloff, dist / spec.radius_m)).clamp(0.0, 1.0);
         let taper = taper_factor(tag.arc_s, spec.taper, spec.closed);
-        let weight = radial * taper * pin_free[v].clamp(0.0, 1.0);
+        let weight = radial * taper * ctx.pin_free[v].clamp(0.0, 1.0);
         if weight > 0.0 {
             fields[v] = VertexField {
                 weight,
@@ -516,11 +644,7 @@ fn apply_stroke_brush(
                 let pos = Vec3::from(positions[v]);
                 let n_v = directions[v];
                 let indent = -n_v * (spec.depth_m * spec.strength * f.weight);
-                let to_curve = f.curve_point - pos;
-                let tangent = to_curve - n_v * to_curve.dot(n_v);
-                let raw_pinch = spec.pinch * spec.strength * f.weight;
-                let factor = if raw_pinch > 0.0 { raw_pinch.min(1.0) } else { raw_pinch };
-                indent + tangent * factor
+                indent + tangential_pinch(pos, n_v, f.curve_point, spec.pinch * spec.strength * f.weight)
             })
             .collect(),
         StrokeBrush::Pinch => fields
@@ -530,13 +654,12 @@ fn apply_stroke_brush(
                 if f.weight <= 0.0 {
                     return Vec3::ZERO;
                 }
-                let pos = Vec3::from(positions[v]);
-                let n_v = directions[v];
-                let to_curve = f.curve_point - pos;
-                let tangent = to_curve - n_v * to_curve.dot(n_v);
-                let raw_pinch = spec.pinch * spec.strength * f.weight;
-                let factor = if raw_pinch > 0.0 { raw_pinch.min(1.0) } else { raw_pinch };
-                tangent * factor
+                tangential_pinch(
+                    Vec3::from(positions[v]),
+                    directions[v],
+                    f.curve_point,
+                    spec.pinch * spec.strength * f.weight,
+                )
             })
             .collect(),
         StrokeBrush::Inflate => fields
@@ -576,7 +699,7 @@ pub fn stroke_offsets(
 ) -> Result<StrokeResult, FieldError> {
     let n = mesh.positions.len();
     validate_spec(spec, pin_free, n, mesh.indices.len(), region_faces)?;
-    let (_, curve_length_m) = polyline_segments(&spec.curve, spec.closed)?;
+    let (segs, curve_length_m) = polyline_segments(&spec.curve, spec.closed)?;
 
     let has_faces = region_faces.map_or(!mesh.indices.is_empty(), |f| !f.is_empty());
     if n == 0 || !has_faces {
@@ -588,12 +711,7 @@ pub fn stroke_offsets(
     }
 
     let mean_edge = mean_edge_length(mesh, region_faces, spec.radius_m);
-    #[allow(clippy::cast_precision_loss)]
-    let cap_step = curve_length_m / MAX_SAMPLES as f32;
-    let step = (0.25 * mean_edge)
-        .min(0.15 * spec.radius_m)
-        .max(cap_step)
-        .max(MIN_STEP_M);
+    let step = choose_step(&segs, curve_length_m, mean_edge, spec.radius_m, spec.closed)?;
 
     let welded_faces: Vec<_> = mesh.indices.iter().map(|f| f.map(|v| twins[v as usize])).collect();
     let directions = normals(&mesh.positions, &welded_faces, twins);
@@ -604,52 +722,24 @@ pub fn stroke_offsets(
             let inc = (0..n).map(|v| surface_graph.includes(v)).collect::<Vec<_>>();
             (Some(surface_graph), inc)
         }
-        StrokeDistance::Euclidean => {
-            let mut inc = vec![false; n];
-            if let Some(faces) = region_faces {
-                for &f in faces {
-                    for v in mesh.indices[f as usize] {
-                        inc[v as usize] = true;
-                    }
-                }
-            } else {
-                for &face in mesh.indices.iter() {
-                    for v in face {
-                        inc[v as usize] = true;
-                    }
-                }
-            }
-            (None, inc)
-        }
+        StrokeDistance::Euclidean => (None, included_vertices(mesh, twins, region_faces)),
     };
 
-    let primary = evaluate_pass(
+    let ctx = StrokeContext {
         mesh,
         twins,
-        &directions,
+        directions: &directions,
         pin_free,
-        spec,
-        &spec.curve,
-        step,
-        graph.as_ref(),
-        &included,
-        project,
-    )?;
+        graph: graph.as_ref(),
+        included: &included,
+        region_bounded: region_faces.is_some(),
+    };
+
+    let primary = evaluate_pass(&ctx, spec, &spec.curve, step, project)?;
 
     let fields = if spec.mirror {
         let reflected: Vec<[f32; 3]> = spec.curve.iter().map(|&p| mirror(Vec3::from(p)).to_array()).collect();
-        let secondary = evaluate_pass(
-            mesh,
-            twins,
-            &directions,
-            pin_free,
-            spec,
-            &reflected,
-            step,
-            graph.as_ref(),
-            &included,
-            project,
-        )?;
+        let secondary = evaluate_pass(&ctx, spec, &reflected, step, project)?;
         combine_fields(primary, secondary, &directions)
     } else {
         primary
@@ -865,5 +955,319 @@ mod tests {
         for (a, b) in single.deltas.iter().zip(&mirrored.deltas) {
             assert!((Vec3::from(*a) - Vec3::from(*b)).length() < 1e-6);
         }
+    }
+
+    #[test]
+    fn region_boundary_keeps_split_seam_twins_locked_and_skips_unreferenced() {
+        // Matches Python `_patch()`: unused row 0 at [0,0,0], seam twins (2,4) and (3,6), region=[face 0].
+        let mesh = Mesh {
+            positions: [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.01],
+                [1.0, 0.0, 0.01],
+                [0.0, 1.0, 0.01],
+            ]
+            .into(),
+            indices: [[1, 2, 3], [6, 4, 5], [7, 8, 9]].into(),
+            ..Mesh::default()
+        };
+        let twins = [0, 0, 2, 3, 2, 5, 3, 7, 8, 9];
+        let pin_free = vec![1.0_f32; mesh.positions.len()];
+        let region = [0_u32];
+        let proj = brute_project(&mesh, Some(&region));
+
+        for distance in [StrokeDistance::Geodesic, StrokeDistance::Euclidean] {
+            let spec = StrokeSpec {
+                curve: vec![[0.1, 0.1, 0.0], [0.5, 0.5, 0.0]],
+                brush: StrokeBrush::Crease,
+                radius_m: 1.5,
+                depth_m: 0.05,
+                pinch: 0.2,
+                strength: 1.0,
+                iterations: 1,
+                falloff: [0.0, 1.0],
+                taper: [0.0, 0.0],
+                closed: false,
+                distance,
+                mirror: false,
+            };
+            let res = stroke_offsets(&mesh, &twins, &pin_free, Some(&region), &spec, &proj).expect("seam stroke");
+            assert_eq!(res.deltas[0], [0.0; 3]);
+            assert_eq!(res.deltas[5], [0.0; 3]);
+            assert_eq!(res.deltas[2], res.deltas[4]);
+            assert_eq!(res.deltas[3], res.deltas[6]);
+            assert!(res.deltas[2][2] < -1e-3);
+            assert!(res.deltas[3][2] < -1e-3);
+        }
+    }
+
+    #[test]
+    fn off_region_and_mirrored_curves_do_not_carve_boundary_trench() {
+        // Bilateral mesh x in [-0.05, 0.05], y in [0.0, 0.04]; one-sided region x >= 0.
+        let (pts, tris) = plane_grid(21, 9, 0.005, 0.0, -0.05);
+        #[allow(clippy::cast_possible_truncation)]
+        let twins: Vec<u32> = (0..pts.len() as u32).collect();
+        let mesh = Mesh {
+            positions: pts.into(),
+            indices: tris.into(),
+            ..Mesh::default()
+        };
+        let left_faces: Vec<u32> = mesh
+            .indices
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tri)| {
+                let cx = (mesh.positions[tri[0] as usize][0]
+                    + mesh.positions[tri[1] as usize][0]
+                    + mesh.positions[tri[2] as usize][0])
+                    / 3.0;
+                #[allow(clippy::cast_possible_truncation)]
+                (cx >= 0.0).then_some(idx as u32)
+            })
+            .collect();
+        let pin_free = vec![1.0_f32; mesh.positions.len()];
+        let proj = brute_project(&mesh, Some(&left_faces));
+
+        // 1. Curve at x=+0.02, radius=0.01, mirror=true on region x>=0 -> zero phantom trench at x=0.
+        for distance in [StrokeDistance::Geodesic, StrokeDistance::Euclidean] {
+            let spec = StrokeSpec {
+                curve: vec![[0.02, 0.01, 0.0], [0.02, 0.03, 0.0]],
+                brush: StrokeBrush::Crease,
+                radius_m: 0.01,
+                depth_m: 0.004,
+                pinch: 0.3,
+                strength: 1.0,
+                iterations: 1,
+                falloff: [0.0, 1.0],
+                taper: [0.0, 0.0],
+                closed: false,
+                distance,
+                mirror: true,
+            };
+            let res = stroke_offsets(&mesh, &twins, &pin_free, Some(&left_faces), &spec, &proj).expect("mirror");
+            for (v, &p) in mesh.positions.iter().enumerate() {
+                if p[0].abs() < 1e-6 {
+                    assert_eq!(res.deltas[v], [0.0; 3], "phantom trench at x=0 for {distance:?}");
+                }
+            }
+            // Primary curve at (0.02, 0.02) still carves full depth.
+            let center_v = 4 * 21 + 14;
+            assert!((res.deltas[center_v][2] + 0.004).abs() < 1e-5);
+        }
+
+        // 2. Off-region curve at x=0.08 with region ending at x=0.03 -> zero movement.
+        let sub_faces: Vec<u32> = mesh
+            .indices
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tri)| {
+                let cx = (mesh.positions[tri[0] as usize][0]
+                    + mesh.positions[tri[1] as usize][0]
+                    + mesh.positions[tri[2] as usize][0])
+                    / 3.0;
+                #[allow(clippy::cast_possible_truncation)]
+                (0.0..=0.03).contains(&cx).then_some(idx as u32)
+            })
+            .collect();
+        let sub_proj = brute_project(&mesh, Some(&sub_faces));
+        for distance in [StrokeDistance::Geodesic, StrokeDistance::Euclidean] {
+            let off_spec = StrokeSpec {
+                curve: vec![[0.08, 0.01, 0.0], [0.08, 0.03, 0.0]],
+                brush: StrokeBrush::Crease,
+                radius_m: 0.01,
+                depth_m: 0.004,
+                pinch: 0.0,
+                strength: 1.0,
+                iterations: 1,
+                falloff: [0.0, 1.0],
+                taper: [0.0, 0.0],
+                closed: false,
+                distance,
+                mirror: false,
+            };
+            let off = stroke_offsets(&mesh, &twins, &pin_free, Some(&sub_faces), &off_spec, &sub_proj).expect("off");
+            assert_eq!(off.active_vertices, 0);
+            assert!(off.deltas.iter().all(|&d| Vec3::from(d).length_squared() <= 0.0));
+
+            // 3. Curve just outside border (x=0.035, overshoot=0.005 < radius=0.01) feathers to half depth at x=0.03.
+            let near_spec = StrokeSpec {
+                curve: vec![[0.035, 0.01, 0.0], [0.035, 0.03, 0.0]],
+                ..off_spec
+            };
+            let near = stroke_offsets(&mesh, &twins, &pin_free, Some(&sub_faces), &near_spec, &sub_proj).expect("near");
+            let border_v = 4 * 21 + 16; // x=0.03, y=0.02
+            assert!(
+                (near.deltas[border_v][2] + 0.002).abs() < 1e-4,
+                "got {:?}",
+                near.deltas[border_v]
+            );
+
+            // 4. Curve floating normally above interior (z=0.05) keeps overshoot ~ 0 and full depth.
+            let float_spec = StrokeSpec {
+                curve: vec![[0.015, 0.01, 0.05], [0.015, 0.03, 0.05]],
+                ..near_spec
+            };
+            let float =
+                stroke_offsets(&mesh, &twins, &pin_free, Some(&sub_faces), &float_spec, &sub_proj).expect("float");
+            let inner_v = 4 * 21 + 13; // x=0.015, y=0.02
+            assert!((float.deltas[inner_v][2] + 0.004).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn sampling_budget_rejects_under_sampling_and_huge_polylines() {
+        let (pts, tris) = plane_grid(3, 3, 0.01, 0.0, 0.0);
+        #[allow(clippy::cast_possible_truncation)]
+        let twins: Vec<u32> = (0..pts.len() as u32).collect();
+        let mesh = Mesh {
+            positions: pts.into(),
+            indices: tris.into(),
+            ..Mesh::default()
+        };
+        let pin_free = vec![1.0_f32; mesh.positions.len()];
+        let proj = brute_project(&mesh, None);
+
+        // 100 m curve at radius_m=0.001 needs 200,001 samples at 0.5 * radius_m (> 65,536) -> explicit error.
+        let long_spec = StrokeSpec {
+            curve: vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]],
+            brush: StrokeBrush::Crease,
+            radius_m: 0.001,
+            depth_m: 0.001,
+            pinch: 0.0,
+            strength: 1.0,
+            iterations: 1,
+            falloff: [0.0, 1.0],
+            taper: [0.0, 0.0],
+            closed: false,
+            distance: StrokeDistance::Geodesic,
+            mirror: false,
+        };
+        let err = stroke_offsets(&mesh, &twins, &pin_free, None, &long_spec, &proj).expect_err("too many samples");
+        assert!(err.0.contains("split the curve") || err.0.contains("increase radius_m"));
+
+        // Over-dense input polyline (> MAX_SAMPLES vertices) also returns an explicit error.
+        let dense_curve: Vec<[f32; 3]> = (0..=(MAX_SAMPLES + 5))
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                [i as f32 * 1e-6, 0.0, 0.0]
+            })
+            .collect();
+        let dense_spec = StrokeSpec {
+            curve: dense_curve,
+            radius_m: 0.1,
+            ..long_spec
+        };
+        assert!(stroke_offsets(&mesh, &twins, &pin_free, None, &dense_spec, &proj).is_err());
+
+        // 10 m curve at radius_m=0.001 stays within MAX_SAMPLES with step <= 0.5 * radius_m.
+        let (segs, total_len) = polyline_segments(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], false).expect("segs");
+        let step = choose_step(&segs, total_len, 0.001, 0.001, false).expect("step");
+        assert!(step <= 0.5_f32.mul_add(0.001, 1e-7));
+    }
+
+    #[test]
+    fn euclidean_respects_max_jump_discontinuity_guard() {
+        // Left sheet x in [-0.045, -0.015], right sheet x in [0.015, 0.045] at z=0;
+        // middle sheet x in [-0.005, 0.005] at z=+0.006 sits inside radius=0.008 of the chord
+        // between (-0.015, y, 0) and (+0.015, y, 0) but farther than 0.008 from either endpoint.
+        let (mut pts, mut tris) = plane_grid(7, 5, 0.005, 0.0, -0.045);
+        let left_n = pts.len();
+        let (r_pts, r_tris) = plane_grid(7, 5, 0.005, 0.0, 0.015);
+        #[allow(clippy::cast_possible_truncation)]
+        let r_base = left_n as u32;
+        pts.extend(r_pts);
+        tris.extend(r_tris.into_iter().map(|t| t.map(|v| v + r_base)));
+
+        let mid_start = pts.len();
+        let (m_pts, m_tris) = plane_grid(3, 5, 0.005, 0.006, -0.005);
+        #[allow(clippy::cast_possible_truncation)]
+        let m_base = mid_start as u32;
+        pts.extend(m_pts);
+        tris.extend(m_tris.into_iter().map(|t| t.map(|v| v + m_base)));
+
+        #[allow(clippy::cast_possible_truncation)]
+        let twins: Vec<u32> = (0..pts.len() as u32).collect();
+        let mesh = Mesh {
+            positions: pts.into(),
+            indices: tris.into(),
+            ..Mesh::default()
+        };
+        let pin_free = vec![1.0_f32; mesh.positions.len()];
+        let proj = brute_project(&mesh, None);
+        // Curve at z=-0.02 always projects to left or right sheet (dist <= 0.025 < 0.026 to middle sheet),
+        // creating a 0.030 m projection jump across x=0.
+        let spec = StrokeSpec {
+            curve: vec![[-0.03, 0.01, -0.02], [0.03, 0.01, -0.02]],
+            brush: StrokeBrush::Crease,
+            radius_m: 0.008,
+            depth_m: 0.004,
+            pinch: 0.0,
+            strength: 1.0,
+            iterations: 1,
+            falloff: [0.0, 1.0],
+            taper: [0.0, 0.0],
+            closed: false,
+            distance: StrokeDistance::Euclidean,
+            mirror: false,
+        };
+        let res = stroke_offsets(&mesh, &twins, &pin_free, None, &spec, &proj).expect("euclidean jump");
+        assert!(res.deltas[..left_n].iter().any(|d| d[2] < -1e-3));
+        assert!(res.deltas[left_n..mid_start].iter().any(|d| d[2] < -1e-3));
+        assert!(
+            res.deltas[mid_start..]
+                .iter()
+                .all(|&d| Vec3::from(d).length_squared() <= 0.0),
+            "phantom bridge hit middle sheet"
+        );
+    }
+
+    #[test]
+    fn empty_region_and_zero_triangles_return_zero_deltas() {
+        let (pts, tris) = plane_grid(3, 3, 0.01, 0.0, 0.0);
+        #[allow(clippy::cast_possible_truncation)]
+        let twins: Vec<u32> = (0..pts.len() as u32).collect();
+        let mesh = Mesh {
+            positions: pts.clone().into(),
+            indices: tris.into(),
+            ..Mesh::default()
+        };
+        let pin_free = vec![1.0_f32; mesh.positions.len()];
+        let spec = StrokeSpec {
+            curve: vec![[0.0, 0.0, 0.0], [0.02, 0.0, 0.0]],
+            brush: StrokeBrush::Crease,
+            radius_m: 0.01,
+            depth_m: 0.004,
+            pinch: 0.0,
+            strength: 1.0,
+            iterations: 1,
+            falloff: [0.0, 1.0],
+            taper: [0.0, 0.0],
+            closed: false,
+            distance: StrokeDistance::Geodesic,
+            mirror: false,
+        };
+        let dummy_proj = |_: [f32; 3]| SurfaceHit {
+            face: 0,
+            point: Vec3::ZERO,
+            barycentric: [1.0, 0.0, 0.0],
+        };
+        let empty_reg = stroke_offsets(&mesh, &twins, &pin_free, Some(&[]), &spec, &dummy_proj).expect("empty region");
+        assert_eq!(empty_reg.active_vertices, 0);
+        assert!(empty_reg.deltas.iter().all(|&d| Vec3::from(d).length_squared() <= 0.0));
+
+        let cloud = Mesh {
+            positions: pts.into(),
+            indices: Vec::new().into(),
+            ..Mesh::default()
+        };
+        let zero_tri = stroke_offsets(&cloud, &twins, &pin_free, None, &spec, &dummy_proj).expect("zero tris");
+        assert_eq!(zero_tri.active_vertices, 0);
+        assert!(zero_tri.deltas.iter().all(|&d| Vec3::from(d).length_squared() <= 0.0));
     }
 }
