@@ -19,6 +19,7 @@ mod shells;
 mod slide;
 pub mod surface;
 mod tmop;
+pub mod uv_unwrap;
 
 use amount::{Amount, Channel, Inherit};
 use anchors::Sample;

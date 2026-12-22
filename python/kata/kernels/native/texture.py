@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kata import _kata
 
@@ -81,4 +81,30 @@ def uv_wireframe(  # noqa: PLR0913
         background=background,
         fill_mask=fill_mask,
         fill_color=fill_color,
+    )
+
+
+def uv_unwrap(  # noqa: PLR0913
+    positions: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    *,
+    seam_edges: ArrayLike | None = None,
+    method: str = "slim",
+    margin: float = 0.004,
+    rotation: str = "cardinal",
+    equalize_scale: bool = True,
+    iterations: int = 20,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Unwrap polygon corners into non-overlapping `[0, 1]^2` UVs and return `(uvs, report)`."""
+    return _kata.kernel_uv_unwrap(
+        positions,
+        face_sizes,
+        corners,
+        seam_edges=seam_edges,
+        method=method,
+        margin=margin,
+        rotation=rotation,
+        equalize_scale=equalize_scale,
+        iterations=iterations,
     )

@@ -1,8 +1,9 @@
+use kata_connections::uv_unwrap::{PackRotation, UnwrapMethod, UvUnwrapOptions, uv_unwrap};
 use kata_lib::{noise, svg, uv_raster};
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 
-use super::super::{column, owned};
+use super::super::{array, column, owned, to_python};
 use super::input;
 
 fn check_dimensions(width: u32, height: u32) -> PyResult<()> {
@@ -151,4 +152,61 @@ pub(super) fn kernel_uv_wireframe<'py>(
     let rgba =
         py.detach(|| uv_raster::uv_wireframe(&uvs, &edges, width, height, line, bg, mask_vec.as_deref(), fill_color));
     owned(py, &rgba, &[height as usize, width as usize, 4])
+}
+
+#[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", equalize_scale=true, iterations=20))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_unwrap<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    corners: &Bound<'py, PyAny>,
+    seam_edges: Option<&Bound<'py, PyAny>>,
+    method: &str,
+    margin: f32,
+    rotation: &str,
+    equalize_scale: bool,
+    iterations: usize,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let parsed_method = match method {
+        "bff" => UnwrapMethod::Bff,
+        "lscm" => UnwrapMethod::Lscm,
+        "slim" => UnwrapMethod::Slim,
+        _ => {
+            return Err(input(format!(
+                "unknown unwrap method {method:?}; expected 'slim', 'bff', or 'lscm'"
+            )));
+        }
+    };
+    let parsed_rotation = match rotation {
+        "none" => PackRotation::None,
+        "cardinal" => PackRotation::Cardinal,
+        "free" => PackRotation::Free,
+        _ => {
+            return Err(input(format!(
+                "unknown pack rotation {rotation:?}; expected 'none', 'cardinal', or 'free'"
+            )));
+        }
+    };
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let corner_pts = array::<u32>(corners, "corners", "uint32", &[])?;
+    let seams = seam_edges
+        .filter(|v| !v.is_none())
+        .map(|v| column::<u32, 2>(v, "seam_edges", "uint32"))
+        .transpose()?
+        .unwrap_or_default();
+    let options = UvUnwrapOptions {
+        method: parsed_method,
+        margin,
+        rotation: parsed_rotation,
+        equalize_scale,
+        iterations,
+    };
+    let out = py
+        .detach(|| uv_unwrap(&pos, &sizes, &corner_pts, &seams, options))
+        .map_err(input)?;
+    let uvs = owned(py, out.corner_uvs.as_flattened(), &[out.corner_uvs.len(), 2])?;
+    let report = to_python(py, &out.report)?;
+    Ok((uvs, report))
 }

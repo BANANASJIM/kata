@@ -359,6 +359,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `uv_bleed` | step | Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy. |
 | `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. |
 | `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. |
+| `uv_unwrap` | step | Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. |
 
 ### `kata.algorithms.topology`
 
