@@ -110,6 +110,18 @@ fn parse_shading_normal_policy(shading_normals: &str) -> PyResult<ShadingNormalP
     }
 }
 
+type MtoonRanges = BTreeMap<String, (Option<f64>, Option<f64>)>;
+
+#[pyfunction(signature = (profile = "vrm1"))]
+pub(super) fn kernel_profile_mtoon_ranges(profile: &str) -> PyResult<MtoonRanges> {
+    let loaded = load_profile(profile)?;
+    Ok(loaded
+        .mtoon_ranges
+        .into_iter()
+        .map(|(field, [low, high])| (field, (low.and_then(|n| n.as_f64()), high.and_then(|n| n.as_f64()))))
+        .collect())
+}
+
 #[pyfunction(signature = (parts, materials, images, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, shading_normals = "bake_to_normal"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_export_glb<'py>(

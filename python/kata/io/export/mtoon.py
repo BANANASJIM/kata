@@ -134,7 +134,16 @@ def _map_mtoon_outline(
         elif key in ("width_texture", "texture") and isinstance(val, Mapping) and "image" in val:
             _set_outline_width_tex(val, mtoon, images, subject)
         elif key == "color":
-            mtoon["outlineColorFactor"] = _color3(val, [0.0, 0.0, 0.0])
+            if isinstance(val, Mapping) and "image" in val:
+                _manifest_entry(
+                    manifest,
+                    "dropped",
+                    subject,
+                    "kata_toon.outline.color texture unsupported in VRM 1.0 MToon; using scalar factor approximation",
+                )
+                mtoon["outlineColorFactor"] = _color3(val.get("factor"), [1.0, 1.0, 1.0])
+            else:
+                mtoon["outlineColorFactor"] = _color3(val, [0.0, 0.0, 0.0])
         elif key == "lighting_mix":
             mtoon["outlineLightingMixFactor"] = float(val)
         else:

@@ -1519,3 +1519,44 @@ def test_outline_normals_scalar_width_and_bake_ao_faceless_error() -> None:
     ao_mesh, rep = shading.bake_ao(mesh, occluders=[faceless], rays=8)
     assert len(ao_mesh.point["ao"]) == 4
     assert rep["occluder_triangles"] == 0
+
+
+def test_bake_ao_thin_occluder_independent_of_max_distance() -> None:
+    floor = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 0, 2, 3])
+    lid = Geometry.polygons(
+        [[-10.0, -10.0, 2e-5], [10.0, -10.0, 2e-5], [10.0, 10.0, 2e-5], [-10.0, 10.0, 2e-5]],
+        [0, 1, 2, 0, 2, 3],
+    )
+    ao_short, _ = shading.bake_ao(floor, occluders=[lid], rays=32, max_distance_m=0.1, seed=42)
+    ao_long, _ = shading.bake_ao(floor, occluders=[lid], rays=32, max_distance_m=0.25, seed=42)
+    assert float(ao_short.point["ao"].max()) < 0.05
+    assert float(ao_long.point["ao"].max()) < 0.05
+    np.testing.assert_allclose(ao_short.point["ao"], ao_long.point["ao"], atol=1e-6)
+
+
+def test_recompute_normals_reflex_corner_weights_270_degrees() -> None:
+    # Concave L-shaped hexagon in XY (normal +Z) with a 270 deg reflex interior corner at vertex 3 = (1, 1, 0),
+    # joined along edge (2, 1, 0)-(1, 1, 0) to a vertical quad (normal -Y) with a 90 deg corner at vertex 3.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [2.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    corners = np.array([0, 1, 2, 3, 4, 5, 3, 2, 7, 6], dtype=np.uint32)
+    sizes = np.array([6, 4], dtype=np.uint32)
+    mesh = Geometry.polygons(pts, corners, sizes)
+    out = shading.recompute_normals(mesh, weld=True)
+    # 270 deg * (0, 0, 1) + 90 deg * (0, -1, 0) -> normalize((0, -1, 3)) = (0, -1/sqrt(10), 3/sqrt(10)).
+    expected = np.array([0.0, -1.0 / math.sqrt(10.0), 3.0 / math.sqrt(10.0)], dtype=np.float32)
+    reflex_corners = np.flatnonzero(out.corner["point"] == 3)
+    assert len(reflex_corners) == 2
+    for idx in reflex_corners:
+        np.testing.assert_allclose(out.corner["normal"][idx], expected, atol=1e-5)

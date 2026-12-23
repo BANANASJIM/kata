@@ -142,14 +142,14 @@ def _author_generic_vertex_primvar(pxr: PxrModules, primvars: Any, name: str, ra
     primvars.CreatePrimvar(name, vtype, pxr.usd_geom.Tokens.vertex).Set(packed)
 
 
-def _author_extent(pxr: PxrModules, mesh: Any, positions: Any) -> None:
+def _author_extent(pxr: PxrModules, mesh: Any, positions: Any, *, pad: float = 0.0) -> None:
     arr = np.asarray(positions, dtype=np.float32)
     if len(arr) == 0:
         zero = pxr.gf.Vec3f(0.0, 0.0, 0.0)
         mesh.CreateExtentAttr().Set(pxr.vt.Vec3fArray([zero, zero]))
         return
-    lo = arr.min(axis=0)
-    hi = arr.max(axis=0)
+    lo = arr.min(axis=0).astype(np.float64) - pad
+    hi = arr.max(axis=0).astype(np.float64) + pad
     mesh.CreateExtentAttr().Set(
         pxr.vt.Vec3fArray(
             [
@@ -545,14 +545,19 @@ def build_curves(ctx: MeshBuildContext, prim_path: str, part: Mapping[str, Any])
     curves.CreateWrapAttr().Set(tokens.nonperiodic)
     curves.CreateCurveVertexCountsAttr().Set(_int_array(pxr, part["curve_counts"]))
     curves.CreatePointsAttr().Set(_vec3f_array(pxr, part["points"]))
-    _author_extent(pxr, curves, part["points"])
     if part.get("deliver") is not None:
         curves.GetPrim().CreateAttribute("kata:deliver", sdf.Bool, custom=True).Set(bool(part["deliver"]))
 
     widths = part.get("widths")
+    width_pad = 0.0
     if widths is not None:
+        widths_arr = np.asarray(widths, dtype=np.float32).reshape(-1)
+        finite_widths = widths_arr[np.isfinite(widths_arr)]
+        if len(finite_widths) > 0:
+            width_pad = max(0.0, 0.5 * float(finite_widths.max()))
         curves.CreateWidthsAttr().Set(_float_array(pxr, widths))
         curves.SetWidthsInterpolation(tokens.vertex)
+    _author_extent(pxr, curves, part["points"], pad=width_pad)
 
     primvars = pxr.usd_geom.PrimvarsAPI(curves)
     _author_display_color(pxr, primvars, part)

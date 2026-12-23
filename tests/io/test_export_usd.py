@@ -1769,3 +1769,23 @@ def test_usd_udim_row2_per_tile_v_flip_roundtrip(tmp_path: Path) -> None:
     neg_back = kata.io.external.read(neg_path)[0]["part/neg"]
     assert isinstance(neg_back, Geometry)
     np.testing.assert_allclose(neg_back.corner["uv"], neg_uv, atol=1e-6)
+
+
+def test_usd_basis_curves_extent_padded_by_half_max_width(tmp_path: Path) -> None:
+    curves = Geometry(
+        point={
+            "id": np.array([0, 1, 2], dtype=np.uint64),
+            "position": np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            "curve_width": np.array([0.04, 0.12, 0.02], dtype=np.float32),
+        },
+        corner={"point": np.empty(0, dtype=np.uint32)},
+        face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
+    )
+    out = tmp_path / "wide_ribbon.usda"
+    kata.export_usd({"part/hair_ribbon": curves}, path=out, format="usda")
+    stage = Usd.Stage.Open(str(out))
+    prim = UsdGeom.BasisCurves(stage.GetPrimAtPath("/Character/Geometry/hair_ribbon"))
+    extent = np.asarray(prim.GetExtentAttr().Get(), dtype=np.float32)
+    np.testing.assert_allclose(extent[0], [-0.06, -0.06, -0.06], atol=1e-6)
+    np.testing.assert_allclose(extent[1], [0.06, 1.06, 0.06], atol=1e-6)

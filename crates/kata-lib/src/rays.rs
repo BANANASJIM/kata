@@ -96,6 +96,19 @@ impl<'a> Rays<'a> {
     /// `origin + t * direction` for `t in [t_min, t_max]`.
     #[must_use]
     pub fn any_hit_within(&self, origin: DVec3, direction: DVec3, t_min: f64, t_max: f64) -> bool {
+        self.any_hit_within_excluding_vertex(origin, direction, t_min, t_max, None)
+    }
+
+    /// Early-exit occlusion test excluding any triangle incident to `exclude_vertex`.
+    #[must_use]
+    pub fn any_hit_within_excluding_vertex(
+        &self,
+        origin: DVec3,
+        direction: DVec3,
+        t_min: f64,
+        t_max: f64,
+        exclude_vertex: Option<u32>,
+    ) -> bool {
         if self.triangles.is_empty() || !t_max.is_finite() || t_max < t_min {
             return false;
         }
@@ -109,7 +122,14 @@ impl<'a> Rays<'a> {
         let t_max_norm = t_max / length;
         self.bvh
             .leaves(|node| meets_box_segment(node, origin, step, t_min_norm, t_max_norm))
-            .any(|order| self.hit_within(order, origin, target, t_min_norm, t_max_norm))
+            .any(|order| {
+                if let Some(v) = exclude_vertex
+                    && self.triangles[order as usize].contains(&v)
+                {
+                    return false;
+                }
+                self.hit_within(order, origin, target, t_min_norm, t_max_norm)
+            })
     }
 
     fn hit_within(&self, order: u32, origin: DVec3, target: DVec3, t_min: f64, t_max: f64) -> bool {
@@ -288,7 +308,6 @@ pub fn bake_ao(
     }
     let bvh = Rays::from_triangles(&all_positions, all_triangles, None)?;
 
-    let bias = (max_distance_m * 1e-4).min(1e-3);
     let inv_rays = 1.0 / (rays as f64);
 
     let ao: Vec<f32> = (0..positions.len())
@@ -298,7 +317,9 @@ pub fn bake_ao(
             let Some(n) = n.try_normalize() else {
                 return 1.0_f32;
             };
-            let origin = DVec3::from(positions[v].map(f64::from)) + n * bias;
+            // Exact Shewchuk predicates allow launching from the exact vertex (zero bias independent of
+            // max_distance_m) while excluding incident triangles and zero-distance coplanar/seam self-hits.
+            let origin = DVec3::from(positions[v].map(f64::from));
             let (tangent, bitangent) = orthonormal_basis(n);
 
             let h1 = splitmix64(seed ^ (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -314,7 +335,8 @@ pub fn bake_ao(
                 let cos_theta = (1.0 - u1).sqrt();
                 let phi = std::f64::consts::TAU * u2;
                 let dir = tangent * (sin_theta * phi.cos()) + bitangent * (sin_theta * phi.sin()) + n * cos_theta;
-                if !bvh.any_hit_within(origin, dir, 0.0, max_distance_m) {
+                if !bvh.any_hit_within_excluding_vertex(origin, dir, f64::MIN_POSITIVE, max_distance_m, Some(v as u32))
+                {
                     unoccluded += 1;
                 }
             }
@@ -486,6 +508,23 @@ mod tests {
         // Beyond max_distance_m, the lid does not occlude.
         let far = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.02, 42).expect("far AO");
         assert!(far.iter().all(|&v| (v - 1.0).abs() < 1e-6), "far={far:?}");
+    }
+
+    #[test]
+    fn bake_ao_thin_occluder_stays_occluded_independent_of_max_distance() {
+        let (pts, tris) = flat_quad(0.0, 0.0, 1.0, 0.0, 1.0);
+        let (lid_pts, lid_tris) = flat_quad(2e-5, -10.0, 10.0, -10.0, 10.0);
+        let ao_short = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.1, 42).expect("0.1m AO");
+        let ao_long = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.25, 42).expect("0.25m AO");
+        assert!(
+            ao_short.iter().all(|&v| v < 0.05),
+            "expected near-zero AO at max_distance_m=0.1, got {ao_short:?}"
+        );
+        assert!(
+            ao_long.iter().all(|&v| v < 0.05),
+            "expected near-zero AO at max_distance_m=0.25, got {ao_long:?}"
+        );
+        assert_eq!(ao_short, ao_long);
     }
 
     #[test]

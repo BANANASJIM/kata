@@ -9,7 +9,7 @@ use gltf::json::validation::Checked;
 use kata_model::{Attribute, MTOON_SPEC_VERSION, Material, Mesh, PartTree, Sampler, SemanticPath, TextureRef};
 use serde_json::{Value, json};
 
-use super::material::{extension_names, index_textures, sampler_json};
+use super::material::{ANISOTROPY, EMISSIVE_STRENGTH, extension_names, index_textures, sampler_json};
 use super::{Error, MTOON, MeshExtras, core_attribute};
 
 pub struct Built {
@@ -61,6 +61,12 @@ fn material_json(
                 Error::Unsupported(format!("material {name:?} uses image {image:?}; images: {known:?}"))
             })
     })?;
+    if let Some(body) = value.as_object_mut().and_then(|map| map.remove("anisotropy")) {
+        value["extensions"][ANISOTROPY] = body;
+    }
+    if let Some(body) = value.as_object_mut().and_then(|map| map.remove("emissiveStrength")) {
+        value["extensions"][EMISSIVE_STRENGTH] = body;
+    }
     if let Some(mut body) = value.as_object_mut().and_then(|map| map.remove("mtoon")) {
         body["specVersion"] = json!(MTOON_SPEC_VERSION);
         value["extensions"][MTOON] = body;
@@ -220,7 +226,12 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);
         }
-        meshes.push(out.mesh(path, mesh, material(tree, path, mesh)?));
+        let mat_index = material(tree, path, mesh)?;
+        let mat_ref = mesh
+            .material
+            .as_deref()
+            .and_then(|name| tree.materials.get(name).map(|mat| (name, mat)));
+        meshes.push(out.mesh(path, mesh, mat_index, mat_ref)?);
         scene.push(nodes.len());
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
@@ -412,11 +423,45 @@ impl Out {
         index
     }
 
-    fn push_skin_attributes(&mut self, mesh: &Mesh, attributes: &mut serde_json::Map<String, Value>) {
+    fn push_skin_attributes(
+        &mut self,
+        path: &SemanticPath,
+        mesh: &Mesh,
+        attributes: &mut serde_json::Map<String, Value>,
+    ) -> Result<(), Error> {
         let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
-            return;
+            return Ok(());
         };
-        for set in 0..joints.width.div_ceil(4) {
+        let sets = joints.width.div_ceil(4);
+        let mut zero_count = 0_usize;
+        let mut first_zero = None;
+        for i in 0..weights.len() {
+            let mut sum = 0.0_f64;
+            for set in 0..sets {
+                for w in weights.quartet(i, set) {
+                    if !w.is_finite() || w < 0.0 {
+                        return Err(Error::Unsupported(format!(
+                            "part {path} vertex {i} has invalid skin weight {w}; glTF 2.0 requires finite non-negative weights"
+                        )));
+                    }
+                    sum += f64::from(w);
+                }
+            }
+            if sum == 0.0 {
+                zero_count += 1;
+                first_zero.get_or_insert(i);
+            } else if (sum - 1.0).abs() > 1e-3 {
+                return Err(Error::Unsupported(format!(
+                    "part {path} vertex {i} has non-normalized skin weight sum {sum:.6}; glTF 2.0 requires vertex weights to sum to 1.0"
+                )));
+            }
+        }
+        if let Some(first) = first_zero {
+            return Err(Error::Unsupported(format!(
+                "part {path} has {zero_count} unbound vertex/vertices with zero total skin weight (first at vertex {first}); glTF 2.0 requires normalized skin weights summing to 1.0"
+            )));
+        }
+        for set in 0..sets {
             let w: Vec<[f32; 4]> = (0..weights.len()).map(|i| weights.quartet(i, set)).collect();
             // glTF 2.0 section 3.7.3.1 requires joint index 0 whenever the corresponding weight is 0.
             let j: Vec<[u16; 4]> = (0..joints.len())
@@ -432,6 +477,7 @@ impl Out {
             attributes.insert(Semantic::Joints(slot).to_string(), json!(j_acc));
             attributes.insert(Semantic::Weights(slot).to_string(), json!(w_acc));
         }
+        Ok(())
     }
 
     fn push_extra_attributes(&mut self, mesh: &Mesh, attributes: &mut serde_json::Map<String, Value>) {
@@ -483,7 +529,13 @@ impl Out {
         }
     }
 
-    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Value {
+    fn mesh(
+        &mut self,
+        path: &SemanticPath,
+        mesh: &Mesh,
+        material: Option<usize>,
+        mat_ref: Option<(&str, &Material)>,
+    ) -> Result<Value, Error> {
         let mut attributes = serde_json::Map::new();
         attributes.insert(Semantic::Positions.to_string(), json!(self.vec3(&mesh.positions)));
         if let Some(normals) = &mesh.normals {
@@ -506,8 +558,31 @@ impl Out {
             );
             attributes.insert(Semantic::TexCoords(0).to_string(), json!(acc));
         }
-        self.push_skin_attributes(mesh, &mut attributes);
+        self.push_skin_attributes(path, mesh, &mut attributes)?;
         self.push_extra_attributes(mesh, &mut attributes);
+        let texcoords: BTreeSet<u32> = attributes
+            .keys()
+            .filter_map(|key| key.strip_prefix("TEXCOORD_")?.parse::<u32>().ok())
+            .collect();
+        if let Some(&highest) = texcoords.iter().next_back()
+            && usize::try_from(highest).ok() != Some(texcoords.len() - 1)
+        {
+            let sets: Vec<u32> = texcoords.into_iter().collect();
+            return Err(Error::Unsupported(format!(
+                "part {path} has non-contiguous TEXCOORD sets {sets:?}; glTF 2.0 requires contiguous TEXCOORD_0..k without gaps"
+            )));
+        }
+        if let Some((mat_name, mat)) = mat_ref {
+            for texture in mat.textures() {
+                let tc = texture.tex_coord.unwrap_or(0);
+                if !texcoords.contains(&tc) {
+                    let sets: Vec<u32> = texcoords.iter().copied().collect();
+                    return Err(Error::Unsupported(format!(
+                        "part {path} uses material {mat_name:?} referencing TEXCOORD_{tc}, but primitive provides TEXCOORD sets {sets:?}"
+                    )));
+                }
+            }
+        }
         let idx_acc = self.push(
             &mesh.indices,
             mesh.indices.len() * 3,
@@ -539,6 +614,6 @@ impl Out {
             });
         }
         mesh_json["primitives"] = json!([primitive]);
-        mesh_json
+        Ok(mesh_json)
     }
 }

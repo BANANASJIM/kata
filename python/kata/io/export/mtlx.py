@@ -3,7 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from kata.io.export.common import _build_report, _manifest_entry, _material_name
+from kata.core.value import Image
+from kata.io.export.common import _build_report, _manifest_entry, _material_name, _warn_srgb_data_binding
 from kata.io.export.geometry import _select_material_slots
 from kata.io.export.pbr import _validate_material_data
 from kata.kernels import materialx
@@ -21,12 +22,14 @@ def export_mtlx(
     manifest: list[dict[str, Any]] = []
     selected, skipped = _select_material_slots(values)
     files = dict(image_files or {})
+    image_spaces = {slot: val.colorspace for slot, val in values.items() if isinstance(val, Image)}
+    schema = materialx.open_pbr_schema()
     documents: dict[str, str] = {}
     for mat_slot in selected:
         structured = _validate_material_data(mat_slot, values[mat_slot])
         name = _material_name(mat_slot)
         subject = f"material {name}"
-        documents[name] = materialx.to_mtlx(name, structured, image_files=files)
+        documents[name] = materialx.to_mtlx(name, structured, image_files=files, image_spaces=image_spaces)
         for section_name in ("kata_toon", "draw"):
             section = structured[section_name]
             for key in sorted(section):
@@ -38,6 +41,14 @@ def export_mtlx(
                 for field in sorted(set(val.get("sampler", {})) - set(materialx.SAMPLER_INPUTS)):
                     _manifest_entry(manifest, "dropped", subject, f"open_pbr.{key}.sampler.{field} omitted from .mtlx")
                 img_slot = str(val["image"])
+                if schema[key]["type"] not in ("color3", "color4") and image_spaces.get(img_slot) == "srgb":
+                    _warn_srgb_data_binding(
+                        manifest,
+                        subject,
+                        f"open_pbr.{key}",
+                        img_slot,
+                        component=val.get("component"),
+                    )
                 if img_slot not in files:
                     _manifest_entry(
                         manifest,

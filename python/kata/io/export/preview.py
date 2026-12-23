@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core.value import Data, Image
@@ -8,7 +10,6 @@ from kata.io.export.common import (
     _EPS,
     _IMAGE_PREFIX,
     _MATERIAL_PREFIX,
-    _VRM1_MTOON_RANGES,
     _build_report,
     _manifest_entry,
     _material_name,
@@ -17,16 +18,20 @@ from kata.io.export.geometry import _select_material_slots
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
+from kata.kernels import native
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from kata.core.value import Value
 
 
 def _clamp_scalar(value: float, low: float | None, high: float | None) -> float:
     out = max(value, low) if low is not None else value
     return min(out, high) if high is not None else out
+
+
+@functools.lru_cache(maxsize=1)
+def _vrm1_mtoon_ranges() -> dict[str, tuple[float | None, float | None]]:
+    return native.profile_mtoon_ranges("vrm1")
 
 
 def _clamp_mtoon_preview(
@@ -36,7 +41,7 @@ def _clamp_mtoon_preview(
 ) -> dict[str, Any]:
     out = dict(mtoon)
     subject = f"material {name}"
-    for field, (low, high) in _VRM1_MTOON_RANGES.items():
+    for field, (low, high) in _vrm1_mtoon_ranges().items():
         if field not in out:
             continue
         asked = out[field]
@@ -78,19 +83,21 @@ def _tex_ref_to_binding(
 
 def _pbr_emissive_preview(mat: Mapping[str, Any], open_pbr: dict[str, Any]) -> None:
     em_factor = mat.get("emissiveFactor")
+    strength_ext = mat.get("emissiveStrength")
+    strength = float(strength_ext["emissiveStrength"]) if isinstance(strength_ext, Mapping) else 1.0
     if "emissiveTexture" in mat:
         em = [float(c) for c in em_factor] if em_factor is not None else [1.0, 1.0, 1.0]
         peak = max(em)
         tint = [c / peak for c in em] if peak > _EPS else None
         factor = tint if tint is not None and any(abs(c - 1.0) > _EPS for c in tint) else None
         open_pbr["emission_color"] = _tex_ref_to_binding(mat["emissiveTexture"], factor=factor)
-        open_pbr["emission_luminance"] = peak
+        open_pbr["emission_luminance"] = peak * strength
     elif em_factor is not None:
         em = [float(c) for c in em_factor]
         peak = max(em)
         if peak > _EPS:
             open_pbr["emission_color"] = [c / peak for c in em]
-            open_pbr["emission_luminance"] = peak
+            open_pbr["emission_luminance"] = peak * strength
 
 
 def _pbr_mr_preview(
@@ -136,6 +143,9 @@ def _pbr_to_open_pbr_preview(
     if "normalTexture" in mat:
         nrm = mat["normalTexture"]
         open_pbr["geometry_normal"] = _tex_ref_to_binding(nrm, scale=nrm.get("scale"))
+    aniso = mat.get("anisotropy")
+    if isinstance(aniso, Mapping) and "anisotropyStrength" in aniso:
+        open_pbr["specular_roughness_anisotropy"] = float(aniso["anisotropyStrength"])
     _pbr_emissive_preview(mat, open_pbr)
     return open_pbr
 

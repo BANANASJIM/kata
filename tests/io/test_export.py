@@ -1566,3 +1566,321 @@ def test_glb_and_vrm_roundtrip_preserves_canonical_shading_and_outline_attribute
         assert float(back.point["outline_width"].max()) == pytest.approx(1.0, abs=1e-5)
         assert float(back.point["outline_z"].min()) == pytest.approx(-0.002, abs=1e-5)
         assert float(back.point["outline_z"].max()) == pytest.approx(0.002, abs=1e-5)
+
+
+def _read_glb_accessor_vec(blob: bytes, acc_idx: int) -> NDArray[np.float32]:
+    (json_len,) = struct.unpack_from("<I", blob, 12)
+    doc = json.loads(blob[20 : 20 + json_len])
+    acc = doc["accessors"][acc_idx]
+    view = doc["bufferViews"][acc["bufferView"]]
+    widths = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+    width = widths[acc["type"]]
+    offset = 28 + json_len + view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    raw = np.frombuffer(blob, dtype="<f4", count=int(acc["count"]) * width, offset=offset)
+    return np.asarray(raw.reshape(int(acc["count"]), width), dtype=np.float32)
+
+
+def test_unified_colorspace_across_gltf_usd_and_mtlx(tmp_path: Path) -> None:
+    from pxr import Usd, UsdShade  # noqa: PLC0415
+
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={"uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/cs",)},
+    )
+    linear_albedo = Image(np.full((2, 2, 4), [128, 128, 128, 255], dtype=np.uint8), "linear")
+    srgb_rough = Image(np.full((2, 2, 4), [128, 128, 128, 255], dtype=np.uint8), "srgb")
+    srgb_normal = Image(np.full((2, 2, 4), [128, 128, 255, 255], dtype=np.uint8), "srgb")
+    mat = Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/albedo_lin"},
+                "specular_roughness": {"image": "image/rough_srgb", "component": "r"},
+                "geometry_normal": {"image": "image/normal_srgb"},
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    values: dict[str, Value] = {
+        "part/tri": tri,
+        "material/cs": mat,
+        "image/albedo_lin": linear_albedo,
+        "image/rough_srgb": srgb_rough,
+        "image/normal_srgb": srgb_normal,
+    }
+
+    # 1. glTF: linear albedo encodes to sRGB (~188); sRGB roughness decodes to linear (~55) with suspect warning.
+    glb, glb_rep = kata.export_glb(values)
+    glb_path = tmp_path / "cs.glb"
+    glb_path.write_bytes(glb)
+    back, _ = kata.io.external.read(glb_path)
+    alb_out = back["image/albedo_lin"]
+    assert isinstance(alb_out, Image)
+    assert abs(int(alb_out.pixels[0, 0, 0]) - 188) <= 1
+    packed_mr = back[next(k for k in back if k.startswith("image/packed_mr"))]
+    assert isinstance(packed_mr, Image)
+    assert abs(int(packed_mr.pixels[0, 0, 1]) - 55) <= 1
+    glb_suspects = [e["note"] for e in glb_rep["manifest"] if e["kind"] == "suspect"]
+    assert any("roughness" in note and "sRGB" in note for note in glb_suspects)
+    assert any("normal_srgb" in note and "sRGB" in note for note in glb_suspects)
+
+    # 2. USD: linear albedo writes lin_rec709 / raw; sRGB roughness writes srgb_texture / sRGB with suspect warning.
+    usdz_path = tmp_path / "cs.usdz"
+    _, usd_rep = kata.export_usd(values, path=usdz_path)
+    stage = Usd.Stage.Open(str(usdz_path))
+    mtlx_alb = UsdShade.Shader(stage.GetPrimAtPath("/Character/Materials/cs/mtlx_img_base_color"))
+    mtlx_rough = UsdShade.Shader(stage.GetPrimAtPath("/Character/Materials/cs/mtlx_img_specular_roughness"))
+    prev_alb = UsdShade.Shader(stage.GetPrimAtPath("/Character/Materials/cs/preview_tex_diffuseColor"))
+    prev_rough = UsdShade.Shader(stage.GetPrimAtPath("/Character/Materials/cs/preview_tex_roughness"))
+    assert mtlx_alb.GetInput("file").GetAttr().GetColorSpace() == "lin_rec709"
+    assert prev_alb.GetInput("sourceColorSpace").Get() == "raw"
+    assert mtlx_rough.GetInput("file").GetAttr().GetColorSpace() == "srgb_texture"
+    assert prev_rough.GetInput("sourceColorSpace").Get() == "sRGB"
+    usd_suspects = [e["note"] for e in usd_rep["manifest"] if e["kind"] == "suspect"]
+    assert any("specular_roughness" in note and "sRGB" in note for note in usd_suspects)
+    assert any("geometry_normal" in note and "sRGB" in note for note in usd_suspects)
+
+    # 3. MaterialX (.mtlx): linear albedo writes lin_rec709; sRGB roughness writes srgb_texture with suspect warning.
+    docs, mtlx_rep = kata.export_mtlx(values)
+    parsed, _ = materialx.from_mtlx(docs["cs"])
+    assert parsed["open_pbr"]["base_color"]["colorspace"] == "lin_rec709"
+    assert parsed["open_pbr"]["specular_roughness"]["colorspace"] == "srgb_texture"
+    mtlx_suspects = [e["note"] for e in mtlx_rep["manifest"] if e["kind"] == "suspect"]
+    assert any("specular_roughness" in note and "sRGB" in note for note in mtlx_suspects)
+    assert any("geometry_normal" in note and "sRGB" in note for note in mtlx_suspects)
+
+
+def test_export_validation_texcoord_gaps_missing_uv_channel_and_unbound_skin() -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
+    uv0 = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+
+    # Non-contiguous TEXCOORD gap (uv + uv2, skipping uv1) is rejected instead of emitting invalid glTF.
+    sparse_uv = tri.replace(corner={"uv": uv0, "uv2": uv0})
+    with pytest.raises(ValueError, match="non-contiguous TEXCOORD"):
+        kata.export_glb({"part/sparse": sparse_uv})
+
+    # Material referencing texcoord=1 on a UV0-only primitive raises ValueError in GLB and VRM.
+    img = Image(np.full((2, 2, 4), [200, 150, 100, 255], dtype=np.uint8), "srgb")
+    uv0_tri = tri.replace(
+        corner={"uv": uv0},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/m",)},
+    )
+    bad_tc_mat = Data(
+        {
+            "open_pbr": {"base_color": {"image": "image/tex", "texcoord": 1}},
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    with pytest.raises(ValueError, match="TEXCOORD_1"):
+        kata.export_glb({"part/tri": uv0_tri, "material/m": bad_tc_mat, "image/tex": img})
+
+    vrm_vals = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.8, 0.8]},
+            "kata_toon": {"shade_color": {"image": "image/albedo", "texcoord": 1}},
+            "draw": {},
+        }
+    )
+    with pytest.raises(ValueError, match="TEXCOORD_1"):
+        kata.export_vrm(vrm_vals, meta=META)
+
+    # Partial-painted skin with zero-weight rows or non-normalized rows is rejected cleanly.
+    skeleton = _make_skeleton()
+    unbound_skin = tri.replace(
+        point={
+            "skin_joint": np.array([[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], dtype=np.uint16),
+            "skin_weight": np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]], np.float32),
+        },
+        whole={"joints": list(skeleton.names)},
+    )
+    with pytest.raises(ValueError, match="zero total skin weight"):
+        kata.export_glb({"skeleton": skeleton, "part/unbound": unbound_skin})
+
+    unnorm_skin = tri.replace(
+        point={
+            "skin_joint": np.array([[0, 1, 0, 0]] * 3, dtype=np.uint16),
+            "skin_weight": np.array([[0.3, 0.2, 0.0, 0.0]] * 3, dtype=np.float32),
+        },
+        whole={"joints": list(skeleton.names)},
+    )
+    with pytest.raises(ValueError, match="non-normalized skin weight"):
+        kata.export_glb({"skeleton": skeleton, "part/unnorm": unnorm_skin})
+
+
+def test_vrm1_mtoon_ranges_ssot_clamps_shading_shift_consistently() -> None:
+    canonical = json.loads(VRM1_PROFILE.read_text())["mtoonRanges"]
+    loaded = native.profile_mtoon_ranges("vrm1")
+    assert set(loaded) == set(canonical)
+    assert loaded["shadingShiftFactor"] == (-1.0, 1.0)
+
+    for asked, expected in ((2.5, 1.0), (-2.5, -1.0)):
+        values = _humanoid_values(
+            material_data={
+                "open_pbr": {"base_color": [0.8, 0.7, 0.6]},
+                "kata_toon": {"shading_shift": asked},
+                "draw": {},
+            }
+        )
+        mapped, preview_rep = kata.map_for_export(values, "vrm1")
+        vrm_bytes, vrm_rep = kata.export_vrm(values, meta=META)
+        mat_preview = mapped["material/skin"]
+        assert isinstance(mat_preview, Data)
+        assert mat_preview.value["kata_toon"]["shading_shift"] == pytest.approx(expected)
+        mtoon = _gltf_json(vrm_bytes)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+        assert mtoon["shadingShiftFactor"] == pytest.approx(expected)
+        assert any("shadingShiftFactor" in w for w in preview_rep["warnings"])
+        assert any("shadingShiftFactor" in w for w in vrm_rep["warnings"])
+
+
+@pytest.mark.external
+def test_export_glb_khr_materials_anisotropy_and_emissive_strength_validate(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        },
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/hair",)},
+    )
+    aniso_img = Image(np.full((2, 2, 4), [200, 0, 0, 255], dtype=np.uint8), "linear")
+
+    # 1. Scalar anisotropy + HDR emissive preserve exact hue and emit standard KHR extensions.
+    scalar_mat = Data(
+        {
+            "open_pbr": {
+                "base_color": [0.2, 0.15, 0.3],
+                "specular_roughness": 0.35,
+                "specular_roughness_anisotropy": 0.75,
+                "emission_color": [1.0, 0.5, 0.2],
+                "emission_luminance": 5.0,
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    glb_scalar, rep_scalar = kata.export_glb({"part/tri": tri, "material/hair": scalar_mat})
+    assert not any("anisotropy" in loss for loss in rep_scalar["losses"]), rep_scalar["losses"]
+    expected_aniso = float(materialx.translate_to_gltf_pbr(scalar_mat.value, name="hair")[0]["anisotropy_strength"])
+    assert expected_aniso > 0.0
+    root_s = _gltf_json(glb_scalar)
+    assert {"KHR_materials_anisotropy", "KHR_materials_emissive_strength"} <= set(root_s["extensionsUsed"])
+    mat_s = root_s["materials"][0]
+    assert mat_s["extensions"]["KHR_materials_anisotropy"]["anisotropyStrength"] == pytest.approx(expected_aniso)
+    assert mat_s["emissiveFactor"] == pytest.approx([1.0, 0.5, 0.2])
+    assert mat_s["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"] == pytest.approx(5.0)
+    scalar_path = tmp_path / "aniso_emissive_scalar.glb"
+    scalar_path.write_bytes(glb_scalar)
+    val_s = _validate_vrm(scalar_path)
+    assert val_s["issues"]["numErrors"] == 0
+    assert val_s["issues"]["numWarnings"] == 0
+
+    # Preview transform preserves full HDR emission_luminance and hue as well.
+    mapped, _ = kata.map_for_export({"part/tri": tri, "material/hair": scalar_mat}, "gltf")
+    mat_prev = mapped["material/hair"]
+    assert isinstance(mat_prev, Data)
+    assert mat_prev.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
+    assert mat_prev.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
+    assert mat_prev.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
+
+    # 2. Textured anisotropy writes linear anisotropyTexture (B=strength) and validates cleanly.
+    tex_mat = Data(
+        {
+            "open_pbr": {
+                "base_color": [0.2, 0.15, 0.3],
+                "specular_roughness": 0.35,
+                "specular_roughness_anisotropy": {"image": "image/aniso", "component": "r"},
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    glb_tex, _ = kata.export_glb({"part/tri": tri, "material/hair": tex_mat, "image/aniso": aniso_img})
+    root_t = _gltf_json(glb_tex)
+    assert "KHR_materials_anisotropy" in root_t["extensionsUsed"]
+    aniso_ext = root_t["materials"][0]["extensions"]["KHR_materials_anisotropy"]
+    assert aniso_ext["anisotropyStrength"] == pytest.approx(1.0)
+    assert "anisotropyTexture" in aniso_ext
+    tex_path = tmp_path / "aniso_tex.glb"
+    tex_path.write_bytes(glb_tex)
+    val_t = _validate_vrm(tex_path)
+    assert val_t["issues"]["numErrors"] == 0
+    assert val_t["issues"]["numWarnings"] == 0
+
+
+def test_vrm_mtoon_textured_outline_color_logs_loss_and_preserves_factor() -> None:
+    vals_factor = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.7, 0.6]},
+            "kata_toon": {
+                "outline": {
+                    "mode": "hull",
+                    "width": 2.0,
+                    "unit": "world_mm",
+                    "color": {"image": "image/albedo", "factor": [1.0, 0.0, 0.0]},
+                }
+            },
+            "draw": {},
+        }
+    )
+    vrm_f, rep_f = kata.export_vrm(vals_factor, meta=META)
+    mtoon_f = _gltf_json(vrm_f)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon_f["outlineColorFactor"] == pytest.approx([1.0, 0.0, 0.0])
+    assert any("kata_toon.outline.color" in loss for loss in rep_f["losses"])
+
+    vals_default = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": [0.8, 0.7, 0.6]},
+            "kata_toon": {
+                "outline": {
+                    "mode": "hull",
+                    "width": 2.0,
+                    "unit": "world_mm",
+                    "color": {"image": "image/albedo"},
+                }
+            },
+            "draw": {},
+        }
+    )
+    vrm_d, rep_d = kata.export_vrm(vals_default, meta=META)
+    mtoon_d = _gltf_json(vrm_d)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon_d["outlineColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
+    assert any("kata_toon.outline.color" in loss for loss in rep_d["losses"])
+
+
+def test_bake_shading_normal_reorthogonalizes_tangent_without_collapse(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_corners = len(face.corner["point"])
+    # Original tangent is +X, while shading_normal is parallel (+X) on first half and tilted on second half.
+    shading_n = np.tile([[1.0, 0.0, 0.0]], (n_corners, 1)).astype(np.float32)
+    shading_n[n_corners // 2 :] = np.array([0.6, 0.0, 0.8], dtype=np.float32)
+    tangents = np.tile([[1.0, 0.0, 0.0, -1.0]], (n_corners, 1)).astype(np.float32)
+    values["part/head/face"] = face.replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (n_corners, 1)).astype(np.float32),
+            "shading_normal": shading_n,
+            "tangent": tangents,
+        }
+    )
+
+    glb_bytes, _ = kata.export_glb(values, shading_normals="bake_to_normal")
+    root = _gltf_json(glb_bytes)
+    attrs = root["meshes"][0]["primitives"][0]["attributes"]
+    normals_out = _read_glb_accessor_vec(glb_bytes, attrs["NORMAL"])
+    tangents_out = _read_glb_accessor_vec(glb_bytes, attrs["TANGENT"])
+    t_xyz = tangents_out[:, :3]
+    np.testing.assert_allclose(np.linalg.norm(t_xyz, axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(np.einsum("ij,ij->i", normals_out, t_xyz), 0.0, atol=1e-5)
+    np.testing.assert_allclose(np.linalg.norm(np.cross(normals_out, t_xyz), axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(tangents_out[:, 3], -1.0, atol=1e-6)
+
+    glb_path = tmp_path / "orth_tangent.glb"
+    glb_path.write_bytes(glb_bytes)
+    val = _validate_vrm(glb_path)
+    assert val["issues"]["numErrors"] == 0
+    assert val["issues"]["numWarnings"] == 0

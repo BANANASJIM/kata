@@ -602,6 +602,7 @@ def kernel_record_ended(
 def kernel_record_note(
     text: str, *, detail: str | None, images: Sequence[str | PathLike[str]], ask: bool, done: bool
 ) -> None: ...
+def kernel_profile_mtoon_ranges(profile: str = "vrm1") -> dict[str, tuple[float | None, float | None]]: ...
 def kernel_export_glb(
     parts: Mapping[str, Part],
     materials: Mapping[str, Mapping[str, Any]],

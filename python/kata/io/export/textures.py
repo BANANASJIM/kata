@@ -19,6 +19,7 @@ from kata.io.export.common import (
     _SRGB_THRESHOLD,
     _manifest_entry,
     _sanitize_segment,
+    _warn_srgb_data_binding,
 )
 
 if TYPE_CHECKING:
@@ -144,6 +145,7 @@ class _ImageRegistry:
             floats = floats.copy()
             floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
             notes.append("decoded sRGB to linear")
+            _warn_srgb_data_binding(self.manifest, f"image {slot}", "linear texture slot", slot)
         elif image.colorspace == "linear" and target_space == "srgb":
             floats = floats.copy()
             floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
@@ -210,14 +212,25 @@ def _make_tex_ref(
     return ref
 
 
-def _extract_linear_channel(values: Mapping[str, Value], binding: Mapping[str, Any]) -> NDArray[np.float32]:
+def _extract_linear_channel(
+    values: Mapping[str, Value],
+    binding: Mapping[str, Any],
+    *,
+    manifest: list[dict[str, Any]] | None = None,
+    subject: str = "",
+    channel_name: str = "data channel",
+) -> NDArray[np.float32]:
     slot = str(binding["image"])
     image = _lookup_image(values, slot)
     floats = _image_to_float(image, slot)
-    idx = _COMPONENT_INDEX.get(str(binding.get("component") or "r").lower(), 0)
+    comp = str(binding.get("component") or "r").lower()
+    idx = _COMPONENT_INDEX.get(comp, 0)
     channel = floats[:, :, idx]
     if image.colorspace == "srgb" and idx < _RGB_CHANNELS:
         channel = _srgb_to_linear(channel)
+        if manifest is not None:
+            _warn_srgb_data_binding(manifest, subject or f"image {slot}", channel_name, slot, component=comp)
+            _manifest_entry(manifest, "converted", f"image {slot}", f"decoded sRGB to linear for {channel_name}")
     return np.clip(channel, 0.0, 1.0)
 
 
@@ -252,8 +265,16 @@ def _pack_metallic_roughness(
     subject = f"material {mat_name}"
     if rough is not None and metal is not None and _can_reuse_packed_mr(rough, metal, images.values, subject):
         return _make_tex_ref(rough, images, "linear", subject, manifest), (None, None)
-    r_arr = _extract_linear_channel(images.values, rough) if rough is not None else None
-    m_arr = _extract_linear_channel(images.values, metal) if metal is not None else None
+    r_arr = (
+        _extract_linear_channel(images.values, rough, manifest=manifest, subject=subject, channel_name="roughness")
+        if rough is not None
+        else None
+    )
+    m_arr = (
+        _extract_linear_channel(images.values, metal, manifest=manifest, subject=subject, channel_name="metallic")
+        if metal is not None
+        else None
+    )
     if r_arr is not None and m_arr is not None:
         r_tc = _tex_coord(rough, subject) if rough is not None else 0
         m_tc = _tex_coord(metal, subject) if metal is not None else 0
@@ -305,7 +326,9 @@ def _pack_base_with_alpha(
         and _tex_coord(base_binding, subject) == alpha_tc
     ):
         return _make_tex_ref(base_binding, images, "srgb", subject, manifest)
-    alpha_ch = _extract_linear_channel(images.values, alpha_binding)
+    alpha_ch = _extract_linear_channel(
+        images.values, alpha_binding, manifest=manifest, subject=subject, channel_name="opacity"
+    )
     if base_binding is not None:
         base_slot = str(base_binding["image"])
         base_rgba = images.convert_rgba8(_lookup_image(images.values, base_slot), base_slot, "srgb")
@@ -330,6 +353,43 @@ def _pack_base_with_alpha(
     if tc != 0:
         ref["texCoord"] = tc
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
+    if sampler is not None:
+        ref["sampler"] = sampler
+    return ref
+
+
+def _pack_anisotropy_texture(
+    mat_name: str,
+    binding: Mapping[str, Any],
+    images: _ImageRegistry,
+    manifest: list[dict[str, Any]],
+) -> dict[str, Any]:
+    subject = f"material {mat_name}"
+    strength_ch = _extract_linear_channel(
+        images.values,
+        binding,
+        manifest=manifest,
+        subject=subject,
+        channel_name="anisotropy_strength",
+    )
+    # KHR_materials_anisotropy encodes tangent direction in RG (1, 0 -> 255, 128) and strength in B.
+    packed = np.empty((*strength_ch.shape, _RGBA_CHANNELS), dtype=np.uint8)
+    packed[:, :, 0] = 255
+    packed[:, :, 1] = 128
+    packed[:, :, 2] = np.rint(strength_ch * _MAX_U8).astype(np.uint8)
+    packed[:, :, 3] = 255
+    key = images.add_packed(f"packed_aniso_{_sanitize_segment(mat_name)}", packed, "linear")
+    _manifest_entry(
+        manifest,
+        "converted",
+        subject,
+        "packed anisotropy_strength texture into linear RGBA8 KHR_materials_anisotropy anisotropyTexture (B=strength)",
+    )
+    ref: dict[str, Any] = {"image": key}
+    tc = _tex_coord(binding, subject)
+    if tc != 0:
+        ref["texCoord"] = tc
+    sampler = _map_sampler(binding.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
     return ref

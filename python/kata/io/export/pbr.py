@@ -17,7 +17,13 @@ from kata.io.export.common import (
     _is_number,
     _manifest_entry,
 )
-from kata.io.export.textures import _ImageRegistry, _make_tex_ref, _pack_base_with_alpha, _pack_metallic_roughness
+from kata.io.export.textures import (
+    _ImageRegistry,
+    _make_tex_ref,
+    _pack_anisotropy_texture,
+    _pack_base_with_alpha,
+    _pack_metallic_roughness,
+)
 from kata.kernels import materialx
 
 if TYPE_CHECKING:
@@ -64,7 +70,6 @@ _GLTF_EXTENSION_GATES: dict[str, str] = {
     "dispersion": "transmission",
     "clearcoat_roughness": "clearcoat",
     "clearcoat_normal": "clearcoat",
-    "anisotropy_rotation": "anisotropy_strength",
 }
 
 
@@ -118,16 +123,51 @@ def _apply_emissive(
     else:
         return
     scaled = [c * strength for c in base]
-    if any(c > 1.0 + _EPS for c in scaled):
+    if any(c < -_EPS for c in scaled):
+        _manifest_entry(manifest, "converted", subject, f"emissiveFactor {scaled} clamped negative channels to 0.0")
+    non_neg = [max(c, 0.0) for c in scaled]
+    peak = max(non_neg)
+    if peak > 1.0 + _EPS:
+        mat["emissiveFactor"] = [c / peak for c in non_neg]
+        mat["emissiveStrength"] = {"emissiveStrength": peak}
+    else:
+        clamped = [min(c, 1.0) for c in non_neg]
+        if "emissiveTexture" in mat or any(c > _EPS for c in clamped):
+            mat["emissiveFactor"] = clamped
+
+
+def _apply_anisotropy(
+    mat_name: str,
+    gltf_pbr: Mapping[str, Any],
+    mat: dict[str, Any],
+    images: _ImageRegistry,
+    manifest: list[dict[str, Any]],
+) -> None:
+    subject = f"material {mat_name}"
+    raw_strength = gltf_pbr.get("anisotropy_strength")
+    if raw_strength is None:
+        return
+    aniso: dict[str, Any] = {}
+    if isinstance(raw_strength, Mapping) and "image" in raw_strength:
+        raw_factor = float(raw_strength.get("factor", 1.0)) if _is_number(raw_strength.get("factor")) else 1.0
+        strength = _clamp_unit(raw_factor, "anisotropyStrength", subject, manifest)
+        aniso["anisotropyStrength"] = strength
+        aniso["anisotropyTexture"] = _pack_anisotropy_texture(mat_name, raw_strength, images, manifest)
+    elif _is_number(raw_strength):
+        strength = _clamp_unit(float(raw_strength), "anisotropyStrength", subject, manifest)
+        if strength <= _EPS:
+            return
+        aniso["anisotropyStrength"] = strength
+    else:
+        return
+    raw_rot = gltf_pbr.get("anisotropy_rotation")
+    if isinstance(raw_rot, Mapping):
         _manifest_entry(
-            manifest,
-            "converted",
-            subject,
-            "emissiveFactor clamped to [0, 1] (KHR_materials_emissive_strength not written)",
+            manifest, "dropped", subject, "textured anisotropy_rotation unsupported in KHR_materials_anisotropy"
         )
-    clamped = [min(max(c, 0.0), 1.0) for c in scaled]
-    if "emissiveTexture" in mat or any(c > _EPS for c in clamped):
-        mat["emissiveFactor"] = clamped
+    elif _is_number(raw_rot) and abs(float(raw_rot)) > _EPS:
+        aniso["anisotropyRotation"] = float(raw_rot)
+    mat["anisotropy"] = aniso
 
 
 def _clamp_unit(value: float, field: str, subject: str, manifest: list[dict[str, Any]]) -> float:
@@ -293,6 +333,7 @@ def _translate_pbr_material(
     mat: dict[str, Any] = {"pbrMetallicRoughness": pbr}
     _apply_normal_and_occlusion(gltf_pbr, mat, images, subject, manifest)
     _apply_emissive(gltf_pbr, mat, images, subject, manifest)
+    _apply_anisotropy(mat_name, gltf_pbr, mat, images, manifest)
     _record_non_core_gltf_losses(gltf_pbr, subject, manifest)
     _apply_draw_core(material.get("draw") or {}, gltf_pbr, mat, subject, for_vrm=for_vrm, manifest=manifest)
     return mat, rough_binding is not None, metal_binding is not None

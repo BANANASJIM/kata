@@ -104,6 +104,24 @@ pub struct Pbr {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anisotropy {
+    #[serde(default, rename = "anisotropyStrength", skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+    #[serde(default, rename = "anisotropyRotation", skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f32>,
+    #[serde(default, rename = "anisotropyTexture", skip_serializing_if = "Option::is_none")]
+    pub texture: Option<TextureRef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmissiveStrength {
+    #[serde(default, rename = "emissiveStrength", skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Material {
     pub pbr_metallic_roughness: Option<Pbr>,
@@ -114,6 +132,10 @@ pub struct Material {
     pub alpha_mode: Option<AlphaMode>,
     pub alpha_cutoff: Option<f32>,
     pub double_sided: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anisotropy: Option<Anisotropy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_strength: Option<EmissiveStrength>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtoon: Option<MToon>,
 }
@@ -142,6 +164,12 @@ impl Material {
                 ),
             ]
         }))
+        .chain(self.anisotropy.iter_mut().map(|aniso| {
+            (
+                "extensions.KHR_materials_anisotropy.anisotropyTexture",
+                &mut aniso.texture,
+            )
+        }))
         .chain(self.mtoon.iter_mut().flat_map(MToon::texture_slots_mut))
         .map(|(key, slot)| (key.to_owned(), slot))
     }
@@ -160,7 +188,8 @@ impl Material {
                 (&pbr.base_color_texture, ColorSpace::Srgb),
                 (&pbr.metallic_roughness_texture, ColorSpace::Linear),
             ]
-        }));
+        }))
+        .chain(self.anisotropy.iter().map(|aniso| (&aniso.texture, ColorSpace::Linear)));
         core.filter_map(|(texture, space)| Some((texture.as_ref()?, space)))
             .chain(self.mtoon.iter().flat_map(MToon::texture_slots))
     }

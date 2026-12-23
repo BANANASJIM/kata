@@ -82,9 +82,13 @@ def polygon_corner_data(
 
     e_next = p_next - p_cur
     e_prev = p_prev - p_cur
-    cross_mag = np.asarray(np.linalg.norm(np.cross(e_next, e_prev), axis=1), dtype=np.float64)
+    corner_cross = np.cross(e_next, e_prev)
+    cross_mag = np.asarray(np.linalg.norm(corner_cross, axis=1), dtype=np.float64)
     angles = np.asarray(np.arctan2(cross_mag, np.einsum("ij,ij->i", e_next, e_prev)), dtype=np.float64)
     corner_face_normal = np.asarray(face_normal[face_of], dtype=np.float64)
+    edge_scale = np.asarray(np.linalg.norm(e_next, axis=1) * np.linalg.norm(e_prev, axis=1), dtype=np.float64)
+    reflex = np.einsum("ij,ij->i", corner_cross, corner_face_normal) < (-_NORM_EPS * edge_scale)
+    angles = np.where(reflex, 2.0 * np.pi - angles, angles)
     valid_corner = np.asarray(valid_face[face_of], dtype=bool)
     weighted = np.asarray(
         np.where((valid_corner & np.isfinite(angles))[:, None], corner_face_normal * angles[:, None], 0.0),
