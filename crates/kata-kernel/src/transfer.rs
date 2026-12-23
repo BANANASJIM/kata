@@ -6,7 +6,7 @@ use glam::{DMat3, DVec3, Vec3};
 use serde::Serialize;
 
 use crate::field::{Similarity, polar_rotation};
-use crate::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot};
+use crate::laplacian::{FreeLaplacian, Vec3PcgScratch};
 
 const DEG_REL_TOL: f64 = 1e-12;
 const DEG_ABS_TOL: f64 = 1e-14;
@@ -70,7 +70,9 @@ struct TargetSystem {
     degenerate_triangles: usize,
     base_edges: Vec<(usize, usize, f64)>,
     reg_diag: Vec<f64>,
-    pinned: Vec<bool>,
+    active: Vec<bool>,
+    real_pinned: Vec<bool>,
+    v_max: Vec<f64>,
     free_verts: Vec<usize>,
     base_lap: FreeLaplacian,
     floating: Vec<FloatingComponent>,
@@ -203,9 +205,11 @@ fn prepare_triangles(source: &[DVec3], target: &[DVec3], triangles: &[[u32; 3]])
             n_t.cross(target[v1] - target[v0]) / area2_t,
         ];
 
-        for (u, v, opp) in [(v0, v1, v2), (v1, v2, v0), (v2, v0, v1)] {
+        let tri_verts = [v0, v1, v2];
+        for (la, lb) in [(0, 1), (1, 2), (2, 0)] {
+            let (u, v) = (tri_verts[la], tri_verts[lb]);
             let key = if u < v { (u, v) } else { (v, u) };
-            let weight = half_cot(target[u] - target[opp], target[v] - target[opp]);
+            let weight = -tri_area * grad_t[la].dot(grad_t[lb]);
             *edge_weights.entry(key).or_insert(0.0) += weight;
         }
 
@@ -299,24 +303,25 @@ fn build_target_system(
         }
     }
 
-    let mut pinned: Vec<bool> = active.iter().map(|&used| !used).collect();
+    let mut real_pinned: Vec<bool> = active.iter().map(|&used| !used).collect();
     if let Some(anchors) = anchor_rows {
         for &row in anchors {
-            pinned[row] = true;
+            real_pinned[row] = true;
         }
     } else if global_max > 0.0 {
         let static_eps = STATIC_REL_TOL * global_max;
         for (v, &mag) in v_max.iter().enumerate() {
             if mag <= static_eps {
-                pinned[v] = true;
+                real_pinned[v] = true;
             }
         }
     }
 
+    let mut base_pinned = real_pinned.clone();
     let components = active_components(n, &prepared, &active);
     let mut floating = Vec::new();
     for comp in components {
-        if comp.iter().any(|&v| pinned[v]) {
+        if comp.iter().any(|&v| real_pinned[v]) {
             continue;
         }
         // Gauge-pin one deterministic vertex for well-conditioned PCG, then restore
@@ -326,24 +331,11 @@ fn build_target_system(
             .copied()
             .min_by(|&a, &b| v_max[a].total_cmp(&v_max[b]).then_with(|| a.cmp(&b)))
             .expect("component is non-empty");
-        pinned[gauge] = true;
-
-        let samples: Vec<(Vec3, Vec3)> = comp
-            .iter()
-            .map(|&v| {
-                let s = source[v].as_vec3();
-                let t = target[v].as_vec3();
-                (s, t - s)
-            })
-            .collect();
-        let similarity_linear = Similarity::fit(&samples).map_or(DMat3::IDENTITY, |sim| sim.matrix());
-        floating.push(FloatingComponent {
-            vertices: comp,
-            similarity_linear,
-        });
+        base_pinned[gauge] = true;
+        floating.push(fit_floating_component(comp, source, target));
     }
 
-    let anchor_count = (0..n).filter(|&v| active[v] && pinned[v]).count();
+    let anchor_count = (0..n).filter(|&v| active[v] && real_pinned[v]).count();
     let total_area: f64 = vertex_area.iter().sum();
     let inv_total_area = if total_area > 0.0 { total_area.recip() } else { 0.0 };
     let reg_diag: Vec<f64> = vertex_area
@@ -353,7 +345,7 @@ fn build_target_system(
 
     let mut free_of = vec![None; n];
     let mut free_verts = Vec::with_capacity(n);
-    for (v, &is_pinned) in pinned.iter().enumerate() {
+    for (v, &is_pinned) in base_pinned.iter().enumerate() {
         if !is_pinned {
             free_of[v] = Some(free_verts.len());
             free_verts.push(v);
@@ -369,11 +361,29 @@ fn build_target_system(
         degenerate_triangles,
         base_edges,
         reg_diag,
-        pinned,
+        active,
+        real_pinned,
+        v_max,
         free_verts,
         base_lap,
         floating,
         anchor_count,
+    }
+}
+
+fn fit_floating_component(vertices: Vec<usize>, source: &[DVec3], target: &[DVec3]) -> FloatingComponent {
+    let samples: Vec<(Vec3, Vec3)> = vertices
+        .iter()
+        .map(|&v| {
+            let s = source[v].as_vec3();
+            let t = target[v].as_vec3();
+            (s, t - s)
+        })
+        .collect();
+    let similarity_linear = Similarity::fit(&samples).map_or(DMat3::IDENTITY, |sim| sim.matrix());
+    FloatingComponent {
+        vertices,
+        similarity_linear,
     }
 }
 
@@ -407,18 +417,16 @@ fn collect_active_contacts(
     for &[a, b] in contact_pairs {
         let g_s = source[b] - source[a];
         let d0 = g_s.length();
+        if d0 <= CONTACT_REST_EPS {
+            continue;
+        }
         let dg_s = (source[b] + Vec3::from(morph[b]).as_dvec3()) - (source[a] + Vec3::from(morph[a]).as_dvec3());
         let d1 = dg_s.length();
-        let closes = if d0 > CONTACT_REST_EPS {
-            d1 < CONTACT_CLOSE_RATIO * d0
-        } else {
-            d1 <= CONTACT_REST_EPS
-        };
-        if !closes {
+        if d1 >= CONTACT_CLOSE_RATIO * d0 {
             continue;
         }
         let g_t = target[b] - target[a];
-        let target_gap = if d0 <= CONTACT_REST_EPS || d1 <= CONTACT_ZERO_RATIO * d0 {
+        let target_gap = if d1 <= CONTACT_ZERO_RATIO * d0 {
             DVec3::ZERO
         } else {
             g_t * (d1 / d0)
@@ -433,55 +441,133 @@ fn collect_active_contacts(
     active
 }
 
-fn solve_with_contacts(system: &TargetSystem, rhs_all: &[DVec3], contacts: &[ActiveContact]) -> (Vec<DVec3>, f64) {
+struct ContactClusters {
+    root_of: Vec<usize>,
+    offset: Vec<DVec3>,
+    fixed_root: Vec<Option<DVec3>>,
+    members: Vec<Vec<usize>>,
+    applied: Vec<usize>,
+}
+
+fn build_contact_clusters(system: &TargetSystem, contacts: &[ActiveContact]) -> ContactClusters {
     let n = system.n_verts;
-    let mut adj: Vec<Vec<(usize, DVec3)>> = vec![Vec::new(); n];
-    for c in contacts {
-        adj[c.a].push((c.b, c.desired_rel_delta));
-        adj[c.b].push((c.a, -c.desired_rel_delta));
+    let mut root_of: Vec<usize> = (0..n).collect();
+    let mut offset = vec![DVec3::ZERO; n];
+    let mut fixed_root: Vec<Option<DVec3>> = system.real_pinned.iter().map(|&p| p.then_some(DVec3::ZERO)).collect();
+    let mut members: Vec<Vec<usize>> = (0..n).map(|u| vec![u]).collect();
+    let mut applied = Vec::with_capacity(contacts.len());
+
+    for (idx, c) in contacts.iter().enumerate() {
+        let ra = root_of[c.a];
+        let rb = root_of[c.b];
+        if ra == rb {
+            continue;
+        }
+        // Never merge two distinct real-pinned clusters so explicit anchors stay strictly fixed at 0.
+        if fixed_root[ra].is_some() && fixed_root[rb].is_some() {
+            continue;
+        }
+        // Enforce x[b] - x[a] = desired_rel_delta while preserving each member's internal cluster offset.
+        let shift = (offset[c.a] + c.desired_rel_delta) - offset[c.b];
+        let moved_members = std::mem::take(&mut members[rb]);
+        for u in moved_members {
+            root_of[u] = ra;
+            offset[u] += shift;
+            members[ra].push(u);
+        }
+        if let Some(val_b) = fixed_root[rb].take() {
+            fixed_root[ra] = Some(val_b - shift);
+        }
+        applied.push(idx);
     }
 
-    // Group vertices connected by active contact pairs into super-nodes: x[u] = x[root] + offset[u].
-    let mut root_of = vec![usize::MAX; n];
-    let mut offset = vec![DVec3::ZERO; n];
-    let mut fixed_root: Vec<Option<DVec3>> = vec![None; n];
-    let mut queue = VecDeque::new();
+    ContactClusters {
+        root_of,
+        offset,
+        fixed_root,
+        members,
+        applied,
+    }
+}
 
+fn gauge_merged_components(
+    system: &TargetSystem,
+    source: &[DVec3],
+    target: &[DVec3],
+    clusters: &mut ContactClusters,
+) -> Vec<FloatingComponent> {
+    let n = system.n_verts;
+    let mut super_adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &(u, v, _) in &system.base_edges {
+        let ru = clusters.root_of[u];
+        let rv = clusters.root_of[v];
+        if ru != rv {
+            super_adj[ru].push(rv);
+            super_adj[rv].push(ru);
+        }
+    }
+    let mut active_root = vec![false; n];
+    for (u, &used) in system.active.iter().enumerate() {
+        if used {
+            active_root[clusters.root_of[u]] = true;
+        }
+    }
+
+    let mut visited = vec![false; n];
+    let mut queue = VecDeque::new();
+    let mut floating = Vec::new();
     for start in 0..n {
-        if root_of[start] != usize::MAX {
+        if !active_root[start] || visited[start] {
             continue;
         }
-        if adj[start].is_empty() {
-            root_of[start] = start;
-            if system.pinned[start] {
-                fixed_root[start] = Some(DVec3::ZERO);
-            }
-            continue;
-        }
-        let mut cluster = Vec::new();
-        root_of[start] = start;
-        offset[start] = DVec3::ZERO;
+        visited[start] = true;
         queue.push_back(start);
-        while let Some(u) = queue.pop_front() {
-            cluster.push(u);
-            for &(v, delta_uv) in &adj[u] {
-                if root_of[v] == usize::MAX {
-                    root_of[v] = start;
-                    offset[v] = offset[u] + delta_uv;
-                    queue.push_back(v);
+        let mut comp_roots = Vec::new();
+        while let Some(r) = queue.pop_front() {
+            comp_roots.push(r);
+            for &nbr in &super_adj[r] {
+                if active_root[nbr] && !visited[nbr] {
+                    visited[nbr] = true;
+                    queue.push_back(nbr);
                 }
             }
         }
-        // If any vertex in the cluster is pinned (x[p] = 0), fix x[root] = -offset[p].
-        if let Some(&pin_v) = cluster.iter().find(|&&v| system.pinned[v]) {
-            fixed_root[start] = Some(-offset[pin_v]);
+        if comp_roots.iter().any(|&r| clusters.fixed_root[r].is_some()) {
+            continue;
         }
+        let gauge_root = comp_roots
+            .iter()
+            .copied()
+            .min_by(|&a, &b| system.v_max[a].total_cmp(&system.v_max[b]).then_with(|| a.cmp(&b)))
+            .expect("component is non-empty");
+        clusters.fixed_root[gauge_root] = Some(DVec3::ZERO);
+
+        let mut comp_verts: Vec<usize> = comp_roots
+            .iter()
+            .flat_map(|&r| clusters.members[r].iter().copied())
+            .filter(|&v| system.active[v])
+            .collect();
+        comp_verts.sort_unstable();
+        floating.push(fit_floating_component(comp_verts, source, target));
     }
+    floating
+}
+
+fn solve_with_contacts(
+    system: &TargetSystem,
+    source: &[DVec3],
+    target: &[DVec3],
+    rhs_all: &[DVec3],
+    contacts: &[ActiveContact],
+) -> (Vec<DVec3>, f64, Vec<FloatingComponent>, Vec<usize>) {
+    let n = system.n_verts;
+    let mut clusters = build_contact_clusters(system, contacts);
+    let floating = gauge_merged_components(system, source, target, &mut clusters);
 
     let mut super_free_of = vec![None; n];
     let mut super_free_roots = Vec::new();
     for r in 0..n {
-        if root_of[r] == r && fixed_root[r].is_none() {
+        if clusters.root_of[r] == r && clusters.fixed_root[r].is_none() {
             super_free_of[r] = Some(super_free_roots.len());
             super_free_roots.push(r);
         }
@@ -492,29 +578,29 @@ fn solve_with_contacts(system: &TargetSystem, rhs_all: &[DVec3], contacts: &[Act
     let mut super_rhs = vec![DVec3::ZERO; n_free];
 
     for u in 0..n {
-        let r = root_of[u];
+        let r = clusters.root_of[u];
         if let Some(fi) = super_free_of[r] {
-            super_rhs[fi] += rhs_all[u] - offset[u] * system.reg_diag[u];
+            super_rhs[fi] += rhs_all[u] - clusters.offset[u] * system.reg_diag[u];
             super_reg[fi] += system.reg_diag[u];
         }
     }
 
     let mut boundary_vals = vec![DVec3::ZERO; n];
     for r in 0..n {
-        if let Some(val) = fixed_root[r] {
+        if let Some(val) = clusters.fixed_root[r] {
             boundary_vals[r] = val;
         }
     }
 
     for &(u, v, w) in &system.base_edges {
-        let ru = root_of[u];
-        let rv = root_of[v];
+        let ru = clusters.root_of[u];
+        let rv = clusters.root_of[v];
         if ru == rv {
             continue;
         }
         let key = if ru < rv { (ru, rv) } else { (rv, ru) };
         *super_edges.entry(key).or_insert(0.0) += w;
-        let diff_c = offset[u] - offset[v];
+        let diff_c = clusters.offset[u] - clusters.offset[v];
         if let Some(fu) = super_free_of[ru] {
             super_rhs[fu] -= diff_c * w;
         }
@@ -536,11 +622,11 @@ fn solve_with_contacts(system: &TargetSystem, rhs_all: &[DVec3], contacts: &[Act
 
     let mut x = vec![DVec3::ZERO; n];
     for u in 0..n {
-        let r = root_of[u];
-        let xr = super_free_of[r].map_or_else(|| fixed_root[r].unwrap_or(DVec3::ZERO), |fi| sol_free[fi]);
-        x[u] = xr + offset[u];
+        let r = clusters.root_of[u];
+        let xr = super_free_of[r].map_or_else(|| clusters.fixed_root[r].unwrap_or(DVec3::ZERO), |fi| sol_free[fi]);
+        x[u] = xr + clusters.offset[u];
     }
-    (x, stats.rel_residual)
+    (x, stats.rel_residual, floating, clusters.applied)
 }
 
 fn restore_floating_means(floating: &[FloatingComponent], morph: &[[f32; 3]], x: &mut [DVec3]) {
@@ -625,7 +711,7 @@ pub fn transfer_morphs(
         assemble_rhs(&system, &source, morph, &mut rhs_all);
         let active_contacts = collect_active_contacts(&source, &target, morph, contact_pairs);
 
-        let (mut x, residual) = if active_contacts.is_empty() {
+        let (mut x, residual, contact_floating, applied_contacts) = if active_contacts.is_empty() {
             for (fi, &v) in system.free_verts.iter().enumerate() {
                 rhs_free[fi] = rhs_all[v];
             }
@@ -634,14 +720,18 @@ pub fn transfer_morphs(
             for (fi, &v) in system.free_verts.iter().enumerate() {
                 full[v] = sol_free[fi];
             }
-            (full, stats.rel_residual)
+            (full, stats.rel_residual, None, Vec::new())
         } else {
-            solve_with_contacts(&system, &rhs_all, &active_contacts)
+            let (full, res, floating, applied) =
+                solve_with_contacts(&system, &source, &target, &rhs_all, &active_contacts);
+            (full, res, Some(floating), applied)
         };
 
-        restore_floating_means(&system.floating, morph, &mut x);
+        let floating = contact_floating.as_deref().unwrap_or(&system.floating);
+        restore_floating_means(floating, morph, &mut x);
 
-        for c in &active_contacts {
+        for idx in applied_contacts {
+            let c = &active_contacts[idx];
             let actual_gap = (target[c.b] + x[c.b]) - (target[c.a] + x[c.a]);
             let gap_err = (actual_gap - c.target_gap).length();
             if gap_err > report.max_contact_gap {
@@ -913,5 +1003,168 @@ mod tests {
         }
         pts.clear();
         assert!(transfer_morphs(&pts, &dst, &tris, &refs, None, &[], TransferOptions::default()).is_err());
+    }
+
+    #[test]
+    fn zero_rest_gap_in_source_does_not_snap_parted_target_gap_shut() {
+        // Two disconnected triangles that touch at vertices (0, 3) in source (d0 == 0)
+        // but are parted by 0.1 in target. An unrelated morph on vertex 2 must leave target gap intact.
+        let src = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ];
+        let dst = vec![
+            [0.0, 0.05, 0.0],
+            [1.0, 0.05, 0.0],
+            [0.0, 1.05, 0.0],
+            [0.0, -0.05, 0.0],
+            [-1.0, -0.05, 0.0],
+            [0.0, -1.05, 0.0],
+        ];
+        let tris = vec![[0, 1, 2], [3, 4, 5]];
+        let morph = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.2],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let (out, _) = transfer_morphs(
+            &src,
+            &dst,
+            &tris,
+            &[&morph],
+            Some(&[1, 4]),
+            &[[0, 3]],
+            TransferOptions::default(),
+        )
+        .expect("transfer");
+        let p0 = Vec3::from(dst[0]) + Vec3::from(out[0][0]);
+        let p3 = Vec3::from(dst[3]) + Vec3::from(out[0][3]);
+        assert!(
+            (p0.distance(p3) - 0.1).abs() < 1e-5,
+            "gap changed to {}",
+            p0.distance(p3)
+        );
+    }
+
+    #[test]
+    fn floating_disconnected_shells_close_via_contact_pairs_without_drift() {
+        // Two completely disconnected floating triangles (no anchors, all vertices moving).
+        let src = vec![
+            [0.0, 0.05, 0.0],
+            [1.0, 0.05, 0.0],
+            [0.5, 0.55, 0.0],
+            [0.0, -0.05, 0.0],
+            [1.0, -0.05, 0.0],
+            [0.5, -0.55, 0.0],
+        ];
+        // Target has a wider 0.24 gap between the two shells.
+        let dst = vec![
+            [0.0, 0.12, 0.0],
+            [1.0, 0.12, 0.0],
+            [0.5, 0.62, 0.0],
+            [0.0, -0.12, 0.0],
+            [1.0, -0.12, 0.0],
+            [0.5, -0.62, 0.0],
+        ];
+        let tris = vec![[0, 1, 2], [3, 5, 4]];
+        // Every vertex moves: upper shell translates down by -0.05 + global +0.02 Z, lower moves up +0.05 + 0.02 Z.
+        let morph = vec![
+            [0.0, -0.05, 0.02],
+            [0.0, -0.05, 0.02],
+            [0.0, -0.05, 0.02],
+            [0.0, 0.05, 0.02],
+            [0.0, 0.05, 0.02],
+            [0.0, 0.05, 0.02],
+        ];
+        let pairs = [[0, 3], [1, 4]];
+
+        // Case 1: Both shells floating (no explicit anchors).
+        let (out_float, report_float) =
+            transfer_morphs(&src, &dst, &tris, &[&morph], None, &pairs, TransferOptions::default())
+                .expect("both floating");
+        assert!(report_float.max_contact_gap < 1e-5);
+        for [u, l] in pairs {
+            let pu = Vec3::from(dst[u]) + Vec3::from(out_float[0][u]);
+            let pl = Vec3::from(dst[l]) + Vec3::from(out_float[0][l]);
+            assert!(pu.distance(pl) < 1e-5, "floating pair gap = {}", pu.distance(pl));
+        }
+        // Shared Z translation is preserved uniformly across the merged floating pair.
+        let z_shift = out_float[0][0][2];
+        assert!(z_shift > 0.015, "expected positive shared Z shift, got {z_shift}");
+        for delta in &out_float[0] {
+            assert!((delta[2] - z_shift).abs() < 1e-5);
+        }
+
+        // Case 2: Upper shell real-pinned at vertex 2, lower shell completely floating.
+        let (out_mixed, report_mixed) = transfer_morphs(
+            &src,
+            &dst,
+            &tris,
+            &[&morph],
+            Some(&[2]),
+            &pairs,
+            TransferOptions::default(),
+        )
+        .expect("mixed pinned+floating");
+        assert!(report_mixed.max_contact_gap < 1e-5);
+        assert_eq!(out_mixed[0][2], [0.0, 0.0, 0.0]);
+        for [u, l] in pairs {
+            let pu = Vec3::from(dst[u]) + Vec3::from(out_mixed[0][u]);
+            let pl = Vec3::from(dst[l]) + Vec3::from(out_mixed[0][l]);
+            assert!(pu.distance(pl) < 1e-5, "mixed pair gap = {}", pu.distance(pl));
+        }
+    }
+
+    #[test]
+    fn conflicting_contact_between_two_real_anchors_keeps_both_anchors_fixed() {
+        let src = vec![
+            [0.0, 0.05, 0.0],
+            [1.0, 0.05, 0.0],
+            [0.5, 0.55, 0.0],
+            [0.0, -0.05, 0.0],
+            [1.0, -0.05, 0.0],
+            [0.5, -0.55, 0.0],
+        ];
+        let dst = vec![
+            [0.0, 0.12, 0.0],
+            [1.0, 0.12, 0.0],
+            [0.5, 0.62, 0.0],
+            [0.0, -0.12, 0.0],
+            [1.0, -0.12, 0.0],
+            [0.5, -0.62, 0.0],
+        ];
+        let tris = vec![[0, 1, 2], [3, 5, 4]];
+        let morph = vec![
+            [0.0, -0.05, 0.0],
+            [0.0, -0.05, 0.0],
+            [0.0, -0.05, 0.0],
+            [0.0, 0.05, 0.0],
+            [0.0, 0.05, 0.0],
+            [0.0, 0.05, 0.0],
+        ];
+        // Explicitly pin BOTH vertices 0 and 3 while also passing [0, 3] as a contact pair.
+        let (out, _) = transfer_morphs(
+            &src,
+            &dst,
+            &tris,
+            &[&morph],
+            Some(&[0, 3]),
+            &[[0, 3], [1, 4]],
+            TransferOptions::default(),
+        )
+        .expect("conflicting anchors");
+        assert_eq!(out[0][0], [0.0, 0.0, 0.0]);
+        assert_eq!(out[0][3], [0.0, 0.0, 0.0]);
+        // Non-conflicting contact pair [1, 4] still closes cleanly.
+        let p1 = Vec3::from(dst[1]) + Vec3::from(out[0][1]);
+        let p4 = Vec3::from(dst[4]) + Vec3::from(out[0][4]);
+        assert!(p1.distance(p4) < 1e-5, "gap = {}", p1.distance(p4));
     }
 }

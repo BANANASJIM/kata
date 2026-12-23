@@ -138,6 +138,9 @@ fn transform_normal_jacobian(jac: DMat3, dir: [f32; 3]) -> Option<[f32; 3]> {
 }
 
 fn transform_tangent_jacobian(jac: DMat3, dir: [f32; 3]) -> Option<[f32; 3]> {
+    if jac.determinant().abs() <= JACOBIAN_DET_TOL {
+        return None;
+    }
     let v = Vec3::from(dir).as_dvec3();
     let out = jac * v;
     out.try_normalize().map(|t| t.as_vec3().to_array())
@@ -202,12 +205,22 @@ fn transport_tangent4_column(vals: &mut [f32], old: &[DVec3], new: &[DVec3], use
             continue;
         }
         let dir = [chunk[0], chunk[1], chunk[2]];
-        let [x, y, z] = jacs
-            .and_then(|js| transform_tangent_jacobian(js[v], dir))
-            .unwrap_or_else(|| rotate_dir(o, nw, dir));
-        chunk[0] = x;
-        chunk[1] = y;
-        chunk[2] = z;
+        if let Some(([x, y, z], reflected)) = jacs.and_then(|js| {
+            let jac = js[v];
+            transform_tangent_jacobian(jac, dir).map(|xyz| (xyz, jac.determinant() < 0.0))
+        }) {
+            chunk[0] = x;
+            chunk[1] = y;
+            chunk[2] = z;
+            if reflected {
+                chunk[3] = -chunk[3];
+            }
+        } else {
+            let [x, y, z] = rotate_dir(o, nw, dir);
+            chunk[0] = x;
+            chunk[1] = y;
+            chunk[2] = z;
+        }
     }
 }
 
@@ -518,5 +531,52 @@ mod tests {
             let n = Vec3::from(*chunk);
             assert!(n.abs_diff_eq(Vec3::Y, 1e-5), "expected +Y normal, got {n:?}");
         }
+    }
+
+    #[test]
+    fn jacobian_reflection_flips_tangent_w_and_singular_jacobian_falls_back_consistently() {
+        use kata_model::{Attribute, Carry};
+
+        let mut attributes = std::collections::BTreeMap::new();
+        attributes.insert(
+            "tangent".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 4,
+                values: Values::F32(vec![1., 0., 0., 1., 1., 0., 0., 1., 1., 0., 0., 1.].into()),
+                edges: None,
+            },
+        );
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+            indices: [[0, 1, 2]].into(),
+            normals: Some([[0., 0., 1.]; 3].into()),
+            attributes,
+            ..Mesh::default()
+        };
+
+        // Pure X reflection: det(J) = -1, N=(0,0,1), T=(1,0,0), w=+1 => B=(0,1,0).
+        // Under J: N'=(0,0,1), T'=(-1,0,0), J*B=(0,1,0), N'xT'=(0,-1,0) => w' must flip to -1.
+        let refl = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, 1.0));
+        let out = displace_mesh_with_jacobian(&mesh, &|_, p| Vec3::new(-2.0 * p.x, 0.0, 0.0), &|_, _| refl)
+            .expect("reflected");
+        let n_out = Vec3::from(out.normals.as_ref().expect("normals")[0]);
+        let tan = out.attributes["tangent"].as_floats().expect("tangent");
+        let t_out = Vec3::new(tan[0], tan[1], tan[2]);
+        let w_out = tan[3];
+        assert!(n_out.abs_diff_eq(Vec3::Z, 1e-5));
+        assert!(t_out.abs_diff_eq(-Vec3::X, 1e-5));
+        assert!((w_out + 1.0).abs() < 1e-5, "expected flipped w = -1, got {w_out}");
+        let bitangent = n_out.cross(t_out) * w_out;
+        assert!(bitangent.abs_diff_eq(Vec3::Y, 1e-5));
+
+        // Singular Jacobian (det == 0) must fall back cleanly without NaN and preserve w.
+        let singular = DMat3::from_diagonal(DVec3::new(0.0, 1.0, 1.0));
+        let fallback =
+            displace_mesh_with_jacobian(&mesh, &|_, _| Vec3::new(0.0, 0.0, 0.1), &|_, _| singular).expect("shifted");
+        let tan_fb = fallback.attributes["tangent"].as_floats().expect("tangent");
+        assert!(tan_fb.iter().all(|v| v.is_finite()));
+        assert!((tan_fb[3] - 1.0).abs() < 1e-5);
     }
 }

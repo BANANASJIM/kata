@@ -237,6 +237,73 @@ def test_transfer_morphs_validation_errors() -> None:
         deform.transfer_morphs(g1, g1, morphs=["missing"])
     with pytest.raises(ValueError, match="regularization"):
         deform.transfer_morphs(g1, g1, regularization=-1.0)
+    # Faceless geometry must raise ValueError, not KeyError.
+    cloud = kata.Geometry(
+        point={"id": np.array([0, 1, 2], np.uint64), "position": np.zeros((3, 3), np.float32)},
+    )
+    with pytest.raises(ValueError, match="identical non-empty triangle topology"):
+        deform.transfer_morphs(cloud, cloud)
+    # Malformed contact_pairs must cite contact_pairs in its error message.
+    with pytest.raises(ValueError, match="contact_pairs"):
+        deform.transfer_morphs(g1, g1, contact_pairs=[[100, 101, 102]])
+    with pytest.raises(TypeError, match="contact_pairs"):
+        deform.transfer_morphs(g1, g1, contact_pairs="bad")
+
+
+def test_transfer_morphs_contact_pair_edge_cases() -> None:
+    # 1) Zero source rest gap must not snap parted target gap shut on unrelated morph.
+    src_touch = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0], [-1, 0, 0], [0, -1, 0]],
+        [[0, 1, 2], [3, 4, 5]],
+    ).replace(
+        point={"morph/tip": np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0.2], [0, 0, 0], [0, 0, 0], [0, 0, 0]], np.float32)}
+    )
+    dst_parted = kata.Geometry.polygons(
+        [[0, 0.05, 0], [1, 0.05, 0], [0, 1.05, 0], [0, -0.05, 0], [-1, -0.05, 0], [0, -1.05, 0]],
+        [[0, 1, 2], [3, 4, 5]],
+    )
+    out_parted, _ = deform.transfer_morphs(src_touch, dst_parted, anchor_ids=[1, 4], contact_pairs=[[0, 3]])
+    p0 = dst_parted.point["position"][0] + out_parted.point["morph/tip"][0]
+    p3 = dst_parted.point["position"][3] + out_parted.point["morph/tip"][3]
+    assert float(np.linalg.norm(p0 - p3)) == pytest.approx(0.1, abs=1e-5)
+
+    # 2) Two disconnected floating shells closing via contact_pairs, plus conflicting real-pinned anchors.
+    src_shells = kata.Geometry.polygons(
+        [[0, 0.05, 0], [1, 0.05, 0], [0.5, 0.55, 0], [0, -0.05, 0], [1, -0.05, 0], [0.5, -0.55, 0]],
+        [[0, 1, 2], [3, 5, 4]],
+    ).replace(
+        point={
+            "morph/close": np.array(
+                [
+                    [0, -0.05, 0.02],
+                    [0, -0.05, 0.02],
+                    [0, -0.05, 0.02],
+                    [0, 0.05, 0.02],
+                    [0, 0.05, 0.02],
+                    [0, 0.05, 0.02],
+                ],
+                np.float32,
+            )
+        }
+    )
+    dst_shells = kata.Geometry.polygons(
+        [[0, 0.12, 0], [1, 0.12, 0], [0.5, 0.62, 0], [0, -0.12, 0], [1, -0.12, 0], [0.5, -0.62, 0]],
+        [[0, 1, 2], [3, 5, 4]],
+    )
+    out_shells, rep = deform.transfer_morphs(src_shells, dst_shells, contact_pairs=[[0, 3], [1, 4]])
+    assert rep["max_contact_gap"] < 1e-5
+    for hi, lo in ((0, 3), (1, 4)):
+        gap = float(
+            np.linalg.norm(
+                (dst_shells.point["position"][hi] + out_shells.point["morph/close"][hi])
+                - (dst_shells.point["position"][lo] + out_shells.point["morph/close"][lo])
+            )
+        )
+        assert gap < 1e-5
+
+    out_pinned, _ = deform.transfer_morphs(src_shells, dst_shells, anchor_ids=[0, 3], contact_pairs=[[0, 3], [1, 4]])
+    np.testing.assert_array_equal(out_pinned.point["morph/close"][0], [0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(out_pinned.point["morph/close"][3], [0.0, 0.0, 0.0])
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +374,34 @@ def test_rbf_warp_carries_morphs_rest_and_jacobian_normals_tangents() -> None:
     out_raw, _ = deform.rbf_warp(mesh, src_pts, dst_pts, carry_morphs=False, update_rest=False)
     np.testing.assert_array_equal(out_raw.point["morph/shift"], mesh.point["morph/shift"])
     np.testing.assert_array_equal(out_raw.point["rest"], mesh.point["rest"])
+
+
+def test_rbf_warp_reflection_flips_tangent_w_handedness() -> None:
+    src_pts = _cube_landmarks()
+    refl = np.diag([-1.0, 1.0, 1.0])
+    dst_pts = src_pts @ refl.T
+    t_in = np.array([0.6, 0.8, 0.0], dtype=np.float64)
+    n_in = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    b_in = np.cross(n_in, t_in) * 1.0
+
+    mesh = kata.Geometry.polygons(
+        [[0.1, 0.1, 0.1], [0.5, 0.1, 0.1], [0.1, 0.5, 0.1]],
+        [[0, 1, 2]],
+    ).replace(
+        corner={
+            "normal": np.array([[0.0, 0.0, 1.0]] * 3, np.float32),
+            "tangent": np.array([[0.6, 0.8, 0.0, 1.0]] * 3, np.float32),
+        }
+    )
+    out, _ = deform.rbf_warp(mesh, src_pts, dst_pts)
+    n_out = out.corner["normal"][0].astype(np.float64)
+    t_out = out.corner["tangent"][0, :3].astype(np.float64)
+    w_out = float(out.corner["tangent"][0, 3])
+    assert w_out == pytest.approx(-1.0, abs=1e-5)
+    b_out = np.cross(n_out, t_out) * w_out
+    b_expected = refl @ b_in
+    b_expected /= np.linalg.norm(b_expected)
+    np.testing.assert_allclose(b_out, b_expected, atol=1e-5)
 
 
 def test_rbf_warp_skeleton_and_smoothing() -> None:

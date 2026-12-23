@@ -650,4 +650,45 @@ mod tests {
             assert!(prod.abs_diff_eq(glam::DMat4::IDENTITY, 1e-5));
         }
     }
+
+    #[test]
+    fn warp_mesh_reflection_flips_tangent_w_to_match_transformed_bitangent() {
+        let src = cube_landmarks();
+        let refl = DMat3::from_diagonal(DVec3::new(-1.0, 1.0, 1.0));
+        let dst: Vec<[f64; 3]> = src.iter().map(|&p| (refl * DVec3::from(p)).to_array()).collect();
+        let warp = RbfWarp::fit(&src, &dst, RbfOptions::default()).expect("fit reflection");
+
+        let mut attributes = std::collections::BTreeMap::new();
+        let t_in = DVec3::new(0.6, 0.8, 0.0);
+        let n_in = DVec3::new(0.0, 0.0, 1.0);
+        let w_in = 1.0_f64;
+        let b_in = n_in.cross(t_in) * w_in;
+        attributes.insert(
+            "tangent".into(),
+            Attribute {
+                level: Level::Corner,
+                carry: Carry::Linear,
+                width: 4,
+                values: Values::F32([t_in.as_vec3().x, t_in.as_vec3().y, 0.0, 1.0].repeat(3).into()),
+                edges: None,
+            },
+        );
+        let mesh = Mesh {
+            positions: vec![[0.1, 0.1, 0.1], [0.5, 0.1, 0.1], [0.1, 0.5, 0.1]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 3].into()),
+            attributes,
+            ..Mesh::default()
+        };
+
+        let (out, _) = warp_mesh(&mesh, &warp, true, false);
+        let n_out = Vec3::from(out.normals.as_ref().expect("normals")[0]).as_dvec3();
+        let tan = out.attributes["tangent"].as_floats().expect("tangent");
+        let t_out = DVec3::new(f64::from(tan[0]), f64::from(tan[1]), f64::from(tan[2]));
+        let w_out = f64::from(tan[3]);
+        assert!((w_out + 1.0).abs() < 1e-5, "w_out = {w_out}");
+        let b_reconstructed = n_out.cross(t_out) * w_out;
+        let b_expected = (refl * b_in).normalize();
+        assert!(b_reconstructed.distance(b_expected) < 1e-5);
+    }
 }

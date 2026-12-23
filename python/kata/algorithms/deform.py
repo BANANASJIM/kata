@@ -1506,39 +1506,37 @@ def _resolve_feature_regions(
     return selected
 
 
-def _parse_feature_edge_ids(
-    feature_edges: Sequence[Sequence[int]] | NDArray[Any],
+def _parse_id_pairs(
+    pairs: Sequence[Sequence[int]] | NDArray[Any],
+    *,
+    name: str,
 ) -> NDArray[np.uint64]:
-    if isinstance(feature_edges, str | bytes | bytearray | Mapping):
-        message = (
-            f"feature_edges must be a sequence or (E, 2) array of point-ID pairs, got {type(feature_edges).__name__}"
-        )
+    if isinstance(pairs, str | bytes | bytearray | Mapping):
+        message = f"{name} must be a sequence or (E, 2) array of point-ID pairs, got {type(pairs).__name__}"
         raise TypeError(message)
-    if isinstance(feature_edges, np.ndarray):
-        if feature_edges.size == 0 and feature_edges.shape in ((0,), (0, _EDGE_PAIR_COLS)):
+    if isinstance(pairs, np.ndarray):
+        if pairs.size == 0 and pairs.shape in ((0,), (0, _EDGE_PAIR_COLS)):
             return np.empty((0, _EDGE_PAIR_COLS), dtype=np.uint64)
-        if feature_edges.ndim != _EDGE_PAIR_COLS or feature_edges.shape[1] != _EDGE_PAIR_COLS:
-            message = f"feature_edges must have shape (E, 2), got {feature_edges.shape}"
+        if pairs.ndim != _EDGE_PAIR_COLS or pairs.shape[1] != _EDGE_PAIR_COLS:
+            message = f"{name} must have shape (E, 2), got {pairs.shape}"
             raise ValueError(message)
-        flat = packing.parse_uint64_ids(feature_edges.ravel(), name="feature_edges", allow_empty=True)
+        flat = packing.parse_uint64_ids(pairs.ravel(), name=name, allow_empty=True)
         return flat.reshape(-1, _EDGE_PAIR_COLS)
-    if not isinstance(feature_edges, Sequence):
-        message = (
-            f"feature_edges must be a sequence or (E, 2) array of point-ID pairs, got {type(feature_edges).__name__}"
-        )
+    if not isinstance(pairs, Sequence):
+        message = f"{name} must be a sequence or (E, 2) array of point-ID pairs, got {type(pairs).__name__}"
         raise TypeError(message)
-    if len(feature_edges) == 0:
+    if len(pairs) == 0:
         return np.empty((0, _EDGE_PAIR_COLS), dtype=np.uint64)
     flat_items: list[Any] = []
-    for idx, pair in enumerate(feature_edges):
+    for idx, pair in enumerate(pairs):
         if isinstance(pair, str | bytes | bytearray | Mapping) or not isinstance(pair, Sequence | np.ndarray):
-            message = f"feature_edges[{idx}] must be a [point_id_a, point_id_b] pair"
+            message = f"{name}[{idx}] must be a [point_id_a, point_id_b] pair"
             raise TypeError(message)
         if len(pair) != _EDGE_PAIR_COLS:
-            message = f"feature_edges[{idx}] must have length 2, got {len(pair)}"
+            message = f"{name}[{idx}] must have length 2, got {len(pair)}"
             raise ValueError(message)
         flat_items.extend((pair[0], pair[1]))
-    flat = packing.parse_uint64_ids(flat_items, name="feature_edges", allow_empty=True)
+    flat = packing.parse_uint64_ids(flat_items, name=name, allow_empty=True)
     return flat.reshape(-1, _EDGE_PAIR_COLS)
 
 
@@ -1549,7 +1547,7 @@ def _parse_explicit_feature_edges(
 ) -> set[tuple[int, int]]:
     if feature_edges is None:
         return set()
-    id_pairs = _parse_feature_edge_ids(feature_edges)
+    id_pairs = _parse_id_pairs(feature_edges, name="feature_edges")
     if len(id_pairs) == 0:
         return set()
     rows, _ = selection.lookup_ids(
@@ -2038,6 +2036,14 @@ def _align_same_topology(
             "transfer_morphs requires identical topology"
         )
         raise ValueError(message)
+    if (
+        "point" not in source.corner
+        or "size" not in source.face
+        or "point" not in target.corner
+        or "size" not in target.face
+    ):
+        message = "source and target must have identical non-empty triangle topology"
+        raise ValueError(message)
     src_tris = np.asarray(packing.triangles(source), dtype=np.uint32)
     dst_tris = np.asarray(packing.triangles(target), dtype=np.uint32)
     if src_tris.shape != dst_tris.shape or len(dst_tris) == 0:
@@ -2088,7 +2094,7 @@ def _resolve_contact_pair_rows(
 ) -> NDArray[np.uint64] | None:
     if contact_pairs is None:
         return None
-    id_pairs = _parse_feature_edge_ids(contact_pairs)
+    id_pairs = _parse_id_pairs(contact_pairs, name="contact_pairs")
     if len(id_pairs) == 0:
         return None
     rows, _ = selection.lookup_ids(
