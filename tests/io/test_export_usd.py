@@ -17,7 +17,7 @@ from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils
 import kata
 from kata.algorithms import shading, source
 from kata.core.value import Data, Geometry, Image, Skeleton
-from kata.kernels import materialx
+from kata.kernels import materialx, native
 from kata.kernels.usd import ScopeNamer, escape_identifier, topological_joint_order
 
 if TYPE_CHECKING:
@@ -29,11 +29,10 @@ if TYPE_CHECKING:
 
 
 def _decode_png(raw: bytes) -> tuple[int, int, int, int, NDArray[Any]]:
-    """Decode an uncompressed-filter PNG written by `export_usd` and return `(w, h, bit_depth, color_type, pixels)`."""
+    """Verify PNG framing/CRCs and return `(w, h, bit_depth, color_type, pixels)`."""
     assert raw[:8] == b"\x89PNG\r\n\x1a\n"
     pos = 8
     width = height = bit_depth = color_type = 0
-    idat_parts: list[bytes] = []
     while pos < len(raw):
         length = struct.unpack_from(">I", raw, pos)[0]
         ctype = raw[pos + 4 : pos + 8]
@@ -43,18 +42,13 @@ def _decode_png(raw: bytes) -> tuple[int, int, int, int, NDArray[Any]]:
         pos += 12 + length
         if ctype == b"IHDR":
             width, height, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", payload)
-        elif ctype == b"IDAT":
-            idat_parts.append(payload)
         elif ctype == b"IEND":
             break
     channels = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
-    decompressed = zlib.decompress(b"".join(idat_parts))
-    stride = 1 + width * channels * (bit_depth // 8)
-    rows = np.frombuffer(decompressed, dtype=np.uint8).reshape(height, stride)
-    assert np.all(rows[:, 0] == 0)
-    pixel_bytes = np.ascontiguousarray(rows[:, 1:])
-    dtype: Any = np.uint8 if bit_depth == 8 else ">u2"
-    pixels = pixel_bytes.view(dtype).reshape(height, width, channels)
+    pixels = native.decode_image(raw)
+    if pixels.ndim == 2:
+        pixels = pixels[:, :, np.newaxis]
+    assert pixels.shape == (height, width, channels)
     return width, height, bit_depth, color_type, pixels
 
 

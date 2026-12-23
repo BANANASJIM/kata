@@ -150,12 +150,12 @@ fn json(ty: ChannelType) -> Value {
 }
 
 pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads, Error> {
-    let head = prelude(manifest, None);
-    let program = format!("{head}{source}\n");
+    let prefix = prelude(manifest, None);
+    let program = format!("{prefix}{source}\n");
     let at = Located {
         file: &manifest.source,
         source,
-        start: head.len(),
+        start: prefix.len(),
     };
     let parsed = Module::parse(&program).map_err(|error| at.error(&program, error.offset, &error.message))?;
     for (index, pass) in manifest.passes.iter().enumerate() {

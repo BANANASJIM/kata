@@ -838,9 +838,9 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
     )?;
     let (mut extra_point_attrs, morphs, joints, weights) = builder.point_carry.finish();
     let extra_edge_attrs = builder.edge_carry.finish();
-    // Write braid strand index into `curve_braid_strand` without clobbering input `curve_group`.
+    // Write braid member index into `curve_member` without clobbering input `curve_group`.
     extra_point_attrs.insert(
-        "curve_braid_strand".to_owned(),
+        "curve_member".to_owned(),
         Attribute {
             level: Level::Point,
             carry: Carry::Majority,

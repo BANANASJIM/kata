@@ -152,7 +152,7 @@ def render_skill() -> str:
         (
             "| Inspect discrete groups in shaded clay | "
             "`kata.render(character, look={'shader': 'polygroup'})` / "
-            "`group_by='regions'\\|'component'` / `attribute='strand_index'\\|'region/*'` |"
+            "`group_by='regions'\\|'component'` / `attribute='curve_index'\\|'region/*'` |"
         ),
         "",
         *_render_api_section(api),

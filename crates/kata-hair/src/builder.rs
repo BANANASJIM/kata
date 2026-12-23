@@ -19,12 +19,12 @@ pub enum DiscreteIntSource<'a> {
 }
 
 /// Collects all discrete scalar `i32` point/edge attributes from `graph` (such as `curve_group`,
-/// `curve_structure`, `curve_bundle_role`, `curve_braid_strand`, or user integer tags) for majority carry to `face[...]`.
+/// `curve_structure`, `curve_bundle_role`, `curve_member`, or user integer tags) for majority carry to `face[...]`.
 #[must_use]
 pub fn collect_discrete_int_columns(graph: &CurveGraph) -> Vec<(String, DiscreteIntSource<'_>)> {
     let mut cols = Vec::new();
     for (name, attr) in &graph.extra_point_attrs {
-        if name == "strand_index" || name.starts_with("region/") || attr.width != 1 {
+        if name == "curve_index" || name.starts_with("region/") || attr.width != 1 {
             continue;
         }
         if let Values::I32(vals) = &attr.values {
@@ -32,7 +32,7 @@ pub fn collect_discrete_int_columns(graph: &CurveGraph) -> Vec<(String, Discrete
         }
     }
     for (name, attr) in &graph.extra_edge_attrs {
-        if name == "strand_index"
+        if name == "curve_index"
             || name.starts_with("region/")
             || attr.width != 1
             || graph.extra_point_attrs.contains_key(name)
@@ -156,7 +156,7 @@ pub fn read_curve_root_uv(graph: &CurveGraph) -> Option<Vec<[f32; 2]>> {
 /// Accumulates topological points and polygon faces into a validated hair-card `Mesh`.
 ///
 /// Computes crease-split smooth normals, orthogonal glTF-compatible 4D tangents, 2D flow vectors,
-/// `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`, `region/inner`, and propagated `morph/*` targets.
+/// `curve_u`, `curve_root_uv`, `curve_index`, `region/outer`, `region/inner`, and propagated `morph/*` targets.
 pub struct CardBuilder {
     points: Vec<DVec3>,
     point_u: Vec<f32>,
@@ -805,7 +805,7 @@ impl CardBuilder {
     }
 
     /// Finalizes accumulated faces into a validated `kata_model::Mesh` with crease-split normals,
-    /// UV0, UV1, 4D glTF tangents, 2D flow, `curve_u`, `strand_index`, outer/inner regions, and morphs.
+    /// UV0, UV1, 4D glTF tangents, 2D flow, `curve_u`, `curve_index`, outer/inner regions, and morphs.
     #[allow(clippy::too_many_lines, clippy::similar_names)]
     pub fn build(self) -> Result<Mesh, String> {
         if self.faces.is_empty() {
@@ -1006,7 +1006,7 @@ impl CardBuilder {
             },
         );
         attributes.insert(
-            "strand_index".to_owned(),
+            "curve_index".to_owned(),
             Attribute {
                 level: Level::Face,
                 carry: Carry::Majority,

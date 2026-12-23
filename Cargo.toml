@@ -54,7 +54,6 @@ meshopt = "0.7.0"
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 numpy = "0.30.0"
 parry3d = "0.31.1"
-png = "0.18.1"
 pollster = "1.0.3"
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 rayon = "1.12.0"

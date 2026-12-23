@@ -15,7 +15,7 @@ use crate::uv::bands::CleftBand;
 ///
 /// Supports closed 6-8-vert cross-sections, crease-split ridge normals, manifold `out_degree >= 2`
 /// Y-splits, clean anime tips, dual UV0/UV1 (`single_row`, `atlas_rows`, `shared_slots`), `tangent`,
-/// `flow`, `curve_u`, `strand_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
+/// `flow`, `curve_u`, `curve_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
 #[allow(clippy::similar_names)]
 pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;

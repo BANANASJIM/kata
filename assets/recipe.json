@@ -22,7 +22,7 @@
         "seed": 0
       },
       "character": {
-        "lights": [{"frame": "head", "direction": {"yaw": 30, "pitch": 40}, "color": [1, 1, 1], "intensity": 1}],
+        "lights": [{"frame": "subject", "direction": {"yaw": 30, "pitch": 40}, "color": [1, 1, 1], "intensity": 1}],
         "ambient": {"color": [1, 1, 1], "intensity": 0.15},
         "rim": {"color": [1, 1, 1], "intensity": 0.15, "power": 4},
         "time": 0,

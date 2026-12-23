@@ -32,7 +32,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |
-| Inspect discrete groups in shaded clay | `kata.render(character, look={'shader': 'polygroup'})` / `group_by='regions'\|'component'` / `attribute='strand_index'\|'region/*'` |
+| Inspect discrete groups in shaded clay | `kata.render(character, look={'shader': 'polygroup'})` / `group_by='regions'\|'component'` / `attribute='curve_index'\|'region/*'` |
 
 ## Core & IO API
 

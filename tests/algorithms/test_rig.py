@@ -681,7 +681,7 @@ def test_cluster_chains_structural_grouping_priority_and_scales() -> None:
             "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
             "region/bundle_lead": np.array([i in {0, 1, 6, 7} for i in range(n_e)], dtype=bool),
             "region/bundle_flank": np.array([i in {2, 3, 8, 9} for i in range(n_e)], dtype=bool),
-            "region/bundle_wisp": np.array([i in {4, 5, 10, 11} for i in range(n_e)], dtype=bool),
+            "region/bundle_detail": np.array([i in {4, 5, 10, 11} for i in range(n_e)], dtype=bool),
         },
     )
 
@@ -700,9 +700,11 @@ def test_cluster_chains_structural_grouping_priority_and_scales() -> None:
     assert struct_rep["curve_assignments"] == ["strand_g0_00"] * 3 + ["strand_g1_00"] * 3
 
     # Explicit group_regions enforces exact region selection & priority order (even with single-curve overlap).
-    single_wisp = curves.replace(edge={"region/bundle_wisp": np.array([i in {4, 5} for i in range(n_e)], dtype=bool)})
+    single_detail = curves.replace(
+        edge={"region/bundle_detail": np.array([i in {4, 5} for i in range(n_e)], dtype=bool)}
+    )
     _, prio_rep = rig.cluster_chains(
-        single_wisp,
+        single_detail,
         skel,
         parent="root",
         count=2,
@@ -787,14 +789,14 @@ def test_cluster_chains_receipt_chain_groups_group_source_and_single_bundle_role
         pts.extend([[x, 1.0, z], [x, 0.85, z], [x, 0.7, z]])
         edges.extend([[base, base + 1], [base + 1, base + 2]])
     n_e = len(edges)
-    # Single-curve bundle_wisp inside front must NOT hijack primary front/back regions under auto-discovery.
+    # Single-curve bundle_detail inside front must NOT hijack primary front/back regions under auto-discovery.
     curves = Geometry(
         point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
         edge={
             "point": np.array(edges, dtype=np.uint32),
             "region/front": np.array([i < 6 for i in range(n_e)], dtype=bool),
             "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
-            "region/bundle_wisp": np.array([i in {0, 1} for i in range(n_e)], dtype=bool),
+            "region/bundle_detail": np.array([i in {0, 1} for i in range(n_e)], dtype=bool),
         },
     )
     _, reg_rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="hair")

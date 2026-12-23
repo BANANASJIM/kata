@@ -134,7 +134,7 @@ def _assert_curve_ir_valid(g: Geometry) -> None:
     np.testing.assert_allclose(np.linalg.norm(nrm, axis=1), 1.0, atol=1e-4)
 
 
-def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> None:
+def test_curve_clump_bundle_roles_regions_convergence_recession_and_details() -> None:
     # Single parent chain with distinct upper/lower edge regions so per-edge inheritance is verified.
     n = 11
     pts = np.array([[0.0, 1.0 - float(i) / (n - 1), 0.0] for i in range(n)], dtype=np.float32)
@@ -164,19 +164,19 @@ def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> N
         flank_tip_splay=0.4,
         liner_count=1,
         liner_offset_m=0.01,
-        wisp_count=2,
-        wisp_curl_amplitude_m=0.012,
-        wisp_curl_frequency=5.0,
+        detail_count=2,
+        detail_curl_amplitude_m=0.012,
+        detail_curl_frequency=5.0,
         asymmetry=0.25,
         seed=13,
     )
     _assert_curve_ir_valid(out)
     assert rep["parent_paths"] == 1
-    assert rep["lead_strands"] == 1
-    assert rep["flank_strands"] == 2
-    assert rep["liner_strands"] == 1
-    assert rep["wisp_strands"] == 2
-    assert rep["role_codes"] == {"lead": 0, "flank": 1, "liner": 2, "wisp": 3}
+    assert rep["lead_curves"] == 1
+    assert rep["flank_curves"] == 2
+    assert rep["liner_curves"] == 1
+    assert rep["detail_curves"] == 2
+    assert rep["role_codes"] == {"lead": 0, "flank": 1, "liner": 2, "detail": 3}
 
     # Bundle roles live in point["curve_bundle_role"] without polluting edge["region/*"].
     assert "curve_bundle_role" in out.point
@@ -186,7 +186,7 @@ def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> N
     assert not bool(out.edge["region/upper"].all())
     assert not bool(out.edge["region/lower"].all())
 
-    # All flanking, liner, and wisp blades converge cleanly to parent root u = 0.
+    # All flanking, liner, and detail curves converge cleanly to parent root u = 0.
     root_pos = np.array([0.0, 1.0, 0.0])
     for code in (0, 1, 2, 3):
         chains = _extract_chains_by_role(out, code)
@@ -211,10 +211,10 @@ def test_curve_clump_bundle_roles_regions_convergence_recession_and_wisps() -> N
     assert len(liners) == 1
     assert float(liners[0][len(liners[0]) // 2, 2]) == pytest.approx(-0.01, abs=1e-4)
 
-    # Outer curl wisps displace from straight parent and carry finer widths.
-    wisps = _extract_chains_by_role(out, 3)
-    assert len(wisps) == 2
-    assert any(float(np.linalg.norm(ch[-1, [0, 2]])) > 0.015 for ch in wisps)
+    # Outer curl detail curves displace from straight parent and carry finer widths.
+    details = _extract_chains_by_role(out, 3)
+    assert len(details) == 2
+    assert any(float(np.linalg.norm(ch[-1, [0, 2]])) > 0.015 for ch in details)
 
 
 def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
@@ -227,7 +227,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         flank_phase_jitter=0.0,
         asymmetry=0.0,
         liner_count=0,
-        wisp_count=0,
+        detail_count=0,
         seed=5,
     )
     sym_flanks = _extract_chains_by_role(sym, 1)
@@ -242,7 +242,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         flank_phase_jitter=0.0,
         asymmetry=0.8,
         liner_count=0,
-        wisp_count=0,
+        detail_count=0,
         seed=5,
     )
     asym_flanks = _extract_chains_by_role(asym, 1)
@@ -278,12 +278,12 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         edge={"point": np.array([[0, 1], [1, 2], [2, 3], [3, 4], [2, 5], [5, 6]], dtype=np.uint32)},
         whole={"deliver": False},
     )
-    tree_out, tree_rep = curve.curve_clump_bundle(tree, flank_count=2, liner_count=1, wisp_count=1, seed=3)
+    tree_out, tree_rep = curve.curve_clump_bundle(tree, flank_count=2, liner_count=1, detail_count=1, seed=3)
     _assert_curve_ir_valid(tree_out)
     assert tree_rep["parent_paths"] == 2
-    assert tree_rep["flank_strands"] == 4
-    assert tree_rep["liner_strands"] == 2
-    assert tree_rep["wisp_strands"] == 2
+    assert tree_rep["flank_curves"] == 4
+    assert tree_rep["liner_curves"] == 2
+    assert tree_rep["detail_curves"] == 2
     # Every flank and liner starts at root (y=1.0) and extends well past the Y-junction (y=0.4) toward the tips.
     for role in (1, 2):
         for ch in _extract_chains_by_role(tree_out, role):
@@ -299,7 +299,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
         }
     )
     tap_out, _ = curve.curve_clump_bundle(
-        tapered_parent, flank_count=2, flank_length_stagger=0.25, liner_count=1, wisp_count=0, seed=1
+        tapered_parent, flank_count=2, flank_length_stagger=0.25, liner_count=1, detail_count=0, seed=1
     )
     tap_roles = tap_out.point["curve_bundle_role"]
     tap_edges = tap_out.edge["point"]
@@ -312,7 +312,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
     # A10: curve_clump_bundle honors curve_twist=90 deg (lateral flank offsets rotate from X into Z).
     twisted_parent = parent.replace(point={"curve_twist": np.full(11, 90.0, dtype=np.float32)})
     tw_out, _ = curve.curve_clump_bundle(
-        twisted_parent, flank_count=2, flank_phase_jitter=0.0, asymmetry=0.0, liner_count=0, wisp_count=0, seed=1
+        twisted_parent, flank_count=2, flank_phase_jitter=0.0, asymmetry=0.0, liner_count=0, detail_count=0, seed=1
     )
     tw_flanks = _extract_chains_by_role(tw_out, 1)
     assert float(np.abs(tw_flanks[0][5, 2])) > 0.015
@@ -320,7 +320,7 @@ def test_curve_clump_bundle_symmetry_asymmetry_seed_and_branched_tree() -> None:
 
     # Validation errors.
     with pytest.raises(ValueError, match="bundle must enable"):
-        curve.curve_clump_bundle(parent, include_lead=False, flank_count=0, liner_count=0, wisp_count=0)
+        curve.curve_clump_bundle(parent, include_lead=False, flank_count=0, liner_count=0, detail_count=0)
     with pytest.raises(ValueError, match="flank_length_stagger"):
         curve.curve_clump_bundle(parent, flank_length_stagger=0.95)
     with pytest.raises(ValueError, match="asymmetry"):
@@ -459,16 +459,16 @@ def test_dense_200_plus_curve_bundle_and_layered_clearance_deterministic() -> No
         merged_guides,
         flank_count=2,
         liner_count=1,
-        wisp_count=1,
+        detail_count=1,
         liner_offset_m=0.004,
-        wisp_curl_amplitude_m=0.006,
+        detail_curl_amplitude_m=0.006,
         seed=21,
     )
-    total_strands = b_rep["lead_strands"] + b_rep["flank_strands"] + b_rep["liner_strands"] + b_rep["wisp_strands"]
-    assert total_strands == 250
+    total_curves = b_rep["lead_curves"] + b_rep["flank_curves"] + b_rep["liner_curves"] + b_rep["detail_curves"]
+    assert total_curves == 250
     _assert_curve_ir_valid(bundled)
 
-    # Resolve overlaps across all 250 dense curves via curve_bundle_role priority (lead > flank > wisp > liner).
+    # Resolve overlaps across all 250 dense curves via curve_bundle_role priority (lead > flank > detail > liner).
     resolved_a, rep_a = curve.curve_resolve_overlap(
         bundled,
         min_clearance_m=0.001,
@@ -510,8 +510,8 @@ def test_curve_clump_bundle_rebundle_tiers_negative_and_zero_length() -> None:
     parent = _straight_curve(n=9, width=0.04, thickness=0.008, region="guide")
 
     # Re-bundling an already-bundled curve keeps curve_bundle_role clean while preserving parent regions.
-    first, _ = curve.curve_clump_bundle(parent, flank_count=1, liner_count=1, wisp_count=1, seed=3)
-    second, _ = curve.curve_clump_bundle(first, flank_count=1, liner_count=0, wisp_count=0, include_lead=True, seed=4)
+    first, _ = curve.curve_clump_bundle(parent, flank_count=1, liner_count=1, detail_count=1, seed=3)
+    second, _ = curve.curve_clump_bundle(first, flank_count=1, liner_count=0, detail_count=0, include_lead=True, seed=4)
     assert not any(k.startswith("region/bundle_") for k in second.edge)
     assert set(np.unique(second.point["curve_bundle_role"]).tolist()) == {0, 1}
     assert "region/guide" in second.edge
@@ -525,7 +525,7 @@ def test_curve_clump_bundle_rebundle_tiers_negative_and_zero_length() -> None:
         flank_phase_jitter=0.0,
         asymmetry=0.0,
         liner_count=0,
-        wisp_count=0,
+        detail_count=0,
         include_lead=False,
         seed=1,
     )
@@ -553,7 +553,7 @@ def test_curve_clump_bundle_rebundle_tiers_negative_and_zero_length() -> None:
         whole={"deliver": False},
     )
     lead_only, lead_rep = curve.curve_clump_bundle(zero_len, flank_count=2, include_lead=True)
-    assert lead_rep["flank_strands"] == 0
+    assert lead_rep["flank_curves"] == 0
     assert len(lead_only.edge["point"]) == 1
     with pytest.raises(ValueError, match="non-degenerate"):
         curve.curve_clump_bundle(zero_len, flank_count=2, include_lead=False)

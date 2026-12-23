@@ -491,38 +491,38 @@ def test_combine_offsets_colliding_discrete_group_ids_and_preserves_minus_one_se
     assert disjoint.point["curve_structure"].tolist() == [10, 10, 20, 20]
     assert disjoint.point["curve_group"].tolist() == [10, 10, 20, 20]
 
-    # 4. curve_braid_strand and curve_bundle_role fill -1 when absent, and are NOT offset when both parts carry them.
+    # 4. curve_member and curve_bundle_role fill -1 when absent, and are NOT offset when both parts carry them.
     braid_a = braid_l.replace(
         point={
-            "curve_braid_strand": np.array([0, 0, 1, 1], dtype=np.int32),
+            "curve_member": np.array([0, 0, 1, 1], dtype=np.int32),
             "curve_bundle_role": np.array([0, 1, 2, 1], dtype=np.int32),
         },
         edge={
-            "curve_braid_strand": np.array([0, 1], dtype=np.int32),
+            "curve_member": np.array([0, 1], dtype=np.int32),
             "curve_bundle_role": np.array([0, 2], dtype=np.int32),
         },
     )
     braid_b = braid_r.replace(
         point={
-            "curve_braid_strand": np.array([0, 0, 1, 1], dtype=np.int32),
+            "curve_member": np.array([0, 0, 1, 1], dtype=np.int32),
             "curve_bundle_role": np.array([0, 1, 2, 1], dtype=np.int32),
         },
         edge={
-            "curve_braid_strand": np.array([0, 1], dtype=np.int32),
+            "curve_member": np.array([0, 1], dtype=np.int32),
             "curve_bundle_role": np.array([0, 2], dtype=np.int32),
         },
     )
     braid_and_bangs, _ = mesh.combine(order=["bangs", "braid"], bangs=bangs, braid=braid_a)
-    assert braid_and_bangs.point["curve_braid_strand"].tolist() == [-1, -1, 0, 0, 1, 1]
+    assert braid_and_bangs.point["curve_member"].tolist() == [-1, -1, 0, 0, 1, 1]
     assert braid_and_bangs.point["curve_bundle_role"].tolist() == [-1, -1, 0, 1, 2, 1]
-    assert braid_and_bangs.edge["curve_braid_strand"].tolist() == [-1, 0, 1]
+    assert braid_and_bangs.edge["curve_member"].tolist() == [-1, 0, 1]
     assert braid_and_bangs.edge["curve_bundle_role"].tolist() == [-1, 0, 2]
 
     two_braids, _ = mesh.combine(order=["left", "right"], left=braid_a, right=braid_b)
     assert two_braids.point["curve_structure"].tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
-    assert two_braids.point["curve_braid_strand"].tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
+    assert two_braids.point["curve_member"].tolist() == [0, 0, 1, 1, 0, 0, 1, 1]
     assert two_braids.point["curve_bundle_role"].tolist() == [0, 1, 2, 1, 0, 1, 2, 1]
-    assert two_braids.edge["curve_braid_strand"].tolist() == [0, 1, 0, 1]
+    assert two_braids.edge["curve_member"].tolist() == [0, 1, 0, 1]
     assert two_braids.edge["curve_bundle_role"].tolist() == [0, 2, 0, 2]
 
 

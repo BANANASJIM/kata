@@ -40,6 +40,8 @@ ADAPTER_ALLOWLIST: dict[str, set[str]] = {
     "wgpu": {"kata-gpu", "kata-view"},
     "naga": {"kata-gpu"},
     "pollster": {"kata-gpu"},
+    "image": {"kata-lib", "kata-view"},
+    "png": set(),
     "rstar": set(),
     "ufbx": {"kata-lib"},
     "gltf": {"kata-lib"},

@@ -12,6 +12,7 @@ from kata import _kata
 from kata.algorithms import expression, face, layer
 from kata.core import material_schema, packing, standard
 from kata.io.export import common as export_common
+from kata.kernels import native
 from tests.algorithms.test_face import EYES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -148,13 +149,13 @@ def test_single_canonical_attribute_standard_ssot() -> None:
     for element, col_name in packing.FIELDS:
         assert col_name in standard.GEOMETRY[element], (element, col_name)
 
-    # All actively used discrete curve/AO/strand attributes are registered once with proper transfer rules.
-    for col_name in ("curve_group", "curve_structure", "curve_braid_strand", "curve_bundle_role"):
+    # All actively used discrete curve/AO attributes are registered once with proper transfer rules.
+    for col_name in ("curve_group", "curve_structure", "curve_member", "curve_bundle_role"):
         assert standard.GEOMETRY["point"][col_name] == {"type": "int32", "transfer": "majority"}
         assert standard.GEOMETRY["face"][col_name] == {"type": "int32", "transfer": "majority"}
         assert standard.GEOMETRY["edge"][col_name] == {"type": "int32", "transfer": "edge_split"}
     assert standard.GEOMETRY["point"]["curve_u"] == {"type": "float32", "transfer": "linear"}
-    assert standard.GEOMETRY["face"]["strand_index"] == {"type": "int32", "transfer": "majority"}
+    assert standard.GEOMETRY["face"]["curve_index"] == {"type": "int32", "transfer": "majority"}
     assert standard.GEOMETRY["point"]["ao"] == {"type": "float32", "transfer": "linear"}
 
     # Vector attributes declare explicit `transform` metadata in the single standard.
@@ -173,11 +174,13 @@ def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> No
 
     attributes, protocol, heuristics = _load(ATTRIBUTES_JSON), _load(PROTOCOL_JSON), _load(HEURISTICS_JSON)
     assert attributes.keys() == {"version", "geometry", "skeleton"}
-    assert heuristics.keys() == {"inference", "geometry", "anatomy"}
-    assert not {"inference", "geometry", "anatomy"} & protocol.keys()
+    assert heuristics.keys() == {"inference", "anatomy"}
+    assert not {"inference", "anatomy"} & protocol.keys()
 
     recipe = kata.Character(kata.Library(tmp_path)).recipe
     assert (recipe.attributes, recipe.protocol) == (attributes["version"], protocol["version"])
+    assert native.protocol_version() == standard.PROTOCOL_VERSION
+    assert protocol["version"] == standard.PROTOCOL_VERSION
 
 
 def test_native_extension_embeds_protocol_and_heuristics() -> None:
