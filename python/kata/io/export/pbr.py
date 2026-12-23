@@ -19,6 +19,7 @@ from kata.io.export.common import (
 )
 from kata.io.export.textures import (
     _ImageRegistry,
+    _is_gltf_anisotropy_map,
     _make_tex_ref,
     _pack_anisotropy_texture,
     _pack_base_with_alpha,
@@ -28,6 +29,9 @@ from kata.kernels import materialx
 
 if TYPE_CHECKING:
     from kata.core.value import Value
+
+
+_ANISOTROPY = "specular_roughness_anisotropy"
 
 
 def _validate_material_data(slot: str, held: Value | None) -> dict[str, Any]:
@@ -267,6 +271,27 @@ def _apply_draw_core(  # noqa: PLR0913
             _manifest_entry(manifest, "dropped", subject, f"draw.{key} unsupported in {target}")
 
 
+def _translate_to_gltf_pbr(
+    mat_name: str, material: Mapping[str, Any], images: _ImageRegistry
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Translate through MaterialX, carrying an anisotropy map that is already in glTF's encoding past its graph.
+
+    The graph can only approximate a textured anisotropy, and replaces it with the roughness map when both are textured.
+    """
+    open_pbr = material["open_pbr"]
+    aniso = open_pbr.get(_ANISOTROPY)
+    if (
+        not isinstance(aniso, Mapping)
+        or materialx.validate_open_pbr({_ANISOTROPY: aniso})
+        or aniso.get("factor", 1.0) <= _EPS
+        or not _is_gltf_anisotropy_map(aniso, images.values)
+    ):
+        return materialx.translate_to_gltf_pbr(material, name=mat_name)
+    rest = {key: val for key, val in open_pbr.items() if key != _ANISOTROPY}
+    gltf_pbr, losses = materialx.translate_to_gltf_pbr({**material, "open_pbr": rest}, name=mat_name)
+    return gltf_pbr | {"anisotropy_strength": aniso}, losses
+
+
 def _translate_pbr_material(
     mat_name: str,
     material: Mapping[str, Any],
@@ -277,7 +302,7 @@ def _translate_pbr_material(
 ) -> tuple[dict[str, Any], bool, bool]:
     subject = f"material {mat_name}"
     tx_input = {**material, "kata_toon": {}} if for_vrm else material
-    gltf_pbr, mx_losses = materialx.translate_to_gltf_pbr(tx_input, name=mat_name)
+    gltf_pbr, mx_losses = _translate_to_gltf_pbr(mat_name, tx_input, images)
     for loss in mx_losses:
         kind = "suspect" if loss.get("input") == "translation" else "dropped"
         _manifest_entry(manifest, kind, subject, str(loss["reason"]))

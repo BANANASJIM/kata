@@ -6,10 +6,10 @@ from typing import Any
 
 import numpy as np
 import pytest
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, shape
+from kata.algorithms import mesh, shape, surface
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
@@ -2027,8 +2027,9 @@ def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
 
     # Explicit loops run full-loop mode, and combining partial=True with explicit loops raises ValueError.
     full_loop = mesh.boundary_loops(half_open)[0]
-    explicit_ids_a = [int(half_open.point["id"][r]) for r in full_loop]
-    explicit_ids_b = [int(mirrored_open.point["id"][r]) for r in full_loop]
+    rows = packing.id_rows(half_open.point["id"], full_loop)
+    explicit_ids_a = full_loop.tolist()
+    explicit_ids_b = mirrored_open.point["id"][rows].tolist()
     explicit_rep = mesh.seam_check(half_open, mirrored_open, loop_a=explicit_ids_a, loop_b=explicit_ids_b)
     assert explicit_rep["compatible"] is False
     assert explicit_rep["partial"] is False
@@ -2564,6 +2565,58 @@ def test_seam_sync_subdivision_parity_30v_to_120v_matches_subd_limit_curve() -> 
     far = _open_ring_tube(30, [0.5, 0.6], [0.05, 0.05])
     with pytest.raises(ValueError, match="max_distance_m"):
         mesh.seam_sync(coarse, far, max_distance_m=0.02)
+
+
+def test_boundary_loops_pass_directly_to_seam_check_and_seam_sync_on_cages_and_subd_meshes(tmp_path: Path) -> None:
+    cage = _open_ring_tube(12, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05], point_id_base=1000)
+    upper = _open_ring_tube(12, [0.2, 0.3, 0.4], [0.05, 0.05, 0.05], point_id_base=5000)
+    subd_mesh, _ = surface.subd_evaluate(upper, level=1)
+    subd_ids = subd_mesh.point["id"]
+    assert int(subd_ids.max()) > np.iinfo(np.uint32).max
+
+    def rim(g: kata.Geometry, y: float) -> NDArray[np.uint64]:
+        height = dict(zip(g.point["id"].tolist(), g.point["position"][:, 1].tolist(), strict=True))
+        (loop,) = [ids for ids in mesh.boundary_loops(g) if height[int(ids[0])] == pytest.approx(y)]
+        assert all(height[pid] == pytest.approx(y) for pid in loop.tolist())
+        return loop
+
+    for g in (cage, subd_mesh):
+        for loop in mesh.boundary_loops(g):
+            assert loop.dtype == np.uint64
+            assert np.isin(loop, g.point["id"]).all()
+
+    # The first loop of each mesh resolves, whichever rim it is.
+    first = mesh.seam_check(
+        cage, subd_mesh, loop_a=mesh.boundary_loops(cage)[0], loop_b=mesh.boundary_loops(subd_mesh)[0]
+    )
+    assert first["counts"] == [12, 24]
+
+    loop_a, loop_b = rim(cage, 0.2), rim(subd_mesh, 0.2)
+    synced, report = mesh.seam_sync(cage, subd_mesh, source_loop=loop_a, target_loop=loop_b)
+    assert report["matched_vertices"] == 24
+    explicit = mesh.seam_check(cage, synced, loop_a=loop_a, loop_b=loop_b, check_subd=True)
+    assert explicit["compatible"] is True, explicit["issues"]
+    assert explicit["position_gap_m"] < 1e-6
+    assert explicit == mesh.seam_check(cage, synced, check_subd=True)
+
+    # Subdivided source, and the same loops as recipe step parameters.
+    back, report = mesh.seam_sync(subd_mesh, cage, source_loop=loop_b, target_loop=loop_a)
+    assert report["matched_vertices"] == 12
+    lib = kata.Library(tmp_path / "lib")
+    c = kata.Character(lib)
+    for name, g in (("cage", cage), ("subd", subd_mesh)):
+        asset = lib.add(name, g, kind="geometry", source="test", author="test", license="MIT")
+        c = c.apply(kata.algorithms.source.load, name, id=f"load_{name}", value=asset)
+    c = c.apply(mesh.seam_sync, "cage", id="sync", source="subd", source_loop=loop_b, target_loop=loop_a)
+    recorded = c["cage"]
+    assert isinstance(recorded, kata.Geometry)
+    np.testing.assert_array_equal(recorded.point["position"], back.point["position"])
+
+    # Point rows are not IDs, and only integers are IDs.
+    with pytest.raises(ValueError, match="unknown point ID 0 in loop_b"):
+        mesh.seam_check(cage, subd_mesh, loop_a=loop_a, loop_b=range(24))
+    with pytest.raises(TypeError, match="loop_b"):
+        mesh.seam_check(cage, subd_mesh, loop_a=loop_a, loop_b=loop_b.astype(np.float64))
 
 
 def _with_corner_sharpness(geometry: kata.Geometry, values: dict[int, float]) -> kata.Geometry:

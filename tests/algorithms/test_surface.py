@@ -389,7 +389,7 @@ def test_surface_panels_body_skin_remap_and_blend() -> None:
     np.testing.assert_allclose(band.point["position"][:, 2], 0.02, atol=1e-5)
 
     bad_skel = _skeleton(["pelvis", "head"])
-    with pytest.raises(ValueError, match="not in skeleton"):
+    with pytest.raises(ValueError, match=r"\['spine', 'chest'\] that are not in the skeleton"):
         surface.surface_panels({"front": {"rows": rows}}, body=body, skeleton=bad_skel)
 
 

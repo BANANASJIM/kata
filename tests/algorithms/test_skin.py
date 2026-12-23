@@ -645,7 +645,7 @@ def test_extend_joints_remaps_palette_preserves_weights_and_rejects_missing() ->
 
     # Active weighted joint missing from target skeleton is refused.
     s_missing: Skeleton = rig.append_chains(chains=[[("root", [0, 0, 0])]])
-    with pytest.raises(ValueError, match="tip"):
+    with pytest.raises(ValueError, match=r"joint\(s\) \['tip'\] that are not in the skeleton"):
         skin.extend_joints(g, s_missing)
 
     # Dropped joint with strictly zero weight is accepted.
@@ -677,6 +677,33 @@ def test_extend_joints_remaps_palette_preserves_weights_and_rejects_missing() ->
         skin.extend_joints(g, dup_skel)
     with pytest.raises(ValueError, match="unique"):
         skin.extend_joints(g.replace(whole={"joints": ("root", "root")}), s_big)
+
+
+def test_extend_joints_names_every_missing_joint_and_the_steps_that_resolve_them() -> None:
+    old: Skeleton = rig.append_chains(chains=[[("root", [0, 0, 0]), ("arm", [1, 0, 0]), ("hand", [2, 0, 0])]])
+    new = rig.append_chains(rig.prune_joints(old, keep=["root"]), parent="root", chains=[[("twist", [1, 0, 0])]])
+    g = sheet().replace(
+        point={"skin_joint": [[0, 1], [1, 2], [2, 0], [0, 0]], "skin_weight": [[0.5, 0.5]] * 3 + [[1.0, 0.0]]},
+        whole={"joints": old.names},
+    )
+    for step in (skin.extend_joints, skin.pose_skin):
+        with pytest.raises(ValueError, match=r"\['arm', 'hand'\] that are not in the skeleton") as caught:
+            step(g, new)
+        assert "extend_joints" not in str(caught.value)
+        for fix in ("rig.append_chains", "rig.retarget", "skin.skin_paint"):
+            assert fix in str(caught.value)
+
+    # Each step the message names does resolve it.
+    added = rig.append_chains(new, parent="twist", chains=[[("arm", [1, 0, 0]), ("hand", [2, 0, 0])]])
+    assert skin.extend_joints(g, added).whole["joints"] == added.names
+    merged = rig.retarget(g, old, new)
+    assert skin.extend_joints(merged, new) is merged
+    renamed = rig.rename_joints(old, names={"arm": "elbow"})
+    moved = rig.retarget(g, old, renamed, joints={"root": "root", "arm": "elbow", "hand": "hand"})
+    np.testing.assert_array_equal(moved.point["skin_weight"].sum(axis=1), 1.0)
+    assert moved.whole["joints"] == ("root", "elbow", "hand")
+    rows = [{"point": int(pid), "weights": {"twist": 1.0}} for pid in g.point["id"]]
+    assert skin.skin_paint(g, new, rows=rows).whole["joints"] == new.names
 
 
 def test_smooth_weights_uses_original_polygon_adjacency_not_diagonals() -> None:
