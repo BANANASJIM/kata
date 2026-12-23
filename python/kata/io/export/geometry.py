@@ -71,8 +71,6 @@ def _slice_geometry(geometry: Geometry, face_mask: NDArray[np.bool_]) -> Geometr
     sub_corner_point = np.asarray(geometry.corner["point"])[corner_mask]
     used_pts, inverse_pts = np.unique(sub_corner_point, return_inverse=True)
     sub_point = {name: arr[used_pts] for name, arr in geometry.point.items()}
-    for name in [key for key, arr in sub_point.items() if key.startswith(packing.MORPH) and not np.any(arr)]:
-        del sub_point[name]
     sub_corner = {
         name: (inverse_pts.astype(np.uint32) if name == "point" else arr[corner_mask])
         for name, arr in geometry.corner.items()
@@ -92,6 +90,7 @@ def _slice_geometry(geometry: Geometry, face_mask: NDArray[np.bool_]) -> Geometr
 def _pack_part(geometry: Geometry, mat_name: str | None) -> dict[str, Any]:
     clean = geometry.replace(face={"material": None}) if "material" in geometry.face else geometry
     mesh = packing.from_geometry(clean)
+    mesh["morphs"] = {name: deltas for name, deltas in mesh["morphs"].items() if np.any(deltas)}
     if (
         len(mesh["indices"]) > 0
         and "point" in mesh["attributes"]
@@ -227,8 +226,12 @@ def _collect_parts(
             targets = [path]
         morphs = {key.removeprefix(packing.MORPH) for key in geo.point if key.startswith(packing.MORPH)}
         for target in targets:
-            held = collected.parts[target]["morphs"]
-            collected.still_morphs[target] = morphs - {name for name, deltas in held.items() if np.any(deltas)}
+            collected.still_morphs[target] = morphs - collected.parts[target]["morphs"].keys()
+        still = set.intersection(*(collected.still_morphs[target] for target in targets))
+        if still:
+            _manifest_entry(
+                manifest, "dropped", f"part {path}", f"morphs that move no point: {', '.join(sorted(still))}"
+            )
         collected.slot_to_targets[slot] = targets
         collected.path_to_targets[path] = targets
     return collected

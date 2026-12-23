@@ -4,7 +4,7 @@ use landmarks::{landmark, polygon_children};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kata_model::standard::core_standard;
-use kata_model::{Attribute, Carry, Column, Level, Mesh, Morph, Spec, Values, element_id};
+use kata_model::{Attribute, Carry, Column, Level, Mesh, Morph, Spec, Values, bare_name, element_id};
 
 use kata_model::{SkinColumns, SkinRows};
 
@@ -158,7 +158,11 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             Some(attribute) => {
                 out.attributes.insert(name.clone(), attribute);
             }
-            None => dropped.push(format!("attributes.{name} ({:?})", attribute.carry)),
+            None => dropped.push(format!(
+                "attributes.{} ({:?})",
+                bare_name(name, attribute.level),
+                attribute.carry
+            )),
         }
     }
     let mut children = children(mesh.indices.len(), &stencil.parents);

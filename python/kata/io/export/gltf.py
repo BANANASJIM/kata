@@ -41,13 +41,11 @@ def _part_texcoords(part: Mapping[str, Any]) -> set[int]:
     sets: set[int] = set()
     if part.get("uvs") is not None:
         sets.add(0)
-    attrs = part.get("attributes")
-    if isinstance(attrs, Mapping):
-        for name in attrs:
-            if name.startswith("uv") and len(name) > len("uv") and not name[2:].startswith("0") and name[2:].isdigit():
-                sets.add(int(name[2:]))
-            elif name.startswith("TEXCOORD_") and name[len("TEXCOORD_") :].isdigit():
-                sets.add(int(name[len("TEXCOORD_") :]))
+    for name in packing.vertex_floats(part):
+        if name.startswith("uv") and len(name) > len("uv") and not name[2:].startswith("0") and name[2:].isdigit():
+            sets.add(int(name[2:]))
+        elif name.startswith("TEXCOORD_") and name[len("TEXCOORD_") :].isdigit():
+            sets.add(int(name[len("TEXCOORD_") :]))
     return sets
 
 

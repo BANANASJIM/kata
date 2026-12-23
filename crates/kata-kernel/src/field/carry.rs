@@ -105,7 +105,7 @@ fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
     let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     // Prefer the canonical directed edge["point"] table so extra undirected edge attributes
     // (stored sorted [min, max]) never cancel descending directed edges.
-    if let Some(edges) = mesh.attributes.get("point").and_then(|a| a.edges.as_deref()) {
+    if let Some(edges) = mesh.column(Level::Edge, "point").and_then(|a| a.edges.as_deref()) {
         for pair in edges {
             let [a, b] = pair.map(|id| rows[&id]);
             let pa = Vec3::from(positions[a]).as_dvec3();
@@ -196,13 +196,17 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh, frames: impl Fn(&[[f
     }
 }
 
-/// The mesh at new positions, its authored directions turned with the surface. UV seam copies turn as one.
+/// The mesh at new positions, its authored directions turned with the surface. UV seam copies turn as one, also when
+/// their normals differ in the sign of a zero.
 pub fn moved_to(mesh: &Mesh, positions: Rows) -> Mesh {
     let mut first = std::collections::HashMap::new();
     let twins: Vec<u32> = (0_u32..)
         .zip(mesh.point_keys().iter())
         .map(|(v, &point)| {
-            let normal = mesh.normals.as_ref().map(|n| n[v as usize].map(f32::to_bits));
+            let normal = mesh
+                .normals
+                .as_ref()
+                .map(|n| n[v as usize].map(|c| (c + 0.0).to_bits()));
             *first.entry((point, normal)).or_insert(v)
         })
         .collect();

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{Column, Mesh, glob};
+use kata_model::{Column, Level, Mesh, glob};
 
 use crate::Error;
 use crate::material::{self, Coverage, Interpolation, OutlineMode, StructuredMaterial};
@@ -76,7 +76,7 @@ impl<'a> Scene<'a> {
             }
             if !part.edges.is_empty()
                 && part.mesh.indices.is_empty()
-                && let Some(widths) = part.mesh.attributes.get("curve_width")
+                && let Some(widths) = part.mesh.column(Level::Point, "curve_width")
             {
                 if widths.width != 1 {
                     return Err(Error::Geometry(format!(

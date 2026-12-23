@@ -17,7 +17,10 @@ pub use kata_kernel::NormalPolicy;
 use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
-use kata_model::{Attribute, Column, Level, MToon, Mapping, PartTree, SemanticPath, TextureRef, Values};
+use kata_model::{
+    Attribute, Column, Level, MToon, Mapping, Mesh, PartTree, SemanticPath, TextureRef, Values, bare_name,
+    insert_column,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -184,20 +187,29 @@ fn unit_vec3_attribute(values: &[f32], level: Level) -> Attribute {
     attr
 }
 
-fn map_scalar_point_attr(
-    mesh: &mut kata_model::Mesh,
-    src: &str,
-    dst: &str,
-    vertex_count: usize,
-    non_negative: bool,
-) -> bool {
-    let Some(attr) = mesh.attributes.get(src) else {
+const VERTEX_LEVELS: [Level; 2] = [Level::Corner, Level::Point];
+
+/// Removes the column of a name that has one row of `width` floats per vertex, a corner one before a point one.
+fn take_vertex_floats(mesh: &mut Mesh, name: &str, width: usize) -> Option<Attribute> {
+    let level = VERTEX_LEVELS.into_iter().find(|&level| {
+        mesh.column(level, name)
+            .is_some_and(|attr| attr.is_vertex_floats() && attr.width == width)
+    })?;
+    mesh.remove_column(level, name)
+}
+
+/// Adds a column under a name that no other per-vertex column keeps.
+fn put_vertex_column(mesh: &mut Mesh, name: &str, attr: Attribute) {
+    for level in VERTEX_LEVELS {
+        mesh.remove_column(level, name);
+    }
+    insert_column(&mut mesh.attributes, name, attr);
+}
+
+fn map_scalar_point_attr(mesh: &mut Mesh, src: &str, dst: &str, non_negative: bool) -> bool {
+    let Some(mut attr) = take_vertex_floats(mesh, src, 1) else {
         return false;
     };
-    if !attr.is_vertex_floats() || attr.width != 1 || attr.rows() != vertex_count {
-        return false;
-    }
-    let mut attr = mesh.attributes.remove(src).expect("checked present");
     attr.level = Level::Point;
     if let Values::F32(ref mut col) = attr.values {
         let sanitized: Vec<f32> = col
@@ -212,7 +224,7 @@ fn map_scalar_point_attr(
             .collect();
         *col = sanitized.into();
     }
-    mesh.attributes.insert(dst.into(), attr);
+    put_vertex_column(mesh, dst, attr);
     true
 }
 
@@ -221,9 +233,10 @@ fn perpendicular_unit(n: Vec3) -> Vec3 {
     axis.cross(n).normalize()
 }
 
-fn reorthogonalize_tangents(mesh: &mut kata_model::Mesh, normals: &[[f32; 3]]) {
-    for key in ["tangent", "TANGENT"] {
-        let Some(attr) = mesh.attributes.get_mut(key) else {
+fn reorthogonalize_tangents(mesh: &mut Mesh, normals: &[[f32; 3]]) {
+    let columns = ["tangent", "TANGENT"].map(|name| VERTEX_LEVELS.map(|level| (level, name)));
+    for (level, name) in columns.into_iter().flatten() {
+        let Some(attr) = mesh.column_mut(level, name) else {
             continue;
         };
         if !attr.is_vertex_floats() || !matches!(attr.width, 3 | 4) || attr.rows() != normals.len() {
@@ -258,17 +271,13 @@ fn map_normal_and_outline_attributes(
     manifest: &mut Manifest,
 ) {
     for (path, mesh) in &mut tree.parts {
-        let vertex_count = mesh.positions.len();
-        if let Some(attr) = mesh.attributes.get("shading_normal")
-            && attr.is_vertex_floats()
-            && attr.width == 3
-            && attr.rows() == vertex_count
-        {
-            let attr = mesh.attributes.remove("shading_normal").expect("checked present");
+        if let Some(attr) = take_vertex_floats(mesh, "shading_normal", 3) {
             let values = attr.as_floats().expect("vertex floats");
             match shading_normals {
                 ShadingNormalPolicy::BakeToNormal => {
-                    mesh.attributes.remove("_SHADING_NORMAL");
+                    for level in VERTEX_LEVELS {
+                        mesh.remove_column(level, "_SHADING_NORMAL");
+                    }
                     let baked = unit_vec3_column(values);
                     reorthogonalize_tangents(mesh, &baked);
                     mesh.normals = Some(baked);
@@ -280,8 +289,7 @@ fn map_normal_and_outline_attributes(
                     );
                 }
                 ShadingNormalPolicy::Keep => {
-                    mesh.attributes
-                        .insert("_SHADING_NORMAL".into(), unit_vec3_attribute(values, Level::Corner));
+                    put_vertex_column(mesh, "_SHADING_NORMAL", unit_vec3_attribute(values, Level::Corner));
                     let note = if mesh.normals.is_some() {
                         "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
                          (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
@@ -295,21 +303,15 @@ fn map_normal_and_outline_attributes(
         }
 
         let mut exported_outline = Vec::new();
-        if let Some(attr) = mesh.attributes.get("outline_normal")
-            && attr.is_vertex_floats()
-            && attr.width == 3
-            && attr.rows() == vertex_count
-        {
-            let attr = mesh.attributes.remove("outline_normal").expect("checked present");
+        if let Some(attr) = take_vertex_floats(mesh, "outline_normal", 3) {
             let values = attr.as_floats().expect("vertex floats");
-            mesh.attributes
-                .insert("_OUTLINE_NORMAL".into(), unit_vec3_attribute(values, Level::Point));
+            put_vertex_column(mesh, "_OUTLINE_NORMAL", unit_vec3_attribute(values, Level::Point));
             exported_outline.push("_OUTLINE_NORMAL");
         }
-        if map_scalar_point_attr(mesh, "outline_width", "_OUTLINE_WIDTH", vertex_count, true) {
+        if map_scalar_point_attr(mesh, "outline_width", "_OUTLINE_WIDTH", true) {
             exported_outline.push("_OUTLINE_WIDTH");
         }
-        if map_scalar_point_attr(mesh, "outline_z", "_OUTLINE_Z", vertex_count, false) {
+        if map_scalar_point_attr(mesh, "outline_z", "_OUTLINE_Z", false) {
             exported_outline.push("_OUTLINE_Z");
         }
         if !exported_outline.is_empty() {
@@ -325,18 +327,13 @@ fn map_normal_and_outline_attributes(
             );
         }
 
-        if let Some(attr) = mesh.attributes.get("flow")
-            && attr.is_vertex_floats()
-            && attr.width == 2
-            && attr.rows() == vertex_count
-        {
-            let mut attr = mesh.attributes.remove("flow").expect("checked present");
+        if let Some(mut attr) = take_vertex_floats(mesh, "flow", 2) {
             attr.level = Level::Corner;
             if let Values::F32(ref mut col) = attr.values {
                 let sanitized: Vec<f32> = col.iter().map(|&v| if v.is_finite() { v } else { 0.0 }).collect();
                 *col = sanitized.into();
             }
-            mesh.attributes.insert("_FLOW".into(), attr);
+            put_vertex_column(mesh, "_FLOW", attr);
             entry(
                 manifest,
                 Kind::Converted,
@@ -557,21 +554,38 @@ fn meta_with_defaults(
     Ok(meta)
 }
 
+/// Drops the columns that glTF vertex attributes do not hold and names them, with the level where another has the name.
+fn strip_columns(mesh: &mut Mesh) -> Vec<String> {
+    let kept: BTreeSet<String> = gltf::vertex_attributes(mesh)
+        .into_iter()
+        .map(|(semantic, key)| (semantic.to_string(), key))
+        .filter(|(semantic, _)| !semantic.starts_with('_') || ALLOWED_CUSTOM_ATTRIBUTES.contains(&semantic.as_str()))
+        .map(|(_, key)| key.to_owned())
+        .collect();
+    let names: Vec<&str> = mesh.attributes.iter().map(|(key, a)| bare_name(key, a.level)).collect();
+    let dropped = mesh
+        .attributes
+        .iter()
+        .filter(|(key, _)| !kept.contains(*key))
+        .map(|(key, attribute)| {
+            let name = bare_name(key, attribute.level);
+            if names.iter().filter(|other| **other == name).count() > 1 {
+                format!("{name} ({})", format!("{:?}", attribute.level).to_lowercase())
+            } else {
+                name.to_owned()
+            }
+        })
+        .collect();
+    mesh.attributes.retain(|key, _| kept.contains(key));
+    dropped
+}
+
 fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
     let mut tree = tree.clone();
     for (path, mesh) in &mut tree.parts {
         let regions = std::mem::take(&mut mesh.regions);
         let landmarks = std::mem::take(&mut mesh.landmarks);
-        let custom: Vec<String> = mesh
-            .attributes
-            .iter()
-            .filter(|(name, attribute)| {
-                (name.starts_with('_') && !ALLOWED_CUSTOM_ATTRIBUTES.contains(&name.as_str()))
-                    || !gltf::vertex_attribute(name, attribute)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        mesh.attributes.retain(|name, _| !custom.contains(name));
+        let custom = strip_columns(mesh);
         let mut notes: Vec<String> = [
             ("attributes", custom),
             ("regions", regions.into_keys().collect()),

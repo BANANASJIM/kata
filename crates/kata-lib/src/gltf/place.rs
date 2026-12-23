@@ -48,12 +48,19 @@ pub(super) fn place(mesh: &mut Mesh, world: Mat4) {
             .iter()
             .map(|&d| (linear * Vec3::from(d)).to_array())
             .collect();
-        if let (Some(deltas), Some(rest), Some(normals)) = (&mut morph.normals, &rest, &normals) {
+        if let Some(deltas) = &mut morph.normals {
             *deltas = deltas
                 .iter()
-                .zip(rest.iter())
-                .zip(normals.iter())
-                .map(|((&d, &n), &now)| (turned(Vec3::from(n) + Vec3::from(d)) - Vec3::from(now)).to_array())
+                .enumerate()
+                .map(|(v, &delta)| {
+                    let delta = Vec3::from(delta);
+                    let moved = match (&rest, &normals) {
+                        (Some(rest), Some(normals)) => turned(Vec3::from(rest[v]) + delta) - Vec3::from(normals[v]),
+                        // Without a normal to turn, a delta keeps its own length.
+                        _ => turned(delta) * delta.length(),
+                    };
+                    moved.to_array()
+                })
                 .collect();
         }
     }
@@ -97,4 +104,36 @@ fn cofactor(m: Mat3) -> Mat3 {
         m.z_axis.cross(m.x_axis),
         m.x_axis.cross(m.y_axis),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kata_model::Morph;
+
+    #[test]
+    fn morph_normals_turn_with_and_without_base_normals() {
+        let world = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat4::from_scale(Vec3::splat(10.0));
+        for normals in [None, Some(vec![[0.0, 0.0, 1.0]].into())] {
+            let mut mesh = Mesh {
+                positions: vec![[0.0; 3]].into(),
+                normals,
+                morphs: vec![(
+                    "lean".into(),
+                    Morph {
+                        positions: vec![[0.0; 3]].into(),
+                        normals: Some(vec![[0.0, 0.6, -0.2]].into()),
+                    },
+                )],
+                ..Mesh::default()
+            };
+            place(&mut mesh, world);
+            let delta = Vec3::from(mesh.morphs[0].1.normals.as_ref().expect("deltas")[0]);
+            assert!(
+                delta.abs_diff_eq(Vec3::new(0.0, 0.2, 0.6), 1e-5),
+                "{:?}: {delta}",
+                mesh.normals
+            );
+        }
+    }
 }

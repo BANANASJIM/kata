@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use material::{TextureLookup, index_textures};
 pub use read::{part_path, read};
-pub use write::{Built, build, build_with_textures, vertex_attribute};
+pub use write::{Built, build, build_with_textures, vertex_attributes};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -21,7 +21,13 @@ pub fn append_chains(
             let world = *crate::pose::worlds(skeleton)
                 .get(usize::from(id))
                 .ok_or_else(|| format!("no parent joint {id}"))?;
-            Affine3A::from_mat4(world).inverse()
+            crate::inverted(world).ok_or_else(|| {
+                format!(
+                    "parent joint {} has a world matrix without an inverse; give it and its ancestors finite nonzero \
+                     scales",
+                    skeleton.names[usize::from(id)]
+                )
+            })?
         }
         None => Affine3A::IDENTITY,
     };
@@ -84,6 +90,25 @@ mod tests {
             assert!(placed.abs_diff_eq(Vec3::from(target), 1e-6), "{placed} vs {target:?}");
             let skinning = worlds[at] * crate::matrix(&skeleton.inverse_binds[at]);
             assert!(skinning.abs_diff_eq(Mat4::IDENTITY, 1e-5), "{skinning}");
+        }
+    }
+
+    #[test]
+    fn chains_under_a_parent_without_an_inverse_are_an_error() {
+        for scale in [[0.0; 3], [1.0, 0.0, 1.0], [f32::NAN, 1.0, 1.0]] {
+            let mut skeleton = Skeleton {
+                names: ["head".into()].into(),
+                parents: [-1].into(),
+                translations: [[0.0; 3]].into(),
+                rotations: [Quat::IDENTITY.to_array()].into(),
+                scales: [scale].into(),
+                bind_reference: None,
+                inverse_binds: [crate::rows(Mat4::IDENTITY)].into(),
+            };
+            let chain = vec![("a".to_owned(), [0.0, 1.0, 0.0])];
+            let error = append_chains(&mut skeleton, Some(0), &[chain]).expect_err("no inverse");
+            assert!(error.contains("parent joint head"), "{error}");
+            assert_eq!(skeleton.names.len(), 1);
         }
     }
 }

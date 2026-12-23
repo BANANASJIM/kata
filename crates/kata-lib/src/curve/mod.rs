@@ -476,12 +476,9 @@ fn read_point_normals(mesh: &Mesh) -> Result<(Vec<DVec3>, bool), String> {
 
 fn read_directed_edges(mesh: &Mesh, id_to_row: Option<&HashMap<u64, usize>>) -> Result<Vec<[usize; 2]>, String> {
     let n = mesh.positions.len();
-    let Some(attr) = mesh.attributes.get("point") else {
+    let Some(attr) = mesh.column(Level::Edge, "point") else {
         return Err("curve geometry must contain edge['point'] directed edges".into());
     };
-    if attr.level != Level::Edge {
-        return Err("attributes['point'] must be edge-level".into());
-    }
     let mut edges = Vec::new();
     if let Some(edge_ids) = &attr.edges {
         edges.reserve(edge_ids.len());
@@ -1066,7 +1063,7 @@ impl CurveGraph {
             }
         }
         for (name, attr) in &self.part_attrs {
-            attributes.insert(name.clone(), attr.clone());
+            insert_column(&mut attributes, name, attr.clone());
         }
 
         insert_column(

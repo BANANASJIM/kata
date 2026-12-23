@@ -208,27 +208,35 @@ pub fn morph_positions(mesh: &Mesh, weights: &BTreeMap<String, f32>) -> Result<M
     blend_mesh(mesh, &active)
 }
 
-fn blend_mesh(mesh: &Mesh, active: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
+fn blend_mesh(mesh: &Mesh, binds: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
+    type Delta = fn(&Morph) -> Option<&Column<[f32; 3]>>;
+    let active: Vec<_> = binds.iter().copied().filter(|(weight, _)| *weight != 0.0).collect();
     if active.is_empty() {
         return Ok(mesh.clone());
     }
-    let blend = |base: &[[f32; 3]], delta: fn(&kata_model::Morph) -> Option<&Column<[f32; 3]>>| {
-        lbs::morph(
-            base,
-            active
-                .iter()
-                .filter_map(|(weight, morph)| Some((*weight, delta(morph)?))),
-        )
-        .map_err(kata_gpu::Error)
+    let blend = |base: &[[f32; 3]], delta: Delta| {
+        let deltas = active
+            .iter()
+            .filter_map(|&(weight, morph)| Some((weight, delta(morph)?)));
+        lbs::morph(base, deltas).map_err(kata_gpu::Error)
     };
     let mut out = moved_to(mesh, blend(&mesh.positions, |morph| Some(&morph.positions))?);
-    if active.iter().any(|(_, morph)| morph.normals.is_some()) {
-        out.normals = mesh
-            .normals
-            .as_ref()
-            .map(|normals| blend(normals, |morph| morph.normals.as_ref()).map(|n| unit_normals(&n)))
-            .transpose()?;
+    let authored = active.iter().filter(|(_, morph)| morph.normals.is_some()).count();
+    if authored == 0 {
+        return Ok(out);
     }
+    // Morphs with their own normal deltas add them to normals that only the other morphs turn.
+    let turned = if authored == active.len() {
+        mesh.normals.clone()
+    } else {
+        let positions = blend(&mesh.positions, |morph| {
+            morph.normals.is_none().then_some(&morph.positions)
+        })?;
+        moved_to(mesh, positions).normals
+    };
+    out.normals = turned
+        .map(|normals| blend(&normals, |morph| morph.normals.as_ref()).map(|n| unit_normals(&n)))
+        .transpose()?;
     Ok(out)
 }
 

@@ -2064,3 +2064,68 @@ def test_vrm_keeps_pbr_shading_for_materials_without_kata_toon() -> None:
     mtoon = _gltf_json(vrm)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
     assert mtoon["transparentWithZWrite"] is False
     assert mtoon["renderQueueOffsetNumber"] == -1
+
+
+@pytest.mark.parametrize("materials", [("material/skin",), ("material/skin", "material/iris")])
+def test_export_omits_morphs_that_move_no_point_with_or_without_a_split(materials: tuple[str, ...]) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    values["part/head/face"] = face.replace(
+        point={"morph/still": np.zeros((4, 3), dtype=np.float32)},
+        face={"material": np.arange(2, dtype=np.uint16) % len(materials)},
+        whole={"materials": materials},
+    )
+    values["material/iris"] = Data({"open_pbr": {"base_color": [0.1, 0.2, 0.6]}})
+    binds = {
+        name: [{"part": "part/head/face", "morph": morph, "weight": 1.0}]
+        for name, morph in (("eye.blink", "blink"), ("happy", "still"))
+    }
+    vrm, report = kata.export_vrm(values, meta=META, mapping={"bones": BONES, "expressions": binds})
+    root = _gltf_json(vrm)
+    assert len(root["meshes"]) == len(materials)
+    for mesh in root["meshes"]:
+        assert mesh["extras"]["targetNames"] == ["blink"]
+        assert len(mesh["primitives"][0]["targets"]) == 1
+    presets = root["extensions"]["VRMC_vrm"]["expressions"]["preset"]
+    assert [bind["index"] for bind in presets["blink"]["morphTargetBinds"]] == [0] * len(materials)
+    assert "morphTargetBinds" not in presets["happy"]
+    assert "part head.face: morphs that move no point: still" in report["losses"]
+
+
+def test_export_keeps_corner_columns_beside_face_columns_of_their_names(tmp_path: Path) -> None:
+    square = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 0, 2, 3])
+    uv = square.point["position"][square.corner["point"]][:, :2]
+    texture = Image(np.full((1, 1, 4), 255, dtype=np.uint8), "srgb")
+    base = {"open_pbr": {"base_color": {"image": "image/base", "texcoord": 1}}}
+    sheet = square.replace(
+        corner={
+            "uv": uv,
+            "uv1": uv * 0.5,
+            "color": np.full((6, 4), 0.75, dtype=np.float32),
+            "shading_normal": np.tile([0.0, 1.0, 0.0], (6, 1)).astype(np.float32),
+        },
+        face={
+            "uv1": np.zeros((2, 2), dtype=np.float32),
+            "color": np.zeros((2, 4), dtype=np.float32),
+            "shading_normal": np.zeros((2, 3), dtype=np.float32),
+        },
+        whole={"materials": ("material/sheet",)},
+    )
+    values = {"part/sheet": sheet, "material/sheet": Data(base), "image/base": texture}
+    glb, report = kata.export_glb(values)
+    written = _gltf_json(glb)["meshes"][0]["primitives"][0]["attributes"]
+    assert written.keys() == {"POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0"}
+    assert not any("@" in line for line in report["losses"])
+    assert any("color (face), " in line and "uv1 (face)" in line for line in report["losses"])
+    file = tmp_path / "sheet.glb"
+    file.write_bytes(glb)
+    back, _ = kata.io.external.read(file)
+    (part,) = [value for value in back.values() if isinstance(value, Geometry)]
+    np.testing.assert_allclose(part.corner["color"], 0.75)
+    np.testing.assert_allclose(part.corner["uv1"], part.corner["uv"] * 0.5)
+    np.testing.assert_allclose(part.corner["normal"], np.tile([0.0, 1.0, 0.0], (6, 1)))
+
+    face_only = sheet.replace(corner={"uv1": None})
+    with pytest.raises(ValueError, match="TEXCOORD_1"):
+        kata.export_glb({**values, "part/sheet": face_only})

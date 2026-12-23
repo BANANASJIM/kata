@@ -29,8 +29,8 @@ pub use bake::{
 pub use kata_model::smooth_vertex_normals;
 use pose::worlds;
 pub use pose::{
-    Aimed, NormalPolicy, Pose, PoseError, Rested, Turn, aim, evaluate, facing_sign, inverse_binds, joint_positions,
-    matrix, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, world_matrices,
+    Aimed, NormalPolicy, Pose, PoseError, Rested, Turn, aim, evaluate, facing_sign, inverse_binds, inverted,
+    joint_positions, matrix, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, world_matrices,
 };
 
 #[cfg(test)]
@@ -355,6 +355,75 @@ mod tests {
         let bent = pose(&mesh).expect("blended").normals.expect("normals");
         assert!(bent[1][2] < 0.99);
         assert_eq!((bent[1], bent[2]), (bent[3], bent[4]));
+    }
+
+    #[test]
+    fn seam_copies_turn_alike_when_their_normals_differ_in_the_sign_of_zero() {
+        let mesh = Mesh {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ]
+            .into(),
+            indices: vec![[0, 1, 2], [4, 3, 5]].into(),
+            point_ids: Some(vec![0, 1, 2, 1, 2, 3].into()),
+            normals: Some([[[0.0, 0.0, 1.0]; 3], [[-0.0, -0.0, 1.0]; 3]].concat().into()),
+            ..Mesh::default()
+        };
+        let mut lifted = mesh.positions.to_vec();
+        lifted[5][2] = 1.0;
+        let bent = super::field::moved_to(&mesh, lifted.into()).normals.expect("normals");
+        assert!(bent[1][2] < 0.99);
+        assert_eq!((bent[1], bent[2]), (bent[3], bent[4]));
+    }
+
+    #[test]
+    fn position_morphs_turn_normals_beside_morphs_with_their_own_normals() {
+        // `tilt` turns the +Z normal to -X+Z by position alone; `lean` brings its own delta.
+        let lean = [0.0, 0.5, 0.0];
+        let mut mesh = triangle();
+        mesh.morphs = vec![
+            (
+                "lean".into(),
+                Morph {
+                    positions: vec![[0.0; 3]; 3].into(),
+                    normals: Some(vec![lean; 3].into()),
+                },
+            ),
+            (
+                "tilt".into(),
+                Morph {
+                    positions: vec![[0.0; 3], [0.0, 0.0, 1.0], [0.0; 3]].into(),
+                    normals: None,
+                },
+            ),
+        ];
+        let normal = |lean: f32, tilt: f32| {
+            let weights = [("lean".to_owned(), lean), ("tilt".to_owned(), tilt)].into();
+            let out = crate::morph_positions(&mesh, &weights).ok()?;
+            Some(Vec3::from(out.normals.expect("normals")[0]))
+        };
+        let tilted = Vec3::new(-1.0, 0.0, 1.0).normalize();
+        let leant = Vec3::from(lean);
+        for (weights, expected) in [
+            ((0.0, 0.0), Vec3::Z),
+            ((0.0, 1.0), tilted),
+            ((1.0, 0.0), Vec3::Z + leant),
+            ((1.0, 1.0), tilted + leant),
+            ((0.5, 1.0), tilted + 0.5 * leant),
+        ] {
+            let Some(normal) = normal(weights.0, weights.1) else {
+                return;
+            };
+            assert!(
+                normal.abs_diff_eq(expected.normalize(), 1e-5),
+                "{weights:?}: {normal} vs {expected}"
+            );
+        }
     }
 
     #[test]

@@ -173,7 +173,7 @@ fn collect_defaults(lit: &Lit, scene: &Scene, camera: &Camera, given: &Camera, o
         ));
     }
     for part in &scene.shown {
-        if part.is_curves() && !part.mesh.attributes.contains_key("curve_width") {
+        if part.is_curves() && part.mesh.column(kata_model::Level::Point, "curve_width").is_none() {
             defaults.push(format!(
                 "curve_width: {} has no point['curve_width']; using default {:.4} m",
                 part.name, options.shading.curve_width

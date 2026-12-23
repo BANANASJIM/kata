@@ -5,6 +5,7 @@ import numpy as np
 import kata
 from kata.algorithms import curve, surface
 from kata.core import packing
+from kata.core.packing.mesh import _add_column
 from kata.core.value import Geometry
 from kata.kernels import native
 
@@ -42,8 +43,27 @@ def test_same_named_columns_survive_packing_and_a_kernel() -> None:
 
 def test_export_writes_the_corner_color_and_reports_the_point_color() -> None:
     _, report = kata.export_glb({"part/sheet": _shared_names()})
-    assert any("color@point" in loss for loss in report["losses"])
-    assert not any("color@corner" in loss for loss in report["losses"])
+    (loss,) = [loss for loss in report["losses"] if "color" in loss]
+    assert "color (point)" in loss
+    assert "color (corner)" not in loss
+    assert not any("@" in line for line in report["losses"])
+
+
+def test_the_first_element_holds_the_bare_name_and_repeats_replace_their_own() -> None:
+    assert packing.from_geometry(_shared_names())["attributes"]["color"]["level"] == "point"
+    columns: dict[str, dict[str, object]] = {}
+    for element, value in (("point", 1), ("point", 2), ("corner", 3), ("corner", 4), ("point", 5)):
+        _add_column(columns, "color", {"level": element, "values": value})
+    assert {key: spec["values"] for key, spec in columns.items()} == {"color": 5, "color@corner": 4}
+
+
+def test_a_crease_beside_a_face_column_of_its_name_still_sharpens() -> None:
+    edge = {"point": np.array([[0, 1]], dtype=np.uint32), "crease": np.array([1.0], dtype=np.float32)}
+    creased = Geometry.polygons(SQUARE, [[0, 1, 2, 3]], 4).replace(edge=edge)
+    shared = creased.replace(face={"crease": np.array([0.5], dtype=np.float32)})
+    plain, _ = surface.subd_evaluate(creased, level=1)
+    beside, _ = surface.subd_evaluate(shared, level=1)
+    np.testing.assert_array_equal(beside.point["position"], plain.point["position"])
 
 
 def test_curve_kernels_keep_point_and_edge_columns_of_one_name() -> None:

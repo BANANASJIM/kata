@@ -33,31 +33,63 @@ impl Level {
     }
 }
 
-/// The column name behind a key of `Mesh::attributes`. Columns of several levels can share a name; the last one packed
-/// has it as its key, and the others add their level, as in `color@point`.
+/// The column name behind a key of `Mesh::attributes`. Columns of several levels can share a name; the first in `Level`
+/// order has it as its key, and the others add their level, as in `color@face`.
 #[must_use]
 pub fn bare_name(key: &str, level: Level) -> &str {
     key.strip_suffix(level.suffix()).unwrap_or(key)
 }
 
-/// Adds a column under its name, moving a column of another level that holds the name to its own key.
+fn level_key(level: Level, name: &str) -> String {
+    format!("{name}{}", level.suffix())
+}
+
+/// Adds a column under its name in place of the one its level has, and leaves those of other levels.
 pub fn insert_column(columns: &mut BTreeMap<String, Attribute>, name: &str, column: Attribute) {
-    if let Some(held) = columns.remove(name)
-        && held.level != column.level
-    {
-        columns.insert(format!("{name}{}", held.level.suffix()), held);
-    }
-    columns.insert(name.to_owned(), column);
+    columns.remove(&level_key(column.level, name));
+    let bare = match columns.remove(name) {
+        Some(held) if held.level < column.level => {
+            columns.insert(level_key(column.level, name), column);
+            held
+        }
+        Some(held) if held.level > column.level => {
+            columns.insert(level_key(held.level, name), held);
+            column
+        }
+        _ => column,
+    };
+    columns.insert(name.to_owned(), bare);
 }
 
 impl Mesh {
+    fn column_key(&self, level: Level, name: &str) -> Option<String> {
+        [name.to_owned(), level_key(level, name)]
+            .into_iter()
+            .find(|key| self.attributes.get(key).is_some_and(|column| column.level == level))
+    }
+
     /// The column of one level by its name.
     #[must_use]
     pub fn column(&self, level: Level, name: &str) -> Option<&Attribute> {
-        self.attributes
-            .get(name)
-            .filter(|column| column.level == level)
-            .or_else(|| self.attributes.get(&format!("{name}{}", level.suffix())))
+        self.attributes.get(&self.column_key(level, name)?)
+    }
+
+    pub fn column_mut(&mut self, level: Level, name: &str) -> Option<&mut Attribute> {
+        let key = self.column_key(level, name)?;
+        self.attributes.get_mut(&key)
+    }
+
+    pub fn remove_column(&mut self, level: Level, name: &str) -> Option<Attribute> {
+        let key = self.column_key(level, name)?;
+        self.attributes.remove(&key)
+    }
+
+    /// The column with one row per vertex: the corner one, whose seam copies may differ, before the point one.
+    #[must_use]
+    pub fn vertex_column(&self, name: &str) -> Option<&Attribute> {
+        [Level::Corner, Level::Point]
+            .into_iter()
+            .find_map(|level| self.column(level, name))
     }
 }
 
@@ -256,15 +288,42 @@ mod tests {
             level,
             ..Attribute::floats(1, [value])
         };
-        let mut mesh = Mesh::default();
-        for (level, value) in [(Level::Point, 1.0), (Level::Corner, 2.0), (Level::Corner, 3.0)] {
-            insert_column(&mut mesh.attributes, "color", column(level, value));
+        for order in [
+            [Level::Point, Level::Corner, Level::Face],
+            [Level::Face, Level::Corner, Level::Point],
+            [Level::Corner, Level::Face, Level::Point],
+        ] {
+            let mut mesh = Mesh::default();
+            for (level, value) in order.into_iter().flat_map(|level| [(level, 1.0), (level, 2.0)]) {
+                insert_column(&mut mesh.attributes, "color", column(level, value));
+            }
+            for level in order {
+                insert_column(&mut mesh.attributes, "color", column(level, 3.0));
+                assert_eq!(mesh.column(level, "color"), Some(&column(level, 3.0)));
+            }
+            assert_eq!(
+                mesh.attributes.keys().collect::<Vec<_>>(),
+                ["color", "color@corner", "color@face"]
+            );
+            assert_eq!(mesh.attributes["color"].level, Level::Point);
+            assert_eq!(mesh.column(Level::Edge, "color"), None);
         }
-        assert_eq!(mesh.attributes.keys().collect::<Vec<_>>(), ["color", "color@point"]);
-        assert_eq!(mesh.column(Level::Point, "color"), Some(&column(Level::Point, 1.0)));
-        assert_eq!(mesh.column(Level::Corner, "color"), Some(&column(Level::Corner, 3.0)));
-        assert_eq!(mesh.column(Level::Face, "color"), None);
         assert_eq!(bare_name("color@point", Level::Point), "color");
         assert_eq!(bare_name("color@point", Level::Corner), "color@point");
+    }
+
+    #[test]
+    fn a_column_replaces_its_own_level_after_the_bare_name_is_free() {
+        let column = |level, value: f32| Attribute {
+            level,
+            ..Attribute::floats(1, [value])
+        };
+        let mut mesh = Mesh::default();
+        insert_column(&mut mesh.attributes, "color", column(Level::Corner, 1.0));
+        insert_column(&mut mesh.attributes, "color", column(Level::Face, 1.0));
+        assert!(mesh.remove_column(Level::Corner, "color").is_some());
+        assert_eq!(mesh.vertex_column("color"), None);
+        insert_column(&mut mesh.attributes, "color", column(Level::Face, 2.0));
+        assert_eq!(mesh.attributes, [("color".to_owned(), column(Level::Face, 2.0))].into());
     }
 }

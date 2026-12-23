@@ -707,6 +707,13 @@ def test_vertex_color_and_hybrid_overlay_render_from_python() -> None:
     assert int(rgb_cn[1]) > 180
     assert int(rgb_cn[0]) < 15
 
+    # Columns of the same name on other elements leave the corner colors as they are.
+    shared = corner_colored.replace(
+        point={"color": point_colored.point["color"]}, face={"color": np.zeros((1, 4), dtype=np.float32)}
+    )
+    pic_shared = kata.render({"panel": shared, "material/m": mat}, [0, 0], look={"shader": "hybrid"}, size=(32, 32))
+    np.testing.assert_array_equal(_center(pic_shared), rgb_cn)
+
     # Built-in hybrid opt-in stencil overlay blends occluded geometry over occluder.
     front_q = _quad(material="material/front").replace(
         point={"position": np.array([[0, 0, 0.2], [1, 0, 0.2], [1, 1, 0.2], [0, 1, 0.2]], dtype=np.float32)}

@@ -234,11 +234,9 @@ def _pack_attribute(
 
 
 def _add_column(columns: dict[str, dict[str, Any]], name: str, spec: dict[str, Any]) -> None:
-    """Add a column under its name, moving a column of another element that holds the name to `name@element`."""
-    if name in columns:
-        held = columns.pop(name)
-        columns[f"{name}@{held['level']}"] = held
-    columns[name] = spec
+    """Add a column under its name, or `name@element` when a column of another element holds the name."""
+    level = spec["level"]
+    columns[name if columns.get(name, spec)["level"] == level else f"{name}@{level}"] = spec
 
 
 def _bare_name(key: str, level: str) -> str:
@@ -250,6 +248,16 @@ def column(mesh: Mapping[str, Any], element: str, name: str) -> dict[str, Any]:
     columns: dict[str, dict[str, Any]] = mesh["attributes"]
     held = columns.get(name)
     return held if held is not None and held["level"] == element else columns[f"{name}@{element}"]
+
+
+def vertex_floats(mesh: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
+    """Float columns with one row per vertex: a corner one, whose seam copies may differ, before a point one."""
+    return {
+        _bare_name(key, element): spec["values"]
+        for element in ("point", "corner")
+        for key, spec in mesh["attributes"].items()
+        if spec["level"] == element and spec["values"].dtype.kind == "f" and spec["values"].ndim in (1, 2)
+    }
 
 
 def from_geometry(geometry: Geometry) -> dict[str, Any]:

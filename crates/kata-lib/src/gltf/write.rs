@@ -6,7 +6,7 @@ use gltf::json::accessor::{ComponentType, Type};
 use gltf::json::buffer::Target;
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
-use kata_model::{Attribute, MTOON_SPEC_VERSION, Material, Mesh, PartTree, Sampler, SemanticPath, TextureRef};
+use kata_model::{Level, MTOON_SPEC_VERSION, Material, Mesh, PartTree, Sampler, SemanticPath, TextureRef, bare_name};
 use serde_json::{Value, json};
 
 use super::material::{ANISOTROPY, EMISSIVE_STRENGTH, extension_names, index_textures, sampler_json};
@@ -362,9 +362,22 @@ fn clamped_colors(values: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// The key of the column that each glTF vertex attribute holds. Of same-named columns a corner one, whose seam copies
+/// may differ, comes before a point one.
 #[must_use]
-pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
-    attribute.is_vertex_floats() && gltf_semantic(name, attribute.width).is_some()
+pub fn vertex_attributes(mesh: &Mesh) -> BTreeMap<Semantic, &str> {
+    let mut held = BTreeMap::new();
+    for level in [Level::Corner, Level::Point] {
+        for (key, attribute) in &mesh.attributes {
+            if attribute.level == level
+                && attribute.is_vertex_floats()
+                && let Some(semantic) = gltf_semantic(bare_name(key, level), attribute.width)
+            {
+                held.entry(semantic).or_insert(key.as_str());
+            }
+        }
+    }
+    held
 }
 
 #[derive(Default)]
@@ -481,17 +494,9 @@ impl Out {
     }
 
     fn push_extra_attributes(&mut self, mesh: &Mesh, attributes: &mut serde_json::Map<String, Value>) {
-        for (name, attribute) in &mesh.attributes {
-            let (Some(semantic), Some(values)) = (gltf_semantic(name, attribute.width), attribute.as_floats()) else {
-                continue;
-            };
-            if !vertex_attribute(name, attribute) {
-                continue;
-            }
-            let key = semantic.to_string();
-            if attributes.contains_key(&key) {
-                continue;
-            }
+        for (semantic, key) in vertex_attributes(mesh) {
+            let attribute = &mesh.attributes[key];
+            let values = attribute.as_floats().expect("vertex floats");
             let accessor = match semantic {
                 Semantic::Tangents => {
                     let tangents = normalized_tangents(values, attribute.width);
@@ -525,7 +530,7 @@ impl Out {
                     )
                 }
             };
-            attributes.insert(key, json!(accessor));
+            attributes.insert(semantic.to_string(), json!(accessor));
         }
     }
 

@@ -178,10 +178,10 @@ fn fit_rigid(mesh: &Mesh, local: &Local<'_>, subset: Option<&BTreeSet<u32>>) -> 
 }
 
 pub fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) {
-    let Some(attr) = mesh.attributes.get_mut("rest") else {
+    let Some(attr) = mesh.column_mut(Level::Point, "rest") else {
         return;
     };
-    if attr.level != Level::Point || attr.width != 3 {
+    if attr.width != 3 {
         return;
     }
     if let Values::F32(values) = &mut attr.values {
@@ -275,7 +275,7 @@ fn apply_shift(mesh: &Mesh, used: &[bool], shift: &dyn Fn(usize, Vec3) -> Vec3) 
     carry_rest_with(&mut out, used, shift);
     if out.positions == mesh.positions
         && out.morphs == mesh.morphs
-        && out.attributes.get("rest") == mesh.attributes.get("rest")
+        && out.column(Level::Point, "rest") == mesh.column(Level::Point, "rest")
     {
         return mesh.clone();
     }
@@ -413,10 +413,7 @@ pub fn displace_mesh_arrays(
 }
 
 fn rest_slice(mesh: &Mesh) -> Option<&[[f32; 3]]> {
-    let attr = mesh.attributes.get("rest")?;
-    if attr.level != Level::Point || attr.width != 3 {
-        return None;
-    }
+    let attr = mesh.column(Level::Point, "rest").filter(|attr| attr.width == 3)?;
     Some(attr.as_floats()?.as_chunks::<3>().0)
 }
 
@@ -597,10 +594,10 @@ fn residual_rest(out: &mut Mesh, cur_ids: &[u64], now: &Mesh, wanted: &Mesh, use
         }
         _ => BTreeMap::new(),
     };
-    let Some(attr) = out.attributes.get_mut("rest") else {
+    let Some(attr) = out.column_mut(Level::Point, "rest") else {
         return;
     };
-    if attr.level != Level::Point || attr.width != 3 {
+    if attr.width != 3 {
         return;
     }
     if let Values::F32(values) = &mut attr.values {
