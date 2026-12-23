@@ -110,6 +110,7 @@ from kata.kernels.native.rig import (
     skin_report,
     structure_align,
     transfer_weights,
+    transfer_weights_robust,
     world_matrices,
 )
 from kata.kernels.native.surface import (
@@ -325,6 +326,7 @@ __all__ = [
     "topology_edit",
     "trace_loop",
     "transfer_weights",
+    "transfer_weights_robust",
     "tufted_fiedler",
     "uv_bake_attribute",
     "uv_bleed",

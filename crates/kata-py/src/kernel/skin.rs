@@ -120,6 +120,37 @@ pub(super) fn kernel_transfer_weights(
     Ok(weight_columns(py, rows.into_iter())?.into_any())
 }
 
+#[pyfunction(signature = (mesh, target_positions, target_triangles, source_faces, limit, *, max_distance_ratio = 0.05, max_normal_angle_deg = 30.0))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_transfer_weights_robust<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    target_positions: &Bound<'py, PyAny>,
+    target_triangles: &Bound<'py, PyAny>,
+    source_faces: Vec<u32>,
+    limit: usize,
+    max_distance_ratio: f64,
+    max_normal_angle_deg: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions: Vec<[f32; 3]> = column::<f32, 3>(target_positions, "target_positions", "float32")?.to_vec();
+    let triangles: Vec<[u32; 3]> = column::<u32, 3>(target_triangles, "target_triangles", "uint32")?.to_vec();
+    let params = kata_rig::transfer::RobustTransferParams {
+        limit,
+        max_distance_ratio,
+        max_normal_angle_deg,
+    };
+    let result = py
+        .detach(|| kata_rig::transfer::robust_transfer_weights(&mesh.0, &source_faces, &positions, &triangles, &params))
+        .map_err(input)?;
+    let out = weight_columns(py, result.rows.into_iter())?;
+    out.set_item("confident_vertices", result.confident_vertices)?;
+    out.set_item("inpainted_vertices", result.inpainted_vertices)?;
+    out.set_item("fallback_vertices", result.fallback_vertices)?;
+    out.set_item("confidence_ratio", result.confidence_ratio)?;
+    out.set_item("max_distance_m", result.max_distance_m)?;
+    Ok(out.into_any())
+}
+
 #[pyfunction]
 pub(super) fn kernel_skin_compress(py: Python<'_>, mesh: Geometry, limit: usize) -> PyResult<Bound<'_, PyAny>> {
     let rows = weights::compress(&mesh.0, limit).map_err(input)?;

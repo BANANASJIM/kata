@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 type Triangle = [[f32; 3]; 3];
+pub type SurfaceFrames = HashMap<u64, (glam::DMat3, f64)>;
 /// Sliding points with a nearer face elsewhere, that walked over a fold, and past the support's
 /// edge; and supports that could not be traced, with the reason.
 #[derive(Default)]
@@ -48,15 +49,21 @@ impl Slid {
 }
 
 impl Connections {
-    pub fn rigid_ends<'a>(
+    pub fn rigid_ends_in<'a>(
         &self,
         mesh: &Mesh,
         rows: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<Vec<End>, String> {
+        channel: Channel<'_>,
+    ) -> Result<(Vec<End>, SurfaceFrames), String> {
         let poses = self.poses(&resolve, Channel::Rest)?;
+        let morphed = match channel {
+            Channel::Morph(_) => self.poses(&resolve, channel)?,
+            Channel::Rest => HashMap::new(),
+        };
         let mut surfaces = Surfaces::default();
         let mut result = Vec::new();
+        let mut frames = HashMap::new();
 
         for g in &self.groups {
             let mut pairs = Vec::new();
@@ -78,7 +85,18 @@ impl Connections {
                     pairs.push((start, landed));
                     continue;
                 }
-                let now = poses[&id];
+                let rest_now = poses[&id];
+                let now = if let (Channel::Morph(name), Some(moved)) = (channel, morphed.get(&id))
+                    && let Some(mshare) = g.morph_share(name, id)
+                {
+                    std::array::from_fn(|k| {
+                        let r = Vec3::from(rest_now[k]);
+                        let m = Vec3::from(moved[k]);
+                        (r + (m - r) * mshare).to_array()
+                    })
+                } else {
+                    rest_now
+                };
                 let foot = |triangle: [[f32; 3]; 3]| {
                     triangle
                         .into_iter()
@@ -88,11 +106,27 @@ impl Connections {
                 };
                 let fit = kata_kernel::field::Similarity::fit(&sample.shifts(now)).map_err(|e| e.to_string())?;
                 let offset = start + Vec3::from(sample.shift).as_dvec3() - foot(sample.rest);
+                let rot = kata_kernel::field::polar_rotation(fit.matrix());
 
                 let goal = if g.kind == Kind::Pivot {
                     foot(now) + offset
                 } else {
-                    foot(now) + kata_kernel::field::polar_rotation(fit.matrix()) * offset
+                    let area_rest = triangle_area(sample.rest);
+                    let area_now = triangle_area(now);
+                    let raw_scale = if area_rest > 1e-18 && area_now > 1e-18 {
+                        (area_now / area_rest).sqrt()
+                    } else {
+                        1.0
+                    };
+                    let eff_rot = if (share - 1.0).abs() <= 1e-12 {
+                        rot
+                    } else {
+                        let q = glam::DQuat::from_mat3(&rot);
+                        glam::DMat3::from_quat(glam::DQuat::IDENTITY.slerp(q, share))
+                    };
+                    let eff_scale = share.mul_add(raw_scale - 1.0, 1.0);
+                    frames.insert(id, (eff_rot, eff_scale));
+                    foot(now) + rot * offset
                 };
                 pairs.push((start, start.lerp(goal, share)));
             }
@@ -104,7 +138,7 @@ impl Connections {
                 pairs,
             });
         }
-        Ok(result)
+        Ok((result, frames))
     }
 
     fn poses<'a>(
@@ -235,6 +269,33 @@ impl Connections {
         failure.map_or(Ok(rigid), Err)
     }
 
+    pub fn fit_rigid_shell<'a>(
+        &self,
+        ends: &[&End],
+        frames: &SurfaceFrames,
+        uniform_scale: bool,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    ) -> Result<crate::Rigid, String> {
+        let mut surfaces = Surfaces::default();
+        let mut failure = None;
+        let mut land = |end: &End, k: usize, now: glam::DVec3| {
+            self.slide_goal(&mut surfaces, end, k, now, &resolve)
+                .unwrap_or_else(|e| {
+                    failure = Some(e);
+                    end.pairs[k].1
+                })
+        };
+        let rigid = crate::fit_shell(ends, frames, uniform_scale, &mut land);
+        failure.map_or(Ok(rigid), Err)
+    }
+
+    pub(super) fn inherited_names<'a>(
+        &self,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    ) -> Result<Vec<String>, String> {
+        self.inherited(resolve)
+    }
+
     fn land_all<'a>(
         motion: &mut Motion<'_>,
         slides: Vec<(u64, &Reference, &str, f32)>,
@@ -345,6 +406,13 @@ impl Connections {
         }
         Ok(names)
     }
+}
+
+fn triangle_area(tri: Triangle) -> f64 {
+    let a = Vec3::from(tri[0]).as_dvec3();
+    let b = Vec3::from(tri[1]).as_dvec3();
+    let c = Vec3::from(tri[2]).as_dvec3();
+    0.5 * (b - a).cross(c - a).length()
 }
 
 fn with_morph(mesh: &Mesh, name: &str) -> Mesh {

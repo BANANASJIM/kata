@@ -199,6 +199,27 @@ def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int
     return _kata.kernel_transfer_weights(_part(mesh), points, faces, limit)
 
 
+def transfer_weights_robust(  # noqa: PLR0913
+    mesh: Mesh,
+    target_positions: ArrayLike,
+    target_triangles: ArrayLike,
+    source_faces: ArrayLike,
+    limit: int,
+    *,
+    max_distance_ratio: float = 0.05,
+    max_normal_angle_deg: float = 30.0,
+) -> dict[str, Any]:
+    return _kata.kernel_transfer_weights_robust(
+        _part(mesh),
+        target_positions,
+        target_triangles,
+        source_faces,
+        limit,
+        max_distance_ratio=max_distance_ratio,
+        max_normal_angle_deg=max_normal_angle_deg,
+    )
+
+
 def skin_compress(mesh: Mesh, limit: int) -> dict[str, Any]:
     return _kata.kernel_skin_compress(_part(mesh), limit)
 
