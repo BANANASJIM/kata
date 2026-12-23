@@ -12,7 +12,7 @@ use crate::builder::{
     CardBuilder, collect_discrete_int_columns, read_curve_root_uv, split_cap_v_ranges, subset_discrete_ints,
 };
 use crate::section::{SectionProfile, TipMode};
-use crate::{compute_uv_slots, parse_uv_layout};
+use crate::{compute_uv_slots, parse_uv_density, parse_uv_layout};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -27,6 +27,9 @@ const fn default_uv_pad() -> f64 {
 }
 fn default_uv_layout() -> String {
     "atlas_rows".to_owned()
+}
+fn default_uv_density() -> String {
+    "area".to_owned()
 }
 const fn default_uv_slots() -> usize {
     8
@@ -59,6 +62,8 @@ pub struct SheetSpec {
     pub uv_pad: f64,
     #[serde(default = "default_uv_layout")]
     pub uv_layout: String,
+    #[serde(default = "default_uv_density")]
+    pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
 }
@@ -74,6 +79,7 @@ pub struct SheetReport {
     pub section: String,
     pub tip: String,
     pub uv_layout: String,
+    pub uv_density: String,
     pub polygons: usize,
     pub outer_faces: usize,
     pub inner_faces: usize,
@@ -158,6 +164,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
     let tip_mode = TipMode::parse(&spec.tip)?;
     let uv_layout = parse_uv_layout(&spec.uv_layout)?;
+    let uv_density = parse_uv_density(&spec.uv_density)?;
     if let Some(th) = spec.thickness_m
         && (!th.is_finite() || th < 0.0)
     {
@@ -223,6 +230,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let n_pairs = pairs.len();
 
     let mut pair_weights = Vec::with_capacity(n_pairs);
+    let mut pair_areas = Vec::with_capacity(n_pairs);
     let mut pair_aspects = Vec::with_capacity(n_pairs);
     for &[li, ri] in &pairs {
         let left_chain = &chains[li];
@@ -233,17 +241,33 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count);
         let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count);
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
-        let total_arc: f64 = centers
-            .windows(2)
-            .map(|w| w[0].distance(w[1]))
-            .sum::<f64>()
-            .max(MIN_LEN);
-        let mean_w: f64 =
-            (l_pts.iter().zip(&r_pts).map(|(a, b)| a.distance(*b)).sum::<f64>() / (count as f64)).max(1e-4);
-        pair_weights.push(l_pts[0].distance(r_pts[0]).max(1e-4));
+        let widths: Vec<f64> = l_pts
+            .iter()
+            .zip(&r_pts)
+            .map(|(a, b)| a.distance(*b).max(1e-4))
+            .collect();
+        let mut total_arc = 0.0_f64;
+        let mut area_sum = 0.0_f64;
+        for k in 0..(count - 1) {
+            let ds = centers[k].distance(centers[k + 1]);
+            total_arc += ds;
+            area_sum = ds.mul_add(f64::midpoint(widths[k], widths[k + 1]), area_sum);
+        }
+        let total_arc = total_arc.max(MIN_LEN);
+        let mean_w: f64 = (widths.iter().sum::<f64>() / (count as f64)).max(1e-4);
+        pair_weights.push(widths[0]);
+        pair_areas.push(area_sum.max(total_arc * mean_w * 0.1).max(1e-8));
         pair_aspects.push((total_arc / mean_w).max(0.5));
     }
-    let uv_slots = compute_uv_slots(&pair_weights, &pair_aspects, uv_layout, spec.uv_pad, spec.uv_slots);
+    let uv_slots = compute_uv_slots(
+        &pair_weights,
+        &pair_areas,
+        &pair_aspects,
+        uv_layout,
+        uv_density,
+        spec.uv_pad,
+        spec.uv_slots,
+    );
     let mut min_uv_width_u = f64::INFINITY;
     let mut min_uv1_width_u = f64::INFINITY;
 
@@ -496,6 +520,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         section: section.name,
         tip: spec.tip.clone(),
         uv_layout: spec.uv_layout.clone(),
+        uv_density: spec.uv_density.clone(),
         polygons,
         outer_faces,
         inner_faces,

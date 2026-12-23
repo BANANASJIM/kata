@@ -253,24 +253,88 @@ impl SectionProfile {
         if pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
             return Err("custom section coordinates must be finite".into());
         }
-        let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-        let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
-        let span_x = (max_x - min_x).max(1e-6);
+
+        let mut ordered = pts.to_vec();
+        let n = ordered.len();
         let right_edge = if closed {
-            pts.iter()
+            // Built-in closed profiles wind CW in 2D (x, y) (negative shoelace area) from leftmost vertex 0
+            // along the outer (+y) wall to rightmost vertex `right_edge`, then back along the inner (-y) wall.
+            let mut area2 = 0.0_f64;
+            for i in 0..n {
+                let a = ordered[i];
+                let b = ordered[(i + 1) % n];
+                area2 += a[0].mul_add(b[1], -(b[0] * a[1]));
+            }
+            if area2.abs() <= 1e-12 {
+                return Err("custom closed section must enclose a non-zero area".into());
+            }
+            if area2 > 0.0 {
+                ordered.reverse();
+            }
+            // Rotate so vertex 0 is leftmost (min x, tie-broken by lowest y).
+            let left_idx = ordered
+                .iter()
                 .enumerate()
-                .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]))
-                .map_or(pts.len() / 2, |(i, _)| i)
-                .clamp(2, pts.len() - 2)
+                .min_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .map_or(0, |(i, _)| i);
+            ordered.rotate_left(left_idx);
+            ordered
+                .iter()
+                .enumerate()
+                .skip(1)
+                .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .map_or(n / 2, |(i, _)| i)
+                .clamp(2, n - 2)
         } else {
-            pts.len() - 1
+            if ordered[0][0] > ordered[n - 1][0] {
+                ordered.reverse();
+            }
+            n - 1
         };
-        let mut vertices = Vec::with_capacity(pts.len());
-        for (i, &[x, y]) in pts.iter().enumerate() {
-            let u_s = ((x - min_x) / span_x).clamp(0.0, 1.0);
+
+        // Compute strictly monotonic arc-length u_s along the outer wall (0..=right_edge) and inner wall
+        // (right_edge..n -> 0) so vertical side edges never collapse to zero-width UV strips.
+        let mut u_vals = vec![0.0_f64; n];
+        let mut outer_arc = vec![0.0_f64; right_edge + 1];
+        for i in 0..right_edge {
+            let dx = ordered[i + 1][0] - ordered[i][0];
+            let dy = ordered[i + 1][1] - ordered[i][1];
+            outer_arc[i + 1] = outer_arc[i] + dx.hypot(dy);
+        }
+        let outer_total = outer_arc[right_edge];
+        #[allow(clippy::cast_precision_loss)]
+        for i in 0..=right_edge {
+            u_vals[i] = if outer_total > 1e-12 {
+                (outer_arc[i] / outer_total).clamp(0.0, 1.0)
+            } else {
+                (i as f64) / (right_edge as f64)
+            };
+        }
+        if closed {
+            let inner_steps = n - right_edge;
+            let mut inner_arc = vec![0.0_f64; inner_steps + 1];
+            for k in 0..inner_steps {
+                let a = ordered[(right_edge + k) % n];
+                let b = ordered[(right_edge + k + 1) % n];
+                inner_arc[k + 1] = inner_arc[k] + (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            let inner_total = inner_arc[inner_steps];
+            #[allow(clippy::cast_precision_loss)]
+            for k in 1..inner_steps {
+                let t = if inner_total > 1e-12 {
+                    (inner_arc[k] / inner_total).clamp(0.0, 1.0)
+                } else {
+                    (k as f64) / (inner_steps as f64)
+                };
+                u_vals[right_edge + k] = 1.0 - t;
+            }
+        }
+
+        let mut vertices = Vec::with_capacity(n);
+        for (i, &[x, y]) in ordered.iter().enumerate() {
             let is_outer = !closed || i <= right_edge;
             let crease = i == 0 || i == right_edge;
-            vertices.push(pv(x, y, u_s, is_outer, crease));
+            vertices.push(pv(x, y, u_vals[i], is_outer, crease));
         }
         let cap_faces = if closed {
             ear_clip_cap_faces(&vertices)

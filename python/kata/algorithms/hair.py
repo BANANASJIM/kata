@@ -1,4 +1,4 @@
-"""Anime hair guide construction, closed-section card sweeping, and paired-rail sheet lofting."""
+"""Anime hair guide construction, closed-section card sweeping, continuous canopy detachment, and rail lofting."""
 
 import itertools
 from collections.abc import Mapping, Sequence
@@ -234,6 +234,7 @@ def hair_cards(  # noqa: PLR0913
     root_thickness_floor: float = 0.01,
     uv_pad: float = 0.005,
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
+    uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
     cap_roots: bool = True,
     custom_section: Sequence[Sequence[float]] | None = None,
@@ -247,13 +248,13 @@ def hair_cards(  # noqa: PLR0913
     crease-split ridge normals, manifold `out_degree >= 2` splits, clean tips (`"welded_point"`,
     `"quad_chisel"`, `"blunt_cap"`), root-to-tip tapered `root_thickness_floor`
     (`(1 - u) * half_width * root_thickness_floor` on closed sections), dual UV (`uv` strand atlas
-    supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` + `uv1` highlight band / inner-outer wall
+    supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` with `uv_density` `"area"` LPT
+    area-proportional row packing or `"equal"` uniform rows + `uv1` highlight band / inner-outer wall
     split), `tangent`, `flow`, `point["curve_u"]`, `point["curve_root_uv"]` (when present on guides),
-    `face["strand_index"]`, `face["region/outer"]`,
-    `face["region/inner"]`, propagated discrete curve integer attributes (`curve_group`, `curve_structure`,
-    `curve_bundle_role`, `curve_braid_strand`, etc.) onto `face[...]`, preserved `whole["materials"]`, and
-    propagated `morph/*` targets. Bind secondary chains generically with `rig.cluster_chains` and
-    `skin.bind_chains`.
+    `face["strand_index"]`, `face["region/outer"]`, `face["region/inner"]`, propagated discrete curve
+    integer attributes (`curve_group`, `curve_structure`, `curve_bundle_role`, `curve_braid_strand`,
+    etc.) onto `face[...]`, preserved `whole["materials"]`, and propagated `morph/*` targets. Bind
+    secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
@@ -271,10 +272,79 @@ def hair_cards(  # noqa: PLR0913
         "root_thickness_floor": root_thickness_floor,
         "uv_pad": uv_pad,
         "uv_layout": uv_layout,
+        "uv_density": uv_density,
         "uv_slots": uv_slots,
         "cap_roots": cap_roots,
     }
     mesh, report = native.hair_cards(_pack_curves(guides), spec)
+    return packing.to_geometry(mesh, _surface_whole(guides)), report
+
+
+@register(id="hair_canopy", live=("guides",))
+def hair_canopy(  # noqa: PLR0913
+    guides: Geometry,
+    *,
+    split_u: float | Sequence[float] = 0.30,
+    wrap: bool = False,
+    flute_depth: float = 0.25,
+    section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
+    tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
+    width_scale: float = 1.0,
+    thickness_scale: float = 1.0,
+    root_thickness_floor: float = 0.01,
+    uv_pad: float = 0.005,
+    uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
+    uv_density: Literal["area", "equal"] = "area",
+    uv_slots: int = 8,
+    cap_roots: bool = True,
+    custom_section: Sequence[Sequence[float]] | None = None,
+    custom_closed: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`.
+
+    For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices with smooth
+    normals and shallow `flute_depth` sculpting (eliminating dark canyon seams and broken angel-ring
+    highlights). At `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly
+    detaches into independent closed volumetric locks (`u in [split_u, 1.0]`) supporting all `hair_cards`
+    cross-sections, tips, and downstream `out_degree >= 2` Y-splits below `split_u`. Set `wrap=True` to
+    close a 360-degree crown ring with a continuous apex dome cap. Emits the full `hair_cards` attribute
+    contract (`uv`, zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`,
+    `region/outer`, `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
+
+    >>> from kata.algorithms.hair import hair_guides
+    >>> g = hair_guides(guides={
+    ...     "a": {"points": [[-0.03, 1, 0], [-0.03, 0.5, 0.01], [-0.03, 0, 0]], "width": 0.03},
+    ...     "b": {"points": [[0.03, 1, 0], [0.03, 0.5, 0.01], [0.03, 0, 0]], "width": 0.03},
+    ... })
+    >>> canopy, report = hair_canopy(g, split_u=0.35, flute_depth=0.25)
+    >>> report["strands"], report["seams_welded"], {"uv", "uv1", "tangent", "flow"} <= canopy.corner.keys()
+    (2, 1, True)
+    """
+    if isinstance(split_u, (int, float)):
+        split_scalar = float(split_u)
+        split_per_strand: list[float] | None = None
+    else:
+        split_scalar = 0.30
+        split_per_strand = [float(v) for v in split_u]
+    spec: dict[str, Any] = {
+        "split_u": split_scalar,
+        "split_u_per_strand": split_per_strand,
+        "wrap": wrap,
+        "flute_depth": flute_depth,
+        "section": section,
+        "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
+        "custom_closed": custom_closed,
+        "tip": tip,
+        "width_scale": width_scale,
+        "thickness_scale": thickness_scale,
+        "root_thickness_floor": root_thickness_floor,
+        "uv_pad": uv_pad,
+        "uv_layout": uv_layout,
+        "uv_density": uv_density,
+        "uv_slots": uv_slots,
+        "cap_roots": cap_roots,
+    }
+    mesh, report = native.hair_canopy(_pack_curves(guides), spec)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
@@ -290,6 +360,7 @@ def hair_sheet(  # noqa: PLR0913
     samples: int | None = None,
     uv_pad: float = 0.005,
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
+    uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
@@ -297,12 +368,12 @@ def hair_sheet(  # noqa: PLR0913
     """Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core.
 
     Pairs consecutive chains `(0, 1), (2, 3), ...` unless explicit 0-based `pairs` are provided. Shares
-    `uv_layout` (`"single_row"`, `"atlas_rows"`, or `"shared_slots"`) and `uv_slots` with `hair_cards`,
-    emits padded multi-row `uv1` (outer `[0, 0.5]`, inner `[0.5, 1.0]`, zero overlap), uses per-point rail
-    `curve_normal` for sheet orientation, tapers `root_thickness_floor` from root (`u = 0`) to zero at tip
-    (`u = 1`), propagates `point["curve_root_uv"]` (when present on rails) and discrete integer curve
-    attributes onto `face[...]`, and preserves
-    `whole["materials"]`.
+    `uv_layout` (`"single_row"`, `"atlas_rows"`, or `"shared_slots"`), `uv_density` (`"area"` or
+    `"equal"`), and `uv_slots` with `hair_cards`, emits padded multi-row `uv1` (outer `[0, 0.5]`, inner
+    `[0.5, 1.0]`, zero overlap), uses per-point rail `curve_normal` for sheet orientation, tapers
+    `root_thickness_floor` from root (`u = 0`) to zero at tip (`u = 1`), propagates
+    `point["curve_root_uv"]` (when present on rails) and discrete integer curve attributes onto
+    `face[...]`, and preserves `whole["materials"]`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> r = hair_guides(guides={
@@ -324,6 +395,7 @@ def hair_sheet(  # noqa: PLR0913
         "samples": samples,
         "uv_pad": uv_pad,
         "uv_layout": uv_layout,
+        "uv_density": uv_density,
         "uv_slots": uv_slots,
     }
     mesh, report = native.hair_sheet(_pack_curves(rails), spec)

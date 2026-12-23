@@ -892,3 +892,435 @@ def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
                     assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3), (
                         f"sheet {sec}/{tip}/uv1 overlap={stats['overlap_fraction']}"
                     )
+
+
+def _per_face_texel_density_skew(geometry: Geometry, uv_set: str = "uv") -> float:
+    """Return `p95 / p05` texel density ratio across outer faces (sqrt(area_uv / area_3d))."""
+    pos = geometry.point["position"].astype(np.float64)
+    c_pts = geometry.corner["point"]
+    c_uv = geometry.corner[uv_set].astype(np.float64)
+    sizes = geometry.face["size"]
+    outer = geometry.face["region/outer"]
+    densities: list[float] = []
+    offset = 0
+    for fi, size in enumerate(sizes.tolist()):
+        idxs = np.arange(offset, offset + size)
+        offset += size
+        if not bool(outer[fi]):
+            continue
+        p = pos[c_pts[idxs]]
+        uv = c_uv[idxs]
+        area3 = 0.0
+        area2 = 0.0
+        for k in range(1, size - 1):
+            area3 += 0.5 * float(np.linalg.norm(np.cross(p[k] - p[0], p[k + 1] - p[0])))
+            du1, dv1 = uv[k, 0] - uv[0, 0], uv[k, 1] - uv[0, 1]
+            du2, dv2 = uv[k + 1, 0] - uv[0, 0], uv[k + 1, 1] - uv[0, 1]
+            area2 += 0.5 * abs(du1 * dv2 - dv1 * du2)
+        if area3 > 1e-10 and area2 > 1e-12:
+            densities.append(math.sqrt(area2 / area3))
+    arr = np.asarray(densities, dtype=np.float64)
+    return float(np.percentile(arr, 95) / max(float(np.percentile(arr, 5)), 1e-12))
+
+
+def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
+    # Mixed 10:1 length x 4:1 width hairstyle (40:1 surface area ratio, mimicking long back fall + tiny knots).
+    specs: dict[str, dict[str, object]] = {}
+    for idx in range(10):
+        x = idx * 0.08
+        specs[f"long_{idx:02d}"] = {
+            "points": [[x, 0.60, 0.0], [x, 0.40, 0.01], [x, 0.20, 0.01], [x, 0.0, 0.0]],
+            "width": 0.06,
+            "thickness": 0.014,
+        }
+        specs[f"knot_{idx:02d}"] = {
+            "points": [[x, 0.06, 0.05], [x, 0.04, 0.055], [x, 0.02, 0.055], [x, 0.0, 0.05]],
+            "width": 0.015,
+            "thickness": 0.005,
+        }
+    guides = hair.hair_guides(guides=specs)
+
+    eq_cards, eq_rep = hair.hair_cards(guides, uv_layout="atlas_rows", uv_density="equal")
+    area_cards, area_rep = hair.hair_cards(guides, uv_layout="atlas_rows", uv_density="area")
+    assert eq_rep["uv_density"] == "equal"
+    assert area_rep["uv_density"] == "area"
+
+    skew_eq = _per_face_texel_density_skew(eq_cards, "uv")
+    skew_area = _per_face_texel_density_skew(area_cards, "uv")
+    skew_area_uv1 = _per_face_texel_density_skew(area_cards, "uv1")
+    assert skew_eq > 6.0, f"expected high skew in equal mode, got {skew_eq:.2f}x"
+    assert skew_area < 2.5, f"area mode failed to balance uv0 texel density: {skew_area:.2f}x"
+    assert skew_area_uv1 < 2.5, f"area mode failed to balance uv1 texel density: {skew_area_uv1:.2f}x"
+
+    for uv_set in ("uv", "uv1"):
+        stats = texture.uv_inspect(area_cards, uv_set=uv_set, resolution=1024)
+        assert stats["flipped_triangles"] == 0, f"{uv_set}: {stats}"
+        assert math.isfinite(stats["stretch_l2"])
+        if uv_set == "uv1":
+            assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+            assert area_rep["min_uv1_width_px_at_1k"] > 0.5
+
+    # Ultra-thin flyaway (1000:1 area ratio) retains readable clamped minimum slot width without collapsing.
+    fly_specs = {
+        **{
+            f"main_{i}": {
+                "points": [[i * 0.07, 0.50, 0.0], [i * 0.07, 0.25, 0.01], [i * 0.07, 0.0, 0.0]],
+                "width": 0.05,
+                "thickness": 0.012,
+            }
+            for i in range(8)
+        },
+        "flyaway": {
+            "points": [[0.7, 0.02, 0.0], [0.7, 0.01, 0.0], [0.7, 0.0, 0.0]],
+            "width": 0.002,
+            "thickness": 0.001,
+        },
+    }
+    fly_cards, fly_rep = hair.hair_cards(hair.hair_guides(guides=fly_specs), uv_layout="atlas_rows", uv_density="area")
+    assert fly_rep["min_uv_width_px_at_1k"] > 4.0
+    assert fly_rep["min_uv1_width_px_at_1k"] > 2.0
+    assert texture.uv_inspect(fly_cards, uv_set="uv", resolution=1024)["flipped_triangles"] == 0
+    fly_uv1 = texture.uv_inspect(fly_cards, uv_set="uv1", resolution=1024)
+    assert fly_uv1["flipped_triangles"] == 0
+    assert fly_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+    # hair_sheet parity: mixed 10:1 length x 4:1 width rail pairs (20 pairs across 2 rows) balance texel density.
+    rail_specs: dict[str, dict[str, object]] = {}
+    for idx in range(10):
+        x = idx * 0.12
+        rail_specs[f"a{idx:02d}_l"] = {"points": [[x - 0.03, 0.60, 0.0], [x - 0.03, 0.30, 0.0], [x - 0.03, 0.0, 0.0]]}
+        rail_specs[f"a{idx:02d}_r"] = {"points": [[x + 0.03, 0.60, 0.0], [x + 0.03, 0.30, 0.0], [x + 0.03, 0.0, 0.0]]}
+        rail_specs[f"b{idx:02d}_l"] = {
+            "points": [[x - 0.0075, 0.06, 0.05], [x - 0.0075, 0.03, 0.05], [x - 0.0075, 0.0, 0.05]]
+        }
+        rail_specs[f"b{idx:02d}_r"] = {
+            "points": [[x + 0.0075, 0.06, 0.05], [x + 0.0075, 0.03, 0.05], [x + 0.0075, 0.0, 0.05]]
+        }
+    rails = hair.hair_guides(guides=rail_specs)
+    pairs = [(2 * k, 2 * k + 1) for k in range(20)]
+    sheet_eq, _ = hair.hair_sheet(rails, pairs=pairs, uv_layout="atlas_rows", uv_density="equal")
+    sheet_area, sheet_rep = hair.hair_sheet(rails, pairs=pairs, uv_layout="atlas_rows", uv_density="area")
+    assert sheet_rep["uv_density"] == "area"
+    assert _per_face_texel_density_skew(sheet_eq, "uv") > 6.0
+    assert _per_face_texel_density_skew(sheet_area, "uv") < 2.5
+    sh_uv1 = texture.uv_inspect(sheet_area, uv_set="uv1", resolution=1024)
+    assert sh_uv1["flipped_triangles"] == 0
+    assert sh_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("branches", [2, 3, 4])
+@pytest.mark.parametrize("section", ["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"])
+def test_y_split_asymmetric_steps_zero_uv_flips_and_bounded_stretch(branches: int, section: str) -> None:
+    # Regression for 3-way asymmetric-step uv0 crotch flip AND 2-way/3-way crotch stretch_l2 > 118 spike.
+    specs: dict[str, dict[str, object]] = {
+        "trunk": {
+            "points": [[0.0, 1.0, 0.0], [0.0, 0.72, 0.01], [0.0, 0.50, 0.01]],
+            "width": 0.06,
+            "thickness": 0.016,
+        }
+    }
+    step_y = [0.43, 0.16, 0.34, 0.24][:branches]
+    widths = [0.014, 0.032, 0.018, 0.012][:branches]
+    for idx in range(branches):
+        frac = 2.0 * idx / (branches - 1) - 1.0
+        specs[f"c{idx}"] = {
+            "parent": "trunk",
+            "branch_at": 2,
+            "points": [[frac * 0.04, step_y[idx], 0.015], [frac * 0.08, 0.0, 0.02]],
+            "width": widths[idx],
+            "thickness": 0.009,
+        }
+    guides = hair.hair_guides(guides=specs)
+    cards, rep = hair.hair_cards(guides, section=section, tip="welded_point", uv_layout="atlas_rows")
+    assert rep["splits"] == 1
+    if section == "flat":
+        _, non_manifold, _ = _manifold_audit(cards)
+        assert non_manifold == 0
+    else:
+        assert _manifold_audit(cards) == (0, 0, 0)
+        assert _signed_volume(cards) > 0.0
+
+    for uv_set in ("uv", "uv1"):
+        stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+        assert stats["flipped_triangles"] == 0, f"K={branches} {section} {uv_set}: {stats}"
+        assert math.isfinite(stats["stretch_l2"]), f"K={branches} {section} {uv_set}: non-finite stretch"
+        assert stats["stretch_l2"] < 5.0, f"K={branches} {section} {uv_set}: stretch_l2={stats['stretch_l2']:.2f}"
+        if uv_set == "uv1":
+            assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+def _open_fan_guides() -> Geometry:
+    fan_specs: dict[str, dict[str, object]] = {}
+    for idx in range(5):
+        x = (idx - 2) * 0.035
+        fan_specs[f"lock_{idx}"] = {
+            "points": [
+                [x * 0.6, 0.40, 0.0],
+                [x * 0.85, 0.28, 0.015],
+                [x * 1.0, 0.14, 0.02],
+                [x * 1.1, 0.0, 0.01],
+            ],
+            "width": [0.028, 0.030, 0.026, 0.012],
+            "thickness": [0.012, 0.011, 0.009, 0.004],
+            "normal": [0.0, 0.0, 1.0],
+        }
+    fan_guides = hair.hair_guides(guides=fan_specs)
+    n_pts = len(fan_guides.point["position"])
+    result = fan_guides.replace(
+        point={
+            "curve_group": np.repeat(np.arange(5, dtype=np.int32), 4),
+            "curve_root_uv": np.tile(np.array([0.25, 0.75], dtype=np.float32), (n_pts, 1)),
+            "morph/wind": np.tile(np.array([0.01, 0.0, 0.02], dtype=np.float32), (n_pts, 1)),
+        },
+        whole={"deliver": False, "materials": {"canopy_mat": {"color": [0.2, 0.1, 0.3]}}},
+    )
+    assert isinstance(result, Geometry)
+    return result
+
+
+def _assert_clean_uvs(mesh: Geometry, label: str, *, max_stretch_l2: float = 20.0) -> None:
+    for uv_set in ("uv", "uv1"):
+        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
+        assert stats["flipped_triangles"] == 0, f"{label} {uv_set}: {stats}"
+        assert math.isfinite(stats["stretch_l2"]), f"{label} {uv_set}: non-finite stretch"
+        assert stats["stretch_l2"] < max_stretch_l2, f"{label} {uv_set}: stretch_l2={stats['stretch_l2']}"
+        if uv_set == "uv1":
+            assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("sec", ["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"])
+@pytest.mark.parametrize("tip", ["welded_point", "quad_chisel", "blunt_cap"])
+def test_hair_canopy_open_fan_all_sections_and_tips(sec: str, tip: str) -> None:
+    fan_guides = _open_fan_guides()
+    canopy, rep = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, section=sec, tip=tip)
+    _assert_shading_and_dual_uv(canopy)
+    assert rep["strands"] == 5
+    assert rep["seams_welded"] == 4
+    assert rep["wrap"] is False
+    if sec == "flat":
+        _, non_manifold, _ = _manifold_audit(canopy)
+        assert non_manifold == 0
+    else:
+        assert _manifold_audit(canopy) == (0, 0, 0), f"canopy {sec}/{tip} not watertight manifold"
+        assert _signed_volume(canopy) > 0.0
+    _assert_clean_uvs(canopy, f"canopy {sec}/{tip}")
+
+
+def test_hair_canopy_shared_seams_independent_locks_and_staggered_split() -> None:
+    fan_guides = _open_fan_guides()
+    cres, _ = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, section="crescent")
+    assert cres.whole.get("materials") == fan_guides.whole.get("materials")
+    assert "deliver" not in cres.whole
+    assert set(np.unique(cres.face["strand_index"]).tolist()) == {0, 1, 2, 3, 4}
+    assert set(np.unique(cres.face["curve_group"]).tolist()) == {0, 1, 2, 3, 4}
+    assert "curve_root_uv" in cres.point
+    assert "morph/wind" in cres.point
+    np.testing.assert_allclose(
+        cres.point["morph/wind"],
+        np.broadcast_to([0.01, 0.0, 0.02], cres.point["morph/wind"].shape),
+        atol=1e-6,
+    )
+    outer_faces = cres.face["region/outer"]
+    sizes = cres.face["size"]
+    corner_outer = np.repeat(outer_faces, sizes)
+    assert float(cres.corner["uv1"][corner_outer, 0].max()) < 0.5 - 1e-3
+    assert float(cres.corner["uv1"][~corner_outer, 0].min()) > 0.5 + 1e-3
+
+    # Shared topological point IDs and smooth normals for u <= split_u vs independent locks for u > split_u.
+    pids = cres.point["id"][cres.corner["point"]]
+    c_u = cres.point["curve_u"][cres.corner["point"]]
+    c_nrm = cres.corner["normal"]
+    f_starts = np.cumsum(np.concatenate(([0], sizes[:-1])))
+    strand_ids = cres.face["strand_index"]
+
+    def _strand_pids_in_u(si: int, u_lo: float, u_hi: float) -> set[int]:
+        out: set[int] = set()
+        for fi in np.flatnonzero((strand_ids == si) & outer_faces):
+            sl = slice(f_starts[fi], f_starts[fi] + sizes[fi])
+            if float(c_u[sl].min()) >= u_lo and float(c_u[sl].max()) <= u_hi:
+                out.update(int(p) for p in pids[sl])
+        return out
+
+    shared_upper = _strand_pids_in_u(1, 0.0, 0.33) & _strand_pids_in_u(2, 0.0, 0.33)
+    assert len(shared_upper) >= 2, "adjacent canopy strands must share welded outer seam vertices for u <= split_u"
+    for pid in shared_upper:
+        nrms = c_nrm[(pids == pid) & corner_outer]
+        if len(nrms) >= 2:
+            assert float(np.min(nrms @ nrms[0])) > 0.999
+    shared_lower = _strand_pids_in_u(1, 0.50, 1.01) & _strand_pids_in_u(2, 0.50, 1.01)
+    assert len(shared_lower) == 0, "detached locks must be independent closed tubes for u > split_u"
+
+    # flute_depth modulates outer seam relief; staggered split_u and reversed input stay watertight.
+    flat_shell, _ = hair.hair_canopy(fan_guides, split_u=0.32, flute_depth=0.0, section="crescent")
+    deep_flute, _ = hair.hair_canopy(fan_guides, split_u=0.32, flute_depth=0.6, section="crescent")
+    assert not np.allclose(flat_shell.point["position"], deep_flute.point["position"])
+
+    staggered, _ = hair.hair_canopy(fan_guides, split_u=[0.22, 0.36, 0.42, 0.36, 0.22], section="fluted_canopy")
+    assert _manifold_audit(staggered) == (0, 0, 0)
+    assert _signed_volume(staggered) > 0.0
+    _assert_clean_uvs(staggered, "staggered canopy")
+
+    rev_specs = {
+        f"r{4 - i}": {
+            "points": [
+                [((i - 2) * 0.035) * 0.6, 0.40, 0.0],
+                [((i - 2) * 0.035) * 0.85, 0.28, 0.015],
+                [((i - 2) * 0.035) * 1.1, 0.0, 0.01],
+            ],
+            "width": 0.028,
+            "thickness": 0.010,
+            "normal": [0.0, 0.0, 1.0],
+        }
+        for i in range(4, -1, -1)
+    }
+    rev_canopy, _ = hair.hair_canopy(hair.hair_guides(guides=rev_specs), split_u=0.32, section="crescent")
+    assert _manifold_audit(rev_canopy) == (0, 0, 0)
+    assert _signed_volume(rev_canopy) > 0.0
+
+
+def test_hair_canopy_wrapped_360_dome_and_late_y_splits() -> None:
+    # Closed 360-degree crown dome (wrap=True) with 12 radial guides on a hemisphere.
+    dome_specs: dict[str, dict[str, object]] = {}
+    n_ring = 12
+    for idx in range(n_ring):
+        phi = 2.0 * math.pi * idx / n_ring
+        cp, sp = math.cos(phi), math.sin(phi)
+        pts = []
+        nrms = []
+        for step, theta in enumerate([0.15, 0.45, 0.85, 1.25, 1.55]):
+            rad = 0.11 + 0.005 * step
+            x, y, z = rad * math.sin(theta) * cp, rad * math.cos(theta), rad * math.sin(theta) * sp
+            pts.append([x, y, z])
+            nrms.append([math.sin(theta) * cp, math.cos(theta), math.sin(theta) * sp])
+        dome_specs[f"ray_{idx:02d}"] = {
+            "points": pts,
+            "width": [0.020, 0.032, 0.036, 0.028, 0.012],
+            "thickness": [0.010, 0.010, 0.009, 0.007, 0.004],
+            "normal": nrms,
+        }
+    wrapped, wrap_rep = hair.hair_canopy(
+        hair.hair_guides(guides=dome_specs), split_u=0.35, wrap=True, flute_depth=0.25, section="crescent"
+    )
+    _assert_shading_and_dual_uv(wrapped)
+    assert wrap_rep["strands"] == n_ring
+    assert wrap_rep["seams_welded"] == n_ring
+    assert wrap_rep["wrap"] is True
+    assert _manifold_audit(wrapped) == (0, 0, 0)
+    assert _signed_volume(wrapped) > 0.0
+    _assert_clean_uvs(wrapped, "wrap=True dome")
+
+    # Late-u forked Y-splits (2-way and asymmetric 3-way) below split_u.
+    fork_specs: dict[str, dict[str, object]] = {
+        "g0": {
+            "points": [[-0.04, 1.0, 0.0], [-0.04, 0.72, 0.01], [-0.04, 0.45, 0.01]],
+            "width": 0.045,
+            "thickness": 0.012,
+        },
+        "g0_a": {
+            "parent": "g0",
+            "branch_at": 2,
+            "points": [[-0.06, 0.25, 0.02], [-0.07, 0.0, 0.02]],
+            "width": 0.02,
+            "thickness": 0.008,
+        },
+        "g0_b": {
+            "parent": "g0",
+            "branch_at": 2,
+            "points": [[-0.02, 0.18, 0.02], [-0.015, 0.0, 0.02]],
+            "width": 0.022,
+            "thickness": 0.008,
+        },
+        "g1": {
+            "points": [[0.04, 1.0, 0.0], [0.04, 0.72, 0.01], [0.04, 0.45, 0.01]],
+            "width": 0.05,
+            "thickness": 0.014,
+        },
+        "g1_l": {
+            "parent": "g1",
+            "branch_at": 2,
+            "points": [[0.015, 0.35, 0.015], [0.01, 0.0, 0.02]],
+            "width": 0.014,
+            "thickness": 0.008,
+        },
+        "g1_m": {
+            "parent": "g1",
+            "branch_at": 2,
+            "points": [[0.04, 0.15, 0.015], [0.04, 0.0, 0.02]],
+            "width": 0.024,
+            "thickness": 0.009,
+        },
+        "g1_r": {
+            "parent": "g1",
+            "branch_at": 2,
+            "points": [[0.065, 0.28, 0.015], [0.075, 0.0, 0.02]],
+            "width": 0.014,
+            "thickness": 0.008,
+        },
+    }
+    fork_canopy, fork_rep = hair.hair_canopy(
+        hair.hair_guides(guides=fork_specs), split_u=0.28, section="fluted_canopy", tip="welded_point"
+    )
+    assert fork_rep["strands"] == 2
+    assert fork_rep["seams_welded"] == 1
+    assert fork_rep["splits"] == 2
+    assert _manifold_audit(fork_canopy) == (0, 0, 0)
+    assert _signed_volume(fork_canopy) > 0.0
+    _assert_clean_uvs(fork_canopy, "fork canopy", max_stretch_l2=15.0)
+
+
+def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
+    # 1. Extreme 80:1 unequal-width 2-way and 3-way forks must keep uv1 u0 < u1, 0 flips, and 0 overlap.
+    for child_widths in ([0.08, 0.001], [0.001, 0.08], [0.08, 0.001, 0.08], [0.08, 0.06, 0.0008]):
+        specs: dict[str, dict[str, object]] = {
+            "trunk": {
+                "points": [[0.0, 1.0, 0.0], [0.0, 0.72, 0.01], [0.0, 0.50, 0.01]],
+                "width": 0.08,
+                "thickness": 0.016,
+            }
+        }
+        k = len(child_widths)
+        for idx, cw in enumerate(child_widths):
+            frac = 2.0 * idx / (k - 1) - 1.0
+            specs[f"c{idx}"] = {
+                "parent": "trunk",
+                "branch_at": 2,
+                "points": [[frac * 0.04, 0.25, 0.015], [frac * 0.07, 0.0, 0.02]],
+                "width": cw,
+                "thickness": 0.008,
+            }
+        cards, rep = hair.hair_cards(hair.hair_guides(guides=specs), section="crescent", tip="welded_point")
+        assert rep["splits"] == 1
+        assert _manifold_audit(cards) == (0, 0, 0)
+        for uv_set in ("uv", "uv1"):
+            stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+            assert stats["flipped_triangles"] == 0, f"widths={child_widths} {uv_set}: {stats}"
+            assert math.isfinite(stats["stretch_l2"])
+            if uv_set == "uv1":
+                assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+    # 2. Both CCW and CW closed custom sections (including rotated start vertex and vertical-walled box)
+    # must produce outward normals, positive signed volume, 0 flipped UVs, and 0 UV1 overlap.
+    guides = hair.hair_guides(
+        guides={
+            "s": {"points": [[0.0, 1.0, 0.0], [0.0, 0.5, 0.01], [0.0, 0.0, 0.0]], "width": 0.05, "thickness": 0.016}
+        }
+    )
+    ccw_crescent = [[-1.0, 0.0], [-0.4, -0.35], [0.4, -0.35], [1.0, 0.0], [0.45, 0.85], [-0.45, 0.85]]
+    cw_crescent = list(reversed(ccw_crescent))
+    ccw_rotated = ccw_crescent[2:] + ccw_crescent[:2]
+    ccw_box = [[-1.0, -0.5], [1.0, -0.5], [1.0, 0.5], [-1.0, 0.5]]
+    for label, poly in (
+        ("ccw_crescent", ccw_crescent),
+        ("cw_crescent", cw_crescent),
+        ("ccw_rotated", ccw_rotated),
+        ("ccw_box", ccw_box),
+    ):
+        cards, _ = hair.hair_cards(guides, custom_section=poly, custom_closed=True, tip="blunt_cap")
+        assert _manifold_audit(cards) == (0, 0, 0), f"{label} not watertight"
+        assert _signed_volume(cards) > 0.0, f"{label} inverted inside-out"
+        for uv_set in ("uv", "uv1"):
+            stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+            assert stats["flipped_triangles"] == 0, f"{label} {uv_set}: {stats}"
+            assert math.isfinite(stats["stretch_l2"])
+            if uv_set == "uv1":
+                assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
