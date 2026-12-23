@@ -28,6 +28,9 @@ pub(crate) fn orthogonalize_normal(n: DVec3, t: DVec3) -> Option<DVec3> {
 }
 const MAX_NORM_CURVATURE: f64 = 50.0;
 const MIN_SPLINE_DENSE_SAMPLES: usize = 64;
+const MAX_DENSE_SPLINE_SAMPLES: usize = 4096;
+const MAX_ADAPTIVE_SEGMENT_POINTS: usize = 2048;
+const MAX_TURN_BISECT_ROUNDS: usize = 12;
 
 /// Orthonormal right-handed frame at one curve station: `(tangent, normal, binormal)` with `binormal = normal x tangent`.
 #[derive(Clone, Copy, Debug)]
@@ -266,6 +269,8 @@ pub struct ResampleSpec {
     pub count: Option<usize>,
     #[serde(default)]
     pub curvature_weight: f64,
+    #[serde(default)]
+    pub max_turn_deg: Option<f64>,
     #[serde(default = "default_interpolation")]
     pub interpolation: String,
     #[serde(default = "default_true")]
@@ -388,6 +393,274 @@ fn adaptive_sample_arcs(points: &[DVec3], s: &[f64], target_count: usize, curvat
     }
     out.push(total);
     out
+}
+
+/// Per-vertex unsigned turning angles (in radians) along an ordered polyline, skipping zero-length edges
+/// so coincident bend points and symmetric 180-degree hairpins still record their full turning angle.
+fn vertex_turn_angles(points: &[DVec3]) -> Vec<f64> {
+    let n = points.len();
+    let mut turns = vec![0.0_f64; n];
+    if n < 2 {
+        return turns;
+    }
+    let mut prev_dir: Option<DVec3> = None;
+    for i in 0..(n - 1) {
+        if let Some(dir) = (points[i + 1] - points[i]).try_normalize() {
+            if let Some(prev) = prev_dir {
+                turns[i] = prev.dot(dir).clamp(-1.0, 1.0).acos();
+            }
+            prev_dir = Some(dir);
+        }
+    }
+    turns
+}
+
+/// Cumulative unsigned turning angle (in radians) along an ordered polyline.
+fn cumulative_turn_angles(points: &[DVec3]) -> Vec<f64> {
+    let turns = vertex_turn_angles(points);
+    let mut cum = vec![0.0_f64; points.len()];
+    let mut acc = 0.0_f64;
+    for (dst, &turn) in cum.iter_mut().zip(&turns) {
+        acc += turn;
+        *dst = acc;
+    }
+    cum
+}
+
+/// Refines `base_arcs` along a piecewise-linear polyline while preserving original vertices where turning
+/// actually occurs (never interpolating turn angles onto incoming straight edges or slicing sharp corners).
+fn turn_adaptive_linear_arcs(
+    orig_pts: &[DVec3],
+    orig_s: &[f64],
+    base_arcs: &[f64],
+    max_turn_rad: f64,
+    pure_turn_mode: bool,
+) -> Vec<f64> {
+    let m = orig_pts.len();
+    if m < 3 || base_arcs.len() < 2 {
+        return base_arcs.to_vec();
+    }
+    let v_turns = vertex_turn_angles(orig_pts);
+    let total_theta: f64 = v_turns.iter().sum();
+    if total_theta <= 1e-9 {
+        return base_arcs.to_vec();
+    }
+
+    if pure_turn_mode {
+        // Keep endpoints and every non-collinear original vertex so sharp corners are never sliced
+        // and gentle arcs never collapse to a 2-point chord, while straight shafts stay lean.
+        let mut out = Vec::with_capacity(m.min(MAX_ADAPTIVE_SEGMENT_POINTS));
+        out.push(orig_s[0]);
+        for i in 1..(m - 1) {
+            if v_turns[i] > 1e-6
+                && out.len() + 1 < MAX_ADAPTIVE_SEGMENT_POINTS
+                && orig_s[i] > *out.last().unwrap_or(&-1.0) + MIN_SEG_LEN
+                && orig_s[i] < orig_s[m - 1] - MIN_SEG_LEN
+            {
+                out.push(orig_s[i]);
+            }
+        }
+        if orig_s[m - 1] > *out.last().unwrap_or(&-1.0) + MIN_SEG_LEN {
+            out.push(orig_s[m - 1]);
+        }
+        if out.len() < 2 {
+            return vec![orig_s[0], orig_s[m - 1]];
+        }
+        return out;
+    }
+
+    // Combined with count/step_m: retain `base_arcs` and inject original polyline vertices whenever a vertex
+    // or accumulated span turn exceeds `budget` so corners are preserved on the polyline.
+    let budget = (0.85 * max_turn_rad).max(1e-4);
+    let cap = base_arcs
+        .len()
+        .saturating_add(m)
+        .min(MAX_ADAPTIVE_SEGMENT_POINTS.max(base_arcs.len()));
+    let mut out = Vec::with_capacity(cap);
+    out.push(base_arcs[0]);
+    let mut orig_idx = 1_usize;
+    for pair in base_arcs.windows(2) {
+        let s_lo = pair[0];
+        let s_hi = pair[1];
+        while orig_idx + 1 < m && orig_s[orig_idx] <= s_lo + MIN_SEG_LEN {
+            orig_idx += 1;
+        }
+        let mut acc_turn = 0.0_f64;
+        let mut j = orig_idx;
+        while j + 1 < m && orig_s[j] < s_hi - MIN_SEG_LEN {
+            let vt = v_turns[j];
+            if vt > 1e-6 {
+                acc_turn += vt;
+                if (vt > budget || acc_turn > budget)
+                    && out.len() + 1 < MAX_ADAPTIVE_SEGMENT_POINTS
+                    && orig_s[j] > *out.last().unwrap_or(&s_lo) + MIN_SEG_LEN
+                {
+                    out.push(orig_s[j]);
+                    acc_turn = 0.0;
+                }
+            }
+            j += 1;
+        }
+        orig_idx = j;
+        if s_hi > *out.last().unwrap_or(&-1.0) + MIN_SEG_LEN {
+            out.push(s_hi);
+        }
+    }
+    if out.len() < 2 {
+        return vec![base_arcs[0], base_arcs[base_arcs.len() - 1]];
+    }
+    if let Some(last) = out.last_mut() {
+        *last = base_arcs[base_arcs.len() - 1];
+    }
+    out
+}
+
+/// Refines `base_arcs` over `(dense_pts, dense_arcs)` so no span accumulates more than `0.85 * max_turn_rad`
+/// of unsigned turning angle, keeping straight runs lean while preserving curved arcs from collapsing to chords.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn turn_adaptive_arcs(dense_pts: &[DVec3], dense_arcs: &[f64], base_arcs: &[f64], max_turn_rad: f64) -> Vec<f64> {
+    let dn = dense_pts.len();
+    if dn < 3 || base_arcs.len() < 2 {
+        return base_arcs.to_vec();
+    }
+    let cum_theta = cumulative_turn_angles(dense_pts);
+    let total_theta = cum_theta[dn - 1];
+    if total_theta <= 1e-9 {
+        return base_arcs.to_vec();
+    }
+
+    let sample_theta_at_arc = |arc: f64| -> f64 {
+        let pos = dense_arcs.partition_point(|&s| s < arc);
+        if pos == 0 {
+            return cum_theta[0];
+        }
+        if pos >= dn {
+            return cum_theta[dn - 1];
+        }
+        let s0 = dense_arcs[pos - 1];
+        let s1 = dense_arcs[pos];
+        let alpha = if (s1 - s0) > MIN_SEG_LEN {
+            ((arc - s0) / (s1 - s0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (cum_theta[pos] - cum_theta[pos - 1]).mul_add(alpha, cum_theta[pos - 1])
+    };
+
+    let sample_arc_at_theta = |theta: f64| -> f64 {
+        let pos = cum_theta.partition_point(|&t| t < theta);
+        if pos == 0 {
+            return dense_arcs[0];
+        }
+        if pos >= dn {
+            return dense_arcs[dn - 1];
+        }
+        let t0 = cum_theta[pos - 1];
+        let t1 = cum_theta[pos];
+        let alpha = if (t1 - t0) > 1e-12 {
+            ((theta - t0) / (t1 - t0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (dense_arcs[pos] - dense_arcs[pos - 1]).mul_add(alpha, dense_arcs[pos - 1])
+    };
+
+    let budget = (0.85 * max_turn_rad).max(1e-4);
+    let min_subs = if base_arcs.len() == 2 && total_theta > 1e-4 {
+        3
+    } else {
+        1
+    };
+    let extra = ((total_theta / budget).ceil() as usize)
+        .max(min_subs)
+        .min(MAX_ADAPTIVE_SEGMENT_POINTS);
+    let cap = base_arcs
+        .len()
+        .saturating_add(extra)
+        .min(MAX_ADAPTIVE_SEGMENT_POINTS.max(base_arcs.len()));
+    let mut out = Vec::with_capacity(cap);
+    out.push(base_arcs[0]);
+    for pair in base_arcs.windows(2) {
+        let s_lo = pair[0];
+        let s_hi = pair[1];
+        let t_lo = sample_theta_at_arc(s_lo);
+        let t_hi = sample_theta_at_arc(s_hi);
+        let d_theta = t_hi - t_lo;
+        let needed_subs = ((d_theta / budget).ceil() as usize).max(min_subs);
+        if needed_subs >= 2 {
+            let subs = needed_subs.clamp(2, MAX_ADAPTIVE_SEGMENT_POINTS);
+            for k in 1..subs {
+                if out.len() + 1 >= MAX_ADAPTIVE_SEGMENT_POINTS {
+                    break;
+                }
+                let t_target = d_theta.mul_add(k as f64 / subs as f64, t_lo);
+                let s_mid = sample_arc_at_theta(t_target).clamp(s_lo, s_hi);
+                if s_mid > *out.last().unwrap_or(&s_lo) + MIN_SEG_LEN && s_mid < s_hi - MIN_SEG_LEN {
+                    out.push(s_mid);
+                }
+            }
+        }
+        if s_hi > *out.last().unwrap_or(&-1.0) + MIN_SEG_LEN {
+            out.push(s_hi);
+        }
+    }
+    if out.len() < 2 {
+        return vec![base_arcs[0], base_arcs[base_arcs.len() - 1]];
+    }
+    if let Some(last) = out.last_mut() {
+        *last = base_arcs[base_arcs.len() - 1];
+    }
+    out
+}
+
+/// Refines spline parameter sequence `sample_us` via midpoint bisection until every discrete turning angle
+/// (including across zero-length symmetric apex spans) is `<= max_turn_rad` (up to `MAX_ADAPTIVE_SEGMENT_POINTS`).
+fn refine_spline_params_by_turn(sample_us: &mut Vec<f64>, eval_pos: impl Fn(f64) -> DVec3, max_turn_rad: f64) {
+    for _ in 0..MAX_TURN_BISECT_ROUNDS {
+        if sample_us.len() >= MAX_ADAPTIVE_SEGMENT_POINTS || sample_us.len() < 3 {
+            break;
+        }
+        let pts: Vec<DVec3> = sample_us.iter().map(|&u| eval_pos(u)).collect();
+        let n = pts.len();
+        let mut split_span = vec![false; n - 1];
+        let mut any_over = false;
+        let mut prev_edge: Option<(usize, DVec3)> = None;
+        for e in 0..(n - 1) {
+            if let Some(dir) = (pts[e + 1] - pts[e]).try_normalize() {
+                if let Some((pe, pdir)) = prev_edge
+                    && pdir.dot(dir).clamp(-1.0, 1.0).acos() > max_turn_rad
+                {
+                    for flag in &mut split_span[pe..=e] {
+                        *flag = true;
+                    }
+                    any_over = true;
+                }
+                prev_edge = Some((e, dir));
+            }
+        }
+        if !any_over {
+            break;
+        }
+        let mut next = Vec::with_capacity((n * 2).min(MAX_ADAPTIVE_SEGMENT_POINTS));
+        next.push(sample_us[0]);
+        for j in 0..(n - 1) {
+            if split_span[j] && next.len() + (n - 1 - j) < MAX_ADAPTIVE_SEGMENT_POINTS {
+                let u_mid = f64::midpoint(sample_us[j], sample_us[j + 1]);
+                if u_mid > sample_us[j] + 1e-12 && u_mid < sample_us[j + 1] - 1e-12 {
+                    next.push(u_mid);
+                }
+            }
+            next.push(sample_us[j + 1]);
+        }
+        if next.len() == sample_us.len() {
+            break;
+        }
+        *sample_us = next;
+    }
 }
 
 /// Centripetal (`alpha = 0.5`) cumulative parameters normalized to `[0, 1]`.
@@ -678,8 +951,18 @@ fn resample_segment_linear(
     spec: &ResampleSpec,
 ) -> SampledSegment {
     let total_len = orig_s[orig_s.len() - 1];
-    let requested_n = target_segment_count(total_len, seg_verts.len(), spec);
-    let sample_arcs = adaptive_sample_arcs(orig_pts, orig_s, requested_n, spec.curvature_weight);
+    let pure_turn_mode = spec.count.is_none() && spec.step_m.is_none() && spec.max_turn_deg.is_some();
+    let base_arcs = if pure_turn_mode {
+        vec![0.0, total_len]
+    } else {
+        let requested_n = target_segment_count(total_len, seg_verts.len(), spec);
+        adaptive_sample_arcs(orig_pts, orig_s, requested_n, spec.curvature_weight)
+    };
+    let sample_arcs = if let Some(max_deg) = spec.max_turn_deg {
+        turn_adaptive_linear_arcs(orig_pts, orig_s, &base_arcs, max_deg.to_radians(), pure_turn_mode)
+    } else {
+        base_arcs
+    };
     let target_n = sample_arcs.len();
 
     let mut pts = Vec::with_capacity(target_n);
@@ -792,14 +1075,34 @@ fn resample_segment_spline(
 
     // Build a dense polyline along the analytic spline so arc length and curvature adaptation reflect the smooth curve.
     let est_n = target_segment_count(total_chord, m, spec);
-    let dense_n = MIN_SPLINE_DENSE_SAMPLES.max(8 * (m - 1)).max(4 * est_n);
-    let dense_params: Vec<f64> = (0..dense_n).map(|i| (i as f64) / ((dense_n - 1) as f64)).collect();
-    let dense_pts: Vec<DVec3> = dense_params.iter().map(|&u| eval_pos(u)).collect();
+    let mut dense_n = MIN_SPLINE_DENSE_SAMPLES.max(8 * (m - 1)).max(4 * est_n);
+    let mut dense_params: Vec<f64> = (0..dense_n).map(|i| (i as f64) / ((dense_n - 1) as f64)).collect();
+    let mut dense_pts: Vec<DVec3> = dense_params.iter().map(|&u| eval_pos(u)).collect();
+    if let Some(max_deg) = spec.max_turn_deg {
+        let max_rad = max_deg.to_radians();
+        let total_turn = *cumulative_turn_angles(&dense_pts).last().unwrap_or(&0.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let target_dense = ((6.0 * total_turn / max_rad).ceil() as usize).min(MAX_DENSE_SPLINE_SAMPLES);
+        if target_dense > dense_n {
+            dense_n = target_dense;
+            dense_params = (0..dense_n).map(|i| (i as f64) / ((dense_n - 1) as f64)).collect();
+            dense_pts = dense_params.iter().map(|&u| eval_pos(u)).collect();
+        }
+    }
     let dense_arcs = segment_arc_lengths(&dense_pts);
     let dense_total = dense_arcs[dense_n - 1];
 
-    let target_n = target_segment_count(dense_total, m, spec);
-    let sample_arcs = adaptive_sample_arcs(&dense_pts, &dense_arcs, target_n, spec.curvature_weight);
+    let base_arcs = if spec.count.is_none() && spec.step_m.is_none() && spec.max_turn_deg.is_some() {
+        vec![0.0, dense_total]
+    } else {
+        let target_n = target_segment_count(dense_total, m, spec);
+        adaptive_sample_arcs(&dense_pts, &dense_arcs, target_n, spec.curvature_weight)
+    };
+    let sample_arcs = if let Some(max_deg) = spec.max_turn_deg {
+        turn_adaptive_arcs(&dense_pts, &dense_arcs, &base_arcs, max_deg.to_radians())
+    } else {
+        base_arcs
+    };
 
     // Invert dense spline arc-length table back to spline parameter u in [0, 1].
     let mut sample_us = Vec::with_capacity(sample_arcs.len());
@@ -828,18 +1131,22 @@ fn resample_segment_spline(
             sample_us.push(u.clamp(0.0, 1.0));
         }
     }
+    if let Some(max_deg) = spec.max_turn_deg {
+        refine_spline_params_by_turn(&mut sample_us, eval_pos, max_deg.to_radians());
+    }
+    let final_n = sample_us.len();
 
     let orig_widths: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.widths[v])).collect();
     let orig_thick: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.thicknesses[v])).collect();
     let orig_twists: Vec<f64> = seg_verts.iter().map(|&v| f64::from(graph.twists[v])).collect();
     let orig_normals: Vec<DVec3> = seg_verts.iter().map(|&v| graph.normals[v]).collect();
 
-    let mut pts = Vec::with_capacity(target_n);
-    let mut widths = Vec::with_capacity(target_n);
-    let mut thicknesses = Vec::with_capacity(target_n);
-    let mut twists = Vec::with_capacity(target_n);
-    let mut normals = Vec::with_capacity(target_n);
-    let mut point_samples = Vec::with_capacity(target_n);
+    let mut pts = Vec::with_capacity(final_n);
+    let mut widths = Vec::with_capacity(final_n);
+    let mut thicknesses = Vec::with_capacity(final_n);
+    let mut twists = Vec::with_capacity(final_n);
+    let mut normals = Vec::with_capacity(final_n);
+    let mut point_samples = Vec::with_capacity(final_n);
 
     for (k, &u) in sample_us.iter().enumerate() {
         if k == 0 {
@@ -852,7 +1159,7 @@ fn resample_segment_spline(
             point_samples.push(vec![(v0, 1.0)]);
             continue;
         }
-        if k + 1 == target_n {
+        if k + 1 == final_n {
             let vl = seg_verts[m - 1];
             pts.push(graph.positions[vl]);
             widths.push(graph.widths[vl]);
@@ -905,10 +1212,12 @@ fn resample_segment_spline(
     let (region_coords, orig_edge_bounds) = match mode {
         InterpolationMode::CatmullRom => (sample_us, u_bar),
         InterpolationMode::CubicBspline => {
-            let norm_arcs = if dense_total > MIN_SEG_LEN {
-                sample_arcs.iter().map(|&a| (a / dense_total).clamp(0.0, 1.0)).collect()
+            let out_arcs = segment_arc_lengths(&pts);
+            let out_total = out_arcs[out_arcs.len() - 1];
+            let norm_arcs = if out_total > MIN_SEG_LEN {
+                out_arcs.iter().map(|&a| (a / out_total).clamp(0.0, 1.0)).collect()
             } else {
-                vec![0.0; sample_arcs.len()]
+                vec![0.0; out_arcs.len()]
             };
             let norm_orig = orig_s.iter().map(|&s| (s / total_chord).clamp(0.0, 1.0)).collect();
             (norm_arcs, norm_orig)
@@ -950,6 +1259,11 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             "curvature_weight must be finite and nonnegative, got {}",
             spec.curvature_weight
         ));
+    }
+    if let Some(max_deg) = spec.max_turn_deg
+        && (!max_deg.is_finite() || max_deg <= 0.0 || max_deg >= 180.0)
+    {
+        return Err(format!("max_turn_deg must be finite and in (0, 180), got {max_deg}"));
     }
     let mode = parse_interpolation(&spec.interpolation)?;
 
@@ -1181,6 +1495,7 @@ mod tests {
                 step_m: None,
                 count: Some(33),
                 curvature_weight: 2.0,
+                max_turn_deg: None,
                 interpolation: "linear".to_owned(),
                 recompute_normals: true,
             },
@@ -1226,6 +1541,7 @@ mod tests {
                     step_m: None,
                     count: Some(33),
                     curvature_weight: 0.5,
+                    max_turn_deg: None,
                     interpolation: mode.to_owned(),
                     recompute_normals: true,
                 },
@@ -1284,6 +1600,7 @@ mod tests {
                 step_m: None,
                 count: Some(5),
                 curvature_weight: 0.0,
+                max_turn_deg: None,
                 interpolation: "linear".to_owned(),
                 recompute_normals: false,
             },
@@ -1298,5 +1615,233 @@ mod tests {
             assert!((n.length() - 1.0).abs() < 1e-5, "non-unit normal {n:?}");
             assert!(n.dot(t).abs() < 1e-5, "rank-2 normal collapse: n.t={}", n.dot(t));
         }
+    }
+
+    #[test]
+    fn max_turn_deg_bounds_tight_u_turn_while_keeping_straight_shaft_lean() {
+        // 0.5m straight shaft followed by a tight 180-degree semicircular U-turn (radius 0.02m).
+        let mut pts = vec![
+            DVec3::new(0.0, 0.52, 0.0),
+            DVec3::new(0.0, 0.27, 0.0),
+            DVec3::new(0.0, 0.02, 0.0),
+        ];
+        let r = 0.02_f64;
+        for k in 1..=6 {
+            let ang = PI * f64::from(k) / 6.0;
+            pts.push(DVec3::new(r * (1.0 - ang.cos()), r.mul_add(-ang.sin(), 0.02), 0.0));
+        }
+        let n = pts.len();
+        let edges: Vec<[usize; 2]> = (0..(n - 1)).map(|i| [i, i + 1]).collect();
+        let mesh = CurveGraph::from_parts(
+            pts,
+            vec![0.01; n],
+            vec![0.003; n],
+            vec![0.0; n],
+            vec![DVec3::Z; n],
+            true,
+            edges,
+            BTreeMap::new(),
+        )
+        .expect("graph")
+        .to_mesh()
+        .expect("mesh");
+
+        for mode in ["catmull_rom", "cubic_bspline"] {
+            let (out, _rep) = curve_resample(
+                &mesh,
+                &ResampleSpec {
+                    step_m: None,
+                    count: None,
+                    curvature_weight: 0.0,
+                    max_turn_deg: Some(12.0),
+                    interpolation: mode.to_owned(),
+                    recompute_normals: true,
+                },
+            )
+            .expect("resample");
+            let curv = curve_curvature(&out).expect("curvature");
+            assert!(
+                curv.worst_kink_deg <= 12.05,
+                "{mode} exceeded max_turn_deg=12: worst_kink_deg={}",
+                curv.worst_kink_deg
+            );
+            let straight_pts = out.positions.iter().filter(|p| p[1] > 0.15).count();
+            let hook_pts = out.positions.iter().filter(|p| p[1] < 0.05).count();
+            assert!(
+                straight_pts <= 6,
+                "{mode} wasted points on straight shaft: {straight_pts}"
+            );
+            assert!(hook_pts >= 12, "{mode} undersampled 180-deg U-turn: {hook_pts}");
+        }
+
+        for bad in [0.0, -5.0, 180.0, 200.0, f64::NAN] {
+            assert!(
+                curve_resample(
+                    &mesh,
+                    &ResampleSpec {
+                        step_m: None,
+                        count: None,
+                        curvature_weight: 0.0,
+                        max_turn_deg: Some(bad),
+                        interpolation: "catmull_rom".to_owned(),
+                        recompute_normals: true,
+                    },
+                )
+                .is_err(),
+                "expected error for max_turn_deg={bad}"
+            );
+        }
+    }
+
+    fn polyline_mesh(pts: Vec<DVec3>) -> Mesh {
+        let n = pts.len();
+        let edges: Vec<[usize; 2]> = (0..(n - 1)).map(|i| [i, i + 1]).collect();
+        CurveGraph::from_parts(
+            pts,
+            vec![0.01; n],
+            vec![0.003; n],
+            vec![0.0; n],
+            vec![DVec3::Z; n],
+            true,
+            edges,
+            BTreeMap::new(),
+        )
+        .expect("graph")
+        .to_mesh()
+        .expect("mesh")
+    }
+
+    #[test]
+    fn max_turn_deg_handles_large_dense_n_and_linear_corners() {
+        // P0 #1: large input (m >= 514) and large requested count (>= 1025) with max_turn_deg must not panic.
+        let dense_arc: Vec<DVec3> = (0..600)
+            .map(|i| {
+                let ang = PI * f64::from(i) / 599.0;
+                DVec3::new(0.2 * ang.cos(), 0.2 * ang.sin(), 0.0)
+            })
+            .collect();
+        let dense_mesh = polyline_mesh(dense_arc);
+        let (out_dense, _) = curve_resample(
+            &dense_mesh,
+            &ResampleSpec {
+                step_m: None,
+                count: Some(1200),
+                curvature_weight: 0.0,
+                max_turn_deg: Some(15.0),
+                interpolation: "catmull_rom".to_owned(),
+                recompute_normals: true,
+            },
+        )
+        .expect("large dense_n resample must not panic");
+        assert!(out_dense.positions.len() >= 1200);
+
+        // P1 #2: linear mode preserves a 3-point 90-degree corner without slicing or dumping samples on straight edges.
+        let corner_mesh = polyline_mesh(vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 1.0, 0.0),
+        ]);
+        let (out_lin_pure, _) = curve_resample(
+            &corner_mesh,
+            &ResampleSpec {
+                step_m: None,
+                count: None,
+                curvature_weight: 0.0,
+                max_turn_deg: Some(30.0),
+                interpolation: "linear".to_owned(),
+                recompute_normals: true,
+            },
+        )
+        .expect("linear pure corner");
+        assert_eq!(out_lin_pure.positions.len(), 3);
+        let lin_g = CurveGraph::from_mesh(&out_lin_pure).expect("lin graph");
+        let lin_chain = &lin_g.segments()[0].vertices;
+        assert_eq!(lin_chain.len(), 3);
+        assert!((lin_g.positions[lin_chain[1]] - DVec3::X).length() < 1e-5);
+
+        let (out_lin_cnt, _) = curve_resample(
+            &corner_mesh,
+            &ResampleSpec {
+                step_m: None,
+                count: Some(4),
+                curvature_weight: 0.0,
+                max_turn_deg: Some(30.0),
+                interpolation: "linear".to_owned(),
+                recompute_normals: true,
+            },
+        )
+        .expect("linear count+turn corner");
+        assert!(
+            out_lin_cnt
+                .positions
+                .iter()
+                .any(|p| (DVec3::from_array(p.map(f64::from)) - DVec3::X).length() < 1e-5),
+            "linear count+max_turn_deg sliced off the 90-degree corner"
+        );
+    }
+
+    #[test]
+    fn max_turn_deg_preserves_gentle_arcs_foldbacks_and_tiny_budget_cap() {
+        // P1 #3: 10-point 30-degree arc with max_turn_deg=40 must never collapse to a 2-point chord.
+        let gentle_pts: Vec<DVec3> = (0..10)
+            .map(|i| {
+                let ang = (PI / 6.0) * f64::from(i) / 9.0;
+                DVec3::new(ang.sin(), ang.cos(), 0.0)
+            })
+            .collect();
+        let gentle_mesh = polyline_mesh(gentle_pts);
+        for mode in ["linear", "catmull_rom", "cubic_bspline"] {
+            let (out_arc, _) = curve_resample(
+                &gentle_mesh,
+                &ResampleSpec {
+                    step_m: None,
+                    count: None,
+                    curvature_weight: 0.0,
+                    max_turn_deg: Some(40.0),
+                    interpolation: mode.to_owned(),
+                    recompute_normals: true,
+                },
+            )
+            .expect("gentle arc");
+            assert!(
+                out_arc.positions.len() >= 4,
+                "{mode} collapsed 30-deg arc to {} pts",
+                out_arc.positions.len()
+            );
+        }
+
+        // P1 #4: duplicate bend points and symmetric even-sampled 180-deg foldbacks report full turning angle.
+        let dup_corner = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+            DVec3::new(1.0, 1.0, 0.0),
+        ];
+        let cum_dup = cumulative_turn_angles(&dup_corner);
+        assert!((cum_dup[cum_dup.len() - 1] - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+
+        let sym_hairpin = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.0, 0.0, 0.0),
+        ];
+        let cum_sym = cumulative_turn_angles(&sym_hairpin);
+        assert!((cum_sym[cum_sym.len() - 1] - PI).abs() < 1e-9);
+
+        // P2 #7: tiny max_turn_deg stays bounded by MAX_ADAPTIVE_SEGMENT_POINTS without OOM.
+        let (out_tiny, _) = curve_resample(
+            &gentle_mesh,
+            &ResampleSpec {
+                step_m: None,
+                count: None,
+                curvature_weight: 0.0,
+                max_turn_deg: Some(1e-4),
+                interpolation: "catmull_rom".to_owned(),
+                recompute_normals: true,
+            },
+        )
+        .expect("tiny max_turn_deg");
+        assert!(out_tiny.positions.len() <= MAX_ADAPTIVE_SEGMENT_POINTS);
     }
 }

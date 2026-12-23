@@ -1489,3 +1489,108 @@ def test_braid_and_sub_strands_preserve_local_edge_regions_and_helix_rejects_coa
         curve.curve_helix(nu_curve, radius_m=0.02, turns=1.0)
     with pytest.raises(ValueError, match="phase jump"):
         curve.curve_helix(nu_curve, radius_m=0.02, pitch_m=0.8)
+
+
+def test_curve_resample_max_turn_deg_u_turn_and_straight_run_budget() -> None:
+    # 0.5m straight shaft ending in a tight 180-degree semicircular curl hook (radius 0.02m).
+    pts: list[list[float]] = [[0.0, 0.52, 0.0], [0.0, 0.27, 0.0], [0.0, 0.02, 0.0]]
+    r = 0.02
+    for k in range(1, 7):
+        ang = math.pi * k / 6.0
+        pts.append([r * (1.0 - math.cos(ang)), 0.02 - r * math.sin(ang), 0.0])
+    n = len(pts)
+    hook = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.linspace(0.015, 0.002, n, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.003, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+
+    # Pure max_turn_deg mode: tight 180-degree U-turn stays <= 12 deg/segment while straight shaft stays lean.
+    for mode in ("catmull_rom", "cubic_bspline"):
+        out, rep = curve.curve_resample(hook, max_turn_deg=12.0, interpolation=mode)
+        _assert_curve_ir_valid(out)
+        curv = curve.curve_curvature(out)
+        assert curv["worst_kink_deg"] <= 12.05, f"{mode} exceeded max_turn_deg: {curv}"
+        y = out.point["position"][:, 1]
+        assert int((y > 0.15).sum()) <= 6, f"{mode} over-sampled straight shaft"
+        assert int((y < 0.05).sum()) >= 12, f"{mode} under-sampled 180-deg U-turn"
+        assert rep["output_points"] == len(out.point["position"])
+
+    # Combining count + max_turn_deg enforces at least `count` samples AND bounds turn angle.
+    combined, rep_c = curve.curve_resample(hook, count=10, max_turn_deg=15.0, interpolation="catmull_rom")
+    assert rep_c["output_points"] >= 10
+    assert curve.curve_curvature(combined)["worst_kink_deg"] <= 15.05
+
+    # Combining step_m + max_turn_deg enforces both spatial spacing and turn-angle bound.
+    stepped, _ = curve.curve_resample(hook, step_m=0.10, max_turn_deg=15.0, interpolation="catmull_rom")
+    assert curve.curve_curvature(stepped)["worst_kink_deg"] <= 15.05
+    e = stepped.edge["point"]
+    seg_lens = np.linalg.norm(stepped.point["position"][e[:, 1]] - stepped.point["position"][e[:, 0]], axis=1)
+    assert float(seg_lens.max()) <= 0.11
+
+    for bad in (0.0, -10.0, 180.0, 220.0):
+        with pytest.raises(ValueError, match="max_turn_deg"):
+            curve.curve_resample(hook, max_turn_deg=bad, interpolation="catmull_rom")
+
+
+def test_curve_resample_max_turn_deg_edge_cases() -> None:
+    def _mk(pts: list[list[float]]) -> Geometry:
+        n = len(pts)
+        return Geometry.polygons(pts, []).replace(
+            point={
+                "curve_width": np.full(n, 0.01, dtype=np.float32),
+                "curve_thickness": np.full(n, 0.003, dtype=np.float32),
+                "curve_twist": np.zeros(n, dtype=np.float32),
+                "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+            },
+            edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+            whole={"deliver": False},
+        )
+
+    # P0 #1: large input (m >= 514) and high count (>= 1025) with max_turn_deg must not panic.
+    dense_arc = _mk(
+        [[0.2 * math.cos(math.pi * i / 599.0), 0.2 * math.sin(math.pi * i / 599.0), 0.0] for i in range(600)]
+    )
+    out_dense, _ = curve.curve_resample(dense_arc, count=1200, max_turn_deg=15.0, interpolation="catmull_rom")
+    assert len(out_dense.point["position"]) >= 1200
+
+    # P1 #2: linear mode preserves 90-degree corner exactly without slicing or placing stray samples on straight edges.
+    corner = _mk([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]])
+    lin_pure, _ = curve.curve_resample(corner, max_turn_deg=30.0, interpolation="linear")
+    edges = lin_pure.edge["point"]
+    chain = [int(edges[0, 0]), *[int(e[1]) for e in edges]]
+    np.testing.assert_allclose(
+        lin_pure.point["position"][chain], [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], atol=1e-5
+    )
+    lin_cnt, _ = curve.curve_resample(corner, count=4, max_turn_deg=30.0, interpolation="linear")
+    dists = np.linalg.norm(lin_cnt.point["position"] - np.array([1.0, 0.0, 0.0]), axis=1)
+    assert float(dists.min()) < 1e-5
+
+    # P1 #3: 10-point 30-degree gentle arc with max_turn_deg=40 never collapses to a 2-point straight chord.
+    arc_pts = [[math.sin((math.pi / 6.0) * i / 9.0), math.cos((math.pi / 6.0) * i / 9.0), 0.0] for i in range(10)]
+    gentle_arc = _mk(arc_pts)
+    for mode in ("linear", "catmull_rom", "cubic_bspline"):
+        out_arc, _ = curve.curve_resample(gentle_arc, max_turn_deg=40.0, interpolation=mode)
+        _assert_curve_ir_valid(out_arc)
+        ae = out_arc.edge["point"]
+        a_chain = [int(ae[0, 0]), *[int(e[1]) for e in ae]]
+        pos = out_arc.point["position"][a_chain]
+        assert len(pos) >= 4, f"{mode} collapsed 30-deg arc to {len(pos)} pts"
+        # Midpoint must deviate clearly from the straight chord connecting endpoints.
+        chord = pos[-1] - pos[0]
+        chord /= float(np.linalg.norm(chord))
+        rel = pos[1:-1] - pos[0]
+        perp = np.linalg.norm(rel - np.outer(rel @ chord, chord), axis=1)
+        assert float(perp.max()) > 0.015, f"{mode} flattened 30-deg arc onto chord"
+
+    # P1 #4 & P2 #7: symmetric 180-deg hairpin with coincident apex and tiny max_turn_deg stay valid and bounded.
+    hairpin = _mk([[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]])
+    out_hp, _ = curve.curve_resample(hairpin, max_turn_deg=20.0, interpolation="catmull_rom")
+    assert len(out_hp.point["position"]) >= 8
+    out_tiny, _ = curve.curve_resample(gentle_arc, max_turn_deg=0.01, interpolation="catmull_rom")
+    assert len(out_tiny.point["position"]) <= 2048

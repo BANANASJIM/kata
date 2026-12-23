@@ -107,6 +107,7 @@ def curve_resample(  # noqa: PLR0913
     step_m: float | None = None,
     count: int | None = None,
     curvature_weight: float = 0.0,
+    max_turn_deg: float | None = None,
     interpolation: Literal["linear", "catmull_rom", "cubic_bspline"] = "linear",
     recompute_normals: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -116,7 +117,10 @@ def curve_resample(  # noqa: PLR0913
     `interpolation` modes `"linear"` (piecewise linear), `"catmull_rom"` (exact interpolating centripetal
     C1 arcs), and `"cubic_bspline"` (C2 clamped endpoint-interpolating centripetal cubic B-splines). When
     `curvature_weight > 0`, sample density increases smoothly in high-curvature bends while remaining
-    sparser along straight shafts. Transports `curve_normal` via Wang 2008 double-reflection RMF.
+    sparser along straight shafts. When `max_turn_deg` is set (in `(0, 180)`), automatically subdivides
+    tight bends and U-turns so no discrete turning angle exceeds `max_turn_deg` while keeping straight runs
+    lean (combinable with `step_m`, `count`, or alone). Transports `curve_normal` via Wang 2008
+    double-reflection RMF.
 
     >>> from kata import Geometry
     >>> g = Geometry(point={"id": [0, 1, 2], "position": [[0, 1, 0], [0, 0.5, 0.1], [0, 0, 0]]},
@@ -129,6 +133,7 @@ def curve_resample(  # noqa: PLR0913
         "step_m": step_m,
         "count": count,
         "curvature_weight": curvature_weight,
+        "max_turn_deg": max_turn_deg,
         "interpolation": interpolation,
         "recompute_normals": recompute_normals,
     }

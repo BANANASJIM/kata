@@ -1760,3 +1760,199 @@ def test_hair_cards_opengl_normal_map_bitangent_and_anisotropy_match_derivative_
     assert abs(aniso_neg_tan_lum - aniso_neg_deriv_lum) <= 2, (
         f"anisotropy neg with tangent ({aniso_neg_tan_lum}) != derivative basis ({aniso_neg_deriv_lum})"
     )
+
+
+def _face_normals(pos: np.ndarray, cpts: np.ndarray, sizes: np.ndarray, starts: np.ndarray) -> np.ndarray:
+    fn = np.zeros((len(sizes), 3), dtype=np.float64)
+    for fi, size in enumerate(sizes.tolist()):
+        ps = pos[cpts[starts[fi] : starts[fi] + size]]
+        cross_sum = np.zeros(3, dtype=np.float64)
+        for k in range(1, size - 1):
+            cross_sum += np.cross(ps[k] - ps[0], ps[k + 1] - ps[0])
+        norm = float(np.linalg.norm(cross_sum))
+        fn[fi] = cross_sum / norm if norm > 1e-12 else np.array([0.0, 0.0, 1.0])
+    return fn
+
+
+def _outer_normal_splits(nrm: np.ndarray, cpts: np.ndarray, outer_corner: np.ndarray) -> int:
+    by_p: dict[int, list[int]] = {}
+    for ci, pi in enumerate(cpts.tolist()):
+        if outer_corner[ci]:
+            by_p.setdefault(pi, []).append(ci)
+    return sum(1 for cis in by_p.values() if len(cis) > 1 and float(np.min(nrm[cis] @ nrm[cis[0]])) < 0.999)
+
+
+def _outer_normal_splits_and_max_dihedral(mesh: Geometry) -> tuple[int, float]:
+    pos = mesh.point["position"].astype(np.float64)
+    nrm = mesh.corner["normal"].astype(np.float64)
+    cpts = mesh.corner["point"]
+    sizes = mesh.face["size"]
+    outer = mesh.face["region/outer"].astype(bool)
+    face_of = np.repeat(np.arange(len(sizes)), sizes)
+    splits = _outer_normal_splits(nrm, cpts, outer[face_of])
+
+    starts = np.cumsum(np.concatenate(([0], sizes[:-1])))
+    fn = _face_normals(pos, cpts, sizes, starts)
+    edge_faces: dict[tuple[int, int], list[int]] = {}
+    for fi, size in enumerate(sizes.tolist()):
+        if not outer[fi]:
+            continue
+        cs = cpts[starts[fi] : starts[fi] + size].tolist()
+        for k in range(size):
+            a, b = cs[k], cs[(k + 1) % size]
+            edge_faces.setdefault((min(a, b), max(a, b)), []).append(fi)
+    max_dih = max(
+        (
+            math.degrees(math.acos(float(np.clip(np.dot(fn[fs[0]], fn[fs[1]]), -1.0, 1.0))))
+            for fs in edge_faces.values()
+            if len(fs) == 2
+        ),
+        default=0.0,
+    )
+    return splits, max_dih
+
+
+def _radial_parted_crown_fixtures() -> tuple[Geometry, Geometry]:
+    """360-degree parted dome crown whose two banks fan smoothly around front and back of `root_seam`."""
+    seam_pts = [[0.0, 0.12 - 0.004 * (2.0 * t - 1.0) ** 2, 0.032 - 0.064 * t] for t in np.linspace(0.0, 1.0, 6)]
+    root_seam = hair.hair_guides(guides={"part": {"points": seam_pts, "normal": [0.0, 1.0, 0.0]}})
+    specs: dict[str, dict[str, object]] = {}
+    angles_deg = [-70.0, -42.0, -14.0, 14.0, 42.0, 70.0]
+    for side_name, sign in (("r", 1.0), ("l", -1.0)):
+        for idx, deg in enumerate(angles_deg):
+            ang = math.radians(deg)
+            ca, sa = math.cos(ang), math.sin(ang)
+            pts = []
+            nrms = []
+            for theta_deg in (8.0, 36.0, 68.0, 96.0):
+                th = math.radians(theta_deg)
+                rad = 0.115
+                x = sign * (0.012 * math.cos(th) + rad * math.sin(th) * ca)
+                y = 0.12 - rad * (1.0 - math.cos(th))
+                z = -((0.028 * math.cos(th) + rad * math.sin(th)) * sa)
+                pts.append([x, y, z])
+                nrms.append([sign * math.sin(th) * ca, math.cos(th), -math.sin(th) * sa])
+            specs[f"{side_name}_{idx}"] = {
+                "points": pts,
+                "width": [0.024, 0.032, 0.030, 0.012],
+                "thickness": [0.010, 0.010, 0.008, 0.004],
+                "normal": nrms,
+            }
+    return hair.hair_guides(guides=specs), root_seam
+
+
+def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuity() -> None:
+    guides, root_seam = _radial_parted_crown_fixtures()
+    for sec in ("crescent", "diamond", "fluted_canopy"):
+        canopy, rep = hair.hair_canopy(
+            guides,
+            split_u=0.35,
+            wrap=True,
+            root_seam=root_seam,
+            seam_depth_m=0.003,
+            flute_depth=(0.2, 0.55, 0.8),
+            section=sec,
+            tip="welded_point",
+        )
+        assert rep["parted"] is True
+        assert _manifold_audit(canopy) == (0, 0, 0)
+        assert _signed_volume(canopy) > 0.0
+        _assert_clean_uvs(canopy, f"smooth parted {sec}", max_stretch_l2=35.0)
+        outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(canopy)
+        assert outer_splits == 0, f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
+        assert max_dih < 65.0, f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
+
+    # Overlapping wide locks (width_scale=1.6) must detach cleanly without crotch inversion and export cleanly to GLB.
+    wide_canopy, _ = hair.hair_canopy(
+        guides,
+        split_u=0.35,
+        wrap=True,
+        root_seam=root_seam,
+        seam_depth_m=0.003,
+        flute_depth=0.5,
+        width_scale=1.6,
+        section="diamond",
+    )
+    assert _manifold_audit(wide_canopy) == (0, 0, 0)
+    assert _signed_volume(wide_canopy) > 0.0
+    w_splits, w_dih = _outer_normal_splits_and_max_dihedral(wide_canopy)
+    assert w_splits == 0
+    assert w_dih < 70.0, f"overlapping wide lock detachment inverted crotch: {w_dih:.1f} deg"
+
+    glb_bytes, _ = export_glb({"crown": wide_canopy})
+    assert len(glb_bytes) > 0
+    # Diamond outer arch (center ridge vertex) must not double GLB vertices down the lock spine.
+    packed = packing.from_geometry(wide_canopy)
+    n_pos = len(wide_canopy.point["position"])
+    assert len(packed["positions"]) < int(1.75 * n_pos)
+
+
+def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
+    specs: dict[str, dict[str, object]] = {
+        "trunk": {
+            "points": [[0.0, 1.0, 0.0], [0.0, 0.72, 0.01], [0.0, 0.50, 0.01]],
+            "width": 0.055,
+            "thickness": 0.014,
+        },
+        "left": {
+            "parent": "trunk",
+            "branch_at": 2,
+            "points": [[-0.03, 0.30, 0.015], [-0.06, 0.08, 0.02]],
+            "width": 0.026,
+            "thickness": 0.009,
+        },
+        "right": {
+            "parent": "trunk",
+            "branch_at": 2,
+            "points": [[0.03, 0.30, 0.015], [0.06, 0.08, 0.02]],
+            "width": 0.026,
+            "thickness": 0.009,
+        },
+    }
+    guides = hair.hair_guides(guides=specs)
+    for sec, dih_limit in (("crescent", 55.0), ("diamond", 55.0), ("fluted_canopy", 65.0)):
+        cards, rep = hair.hair_cards(guides, section=sec, tip="welded_point")
+        assert rep["splits"] == 1
+        assert _manifold_audit(cards) == (0, 0, 0)
+        assert _signed_volume(cards) > 0.0
+        _assert_clean_uvs(cards, f"smooth y_split {sec}", max_stretch_l2=10.0)
+        outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(cards)
+        assert outer_splits == 0, f"{sec} Y-split produced {outer_splits} hard outer normal splits"
+        assert max_dih < dih_limit, f"{sec} Y-split produced sharp pinched knee dihedral {max_dih:.1f} deg"
+
+
+def test_hair_canopy_parted_flat_wrap_guard_and_staggered_offcenter_detach() -> None:
+    # P1 #6: 2-strand parted wrap=True with 2-vertex section='flat' is a degenerate 2-gon digon -> rejected cleanly,
+    # whereas >=3 strands with flat wrap=True, 2-strand flat wrap=False, and 2-strand closed wrap=True are manifold.
+    g2, seam2 = _parted_crown_fixtures(1, 1, seam_samples=4)
+    with pytest.raises(ValueError, match="requires at least 3"):
+        hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=True, split_u=0.4)
+
+    flat_open, _ = hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=False, split_u=0.4)
+    bnd_open, nm_open, bad_open = _manifold_audit(flat_open)
+    assert nm_open == 0
+    assert bad_open == bnd_open
+
+    g3, seam3 = _parted_crown_fixtures(2, 1, seam_samples=4)
+    flat_3, _ = hair.hair_canopy(g3, root_seam=seam3, section="flat", wrap=True, split_u=0.4)
+    bnd_3, nm_3, bad_3 = _manifold_audit(flat_3)
+    assert nm_3 == 0
+    assert bad_3 == bnd_3
+
+    g2_closed, _ = hair.hair_canopy(g2, root_seam=seam2, section="diamond", wrap=True, split_u=0.4)
+    assert _manifold_audit(g2_closed) == (0, 0, 0)
+
+    # P2 #9: staggered split_u on an off-center custom section eases smoothly without non-manifold edges.
+    guides, root_seam = _radial_parted_crown_fixtures()
+    staggered = [0.22 if i % 2 == 0 else 0.44 for i in range(12)]
+    off_center = [[-0.5, 0.0], [0.1, 0.9], [1.3, 0.0], [0.2, -0.45]]
+    stag_canopy, _ = hair.hair_canopy(
+        guides,
+        root_seam=root_seam,
+        wrap=True,
+        split_u=staggered,
+        custom_section=off_center,
+        custom_closed=True,
+    )
+    assert _manifold_audit(stag_canopy) == (0, 0, 0)
+    assert _signed_volume(stag_canopy) > 0.0
