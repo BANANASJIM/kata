@@ -200,6 +200,10 @@ pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads,
             reads.material.insert((*data).to_owned());
         }
     }
+    let context = validated.reachable(&entries, "ShadingContext").struct_fields;
+    if context.contains("reference_frame") {
+        reads.material.insert("reference_frame".into());
+    }
     if reads.material.contains("regional_ramp") {
         reads.material.insert("ramp".into());
     }

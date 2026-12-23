@@ -98,14 +98,23 @@ def test_material_schema_matches_rust_view_parser() -> None:
     assert stencil_pass_fields - {"enabled"} == material_schema.STENCIL_STATE_KEYS
     assert _rust_struct_serde_fields(parse_rs, "RawShadowReceive") == material_schema.SHADOW_RECEIVE_KEYS
 
-    # Top-level `kata_toon` keys from `assets/shading/hybrid.json` inputs + `ramp.rs`.
+    # Top-level `kata_toon` keys from `assets/shading/hybrid.json` inputs + `ramp.rs` + `parse.rs`.
     hybrid = json.loads(HYBRID_SHADING_JSON.read_text(encoding="utf-8"))
     hybrid_toon_keys = {
         entry["path"].split(".")[1] for entry in hybrid["inputs"].values() if entry["path"].startswith("kata_toon.")
     }
+    prefix = "kata_toon.shadow_transition."
+    transition = {
+        entry["path"].removeprefix(prefix): entry["default"]
+        for entry in hybrid["inputs"].values()
+        if entry["path"].startswith(prefix)
+    }
+    assert transition == material_schema.SHADOW_TRANSITION_DEFAULTS
     ramp_rs = (VIEW_MATERIAL_DIR / "ramp.rs").read_text(encoding="utf-8")
     ramp_toon_keys = set(re.findall(r'kata_toon\.get\("([a-z_]+)"\)', ramp_rs))
-    assert (hybrid_toon_keys | ramp_toon_keys) == material_schema.KATA_TOON_KEYS
+    parse_toon_keys = set(re.findall(r'kata_toon\s*\.get\("([a-z_]+)"\)', parse_rs))
+    assert "reference_frame" in parse_toon_keys
+    assert (hybrid_toon_keys | ramp_toon_keys | parse_toon_keys) == material_schema.KATA_TOON_KEYS
 
     # Shadow layer count constant in `kata-view/src/recipe.rs`.
     layer_match = re.search(r"pub const MAX_SHADOW_LAYERS:\s*usize\s*=\s*(\d+);", recipe_rs)

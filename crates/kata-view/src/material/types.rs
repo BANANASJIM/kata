@@ -393,6 +393,8 @@ pub struct StructuredMaterial {
     pub outline: Option<OutlineState>,
     pub ramp: RampData,
     pub has_toon: bool,
+    /// Name of the frame `ShadingContext.reference_frame` holds for this material; None is the camera's.
+    pub reference_frame: Option<String>,
     pub raw_open_pbr: BTreeMap<String, Value>,
     pub raw_kata_toon: BTreeMap<String, Value>,
     pub raw_draw: BTreeMap<String, Value>,

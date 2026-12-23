@@ -19,7 +19,7 @@ use serde::Serialize;
 
 pub use camera::{Camera, Derived, Hold, Lens, Values, aim, side};
 pub use gpu::{Adapter, TextureData};
-pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
+pub use light::{Basis, CAMERA, Frames, LIGHTS, Lit, LitLight};
 pub use material::{
     BlendMode, ChannelType, CompareOp, Component, Coverage, Defaulted, Encoding, Loss, Sampling, Source, StencilOp,
 };
@@ -28,8 +28,8 @@ pub use program::{
     ProgramValue, Reads, ShadingChoice, VertexMode, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Frame, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Options, OutlineScale,
-    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
+    Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Options, OutlineScale, OutlineUnit,
+    Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
 };
 
 pub use image::png_rgba;
@@ -47,6 +47,10 @@ pub enum Error {
     Pattern { pattern: String, known: String },
     #[error("{count} lights are more than the renderer holds, {max}")]
     Lights { count: usize, max: usize },
+    #[error("{0}")]
+    Light(String),
+    #[error("{0}")]
+    Frame(String),
     #[error("no lighting {name}; options.lighting names: {known}; or give a lighting value")]
     Lighting { name: String, known: String },
     #[error("{0}")]
@@ -163,8 +167,31 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
     ))
 }
 
-fn collect_defaults(lit: &Lit, scene: &Scene, camera: &Camera, given: &Camera, options: &Options) -> Vec<String> {
-    let mut defaults = lit.fallbacks();
+/// Every light, drawn shadow layer and drawn material that names a frame the caller did not give.
+fn frame_fallbacks(view: &gpu::View, materials: &BTreeMap<String, material::StructuredMaterial>) -> Vec<String> {
+    let lights = view.lit.lights.iter().enumerate();
+    let lights = lights.map(|(index, light)| (format!("lighting.lights[{index}].frame"), light.asked.as_str()));
+    let reads = &view.program.reads.material;
+    let shadowed = view.shadows.resolution > 0 && !view.lit.lights.is_empty() && reads.contains("shadows");
+    let layers = view.shadows.layers.iter().enumerate().filter(|_| shadowed);
+    let layers =
+        layers.filter_map(|(index, layer)| Some((format!("shadows.layers[{index}].frame"), layer.frame.as_deref()?)));
+    let read = reads.contains("reference_frame");
+    let materials = materials.iter().filter(|_| read).filter_map(|(name, material)| {
+        Some((
+            format!("{name}: kata_toon.reference_frame"),
+            material.reference_frame.as_deref()?,
+        ))
+    });
+    lights
+        .chain(layers)
+        .chain(materials)
+        .filter_map(|(path, name)| light::fallback(view.frames, &path, name))
+        .collect()
+}
+
+fn collect_defaults(scene: &Scene, camera: &Camera, given: &Camera, options: &Options) -> Vec<String> {
+    let mut defaults = Vec::new();
     if camera != given {
         defaults.push(format!(
             "camera: shows more on two sides to fill a picture of {:?}; its own shape is {:.4} wide to 1 high",
@@ -203,7 +230,6 @@ fn render_core(
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
-        head: light::head(frames, &camera),
         frames,
         outline: recipe.outline,
         shadows: &recipe.shadows,
@@ -219,7 +245,8 @@ fn render_core(
     if camera.mirrored() {
         drawn.mirror(size);
     }
-    let defaults = collect_defaults(&lit, scene, &camera, given, options);
+    let mut defaults = frame_fallbacks(&view, materials);
+    defaults.extend(collect_defaults(scene, &camera, given, options));
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
@@ -292,6 +319,8 @@ pub fn render_values(
     options: &Options,
     frames: &Frames,
 ) -> Result<Output, Error> {
+    light::validate_frames(frames)?;
+    light::validate_layers(&recipe.shadows)?;
     if options.size.contains(&0) {
         return Err(Error::Size(options.size));
     }

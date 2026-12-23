@@ -28,6 +28,8 @@ pub struct Protocol {
     pub parts: BTreeMap<String, PartType>,
     pub expressions: Expressions,
     pub internal_morphs: InternalMorphs,
+    /// The mirror symmetry a shadow threshold map needs of its UV chart.
+    pub shadow_threshold_uv: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

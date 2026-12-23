@@ -2,6 +2,7 @@
 
 import ast
 import importlib
+import re
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,17 @@ def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
         }
         assert not (words | quoted) & ({name for name, _ in kata.algorithm.TABLE} | set(kata.algorithm.QUERIES)), file
         assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}, file
+
+
+def test_the_shader_abi_names_no_domain() -> None:
+    # Geometry.face is a polygon's index and ShadingContext.eye is the viewpoint.
+    domain = set(DOMAIN_WORDS) - {"face", "eye"}
+    repo = Path(__file__).resolve().parents[2]
+    shaders = [*(repo / "assets" / "shading").glob("*.wgsl"), *(repo / "crates" / "kata-view" / "src").glob("*.wgsl")]
+    assert {"abi.wgsl", "hybrid.wgsl", "host.wgsl", "color.wgsl"} <= {file.name for file in shaders}
+    for file in shaders:
+        words = {part for word in re.findall(r"[A-Za-z_]+", file.read_text().lower()) for part in word.split("_")}
+        assert not words & domain, file.name
 
 
 def test_every_built_in_algorithm_module_is_imported() -> None:

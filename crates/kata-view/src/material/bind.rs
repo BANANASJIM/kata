@@ -8,6 +8,7 @@ use super::types::{
     Bound, ChannelType, Component, Coverage, DEFAULT_RAMP_END, DEFAULT_RAMP_START, Defaulted, Loss, MAGENTA, Source,
     StructuredMaterial,
 };
+use crate::light::CAMERA;
 use crate::program::{Input, Program};
 
 #[must_use]
@@ -188,6 +189,11 @@ pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) ->
                     unread.push(path);
                 }
             }
+            "reference_frame" => {
+                if !reads.material.contains("reference_frame") {
+                    unread.push(path);
+                }
+            }
             "outline" => {
                 if !has_outline {
                     unread.push(path);
@@ -229,6 +235,13 @@ pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) ->
         defaults.push(Defaulted {
             semantic: "kata_toon.ramp".to_owned(),
             value: json!([DEFAULT_RAMP_START, DEFAULT_RAMP_END]),
+            source: Source::Manifest,
+        });
+    }
+    if reads.material.contains("reference_frame") && material.reference_frame.is_none() {
+        defaults.push(Defaulted {
+            semantic: "kata_toon.reference_frame".to_owned(),
+            value: json!(CAMERA),
             source: Source::Manifest,
         });
     }

@@ -79,10 +79,11 @@ pub struct Lighting {
     pub seed: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Light {
-    pub frame: Frame,
+    /// The named frame the light turns with; `camera` is always there, and its forward points at the viewer.
+    pub frame: String,
     pub direction: Aim,
     pub color: [f32; 3],
     pub intensity: f32,
@@ -94,15 +95,6 @@ pub struct Light {
 pub enum Aim {
     Vector([f32; 3]),
     Angles { yaw: f32, pitch: f32 },
-}
-
-/// What a light turns with: the head joint, the body joint, or the camera, whose forward points at the viewer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Frame {
-    Head,
-    Body,
-    Camera,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,15 +133,15 @@ impl Default for Shadows {
 }
 
 /// One directional shadow map layer.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ShadowLayer {
     /// Bitmask selecting casters (`(material.draw.cast_shadow & mask) != 0`); defaults to `1 << index`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caster_mask: Option<u32>,
-    /// Optional reference frame whose +forward blends toward the key light.
+    /// Optional named frame whose +forward blends toward the key light.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub frame: Option<Frame>,
+    pub frame: Option<String>,
     /// Blend in `[0, 1]` from `frame` forward toward the key light.
     pub follow: f32,
     /// Fit orthographic XY tightly to this layer's casters instead of the whole scene.
@@ -211,8 +203,6 @@ pub struct Options {
     pub backend: Backend,
     pub shading: Shading,
     pub lighting: BTreeMap<String, Lighting>,
-    /// The joint, by Kata standard name, that each frame follows.
-    pub frames: BTreeMap<Frame, String>,
 }
 
 const DEFAULT_OPTIONS: &str = include_str!("../../../assets/recipe.json");

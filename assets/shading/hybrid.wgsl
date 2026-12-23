@@ -96,7 +96,8 @@ struct DirectionalThreshold {
     weight: f32,
 }
 
-// Generic directional shadow threshold evaluation against reference frame forward/right/up axes.
+// Compare a threshold map with the light's yaw in a reference frame. The map is painted for light from the frame's right;
+// light from its left reads the map mirrored about u = 0.5, so the UV chart must be symmetric about that line.
 fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> DirectionalThreshold {
     let uv = uv_shadow_threshold(g);
     let front = dot(frame.forward, l);
@@ -114,9 +115,13 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
 
     // Widen transition near front/back mirroring and high elevation, and keep at least one screen-space pixel via fwidth.
     let grazing = 1.0 - abs(side) / max(horiz_len, 1e-5);
-    let adaptive_width = mix(0.015, 0.055, saturate(grazing * 0.6 + abs(up) * 0.4));
+    let adaptive_width = mix(
+        read_shadow_transition_width(uv_shadow_transition_width(g)),
+        read_shadow_transition_grazing_width(uv_shadow_transition_grazing_width(g)),
+        saturate(grazing * 0.6 + abs(up) * 0.4),
+    );
     let fw = fwidth(diff);
-    let half_width = max(adaptive_width, 0.75 * fw);
+    let half_width = max(max(adaptive_width, 0.75 * fw), 1e-5);
 
     let bounds = ramp_bounds();
     let mid = 0.5 * (bounds.x + bounds.y);
@@ -129,7 +134,13 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
     );
 
     // Blend smoothly back to normal shading at extreme vertical elevation and across the mask channel.
-    let elevation_weight = smoothstep(0.15, 0.85, horiz_len);
+    // A texture may give either end, and smoothstep is undefined unless they are in order.
+    let fade_start = saturate(read_shadow_transition_horizontal_start(uv_shadow_transition_horizontal_start(g)));
+    let fade_end = max(
+        saturate(read_shadow_transition_horizontal_end(uv_shadow_transition_horizontal_end(g))),
+        fade_start + 1e-5,
+    );
+    let elevation_weight = smoothstep(fade_start, fade_end, horiz_len);
     let mask = saturate(read_shadow_threshold_mask(uv_shadow_threshold_mask(g)));
     return DirectionalThreshold(coord, footprint, diff, half_width, mask * elevation_weight);
 }
@@ -207,7 +218,7 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
         ramp = vec4<f32>(mix(shadow_color, base, w), w);
     }
     if textured_shadow_threshold() && !physical {
-        let dt = directional_threshold(g, ctx.head, key.direction, shift_tex);
+        let dt = directional_threshold(g, ctx.reference_frame, key.direction, shift_tex);
         var sdf_ramp = filtered_ramp(0u, dt.coord, base, shadow_color, base * 0.72, ctx.cool, dt.footprint);
         if params.cel {
             let w = smoothstep(-dt.half_width, dt.half_width, dt.diff);

@@ -387,6 +387,10 @@ def render(
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
     any of `only`, `hide`, `shader`, `attribute`, `group_by`, `lighting`, `outline`, `shadows`, `msaa`, `present`,
     `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    `frames` maps any name but `"camera"` to the world `[right, up, forward]` axes of something posed, which must be
+    unit length, perpendicular and right-handed (`right x up = forward`). A light, a shadow layer and a
+    material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
+    toward the viewer, and stands in for a name `frames` lacks, as `report.defaults` then tells.
     Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
     continuity diagnostic), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to
     `group_by="part"`, or set `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"`

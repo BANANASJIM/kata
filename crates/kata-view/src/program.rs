@@ -367,6 +367,14 @@ pub fn builtins() -> impl Iterator<Item = (Value, &'static str)> {
     list.into_iter().chain(variants)
 }
 
+/// The default the hybrid program declares for the material value at `path`.
+pub fn hybrid_default(path: &str) -> Value {
+    let (manifest, _) = builtins().find(|(m, _)| m["name"] == "hybrid").expect("hybrid");
+    let inputs = manifest["inputs"].as_object().expect("inputs");
+    let input = inputs.values().find(|input| input["path"] == path);
+    input.expect("a hybrid input")["default"].clone()
+}
+
 /// A diagnostic is itself a program. Raw mode bypasses f16 rounding and blending.
 fn inspect(key: &str) -> Result<Program, Error> {
     let (mut manifest, source) = builtins().find(|(m, _)| m["name"] == "hybrid").expect("hybrid");

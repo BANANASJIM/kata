@@ -350,5 +350,6 @@
       "retract.R"
     ],
     "prefixes": ["expression", "response"]
-  }
+  },
+  "shadow_threshold_uv": "the chart a kata_toon.shadow_threshold map is bound to, UV1 (texcoord 1) by convention, is mirror-symmetric about u = 0.5: the reference frame's right-left mirror takes a point at (u, v) to one at (1 - u, v); the map is painted for light from the frame's right, and light from its left samples (1 - u, v)"
 }

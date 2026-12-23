@@ -23,7 +23,7 @@ use textures::{load_images, texture_descriptor};
 use uniforms::camera_group;
 
 use crate::draw::{Draw, PipelineKey, VertexEntry, schedule};
-use crate::light::{Basis, Frames, Lit};
+use crate::light::{Frames, Lit};
 use crate::material::StructuredMaterial;
 use crate::program::Program;
 use crate::recipe::Options;
@@ -44,7 +44,6 @@ const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 pub struct View<'a> {
     pub camera: &'a Camera,
     pub lit: &'a Lit,
-    pub head: Basis,
     pub frames: &'a Frames,
     pub program: &'a Program,
     pub size: [u32; 2],

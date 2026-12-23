@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::{AlphaMode, MagFilter, MinFilter, Sampler, Wrap};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::ramp::parse_ramp;
 use super::types::{
     CompareOp, Component, CoreSurface, DrawState, MAGENTA, OutlineMode, OutlineState, Prepared, ShadowReceive,
     StencilConfig, StencilKey, StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
 };
+use crate::light;
+use crate::program::hybrid_default;
 use crate::recipe::{MAX_SHADOW_LAYERS, OutlineUnit};
 use crate::scene::Scene;
 use crate::{Error, SceneInput};
@@ -526,6 +528,51 @@ fn parse_outline(value: &Value) -> Option<OutlineState> {
     })
 }
 
+fn parse_reference_frame(name: &str, value: &Value) -> Result<String, Error> {
+    let frame = value.as_str().filter(|frame| light::is_name(frame));
+    frame.map(str::to_owned).ok_or_else(|| {
+        Error::Material(format!(
+            "{name}: kata_toon.reference_frame must name a frame, got {value}"
+        ))
+    })
+}
+
+/// A number of `shadow_transition` as the shader holds it, or None where a texture gives it.
+fn transition_number(name: &str, fields: &Map<String, Value>, key: &str) -> Result<Option<f32>, Error> {
+    let path = format!("kata_toon.shadow_transition.{key}");
+    let value = fields.get(key).cloned().unwrap_or_else(|| hybrid_default(&path));
+    if value.get("image").is_some() {
+        return Ok(None);
+    }
+    let number = read_json::<f32>(&value).filter(|number| number.is_finite());
+    number
+        .map(Some)
+        .ok_or_else(|| Error::Material(format!("{name}: {path} must be a finite number, got {value}")))
+}
+
+fn check_shadow_transition(name: &str, value: &Value) -> Result<(), Error> {
+    let fail = |what: String| Err(Error::Material(format!("{name}: kata_toon.shadow_transition{what}")));
+    let Some(fields) = value.as_object() else {
+        return fail(format!(" must be an object, got {value}"));
+    };
+    for key in ["width", "grazing_width"] {
+        if let Some(width) = transition_number(name, fields, key)?
+            && width <= 0.0
+        {
+            return fail(format!(".{key} must be positive, got {width}"));
+        }
+    }
+    // A textured end can hold anything in 0..1, so the other end only has to leave it room.
+    let start = transition_number(name, fields, "horizontal_start")?.unwrap_or(0.0);
+    let end = transition_number(name, fields, "horizontal_end")?.unwrap_or(1.0);
+    if !(0.0 <= start && start < end && end <= 1.0) {
+        return fail(format!(
+            " needs 0 <= horizontal_start < horizontal_end <= 1, got {start} and {end}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -> Result<Prepared, Error> {
     for name in input.materials.keys() {
         slot(name, "material/")?;
@@ -581,6 +628,14 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
         let outline = sections.kata_toon.get("outline").and_then(parse_outline);
         let ramp = parse_ramp(&sections.kata_toon);
         let has_toon = !sections.kata_toon.is_empty();
+        let reference_frame = sections
+            .kata_toon
+            .get("reference_frame")
+            .map(|value| parse_reference_frame(name, value))
+            .transpose()?;
+        if let Some(value) = sections.kata_toon.get("shadow_transition") {
+            check_shadow_transition(name, value)?;
+        }
         out.materials.insert(
             name.to_owned(),
             StructuredMaterial {
@@ -589,6 +644,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
                 outline,
                 ramp,
                 has_toon,
+                reference_frame,
                 raw_open_pbr: sections.open_pbr,
                 raw_kata_toon: sections.kata_toon,
                 raw_draw: sections.draw,
