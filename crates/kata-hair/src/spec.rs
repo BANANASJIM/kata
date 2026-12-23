@@ -1,0 +1,214 @@
+//! Parameters shared by the card and canopy sweeps.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::section::{SectionProfile, TipMode};
+
+const fn default_split_u() -> f64 {
+    0.30
+}
+const fn default_flute_depth() -> f64 {
+    0.25
+}
+pub fn default_section() -> String {
+    "crescent".to_owned()
+}
+pub fn default_tip() -> String {
+    "welded_point".to_owned()
+}
+pub const fn default_true() -> bool {
+    true
+}
+const fn default_width_scale() -> f64 {
+    1.0
+}
+const fn default_thickness_scale() -> f64 {
+    1.0
+}
+pub const fn default_root_thickness_floor() -> f64 {
+    0.01
+}
+pub const fn default_uv_pad() -> f64 {
+    0.005
+}
+pub fn default_uv_layout() -> String {
+    "atlas_rows".to_owned()
+}
+pub fn default_uv_density() -> String {
+    "area".to_owned()
+}
+pub const fn default_uv_slots() -> usize {
+    8
+}
+
+/// Parameters for [`cards`](crate::cards).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardsSpec {
+    #[serde(default = "default_section")]
+    pub section: String,
+    #[serde(default)]
+    pub custom_section: Option<Vec<[f64; 2]>>,
+    #[serde(default = "default_true")]
+    pub custom_closed: bool,
+    #[serde(default = "default_tip")]
+    pub tip: String,
+    #[serde(default = "default_width_scale")]
+    pub width_scale: f64,
+    #[serde(default = "default_thickness_scale")]
+    pub thickness_scale: f64,
+    #[serde(default = "default_root_thickness_floor")]
+    pub root_thickness_floor: f64,
+    #[serde(default = "default_uv_pad")]
+    pub uv_pad: f64,
+    #[serde(default = "default_uv_layout")]
+    pub uv_layout: String,
+    #[serde(default = "default_uv_density")]
+    pub uv_density: String,
+    #[serde(default = "default_uv_slots")]
+    pub uv_slots: usize,
+    #[serde(default = "default_true")]
+    pub cap_roots: bool,
+}
+
+/// Parameters for [`canopy`](crate::canopy()).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanopySpec {
+    #[serde(default = "default_split_u")]
+    pub split_u: f64,
+    #[serde(default)]
+    pub split_u_per_strand: Option<Vec<f64>>,
+    #[serde(default)]
+    pub wrap: bool,
+    #[serde(default = "default_flute_depth")]
+    pub flute_depth: f64,
+    #[serde(default)]
+    pub flute_depth_values: Option<Vec<f64>>,
+    #[serde(default)]
+    pub flute_depth_profile: Option<Vec<f64>>,
+    #[serde(default)]
+    pub flute_depth_per_seam: Option<Vec<Vec<f64>>>,
+    #[serde(default)]
+    pub flute_depth_overrides: Option<BTreeMap<usize, Vec<f64>>>,
+    #[serde(default)]
+    pub bank_per_strand: Option<Vec<i32>>,
+    #[serde(default)]
+    pub bank_attr: Option<String>,
+    #[serde(default)]
+    pub seam_depth_m: Option<f64>,
+    #[serde(default = "default_section")]
+    pub section: String,
+    #[serde(default)]
+    pub custom_section: Option<Vec<[f64; 2]>>,
+    #[serde(default = "default_true")]
+    pub custom_closed: bool,
+    #[serde(default = "default_tip")]
+    pub tip: String,
+    #[serde(default = "default_width_scale")]
+    pub width_scale: f64,
+    #[serde(default = "default_thickness_scale")]
+    pub thickness_scale: f64,
+    #[serde(default = "default_root_thickness_floor")]
+    pub root_thickness_floor: f64,
+    #[serde(default = "default_uv_pad")]
+    pub uv_pad: f64,
+    #[serde(default = "default_uv_layout")]
+    pub uv_layout: String,
+    #[serde(default = "default_uv_density")]
+    pub uv_density: String,
+    #[serde(default = "default_uv_slots")]
+    pub uv_slots: usize,
+    #[serde(default = "default_true")]
+    pub cap_roots: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UvLayout {
+    SingleRow,
+    AtlasRows,
+    SharedSlots,
+}
+
+pub fn parse_uv_layout(raw: &str) -> Result<UvLayout, String> {
+    match raw {
+        "single_row" => Ok(UvLayout::SingleRow),
+        "atlas_rows" => Ok(UvLayout::AtlasRows),
+        "shared_slots" => Ok(UvLayout::SharedSlots),
+        other => Err(format!(
+            "unknown uv_layout {other:?}; choose 'single_row', 'atlas_rows', or 'shared_slots'"
+        )),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum UvDensity {
+    Area,
+    Equal,
+}
+
+pub fn parse_uv_density(raw: &str) -> Result<UvDensity, String> {
+    match raw {
+        "area" => Ok(UvDensity::Area),
+        "equal" => Ok(UvDensity::Equal),
+        other => Err(format!("unknown uv_density {other:?}; choose 'area' or 'equal'")),
+    }
+}
+
+/// The parsed form of the names in a [`CardsSpec`].
+pub struct ResolvedSpec {
+    pub section: SectionProfile,
+    pub tip_mode: TipMode,
+    pub uv_layout: UvLayout,
+    pub uv_density: UvDensity,
+}
+
+impl CardsSpec {
+    /// Checks every parameter and parses the section, tip and UV names.
+    pub(crate) fn resolve(&self) -> Result<ResolvedSpec, String> {
+        let resolved = ResolvedSpec {
+            section: SectionProfile::resolve(&self.section, self.custom_section.as_deref(), self.custom_closed)?,
+            tip_mode: TipMode::parse(&self.tip)?,
+            uv_layout: parse_uv_layout(&self.uv_layout)?,
+            uv_density: parse_uv_density(&self.uv_density)?,
+        };
+        if !self.width_scale.is_finite() || self.width_scale <= 0.0 {
+            return Err("width_scale must be finite and positive".into());
+        }
+        if !self.thickness_scale.is_finite() || self.thickness_scale < 0.0 {
+            return Err("thickness_scale must be finite and nonnegative".into());
+        }
+        if !self.root_thickness_floor.is_finite() || !(0.0..=1.0).contains(&self.root_thickness_floor) {
+            return Err("root_thickness_floor must be finite and in [0, 1]".into());
+        }
+        if !self.uv_pad.is_finite() || !(0.0..0.45).contains(&self.uv_pad) {
+            return Err("uv_pad must be in [0, 0.45)".into());
+        }
+        if self.uv_slots == 0 {
+            return Err("uv_slots must be at least 1".into());
+        }
+        Ok(resolved)
+    }
+}
+
+impl CanopySpec {
+    /// The parameters of the locks that hang below the canopy shell.
+    pub(crate) fn cards(&self) -> CardsSpec {
+        CardsSpec {
+            section: self.section.clone(),
+            custom_section: self.custom_section.clone(),
+            custom_closed: self.custom_closed,
+            tip: self.tip.clone(),
+            width_scale: self.width_scale,
+            thickness_scale: self.thickness_scale,
+            root_thickness_floor: self.root_thickness_floor,
+            uv_pad: self.uv_pad,
+            uv_layout: self.uv_layout.clone(),
+            uv_density: self.uv_density.clone(),
+            uv_slots: self.uv_slots,
+            cap_roots: self.cap_roots,
+        }
+    }
+}

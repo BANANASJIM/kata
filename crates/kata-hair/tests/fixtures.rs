@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use kata_hair::canopy::{CanopySpec, canopy};
-use kata_hair::{CardsSpec, cards};
+use kata_hair::{CanopySpec, CardsSpec, canopy, cards};
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde_json::{Value, json};

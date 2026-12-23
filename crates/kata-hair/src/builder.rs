@@ -85,6 +85,17 @@ pub struct PolyCorner {
     pub flow: [f32; 2],
 }
 
+/// One ring edge of a longitudinal strip quad: two neighboring points that share V, smooth group and frame.
+#[derive(Clone, Copy, Debug)]
+pub struct StripEdge {
+    pub points: [u64; 2],
+    pub smooth_group: u32,
+    pub v0: f32,
+    pub v1: f32,
+    pub s: DVec3,
+    pub t: DVec3,
+}
+
 #[derive(Clone, Debug)]
 struct PolyFace {
     corners: Vec<PolyCorner>,
@@ -292,6 +303,35 @@ impl CardBuilder {
             is_outer,
             strand_index,
         });
+    }
+
+    /// Emits the quad between ring edges `top` and `bottom`, whose points run along increasing `u0` and `u1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_strip_quad(
+        &mut self,
+        top: &StripEdge,
+        bottom: &StripEdge,
+        u0: [f32; 2],
+        u1: [f32; 2],
+        regions: &[usize],
+        is_outer: bool,
+        strand_index: i32,
+    ) {
+        let corner = |edge: &StripEdge, side: usize| PolyCorner {
+            point_id: edge.points[side],
+            smooth_group: edge.smooth_group,
+            uv0: [u0[side], edge.v0],
+            uv1: [u1[side], edge.v1],
+            tangent_u: if is_outer { edge.s } else { -edge.s },
+            tangent_v: -edge.t,
+            flow: [0.0, -1.0],
+        };
+        self.push_quad(
+            [corner(top, 0), corner(bottom, 0), corner(bottom, 1), corner(top, 1)],
+            regions,
+            is_outer,
+            strand_index,
+        );
     }
 
     /// Emits one closed/open ring of topological point IDs at a station frame with uniform morph delta.

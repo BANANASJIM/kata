@@ -12,31 +12,13 @@ use crate::builder::{
     CardBuilder, collect_discrete_int_columns, read_curve_root_uv, split_cap_v_ranges, subset_discrete_ints,
 };
 use crate::section::{SectionProfile, TipMode};
-use crate::{compute_uv_slots, parse_uv_density, parse_uv_layout};
+use crate::spec::{
+    default_root_thickness_floor, default_section, default_tip, default_true, default_uv_density, default_uv_layout,
+    default_uv_pad, default_uv_slots, parse_uv_density, parse_uv_layout,
+};
+use crate::uv::slots::compute_uv_slots;
 
 const MIN_LEN: f64 = 1e-9;
-
-fn default_section() -> String {
-    "crescent".to_owned()
-}
-fn default_tip() -> String {
-    "welded_point".to_owned()
-}
-const fn default_uv_pad() -> f64 {
-    0.005
-}
-fn default_uv_layout() -> String {
-    "atlas_rows".to_owned()
-}
-fn default_uv_density() -> String {
-    "area".to_owned()
-}
-const fn default_uv_slots() -> usize {
-    8
-}
-const fn default_root_thickness_floor() -> f64 {
-    0.01
-}
 
 /// Parameters for [`sheet`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -66,10 +48,6 @@ pub struct SheetSpec {
     pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 /// Report returned by [`sheet`].

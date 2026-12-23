@@ -1,0 +1,85 @@
+//! Strand-by-strand card sweep.
+
+use kata_lib::curve::CurveGraph;
+use kata_model::Mesh;
+
+use crate::builder::split_cap_v_ranges;
+use crate::report::CardsReport;
+use crate::section::TipMode;
+use crate::spec::CardsSpec;
+use crate::sweep::{BranchState, SweepContext, SweepTotals, alloc_strip_groups, sweep_segment};
+
+/// Sweeps directed-tree edge-curve `Geometry` IR into anime hair cards.
+///
+/// Supports closed 6-8-vert cross-sections, crease-split ridge normals, manifold `out_degree >= 2`
+/// Y-splits, clean anime tips, dual UV0/UV1 (`single_row`, `atlas_rows`, `shared_slots`), `tangent`,
+/// `flow`, `curve_u`, `strand_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
+#[allow(clippy::similar_names)]
+pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), String> {
+    let resolved = spec.resolve()?;
+    let graph = CurveGraph::from_mesh(curves)?;
+    let ctx = SweepContext::new(&graph, spec, resolved);
+    let root_segs = ctx.root_segments();
+    let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs);
+    let buckets = ctx.section.strip_smooth_buckets();
+
+    let mut builder = ctx.builder();
+    let mut totals = SweepTotals::new();
+    let mut max_aspect_distortion = 1.0_f64;
+
+    for (ri, (&si, slot)) in root_segs.iter().zip(&uv_slots).enumerate() {
+        let du = (slot.u0_range[1] - slot.u0_range[0]).max(1e-9);
+        let dv = (slot.v0_range[1] - slot.v0_range[0]).max(1e-9);
+        let uv_ar = dv / du;
+        let phys_ar = phys_aspects[ri];
+        let dist = (phys_ar / uv_ar).max(uv_ar / phys_ar);
+        if dist > max_aspect_distortion {
+            max_aspect_distortion = dist;
+        }
+
+        let (uv1_inner_v_range, uv1_root_cap_v, uv1_tip_cap_v) = split_cap_v_ranges(
+            slot.uv1_v_range,
+            ctx.section.closed && spec.cap_roots,
+            ctx.section.closed && ctx.tip_mode != TipMode::WeldedPoint,
+        );
+        let state = BranchState {
+            strand_index: i32::try_from(ri).unwrap_or(i32::MAX),
+            u0_range: slot.u0_range,
+            v0_range: slot.v0_range,
+            uv1_outer_u: slot.uv1_outer_u,
+            uv1_inner_u: slot.uv1_inner_u,
+            uv1_v_range: slot.uv1_v_range,
+            uv1_inner_v_range,
+            uv1_root_cap_v,
+            uv1_tip_cap_v,
+            start: None,
+            start_vertex_idx: 1,
+            strip_groups: alloc_strip_groups(&mut builder, &buckets),
+            detach_width_blend: None,
+        };
+        sweep_segment(&ctx, &mut builder, si, &state, &mut totals);
+    }
+
+    let outer_faces = builder.outer_face_count();
+    let inner_faces = builder.inner_face_count();
+    let mesh = builder.build()?;
+    let polygons = mesh.polygon_count();
+
+    let [min_uv_width_px_at_1k, min_uv1_width_px_at_1k] = totals.min_widths_px_at_1k();
+    let report = CardsReport {
+        strands: root_segs.len(),
+        segments: ctx.segments.len(),
+        splits: totals.splits,
+        section: ctx.section.name,
+        tip: spec.tip.clone(),
+        uv_layout: spec.uv_layout.clone(),
+        uv_density: spec.uv_density.clone(),
+        polygons,
+        outer_faces,
+        inner_faces,
+        min_uv_width_px_at_1k,
+        min_uv1_width_px_at_1k,
+        max_aspect_distortion,
+    };
+    Ok((mesh, report))
+}
