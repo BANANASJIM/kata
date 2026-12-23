@@ -1621,6 +1621,9 @@ def test_unified_colorspace_across_gltf_usd_and_mtlx(tmp_path: Path) -> None:
     packed_mr = back[next(k for k in back if k.startswith("image/packed_mr"))]
     assert isinstance(packed_mr, Image)
     assert abs(int(packed_mr.pixels[0, 0, 1]) - 55) <= 1
+    norm_out = back["image/normal_srgb"]
+    assert isinstance(norm_out, Image)
+    assert norm_out.pixels[0, 0].tolist() == [128, 128, 255, 255]
     glb_suspects = [e["note"] for e in glb_rep["manifest"] if e["kind"] == "suspect"]
     assert any("roughness" in note and "sRGB" in note for note in glb_suspects)
     assert any("normal_srgb" in note and "sRGB" in note for note in glb_suspects)
@@ -1778,6 +1781,15 @@ def test_export_glb_khr_materials_anisotropy_and_emissive_strength_validate(tmp_
     assert val_s["issues"]["numErrors"] == 0
     assert val_s["issues"]["numWarnings"] == 0
 
+    # external.read round-trips scalar KHR_materials_emissive_strength and KHR_materials_anisotropy cleanly.
+    back_s, read_rep_s = kata.io.external.read(scalar_path)
+    assert read_rep_s["losses"] == []
+    read_mat_s = back_s["material/hair"]
+    assert isinstance(read_mat_s, Data)
+    assert read_mat_s.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
+    assert read_mat_s.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
+    assert read_mat_s.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
+
     # Preview transform preserves full HDR emission_luminance and hue as well.
     mapped, _ = kata.map_for_export({"part/tri": tri, "material/hair": scalar_mat}, "gltf")
     mat_prev = mapped["material/hair"]
@@ -1809,6 +1821,65 @@ def test_export_glb_khr_materials_anisotropy_and_emissive_strength_validate(tmp_
     val_t = _validate_vrm(tex_path)
     assert val_t["issues"]["numErrors"] == 0
     assert val_t["issues"]["numWarnings"] == 0
+
+
+def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path: Path) -> None:
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        },
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/hair",)},
+    )
+    aniso_img = Image(np.full((2, 2, 4), [200, 0, 0, 255], dtype=np.uint8), "linear")
+    tex_mat = Data(
+        {
+            "open_pbr": {
+                "base_color": [0.2, 0.15, 0.3],
+                "specular_roughness": 0.35,
+                "specular_roughness_anisotropy": {"image": "image/aniso", "component": "r"},
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    glb_tex, _ = kata.export_glb({"part/tri": tri, "material/hair": tex_mat, "image/aniso": aniso_img})
+    tex_path = tmp_path / "aniso_tex_rt.glb"
+    tex_path.write_bytes(glb_tex)
+    back_t, read_rep_t = kata.io.external.read(tex_path)
+    read_mat_t = back_t["material/hair"]
+    assert isinstance(read_mat_t, Data)
+    aniso_read = read_mat_t.value["open_pbr"]["specular_roughness_anisotropy"]
+    assert aniso_read["component"] == "b"
+    assert any(
+        "KHR_materials_anisotropy.anisotropyTexture RG tangent direction" in loss for loss in read_rep_t["losses"]
+    )
+
+    # VRM export + external.read preserves HDR emissive strength and scalar anisotropy too.
+    vrm_mat_data = {
+        "open_pbr": {
+            "base_color": [0.2, 0.15, 0.3],
+            "specular_roughness": 0.35,
+            "specular_roughness_anisotropy": 0.75,
+            "emission_color": [1.0, 0.5, 0.2],
+            "emission_luminance": 5.0,
+        },
+        "kata_toon": {"shade_color": [0.1, 0.1, 0.2]},
+        "draw": {},
+    }
+    expected_aniso = float(materialx.translate_to_gltf_pbr(vrm_mat_data, name="skin")[0]["anisotropy_strength"])
+    vrm_bytes, _ = kata.export_vrm(_humanoid_values(material_data=vrm_mat_data), meta=META)
+    vrm_path = tmp_path / "aniso_emissive.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+    back_vrm, read_rep_vrm = kata.io.external.read(vrm_path)
+    assert not any("material/skin" in loss for loss in read_rep_vrm["losses"])
+    read_vrm_mat = back_vrm["material/skin"]
+    assert isinstance(read_vrm_mat, Data)
+    assert read_vrm_mat.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
+    assert read_vrm_mat.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
+    assert read_vrm_mat.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
 
 
 def test_vrm_mtoon_textured_outline_color_logs_loss_and_preserves_factor() -> None:

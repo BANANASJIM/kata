@@ -90,6 +90,12 @@ def _translate_pbr(pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: st
 def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], subject: str, losses: list[str]) -> None:
     emissive_tex = raw_mat.get("emissiveTexture")
     factor = raw_mat.get("emissiveFactor")
+    strength_ext = raw_mat.get("emissiveStrength")
+    ext_strength = (
+        float(strength_ext["emissiveStrength"])
+        if isinstance(strength_ext, Mapping) and strength_ext.get("emissiveStrength") is not None
+        else 1.0
+    )
     if emissive_tex is not None:
         binding = _binding(emissive_tex, subject=subject, losses=losses)
         lum = float(max(factor)) if factor else 1.0
@@ -98,11 +104,37 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
             if any(abs(c - 1.0) > _EPS for c in tint):
                 binding["factor"] = tint
         open_pbr["emission_color"] = binding
-        open_pbr["emission_luminance"] = lum
+        open_pbr["emission_luminance"] = lum * ext_strength
     elif factor is not None and max(factor) > 0.0:
         lum = float(max(factor))
-        open_pbr["emission_luminance"] = lum
+        open_pbr["emission_luminance"] = lum * ext_strength
         open_pbr["emission_color"] = [float(c) / lum for c in factor]
+
+
+def _translate_anisotropy(
+    raw_mat: Mapping[str, Any],
+    open_pbr: dict[str, Any],
+    subject: str,
+    losses: list[str],
+) -> None:
+    aniso = raw_mat.get("anisotropy")
+    if not isinstance(aniso, Mapping):
+        return
+    raw_strength = aniso.get("anisotropyStrength")
+    strength = float(raw_strength) if raw_strength is not None else 0.0
+    aniso_tex = aniso.get("anisotropyTexture")
+    if isinstance(aniso_tex, Mapping):
+        binding = _binding(aniso_tex, subject=subject, losses=losses)
+        binding["component"] = "b"
+        if raw_strength is not None and abs(strength - 1.0) > _EPS:
+            binding["factor"] = strength
+        open_pbr["specular_roughness_anisotropy"] = binding
+        losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
+    elif strength > _EPS:
+        open_pbr["specular_roughness_anisotropy"] = strength
+    raw_rot = aniso.get("anisotropyRotation")
+    if raw_rot is not None and abs(float(raw_rot)) > _EPS:
+        losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyRotation")
 
 
 def _translate_draw(raw_mat: Mapping[str, Any], draw: dict[str, Any]) -> None:
@@ -128,6 +160,7 @@ def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]
     if raw_mat.get("occlusionTexture") is not None:
         losses.append(f"{subject}: occlusionTexture")
     _translate_emission(raw_mat, open_pbr, subject, losses)
+    _translate_anisotropy(raw_mat, open_pbr, subject, losses)
     _translate_draw(raw_mat, draw)
 
     mtoon = raw_mat.get("mtoon")

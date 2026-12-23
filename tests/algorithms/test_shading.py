@@ -1534,6 +1534,128 @@ def test_bake_ao_thin_occluder_independent_of_max_distance() -> None:
     np.testing.assert_allclose(ao_short.point["ao"], ao_long.point["ao"], atol=1e-6)
 
 
+def test_bake_ao_concave_crease_and_sealed_inward_box() -> None:
+    # 90-degree concave crease along x=0, z=0, y in [-2, 2]:
+    # vertex 1 = (0, 0, 0) is an interior crease vertex; vertex 4 = (1.5, 0, 0) is mid-floor.
+    crease_pts = np.array(
+        [
+            [0.0, -2.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.5, -2.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [1.5, 2.0, 0.0],
+            [3.0, -2.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [0.0, -2.0, 2.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 2.0, 2.0],
+        ],
+        dtype=np.float32,
+    )
+    crease_tris = [
+        0,
+        3,
+        4,
+        0,
+        4,
+        1,
+        1,
+        4,
+        5,
+        1,
+        5,
+        2,
+        3,
+        6,
+        7,
+        3,
+        7,
+        4,
+        4,
+        7,
+        8,
+        4,
+        8,
+        5,
+        0,
+        1,
+        10,
+        0,
+        10,
+        9,
+        1,
+        2,
+        11,
+        1,
+        11,
+        10,
+    ]
+    crease_mesh = Geometry.polygons(crease_pts, crease_tris)
+    crease_ao, _ = shading.bake_ao(crease_mesh, rays=128, max_distance_m=3.0, seed=7)
+    ao_crease = float(crease_ao.point["ao"][1])
+    ao_floor = float(crease_ao.point["ao"][4])
+    assert ao_crease < 0.78
+    assert ao_crease < ao_floor - 0.1
+
+    # Sealed inward-facing cube [0, 1]^3 must report AO == 0.0 at every corner.
+    cube_pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    cube_tris = [
+        0,
+        1,
+        2,
+        0,
+        2,
+        3,
+        4,
+        6,
+        5,
+        4,
+        7,
+        6,
+        0,
+        4,
+        5,
+        0,
+        5,
+        1,
+        3,
+        2,
+        6,
+        3,
+        6,
+        7,
+        0,
+        3,
+        7,
+        0,
+        7,
+        4,
+        1,
+        5,
+        6,
+        1,
+        6,
+        2,
+    ]
+    cavity_mesh = Geometry.polygons(cube_pts, cube_tris)
+    cavity_ao, _ = shading.bake_ao(cavity_mesh, rays=64, max_distance_m=3.0, seed=7)
+    np.testing.assert_array_equal(cavity_ao.point["ao"], np.zeros(8, dtype=np.float32))
+
+
 def test_recompute_normals_reflex_corner_weights_270_degrees() -> None:
     # Concave L-shaped hexagon in XY (normal +Z) with a 270 deg reflex interior corner at vertex 3 = (1, 1, 0),
     # joined along edge (2, 1, 0)-(1, 1, 0) to a vertical quad (normal -Y) with a 90 deg corner at vertex 3.

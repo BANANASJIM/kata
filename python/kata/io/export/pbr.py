@@ -193,7 +193,7 @@ def _apply_normal_and_occlusion(
 ) -> None:
     normal = gltf_pbr.get("normal")
     if isinstance(normal, Mapping) and "image" in normal:
-        ref = _make_tex_ref(normal, images, "linear", subject, manifest)
+        ref = _make_tex_ref(normal, images, "linear", subject, manifest, raw_data=True)
         scale = normal.get("scale")
         if _is_number(scale):
             ref["scale"] = float(scale)

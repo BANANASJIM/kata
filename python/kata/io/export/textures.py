@@ -99,10 +99,10 @@ class _ImageRegistry:
         self.manifest = manifest
         self.rgba8: dict[str, NDArray[np.uint8]] = {}
         self.spaces: dict[str, Literal["srgb", "linear"]] = {}
-        self._slot_keys: dict[tuple[str, str], str] = {}
+        self._slot_keys: dict[tuple[str, str, bool], str] = {}
 
-    def register(self, slot: str, target_space: Literal["srgb", "linear"]) -> str:
-        cache_key = (slot, target_space)
+    def register(self, slot: str, target_space: Literal["srgb", "linear"], *, raw_data: bool = False) -> str:
+        cache_key = (slot, target_space, raw_data)
         if cache_key in self._slot_keys:
             return self._slot_keys[cache_key]
         image = _lookup_image(self.values, slot)
@@ -110,7 +110,7 @@ class _ImageRegistry:
         key = base_name if base_name not in self.rgba8 else f"{base_name}_{target_space}"
         while key in self.rgba8:
             key = f"{key}_1"
-        pixels = self.convert_rgba8(image, slot, target_space)
+        pixels = self.convert_rgba8(image, slot, target_space, raw_data=raw_data)
         self.rgba8[key] = pixels
         self.spaces[key] = target_space
         self._slot_keys[cache_key] = key
@@ -131,9 +131,13 @@ class _ImageRegistry:
         image: Image,
         slot: str,
         target_space: Literal["srgb", "linear"],
+        *,
+        raw_data: bool = False,
     ) -> NDArray[np.uint8]:
         rgba = _expand_rgba(image.pixels, slot)
-        if rgba.dtype == np.uint8 and image.colorspace == target_space:
+        if raw_data and image.colorspace == "srgb":
+            _warn_srgb_data_binding(self.manifest, f"image {slot}", "normal texture", slot)
+        if rgba.dtype == np.uint8 and (raw_data or image.colorspace == target_space):
             return np.ascontiguousarray(rgba, dtype=np.uint8)
         floats = _image_to_float(image, slot)
         notes: list[str] = []
@@ -141,15 +145,16 @@ class _ImageRegistry:
             clamped = bool((floats < 0.0).any() or (floats > 1.0).any())
             suffix = " (clamped to [0, 1])" if clamped else ""
             notes.append(f"quantized {rgba.dtype} to uint8 RGBA{suffix}")
-        if image.colorspace == "srgb" and target_space == "linear":
-            floats = floats.copy()
-            floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
-            notes.append("decoded sRGB to linear")
-            _warn_srgb_data_binding(self.manifest, f"image {slot}", "linear texture slot", slot)
-        elif image.colorspace == "linear" and target_space == "srgb":
-            floats = floats.copy()
-            floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
-            notes.append("encoded linear to sRGB")
+        if not raw_data:
+            if image.colorspace == "srgb" and target_space == "linear":
+                floats = floats.copy()
+                floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
+                notes.append("decoded sRGB to linear")
+                _warn_srgb_data_binding(self.manifest, f"image {slot}", "linear texture slot", slot)
+            elif image.colorspace == "linear" and target_space == "srgb":
+                floats = floats.copy()
+                floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
+                notes.append("encoded linear to sRGB")
         if notes:
             _manifest_entry(self.manifest, "converted", f"image {slot}", "; ".join(notes))
         quantized = np.rint(np.clip(floats, 0.0, 1.0) * _MAX_U8).astype(np.uint8)
@@ -195,14 +200,16 @@ def _tex_coord(binding: Mapping[str, Any], subject: str) -> int:
     return raw
 
 
-def _make_tex_ref(
+def _make_tex_ref(  # noqa: PLR0913
     binding: Mapping[str, Any],
     images: _ImageRegistry,
     target_space: Literal["srgb", "linear"],
     subject: str,
     manifest: list[dict[str, Any]],
+    *,
+    raw_data: bool = False,
 ) -> dict[str, Any]:
-    ref: dict[str, Any] = {"image": images.register(str(binding["image"]), target_space)}
+    ref: dict[str, Any] = {"image": images.register(str(binding["image"]), target_space, raw_data=raw_data)}
     tc = _tex_coord(binding, subject)
     if tc != 0:
         ref["texCoord"] = tc
