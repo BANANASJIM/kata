@@ -29,22 +29,7 @@ _GLTF_EXTENSION_DEFAULTS: dict[str, Any] = {
     "iridescence_thickness": 100.0,
     "thickness": 0.0,
     "attenuation_color": [1.0, 1.0, 1.0],
-    "anisotropy_strength": 0.0,
-    "anisotropy_rotation": 0.0,
     "dispersion": 0.0,
-}
-_VRM1_MTOON_RANGES: dict[str, tuple[float | None, float | None]] = {
-    "renderQueueOffsetNumber": (-9, 9),
-    "shadeColorFactor": (0.0, 1.0),
-    "shadingToonyFactor": (0.0, 1.0),
-    "giEqualizationFactor": (0.0, 1.0),
-    "matcapFactor": (0.0, 1.0),
-    "parametricRimColorFactor": (0.0, 1.0),
-    "rimLightingMixFactor": (0.0, 1.0),
-    "parametricRimFresnelPowerFactor": (0.0, None),
-    "outlineWidthFactor": (0.0, None),
-    "outlineColorFactor": (0.0, 1.0),
-    "outlineLightingMixFactor": (0.0, 1.0),
 }
 _TRI_CORNERS = 3
 _RGB_CHANNELS = 3
@@ -81,6 +66,23 @@ def _manifest_entry(
     **extra: Any,
 ) -> None:
     manifest.append({"kind": kind, "subject": subject, "note": note, **extra})
+
+
+def _warn_srgb_data_binding(
+    manifest: list[dict[str, Any]],
+    subject: str,
+    channel: str,
+    slot: str,
+    *,
+    component: str | None = None,
+) -> None:
+    if str(component or "r").lower() not in ("a", "w"):
+        _manifest_entry(
+            manifest,
+            "suspect",
+            subject,
+            f"{channel} binds sRGB image {slot!r} on a non-color data channel; prefer colorspace='linear'",
+        )
 
 
 def _build_report(

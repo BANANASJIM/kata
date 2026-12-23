@@ -57,6 +57,11 @@ def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> di
     }
 
 
+def profile_mtoon_ranges(profile: str | Path = "vrm1") -> dict[str, tuple[float | None, float | None]]:
+    """Return canonical MToon clamp ranges from the built-in or file-based export profile."""
+    return _kata.kernel_profile_mtoon_ranges(str(profile))
+
+
 def export_glb(  # noqa: PLR0913
     parts: Mapping[str, Mesh],
     materials: Mapping[str, Mapping[str, Any]],

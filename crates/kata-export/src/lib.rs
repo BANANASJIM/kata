@@ -214,6 +214,42 @@ fn map_scalar_point_attr(
     true
 }
 
+fn perpendicular_unit(n: Vec3) -> Vec3 {
+    let axis = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    axis.cross(n).normalize()
+}
+
+fn reorthogonalize_tangents(mesh: &mut kata_model::Mesh, normals: &[[f32; 3]]) {
+    for key in ["tangent", "TANGENT"] {
+        let Some(attr) = mesh.attributes.get_mut(key) else {
+            continue;
+        };
+        if !attr.is_vertex_floats() || !matches!(attr.width, 3 | 4) || attr.rows() != normals.len() {
+            continue;
+        }
+        let width = attr.width;
+        if let Values::F32(ref mut col) = attr.values {
+            let mut updated = Vec::with_capacity(col.len());
+            for (chunk, &n_arr) in col.chunks_exact(width).zip(normals.iter()) {
+                let n = Vec3::from_array(n_arr);
+                let t_raw = Vec3::new(chunk[0], chunk[1], chunk[2]);
+                let orth = t_raw
+                    .is_finite()
+                    .then(|| t_raw.try_normalize())
+                    .flatten()
+                    .filter(|t| n.dot(*t).abs() <= 0.9999)
+                    .and_then(|t| (t - n * n.dot(t)).try_normalize())
+                    .unwrap_or_else(|| perpendicular_unit(n));
+                updated.extend_from_slice(&orth.to_array());
+                if width == 4 {
+                    updated.push(if chunk[3] < 0.0 { -1.0 } else { 1.0 });
+                }
+            }
+            *col = updated.into();
+        }
+    }
+}
+
 fn map_normal_and_outline_attributes(
     tree: &mut PartTree,
     shading_normals: ShadingNormalPolicy,
@@ -231,7 +267,9 @@ fn map_normal_and_outline_attributes(
             match shading_normals {
                 ShadingNormalPolicy::BakeToNormal => {
                     mesh.attributes.remove("_SHADING_NORMAL");
-                    mesh.normals = Some(unit_vec3_column(values));
+                    let baked = unit_vec3_column(values);
+                    reorthogonalize_tangents(mesh, &baked);
+                    mesh.normals = Some(baked);
                     entry(
                         manifest,
                         Kind::Converted,

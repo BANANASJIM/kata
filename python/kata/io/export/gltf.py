@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import packing
@@ -19,10 +20,56 @@ from kata.io.export.textures import _ImageRegistry
 from kata.kernels import native
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
     from pathlib import Path
 
     from kata.core.value import Value
+
+
+def _iter_tex_coords(node: Any) -> Iterator[int]:
+    if isinstance(node, Mapping):
+        if "image" in node and isinstance(node["image"], str):
+            yield int(node.get("texCoord", 0))
+            return
+        for val in node.values():
+            yield from _iter_tex_coords(val)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            yield from _iter_tex_coords(item)
+
+
+def _part_texcoords(part: Mapping[str, Any]) -> set[int]:
+    sets: set[int] = set()
+    if part.get("uvs") is not None:
+        sets.add(0)
+    attrs = part.get("attributes")
+    if isinstance(attrs, Mapping):
+        for name in attrs:
+            if name.startswith("uv") and len(name) > len("uv") and not name[2:].startswith("0") and name[2:].isdigit():
+                sets.add(int(name[2:]))
+            elif name.startswith("TEXCOORD_") and name[len("TEXCOORD_") :].isdigit():
+                sets.add(int(name[len("TEXCOORD_") :]))
+    return sets
+
+
+def _validate_part_material_texcoords(
+    parts: Mapping[str, Mapping[str, Any]],
+    materials: Mapping[str, Mapping[str, Any]],
+    mtoons: Mapping[str, Mapping[str, Any]] | None = None,
+) -> None:
+    mtoon_map = mtoons or {}
+    for path, part in parts.items():
+        mat_name = part.get("material")
+        if not isinstance(mat_name, str):
+            continue
+        available = _part_texcoords(part)
+        required = set(_iter_tex_coords(materials.get(mat_name))) | set(_iter_tex_coords(mtoon_map.get(mat_name)))
+        missing = sorted(required - available)
+        if missing:
+            message = (
+                f"part {path!r} uses material {mat_name!r} referencing TEXCOORD_{missing[0]}, "
+                f"but primitive provides TEXCOORD sets {sorted(available)}"
+            )
+            raise ValueError(message)
 
 
 def _filter_faceless_geometries(
@@ -116,6 +163,7 @@ def export_glb(
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
     materials, _ = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=False)
+    _validate_part_material_texcoords(collected.parts, materials)
     data, native_manifest = native.export_glb(
         collected.parts,
         materials,
@@ -180,6 +228,7 @@ def export_vrm(  # noqa: PLR0913
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
     materials, mtoons = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=True)
+    _validate_part_material_texcoords(collected.parts, materials, mtoons)
     data, native_manifest = native.export_vrm(
         collected.parts,
         materials,

@@ -78,15 +78,15 @@ def _mtlx_color_space(
     explicit = binding.get("colorspace")
     if explicit:
         return _COLORSPACE_MTLX.get(str(explicit), str(explicit))
-    if is_component:
+    if slot_space == "srgb":
+        return "srgb_texture"
+    if is_component or img_type not in ("color3", "color4"):
         return "raw"
-    if img_type in ("color3", "color4"):
-        return _COLORSPACE_MTLX.get(slot_space, "srgb_texture")
-    return "raw"
+    return _COLORSPACE_MTLX.get(slot_space, "raw")
 
 
-def _preview_color_space(binding: Mapping[str, Any], *, is_color: bool, slot_space: str) -> str:
-    if not is_color:
+def _preview_color_space(binding: Mapping[str, Any], *, is_normal: bool, slot_space: str) -> str:
+    if is_normal:
         return "raw"
     explicit = binding.get("colorspace")
     if explicit:
@@ -236,7 +236,7 @@ def _create_preview_texture(
     input_name: str,
     binding: Mapping[str, Any],
     *,
-    is_color: bool,
+    is_normal: bool = False,
     scale_vec4: tuple[float, float, float, float] | None = None,
 ) -> Any:
     pxr = ctx.pxr
@@ -249,7 +249,7 @@ def _create_preview_texture(
     texcoord = int(binding.get("texcoord", 0))
     tex.CreateInput("st", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(_preview_texcoord_out(ctx, texcoord))
     tex.CreateInput("sourceColorSpace", pxr.sdf.ValueTypeNames.Token).Set(
-        _preview_color_space(binding, is_color=is_color, slot_space=slot_space)
+        _preview_color_space(binding, is_normal=is_normal, slot_space=slot_space)
     )
     sampler = binding.get("sampler")
     if isinstance(sampler, Mapping):
@@ -279,7 +279,7 @@ def _wire_preview_color(
         )
         scaled = (rgb[0] * multiplier, rgb[1] * multiplier, rgb[2] * multiplier)
         scale = (*scaled, 1.0) if any(abs(c - 1.0) > _EPS for c in scaled) else None
-        tex = _create_preview_texture(ctx, input_name, value, is_color=True, scale_vec4=scale)
+        tex = _create_preview_texture(ctx, input_name, value, scale_vec4=scale)
         rgb_out = tex.CreateOutput("rgb", pxr.sdf.ValueTypeNames.Float3)
         preview.CreateInput(input_name, pxr.sdf.ValueTypeNames.Color3f).ConnectToSource(rgb_out)
     elif value is not None:
@@ -297,7 +297,7 @@ def _wire_preview_scalar(ctx: _MaterialContext, preview: Any, input_name: str, v
             if _is_number(raw_factor) and abs(float(raw_factor) - 1.0) > _EPS
             else None
         )
-        tex = _create_preview_texture(ctx, input_name, value, is_color=False, scale_vec4=scale)
+        tex = _create_preview_texture(ctx, input_name, value, scale_vec4=scale)
         ch = _COMPONENT_CHANNEL.get(str(value.get("component") or "r").lower(), "r")
         ch_out = tex.CreateOutput(ch, pxr.sdf.ValueTypeNames.Float)
         preview.CreateInput(input_name, pxr.sdf.ValueTypeNames.Float).ConnectToSource(ch_out)
@@ -315,7 +315,7 @@ def _wire_preview_emissive(ctx: _MaterialContext, preview: Any, open_pbr: Mappin
         if has_col:
             _wire_preview_color(ctx, preview, "emissiveColor", col_val)
         else:
-            tex = _create_preview_texture(ctx, "emissiveColor", lum_val, is_color=False)
+            tex = _create_preview_texture(ctx, "emissiveColor", lum_val)
             rgb_out = tex.CreateOutput("rgb", ctx.pxr.sdf.ValueTypeNames.Float3)
             preview.CreateInput("emissiveColor", ctx.pxr.sdf.ValueTypeNames.Color3f).ConnectToSource(rgb_out)
         return
@@ -360,7 +360,7 @@ def _build_preview_network(
 
     normal = open_pbr.get("geometry_normal")
     if isinstance(normal, Mapping):
-        tex = _create_preview_texture(ctx, "normal", normal, is_color=False, scale_vec4=_NORMAL_SCALE)
+        tex = _create_preview_texture(ctx, "normal", normal, is_normal=True, scale_vec4=_NORMAL_SCALE)
         tex.CreateInput("bias", pxr.sdf.ValueTypeNames.Float4).Set(pxr.gf.Vec4f(*_NORMAL_BIAS))
         rgb_out = tex.CreateOutput("rgb", pxr.sdf.ValueTypeNames.Float3)
         preview.CreateInput("normal", pxr.sdf.ValueTypeNames.Normal3f).ConnectToSource(rgb_out)

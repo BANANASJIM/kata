@@ -56,7 +56,15 @@ from kata.kernels.native.garment import (
     garment_shell,
 )
 from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet
-from kata.kernels.native.io import decode_image, encode_image, export_glb, export_vrm, import_file, render
+from kata.kernels.native.io import (
+    decode_image,
+    encode_image,
+    export_glb,
+    export_vrm,
+    import_file,
+    profile_mtoon_ranges,
+    render,
+)
 from kata.kernels.native.mesh import (
     bake_ao,
     boundary_loops,
@@ -260,6 +268,7 @@ __all__ = [
     "pose_skeleton",
     "pose_skin",
     "position_remap",
+    "profile_mtoon_ranges",
     "prune",
     "quad_patch",
     "ray_hits",

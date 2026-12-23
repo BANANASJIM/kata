@@ -111,20 +111,47 @@ def _capture_standard_geom(shader: Any, image_prefix: str) -> tuple[dict[str, An
     return captured, evaluator.images_seen
 
 
+_COLORSPACE_MTLX = {"srgb": "srgb_texture", "linear": "lin_rec709", "raw": "raw"}
+
+
 def _image_name(key: str) -> str:
     return f"img_{key}"
 
 
-def _add_image_node(
+def _resolve_mtlx_colorspace(
+    binding: Mapping[str, Any],
+    *,
+    img_type: str,
+    is_normal: bool,
+    slot_space: str | None,
+) -> str | None:
+    if is_normal:
+        return None
+    explicit = binding.get("colorspace")
+    if explicit:
+        return _COLORSPACE_MTLX.get(str(explicit), str(explicit))
+    if slot_space is not None:
+        if slot_space == "srgb":
+            return "srgb_texture"
+        if binding.get("component") is not None or img_type not in ("color3", "color4"):
+            return None
+        return _COLORSPACE_MTLX.get(slot_space)
+    return "srgb_texture" if img_type == "color3" else None
+
+
+def _add_image_node(  # noqa: PLR0913
     nodegraph: Any,
     key: str,
     img_type: str,
     binding: Mapping[str, Any],
     filename: str,
+    *,
+    is_normal: bool = False,
+    slot_space: str | None = None,
 ) -> Any:
     image_node = nodegraph.addNode("image", _image_name(key), img_type)
     file_input = image_node.setInputValue("file", filename, "filename")
-    colorspace = binding.get("colorspace") or ("srgb_texture" if img_type == "color3" else None)
+    colorspace = _resolve_mtlx_colorspace(binding, img_type=img_type, is_normal=is_normal, slot_space=slot_space)
     if colorspace:
         file_input.setColorSpace(str(colorspace))
     sampler = binding.get("sampler")
@@ -140,19 +167,29 @@ def _add_image_node(
     return image_node
 
 
-def _wire_texture(
+def _wire_texture(  # noqa: PLR0913
     nodegraph: Any,
     shader: Any,
     key: str,
     binding: Mapping[str, Any],
+    *,
     image_files: Mapping[str, str],
+    image_spaces: Mapping[str, str],
 ) -> None:
     inp_type = _cached_open_pbr_schema()[key][0]
     slot = str(binding["image"])
     is_normal = key in _NORMAL_INPUTS
     component = binding.get("component")
     img_type = "vector3" if is_normal else ("color4" if component else inp_type)
-    leaf = _add_image_node(nodegraph, key, img_type, binding, image_files.get(slot, slot))
+    leaf = _add_image_node(
+        nodegraph,
+        key,
+        img_type,
+        binding,
+        image_files.get(slot, slot),
+        is_normal=is_normal,
+        slot_space=image_spaces.get(slot),
+    )
     if component is not None:
         extract_node = nodegraph.addNode("extract", f"ext_{key}", "float")
         extract_node.addInput("in", img_type).setConnectedNode(leaf)
@@ -183,6 +220,7 @@ def _build_open_pbr_doc(
     name: str,
     material: Mapping[str, Any],
     image_files: Mapping[str, str] | None = None,
+    image_spaces: Mapping[str, str] | None = None,
 ) -> Any:
     open_pbr = material.get("open_pbr") or {}
     errors = validate_open_pbr(open_pbr)
@@ -191,6 +229,7 @@ def _build_open_pbr_doc(
         raise ValueError(message)
     schema = _cached_open_pbr_schema()
     files = image_files or {}
+    spaces = image_spaces or {}
     doc = MaterialX.createDocument()
     doc.importLibrary(_stdlib())
     safe = MaterialX.createValidName(name or "material")
@@ -200,7 +239,7 @@ def _build_open_pbr_doc(
         if isinstance(value, Mapping):
             if nodegraph is None:
                 nodegraph = doc.addNodeGraph(f"NG_{safe}")
-            _wire_texture(nodegraph, shader, key, value, files)
+            _wire_texture(nodegraph, shader, key, value, image_files=files, image_spaces=spaces)
         else:
             inp_type = schema[key][0]
             shader.setInputValue(key, _encode(inp_type, value), inp_type)
@@ -217,9 +256,10 @@ def to_mtlx(
     material: Mapping[str, Any],
     *,
     image_files: Mapping[str, str] | None = None,
+    image_spaces: Mapping[str, str] | None = None,
 ) -> str:
     """Serialize a structured material dict to standard zero-config `open_pbr_surface` `.mtlx` XML."""
-    doc = _build_open_pbr_doc(name, material, image_files)
+    doc = _build_open_pbr_doc(name, material, image_files, image_spaces)
     options = MaterialX.XmlWriteOptions()
     options.writeXIncludeEnable = False
     options.elementPredicate = lambda elem: not elem.hasSourceUri()

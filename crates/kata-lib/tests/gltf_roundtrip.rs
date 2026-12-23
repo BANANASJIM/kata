@@ -64,6 +64,9 @@ fn images() -> BTreeMap<String, Image> {
 }
 
 fn skinned_character() -> PartTree {
+    let mut uv1 = Attribute::floats(2, [0.1, 0.2].repeat(4));
+    uv1.level = kata_model::Level::Corner;
+    uv1.carry = kata_model::Carry::LinearInIsland;
     let mesh = Mesh {
         positions: [[0.0, 0.0, 0.0], [1.0, -0.0, 0.1], [0.0, 1.0, 1e-30], [1.5, 1.25, -3.75]].into(),
         indices: [[0, 1, 2], [2, 1, 3]].into(),
@@ -79,7 +82,10 @@ fn skinned_character() -> PartTree {
             ]
             .into(),
         ),
-        attributes: BTreeMap::from([("_face_source".into(), Attribute::floats(2, [1.0, 0.5].repeat(4)))]),
+        attributes: BTreeMap::from([
+            ("_face_source".into(), Attribute::floats(2, [1.0, 0.5].repeat(4))),
+            ("uv1".into(), uv1),
+        ]),
         morphs: vec![
             (
                 "blink".into(),
@@ -349,6 +355,7 @@ fn a_file_with_shuffled_textures_reads_each_reference_to_its_image_and_sampler()
 fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
     let mut tree = skinned_character();
     let mesh = tree.parts.values_mut().next().expect("part");
+    mesh.attributes.remove("uv1");
     mesh.attributes
         .insert("TEXCOORD_1".into(), Attribute::floats(2, [0.25, 0.75].repeat(4)));
     let (back, report) = gltf::read(&gltf::build(&tree).expect("build").to_glb().expect("write"), None).expect("read");

@@ -25,6 +25,7 @@ from kata.io.export.common import (
     _manifest_entry,
     _material_name,
     _thaw,
+    _warn_srgb_data_binding,
 )
 from kata.io.export.geometry import _extract_skeleton, _geometry_material_slots, _remap_skin_joints
 from kata.io.export.pbr import _validate_material_data
@@ -173,6 +174,7 @@ def _collect_materials(
         raise ValueError(message)
 
     selected = sorted(referenced | (known_slots - excluded))
+    schema = materialx.open_pbr_schema()
     materials: dict[str, dict[str, Any]] = {}
     image_slots: set[str] = set()
     for mat_slot in selected:
@@ -187,7 +189,21 @@ def _collect_materials(
 
         for key, val in sorted(structured["open_pbr"].items()):
             if isinstance(val, Mapping) and "image" in val:
-                image_slots.add(str(val["image"]))
+                img_slot = str(val["image"])
+                image_slots.add(img_slot)
+                held_img = values.get(img_slot)
+                if (
+                    schema[key]["type"] not in ("color3", "color4")
+                    and isinstance(held_img, Image)
+                    and held_img.colorspace == "srgb"
+                ):
+                    _warn_srgb_data_binding(
+                        manifest,
+                        subject,
+                        f"open_pbr.{key}",
+                        img_slot,
+                        component=val.get("component"),
+                    )
                 for field in sorted(set(val.get("sampler", {})) - set(materialx.SAMPLER_INPUTS)):
                     _manifest_entry(
                         manifest,

@@ -13,6 +13,8 @@ use crate::vrm;
 use super::{Error, MTOON};
 
 pub(super) const SPEC_GLOSS: &str = "KHR_materials_pbrSpecularGlossiness";
+pub(super) const ANISOTROPY: &str = "KHR_materials_anisotropy";
+pub(super) const EMISSIVE_STRENGTH: &str = "KHR_materials_emissive_strength";
 
 pub(super) struct Library {
     pub(super) materials: BTreeMap<String, Material>,
@@ -203,6 +205,15 @@ fn lift_extensions(map: &mut serde_json::Map<String, Value>, name: &str, report:
     if let Some(Value::Object(mut body)) = extensions.as_mut().and_then(|e| e.get_mut(SPEC_GLOSS).map(Value::take)) {
         lift_spec_gloss(map, &mut body, name, report);
     }
+    if let Some(Value::Object(body)) = extensions.as_mut().and_then(|e| e.get_mut(ANISOTROPY).map(Value::take)) {
+        map.insert("anisotropy".into(), body.into());
+    }
+    if let Some(Value::Object(body)) = extensions
+        .as_mut()
+        .and_then(|e| e.get_mut(EMISSIVE_STRENGTH).map(Value::take))
+    {
+        map.insert("emissiveStrength".into(), body.into());
+    }
     if let Some(Value::Object(mut body)) = extensions.as_mut().and_then(|e| e.get_mut(MTOON).map(Value::take)) {
         let version = body.remove("specVersion");
         if version.as_ref().and_then(Value::as_str) != Some(MTOON_SPEC_VERSION) {
@@ -332,8 +343,19 @@ fn migrate(
 }
 
 pub(super) fn extension_names(material: &Material) -> impl Iterator<Item = String> {
-    material
-        .textures()
-        .filter_map(|texture| texture.extensions.as_ref()?.as_object())
-        .flat_map(|extensions| extensions.keys().cloned())
+    let own = [
+        material.anisotropy.is_some().then(|| ANISOTROPY.to_owned()),
+        material
+            .emissive_strength
+            .is_some()
+            .then(|| EMISSIVE_STRENGTH.to_owned()),
+    ]
+    .into_iter()
+    .flatten();
+    own.chain(
+        material
+            .textures()
+            .filter_map(|texture| texture.extensions.as_ref()?.as_object())
+            .flat_map(|extensions| extensions.keys().cloned()),
+    )
 }

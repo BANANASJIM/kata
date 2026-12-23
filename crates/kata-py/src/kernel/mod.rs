@@ -141,6 +141,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         import::kernel_encode_image,
         export::kernel_export_glb,
         export::kernel_export_vrm,
+        export::kernel_profile_mtoon_ranges,
         garment::kernel_garment_assemble,
         garment::kernel_garment_prepare,
         garment::kernel_garment_align,

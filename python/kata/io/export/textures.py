@@ -19,6 +19,7 @@ from kata.io.export.common import (
     _SRGB_THRESHOLD,
     _manifest_entry,
     _sanitize_segment,
+    _warn_srgb_data_binding,
 )
 
 if TYPE_CHECKING:
@@ -98,10 +99,10 @@ class _ImageRegistry:
         self.manifest = manifest
         self.rgba8: dict[str, NDArray[np.uint8]] = {}
         self.spaces: dict[str, Literal["srgb", "linear"]] = {}
-        self._slot_keys: dict[tuple[str, str], str] = {}
+        self._slot_keys: dict[tuple[str, str, bool], str] = {}
 
-    def register(self, slot: str, target_space: Literal["srgb", "linear"]) -> str:
-        cache_key = (slot, target_space)
+    def register(self, slot: str, target_space: Literal["srgb", "linear"], *, raw_data: bool = False) -> str:
+        cache_key = (slot, target_space, raw_data)
         if cache_key in self._slot_keys:
             return self._slot_keys[cache_key]
         image = _lookup_image(self.values, slot)
@@ -109,7 +110,7 @@ class _ImageRegistry:
         key = base_name if base_name not in self.rgba8 else f"{base_name}_{target_space}"
         while key in self.rgba8:
             key = f"{key}_1"
-        pixels = self.convert_rgba8(image, slot, target_space)
+        pixels = self.convert_rgba8(image, slot, target_space, raw_data=raw_data)
         self.rgba8[key] = pixels
         self.spaces[key] = target_space
         self._slot_keys[cache_key] = key
@@ -130,9 +131,13 @@ class _ImageRegistry:
         image: Image,
         slot: str,
         target_space: Literal["srgb", "linear"],
+        *,
+        raw_data: bool = False,
     ) -> NDArray[np.uint8]:
         rgba = _expand_rgba(image.pixels, slot)
-        if rgba.dtype == np.uint8 and image.colorspace == target_space:
+        if raw_data and image.colorspace == "srgb":
+            _warn_srgb_data_binding(self.manifest, f"image {slot}", "normal texture", slot)
+        if rgba.dtype == np.uint8 and (raw_data or image.colorspace == target_space):
             return np.ascontiguousarray(rgba, dtype=np.uint8)
         floats = _image_to_float(image, slot)
         notes: list[str] = []
@@ -140,14 +145,16 @@ class _ImageRegistry:
             clamped = bool((floats < 0.0).any() or (floats > 1.0).any())
             suffix = " (clamped to [0, 1])" if clamped else ""
             notes.append(f"quantized {rgba.dtype} to uint8 RGBA{suffix}")
-        if image.colorspace == "srgb" and target_space == "linear":
-            floats = floats.copy()
-            floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
-            notes.append("decoded sRGB to linear")
-        elif image.colorspace == "linear" and target_space == "srgb":
-            floats = floats.copy()
-            floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
-            notes.append("encoded linear to sRGB")
+        if not raw_data:
+            if image.colorspace == "srgb" and target_space == "linear":
+                floats = floats.copy()
+                floats[:, :, :_RGB_CHANNELS] = _srgb_to_linear(floats[:, :, :_RGB_CHANNELS])
+                notes.append("decoded sRGB to linear")
+                _warn_srgb_data_binding(self.manifest, f"image {slot}", "linear texture slot", slot)
+            elif image.colorspace == "linear" and target_space == "srgb":
+                floats = floats.copy()
+                floats[:, :, :_RGB_CHANNELS] = _linear_to_srgb(floats[:, :, :_RGB_CHANNELS])
+                notes.append("encoded linear to sRGB")
         if notes:
             _manifest_entry(self.manifest, "converted", f"image {slot}", "; ".join(notes))
         quantized = np.rint(np.clip(floats, 0.0, 1.0) * _MAX_U8).astype(np.uint8)
@@ -193,14 +200,16 @@ def _tex_coord(binding: Mapping[str, Any], subject: str) -> int:
     return raw
 
 
-def _make_tex_ref(
+def _make_tex_ref(  # noqa: PLR0913
     binding: Mapping[str, Any],
     images: _ImageRegistry,
     target_space: Literal["srgb", "linear"],
     subject: str,
     manifest: list[dict[str, Any]],
+    *,
+    raw_data: bool = False,
 ) -> dict[str, Any]:
-    ref: dict[str, Any] = {"image": images.register(str(binding["image"]), target_space)}
+    ref: dict[str, Any] = {"image": images.register(str(binding["image"]), target_space, raw_data=raw_data)}
     tc = _tex_coord(binding, subject)
     if tc != 0:
         ref["texCoord"] = tc
@@ -210,14 +219,25 @@ def _make_tex_ref(
     return ref
 
 
-def _extract_linear_channel(values: Mapping[str, Value], binding: Mapping[str, Any]) -> NDArray[np.float32]:
+def _extract_linear_channel(
+    values: Mapping[str, Value],
+    binding: Mapping[str, Any],
+    *,
+    manifest: list[dict[str, Any]] | None = None,
+    subject: str = "",
+    channel_name: str = "data channel",
+) -> NDArray[np.float32]:
     slot = str(binding["image"])
     image = _lookup_image(values, slot)
     floats = _image_to_float(image, slot)
-    idx = _COMPONENT_INDEX.get(str(binding.get("component") or "r").lower(), 0)
+    comp = str(binding.get("component") or "r").lower()
+    idx = _COMPONENT_INDEX.get(comp, 0)
     channel = floats[:, :, idx]
     if image.colorspace == "srgb" and idx < _RGB_CHANNELS:
         channel = _srgb_to_linear(channel)
+        if manifest is not None:
+            _warn_srgb_data_binding(manifest, subject or f"image {slot}", channel_name, slot, component=comp)
+            _manifest_entry(manifest, "converted", f"image {slot}", f"decoded sRGB to linear for {channel_name}")
     return np.clip(channel, 0.0, 1.0)
 
 
@@ -252,8 +272,16 @@ def _pack_metallic_roughness(
     subject = f"material {mat_name}"
     if rough is not None and metal is not None and _can_reuse_packed_mr(rough, metal, images.values, subject):
         return _make_tex_ref(rough, images, "linear", subject, manifest), (None, None)
-    r_arr = _extract_linear_channel(images.values, rough) if rough is not None else None
-    m_arr = _extract_linear_channel(images.values, metal) if metal is not None else None
+    r_arr = (
+        _extract_linear_channel(images.values, rough, manifest=manifest, subject=subject, channel_name="roughness")
+        if rough is not None
+        else None
+    )
+    m_arr = (
+        _extract_linear_channel(images.values, metal, manifest=manifest, subject=subject, channel_name="metallic")
+        if metal is not None
+        else None
+    )
     if r_arr is not None and m_arr is not None:
         r_tc = _tex_coord(rough, subject) if rough is not None else 0
         m_tc = _tex_coord(metal, subject) if metal is not None else 0
@@ -305,7 +333,9 @@ def _pack_base_with_alpha(
         and _tex_coord(base_binding, subject) == alpha_tc
     ):
         return _make_tex_ref(base_binding, images, "srgb", subject, manifest)
-    alpha_ch = _extract_linear_channel(images.values, alpha_binding)
+    alpha_ch = _extract_linear_channel(
+        images.values, alpha_binding, manifest=manifest, subject=subject, channel_name="opacity"
+    )
     if base_binding is not None:
         base_slot = str(base_binding["image"])
         base_rgba = images.convert_rgba8(_lookup_image(images.values, base_slot), base_slot, "srgb")
@@ -330,6 +360,43 @@ def _pack_base_with_alpha(
     if tc != 0:
         ref["texCoord"] = tc
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
+    if sampler is not None:
+        ref["sampler"] = sampler
+    return ref
+
+
+def _pack_anisotropy_texture(
+    mat_name: str,
+    binding: Mapping[str, Any],
+    images: _ImageRegistry,
+    manifest: list[dict[str, Any]],
+) -> dict[str, Any]:
+    subject = f"material {mat_name}"
+    strength_ch = _extract_linear_channel(
+        images.values,
+        binding,
+        manifest=manifest,
+        subject=subject,
+        channel_name="anisotropy_strength",
+    )
+    # KHR_materials_anisotropy encodes tangent direction in RG (1, 0 -> 255, 128) and strength in B.
+    packed = np.empty((*strength_ch.shape, _RGBA_CHANNELS), dtype=np.uint8)
+    packed[:, :, 0] = 255
+    packed[:, :, 1] = 128
+    packed[:, :, 2] = np.rint(strength_ch * _MAX_U8).astype(np.uint8)
+    packed[:, :, 3] = 255
+    key = images.add_packed(f"packed_aniso_{_sanitize_segment(mat_name)}", packed, "linear")
+    _manifest_entry(
+        manifest,
+        "converted",
+        subject,
+        "packed anisotropy_strength texture into linear RGBA8 KHR_materials_anisotropy anisotropyTexture (B=strength)",
+    )
+    ref: dict[str, Any] = {"image": key}
+    tc = _tex_coord(binding, subject)
+    if tc != 0:
+        ref["texCoord"] = tc
+    sampler = _map_sampler(binding.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
     return ref

@@ -1519,3 +1519,166 @@ def test_outline_normals_scalar_width_and_bake_ao_faceless_error() -> None:
     ao_mesh, rep = shading.bake_ao(mesh, occluders=[faceless], rays=8)
     assert len(ao_mesh.point["ao"]) == 4
     assert rep["occluder_triangles"] == 0
+
+
+def test_bake_ao_thin_occluder_independent_of_max_distance() -> None:
+    floor = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 0, 2, 3])
+    lid = Geometry.polygons(
+        [[-10.0, -10.0, 2e-5], [10.0, -10.0, 2e-5], [10.0, 10.0, 2e-5], [-10.0, 10.0, 2e-5]],
+        [0, 1, 2, 0, 2, 3],
+    )
+    ao_short, _ = shading.bake_ao(floor, occluders=[lid], rays=32, max_distance_m=0.1, seed=42)
+    ao_long, _ = shading.bake_ao(floor, occluders=[lid], rays=32, max_distance_m=0.25, seed=42)
+    assert float(ao_short.point["ao"].max()) < 0.05
+    assert float(ao_long.point["ao"].max()) < 0.05
+    np.testing.assert_allclose(ao_short.point["ao"], ao_long.point["ao"], atol=1e-6)
+
+
+def test_bake_ao_concave_crease_and_sealed_inward_box() -> None:
+    # 90-degree concave crease along x=0, z=0, y in [-2, 2]:
+    # vertex 1 = (0, 0, 0) is an interior crease vertex; vertex 4 = (1.5, 0, 0) is mid-floor.
+    crease_pts = np.array(
+        [
+            [0.0, -2.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.5, -2.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [1.5, 2.0, 0.0],
+            [3.0, -2.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [0.0, -2.0, 2.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 2.0, 2.0],
+        ],
+        dtype=np.float32,
+    )
+    crease_tris = [
+        0,
+        3,
+        4,
+        0,
+        4,
+        1,
+        1,
+        4,
+        5,
+        1,
+        5,
+        2,
+        3,
+        6,
+        7,
+        3,
+        7,
+        4,
+        4,
+        7,
+        8,
+        4,
+        8,
+        5,
+        0,
+        1,
+        10,
+        0,
+        10,
+        9,
+        1,
+        2,
+        11,
+        1,
+        11,
+        10,
+    ]
+    crease_mesh = Geometry.polygons(crease_pts, crease_tris)
+    crease_ao, _ = shading.bake_ao(crease_mesh, rays=128, max_distance_m=3.0, seed=7)
+    ao_crease = float(crease_ao.point["ao"][1])
+    ao_floor = float(crease_ao.point["ao"][4])
+    assert ao_crease < 0.78
+    assert ao_crease < ao_floor - 0.1
+
+    # Sealed inward-facing cube [0, 1]^3 must report AO == 0.0 at every corner.
+    cube_pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    cube_tris = [
+        0,
+        1,
+        2,
+        0,
+        2,
+        3,
+        4,
+        6,
+        5,
+        4,
+        7,
+        6,
+        0,
+        4,
+        5,
+        0,
+        5,
+        1,
+        3,
+        2,
+        6,
+        3,
+        6,
+        7,
+        0,
+        3,
+        7,
+        0,
+        7,
+        4,
+        1,
+        5,
+        6,
+        1,
+        6,
+        2,
+    ]
+    cavity_mesh = Geometry.polygons(cube_pts, cube_tris)
+    cavity_ao, _ = shading.bake_ao(cavity_mesh, rays=64, max_distance_m=3.0, seed=7)
+    np.testing.assert_array_equal(cavity_ao.point["ao"], np.zeros(8, dtype=np.float32))
+
+
+def test_recompute_normals_reflex_corner_weights_270_degrees() -> None:
+    # Concave L-shaped hexagon in XY (normal +Z) with a 270 deg reflex interior corner at vertex 3 = (1, 1, 0),
+    # joined along edge (2, 1, 0)-(1, 1, 0) to a vertical quad (normal -Y) with a 90 deg corner at vertex 3.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [2.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    corners = np.array([0, 1, 2, 3, 4, 5, 3, 2, 7, 6], dtype=np.uint32)
+    sizes = np.array([6, 4], dtype=np.uint32)
+    mesh = Geometry.polygons(pts, corners, sizes)
+    out = shading.recompute_normals(mesh, weld=True)
+    # 270 deg * (0, 0, 1) + 90 deg * (0, -1, 0) -> normalize((0, -1, 3)) = (0, -1/sqrt(10), 3/sqrt(10)).
+    expected = np.array([0.0, -1.0 / math.sqrt(10.0), 3.0 / math.sqrt(10.0)], dtype=np.float32)
+    reflex_corners = np.flatnonzero(out.corner["point"] == 3)
+    assert len(reflex_corners) == 2
+    for idx in reflex_corners:
+        np.testing.assert_allclose(out.corner["normal"][idx], expected, atol=1e-5)

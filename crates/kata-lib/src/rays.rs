@@ -288,7 +288,6 @@ pub fn bake_ao(
     }
     let bvh = Rays::from_triangles(&all_positions, all_triangles, None)?;
 
-    let bias = (max_distance_m * 1e-4).min(1e-3);
     let inv_rays = 1.0 / (rays as f64);
 
     let ao: Vec<f32> = (0..positions.len())
@@ -298,7 +297,11 @@ pub fn bake_ao(
             let Some(n) = n.try_normalize() else {
                 return 1.0_f32;
             };
-            let origin = DVec3::from(positions[v].map(f64::from)) + n * bias;
+            let p = DVec3::from(positions[v].map(f64::from));
+            // Geometry-scale normal offset keeps concave/cavity origins strictly inside the mesh while
+            // staying independent of max_distance_m (only clamping for sub-micron max_distance_m).
+            let bias = (1e-6 * p.abs().max_element().max(1.0)).min(max_distance_m * 1e-2);
+            let origin = p + n * bias;
             let (tangent, bitangent) = orthonormal_basis(n);
 
             let h1 = splitmix64(seed ^ (v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -486,6 +489,96 @@ mod tests {
         // Beyond max_distance_m, the lid does not occlude.
         let far = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.02, 42).expect("far AO");
         assert!(far.iter().all(|&v| (v - 1.0).abs() < 1e-6), "far={far:?}");
+    }
+
+    #[test]
+    fn bake_ao_thin_occluder_stays_occluded_independent_of_max_distance() {
+        let (pts, tris) = flat_quad(0.0, 0.0, 1.0, 0.0, 1.0);
+        let (lid_pts, lid_tris) = flat_quad(2e-5, -10.0, 10.0, -10.0, 10.0);
+        let ao_short = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.1, 42).expect("0.1m AO");
+        let ao_long = bake_ao(&pts, &tris, &lid_pts, &lid_tris, 32, 0.25, 42).expect("0.25m AO");
+        assert!(
+            ao_short.iter().all(|&v| v < 0.05),
+            "expected near-zero AO at max_distance_m=0.1, got {ao_short:?}"
+        );
+        assert!(
+            ao_long.iter().all(|&v| v < 0.05),
+            "expected near-zero AO at max_distance_m=0.25, got {ao_long:?}"
+        );
+        assert_eq!(ao_short, ao_long);
+    }
+
+    #[test]
+    fn bake_ao_occludes_concave_crease_and_sealed_inward_box() {
+        // 90-degree L-shaped concave crease along x=0, z=0, y in [-2, 2]:
+        // vertex 1 = (0, 0, 0) is an interior crease vertex; vertex 4 = (1.5, 0, 0) is mid-floor.
+        let pts = vec![
+            [0.0, -2.0, 0.0], // 0: crease -Y end
+            [0.0, 0.0, 0.0],  // 1: interior crease vertex
+            [0.0, 2.0, 0.0],  // 2: crease +Y end
+            [1.5, -2.0, 0.0], // 3: floor -Y
+            [1.5, 0.0, 0.0],  // 4: mid-floor interior
+            [1.5, 2.0, 0.0],  // 5: floor +Y
+            [3.0, -2.0, 0.0], // 6: floor outer -Y
+            [3.0, 0.0, 0.0],  // 7: floor outer mid
+            [3.0, 2.0, 0.0],  // 8: floor outer +Y
+            [0.0, -2.0, 2.0], // 9: wall top -Y
+            [0.0, 0.0, 2.0],  // 10: wall top mid
+            [0.0, 2.0, 2.0],  // 11: wall top +Y
+        ];
+        let tris = vec![
+            [0, 3, 4],
+            [0, 4, 1],
+            [1, 4, 5],
+            [1, 5, 2],
+            [3, 6, 7],
+            [3, 7, 4],
+            [4, 7, 8],
+            [4, 8, 5],
+            [0, 1, 10],
+            [0, 10, 9],
+            [1, 2, 11],
+            [1, 11, 10],
+        ];
+        let ao = bake_ao(&pts, &tris, &[], &[], 128, 3.0, 7).expect("crease AO");
+        let ao_crease = ao[1];
+        let ao_floor = ao[4];
+        assert!(
+            ao_crease < 0.78 && ao_crease < ao_floor - 0.1,
+            "interior 90-deg concave crease (~0.71) must be darker than mid-floor: crease={ao_crease}, floor={ao_floor}"
+        );
+
+        // Sealed inward-facing unit cube [0, 1]^3: every corner must have AO == 0.0.
+        let cube_pts = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        // Winding oriented inward so all vertex normals point into the interior.
+        let cube_tris = vec![
+            [0, 1, 2],
+            [0, 2, 3], // z=0 (+Z)
+            [4, 6, 5],
+            [4, 7, 6], // z=1 (-Z)
+            [0, 4, 5],
+            [0, 5, 1], // y=0 (+Y)
+            [3, 2, 6],
+            [3, 6, 7], // y=1 (-Y)
+            [0, 3, 7],
+            [0, 7, 4], // x=0 (+X)
+            [1, 5, 6],
+            [1, 6, 2], // x=1 (-X)
+        ];
+        let cavity = bake_ao(&cube_pts, &cube_tris, &[], &[], 64, 3.0, 7).expect("cavity AO");
+        assert!(
+            cavity.iter().all(|&v| v == 0.0),
+            "sealed inward-facing cavity must have AO == 0.0 everywhere, got {cavity:?}"
+        );
     }
 
     #[test]

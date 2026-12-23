@@ -324,3 +324,27 @@ def test_validate_open_pbr_rejects_non_finite_scalars_colors_and_factors() -> No
     assert any("base_color" in err for err in errors)
     assert any("emission_color.factor" in err for err in errors)
     assert any("geometry_normal.scale" in err for err in errors)
+
+
+def test_to_mtlx_respects_image_spaces_for_linear_and_srgb() -> None:
+    material = {
+        "open_pbr": {
+            "base_color": {"image": "image/albedo_lin"},
+            "specular_roughness": {"image": "image/rough_srgb", "component": "r"},
+            "geometry_normal": {"image": "image/normal_srgb"},
+        }
+    }
+    xml = materialx.to_mtlx(
+        "cs_mat",
+        material,
+        image_spaces={
+            "image/albedo_lin": "linear",
+            "image/rough_srgb": "srgb",
+            "image/normal_srgb": "srgb",
+        },
+    )
+    parsed, _ = materialx.from_mtlx(xml)
+    pbr = parsed["open_pbr"]
+    assert pbr["base_color"]["colorspace"] == "lin_rec709"
+    assert pbr["specular_roughness"]["colorspace"] == "srgb_texture"
+    assert "colorspace" not in pbr["geometry_normal"]
