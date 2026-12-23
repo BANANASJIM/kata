@@ -13,37 +13,37 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f1",
         [
-            "b9f219538c4bbf04300d1b81145b887d",
-            "7ba14654062d378158b433a80e34fafe",
-            "3d69ae920bc85548625a052cf0e25a46",
-            "392ab63125c656d22ea8e6fccac928d3",
+            "cd72186cd27e0591fd1d66fece48ce39",
+            "26f8a50e526304db0d80f80a446a9cf2",
+            "3f41bf0866493f85ae1eb94326b63e8f",
+            "b3c3ed6ac14aa11f6c0a8e121a120439",
         ],
     ),
     (
         "f2",
         [
-            "557f2916345e526f0483ca1089f9e1ea",
-            "ec93437be12a8b772593d639d0322c7f",
-            "e8160cd47d84a72cc6f0ff85c74c6205",
-            "1e581fc50312f95d89458e606204b3cf",
+            "e3410019ad8700d52fbd0ca1565ceb1e",
+            "eedd22f40b66f2e09b66811b103e5101",
+            "5aca105bda0c18e82b44207dd38c2d58",
+            "109be3ee48cf80c7ad7f0a684973a803",
         ],
     ),
     (
         "f3",
         [
-            "bcc2f88b7e9ef35d835a081c43581ab2",
-            "16eaa9c776ecc648dd40200f19e5a4ca",
-            "7d92a2c40aca76042ecf11de8d09fe70",
-            "98b315c22a4206bc456b426d128ebc9c",
+            "e910c6a4c18ea6cc78cf3e0efad491ac",
+            "12cd8b66971945e1b16c632bb5c9d8a3",
+            "8939fac2244809aeb1c6cb00e090dd33",
+            "881ade979bfb5bca34c3b2c94cdeb6bb",
         ],
     ),
     (
         "f4",
         [
-            "c785f4498d8277ec4efd96e37aa4d34d",
-            "479d8f8e901adec9e2572a66767e422f",
-            "60273b16fcf38430914ffb1a4793640c",
-            "a2a1eba9c17b90f5c29b9bcfdf33a58f",
+            "491eea5cb6bc50400cad8c6f093dc170",
+            "8b57c5ceebe5f051a551c5e815e6e477",
+            "36f7970fdd1a840e7839a4fda5b3b9bf",
+            "a9c63e0a51ba8e71f3189fabe6c48755",
         ],
     ),
     (
@@ -67,19 +67,19 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f7",
         [
-            "30d58fa5ed82ca07585ff0ab97bec5b3",
-            "ca57cfd766088f4bf93bcb8f7a3b4692",
-            "3d69ae920bc85548625a052cf0e25a46",
-            "fc688f18623f3433be4cd0963addd81f",
+            "1ad0c7af6aefca47623bffda29f74b3c",
+            "2a5427e6f8c7256cb93c6b598214af67",
+            "3f41bf0866493f85ae1eb94326b63e8f",
+            "74bf3fe75bd0a78e0b6e0e8a644f27e6",
         ],
     ),
     (
         "f1_arched",
         [
-            "520888f0e38ff982f264061daa00ea87",
-            "2baf0f3db52f2be36b73733c6bb7ece7",
-            "3a8033c7df38d7c4ea3c1664b65f7154",
-            "c4b17dd1d5bce2bbb2b7b1b9431560c7",
+            "f07b767eeacf97953e7224cc87444a8c",
+            "ba24da44cb4c53eaee3a130fe21085b3",
+            "5b939dd18c4abb1af5edfb9f5e143fc7",
+            "ac0328e372716cb9ae7ca66afe3e5db8",
         ],
     ),
 ];
@@ -146,7 +146,10 @@ fn digests(mesh: &Mesh) -> [String; 4] {
 
 #[test]
 fn fixture_geometry_matches_the_golden_digests() {
-    let actual: Vec<_> = fixtures::all().iter().map(|f| (f.name, digests(&f.mesh()))).collect();
+    let actual: Vec<_> = fixtures::all()
+        .iter()
+        .map(|f| (f.name, digests(&f.sweep_with(&serde_json::json!({})).0)))
+        .collect();
     let golden: Vec<_> = GOLDEN
         .iter()
         .map(|&(name, columns)| (name, columns.map(str::to_owned)))

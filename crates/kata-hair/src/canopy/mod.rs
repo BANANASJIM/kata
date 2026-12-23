@@ -39,7 +39,7 @@ struct Strand {
     lock_groups: Vec<u32>,
     /// Seams on the left and right side.
     seams: [Option<usize>; 2],
-    /// UV1 slots of the side walls that appear where those seams open.
+    /// UV1 slots of the side walls below an opening seam, or beside the notch of an open parted crown.
     clefts: [Option<CleftSlot>; 2],
 }
 
@@ -322,18 +322,20 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         .enumerate()
         .map(|(i, lock_groups)| {
             let seams = seams_of[i];
-            let seam_walls = if closed { seams.iter().flatten().count() } else { 0 };
+            // A side needs a wall where its seam opens, and a free side of a parted crown one beside the notch.
+            let wall_spans = seams.map(|seam| match seam {
+                Some(s) if closed => Some([schedules[s].u_start, schedules[s].u_end]),
+                None if closed && has_parting && spec.cap_roots => Some([0.0, 1.0]),
+                _ => None,
+            });
             let (uv, mut band) = build_canopy_uv_bands(
                 &uv_slots[i],
-                seam_walls + ctx.fork_walls(root_segs[i]),
+                wall_spans.iter().flatten().count() + ctx.fork_walls(root_segs[i]),
                 (spec.cap_roots || has_parting) && closed,
                 closed && ctx.tip_mode != TipMode::WeldedPoint,
                 has_crown_dome_cap,
             );
-            let clefts = seams.map(|seam| {
-                seam.filter(|_| closed)
-                    .map(|s| band.take([schedules[s].u_start, schedules[s].u_end], builder.alloc_group()))
-            });
+            let clefts = wall_spans.map(|span| span.map(|span| band.take(span, builder.alloc_group())));
             cleft_bands.push(band);
             Strand {
                 id: i32::try_from(order.strands[i]).unwrap_or(i32::MAX),
@@ -395,27 +397,20 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         if let Some(previous) = &previous {
             shell.bridge(&mut builder, previous, &station, &handed_off);
             hand_off_locks(&station, &mut handed_off, &mut handoffs);
-        } else {
+        } else if order.parting.is_none() && spec.cap_roots && closed {
             let rings: Vec<LobeRing> = station.rings.iter().flatten().cloned().collect();
-            if let Some(layout) = &order.parting {
-                let (record, warning) = parting::cap_parted_crown_seam(
-                    &shell,
-                    &mut builder,
-                    spec,
-                    layout,
-                    &rings,
-                    &station.samples,
-                    root_flute_avg,
-                );
-                parting_record = Some(record);
-                warnings.extend(warning);
-            } else if spec.cap_roots && closed {
-                if spec.wrap {
-                    caps::cap_wrapped_crown_dome(&shell, &mut builder, &rings, &station.samples);
-                } else {
-                    caps::cap_open_canopy_roots(&shell, &mut builder, &rings);
-                }
+            if spec.wrap {
+                caps::cap_wrapped_crown_dome(&shell, &mut builder, &rings, &station.samples);
+            } else {
+                caps::cap_open_canopy_roots(&shell, &mut builder, &rings);
             }
+        }
+        // The crown takes over the direction of the shell between its first two rings.
+        if let (Some(parting), Some(first), true) = (&order.parting, &previous, index == shell.crown_rows + 1) {
+            let (record, warning) =
+                parting::cap_parted_crown_seam(&shell, &mut builder, spec, parting, [first, &station], root_flute_avg);
+            parting_record = Some(record);
+            warnings.extend(warning);
         }
         previous = Some(station);
     }

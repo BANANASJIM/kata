@@ -106,8 +106,11 @@ pub struct PartingRecord {
     pub ridge_vertices: u32,
     /// Strands rooted beyond the front and back end of the seam.
     pub pole_strands: [Vec<i32>; 2],
+    /// How far a wrapped crown's ridge ends inside the front and back end of `root_seam`, to stay within the roots.
+    pub seam_inset_m: [f64; 2],
+    /// Shortest seam arc owned by a strand rooted beside the seam.
     pub min_owned_seam_len_m: Extreme,
-    /// Largest height change between adjacent ridge vertices, at the nearest right-bank strand.
+    /// Largest height change between adjacent ridge vertices, at the strand that shapes them most.
     pub max_ridge_step_m: Extreme,
     /// Smallest and largest height of a strand's first ring above the ridge, along the ridge normal.
     pub valley_depth_m: [Extreme; 2],

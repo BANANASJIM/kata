@@ -11,23 +11,28 @@ const CROTCH_V_GAP_FRAC: f64 = 0.025;
 const CLEFT_SLOT_GAP_FRAC: f64 = 0.04;
 pub const CROWN_CAP_V_FRAC: f64 = 0.04;
 
-/// UV1 rectangle and smooth group of one cleft side wall.
+/// UV1 rectangle and smooth group of one side wall.
 pub struct CleftSlot {
-    pub u: [f64; 2],
+    u: [f64; 2],
     v: [f64; 2],
-    /// Curve parameters at which the cleft starts and ends.
+    /// Where the wall starts and ends along the strand.
     span: [f64; 2],
     pub group: u32,
 }
 
 impl CleftSlot {
-    pub fn v_at(&self, u: f64) -> f32 {
-        let share = ((u - self.span[0]) / (self.span[1] - self.span[0])).clamp(0.0, 1.0);
+    /// The left (0) or right (1) edge of the slot.
+    pub const fn u_at(&self, edge: usize) -> f32 {
+        to_f32(self.u[edge])
+    }
+
+    pub fn v_at(&self, at: f64) -> f32 {
+        let share = ((at - self.span[0]) / (self.span[1] - self.span[0])).clamp(0.0, 1.0);
         to_f32((self.v[1] - self.v[0]).mul_add(share, self.v[0]))
     }
 }
 
-/// The `CROTCH_V_FRAC` band below a strand's inner wall, cut into one slot per cleft side wall.
+/// The `CROTCH_V_FRAC` band below a strand's inner wall, cut into one slot per side wall.
 pub struct CleftBand {
     u: [f64; 2],
     v: [f64; 2],
@@ -51,7 +56,7 @@ impl CleftBand {
         }
     }
 
-    /// The next free slot, for a cleft that opens over `span`.
+    /// The next free slot, for a wall over `span`.
     #[allow(clippy::cast_precision_loss)]
     pub fn take(&mut self, span: [f64; 2], group: u32) -> CleftSlot {
         debug_assert!(self.taken < self.slots);

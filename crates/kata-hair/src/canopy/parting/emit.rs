@@ -1,290 +1,245 @@
-//! Faces of the parted crown: ridge strips, shoulder rows and open end caps.
+//! Points and faces of the parted crown: the ridge, two rows and the walls beside the notch of an open crown.
 
-use glam::DVec3;
 use kata_lib::curve::to_f32;
 
-use super::crown::{Crown, MIN_SHOULDER_GAP, SHOULDER_ROWS, SHOULDER_STATIONS, Shoulder};
-use super::seam::PartingLayout;
-use crate::blend::hermite_dome_point;
-use crate::builder::{CardBuilder, PolyCorner, map_v0};
-use crate::canopy::{Shell, Strand};
+use super::crown::{CROWN_ROW_V, CrownSurface};
+use crate::builder::CardBuilder;
+use crate::canopy::Shell;
+use crate::canopy::rings::Station;
 use crate::report::Zone;
 use crate::section::Wall;
-use crate::sheet::ring::LobeRing;
+use crate::sheet::cleft::{RimRow, side_wall};
+use crate::sheet::ring::{Carry, LobeRing};
+use crate::sheet::row::WallSpan;
 use crate::station::SampledStation;
 
-const END_CAP_V_FRAC: f64 = 0.22;
-const END_CAP_V_GAP_FRAC: f64 = 0.06;
+/// UV V share of each crown row between the ridge and the first ring.
+const ROW_UV_V: [f64; 2] = [0.30, 0.68];
 
-/// The ridge points one strand owns, per wall in that wall's walking direction with their strip coordinates.
-struct RidgeSpan {
+/// Emitted ridge points at even seam parameters, front to back.
+struct Ridge {
     outer: Vec<u64>,
-    outer_u: Vec<f64>,
+    /// Empty for open sections.
     inner: Vec<u64>,
-    inner_u: Vec<f64>,
-    /// Seam parameter at the strand's left and right side.
-    tau: [f64; 2],
 }
 
-fn ridge_span(crown: &Crown, parting: &PartingLayout, i: usize) -> RidgeSpan {
-    let inner_points = |lo: usize, hi: usize| crown.inner.get(lo..=hi).unwrap_or_default().to_vec();
-    if i < parting.n_right {
-        let (lo, hi) = (crown.right_bounds[i], crown.right_bounds[i + 1]);
-        let (t_lo, t_hi) = (crown.tau[lo], crown.tau[hi]);
-        let span = (t_hi - t_lo).max(1e-9);
-        let outer_u: Vec<f64> = (lo..=hi)
-            .map(|p| ((crown.tau[p] - t_lo) / span).clamp(0.0, 1.0))
-            .collect();
-        let mut inner = inner_points(lo, hi);
-        inner.reverse();
-        return RidgeSpan {
-            outer: crown.outer[lo..=hi].to_vec(),
-            inner_u: outer_u.iter().rev().map(|&u| 1.0 - u).collect(),
-            outer_u,
-            inner,
-            tau: [t_lo, t_hi],
-        };
+/// Outer and inner point of both rows on the line between two strands.
+type Edge = [[u64; 2]; 2];
+
+fn emit_ridge(shell: &Shell<'_>, builder: &mut CardBuilder, surface: &CrownSurface<'_>) -> Ridge {
+    builder.begin_ring(0);
+    let spans = surface.parting.curve.ridge_spans;
+    let mut ridge = Ridge {
+        outer: Vec::new(),
+        inner: Vec::new(),
+    };
+    for p in 0..=spans {
+        let tau = ridge_tau(p, spans);
+        let (point, carry) = (surface.ridge(tau), surface.parting.carry(tau));
+        builder.set_active_root_uv(carry.root_uv);
+        ridge.outer.push(builder.alloc_point(point.outer, 0.0, &carry.morphs));
+        if shell.ctx.section.closed {
+            ridge.inner.push(builder.alloc_point(point.inner, 0.0, &carry.morphs));
+        }
     }
-    let li = i - parting.n_right;
-    let (lo, hi) = (crown.left_bounds[li + 1], crown.left_bounds[li]);
-    let (t_lo, t_hi) = (crown.tau[lo], crown.tau[hi]);
-    let span = (t_hi - t_lo).max(1e-9);
-    RidgeSpan {
-        outer: crown.outer[lo..=hi].iter().copied().rev().collect(),
-        outer_u: (lo..=hi)
-            .rev()
-            .map(|p| ((t_hi - crown.tau[p]) / span).clamp(0.0, 1.0))
-            .collect(),
-        inner: inner_points(lo, hi),
-        inner_u: (lo..=hi)
-            .map(|p| ((crown.tau[p] - t_lo) / span).clamp(0.0, 1.0))
-            .collect(),
-        tau: [t_hi, t_lo],
-    }
+    ridge
 }
 
-/// Shoulder rows `[valley fillet, crown shoulder]` of one strand on the outer and inner wall.
-struct ShoulderRows {
-    outer: [Vec<u64>; 2],
-    inner: [Vec<u64>; 2],
+#[allow(clippy::cast_precision_loss)]
+pub fn ridge_tau(p: usize, spans: usize) -> f64 {
+    p as f64 / spans as f64
 }
 
-fn shoulder_rows(
+/// Emits one wall point per row.
+fn emit_column(
+    builder: &mut CardBuilder,
+    surface: &CrownSurface<'_>,
+    (strand, u): (usize, f64),
+    root: &Carry,
+    wall: Wall,
+) -> [u64; 2] {
+    let column = surface.column(strand, u);
+    let mut row = 0;
+    CROWN_ROW_V.map(|v| {
+        row += 1;
+        builder.begin_ring(row);
+        let carry = surface.carry(&column, root, v);
+        builder.set_active_root_uv(carry.root_uv);
+        builder.alloc_point(column.point(v, wall), 0.0, &carry.morphs)
+    })
+}
+
+/// Emits the edges of every strand's part of the crown; welded neighbors share theirs.
+fn emit_edges(
     shell: &Shell<'_>,
     builder: &mut CardBuilder,
-    crown: &Crown,
-    [left, right]: [Shoulder; 2],
-    tau: [f64; 2],
-    ring: &LobeRing,
-    st: &SampledStation,
-) -> ShoulderRows {
-    let r_idx = shell.ctx.section.right_edge;
-    let mut outer = left.outer.map(|pid| vec![pid]);
-    for (j, &u_bot) in shell.ctx.wall_u[0].iter().enumerate().take(r_idx).skip(1) {
-        let seam = crown.sample((tau[1] - tau[0]).mul_add(u_bot, tau[0]));
-        let p_ro = builder.point(ring.outer[j]);
-        for ((row, t_ring), station) in outer.iter_mut().zip(SHOULDER_ROWS).zip(SHOULDER_STATIONS) {
-            builder.begin_ring(station);
-            let pos = hermite_dome_point(seam.outer, seam.normal, p_ro, st.r, t_ring);
-            row.push(builder.alloc_point(pos, 0.0, &st.morphs));
+    surface: &CrownSurface<'_>,
+    roots: &[Carry],
+) -> Vec<[Edge; 2]> {
+    let mut edge = |place: (usize, f64), root: &Carry| -> Edge {
+        let outer = emit_column(builder, surface, place, root, Wall::Outer);
+        if shell.ctx.section.closed {
+            [outer, emit_column(builder, surface, place, root, Wall::Inner)]
+        } else {
+            [outer; 2]
         }
+    };
+    let shared: Vec<Edge> = shell
+        .seams
+        .iter()
+        .map(|seam| edge((seam.left, 1.0), &roots[seam.left].lerp(&roots[seam.right], 0.5)))
+        .collect();
+    let mut edges = Vec::with_capacity(roots.len());
+    for (i, strand) in shell.strands.iter().enumerate() {
+        edges.push(
+            [(0, 0.0), (1, 1.0)].map(|(side, u): (usize, f64)| {
+                strand.seams[side].map_or_else(|| edge((i, u), &roots[i]), |s| shared[s])
+            }),
+        );
     }
-    let mut inner = [Vec::new(), Vec::new()];
-    if shell.ctx.section.closed {
-        inner = right.inner.map(|pid| vec![pid]);
-        for (j, &u_bot) in shell.ctx.wall_u[1]
-            .iter()
-            .enumerate()
-            .take(shell.ctx.section.wall_strips(Wall::Inner))
-            .skip(1)
-        {
-            let u_o_equiv = 1.0 - u_bot;
-            let seam = crown.sample((tau[1] - tau[0]).mul_add(u_o_equiv, tau[0]));
-            let p_ri = builder.point(ring.inner[j]);
-            let p_ro_ref = builder.point(ring.outer[r_idx / 2]);
-            let n_mid = (seam.normal + st.r).try_normalize().unwrap_or(st.r);
-            let min_gap = MIN_SHOULDER_GAP * seam.hth;
-            for ((row, t_ring), station) in inner.iter_mut().zip(SHOULDER_ROWS).zip(SHOULDER_STATIONS) {
-                builder.begin_ring(station);
-                let mut pos = hermite_dome_point(seam.inner, seam.normal, p_ri, st.r, t_ring);
-                let ref_o = hermite_dome_point(seam.outer, seam.normal, p_ro_ref, st.r, t_ring);
-                let gap = (ref_o - pos).dot(n_mid);
-                if gap < min_gap {
-                    pos -= n_mid * (min_gap - gap);
-                }
-                row.push(builder.alloc_point(pos, 0.0, &st.morphs));
-            }
-        }
-        for (row, pid) in inner.iter_mut().zip(left.inner) {
-            row.push(pid);
-        }
-    }
-    for (row, pid) in outer.iter_mut().zip(right.outer) {
-        row.push(pid);
-    }
-    ShoulderRows { outer, inner }
+    edges
 }
 
-/// Emits both walls of one strand's crown from the ridge down to its first ring.
-#[allow(clippy::too_many_arguments)]
-pub fn emit_strand_crown(
+/// The ridge points one strand's crown starts from, in the walking direction of the outer wall.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn ridge_span(surface: &CrownSurface<'_>, i: usize) -> (Vec<usize>, Vec<f64>) {
+    let (parting, spans) = (surface.parting, surface.parting.curve.ridge_spans);
+    let [low, high] = parting.bounds[i];
+    let [first, last] = [low, high].map(|chi| (parting.tau_at(i, chi) * spans as f64).round() as usize);
+    let points: Vec<usize> = if first <= last {
+        (first..=last).collect()
+    } else {
+        (last..=first).rev().collect()
+    };
+    if points.len() == 1 {
+        return (points, vec![0.5]);
+    }
+    let u_s = points
+        .iter()
+        .map(|&p| ((parting.chi_at(i, ridge_tau(p, spans)) - low) / (high - low)).clamp(0.0, 1.0))
+        .collect();
+    (points, u_s)
+}
+
+/// Emits the crown between the seam and the first ring of the shell.
+pub fn emit_crown(
     shell: &Shell<'_>,
     builder: &mut CardBuilder,
-    crown: &Crown,
-    parting: &PartingLayout,
-    i: usize,
-    ring: &LobeRing,
-    st: &SampledStation,
+    surface: &CrownSurface<'_>,
+    first: &Station,
     wrap: bool,
-    open_end_caps: bool,
+) {
+    let ridge = emit_ridge(shell, builder, surface);
+    let roots: Vec<Carry> = first.samples.iter().map(SampledStation::carry).collect();
+    let edges = emit_edges(shell, builder, surface, &roots);
+    let n_right = surface.parting.n_right;
+    for (i, ring) in first.rings.iter().enumerate() {
+        let ring = ring.as_ref().expect("first ring of a strand");
+        let bank_ends = [i == 0 || i == n_right, i + 1 == n_right || i + 1 == shell.strands.len()];
+        let pinned = bank_ends.map(|end| end && wrap);
+        emit_strand(shell, builder, surface, (i, ring, &roots[i]), &ridge, &edges[i], pinned);
+    }
+}
+
+/// Both walls of one strand's crown, and a side wall on each edge without a neighbor.
+fn emit_strand(
+    shell: &Shell<'_>,
+    builder: &mut CardBuilder,
+    surface: &CrownSurface<'_>,
+    (i, ring, root): (usize, &LobeRing, &Carry),
+    ridge: &Ridge,
+    edges: &[Edge; 2],
+    pinned: [bool; 2],
 ) {
     let strand = &shell.strands[i];
     let uv = &strand.uv;
-    let (n_r, n_strands) = (parting.n_right, shell.strands.len());
     builder.set_active_int_attrs(strand.ints.clone());
-    let ridge = ridge_span(crown, parting, i);
-    builder.set_active_root_uv(st.root_uv);
-    let shoulders = shoulder_rows(shell, builder, crown, crown.shoulders[i], ridge.tau, ring, st);
-
-    let row_v = |top: f64, bottom: f64| {
-        let at = |share: f64| to_f32((bottom - top).mul_add(share, top));
-        [to_f32(top), at(0.30), at(0.68)]
-    };
-    let [v0_top, v0_m0, v0_m1] = row_v(uv.v0_crown_top, uv.v0_body_range[0]);
-    let v0_bot = map_v0(uv.v0_body_range, 0.0);
-    let bank_start = i == 0 || i == n_r;
-    let bank_end = i == n_r - 1 || i == n_strands - 1;
-    // Reserve top sub-strip of `uv1_root_cap_v` on strands `0` and `n_r - 1` when open end-caps are emitted.
-    let inner_v1_lo = if open_end_caps && (i == 0 || i == n_r - 1) {
-        cap_height(strand).mul_add(END_CAP_V_FRAC + END_CAP_V_GAP_FRAC, uv.uv1_root_cap_v[0])
-    } else {
-        uv.uv1_root_cap_v[0]
-    };
-    // The inner strip reverses left/right relative to outer, swapping wrapped start/end ends.
-    let walls = [
-        (
-            Wall::Outer,
-            (&ridge.outer, &ridge.outer_u),
-            [&shoulders.outer[0], &shoulders.outer[1], &ring.outer],
-            row_v(uv.uv1_outer_crown_top, uv.uv1_outer_body_v[0]),
-            map_v0(uv.uv1_outer_body_v, 0.0),
-            [wrap && bank_start, wrap && bank_end],
-        ),
-        (
-            Wall::Inner,
-            (&ridge.inner, &ridge.inner_u),
-            [&shoulders.inner[0], &shoulders.inner[1], &ring.inner],
-            row_v(inner_v1_lo, uv.uv1_root_cap_v[1]),
-            to_f32(uv.uv1_root_cap_v[1]),
-            [wrap && bank_end, wrap && bank_start],
-        ),
-    ];
-    for (wall, (top, top_u), rows, [v1_top, v1_m0, v1_m1], v1_bot, wrap_ends) in walls {
-        if wall == Wall::Inner && !shell.ctx.section.closed {
-            break;
+    let (ridge_points, ridge_u) = ridge_span(surface, i);
+    let v0 = crown_v([uv.v0_crown_top, uv.v0_body_range[0]]);
+    for &wall in shell.ctx.section.walls() {
+        let wall_u = &shell.ctx.wall_u[wall as usize];
+        let columns = &wall_u[1..wall_u.len() - 1];
+        let (ends, ridge_ids, base, v1, pinned) = match wall {
+            Wall::Outer => (
+                [edges[0][0], edges[1][0]],
+                &ridge.outer,
+                &ring.outer,
+                [uv.uv1_outer_crown_top, uv.uv1_outer_body_v[0]],
+                pinned,
+            ),
+            // The inner wall runs from the right rim to the left one.
+            Wall::Inner => (
+                [edges[1][1], edges[0][1]],
+                &ridge.inner,
+                &ring.inner,
+                uv.uv1_root_cap_v,
+                [pinned[1], pinned[0]],
+            ),
+        };
+        let mut rows = ends[0].map(|id| vec![id]);
+        for &u in columns {
+            let u = if wall == Wall::Outer { u } else { 1.0 - u };
+            let ids = emit_column(builder, surface, (i, u), root, wall);
+            rows[0].push(ids[0]);
+            rows[1].push(ids[1]);
         }
-        let wall_u = shell.ctx.wall_u[wall as usize].as_slice();
-        let row = |points, u_s, v0, v1| shell.crown_row(strand, wall, ring, points, u_s, [v0, v1]);
-        let valley = row(rows[0], wall_u, v0_m0, v1_m0);
-        let shoulder = row(rows[1], wall_u, v0_m1, v1_m1);
+        rows[0].push(ends[1][0]);
+        rows[1].push(ends[1][1]);
+        let mut top: Vec<u64> = ridge_points.iter().map(|&p| ridge_ids[p]).collect();
+        let mut top_u = ridge_u.clone();
+        if wall == Wall::Inner {
+            top.reverse();
+            top_u = top_u.iter().rev().map(|&u| 1.0 - u).collect();
+        }
+
+        let v1 = crown_v(v1);
+        let row = |points, u_s, k: usize| shell.crown_row(strand, wall, ring, points, u_s, [v0[k], v1[k]]);
         let span = shell.crown_span(strand, wall);
-        span.zip(builder, &row(top, top_u.as_slice(), v0_top, v1_top), &valley, wrap_ends);
+        let [valley, shoulder] = [row(&rows[0], wall_u, 1), row(&rows[1], wall_u, 2)];
+        span.zip(builder, &row(&top, &top_u, 0), &valley, pinned);
         span.bridge(builder, &valley, &shoulder);
-        span.bridge(builder, &shoulder, &row(rows[2], wall_u, v0_bot, v1_bot));
+        span.bridge(builder, &shoulder, &row(base, wall_u, 3));
+    }
+
+    let ends = [ridge_points[0], ridge_points[ridge_points.len() - 1]];
+    for side in 0..2 {
+        let (None, Some(slot)) = (strand.seams[side], &strand.clefts[side]) else {
+            continue;
+        };
+        let [outer, inner] = edges[side];
+        let rims = [
+            [ridge.outer[ends[side]], ridge.inner[ends[side]]],
+            [outer[0], inner[0]],
+            [outer[1], inner[1]],
+            ring.rim(side),
+        ];
+        let heights = [0.0, CROWN_ROW_V[0], CROWN_ROW_V[1], 1.0];
+        let rows: Vec<RimRow> = (0..rims.len())
+            .map(|k| RimRow {
+                rim: rims[k],
+                width: ring.width(builder),
+                u0_range: uv.u0_range,
+                v0: v0[k],
+                at: heights[k],
+                s: ring.s,
+                t: ring.t,
+            })
+            .collect();
+        let span = WallSpan {
+            zone: Zone::RootCap,
+            ..shell.crown_span(strand, Wall::Inner)
+        };
+        for pair in rows.windows(2) {
+            side_wall(builder, &span, [&pair[0], &pair[1]], side, slot);
+        }
     }
 }
 
-fn cap_height(strand: &Strand) -> f64 {
-    (strand.uv.uv1_root_cap_v[1] - strand.uv.uv1_root_cap_v[0]).max(0.0)
-}
-
-/// Closes the free front and back edges of an open parted crown with one quad each.
-pub fn emit_open_end_caps(
-    shell: &Shell<'_>,
-    builder: &mut CardBuilder,
-    crown: &Crown,
-    parting: &PartingLayout,
-    stations_0: &[SampledStation],
-) {
-    let (n_r, last) = (parting.n_right, crown.tau.len() - 1);
-    let group = builder.alloc_group();
-    builder.set_zone(Zone::RootCap, None);
-    builder.set_column(0);
-    let (front, back) = (&shell.strands[0], &shell.strands[n_r - 1]);
-    let (u1_front, u1_back) = if n_r == 1 {
-        let [u_lo, u_hi] = front.uv.uv1_inner_u;
-        let mid = f64::midpoint(u_lo, u_hi);
-        let gap = (u_hi - u_lo) * 0.04;
-        ([u_lo, mid - gap], [mid + gap, u_hi])
-    } else {
-        (front.uv.uv1_inner_u, back.uv.uv1_inner_u)
-    };
-    // Valley fillet point where each bank's free edge leaves the ridge.
-    let free = |i: usize, side: usize| crown.shoulders[i][side].outer[0];
-    let (st_f, st_b) = (&stations_0[0], &stations_0[n_r - 1]);
-    // tau = 0: cancels cycle ridge_out -> right shoulder -> ridge_in -> left shoulder.
-    emit_end_quad(
-        builder,
-        front,
-        group,
-        [
-            crown.outer[0],
-            free(shell.strands.len() - 1, 1),
-            crown.inner[0],
-            free(0, 0),
-        ],
-        u1_front,
-        [st_f.t, st_f.r],
-    );
-    // tau = 1: the same cycle the other way round.
-    emit_end_quad(
-        builder,
-        back,
-        group,
-        [crown.outer[last], free(n_r - 1, 1), crown.inner[last], free(n_r, 0)],
-        u1_back,
-        [-st_b.t, st_b.r],
-    );
-}
-
-fn emit_end_quad(
-    builder: &mut CardBuilder,
-    strand: &Strand,
-    smooth_group: u32,
-    pids: [u64; 4],
-    u1_range: [f64; 2],
-    fallback: [DVec3; 2],
-) {
-    let uv = &strand.uv;
-    builder.set_active_int_attrs(strand.ints.clone());
-    // Quad [c0, c1, c2, c3] mapped to [(u_lo, v_lo), (u_lo, v_hi), (u_hi, v_hi), (u_hi, v_lo)] -> det < 0.
-    // OpenGL/glTF TBN: T = +dP/du (c0 -> c3), B = -dP/dv (c1 -> c0).
-    let tangent_u = (builder.point(pids[3]) - builder.point(pids[0]))
-        .try_normalize()
-        .unwrap_or(fallback[0]);
-    let tangent_v = (builder.point(pids[0]) - builder.point(pids[1]))
-        .try_normalize()
-        .unwrap_or(fallback[1]);
-    let u0 = uv.u0_range.map(to_f32);
-    let v0 = [to_f32(uv.v0_crown_top), map_v0(uv.v0_body_range, 0.0)];
-    let u1 = u1_range.map(to_f32);
-    let v1 = [
-        to_f32(uv.uv1_root_cap_v[0]),
-        to_f32(cap_height(strand).mul_add(END_CAP_V_FRAC, uv.uv1_root_cap_v[0])),
-    ];
-    let corner = |index: usize, u: usize, v: usize| PolyCorner {
-        point_id: pids[index],
-        smooth_group,
-        uv0: [u0[u], v0[v]],
-        uv1: [u1[u], v1[v]],
-        tangent_u,
-        tangent_v,
-        flow: [0.0, -1.0],
-    };
-    builder.push_quad(
-        [corner(0, 0, 0), corner(1, 0, 1), corner(2, 1, 1), corner(3, 1, 0)],
-        &strand.root_regions,
-        false,
-        strand.id,
-    );
+/// UV V of the ridge, both rows and the first ring.
+fn crown_v([top, bottom]: [f64; 2]) -> [f32; 4] {
+    [0.0, ROW_UV_V[0], ROW_UV_V[1], 1.0].map(|share| to_f32((bottom - top).mul_add(share, top)))
 }

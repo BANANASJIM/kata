@@ -2,7 +2,8 @@
 
 use kata_model::{Mesh, Values};
 
-use super::parting::seam::{PartingLayout, PartingPolyline};
+use super::parting::curve::PartingCurve;
+use super::parting::seam::PartingLayout;
 use crate::builder::majority_i32;
 use crate::spec::CanopySpec;
 use crate::station::{SampledStation, sample_segment};
@@ -25,18 +26,14 @@ pub fn order_strands(
     probe_u: f64,
 ) -> Result<StrandOrder, String> {
     if let Some(seam_mesh) = root_seam {
-        let polyline = PartingPolyline::from_mesh(seam_mesh)?;
-        let (right, left) = resolve_parting_banks(ctx, spec, root_segs, probe_u, &polyline)?;
+        let curve = PartingCurve::from_mesh(seam_mesh)?;
+        let left = left_bank(ctx, spec, root_segs, probe_u, &curve)?;
+        let roots = root_segs.iter().map(|&segment| sample_segment(ctx, segment, 0.0));
+        let layout = PartingLayout::new(&curve, left.into_iter().zip(roots).collect(), spec.wrap)?;
         return Ok(StrandOrder {
-            strands: right.iter().chain(&left).map(|&(i, _)| i).collect(),
+            strands: layout.strands(),
             reversed: false,
-            parting: Some(PartingLayout {
-                polyline,
-                n_right: right.len(),
-                n_left: left.len(),
-                right_taus: right.iter().map(|&(_, t)| t).collect(),
-                left_taus: left.iter().map(|&(_, t)| t).collect(),
-            }),
+            parting: Some(layout),
         });
     }
     // Ensure left-to-right strand ordering along local `+s` so canopy outward normals and signed volume stay positive.
@@ -74,8 +71,6 @@ pub fn seam_pairs(n_strands: usize, wrap: bool, parting: Option<&PartingLayout>)
         .collect()
 }
 
-type BankOrder = Vec<(usize, f64)>;
-
 /// Reads an integer guide column as one majority label per root strand.
 fn bank_column(ctx: &SweepContext<'_>, root_segs: &[usize], name: &str) -> Result<Vec<i32>, String> {
     let point = ctx.graph.extra_point_attrs.get(name).map(|a| (a.width, &a.values));
@@ -103,27 +98,27 @@ fn bank_column(ctx: &SweepContext<'_>, root_segs: &[usize], name: &str) -> Resul
         .collect())
 }
 
-/// Classifies root strands into two opposing banks around `polyline`, returning `(right_order, left_order)` indices.
+/// Which root strands lie on the left of the two opposing banks around `curve`.
 #[allow(clippy::cast_precision_loss)]
-fn resolve_parting_banks(
+fn left_bank(
     ctx: &SweepContext<'_>,
     spec: &CanopySpec,
     root_segs: &[usize],
     probe_u: f64,
-    polyline: &PartingPolyline,
-) -> Result<(BankOrder, BankOrder), String> {
+    curve: &PartingCurve,
+) -> Result<Vec<bool>, String> {
     let n_strands = root_segs.len();
-    let mut taus = Vec::with_capacity(n_strands);
-    let mut side_dots = Vec::with_capacity(n_strands);
-    for &si in root_segs {
-        let st0 = sample_segment(ctx, si, 0.0);
-        let stp = sample_segment(ctx, si, probe_u);
-        let (tau_i, q_i, t_seam_i) = polyline.project(st0.pos);
-        let side_axis = t_seam_i.cross(st0.r).try_normalize().unwrap_or(st0.t);
-        let flow = (stp.pos - q_i).try_normalize().unwrap_or(st0.t) + st0.t;
-        taus.push(tau_i);
-        side_dots.push(flow.dot(side_axis));
-    }
+    let side_dots: Vec<f64> = root_segs
+        .iter()
+        .map(|&segment| {
+            let root = sample_segment(ctx, segment, 0.0);
+            let probe = sample_segment(ctx, segment, probe_u);
+            let seam = curve.sample(curve.project(root.pos));
+            let side_axis = seam.tangent.cross(root.r).try_normalize().unwrap_or(root.t);
+            let flow = (probe.pos - seam.pos).try_normalize().unwrap_or(root.t) + root.t;
+            flow.dot(side_axis)
+        })
+        .collect();
 
     let by_side = || -> Vec<i32> { side_dots.iter().map(|&d| i32::from(d < 0.0)).collect() };
     let raw_labels: Vec<i32> = if let Some(explicit) = &spec.bank_per_strand {
@@ -150,17 +145,16 @@ fn resolve_parting_banks(
             labels.len()
         ));
     }
-    let (group_a, group_b): (Vec<usize>, Vec<usize>) = (0..n_strands).partition(|&i| raw_labels[i] == labels[0]);
-    let mean_side = |group: &[usize]| group.iter().map(|&i| side_dots[i]).sum::<f64>() / (group.len() as f64);
-    let (mut right, mut left) = if mean_side(&group_a) >= mean_side(&group_b) {
-        (group_a, group_b)
-    } else {
-        (group_b, group_a)
+    let mean_side = |label: i32| {
+        let sides = raw_labels.iter().zip(&side_dots).filter(|&(&own, _)| own == label);
+        sides.clone().map(|(_, side)| side).sum::<f64>() / sides.count() as f64
     };
-    right.sort_by(|&a, &b| taus[a].total_cmp(&taus[b]).then_with(|| a.cmp(&b)));
-    left.sort_by(|&a, &b| taus[b].total_cmp(&taus[a]).then_with(|| a.cmp(&b)));
-    let with_tau = |group: Vec<usize>| group.into_iter().map(|i| (i, taus[i])).collect();
-    Ok((with_tau(right), with_tau(left)))
+    let right = if mean_side(labels[0]) >= mean_side(labels[1]) {
+        labels[0]
+    } else {
+        labels[1]
+    };
+    Ok(raw_labels.into_iter().map(|label| label != right).collect())
 }
 
 fn distinct(labels: &[i32]) -> Vec<i32> {

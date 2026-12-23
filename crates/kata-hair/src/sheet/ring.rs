@@ -1,16 +1,14 @@
 //! The ring of one lobe between its welded and its free shape, and the faces between two such rings.
 
 use glam::DVec3;
+use kata_lib::curve::to_f32;
 
+use super::cleft::{RimRow, side_wall};
 use super::row::{RowGroups, WallRow, WallSpan};
-use crate::builder::{CardBuilder, PolyCorner, map_v0};
+use crate::builder::{CardBuilder, map_v0};
 use crate::section::{SectionProfile, Wall};
 use crate::station::SampledStation;
 use crate::uv::bands::CleftSlot;
-use crate::uv::map_u;
-
-/// Widest share of the lobe's UV0 width that one cleft wall covers.
-const MAX_CLEFT_U0_SHARE: f64 = 0.5;
 
 /// `W`: one lobe while it is part of the sheet, at the station of its ring.
 pub trait WeldedShape {
@@ -79,6 +77,27 @@ pub struct Carry {
     pub root_uv: [f32; 2],
 }
 
+impl Carry {
+    pub fn weighted(weights: &[(usize, f64)], carry_of: impl Fn(usize) -> Self) -> Self {
+        let parts: Vec<(f64, Self)> = weights.iter().map(|&(i, w)| (w, carry_of(i))).collect();
+        let sum =
+            |value: &dyn Fn(&Self) -> f32| to_f32(parts.iter().map(|(w, c)| w * f64::from(value(c))).sum::<f64>());
+        let count = parts.first().map_or(0, |(_, carry)| carry.morphs.len());
+        Self {
+            morphs: (0..count)
+                .map(|m| [0, 1, 2].map(|axis| sum(&|carry| carry.morphs[m][axis])))
+                .collect(),
+            root_uv: [0, 1].map(|axis| sum(&|carry| carry.root_uv[axis])),
+        }
+    }
+
+    pub fn lerp(&self, other: &Self, t: f64) -> Self {
+        Self::weighted(&[(0, 1.0 - t), (1, t)], |i| {
+            if i == 0 { self.clone() } else { other.clone() }
+        })
+    }
+}
+
 /// Emitted ring of one lobe.
 #[derive(Clone)]
 pub struct LobeRing {
@@ -96,6 +115,11 @@ impl LobeRing {
     /// Outer and inner rim point of one side.
     pub fn rim(&self, side: usize) -> [u64; 2] {
         rim(&self.outer, &self.inner, side)
+    }
+
+    /// Distance between both outer rim points.
+    pub fn width(&self, builder: &CardBuilder) -> f64 {
+        builder.point(self.rim(0)[0]).distance(builder.point(self.rim(1)[0]))
     }
 
     /// Whether the ring is the lobe's own section on both sides.
@@ -180,6 +204,19 @@ pub struct LobeEnd<'a> {
 }
 
 impl LobeEnd<'_> {
+    fn rim_row(&self, builder: &CardBuilder, side: usize) -> RimRow {
+        let ring = self.ring;
+        RimRow {
+            rim: ring.rim(side),
+            width: ring.width(builder),
+            u0_range: self.uv.u0,
+            v0: map_v0(self.uv.v0, ring.u),
+            at: ring.u,
+            s: ring.s,
+            t: ring.t,
+        }
+    }
+
     fn row<'r>(&'r self, wall: Wall, wall_u: &'r [Vec<f64>; 2]) -> WallRow<'r> {
         let (ring, uv, k) = (self.ring, &self.uv, wall as usize);
         let (points, across) = match wall {
@@ -220,51 +257,9 @@ pub fn bridge_lobe(
             && out != inn
             && !matches!(b.ring.rims[side], RimState::Shared(_))
         {
-            cleft_wall(builder, span, [a, b], side, slot);
+            let rows = [a, b].map(|end| end.rim_row(builder, side));
+            side_wall(builder, span, rows.each_ref(), side, slot);
         }
-    }
-}
-
-/// The side wall `[a.out, b.out, b.in, a.in]`, a triangle where `b` has closed its rim.
-fn cleft_wall(builder: &mut CardBuilder, span: &WallSpan<'_>, ends: [&LobeEnd<'_>; 2], side: usize, slot: &CleftSlot) {
-    let [top, bottom] = ends.map(|end| {
-        let ring = end.ring;
-        let rim = ring.rim(side);
-        let edge = builder.point(rim[1]) - builder.point(rim[0]);
-        let width = builder.point(ring.rim(0)[0]).distance(builder.point(ring.rim(1)[0]));
-        let share = (edge.length() / width.max(f64::MIN_POSITIVE)).min(MAX_CLEFT_U0_SHARE);
-        // The walls walk outer to inner on the right side and inner to outer on the left, so both face outward.
-        let (order, u0, across) = if side == 1 {
-            ([0, 1], [1.0 - share, 1.0], edge)
-        } else {
-            ([1, 0], [0.0, share], -edge)
-        };
-        // A closed rim has no edge, so it takes the direction the wall had above it.
-        let outward = ring.t.cross(ring.s);
-        let across = across
-            .try_normalize()
-            .unwrap_or(if side == 1 { -outward } else { outward });
-        let corner = |k: usize| PolyCorner {
-            point_id: rim[order[k]],
-            smooth_group: slot.group,
-            uv0: [map_u(end.uv.u0, u0[k]), map_v0(end.uv.v0, ring.u)],
-            uv1: [map_u(slot.u, [0.0, 1.0][k]), slot.v_at(ring.u)],
-            tangent_u: across,
-            tangent_v: -ring.t,
-            flow: [0.0, -1.0],
-        };
-        [corner(0), corner(1)]
-    });
-    // The strips beside the wall already measure its rims, so it belongs to no event.
-    builder.set_zone(span.zone, None);
-    builder.set_column(if side == 0 { 0 } else { span.section.right_edge });
-    if bottom[0].point_id == bottom[1].point_id {
-        let mut tip = bottom[0];
-        tip.uv0[0] = f32::midpoint(bottom[0].uv0[0], bottom[1].uv0[0]);
-        tip.uv1[0] = f32::midpoint(bottom[0].uv1[0], bottom[1].uv1[0]);
-        builder.push_tri([top[0], tip, top[1]], span.regions, false, span.strand);
-    } else {
-        builder.push_quad([top[0], bottom[0], bottom[1], top[1]], span.regions, false, span.strand);
     }
 }
 

@@ -31,13 +31,18 @@ pub fn hermite_dome_point(p_a: DVec3, n_a: DVec3, p_b: DVec3, n_b: DVec3, t: f64
     let db = d.dot(n_b).clamp(-max_proj, max_proj);
     let t_a = d - n_a * da;
     let t_b = d - n_b * db;
-    let t2 = tc * tc;
-    let t3 = t2 * tc;
+    hermite(p_a, t_a, p_b, t_b, tc)
+}
+
+/// Cubic from `p_a` to `p_b` that starts along `m_a` and arrives along `m_b`.
+pub fn hermite(p_a: DVec3, m_a: DVec3, p_b: DVec3, m_b: DVec3, t: f64) -> DVec3 {
+    let t2 = t * t;
+    let t3 = t2 * t;
     let h00 = 2.0f64.mul_add(t3, (-3.0f64).mul_add(t2, 1.0));
-    let h10 = (-2.0f64).mul_add(t2, t3 + tc);
+    let h10 = (-2.0f64).mul_add(t2, t3 + t);
     let h01 = (-2.0f64).mul_add(t3, 3.0 * t2);
     let h11 = t3 - t2;
-    p_a * h00 + t_a * h10 + p_b * h01 + t_b * h11
+    p_a * h00 + m_a * h10 + p_b * h01 + m_b * h11
 }
 
 #[allow(clippy::cast_precision_loss)]

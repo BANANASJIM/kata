@@ -18,19 +18,6 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     (b - a).mul_add(t, a)
 }
 
-fn lerp_carry(a: &Carry, b: &Carry, t: f64) -> Carry {
-    let mix = |x: f32, y: f32| kata_lib::curve::to_f32(lerp(f64::from(x), f64::from(y), t));
-    Carry {
-        morphs: a
-            .morphs
-            .iter()
-            .zip(&b.morphs)
-            .map(|(x, y)| [0, 1, 2].map(|k| mix(x[k], y[k])))
-            .collect(),
-        root_uv: [0, 1].map(|k| mix(a.root_uv[k], b.root_uv[k])),
-    }
-}
-
 /// Where the dome of one strand ends on one side, and the groove there.
 struct DomeSide {
     anchor: DVec3,
@@ -154,7 +141,7 @@ impl Shell<'_> {
             .iter()
             .map(|seam| {
                 let opening = seam.schedule.opening(u);
-                let mean = lerp_carry(&own[seam.left], &own[seam.right], 0.5);
+                let mean = own[seam.left].lerp(&own[seam.right], 0.5);
                 let state = if opening <= 0.0 {
                     builder.set_active_root_uv(mean.root_uv);
                     let [out, inn] = points[seam.left].rim(1);
@@ -173,10 +160,7 @@ impl Shell<'_> {
                 } else {
                     RimState::Merged
                 };
-                (
-                    state,
-                    [seam.left, seam.right].map(|i| lerp_carry(&mean, &own[i], opening)),
-                )
+                (state, [seam.left, seam.right].map(|i| mean.lerp(&own[i], opening)))
             })
             .collect();
         let rings = (0..samples.len())

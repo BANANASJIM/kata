@@ -515,24 +515,27 @@ def hair_canopy(  # noqa: PLR0913
     `u == split_u` (uniform scalar or per-strand sequence), each seam starts to open: over `release_aspect` times
     the distance between the two strands, in `release_rings` rings, the welded section turns smoothly into each
     lock's own section while two side walls close the cleft. A larger `release_aspect` opens the seam more slowly.
-    Below that the locks are independent closed volumes with continuous outer normals, supporting all `hair_cards` cross-sections, tips, and downstream `out_degree >= 2`
-    Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting line) with optional `bank`
-    (explicit 2-bank sequence, integer attribute name such as `"curve_group"`, or automatic geometric
-    classification) and `seam_depth_m` to weld two opposing guide banks along a recessed curved parting
-    valley with smooth C1 crown-shoulder transition rings instead of a single-point radial apex. Place the
-    bank roots to either side of `root_seam`, not on it: the shoulders need that width, and
-    `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
-    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`,
-    zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
-    `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
+    Below that the locks are independent closed volumes with continuous outer normals, supporting all `hair_cards`
+    cross-sections, tips, and downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open
+    edge-curve parting line) with optional `bank` (explicit 2-bank sequence, integer attribute name such as
+    `"curve_group"`, or automatic geometric classification) and `seam_depth_m` to weld two opposing guide banks
+    along a recessed curved parting valley instead of a single-point radial apex. The ridge follows a smooth curve
+    through the points of `root_seam`, with two spans per authored one. Strands rooted beyond a seam end fan around
+    it, and the valley fades out there. With `wrap=True` the ridge ends inside the ring of roots, even if
+    `root_seam` reaches further. Place the bank roots to either side of `root_seam`, not on it: the shoulders need
+    that width, and `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
+    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`, zero-overlap
+    `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`, `region/inner`, discrete
+    curve integer attributes, `morph/*`, and `whole["materials"]`).
 
     `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
     `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
     `release_end_u`, `release_clamped` (the guides end before the full release), `rings_in_release`,
     `gap_at_release_end_m` (negative where the free rims overlap), `max_fold_deg`, `max_normal_step_m` and
     `max_lateral_step_m`. With `root_seam`, `report["parting"]` measures the crown:
-    `pole_strands` rooted beyond the front and back seam ends, `min_owned_seam_len_m`, `max_ridge_step_m`,
-    `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`; otherwise it is `None`.
+    `pole_strands` rooted beyond the front and back seam ends, `seam_inset_m` cut off those ends,
+    `min_owned_seam_len_m`, `max_ridge_step_m`, `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`;
+    otherwise it is `None`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={
