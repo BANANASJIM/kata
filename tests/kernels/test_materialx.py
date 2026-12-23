@@ -295,3 +295,20 @@ def test_texture_binding_factors_roundtrip_mtlx_and_translate_to_gltf_pbr() -> N
     assert gltf["emissive"]["factor"] == pytest.approx([1.0, 0.5, 0.0])
     assert gltf["emissive_strength"] == pytest.approx(0.5)
     assert losses == []
+
+
+def test_validate_open_pbr_rejects_non_finite_scalars_colors_and_factors() -> None:
+    errors = materialx.validate_open_pbr(
+        {
+            "specular_roughness": float("nan"),
+            "base_metalness": {"image": "image/mr", "component": "b", "factor": float("inf")},
+            "base_color": [0.5, float("-inf"), 0.2],
+            "emission_color": {"image": "image/em", "factor": [1.0, float("nan"), 0.0]},
+            "geometry_normal": {"image": "image/nrm", "scale": float("nan")},
+        }
+    )
+    assert any("specular_roughness" in err for err in errors)
+    assert any("base_metalness.factor" in err for err in errors)
+    assert any("base_color" in err for err in errors)
+    assert any("emission_color.factor" in err for err in errors)
+    assert any("geometry_normal.scale" in err for err in errors)

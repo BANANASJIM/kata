@@ -17,6 +17,8 @@ _SAMPLER_INPUTS = ("uaddressmode", "vaddressmode", "filtertype")
 _PREVIEW_WRAP_TO_MTLX = {"repeat": "periodic", "clamp": "clamp", "mirror": "mirror", "black": "constant"}
 _INDEX_TO_COMPONENT = {0: "r", 1: "g", 2: "b", 3: "a"}
 _COMPONENT_TO_INDEX = {"r": 0, "g": 1, "b": 2, "a": 3}
+_NORMAL_INPUTS = frozenset({"geometry_normal", "geometry_coat_normal"})
+_MTLX_VEC_WIDTHS = {"vector2": 2, "color3": 3, "vector3": 3, "color4": 4, "vector4": 4}
 _COLORSPACE_LINEAR = frozenset({"lin_rec709", "raw", "linear", "lin_srgb", "acescg"})
 _COLORSPACE_SRGB = frozenset({"srgb_texture", "srgb"})
 _DRAW_TYPED_KEYS = ("alpha_mode", "alpha_cutoff", "blend_mode", "double_sided", "render_queue", "depth_write")
@@ -181,9 +183,42 @@ def _step_mtlx_input(pxr: PxrModules, shader: Any, input_name: str) -> tuple[Any
     return nxt[0], str(nxt[0].GetIdAttr().Get() or "")
 
 
+def _normalize_mtlx_factor(shader_id: str, raw_factor: Any) -> Any:
+    base_type = shader_id.removeprefix("ND_multiply_").removesuffix("FA")
+    width = _MTLX_VEC_WIDTHS.get(base_type)
+    if width is not None:
+        if isinstance(raw_factor, (int, float)) and not isinstance(raw_factor, bool):
+            factor: Any = [float(raw_factor)] * width
+        else:
+            factor = raw_factor
+        if isinstance(factor, list) and all(abs(c - 1.0) <= _EPS for c in factor):
+            return None
+        return factor
+    is_scalar = isinstance(raw_factor, (int, float)) and not isinstance(raw_factor, bool)
+    if is_scalar and abs(float(raw_factor) - 1.0) <= _EPS:
+        return None
+    return raw_factor
+
+
+def _unwrap_mtlx_multiply(pxr: PxrModules, shader: Any, shader_id: str) -> tuple[Any, str, Any] | None:
+    in1 = shader.GetInput("in1")
+    in2 = shader.GetInput("in2")
+    conn1 = _connected_shader(pxr, in1)
+    conn2 = _connected_shader(pxr, in2)
+    if (conn1 is None) == (conn2 is None):
+        return None
+    conn_shader, const_inp = (conn1[0], in2) if conn1 is not None else (conn2[0], in1)  # type: ignore[index]
+    if not const_inp or not const_inp.GetAttr().HasAuthoredValue():
+        return None
+    factor = _normalize_mtlx_factor(shader_id, _to_plain_value(const_inp.Get()))
+    return conn_shader, str(conn_shader.GetIdAttr().Get() or ""), factor
+
+
 def _unwrap_mtlx_chain(
     pxr: PxrModules,
     inp: Any,
+    *,
+    key: str,
 ) -> tuple[Any | None, str, float | list[float] | None, str | None, Any]:
     conn = _connected_shader(pxr, inp)
     if conn is None:
@@ -194,13 +229,11 @@ def _unwrap_mtlx_chain(
     component: str | None = None
     factor: Any = None
 
-    if shader_id.startswith("ND_multiply_"):
-        in2 = shader.GetInput("in2")
-        if in2 and in2.GetAttr().HasAuthoredValue():
-            factor = _to_plain_value(in2.Get())
-        shader, shader_id = _step_mtlx_input(pxr, shader, "in1")
-        if shader is None:
+    if shader_id.startswith("ND_multiply_") and key not in _NORMAL_INPUTS:
+        unwrapped = _unwrap_mtlx_multiply(pxr, shader, shader_id)
+        if unwrapped is None:
             return None, shader_id, scale, component, factor
+        shader, shader_id, factor = unwrapped
 
     if shader_id in ("ND_normalmap", "ND_normalmap_vector2"):
         scale_inp = shader.GetInput("scale")
@@ -230,7 +263,7 @@ def _read_mtlx_sampler(shader: Any) -> dict[str, str]:
 
 
 def _read_mtlx_texture(ctx: _MatReadCtx, inp: Any, key: str) -> dict[str, Any] | None:
-    shader, shader_id, scale, component, factor = _unwrap_mtlx_chain(ctx.pxr, inp)
+    shader, shader_id, scale, component, factor = _unwrap_mtlx_chain(ctx.pxr, inp, key=key)
     if shader is None or not shader_id.startswith("ND_image"):
         label = shader_id or "unknown"
         ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unsupported MaterialX node {label!r}")

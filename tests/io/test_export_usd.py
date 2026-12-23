@@ -17,6 +17,7 @@ from pxr import Gf, Kind, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils
 import kata
 from kata.algorithms import shading, source
 from kata.core.value import Data, Geometry, Image, Skeleton
+from kata.kernels import materialx
 from kata.kernels.usd import ScopeNamer, escape_identifier, topological_joint_order
 
 if TYPE_CHECKING:
@@ -1568,3 +1569,90 @@ def test_usd_curves_guide_attrs_and_deliver_flag_roundtrip(tmp_path: Path) -> No
     np.testing.assert_allclose(back_curves.point["guide_weight"], guide_weight, atol=1e-6)
     assert back_curves.whole.get("deliver") is False
     assert back_mesh.whole.get("deliver") is False
+
+
+def _build_mtlx_mul_edge_stage(usda: Path, tex_a: Path, tex_b: Path) -> None:
+    stage = Usd.Stage.CreateNew(str(usda))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    mat = UsdShade.Material.Define(stage, "/Materials/EdgeMat")
+    shader = UsdShade.Shader.Define(stage, "/Materials/EdgeMat/OpenPBRSurface")
+    shader.CreateIdAttr("ND_open_pbr_surface_surfaceshader")
+    mat.CreateSurfaceOutput("mtlx").ConnectToSource(shader.CreateOutput("out", Sdf.ValueTypeNames.Token))
+
+    def img_out(name: str, id_str: str, path: Path, out_type: Sdf.ValueTypeName) -> UsdShade.Output:
+        node = UsdShade.Shader.Define(stage, f"/Materials/EdgeMat/{name}")
+        node.CreateIdAttr(id_str)
+        node.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(str(path)))
+        return node.CreateOutput("out", out_type)
+
+    def mul_shader(name: str, id_str: str, out_type: Sdf.ValueTypeName) -> tuple[UsdShade.Shader, UsdShade.Output]:
+        node = UsdShade.Shader.Define(stage, f"/Materials/EdgeMat/{name}")
+        node.CreateIdAttr(id_str)
+        return node, node.CreateOutput("out", out_type)
+
+    # 1. Commutative float multiply: in1=0.5 (constant), in2=image (connected).
+    mul_r, out_r = mul_shader("mul_r", "ND_multiply_float", Sdf.ValueTypeNames.Float)
+    mul_r.CreateInput("in1", Sdf.ValueTypeNames.Float).Set(0.5)
+    mul_r.CreateInput("in2", Sdf.ValueTypeNames.Float).ConnectToSource(
+        img_out("img_r", "ND_image_float", tex_a, Sdf.ValueTypeNames.Float)
+    )
+    shader.CreateInput("specular_roughness", Sdf.ValueTypeNames.Float).ConnectToSource(out_r)
+
+    # 2. ND_multiply_color3FA: broadcasts scalar 0.4 -> [0.4, 0.4, 0.4] for OpenPBR color3 validity.
+    mul_bc, out_bc = mul_shader("mul_bc", "ND_multiply_color3FA", Sdf.ValueTypeNames.Color3f)
+    mul_bc.CreateInput("in1", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        img_out("img_bc", "ND_image_color3", tex_a, Sdf.ValueTypeNames.Color3f)
+    )
+    mul_bc.CreateInput("in2", Sdf.ValueTypeNames.Float).Set(0.4)
+    shader.CreateInput("base_color", Sdf.ValueTypeNames.Color3f).ConnectToSource(out_bc)
+
+    # 3. Identity multiply (factor=1.0) omits redundant "factor" key.
+    mul_m, out_m = mul_shader("mul_m", "ND_multiply_float", Sdf.ValueTypeNames.Float)
+    mul_m.CreateInput("in1", Sdf.ValueTypeNames.Float).ConnectToSource(
+        img_out("img_m", "ND_image_float", tex_a, Sdf.ValueTypeNames.Float)
+    )
+    mul_m.CreateInput("in2", Sdf.ValueTypeNames.Float).Set(1.0)
+    shader.CreateInput("base_metalness", Sdf.ValueTypeNames.Float).ConnectToSource(out_m)
+
+    # 4. Two-texture multiply is NOT silently dropped; reported as an unsupported MaterialX node loss.
+    mul_em, out_em = mul_shader("mul_em", "ND_multiply_color3", Sdf.ValueTypeNames.Color3f)
+    mul_em.CreateInput("in1", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        img_out("img_e1", "ND_image_color3", tex_a, Sdf.ValueTypeNames.Color3f)
+    )
+    mul_em.CreateInput("in2", Sdf.ValueTypeNames.Color3f).ConnectToSource(
+        img_out("img_e2", "ND_image_color3", tex_b, Sdf.ValueTypeNames.Color3f)
+    )
+    shader.CreateInput("emission_color", Sdf.ValueTypeNames.Color3f).ConnectToSource(out_em)
+
+    # 5. Multiply on geometry_normal is rejected rather than attaching an invalid factor to normal inputs.
+    mul_n, out_n = mul_shader("mul_n", "ND_multiply_vector3", Sdf.ValueTypeNames.Vector3f)
+    mul_n.CreateInput("in1", Sdf.ValueTypeNames.Vector3f).ConnectToSource(
+        img_out("img_n", "ND_image_vector3", tex_a, Sdf.ValueTypeNames.Vector3f)
+    )
+    mul_n.CreateInput("in2", Sdf.ValueTypeNames.Vector3f).Set(Gf.Vec3f(0.5, 0.5, 1.0))
+    shader.CreateInput("geometry_normal", Sdf.ValueTypeNames.Vector3f).ConnectToSource(out_n)
+    stage.GetRootLayer().Save()
+
+
+def test_usd_read_mtlx_multiply_commutative_broadcast_two_texture_and_normal_guard(tmp_path: Path) -> None:
+    tex_a = tmp_path / "a.png"
+    tex_b = tmp_path / "b.png"
+    kata.io.write_image(Image(np.full((2, 2, 4), [200, 128, 255, 255], dtype=np.uint8), "linear"), tex_a)
+    kata.io.write_image(Image(np.full((2, 2, 4), [100, 100, 100, 255], dtype=np.uint8), "linear"), tex_b)
+    usda = tmp_path / "mtlx_mul_edges.usda"
+    _build_mtlx_mul_edge_stage(usda, tex_a, tex_b)
+
+    values, report = kata.io.external.read(usda)
+    mat_val = values["material/EdgeMat"]
+    assert isinstance(mat_val, Data)
+    open_pbr = mat_val.value["open_pbr"]
+
+    assert open_pbr["specular_roughness"]["factor"] == pytest.approx(0.5)
+    assert open_pbr["base_color"]["factor"] == pytest.approx([0.4, 0.4, 0.4])
+    assert "factor" not in open_pbr["base_metalness"]
+    assert "emission_color" not in open_pbr
+    assert "geometry_normal" not in open_pbr
+    assert materialx.validate_open_pbr(open_pbr) == []
+    assert any("emission_color" in loss and "ND_multiply_color3" in loss for loss in report["losses"])
+    assert any("geometry_normal" in loss and "ND_multiply_vector3" in loss for loss in report["losses"])
