@@ -66,13 +66,18 @@ def _check_folds(
     return folds, warnings
 
 
+_POINT_VECTOR_KEYS = ("normal", "outline_normal", "curve_normal", "tangent")
+_CORNER_VECTOR_KEYS = ("normal", "shading_normal", "tangent")
+
+
 def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: str) -> tuple[Geometry, dict[str, Any]]:
     if not np.isfinite(deltas).all():
         message = "deltas must be finite"
         raise ValueError(message)
     has_extra = (
         "rest" in geometry.point
-        or "normal" in geometry.corner
+        or any(key in geometry.corner for key in _CORNER_VECTOR_KEYS)
+        or any(key in geometry.point for key in _POINT_VECTOR_KEYS)
         or any(name.startswith(MORPH_PREFIX) for name in geometry.point)
     )
     if not has_extra:
@@ -86,6 +91,18 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
         point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
         out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
         out = packing.to_geometry(out_mesh, whole=geometry.whole)
+        if "tangent" in geometry.point:
+            rot, touched = _local_rotations(
+                geometry.point["position"].astype(np.float64),
+                out.point["position"].astype(np.float64),
+                _triangles(geometry),
+            )
+            pt_tangent = (
+                _rotate_tangents_masked(geometry.point["tangent"], rot[touched], touched)
+                if np.any(touched)
+                else geometry.point["tangent"]
+            )
+            out = out.replace(point={"tangent": pt_tangent})
     else:
         out, notes = geometry, {}
 
@@ -97,12 +114,16 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
     if isolated.any():
         position = out.point["position"].astype(np.float64)
         position[isolated] += deltas[isolated]
-        changes: dict[str, Any] = {"position": position.astype(np.float32)}
+        new_pos = position.astype(np.float32)
+        changes: dict[str, Any] = {"position": new_pos}
+        corner_changes: dict[str, Any] = {}
         if "rest" in out.point:
             rest = out.point["rest"].astype(np.float64)
             rest[isolated] += deltas[isolated]
             changes["rest"] = rest.astype(np.float32)
-        out = out.replace(point=changes)
+        if not _has_faces(geometry) and _has_edges(geometry):
+            _transport_placed(geometry, new_pos, changes, corner_changes)
+        out = out.replace(point=changes, corner=corner_changes)
     return out, notes
 
 
@@ -161,6 +182,7 @@ def _transform_normals(
     normal_targets = (
         (geometry.corner, corner_updates, "normal"),
         (geometry.corner, corner_updates, "shading_normal"),
+        (geometry.point, point_updates, "normal"),
         (geometry.point, point_updates, "outline_normal"),
         (geometry.point, point_updates, "curve_normal"),
     )
@@ -178,10 +200,11 @@ def _transform_normals(
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
-    Transforms `point["morph/*"]` and `corner["tangent"]` (flipping handedness `w` on reflections) by the
-    linear part and renormalizes `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`
-    and `point["curve_normal"]` by the inverse transpose. Negates axial twist pseudoscalars on reflections.
-    Set `update_rest=True` to also transform `point["rest"]` (default False preserves pose semantics).
+    Transforms `point["morph/*"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness `w` on
+    reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
+    `corner["shading_normal"]`, `point["outline_normal"]`, and `point["curve_normal"]` by the inverse transpose.
+    Negates axial twist pseudoscalars on reflections. Set `update_rest=True` to also transform `point["rest"]`
+    (default False preserves pose semantics).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
@@ -735,6 +758,36 @@ def _curve_local_rotations(
     return rot, touched
 
 
+def _rotate_tangents_masked(
+    values: NDArray[Any],
+    rot: NDArray[np.float64],
+    mask: NDArray[np.bool_],
+) -> NDArray[np.float32]:
+    out: NDArray[np.float32] = values.copy()
+    arr = np.asarray(values[mask], dtype=np.float64)
+    xyz = np.einsum("nij,nj->ni", rot, arr[:, :_TANGENT_VEC3])
+    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
+    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
+    if arr.ndim == _PAIR_NDIM and arr.shape[1] == _TANGENT_VEC4:
+        out[mask] = np.concatenate([unit_xyz, arr[:, 3:4]], axis=1).astype(np.float32)
+    else:
+        out[mask] = unit_xyz.astype(np.float32)
+    return out
+
+
+def _apply_local_rotations(
+    source: Mapping[str, NDArray[Any]],
+    updates: dict[str, Any],
+    keys: Sequence[str],
+    rot: NDArray[np.float64],
+    mask: NDArray[np.bool_],
+) -> None:
+    for key in keys:
+        updates[key] = _rotate_masked(source[key], rot, mask)
+    if "tangent" in source:
+        updates["tangent"] = _rotate_tangents_masked(source["tangent"], rot, mask)
+
+
 def _transport_placed(
     geometry: Geometry,
     after: NDArray[np.float32],
@@ -743,31 +796,30 @@ def _transport_placed(
 ) -> None:
     normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
     point_keys = [
-        key for key in geometry.point if key in ("outline_normal", "curve_normal") or key.startswith(MORPH_PREFIX)
+        key
+        for key in geometry.point
+        if key in ("normal", "outline_normal", "curve_normal") or key.startswith(MORPH_PREFIX)
     ]
-    if not normal_corners and not point_keys:
+    has_corner_vectors = bool(normal_corners) or "tangent" in geometry.corner
+    has_point_vectors = bool(point_keys) or "tangent" in geometry.point
+    if not has_corner_vectors and not has_point_vectors:
         return
     before_f64 = geometry.point["position"].astype(np.float64)
     after_f64 = after.astype(np.float64)
-    if _has_faces(geometry):
-        rot, touched = _local_rotations(before_f64, after_f64, _triangles(geometry))
-    else:
-        rot, touched = _curve_local_rotations(
-            before_f64, after_f64, np.asarray(geometry.edge["point"], dtype=np.uint32)
-        )
+    rot, touched = (
+        _local_rotations(before_f64, after_f64, _triangles(geometry))
+        if _has_faces(geometry)
+        else _curve_local_rotations(before_f64, after_f64, np.asarray(geometry.edge["point"], dtype=np.uint32))
+    )
     if not np.any(touched):
         return
-    if normal_corners:
+    if has_corner_vectors:
         corner_pts = geometry.corner["point"]
         c_mask = touched[corner_pts]
         if np.any(c_mask):
-            c_rot = rot[corner_pts[c_mask]]
-            for key in normal_corners:
-                corner_updates[key] = _rotate_masked(geometry.corner[key], c_rot, c_mask)
-    if point_keys:
-        p_rot = rot[touched]
-        for key in point_keys:
-            point_updates[key] = _rotate_masked(geometry.point[key], p_rot, touched)
+            _apply_local_rotations(geometry.corner, corner_updates, normal_corners, rot[corner_pts[c_mask]], c_mask)
+    if has_point_vectors:
+        _apply_local_rotations(geometry.point, point_updates, point_keys, rot[touched], touched)
 
 
 @register(id="place")
@@ -775,8 +827,9 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
     """Put points where a result says: `result` holds the stable `id` and the `position` of each point it places.
 
     IDs the geometry no longer has are left out and listed in the report as `missing`. When `update_normals=True`,
-    local SO(3) rotations carry `corner["normal"]`, `corner["shading_normal"]`, `point["outline_normal"]`,
-    `point["curve_normal"]` and `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
+    local SO(3) rotations carry `point["normal"]`, `corner["normal"]`, `corner["shading_normal"]`,
+    `point["outline_normal"]`, `point["curve_normal"]`, `corner["tangent"]`, `point["tangent"]`, and
+    `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
     """
     rows, found = selection.match_ids(geometry.point["id"], result.arrays["id"])
     position = geometry.point["position"].copy()

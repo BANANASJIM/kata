@@ -265,7 +265,8 @@ def test_empty_paint_preserves_unskinned_geometry_and_indices_must_fit_uint16() 
     for index in (-1, 65536):
         with pytest.raises(ValueError, match="joint"):
             skin.skin_paint(g, rows=[{"point": 40, "weights": {str(index): 1}}])
-    painted = skin.skin_paint(g, rows=[{"point": 40, "weights": {"65535": 1}}])
+    all_rows = [{"point": int(pid), "weights": {"65535": 1}} for pid in g.point["id"]]
+    painted = skin.skin_paint(g, rows=all_rows)
     assert int(painted.point["skin_joint"][0, 0]) == 65535
 
 
@@ -1485,3 +1486,73 @@ def test_bind_chains_isolate_groups_prefix_collision_and_unmapped_region_coverag
             root_joint="head",
             group_regions=["hair", "side"],
         )
+
+
+def test_skin_paint_rejects_partial_unskinned_and_pose_skin_rejects_zero_weights() -> None:
+    g = sheet()
+    s = skeleton()
+    with pytest.raises(ValueError, match="zero skin weight"):
+        skin.skin_paint(g, s, rows=[{"point": 40, "weights": {"root": 1.0}}])
+
+    # Manually constructed zero-weight rows must be rejected by pose_skin rather than collapsed to origin.
+    zero_weighted = g.replace(
+        point={
+            "skin_joint": np.zeros((4, 1), dtype=np.uint16),
+            "skin_weight": np.array([[1.0], [0.0], [0.0], [0.0]], dtype=np.float32),
+        },
+        whole={"joints": s.names},
+    )
+    with pytest.raises(ValueError, match="zero total skin_weight"):
+        skin.pose_skin(zero_weighted, s)
+
+
+@pytest.mark.gpu
+def test_pose_skin_remaps_whole_joints_palette_and_mirror_roundtrip() -> None:
+    # 1. Swapped joint palette ["hair", "root"] vs skeleton ("root", "hair").
+    skel: Skeleton = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("hair", [0.0, 1.0, 0.0])]])
+    swapped = sheet().replace(
+        point={
+            "skin_joint": np.array([[0], [0], [1], [1]], dtype=np.uint16),
+            "skin_weight": np.ones((4, 1), dtype=np.float32),
+        },
+        whole={"joints": ("hair", "root")},
+    )
+    posed_hair = rig.pose_skeleton(skel, transforms={"hair": {"move": [0.0, 0.0, 2.0]}})
+    out = skin.pose_skin(swapped, posed_hair)
+    assert out.whole["joints"] == skel.names
+    # Points 0, 1 are bound to "hair" (local idx 0) and must move +2 in Z; points 2, 3 are "root" and stay at Z=0.
+    np.testing.assert_allclose(out.point["position"][:2, 2], [2.0, 2.0], atol=1e-5)
+    np.testing.assert_allclose(out.point["position"][2:, 2], [0.0, 0.0], atol=1e-5)
+
+    # Missing active joint in whole["joints"] raises a clear ValueError.
+    missing_palette = swapped.replace(whole={"joints": ("unknown_bone", "root")})
+    with pytest.raises(ValueError, match="unknown_bone"):
+        skin.pose_skin(missing_palette, posed_hair)
+
+    # 2. mesh.mirror swaps whole["joints"] from ("root", "arm_L", "arm_R") to ("root", "arm_R", "arm_L")
+    #    without reindexing skin_joint; pose_skin must move the mirrored arm with arm_R, not arm_L.
+    arm_skel: Skeleton = rig.append_chains(
+        chains=[
+            [("root", [0.0, 0.0, 0.0]), ("arm_L", [1.0, 0.0, 0.0])],
+            [("arm_R", [-1.0, 0.0, 0.0])],
+        ]
+    )
+    left_arm = Geometry.polygons(
+        [[0.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 0.5, 0.0]],
+        [[0, 1, 2]],
+    ).replace(
+        point={
+            "skin_joint": np.full((3, 1), arm_skel.names.index("arm_L"), dtype=np.uint16),
+            "skin_weight": np.ones((3, 1), dtype=np.float32),
+        },
+        whole={"joints": arm_skel.names},
+    )
+    mirrored = mesh.mirror(left_arm, axis="x")
+    assert mirrored.whole["joints"] == ("root", "arm_R", "arm_L")
+
+    posed_right = rig.pose_skeleton(arm_skel, transforms={"arm_R": {"move": [0.0, 0.0, 1.5]}})
+    posed_left = rig.pose_skeleton(arm_skel, transforms={"arm_L": {"move": [0.0, 0.0, 1.5]}})
+    moved_right = skin.pose_skin(mirrored, posed_right)
+    moved_left = skin.pose_skin(mirrored, posed_left)
+    np.testing.assert_allclose(moved_right.point["position"][:, 2], 1.5, atol=1e-5)
+    np.testing.assert_allclose(moved_left.point["position"][:, 2], 0.0, atol=1e-5)

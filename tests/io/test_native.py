@@ -262,12 +262,17 @@ def test_native_stamp_falls_back_when_module_has_no_spec(monkeypatch: pytest.Mon
     import types  # noqa: PLC0415
     from importlib import metadata  # noqa: PLC0415
 
+    with_ext = native._native_stamp()  # noqa: SLF001
     fake = types.ModuleType("kata._kata")
     fake.__spec__ = None
     monkeypatch.setitem(sys.modules, "kata._kata", fake)
     native._native_stamp.cache_clear()  # noqa: SLF001
     try:
-        assert native._native_stamp() == metadata.version("kata")  # noqa: SLF001
+        without_ext = native._native_stamp()  # noqa: SLF001
+        version = metadata.version("kata")
+        assert without_ext.startswith(f"{version}+")
+        assert len(without_ext.removeprefix(f"{version}+")) == 64
+        assert without_ext != with_ext
     finally:
         native._native_stamp.cache_clear()  # noqa: SLF001
 
@@ -978,3 +983,47 @@ def test_gc_prunes_dead_entries_when_recipe_contains_use(tmp_path: Path) -> None
     assert reopened.plan(reopened.recipe) == []
     assert toy.xs(reopened["p/S"]) == [6.0, 16.0]
     assert toy.CALLS == []
+
+
+def test_native_stamp_changes_when_python_kernel_or_standard_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pkg = tmp_path / "kata_pkg"
+    (pkg / "kernels").mkdir(parents=True)
+    (pkg / "core").mkdir(parents=True)
+    kernel_file = pkg / "kernels" / "helper.py"
+    standard_file = pkg / "core" / "standard.json"
+    kernel_file.write_text("VALUE = 1\n", encoding="utf-8")
+    standard_file.write_text('{"version": 1}\n', encoding="utf-8")
+
+    monkeypatch.setattr(native, "_PACKAGE_ROOT", pkg)
+    native._native_stamp.cache_clear()  # noqa: SLF001
+    try:
+        stamp_v1 = native._native_stamp()  # noqa: SLF001
+        hash_v1 = native._stamp_hash()  # noqa: SLF001
+
+        c = toy.bone_and_muscle(tmp_path)
+        folder = tmp_path / "saved_py_stamp"
+        kata.save(c, folder, cache="reachable")
+        assert _stamp_cache_dir(folder).is_dir()
+
+        # Editing a Python kernel helper changes the cache stamp and invalidates the old disk cache.
+        kernel_file.write_text("VALUE = 2\n", encoding="utf-8")
+        native._native_stamp.cache_clear()  # noqa: SLF001
+        stamp_v2 = native._native_stamp()  # noqa: SLF001
+        hash_v2 = native._stamp_hash()  # noqa: SLF001
+        assert stamp_v2 != stamp_v1
+        assert hash_v2 != hash_v1
+
+        toy.CALLS.clear()
+        reopened = kata.open(folder, c.library)
+        assert toy.xs(reopened["M"]) == [0.8, 10.8]
+        assert toy.CALLS == ["bind", "follow", "shift"]
+
+        # Editing standard.json also invalidates the cache stamp.
+        standard_file.write_text('{"version": 2}\n', encoding="utf-8")
+        native._native_stamp.cache_clear()  # noqa: SLF001
+        stamp_v3 = native._native_stamp()  # noqa: SLF001
+        assert stamp_v3 not in (stamp_v1, stamp_v2)
+    finally:
+        native._native_stamp.cache_clear()  # noqa: SLF001

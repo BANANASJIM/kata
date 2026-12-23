@@ -50,12 +50,10 @@ _STAMP_HASH_LEN = 16
 _SHA256_LEN = 64
 _HEX_CHARS = frozenset("0123456789abcdef")
 _DEFAULT_GC_MIN_AGE = 3600.0
+_PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
 
-@functools.cache
-def _native_stamp() -> str:
-    """Package version paired with the loaded native extension digest so kernel rebuilds invalidate old caches."""
-    version = metadata.version("kata")
+def _native_ext_digest() -> str | None:
     mod = sys.modules.get("kata._kata")
     if mod is not None:
         origin = getattr(mod, "__file__", None)
@@ -66,13 +64,41 @@ def _native_stamp() -> str:
         spec = importlib.util.find_spec("kata._kata")
         origin = None if spec is None else spec.origin
     if not origin:
-        return version
+        return None
     path = Path(origin)
     if not path.is_file():
-        return version
+        return None
     with path.open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    return f"{version}+{digest}"
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _python_source_digest(root: Path | None = None) -> str:
+    base = _PACKAGE_ROOT if root is None else root
+    files = [path for path in base.rglob("*.py") if path.is_file()]
+    standard_json = base / "core" / "standard.json"
+    if standard_json.is_file():
+        files.append(standard_json)
+    files.sort(key=lambda path: path.relative_to(base).as_posix())
+    hasher = hashlib.sha256()
+    for path in files:
+        rel = path.relative_to(base).as_posix().encode("utf-8")
+        data = path.read_bytes()
+        hasher.update(rel)
+        hasher.update(b"\0")
+        hasher.update(str(len(data)).encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(data)
+    return hasher.hexdigest()
+
+
+@functools.cache
+def _native_stamp() -> str:
+    """Package version paired with native extension and Python source digests so code edits invalidate old caches."""
+    version = metadata.version("kata")
+    ext_digest = _native_ext_digest()
+    py_digest = _python_source_digest()
+    combined = hashlib.sha256(f"ext={ext_digest or ''}\npy={py_digest}".encode()).hexdigest()
+    return f"{version}+{combined}"
 
 
 def _stamp_hash(stamp: str | None = None) -> str:

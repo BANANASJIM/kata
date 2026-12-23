@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 TRIANGLE = 3
+_COLLINEAR_PROJ_SQ_EPS = 1e-12
 
 
 def _normalize_or(vectors: NDArray[np.float64], fallback: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -23,6 +24,14 @@ def _any_orthonormal(normals: NDArray[np.float64]) -> NDArray[np.float64]:
     axis = np.eye(3, dtype=np.float64)[np.abs(normals).argmin(axis=-1)]
     tangent = np.cross(axis, normals)
     return _normalize_or(tangent, np.broadcast_to([1.0, 0.0, 0.0], normals.shape))
+
+
+def _orthonormal_frame(projected: NDArray[np.float64], n: NDArray[np.float64]) -> NDArray[np.float64]:
+    fallback = _any_orthonormal(n)
+    t0 = _normalize_or(projected, fallback)
+    b = _normalize_or(np.cross(n, t0), _normalize_or(np.cross(n, fallback), fallback))
+    t = _normalize_or(np.cross(b, n), fallback)
+    return np.stack([t, b, n], axis=1)
 
 
 def _area_normals(
@@ -51,7 +60,7 @@ def zero_normals(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLik
 
 
 def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLike) -> NDArray[np.float64]:
-    """Per-point orthonormal `[tangent, bitangent, normal]` frames oriented by area normal and lowest-ID neighbor."""
+    """Per-point orthonormal `[tangent, bitangent, normal]` frames from area normal and best tangent neighbor."""
     pos = np.asarray(positions, dtype=np.float64)
     tri = np.asarray(triangles, dtype=np.int64).reshape(-1, TRIANGLE)
     ids = np.asarray(point_ids, dtype=np.uint64).reshape(-1)
@@ -63,6 +72,7 @@ def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayL
     count = len(unique_ids)
 
     normals = _area_normals(pos, tri, inv, count)
+    n = _normalize_or(normals, np.broadcast_to([0.0, 0.0, 1.0], normals.shape))
     p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
 
     u = inv[tri]
@@ -72,23 +82,24 @@ def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayL
     edges = np.concatenate([e01, -e01, e12, -e12, e20, -e20], axis=0)
     src = np.concatenate(a_list)
     dst = np.concatenate(b_list)
-    valid = (src != dst) & (np.einsum("ij,ij->i", edges, edges) > 0.0)
-    toward = np.zeros((count, 3), dtype=np.float64)
+    edge_sq = np.einsum("ij,ij->i", edges, edges)
+    n_src = n[src]
+    proj_all = edges - n_src * np.einsum("ij,ij->i", edges, n_src)[:, None]
+    proj_sq = np.einsum("ij,ij->i", proj_all, proj_all)
+    valid = (src != dst) & (edge_sq > 0.0) & (proj_sq > _COLLINEAR_PROJ_SQ_EPS * edge_sq)
+    projected = np.zeros((count, 3), dtype=np.float64)
     if valid.any():
-        src_v, dst_v, edges_v = src[valid], dst[valid], edges[valid]
-        order = np.lexsort((dst_v, src_v))
+        src_v, dst_v, proj_v = src[valid], dst[valid], proj_all[valid]
+        sin_sq_v = np.round(proj_sq[valid] / edge_sq[valid], 9)
+        order = np.lexsort((dst_v, -sin_sq_v, src_v))
         src_s = src_v[order]
         first = np.empty(len(src_s), dtype=bool)
         first[0] = True
         first[1:] = src_s[1:] != src_s[:-1]
         chosen = order[first]
-        toward[src_v[chosen]] = edges_v[chosen]
+        projected[src_v[chosen]] = proj_v[chosen]
 
-    n = _normalize_or(normals, np.broadcast_to([0.0, 0.0, 1.0], normals.shape))
-    projected = toward - n * np.einsum("ij,ij->i", toward, n)[:, None]
-    t = _normalize_or(projected, _any_orthonormal(n))
-    b = np.cross(n, t)
-    frames = np.stack([t, b, n], axis=1)
+    frames = _orthonormal_frame(projected, n)
     zero = np.linalg.norm(normals, axis=-1) == 0.0
     if zero.any():
         frames[zero] = np.eye(3, dtype=np.float64)
@@ -100,10 +111,11 @@ def triangle_frame(corners: ArrayLike) -> NDArray[np.float64]:
     p = np.asarray(corners, dtype=np.float64).reshape(TRIANGLE, 3)
     edge = p[1] - p[0]
     normal = np.cross(edge, p[2] - p[0])
-    n = _normalize_or(normal[None, :], np.array([[0.0, 0.0, 1.0]]))[0]
-    projected = edge - n * float(np.dot(edge, n))
-    t = _normalize_or(projected[None, :], _any_orthonormal(n[None, :]))[0]
-    return np.stack([t, np.cross(n, t), n], axis=0)
+    n = _normalize_or(normal[None, :], np.array([[0.0, 0.0, 1.0]]))
+    projected = edge - n[0] * float(np.dot(edge, n[0]))
+    if float(np.dot(projected, projected)) <= _COLLINEAR_PROJ_SQ_EPS * float(np.dot(edge, edge)):
+        projected = np.zeros(3, dtype=np.float64)
+    return np.asarray(_orthonormal_frame(projected[None, :], n)[0], dtype=np.float64)
 
 
 def point_anchors(

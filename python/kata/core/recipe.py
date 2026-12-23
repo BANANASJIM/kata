@@ -67,7 +67,7 @@ def _sequence_from_json(items: Iterable[Mapping[str, Any]]) -> tuple[tuple[str, 
         elif "live" in item:
             out.append(("live", item["live"]))
         else:
-            out.append(("asset", dict(item["asset"])))
+            out.append(("asset", deepcopy(dict(item["asset"]))))
     return tuple(out)
 
 
@@ -90,10 +90,10 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
             recipe=data["recipe"],
             version=data.get("version", 1),
             sha256=data.get("sha256", ""),
-            parameters=dict(data.get("parameters", {})),
+            parameters=deepcopy(dict(data.get("parameters", {}))),
             prefix=data.get("prefix", ""),
             outer=dict(data.get("outer", {})),
-            changes=tuple(data.get("changes", ())),
+            changes=tuple(deepcopy(dict(change)) for change in data.get("changes", ())),
         )
     version = data.get("version", 1)
     key = f"{data['algorithm']}@{version}"
@@ -104,13 +104,13 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
         version=version,
         sha256=sha256,
         writes=dict(data.get("writes", {})),
-        parameters=dict(data.get("parameters", {})),
+        parameters=deepcopy(dict(data.get("parameters", {}))),
         previous=dict(data.get("previous", {})),
         at={name: (read[0], read[1]) for name, read in data.get("at", {}).items()},
         live=dict(data.get("live", {})),
         sequences={name: _sequence_from_json(items) for name, items in data.get("sequences", {}).items()},
         freeze=data.get("freeze"),
-        note=data.get("note"),
+        note=deepcopy(data.get("note")),
     )
 
 
