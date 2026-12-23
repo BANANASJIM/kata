@@ -2085,11 +2085,22 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     }
 
     let n_strands = root_segs.len();
-    let min_strands = if spec.wrap && root_seam.is_none() { 3 } else { 2 };
+    let outer_ring_edges = section.right_edge;
+    let inner_ring_edges = if section.closed {
+        section.vertices.len() - section.right_edge
+    } else {
+        outer_ring_edges
+    };
+    let min_ring_edges = outer_ring_edges.min(inner_ring_edges);
+    let min_strands = if spec.wrap && (root_seam.is_none() || min_ring_edges < 2) {
+        3
+    } else {
+        2
+    };
     if n_strands < min_strands {
         return Err(format!(
-            "hair_canopy(wrap={}) requires at least {min_strands} root guide strands, got {n_strands}",
-            spec.wrap
+            "hair_canopy(wrap={}, section={:?}) requires at least {min_strands} root guide strands, got {n_strands}",
+            spec.wrap, section.name
         ));
     }
 
@@ -2378,6 +2389,11 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let mut prev_rings: Vec<Option<StrandStationRing>> = vec![None; n_strands];
     let mut prev_welded: Vec<bool> = vec![true; n_seams];
     let mut handed_off: Vec<bool> = vec![false; n_strands];
+    // Per-strand `(left, right)` detachment easing `(u_start, u_end, hw_start)` so staggered detachments
+    // continue easing smoothly across subsequent half-welded canopy stations into `sweep_segment`.
+    let mut side_detach_ease: Vec<[Option<(f64, f64, f64)>; 2]> = vec![[None, None]; n_strands];
+    let left_x_extent = section.vertices[0].x.abs().max(1e-4);
+    let right_x_extent = section.vertices[r_idx].x.abs().max(1e-4);
     let mut detached_handoffs: Vec<DetachedHandoff> = Vec::with_capacity(n_strands);
     let mut splits = 0_usize;
 
@@ -2440,28 +2456,40 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             }
         }
 
-        // Helper for smooth, non-overlapping half-width on a side whose seam just detached across `u_prev -> u_k`.
-        let detach_side_hw = |st: &SampledStation, seam_opt: Option<usize>, sign: f64| -> f64 {
-            if let Some(s) = seam_opt
-                && ki > 0
-                && prev_welded[s]
-                && !cur_welded[s]
-            {
-                let hw_canopy = (seam_mid_pos[s] - st.pos).dot(st.s * sign);
-                if hw_canopy > 1e-4 {
-                    let cap = (0.88 * hw_canopy / sec_x_half).max(1e-4);
-                    if st.hw < cap {
-                        return (st.hw - cap).mul_add(0.25, cap).max(1e-4);
+        // Start or evaluate smooth, non-overlapping half-width easing on a free side whose seam detached.
+        // Returns `(eased_hw, ease_end_u)`.
+        let mut resolve_free_side_hw =
+            |strand_i: usize, side_idx: usize, st: &SampledStation, seam_opt: Option<usize>, sign: f64| -> (f64, f64) {
+                let side_extent = if side_idx == 0 { left_x_extent } else { right_x_extent };
+                if let Some(s) = seam_opt
+                    && ki > 0
+                    && prev_welded[s]
+                    && !cur_welded[s]
+                {
+                    let hw_canopy = (seam_mid_pos[s] - st.pos).dot(st.s * sign);
+                    if hw_canopy > 1e-4 {
+                        let cap = (0.88 * hw_canopy / side_extent).max(1e-4);
+                        let hw_start = if st.hw < cap {
+                            (st.hw - cap).mul_add(0.25, cap).max(1e-4)
+                        } else {
+                            cap
+                        };
+                        side_detach_ease[strand_i][side_idx] = Some((u_k, (u_k + 0.14).min(1.0), hw_start));
                     }
-                    return cap;
                 }
-            }
-            st.hw
-        };
+                if let Some((u0, u1, hw0)) = side_detach_ease[strand_i][side_idx]
+                    && u_k < u1
+                    && u1 > u0 + 1e-9
+                {
+                    let s = smoothstep01((u_k - u0) / (u1 - u0));
+                    return ((st.hw - hw0).mul_add(s, hw0).max(1e-4), u1);
+                }
+                (st.hw, u_k)
+            };
 
         // Build per-strand station rings for all strands not yet handed off.
         let mut cur_rings: Vec<Option<StrandStationRing>> = vec![None; n_strands];
-        let mut cur_detach_hw: Vec<Option<(f64, f64)>> = vec![None; n_strands];
+        let mut cur_detach_hw: Vec<Option<(f64, f64, f64)>> = vec![None; n_strands];
         for i in 0..n_strands {
             if handed_off[i] {
                 continue;
@@ -2482,8 +2510,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     (None, None) => (0.0, 0.0),
                 };
 
-                let l_free_hw = detach_side_hw(st, left_seam_of[i], -1.0);
-                let r_free_hw = detach_side_hw(st, right_seam_of[i], 1.0);
+                let (l_free_hw, _) = resolve_free_side_hw(i, 0, st, left_seam_of[i], -1.0);
+                let (r_free_hw, _) = resolve_free_side_hw(i, 1, st, right_seam_of[i], 1.0);
                 let (l_base, l_r_nrm) = left_seam_of[i]
                     .filter(|&s| cur_welded[s])
                     .map_or((st.pos + st.s * (section.vertices[0].x * l_free_hw), st.r), |s| {
@@ -2592,10 +2620,11 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             } else {
                 // Fully detached lock-start ring: smoothly transition lateral width from canopy spacing into `st.hw`
                 // without crossing the seam plane or creating an abrupt horizontal shelf.
-                let hw_l = detach_side_hw(st, left_seam_of[i], -1.0);
-                let hw_r = detach_side_hw(st, right_seam_of[i], 1.0);
-                if (hw_l - st.hw).abs() > 1e-5 || (hw_r - st.hw).abs() > 1e-5 {
-                    cur_detach_hw[i] = Some((hw_l, hw_r));
+                let (hw_l, ease_end_l) = resolve_free_side_hw(i, 0, st, left_seam_of[i], -1.0);
+                let (hw_r, ease_end_r) = resolve_free_side_hw(i, 1, st, right_seam_of[i], 1.0);
+                let ease_end = ease_end_l.max(ease_end_r);
+                if ease_end > u_k + 1e-9 && ((hw_l - st.hw).abs() > 1e-5 || (hw_r - st.hw).abs() > 1e-5) {
+                    cur_detach_hw[i] = Some((ease_end, hw_l, hw_r));
                 }
                 let full_ring =
                     builder.emit_ring_asymmetric(&section, st.pos, st.s, st.r, hw_l, hw_r, st.hth, u_k, &st.morphs);
@@ -2977,7 +3006,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     closed_ring.extend_from_slice(&ring.inner[1..inner_edges]);
                 }
                 debug_assert_eq!(closed_ring.len(), m);
-                let blend = cur_detach_hw[i].map(|(hl, hr)| (u_k, (u_k + 0.14).min(1.0), hl, hr));
+                let blend = cur_detach_hw[i].map(|(u_end, hl, hr)| (u_k, u_end, hl, hr));
                 detached_handoffs.push(DetachedHandoff {
                     strand_idx: i,
                     start_ring: closed_ring,

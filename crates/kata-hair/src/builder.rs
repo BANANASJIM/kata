@@ -8,6 +8,8 @@ use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
 use crate::section::{SectionProfile, TipMode};
 
+const MIN_VEC_SQ: f64 = 1e-20;
+
 /// Source column of a discrete scalar `i32` curve attribute propagated onto swept card/sheet faces.
 pub enum DiscreteIntSource<'a> {
     Point(&'a [i32]),
@@ -801,27 +803,33 @@ impl CardBuilder {
                 let p2 = self.point(face.corners[k + 1].point_id);
                 fn_sum += (p1 - p0).cross(p2 - p0);
             }
-            let Some(face_n) = fn_sum.try_normalize() else {
+            if fn_sum.length_squared() <= MIN_VEC_SQ {
                 continue;
-            };
+            }
+            let face_n = fn_sum.normalize();
             for k in 0..n {
                 let prev = self.point(face.corners[(k + n - 1) % n].point_id);
                 let cur = self.point(face.corners[k].point_id);
                 let next = self.point(face.corners[(k + 1) % n].point_id);
                 let e_next = next - cur;
                 let e_prev = prev - cur;
+                let edge_scale = e_next.length() * e_prev.length();
+                if edge_scale <= MIN_VEC_SQ {
+                    continue;
+                }
                 let cross = e_next.cross(e_prev);
                 let mut angle = cross.length().atan2(e_next.dot(e_prev));
-                let edge_scale = e_next.length() * e_prev.length();
                 if cross.dot(face_n) < -1e-12 * edge_scale {
                     angle = std::f64::consts::TAU - angle;
                 }
-                let weight = if angle.is_finite() && angle > 0.0 { angle } else { 1.0 };
+                if !angle.is_finite() || angle <= 0.0 {
+                    continue;
+                }
                 let c = &face.corners[k];
                 let key = (c.point_id, c.smooth_group);
-                *normal_accum.entry(key).or_insert(DVec3::ZERO) += face_n * weight;
+                *normal_accum.entry(key).or_insert(DVec3::ZERO) += face_n * angle;
                 if let Some(tu) = c.tangent_u.try_normalize() {
-                    *tangent_accum.entry(key).or_insert(DVec3::ZERO) += tu * weight;
+                    *tangent_accum.entry(key).or_insert(DVec3::ZERO) += tu * angle;
                 }
             }
         }
@@ -1062,5 +1070,71 @@ impl CardBuilder {
         };
         mesh.validate()?;
         Ok(mesh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_area_face_and_degenerate_corner_do_not_poison_angle_weighted_normals() {
+        let mut builder = CardBuilder::new(Vec::new(), Vec::new(), Vec::new());
+        let p0 = builder.alloc_point(DVec3::new(0.0, 0.0, 0.0), 0.0, &[]);
+        let p1 = builder.alloc_point(DVec3::new(1.0, 0.0, 0.0), 0.0, &[]);
+        let p2 = builder.alloc_point(DVec3::new(1.0, 1.0, 0.0), 1.0, &[]);
+        let p3 = builder.alloc_point(DVec3::new(0.0, 1.0, 0.0), 1.0, &[]);
+        // Nearly collinear triangle pointing perpendicular (+Y) with sub-epsilon area (< 1e-10).
+        let p_deg = builder.alloc_point(DVec3::new(0.5, 0.0, 1e-13), 0.0, &[]);
+
+        let mk = |pid: u64, uv: [f32; 2]| PolyCorner {
+            point_id: pid,
+            smooth_group: 0,
+            uv0: uv,
+            uv1: uv,
+            tangent_u: DVec3::X,
+            tangent_v: DVec3::Y,
+            flow: [0.0, -1.0],
+        };
+        builder.push_quad(
+            [
+                mk(p0, [0.0, 0.0]),
+                mk(p1, [1.0, 0.0]),
+                mk(p2, [1.0, 1.0]),
+                mk(p3, [0.0, 1.0]),
+            ],
+            &[],
+            true,
+            0,
+        );
+        // Zero-area sliver along p0-p1 with normal ~ -Y; must be ignored by MIN_VEC_SQ guard.
+        builder.push_tri(
+            [mk(p0, [0.0, 0.0]), mk(p1, [1.0, 0.0]), mk(p_deg, [0.5, 0.0])],
+            &[],
+            true,
+            0,
+        );
+        // Quad with a duplicate corner edge (p0 -> p0 -> p1 -> p2) whose collapsed corner must get zero weight.
+        builder.push_quad(
+            [
+                mk(p0, [0.0, 0.0]),
+                mk(p0, [0.0, 0.0]),
+                mk(p1, [1.0, 0.0]),
+                mk(p2, [1.0, 1.0]),
+            ],
+            &[],
+            true,
+            0,
+        );
+
+        let mesh = builder.build().expect("build");
+        let nrms = mesh.normals.as_ref().expect("normals");
+        let pids = mesh.point_ids.as_ref().expect("point_ids");
+        for (vi, &pid) in pids.iter().enumerate() {
+            if pid == p0 || pid == p1 {
+                let n = DVec3::from_array(nrms[vi].map(f64::from));
+                assert!(n.z > 0.9999, "degenerate face poisoned normal at pid={pid}: {n:?}");
+            }
+        }
     }
 }

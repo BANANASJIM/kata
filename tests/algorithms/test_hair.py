@@ -1919,3 +1919,40 @@ def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
         outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(cards)
         assert outer_splits == 0, f"{sec} Y-split produced {outer_splits} hard outer normal splits"
         assert max_dih < dih_limit, f"{sec} Y-split produced sharp pinched knee dihedral {max_dih:.1f} deg"
+
+
+def test_hair_canopy_parted_flat_wrap_guard_and_staggered_offcenter_detach() -> None:
+    # P1 #6: 2-strand parted wrap=True with 2-vertex section='flat' is a degenerate 2-gon digon -> rejected cleanly,
+    # whereas >=3 strands with flat wrap=True, 2-strand flat wrap=False, and 2-strand closed wrap=True are manifold.
+    g2, seam2 = _parted_crown_fixtures(1, 1, seam_samples=4)
+    with pytest.raises(ValueError, match="requires at least 3"):
+        hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=True, split_u=0.4)
+
+    flat_open, _ = hair.hair_canopy(g2, root_seam=seam2, section="flat", wrap=False, split_u=0.4)
+    bnd_open, nm_open, bad_open = _manifold_audit(flat_open)
+    assert nm_open == 0
+    assert bad_open == bnd_open
+
+    g3, seam3 = _parted_crown_fixtures(2, 1, seam_samples=4)
+    flat_3, _ = hair.hair_canopy(g3, root_seam=seam3, section="flat", wrap=True, split_u=0.4)
+    bnd_3, nm_3, bad_3 = _manifold_audit(flat_3)
+    assert nm_3 == 0
+    assert bad_3 == bnd_3
+
+    g2_closed, _ = hair.hair_canopy(g2, root_seam=seam2, section="diamond", wrap=True, split_u=0.4)
+    assert _manifold_audit(g2_closed) == (0, 0, 0)
+
+    # P2 #9: staggered split_u on an off-center custom section eases smoothly without non-manifold edges.
+    guides, root_seam = _radial_parted_crown_fixtures()
+    staggered = [0.22 if i % 2 == 0 else 0.44 for i in range(12)]
+    off_center = [[-0.5, 0.0], [0.1, 0.9], [1.3, 0.0], [0.2, -0.45]]
+    stag_canopy, _ = hair.hair_canopy(
+        guides,
+        root_seam=root_seam,
+        wrap=True,
+        split_u=staggered,
+        custom_section=off_center,
+        custom_closed=True,
+    )
+    assert _manifold_audit(stag_canopy) == (0, 0, 0)
+    assert _signed_volume(stag_canopy) > 0.0

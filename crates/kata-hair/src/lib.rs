@@ -412,11 +412,17 @@ fn emit_manifold_split(
         let (t_c_raw, r_c_raw, s_c_raw) = rotated_frame(c_frame, ctx.graph.twists[junc_v]);
         let (t_c, r_init, s_init) = if t_p.dot(t_c_raw) >= 0.0 && r_p.dot(r_c_raw) >= 0.0 {
             let frame_blend = (advance_t * 2.0).clamp(0.15, 0.55);
-            let t_b = t_p.lerp(t_c_raw, frame_blend).try_normalize().unwrap_or(t_c_raw);
-            let r_mix = r_p.lerp(r_c_raw, frame_blend);
-            let r_b = (r_mix - t_b * r_mix.dot(t_b)).try_normalize().unwrap_or(r_c_raw);
-            let s_b = r_b.cross(t_b).try_normalize().unwrap_or(s_c_raw);
-            (t_b, r_b, s_b)
+            if let Some(t_b) = t_p.lerp(t_c_raw, frame_blend).try_normalize()
+                && let Some(r_b) = {
+                    let r_mix = r_p.lerp(r_c_raw, frame_blend);
+                    (r_mix - t_b * r_mix.dot(t_b)).try_normalize()
+                }
+                && let Some(s_b) = r_b.cross(t_b).try_normalize()
+            {
+                (t_b, r_b, s_b)
+            } else {
+                (t_c_raw, r_c_raw, s_c_raw)
+            }
         } else {
             (t_c_raw, r_c_raw, s_c_raw)
         };
