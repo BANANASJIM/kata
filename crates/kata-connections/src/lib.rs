@@ -32,8 +32,8 @@ pub use kata_geodesic::{Flip, Flipped, flip_caps};
 use kata_kernel::field::Tools;
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
-use kinds::{End, Kind, Rigid, fit};
-pub use shells::{components, labels};
+use kinds::{End, Kind, Rigid, fit, fit_shell};
+pub use shells::{components, count_split_faces, grouped_shells, labels};
 use std::collections::{BTreeSet, HashMap};
 
 /// Default surface projector and position remap callbacks used by field-transport kernels.

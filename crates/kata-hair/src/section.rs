@@ -237,16 +237,18 @@ impl SectionProfile {
             "crescent" => Ok(Self {
                 name: "crescent".to_owned(),
                 closed: true,
-                right_edge: 3,
+                right_edge: 4,
                 vertices: vec![
                     pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.45, 0.85, 0.30, true, false),
-                    pv(0.45, 0.85, 0.70, true, false),
+                    pv(-0.56, 0.72, 0.24, true, false),
+                    pv(0.0, 1.0, 0.50, true, false),
+                    pv(0.56, 0.72, 0.76, true, false),
                     pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.40, -0.35, 0.70, false, false),
-                    pv(-0.40, -0.35, 0.30, false, false),
+                    pv(0.50, -0.32, 0.75, false, false),
+                    pv(0.0, -0.42, 0.50, false, false),
+                    pv(-0.50, -0.32, 0.25, false, false),
                 ],
-                cap_faces: vec![vec![0, 5, 4, 1], vec![1, 4, 3, 2]],
+                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 5, 2], vec![2, 5, 4, 3]],
             }),
             "diamond" => Ok(Self {
                 name: "diamond".to_owned(),
@@ -254,11 +256,11 @@ impl SectionProfile {
                 right_edge: 4,
                 vertices: vec![
                     pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.48, 0.55, 0.26, true, false),
-                    pv(0.0, 1.0, 0.50, true, true),
-                    pv(0.48, 0.55, 0.74, true, false),
+                    pv(-0.52, 0.66, 0.26, true, false),
+                    pv(0.0, 1.0, 0.50, true, false),
+                    pv(0.52, 0.66, 0.74, true, false),
                     pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.0, -0.55, 0.50, false, true),
+                    pv(0.0, -0.55, 0.50, false, false),
                 ],
                 cap_faces: vec![vec![0, 5, 2, 1], vec![2, 5, 4, 3]],
             }),
@@ -268,9 +270,9 @@ impl SectionProfile {
                 right_edge: 4,
                 vertices: vec![
                     pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.55, 1.0, 0.24, true, true),
-                    pv(0.0, 0.40, 0.50, true, true),
-                    pv(0.55, 1.0, 0.76, true, true),
+                    pv(-0.55, 0.95, 0.24, true, false),
+                    pv(0.0, 0.42, 0.50, true, true),
+                    pv(0.55, 0.95, 0.76, true, false),
                     pv(1.0, 0.0, 1.0, true, true),
                     pv(0.45, -0.45, 0.72, false, false),
                     pv(0.0, -0.55, 0.50, false, false),
@@ -283,12 +285,12 @@ impl SectionProfile {
                 closed: true,
                 right_edge: 5,
                 vertices: vec![
-                    pv(-1.0, -0.10, 0.0, true, true),
-                    pv(-0.62, 0.88, 0.20, true, true),
-                    pv(-0.22, 0.55, 0.39, true, false),
-                    pv(0.22, 0.55, 0.61, true, false),
-                    pv(0.62, 0.88, 0.80, true, true),
-                    pv(1.0, -0.10, 1.0, true, true),
+                    pv(-1.0, -0.05, 0.0, true, true),
+                    pv(-0.60, 0.88, 0.20, true, false),
+                    pv(-0.22, 0.62, 0.39, true, false),
+                    pv(0.22, 0.62, 0.61, true, false),
+                    pv(0.60, 0.88, 0.80, true, false),
+                    pv(1.0, -0.05, 1.0, true, true),
                     pv(0.42, -0.45, 0.71, false, false),
                     pv(-0.42, -0.45, 0.29, false, false),
                 ],
@@ -424,6 +426,49 @@ impl SectionProfile {
     #[must_use]
     pub const fn strip_is_outer(&self, j: usize) -> bool {
         !self.closed || j < self.right_edge
+    }
+
+    /// Evaluates the section's normalized outer (`0..=right_edge`) or inner (`right_edge..len, 0`) height `y`
+    /// at normalized width fraction `u_frac in [0, 1]`.
+    #[must_use]
+    pub fn sample_wall_y(&self, u_frac: f64, is_outer: bool) -> f64 {
+        let u_clamped = u_frac.clamp(0.0, 1.0);
+        let n_verts = self.vertices.len();
+        if is_outer || !self.closed {
+            let right_idx = self.right_edge;
+            for idx in 0..right_idx {
+                let v0 = self.vertices[idx];
+                let v1 = self.vertices[idx + 1];
+                if u_clamped <= v1.u_s || idx + 1 == right_idx {
+                    let span = v1.u_s - v0.u_s;
+                    let frac = if span.abs() > 1e-9 {
+                        ((u_clamped - v0.u_s) / span).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    return (v1.y - v0.y).mul_add(frac, v0.y);
+                }
+            }
+            return self.vertices[right_idx].y;
+        }
+        // Inner wall walks from right_edge (u_s = 1) back to 0 (u_s = 0); iterate left-to-right by reversing.
+        let inner_edges = n_verts - self.right_edge;
+        for step in 0..inner_edges {
+            let idx_a = (self.right_edge + inner_edges - step) % n_verts;
+            let idx_b = (self.right_edge + inner_edges - step - 1) % n_verts;
+            let v0 = self.vertices[idx_a];
+            let v1 = self.vertices[idx_b];
+            if u_clamped <= v1.u_s || step + 1 == inner_edges {
+                let span = v1.u_s - v0.u_s;
+                let frac = if span.abs() > 1e-9 {
+                    ((u_clamped - v0.u_s) / span).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                return (v1.y - v0.y).mul_add(frac, v0.y);
+            }
+        }
+        self.vertices[self.right_edge].y
     }
 
     /// Smooth-group bucket index for strip face `j` within one strand: increments across every creased profile vertex.

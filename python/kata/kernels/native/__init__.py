@@ -30,12 +30,15 @@ from kata.kernels.native.deform import (
     deform_residual,
     deform_skeleton,
     envelope_relief,
+    rbf_warp_mesh,
+    rbf_warp_skeleton,
     resolve_clearance,
     soft_material,
     soft_solve,
     spring_settle,
     surface_conform,
     surface_relax,
+    transfer_morphs,
 )
 from kata.kernels.native.face import (
     anatomy_extract,
@@ -111,6 +114,7 @@ from kata.kernels.native.rig import (
     skin_report,
     structure_align,
     transfer_weights,
+    transfer_weights_robust,
     world_matrices,
 )
 from kata.kernels.native.surface import (
@@ -276,6 +280,8 @@ __all__ = [
     "prune",
     "quad_patch",
     "ray_hits",
+    "rbf_warp_mesh",
+    "rbf_warp_skeleton",
     "record_active",
     "record_began",
     "record_ended",
@@ -328,7 +334,9 @@ __all__ = [
     "tet_update",
     "topology_edit",
     "trace_loop",
+    "transfer_morphs",
     "transfer_weights",
+    "transfer_weights_robust",
     "tufted_fiedler",
     "uv_bake_attribute",
     "uv_bleed",

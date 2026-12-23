@@ -19,6 +19,7 @@ from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
+from kata.kernels.mesh import seam_sync as mesh_seam_sync
 from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
@@ -313,6 +314,67 @@ def seam_check(  # noqa: PLR0913
         expected_open_loops=expected_open_loops,
     )
     return mesh_seam.check_seam(_seam_mesh(a), _seam_mesh(b), options)
+
+
+@register(id="seam_sync")
+def seam_sync(  # noqa: PLR0913
+    source: Geometry,
+    target: Geometry,
+    *,
+    source_loop: Sequence[int] | None = None,
+    target_loop: Sequence[int] | None = None,
+    sync_position: bool = True,
+    position_blend: float = 1.0,
+    sync_normal: bool = True,
+    sync_outline_normal: bool = True,
+    sync_skin: bool = True,
+    pin_morphs: bool = True,
+    transition_rings: int = 1,
+    max_distance_m: float = 0.02,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Non-destructively synchronize `target`'s open boundary seam to `source` without altering topology or IDs.
+
+    Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
+    loops (or uses explicit ordered stable point-ID loops `source_loop` / `target_loop`), supporting exact 1:1
+    vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
+    Catmull-Clark / uniform cubic B-spline limit curve of `source`. Optionally blends boundary positions
+    (`position_blend`, updating `point["rest"]` consistently when present), pins seam `point["morph/*"]` deltas
+    (`pin_morphs=True`) with smooth transition-ring ramp-in, adopts `source`'s boundary normals into
+    `corner["normal"]` (and `corner["shading_normal"]` when present on either mesh) and `point["outline_normal"]`
+    with smooth `transition_rings` interior falloff, and synchronizes normalized `(skin_joint, skin_weight)` rows.
+
+    >>> from kata.core.value import Geometry
+    >>> a = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> b = Geometry.polygons(
+    ...     [[0, 1.005, 0], [1, 1.005, 0], [1, 1.005, 1], [0, 1.005, 1], [0, 2, 0], [1, 2, 0], [1, 2, 1], [0, 2, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> synced, report = seam_sync(a, b)
+    >>> report["matched_vertices"], round(report["max_gap_after_m"], 6)
+    (4, 0.0)
+    """
+    explicit_loops = (
+        None if source_loop is None else functools.partial(_resolve_loop, source, source_loop, "source_loop"),
+        None if target_loop is None else functools.partial(_resolve_loop, target, target_loop, "target_loop"),
+    )
+    options = mesh_seam_sync.SeamSyncOptions(
+        explicit_loops=explicit_loops,
+        sync_position=sync_position,
+        position_blend=position_blend,
+        sync_normal=sync_normal,
+        sync_outline_normal=sync_outline_normal,
+        sync_skin=sync_skin,
+        pin_morphs=pin_morphs,
+        transition_rings=transition_rings,
+        max_distance_m=max_distance_m,
+    )
+    changes, report = mesh_seam_sync.sync_seam(_seam_mesh(source), _seam_mesh(target), options)
+    return (target.replace(**changes) if changes else target), report
 
 
 def _face_pair_sets(

@@ -78,6 +78,7 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
         "mirror",
         "combine",
         "extract_faces",
+        "seam_sync",
         "tag_region",
     } <= registered
     assert {
@@ -2404,3 +2405,227 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
         expected = orig[order].copy()
         expected[:, 0] += 1.0
         np.testing.assert_allclose(offset.corner[uv_key], expected, atol=1e-6)
+
+
+def _open_ring_tube(
+    segs: int,
+    y_levels: list[float],
+    radii: list[float],
+    *,
+    phase_rad: float = 0.0,
+    point_id_base: int = 1000,
+) -> kata.Geometry:
+    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False) + phase_rad
+    pts: list[list[float]] = []
+    for y, r in zip(y_levels, radii, strict=True):
+        pts.extend([r * np.cos(a), y, r * np.sin(a)] for a in angles)
+    faces = []
+    for ring in range(len(y_levels) - 1):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            a = ring * segs + s
+            b = ring * segs + sn
+            c = (ring + 1) * segs + sn
+            d = (ring + 1) * segs + s
+            faces.append([a, d, c, b])
+    return kata.Geometry.polygons(
+        np.asarray(pts, dtype=np.float32),
+        faces,
+        4,
+        point_ids=list(range(point_id_base, point_id_base + len(pts))),
+    )
+
+
+def test_seam_sync_exact_parity_position_normals_outline_skin_rest_and_morphs() -> None:
+    # Lower cylinder y in [0.0, 0.2] (radius 0.05) and upper cylinder y in [0.206, 0.5] (radius 0.054) with 12v seam.
+    segs = 12
+    source = _open_ring_tube(segs, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05], point_id_base=100)
+    target = _open_ring_tube(segs, [0.206, 0.30, 0.40, 0.50], [0.054, 0.052, 0.05, 0.05], point_id_base=500)
+
+    # Give source and target distinct custom shading normals, outline normals, skin weights, rest, and a morph.
+    src_n = np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(source.corner["point"]), 1))
+    tgt_n = np.tile(np.array([1.0, 0.0, 0.0], dtype=np.float32), (len(target.corner["point"]), 1))
+    src_out = np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(source.point["position"]), 1))
+    tgt_out = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (len(target.point["position"]), 1))
+
+    n_src = len(source.point["position"])
+    n_tgt = len(target.point["position"])
+    source = source.replace(
+        point={
+            "outline_normal": src_out,
+            "skin_joint": np.tile([0, 1, 0, 0], (n_src, 1)).astype(np.uint16),
+            "skin_weight": np.tile([0.6, 0.4, 0.0, 0.0], (n_src, 1)).astype(np.float32),
+        },
+        corner={"normal": src_n, "shading_normal": src_n},
+        whole={"joints": ("lower", "mid")},
+    )
+    morph_delta = np.tile(np.array([0.0, 0.02, 0.0], dtype=np.float32), (n_tgt, 1))
+    target = target.replace(
+        point={
+            "rest": target.point["position"].copy(),
+            "outline_normal": tgt_out,
+            "skin_joint": np.tile([0, 0, 0, 0], (n_tgt, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (n_tgt, 1)).astype(np.float32),
+            "morph/expr": morph_delta,
+        },
+        corner={"normal": tgt_n, "shading_normal": tgt_n},
+        whole={"joints": ("upper",)},
+    )
+
+    synced, report = mesh.seam_sync(source, target, transition_rings=1, max_distance_m=0.02)
+    assert report["matched_vertices"] == segs
+    assert report["max_gap_before_m"] > 0.005
+    assert report["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+    assert report["max_normal_angle_before_deg"] == pytest.approx(90.0, abs=1e-3)
+    assert report["max_normal_angle_after_deg"] == pytest.approx(0.0, abs=1e-3)
+    assert report["skin_rows_synced"] == segs
+    assert report["pinned_morphs"] == 1
+    assert report["transition_vertices"] == segs
+
+    # Non-destructive: topology and IDs preserved bit-for-bit.
+    np.testing.assert_array_equal(synced.point["id"], target.point["id"])
+    np.testing.assert_array_equal(synced.face["id"], target.face["id"])
+    np.testing.assert_array_equal(synced.corner["point"], target.corner["point"])
+
+    # Exact seam compatibility including skin and Catmull-Clark boundary.
+    check = mesh.seam_check(source, synced, check_subd=True)
+    assert check["compatible"] is True, check["issues"]
+    assert check["position_gap_m"] == pytest.approx(0.0, abs=1e-5)
+    assert check["normal_angle_deg"] == pytest.approx(0.0, abs=1e-3)
+    assert check["skin"] is not None
+    assert check["skin"]["max_weight_diff"] == pytest.approx(0.0, abs=1e-6)
+
+    # Ring 0 matches source exactly; ring 1 blends halfway; rings 2+ stay untouched.
+    ring0 = slice(0, segs)
+    ring1 = slice(segs, 2 * segs)
+    ring2 = slice(2 * segs, 3 * segs)
+    np.testing.assert_allclose(synced.point["rest"][ring0], synced.point["position"][ring0], atol=1e-6)
+    np.testing.assert_allclose(synced.point["morph/expr"][ring0], 0.0, atol=1e-6)
+    np.testing.assert_allclose(synced.point["morph/expr"][ring1], 0.5 * morph_delta[ring1], atol=1e-6)
+    np.testing.assert_allclose(synced.point["morph/expr"][ring2], morph_delta[ring2], atol=1e-6)
+    np.testing.assert_allclose(synced.point["outline_normal"][ring0], np.tile([0.0, 1.0, 0.0], (segs, 1)), atol=1e-6)
+    # Transition ring 1 outline normal rotates 45 deg between +Z and +Y.
+    expected_ring1_outline = np.tile(np.array([0.0, np.sqrt(0.5), np.sqrt(0.5)], dtype=np.float32), (segs, 1))
+    np.testing.assert_allclose(synced.point["outline_normal"][ring1], expected_ring1_outline, atol=1e-5)
+    # Skin weight row sums stay strictly 1.0 across all rings.
+    np.testing.assert_allclose(synced.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    # Unified joint palette appended source's joints while keeping target's first.
+    assert synced.whole["joints"] == ("upper", "lower", "mid")
+
+
+def test_seam_sync_subdivision_parity_30v_to_120v_matches_subd_limit_curve() -> None:
+    # 30v coarse source and 120v fine target (4x = level-2 Catmull-Clark parity).
+    coarse = _open_ring_tube(30, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05], point_id_base=1000)
+    fine = _open_ring_tube(120, [0.203, 0.25, 0.30], [0.052, 0.051, 0.05], phase_rad=0.17, point_id_base=5000)
+
+    n_c, n_f = len(coarse.point["position"]), len(fine.point["position"])
+    coarse = coarse.replace(
+        point={
+            "skin_joint": np.tile([0, 1, 0, 0], (n_c, 1)).astype(np.uint16),
+            "skin_weight": np.tile([0.7, 0.3, 0.0, 0.0], (n_c, 1)).astype(np.float32),
+        },
+        whole={"joints": ("a", "b")},
+    )
+    fine = fine.replace(
+        point={
+            "skin_joint": np.tile([0, 0, 0, 0], (n_f, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (n_f, 1)).astype(np.float32),
+        },
+        whole={"joints": ("a", "b")},
+    )
+
+    synced, report = mesh.seam_sync(coarse, fine, transition_rings=1, max_distance_m=0.02)
+    assert report["matched_vertices"] == 120
+    assert report["source_loop_count"] == 30
+    assert report["target_loop_count"] == 120
+    assert report["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+    assert report["max_normal_angle_after_deg"] == pytest.approx(0.0, abs=1e-2)
+    assert report["skin_rows_synced"] == 120
+
+    # Evaluate coarse at Catmull-Clark level 2 -> 120v boundary must match synced fine boundary to machine precision!
+    subd_raw, _ = native.subd_evaluate(packing.from_geometry(coarse), 2, derivatives=False)
+    coarse_subd = packing.to_geometry(subd_raw)
+    subd_check = mesh.seam_check(coarse_subd, synced, check_subd=True, tolerance_m=1e-4)
+    assert subd_check["position_gap_m"] is not None
+    assert subd_check["position_gap_m"] < 1e-5
+    assert subd_check["subd_gap_m"] is not None
+    assert subd_check["subd_gap_m"] < 1e-5
+
+    # Inverse parity (120v source -> 30v target) also aligns cleanly.
+    inv_synced, inv_report = mesh.seam_sync(
+        coarse_subd, _open_ring_tube(30, [0.203, 0.3], [0.05, 0.05]), max_distance_m=0.02
+    )
+    assert inv_report["matched_vertices"] == 30
+    assert inv_report["max_gap_after_m"] == pytest.approx(0.0, abs=1e-6)
+    assert len(inv_synced.point["position"]) == 60
+
+    # Exceeding max_distance_m rejects cleanly.
+    far = _open_ring_tube(30, [0.5, 0.6], [0.05, 0.05])
+    with pytest.raises(ValueError, match="max_distance_m"):
+        mesh.seam_sync(coarse, far, max_distance_m=0.02)
+
+
+def test_seam_sync_widens_skin_columns_and_ignores_nan_unused_slots() -> None:
+    segs = 8
+    source_base = _open_ring_tube(segs, [0.0, 0.1], [0.05, 0.05], point_id_base=100)
+    target_base = _open_ring_tube(segs, [0.1, 0.2], [0.05, 0.05], point_id_base=300)
+    n_s = len(source_base.point["position"])
+    n_t = len(target_base.point["position"])
+
+    # 1. Source with 4 active joints -> Target with width-1 (2D and 1D) skin columns must widen to 4 without truncation.
+    source_w4 = source_base.replace(
+        point={
+            "skin_joint": np.tile([0, 1, 2, 3], (n_s, 1)).astype(np.uint16),
+            "skin_weight": np.tile([0.4, 0.3, 0.2, 0.1], (n_s, 1)).astype(np.float32),
+        },
+        whole={"joints": ("j0", "j1", "j2", "j3")},
+    )
+    target_w1_2d = target_base.replace(
+        point={
+            "skin_joint": np.zeros((n_t, 1), dtype=np.uint16),
+            "skin_weight": np.ones((n_t, 1), dtype=np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_2d, _ = mesh.seam_sync(source_w4, target_w1_2d, transition_rings=0)
+    assert synced_2d.point["skin_joint"].shape == (n_t, 4)
+    assert synced_2d.point["skin_weight"].shape == (n_t, 4)
+    check_2d = mesh.seam_check(source_w4, synced_2d)
+    assert check_2d["skin"] is not None
+    assert check_2d["skin"]["matched"] is True
+    assert check_2d["skin"]["max_weight_diff"] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(synced_2d.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+
+    target_w1_1d = target_base.replace(
+        point={
+            "skin_joint": np.zeros(n_t, dtype=np.uint16),
+            "skin_weight": np.ones(n_t, dtype=np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_1d, _ = mesh.seam_sync(source_w4, target_w1_1d, transition_rings=0)
+    assert synced_1d.point["skin_joint"].shape == (n_t, 4)
+    check_1d = mesh.seam_check(source_w4, synced_1d)
+    assert check_1d["skin"] is not None
+    assert check_1d["skin"]["matched"] is True
+
+    # 2. Source with 6 active joints (width 8, including a NaN unused slot with bad joint index) -> width-4 target.
+    src_j8 = np.tile([0, 1, 2, 3, 4, 5, 99, 0], (n_s, 1)).astype(np.uint16)
+    src_w8 = np.tile([0.25, 0.20, 0.18, 0.15, 0.12, 0.10, np.nan, 0.0], (n_s, 1)).astype(np.float32)
+    source_w8 = source_base.replace(
+        point={"skin_joint": src_j8, "skin_weight": src_w8},
+        whole={"joints": ("j0", "j1", "j2", "j3", "j4", "j5")},
+    )
+    target_w4 = target_base.replace(
+        point={
+            "skin_joint": np.tile([0, 0, 0, 0], (n_t, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (n_t, 1)).astype(np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_w8, rep_w8 = mesh.seam_sync(source_w8, target_w4, transition_rings=0)
+    assert rep_w8["skin_rows_synced"] == segs
+    assert synced_w8.point["skin_joint"].shape == (n_t, 6)
+    assert synced_w8.whole["joints"] == ("head", "j0", "j1", "j2", "j3", "j4", "j5")
+    np.testing.assert_allclose(synced_w8.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    assert bool(np.isfinite(synced_w8.point["skin_weight"]).all())

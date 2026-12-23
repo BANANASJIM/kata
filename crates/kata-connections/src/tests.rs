@@ -1190,3 +1190,405 @@ fn overlapping_shells_report_underconstrained_per_shell() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+fn rigid_per_shell_preserves_each_shell_rigidity_on_bent_sheared_support() -> Result<(), String> {
+    // Host strip spanning x in [0, 3], y in [0, 1].
+    let support = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [3.0, 1.0, 0.0],
+        ]
+        .into(),
+        indices: [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6]].into(),
+        ..Mesh::default()
+    };
+    // Deform host with severe non-uniform shear + bend across x.
+    let deformed = transform_mesh(&support, |p| {
+        let angle = 0.45 * p.x;
+        let sheared_x = 0.35_f32.mul_add(p.y, p.x);
+        let bent_z = (0.12 * p.x).mul_add(p.x, 0.25 * angle.sin());
+        Vec3::new(sheared_x * 1.15, p.y * 0.85, bent_z)
+    });
+
+    // Three separate rigid tetrahedron shells sitting at x = 0.5, 1.5, 2.5.
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let mut point_ids = Vec::new();
+    let centers = [
+        Vec3::new(0.5, 0.5, 0.02),
+        Vec3::new(1.5, 0.5, 0.02),
+        Vec3::new(2.5, 0.5, 0.02),
+    ];
+    let offsets = [
+        Vec3::new(-0.08, -0.06, 0.0),
+        Vec3::new(0.08, -0.06, 0.0),
+        Vec3::new(0.0, 0.09, 0.0),
+        Vec3::new(0.0, 0.0, 0.12),
+    ];
+    for (s, &c) in centers.iter().enumerate() {
+        let base = u32::try_from(positions.len()).expect("u32");
+        for (k, &o) in offsets.iter().enumerate() {
+            positions.push((c + o).to_array());
+            point_ids.push(u64::try_from((s + 1) * 100 + k).expect("u64"));
+        }
+        indices.extend([
+            [base, base + 1, base + 2],
+            [base, base + 1, base + 3],
+            [base + 1, base + 2, base + 3],
+            [base + 2, base, base + 3],
+        ]);
+    }
+    let driven = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(point_ids.clone().into()),
+        ..Mesh::default()
+    };
+
+    let policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell"})).map_err(|e| e.to_string())?;
+    let targets = vec![json!({"id": "all", "support": "host", "point_ids": point_ids})];
+    let attachments = policy.bind(&driven, &rows(&driven), targets, |_| Ok(&support), false)?;
+    let (moved, report) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&deformed), None)?;
+
+    assert_eq!(report["shells"], 3);
+    assert_eq!(report["fitted_shells"], 3);
+    assert_eq!(report["unbound_component_ids"], json!([]));
+
+    let mut shell_rotations = Vec::new();
+    for s in 0..3 {
+        let base = s * 4;
+        // Verify all 6 pairwise edge lengths and signed tetrahedron volume (det(R) = +1) are preserved.
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                let d0 = Vec3::from(driven.positions[base + i]).distance(Vec3::from(driven.positions[base + j]));
+                let d1 = Vec3::from(moved.positions[base + i]).distance(Vec3::from(moved.positions[base + j]));
+                assert!(
+                    (d1 - d0).abs() < 1e-5,
+                    "shell {s} edge ({i},{j}) distorted: {d0} -> {d1}"
+                );
+            }
+        }
+        let e_before = |k: usize| Vec3::from(driven.positions[base + k]) - Vec3::from(driven.positions[base]);
+        let e_after = |k: usize| Vec3::from(moved.positions[base + k]) - Vec3::from(moved.positions[base]);
+        let vol_before = e_before(1).cross(e_before(2)).dot(e_before(3));
+        let vol_after = e_after(1).cross(e_after(2)).dot(e_after(3));
+        assert!(
+            (vol_after - vol_before).abs() < 1e-6 && vol_after * vol_before > 0.0,
+            "shell {s} orientation/volume changed: {vol_before} -> {vol_after}"
+        );
+        // Extract exact linear map M = A_after * A_before^-1 and verify M^T M = I and det(M) = +1.
+        let m_before = glam::Mat3::from_cols(e_before(1), e_before(2), e_before(3));
+        let m_after = glam::Mat3::from_cols(e_after(1), e_after(2), e_after(3));
+        let rot = m_after * m_before.inverse();
+        assert!(
+            (rot.transpose() * rot).abs_diff_eq(glam::Mat3::IDENTITY, 1e-4),
+            "shell {s} transform is not orthonormal: {rot:?}"
+        );
+        assert!((rot.determinant() - 1.0).abs() < 1e-4, "shell {s} det != +1");
+        shell_rotations.push(rot);
+    }
+    // Distinct host regions bent differently, so shell 0 and shell 2 must have distinct rotations.
+    assert!(
+        !shell_rotations[0].abs_diff_eq(shell_rotations[2], 1e-2),
+        "shells should track independent local frames"
+    );
+    Ok(())
+}
+
+#[test]
+fn rigid_per_shell_single_anchor_and_uniform_scale() -> Result<(), String> {
+    let support = plane_plate(
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let q = glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
+    let deformed = transform_mesh(&support, |p| (q * p) * 2.0 + Vec3::new(0.5, 0.0, 0.3));
+
+    // Rigid triangle bound by only 1 anchor vertex (id 10).
+    let driven = Mesh {
+        positions: [[0.2, 0.2, 0.0], [0.3, 0.2, 0.0], [0.2, 0.3, 0.0]].into(),
+        indices: [[0, 1, 2]].into(),
+        point_ids: Some([10, 11, 12].into()),
+        ..Mesh::default()
+    };
+
+    let policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell", "scale_mode": "uniform"}))
+            .map_err(|e| e.to_string())?;
+    let attachments = policy.bind(
+        &driven,
+        &rows(&driven),
+        vec![json!({"id": "pin", "support": "host", "point_ids": [10]})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (moved, _) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&deformed), None)?;
+    for k in 0..3 {
+        let want = (q * Vec3::from(driven.positions[k])) * 2.0 + Vec3::new(0.5, 0.0, 0.3);
+        assert!(
+            Vec3::from(moved.positions[k]).distance(want) < 1e-4,
+            "vertex {k} mismatch: got {:?}, want {want:?}",
+            moved.positions[k]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rigid_per_shell_rotates_shading_outline_and_tangent_by_exact_so3() -> Result<(), String> {
+    use kata_model::{Attribute, Carry, Level, Values};
+
+    // Flat XY support rotated 90 deg in-plane around Z (area normal stays +Z!) + sheared.
+    let support = plane_plate(
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let q = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let deformed = transform_mesh(&support, |p| q * p + Vec3::new(0.2, -0.1, 0.0));
+
+    let mut attributes = std::collections::BTreeMap::new();
+    let tilt = Vec3::new(1.0, 0.0, 1.0).normalize().to_array();
+    attributes.insert(
+        "shading_normal".into(),
+        Attribute {
+            level: Level::Corner,
+            carry: Carry::Linear,
+            width: 3,
+            values: Values::F32([tilt; 3].as_flattened().to_vec().into()),
+            edges: None,
+        },
+    );
+    attributes.insert(
+        "outline_normal".into(),
+        Attribute {
+            level: Level::Point,
+            carry: Carry::Linear,
+            width: 3,
+            values: Values::F32([[1.0, 0.0, 0.0]; 3].as_flattened().to_vec().into()),
+            edges: None,
+        },
+    );
+    attributes.insert(
+        "tangent".into(),
+        Attribute {
+            level: Level::Corner,
+            carry: Carry::Linear,
+            width: 4,
+            values: Values::F32([[1.0, 0.0, 0.0, -1.0]; 3].as_flattened().to_vec().into()),
+            edges: None,
+        },
+    );
+    let driven = Mesh {
+        positions: [[0.2, 0.2, 0.0], [0.4, 0.2, 0.0], [0.2, 0.4, 0.0]].into(),
+        indices: [[0, 1, 2]].into(),
+        point_ids: Some([10, 11, 12].into()),
+        normals: Some([[0.0, 0.0, 1.0]; 3].into()),
+        attributes,
+        ..Mesh::default()
+    };
+
+    let policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell"})).map_err(|e| e.to_string())?;
+    let attachments = policy.bind(
+        &driven,
+        &rows(&driven),
+        vec![json!({"id": "all", "support": "host", "point_ids": [10, 11, 12]})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (moved, _) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&deformed), None)?;
+
+    // Exact 90 deg CCW around Z maps +X -> +Y, and tilt (1,0,1)/sqrt(2) -> (0,1,1)/sqrt(2).
+    let expected_shade = (q * Vec3::from(tilt)).normalize();
+    let Values::F32(shade) = &moved.attributes["shading_normal"].values else {
+        panic!("expected f32 shading_normal");
+    };
+    let Values::F32(outline) = &moved.attributes["outline_normal"].values else {
+        panic!("expected f32 outline_normal");
+    };
+    let Values::F32(tangent) = &moved.attributes["tangent"].values else {
+        panic!("expected f32 tangent");
+    };
+    for v in 0..3 {
+        assert!(Vec3::from_slice(&shade[v * 3..(v + 1) * 3]).abs_diff_eq(expected_shade, 1e-5));
+        assert!(Vec3::from_slice(&outline[v * 3..(v + 1) * 3]).abs_diff_eq(Vec3::Y, 1e-5));
+        assert!(Vec3::from_slice(&tangent[v * 4..v * 4 + 3]).abs_diff_eq(Vec3::Y, 1e-5));
+        assert!((tangent[v * 4 + 3] - (-1.0)).abs() < 1e-6);
+    }
+    Ok(())
+}
+
+#[test]
+fn rigid_uniform_scale_and_split_group_face_warning() -> Result<(), String> {
+    use kata_model::{Attribute, Carry, Level, Values};
+
+    let support = plane_plate(
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let scaled = transform_mesh(&support, |p| p * 1.5);
+
+    // 1. mode="rigid" with scale_mode="uniform" scales uniformly by 1.5.
+    let tri = Mesh {
+        positions: [[0.1, 0.1, 0.0], [0.3, 0.1, 0.0], [0.1, 0.3, 0.0]].into(),
+        indices: [[0, 1, 2]].into(),
+        point_ids: Some([1, 2, 3].into()),
+        ..Mesh::default()
+    };
+    let rigid_policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid", "scale_mode": "uniform"})).map_err(|e| e.to_string())?;
+    let att = rigid_policy.bind(
+        &tri,
+        &rows(&tri),
+        vec![json!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (moved, rep) = rigid_policy.follow(att, &tri, &rows(&tri), |_| Ok(&scaled), None)?;
+    assert_eq!(rep["fit"]["scale_mode"], "uniform");
+    for k in 0..3 {
+        assert!(Vec3::from(moved.positions[k]).distance(Vec3::from(tri.positions[k]) * 1.5) < 1e-5);
+    }
+
+    // 2. Single face spanning two point group_attr groups produces a warning.
+    let mut attributes = std::collections::BTreeMap::new();
+    attributes.insert(
+        "shell_group".into(),
+        Attribute {
+            level: Level::Point,
+            carry: Carry::Majority,
+            width: 1,
+            values: Values::I32(vec![0, 0, 1].into()),
+            edges: None,
+        },
+    );
+    let split = Mesh { attributes, ..tri };
+    let group_policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell", "group_attr": "shell_group"}))
+            .map_err(|e| e.to_string())?;
+    let g_att = group_policy.bind(
+        &split,
+        &rows(&split),
+        vec![json!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (_, g_rep) = group_policy.follow(g_att, &split, &rows(&split), |_| Ok(&scaled), None)?;
+    let warnings = g_rep["warnings"].as_array().expect("split face warning");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].as_str().expect("str").contains("1 face(s) span multiple"));
+    Ok(())
+}
+
+#[test]
+fn components_merges_faceless_curve_edges_through_twins() {
+    use kata_model::{Attribute, Carry, Level, Values};
+
+    // Faceless curve with a split seam vertex (rows 1 and 2 share point_id 20 and position [1,0,0]).
+    let mut attributes = std::collections::BTreeMap::new();
+    attributes.insert(
+        "point".into(),
+        Attribute {
+            level: Level::Edge,
+            carry: Carry::Derive,
+            width: 1,
+            values: Values::I32(vec![1, 1].into()),
+            edges: Some(vec![[10, 20], [20, 30]].into()),
+        },
+    );
+    let curve = Mesh {
+        positions: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]].into(),
+        indices: vec![].into(),
+        point_ids: Some([10, 20, 20, 30].into()),
+        attributes,
+        ..Mesh::default()
+    };
+    let twins = [0_u32, 1, 1, 3];
+    let shells = crate::components(&curve, &twins);
+    assert_eq!(shells.len(), 1);
+    let mut members = shells[0].clone();
+    members.sort_unstable();
+    assert_eq!(members, vec![0, 1, 3]);
+}
+
+#[test]
+fn rigid_per_shell_slide_looks_up_each_shells_own_slide_reference() -> Result<(), String> {
+    // Host plate spanning x in [0, 3], y in [0, 1], lifted differentially in Z across x.
+    let support = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [3.0, 1.0, 0.0],
+        ]
+        .into(),
+        indices: [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6]].into(),
+        ..Mesh::default()
+    };
+    // Shift support upward by +0.10 in Z so every shell's sliding points must keep their own rest Z gap.
+    let shifted = transform_mesh(&support, |p| p + Vec3::new(0.0, 0.0, 0.10));
+
+    // Three separate triangle shells at distinct x and DISTINCT rest Z gaps (0.01, 0.06, 0.12).
+    let gaps = [0.01_f32, 0.06, 0.12];
+    let xs = [0.3_f32, 1.3, 2.3];
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let mut point_ids = Vec::new();
+    for (s, (&x, &gap)) in xs.iter().zip(&gaps).enumerate() {
+        let base = u32::try_from(positions.len()).expect("u32");
+        positions.extend([[x, 0.3, gap], [x + 0.2, 0.3, gap], [x, 0.5, gap]]);
+        indices.push([base, base + 1, base + 2]);
+        for k in 0..3 {
+            point_ids.push(u64::try_from((s + 1) * 100 + k).expect("u64"));
+        }
+    }
+    let driven = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(point_ids.clone().into()),
+        ..Mesh::default()
+    };
+
+    // Single shared "slide" connection spanning all 3 shells.
+    let policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell"})).map_err(|e| e.to_string())?;
+    let attachments = policy.bind(
+        &driven,
+        &rows(&driven),
+        vec![json!({"id": "slides", "support": "host", "point_ids": point_ids, "kind": "slide"})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (moved, report) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&shifted), None)?;
+    assert_eq!(report["shells"], 3);
+    assert_eq!(report["fitted_shells"], 3);
+
+    // Every shell must keep its OWN rest Z gap + 0.10 (if slide_goal indexed group.points[k], shells 1 & 2 would get shell 0's 0.01 gap!).
+    for (s, &gap) in gaps.iter().enumerate() {
+        let want_z = gap + 0.10;
+        for k in 0..3 {
+            let p = moved.positions[s * 3 + k];
+            assert!(
+                (p[2] - want_z).abs() < 1e-4,
+                "shell {s} vertex {k} z={} != expected {want_z}",
+                p[2]
+            );
+        }
+    }
+    Ok(())
+}

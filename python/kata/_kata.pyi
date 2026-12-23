@@ -243,6 +243,16 @@ def kernel_fair(
 def kernel_pose_skin(mesh: Part, matrices: ArrayLike, morphs: Mapping[str, float], bake: bool) -> Part: ...
 def kernel_closest_points(mesh: Part, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]: ...
 def kernel_transfer_weights(mesh: Part, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]: ...
+def kernel_transfer_weights_robust(
+    mesh: Part,
+    target_positions: ArrayLike,
+    target_triangles: ArrayLike,
+    source_faces: ArrayLike,
+    limit: int,
+    *,
+    max_distance_ratio: float = 0.05,
+    max_normal_angle_deg: float = 30.0,
+) -> dict[str, Any]: ...
 def kernel_skin_compress(mesh: Part, limit: int) -> dict[str, Any]: ...
 def kernel_skin_fit(mesh: Part, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_fit_bone_transforms(
@@ -461,6 +471,37 @@ def kernel_surface_relax(
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_transfer_morphs(
+    source_positions: ArrayLike,
+    target_positions: ArrayLike,
+    triangles: ArrayLike,
+    source_morphs: list[ArrayLike],
+    *,
+    anchor_rows: ArrayLike | None = None,
+    contact_pairs: ArrayLike | None = None,
+    regularization: float = 1e-6,
+    zero_threshold: float = 1e-7,
+) -> tuple[list[NDArray[np.float32]], dict[str, Any]]: ...
+def kernel_rbf_warp_mesh(
+    mesh: Part,
+    source_points: ArrayLike,
+    target_points: ArrayLike,
+    *,
+    kernel: str = "thin_plate",
+    smoothing: float = 0.0,
+    support_radius: float | None = None,
+    carry_morphs: bool = True,
+    update_rest: bool = True,
+) -> tuple[Part, dict[str, Any]]: ...
+def kernel_rbf_warp_skeleton(
+    skeleton: Skeleton,
+    source_points: ArrayLike,
+    target_points: ArrayLike,
+    *,
+    kernel: str = "thin_plate",
+    smoothing: float = 0.0,
+    support_radius: float | None = None,
+) -> tuple[Skeleton, dict[str, Any]]: ...
 def kernel_measure_rest(mesh: Part) -> dict[str, Any]: ...
 def kernel_muscle_profile(mesh: Part, profile: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_muscle_shape(mesh: Part, shape: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...

@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -14,6 +14,7 @@ from kata.kernels import native
 from kata.kernels import skin as skin_kernel
 
 _MIN_CHAIN_JOINTS = 2
+_MAX_ANGLE_DEG = 180.0
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 _SURFACE_SIDE_REGIONS = frozenset({"inner", "outer"})
 _CLUSTER_SUFFIX_RE = re.compile(r"(?:_[LRC])?_\d+$")
@@ -179,10 +180,23 @@ def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None 
 
 
 @register(id="transfer_weights")
-def transfer_weights(
-    geometry: Geometry, source: Geometry, *, region: str | None = None, limit: int = 4
+def transfer_weights(  # noqa: PLR0913
+    geometry: Geometry,
+    source: Geometry,
+    *,
+    region: str | None = None,
+    limit: int = 4,
+    method: Literal["robust", "closest"] = "robust",
+    max_distance_ratio: float = 0.05,
+    max_normal_angle_deg: float = 30.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Interpolate the source skin at the closest point of each target vertex, propagating or clearing whole["joints"].
+    """Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`.
+
+    With `method="robust"` (default), applies distance (`max_distance_ratio` of target bbox diagonal) and
+    normal-angle (`max_normal_angle_deg`) confidence gating, solves harmonic (`L w = 0`) cotangent-Laplacian
+    inpainting from confident vertices (with graph-Laplacian fallback on non-manifold edges, guaranteeing `[0, 1]`
+    weights), and prunes/normalizes every row to unit sum. Compose with `skin.smooth_weights` if additional
+    smoothing is desired. Pass `method="closest"` for direct closest-surface barycentric interpolation.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
@@ -190,8 +204,38 @@ def transfer_weights(
     >>> transfer_weights(g,source)[1]["dropped"] == [0.0, 0.0, 0.0]
     True
     """
+    if method not in ("robust", "closest"):
+        message = f"method must be 'robust' or 'closest', got {method!r}"
+        raise ValueError(message)
     whole = {"joints": tuple(source.whole["joints"]) if "joints" in source.whole else None}
-    transferred = native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
+    if method == "closest":
+        transferred = native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
+        return _weighted(geometry, transferred, whole=whole)
+    if (
+        isinstance(max_distance_ratio, bool | np.bool_)
+        or not isinstance(max_distance_ratio, int | float | np.integer | np.floating)
+        or not np.isfinite(max_distance_ratio)
+        or float(max_distance_ratio) < 0.0
+    ):
+        message = f"max_distance_ratio must be finite and >= 0.0, got {max_distance_ratio!r}"
+        raise ValueError(message)
+    if (
+        isinstance(max_normal_angle_deg, bool | np.bool_)
+        or not isinstance(max_normal_angle_deg, int | float | np.integer | np.floating)
+        or not np.isfinite(max_normal_angle_deg)
+        or not (0.0 <= float(max_normal_angle_deg) <= _MAX_ANGLE_DEG)
+    ):
+        message = f"max_normal_angle_deg must be finite in [0.0, {_MAX_ANGLE_DEG}], got {max_normal_angle_deg!r}"
+        raise ValueError(message)
+    transferred = native.transfer_weights_robust(
+        _mesh(source),
+        np.asarray(geometry.point["position"], dtype=np.float32),
+        np.asarray(packing.triangles(geometry), dtype=np.uint32),
+        _faces(source, region),
+        limit,
+        max_distance_ratio=float(max_distance_ratio),
+        max_normal_angle_deg=float(max_normal_angle_deg),
+    )
     return _weighted(geometry, transferred, whole=whole)
 
 

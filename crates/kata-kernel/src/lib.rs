@@ -14,6 +14,7 @@ pub mod laplacian;
 mod lbs;
 pub mod least_squares;
 mod pose;
+pub mod rbf;
 pub mod report;
 pub mod resample;
 pub mod skeleton;
@@ -21,6 +22,7 @@ pub mod spec;
 pub mod surface;
 pub mod tet;
 pub mod tet_metrics;
+pub mod transfer;
 pub mod weights;
 
 pub use bake::{

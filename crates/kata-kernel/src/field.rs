@@ -7,7 +7,7 @@ mod similarity;
 pub mod stroke;
 
 pub(crate) use carry::moved_to;
-pub use carry::{curve_edges, displace_mesh, morph_target, referenced};
+pub use carry::{curve_edges, displace_mesh, displace_mesh_with_jacobian, morph_target, referenced};
 use glam::{Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, Skeleton, UP};
