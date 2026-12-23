@@ -149,6 +149,11 @@ def render_skill() -> str:
             "`kata.export_glb` / `kata.export_vrm` |"
         ),
         "| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |",
+        (
+            "| Inspect discrete groups in shaded clay | "
+            "`kata.render(character, look={'shader': 'polygroup'})` / "
+            "`group_by='regions'\\|'component'` / `attribute='strand_index'\\|'region/*'` |"
+        ),
         "",
         *_render_api_section(api),
         "",

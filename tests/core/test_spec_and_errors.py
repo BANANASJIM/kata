@@ -254,7 +254,7 @@ def test_spec_nested_schemas_and_search_discovery() -> None:
         item["id"] for item in kata.spec(search="membrane")["steps"]
     }
 
-    for shader_kw in ("zebra", "hybrid"):
+    for shader_kw in ("zebra", "hybrid", "polygroup"):
         api_names = [entry["name"] for entry in kata.spec(search=shader_kw)["api"]]
         assert "kata.render" in api_names
 
@@ -309,7 +309,7 @@ def test_spec_nested_schemas_and_search_discovery() -> None:
         assert token in mat_doc
 
     render_doc = kata.spec("render")["doc"]
-    for shader in ("hybrid", "clay", "flat", "toon", "zebra"):
+    for shader in ("hybrid", "clay", "flat", "toon", "zebra", "polygroup"):
         assert shader in render_doc
 
 
