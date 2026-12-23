@@ -145,7 +145,7 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
         let map = 2.0 * read_normal_map(normal_uv) - 1.0;
         let scaled = vec3<f32>(map.xy * normal_scale(), map.z);
         var frame = normal_tbn;
-        if all(normal_uv == g.uv0) {
+        if coord_normal_map(vec2<f32>(0.0), vec2<f32>(1.0)).x < 0.5 {
             frame = tangent_basis(g, s.normal, normal_tbn);
         }
         n = unit(frame * scaled.xy + scaled.z * s.normal);

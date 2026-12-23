@@ -1739,3 +1739,33 @@ def test_usd_udim_row2_per_tile_v_flip_roundtrip(tmp_path: Path) -> None:
     back = reloaded["part/udim"]
     assert isinstance(back, Geometry)
     np.testing.assert_allclose(back.corner["uv"], uv, atol=1e-6)
+
+    # Negative-V single-tile faces (e.g. [-0.8, -0.2] and [-1.0, 0.0]) and boundary-straddling faces
+    # ([-0.2, 0.2]) also round-trip identically because flip_uv_v is an exact involution across all tiles.
+    neg_uv = np.array(
+        [
+            [0.1, -0.8],
+            [0.9, -0.8],
+            [0.9, -0.2],
+            [0.1, -0.2],
+            [0.1, -1.0],
+            [0.9, -1.0],
+            [0.9, 0.0],
+            [0.1, 0.0],
+            [0.1, -0.2],
+            [0.9, -0.2],
+            [0.9, 0.2],
+            [0.1, 0.2],
+            [0.1, 1.3],
+            [0.9, 1.3],
+            [0.9, 1.7],
+            [0.1, 1.7],
+        ],
+        dtype=np.float32,
+    )
+    neg_geom = Geometry.polygons(pts, quads, 4).replace(corner={"uv": neg_uv})
+    neg_path = tmp_path / "neg_v_roundtrip.usda"
+    kata.export_usd({"part/neg": neg_geom}, path=neg_path, format="usda")
+    neg_back = kata.io.external.read(neg_path)[0]["part/neg"]
+    assert isinstance(neg_back, Geometry)
+    np.testing.assert_allclose(neg_back.corner["uv"], neg_uv, atol=1e-6)

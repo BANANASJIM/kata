@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -1278,6 +1279,64 @@ def test_transfer_proxy_normals_id_collision_double_rotation_and_geometric_backf
     _, rep_back = shading.transfer_proxy_normals(inverted_authored, neg_proxy, blend=1.0)
     assert rep_front["backfacing_ratio"] == 0.0
     assert rep_back["backfacing_ratio"] == 1.0
+
+
+def test_transfer_proxy_normals_morph_id_match_chained_flow_and_tilted_normal() -> None:
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 3], 4
+    ).replace(corner={"uv": np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)})
+    target_t = np.array([0.6, 0.8, 0.0], dtype=np.float32)
+    proxy_t = quad.replace(
+        corner={
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+            "tangent": np.tile([[*target_t.tolist(), 1.0]], (4, 1)).astype(np.float32),
+        }
+    )
+
+    # 1. Same-topology smooth 2cm tangential morph keeps ID-matched per-vertex authored normals.
+    morph_pts = np.array(
+        [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.2, 0.2, 0.0], [0.0, 0.2, 0.0]],
+        dtype=np.float32,
+    )
+    morph_base = Geometry.polygons(morph_pts, [0, 1, 2, 3], 4)
+    shifted_pts = morph_pts + np.array([0.02, 0.0, 0.0], dtype=np.float32)
+    distinct_sn = np.array(
+        [[0.0, 0.0, 1.0], [0.1, 0.0, 0.9949874], [0.0, 0.1, 0.9949874], [0.1, 0.1, 0.9899495]],
+        dtype=np.float32,
+    )
+    morphed_proxy = morph_base.replace(point={"position": shifted_pts}, corner={"shading_normal": distinct_sn})
+    morphed_out, _ = shading.transfer_proxy_normals(morph_base, morphed_proxy, blend=1.0)
+    np.testing.assert_allclose(morphed_out.corner["shading_normal"], distinct_sn, atol=1e-5)
+
+    # 2. Chained 2-step transfer_flow preserves diagonal flow sign without Y inversion (with and without tangent).
+    step1_no_tan, _ = shading.transfer_proxy_normals(quad, proxy_t, transfer_flow=True)
+    step2_no_tan, _ = shading.transfer_proxy_normals(quad, step1_no_tan, transfer_flow=True)
+    np.testing.assert_allclose(step1_no_tan.corner["flow"], np.tile([0.6, 0.8], (4, 1)), atol=1e-5)
+    np.testing.assert_allclose(step2_no_tan.corner["flow"], step1_no_tan.corner["flow"], atol=1e-5)
+
+    quad_with_mikkt = quad.replace(corner={"tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (4, 1)).astype(np.float32)})
+    step1_tan, _ = shading.transfer_proxy_normals(quad_with_mikkt, proxy_t, transfer_flow=True)
+    step2_tan, _ = shading.transfer_proxy_normals(quad_with_mikkt, step1_tan, transfer_flow=True)
+    np.testing.assert_allclose(step2_tan.corner["flow"], step1_tan.corner["flow"], atol=1e-5)
+
+    # 3. Tilted shading_normal without corner["tangent"]: shader projection matches orth_t without foreshortening.
+    tilted_n = np.array([math.sqrt(3.0) / 2.0, 0.0, 0.5], dtype=np.float32)  # 60-deg tilt toward +X
+    tilt_e1 = np.array([-0.5, 0.0, math.sqrt(3.0) / 2.0], dtype=np.float64)
+    tilt_e2 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    desired_t = (tilt_e1 + tilt_e2) / math.sqrt(2.0)
+    tilted_proxy = quad.replace(
+        corner={
+            "shading_normal": np.tile([tilted_n], (4, 1)).astype(np.float32),
+            "tangent": np.tile([[*desired_t.tolist(), 1.0]], (4, 1)).astype(np.float32),
+        }
+    )
+    tilted_out, _ = shading.transfer_proxy_normals(quad, tilted_proxy, blend=1.0, transfer_flow=True)
+    f = tilted_out.corner["flow"][0].astype(np.float64)
+    raw_t = np.array([1.0, 0.0, 0.0]) * f[0] + np.array([0.0, 1.0, 0.0]) * f[1]
+    n64 = tilted_n.astype(np.float64)
+    proj_t = raw_t - n64 * float(np.dot(raw_t, n64))
+    proj_t /= float(np.linalg.norm(proj_t))
+    np.testing.assert_allclose(proj_t, desired_t, atol=1e-5)
 
 
 def test_transfer_proxy_normals_authored_crease_preservation_and_outline_mapping_validation() -> None:

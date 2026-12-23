@@ -215,7 +215,7 @@ _UDIM_EPS = 1e-5
 
 
 def flip_uv_v(raw_uv: np.ndarray[Any, Any], face_counts: Any) -> np.ndarray[Any, Any]:
-    """Flip UV V between top-left and bottom-left conventions, per tile for UDIM row >= 2."""
+    """Flip UV V between top-left and bottom-left conventions, per tile for single-tile faces."""
     arr = np.asarray(raw_uv, dtype=np.float32)
     if len(arr) == 0:
         return arr
@@ -230,7 +230,7 @@ def flip_uv_v(raw_uv: np.ndarray[Any, Any], face_counts: Any) -> np.ndarray[Any,
             seg = v[start : start + count]
             tile_lo = math.floor(float(seg.min()) + _UDIM_EPS)
             tile_hi = math.floor(float(seg.max()) - _UDIM_EPS)
-            if tile_lo == tile_hi and tile_lo >= 1:
+            if tile_lo == tile_hi:
                 flipped_v[start : start + count] = (2.0 * tile_lo + 1.0) - seg
     return np.column_stack([arr[:, 0], flipped_v.astype(np.float32)]).astype(np.float32)
 
