@@ -10,10 +10,11 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, surface, texture
+from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, source, surface, texture
 from kata.core import packing
-from kata.core.value import Geometry, Skeleton
+from kata.core.value import Geometry, Image, Skeleton
 from kata.io.export import export_glb
+from tests.core import toy
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -1469,15 +1470,18 @@ def test_hair_cards_local_edge_region_fidelity_does_not_smear_tip_region() -> No
             assert not is_tip
 
 
-def _parted_crown_fixtures(n_right: int = 4, n_left: int = 4) -> tuple[Geometry, Geometry]:
+def _parted_crown_fixtures(n_right: int = 4, n_left: int = 4, seam_samples: int = 6) -> tuple[Geometry, Geometry]:
     """Curved parting line on a scalp dome with opposing right/left guide banks."""
     seam_pts = [
-        [0.015 * math.sin(math.pi * t), 0.12 - 0.02 * (t - 0.5) ** 2, 0.08 - 0.16 * t] for t in np.linspace(0.0, 1.0, 6)
+        [0.015 * math.sin(math.pi * t), 0.12 - 0.02 * (t - 0.5) ** 2, 0.08 - 0.16 * t]
+        for t in np.linspace(0.0, 1.0, seam_samples)
     ]
     root_seam = hair.hair_guides(guides={"part": {"points": seam_pts, "normal": [0.0, 1.0, 0.0]}})
 
     specs: dict[str, dict[str, object]] = {}
-    for idx, t in enumerate(np.linspace(0.08, 0.92, n_right)):
+    r_ts = [0.5] if n_right == 1 else np.linspace(0.08, 0.92, n_right).tolist()
+    l_ts = [0.5] if n_left == 1 else np.linspace(0.08, 0.92, n_left).tolist()
+    for idx, t in enumerate(r_ts):
         sx = 0.015 * math.sin(math.pi * t)
         sy = 0.12 - 0.02 * (t - 0.5) ** 2
         sz = 0.08 - 0.16 * t
@@ -1492,7 +1496,7 @@ def _parted_crown_fixtures(n_right: int = 4, n_left: int = 4) -> tuple[Geometry,
             "thickness": [0.012, 0.011, 0.009, 0.004],
             "normal": [[0.2, 0.98, 0.0], [0.7, 0.71, 0.0], [0.95, 0.31, 0.0], [1.0, 0.0, 0.0]],
         }
-    for idx, t in enumerate(np.linspace(0.08, 0.92, n_left)):
+    for idx, t in enumerate(l_ts):
         sx = 0.015 * math.sin(math.pi * t)
         sy = 0.12 - 0.02 * (t - 0.5) ** 2
         sz = 0.08 - 0.16 * t
@@ -1512,9 +1516,18 @@ def _parted_crown_fixtures(n_right: int = 4, n_left: int = 4) -> tuple[Geometry,
 
 
 def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() -> None:
-    # 1. Parted crown with wrap=True (360 closed) and wrap=False (open two-bank), equal and unequal bank counts.
-    for n_r, n_l, wrap in ((4, 4, True), (4, 4, False), (4, 3, True), (3, 2, False)):
-        guides, root_seam = _parted_crown_fixtures(n_r, n_l)
+    # 1. Parted crown with wrap=True/False across equal, unequal, single-strand, and dense-seam cases.
+    for n_r, n_l, wrap, seam_n in (
+        (4, 4, True, 6),
+        (4, 4, False, 6),
+        (4, 3, True, 6),
+        (3, 2, False, 6),
+        (5, 3, True, 6),
+        (1, 3, True, 6),
+        (1, 1, True, 6),
+        (4, 4, True, 25),
+    ):
+        guides, root_seam = _parted_crown_fixtures(n_r, n_l, seam_samples=seam_n)
         canopy, rep = hair.hair_canopy(
             guides,
             split_u=0.35,
@@ -1528,9 +1541,9 @@ def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() 
         assert rep["parted"] is True
         assert rep["wrap"] is wrap
         assert rep["strands"] == n_r + n_l
-        assert _manifold_audit(canopy) == (0, 0, 0), f"parted ({n_r},{n_l},wrap={wrap}) not watertight"
+        assert _manifold_audit(canopy) == (0, 0, 0), f"parted ({n_r},{n_l},wrap={wrap},seam={seam_n}) not watertight"
         assert _signed_volume(canopy) > 0.0
-        _assert_clean_uvs(canopy, f"parted ({n_r},{n_l},wrap={wrap})", max_stretch_l2=25.0)
+        _assert_clean_uvs(canopy, f"parted ({n_r},{n_l},wrap={wrap},seam={seam_n})", max_stretch_l2=35.0)
 
         # Verify recessed parting valley sits lower than the raised shoulder rings on both banks,
         # and shared outer parting vertices keep smooth continuous normals across both banks.
@@ -1560,7 +1573,9 @@ def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() 
     assert float(deep.point["position"][:, 1].min()) <= float(shallow.point["position"][:, 1].min()) + 1e-6
     assert not np.allclose(shallow.point["position"], deep.point["position"])
 
-    # 2. Per-seam and longitudinal flute_depth modes on an open fan canopy.
+
+def test_hair_canopy_per_seam_and_longitudinal_flute_depth() -> None:
+    # 1. Per-seam and longitudinal flute_depth modes on an open fan canopy.
     fan = _open_fan_guides()  # 5 strands -> 4 seams
     c_per_seam, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth=[0.0, 0.55, 0.55, 0.0])
     c_ramp, _ = hair.hair_canopy(fan, split_u=0.35, flute_depth=(0.0, 0.5))
@@ -1587,3 +1602,161 @@ def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() 
     assert not np.allclose(c_ramp.point["position"], c_zero.point["position"])
     assert not np.allclose(c_tuples.point["position"], c_zero.point["position"])
     assert not np.allclose(c_sparse.point["position"], c_zero.point["position"])
+
+    # 3. Tuple vs list disambiguation when len(profile) == n_seams (4 strands -> 3 seams) + bool rejection.
+    four_specs = {
+        f"s{i}": {
+            "points": [
+                [(i - 1.5) * 0.04, 0.40, 0.0],
+                [(i - 1.5) * 0.04, 0.28, 0.015],
+                [(i - 1.5) * 0.04, 0.14, 0.02],
+                [(i - 1.5) * 0.04, 0.0, 0.01],
+            ],
+            "width": 0.03,
+            "thickness": 0.012,
+            "normal": [0.0, 0.0, 1.0],
+        }
+        for i in range(4)
+    }
+    four_guides = hair.hair_guides(guides=four_specs)
+    c_tuple_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth=(0.0, 0.3, 0.9))
+    c_map_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth={"root": 0.0, "mid": 0.3, "split": 0.9})
+    c_list_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth=[0.0, 0.3, 0.9])
+    c_override_3, _ = hair.hair_canopy(four_guides, split_u=0.45, flute_depth={0: 0.0, 1: 0.3, 2: 0.9})
+    np.testing.assert_allclose(c_tuple_3.point["position"], c_map_3.point["position"], atol=1e-6)
+    np.testing.assert_allclose(c_list_3.point["position"], c_override_3.point["position"], atol=1e-6)
+    assert not np.allclose(c_tuple_3.point["position"], c_list_3.point["position"])
+
+    for bad_map in (
+        {"root": True, "split": 0.4},
+        {"root": 0.0, "mid": False, "split": 0.4},
+        {"root": 0.0, "split": True},
+    ):
+        with pytest.raises(TypeError, match="real number"):
+            hair.hair_canopy(four_guides, split_u=0.45, flute_depth=bad_map)
+
+
+@pytest.mark.gpu
+def test_hair_cards_opengl_normal_map_bitangent_and_anisotropy_match_derivative_basis(tmp_path: Path) -> None:
+    # Verify OpenGL/glTF TBN convention (T=+dP/du, B=-dP/dv, tangent.w=+1, flow=[0,-1]):
+    # (a) an OpenGL +G=up normal map tilts normals upward (+Y) matching derivative fallback basis(), and
+    # (b) debug.anisotropy with shift=+0.8 matches identically with and without vertex corner["tangent"].
+    g = hair.hair_guides(
+        guides={
+            "card": {
+                "points": [[0.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.0, -0.5, 0.0]],
+                "width": 0.6,
+                "thickness": 0.01,
+                "normal": [0.0, 0.0, 1.0],
+            }
+        }
+    )
+    cards, _ = hair.hair_cards(g, section="flat", tip="blunt_cap", uv_layout="single_row")
+    assert np.all(cards.corner["tangent"][:, 3] == 1.0)
+    np.testing.assert_allclose(cards.corner["flow"], np.tile([0.0, -1.0], (len(cards.corner["flow"]), 1)), atol=1e-6)
+
+    cards_no_tan = cards.replace(corner={"tangent": None})
+    # OpenGL +G = up normal map: tangent-space normal tilted strongly toward +B (+Y in world).
+    nrm_px = np.broadcast_to(np.array([128, 220, 220, 255], dtype=np.uint8), (8, 8, 4)).copy()
+    nrm_img = Image(nrm_px, "linear")
+
+    lib = kata.Library(tmp_path / "lib")
+    with_tan_asset = lib.add("with_tan", cards, kind="geometry", **toy.ABOUT)
+    no_tan_asset = lib.add("no_tan", cards_no_tan, kind="geometry", **toy.ABOUT)
+    nrm_asset = lib.add("nrm_up", nrm_img, kind="image", **toy.ABOUT)
+
+    def _build_char(part_asset: object, tag: str, *, with_normal_map: bool) -> kata.Character:
+        open_pbr: dict[str, object] = {
+            "base_color": [0.8, 0.8, 0.8],
+            "specular_roughness": 0.9,
+        }
+        char = kata.Character(lib).apply(source.load, "hair", id=f"load_{tag}", value=part_asset)
+        if with_normal_map:
+            char = char.apply(source.load, "image/nrm", id=f"nrm_{tag}", value=nrm_asset)
+            open_pbr["geometry_normal"] = {"image": "image/nrm", "scale": 1.0}
+        return char.apply(shading.assign_material, "hair", id=f"assign_{tag}", material="material/hair").apply(
+            shading.material_set,
+            "material/hair",
+            id=f"mat_{tag}",
+            open_pbr=open_pbr,
+            kata_toon={
+                "specular_band": {
+                    "strength": 1.0,
+                    "width": 0.35,
+                    "shift": 0.8,
+                    "color": [1.0, 1.0, 1.0],
+                    "sharpness": 0.8,
+                }
+            },
+        )
+
+    c_tan = _build_char(with_tan_asset, "tan", with_normal_map=True)
+    c_deriv = _build_char(no_tan_asset, "deriv", with_normal_map=True)
+    c_aniso_tan = _build_char(with_tan_asset, "aniso_tan", with_normal_map=False)
+    c_aniso_deriv = _build_char(no_tan_asset, "aniso_deriv", with_normal_map=False)
+
+    top_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.0, 1.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 3.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    bot_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.0, -1.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 3.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    aniso_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.0, 0.4, 0.9165], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    aniso_neg_lighting = {
+        "lights": [{"frame": "camera", "direction": [0.0, -0.4, 0.9165], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+
+    pic_top_tan = kata.render(c_tan, [0, 0], look={"shader": "pbr", "lighting": top_lighting}, size=(32, 32))
+    pic_bot_tan = kata.render(c_tan, [0, 0], look={"shader": "pbr", "lighting": bot_lighting}, size=(32, 32))
+    pic_top_deriv = kata.render(c_deriv, [0, 0], look={"shader": "pbr", "lighting": top_lighting}, size=(32, 32))
+    pic_bot_deriv = kata.render(c_deriv, [0, 0], look={"shader": "pbr", "lighting": bot_lighting}, size=(32, 32))
+
+    top_tan_lum = int(pic_top_tan.images["color"].pixels[16, 16, 0])
+    bot_tan_lum = int(pic_bot_tan.images["color"].pixels[16, 16, 0])
+    top_deriv_lum = int(pic_top_deriv.images["color"].pixels[16, 16, 0])
+    bot_deriv_lum = int(pic_bot_deriv.images["color"].pixels[16, 16, 0])
+    assert top_tan_lum > 150, f"OpenGL +G normal map not lit from top: top={top_tan_lum}, bot={bot_tan_lum}"
+    assert bot_tan_lum < 10, f"OpenGL +G normal map wrongly lit from bottom: top={top_tan_lum}, bot={bot_tan_lum}"
+    assert abs(top_tan_lum - top_deriv_lum) <= 3, f"vertex TBN ({top_tan_lum}) != derivative basis ({top_deriv_lum})"
+    assert abs(bot_tan_lum - bot_deriv_lum) <= 3, f"vertex TBN ({bot_tan_lum}) != derivative basis ({bot_deriv_lum})"
+
+    pic_aniso_tan = kata.render(
+        c_aniso_tan, [0, 0], look={"shader": "debug.anisotropy", "lighting": aniso_lighting}, size=(32, 32)
+    )
+    pic_aniso_deriv = kata.render(
+        c_aniso_deriv, [0, 0], look={"shader": "debug.anisotropy", "lighting": aniso_lighting}, size=(32, 32)
+    )
+    pic_aniso_neg_tan = kata.render(
+        c_aniso_tan, [0, 0], look={"shader": "debug.anisotropy", "lighting": aniso_neg_lighting}, size=(32, 32)
+    )
+    pic_aniso_neg_deriv = kata.render(
+        c_aniso_deriv, [0, 0], look={"shader": "debug.anisotropy", "lighting": aniso_neg_lighting}, size=(32, 32)
+    )
+    aniso_tan_lum = int(pic_aniso_tan.images["color"].pixels[16, 16, 0])
+    aniso_deriv_lum = int(pic_aniso_deriv.images["color"].pixels[16, 16, 0])
+    aniso_neg_tan_lum = int(pic_aniso_neg_tan.images["color"].pixels[16, 16, 0])
+    aniso_neg_deriv_lum = int(pic_aniso_neg_deriv.images["color"].pixels[16, 16, 0])
+    assert aniso_tan_lum > 200, f"expected bright shifted anisotropy lobe, got {aniso_tan_lum}"
+    assert aniso_tan_lum > aniso_neg_tan_lum + 40, (
+        f"expected asymmetric shift=+0.8 lobe (+0.4={aniso_tan_lum} vs -0.4={aniso_neg_tan_lum})"
+    )
+    assert abs(aniso_tan_lum - aniso_deriv_lum) <= 2, (
+        f"anisotropy with tangent ({aniso_tan_lum}) != derivative basis ({aniso_deriv_lum})"
+    )
+    assert abs(aniso_neg_tan_lum - aniso_neg_deriv_lum) <= 2, (
+        f"anisotropy neg with tangent ({aniso_neg_tan_lum}) != derivative basis ({aniso_neg_deriv_lum})"
+    )

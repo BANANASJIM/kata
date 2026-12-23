@@ -78,6 +78,13 @@ def _parse_seam_index_key(key: Any) -> int:
     return seam_idx
 
 
+def _parse_real_scalar(raw: Any, label: str) -> float:
+    if isinstance(raw, (bool, np.bool_)) or not isinstance(raw, (int, float, np.integer, np.floating)):
+        message = f"{label} must be a real number, got {type(raw).__name__}"
+        raise TypeError(message)
+    return float(raw)
+
+
 def _parse_flute_depth_mapping(raw: Mapping[Any, Any]) -> dict[str, Any]:
     if not raw:
         message = "flute_depth mapping must not be empty"
@@ -87,10 +94,10 @@ def _parse_flute_depth_mapping(raw: Mapping[Any, Any]) -> dict[str, Any]:
         if "root" not in raw or "split" not in raw:
             message = "flute_depth profile mapping requires both 'root' and 'split' keys"
             raise ValueError(message)
-        prof = [float(raw["root"])]
+        prof = [_parse_real_scalar(raw["root"], "flute_depth['root']")]
         if "mid" in raw:
-            prof.append(float(raw["mid"]))
-        prof.append(float(raw["split"]))
+            prof.append(_parse_real_scalar(raw["mid"], "flute_depth['mid']"))
+        prof.append(_parse_real_scalar(raw["split"], "flute_depth['split']"))
         return {
             "flute_depth": prof[0],
             "flute_depth_values": None,
@@ -156,6 +163,14 @@ def _parse_flute_depth(
                 "flute_depth_overrides": None,
             }
         vals = _to_float_list(items, "flute_depth")
+        if isinstance(flute_depth, tuple):
+            return {
+                "flute_depth": vals[0],
+                "flute_depth_values": None,
+                "flute_depth_profile": vals,
+                "flute_depth_per_seam": None,
+                "flute_depth_overrides": None,
+            }
         return {
             "flute_depth": vals[0],
             "flute_depth_values": vals,
@@ -461,8 +476,10 @@ def hair_canopy(  # noqa: PLR0913
     """Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`.
 
     For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices with smooth
-    normals and sculpted `flute_depth` (scalar float, per-seam weights, global longitudinal profile,
-    per-seam `(root, mid, split)` tuples, or sparse `{seam_index: depth_or_profile}` mapping). At
+    normals and sculpted `flute_depth` (scalar float, 1D `list` of per-seam weights, `tuple` longitudinal
+    profile `(root, ..., split)` applied across every seam even when its length matches `seams_welded`,
+    nested per-seam `(root, mid, split)` tuples, or mapping `{"root": ..., "mid": ..., "split": ...}` /
+    `{seam_index: depth_or_profile, "default": ...}`). At
     `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly detaches into independent
     closed volumetric locks (`u in [split_u, 1.0]`) supporting all `hair_cards` cross-sections, tips, and
     downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting

@@ -535,7 +535,7 @@ fn cap_open_canopy_roots(
         let du0 = uv.u0_range[1] - uv.u0_range[0];
         let du1 = uv.uv1_inner_u[1] - uv.uv1_inner_u[0];
         let cap_tu = -ring.s;
-        let cap_tv = ring.s.cross(ring.t);
+        let cap_tv = ring.t.cross(ring.s);
 
         let outer_pts = &ring.outer;
         let inner_lr: Vec<u64> = ring.inner.iter().copied().rev().collect();
@@ -556,7 +556,7 @@ fn cap_open_canopy_roots(
                 uv1: [to_f32(du1.mul_add(u_cap, uv.uv1_inner_u[0])), v1],
                 tangent_u: cap_tu,
                 tangent_v: cap_tv,
-                flow: [0.0, 1.0],
+                flow: [0.0, -1.0],
             }
         };
 
@@ -742,8 +742,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [u0_mid, v0_top],
                 uv1: [u1_o_mid, v1_o_top],
                 tangent_u: ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             let c0 = PolyCorner {
                 point_id: ring.outer[j],
@@ -751,8 +751,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [to_f32(du0.mul_add(us0, uv.u0_range[0])), v0_bot],
                 uv1: [to_f32(du1_o.mul_add(us0, uv.uv1_outer_u[0])), v1_o_bot],
                 tangent_u: ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             let c1 = PolyCorner {
                 point_id: ring.outer[j + 1],
@@ -760,8 +760,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [to_f32(du0.mul_add(us1, uv.u0_range[0])), v0_bot],
                 uv1: [to_f32(du1_o.mul_add(us1, uv.uv1_outer_u[0])), v1_o_bot],
                 tangent_u: ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             builder.push_tri([c_apex, c0, c1], regions, true, strand_id);
         }
@@ -777,8 +777,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [u0_mid, v0_top],
                 uv1: [u1_i_mid, v1_i_top],
                 tangent_u: -ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             let c0 = PolyCorner {
                 point_id: ring.inner[j],
@@ -786,8 +786,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [to_f32(du0.mul_add(us0, uv.u0_range[0])), v0_bot],
                 uv1: [to_f32(du1_i.mul_add(us0, uv.uv1_inner_u[0])), v1_i_bot],
                 tangent_u: -ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             let c1 = PolyCorner {
                 point_id: ring.inner[j + 1],
@@ -795,8 +795,8 @@ fn cap_wrapped_crown_dome(
                 uv0: [to_f32(du0.mul_add(us1, uv.u0_range[0])), v0_bot],
                 uv1: [to_f32(du1_i.mul_add(us1, uv.uv1_inner_u[0])), v1_i_bot],
                 tangent_u: -ring.s,
-                tangent_v: ring.t,
-                flow: [0.0, 1.0],
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
             };
             builder.push_tri([c_apex, c0, c1], regions, false, strand_id);
         }
@@ -823,6 +823,9 @@ fn build_monotone_bounds(taus_asc: &[f64]) -> Vec<f64> {
 }
 
 /// Emits a zero-flip, zero-overlap monotone 2-pointer triangle strip between `top` (`v_top`) and `bot` (`v_bot > v_top`).
+///
+/// When `wrap_start` / `wrap_end` is set (shared wrapped corner between opposing parted banks), prevents emitting
+/// interior diagonals `(bot[0], top[1])` or `(bot[end_b], top[end_a - 1])` that would collide across banks.
 #[allow(clippy::too_many_arguments, clippy::similar_names)]
 fn emit_monotone_strip(
     builder: &mut CardBuilder,
@@ -842,7 +845,9 @@ fn emit_monotone_strip(
     regions: &[usize],
     is_outer: bool,
     strand_id: i32,
+    wrap_ends: (bool, bool),
 ) {
+    let (wrap_start, wrap_end) = wrap_ends;
     let du0 = u0_range[1] - u0_range[0];
     let du1 = u1_range[1] - u1_range[0];
     let mk_top = |idx: usize| PolyCorner {
@@ -852,7 +857,7 @@ fn emit_monotone_strip(
         uv1: [to_f32(du1.mul_add(top_u[idx], u1_range[0])), v1_top],
         tangent_u,
         tangent_v,
-        flow: [0.0, 1.0],
+        flow: [0.0, -1.0],
     };
     let mk_bot = |idx: usize| PolyCorner {
         point_id: bot_pids[idx],
@@ -861,7 +866,7 @@ fn emit_monotone_strip(
         uv1: [to_f32(du1.mul_add(bot_u[idx], u1_range[0])), v1_bot],
         tangent_u,
         tangent_v,
-        flow: [0.0, 1.0],
+        flow: [0.0, -1.0],
     };
 
     let end_a = top_pids.len() - 1;
@@ -871,7 +876,15 @@ fn emit_monotone_strip(
     while a < end_a || b < end_b {
         let next_a = top_u.get(a + 1).copied().unwrap_or(f64::INFINITY);
         let next_b = bot_u.get(b + 1).copied().unwrap_or(f64::INFINITY);
-        let take_b = b < end_b && (a == end_a || next_b <= next_a);
+        let take_b = if b == end_b {
+            false
+        } else if wrap_start && a == 0 && b == 0 {
+            true
+        } else if wrap_end && b + 1 == end_b && a < end_a {
+            false
+        } else {
+            a == end_a || next_b <= next_a
+        };
         if take_b {
             builder.push_tri([mk_top(a), mk_bot(b), mk_bot(b + 1)], regions, is_outer, strand_id);
             b += 1;
@@ -1071,6 +1084,8 @@ fn cap_parted_crown_seam(
         let v0_bot = map_v0(uv.v0_body_range, 0.0);
         let v1_o_top = to_f32(uv.uv1_outer_crown_top);
         let v1_o_bot = map_v0(uv.uv1_outer_body_v, 0.0);
+        let out_wrap_start = wrap && (si == 0 || si == n_r);
+        let out_wrap_end = wrap && (si == n_r - 1 || si == n_strands - 1);
 
         emit_monotone_strip(
             builder,
@@ -1085,11 +1100,12 @@ fn cap_parted_crown_seam(
             v1_o_top,
             v1_o_bot,
             ring.s,
-            ring.t,
+            -ring.t,
             canopy_outer_group,
             regions,
             true,
             strand_id,
+            (out_wrap_start, out_wrap_end),
         );
 
         if section.closed {
@@ -1100,6 +1116,9 @@ fn cap_parted_crown_seam(
             } else {
                 uv.uv1_root_cap_v[0]
             };
+            // Inner strip reverses left/right relative to outer, swapping wrapped start/end ends.
+            let in_wrap_start = wrap && (si == n_r - 1 || si == n_strands - 1);
+            let in_wrap_end = wrap && (si == 0 || si == n_r);
             emit_monotone_strip(
                 builder,
                 &top_in_pids,
@@ -1113,84 +1132,94 @@ fn cap_parted_crown_seam(
                 to_f32(inner_v1_lo),
                 to_f32(uv.uv1_root_cap_v[1]),
                 -ring.s,
-                ring.t,
+                -ring.t,
                 canopy_inner_group,
                 regions,
                 false,
                 strand_id,
+                (in_wrap_start, in_wrap_end),
             );
         }
     }
 
     if need_open_end_caps {
         let end_cap_group = builder.alloc_group();
-        let emit_end_quad =
-            |builder: &mut CardBuilder, si: usize, pids: [u64; 4], u1_sub: [f64; 2], tu: DVec3, tv: DVec3| {
-                builder.set_active_int_attrs(strand_int_attrs[si].clone());
-                let uv = &uv_bands[si];
-                let regions = &root_regions[si];
-                let strand_id = orig_strand_indices[si];
-                let cap_dv = (uv.uv1_root_cap_v[1] - uv.uv1_root_cap_v[0]).max(0.0);
-                let v1_lo = to_f32(uv.uv1_root_cap_v[0]);
-                let v1_hi = to_f32(cap_dv.mul_add(END_CAP_V_FRAC, uv.uv1_root_cap_v[0]));
-                let v0_lo = to_f32(uv.v0_crown_top);
-                let v0_hi = map_v0(uv.v0_body_range, 0.0);
-                let u0_lo = to_f32(uv.u0_range[0]);
-                let u0_hi = to_f32(uv.u0_range[1]);
-                let u1_lo = to_f32(u1_sub[0]);
-                let u1_hi = to_f32(u1_sub[1]);
-                // Quad [c0, c1, c2, c3] mapped to [(u_lo, v_lo), (u_lo, v_hi), (u_hi, v_hi), (u_hi, v_lo)] -> det < 0.
-                builder.push_quad(
-                    [
-                        PolyCorner {
-                            point_id: pids[0],
-                            smooth_group: end_cap_group,
-                            uv0: [u0_lo, v0_lo],
-                            uv1: [u1_lo, v1_lo],
-                            tangent_u: tu,
-                            tangent_v: tv,
-                            flow: [0.0, 1.0],
-                        },
-                        PolyCorner {
-                            point_id: pids[1],
-                            smooth_group: end_cap_group,
-                            uv0: [u0_lo, v0_hi],
-                            uv1: [u1_lo, v1_hi],
-                            tangent_u: tu,
-                            tangent_v: tv,
-                            flow: [0.0, 1.0],
-                        },
-                        PolyCorner {
-                            point_id: pids[2],
-                            smooth_group: end_cap_group,
-                            uv0: [u0_hi, v0_hi],
-                            uv1: [u1_hi, v1_hi],
-                            tangent_u: tu,
-                            tangent_v: tv,
-                            flow: [0.0, 1.0],
-                        },
-                        PolyCorner {
-                            point_id: pids[3],
-                            smooth_group: end_cap_group,
-                            uv0: [u0_hi, v0_lo],
-                            uv1: [u1_hi, v1_lo],
-                            tangent_u: tu,
-                            tangent_v: tv,
-                            flow: [0.0, 1.0],
-                        },
-                    ],
-                    regions,
-                    false,
-                    strand_id,
-                );
-            };
+        let emit_end_quad = |builder: &mut CardBuilder,
+                             si: usize,
+                             pids: [u64; 4],
+                             u1_sub: [f64; 2],
+                             fallback_tu: DVec3,
+                             fallback_tv: DVec3| {
+            builder.set_active_int_attrs(strand_int_attrs[si].clone());
+            let uv = &uv_bands[si];
+            let regions = &root_regions[si];
+            let strand_id = orig_strand_indices[si];
+            let cap_dv = (uv.uv1_root_cap_v[1] - uv.uv1_root_cap_v[0]).max(0.0);
+            let v1_lo = to_f32(uv.uv1_root_cap_v[0]);
+            let v1_hi = to_f32(cap_dv.mul_add(END_CAP_V_FRAC, uv.uv1_root_cap_v[0]));
+            let v0_lo = to_f32(uv.v0_crown_top);
+            let v0_hi = map_v0(uv.v0_body_range, 0.0);
+            let u0_lo = to_f32(uv.u0_range[0]);
+            let u0_hi = to_f32(uv.u0_range[1]);
+            let u1_lo = to_f32(u1_sub[0]);
+            let u1_hi = to_f32(u1_sub[1]);
+            // Quad [c0, c1, c2, c3] mapped to [(u_lo, v_lo), (u_lo, v_hi), (u_hi, v_hi), (u_hi, v_lo)] -> det < 0.
+            // OpenGL/glTF TBN: T = +dP/du (c0 -> c3), B = -dP/dv (c1 -> c0).
+            let tu = (builder.point(pids[3]) - builder.point(pids[0]))
+                .try_normalize()
+                .unwrap_or(fallback_tu);
+            let tv = (builder.point(pids[0]) - builder.point(pids[1]))
+                .try_normalize()
+                .unwrap_or(fallback_tv);
+            builder.push_quad(
+                [
+                    PolyCorner {
+                        point_id: pids[0],
+                        smooth_group: end_cap_group,
+                        uv0: [u0_lo, v0_lo],
+                        uv1: [u1_lo, v1_lo],
+                        tangent_u: tu,
+                        tangent_v: tv,
+                        flow: [0.0, -1.0],
+                    },
+                    PolyCorner {
+                        point_id: pids[1],
+                        smooth_group: end_cap_group,
+                        uv0: [u0_lo, v0_hi],
+                        uv1: [u1_lo, v1_hi],
+                        tangent_u: tu,
+                        tangent_v: tv,
+                        flow: [0.0, -1.0],
+                    },
+                    PolyCorner {
+                        point_id: pids[2],
+                        smooth_group: end_cap_group,
+                        uv0: [u0_hi, v0_hi],
+                        uv1: [u1_hi, v1_hi],
+                        tangent_u: tu,
+                        tangent_v: tv,
+                        flow: [0.0, -1.0],
+                    },
+                    PolyCorner {
+                        point_id: pids[3],
+                        smooth_group: end_cap_group,
+                        uv0: [u0_hi, v0_lo],
+                        uv1: [u1_hi, v1_lo],
+                        tangent_u: tu,
+                        tangent_v: tv,
+                        flow: [0.0, -1.0],
+                    },
+                ],
+                regions,
+                false,
+                strand_id,
+            );
+        };
 
         let p_r0 = rings_0[0].outer[0];
         let p_ln = rings_0[n_strands - 1].outer[r_idx];
         let p_rn = rings_0[n_r - 1].outer[r_idx];
         let p_l0 = rings_0[n_r].outer[0];
-        let (_, t0, _) = parting.polyline.sample(0.0);
-        let (_, t1, _) = parting.polyline.sample(1.0);
 
         let (u1_front, u1_back) = if n_r == 1 {
             let u_lo = uv_bands[0].uv1_inner_u[0];
@@ -1202,24 +1231,23 @@ fn cap_parted_crown_seam(
             (uv_bands[0].uv1_inner_u, uv_bands[n_r - 1].uv1_inner_u)
         };
 
-        // tau = 0 end cap: outward normal -t0, cancels cycle S_out[0] -> p_r0 -> S_in[0] -> p_ln -> S_out[0].
+        // tau = 0 end cap: cancels cycle S_out[0] -> p_r0 -> S_in[0] -> p_ln -> S_out[0].
         emit_end_quad(
             builder,
             0,
             [seam_out_pids[0], p_ln, seam_in_pids[0], p_r0],
             u1_front,
             stations_0[0].t,
-            -stations_0[0].r,
+            stations_0[0].r,
         );
-        // tau = 1 end cap: outward normal +t1, cancels cycle p_rn -> S_out[M] -> p_l0 -> S_in[M] -> p_rn.
-        let _ = (t0, t1);
+        // tau = 1 end cap: cancels cycle p_rn -> S_out[M] -> p_l0 -> S_in[M] -> p_rn.
         emit_end_quad(
             builder,
             n_r - 1,
             [seam_out_pids[last_s], p_rn, seam_in_pids[last_s], p_l0],
             u1_back,
-            stations_0[n_r - 1].t,
-            -stations_0[n_r - 1].r,
+            -stations_0[n_r - 1].t,
+            stations_0[n_r - 1].r,
         );
     }
 }
@@ -2067,8 +2095,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_0, v0_a],
                             uv1: [u1_0, v1_oa],
                             tangent_u: ra.s,
-                            tangent_v: ra.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -ra.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: rb.outer[j],
@@ -2076,8 +2104,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_0, v0_b],
                             uv1: [u1_0, v1_ob],
                             tangent_u: rb.s,
-                            tangent_v: rb.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -rb.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: rb.outer[j + 1],
@@ -2085,8 +2113,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_1, v0_b],
                             uv1: [u1_1, v1_ob],
                             tangent_u: rb.s,
-                            tangent_v: rb.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -rb.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: ra.outer[j + 1],
@@ -2094,8 +2122,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_1, v0_a],
                             uv1: [u1_1, v1_oa],
                             tangent_u: ra.s,
-                            tangent_v: ra.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -ra.t,
+                            flow: [0.0, -1.0],
                         },
                     ],
                     &regions,
@@ -2127,8 +2155,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_0, v0_a],
                             uv1: [u1_0, v1_ia],
                             tangent_u: -ra.s,
-                            tangent_v: ra.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -ra.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: rb.inner[j],
@@ -2136,8 +2164,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_0, v0_b],
                             uv1: [u1_0, v1_ib],
                             tangent_u: -rb.s,
-                            tangent_v: rb.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -rb.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: rb.inner[j + 1],
@@ -2145,8 +2173,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_1, v0_b],
                             uv1: [u1_1, v1_ib],
                             tangent_u: -rb.s,
-                            tangent_v: rb.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -rb.t,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: ra.inner[j + 1],
@@ -2154,8 +2182,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_1, v0_a],
                             uv1: [u1_1, v1_ia],
                             tangent_u: -ra.s,
-                            tangent_v: ra.t,
-                            flow: [0.0, 1.0],
+                            tangent_v: -ra.t,
+                            flow: [0.0, -1.0],
                         },
                     ],
                     &regions,
@@ -2207,8 +2235,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         uv0: [u0_o_mid, v0_top],
                         uv1: [u1_o_mid, v1_o_top],
                         tangent_u: s_avg,
-                        tangent_v: t_avg,
-                        flow: [0.0, 1.0],
+                        tangent_v: -t_avg,
+                        flow: [0.0, -1.0],
                     },
                     PolyCorner {
                         point_id: l_r_pid,
@@ -2216,8 +2244,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         uv0: [u0_o_lo, v0_bot],
                         uv1: [u1_o_lo, v1_o_bot],
                         tangent_u: s_avg,
-                        tangent_v: t_avg,
-                        flow: [0.0, 1.0],
+                        tangent_v: -t_avg,
+                        flow: [0.0, -1.0],
                     },
                     PolyCorner {
                         point_id: r_0_pid,
@@ -2225,8 +2253,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         uv0: [u0_o_hi, v0_bot],
                         uv1: [u1_o_hi, v1_o_bot],
                         tangent_u: s_avg,
-                        tangent_v: t_avg,
-                        flow: [0.0, 1.0],
+                        tangent_v: -t_avg,
+                        flow: [0.0, -1.0],
                     },
                 ],
                 &regions,
@@ -2255,8 +2283,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_i_mid, v0_top],
                             uv1: [u1_i_mid, v1_i_top],
                             tangent_u: -s_avg,
-                            tangent_v: t_avg,
-                            flow: [0.0, 1.0],
+                            tangent_v: -t_avg,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: r_0_pid,
@@ -2264,8 +2292,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_i_lo, v0_bot],
                             uv1: [u1_i_lo, v1_i_bot],
                             tangent_u: -s_avg,
-                            tangent_v: t_avg,
-                            flow: [0.0, 1.0],
+                            tangent_v: -t_avg,
+                            flow: [0.0, -1.0],
                         },
                         PolyCorner {
                             point_id: l_r_pid,
@@ -2273,8 +2301,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                             uv0: [u0_i_hi, v0_bot],
                             uv1: [u1_i_hi, v1_i_bot],
                             tangent_u: -s_avg,
-                            tangent_v: t_avg,
-                            flow: [0.0, 1.0],
+                            tangent_v: -t_avg,
+                            flow: [0.0, -1.0],
                         },
                     ],
                     &regions,

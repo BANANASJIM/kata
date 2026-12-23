@@ -740,8 +740,8 @@ fn emit_closed_manifold_split(
             uv0: [u0, v0],
             uv1: [u1, v1],
             tangent_u: if is_outer { s_p } else { -s_p },
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         };
 
         let pv_rm1 = sec.vertices[r_idx - 1].u_s;
@@ -900,8 +900,8 @@ fn emit_closed_manifold_split(
                 v1_p,
             ],
             tangent_u: tu_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         };
         let pb = PolyCorner {
             point_id: parent_ring[j1],
@@ -916,8 +916,8 @@ fn emit_closed_manifold_split(
                 v1_p,
             ],
             tangent_u: tu_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         };
 
         let q_corner = |idx: usize| -> PolyCorner {
@@ -949,8 +949,8 @@ fn emit_closed_manifold_split(
                 uv0: [u0_val, node.v0],
                 uv1: [u1_val, v1_val],
                 tangent_u: tu_p,
-                tangent_v: t_p,
-                flow: [0.0, 1.0],
+                tangent_v: -t_p,
+                flow: [0.0, -1.0],
             }
         };
 
@@ -1017,8 +1017,8 @@ fn emit_open_split(
             uv0: [to_f32(c_du0.mul_add(us, child.u0_range[0])), cv0],
             uv1: [to_f32(c_du1.mul_add(us, child.uv1_outer_u[0])), cv1],
             tangent_u: s_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         }
     };
 
@@ -1032,8 +1032,8 @@ fn emit_open_split(
             uv0: [to_f32(du0.mul_add(uf, parent_state.u0_range[0])), 0.0],
             uv1: [to_f32(du1.mul_add(uf, parent_state.uv1_outer_u[0])), 0.0],
             tangent_u: s_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         });
     }
 
@@ -1186,8 +1186,8 @@ fn emit_open_split(
             uv0: [to_f32(du0.mul_add(us0, parent_state.u0_range[0])), v0_p],
             uv1: [to_f32(du1.mul_add(us0, parent_state.uv1_outer_u[0])), v1_p],
             tangent_u: s_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         };
         let pb = PolyCorner {
             point_id: parent_ring[j + 1],
@@ -1195,8 +1195,8 @@ fn emit_open_split(
             uv0: [to_f32(du0.mul_add(us1, parent_state.u0_range[0])), v0_p],
             uv1: [to_f32(du1.mul_add(us1, parent_state.uv1_outer_u[0])), v1_p],
             tangent_u: s_p,
-            tangent_v: t_p,
-            flow: [0.0, 1.0],
+            tangent_v: -t_p,
+            flow: [0.0, -1.0],
         };
         let base = j * k_count;
         let mid = k_count / 2;
