@@ -1556,3 +1556,132 @@ def test_pose_skin_remaps_whole_joints_palette_and_mirror_roundtrip() -> None:
     moved_left = skin.pose_skin(mirrored, posed_left)
     np.testing.assert_allclose(moved_right.point["position"][:, 2], 1.5, atol=1e-5)
     np.testing.assert_allclose(moved_left.point["position"][:, 2], 0.0, atol=1e-5)
+
+
+def _cyl_mesh(
+    cx: float, radius: float, y_bounds: tuple[float, float], *, rings: int, segs: int
+) -> tuple[np.ndarray, list[list[int]]]:
+    y0, y1 = y_bounds
+    pts = [
+        [
+            cx + radius * np.cos(2.0 * np.pi * s / segs),
+            y0 + (y1 - y0) * (r / rings),
+            radius * np.sin(2.0 * np.pi * s / segs),
+        ]
+        for r in range(rings + 1)
+        for s in range(segs)
+    ]
+    tris = []
+    for r in range(rings):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            a, b = r * segs + s, r * segs + sn
+            c, d = (r + 1) * segs + sn, (r + 1) * segs + s
+            tris.extend([[a, d, c], [a, c, b]])
+    return np.asarray(pts, dtype=np.float32), tris
+
+
+def test_transfer_weights_robust_prevents_cross_leg_bleed() -> None:
+    # Flared loose shell over a waist cylinder (joint 0) and two leg cylinders (joints 1 and 2).
+    p_pelvis, t_pelvis = _cyl_mesh(0.0, 0.20, (0.70, 1.00), rings=3, segs=24)
+    p_left, t_left = _cyl_mesh(-0.12, 0.06, (0.0, 0.65), rings=6, segs=16)
+    p_right, t_right = _cyl_mesh(0.12, 0.06, (0.0, 0.65), rings=6, segs=16)
+
+    off_l = len(p_pelvis)
+    off_r = off_l + len(p_left)
+    src_pts = np.vstack([p_pelvis, p_left, p_right])
+    src_tris = [
+        *t_pelvis,
+        *[[v + off_l for v in tri] for tri in t_left],
+        *[[v + off_r for v in tri] for tri in t_right],
+    ]
+    src_j = np.zeros((len(src_pts), 4), dtype=np.uint16)
+    src_j[off_l:off_r, 0] = 1
+    src_j[off_r:, 0] = 2
+    src_w = np.zeros((len(src_pts), 4), dtype=np.float32)
+    src_w[:, 0] = 1.0
+    source_geom = Geometry.polygons(src_pts, src_tris, 3).replace(
+        point={"skin_joint": src_j, "skin_weight": src_w},
+        whole={"joints": ("pelvis", "leg_L", "leg_R")},
+    )
+
+    rings, segs = 8, 24
+    s_pts = [
+        [
+            (0.205 if (0.25 + 0.70 * (r / rings)) >= 0.72 else 0.205 + (0.72 - (0.25 + 0.70 * (r / rings))) * 0.32)
+            * np.cos(2.0 * np.pi * s / segs),
+            0.25 + 0.70 * (r / rings),
+            (0.205 if (0.25 + 0.70 * (r / rings)) >= 0.72 else 0.205 + (0.72 - (0.25 + 0.70 * (r / rings))) * 0.32)
+            * np.sin(2.0 * np.pi * s / segs),
+        ]
+        for r in range(rings + 1)
+        for s in range(segs)
+    ]
+    s_tris = []
+    for r in range(rings):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            a, b = r * segs + s, r * segs + sn
+            c, d = (r + 1) * segs + sn, (r + 1) * segs + s
+            s_tris.extend([[a, d, c], [a, c, b]])
+    flared = Geometry.polygons(np.asarray(s_pts, dtype=np.float32), s_tris, 3)
+
+    # Closest transfer bleeds leg weights into the flared hem; default robust transfer eliminates all leg bleed.
+    closest_out, _ = skin.transfer_weights(flared, source_geom, method="closest")
+    closest_leg = np.where(
+        (closest_out.point["skin_joint"] == 1) | (closest_out.point["skin_joint"] == 2),
+        closest_out.point["skin_weight"],
+        0.0,
+    ).sum(axis=1)
+    assert float(closest_leg.max()) > 0.5
+
+    robust_out, report = skin.transfer_weights(flared, source_geom)
+    assert robust_out.whole["joints"] == ("pelvis", "leg_L", "leg_R")
+    assert report["confident_vertices"] > 0
+    assert report["inpainted_vertices"] > 0
+    assert report["fallback_vertices"] == 0
+    assert 0.0 < report["confidence_ratio"] < 1.0
+    assert report["max_inpaint_residual"] < 1e-6
+    np.testing.assert_allclose(robust_out.point["skin_weight"].sum(axis=1), 1.0, atol=1e-5)
+    assert bool((robust_out.point["skin_weight"] >= 0.0).all())
+    robust_leg = np.where(
+        (robust_out.point["skin_joint"] == 1) | (robust_out.point["skin_joint"] == 2),
+        robust_out.point["skin_weight"],
+        0.0,
+    ).sum(axis=1)
+    assert float(robust_leg.max()) < 1e-5
+
+
+def test_transfer_weights_robust_opposite_normal_rejection_and_validation() -> None:
+    p_torso = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    p_arm = np.array([[0.20, 0.0, 0.0], [0.20, 1.0, 0.0], [0.20, 1.0, 1.0], [0.20, 0.0, 1.0]], dtype=np.float32)
+    body = Geometry.polygons(
+        np.vstack([p_torso, p_arm]),
+        [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+        3,
+    ).replace(
+        point={
+            "skin_joint": np.array([[0], [0], [0], [0], [1], [1], [1], [1]], dtype=np.uint16),
+            "skin_weight": np.ones((8, 1), dtype=np.float32),
+        },
+        whole={"joints": ("torso", "arm")},
+    )
+    # Sleeve strip normal is -X (matching p_arm): top hugs arm at x=0.19, bottom swings to x=0.02 near torso (+X).
+    sleeve = Geometry.polygons(
+        [[0.02, 0.0, 0.0], [0.19, 1.0, 0.0], [0.19, 1.0, 1.0], [0.02, 0.0, 1.0]],
+        [[0, 1, 2], [0, 2, 3]],
+        3,
+    )
+    sleeve_robust, s_report = skin.transfer_weights(sleeve, body, max_distance_ratio=0.1, max_normal_angle_deg=30.0)
+    assert s_report["confident_vertices"] == 2
+    assert s_report["inpainted_vertices"] == 2
+    np.testing.assert_array_equal(sleeve_robust.point["skin_joint"][:, 0], [1, 1, 1, 1])
+    np.testing.assert_allclose(sleeve_robust.point["skin_weight"][:, 0], 1.0, atol=1e-5)
+
+    bad_method: Any = "unknown"
+    with pytest.raises(ValueError, match="method"):
+        skin.transfer_weights(sleeve, body, method=bad_method)
+    with pytest.raises(ValueError, match="max_distance_ratio"):
+        skin.transfer_weights(sleeve, body, max_distance_ratio=-0.1)
+    with pytest.raises(ValueError, match="max_normal_angle_deg"):
+        skin.transfer_weights(sleeve, body, max_normal_angle_deg=200.0)

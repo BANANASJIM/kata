@@ -35,10 +35,12 @@ class BindMeetSpec(TypedDict, total=False):
 class BindPolicySpec(TypedDict, total=False):
     """Whole-geometry response policy for `connect.bind`."""
 
-    mode: Literal["soft", "rigid", "translate"]
+    mode: Literal["soft", "rigid", "rigid_per_shell", "translate"]
     primary: str | None
     meets: Sequence[BindMeetSpec]
     fixed: Sequence[int]
+    group_attr: str | None
+    scale_mode: Literal["none", "uniform"]
 
 
 class BindCoverSpec(TypedDict, total=False):
@@ -69,9 +71,11 @@ def bind(
     kind: stick (default) | pivot | slide, weight: 0 to 1 or one per point, morphs}. A stick point keeps its
     place on its triangle; a pivot follows where its place moves without turning with it; a slide keeps its
     distance to the surface and is free along it. Without cover, omitted links stick all points to each support.
-    `policy` is {mode: soft (default) | rigid | translate, primary: a connection id, meets: [{id, a, b, at,
-    gap_m, fade_m}]}: how the whole geometry answers, and lines of its own points to bring together afterwards.
-    In soft mode policy.fixed pins the listed stable point IDs.
+    `policy` is {mode: soft (default) | rigid | rigid_per_shell | translate, primary: a connection id,
+    meets: [{id, a, b, at, gap_m, fade_m}], group_attr, scale_mode}: how the whole geometry answers, and lines
+    of its own points to bring together afterwards. In soft mode policy.fixed pins the listed stable point IDs.
+    In rigid_per_shell mode each connected shell (or integer group from `group_attr`) solves an independent
+    orthonormal SO(3) rigid frame; `scale_mode="none"|"uniform"` applies to `rigid` and `rigid_per_shell`.
     `cover` is {supports: [names], reach_m, ...}: points within reach of those surfaces stay on them.
 
     >>> from kata.core.value import Geometry

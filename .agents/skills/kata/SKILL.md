@@ -257,6 +257,7 @@ Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extrac
 | `mirror` | step | Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding. |
 | `ray_hits` | query | Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`). |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
+| `seam_sync` | step | Non-destructively synchronize `target`'s open boundary seam to `source` without altering topology or IDs. |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
 | `tag_region` | step | Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`. |
@@ -354,7 +355,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. |
 | `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. |
-| `transfer_weights` | step | Interpolate the source skin at the closest point of each target vertex, propagating or clearing whole["joints"]. |
+| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. |
 
 ### `kata.algorithms.source`
 
