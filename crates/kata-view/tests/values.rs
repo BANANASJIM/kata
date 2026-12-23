@@ -428,3 +428,43 @@ fn polygroup_shader_shades_triangle_colors_with_lighting_and_preserves_measureme
     let dim_t0 = dim.color[24 * 32 + 24];
     assert!(px_t0[0] > dim_t0[0] + 40, "lit={px_t0:?} dim={dim_t0:?}");
 }
+
+#[test]
+fn polygroup_shader_handles_zero_normals_without_nan() {
+    let mesh = quad();
+    let tri_colors = [[0.75f32, 0.38, 0.36, 1.0], [0.35, 0.56, 0.72, 1.0]];
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [32, 32];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0});
+    let zero_normals = kata_model::Column::from(vec![[0.0f32; 3]; mesh.positions.len()]);
+    let zero_input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: Some(zero_normals),
+            edges: &[],
+            triangle_colors: &tri_colors,
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let zero_poly = render_values(
+        &zero_input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("polygroup".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("zero-normal polygroup render");
+    let z_px = zero_poly.color[24 * 32 + 24];
+    assert!(z_px[0] > 90 && z_px[0] > z_px[2] + 15, "zero-normal={z_px:?}");
+}

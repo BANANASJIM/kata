@@ -203,8 +203,10 @@ def _polygroup_color(code: int) -> NDArray[np.float32]:
     return np.array([lin[0], lin[1], lin[2], 1.0], dtype=np.float32)
 
 
-def _discrete_rgba(values: NDArray[Any], *, polygroup: bool) -> NDArray[np.float32]:
-    if values.dtype.kind == "b":
+def _discrete_rgba(values: NDArray[Any], *, polygroup: bool, force_int: bool = False) -> NDArray[np.float32]:
+    if len(values) == 0:
+        return np.empty((0, 4), dtype=np.float32)
+    if values.dtype.kind == "b" and not force_int:
         out = np.empty((len(values), 4), dtype=np.float32)
         mask = np.asarray(values, dtype=bool)
         out[mask] = _polygroup_color(0) if polygroup else _BOOL_TRUE_RGBA
@@ -222,14 +224,27 @@ def _map_attribute_rgba(
     bounds: tuple[float, float] | None,
     *,
     polygroup: bool,
+    force_int: bool = False,
 ) -> NDArray[np.float32]:
     if bounds is not None:
         return _viridis_rgba(arr.astype(np.float64), bounds[0], bounds[1])
-    return _discrete_rgba(arr, polygroup=polygroup)
+    return _discrete_rgba(arr, polygroup=polygroup, force_int=force_int)
 
 
 def _neutral_rgba(*, polygroup: bool) -> NDArray[np.float32]:
     return _POLYGROUP_NEUTRAL_RGBA if polygroup else _NEUTRAL_GRAY_RGBA
+
+
+def _set_vertex_rgb(mesh: dict[str, Any], rgba: NDArray[np.float32]) -> None:
+    """Write diagnostic vertex RGB while preserving any existing 4-channel vertex alpha for geometry picking."""
+    out = np.asarray(rgba, dtype=np.float32).copy()
+    attrs = mesh.setdefault("attributes", {})
+    existing = attrs.get("color")
+    if existing is not None:
+        existing_arr = np.asarray(existing, dtype=np.float32)
+        if existing_arr.ndim == _SCALAR_2D_NDIM and existing_arr.shape == (len(out), 4):
+            out[:, 3] = existing_arr[:, 3]
+    attrs["color"] = out
 
 
 def _assign_level_rgba(
@@ -242,7 +257,7 @@ def _assign_level_rgba(
         if level == "edge":
             mesh["edge_colors"] = rgba
         else:
-            mesh.setdefault("attributes", {})["color"] = rgba
+            _set_vertex_rgb(mesh, rgba)
         return
     if level == "face":
         mesh["triangle_colors"] = rgba[packing.triangle_faces(geometry)]
@@ -251,7 +266,7 @@ def _assign_level_rgba(
     orig_ids = geometry.point.get("id")
     if packed_ids is not None and orig_ids is not None and not np.array_equal(packed_ids, orig_ids):
         rgba = rgba[packing.id_rows(orig_ids, packed_ids)]
-    mesh.setdefault("attributes", {})["color"] = rgba
+    _set_vertex_rgb(mesh, rgba)
 
 
 def _lookup_scalar_attribute(
@@ -412,7 +427,7 @@ def apply_glob_mask_colors(
         if slot not in slot_encodings:
             if slot in visible:
                 warnings.append(f"no boolean columns matching {pattern!r} on slot {slot!r}; drawn in neutral gray")
-            mesh.setdefault("attributes", {})["color"] = np.broadcast_to(neutral, (len(mesh["positions"]), 4)).copy()
+            _set_vertex_rgb(mesh, np.broadcast_to(neutral, (len(mesh["positions"]), 4)))
             continue
         level, row_keys, inv = slot_encodings[slot]
         row_codes = np.array([key_to_code.get(key, -1) for key in row_keys], dtype=np.int64)
@@ -420,6 +435,11 @@ def apply_glob_mask_colors(
         _assign_level_rgba(geometries[slot], mesh, level, _discrete_rgba(codes, polygroup=polygroup))
 
     return warnings, [_format_mask_summary(pattern, sorted_keys)]
+
+
+def _packed_corner_values(geometry: Geometry, attr_name: str) -> NDArray[Any]:
+    packed_geom = geometry.replace(edge={attr_name: None}) if attr_name in geometry.edge else geometry
+    return np.asarray(packing.from_geometry(packed_geom)["attributes"][attr_name]["values"]).reshape(-1)
 
 
 def apply_attribute_colors(
@@ -445,6 +465,7 @@ def apply_attribute_colors(
         raise ValueError(message)
 
     is_continuous = any(arr.dtype.kind == "f" for _, arr in found.values())
+    has_int = any(arr.dtype.kind in ("i", "u") for _, arr in found.values())
     warnings: list[str] = []
     defaults: list[str] = []
     bounds: tuple[float, float] | None = None
@@ -468,16 +489,16 @@ def apply_attribute_colors(
         if slot not in found:
             if slot in visible:
                 warnings.append(f"attribute {attr_name!r} not found on slot {slot!r}; drawn in neutral gray")
-            mesh.setdefault("attributes", {})["color"] = np.broadcast_to(neutral, (len(mesh["positions"]), 4)).copy()
+            _set_vertex_rgb(mesh, np.broadcast_to(neutral, (len(mesh["positions"]), 4)))
             continue
         level, arr = found[slot]
         if level == "corner":
-            packed = packing.from_geometry(geometries[slot])
-            mesh.setdefault("attributes", {})["color"] = _map_attribute_rgba(
-                packed["attributes"][attr_name]["values"], bounds, polygroup=polygroup
+            rgba = _map_attribute_rgba(
+                _packed_corner_values(geometries[slot], attr_name), bounds, polygroup=polygroup, force_int=has_int
             )
+            _set_vertex_rgb(mesh, rgba)
         else:
-            rgba = _map_attribute_rgba(arr, bounds, polygroup=polygroup)
+            rgba = _map_attribute_rgba(arr, bounds, polygroup=polygroup, force_int=has_int)
             _assign_level_rgba(geometries[slot], mesh, level, rgba)
     return warnings, defaults
 
@@ -490,7 +511,7 @@ def apply_part_colors(
     slot_order = {slot: idx for idx, slot in enumerate(sorted(meshes))}
     for slot, mesh in meshes.items():
         color = _polygroup_color(slot_order[slot])
-        mesh.setdefault("attributes", {})["color"] = np.broadcast_to(color, (len(mesh["positions"]), 4)).copy()
+        _set_vertex_rgb(mesh, np.broadcast_to(color, (len(mesh["positions"]), 4)))
     return [], [f"polygroup by part: {len(visible)} visible part(s)"]
 
 

@@ -1283,3 +1283,91 @@ def test_polygroup_components_curves_and_errors() -> None:
         kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_*"})
     with pytest.raises(ValueError, match="matches no part"):
         kata.render({"g": grid}, cam, look={"shader": "polygroup", "only": ["nonexistent"]})
+
+
+def test_polygroup_preserves_vertex_alpha_zero_normals_and_edge_cases() -> None:
+    from kata.view.colorize import _discrete_rgba  # noqa: PLC0415
+
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.2}
+
+    # 1. Vertex alpha < alpha_cutoff stays discarded in geometry picking across all polygroup/attribute modes.
+    masked_mat = kata.Data({"draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5, "double_sided": True}})
+    masked_quad = _quad(material="material/m").replace(
+        point={
+            "color": np.tile([[0.8, 0.8, 0.8, 0.1]], (4, 1)).astype(np.float32),
+            "pt_group": np.array([0, 0, 1, 1], dtype=np.int32),
+        },
+        face={"group": np.array([2], dtype=np.int32), "region/a": np.array([True], dtype=bool)},
+    )
+    vals = {"panel": masked_quad, "material/m": masked_mat}
+    clay = kata.render(vals, cam, look={"shader": "clay"}, size=(32, 32))
+    assert int(clay.images["id"].pixels[16, 16, 0]) == -1
+    for look in (
+        {"shader": "polygroup"},
+        {"shader": "polygroup", "group_by": "regions"},
+        {"shader": "polygroup", "group_by": "component"},
+        {"shader": "polygroup", "attribute": "group"},
+        {"shader": "polygroup", "attribute": "pt_group"},
+        {"shader": "attribute", "attribute": "group"},
+    ):
+        pic = kata.render(vals, cam, look=look, size=(32, 32))
+        _same_measurements(clay, pic)
+
+    # Faceless curves also preserve vertex alpha in geometry picking under edge_colors overrides.
+    masked_curve = _curve_polyline(with_width=True, width=0.2).replace(
+        point={"color": np.tile([[1.0, 1.0, 1.0, 0.1]], (3, 1)).astype(np.float32)},
+        edge={"region/a": np.array([True, False], dtype=bool)},
+        whole={"materials": ["material/m"]},
+    )
+    c_vals = {"c": masked_curve, "material/m": masked_mat}
+    c_clay = kata.render(c_vals, cam, look={"shader": "clay"}, size=(32, 32))
+    for look in (
+        {"shader": "polygroup"},
+        {"shader": "polygroup", "group_by": "component"},
+        {"shader": "polygroup", "group_by": "regions"},
+    ):
+        _same_measurements(c_clay, kata.render(c_vals, cam, look=look, size=(32, 32)))
+
+    # 2. Zero/degenerate normals remain finite and non-black in polygroup (never NaN).
+    zero_norm_quad = _quad().replace(corner={"normal": np.zeros((4, 3), dtype=np.float32)})
+    z_clay = kata.render({"q": zero_norm_quad}, cam, look={"shader": "clay"}, size=(32, 32))
+    z_poly = kata.render({"q": zero_norm_quad}, cam, look={"shader": "polygroup"}, size=(32, 32))
+    assert int(z_clay.images["color"].pixels[16, 16, :3].max()) > 90
+    assert int(z_poly.images["color"].pixels[16, 16, :3].max()) > 90
+
+    # 3. Empty discrete array returns empty (0, 4) float32 without crashing.
+    for poly in (False, True):
+        empty = _discrete_rgba(np.empty(0, dtype=np.int32), polygroup=poly)
+        assert empty.shape == (0, 4)
+        assert empty.dtype == np.float32
+
+
+def test_polygroup_corner_2d_scalar_edge_collision_and_mixed_bool_int() -> None:
+    cam = {"position": [0.0, 0.0, 2.5], "look_at": [0.0, 0.0, 0.0], "height": 1.6}
+
+    # (C, 1) corner float/int/bool columns and same-name corner + edge collision read corner values cleanly.
+    quad = _quad().replace(
+        corner={
+            "c_float": np.array([[0.0], [1.0], [1.0], [0.0]], dtype=np.float32),
+            "c_int": np.array([[0], [1], [1], [0]], dtype=np.int32),
+            "c_bool": np.array([[False], [True], [True], [False]], dtype=bool),
+            "shared": np.array([[0], [2], [2], [0]], dtype=np.int32),
+        },
+        edge={
+            "point": np.array([[0, 1]], dtype=np.uint32),
+            "shared": np.array([99], dtype=np.int32),
+        },
+    )
+    for col in ("c_float", "c_int", "c_bool", "shared"):
+        for shader in ("polygroup", "attribute"):
+            pic = kata.render({"q": quad}, cam, look={"shader": shader, "attribute": col}, size=(48, 48))
+            assert not np.array_equal(pic.images["color"].pixels[24, 14, :3], pic.images["color"].pixels[24, 34, :3])
+
+    # Mixed bool and int columns across visible slots map False==0 and True==1 consistently.
+    left = _quad(offset=(-0.6, 0.0), ids=(10, 100)).replace(face={"flag": np.array([True], dtype=bool)})
+    right = _quad(offset=(0.6, 0.0), ids=(20, 200)).replace(face={"flag": np.array([1], dtype=np.int32)})
+    for shader in ("polygroup", "attribute"):
+        pic = kata.render({"a": left, "b": right}, cam, look={"shader": shader, "attribute": "flag"}, size=(64, 48))
+        px_a = pic.images["color"].pixels[24, 16, :3]
+        px_b = pic.images["color"].pixels[24, 48, :3]
+        assert np.array_equal(px_a, px_b), (shader, px_a, px_b)
