@@ -673,6 +673,7 @@ def kernel_export_vrm(
     profile: str = "vrm1",
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
+    look_at_output_scale: float | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],

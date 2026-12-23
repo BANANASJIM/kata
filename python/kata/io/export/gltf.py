@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
+
 from kata.core import packing
 from kata.core.value import Data, Geometry
 from kata.io.export.common import (
@@ -187,6 +189,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -207,6 +210,9 @@ def export_vrm(  # noqa: PLR0913
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
+    `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
+    profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
+    joints in `mapping`: gaze expressions have no turn range.
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     if normals not in ("transform", "recompute"):
@@ -215,6 +221,9 @@ def export_vrm(  # noqa: PLR0913
     if shading_normals not in ("bake_to_normal", "keep"):
         message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
+    if isinstance(look_at_output_scale, bool | np.bool_):
+        message = f"look_at_output_scale must be a number of degrees, got {look_at_output_scale!r}"
+        raise TypeError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
     export_values = _filter_faceless_geometries(values, manifest)
@@ -242,6 +251,7 @@ def export_vrm(  # noqa: PLR0913
         profile=profile,
         normals=normals,
         shading_normals=shading_normals,
+        look_at_output_scale=look_at_output_scale,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, collected.skipped)

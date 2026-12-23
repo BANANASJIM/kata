@@ -22,6 +22,7 @@ from kata.core.material_schema import (
     SHADOW_RECEIVE_KEYS,
     SHADOW_TRANSITION_DEFAULTS,
     STENCIL_OPS,
+    STENCIL_PASS_KEYS,
     STENCIL_STATE_KEYS,
 )
 from kata.core.value import Data, Geometry
@@ -267,8 +268,8 @@ def _check_reference_frame(name: Any) -> None:
         raise ValueError(message)
 
 
-def _check_stencil_state(label: str, state: Mapping[str, Any], *, extra_keys: frozenset[str] = frozenset()) -> None:
-    _check_keys(label, state, STENCIL_STATE_KEYS | extra_keys)
+def _check_stencil_state(label: str, state: Mapping[str, Any], allowed: frozenset[str]) -> None:
+    _check_keys(label, state, allowed)
     compare = state.get("compare")
     if compare is not None and compare not in COMPARE_OPS:
         message = f"{label}.compare must be one of {sorted(COMPARE_OPS)}, got {compare!r}"
@@ -284,7 +285,7 @@ def _check_stencil(stencil: Any) -> None:
     if not isinstance(stencil, Mapping):
         message = f"draw.stencil must be a mapping, got {type(stencil).__name__}"
         raise TypeError(message)
-    _check_stencil_state("draw.stencil", stencil, extra_keys=frozenset({"passes"}))
+    _check_stencil_state("draw.stencil", stencil, STENCIL_STATE_KEYS | {"passes"})
     passes = stencil.get("passes")
     if passes is not None:
         if not isinstance(passes, Mapping):
@@ -294,7 +295,12 @@ def _check_stencil(stencil: Any) -> None:
             if not isinstance(cfg, Mapping):
                 message = f"draw.stencil.passes.{pass_id} must be a mapping, got {type(cfg).__name__}"
                 raise TypeError(message)
-            _check_stencil_state(f"draw.stencil.passes.{pass_id}", cfg, extra_keys=frozenset({"enabled"}))
+            label = f"draw.stencil.passes.{pass_id}"
+            _check_stencil_state(label, cfg, STENCIL_PASS_KEYS)
+            opacity = _parse_real_scalar(cfg.get("opacity", 1.0), f"{label}.opacity")
+            if not 0.0 <= opacity <= 1.0:
+                message = f"{label}.opacity must be in [0, 1], got {opacity:g}"
+                raise ValueError(message)
 
 
 def _check_cast_shadow(cast_shadow: Any) -> None:
@@ -679,7 +685,10 @@ def material_set(
       `0 <= horizontal_start < horizontal_end <= 1`, counting the default of the one left out (0.15 and 0.85).
     - `draw`: `alpha_mode` (`"opaque"|"mask"|"blend"`), `alpha_cutoff`, `blend_mode`
       (`"alpha"|"multiply"|"add"|"premultiplied"`), `double_sided`, `render_queue`, `depth_write`,
-      `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`,
+      `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`
+      (`passes: {"<pass id>": {...}}` overrides those fields for one extra shader pass, plus `enabled` and `opacity`
+      in 0..1, which scales what a blending pass such as the hybrid `overlay` adds and leaves the surface as it is;
+      where the pass can cover a pixel twice, a `pass_op` that changes the tested bits blends it once),
       `cast_shadow` (`bool | int | [layer_idx]`),
       `receive_shadow` (`bool | float | {"layer", "weight", "radius", "bias"}`).
 

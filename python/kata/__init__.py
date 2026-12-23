@@ -789,6 +789,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -810,6 +811,9 @@ def export_vrm(  # noqa: PLR0913
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
     Custom `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
+    `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
+    profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
+    joints in `mapping`: gaze expressions have no turn range.
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
     """
     return io_export.export_vrm(
@@ -821,6 +825,7 @@ def export_vrm(  # noqa: PLR0913
         profile=profile,
         normals=normals,
         shading_normals=shading_normals,
+        look_at_output_scale=look_at_output_scale,
     )
 
 
@@ -909,6 +914,7 @@ def export(
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -953,6 +959,7 @@ def export(  # noqa: PLR0913
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at_output_scale: float | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
@@ -967,6 +974,7 @@ def export(  # noqa: PLR0913
             profile=format,
             normals=normals,
             shading_normals=shading_normals,
+            look_at_output_scale=look_at_output_scale,
         )
     if format == "gltf":
         return io_export.export_glb(

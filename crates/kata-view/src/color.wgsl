@@ -85,7 +85,10 @@ fn kata_color(
     }
     let blended = IS_SURFACE && u32(kata_material.alpha.x) == 2u;
     let premultiply = PASS_IS_MULTIPLY || (!PASS_HAS_BLEND && blended && kata_material.alpha.w > 0.5);
-    let rgb = select(result.color, result.color * result.alpha, premultiply);
-    let out_alpha = select(select(1.0, result.alpha, !IS_SURFACE || blended), a2c_alpha, a2c);
+    let pass_opacity = select(1.0, kata_pass_opacity, PASS_HAS_BLEND);
+    let alpha = result.alpha * pass_opacity;
+    let color = result.color * select(1.0, pass_opacity, PASS_IS_PREMULTIPLIED);
+    let rgb = select(color, color * alpha, premultiply);
+    let out_alpha = select(select(1.0, alpha, !IS_SURFACE || blended), a2c_alpha, a2c);
     return vec4<f32>(rgb, out_alpha);
 }

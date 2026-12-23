@@ -28,6 +28,8 @@ struct Sections {
 struct RawStencilPass {
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default = "default_one")]
+    opacity: f32,
     #[serde(default, rename = "ref")]
     reference: Option<u32>,
     #[serde(default)]
@@ -324,10 +326,17 @@ fn parse_stencil(name: &str, value: &Value) -> Result<StencilConfig, Error> {
         .passes
         .into_iter()
         .map(|(pass_id, p)| {
-            (
+            if !(0.0..=1.0).contains(&p.opacity) {
+                return Err(Error::Material(format!(
+                    "{name}: draw.stencil.passes.{pass_id}.opacity must be in [0, 1], got {}",
+                    p.opacity
+                )));
+            }
+            Ok((
                 pass_id,
                 StencilPassConfig {
                     enabled: p.enabled,
+                    opacity: p.opacity,
                     reference: p.reference,
                     compare: p.compare,
                     pass_op: p.pass_op,
@@ -336,9 +345,9 @@ fn parse_stencil(name: &str, value: &Value) -> Result<StencilConfig, Error> {
                     read_mask: p.read_mask,
                     write_mask: p.write_mask,
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     Ok(StencilConfig {
         reference: raw.reference,
         state: StencilKey {

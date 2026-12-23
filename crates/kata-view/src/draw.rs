@@ -34,6 +34,8 @@ pub struct ShaderPipelineKey {
     pub depth_compare: CompareOp,
     pub stencil: StencilKey,
     pub alpha_to_coverage: bool,
+    /// Bits of the `f32` pass opacity, which a key can order and hash.
+    pub opacity: u32,
 }
 
 impl PipelineKey {
@@ -130,6 +132,12 @@ fn extra_pass_draw(
     } else {
         VertexEntry::Standard
     };
+    // -0.0 and 0.0 draw the same but have different bits, so they would key two pipelines.
+    let opacity = if pass.blend.is_some() {
+        pass_stencil.map_or(1.0_f32, |cfg| if cfg.opacity == 0.0 { 0.0 } else { cfg.opacity })
+    } else {
+        1.0_f32
+    };
     let pipeline = PipelineKey::Shader(ShaderPipelineKey {
         pass_index,
         vertex,
@@ -143,6 +151,7 @@ fn extra_pass_draw(
         depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
         stencil,
         alpha_to_coverage: false,
+        opacity: opacity.to_bits(),
     });
     Some(Draw {
         part,
@@ -224,6 +233,7 @@ pub fn schedule(
             depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
             stencil,
             alpha_to_coverage: blend.is_none() && mat.is_some_and(|m| m.draw.alpha_mode == AlphaMode::Mask),
+            opacity: 1.0_f32.to_bits(),
         });
         Draw {
             part,
@@ -290,9 +300,9 @@ pub fn width(material: Option<&StructuredMaterial>, view: &View) -> [f32; 4] {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::schedule;
+    use super::{PipelineKey, extra_pass_draw, schedule};
     use crate::material;
-    use crate::program::Program;
+    use crate::program::{Pass, Program};
     use crate::recipe::Recipe;
     use crate::scene::{PartInput, Scene};
     use crate::{Camera, SceneInput};
@@ -305,6 +315,47 @@ mod tests {
             indices: vec![[0, 1, 2], [2, 1, 3]].into(),
             ..Mesh::default()
         }
+    }
+
+    #[test]
+    fn a_pass_opacity_keys_one_pipeline_for_both_zeros_and_none_without_blending() {
+        let mesh = panel_at(0.0);
+        let slots = ["material/m".to_owned()];
+        let opacity = |blend: Option<&str>, opacity: f32| {
+            let settings = json!({"draw": {"stencil": {"passes": {"over": {"opacity": opacity}}}}});
+            let raw = BTreeMap::from([("material/m".to_owned(), settings)]);
+            let parts = vec![PartInput {
+                slots: &slots,
+                assignments: &[0, 0],
+                name: "panel",
+                mesh: &mesh,
+                positions: &mesh.positions,
+                normals: None,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
+            }];
+            let scene = Scene::from_parts(&parts, &Recipe::default())
+                .expect("scene")
+                .batches()
+                .expect("batches");
+            let input = SceneInput {
+                parts,
+                materials: &raw,
+                images: &BTreeMap::new(),
+            };
+            let prepared = material::prepare(&input, &scene, [0.5; 3]).expect("materials");
+            let pass: Pass =
+                serde_json::from_value(json!({"id": "over", "entry": "shade", "blend": blend})).expect("pass");
+            let draw = extra_pass_draw(0, false, 1, &pass, Some(&prepared.materials["material/m"])).expect("drawn");
+            let PipelineKey::Shader(key) = draw.pipeline else {
+                panic!("an extra pass draws with a shader");
+            };
+            key.opacity
+        };
+        assert_eq!(opacity(Some("alpha"), 0.5), 0.5_f32.to_bits());
+        assert_eq!(opacity(Some("alpha"), -0.0), 0.0_f32.to_bits());
+        assert_eq!(opacity(None, 0.0), 1.0_f32.to_bits());
     }
 
     #[test]

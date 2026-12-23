@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -123,6 +124,138 @@ def test_reach_matches_explicit_frames_and_driver_turns() -> None:
     assert driven.joint["rotation"][1, 2] == pytest.approx(np.sin(np.radians(22.5)))
 
 
+def _limb(offset: list[float], *, scale: float = 1.0) -> Skeleton:
+    """A turned forearm with a hand along `offset` in its frame, so no bone lies on a model axis by chance."""
+    s = rig.append_chains(
+        chains=[[("forearm", [0.2, 1.0, 0.1]), ("hand", (np.array([0.2, 1.0, 0.1]) + offset).tolist())]]
+    )
+    s = Skeleton(s.names, dict(s.joint) | {"scale": [[scale] * 3, [1.0] * 3]})
+    turned = rig.pose_skeleton(s, turns={"forearm": {"axis": [1, 2, 3], "degrees": 50}}, bake=True)
+    assert isinstance(turned, Skeleton)
+    return turned
+
+
+def _limb_line(s: Skeleton) -> np.ndarray:
+    pivots = rig.world_matrices(s)[:2, :3, 3].astype(float)
+    line = pivots[1] - pivots[0]
+    return np.asarray(line / np.linalg.norm(line))
+
+
+def _turned(rest: Skeleton, posed: Skeleton) -> list[np.ndarray]:
+    """Each joint's model-space turn from rest."""
+    before, after = (rig.world_matrices(s)[:, :3, :3].astype(float) for s in (rest, posed))
+    return [b @ np.linalg.inv(a) for a, b in zip(before, after, strict=True)]
+
+
+def _axis_turn(axis: np.ndarray, degrees: float) -> np.ndarray:
+    s = rig.append_chains(chains=[[("a", [0, 0, 0])]])
+    return np.asarray(
+        rig.world_matrices(rig.pose_skeleton(s, turns={"a": {"axis": axis.tolist(), "degrees": degrees}}))[0, :3, :3]
+    )
+
+
+LIMBS = [[0.3, 0.0, 0.0], [0.0, -0.3, 0.0], [0.1, -0.2, 0.25], [-0.2, -0.2, -0.2]]
+
+
+@pytest.mark.parametrize("offset", LIMBS)
+@pytest.mark.parametrize("axis", [None, "X", "Y", "Z"])
+def test_twist_chain_shares_out_roll_and_ignores_swing(
+    offset: list[float], axis: Literal["X", "Y", "Z"] | None
+) -> None:
+    out = rig.twist_chain(_limb(offset), "forearm", "hand", axis=axis)
+    s, drivers = out["skeleton"], out["drivers"]
+    assert isinstance(s, Skeleton)
+    line = _limb_line(s)
+    square = np.cross(line, [0.3, 0.5, -0.8])
+    roll = {"axis": line.tolist(), "degrees": 90}
+    swing = {"axis": square.tolist(), "degrees": 70}
+
+    rolled = _turned(s, rig.pose_skeleton(s, turns={"hand": roll}, drivers=drivers))
+    np.testing.assert_allclose(rolled[2], _axis_turn(line, 30), atol=2e-6)
+    np.testing.assert_allclose(rolled[3], _axis_turn(line, 60), atol=2e-6)
+    np.testing.assert_allclose(rolled[0], np.eye(3), atol=1e-6)
+
+    swung = _turned(s, rig.pose_skeleton(s, turns={"hand": swing}, drivers=drivers))
+    np.testing.assert_allclose(swung[2:], [np.eye(3)] * 2, atol=2e-6)
+
+    # Roll first, then swing: only the roll is shared out.
+    both = _axis_turn(square, 70) @ _axis_turn(line, 90)
+    angle = np.arccos((np.trace(both) - 1) / 2)
+    skew = [both[2, 1] - both[1, 2], both[0, 2] - both[2, 0], both[1, 0] - both[0, 1]]
+    mixed = {"hand": {"axis": skew, "degrees": float(np.degrees(angle))}}
+    turned = _turned(s, rig.pose_skeleton(s, turns=mixed, drivers=drivers))
+    np.testing.assert_allclose(turned[2], _axis_turn(line, 30), atol=2e-6)
+    np.testing.assert_allclose(turned[3], _axis_turn(line, 60), atol=2e-6)
+
+
+def test_twist_chain_joints_sit_evenly_beside_the_child_and_bind_at_rest() -> None:
+    before = _limb([0.1, -0.2, 0.25], scale=2.0)
+    out = rig.twist_chain(before, "forearm", "hand", count=3, prefix="roll")
+    s, drivers = out["skeleton"], out["drivers"]
+    assert isinstance(s, Skeleton)
+    assert isinstance(drivers, Data)
+    assert s.names == ("forearm", "hand", "roll.01", "roll.02", "roll.03")
+    assert s.joint["parent"].tolist() == [-1, 0, 0, 0, 0]
+    for key, column in before.joint.items():
+        np.testing.assert_array_equal(s.joint[key][:2], column)
+    worlds = rig.world_matrices(s)
+    start, end = worlds[:2, :3, 3]
+    np.testing.assert_allclose(worlds[2:, :3, 3], [start + t * (end - start) for t in (0.25, 0.5, 0.75)], atol=1e-6)
+    np.testing.assert_allclose(worlds[2:] @ s.joint["inverse_bind"][2:], [np.eye(4)] * 3, atol=1e-5)
+    assert [d["weight"] for d in drivers.value.values()] == pytest.approx([0.25, 0.5, 0.75])
+    assert {d["source"] for d in drivers.value.values()} == {"hand"}
+    np.testing.assert_allclose(rig.world_matrices(rig.pose_skeleton(s, drivers=drivers)), worlds, atol=1e-6)
+
+
+def test_twist_chain_takes_weights_and_adds_to_earlier_drivers(tmp_path: Path) -> None:
+    arms = [[(f"forearm.{side}", [x, 1, 0]), (f"hand.{side}", [2 * x, 1, 0])] for side, x in (("L", 1), ("R", -1))]
+    c = kata.Character(kata.Library(tmp_path)).apply(rig.append_chains, "rig", chains=arms)
+    slots = {"skeleton": "rig", "drivers": "drivers"}
+    c = c.apply(rig.twist_chain, slots, parent="forearm.L", child="hand.L", weights=[0.1, 0.8])
+    c = c.apply(rig.twist_chain, slots, parent="forearm.R", child="hand.R", count=1, base="drivers")
+    turns = {f"hand.{side}": {"axis": [1, 0, 0], "degrees": 90} for side in "LR"}
+    c = c.apply(rig.pose_skeleton, "posed", skeleton="rig", drivers="drivers", turns=turns)
+    s, posed = c["rig"], c["posed"]
+    assert isinstance(s, Skeleton)
+    assert isinstance(posed, Skeleton)
+    assert s.names[4:] == ("twist.forearm.L.01", "twist.forearm.L.02", "twist.forearm.R.01")
+    for turn, degrees in zip(_turned(s, posed)[4:], (9, 72, 45), strict=True):
+        np.testing.assert_allclose(turn, _axis_turn(np.array([1.0, 0, 0]), degrees), atol=2e-6)
+
+
+def test_twist_chain_refuses_what_it_cannot_share_out() -> None:
+    s = rig.append_chains(chains=[[("a", [0, 0, 0]), ("b", [1, 0, 0]), ("c", [2, 0, 0]), ("same", [2, 0, 0])]])
+    with pytest.raises(ValueError, match="direct child"):
+        rig.twist_chain(s, "a", "c")
+    with pytest.raises(ValueError, match="unknown joint"):
+        rig.twist_chain(s, "a", "missing")
+    with pytest.raises(ValueError, match="share a pivot"):
+        rig.twist_chain(s, "c", "same")
+    for count in (0, 1.5, True):
+        with pytest.raises(ValueError, match="count"):
+            rig.twist_chain(s, "a", "b", count=count)
+    for weights in ([0.5], [0.5, 1.5], [-0.1, 0.5], [0.5, float("nan")]):
+        with pytest.raises(ValueError, match="weights"):
+            rig.twist_chain(s, "a", "b", weights=weights)
+    mistyped: list[Any] = [
+        [True, 0.5],
+        [0.5, np.False_],
+        np.array([True, False]),
+        ["0.25", "0.5"],
+        ["low", 0.5],
+        "01",
+    ]
+    for weights in mistyped:
+        with pytest.raises(TypeError, match="weights"):
+            rig.twist_chain(s, "a", "b", weights=weights)
+    bad_axes: list[Any] = ["", "XY", "YZ", "XYZ", "x"]
+    for axis in bad_axes:
+        with pytest.raises(ValueError, match="axis"):
+            rig.twist_chain(s, "a", "b", axis=axis)
+    with pytest.raises(ValueError, match="already exists"):
+        rig.twist_chain(rig.twist_chain(s, "a", "b")["skeleton"], "a", "b")
+
+
 def test_refit_resolves_all_anchors_before_moving_joints() -> None:
     s = rig.append_chains(chains=[CHAIN])
     mix = {"mix": [[{"joint": "mid"}, 0.5], [{"point": [1, 2, 0]}, 0.5]]}
@@ -235,8 +368,14 @@ def test_pose_skeleton_from_sample_preserves_scale_and_bakes() -> None:
         rig.pose_skeleton(scaled, sample=sample, turns=TURN)
     with pytest.raises(ValueError, match="Choose"):
         rig.pose_skeleton(scaled, sample=sample, pose=Data({}))
-    with pytest.raises(ValueError, match="drivers"):
-        rig.pose_skeleton(scaled, sample=sample, drivers={"mid": {"source": "root", "weight": 0.5}})
+    drive = {"mid": {"source": "root", "weight": 0.5}}
+    for drivers in (drive, Data(drive)):
+        with pytest.raises(ValueError, match="drivers"):
+            rig.pose_skeleton(scaled, sample=sample, drivers=drivers)
+    empty: tuple[dict[str, Any] | Data, ...] = ({}, Data({}))
+    for undriven in empty:
+        same = rig.pose_skeleton(scaled, sample=sample, drivers=undriven)
+        np.testing.assert_array_equal(rig.world_matrices(same), rig.world_matrices(reconstructed))
     bad_sample = Data({"names": list(scaled.names)}, {"matrices": np.zeros((1, 4, 4), dtype=np.float32)})
     with pytest.raises(ValueError, match="shape"):
         rig.pose_skeleton(scaled, sample=bad_sample)

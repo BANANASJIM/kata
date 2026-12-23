@@ -17,6 +17,7 @@ type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
 _MAT_SIZE = 4
 _MIN_CHAIN_JOINTS = 2
+_ROLL_AXES = ("X", "Y", "Z")
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 
 
@@ -539,6 +540,90 @@ def _subsets_from_skin_or_voronoi(
     return {name: idxs for name, idxs in subsets.items() if idxs} if requested is None else subsets
 
 
+def _twist_shares(count: int, weights: Sequence[float] | None) -> NDArray[np.float64]:
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        message = f"count must be an integer >= 1, got {count!r}"
+        raise ValueError(message)
+    if weights is None:
+        return np.arange(1, count + 1) / (count + 1)
+    return selection.parse_unit_weights(weights, count)
+
+
+@register(id="twist_chain")
+def twist_chain(  # noqa: PLR0913
+    skeleton: Skeleton,
+    parent: str,
+    child: str,
+    *,
+    count: int = 2,
+    prefix: str | None = None,
+    axis: Literal["X", "Y", "Z"] | None = None,
+    weights: Sequence[float] | None = None,
+    base: Data | Settings | None = None,
+) -> dict[str, Skeleton | Data]:
+    """Add evenly spaced twist joints from `parent` to its child joint, and the drivers that share out the child's roll.
+
+    The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix. Each takes
+    its share in `weights` of the child's roll about the line between the two pivots and none of its swing. The shares
+    default to how far along the line each joint sits: 1/3 and 2/3 for two.
+    They are children of `parent` beside `child`, so the hierarchy between the two stays as it was. `axis` names the
+    local axis laid along that line; without it, the one that needs the least turning.
+
+    Roll of `parent` itself moves the whole segment and is not shared out. Give the skeleton in its rest pose. Pass
+    `base` to add to the drivers of an earlier call, and the drivers to `pose_skeleton` or an export. Skin the
+    segment to the new joints afterwards, for example with `extend_joints` and `skin_paint`.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> s = append_chains(chains=[[("forearm", [0, 0, 0]), ("hand", [3, 0, 0])]])
+    >>> out = twist_chain(s, "forearm", "hand")
+    >>> out["skeleton"].names[2:], out["drivers"].value["twist.forearm.01"]["roll"]
+    (('twist.forearm.01', 'twist.forearm.02'), 'X')
+    """
+    shares = _twist_shares(count, weights)
+    above, below = (skin_kernel.joint_index(skeleton.names, name) for name in (parent, child))
+    if skeleton.joint["parent"][below] != above:
+        message = f"{child!r} must be a direct child of {parent!r}"
+        raise ValueError(message)
+    offset = np.asarray(skeleton.joint["translation"][below], dtype=np.float64)
+    length = float(np.linalg.norm(offset))
+    if length == 0.0:
+        message = f"{parent!r} and {child!r} share a pivot, so there is no line to twist about"
+        raise ValueError(message)
+    line = offset / length
+    if axis is None:
+        along = int(np.argmax(np.abs(line)))
+    elif axis in _ROLL_AXES:
+        along = _ROLL_AXES.index(axis)
+    else:
+        message = f"axis must be one of {_ROLL_AXES} or None, got {axis!r}"
+        raise ValueError(message)
+    # Roll about an axis and about its opposite is the same turn, so the nearer end of the axis goes on the line.
+    near = np.copysign(np.eye(3)[along], line[along])
+    arc = np.append(np.cross(near, line), 1.0 + near @ line)
+
+    names = [f"{prefix or f'twist.{parent}'}.{i:02d}" for i in range(1, count + 1)]
+    start, end = world_matrices(skeleton)[[above, below], :3, 3]
+    steps = np.arange(1, count + 1)[:, None] / (count + 1)
+    grown = append_chains(
+        skeleton,
+        parent=parent,
+        chains=[[(name, at)] for name, at in zip(names, (start + steps * (end - start)).tolist(), strict=True)],
+    )
+    rotation, bind = grown.joint["rotation"].copy(), grown.joint["inverse_bind"].copy()
+    rotation[-count:] = arc / np.linalg.norm(arc)
+    turned = Skeleton(grown.names, dict(grown.joint) | {"rotation": rotation})
+    bind[-count:] = np.linalg.inv(world_matrices(turned)[-count:])
+    drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
+    drivers |= {
+        name: {"source": child, "weight": float(share), "roll": _ROLL_AXES[along]}
+        for name, share in zip(names, shares, strict=True)
+    }
+    return {
+        "skeleton": Skeleton(turned.names, dict(turned.joint) | {"inverse_bind": bind}),
+        "drivers": Data(drivers),
+    }
+
+
 @register(id="fit_colliders")
 def fit_colliders(  # noqa: PLR0913
     geometry: Geometry,
@@ -842,7 +927,7 @@ def pose_skeleton(  # noqa: PLR0913
     turns: Settings | None = None,
     transforms: Settings | None = None,
     targets: Sequence[Settings] | None = None,
-    drivers: Settings | None = None,
+    drivers: Data | Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
     """Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind.
@@ -850,7 +935,7 @@ def pose_skeleton(  # noqa: PLR0913
     Turns use model axes and degrees. Transforms can move and rotate named joints. Scale is unsupported.
     A sample reconstructs local rigid joint transforms from relative skinning matrices, preserving rest scale.
     A reach target names the middle and end joints and supplies an at point and pole.
-    Drivers apply local rest-relative turns after the solve.
+    Drivers apply local rest-relative turns after the solve, as `twist_chain` makes them or as a mapping.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
@@ -861,8 +946,9 @@ def pose_skeleton(  # noqa: PLR0913
     if sum(sources) > 1:
         message = "Choose one of pose, sample, turns or transforms and targets"
         raise ValueError(message)
+    driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
     if sample is not None:
-        if drivers:
+        if driven:
             message = "pose_skeleton does not support drivers with sample"
             raise ValueError(message)
         return _pose_from_sample(skeleton, sample, bake=bake)
@@ -872,7 +958,7 @@ def pose_skeleton(  # noqa: PLR0913
     resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
     return _updated(
         skeleton,
-        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, drivers or {}, bake=bake),
+        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake),
     )
 
 

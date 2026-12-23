@@ -95,7 +95,7 @@ def test_material_schema_matches_rust_view_parser() -> None:
     stencil_fields = _rust_struct_serde_fields(parse_rs, "RawStencil")
     assert stencil_fields - {"passes"} == material_schema.STENCIL_STATE_KEYS
     stencil_pass_fields = _rust_struct_serde_fields(parse_rs, "RawStencilPass")
-    assert stencil_pass_fields - {"enabled"} == material_schema.STENCIL_STATE_KEYS
+    assert stencil_pass_fields == material_schema.STENCIL_PASS_KEYS
     assert _rust_struct_serde_fields(parse_rs, "RawShadowReceive") == material_schema.SHADOW_RECEIVE_KEYS
 
     # Top-level `kata_toon` keys from `assets/shading/hybrid.json` inputs + `ramp.rs` + `parse.rs`.
