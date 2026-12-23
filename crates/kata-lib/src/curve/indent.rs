@@ -119,22 +119,21 @@ fn live_presser_cap(
     let mut min_cap: Option<f64> = None;
 
     for (p_surf, p_rays) in presser_data {
-        let near_or_inside = p_surf
-            .signed_clearance(p)
-            .is_some_and(|(sd_c, _, _)| sd_c <= spec.presser_clearance_m + half_th);
-        let foot_inside = p_surf.is_closed() && p_surf.signed_clearance(foot).is_some_and(|(sd_f, _, _)| sd_f <= 0.0);
-        if !near_or_inside && !foot_inside {
+        let is_closed = p_surf.is_closed();
+        let foot_inside = is_closed && p_surf.signed_clearance(foot).is_some_and(|(sd_f, _, _)| sd_f <= 0.0);
+        if foot_inside {
+            let cap = spec.min_surface_clearance_m;
+            min_cap = Some(min_cap.map_or(cap, |cur| cur.min(cap)));
             continue;
         }
+        let closed_inside_p = is_closed && p_surf.signed_clearance(p).is_some_and(|(sd_c, _, _)| sd_c <= 0.0);
         let origin = [foot.as_vec3().to_array()];
         let dir = [out_n.as_vec3().to_array()];
         let hits = p_rays.cast(&origin, &dir, true)?;
         let min_hit = hits.iter().map(|h| f64::from(h.distance)).fold(f64::INFINITY, f64::min);
-        let inner_h = if foot_inside {
-            Some(0.0)
-        } else if min_hit.is_finite() && min_hit <= reach {
+        let inner_h = if min_hit.is_finite() && min_hit <= reach {
             Some(min_hit)
-        } else if near_or_inside && p_surf.signed_clearance(p).is_some_and(|(sd_c, _, _)| sd_c <= 0.0) {
+        } else if closed_inside_p {
             Some(0.0)
         } else {
             None
@@ -263,19 +262,25 @@ pub fn curve_indent_by_collider(
                 }
             }
         }
+        let is_closed = p_surf.is_closed();
         for i in 0..n {
             let Some((_, foot, _)) = backing_hits[i] else {
                 continue;
             };
-            if let Some((sd_p, _, _)) = p_surf.signed_clearance(orig_positions[i]) {
-                if sd_p <= 0.0 {
+            if let Some((sd_p, p_foot, _)) = p_surf.signed_clearance(orig_positions[i]) {
+                if is_closed && sd_p <= 0.0 {
                     inside_presser[i] = true;
                     min_presser_dist[i] = 0.0;
                 } else {
-                    min_presser_dist[i] = min_presser_dist[i].min(sd_p);
+                    let dist = if is_closed {
+                        sd_p
+                    } else {
+                        orig_positions[i].distance(p_foot)
+                    };
+                    min_presser_dist[i] = min_presser_dist[i].min(dist);
                 }
             }
-            if p_surf.is_closed()
+            if is_closed
                 && let Some((sd_foot, _, _)) = p_surf.signed_clearance(foot)
                 && sd_foot <= 0.0
             {

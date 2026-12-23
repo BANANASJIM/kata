@@ -301,13 +301,13 @@ fn pick_aligned_triangle(
     best_ti
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::type_complexity)]
 fn solve_slit_submesh(
     pos: &[[f64; 3]],
     triangles: &[[u32; 3]],
     constraints: &[([f64; 3], DVec3)],
     barrier_edges: &BTreeSet<[u32; 2]>,
-) -> Result<Vec<[f64; 3]>, String> {
+) -> Result<(Vec<[f64; 3]>, Vec<[[f64; 3]; 3]>), String> {
     if constraints.is_empty() {
         return Err("vector_heat_field partition has zero constraints".into());
     }
@@ -413,11 +413,22 @@ fn solve_slit_submesh(
     }
 
     let slit_field = vector_heat_field_vertices(&slit.positions, &slit.triangles, &seed_verts, &seed_vecs)?;
-    let mut out = vec![[0.0_f64; 3]; pos.len()];
+    let mut point_out = vec![[0.0_f64; 3]; pos.len()];
     for (orig_v, copies) in slit.orig_to_copies.iter().enumerate() {
-        out[orig_v] = slit_field[copies[0] as usize];
+        point_out[orig_v] = slit_field[copies[0] as usize];
     }
-    Ok(out)
+    let corner_out: Vec<[[f64; 3]; 3]> = slit
+        .triangles
+        .iter()
+        .map(|&st| {
+            [
+                slit_field[st[0] as usize],
+                slit_field[st[1] as usize],
+                slit_field[st[2] as usize],
+            ]
+        })
+        .collect();
+    Ok((point_out, corner_out))
 }
 
 struct CompactSubmesh {
@@ -468,17 +479,21 @@ pub enum HeatRegionLabels<'a> {
     Triangle(&'a [i32]),
 }
 
-/// Solves a smooth unit tangent vector field on `surface` with optional parting-barrier isolation.
-///
-/// Supports `parting_edges` topological slits and per-region independent Connection Laplacian solves
-/// so opposing tangent constraints across a parting seam never cancel or blur across the barrier.
+/// Solved Vector Heat tangent field carrying both per-vertex and seam-exact per-triangle-corner vectors.
+pub struct VectorHeatSolution {
+    pub point_field: Vec<[f32; 3]>,
+    pub corner_field: Vec<[[f32; 3]; 3]>,
+}
+
+/// Solves a smooth unit tangent vector field on `surface` with optional parting-barrier isolation,
+/// returning both per-vertex vectors and side-specific per-triangle-corner vectors across slit seams.
 #[allow(clippy::too_many_lines)]
-pub fn vector_heat_field_with_barriers(
+pub fn vector_heat_field_solved(
     surface: &Mesh,
     constraints: &[([f64; 3], [f64; 3])],
     parting_edges: Option<&[[u64; 2]]>,
     regions: Option<HeatRegionLabels<'_>>,
-) -> Result<Vec<[f32; 3]>, String> {
+) -> Result<VectorHeatSolution, String> {
     if constraints.is_empty() {
         return Err("vector_heat_field requires at least one constraint".into());
     }
@@ -500,13 +515,18 @@ pub fn vector_heat_field_with_barriers(
     };
 
     let Some(region_labels) = regions else {
-        let field = solve_slit_submesh(&pos, &surface.indices, &parsed_constraints, &barrier_edges)?;
-        return Ok(field.into_iter().map(to_f32_3).collect());
+        let (pt_field, tri_corners) = solve_slit_submesh(&pos, &surface.indices, &parsed_constraints, &barrier_edges)?;
+        return Ok(VectorHeatSolution {
+            point_field: pt_field.into_iter().map(to_f32_3).collect(),
+            corner_field: tri_corners.into_iter().map(|c| c.map(to_f32_3)).collect(),
+        });
     };
 
     let projector = Projector::new(surface, None)?;
     let mut out = vec![[0.0_f32; 3]; pos.len()];
     let mut filled = vec![false; pos.len()];
+    let mut corner_out = vec![[[0.0_f32; 3]; 3]; surface.indices.len()];
+    let mut corner_filled = vec![false; surface.indices.len()];
 
     match region_labels {
         HeatRegionLabels::Triangle(tri_regs) => {
@@ -517,9 +537,9 @@ pub fn vector_heat_field_with_barriers(
                     surface.indices.len()
                 ));
             }
-            let mut tris_by_reg: BTreeMap<i32, Vec<[u32; 3]>> = BTreeMap::new();
-            for (&tri, &r) in surface.indices.iter().zip(tri_regs) {
-                tris_by_reg.entry(r).or_default().push(tri);
+            let mut tris_by_reg: BTreeMap<i32, Vec<(usize, [u32; 3])>> = BTreeMap::new();
+            for (ti, (&tri, &r)) in surface.indices.iter().zip(tri_regs).enumerate() {
+                tris_by_reg.entry(r).or_default().push((ti, tri));
             }
             let mut edge_to_tris: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
             let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); pos.len()];
@@ -568,19 +588,24 @@ pub fn vector_heat_field_with_barriers(
                 let r = tri_regs[chosen_ti];
                 cons_by_reg.entry(r).or_default().push((pt, unit));
             }
-            for (r, sub_tris) in tris_by_reg {
+            for (r, reg_tris) in tris_by_reg {
                 let Some(sub_cons) = cons_by_reg.get(&r) else {
                     return Err(format!(
                         "region {r} has zero vector_heat_field constraints; provide at least one constraint per region"
                     ));
                 };
+                let sub_tris: Vec<[u32; 3]> = reg_tris.iter().map(|&(_, t)| t).collect();
                 let sub = compact_submesh(&pos, &sub_tris, &barrier_edges);
-                let field = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
+                let (field, sub_corners) = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
                 for (lv, &ov) in sub.local_to_orig.iter().enumerate() {
                     if !filled[ov] {
                         out[ov] = to_f32_3(field[lv]);
                         filled[ov] = true;
                     }
+                }
+                for ((orig_ti, _), corners) in reg_tris.into_iter().zip(sub_corners) {
+                    corner_out[orig_ti] = corners.map(to_f32_3);
+                    corner_filled[orig_ti] = true;
                 }
             }
         }
@@ -608,39 +633,53 @@ pub fn vector_heat_field_with_barriers(
                         "region {r} has zero vector_heat_field constraints; provide at least one constraint per region"
                     ));
                 };
-                let mut sub_tris: Vec<[u32; 3]> = surface
+                let mut reg_tris: Vec<(usize, [u32; 3], bool)> = surface
                     .indices
                     .iter()
-                    .copied()
-                    .filter(|t| {
+                    .enumerate()
+                    .filter(|(_, t)| {
                         pt_regs[t[0] as usize] == r && pt_regs[t[1] as usize] == r && pt_regs[t[2] as usize] == r
                     })
+                    .map(|(ti, &t)| (ti, t, true))
                     .collect();
                 let mut covered = vec![false; pos.len()];
-                for &t in &sub_tris {
+                for &(_, t, _) in &reg_tris {
                     covered[t[0] as usize] = true;
                     covered[t[1] as usize] = true;
                     covered[t[2] as usize] = true;
                 }
                 let needs_bridge = (0..pos.len()).any(|v| pt_regs[v] == r && !covered[v]);
                 if needs_bridge {
-                    for &t in surface.indices.iter() {
+                    for (ti, &t) in surface.indices.iter().enumerate() {
                         let any_uncovered = t.iter().any(|&v| pt_regs[v as usize] == r && !covered[v as usize]);
                         if any_uncovered {
-                            sub_tris.push(t);
+                            reg_tris.push((ti, t, false));
                         }
                     }
                 }
-                if sub_tris.is_empty() {
+                if reg_tris.is_empty() {
                     return Err(format!("region {r} has no incident triangles"));
                 }
+                let sub_tris: Vec<[u32; 3]> = reg_tris.iter().map(|&(_, t, _)| t).collect();
                 let sub = compact_submesh(&pos, &sub_tris, &barrier_edges);
-                let field = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
+                let (field, sub_corners) = solve_slit_submesh(&sub.positions, &sub.triangles, sub_cons, &sub.barriers)?;
                 for (lv, &ov) in sub.local_to_orig.iter().enumerate() {
                     if pt_regs[ov] == r {
                         out[ov] = to_f32_3(field[lv]);
                         filled[ov] = true;
                     }
+                }
+                for ((orig_ti, _, pure_reg), corners) in reg_tris.into_iter().zip(sub_corners) {
+                    if pure_reg {
+                        corner_out[orig_ti] = corners.map(to_f32_3);
+                        corner_filled[orig_ti] = true;
+                    }
+                }
+            }
+            for (ti, &tri) in surface.indices.iter().enumerate() {
+                if !corner_filled[ti] {
+                    corner_out[ti] = [out[tri[0] as usize], out[tri[1] as usize], out[tri[2] as usize]];
+                    corner_filled[ti] = true;
                 }
             }
         }
@@ -651,7 +690,23 @@ pub fn vector_heat_field_with_barriers(
             "surface vertex {missing} was not covered by any region partition"
         ));
     }
-    Ok(out)
+    Ok(VectorHeatSolution {
+        point_field: out,
+        corner_field: corner_out,
+    })
+}
+
+/// Solves a smooth unit tangent vector field on `surface` with optional parting-barrier isolation.
+///
+/// Supports `parting_edges` topological slits and per-region independent Connection Laplacian solves
+/// so opposing tangent constraints across a parting seam never cancel or blur across the barrier.
+pub fn vector_heat_field_with_barriers(
+    surface: &Mesh,
+    constraints: &[([f64; 3], [f64; 3])],
+    parting_edges: Option<&[[u64; 2]]>,
+    regions: Option<HeatRegionLabels<'_>>,
+) -> Result<Vec<[f32; 3]>, String> {
+    Ok(vector_heat_field_solved(surface, constraints, parting_edges, regions)?.point_field)
 }
 
 /// Solves a smooth unit tangent vector field on `surface` from sparse `(point_xyz, direction_xyz)` constraints.
@@ -815,6 +870,12 @@ pub struct TraceGuidesSpec {
     pub field_constraints: Option<Vec<([f64; 3], [f64; 3])>>,
     #[serde(default)]
     pub field: Option<Vec<[f64; 3]>>,
+    #[serde(default)]
+    pub parting_edges: Option<Vec<[u64; 2]>>,
+    #[serde(default)]
+    pub point_regions: Option<Vec<i32>>,
+    #[serde(default)]
+    pub triangle_regions: Option<Vec<i32>>,
     #[serde(default = "default_length")]
     pub length_m: f64,
     #[serde(default = "default_step")]
@@ -997,7 +1058,7 @@ fn blend_direction(cur: DVec3, target: Option<DVec3>, alpha: f64) -> DVec3 {
     base.lerp(tgt, alpha).try_normalize().unwrap_or(tgt)
 }
 
-fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize) -> Result<(), String> {
+fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize, n_tris: usize) -> Result<(), String> {
     if spec.roots.is_empty() {
         return Err("surface_trace_guides requires at least one root point".into());
     }
@@ -1036,13 +1097,17 @@ fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize) -> Result<(), Str
     if !spec.clearance_m.is_finite() || spec.clearance_m < 0.0 {
         return Err("clearance_m must be finite and non-negative".into());
     }
+    if spec.point_regions.is_some() && spec.triangle_regions.is_some() {
+        return Err("provide at most one of point_regions and triangle_regions".into());
+    }
     match (&spec.field_constraints, &spec.field) {
         (None, None) => return Err("provide either field_constraints or field".into()),
         (Some(_), Some(_)) => return Err("provide only one of field_constraints and field".into()),
         (None, Some(f)) => {
-            if f.len() != n_verts {
+            let n_corners = n_tris * 3;
+            if f.len() != n_verts && f.len() != n_corners {
                 return Err(format!(
-                    "field length ({}) does not match surface vertex count ({n_verts})",
+                    "field length ({}) does not match surface vertex count ({n_verts}) or triangle corner count ({n_corners})",
                     f.len()
                 ));
             }
@@ -1062,7 +1127,7 @@ struct TraceContext<'a> {
     geo_surface: &'a GeodesicSurface,
     signed_surface: &'a SignedSurface,
     obstacle_set: &'a ObstacleSet,
-    tangent_field: &'a [DVec3],
+    corner_field: &'a [[DVec3; 3]],
     spec: &'a TraceGuidesSpec,
     lift_profile: &'a [f64],
     free_dir_unit: Option<DVec3>,
@@ -1243,10 +1308,8 @@ struct GuideCursor {
 }
 
 fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, lift_next: f64) -> Option<(DVec3, DVec3)> {
-    let tri = ctx.surface.indices[cursor.face as usize];
-    let field_dir = ctx.tangent_field[tri[0] as usize] * cursor.bary[0]
-        + ctx.tangent_field[tri[1] as usize] * cursor.bary[1]
-        + ctx.tangent_field[tri[2] as usize] * cursor.bary[2];
+    let tri_field = ctx.corner_field[cursor.face as usize];
+    let field_dir = tri_field[0] * cursor.bary[0] + tri_field[1] * cursor.bary[1] + tri_field[2] * cursor.bary[2];
     let target_dir = field_dir.try_normalize().unwrap_or(cursor.dir);
     let step_opt = select_start_face(
         ctx.pos_f64,
@@ -1310,10 +1373,8 @@ fn trace_single_guide(ctx: &TraceContext<'_>, root_raw: [f64; 3]) -> (CurveChain
     let surf_pt = Vec3::from(hit.point).as_dvec3();
     let n0 = ctx.signed_surface.smooth_normal_at(&hit, face_n);
     let p_root = surf_pt + n0 * sample_profile(ctx.lift_profile, 0.0);
-    let tri = ctx.surface.indices[face as usize];
-    let init_dir = (ctx.tangent_field[tri[0] as usize] * bary[0]
-        + ctx.tangent_field[tri[1] as usize] * bary[1]
-        + ctx.tangent_field[tri[2] as usize] * bary[2])
+    let tri_field = ctx.corner_field[face as usize];
+    let init_dir = (tri_field[0] * bary[0] + tri_field[1] * bary[1] + tri_field[2] * bary[2])
         .try_normalize()
         .or(ctx.free_dir_unit)
         .unwrap_or(DVec3::NEG_Y);
@@ -1372,6 +1433,52 @@ fn trace_single_guide(ctx: &TraceContext<'_>, root_raw: [f64; 3]) -> (CurveChain
     (chain, cursor.hit_boundary, max_push, root_err)
 }
 
+fn resolve_trace_corner_field(surface: &Mesh, spec: &TraceGuidesSpec) -> Result<Vec<[DVec3; 3]>, String> {
+    match (&spec.field_constraints, &spec.field) {
+        (Some(constraints), None) => {
+            let regions = match (spec.point_regions.as_deref(), spec.triangle_regions.as_deref()) {
+                (Some(p), None) => Some(HeatRegionLabels::Point(p)),
+                (None, Some(t)) => Some(HeatRegionLabels::Triangle(t)),
+                _ => None,
+            };
+            Ok(
+                vector_heat_field_solved(surface, constraints, spec.parting_edges.as_deref(), regions)?
+                    .corner_field
+                    .into_iter()
+                    .map(|c| c.map(|v| Vec3::from(v).as_dvec3()))
+                    .collect(),
+            )
+        }
+        (None, Some(explicit)) => {
+            let unit_vecs: Vec<DVec3> = explicit
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| {
+                    DVec3::from(v)
+                        .try_normalize()
+                        .ok_or_else(|| format!("field[{i}] must be nonzero"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if unit_vecs.len() == surface.indices.len() * 3 {
+                Ok(unit_vecs.as_chunks::<3>().0.to_vec())
+            } else {
+                Ok(surface
+                    .indices
+                    .iter()
+                    .map(|&tri| {
+                        [
+                            unit_vecs[tri[0] as usize],
+                            unit_vecs[tri[1] as usize],
+                            unit_vecs[tri[2] as usize],
+                        ]
+                    })
+                    .collect())
+            }
+        }
+        _ => unreachable!("validated above"),
+    }
+}
+
 /// Traces surface-hugging directed edge-curve guides with lift profile, obstacle clearance, and arc-length preservation.
 pub fn trace_surface_guides(
     surface: &Mesh,
@@ -1379,7 +1486,7 @@ pub fn trace_surface_guides(
     obstacles: &[&Mesh],
 ) -> Result<(Mesh, TraceGuidesReport), String> {
     let pos_f64 = positions_f64(surface)?;
-    validate_trace_spec(spec, pos_f64.len())?;
+    validate_trace_spec(spec, pos_f64.len(), surface.indices.len())?;
 
     let geo_surface = GeodesicSurface::new(&pos_f64, &surface.indices)
         .map_err(|err| format!("surface_trace_guides requires a manifold surface mesh: {err}"))?;
@@ -1393,22 +1500,7 @@ pub fn trace_surface_guides(
         }
     }
 
-    let tangent_field: Vec<DVec3> = match (&spec.field_constraints, &spec.field) {
-        (Some(constraints), None) => vector_heat_field(surface, constraints)?
-            .into_iter()
-            .map(|v| Vec3::from(v).as_dvec3())
-            .collect(),
-        (None, Some(explicit)) => explicit
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| {
-                DVec3::from(v)
-                    .try_normalize()
-                    .ok_or_else(|| format!("field[{i}] must be nonzero"))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        _ => unreachable!("validated above"),
-    };
+    let corner_field = resolve_trace_corner_field(surface, spec)?;
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n_steps = (spec.length_m / spec.step_m).round().max(1.0) as usize;
@@ -1426,7 +1518,7 @@ pub fn trace_surface_guides(
         geo_surface: &geo_surface,
         signed_surface: &signed_surface,
         obstacle_set: &obstacle_set,
-        tangent_field: &tangent_field,
+        corner_field: &corner_field,
         spec,
         lift_profile,
         free_dir_unit: DVec3::from(spec.free_dir).try_normalize(),
@@ -2307,6 +2399,9 @@ mod tests {
             roots: vec![root_near_apex],
             field_constraints: Some(vec![([0.04, 0.11, 0.0], [1.0, -0.4, 0.0])]),
             field: None,
+            parting_edges: None,
+            point_regions: None,
+            triangle_regions: None,
             length_m: 0.25,
             step_m: 0.01,
             lift_profile: vec![0.0, 0.004, 0.008],
@@ -2354,6 +2449,9 @@ mod tests {
             roots: vec![[0.2, 0.2, 0.0]],
             field_constraints: Some(vec![([0.2, 0.2, 0.0], [1.0, 0.0, 0.0])]),
             field: None,
+            parting_edges: None,
+            point_regions: None,
+            triangle_regions: None,
             length_m: 0.2,
             step_m: 0.05,
             lift_profile: vec![0.0],

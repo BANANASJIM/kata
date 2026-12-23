@@ -150,8 +150,9 @@ pub fn curve_align_normal(
     };
 
     if clamp_inner.is_some() || clamp_outer.is_some() {
-        for p in &mut graph.positions {
+        for (v, p) in graph.positions.iter_mut().enumerate() {
             let orig = *p;
+            let is_root = graph.in_deg[v] == 0;
             let mut moved_inner = false;
             let mut moved_outer = false;
 
@@ -163,10 +164,17 @@ pub fn curve_align_normal(
                 moved_inner = true;
             }
 
-            if let Some(outer_limit) = clamp_outer {
+            if !is_root && let Some(outer_limit) = clamp_outer {
                 if let Some(outer) = &outer_surf {
-                    // `outer_limit >= 0` is inward clearance inside `outer_shell`, so `sd_outer <= -outer_limit`.
-                    if let Some((sd_out, foot_out, n_out)) = outer.signed_clearance(*p)
+                    let (foot_in, n_in) = inner_surf.project_target(p.as_vec3().to_array(), 0.0);
+                    let encloses_inner =
+                        !outer.is_closed() || outer.signed_clearance(foot_in).is_some_and(|(sd_f, _, _)| sd_f < 0.0);
+                    // Only clamp against an enclosing outer canopy whose outward normal agrees with `surface`,
+                    // never sucking corridor points or roots into external solid strand tubes.
+                    if encloses_inner
+                        && let Some((sd_out, foot_out, n_out)) = outer.signed_clearance(*p)
+                        && n_out.dot(n_in) > 0.25
+                        && (foot_out - foot_in).dot(n_in) > 0.0
                         && sd_out > -outer_limit
                     {
                         *p = foot_out - n_out * outer_limit;

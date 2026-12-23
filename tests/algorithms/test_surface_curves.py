@@ -791,3 +791,131 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
     split_sheet = Geometry.polygons(split_pts, split_quads, 4)
     with pytest.raises(ValueError, match=r"stripes|lateral seam|boundary|grid"):
         surface.surface_grid_curves(split_sheet, mode="grid", count=2, steps=3)
+
+
+def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier(tmp_path: Path) -> None:
+    # Planar grid spanning x in [-0.15, +0.15], y in [0.0, 0.20] with parting column at x = 0.0 (col 3).
+    nx, ny = 6, 4
+    pts = [[-0.15 + 0.05 * i, 0.05 * j, 0.0] for j in range(ny + 1) for i in range(nx + 1)]
+    tris: list[list[int]] = []
+    face_side: list[int] = []
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i
+            b = a + 1
+            c = (j + 1) * (nx + 1) + i + 1
+            d = c - 1
+            tris.extend(([a, b, c], [a, c, d]))
+            side = 0 if i < 3 else 1
+            face_side.extend([side, side])
+    sheet = Geometry.polygons(pts, tris)
+    face_sheet = sheet.replace(face={"curve_group": np.asarray(face_side, dtype=np.int32)})
+
+    parting_edges = [(j * (nx + 1) + 3, (j + 1) * (nx + 1) + 3) for j in range(ny)]
+    constraints = [
+        ([-0.08, 0.10, 0.0], [-1.0, 0.0, 0.0]),
+        ([0.08, 0.10, 0.0], [1.0, 0.0, 0.0]),
+    ]
+    roots = [[-0.01, 0.10, 0.0], [0.01, 0.10, 0.0]]
+
+    # 1. Pure-data level="corner" returns a plain np.ndarray of shape (N_tris, 3, 3) with zero hidden state.
+    slit_corner = surface.vector_heat_field(sheet, constraints, parting_edges=parting_edges, level="corner")
+    assert type(slit_corner) is np.ndarray
+    assert slit_corner.dtype == np.float32
+    assert slit_corner.shape == (len(tris), 3, 3)
+    traced_slit, _ = surface.surface_trace_guides(sheet, roots=roots, field=slit_corner, length_m=0.10, step_m=0.01)
+
+    # 2. Face-level region_attr with level="corner".
+    face_corner = surface.vector_heat_field(face_sheet, constraints, region_attr="curve_group", level="corner")
+    assert type(face_corner) is np.ndarray
+    assert face_corner.shape == (len(tris), 3, 3)
+    traced_face, _ = surface.surface_trace_guides(
+        face_sheet, roots=roots, field=face_corner, length_m=0.10, step_m=0.01
+    )
+
+    # 3. Direct single-step surface_trace_guides(field_constraints=..., parting_edges=...).
+    traced_direct_slit, _ = surface.surface_trace_guides(
+        sheet, roots=roots, field_constraints=constraints, parting_edges=parting_edges, length_m=0.10, step_m=0.01
+    )
+
+    # 4. Direct single-step surface_trace_guides(field_constraints=..., region_attr=...).
+    traced_direct_face, _ = surface.surface_trace_guides(
+        face_sheet, roots=roots, field_constraints=constraints, region_attr="curve_group", length_m=0.10, step_m=0.01
+    )
+
+    # 5. Store.intern -> resolve roundtrip and Character.apply preserve corner field losslessly.
+    store = kata.core.store.Store()
+    restored_corner = store.resolve(store.intern(slit_corner))
+    assert type(restored_corner) is np.ndarray
+    np.testing.assert_array_equal(restored_corner, slit_corner)
+    traced_store, _ = surface.surface_trace_guides(
+        sheet, roots=roots, field=restored_corner, length_m=0.10, step_m=0.01
+    )
+
+    lib = kata.Library(tmp_path / "lib")
+    scalp_asset = lib.add("scalp", sheet, kind="geometry", source="test", author="test", license="MIT")
+    char = (
+        kata.Character(lib)
+        .apply(kata.algorithms.source.load, "scalp", value=scalp_asset)
+        .apply(
+            surface.surface_trace_guides,
+            "guides",
+            surface=kata.At("scalp"),
+            roots=roots,
+            field=slit_corner,
+            length_m=0.10,
+            step_m=0.01,
+        )
+    )
+    traced_char = char["guides"]
+    assert isinstance(traced_char, Geometry)
+
+    # Default level="vertex" still returns plain (N_verts, 3) np.ndarray.
+    slit_vertex = surface.vector_heat_field(sheet, constraints, parting_edges=parting_edges)
+    assert type(slit_vertex) is np.ndarray
+    assert slit_vertex.shape == (len(pts), 3)
+
+    for label, curves in (
+        ("slit_corner", traced_slit),
+        ("face_corner", traced_face),
+        ("direct_slit", traced_direct_slit),
+        ("direct_face", traced_direct_face),
+        ("store_roundtrip", traced_store),
+        ("character_apply", traced_char),
+    ):
+        _assert_standard_curve_ir(curves)
+        pos = curves.point["position"].astype(np.float64)
+        half = len(pos) // 2
+        left_xs = pos[:half, 0]
+        right_xs = pos[half:, 0]
+        assert float(left_xs.max()) < 0.0, f"{label}: left curve crossed x=0: max_x={left_xs.max():.4f}"
+        assert float(left_xs[-1]) < -0.09, f"{label}: left curve failed to flow -X: tip_x={left_xs[-1]:.4f}"
+        assert float(right_xs.min()) > 0.0, f"{label}: right curve crossed x=0: min_x={right_xs.min():.4f}"
+        assert float(right_xs[-1]) > 0.09, f"{label}: right curve failed to flow +X: tip_x={right_xs[-1]:.4f}"
+
+
+def test_scatter_points_point_density_attr_is_linear_unbiased() -> None:
+    # Two equal-area right triangles: tri 0 has density (1,1,1) [mean=1], tri 1 has density (0,0,1) [mean=1/3].
+    # True unbiased count ratio tri1 / tri0 is 1/3 ≈ 0.333 (squaring bug produced 1/9 ≈ 0.111).
+    pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+    ]
+    tris = [[0, 1, 2], [3, 4, 5]]
+    mesh_geom = Geometry.polygons(pts, tris).replace(
+        point={"density": np.array([1.0, 1.0, 1.0, 0.0, 0.0, 1.0], dtype=np.float32)}
+    )
+
+    dart_pts, _ = surface.scatter_points(mesh_geom, count=4000, min_spacing_m=1e-4, density_attr="density", seed=7)
+    fids = dart_pts.point["face_id"]
+    ratio_dart = float((fids == 1).sum()) / float((fids == 0).sum())
+    assert 0.28 <= ratio_dart <= 0.39, f"dart density ratio biased: {ratio_dart:.4f} (expected ~0.333)"
+
+    elim_pts, _ = surface.scatter_points(mesh_geom, count=2000, density_attr="density", seed=7)
+    elim_fids = elim_pts.point["face_id"]
+    ratio_elim = float((elim_fids == 1).sum()) / float((elim_fids == 0).sum())
+    assert 0.26 <= ratio_elim <= 0.41, f"sample-elimination density ratio biased: {ratio_elim:.4f} (expected ~0.333)"

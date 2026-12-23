@@ -321,6 +321,7 @@ impl<'a> Sampler<'a> {
         let mut total_area = 0.0_f64;
         let mut effective_area = 0.0_f64;
         let mut weighted_area = 0.0_f64;
+        let mut cdf_total = 0.0_f64;
         let mut tri_cdf = Vec::new();
         let mut tri_indices = Vec::new();
 
@@ -333,19 +334,23 @@ impl<'a> Sampler<'a> {
                 continue;
             }
             total_area += area;
-            let w_tri = density.tri_mean(ti, tri);
-            if w_tri > 0.0 {
+            let w_max = density.tri_max(ti, tri);
+            if w_max > 0.0 {
+                let w_mean = density.tri_mean(ti, tri);
                 effective_area += area;
-                weighted_area = area.mul_add(w_tri, weighted_area);
-                tri_cdf.push(weighted_area);
+                weighted_area = area.mul_add(w_mean, weighted_area);
+                // Weight CDF by `area * tri_max` so rejection sampling with acceptance `d / tri_max`
+                // integrates to the exact unbiased `area * tri_mean` density over every triangle.
+                cdf_total = area.mul_add(w_max, cdf_total);
+                tri_cdf.push(cdf_total);
                 tri_indices.push(ti);
             }
         }
-        if tri_cdf.is_empty() || weighted_area <= 0.0 {
+        if tri_cdf.is_empty() || cdf_total <= 0.0 {
             return Err("surface has zero positive-density area to scatter points on".into());
         }
         for c in &mut tri_cdf {
-            *c /= weighted_area;
+            *c /= cdf_total;
         }
         if let Some(last) = tri_cdf.last_mut() {
             *last = 1.0;

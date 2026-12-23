@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::signed_surface::SignedSurface;
 
 use super::rmf::{compute_polyline_rmf, transport_normal_across_tangent};
-use super::{CurveGraph, SplitMix64, to_f32};
+use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, SplitMix64, to_f32};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 const IDW_EPS: f64 = 1e-9;
@@ -69,6 +69,26 @@ struct GuideData {
 }
 
 impl GuideData {
+    fn locate_u(&self, u: f64) -> (usize, usize, f64) {
+        let m = self.u_coords.len();
+        if m <= 1 || u <= 0.0 {
+            return (0, 0, 0.0);
+        }
+        if u >= 1.0 {
+            let last = m - 1;
+            return (last - 1, last, 1.0);
+        }
+        let idx = self.u_coords.partition_point(|&v| v < u).saturating_sub(1).min(m - 2);
+        let u0 = self.u_coords[idx];
+        let u1 = self.u_coords[idx + 1];
+        let alpha = if (u1 - u0) > 1e-12 {
+            ((u - u0) / (u1 - u0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (idx, idx + 1, alpha)
+    }
+
     fn eval_at(&self, u: f64) -> (DVec3, f32, f32, f32, DVec3) {
         let m = self.u_coords.len();
         if m == 1 || u <= 0.0 {
@@ -330,6 +350,10 @@ pub fn curve_interpolate_guides(
     let mut out_twists: Vec<f32> = Vec::new();
     let mut out_normals: Vec<DVec3> = Vec::new();
     let mut out_edges: Vec<[usize; 2]> = Vec::new();
+    let mut out_regions: BTreeMap<String, Vec<bool>> =
+        graph.edge_regions.keys().map(|k| (k.clone(), Vec::new())).collect();
+    let mut point_carry = PointCarryBuilder::from_graph(&graph);
+    let mut edge_carry = EdgeCarryBuilder::from_graph(&graph);
     let mut out_curve_u: Vec<f32> = Vec::new();
     let mut out_guide_index: Vec<i32> = Vec::new();
     let mut out_guide_weight: Vec<f32> = Vec::new();
@@ -387,6 +411,8 @@ pub fn curve_interpolate_guides(
         let base = out_positions.len();
         let mut chain_pts = Vec::with_capacity(stations);
         let mut chain_nrms = Vec::with_capacity(stations);
+        let primary_chain = &chains[primary_gi];
+        let primary_guide = &guide_list[primary_gi];
 
         for s_idx in 0..stations {
             let u = (s_idx as f64) / ((stations - 1) as f64);
@@ -415,6 +441,8 @@ pub fn curve_interpolate_guides(
             out_thicknesses.push(to_f32(thick_acc.max(0.0)));
             out_twists.push(to_f32(twist_acc));
             chain_nrms.push(n_acc);
+            let (i0, i1, alpha) = primary_guide.locate_u(u);
+            point_carry.push_linear(&graph, primary_chain.vertices[i0], primary_chain.vertices[i1], alpha);
             out_curve_u.push(to_f32(u));
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             out_guide_index.push(primary_gi as i32);
@@ -447,6 +475,15 @@ pub fn curve_interpolate_guides(
         out_positions.extend(chain_pts);
         for k in 0..(stations - 1) {
             out_edges.push([base + k, base + k + 1]);
+            let u_mid = (k as f64 + 0.5) / ((stations - 1) as f64);
+            let (e_idx, _, _) = primary_guide.locate_u(u_mid);
+            let src_eid = primary_chain.edge_indices[e_idx.min(primary_chain.edge_indices.len() - 1)];
+            edge_carry.push_copy(&graph, src_eid);
+            for (name, mask) in &graph.edge_regions {
+                if let Some(dst) = out_regions.get_mut(name) {
+                    dst.push(mask[src_eid]);
+                }
+            }
         }
     }
 
@@ -460,8 +497,14 @@ pub fn curve_interpolate_guides(
         out_normals,
         true,
         out_edges,
-        BTreeMap::new(),
+        out_regions,
     )?;
+    let (extra_point_attrs, morphs, joints, weights) = point_carry.finish();
+    out_graph.extra_point_attrs = extra_point_attrs;
+    out_graph.extra_edge_attrs = edge_carry.finish();
+    out_graph.morphs = morphs;
+    out_graph.joints = joints;
+    out_graph.weights = weights;
     out_graph.copy_metadata_from(&graph);
 
     out_graph.extra_point_attrs.insert(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kata import _kata
 from kata.kernels.native.conversion import Mesh, _mesh, _part
@@ -169,13 +169,14 @@ def surface_contact_review(
     )
 
 
-def vector_heat_field(
+def vector_heat_field(  # noqa: PLR0913
     surface: Mesh,
     constraints: Sequence[tuple[ArrayLike, ArrayLike]],
     *,
     parting_edges: Sequence[Sequence[int]] | None = None,
     point_regions: Sequence[int] | None = None,
     triangle_regions: Sequence[int] | None = None,
+    level: Literal["vertex", "corner"] = "vertex",
 ) -> NDArray[np.float32]:
     return _kata.kernel_vector_heat_field(
         _part(surface),
@@ -183,6 +184,7 @@ def vector_heat_field(
         parting_edges=parting_edges,
         point_regions=point_regions,
         triangle_regions=triangle_regions,
+        level=level,
     )
 
 

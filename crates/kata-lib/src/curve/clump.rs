@@ -365,24 +365,17 @@ pub fn curve_clump(
         guides_by_group.entry(g.group).or_default().push(gi);
     }
 
-    // Honor existing `point["guide_index"]` when explicit `clump_guides` match valid in-group indices
-    // and are spatially consistent (so passing a finer multi-stage `clump_guides` set automatically re-binds).
+    // Honor existing `point["guide_index"]` only when explicit `clump_guides` match valid in-group indices
+    // and every strand is spatially consistent (so partial swaps or finer `clump_guides` always re-bind).
     let existing_gi = clump_guides.and_then(|_| read_existing_guide_indices(&graph, &chains));
     let use_existing_gi = existing_gi.as_ref().is_some_and(|indices| {
-        let all_valid = indices.iter().enumerate().all(|(ci, &gi)| {
-            usize::try_from(gi).is_ok_and(|u| u < guides.len() && guides[u].group == chain_groups[ci])
-        });
-        if !all_valid {
-            return false;
-        }
-        let max_gi = indices.iter().copied().max().unwrap_or(0);
-        if usize::try_from(max_gi).is_ok_and(|m| guides.len() <= m + 1) {
-            return true;
-        }
-        let mut mismatches = 0_usize;
-        for (ci, &gi) in indices.iter().enumerate() {
-            #[allow(clippy::cast_sign_loss)]
-            let g_idx = gi as usize;
+        indices.iter().enumerate().all(|(ci, &gi)| {
+            let Ok(g_idx) = usize::try_from(gi) else {
+                return false;
+            };
+            if g_idx >= guides.len() || guides[g_idx].group != chain_groups[ci] {
+                return false;
+            }
             let root_p = graph.positions[chains[ci].vertices[0]];
             let assigned_d2 = root_p.distance_squared(guides[g_idx].root_pos);
             let min_d2 = guides_by_group
@@ -391,11 +384,8 @@ pub fn curve_clump(
                 .flatten()
                 .map(|&cand| root_p.distance_squared(guides[cand].root_pos))
                 .fold(f64::INFINITY, f64::min);
-            if assigned_d2 > 2.25f64.mul_add(min_d2, 1e-12) {
-                mismatches += 1;
-            }
-        }
-        mismatches * 2 <= indices.len()
+            assigned_d2 <= 2.25f64.mul_add(min_d2, 1e-12)
+        })
     });
 
     let orig_positions = graph.positions.clone();
