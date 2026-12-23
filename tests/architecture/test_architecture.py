@@ -153,6 +153,105 @@ def test_the_shader_abi_names_no_domain() -> None:
         assert not words & domain, file.name
 
 
+_RUST_CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+
+
+def _skip_rust_string(source: str, start: int) -> int | None:
+    """Return index after a Rust string or raw-string literal starting at `start`, or None."""
+    n = len(source)
+    ch = source[start]
+    if ch == '"':
+        j = start + 1
+        while j < n:
+            if source[j] == "\\" and j + 1 < n:
+                j += 2
+            elif source[j] == '"':
+                return j + 1
+            else:
+                j += 1
+        return n
+    if ch == "r" and start + 1 < n and source[start + 1] in {"#", '"'}:
+        j = start + 1
+        while j < n and source[j] == "#":
+            j += 1
+        if j < n and source[j] == '"':
+            end_tok = '"' + "#" * (j - start - 1)
+            end = source.find(end_tok, j + 1)
+            return n if end == -1 else end + len(end_tok)
+    return None
+
+
+def _strip_rust_comments(source: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        end = _skip_rust_string(source, i)
+        if end is not None:
+            out.append(source[i:end])
+            i = end
+        elif source.startswith("//", i):
+            nl = source.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+        elif source.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif source.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+        else:
+            out.append(source[i])
+            i += 1
+    return "".join(out)
+
+
+def _strip_rust_cfg_test(code: str) -> str:
+    """Strip `#[cfg(test)]` declarations (`mod foo;`) and brace-balanced blocks without truncating later code."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        match = _RUST_CFG_TEST_RE.search(code, i)
+        if match is None:
+            out.append(code[i:])
+            break
+        out.append(code[i : match.start()])
+        j = match.end()
+        depth = 0
+        in_block = False
+        while j < n:
+            end = _skip_rust_string(code, j)
+            if end is not None:
+                j = end
+                continue
+            ch = code[j]
+            if ch == ";" and not in_block:
+                j += 1
+                break
+            if ch == "{":
+                in_block = True
+                depth += 1
+            elif ch == "}" and in_block:
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        i = j
+    return "".join(out)
+
+
 def test_view_config_and_sources_name_no_domain() -> None:
     # Polygon face and camera eye are generic 3D geometry/view terms.
     domain = set(DOMAIN_WORDS) - {"face", "eye"}
@@ -168,11 +267,16 @@ def test_view_config_and_sources_name_no_domain() -> None:
     view_src = repo / "crates" / "kata-view" / "src"
     rust_files = sorted(file for file in view_src.rglob("*.rs") if not file.name.endswith("_tests.rs"))
     assert rust_files
+    scanned_lib = False
     for file in rust_files:
-        text = file.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
-        code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+        code = _strip_rust_cfg_test(_strip_rust_comments(file.read_text(encoding="utf-8")))
+        if file.name == "lib.rs":
+            # Verify out-of-line `#[cfg(test)] mod material_tests;` did not truncate production code below it.
+            assert "fn render_values" in code
+            scanned_lib = True
         words = {part for word in re.findall(r"[A-Za-z_]+", code.lower()) for part in word.split("_")}
         assert not words & domain, (file.relative_to(repo), sorted(words & domain))
+    assert scanned_lib
 
 
 def test_every_built_in_algorithm_module_is_imported() -> None:

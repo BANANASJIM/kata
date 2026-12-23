@@ -86,6 +86,7 @@ impl Output {
 pub fn png_rgba([width, height]: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
     use ::image::ImageEncoder;
 
+    validate_rgba([width, height], pixels.as_flattened())?;
     let mut out = Vec::new();
     ::image::codecs::png::PngEncoder::new(&mut out)
         .write_image(pixels.as_flattened(), width, height, ::image::ExtendedColorType::Rgba8)
@@ -139,4 +140,17 @@ pub fn validate_rgba<T>(size: [u32; 2], pixels: &[T]) -> Result<(), Error> {
 pub fn decode16(code: u16) -> u16 {
     let max = f32::from(u16::MAX);
     (decode(f32::from(code) / max) * max).round() as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::png_rgba;
+
+    #[test]
+    fn png_rgba_returns_err_on_size_mismatch_or_zero_dimensions() {
+        assert!(png_rgba([2, 2], &[[0; 4]; 3]).is_err());
+        assert!(png_rgba([0, 2], &[]).is_err());
+        let encoded = png_rgba([2, 1], &[[10, 20, 30, 255], [40, 50, 60, 128]]).expect("valid rgba");
+        assert_eq!(&encoded[..8], b"\x89PNG\r\n\x1a\n");
+    }
 }
