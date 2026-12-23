@@ -358,7 +358,8 @@ def test_open_section_y_split_has_zero_interior_holes() -> None:
         b_count, loops = _boundary_loop_count(flat_cards)
         assert loops == 1, f"flat K={branches} Y-split tore into {loops} boundary loops ({b_count} edges)"
         if branches == 2:
-            assert b_count == 14
+            # The root edge, then both sides of 2 trunk rows and of 4 release and 2 guide rows per child.
+            assert b_count == 1 + 2 * 2 + 2 * 2 * (4 + 2)
 
         custom_open, _ = hair.hair_cards(
             g,

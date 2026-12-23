@@ -6,16 +6,16 @@ use glam::DVec3;
 use kata_lib::curve::rmf::{RmfFrame, resolve_graph_frames};
 use kata_lib::curve::{CurveGraph, Segment};
 
-use crate::blend::smoothstep01;
 use crate::builder::{
     CardBuilder, DiscreteIntSource, collect_discrete_int_columns, read_curve_root_uv, subset_discrete_ints,
 };
 use crate::diag::{Event, Measurement};
-use crate::fork::emit_manifold_split;
+use crate::fork::{Trunk, emit_fork};
 use crate::report::{ForkRecord, Zone};
-use crate::section::{SectionProfile, TipMode};
+use crate::section::{SectionProfile, TipMode, Wall};
 use crate::spec::{CardsSpec, ResolvedSpec, UvDensity, UvLayout};
-use crate::station::{edge_regions, morph_at_vertex, morph_lerp, root_uv_lerp, rotated_frame, station_dims};
+use crate::station::{edge_regions, morph_at_vertex, rotated_frame, station_dims};
+use crate::uv::bands::CleftBand;
 use crate::uv::slots::{StrandUvSlot, compute_uv_slots};
 
 /// The guide curves and parameters every part of a sweep reads.
@@ -23,6 +23,8 @@ pub struct SweepContext<'a> {
     pub graph: &'a CurveGraph,
     pub spec: &'a CardsSpec,
     pub section: SectionProfile,
+    /// Strip coordinates of the outer and inner wall's vertices.
+    pub wall_u: [Vec<f64>; 2],
     pub tip_mode: TipMode,
     pub root_uvs: Option<Vec<[f32; 2]>>,
     pub segments: Vec<Segment>,
@@ -54,6 +56,7 @@ impl<'a> SweepContext<'a> {
         Self {
             graph,
             spec,
+            wall_u: [Wall::Outer, Wall::Inner].map(|wall| resolved.section.wall_u(wall)),
             section: resolved.section,
             tip_mode: resolved.tip_mode,
             root_uvs: read_curve_root_uv(graph),
@@ -157,6 +160,52 @@ impl<'a> SweepContext<'a> {
         (len, mean_w, area_sum.max(len * mean_w * 0.1).max(1e-8))
     }
 
+    /// Curve parameter where a segment ends in a junction or tip.
+    pub fn segment_end_u(&self, seg_idx: usize) -> f64 {
+        self.segments[seg_idx].vertices.last().map_or(1.0, |&v| self.u_norm[v])
+    }
+
+    /// Arc length of a segment per unit of its curve parameter.
+    pub fn metres_per_u(&self, seg_idx: usize) -> f64 {
+        let vertices = &self.segments[seg_idx].vertices;
+        let length: f64 = vertices
+            .windows(2)
+            .map(|pair| self.graph.positions[pair[0]].distance(self.graph.positions[pair[1]]))
+            .sum();
+        length / (self.segment_end_u(seg_idx) - self.u_norm[vertices[0]])
+    }
+
+    /// Arc length from a segment's start to `u`.
+    pub fn arc_length_to(&self, seg_idx: usize, u: f64) -> f64 {
+        self.segments[seg_idx]
+            .vertices
+            .windows(2)
+            .map(|pair| {
+                let [from, to] = [self.u_norm[pair[0]], self.u_norm[pair[1]]];
+                let length = self.graph.positions[pair[0]].distance(self.graph.positions[pair[1]]);
+                length * ((u - from) / (to - from)).clamp(0.0, 1.0)
+            })
+            .sum()
+    }
+
+    /// Side walls that the forks below a segment need: two for every pair of siblings of a closed section.
+    pub fn fork_walls(&self, seg_idx: usize) -> usize {
+        let children = &self.children_of_seg[seg_idx];
+        let own = if self.section.closed {
+            2 * children.len().saturating_sub(1)
+        } else {
+            0
+        };
+        own + children.iter().map(|&child| self.fork_walls(child)).sum::<usize>()
+    }
+
+    /// Index of the first segment vertex after the root whose parameter exceeds `u`, or of the last one.
+    pub fn first_vertex_below(&self, seg_idx: usize, u: f64) -> usize {
+        let vertices = &self.segments[seg_idx].vertices;
+        let last = vertices.len() - 1;
+        (1..last).find(|&i| self.u_norm[vertices[i]] > u).unwrap_or(last)
+    }
+
     /// Majority integer attributes of one segment, in column order.
     pub fn segment_ints(&self, seg_idx: usize) -> Vec<i32> {
         let seg = &self.segments[seg_idx];
@@ -188,6 +237,7 @@ impl SweepTotals {
             .map(|(record, extremes)| ForkRecord {
                 stitch_span_m: extremes.stitch_span_m,
                 max_fold_deg: extremes.fold_deg,
+                max_normal_step_m: extremes.normal_step_m,
                 ..*record
             })
             .collect()
@@ -225,8 +275,6 @@ pub struct BranchState {
     /// Index of the first segment vertex to emit after `start` (1 for full segments).
     pub start_vertex_idx: usize,
     pub strip_groups: Vec<u32>,
-    /// Optional smooth width transition `(u_start, u_end, left_hw_start, right_hw_start)` after canopy detachment.
-    pub detach_width_blend: Option<(f64, f64, f64, f64)>,
 }
 
 pub fn alloc_strip_groups(builder: &mut CardBuilder, buckets: &[u32]) -> Vec<u32> {
@@ -246,6 +294,7 @@ pub fn sweep_segment(
     builder: &mut CardBuilder,
     seg_idx: usize,
     state: &BranchState,
+    clefts: &mut CleftBand,
     totals: &mut SweepTotals,
 ) {
     let seg = &ctx.segments[seg_idx];
@@ -326,32 +375,13 @@ pub fn sweep_segment(
         let u_i = ctx.u_norm[vi];
         let (ti, ri, si) = rotated_frame(frames[i], ctx.graph.twists[vi]);
         let (hwi, hthi) = station_dims(ctx, vi);
-        let (hw_l, hw_r) = if let Some((u0, u1, l0, r0)) = state.detach_width_blend
-            && u_i < u1
-            && u1 > u0 + 1e-9
-        {
-            let s = smoothstep01((u_i - u0) / (u1 - u0));
-            ((hwi - l0).mul_add(s, l0).max(1e-4), (hwi - r0).mul_add(s, r0).max(1e-4))
-        } else {
-            (hwi, hwi)
-        };
         let mi = morph_at_vertex(ctx.graph, vi);
         if let Some(uvs) = &ctx.root_uvs {
             builder.set_active_root_uv(uvs[vi]);
         }
         let station = next_station(&rings);
         builder.begin_ring(station);
-        let points = builder.emit_ring_asymmetric(
-            &ctx.section,
-            ctx.graph.positions[vi],
-            si,
-            ri,
-            hw_l,
-            hw_r,
-            hthi,
-            u_i,
-            &mi,
-        );
+        let points = builder.emit_ring(&ctx.section, ctx.graph.positions[vi], si, ri, hwi, hthi, u_i, &mi);
         rings.push(SweepRing {
             points,
             station,
@@ -360,31 +390,6 @@ pub fn sweep_segment(
             t: ti,
         });
         span_edge_idx.push(seg.edge_indices[i - 1]);
-    }
-
-    if has_children && rings.len() == 1 && n == 2 && state.start.is_none() {
-        let va = seg.vertices[0];
-        let vb = seg.vertices[1];
-        let alpha = 0.65_f64;
-        let pos = ctx.graph.positions[va].lerp(ctx.graph.positions[vb], alpha);
-        let (ta, ra, sa) = rotated_frame(frames[0], ctx.graph.twists[va]);
-        let (hwa, htha) = station_dims(ctx, va);
-        let (hwb, hthb) = station_dims(ctx, vb);
-        let hw = f64::mul_add(hwb - hwa, alpha, hwa);
-        let hth = f64::mul_add(hthb - htha, alpha, htha);
-        let u_mid = (ctx.u_norm[vb] - ctx.u_norm[va]).mul_add(alpha, ctx.u_norm[va]);
-        let m_mid = morph_lerp(ctx.graph, va, vb, alpha);
-        builder.set_active_root_uv(root_uv_lerp(ctx.root_uvs.as_deref(), va, vb, alpha));
-        let station = next_station(&rings);
-        builder.begin_ring(station);
-        rings.push(SweepRing {
-            points: builder.emit_ring(&ctx.section, pos, sa, ra, hw, hth, u_mid, &m_mid),
-            station,
-            v: u_mid,
-            s: sa,
-            t: ta,
-        });
-        span_edge_idx.push(seg.edge_indices[0]);
     }
 
     builder.set_zone(Zone::Body, None);
@@ -411,36 +416,18 @@ pub fn sweep_segment(
 
     let last_ring = &rings[rings.len() - 1];
     if has_children {
-        let fork = Event::Fork(u32::try_from(totals.forks.len()).unwrap_or(u32::MAX));
-        let (child_infos, record) = emit_manifold_split(
-            ctx,
-            builder,
-            seg_idx,
-            last_ring,
-            frames[n - 1],
+        let trunk = Trunk {
+            segment: seg_idx,
             state,
-            children,
-            &end_edge_regions,
-            fork,
-        );
+            ring: last_ring,
+            frame: frames[n - 1],
+            regions: &end_edge_regions,
+            event: Event::Fork(u32::try_from(totals.forks.len()).unwrap_or(u32::MAX)),
+        };
+        let (branches, record) = emit_fork(ctx, builder, &trunk, children, clefts);
         totals.forks.push(record);
-        for info in child_infos {
-            let child_state = BranchState {
-                strand_index: state.strand_index,
-                u0_range: info.u0_range,
-                v0_range: state.v0_range,
-                uv1_outer_u: info.uv1_outer_u,
-                uv1_inner_u: info.uv1_inner_u,
-                uv1_v_range: state.uv1_v_range,
-                uv1_inner_v_range: state.uv1_inner_v_range,
-                uv1_root_cap_v: state.uv1_root_cap_v,
-                uv1_tip_cap_v: state.uv1_tip_cap_v,
-                start: Some(info.ring),
-                start_vertex_idx: 1,
-                strip_groups: info.strip_groups,
-                detach_width_blend: None,
-            };
-            sweep_segment(ctx, builder, info.seg_idx, &child_state, totals);
+        for (child, child_state) in branches {
+            sweep_segment(ctx, builder, child, &child_state, clefts, totals);
         }
     } else {
         let vl = seg.vertices[n - 1];

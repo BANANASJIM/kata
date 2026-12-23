@@ -4,6 +4,8 @@ use glam::{DQuat, DVec3};
 use kata_lib::curve::rmf::RmfFrame;
 use kata_lib::curve::{CurveGraph, to_f32};
 
+use crate::section::ProfileVertex;
+use crate::sheet::ring::Carry;
 use crate::sweep::SweepContext;
 
 const MIN_LEN: f64 = 1e-9;
@@ -18,6 +20,20 @@ pub struct SampledStation {
     pub hth: f64,
     pub morphs: Vec<[f32; 3]>,
     pub root_uv: [f32; 2],
+}
+
+impl SampledStation {
+    /// `N`: position of one vertex of the guide's own section.
+    pub fn section_point(&self, vertex: ProfileVertex) -> DVec3 {
+        self.pos + self.s * (vertex.x * self.hw) + self.r * (vertex.y * self.hth)
+    }
+
+    pub fn carry(&self) -> Carry {
+        Carry {
+            morphs: self.morphs.clone(),
+            root_uv: self.root_uv,
+        }
+    }
 }
 
 pub fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {

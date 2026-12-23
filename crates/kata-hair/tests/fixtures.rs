@@ -6,6 +6,8 @@ use glam::DVec3;
 use kata_hair::{CanopySpec, CardsSpec, canopy, cards};
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 const RADIUS: f64 = 0.09;
@@ -34,13 +36,29 @@ pub struct Fixture {
 }
 
 impl Fixture {
+    /// The swept mesh and its report as JSON, with some parameters replaced.
     #[must_use]
-    pub fn mesh(&self) -> Mesh {
+    pub fn sweep_with(&self, overrides: &Value) -> (Mesh, Value) {
         match &self.sweep {
-            Sweep::Cards(spec) => cards(&self.guides, spec).expect(self.name).0,
-            Sweep::Canopy(spec, seam) => canopy(&self.guides, spec, Some(seam)).expect(self.name).0,
+            Sweep::Cards(spec) => {
+                let (mesh, report) = cards(&self.guides, &replaced(spec, overrides)).expect(self.name);
+                (mesh, json!(report))
+            }
+            Sweep::Canopy(spec, seam) => {
+                let spec: CanopySpec = replaced(spec.as_ref(), overrides);
+                let (mesh, report) = canopy(&self.guides, &spec, Some(seam)).expect(self.name);
+                (mesh, json!(report))
+            }
         }
     }
+}
+
+fn replaced<T: Serialize + DeserializeOwned>(spec: &T, overrides: &Value) -> T {
+    let mut spec = json!(spec);
+    for (key, value) in overrides.as_object().expect("overrides") {
+        spec[key] = value.clone();
+    }
+    serde_json::from_value(spec).expect("overridden spec")
 }
 
 #[derive(Default)]
@@ -85,43 +103,56 @@ impl Curves {
     }
 }
 
+/// Points that a guide has on the scalp, unless a test asks for more.
+const SCALP_POINTS: u32 = 12;
+
 /// A guide that follows the scalp sphere from `root_deg` to 95 degrees, then hangs straight down.
-fn scalp_guide(azimuth_deg: f64, side: f64, root_deg: f64) -> Vec<(DVec3, DVec3)> {
+fn scalp_guide(azimuth_deg: f64, side: f64, root_deg: f64, scalp_points: u32) -> Vec<(DVec3, DVec3)> {
     let azimuth = azimuth_deg.to_radians();
     let outward = DVec3::new(side * azimuth.sin(), 0.0, -azimuth.cos());
-    let mut points: Vec<_> = (0..12)
+    let mut points: Vec<_> = (0..scalp_points)
         .map(|i| {
-            let theta = (root_deg + (95.0 - root_deg) * f64::from(i) / 11.0).to_radians();
+            let theta = (root_deg + (95.0 - root_deg) * f64::from(i) / f64::from(scalp_points - 1)).to_radians();
             let radial = DVec3::Y * theta.cos() + outward * theta.sin();
             (radial * RADIUS, radial)
         })
         .collect();
-    let (last, _) = points[11];
+    let (last, _) = points[points.len() - 1];
     points.extend((1..=8).map(|i| (last - DVec3::Y * (0.02 * f64::from(i)), outward)));
     points
 }
 
 fn banks(azimuths: &[f64], root_deg: f64, thicknesses: &[f32]) -> Mesh {
+    sampled_banks(azimuths, root_deg, thicknesses, SCALP_POINTS)
+}
+
+fn sampled_banks(azimuths: &[f64], root_deg: f64, thicknesses: &[f32], scalp_points: u32) -> Mesh {
     let mut curves = Curves::default();
     for (index, &thickness) in thicknesses.iter().enumerate() {
         let side = if index < azimuths.len() { -1.0 } else { 1.0 };
-        let guide = scalp_guide(azimuths[index % azimuths.len()], side, root_deg);
-        curves.push(None, &guide, 0.05, thickness, &[0.0; 20]);
+        let guide = scalp_guide(azimuths[index % azimuths.len()], side, root_deg, scalp_points);
+        curves.push(None, &guide, 0.05, thickness, &vec![0.0; guide.len()]);
     }
     curves.mesh()
 }
 
-fn seam(half: f64) -> Mesh {
-    let points: Vec<_> = (0..5)
+#[must_use]
+pub fn seam(half: f64, points: u32) -> Mesh {
+    let count = points as usize;
+    let points: Vec<_> = (0..points)
         .map(|i| {
             (
-                DVec3::new(0.0, RADIUS, -half + 2.0 * half * f64::from(i) / 4.0),
+                DVec3::new(
+                    0.0,
+                    RADIUS,
+                    2.0f64.mul_add(half * f64::from(i) / f64::from(points - 1), -half),
+                ),
                 DVec3::Y,
             )
         })
         .collect();
     let mut curves = Curves::default();
-    curves.push(None, &points, 0.02, 0.005, &[0.0; 5]);
+    curves.push(None, &points, 0.02, 0.005, &vec![0.0; count]);
     curves.mesh()
 }
 
@@ -185,6 +216,13 @@ fn forked(name: &'static str, guides: Mesh) -> Fixture {
     }
 }
 
+/// F1 with guides so fine that their own facets do not show in a step.
+#[must_use]
+pub fn smooth_f1() -> Fixture {
+    let guides = sampled_banks(&BANK_AZIMUTHS, 12.0, &[0.012; 10], 4 * SCALP_POINTS);
+    parted("smooth_f1", guides, seam(0.02, 5), &json!({}))
+}
+
 /// F1 to F7, then F1 again with an arched custom section.
 #[must_use]
 pub fn all() -> Vec<Fixture> {
@@ -193,27 +231,32 @@ pub fn all() -> Vec<Fixture> {
     thick_strand[7] *= 2.0;
     let staggered = [0.5, 0.392, 0.346, 0.346, 0.016].repeat(2);
     vec![
-        parted("f1", banks(&BANK_AZIMUTHS, 12.0, &even), seam(0.02), &json!({})),
-        parted("f2", banks(&BANK_AZIMUTHS, 20.0, &even), seam(0.01), &json!({})),
+        parted("f1", banks(&BANK_AZIMUTHS, 12.0, &even), seam(0.02, 5), &json!({})),
+        parted("f2", banks(&BANK_AZIMUTHS, 20.0, &even), seam(0.01, 5), &json!({})),
         parted(
             "f3",
             banks(&BANK_AZIMUTHS, 20.0, &even),
-            seam(0.02),
+            seam(0.02, 5),
             &json!({"split_u_per_strand": staggered}),
         ),
         parted(
             "f4",
             banks(&OPEN_AZIMUTHS, 20.0, &even),
-            seam(0.02),
+            seam(0.02, 5),
             &json!({"wrap": false}),
         ),
         forked("f5", fork(&[-0.04, 0.04], 0.0, 0.0)),
         forked("f6", fork(&[-0.04, 0.0, 0.04], 30.0, 40.0)),
-        parted("f7", banks(&BANK_AZIMUTHS, 12.0, &thick_strand), seam(0.02), &json!({})),
+        parted(
+            "f7",
+            banks(&BANK_AZIMUTHS, 12.0, &thick_strand),
+            seam(0.02, 5),
+            &json!({}),
+        ),
         parted(
             "f1_arched",
             banks(&BANK_AZIMUTHS, 12.0, &even),
-            seam(0.02),
+            seam(0.02, 5),
             &json!({"custom_section": ARCHED_SECTION}),
         ),
     ]
@@ -221,7 +264,7 @@ pub fn all() -> Vec<Fixture> {
 
 #[test]
 fn every_fixture_sweeps() {
-    for fixture in all() {
-        assert!(fixture.mesh().polygon_count() > 0, "{}", fixture.name);
+    for fixture in all().into_iter().chain([smooth_f1()]) {
+        assert!(fixture.sweep_with(&json!({})).0.polygon_count() > 0, "{}", fixture.name);
     }
 }

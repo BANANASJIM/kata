@@ -3,26 +3,28 @@
 use glam::DVec3;
 use kata_lib::curve::to_f32;
 
-use super::bridge::{RowGroups, WallRow, strip_u};
-use super::{Shell, ShellRing, Strand};
+use super::{Shell, Strand};
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
 use crate::report::Zone;
+use crate::section::Wall;
+use crate::sheet::ring::LobeRing;
+use crate::sheet::row::{RowGroups, WallRow, WallSpan};
 use crate::station::{SampledStation, avg_morphs, avg_root_uv};
 use crate::uv::bands::CROWN_CAP_V_FRAC;
 use crate::uv::map_u;
 
 /// Emits the watertight root cap at `u = 0` for an open-fan canopy (`wrap = false`, `section.closed`).
 #[allow(clippy::too_many_lines, clippy::similar_names)]
-pub fn cap_open_canopy_roots(shell: &Shell<'_>, builder: &mut CardBuilder, rings_0: &[ShellRing]) {
+pub fn cap_open_canopy_roots(shell: &Shell<'_>, builder: &mut CardBuilder, rings_0: &[LobeRing]) {
     let section = &shell.ctx.section;
     let n_strands = rings_0.len();
     let m = section.vertices.len();
-    let (r_idx, inner_edges) = (shell.right_edge, shell.inner_edges);
+    let (r_idx, inner_edges) = (section.right_edge, section.wall_strips(Wall::Inner));
     let cap_group = builder.alloc_group();
     builder.set_zone(Zone::RootCap, None);
     builder.set_column(0);
 
-    let u_o = &shell.outer_u;
+    let u_o = &shell.ctx.wall_u[0];
     let u_i: Vec<f64> = (0..=inner_edges)
         .map(|k| {
             let sec_j = (r_idx + inner_edges - k) % m;
@@ -136,11 +138,12 @@ pub fn cap_open_canopy_roots(shell: &Shell<'_>, builder: &mut CardBuilder, rings
 pub fn cap_wrapped_crown_dome(
     shell: &Shell<'_>,
     builder: &mut CardBuilder,
-    rings_0: &[ShellRing],
+    rings_0: &[LobeRing],
     stations_0: &[SampledStation],
 ) {
     let n_strands = rings_0.len();
-    let (r_idx, inner_edges) = (shell.right_edge, shell.inner_edges);
+    let section = &shell.ctx.section;
+    let (r_idx, inner_edges) = (section.right_edge, section.wall_strips(Wall::Inner));
 
     let mut out_sum = DVec3::ZERO;
     let mut out_cnt = 0_usize;
@@ -261,90 +264,68 @@ pub fn cap_wrapped_crown_dome(
         }
         mid_in.push(mid_seam_in[si]);
 
-        let row = |points, v0, v1, group| WallRow {
-            points,
-            groups: RowGroups::Shared(group),
-            v0,
-            v1,
-            s: ring.s,
-            t: ring.t,
-        };
-        emit_dome_wall(
-            shell,
-            builder,
-            strand,
-            p_crown_out,
-            &[
-                row(&mid_out, v0_mid, v1_o_mid, shell.outer_group),
-                row(&ring.outer, v0_bot, v1_o_bot, shell.outer_group),
-            ],
-            [v0_top, v1_o_top],
-            true,
-        );
-        emit_dome_wall(
-            shell,
-            builder,
-            strand,
-            p_crown_in,
-            &[
-                row(&mid_in, v0_mid, v1_i_mid, shell.inner_group),
-                row(&ring.inner, v0_bot, v1_i_bot, shell.inner_group),
-            ],
-            [v0_top, v1_i_top],
-            false,
-        );
+        let walls = [
+            (
+                Wall::Outer,
+                p_crown_out,
+                &mid_out,
+                &ring.outer,
+                [v1_o_top, v1_o_mid, v1_o_bot],
+            ),
+            (
+                Wall::Inner,
+                p_crown_in,
+                &mid_in,
+                &ring.inner,
+                [v1_i_top, v1_i_mid, v1_i_bot],
+            ),
+        ];
+        for (wall, apex, mid, base, v1) in walls {
+            let apex = [apex];
+            let wall_u = shell.ctx.wall_u[wall as usize].as_slice();
+            let row = |points, u_s, v0, v1| shell.crown_row(strand, wall, ring, points, u_s, [v0, v1]);
+            let span = shell.crown_span(strand, wall);
+            let mid_row = row(mid, wall_u, v0_mid, v1[1]);
+            span.zip(builder, &row(&apex, &[0.5], v0_top, v1[0]), &mid_row, [false; 2]);
+            span.bridge(builder, &mid_row, &row(base, wall_u, v0_bot, v1[2]));
+        }
     }
 }
 
-/// One strand's wedge of the dome: a triangle at the apex and a quad below it for every wall strip.
-fn emit_dome_wall(
-    shell: &Shell<'_>,
-    builder: &mut CardBuilder,
-    strand: &Strand,
-    apex: u64,
-    rows: &[WallRow<'_>; 2],
-    [apex_v0, apex_v1]: [f32; 2],
-    is_outer: bool,
-) {
-    let uv = &strand.uv;
-    let (u_s, u1_range, first) = if is_outer {
-        (&shell.outer_u, uv.uv1_outer_u, 0)
-    } else {
-        (&shell.inner_u, uv.uv1_inner_u, shell.right_edge)
-    };
-    let u_mid = |range: [f64; 2]| to_f32(f64::midpoint(range[0], range[1]));
-    for j in 0..(u_s.len() - 1) {
-        builder.set_column(first + j);
-        let u0 = strip_u(uv.u0_range, u_s, j);
-        let u1 = strip_u(u1_range, u_s, j);
-        let edge = rows[0].edge(j);
-        let corner = |point_id: u64, uv0: [f32; 2], uv1: [f32; 2]| PolyCorner {
-            point_id,
-            smooth_group: edge.smooth_group,
-            uv0,
-            uv1,
-            tangent_u: if is_outer { edge.s } else { -edge.s },
-            tangent_v: -edge.t,
-            flow: [0.0, -1.0],
-        };
-        builder.push_tri(
-            [
-                corner(apex, [u_mid(uv.u0_range), apex_v0], [u_mid(u1_range), apex_v1]),
-                corner(edge.points[0], [u0[0], edge.v0], [u1[0], edge.v1]),
-                corner(edge.points[1], [u0[1], edge.v0], [u1[1], edge.v1]),
-            ],
-            &strand.root_regions,
-            is_outer,
-            strand.id,
-        );
-        builder.push_strip_quad(
-            &edge,
-            &rows[1].edge(j),
-            u0,
-            u1,
-            &strand.root_regions,
-            is_outer,
-            strand.id,
-        );
+impl Shell<'_> {
+    /// A crown row of `strand` above its first ring.
+    pub fn crown_row<'r>(
+        &self,
+        strand: &Strand,
+        wall: Wall,
+        ring: &LobeRing,
+        points: &'r [u64],
+        u_s: &'r [f64],
+        [v0, v1]: [f32; 2],
+    ) -> WallRow<'r> {
+        let uv = &strand.uv;
+        let outer = wall == Wall::Outer;
+        WallRow {
+            points,
+            u_s,
+            groups: RowGroups::Shared(if outer { self.outer_group } else { self.inner_group }),
+            u0_range: uv.u0_range,
+            u1_range: if outer { uv.uv1_outer_u } else { uv.uv1_inner_u },
+            v0,
+            v1,
+            across: if outer { ring.s } else { -ring.s },
+            t: ring.t,
+        }
+    }
+
+    pub fn crown_span<'r>(&'r self, strand: &'r Strand, wall: Wall) -> WallSpan<'r> {
+        WallSpan {
+            section: &self.ctx.section,
+            wall,
+            strand: strand.id,
+            regions: &strand.root_regions,
+            zone: Zone::Crown,
+            events: [None; 2],
+        }
     }
 }

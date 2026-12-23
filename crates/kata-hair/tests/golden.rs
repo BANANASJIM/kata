@@ -8,78 +8,78 @@ use blake2::digest::consts::U16;
 use blake2::{Blake2b, Digest};
 use kata_model::{Mesh, Values};
 
-/// `[points, corners, faces, attributes]` digests of each fixture, taken on `main@03aca78`.
+/// `[points, corners, faces, attributes]` digests of each fixture.
 const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f1",
         [
-            "0dca5acb37fcf491a61210939ed19398",
-            "dfbc43beca667c2fd88206ac45f96b5b",
-            "83e0597a6d183ea9ea2f6fb4cf184873",
-            "55994f7eaae91f93d40529e8932e6d51",
+            "cd72186cd27e0591fd1d66fece48ce39",
+            "26f8a50e526304db0d80f80a446a9cf2",
+            "3f41bf0866493f85ae1eb94326b63e8f",
+            "b3c3ed6ac14aa11f6c0a8e121a120439",
         ],
     ),
     (
         "f2",
         [
-            "9266cb80ada2ff72f83e94113aca85a7",
-            "678f6964e908512819deee8325f98842",
-            "2ec79cda88e92c4adb5dcdabc2761925",
-            "d6191395f8dec7be0dbc6dd3524e6b49",
+            "e3410019ad8700d52fbd0ca1565ceb1e",
+            "eedd22f40b66f2e09b66811b103e5101",
+            "5aca105bda0c18e82b44207dd38c2d58",
+            "109be3ee48cf80c7ad7f0a684973a803",
         ],
     ),
     (
         "f3",
         [
-            "1f460e7b9ba0023fbea8c37675bfe0fd",
-            "1c6a6cc29caa623fad26b7792a621991",
-            "389ad7431a79ac31b0bef1416aa4fcc0",
-            "201a498aa6765edb985acfacd7c5f023",
+            "a86c77ea1d9a9ac33dd46f97683e8798",
+            "c9a69d76a13ea417382258cb7852a76e",
+            "9e564dd1d274d0c8c2700c54fd2a3a7a",
+            "d20ae32ca1bf86fc7c20cc7a6219e4ab",
         ],
     ),
     (
         "f4",
         [
-            "c9d8cbbc3f48e731f68cd7ce7b0e232d",
-            "9631e28498c6f6fb8a5e23b2f49c3f42",
-            "49f20f08d74e2b3718db9d5febebc337",
-            "7b7effe8a5d87310811c764f76289bce",
+            "491eea5cb6bc50400cad8c6f093dc170",
+            "8b57c5ceebe5f051a551c5e815e6e477",
+            "36f7970fdd1a840e7839a4fda5b3b9bf",
+            "a9c63e0a51ba8e71f3189fabe6c48755",
         ],
     ),
     (
         "f5",
         [
-            "bef1aec27b4ad8ec22fe8801d1e2f54d",
-            "e08b22d0d76a8a78a9d086e09334f7d4",
-            "3813dc18718527e2f10e506b575bb74d",
-            "2197ee4f95fbe6c24fcbf072dba507c2",
+            "99e9a10882ded4eff571daaff980682a",
+            "fcd937aaa07c5fd34403d6d85bbd86ea",
+            "757a06f3036e26a4c7393dfb1df3e6a8",
+            "457cbe214cff42ab8f79e625a96e7bfb",
         ],
     ),
     (
         "f6",
         [
-            "8de7eadaef950232dcbc3041d17a946e",
-            "702a3aa3c5b5e01cf6f6122c8dc6640c",
-            "173788eec3edb923a5c30e7e271920ab",
-            "ebc765a002e6afc07bbeefcbe9980303",
+            "c3168e8dd5589a7f65278279f6c97ebc",
+            "c223e08e59937a393bff076b7f85bbc3",
+            "eeb1de754428a55cf0c44cbd403dc2a9",
+            "53a80c7a1a1a8c5cc4c3675f3e7f9319",
         ],
     ),
     (
         "f7",
         [
-            "1533dc23a3c4ac7f8557525ebf74c898",
-            "c2787ffdca53d60684aa0700d7e77341",
-            "83e0597a6d183ea9ea2f6fb4cf184873",
-            "83ac20dca8370c28926be26822d8b7ef",
+            "1ad0c7af6aefca47623bffda29f74b3c",
+            "2a5427e6f8c7256cb93c6b598214af67",
+            "3f41bf0866493f85ae1eb94326b63e8f",
+            "74bf3fe75bd0a78e0b6e0e8a644f27e6",
         ],
     ),
     (
         "f1_arched",
         [
-            "8ddff447010e2f81f6a066f52ecfaeb0",
-            "ee27044a35e0054d4da27453ae3766fd",
-            "3288a2c588afb4fefc034f7e1ef5fb9b",
-            "caaa0e4232052925fea0279f3751ee2e",
+            "f07b767eeacf97953e7224cc87444a8c",
+            "ba24da44cb4c53eaee3a130fe21085b3",
+            "5b939dd18c4abb1af5edfb9f5e143fc7",
+            "ac0328e372716cb9ae7ca66afe3e5db8",
         ],
     ),
 ];
@@ -146,7 +146,10 @@ fn digests(mesh: &Mesh) -> [String; 4] {
 
 #[test]
 fn fixture_geometry_matches_the_golden_digests() {
-    let actual: Vec<_> = fixtures::all().iter().map(|f| (f.name, digests(&f.mesh()))).collect();
+    let actual: Vec<_> = fixtures::all()
+        .iter()
+        .map(|f| (f.name, digests(&f.sweep_with(&serde_json::json!({})).0)))
+        .collect();
     let golden: Vec<_> = GOLDEN
         .iter()
         .map(|&(name, columns)| (name, columns.map(str::to_owned)))

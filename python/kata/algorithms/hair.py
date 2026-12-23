@@ -202,6 +202,19 @@ def _parse_bank(bank: Sequence[int] | str | None) -> tuple[list[int] | None, str
     return out, None
 
 
+def _release_spec(release_aspect: float, release_rings: int) -> dict[str, Any]:
+    if isinstance(release_rings, (bool, np.bool_)) or not isinstance(release_rings, (int, np.integer)):
+        message = f"release_rings must be an integer, got {type(release_rings).__name__}"
+        raise TypeError(message)
+    if release_rings < 1:
+        message = f"release_rings must be at least 1, got {release_rings}"
+        raise ValueError(message)
+    return {
+        "release_aspect": _parse_real_scalar(release_aspect, "release_aspect"),
+        "release_rings": int(release_rings),
+    }
+
+
 def _surface_whole(curves: Geometry) -> dict[str, Any]:
     return {k: v for k, v in curves.whole.items() if k != "deliver"}
 
@@ -407,6 +420,8 @@ def hair_cards(  # noqa: PLR0913
     uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
     cap_roots: bool = True,
+    release_aspect: float = 1.0,
+    release_rings: int = 4,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -426,6 +441,9 @@ def hair_cards(  # noqa: PLR0913
     integer attributes (`curve_group`, `curve_structure`, `curve_bundle_role`, `curve_braid_strand`,
     etc.) onto `face[...]`, preserved `whole["materials"]`, and propagated `morph/*` targets. Bind
     secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
+
+    Below a Y-split the children part over `release_aspect` times the distance between their centers, in
+    `release_rings` rings that turn smoothly from slices of the trunk into the children's own sections.
 
     `report["diagnostics"]` measures the swept mesh without judging it: `max_segment_turn_deg` of the guides,
     `max_normal_step_m` and `max_lateral_step_m` of one section column across one station interval, `zones`
@@ -456,6 +474,7 @@ def hair_cards(  # noqa: PLR0913
         "uv_density": uv_density,
         "uv_slots": uv_slots,
         "cap_roots": cap_roots,
+        **_release_spec(release_aspect, release_rings),
     }
     mesh, report = native.hair_cards(_pack_curves(guides), spec)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
@@ -481,6 +500,8 @@ def hair_canopy(  # noqa: PLR0913
     uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
     cap_roots: bool = True,
+    release_aspect: float = 1.0,
+    release_rings: int = 4,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -491,25 +512,30 @@ def hair_canopy(  # noqa: PLR0913
     of per-seam weights, `tuple` longitudinal profile `(root, ..., split)` applied across every seam even
     when its length matches `seams_welded`, nested per-seam `(root, mid, split)` tuples, or mapping
     `{"root": ..., "mid": ..., "split": ...}` / `{seam_index: depth_or_profile, "default": ...}`). At
-    `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly detaches into independent
-    closed volumetric locks (`u in [split_u, 1.0]`) with smooth width-blended transitions and continuous
-    outer normals, supporting all `hair_cards` cross-sections, tips, and downstream `out_degree >= 2`
-    Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting line) with optional `bank`
-    (explicit 2-bank sequence, integer attribute name such as `"curve_group"`, or automatic geometric
-    classification) and `seam_depth_m` to weld two opposing guide banks along a recessed curved parting
-    valley with smooth C1 crown-shoulder transition rings instead of a single-point radial apex. Place the
-    bank roots to either side of `root_seam`, not on it: the shoulders need that width, and
-    `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
-    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`,
-    zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
-    `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
+    `u == split_u` (uniform scalar or per-strand sequence), each seam starts to open: over `release_aspect` times
+    the distance between the two strands, in `release_rings` rings, the welded section turns smoothly into each
+    lock's own section while two side walls close the cleft. A larger `release_aspect` opens the seam more slowly.
+    Below that the locks are independent closed volumes with continuous outer normals, supporting all `hair_cards`
+    cross-sections, tips, and downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open
+    edge-curve parting line) with optional `bank` (explicit 2-bank sequence, integer attribute name such as
+    `"curve_group"`, or automatic geometric classification) and `seam_depth_m` to weld two opposing guide banks
+    along a recessed curved parting valley instead of a single-point radial apex. The ridge follows a smooth curve
+    through the points of `root_seam`, with two spans per authored one. Strands rooted beyond a seam end fan around
+    it, and the valley fades out there. With `wrap=True` the ridge ends inside the ring of roots, even if
+    `root_seam` reaches further. Place the bank roots to either side of `root_seam`, not on it: the shoulders need
+    that width, and `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
+    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`, zero-overlap
+    `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`, `region/inner`, discrete
+    curve integer attributes, `morph/*`, and `whole["materials"]`).
 
     `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
     `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
-    `release_end_u`, `gap_at_release_end_m` (negative where the free rims overlap), `max_fold_deg`,
-    `max_normal_step_m` and `max_lateral_step_m`. With `root_seam`, `report["parting"]` measures the crown:
-    `pole_strands` rooted beyond the front and back seam ends, `min_owned_seam_len_m`, `max_ridge_step_m`,
-    `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`; otherwise it is `None`.
+    `release_end_u`, `release_clamped` (the guides end before the full release), `rings_in_release`,
+    `gap_at_release_end_m` (negative where the free rims overlap), `max_fold_deg`, `max_normal_step_m` and
+    `max_lateral_step_m`. With `root_seam`, `report["parting"]` measures the crown:
+    `pole_strands` rooted beyond the front and back seam ends, `seam_inset_m` cut off those ends,
+    `min_owned_seam_len_m`, `max_ridge_step_m`, `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`;
+    otherwise it is `None`.
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={
@@ -560,6 +586,7 @@ def hair_canopy(  # noqa: PLR0913
         "uv_density": uv_density,
         "uv_slots": uv_slots,
         "cap_roots": cap_roots,
+        **_release_spec(release_aspect, release_rings),
     }
     packed_seam = None if root_seam is None else _pack_curves(root_seam)
     mesh, report = native.hair_canopy(_pack_curves(guides), spec, root_seam=packed_seam)

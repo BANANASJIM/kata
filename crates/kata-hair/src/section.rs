@@ -28,6 +28,13 @@ const fn pv(x: f64, y: f64, u_s: f64, is_outer: bool, crease: bool) -> ProfileVe
     }
 }
 
+/// The outer wall runs from the left to the right rim, the inner wall back from right to left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wall {
+    Outer = 0,
+    Inner = 1,
+}
+
 /// Resolved cross-section profile.
 #[derive(Clone, Debug)]
 pub struct SectionProfile {
@@ -422,53 +429,81 @@ impl SectionProfile {
         }
     }
 
+    /// Number of longitudinal strips on one wall of a closed section, or on the only wall of an open one.
+    #[must_use]
+    pub const fn wall_strips(&self, wall: Wall) -> usize {
+        match wall {
+            Wall::Outer => self.right_edge,
+            Wall::Inner => self.vertices.len() - self.right_edge,
+        }
+    }
+
+    /// Section vertex at step `k` along a wall.
+    #[must_use]
+    pub const fn wall_vertex(&self, wall: Wall, k: usize) -> usize {
+        match wall {
+            Wall::Outer => k,
+            Wall::Inner => (self.right_edge + k) % self.vertices.len(),
+        }
+    }
+
+    /// Strip coordinate of every wall vertex, growing from 0 to 1 along the wall's walking direction.
+    #[must_use]
+    pub fn wall_u(&self, wall: Wall) -> Vec<f64> {
+        (0..=self.wall_strips(wall))
+            .map(|k| {
+                let u_s = self.vertices[self.wall_vertex(wall, k)].u_s;
+                if wall == Wall::Outer { u_s } else { 1.0 - u_s }
+            })
+            .collect()
+    }
+
+    /// Transverse position of vertex `j` between the left rim at -1 and the right rim at 1.
+    #[must_use]
+    pub fn lateral(&self, j: usize) -> f64 {
+        let (left, right) = (self.vertices[0].x, self.vertices[self.right_edge].x);
+        if j == 0 {
+            -1.0
+        } else if j == self.right_edge {
+            1.0
+        } else {
+            (2.0f64.mul_add(self.vertices[j].x, -(left + right)) / (right - left)).clamp(-1.0, 1.0)
+        }
+    }
+
     /// Returns true if the strip face `j -> j+1` lies on the outer wall.
     #[must_use]
     pub const fn strip_is_outer(&self, j: usize) -> bool {
         !self.closed || j < self.right_edge
     }
 
-    /// Evaluates the section's normalized outer (`0..=right_edge`) or inner (`right_edge..len, 0`) height `y`
-    /// at normalized width fraction `u_frac in [0, 1]`.
+    /// The walls the section has.
     #[must_use]
-    pub fn sample_wall_y(&self, u_frac: f64, is_outer: bool) -> f64 {
-        let u_clamped = u_frac.clamp(0.0, 1.0);
-        let n_verts = self.vertices.len();
-        if is_outer || !self.closed {
-            let right_idx = self.right_edge;
-            for idx in 0..right_idx {
-                let v0 = self.vertices[idx];
-                let v1 = self.vertices[idx + 1];
-                if u_clamped <= v1.u_s || idx + 1 == right_idx {
-                    let span = v1.u_s - v0.u_s;
-                    let frac = if span.abs() > 1e-9 {
-                        ((u_clamped - v0.u_s) / span).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    return (v1.y - v0.y).mul_add(frac, v0.y);
-                }
-            }
-            return self.vertices[right_idx].y;
+    pub const fn walls(&self) -> &'static [Wall] {
+        if self.closed {
+            &[Wall::Outer, Wall::Inner]
+        } else {
+            &[Wall::Outer]
         }
-        // Inner wall walks from right_edge (u_s = 1) back to 0 (u_s = 0); iterate left-to-right by reversing.
-        let inner_edges = n_verts - self.right_edge;
-        for step in 0..inner_edges {
-            let idx_a = (self.right_edge + inner_edges - step) % n_verts;
-            let idx_b = (self.right_edge + inner_edges - step - 1) % n_verts;
-            let v0 = self.vertices[idx_a];
-            let v1 = self.vertices[idx_b];
-            if u_clamped <= v1.u_s || step + 1 == inner_edges {
-                let span = v1.u_s - v0.u_s;
-                let frac = if span.abs() > 1e-9 {
-                    ((u_clamped - v0.u_s) / span).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                return (v1.y - v0.y).mul_add(frac, v0.y);
-            }
-        }
-        self.vertices[self.right_edge].y
+    }
+
+    /// Point `[x, y]` of a wall at strip coordinate `u_s`, measured from the left rim on both walls.
+    #[must_use]
+    pub fn sample_wall(&self, u_s: f64, wall: Wall) -> [f64; 2] {
+        let last = self.wall_strips(wall) - 1;
+        let edge = |k: usize| [k, k + 1].map(|k| self.vertices[self.wall_vertex(wall, k)]);
+        let strip = (0..last)
+            .find(|&k| {
+                let [from, to] = edge(k);
+                (from.u_s.min(to.u_s)..=from.u_s.max(to.u_s)).contains(&u_s)
+            })
+            .unwrap_or(last);
+        let [from, to] = edge(strip);
+        let along = (u_s - from.u_s) / (to.u_s - from.u_s);
+        [
+            (to.x - from.x).mul_add(along, from.x),
+            (to.y - from.y).mul_add(along, from.y),
+        ]
     }
 
     /// Smooth-group bucket index for strip face `j` within one strand: increments across every creased profile vertex.
