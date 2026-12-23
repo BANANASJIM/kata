@@ -413,9 +413,10 @@ def hair_cards(  # noqa: PLR0913
     """Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
 
     Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
-    only when absent or collinear). Supports closed 6-8-vert anime cross-sections (`"crescent"`,
-    `"diamond"`, `"m_ridge"`, `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with crisp
-    crease-split ridge normals, manifold `out_degree >= 2` splits, clean tips (`"welded_point"`,
+    only when absent or collinear). Supports closed 6-8-vert curved-flank anime cross-sections (`"crescent"`,
+    `"diamond"`, `"m_ridge"`, `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with angle-weighted
+    smooth normals (creased only at outer/inner side rims and `m_ridge` central groove), smooth organic
+    manifold `out_degree >= 2` Y-splits, clean tips (`"welded_point"`,
     `"quad_chisel"`, `"blunt_cap"`), root-to-tip tapered `root_thickness_floor`
     (`(1 - u) * half_width * root_thickness_floor` on closed sections), dual UV (`uv` strand atlas
     supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` with `uv_density` `"area"` LPT
@@ -475,17 +476,18 @@ def hair_canopy(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`.
 
-    For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices with smooth
-    normals and sculpted `flute_depth` (scalar float, 1D `list` of per-seam weights, `tuple` longitudinal
-    profile `(root, ..., split)` applied across every seam even when its length matches `seams_welded`,
-    nested per-seam `(root, mid, split)` tuples, or mapping `{"root": ..., "mid": ..., "split": ...}` /
-    `{seam_index: depth_or_profile, "default": ...}`). At
+    For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices bridged along
+    normal-projected cubic Hermite dome arcs with C1 cosine-sculpted `flute_depth` (scalar float, 1D `list`
+    of per-seam weights, `tuple` longitudinal profile `(root, ..., split)` applied across every seam even
+    when its length matches `seams_welded`, nested per-seam `(root, mid, split)` tuples, or mapping
+    `{"root": ..., "mid": ..., "split": ...}` / `{seam_index: depth_or_profile, "default": ...}`). At
     `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly detaches into independent
-    closed volumetric locks (`u in [split_u, 1.0]`) supporting all `hair_cards` cross-sections, tips, and
-    downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting
-    line) with optional `bank` (explicit 2-bank sequence, integer attribute name such as `"curve_group"`,
-    or automatic geometric classification) and `seam_depth_m` to weld two opposing guide banks along a
-    recessed curved parting valley with smooth shoulders instead of a single-point radial apex. Set
+    closed volumetric locks (`u in [split_u, 1.0]`) with smooth width-blended transitions and continuous
+    outer normals, supporting all `hair_cards` cross-sections, tips, and downstream `out_degree >= 2`
+    Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting line) with optional `bank`
+    (explicit 2-bank sequence, integer attribute name such as `"curve_group"`, or automatic geometric
+    classification) and `seam_depth_m` to weld two opposing guide banks along a recessed curved parting
+    valley with smooth C1 crown-shoulder transition rings instead of a single-point radial apex. Set
     `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`,
     zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
     `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).

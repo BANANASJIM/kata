@@ -1489,3 +1489,50 @@ def test_braid_and_sub_strands_preserve_local_edge_regions_and_helix_rejects_coa
         curve.curve_helix(nu_curve, radius_m=0.02, turns=1.0)
     with pytest.raises(ValueError, match="phase jump"):
         curve.curve_helix(nu_curve, radius_m=0.02, pitch_m=0.8)
+
+
+def test_curve_resample_max_turn_deg_u_turn_and_straight_run_budget() -> None:
+    # 0.5m straight shaft ending in a tight 180-degree semicircular curl hook (radius 0.02m).
+    pts: list[list[float]] = [[0.0, 0.52, 0.0], [0.0, 0.27, 0.0], [0.0, 0.02, 0.0]]
+    r = 0.02
+    for k in range(1, 7):
+        ang = math.pi * k / 6.0
+        pts.append([r * (1.0 - math.cos(ang)), 0.02 - r * math.sin(ang), 0.0])
+    n = len(pts)
+    hook = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.linspace(0.015, 0.002, n, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.003, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+
+    # Pure max_turn_deg mode: tight 180-degree U-turn stays <= 12 deg/segment while straight shaft stays lean.
+    for mode in ("catmull_rom", "cubic_bspline"):
+        out, rep = curve.curve_resample(hook, max_turn_deg=12.0, interpolation=mode)
+        _assert_curve_ir_valid(out)
+        curv = curve.curve_curvature(out)
+        assert curv["worst_kink_deg"] <= 12.05, f"{mode} exceeded max_turn_deg: {curv}"
+        y = out.point["position"][:, 1]
+        assert int((y > 0.15).sum()) <= 6, f"{mode} over-sampled straight shaft"
+        assert int((y < 0.05).sum()) >= 12, f"{mode} under-sampled 180-deg U-turn"
+        assert rep["output_points"] == len(out.point["position"])
+
+    # Combining count + max_turn_deg enforces at least `count` samples AND bounds turn angle.
+    combined, rep_c = curve.curve_resample(hook, count=10, max_turn_deg=15.0, interpolation="catmull_rom")
+    assert rep_c["output_points"] >= 10
+    assert curve.curve_curvature(combined)["worst_kink_deg"] <= 15.05
+
+    # Combining step_m + max_turn_deg enforces both spatial spacing and turn-angle bound.
+    stepped, _ = curve.curve_resample(hook, step_m=0.10, max_turn_deg=15.0, interpolation="catmull_rom")
+    assert curve.curve_curvature(stepped)["worst_kink_deg"] <= 15.05
+    e = stepped.edge["point"]
+    seg_lens = np.linalg.norm(stepped.point["position"][e[:, 1]] - stepped.point["position"][e[:, 0]], axis=1)
+    assert float(seg_lens.max()) <= 0.11
+
+    for bad in (0.0, -10.0, 180.0, 220.0):
+        with pytest.raises(ValueError, match="max_turn_deg"):
+            curve.curve_resample(hook, max_turn_deg=bad, interpolation="catmull_rom")

@@ -15,9 +15,8 @@ use crate::builder::{
 };
 use crate::section::{SectionProfile, TipMode};
 use crate::{
-    BranchState, CardsSpec, SweepContext, alloc_strip_groups, compute_uv_slots, edge_regions, morph_lerp,
-    parse_uv_density, parse_uv_layout, root_uv_lerp, rotated_frame, segment_edge_at_u, strand_physical_dims,
-    sweep_segment,
+    BranchState, CardsSpec, SweepContext, compute_uv_slots, edge_regions, morph_lerp, parse_uv_density,
+    parse_uv_layout, root_uv_lerp, rotated_frame, segment_edge_at_u, strand_physical_dims, sweep_segment,
 };
 
 const MIN_LEN: f64 = 1e-9;
@@ -171,6 +170,15 @@ struct StrandCanopyUv {
     uv1_tip_cap_v: [f64; 2],
 }
 
+struct DetachedHandoff {
+    strand_idx: usize,
+    start_ring: Vec<u64>,
+    start_v: f64,
+    start_s: DVec3,
+    start_t: DVec3,
+    detach_width_blend: Option<(f64, f64, f64, f64)>,
+}
+
 struct PartingPolyline {
     pts: Vec<DVec3>,
     normals: Option<Vec<DVec3>>,
@@ -279,6 +287,42 @@ struct PartingLayout {
     left_taus: Vec<f64>,
 }
 
+#[inline]
+fn smoothstep01(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * 2.0f64.mul_add(-c, 3.0)
+}
+
+#[inline]
+fn cosine_flute_weight(x_norm: f64) -> f64 {
+    f64::midpoint(1.0, (std::f64::consts::PI * x_norm.clamp(-1.0, 1.0)).cos())
+}
+
+/// Evaluates a normal-projected cubic Hermite dome arc between `(p_a, n_a)` and `(p_b, n_b)` at `t in [0, 1]`.
+///
+/// Reduces identically to linear interpolation on flat fans (`n_a == n_b` perpendicular to `p_b - p_a`) while
+/// tracking curved crown domes to fourth order without chord-sagitta faceting.
+fn hermite_dome_point(p_a: DVec3, n_a: DVec3, p_b: DVec3, n_b: DVec3, t: f64) -> DVec3 {
+    let tc = t.clamp(0.0, 1.0);
+    let d = p_b - p_a;
+    let len = d.length();
+    if len <= MIN_LEN || n_a.dot(n_b) <= 0.0 {
+        return p_a.lerp(p_b, tc);
+    }
+    let max_proj = 0.45 * len;
+    let da = d.dot(n_a).clamp(-max_proj, max_proj);
+    let db = d.dot(n_b).clamp(-max_proj, max_proj);
+    let t_a = d - n_a * da;
+    let t_b = d - n_b * db;
+    let t2 = tc * tc;
+    let t3 = t2 * tc;
+    let h00 = 2.0f64.mul_add(t3, (-3.0f64).mul_add(t2, 1.0));
+    let h10 = (-2.0f64).mul_add(t2, t3 + tc);
+    let h01 = (-2.0f64).mul_add(t3, 3.0 * t2);
+    let h11 = t3 - t2;
+    p_a * h00 + t_a * h10 + p_b * h01 + t_b * h11
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn sample_profile(profile: &[f64], t: f64) -> f64 {
     let n = profile.len();
@@ -291,7 +335,7 @@ fn sample_profile(profile: &[f64], t: f64) -> f64 {
     let tc = t.clamp(0.0, 1.0) * ((n - 1) as f64);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let idx = (tc.floor() as usize).min(n - 2);
-    let frac = tc - (idx as f64);
+    let frac = smoothstep01(tc - (idx as f64));
     (profile[idx + 1] - profile[idx]).mul_add(frac, profile[idx])
 }
 
@@ -713,10 +757,30 @@ fn cap_wrapped_crown_dome(
     let p_crown_out = builder.alloc_point(crown_out_pos, 0.0, &avg_morph);
     let p_crown_in = builder.alloc_point(crown_in_pos, 0.0, &avg_morph);
 
+    // Insert a smooth concentric mid-ring halfway from the crown apex to `rings_0` with parabolic dome lift
+    // (0.75 * dome_lift = 0.5 * dome_lift + 0.25 * dome_lift) so the zenith cap is a smooth hemisphere rather than a cone.
+    let mut mid_seam_out = Vec::with_capacity(n_strands);
+    let mut mid_seam_in = Vec::with_capacity(n_strands);
+    for si in 0..n_strands {
+        let st = &stations_0[si];
+        let p0_o = builder.point(rings_0[si].outer[0]);
+        let p0_i = builder.point(rings_0[si].inner[inner_edges]);
+        let pm_o = crown_out_pos.lerp(p0_o, 0.5) + r_avg * (0.25 * dome_lift);
+        let pm_i = crown_in_pos.lerp(p0_i, 0.5);
+        builder.set_active_root_uv([
+            f32::midpoint(avg_root_uv[0], st.root_uv[0]),
+            f32::midpoint(avg_root_uv[1], st.root_uv[1]),
+        ]);
+        let m_mid = avg_morphs(&avg_morph, &st.morphs);
+        mid_seam_out.push(builder.alloc_point(pm_o, 0.0, &m_mid));
+        mid_seam_in.push(builder.alloc_point(pm_i, 0.0, &m_mid));
+    }
+
     for si in 0..n_strands {
         builder.set_active_int_attrs(strand_int_attrs[si].clone());
         let uv = &uv_bands[si];
         let ring = &rings_0[si];
+        let st = &stations_0[si];
         let regions = &root_regions[si];
         let strand_id = orig_strand_indices[si];
         let du0 = uv.u0_range[1] - uv.u0_range[0];
@@ -725,17 +789,49 @@ fn cap_wrapped_crown_dome(
 
         let v0_top = to_f32(uv.v0_crown_top);
         let v0_bot = map_v0(uv.v0_body_range, 0.0);
+        let v0_mid = f32::midpoint(v0_top, v0_bot);
         let v1_o_top = to_f32(uv.uv1_outer_crown_top);
         let v1_o_bot = map_v0(uv.uv1_outer_body_v, 0.0);
+        let v1_o_mid = f32::midpoint(v1_o_top, v1_o_bot);
         let v1_i_top = to_f32(uv.uv1_root_cap_v[0]);
         let v1_i_bot = to_f32(uv.uv1_root_cap_v[1]);
+        let v1_i_mid = f32::midpoint(v1_i_top, v1_i_bot);
         let u0_mid = to_f32(f64::midpoint(uv.u0_range[0], uv.u0_range[1]));
         let u1_o_mid = to_f32(f64::midpoint(uv.uv1_outer_u[0], uv.uv1_outer_u[1]));
         let u1_i_mid = to_f32(f64::midpoint(uv.uv1_inner_u[0], uv.uv1_inner_u[1]));
 
+        builder.set_active_root_uv([
+            f32::midpoint(avg_root_uv[0], st.root_uv[0]),
+            f32::midpoint(avg_root_uv[1], st.root_uv[1]),
+        ]);
+        let m_mid = avg_morphs(&avg_morph, &st.morphs);
+        let nxt = (si + 1) % n_strands;
+
+        let mut mid_out = Vec::with_capacity(r_idx + 1);
+        mid_out.push(mid_seam_out[si]);
+        for &pid in ring.outer.iter().take(r_idx).skip(1) {
+            let p_j = builder.point(pid);
+            let pm = crown_out_pos.lerp(p_j, 0.5) + r_avg * (0.25 * dome_lift);
+            mid_out.push(builder.alloc_point(pm, 0.0, &m_mid));
+        }
+        mid_out.push(mid_seam_out[nxt]);
+
+        let mut mid_in = Vec::with_capacity(inner_edges + 1);
+        mid_in.push(mid_seam_in[nxt]);
+        for &pid in ring.inner.iter().take(inner_edges).skip(1) {
+            let p_j = builder.point(pid);
+            let pm = crown_in_pos.lerp(p_j, 0.5);
+            mid_in.push(builder.alloc_point(pm, 0.0, &m_mid));
+        }
+        mid_in.push(mid_seam_in[si]);
+
         for j in 0..r_idx {
             let us0 = section.vertices[j].u_s;
             let us1 = section.vertices[j + 1].u_s;
+            let u0_0 = to_f32(du0.mul_add(us0, uv.u0_range[0]));
+            let u0_1 = to_f32(du0.mul_add(us1, uv.u0_range[0]));
+            let u1_0 = to_f32(du1_o.mul_add(us0, uv.uv1_outer_u[0]));
+            let u1_1 = to_f32(du1_o.mul_add(us1, uv.uv1_outer_u[0]));
             let c_apex = PolyCorner {
                 point_id: p_crown_out,
                 smooth_group: canopy_outer_group,
@@ -745,25 +841,44 @@ fn cap_wrapped_crown_dome(
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            let c0 = PolyCorner {
+            let cm0 = PolyCorner {
+                point_id: mid_out[j],
+                smooth_group: canopy_outer_group,
+                uv0: [u0_0, v0_mid],
+                uv1: [u1_0, v1_o_mid],
+                tangent_u: ring.s,
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
+            };
+            let cm1 = PolyCorner {
+                point_id: mid_out[j + 1],
+                smooth_group: canopy_outer_group,
+                uv0: [u0_1, v0_mid],
+                uv1: [u1_1, v1_o_mid],
+                tangent_u: ring.s,
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
+            };
+            let cb0 = PolyCorner {
                 point_id: ring.outer[j],
                 smooth_group: canopy_outer_group,
-                uv0: [to_f32(du0.mul_add(us0, uv.u0_range[0])), v0_bot],
-                uv1: [to_f32(du1_o.mul_add(us0, uv.uv1_outer_u[0])), v1_o_bot],
+                uv0: [u0_0, v0_bot],
+                uv1: [u1_0, v1_o_bot],
                 tangent_u: ring.s,
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            let c1 = PolyCorner {
+            let cb1 = PolyCorner {
                 point_id: ring.outer[j + 1],
                 smooth_group: canopy_outer_group,
-                uv0: [to_f32(du0.mul_add(us1, uv.u0_range[0])), v0_bot],
-                uv1: [to_f32(du1_o.mul_add(us1, uv.uv1_outer_u[0])), v1_o_bot],
+                uv0: [u0_1, v0_bot],
+                uv1: [u1_1, v1_o_bot],
                 tangent_u: ring.s,
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            builder.push_tri([c_apex, c0, c1], regions, true, strand_id);
+            builder.push_tri([c_apex, cm0, cm1], regions, true, strand_id);
+            builder.push_quad([cm0, cb0, cb1, cm1], regions, true, strand_id);
         }
 
         for j in 0..inner_edges {
@@ -771,6 +886,10 @@ fn cap_wrapped_crown_dome(
             let sec_j1 = (sec_j + 1) % m;
             let us0 = 1.0 - section.vertices[sec_j].u_s;
             let us1 = 1.0 - section.vertices[sec_j1].u_s;
+            let u0_0 = to_f32(du0.mul_add(us0, uv.u0_range[0]));
+            let u0_1 = to_f32(du0.mul_add(us1, uv.u0_range[0]));
+            let u1_0 = to_f32(du1_i.mul_add(us0, uv.uv1_inner_u[0]));
+            let u1_1 = to_f32(du1_i.mul_add(us1, uv.uv1_inner_u[0]));
             let c_apex = PolyCorner {
                 point_id: p_crown_in,
                 smooth_group: canopy_inner_group,
@@ -780,25 +899,44 @@ fn cap_wrapped_crown_dome(
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            let c0 = PolyCorner {
+            let cm0 = PolyCorner {
+                point_id: mid_in[j],
+                smooth_group: canopy_inner_group,
+                uv0: [u0_0, v0_mid],
+                uv1: [u1_0, v1_i_mid],
+                tangent_u: -ring.s,
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
+            };
+            let cm1 = PolyCorner {
+                point_id: mid_in[j + 1],
+                smooth_group: canopy_inner_group,
+                uv0: [u0_1, v0_mid],
+                uv1: [u1_1, v1_i_mid],
+                tangent_u: -ring.s,
+                tangent_v: -ring.t,
+                flow: [0.0, -1.0],
+            };
+            let cb0 = PolyCorner {
                 point_id: ring.inner[j],
                 smooth_group: canopy_inner_group,
-                uv0: [to_f32(du0.mul_add(us0, uv.u0_range[0])), v0_bot],
-                uv1: [to_f32(du1_i.mul_add(us0, uv.uv1_inner_u[0])), v1_i_bot],
+                uv0: [u0_0, v0_bot],
+                uv1: [u1_0, v1_i_bot],
                 tangent_u: -ring.s,
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            let c1 = PolyCorner {
+            let cb1 = PolyCorner {
                 point_id: ring.inner[j + 1],
                 smooth_group: canopy_inner_group,
-                uv0: [to_f32(du0.mul_add(us1, uv.u0_range[0])), v0_bot],
-                uv1: [to_f32(du1_i.mul_add(us1, uv.uv1_inner_u[0])), v1_i_bot],
+                uv0: [u0_1, v0_bot],
+                uv1: [u1_1, v1_i_bot],
                 tangent_u: -ring.s,
                 tangent_v: -ring.t,
                 flow: [0.0, -1.0],
             };
-            builder.push_tri([c_apex, c0, c1], regions, false, strand_id);
+            builder.push_tri([c_apex, cm0, cm1], regions, false, strand_id);
+            builder.push_quad([cm0, cb0, cb1, cm1], regions, false, strand_id);
         }
     }
 }
@@ -977,6 +1115,10 @@ fn cap_parted_crown_seam(
 
     let mut seam_out_pids = Vec::with_capacity(tau_s.len());
     let mut seam_in_pids = Vec::with_capacity(if section.closed { tau_s.len() } else { 0 });
+    let mut seam_normals = Vec::with_capacity(tau_s.len());
+    let mut seam_hths = Vec::with_capacity(tau_s.len());
+    let mut seam_morphs = Vec::with_capacity(tau_s.len());
+    let mut seam_root_uvs = Vec::with_capacity(tau_s.len());
     let last_s = tau_s.len() - 1;
     let front_anchor_out = builder.point(rings_0[0].outer[0]);
     let back_anchor_out = builder.point(rings_0[n_r - 1].outer[r_idx]);
@@ -1013,14 +1155,19 @@ fn cap_parted_crown_seam(
             }
         }
         let m_avg = avg_morphs(&sr.morphs, &sl.morphs);
-        builder.set_active_root_uv([
+        let ruv_avg = [
             f32::midpoint(sr.root_uv[0], sl.root_uv[0]),
             f32::midpoint(sr.root_uv[1], sl.root_uv[1]),
-        ]);
+        ];
+        builder.set_active_root_uv(ruv_avg);
         seam_out_pids.push(builder.alloc_point(pos_out, 0.0, &m_avg));
         if section.closed {
             seam_in_pids.push(builder.alloc_point(q_pos + n_seam * (min_inner_y * hth_avg), 0.0, &m_avg));
         }
+        seam_normals.push(n_seam);
+        seam_hths.push(hth_avg);
+        seam_morphs.push(m_avg);
+        seam_root_uvs.push(ruv_avg);
     }
 
     let u_outer_bot: Vec<f64> = (0..=r_idx).map(|j| section.vertices[j].u_s).collect();
@@ -1033,14 +1180,209 @@ fn cap_parted_crown_seam(
 
     let need_open_end_caps = !wrap && section.closed && cap_roots;
 
+    // Build a smooth C1 bank-shoulder ring halfway between `seam_out_pids` and `rings_0` so the parting valley
+    // rolls smoothly over rounded crown shoulders instead of forming a sharp V-cleft crease.
+    let seam_out_pts: Vec<DVec3> = seam_out_pids.iter().map(|&pid| builder.point(pid)).collect();
+    let seam_in_pts: Vec<DVec3> = seam_in_pids.iter().map(|&pid| builder.point(pid)).collect();
+    let sample_seam_at_tau = |t_val: f64| -> (DVec3, Option<DVec3>, DVec3, f64) {
+        let mut lo = 0_usize;
+        for p in 0..last_s {
+            if tau_s[p + 1] >= t_val || p + 1 == last_s {
+                lo = p;
+                break;
+            }
+        }
+        let hi = (lo + 1).min(last_s);
+        let dt = tau_s[hi] - tau_s[lo];
+        let alpha = if dt > MIN_LEN {
+            ((t_val - tau_s[lo]) / dt).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p_o = seam_out_pts[lo].lerp(seam_out_pts[hi], alpha);
+        let p_i = section.closed.then(|| seam_in_pts[lo].lerp(seam_in_pts[hi], alpha));
+        let n_s = seam_normals[lo]
+            .lerp(seam_normals[hi], alpha)
+            .try_normalize()
+            .unwrap_or(seam_normals[lo]);
+        let hth_s = (seam_hths[hi] - seam_hths[lo]).mul_add(alpha, seam_hths[lo]);
+        (p_o, p_i, n_s, hth_s)
+    };
+
+    // Pre-allocate two smooth C1 bank-shoulder rings (t = 0.28 valley fillet, t = 0.68 crown shoulder)
+    // so both the parting trough and crown shoulder curve smoothly without sharp V-cleft creases.
+    let alloc_shoulder_pair = |builder: &mut CardBuilder,
+                               p_so: DVec3,
+                               p_si_opt: Option<DVec3>,
+                               n_s: DVec3,
+                               p_ro: DVec3,
+                               p_ri_opt: Option<DVec3>,
+                               n_r: DVec3,
+                               hth_ref: f64,
+                               morphs: &[[f32; 3]]|
+     -> ([u64; 2], [u64; 2]) {
+        let mut out_pair = [0_u64; 2];
+        let mut in_pair = [0_u64; 2];
+        let n_mid = (n_s + n_r).try_normalize().unwrap_or(n_s);
+        let min_gap = 0.15 * hth_ref;
+        for (idx, t_ring) in [0.28_f64, 0.68_f64].into_iter().enumerate() {
+            let sh_o = hermite_dome_point(p_so, n_s, p_ro, n_r, t_ring);
+            out_pair[idx] = builder.alloc_point(sh_o, 0.0, morphs);
+            if let (Some(p_si), Some(p_ri)) = (p_si_opt, p_ri_opt) {
+                let mut sh_i = hermite_dome_point(p_si, n_s, p_ri, n_r, t_ring);
+                let gap = (sh_o - sh_i).dot(n_mid);
+                if gap < min_gap {
+                    sh_i -= n_mid * (min_gap - gap);
+                }
+                in_pair[idx] = builder.alloc_point(sh_i, 0.0, morphs);
+            }
+        }
+        (out_pair, in_pair)
+    };
+
+    let mut right_seam_sh_out: Vec<[u64; 2]> = Vec::with_capacity(n_r.saturating_sub(1));
+    let mut right_seam_sh_in: Vec<[u64; 2]> =
+        Vec::with_capacity(if section.closed { n_r.saturating_sub(1) } else { 0 });
+    for k in 0..n_r.saturating_sub(1) {
+        let p_idx = b_r_idx[k + 1];
+        let n_r_avg = (stations_0[k].r + stations_0[k + 1].r)
+            .try_normalize()
+            .unwrap_or(stations_0[k].r);
+        let m_mid = avg_morphs(&seam_morphs[p_idx], &stations_0[k].morphs);
+        builder.set_active_root_uv([
+            f32::midpoint(seam_root_uvs[p_idx][0], stations_0[k].root_uv[0]),
+            f32::midpoint(seam_root_uvs[p_idx][1], stations_0[k].root_uv[1]),
+        ]);
+        let (op, ip) = alloc_shoulder_pair(
+            builder,
+            seam_out_pts[p_idx],
+            section.closed.then(|| seam_in_pts[p_idx]),
+            seam_normals[p_idx],
+            builder.point(rings_0[k].outer[r_idx]),
+            section.closed.then(|| builder.point(rings_0[k].inner[0])),
+            n_r_avg,
+            seam_hths[p_idx],
+            &m_mid,
+        );
+        right_seam_sh_out.push(op);
+        if section.closed {
+            right_seam_sh_in.push(ip);
+        }
+    }
+
+    let mut left_seam_sh_out: Vec<[u64; 2]> = Vec::with_capacity(n_l.saturating_sub(1));
+    let mut left_seam_sh_in: Vec<[u64; 2]> = Vec::with_capacity(if section.closed { n_l.saturating_sub(1) } else { 0 });
+    for k in 0..n_l.saturating_sub(1) {
+        let p_idx = b_l_idx[k + 1];
+        let si = n_r + k;
+        let n_l_avg = (stations_0[si].r + stations_0[si + 1].r)
+            .try_normalize()
+            .unwrap_or(stations_0[si].r);
+        let m_mid = avg_morphs(&seam_morphs[p_idx], &stations_0[si].morphs);
+        builder.set_active_root_uv([
+            f32::midpoint(seam_root_uvs[p_idx][0], stations_0[si].root_uv[0]),
+            f32::midpoint(seam_root_uvs[p_idx][1], stations_0[si].root_uv[1]),
+        ]);
+        let (op, ip) = alloc_shoulder_pair(
+            builder,
+            seam_out_pts[p_idx],
+            section.closed.then(|| seam_in_pts[p_idx]),
+            seam_normals[p_idx],
+            builder.point(rings_0[si].outer[r_idx]),
+            section.closed.then(|| builder.point(rings_0[si].inner[0])),
+            n_l_avg,
+            seam_hths[p_idx],
+            &m_mid,
+        );
+        left_seam_sh_out.push(op);
+        if section.closed {
+            left_seam_sh_in.push(ip);
+        }
+    }
+
+    // End shoulder vertex pairs at tau = 0 (front) and tau = 1 (back).
+    let (sh_front_r_o, sh_front_r_i, sh_front_l_o, sh_front_l_i, sh_back_r_o, sh_back_r_i, sh_back_l_o, sh_back_l_i) =
+        if wrap {
+            let n_f = (stations_0[0].r + stations_0[n_strands - 1].r)
+                .try_normalize()
+                .unwrap_or(stations_0[0].r);
+            builder.set_active_root_uv(seam_root_uvs[0]);
+            let (sh_front_out, sh_front_in) = alloc_shoulder_pair(
+                builder,
+                seam_out_pts[0],
+                section.closed.then(|| seam_in_pts[0]),
+                seam_normals[0],
+                builder.point(rings_0[0].outer[0]),
+                section.closed.then(|| builder.point(rings_0[0].inner[inner_edges])),
+                n_f,
+                seam_hths[0],
+                &seam_morphs[0],
+            );
+
+            let n_b = (stations_0[n_r - 1].r + stations_0[n_r].r)
+                .try_normalize()
+                .unwrap_or(stations_0[n_r - 1].r);
+            builder.set_active_root_uv(seam_root_uvs[last_s]);
+            let (sh_back_out, sh_back_in) = alloc_shoulder_pair(
+                builder,
+                seam_out_pts[last_s],
+                section.closed.then(|| seam_in_pts[last_s]),
+                seam_normals[last_s],
+                builder.point(rings_0[n_r - 1].outer[r_idx]),
+                section.closed.then(|| builder.point(rings_0[n_r - 1].inner[0])),
+                n_b,
+                seam_hths[last_s],
+                &seam_morphs[last_s],
+            );
+            (
+                sh_front_out,
+                sh_front_in,
+                sh_front_out,
+                sh_front_in,
+                sh_back_out,
+                sh_back_in,
+                sh_back_out,
+                sh_back_in,
+            )
+        } else {
+            // Open parted banks: free outer/inner rim meets at shared rim vertices along the free side edge.
+            let mk_free = |builder: &mut CardBuilder, p_seam_idx: usize, si: usize, ring_pid: u64| -> [u64; 2] {
+                let p_s = if section.closed {
+                    (seam_out_pts[p_seam_idx] + seam_in_pts[p_seam_idx]) * 0.5
+                } else {
+                    seam_out_pts[p_seam_idx]
+                };
+                let p_r = builder.point(ring_pid);
+                builder.set_active_root_uv(seam_root_uvs[p_seam_idx]);
+                [
+                    builder.alloc_point(
+                        hermite_dome_point(p_s, seam_normals[p_seam_idx], p_r, stations_0[si].r, 0.28),
+                        0.0,
+                        &seam_morphs[p_seam_idx],
+                    ),
+                    builder.alloc_point(
+                        hermite_dome_point(p_s, seam_normals[p_seam_idx], p_r, stations_0[si].r, 0.68),
+                        0.0,
+                        &seam_morphs[p_seam_idx],
+                    ),
+                ]
+            };
+            let sh_fr = mk_free(builder, 0, 0, rings_0[0].outer[0]);
+            let sh_fl = mk_free(builder, 0, n_strands - 1, rings_0[n_strands - 1].outer[r_idx]);
+            let sh_br = mk_free(builder, last_s, n_r - 1, rings_0[n_r - 1].outer[r_idx]);
+            let sh_bl = mk_free(builder, last_s, n_r, rings_0[n_r].outer[0]);
+            (sh_fr, sh_fr, sh_fl, sh_fl, sh_br, sh_br, sh_bl, sh_bl)
+        };
+
     for si in 0..n_strands {
         builder.set_active_int_attrs(strand_int_attrs[si].clone());
         let uv = &uv_bands[si];
         let ring = &rings_0[si];
+        let st = &stations_0[si];
         let regions = &root_regions[si];
         let strand_id = orig_strand_indices[si];
 
-        let (top_out_pids, top_out_u, top_in_pids, top_in_u) = if si < n_r {
+        let (top_out_pids, top_out_u, top_in_pids, top_in_u, t_start_o, t_end_o) = if si < n_r {
             let p_lo = b_r_idx[si];
             let p_hi = b_r_idx[si + 1];
             let t_lo = tau_s[p_lo];
@@ -1056,7 +1398,7 @@ fn cap_parted_crown_seam(
                 Vec::new()
             };
             let in_u: Vec<f64> = out_u.iter().rev().map(|&u| 1.0 - u).collect();
-            (out_p, out_u, in_p, in_u)
+            (out_p, out_u, in_p, in_u, t_lo, t_hi)
         } else {
             let li = si - n_r;
             let p_hi = b_l_idx[li];
@@ -1077,13 +1419,115 @@ fn cap_parted_crown_seam(
             let in_u: Vec<f64> = (p_lo..=p_hi)
                 .map(|p| ((tau_s[p] - t_lo) / span).clamp(0.0, 1.0))
                 .collect();
-            (out_p, out_u, in_p, in_u)
+            (out_p, out_u, in_p, in_u, t_hi, t_lo)
         };
+
+        let (sh_o_left, sh_o_right, sh_i_right, sh_i_left) = if si < n_r {
+            let ol = if si == 0 {
+                sh_front_r_o
+            } else {
+                right_seam_sh_out[si - 1]
+            };
+            let or = if si + 1 == n_r {
+                sh_back_r_o
+            } else {
+                right_seam_sh_out[si]
+            };
+            let ir = if section.closed {
+                if si + 1 == n_r {
+                    sh_back_r_i
+                } else {
+                    right_seam_sh_in[si]
+                }
+            } else {
+                [0; 2]
+            };
+            let il = if section.closed {
+                if si == 0 {
+                    sh_front_r_i
+                } else {
+                    right_seam_sh_in[si - 1]
+                }
+            } else {
+                [0; 2]
+            };
+            (ol, or, ir, il)
+        } else {
+            let li = si - n_r;
+            let ol = if li == 0 { sh_back_l_o } else { left_seam_sh_out[li - 1] };
+            let or = if li + 1 == n_l {
+                sh_front_l_o
+            } else {
+                left_seam_sh_out[li]
+            };
+            let ir = if section.closed {
+                if li + 1 == n_l {
+                    sh_front_l_i
+                } else {
+                    left_seam_sh_in[li]
+                }
+            } else {
+                [0; 2]
+            };
+            let il = if section.closed {
+                if li == 0 { sh_back_l_i } else { left_seam_sh_in[li - 1] }
+            } else {
+                [0; 2]
+            };
+            (ol, or, ir, il)
+        };
+
+        builder.set_active_root_uv(st.root_uv);
+        let mut sh_outer_0 = Vec::with_capacity(r_idx + 1);
+        let mut sh_outer_1 = Vec::with_capacity(r_idx + 1);
+        sh_outer_0.push(sh_o_left[0]);
+        sh_outer_1.push(sh_o_left[1]);
+        for (j, &u_bot) in u_outer_bot.iter().enumerate().take(r_idx).skip(1) {
+            let t_j = (t_end_o - t_start_o).mul_add(u_bot, t_start_o);
+            let (p_so, _, n_s, _) = sample_seam_at_tau(t_j);
+            let p_ro = builder.point(ring.outer[j]);
+            sh_outer_0.push(builder.alloc_point(hermite_dome_point(p_so, n_s, p_ro, st.r, 0.28), 0.0, &st.morphs));
+            sh_outer_1.push(builder.alloc_point(hermite_dome_point(p_so, n_s, p_ro, st.r, 0.68), 0.0, &st.morphs));
+        }
+        sh_outer_0.push(sh_o_right[0]);
+        sh_outer_1.push(sh_o_right[1]);
+
+        let mut sh_inner_0 = Vec::with_capacity(if section.closed { inner_edges + 1 } else { 0 });
+        let mut sh_inner_1 = Vec::with_capacity(if section.closed { inner_edges + 1 } else { 0 });
+        if section.closed {
+            sh_inner_0.push(sh_i_right[0]);
+            sh_inner_1.push(sh_i_right[1]);
+            for (j, &u_bot) in u_inner_bot.iter().enumerate().take(inner_edges).skip(1) {
+                let u_o_equiv = 1.0 - u_bot;
+                let t_j = (t_end_o - t_start_o).mul_add(u_o_equiv, t_start_o);
+                let (p_so, p_si_opt, n_s, hth_s) = sample_seam_at_tau(t_j);
+                let p_si = p_si_opt.unwrap_or(p_so);
+                let p_ri = builder.point(ring.inner[j]);
+                let p_ro_ref = builder.point(ring.outer[r_idx / 2]);
+                let n_mid = (n_s + st.r).try_normalize().unwrap_or(st.r);
+                let min_gap = 0.15 * hth_s;
+                for (dst, t_ring) in [(&mut sh_inner_0, 0.28_f64), (&mut sh_inner_1, 0.68_f64)] {
+                    let mut sh_pos = hermite_dome_point(p_si, n_s, p_ri, st.r, t_ring);
+                    let ref_o = hermite_dome_point(p_so, n_s, p_ro_ref, st.r, t_ring);
+                    let gap = (ref_o - sh_pos).dot(n_mid);
+                    if gap < min_gap {
+                        sh_pos -= n_mid * (min_gap - gap);
+                    }
+                    dst.push(builder.alloc_point(sh_pos, 0.0, &st.morphs));
+                }
+            }
+            sh_inner_0.push(sh_i_left[0]);
+            sh_inner_1.push(sh_i_left[1]);
+        }
 
         let v0_top = to_f32(uv.v0_crown_top);
         let v0_bot = map_v0(uv.v0_body_range, 0.0);
+        let v0_m0 = to_f32((uv.v0_body_range[0] - uv.v0_crown_top).mul_add(0.30, uv.v0_crown_top));
+        let v0_m1 = to_f32((uv.v0_body_range[0] - uv.v0_crown_top).mul_add(0.68, uv.v0_crown_top));
         let v1_o_top = to_f32(uv.uv1_outer_crown_top);
         let v1_o_bot = map_v0(uv.uv1_outer_body_v, 0.0);
+        let v1_o_m0 = to_f32((uv.uv1_outer_body_v[0] - uv.uv1_outer_crown_top).mul_add(0.30, uv.uv1_outer_crown_top));
+        let v1_o_m1 = to_f32((uv.uv1_outer_body_v[0] - uv.uv1_outer_crown_top).mul_add(0.68, uv.uv1_outer_crown_top));
         let out_wrap_start = wrap && (si == 0 || si == n_r);
         let out_wrap_end = wrap && (si == n_r - 1 || si == n_strands - 1);
 
@@ -1091,14 +1535,14 @@ fn cap_parted_crown_seam(
             builder,
             &top_out_pids,
             &top_out_u,
-            &ring.outer,
+            &sh_outer_0,
             &u_outer_bot,
             uv.u0_range,
             v0_top,
-            v0_bot,
+            v0_m0,
             uv.uv1_outer_u,
             v1_o_top,
-            v1_o_bot,
+            v1_o_m0,
             ring.s,
             -ring.t,
             canopy_outer_group,
@@ -1107,6 +1551,64 @@ fn cap_parted_crown_seam(
             strand_id,
             (out_wrap_start, out_wrap_end),
         );
+        let du0 = uv.u0_range[1] - uv.u0_range[0];
+        let du1_o = uv.uv1_outer_u[1] - uv.uv1_outer_u[0];
+        for (top_row, bot_row, va0, vb0, va1, vb1) in [
+            (&sh_outer_0, &sh_outer_1, v0_m0, v0_m1, v1_o_m0, v1_o_m1),
+            (&sh_outer_1, &ring.outer, v0_m1, v0_bot, v1_o_m1, v1_o_bot),
+        ] {
+            for j in 0..r_idx {
+                let us0 = u_outer_bot[j];
+                let us1 = u_outer_bot[j + 1];
+                let u0_0 = to_f32(du0.mul_add(us0, uv.u0_range[0]));
+                let u0_1 = to_f32(du0.mul_add(us1, uv.u0_range[0]));
+                let u1_0 = to_f32(du1_o.mul_add(us0, uv.uv1_outer_u[0]));
+                let u1_1 = to_f32(du1_o.mul_add(us1, uv.uv1_outer_u[0]));
+                builder.push_quad(
+                    [
+                        PolyCorner {
+                            point_id: top_row[j],
+                            smooth_group: canopy_outer_group,
+                            uv0: [u0_0, va0],
+                            uv1: [u1_0, va1],
+                            tangent_u: ring.s,
+                            tangent_v: -ring.t,
+                            flow: [0.0, -1.0],
+                        },
+                        PolyCorner {
+                            point_id: bot_row[j],
+                            smooth_group: canopy_outer_group,
+                            uv0: [u0_0, vb0],
+                            uv1: [u1_0, vb1],
+                            tangent_u: ring.s,
+                            tangent_v: -ring.t,
+                            flow: [0.0, -1.0],
+                        },
+                        PolyCorner {
+                            point_id: bot_row[j + 1],
+                            smooth_group: canopy_outer_group,
+                            uv0: [u0_1, vb0],
+                            uv1: [u1_1, vb1],
+                            tangent_u: ring.s,
+                            tangent_v: -ring.t,
+                            flow: [0.0, -1.0],
+                        },
+                        PolyCorner {
+                            point_id: top_row[j + 1],
+                            smooth_group: canopy_outer_group,
+                            uv0: [u0_1, va0],
+                            uv1: [u1_1, va1],
+                            tangent_u: ring.s,
+                            tangent_v: -ring.t,
+                            flow: [0.0, -1.0],
+                        },
+                    ],
+                    regions,
+                    true,
+                    strand_id,
+                );
+            }
+        }
 
         if section.closed {
             // Reserve top sub-strip of `uv1_root_cap_v` on strands `0` and `n_r - 1` when open end-caps are emitted.
@@ -1116,6 +1618,10 @@ fn cap_parted_crown_seam(
             } else {
                 uv.uv1_root_cap_v[0]
             };
+            let v1_i_top = to_f32(inner_v1_lo);
+            let v1_i_bot = to_f32(uv.uv1_root_cap_v[1]);
+            let v1_i_m0 = to_f32((uv.uv1_root_cap_v[1] - inner_v1_lo).mul_add(0.30, inner_v1_lo));
+            let v1_i_m1 = to_f32((uv.uv1_root_cap_v[1] - inner_v1_lo).mul_add(0.68, inner_v1_lo));
             // Inner strip reverses left/right relative to outer, swapping wrapped start/end ends.
             let in_wrap_start = wrap && (si == n_r - 1 || si == n_strands - 1);
             let in_wrap_end = wrap && (si == 0 || si == n_r);
@@ -1123,14 +1629,14 @@ fn cap_parted_crown_seam(
                 builder,
                 &top_in_pids,
                 &top_in_u,
-                &ring.inner,
+                &sh_inner_0,
                 &u_inner_bot,
                 uv.u0_range,
                 v0_top,
-                v0_bot,
+                v0_m0,
                 uv.uv1_inner_u,
-                to_f32(inner_v1_lo),
-                to_f32(uv.uv1_root_cap_v[1]),
+                v1_i_top,
+                v1_i_m0,
                 -ring.s,
                 -ring.t,
                 canopy_inner_group,
@@ -1139,6 +1645,63 @@ fn cap_parted_crown_seam(
                 strand_id,
                 (in_wrap_start, in_wrap_end),
             );
+            let du1_i = uv.uv1_inner_u[1] - uv.uv1_inner_u[0];
+            for (top_row, bot_row, va0, vb0, va1, vb1) in [
+                (&sh_inner_0, &sh_inner_1, v0_m0, v0_m1, v1_i_m0, v1_i_m1),
+                (&sh_inner_1, &ring.inner, v0_m1, v0_bot, v1_i_m1, v1_i_bot),
+            ] {
+                for j in 0..inner_edges {
+                    let us0 = u_inner_bot[j];
+                    let us1 = u_inner_bot[j + 1];
+                    let u0_0 = to_f32(du0.mul_add(us0, uv.u0_range[0]));
+                    let u0_1 = to_f32(du0.mul_add(us1, uv.u0_range[0]));
+                    let u1_0 = to_f32(du1_i.mul_add(us0, uv.uv1_inner_u[0]));
+                    let u1_1 = to_f32(du1_i.mul_add(us1, uv.uv1_inner_u[0]));
+                    builder.push_quad(
+                        [
+                            PolyCorner {
+                                point_id: top_row[j],
+                                smooth_group: canopy_inner_group,
+                                uv0: [u0_0, va0],
+                                uv1: [u1_0, va1],
+                                tangent_u: -ring.s,
+                                tangent_v: -ring.t,
+                                flow: [0.0, -1.0],
+                            },
+                            PolyCorner {
+                                point_id: bot_row[j],
+                                smooth_group: canopy_inner_group,
+                                uv0: [u0_0, vb0],
+                                uv1: [u1_0, vb1],
+                                tangent_u: -ring.s,
+                                tangent_v: -ring.t,
+                                flow: [0.0, -1.0],
+                            },
+                            PolyCorner {
+                                point_id: bot_row[j + 1],
+                                smooth_group: canopy_inner_group,
+                                uv0: [u0_1, vb0],
+                                uv1: [u1_1, vb1],
+                                tangent_u: -ring.s,
+                                tangent_v: -ring.t,
+                                flow: [0.0, -1.0],
+                            },
+                            PolyCorner {
+                                point_id: top_row[j + 1],
+                                smooth_group: canopy_inner_group,
+                                uv0: [u0_1, va0],
+                                uv1: [u1_1, va1],
+                                tangent_u: -ring.s,
+                                tangent_v: -ring.t,
+                                flow: [0.0, -1.0],
+                            },
+                        ],
+                        regions,
+                        false,
+                        strand_id,
+                    );
+                }
+            }
         }
     }
 
@@ -1216,11 +1779,6 @@ fn cap_parted_crown_seam(
             );
         };
 
-        let p_r0 = rings_0[0].outer[0];
-        let p_ln = rings_0[n_strands - 1].outer[r_idx];
-        let p_rn = rings_0[n_r - 1].outer[r_idx];
-        let p_l0 = rings_0[n_r].outer[0];
-
         let (u1_front, u1_back) = if n_r == 1 {
             let u_lo = uv_bands[0].uv1_inner_u[0];
             let u_hi = uv_bands[0].uv1_inner_u[1];
@@ -1231,20 +1789,25 @@ fn cap_parted_crown_seam(
             (uv_bands[0].uv1_inner_u, uv_bands[n_r - 1].uv1_inner_u)
         };
 
-        // tau = 0 end cap: cancels cycle S_out[0] -> p_r0 -> S_in[0] -> p_ln -> S_out[0].
+        // tau = 0 end cap: cancels cycle S_out[0] -> sh_front_r_o[0] -> S_in[0] -> sh_front_l_o[0] -> S_out[0].
         emit_end_quad(
             builder,
             0,
-            [seam_out_pids[0], p_ln, seam_in_pids[0], p_r0],
+            [seam_out_pids[0], sh_front_l_o[0], seam_in_pids[0], sh_front_r_o[0]],
             u1_front,
             stations_0[0].t,
             stations_0[0].r,
         );
-        // tau = 1 end cap: cancels cycle p_rn -> S_out[M] -> p_l0 -> S_in[M] -> p_rn.
+        // tau = 1 end cap: cancels cycle sh_back_r_o[0] -> S_out[M] -> sh_back_l_o[0] -> S_in[M] -> sh_back_r_o[0].
         emit_end_quad(
             builder,
             n_r - 1,
-            [seam_out_pids[last_s], p_rn, seam_in_pids[last_s], p_l0],
+            [
+                seam_out_pids[last_s],
+                sh_back_r_o[0],
+                seam_in_pids[last_s],
+                sh_back_l_o[0],
+            ],
             u1_back,
             -stations_0[n_r - 1].t,
             stations_0[n_r - 1].r,
@@ -1316,7 +1879,7 @@ fn build_canopy_u_grid(
                 }
             }
         }
-        let u_after = (min_next_vert - u_s).mul_add(0.25, u_s);
+        let u_after = (min_next_vert - u_s).mul_add(0.40, u_s);
         mandatory.push(u_after);
     }
     mandatory.sort_by(f64::total_cmp);
@@ -1746,13 +2309,33 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         .iter()
         .map(|&si| subset_discrete_ints(&discrete_ints, &segments[si].vertices, &segments[si].edge_indices))
         .collect();
-    let lock_strip_groups: Vec<Vec<u32>> = (0..n_strands)
-        .map(|_| alloc_strip_groups(&mut builder, &buckets))
-        .collect();
-
     let canopy_outer_group = builder.alloc_group();
     let canopy_inner_group = builder.alloc_group();
-    let crotch_group = builder.alloc_group();
+
+    let m = section.vertices.len();
+    let r_idx = section.right_edge;
+    let inner_edges = if section.closed { m - r_idx } else { 0 };
+    // Share canopy_outer_group / canopy_inner_group with uncreased lock walls so the `split_u` detachment ring
+    // stays C1-smooth (distinct per-lock point_ids already isolate normals between neighboring detached locks).
+    let outer_uniform = buckets[..r_idx].iter().all(|&b| b == buckets[0]);
+    let inner_uniform = section.closed && buckets[r_idx..].iter().all(|&b| b == buckets[r_idx]);
+    let max_bucket = buckets.iter().copied().max().unwrap_or(0) as usize;
+    let lock_strip_groups: Vec<Vec<u32>> = (0..n_strands)
+        .map(|_| {
+            let mut ids = vec![0_u32; max_bucket + 1];
+            for (b_idx, slot) in ids.iter_mut().enumerate() {
+                let b_u32 = u32::try_from(b_idx).unwrap_or(0);
+                *slot = if outer_uniform && b_u32 == buckets[0] {
+                    canopy_outer_group
+                } else if inner_uniform && b_u32 == buckets[r_idx] && (!outer_uniform || b_u32 != buckets[0]) {
+                    canopy_inner_group
+                } else {
+                    builder.alloc_group()
+                };
+            }
+            buckets.iter().map(|&b| ids[b as usize]).collect()
+        })
+        .collect();
 
     let raw_seam_split_u: Vec<f64> = seam_pairs.iter().map(|&(l, r)| split_us[l].min(split_us[r])).collect();
     let (u_grid, seam_split_u) = build_canopy_u_grid(
@@ -1763,10 +2346,6 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         &raw_seam_split_u,
         &split_us,
     );
-
-    let m = section.vertices.len();
-    let r_idx = section.right_edge;
-    let inner_edges = if section.closed { m - r_idx } else { 0 };
     let max_outer_y = section.vertices[..=r_idx]
         .iter()
         .map(|v| v.y)
@@ -1799,7 +2378,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let mut prev_rings: Vec<Option<StrandStationRing>> = vec![None; n_strands];
     let mut prev_welded: Vec<bool> = vec![true; n_seams];
     let mut handed_off: Vec<bool> = vec![false; n_strands];
-    let mut detached_handoffs: Vec<(usize, Vec<u64>, f64, DVec3, DVec3)> = Vec::with_capacity(n_strands);
+    let mut detached_handoffs: Vec<DetachedHandoff> = Vec::with_capacity(n_strands);
     let mut splits = 0_usize;
 
     for (ki, &u_k) in u_grid.iter().enumerate() {
@@ -1831,17 +2410,23 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             })
             .collect();
 
-        // Allocate shared seam points (B_out[s], B_in[s]) for every seam welded at `u_k`.
+        // Compute smooth Hermite-dome seam midpoints for welded and just-detaching seams; allocate shared seam points.
         let mut seam_mid_pos: Vec<DVec3> = vec![DVec3::ZERO; n_seams];
+        let mut seam_r_mid: Vec<DVec3> = vec![DVec3::Y; n_seams];
         let mut seam_b_out: Vec<Option<u64>> = vec![None; n_seams];
         let mut seam_b_in: Vec<Option<u64>> = vec![None; n_seams];
         for (s, &(l, r)) in seam_pairs.iter().enumerate() {
+            let just_detached = ki > 0 && prev_welded[s] && !cur_welded[s];
+            if !cur_welded[s] && !just_detached {
+                continue;
+            }
+            let mid = hermite_dome_point(stations[l].pos, stations[l].r, stations[r].pos, stations[r].r, 0.5);
+            let r_mid = (stations[l].r + stations[r].r).try_normalize().unwrap_or(stations[l].r);
+            seam_mid_pos[s] = mid;
+            seam_r_mid[s] = r_mid;
             if !cur_welded[s] {
                 continue;
             }
-            let mid = (stations[l].pos + stations[r].pos) * 0.5;
-            seam_mid_pos[s] = mid;
-            let r_mid = (stations[l].r + stations[r].r).try_normalize().unwrap_or(stations[l].r);
             let hth_mid = f64::midpoint(stations[l].hth, stations[r].hth);
             let m_mid = avg_morphs(&stations[l].morphs, &stations[r].morphs);
             let y_seam_out = max_outer_y * (1.0 - cur_seam_flute[s]);
@@ -1855,8 +2440,28 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             }
         }
 
+        // Helper for smooth, non-overlapping half-width on a side whose seam just detached across `u_prev -> u_k`.
+        let detach_side_hw = |st: &SampledStation, seam_opt: Option<usize>, sign: f64| -> f64 {
+            if let Some(s) = seam_opt
+                && ki > 0
+                && prev_welded[s]
+                && !cur_welded[s]
+            {
+                let hw_canopy = (seam_mid_pos[s] - st.pos).dot(st.s * sign);
+                if hw_canopy > 1e-4 {
+                    let cap = (0.88 * hw_canopy / sec_x_half).max(1e-4);
+                    if st.hw < cap {
+                        return (st.hw - cap).mul_add(0.25, cap).max(1e-4);
+                    }
+                    return cap;
+                }
+            }
+            st.hw
+        };
+
         // Build per-strand station rings for all strands not yet handed off.
         let mut cur_rings: Vec<Option<StrandStationRing>> = vec![None; n_strands];
+        let mut cur_detach_hw: Vec<Option<(f64, f64)>> = vec![None; n_strands];
         for i in 0..n_strands {
             if handed_off[i] {
                 continue;
@@ -1877,12 +2482,26 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     (None, None) => (0.0, 0.0),
                 };
 
-                let l_base = left_seam_of[i]
+                let l_free_hw = detach_side_hw(st, left_seam_of[i], -1.0);
+                let r_free_hw = detach_side_hw(st, right_seam_of[i], 1.0);
+                let (l_base, l_r_nrm) = left_seam_of[i]
                     .filter(|&s| cur_welded[s])
-                    .map_or(st.pos + st.s * (section.vertices[0].x * st.hw), |s| seam_mid_pos[s]);
-                let r_base = right_seam_of[i]
+                    .map_or((st.pos + st.s * (section.vertices[0].x * l_free_hw), st.r), |s| {
+                        (seam_mid_pos[s], seam_r_mid[s])
+                    });
+                let (r_base, r_r_nrm) = right_seam_of[i]
                     .filter(|&s| cur_welded[s])
-                    .map_or(st.pos + st.s * (section.vertices[r_idx].x * st.hw), |s| seam_mid_pos[s]);
+                    .map_or((st.pos + st.s * (section.vertices[r_idx].x * r_free_hw), st.r), |s| {
+                        (seam_mid_pos[s], seam_r_mid[s])
+                    });
+
+                // Smoothly transition from C1 cosine crown flutes into the section's native profile near detachment.
+                let t_u = if split_us[i] > MIN_LEN {
+                    (u_k / split_us[i]).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let sec_blend = smoothstep01((t_u - 0.55) / 0.45);
 
                 let mut out_vec = Vec::with_capacity(r_idx + 1);
                 let left_free_pid = if l_welded {
@@ -1907,15 +2526,25 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                 });
                 for pv in &section.vertices[1..r_idx] {
                     let x_norm = ((pv.x - sec_x_mid) / sec_x_half).clamp(-1.0, 1.0);
-                    let base = if x_norm < 0.0 {
-                        st.pos.lerp(l_base, -x_norm)
+                    let (base, n_local) = if x_norm < 0.0 {
+                        let a = -x_norm;
+                        (
+                            hermite_dome_point(st.pos, st.r, l_base, l_r_nrm, a),
+                            st.r.lerp(l_r_nrm, a).try_normalize().unwrap_or(st.r),
+                        )
                     } else {
-                        st.pos.lerp(r_base, x_norm)
+                        let a = x_norm;
+                        (
+                            hermite_dome_point(st.pos, st.r, r_base, r_r_nrm, a),
+                            st.r.lerp(r_r_nrm, a).try_normalize().unwrap_or(st.r),
+                        )
                     };
                     let t_x = f64::midpoint(x_norm, 1.0);
                     let d_local = (dr - dl).mul_add(t_x, dl);
-                    let y_eff = (1.0 - d_local).mul_add(max_outer_y - pv.y, pv.y);
-                    out_vec.push(builder.alloc_point(base + st.r * (y_eff * st.hth), u_k, &st.morphs));
+                    let y_cos = max_outer_y * d_local.mul_add(-(1.0 - cosine_flute_weight(x_norm)), 1.0);
+                    let y_sec = (1.0 - d_local).mul_add(max_outer_y - pv.y, pv.y);
+                    let y_eff = (y_sec - y_cos).mul_add(sec_blend, y_cos);
+                    out_vec.push(builder.alloc_point(base + n_local * (y_eff * st.hth), u_k, &st.morphs));
                 }
                 out_vec.push(if r_welded {
                     seam_b_out[right_seam_of[i].expect("right seam")].expect("b_out")
@@ -1932,15 +2561,23 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     });
                     for pv in &section.vertices[(r_idx + 1)..m] {
                         let x_norm = ((pv.x - sec_x_mid) / sec_x_half).clamp(-1.0, 1.0);
-                        let base = if x_norm < 0.0 {
-                            st.pos.lerp(l_base, -x_norm)
+                        let (base, n_local) = if x_norm < 0.0 {
+                            let a = -x_norm;
+                            (
+                                hermite_dome_point(st.pos, st.r, l_base, l_r_nrm, a),
+                                st.r.lerp(l_r_nrm, a).try_normalize().unwrap_or(st.r),
+                            )
                         } else {
-                            st.pos.lerp(r_base, x_norm)
+                            let a = x_norm;
+                            (
+                                hermite_dome_point(st.pos, st.r, r_base, r_r_nrm, a),
+                                st.r.lerp(r_r_nrm, a).try_normalize().unwrap_or(st.r),
+                            )
                         };
                         let t_x = f64::midpoint(x_norm, 1.0);
                         let d_local = (dr - dl).mul_add(t_x, dl);
                         let y_eff = (1.0 - d_local).mul_add(min_inner_y - pv.y, pv.y);
-                        v.push(builder.alloc_point(base + st.r * (y_eff * st.hth), u_k, &st.morphs));
+                        v.push(builder.alloc_point(base + n_local * (y_eff * st.hth), u_k, &st.morphs));
                     }
                     v.push(if l_welded {
                         seam_b_in[left_seam_of[i].expect("left seam")].expect("b_in")
@@ -1953,8 +2590,15 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                 };
                 (out_vec, in_vec)
             } else {
-                // Fully detached lock-start ring: emit exact standard section profile ready for `sweep_segment`.
-                let full_ring = builder.emit_ring(&section, st.pos, st.s, st.r, st.hw, st.hth, u_k, &st.morphs);
+                // Fully detached lock-start ring: smoothly transition lateral width from canopy spacing into `st.hw`
+                // without crossing the seam plane or creating an abrupt horizontal shelf.
+                let hw_l = detach_side_hw(st, left_seam_of[i], -1.0);
+                let hw_r = detach_side_hw(st, right_seam_of[i], 1.0);
+                if (hw_l - st.hw).abs() > 1e-5 || (hw_r - st.hw).abs() > 1e-5 {
+                    cur_detach_hw[i] = Some((hw_l, hw_r));
+                }
+                let full_ring =
+                    builder.emit_ring_asymmetric(&section, st.pos, st.s, st.r, hw_l, hw_r, st.hth, u_k, &st.morphs);
                 let out_vec = full_ring[..=r_idx].to_vec();
                 let in_vec = if section.closed {
                     let mut v = full_ring[r_idx..].to_vec();
@@ -2036,7 +2680,14 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         if section.closed {
                             closed_ring.extend_from_slice(&ring.inner[1..inner_edges]);
                         }
-                        detached_handoffs.push((i, closed_ring, u_k, ring.s, ring.t));
+                        detached_handoffs.push(DetachedHandoff {
+                            strand_idx: i,
+                            start_ring: closed_ring,
+                            start_v: u_k,
+                            start_s: ring.s,
+                            start_t: ring.t,
+                            detach_width_blend: None,
+                        });
                         handed_off[i] = true;
                     }
                 }
@@ -2226,7 +2877,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             let s_avg = (l_cur.s + r_cur.s).try_normalize().unwrap_or(l_cur.s);
             let t_avg = (l_cur.t + r_cur.t).try_normalize().unwrap_or(l_cur.t);
 
-            // Outer crotch triangle: [B_out, L_R, R_0] (B_out shares canopy_outer_group for continuous crown shading).
+            // Outer crotch triangle: [B_out, L_R, R_0] shares outer lock smooth groups for continuous shading.
             builder.push_tri(
                 [
                     PolyCorner {
@@ -2240,7 +2891,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     },
                     PolyCorner {
                         point_id: l_r_pid,
-                        smooth_group: crotch_group,
+                        smooth_group: lock_strip_groups[l][r_idx - 1],
                         uv0: [u0_o_lo, v0_bot],
                         uv1: [u1_o_lo, v1_o_bot],
                         tangent_u: s_avg,
@@ -2249,7 +2900,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     },
                     PolyCorner {
                         point_id: r_0_pid,
-                        smooth_group: crotch_group,
+                        smooth_group: lock_strip_groups[r][0],
                         uv0: [u0_o_hi, v0_bot],
                         uv1: [u1_o_hi, v1_o_bot],
                         tangent_u: s_avg,
@@ -2279,7 +2930,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     [
                         PolyCorner {
                             point_id: b_in,
-                            smooth_group: crotch_group,
+                            smooth_group: canopy_inner_group,
                             uv0: [u0_i_mid, v0_top],
                             uv1: [u1_i_mid, v1_i_top],
                             tangent_u: -s_avg,
@@ -2288,7 +2939,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         },
                         PolyCorner {
                             point_id: r_0_pid,
-                            smooth_group: crotch_group,
+                            smooth_group: lock_strip_groups[r][m - 1],
                             uv0: [u0_i_lo, v0_bot],
                             uv1: [u1_i_lo, v1_i_bot],
                             tangent_u: -s_avg,
@@ -2297,7 +2948,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                         },
                         PolyCorner {
                             point_id: l_r_pid,
-                            smooth_group: crotch_group,
+                            smooth_group: lock_strip_groups[l][r_idx],
                             uv0: [u0_i_hi, v0_bot],
                             uv1: [u1_i_hi, v1_i_bot],
                             tangent_u: -s_avg,
@@ -2326,7 +2977,15 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     closed_ring.extend_from_slice(&ring.inner[1..inner_edges]);
                 }
                 debug_assert_eq!(closed_ring.len(), m);
-                detached_handoffs.push((i, closed_ring, u_k, ring.s, ring.t));
+                let blend = cur_detach_hw[i].map(|(hl, hr)| (u_k, (u_k + 0.14).min(1.0), hl, hr));
+                detached_handoffs.push(DetachedHandoff {
+                    strand_idx: i,
+                    start_ring: closed_ring,
+                    start_v: u_k,
+                    start_s: ring.s,
+                    start_t: ring.t,
+                    detach_width_blend: blend,
+                });
                 handed_off[i] = true;
             }
         }
@@ -2346,14 +3005,19 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         section: &section,
         tip_mode,
         spec: &cards_spec,
-        buckets: &buckets,
         region_idx: &region_idx,
         discrete_ints: &discrete_ints,
     };
 
     let mut min_uv_width_u = f64::INFINITY;
     let mut min_uv1_width_u = f64::INFINITY;
-    for (i, start_ring, start_v, start_s, start_t) in detached_handoffs {
+    for handoff in detached_handoffs {
+        let i = handoff.strand_idx;
+        let start_ring = handoff.start_ring;
+        let start_v = handoff.start_v;
+        let start_s = handoff.start_s;
+        let start_t = handoff.start_t;
+        let detach_width_blend = handoff.detach_width_blend;
         let seg_idx = root_segs[i];
         let seg = &segments[seg_idx];
         let uv = &uv_bands[i];
@@ -2379,6 +3043,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             start_t: Some(start_t),
             start_vertex_idx: first_after,
             strip_groups: lock_strip_groups[i].clone(),
+            detach_width_blend,
         };
         sweep_segment(
             &ctx,

@@ -142,7 +142,6 @@ pub(crate) struct SweepContext<'a> {
     pub(crate) section: &'a SectionProfile,
     pub(crate) tip_mode: TipMode,
     pub(crate) spec: &'a CardsSpec,
-    pub(crate) buckets: &'a [u32],
     pub(crate) region_idx: &'a BTreeMap<String, usize>,
     pub(crate) discrete_ints: &'a [(String, DiscreteIntSource<'a>)],
 }
@@ -165,6 +164,8 @@ pub(crate) struct BranchState {
     /// Index of the first segment vertex to emit after `start_ring` (1 for full segments).
     pub(crate) start_vertex_idx: usize,
     pub(crate) strip_groups: Vec<u32>,
+    /// Optional smooth width transition `(u_start, u_end, left_hw_start, right_hw_start)` after canopy detachment.
+    pub(crate) detach_width_blend: Option<(f64, f64, f64, f64)>,
 }
 
 pub(crate) fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
@@ -378,13 +379,14 @@ fn emit_manifold_split(
         })
         .collect();
 
-    // Advance all children by a shared normalized-u step capped at 25% of the shortest child first edge
-    // so every child start ring sits on one horizontal UV line (l_v0 == r_v0) even under asymmetric step lengths.
+    // Advance all children by a shared normalized-u step capped at 45% of the shortest child first edge
+    // so every child start ring sits on one horizontal UV line (l_v0 == r_v0) with clean longitudinal
+    // clearance downstream of the saddle vertices.
     let min_child_du = ordered
         .iter()
         .map(|&(cs, _)| (ctx.u_norm[ctx.segments[cs].vertices[1]] - junc_u).max(1e-6))
         .fold(f64::INFINITY, f64::min);
-    let common_du = (0.25 * min_child_du).max(1e-6);
+    let common_du = (0.45 * min_child_du).max(1e-6);
     let common_v_start = (junc_u + common_du).min(1.0 - 1e-5);
 
     let mut children = Vec::with_capacity(k_count);
@@ -398,22 +400,40 @@ fn emit_manifold_split(
         let c_seg = &ctx.segments[cs];
         let v1 = c_seg.vertices[1];
         let child_du = (ctx.u_norm[v1] - junc_u).max(1e-6);
-        let advance_t = (common_du / child_du).clamp(0.05, 0.25);
-        let c_center_base = junc_pos.lerp(ctx.graph.positions[v1], advance_t);
+        let advance_t = (common_du / child_du).clamp(0.10, 0.45);
         let v_start = common_v_start;
-        // Blend lateral placement from partitioned parent sub-slot toward child's actual edge position.
+        // Start each child from its exact partitioned parent slot and advance smoothly toward `v1`
+        // so the fork peels organically without a sideways elbow kink.
         let slot_mid = (a + b - 1.0) * p_hw;
-        let c_center = c_center_base + s_p * (slot_mid * 0.65);
+        let slot_origin = junc_pos + s_p * slot_mid;
+        let c_center = slot_origin.lerp(ctx.graph.positions[v1], advance_t);
 
         let c_frame = ctx.seg_frames[cs][0];
-        let (t_c, r_init, s_init) = rotated_frame(c_frame, ctx.graph.twists[junc_v]);
-        let c_hw = (p_hw * (b - a) * 0.92).max(1e-4);
-        let c_hth = p_hth.max(1e-4);
+        let (t_c_raw, r_c_raw, s_c_raw) = rotated_frame(c_frame, ctx.graph.twists[junc_v]);
+        let (t_c, r_init, s_init) = if t_p.dot(t_c_raw) >= 0.0 && r_p.dot(r_c_raw) >= 0.0 {
+            let frame_blend = (advance_t * 2.0).clamp(0.15, 0.55);
+            let t_b = t_p.lerp(t_c_raw, frame_blend).try_normalize().unwrap_or(t_c_raw);
+            let r_mix = r_p.lerp(r_c_raw, frame_blend);
+            let r_b = (r_mix - t_b * r_mix.dot(t_b)).try_normalize().unwrap_or(r_c_raw);
+            let s_b = r_b.cross(t_b).try_normalize().unwrap_or(s_c_raw);
+            (t_b, r_b, s_b)
+        } else {
+            (t_c_raw, r_c_raw, s_c_raw)
+        };
+        let slot_hw = (p_hw * (b - a) * 0.90).max(1e-4);
+        let child_hw_v1 = (0.5 * f64::from(ctx.graph.widths[v1]) * ctx.spec.width_scale).max(1e-4);
+        let c_hw = slot_hw
+            .min((child_hw_v1 - slot_hw).mul_add(advance_t, slot_hw))
+            .max(1e-4);
+        let child_hth_v1 = (0.5 * f64::from(ctx.graph.thicknesses[v1]) * ctx.spec.thickness_scale).max(1e-4);
+        let c_hth = (child_hth_v1 - p_hth).mul_add(advance_t, p_hth).max(1e-4);
         let c_morphs = morph_lerp(ctx.graph, junc_v, v1, advance_t);
         builder.set_active_root_uv(root_uv_lerp(ctx.root_uvs, junc_v, v1, advance_t));
 
         let ring = builder.emit_ring(ctx.section, c_center, s_init, r_init, c_hw, c_hth, v_start, &c_morphs);
-        let strip_groups = alloc_strip_groups(builder, ctx.buckets);
+        // Inherit parent smooth groups: distinct child point_ids prevent cross-sibling normal bleed
+        // while keeping C1-smooth shading continuity across the bifurcation ring.
+        let strip_groups = parent_state.strip_groups.clone();
 
         // Keep child UV0 partitions contiguous (zero seam gap) while UV1 reserves a per-seam clamped crotch gap
         // for zero-overlap baking; saddle triangles T2/T5 receive an isotropic local UV0 span matching 3D width.
@@ -554,9 +574,10 @@ fn emit_closed_manifold_split(
     let v1_in_range = parent_state.uv1_inner_v_range;
     let si = parent_state.strand_index;
 
-    let outer_group = builder.alloc_group();
-    let inner_group = builder.alloc_group();
-    let crotch_group = builder.alloc_group();
+    let sg_out_left = parent_state.strip_groups[0];
+    let sg_out_right = parent_state.strip_groups[r_idx - 1];
+    let sg_in_left = parent_state.strip_groups[m - 1];
+    let sg_in_right = parent_state.strip_groups[r_idx];
 
     let mut s_out_ids = Vec::with_capacity(k_count - 1);
     let mut s_in_ids = Vec::with_capacity(k_count - 1);
@@ -566,8 +587,11 @@ fn emit_closed_manifold_split(
         let u_frac = child.frac_end;
         split_u_fracs.push(u_frac);
         let lat_x = 2.0f64.mul_add(u_frac, -1.0) * p_hw;
-        let p_out = junc_pos + s_p * lat_x + r_p * (p_hth * 0.65);
-        let p_in = junc_pos + s_p * lat_x - r_p * (p_hth * 0.40);
+        let y_out_sec = sec.sample_wall_y(u_frac, true);
+        let y_in_sec = sec.sample_wall_y(u_frac, false);
+        let y_out = (y_out_sec * 0.92).max(y_in_sec + 0.15);
+        let p_out = junc_pos + s_p * lat_x + r_p * (p_hth * y_out);
+        let p_in = junc_pos + s_p * lat_x + r_p * (p_hth * y_in_sec);
         s_out_ids.push(builder.alloc_point(p_out, junc_u, junc_morphs));
         s_in_ids.push(builder.alloc_point(p_in, junc_u, junc_morphs));
     }
@@ -766,17 +790,17 @@ fn emit_closed_manifold_split(
         // T1 = [S_out, L_{R-1}, L_R]
         builder.push_tri(
             [
-                mk_c(s_out, outer_group, u0_so, v0_j, u1_so, v1_out_j, true),
+                mk_c(s_out, sg_out_right, u0_so, v0_j, u1_so, v1_out_j, true),
                 mk_c(
                     left.ring[r_idx - 1],
-                    outer_group,
+                    sg_out_right,
                     to_f32(l_du0.mul_add(pv_rm1, left.u0_range[0])),
                     l_v0,
                     to_f32(l_du1_o.mul_add(pv_rm1, left.uv1_outer_u[0])),
                     l_v1_o,
                     true,
                 ),
-                mk_c(left.ring[r_idx], outer_group, u0_lr_out, l_v0, u1_lr_out, l_v1_o, true),
+                mk_c(left.ring[r_idx], sg_out_right, u0_lr_out, l_v0, u1_lr_out, l_v1_o, true),
             ],
             regions,
             true,
@@ -790,9 +814,9 @@ fn emit_closed_manifold_split(
         let u0_t2_r = to_f32((u0_so_f64 + crotch_hw0_out).min(parent_state.u0_range[1]));
         builder.push_tri(
             [
-                mk_c(s_out, crotch_group, u0_so, v0_j, u1_so, v1_out_j, true),
-                mk_c(left.ring[r_idx], crotch_group, u0_t2_l, l_v0, u1_lr_out, l_v1_o, true),
-                mk_c(right.ring[0], crotch_group, u0_t2_r, r_v0, u1_r0_out, r_v1_o, true),
+                mk_c(s_out, sg_out_left, u0_so, v0_j, u1_so, v1_out_j, true),
+                mk_c(left.ring[r_idx], sg_out_right, u0_t2_l, l_v0, u1_lr_out, l_v1_o, true),
+                mk_c(right.ring[0], sg_out_left, u0_t2_r, r_v0, u1_r0_out, r_v1_o, true),
             ],
             regions,
             true,
@@ -801,11 +825,11 @@ fn emit_closed_manifold_split(
         // T3 = [S_out, R_0, R_1]
         builder.push_tri(
             [
-                mk_c(s_out, outer_group, u0_so, v0_j, u1_so, v1_out_j, true),
-                mk_c(right.ring[0], outer_group, u0_r0_out, r_v0, u1_r0_out, r_v1_o, true),
+                mk_c(s_out, sg_out_left, u0_so, v0_j, u1_so, v1_out_j, true),
+                mk_c(right.ring[0], sg_out_left, u0_r0_out, r_v0, u1_r0_out, r_v1_o, true),
                 mk_c(
                     right.ring[1],
-                    outer_group,
+                    sg_out_left,
                     to_f32(r_du0.mul_add(pv_1, right.u0_range[0])),
                     r_v0,
                     to_f32(r_du1_o.mul_add(pv_1, right.uv1_outer_u[0])),
@@ -820,17 +844,17 @@ fn emit_closed_manifold_split(
         // T4 = [S_in, R_{M-1}, R_0]
         builder.push_tri(
             [
-                mk_c(s_in, inner_group, u0_si, v0_j, u1_si, v1_in_j, false),
+                mk_c(s_in, sg_in_left, u0_si, v0_j, u1_si, v1_in_j, false),
                 mk_c(
                     right.ring[m - 1],
-                    inner_group,
+                    sg_in_left,
                     to_f32(r_du0_i.mul_add(pv_mm1_in, right.u0_inner_range[0])),
                     r_v0,
                     to_f32(r_du1_i.mul_add(pv_mm1_in, right.uv1_inner_u[0])),
                     r_v1_i,
                     false,
                 ),
-                mk_c(right.ring[0], inner_group, u0_r0_in, r_v0, u1_r0_in, r_v1_i, false),
+                mk_c(right.ring[0], sg_in_left, u0_r0_in, r_v0, u1_r0_in, r_v1_i, false),
             ],
             regions,
             false,
@@ -843,9 +867,9 @@ fn emit_closed_manifold_split(
         let u0_t5_r = to_f32((u0_si_f64 + crotch_hw0_in).min(parent_state.u0_range[1]));
         builder.push_tri(
             [
-                mk_c(s_in, crotch_group, u0_si, v0_j, u1_si, v1_in_j, false),
-                mk_c(right.ring[0], crotch_group, u0_t5_l, r_v0, u1_r0_in, r_v1_i, false),
-                mk_c(left.ring[r_idx], crotch_group, u0_t5_r, l_v0, u1_lr_in, l_v1_i, false),
+                mk_c(s_in, sg_in_right, u0_si, v0_j, u1_si, v1_in_j, false),
+                mk_c(right.ring[0], sg_in_left, u0_t5_l, r_v0, u1_r0_in, r_v1_i, false),
+                mk_c(left.ring[r_idx], sg_in_right, u0_t5_r, l_v0, u1_lr_in, l_v1_i, false),
             ],
             regions,
             false,
@@ -854,11 +878,11 @@ fn emit_closed_manifold_split(
         // T6 = [S_in, L_R, L_{R+1}]
         builder.push_tri(
             [
-                mk_c(s_in, inner_group, u0_si, v0_j, u1_si, v1_in_j, false),
-                mk_c(left.ring[r_idx], inner_group, u0_lr_in, l_v0, u1_lr_in, l_v1_i, false),
+                mk_c(s_in, sg_in_right, u0_si, v0_j, u1_si, v1_in_j, false),
+                mk_c(left.ring[r_idx], sg_in_right, u0_lr_in, l_v0, u1_lr_in, l_v1_i, false),
                 mk_c(
                     left.ring[(r_idx + 1) % m],
-                    inner_group,
+                    sg_in_right,
                     to_f32(l_du0_i.mul_add(pv_rp1_in, left.u0_inner_range[0])),
                     l_v0,
                     to_f32(l_du1_i.mul_add(pv_rp1_in, left.uv1_inner_u[0])),
@@ -1308,23 +1332,35 @@ pub(crate) fn sweep_segment(
 
     for i in first_idx..body_end {
         let vi = seg.vertices[i];
+        let u_i = ctx.u_norm[vi];
         let (ti, ri, si) = rotated_frame(frames[i], ctx.graph.twists[vi]);
-        let (hwi, hthi) = station_dims(ctx.graph, vi, ctx.u_norm[vi], ctx.section, ctx.spec);
+        let (hwi, hthi) = station_dims(ctx.graph, vi, u_i, ctx.section, ctx.spec);
+        let (hw_l, hw_r) = if let Some((u0, u1, l0, r0)) = state.detach_width_blend
+            && u_i < u1
+            && u1 > u0 + 1e-9
+        {
+            let t = ((u_i - u0) / (u1 - u0)).clamp(0.0, 1.0);
+            let s = t * t * 2.0f64.mul_add(-t, 3.0);
+            ((hwi - l0).mul_add(s, l0).max(1e-4), (hwi - r0).mul_add(s, r0).max(1e-4))
+        } else {
+            (hwi, hwi)
+        };
         let mi = morph_at_vertex(ctx.graph, vi);
         if let Some(uvs) = ctx.root_uvs {
             builder.set_active_root_uv(uvs[vi]);
         }
-        rings.push(builder.emit_ring(
+        rings.push(builder.emit_ring_asymmetric(
             ctx.section,
             ctx.graph.positions[vi],
             si,
             ri,
-            hwi,
+            hw_l,
+            hw_r,
             hthi,
-            ctx.u_norm[vi],
+            u_i,
             &mi,
         ));
-        ring_v.push(ctx.u_norm[vi]);
+        ring_v.push(u_i);
         ring_s.push(si);
         ring_t.push(ti);
         span_edge_idx.push(seg.edge_indices[i - 1]);
@@ -1401,6 +1437,7 @@ pub(crate) fn sweep_segment(
                 start_t: Some(info.t_start),
                 start_vertex_idx: 1,
                 strip_groups: info.strip_groups,
+                detach_width_blend: None,
             };
             sweep_segment(
                 ctx,
@@ -1846,7 +1883,6 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         section: &section,
         tip_mode,
         spec,
-        buckets: &buckets,
         region_idx: &region_idx,
         discrete_ints: &discrete_ints,
     };
@@ -1892,6 +1928,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             start_t: None,
             start_vertex_idx: 1,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
+            detach_width_blend: None,
         };
         sweep_segment(
             &ctx,
@@ -2100,6 +2137,62 @@ mod tests {
                     "K={branches} {sec} had {bad_orient} inconsistently oriented edges"
                 );
             }
+        }
+    }
+
+    fn outer_normal_split_count(mesh: &Mesh) -> usize {
+        let pids = mesh.point_ids.as_ref().expect("point_ids");
+        let nrms = mesh.normals.as_ref().expect("normals");
+        let kata_model::Values::I32(outer_vals) = &mesh.attributes.get("region/outer").expect("region/outer").values
+        else {
+            panic!("region/outer must be i32");
+        };
+        let mut by_pid: HashMap<u64, Vec<DVec3>> = HashMap::new();
+        for (fi, poly) in mesh.polygons().into_iter().enumerate() {
+            if outer_vals[fi] == 0 {
+                continue;
+            }
+            for &vid in &poly.corners {
+                let n = glam::Vec3::from_array(nrms[vid as usize]).as_dvec3();
+                by_pid.entry(pids[vid as usize]).or_default().push(n);
+            }
+        }
+        by_pid
+            .values()
+            .filter(|ns| {
+                ns.len() >= 2 && {
+                    let ref_n = ns[0];
+                    ns.iter().any(|n| n.dot(ref_n) < 0.999)
+                }
+            })
+            .count()
+    }
+
+    #[test]
+    fn y_split_and_canopy_preserve_smooth_outer_normals() {
+        for sec in ["crescent", "diamond", "fluted_canopy"] {
+            let curves = y_split_mesh(2);
+            let spec = CardsSpec {
+                section: sec.into(),
+                custom_section: None,
+                custom_closed: true,
+                tip: "welded_point".into(),
+                width_scale: 1.0,
+                thickness_scale: 1.0,
+                root_thickness_floor: 0.01,
+                uv_pad: 0.005,
+                uv_layout: "atlas_rows".into(),
+                uv_density: "area".into(),
+                uv_slots: 8,
+                cap_roots: true,
+            };
+            let (mesh, _) = cards(&curves, &spec).expect("y_split cards");
+            assert_eq!(manifold_edge_audit(&mesh), (0, 0, 0));
+            assert_eq!(
+                outer_normal_split_count(&mesh),
+                0,
+                "{sec} Y-split introduced hard outer normal splits"
+            );
         }
     }
 }

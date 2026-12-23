@@ -8,8 +8,6 @@ use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
 use crate::section::{SectionProfile, TipMode};
 
-const MIN_VEC_SQ: f64 = 1e-20;
-
 /// Source column of a discrete scalar `i32` curve attribute propagated onto swept card/sheet faces.
 pub enum DiscreteIntSource<'a> {
     Point(&'a [i32]),
@@ -307,9 +305,37 @@ impl CardBuilder {
         curve_u: f64,
         morphs: &[[f32; 3]],
     ) -> Vec<u64> {
+        self.emit_ring_asymmetric(
+            section,
+            center,
+            binormal,
+            normal,
+            half_width,
+            half_width,
+            half_thickness,
+            curve_u,
+            morphs,
+        )
+    }
+
+    /// Emits one closed/open ring with independent left (`x < 0`) and right (`x >= 0`) half-widths.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_ring_asymmetric(
+        &mut self,
+        section: &SectionProfile,
+        center: DVec3,
+        binormal: DVec3,
+        normal: DVec3,
+        left_half_width: f64,
+        right_half_width: f64,
+        half_thickness: f64,
+        curve_u: f64,
+        morphs: &[[f32; 3]],
+    ) -> Vec<u64> {
         let mut ids = Vec::with_capacity(section.vertices.len());
         for pv in &section.vertices {
-            let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
+            let hw = if pv.x < 0.0 { left_half_width } else { right_half_width };
+            let p = center + binormal * (pv.x * hw) + normal * (pv.y * half_thickness);
             ids.push(self.alloc_point(p, curve_u, morphs));
         }
         ids
@@ -760,8 +786,9 @@ impl CardBuilder {
             return Err("hair card builder produced zero faces".into());
         }
 
-        // 1. Accumulate area-weighted normals per `(point_id, smooth_group)`.
+        // 1. Accumulate corner-angle-weighted Newell normals and smooth tangents per `(point_id, smooth_group)`.
         let mut normal_accum: HashMap<(u64, u32), DVec3> = HashMap::new();
+        let mut tangent_accum: HashMap<(u64, u32), DVec3> = HashMap::new();
         for face in &self.faces {
             let n = face.corners.len();
             if n < 3 {
@@ -774,9 +801,27 @@ impl CardBuilder {
                 let p2 = self.point(face.corners[k + 1].point_id);
                 fn_sum += (p1 - p0).cross(p2 - p0);
             }
-            if fn_sum.length_squared() > MIN_VEC_SQ {
-                for c in &face.corners {
-                    *normal_accum.entry((c.point_id, c.smooth_group)).or_insert(DVec3::ZERO) += fn_sum;
+            let Some(face_n) = fn_sum.try_normalize() else {
+                continue;
+            };
+            for k in 0..n {
+                let prev = self.point(face.corners[(k + n - 1) % n].point_id);
+                let cur = self.point(face.corners[k].point_id);
+                let next = self.point(face.corners[(k + 1) % n].point_id);
+                let e_next = next - cur;
+                let e_prev = prev - cur;
+                let cross = e_next.cross(e_prev);
+                let mut angle = cross.length().atan2(e_next.dot(e_prev));
+                let edge_scale = e_next.length() * e_prev.length();
+                if cross.dot(face_n) < -1e-12 * edge_scale {
+                    angle = std::f64::consts::TAU - angle;
+                }
+                let weight = if angle.is_finite() && angle > 0.0 { angle } else { 1.0 };
+                let c = &face.corners[k];
+                let key = (c.point_id, c.smooth_group);
+                *normal_accum.entry(key).or_insert(DVec3::ZERO) += face_n * weight;
+                if let Some(tu) = c.tangent_u.try_normalize() {
+                    *tangent_accum.entry(key).or_insert(DVec3::ZERO) += tu * weight;
                 }
             }
         }
@@ -822,8 +867,12 @@ impl CardBuilder {
                         .copied()
                         .unwrap_or(DVec3::Z);
                     let n_unit = n_raw.try_normalize().unwrap_or(DVec3::Z);
-                    // Orthogonalize tangent_u against vertex normal; determine handedness against tangent_v.
-                    let t_proj = c.tangent_u - n_unit * c.tangent_u.dot(n_unit);
+                    // Orthogonalize averaged tangent_u against vertex normal; determine handedness against tangent_v.
+                    let tu_avg = tangent_accum
+                        .get(&(c.point_id, c.smooth_group))
+                        .and_then(|v| v.try_normalize())
+                        .unwrap_or(c.tangent_u);
+                    let t_proj = tu_avg - n_unit * tu_avg.dot(n_unit);
                     let t_unit = t_proj
                         .try_normalize()
                         .unwrap_or_else(|| kata_lib::curve::stable_orthogonal(n_unit));
