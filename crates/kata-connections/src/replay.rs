@@ -234,7 +234,12 @@ impl Connections {
             .iter()
             .find(|g| g.id == end.name)
             .expect("sliding connection");
-        let reference = group.points[k].1.reference()?;
+        let (_, sample) = group
+            .points
+            .iter()
+            .find(|(pid, _)| *pid == id)
+            .ok_or_else(|| format!("missing sliding point {id} in connection {}", end.name))?;
+        let reference = sample.reference()?;
         let Ok(landing) = surfaces.settle(resolve(&end.support)?, reference, now) else {
             return Ok(now);
         };

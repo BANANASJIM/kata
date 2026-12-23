@@ -529,7 +529,7 @@ def _unify_skin_palette(
     for _, stencil in correspondence:
         for s_row, _ in stencil:
             for j_idx, weight in _row_pairs(src_j, src_w, s_row):
-                if weight <= _MIN_SKIN_WEIGHT:
+                if not math.isfinite(weight) or weight <= _MIN_SKIN_WEIGHT:
                     continue
                 if j_idx >= len(src_names):
                     message = f"source skin_joint index {j_idx} out of range for {len(src_names)} joints"
@@ -598,17 +598,29 @@ def _sync_skin_tables(
     tgt_was_1d = tgt_j.ndim == 1
     tgt_j2 = tgt_j[:, None].copy() if tgt_was_1d else tgt_j.copy()
     tgt_w2 = tgt_w[:, None].copy() if tgt_was_1d else tgt_w.copy()
-    width = max(int(tgt_j2.shape[1]), 1)
 
     src_joint_map, whole_updates = _unify_skin_palette(source, target, src_j, src_w, correspondence)
-    deltas: dict[int, dict[int, float]] = {}
-    synced_count = 0
+    merged_rows: list[tuple[int, dict[int, float]]] = []
     for row_t, stencil in correspondence:
         merged: dict[int, float] = {}
         for s_row, s_weight in stencil:
             for j_idx, j_w in _row_skin_dict(src_j, src_w, s_row, src_joint_map).items():
                 merged[j_idx] = merged.get(j_idx, 0.0) + s_weight * j_w
-        j_packed, w_packed = _pack_skin_dict(merged, width)
+        active = {j: w for j, w in merged.items() if w > _MIN_SKIN_WEIGHT and math.isfinite(w)}
+        if active:
+            merged_rows.append((row_t, active))
+
+    needed_width = max((len(m) for _, m in merged_rows), default=0)
+    width = max(int(tgt_j2.shape[1]), needed_width, 1)
+    if width > tgt_j2.shape[1]:
+        pad = width - tgt_j2.shape[1]
+        tgt_j2 = np.pad(tgt_j2, ((0, 0), (0, pad)), mode="constant", constant_values=0)
+        tgt_w2 = np.pad(tgt_w2, ((0, 0), (0, pad)), mode="constant", constant_values=0.0)
+
+    deltas: dict[int, dict[int, float]] = {}
+    synced_count = 0
+    for row_t, active in merged_rows:
+        j_packed, w_packed = _pack_skin_dict(active, width)
         if sum(w_packed) <= 0.0:
             continue
         old_map = _row_skin_dict(tgt_j2, tgt_w2, row_t)
@@ -619,8 +631,8 @@ def _sync_skin_tables(
         synced_count += 1
 
     _blend_skin_transition_rings(tgt_j2, tgt_w2, deltas, band, width)
-    out_j = tgt_j2[:, 0] if tgt_was_1d else tgt_j2
-    out_w = tgt_w2[:, 0] if tgt_was_1d else tgt_w2
+    out_j = tgt_j2[:, 0] if tgt_was_1d and width == 1 else tgt_j2
+    out_w = tgt_w2[:, 0] if tgt_was_1d and width == 1 else tgt_w2
     return {"skin_joint": out_j, "skin_weight": out_w}, whole_updates, synced_count
 
 

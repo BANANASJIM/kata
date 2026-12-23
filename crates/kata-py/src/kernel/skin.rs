@@ -148,6 +148,7 @@ pub(super) fn kernel_transfer_weights_robust<'py>(
     out.set_item("fallback_vertices", result.fallback_vertices)?;
     out.set_item("confidence_ratio", result.confidence_ratio)?;
     out.set_item("max_distance_m", result.max_distance_m)?;
+    out.set_item("max_inpaint_residual", result.max_inpaint_residual)?;
     Ok(out.into_any())
 }
 

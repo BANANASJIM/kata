@@ -2563,3 +2563,69 @@ def test_seam_sync_subdivision_parity_30v_to_120v_matches_subd_limit_curve() -> 
     far = _open_ring_tube(30, [0.5, 0.6], [0.05, 0.05])
     with pytest.raises(ValueError, match="max_distance_m"):
         mesh.seam_sync(coarse, far, max_distance_m=0.02)
+
+
+def test_seam_sync_widens_skin_columns_and_ignores_nan_unused_slots() -> None:
+    segs = 8
+    source_base = _open_ring_tube(segs, [0.0, 0.1], [0.05, 0.05], point_id_base=100)
+    target_base = _open_ring_tube(segs, [0.1, 0.2], [0.05, 0.05], point_id_base=300)
+    n_s = len(source_base.point["position"])
+    n_t = len(target_base.point["position"])
+
+    # 1. Source with 4 active joints -> Target with width-1 (2D and 1D) skin columns must widen to 4 without truncation.
+    source_w4 = source_base.replace(
+        point={
+            "skin_joint": np.tile([0, 1, 2, 3], (n_s, 1)).astype(np.uint16),
+            "skin_weight": np.tile([0.4, 0.3, 0.2, 0.1], (n_s, 1)).astype(np.float32),
+        },
+        whole={"joints": ("j0", "j1", "j2", "j3")},
+    )
+    target_w1_2d = target_base.replace(
+        point={
+            "skin_joint": np.zeros((n_t, 1), dtype=np.uint16),
+            "skin_weight": np.ones((n_t, 1), dtype=np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_2d, _ = mesh.seam_sync(source_w4, target_w1_2d, transition_rings=0)
+    assert synced_2d.point["skin_joint"].shape == (n_t, 4)
+    assert synced_2d.point["skin_weight"].shape == (n_t, 4)
+    check_2d = mesh.seam_check(source_w4, synced_2d)
+    assert check_2d["skin"] is not None
+    assert check_2d["skin"]["matched"] is True
+    assert check_2d["skin"]["max_weight_diff"] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(synced_2d.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+
+    target_w1_1d = target_base.replace(
+        point={
+            "skin_joint": np.zeros(n_t, dtype=np.uint16),
+            "skin_weight": np.ones(n_t, dtype=np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_1d, _ = mesh.seam_sync(source_w4, target_w1_1d, transition_rings=0)
+    assert synced_1d.point["skin_joint"].shape == (n_t, 4)
+    check_1d = mesh.seam_check(source_w4, synced_1d)
+    assert check_1d["skin"] is not None
+    assert check_1d["skin"]["matched"] is True
+
+    # 2. Source with 6 active joints (width 8, including a NaN unused slot with bad joint index) -> width-4 target.
+    src_j8 = np.tile([0, 1, 2, 3, 4, 5, 99, 0], (n_s, 1)).astype(np.uint16)
+    src_w8 = np.tile([0.25, 0.20, 0.18, 0.15, 0.12, 0.10, np.nan, 0.0], (n_s, 1)).astype(np.float32)
+    source_w8 = source_base.replace(
+        point={"skin_joint": src_j8, "skin_weight": src_w8},
+        whole={"joints": ("j0", "j1", "j2", "j3", "j4", "j5")},
+    )
+    target_w4 = target_base.replace(
+        point={
+            "skin_joint": np.tile([0, 0, 0, 0], (n_t, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (n_t, 1)).astype(np.float32),
+        },
+        whole={"joints": ("head",)},
+    )
+    synced_w8, rep_w8 = mesh.seam_sync(source_w8, target_w4, transition_rings=0)
+    assert rep_w8["skin_rows_synced"] == segs
+    assert synced_w8.point["skin_joint"].shape == (n_t, 6)
+    assert synced_w8.whole["joints"] == ("head", "j0", "j1", "j2", "j3", "j4", "j5")
+    np.testing.assert_allclose(synced_w8.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    assert bool(np.isfinite(synced_w8.point["skin_weight"]).all())

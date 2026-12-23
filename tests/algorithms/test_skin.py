@@ -1641,6 +1641,7 @@ def test_transfer_weights_robust_prevents_cross_leg_bleed() -> None:
     assert report["inpainted_vertices"] > 0
     assert report["fallback_vertices"] == 0
     assert 0.0 < report["confidence_ratio"] < 1.0
+    assert report["max_inpaint_residual"] < 1e-6
     np.testing.assert_allclose(robust_out.point["skin_weight"].sum(axis=1), 1.0, atol=1e-5)
     assert bool((robust_out.point["skin_weight"] >= 0.0).all())
     robust_leg = np.where(

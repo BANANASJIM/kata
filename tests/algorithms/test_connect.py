@@ -230,3 +230,35 @@ def test_follow_rigid_group_attr_and_uniform_scale() -> None:
         connect.bind(driven, host=host, policy={"mode": "rigid", "group_attr": "region"})
     with pytest.raises(ValueError, match="scale_mode"):
         connect.bind(driven, host=host, policy={"mode": "soft", "scale_mode": "uniform"})
+
+
+def test_follow_rigid_per_shell_slide_preserves_distinct_shell_gaps() -> None:
+    host = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ],
+        [0, 1, 2, 3],
+        4,
+    )
+    lifted = host.replace(point={"position": host.point["position"] + [0.0, 0.0, 0.10]})
+    gaps = [0.01, 0.07, 0.14]
+    xs = [0.3, 1.3, 2.3]
+    pts = [p for x, g in zip(xs, gaps, strict=True) for p in ([x, 0.3, g], [x + 0.2, 0.3, g], [x, 0.5, g])]
+    tris = [[s * 3, s * 3 + 1, s * 3 + 2] for s in range(3)]
+    pids = [100 + s * 10 + k for s in range(3) for k in range(3)]
+    driven = Geometry.polygons(pts, tris, 3, point_ids=pids)
+
+    binding = connect.bind(
+        driven,
+        host=host,
+        policy={"mode": "rigid_per_shell"},
+        connections=[{"id": "slides", "support": "host", "point_ids": pids, "kind": "slide"}],
+    )
+    moved, report = connect.follow(driven, binding, host=lifted)
+    assert report["shells"] == 3
+    assert report["fitted_shells"] == 3
+    for s, gap in enumerate(gaps):
+        np.testing.assert_allclose(moved.point["position"][s * 3 : (s + 1) * 3, 2], gap + 0.10, atol=1e-4)

@@ -1521,3 +1521,74 @@ fn components_merges_faceless_curve_edges_through_twins() {
     members.sort_unstable();
     assert_eq!(members, vec![0, 1, 3]);
 }
+
+#[test]
+fn rigid_per_shell_slide_looks_up_each_shells_own_slide_reference() -> Result<(), String> {
+    // Host plate spanning x in [0, 3], y in [0, 1], lifted differentially in Z across x.
+    let support = Mesh {
+        positions: [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [3.0, 1.0, 0.0],
+        ]
+        .into(),
+        indices: [[0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6]].into(),
+        ..Mesh::default()
+    };
+    // Shift support upward by +0.10 in Z so every shell's sliding points must keep their own rest Z gap.
+    let shifted = transform_mesh(&support, |p| p + Vec3::new(0.0, 0.0, 0.10));
+
+    // Three separate triangle shells at distinct x and DISTINCT rest Z gaps (0.01, 0.06, 0.12).
+    let gaps = [0.01_f32, 0.06, 0.12];
+    let xs = [0.3_f32, 1.3, 2.3];
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let mut point_ids = Vec::new();
+    for (s, (&x, &gap)) in xs.iter().zip(&gaps).enumerate() {
+        let base = u32::try_from(positions.len()).expect("u32");
+        positions.extend([[x, 0.3, gap], [x + 0.2, 0.3, gap], [x, 0.5, gap]]);
+        indices.push([base, base + 1, base + 2]);
+        for k in 0..3 {
+            point_ids.push(u64::try_from((s + 1) * 100 + k).expect("u64"));
+        }
+    }
+    let driven = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(point_ids.clone().into()),
+        ..Mesh::default()
+    };
+
+    // Single shared "slide" connection spanning all 3 shells.
+    let policy: crate::placement::Policy =
+        serde_json::from_value(json!({"mode": "rigid_per_shell"})).map_err(|e| e.to_string())?;
+    let attachments = policy.bind(
+        &driven,
+        &rows(&driven),
+        vec![json!({"id": "slides", "support": "host", "point_ids": point_ids, "kind": "slide"})],
+        |_| Ok(&support),
+        false,
+    )?;
+    let (moved, report) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&shifted), None)?;
+    assert_eq!(report["shells"], 3);
+    assert_eq!(report["fitted_shells"], 3);
+
+    // Every shell must keep its OWN rest Z gap + 0.10 (if slide_goal indexed group.points[k], shells 1 & 2 would get shell 0's 0.01 gap!).
+    for (s, &gap) in gaps.iter().enumerate() {
+        let want_z = gap + 0.10;
+        for k in 0..3 {
+            let p = moved.positions[s * 3 + k];
+            assert!(
+                (p[2] - want_z).abs() < 1e-4,
+                "shell {s} vertex {k} z={} != expected {want_z}",
+                p[2]
+            );
+        }
+    }
+    Ok(())
+}

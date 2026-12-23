@@ -42,6 +42,7 @@ pub struct RobustTransferResult {
     pub fallback_vertices: usize,
     pub confidence_ratio: f64,
     pub max_distance_m: f64,
+    pub max_inpaint_residual: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -292,7 +293,7 @@ fn inpaint_component(
     eval: &ConfidenceEval,
     canon_weights: &mut [Vec<(u16, f64)>],
     status: &mut [VertexStatus],
-) {
+) -> f64 {
     let mut local_of = BTreeMap::new();
     let mut free_of = Vec::with_capacity(comp.len());
     let mut free_globals = Vec::new();
@@ -320,7 +321,7 @@ fn inpaint_component(
             canon_weights[global_c].clone_from(&eval.closest_weights[global_c]);
             status[global_c] = VertexStatus::Fallback;
         }
-        return;
+        return 0.0;
     }
 
     for &global_c in comp {
@@ -334,7 +335,7 @@ fn inpaint_component(
 
     let n_free = free_globals.len();
     if n_free == 0 {
-        return;
+        return 0.0;
     }
 
     let mut local_edges: Vec<(usize, usize, f64)> = edges
@@ -351,6 +352,7 @@ fn inpaint_component(
     let mut boundary = vec![0.0_f64; comp.len()];
     let mut rhs = vec![0.0_f64; n_free];
     let mut sol = vec![0.0_f64; n_free];
+    let mut max_residual = 0.0_f64;
 
     for joint in active_joints {
         boundary.fill(0.0);
@@ -366,7 +368,11 @@ fn inpaint_component(
                 .pin_neighbors(row)
                 .fold(0.0_f64, |acc, (pin, w)| w.mul_add(boundary[pin], acc));
         }
-        lap.solve_pcg(&rhs, &mut sol, &mut scratch);
+        let pcg = lap.solve_pcg(&rhs, &mut sol, &mut scratch);
+        if !pcg.rel_residual.is_finite() {
+            continue;
+        }
+        max_residual = max_residual.max(pcg.rel_residual);
         for (free_row, &val) in sol.iter().enumerate() {
             if val > 1e-12 && val.is_finite() {
                 canon_weights[free_globals[free_row]].push((joint, val));
@@ -374,17 +380,58 @@ fn inpaint_component(
         }
     }
     for &global_c in &free_globals {
-        if canon_weights[global_c].is_empty() {
+        let sum: f64 = canon_weights[global_c].iter().map(|&(_, w)| w).sum();
+        if canon_weights[global_c].is_empty() || sum <= 0.0 || !sum.is_finite() {
             canon_weights[global_c].clone_from(&eval.closest_weights[global_c]);
+            status[global_c] = VertexStatus::Fallback;
         } else {
-            let sum: f64 = canon_weights[global_c].iter().map(|&(_, w)| w).sum();
-            if sum > 0.0 {
-                for (_, w) in &mut canon_weights[global_c] {
-                    *w /= sum;
-                }
+            for (_, w) in &mut canon_weights[global_c] {
+                *w /= sum;
             }
         }
     }
+    max_residual
+}
+
+fn pack_transfer_rows(
+    tgt_canon_of: &[usize],
+    status: &[VertexStatus],
+    canon_weights: &[Vec<(u16, f64)>],
+    eval: &ConfidenceEval,
+    limit: usize,
+    max_inpaint_residual: f64,
+) -> Result<RobustTransferResult, String> {
+    let mut rows = Vec::with_capacity(tgt_canon_of.len());
+    let mut confident_vertices = 0_usize;
+    let mut inpainted_vertices = 0_usize;
+    let mut fallback_vertices = 0_usize;
+    for &c in tgt_canon_of {
+        match status[c] {
+            VertexStatus::Confident => confident_vertices += 1,
+            VertexStatus::Inpainted => inpainted_vertices += 1,
+            VertexStatus::Fallback => fallback_vertices += 1,
+        }
+        let source_row = if canon_weights[c].is_empty() {
+            &eval.closest_weights[c]
+        } else {
+            &canon_weights[c]
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let packed = weights::pack_row(source_row.iter().map(|&(j, w)| (j, w.max(0.0) as f32)), limit)
+            .map_err(|e| e.to_string())?;
+        rows.push(packed);
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let confidence_ratio = confident_vertices as f64 / tgt_canon_of.len() as f64;
+    Ok(RobustTransferResult {
+        rows,
+        confident_vertices,
+        inpainted_vertices,
+        fallback_vertices,
+        confidence_ratio,
+        max_distance_m: eval.max_distance,
+        max_inpaint_residual,
+    })
 }
 
 /// Transfers skin weights from `source` to a target mesh using confidence gating and harmonic
@@ -405,6 +452,7 @@ pub fn robust_transfer_weights(
             fallback_vertices: 0,
             confidence_ratio: 1.0,
             max_distance_m: 0.0,
+            max_inpaint_residual: 0.0,
         });
     }
 
@@ -464,41 +512,20 @@ pub fn robust_transfer_weights(
 
     let mut canon_weights: Vec<Vec<(u16, f64)>> = vec![Vec::new(); n_canon];
     let mut status = vec![VertexStatus::Fallback; n_canon];
+    let mut max_inpaint_residual = 0.0_f64;
     for (ci, comp) in comps.iter().enumerate() {
-        inpaint_component(comp, &comp_edges[ci], &eval, &mut canon_weights, &mut status);
+        let residual = inpaint_component(comp, &comp_edges[ci], &eval, &mut canon_weights, &mut status);
+        max_inpaint_residual = max_inpaint_residual.max(residual);
     }
 
-    let mut rows = Vec::with_capacity(target_positions.len());
-    let mut confident_vertices = 0_usize;
-    let mut inpainted_vertices = 0_usize;
-    let mut fallback_vertices = 0_usize;
-    for &c in &tgt_canon_of {
-        match status[c] {
-            VertexStatus::Confident => confident_vertices += 1,
-            VertexStatus::Inpainted => inpainted_vertices += 1,
-            VertexStatus::Fallback => fallback_vertices += 1,
-        }
-        let source_row = if canon_weights[c].is_empty() {
-            &eval.closest_weights[c]
-        } else {
-            &canon_weights[c]
-        };
-        #[allow(clippy::cast_possible_truncation)]
-        let packed = weights::pack_row(source_row.iter().map(|&(j, w)| (j, w.max(0.0) as f32)), params.limit)
-            .map_err(|e| e.to_string())?;
-        rows.push(packed);
-    }
-
-    #[allow(clippy::cast_precision_loss)]
-    let confidence_ratio = confident_vertices as f64 / target_positions.len() as f64;
-    Ok(RobustTransferResult {
-        rows,
-        confident_vertices,
-        inpainted_vertices,
-        fallback_vertices,
-        confidence_ratio,
-        max_distance_m: eval.max_distance,
-    })
+    pack_transfer_rows(
+        &tgt_canon_of,
+        &status,
+        &canon_weights,
+        &eval,
+        params.limit,
+        max_inpaint_residual,
+    )
 }
 
 #[cfg(test)]
@@ -622,6 +649,7 @@ mod tests {
         assert!(result.inpainted_vertices > 0);
         assert_eq!(result.fallback_vertices, 0);
         assert!(result.confidence_ratio > 0.0 && result.confidence_ratio < 1.0);
+        assert!(result.max_inpaint_residual < 1e-6);
 
         for row in &result.rows {
             let sum: f32 = row.weights.iter().sum();
@@ -667,5 +695,23 @@ mod tests {
             let sum: f32 = row.weights.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn inpaint_component_marks_unsolved_free_vertex_as_fallback() {
+        // Component with one confident vertex (0) and one unlinked free vertex (1):
+        // PCG RHS is zero -> empty solution -> vertex 1 must be marked Fallback, not Inpainted.
+        let eval = ConfidenceEval {
+            closest_weights: vec![vec![(0_u16, 1.0)], vec![(1_u16, 1.0)]],
+            is_confident: vec![true, false],
+            max_distance: 0.1,
+        };
+        let mut canon_weights = vec![Vec::new(); 2];
+        let mut status = vec![VertexStatus::Fallback; 2];
+        let residual = inpaint_component(&[0, 1], &[], &eval, &mut canon_weights, &mut status);
+        assert!(residual.is_finite());
+        assert!(status[0] == VertexStatus::Confident);
+        assert!(status[1] == VertexStatus::Fallback);
+        assert_eq!(canon_weights[1], vec![(1_u16, 1.0)]);
     }
 }
