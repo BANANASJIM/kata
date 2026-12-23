@@ -1199,11 +1199,11 @@ def spring_settle(  # noqa: PLR0913
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
     colliders: Data | Mapping[str, Any] | None = None,
-    stiffness_force: float | Sequence[float] = 1.0,
-    drag_force: float | Sequence[float] = 0.4,
-    gravity_power: float | Sequence[float] = 0.5,
-    gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
-    hit_radius: float | Sequence[float] = 0.02,
+    stiffness_force: float | Sequence[float] | None = None,
+    drag_force: float | Sequence[float] | None = None,
+    gravity_power: float | Sequence[float] | None = None,
+    gravity_dir: Sequence[float] | None = None,
+    hit_radius: float | Sequence[float] | None = None,
     center: str | None = None,
     dt: float = 1.0 / 60.0,
     max_steps: int = 240,
@@ -1213,12 +1213,13 @@ def spring_settle(  # noqa: PLR0913
 
     Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
     or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping (e.g. from `rig.spring_bones`, with optional
-    extra `colliders` merged and attached to its springs). When using
-    `chains`, each of `stiffness_force`, `drag_force`, `gravity_power`, and `hit_radius` accepts a scalar, a
-    `(root, tip)` linear gradient pair, or a per-joint sequence matching chain length, and optional `center`
-    names the `VRMC_springBone` reference-frame joint. Solves damped Verlet/PBD equilibrium with exact bone-length
-    preservation and bit-identical determinism, returning the posed `Skeleton` and a convergence receipt
-    (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
+    extra `colliders` merged and attached to its springs). When using `chains`, omitted chain parameters default
+    to `stiffness_force=1.0`, `drag_force=0.4`, `gravity_power=0.5`, `gravity_dir=(0.0, -1.0, 0.0)`, and
+    `hit_radius=0.02`; each scalar parameter also accepts a `(root, tip)` linear gradient pair or a per-joint
+    sequence matching chain length, and optional `center` names the `VRMC_springBone` reference-frame joint.
+    Passing per-chain override kwargs alongside `spring_bones` raises `ValueError`. Solves damped Verlet/PBD
+    equilibrium with exact bone-length preservation and bit-identical determinism, returning the posed `Skeleton`
+    and a convergence receipt (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 1, 0]), ("c1", [0.1, 1, 0])]])
@@ -1232,9 +1233,25 @@ def spring_settle(  # noqa: PLR0913
     if chains is not None and spring_bones is not None:
         msg = "provide only one of chains or spring_bones"
         raise ValueError(msg)
-    if spring_bones is not None and center is not None:
-        msg = "center can only be set when using chains; specify center inside spring_bones instead"
-        raise ValueError(msg)
+    if spring_bones is not None:
+        overrides = [
+            name
+            for name, val in (
+                ("stiffness_force", stiffness_force),
+                ("drag_force", drag_force),
+                ("gravity_power", gravity_power),
+                ("gravity_dir", gravity_dir),
+                ("hit_radius", hit_radius),
+                ("center", center),
+            )
+            if val is not None
+        ]
+        if overrides:
+            msg = (
+                f"{', '.join(overrides)} cannot be set when using spring_bones; "
+                "specify per-joint spring settings inside spring_bones or pass chains instead"
+            )
+            raise ValueError(msg)
     if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
         msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
         raise ValueError(msg)
@@ -1243,11 +1260,11 @@ def spring_settle(  # noqa: PLR0913
         chains=chains,
         base_spring_bones=None if spring_bones is None else _unwrap_mapping(spring_bones, "spring_bones"),
         colliders=None if colliders is None else _unwrap_mapping(colliders, "colliders"),
-        stiffness_force=stiffness_force,
-        drag_force=drag_force,
-        gravity_power=gravity_power,
-        gravity_dir=gravity_dir,
-        hit_radius=hit_radius,
+        stiffness_force=1.0 if stiffness_force is None else stiffness_force,
+        drag_force=0.4 if drag_force is None else drag_force,
+        gravity_power=0.5 if gravity_power is None else gravity_power,
+        gravity_dir=(0.0, -1.0, 0.0) if gravity_dir is None else gravity_dir,
+        hit_radius=0.02 if hit_radius is None else hit_radius,
         center=center,
     )
 

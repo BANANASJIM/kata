@@ -128,15 +128,17 @@ fn nearest_vertex_on_surface(projector: &Projector, mesh: &Mesh, point: [f64; 3]
     }
     let hit = projector.closest(to_f32_3(point));
     let tri = mesh.indices[hit.anchor.face as usize];
-    let bary = hit.anchor.barycentric;
-    let best_k = if bary[0] >= bary[1] && bary[0] >= bary[2] {
-        0
-    } else if bary[1] >= bary[2] {
-        1
-    } else {
-        2
-    };
-    Ok(tri[best_k])
+    let p_d = DVec3::from(point);
+    let mut best_v = tri[0];
+    let mut best_d2 = f64::INFINITY;
+    for &v in &tri {
+        let d2 = Vec3::from(mesh.positions[v as usize]).as_dvec3().distance_squared(p_d);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_v = v;
+        }
+    }
+    Ok(best_v)
 }
 
 const fn canonical_edge(a: u32, b: u32) -> [u32; 2] {
@@ -376,16 +378,8 @@ fn solve_slit_submesh(
         let slit_tri = slit.triangles[chosen_ti];
         let best_k = if let Some(ov) = pinned_orig_v {
             triangles[chosen_ti].iter().position(|&v| v == ov).unwrap_or(0)
-        } else if chosen_ti == hit.anchor.face as usize {
-            if bary[0] >= bary[1] && bary[0] >= bary[2] {
-                0
-            } else if bary[1] >= bary[2] {
-                1
-            } else {
-                2
-            }
         } else {
-            // Choose the vertex of `chosen_ti` nearest to `pt`.
+            // Choose the vertex of `chosen_ti` nearest to `pt` in Euclidean distance.
             let p_d = DVec3::from(pt);
             let mut best = 0_usize;
             let mut best_d2 = f64::INFINITY;

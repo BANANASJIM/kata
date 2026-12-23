@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use kata_model::{Column, Mapping, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
@@ -164,14 +164,6 @@ pub fn evaluate(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3
     tree.parts
         .iter()
         .map(|(path, mesh)| Ok((path.clone(), skin_points(mesh, &skinning)?)))
-        .collect()
-}
-
-#[must_use]
-pub fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
-    skinning
-        .iter()
-        .map(|matrix| Mat4::from_mat3(Mat3::from_mat4(*matrix).inverse().transpose()))
         .collect()
 }
 

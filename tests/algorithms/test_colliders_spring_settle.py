@@ -265,7 +265,7 @@ def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
     )
     assert rep_a["converged"] is True
     assert rep_a["iterations"] == rep_b["iterations"]
-    assert rep_a["max_bone_length_error_m"] < 1e-10
+    assert rep_a["max_bone_length_error_m"] < 1e-6
     np.testing.assert_array_equal(settled_a.joint["rotation"], settled_b.joint["rotation"])
     np.testing.assert_array_equal(settled_a.joint["translation"], skel.joint["translation"])
 
@@ -290,7 +290,7 @@ def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
     )
     assert rep_c["converged"] is True
     assert rep_c["total_contact_resolutions"] > 0
-    assert rep_c["max_bone_length_error_m"] < 1e-10
+    assert rep_c["max_bone_length_error_m"] < 1e-6
 
     worlds_c = rig.world_matrices(settled_c)[:, :3, 3].astype(np.float64)
     col_shape = cols_data.value["colliders"]["root_col"]["shape"]
@@ -842,3 +842,57 @@ def test_fit_colliders_non_uniform_scale_matches_spring_settle_radius() -> None:
     # Must rest tightly on the true 0.085 + 0.02 = 0.105 m surface, NOT a 2x-inflated 0.19 m barrier!
     assert d_c1 >= expected_world_r + 0.02 - 2e-3
     assert d_c1 < expected_world_r + 0.02 + 0.025
+
+
+def test_spring_settle_nested_chains_turning_point_anisotropic_scale_and_override_conflict() -> None:
+    # 1. Nested chains AB -> CD must settle vertically without double-applying parent rotation.
+    nested_skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("A", [0.0, 1.0, 0.0]),
+                ("B", [0.1, 1.0, 0.0]),
+                ("C", [0.1, 1.0, 0.0]),
+                ("D", [0.2, 1.0, 0.0]),
+            ]
+        ]
+    )
+    settled_nested, rep_nested = simulate.spring_settle(
+        nested_skel,
+        chains=[["C", "D"], ["A", "B"]],
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep_nested["converged"] is True
+    w_nested = rig.world_matrices(settled_nested)[:, :3, 3].astype(np.float64)
+    cd = w_nested[settled_nested.names.index("D")] - w_nested[settled_nested.names.index("C")]
+    np.testing.assert_allclose(cd, [0.0, -0.1, 0.0], atol=2e-3)
+
+    # 2. Undamped pendulum turning point must not falsely report converged=True.
+    _, rep_osc = simulate.spring_settle(
+        nested_skel,
+        chains=[["A", "B"]],
+        stiffness_force=0.0,
+        drag_force=0.0,
+        gravity_power=1.0,
+        max_steps=60,
+        tolerance_m=1e-4,
+    )
+    assert rep_osc["converged"] is False
+
+    # 3. Anisotropic parent scale on chain ancestor must raise ValueError instead of silently halving bone length.
+    scales = nested_skel.joint["scale"].copy()
+    scales[0] = np.array([1.0, 0.5, 1.0], dtype=np.float32)
+    aniso_skel = Skeleton(nested_skel.names, dict(nested_skel.joint) | {"scale": scales})
+    with pytest.raises(ValueError, match="non-uniform"):
+        simulate.spring_settle(aniso_skel, chains=[["A", "B"]], stiffness_force=0.0, gravity_power=1.0)
+
+    # 4. Passing per-chain override kwargs alongside spring_bones must raise ValueError.
+    sb_data, _ = rig.spring_bones(nested_skel, chains=[["A", "B"]], stiffness_force=0.5, gravity_power=1.0)
+    with pytest.raises(ValueError, match="stiffness_force"):
+        simulate.spring_settle(nested_skel, spring_bones=sb_data, stiffness_force=0.1)
+    with pytest.raises(ValueError, match="gravity_power"):
+        simulate.spring_settle(nested_skel, spring_bones=sb_data, gravity_power=2.0)

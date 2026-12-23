@@ -13,9 +13,8 @@ const MIN_WEIGHT: f64 = 1e-6;
 const INFLECTION_SIN_TOL: f64 = 1e-5;
 const INFLECTION_DOT_TOL: f64 = -1e-6;
 const FREE_TANGENT_PENALTY: f64 = 1e4;
-const ARCH_BISECT_ITERS: usize = 24;
-const MAX_BRACKETED_ARCH_SCALE: f64 = 1.35;
-const MIN_BRACKETED_ARCH_SCALE: f64 = 0.75;
+const ARCH_BISECT_ITERS: usize = 48;
+const MAX_DYNAMIC_ARCH_SCALE: f64 = 1e6;
 const DEFAULT_LAPLACIAN_RATIO: f64 = 0.25;
 const DEFAULT_BIHARMONIC_RATIO: f64 = 40.0;
 
@@ -502,6 +501,7 @@ struct ChainPinFlags {
     pos_pinned: Vec<bool>,
     attr_pinned: Vec<bool>,
     free_root_tangent: bool,
+    free_tip_tangent: bool,
 }
 
 fn segment_pin_flags(
@@ -529,6 +529,7 @@ fn segment_pin_flags(
 
     let mut pos_pinned = attr_pinned.clone();
     let mut free_root_tangent = false;
+    let mut free_tip_tangent = false;
     if spec.pin_tangents && m >= 3 {
         if start_is_root {
             if pos_pinned[0] {
@@ -537,8 +538,12 @@ fn segment_pin_flags(
                 free_root_tangent = true;
             }
         }
-        if end_is_tip && spec.pin_tips && m >= 4 {
-            pos_pinned[m - 2] = true;
+        if end_is_tip {
+            if pos_pinned[m - 1] {
+                pos_pinned[m - 2] = true;
+            } else {
+                free_tip_tangent = true;
+            }
         }
     }
 
@@ -546,6 +551,7 @@ fn segment_pin_flags(
         pos_pinned,
         attr_pinned,
         free_root_tangent,
+        free_tip_tangent,
     }
 }
 
@@ -631,6 +637,16 @@ fn solve_segment(
                 rhs[axis][1] = FREE_TANGENT_PENALTY.mul_add(delta, rhs[axis][1]);
             }
         }
+        if flags.free_tip_tangent && m >= 2 {
+            let d_end = orig_pts[m - 1] - orig_pts[m - 2];
+            pos_mat.add_sym(m - 2, m - 2, FREE_TANGENT_PENALTY);
+            pos_mat.add_sym(m - 1, m - 1, FREE_TANGENT_PENALTY);
+            pos_mat.add_sym(m - 2, m - 1, -FREE_TANGENT_PENALTY);
+            for (axis, delta) in [d_end.x, d_end.y, d_end.z].into_iter().enumerate() {
+                rhs[axis][m - 2] = FREE_TANGENT_PENALTY.mul_add(-delta, rhs[axis][m - 2]);
+                rhs[axis][m - 1] = FREE_TANGENT_PENALTY.mul_add(delta, rhs[axis][m - 1]);
+            }
+        }
 
         pos_mat.apply_dirichlet_pins(&flags.pos_pinned, &mut rhs, &targets);
         let ldlt = pos_mat.factor_ldlt()?;
@@ -698,7 +714,7 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
         transverse.push(perp);
     }
     // Do not buckle a collinear straight faired line back into synthetic kinks.
-    if max_trans <= 1e-4 * chord_len.max(1.0) {
+    if max_trans <= MIN_LEN.max(1e-9 * chord_len) {
         return;
     }
     let eval_len = |scale: f64| -> f64 {
@@ -715,22 +731,26 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
         return;
     }
     let (mut lo, mut hi) = if cur_len < target_len {
-        (1.0_f64, MAX_BRACKETED_ARCH_SCALE)
+        let mut lo_s = 1.0_f64;
+        let mut hi_s = 2.0_f64;
+        while eval_len(hi_s) < target_len && hi_s < MAX_DYNAMIC_ARCH_SCALE {
+            lo_s = hi_s;
+            hi_s *= 2.0;
+        }
+        if eval_len(hi_s) <= target_len {
+            for k in 1..(b - a) {
+                positions[a + k] = base_proj[k] + transverse[k] * hi_s;
+            }
+            return;
+        }
+        (lo_s, hi_s)
     } else {
-        (MIN_BRACKETED_ARCH_SCALE, 1.0_f64)
+        if eval_len(0.0) >= target_len {
+            positions[(a + 1)..b].copy_from_slice(&base_proj[1..(b - a)]);
+            return;
+        }
+        (0.0_f64, 1.0_f64)
     };
-    if cur_len < target_len && eval_len(hi) <= target_len {
-        for k in 1..(b - a) {
-            positions[a + k] = base_proj[k] + transverse[k] * hi;
-        }
-        return;
-    }
-    if cur_len > target_len && eval_len(lo) >= target_len {
-        for k in 1..(b - a) {
-            positions[a + k] = base_proj[k] + transverse[k] * lo;
-        }
-        return;
-    }
     for _ in 0..ARCH_BISECT_ITERS {
         let mid = f64::midpoint(lo, hi);
         if eval_len(mid) < target_len {
@@ -1093,5 +1113,107 @@ mod tests {
         // Root and first tangent preserved exactly.
         assert_eq!(out.positions[0], mesh.positions[0]);
         assert_eq!(out.positions[1], mesh.positions[1]);
+    }
+
+    #[test]
+    fn bracketed_arch_preserves_arc_length_and_three_vertex_chain_pins_tip_tangent() {
+        // Semicircular arch with pinned endpoints: heavy fairing shrinks transverse amplitude past 1.35x.
+        let n = 17_u32;
+        let arch_pts: Vec<DVec3> = (0..n)
+            .map(|i| {
+                let theta = PI * f64::from(i) / f64::from(n - 1);
+                DVec3::new(theta.cos(), theta.sin(), 0.0)
+            })
+            .collect();
+        let orig_len: f64 = arch_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let arch_mesh = chain_mesh(arch_pts);
+        let (faired, _) = curve_fair(
+            &arch_mesh,
+            &FairSpec {
+                smooth: 1.0,
+                laplacian_weight: Some(20.0),
+                biharmonic_weight: Some(50.0),
+                pin_roots: true,
+                pin_tips: true,
+                pin_junctions: true,
+                pin_tangents: false,
+                weights: None,
+                fair_attributes: false,
+                preserve_length: true,
+                transport: "rmf".to_owned(),
+            },
+        )
+        .expect("fair arch");
+        let new_len: f64 = faired
+            .positions
+            .windows(2)
+            .map(|w| DVec3::from(w[0].map(f64::from)).distance(DVec3::from(w[1].map(f64::from))))
+            .sum();
+        assert!(
+            ((new_len - orig_len) / orig_len).abs() < 1e-4,
+            "arch length shrank: orig={orig_len:.6}, new={new_len:.6}"
+        );
+
+        // Sub-meter 20 mm V-arch: heavy fairing flattens mid_y below 0.1 mm, yet length must stay ~28.284 mm.
+        let v_pts = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.01, 0.01, 0.0),
+            DVec3::new(0.02, 0.0, 0.0),
+        ];
+        let v_orig_len: f64 = v_pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let v_mesh = chain_mesh(v_pts);
+        let (v_faired, _) = curve_fair(
+            &v_mesh,
+            &FairSpec {
+                smooth: 1.0,
+                laplacian_weight: None,
+                biharmonic_weight: None,
+                pin_roots: true,
+                pin_tips: true,
+                pin_junctions: true,
+                pin_tangents: false,
+                weights: None,
+                fair_attributes: false,
+                preserve_length: true,
+                transport: "rmf".to_owned(),
+            },
+        )
+        .expect("fair 20mm v-arch");
+        let v_new_len: f64 = v_faired
+            .positions
+            .windows(2)
+            .map(|w| DVec3::from(w[0].map(f64::from)).distance(DVec3::from(w[1].map(f64::from))))
+            .sum();
+        assert!(
+            ((v_new_len - v_orig_len) / v_orig_len).abs() < 1e-4,
+            "20 mm V-arch shrank: orig={v_orig_len:.6}, new={v_new_len:.6}"
+        );
+
+        // Three-vertex chain (m == 3) with pin_tips=true, pin_roots=false, pin_tangents=true honors tip tangent.
+        let tri_pts = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.2, 0.5, 0.0),
+            DVec3::new(0.0, 1.0, 0.0),
+        ];
+        let tri_mesh = chain_mesh(tri_pts);
+        let (tri_out, _) = curve_fair(
+            &tri_mesh,
+            &FairSpec {
+                smooth: 0.8,
+                laplacian_weight: None,
+                biharmonic_weight: None,
+                pin_roots: false,
+                pin_tips: true,
+                pin_junctions: true,
+                pin_tangents: true,
+                weights: None,
+                fair_attributes: false,
+                preserve_length: false,
+                transport: "rmf".to_owned(),
+            },
+        )
+        .expect("fair m=3");
+        assert_eq!(tri_out.positions[1], tri_mesh.positions[1]);
+        assert_eq!(tri_out.positions[2], tri_mesh.positions[2]);
     }
 }

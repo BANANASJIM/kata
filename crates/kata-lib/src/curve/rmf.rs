@@ -9,7 +9,23 @@ use serde::{Deserialize, Serialize};
 use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, polyline_curvatures, stable_orthogonal, to_f32};
 
 const MIN_VEC_SQ: f64 = 1e-20;
+const COLLINEAR_SIN_SQ: f64 = 1e-6;
 const MIN_SEG_LEN: f64 = 1e-9;
+
+/// Projects `n` orthogonally onto the plane perpendicular to unit tangent `t` via double cross product,
+/// returning `None` when `n` is degenerate or nearly collinear with `t`.
+#[must_use]
+pub(crate) fn orthogonalize_normal(n: DVec3, t: DVec3) -> Option<DVec3> {
+    let n_sq = n.length_squared();
+    if n_sq <= MIN_VEC_SQ {
+        return None;
+    }
+    let cross = n.cross(t);
+    if cross.length_squared() <= COLLINEAR_SIN_SQ * n_sq {
+        return None;
+    }
+    t.cross(cross).try_normalize()
+}
 const MAX_NORM_CURVATURE: f64 = 50.0;
 const MIN_SPLINE_DENSE_SAMPLES: usize = 64;
 
@@ -120,7 +136,7 @@ pub fn compute_polyline_rmf(points: &[DVec3], initial_normal: Option<DVec3>) -> 
     let tangents = polyline_tangents(points);
     let t0 = tangents[0];
     let mut r = initial_normal
-        .and_then(|n0| (n0 - t0 * n0.dot(t0)).try_normalize())
+        .and_then(|n0| orthogonalize_normal(n0, t0))
         .unwrap_or_else(|| stable_orthogonal(t0));
     let mut frames = Vec::with_capacity(n);
     frames.push(RmfFrame {
@@ -206,13 +222,7 @@ pub fn resolve_graph_frames(graph: &CurveGraph) -> Vec<Vec<RmfFrame>> {
     let segments = graph.segments();
     for (seg, sframes) in segments.iter().zip(&mut result) {
         for (&v, frame) in seg.vertices.iter().zip(sframes.iter_mut()) {
-            let n_raw = graph.normals[v];
-            if n_raw.length_squared() <= MIN_VEC_SQ {
-                continue;
-            }
-            let proj = n_raw - frame.tangent * n_raw.dot(frame.tangent);
-            if proj.length_squared() > 1e-8 {
-                let n = proj.normalize();
+            if let Some(n) = orthogonalize_normal(graph.normals[v], frame.tangent) {
                 let s = n.cross(frame.tangent).try_normalize().unwrap_or(frame.binormal);
                 frame.normal = n;
                 frame.binormal = s;
@@ -1024,8 +1034,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             let final_n = if spec.recompute_normals || !graph.has_normals {
                 frames[k].normal
             } else {
-                let proj = sampled.normals[k] - frames[k].tangent * sampled.normals[k].dot(frames[k].tangent);
-                proj.try_normalize().unwrap_or(frames[k].normal)
+                orthogonalize_normal(sampled.normals[k], frames[k].tangent).unwrap_or(frames[k].normal)
             };
             out_normal.push(final_n);
             point_carry.push_weighted(&graph, &sampled.point_samples[k]);
@@ -1042,8 +1051,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             out_normal[start_new] = if spec.recompute_normals || !graph.has_normals {
                 frames[0].normal
             } else {
-                let proj = sampled.normals[0] - frames[0].tangent * sampled.normals[0].dot(frames[0].tangent);
-                proj.try_normalize().unwrap_or(frames[0].normal)
+                orthogonalize_normal(sampled.normals[0], frames[0].tangent).unwrap_or(frames[0].normal)
             };
             normal_written[start_new] = true;
         }
@@ -1053,8 +1061,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
                 last_f.normal
             } else {
                 let last_n = sampled.normals[sampled.normals.len() - 1];
-                let proj = last_n - last_f.tangent * last_n.dot(last_f.tangent);
-                proj.try_normalize().unwrap_or(last_f.normal)
+                orthogonalize_normal(last_n, last_f.tangent).unwrap_or(last_f.normal)
             };
             normal_written[end_new] = true;
         }
@@ -1240,5 +1247,56 @@ mod tests {
         assert!(bs_curv.curvature_variation < cr_curv.curvature_variation);
         assert!(bs_curv.min_turn_cos > lin_curv.min_turn_cos);
         assert_eq!(lin.positions.len(), 33);
+    }
+
+    #[test]
+    fn near_collinear_input_normal_falls_back_to_stable_orthogonal_frame() {
+        let pts = vec![
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.0, 0.5, 0.0),
+            DVec3::new(0.0, 0.0, 0.0),
+        ];
+        // n . t = 0.99999998 (nearly collinear with tangent -Y).
+        let near_collinear = DVec3::new(2e-4, -1.0, 0.0).normalize();
+        let frames = compute_polyline_rmf(&pts, Some(near_collinear));
+        for f in &frames {
+            assert!((f.normal.length() - 1.0).abs() < 1e-12);
+            assert!(f.normal.dot(f.tangent).abs() < 1e-12);
+            assert!((f.binormal.length() - 1.0).abs() < 1e-12);
+        }
+
+        let mesh = CurveGraph::from_parts(
+            pts,
+            vec![0.02; 3],
+            vec![0.005; 3],
+            vec![0.0; 3],
+            vec![near_collinear; 3],
+            true,
+            vec![[0, 1], [1, 2]],
+            BTreeMap::new(),
+        )
+        .expect("graph")
+        .to_mesh()
+        .expect("mesh");
+        let (resampled, _) = curve_resample(
+            &mesh,
+            &ResampleSpec {
+                step_m: None,
+                count: Some(5),
+                curvature_weight: 0.0,
+                interpolation: "linear".to_owned(),
+                recompute_normals: false,
+            },
+        )
+        .expect("resample");
+        let out_graph = CurveGraph::from_mesh(&resampled).expect("out graph");
+        let seg = &out_graph.segments()[0];
+        let seg_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| out_graph.positions[v]).collect();
+        let tangents = polyline_tangents(&seg_pts);
+        for (&v, &t) in seg.vertices.iter().zip(&tangents) {
+            let n = out_graph.normals[v];
+            assert!((n.length() - 1.0).abs() < 1e-5, "non-unit normal {n:?}");
+            assert!(n.dot(t).abs() < 1e-5, "rank-2 normal collapse: n.t={}", n.dot(t));
+        }
     }
 }

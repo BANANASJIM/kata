@@ -35,6 +35,10 @@ fn tangent_basis(g: Geometry, n: vec3<f32>, fallback: mat2x3<f32>) -> mat2x3<f32
     return fallback;
 }
 
+fn schlick_fresnel(f0: vec3<f32>, cos_theta: f32) -> vec3<f32> {
+    return f0 + (1.0 - f0) * pow(1.0 - saturate(cos_theta), 5.0);
+}
+
 // Smith height-correlated visibility, Trowbridge-Reitz GGX distribution, Schlick Fresnel.
 fn ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
     let h = unit(v + l);
@@ -44,7 +48,7 @@ fn ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: vec3<f32>, rough: f32) -> v
     let a2 = pow(max(rough, params.minimum_roughness), 4.0);
     let d = nh * nh * (a2 - 1.0) + 1.0;
     let vis = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2);
-    let f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(v, h)), 5.0);
+    let f = schlick_fresnel(f0, dot(v, h));
     return f * (nl * a2 / (PI * d * d * max(2.0 * vis, 1e-6)));
 }
 
@@ -187,7 +191,10 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let light_tint = mix(key_energy, vec3<f32>(1.0), saturate(ambient_tint));
     var diffuse = select(base * ambient_tint, mix(ramp.rgb, shadow_color, occlusion) * light_tint, ctx.light_count > 0u);
 
-    var lambert = base * ctx.ambient;
+    let fresnel_nv = schlick_fresnel(f0, dot(n, v));
+    let coat_fresnel_nv = schlick_fresnel(vec3<f32>(0.04), dot(n, v));
+    let ambient_coat_atten = select(vec3<f32>(1.0), 1.0 - s.coat_weight * coat_fresnel_nv, s.coat_weight > 0.0);
+    var lambert = base * (1.0 - fresnel_nv) * ambient_coat_atten * ctx.ambient;
     var spec = vec3<f32>(0.0);
     var coat = vec3<f32>(0.0);
     var fuzz = vec3<f32>(0.0);
@@ -199,15 +206,25 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
         let power = light.color * light.intensity * select(1.0, 1.0 - occlusion, i == 0u);
         let ndl = max(0.0, dot(n, light.direction));
         let direct = power * ndl;
-        lambert += direct * base / PI;
+        let h = unit(v + light.direction);
+        let fresnel_nl = schlick_fresnel(f0, ndl);
+        let fresnel_vh = schlick_fresnel(f0, dot(v, h));
+        let k_spec = max(max(fresnel_nv, fresnel_nl), fresnel_vh);
+        var coat_atten = vec3<f32>(1.0);
+        if s.coat_weight > 0.0 {
+            let coat_f = max(
+                max(coat_fresnel_nv, schlick_fresnel(vec3<f32>(0.04), ndl)),
+                schlick_fresnel(vec3<f32>(0.04), dot(v, h)),
+            );
+            coat_atten = 1.0 - s.coat_weight * coat_f;
+            coat += ggx(n, v, light.direction, vec3<f32>(0.04), s.coat_roughness) * power * s.coat_weight;
+        }
+        lambert += direct * base * (1.0 - k_spec) * coat_atten / PI;
         if i > 0u {
             diffuse += direct * base * params.ambient_lift;
         }
         if physical || s.specular_weight > 0.0 {
-            spec += ggx(n, v, light.direction, f0, rough) * power;
-        }
-        if s.coat_weight > 0.0 {
-            coat += ggx(n, v, light.direction, vec3<f32>(0.04), s.coat_roughness) * power * s.coat_weight;
+            spec += ggx(n, v, light.direction, f0, rough) * power * select(vec3<f32>(1.0), coat_atten, physical);
         }
         if s.fuzz_weight > 0.0 {
             fuzz += charlie_lobe(n, v, light.direction, s.fuzz_roughness) * power * s.fuzz_color * s.fuzz_weight;

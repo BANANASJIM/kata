@@ -919,3 +919,64 @@ def test_scatter_points_point_density_attr_is_linear_unbiased() -> None:
     elim_fids = elim_pts.point["face_id"]
     ratio_elim = float((elim_fids == 1).sum()) / float((elim_fids == 0).sum())
     assert 0.26 <= ratio_elim <= 0.41, f"sample-elimination density ratio biased: {ratio_elim:.4f} (expected ~0.333)"
+
+
+def test_deterministic_stripes_flat_patch_vector_heat_multicomponent_distance_and_euclidean_seed() -> None:
+    # 1. Flat 4x4 square patch in XY plane with a single +X seed must yield constant +X everywhere (0 deg).
+    nx, ny = 5, 5
+    sq_pts = [[x / (nx - 1), y / (ny - 1), 0.0] for y in range(ny) for x in range(nx)]
+    sq_tris: list[list[int]] = []
+    for y in range(ny - 1):
+        for x in range(nx - 1):
+            v00 = y * nx + x
+            v10 = v00 + 1
+            v01 = v00 + nx
+            v11 = v01 + 1
+            sq_tris.extend([[v00, v10, v11], [v00, v11, v01]])
+    square = Geometry.polygons(sq_pts, sq_tris)
+    vf = surface.vector_heat_field(square, [([0.5, 0.5, 0.0], [1.0, 0.0, 0.0])])
+    np.testing.assert_allclose(vf[:, 0], 1.0, atol=1e-5)
+    np.testing.assert_allclose(vf[:, 1], 0.0, atol=1e-5)
+    np.testing.assert_allclose(vf[:, 2], 0.0, atol=1e-5)
+
+    # 2. surface_grid_curves(mode="stripes") must be bit-exact deterministic across repeated calls.
+    dome = _dome_geometry(rings=10, sectors=20, radius=0.15)
+    s1, r1 = surface.surface_grid_curves(
+        dome,
+        mode="stripes",
+        spacing_m=0.05,
+        field_constraints=[([0.05, 0.14, 0.0], [1.0, -0.3, 0.0])],
+    )
+    s2, r2 = surface.surface_grid_curves(
+        dome,
+        mode="stripes",
+        spacing_m=0.05,
+        field_constraints=[([0.05, 0.14, 0.0], [1.0, -0.3, 0.0])],
+    )
+    assert r1["curves"] == r2["curves"]
+    np.testing.assert_array_equal(s1.point["position"], s2.point["position"])
+    np.testing.assert_array_equal(s1.edge["point"], s2.edge["point"])
+
+    # 3. Multi-component heat_distance anchors each component independently and matches single-component solves.
+    d_single = surface.heat_distance(square, [[0.0, 0.0, 0.0]])
+    sq2_pts = [[p[0] + 5.0, p[1], 0.0] for p in sq_pts]
+    n_sq = len(sq_pts)
+    two_comps = Geometry.polygons(
+        sq_pts + sq2_pts,
+        sq_tris + [[a + n_sq, b + n_sq, c + n_sq] for a, b, c in sq_tris],
+    )
+    d_multi = surface.heat_distance(two_comps, [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
+    assert d_multi[0] == pytest.approx(0.0, abs=1e-6)
+    assert d_multi[n_sq] == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_allclose(d_multi[:n_sq], d_single, atol=1e-12)
+    np.testing.assert_allclose(d_multi[n_sq:], d_single, atol=1e-12)
+
+    # 4. Obtuse triangle seed snapping picks true Euclidean nearest vertex, not max-barycentric vertex.
+    # A=(0,0,0), B=(10,0,0), C=(9,0.1,0): query P=(9.0, 0.04, 0) has dist(P,C)=0.06 << dist(P,B)=1.001,
+    # while barycentric weights are (0.06, 0.54, 0.40) (max at B!).
+    obtuse = Geometry.polygons([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [9.0, 0.1, 0.0]], [[0, 1, 2]])
+    d_obt = surface.heat_distance(obtuse, [[9.0, 0.04, 0.0]])
+    d_at_c = surface.heat_distance(obtuse, [[9.0, 0.1, 0.0]])
+    d_at_b = surface.heat_distance(obtuse, [[10.0, 0.0, 0.0]])
+    np.testing.assert_allclose(d_obt, d_at_c, atol=1e-12)
+    assert abs(float(d_obt[0]) - float(d_at_b[0])) > 0.5, f"snapped to B instead of C: {d_obt} vs {d_at_b}"

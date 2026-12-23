@@ -1,6 +1,8 @@
 // C interface to geometry-central surface field and polyline solvers:
 // vector heat tangent transport, heat method geodesic distance, tufted Laplacian Fiedler vector,
 // marching triangles isolines, and stripe pattern flow polylines.
+#include "geometrycentral/numerical/linear_solvers.h"
+#include "geometrycentral/surface/direction_fields.h"
 #include "geometrycentral/surface/heat_method_distance.h"
 #include "geometrycentral/surface/manifold_surface_mesh.h"
 #include "geometrycentral/surface/stripe_patterns.h"
@@ -21,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <queue>
+#include <random>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -114,6 +117,207 @@ void build_positions(SurfaceMesh& mesh, const double* xyz, size_t vertices, Vert
     for (size_t i = 0; i < vertices; i++) {
         out[mesh.vertex(i)] = Vector3{xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]};
     }
+}
+
+// Preserves exact Euclidean wedge angles at open boundary vertices so flat patches and
+// boundary corners do not inject artificial holonomy into the vertex tangent basis or connection.
+class UnscaledBoundaryGeometry : public VertexPositionGeometry {
+  public:
+    using VertexPositionGeometry::VertexPositionGeometry;
+
+  protected:
+    void computeCornerScaledAngles() override {
+        cornerAnglesQ.ensureHave();
+        vertexAngleSumsQ.ensureHave();
+
+        cornerScaledAngles = CornerData<double>(mesh);
+        for (Corner c : mesh.corners()) {
+            if (c.vertex().isBoundary()) {
+                cornerScaledAngles[c] = cornerAngles[c];
+            } else {
+                double s = 2.0 * PI / vertexAngleSums[c.vertex()];
+                cornerScaledAngles[c] = s * cornerAngles[c];
+            }
+        }
+    }
+};
+
+double stripe_edge_omega(IntrinsicGeometryInterface& geometry, const VertexData<Vector2>& directionField,
+                         const VertexData<double>& frequencies, const Edge& e, bool* crossesSheets = nullptr) {
+    geometry.requireEdgeLengths();
+    geometry.requireVertexIndices();
+    geometry.requireHalfedgeVectorsInVertex();
+    geometry.requireTransportVectorsAlongHalfedge();
+
+    Vector2 Xi = Vector2::fromAngle(directionField[e.firstVertex()].arg() / 2.0);
+    Vector2 Xj = Vector2::fromAngle(directionField[e.secondVertex()].arg() / 2.0);
+    Vector2 rij = geometry.transportVectorsAlongHalfedge[e.halfedge()];
+
+    double s = dot(rij * Xi, Xj) > 0.0 ? 1.0 : -1.0;
+    if (crossesSheets) {
+        *crossesSheets = (s < 0.0);
+    }
+
+    double lij = geometry.edgeLengths[e];
+    double phiI = Xi.arg();
+    double phiJ = (s * Xj).arg();
+    double thetaI = geometry.halfedgeVectorsInVertex[e.halfedge()].arg();
+    double thetaJ = thetaI + rij.arg();
+
+    return (lij / 2.0) * (frequencies[e.firstVertex()] * std::cos(phiI - thetaI) +
+                          frequencies[e.secondVertex()] * std::cos(phiJ - thetaJ));
+}
+
+// Deterministic Knoppel et al. 2015 stripe pattern parameterization avoiding geometry-central's
+// process-global std::rand() initialization inside smallestEigenvectorPositiveDefinite.
+std::tuple<CornerData<double>, FaceData<int>, FaceData<int>>
+compute_stripe_pattern_deterministic(IntrinsicGeometryInterface& geometry, const VertexData<double>& frequencies,
+                                     const VertexData<Vector2>& directionField) {
+    SurfaceMesh& mesh = geometry.mesh;
+    FaceData<int> branchIndices = computeFaceIndex(geometry, directionField, 2);
+
+    VertexData<double> scaledFreqs(mesh);
+    for (Vertex v : mesh.vertices()) {
+        scaledFreqs[v] = 2.0 * PI * frequencies[v];
+    }
+
+    geometry.requireVertexIndices();
+    geometry.requireHalfedgeCotanWeights();
+    geometry.requireVertexDualAreas();
+    geometry.requireTransportVectorsAlongHalfedge();
+
+    const size_t nVerts = mesh.nVertices();
+    const Eigen::Index dim = static_cast<Eigen::Index>(2 * nVerts);
+
+    std::vector<Eigen::Triplet<double>> energyTriplets;
+    energyTriplets.reserve(12 * mesh.nEdges());
+    for (Edge e : mesh.edges()) {
+        bool crossesSheet = false;
+        double omegaIJ = stripe_edge_omega(geometry, directionField, scaledFreqs, e, &crossesSheet);
+
+        double w = 0.0;
+        if (branchIndices[e.halfedge().face()] == 0) {
+            w += geometry.halfedgeCotanWeights[e.halfedge()];
+        }
+        if (!e.isBoundary() && branchIndices[e.halfedge().twin().face()] == 0) {
+            w += geometry.halfedgeCotanWeights[e.halfedge().twin()];
+        }
+
+        int i = 2 * static_cast<int>(geometry.vertexIndices[e.halfedge().vertex()]);
+        int j = 2 * static_cast<int>(geometry.vertexIndices[e.halfedge().twin().vertex()]);
+
+        energyTriplets.emplace_back(i + 0, i + 0, w);
+        energyTriplets.emplace_back(i + 1, i + 1, w);
+        energyTriplets.emplace_back(j + 0, j + 0, w);
+        energyTriplets.emplace_back(j + 1, j + 1, w);
+
+        Vector2 rij = w * Vector2::fromAngle(omegaIJ);
+        energyTriplets.emplace_back(i + 0, j + 0, -rij.x);
+        energyTriplets.emplace_back(i + 1, j + 0, rij.y);
+        energyTriplets.emplace_back(j + 0, i + 0, -rij.x);
+        energyTriplets.emplace_back(j + 0, i + 1, rij.y);
+
+        if (crossesSheet) {
+            rij *= -1.0;
+        }
+        energyTriplets.emplace_back(i + 0, j + 1, -rij.y);
+        energyTriplets.emplace_back(i + 1, j + 1, -rij.x);
+        energyTriplets.emplace_back(j + 1, i + 0, -rij.y);
+        energyTriplets.emplace_back(j + 1, i + 1, -rij.x);
+    }
+
+    SparseMatrix<double> energyMatrix(dim, dim);
+    energyMatrix.setFromTriplets(energyTriplets.begin(), energyTriplets.end());
+    SparseMatrix<double> eye(dim, dim);
+    eye.setIdentity();
+    energyMatrix += 1e-4 * eye;
+
+    std::vector<Eigen::Triplet<double>> massTriplets(2 * nVerts);
+    for (size_t i = 0; i < nVerts; i++) {
+        double area = geometry.vertexDualAreas[i];
+        int idx = static_cast<int>(2 * i);
+        massTriplets[2 * i] = Eigen::Triplet<double>(idx, idx, area);
+        massTriplets[2 * i + 1] = Eigen::Triplet<double>(idx + 1, idx + 1, area);
+    }
+    SparseMatrix<double> massMatrix(dim, dim);
+    massMatrix.setFromTriplets(massTriplets.begin(), massTriplets.end());
+
+    PositiveDefiniteSolver<double> solver(energyMatrix);
+    std::mt19937_64 rng(0x5A17C0DE2026ULL);
+    std::uniform_real_distribution<double> dist(-1.0, 1.0);
+    Vector<double> u(dim);
+    for (Eigen::Index k = 0; k < dim; k++) {
+        u(k) = dist(rng);
+    }
+    Vector<double> x = u;
+    constexpr size_t kPowerIters = 24;
+    for (size_t iter = 0; iter < kPowerIters; iter++) {
+        solver.solve(x, massMatrix * u);
+        double norm_m = std::sqrt(std::abs(x.dot(massMatrix * x)));
+        if (norm_m > 0.0) {
+            x /= norm_m;
+        }
+        u = x;
+    }
+    for (Eigen::Index k = 0; k < dim; k++) {
+        if (std::abs(x(k)) > 1e-12) {
+            if (x(k) < 0.0) {
+                x = -x;
+            }
+            break;
+        }
+    }
+
+    VertexData<Vector2> parameterization(mesh);
+    for (size_t i = 0; i < nVerts; i++) {
+        parameterization[i] = Vector2{x(static_cast<Eigen::Index>(2 * i)), x(static_cast<Eigen::Index>(2 * i + 1))};
+        parameterization[i] = parameterization[i].normalize();
+    }
+
+    CornerData<double> textureCoordinates(mesh);
+    FaceData<int> paramIndices(mesh);
+    for (Face f : mesh.faces()) {
+        textureCoordinates[f.halfedge().corner()] = parameterization[f.halfedge().vertex()].arg();
+        for (Halfedge he : f.adjacentHalfedges()) {
+            Vector2 psiI = parameterization[he.vertex()];
+            Vector2 psiJ = parameterization[he.next().vertex()];
+            double cIJ = (he.edge().halfedge() != he ? -1.0 : 1.0);
+            double omegaIJ = cIJ * stripe_edge_omega(geometry, directionField, scaledFreqs, he.edge());
+
+            auto crossesSheets = [&](Halfedge hTarget) {
+                Halfedge h = f.halfedge();
+                Vector2 Xi = Vector2::fromAngle(directionField[h.vertex()].arg() / 2.0);
+                Vector2 Xj = Vector2::fromAngle(directionField[hTarget.vertex()].arg() / 2.0);
+                while (h != hTarget) {
+                    Vector2 r = geometry.transportVectorsAlongHalfedge[h];
+                    Xi = r * Xi;
+                    h = h.next();
+                }
+                return dot(Xi, Xj) <= 0.0;
+            };
+
+            if (crossesSheets(he)) {
+                psiI = psiI.conj();
+                omegaIJ *= -cIJ;
+            }
+            if (crossesSheets(he.next())) {
+                psiJ = psiJ.conj();
+                omegaIJ *= cIJ;
+            }
+
+            Vector2 rij = Vector2::fromAngle(omegaIJ);
+            if (he.next() != f.halfedge()) {
+                textureCoordinates[he.next().corner()] =
+                    textureCoordinates[he.corner()] + omegaIJ - (rij * psiI / psiJ).arg();
+            } else {
+                double alpha = textureCoordinates[he.corner()] + omegaIJ - (rij * psiI / psiJ).arg();
+                paramIndices[f] =
+                    static_cast<int>(std::round((alpha - textureCoordinates[he.next().corner()]) / (2.0 * PI)));
+            }
+        }
+    }
+
+    return std::tie(textureCoordinates, paramIndices, branchIndices);
 }
 
 // Chain an undirected polyline edge soup into ordered polylines, preferring straight continuation at junctions.
@@ -273,7 +477,7 @@ int32_t kata_vector_heat_field(const double* xyz, size_t vertices, const uint32_
         }
         VertexData<Vector3> vpos;
         build_positions(mesh, xyz, vertices, vpos);
-        VertexPositionGeometry geo(mesh, vpos);
+        UnscaledBoundaryGeometry geo(mesh, vpos);
         geo.requireVertexTangentBasis();
 
         std::vector<std::tuple<Vertex, Vector2>> sources;
@@ -345,35 +549,98 @@ int32_t kata_heat_distance(const double* xyz, size_t vertices, const uint32_t* t
             return 1;
         }
 
-        ManifoldSurfaceMesh mesh(polygons);
-        if (mesh.nVertices() != vertices) {
-            copy_error("surface has unreferenced vertices", error, error_length);
-            return 1;
-        }
-        VertexData<Vector3> vpos;
-        build_positions(mesh, xyz, vertices, vpos);
-        VertexPositionGeometry geo(mesh, vpos);
+        if (n_comps == 1) {
+            ManifoldSurfaceMesh mesh(polygons);
+            if (mesh.nVertices() != vertices) {
+                copy_error("surface has unreferenced vertices", error, error_length);
+                return 1;
+            }
+            VertexData<Vector3> vpos;
+            build_positions(mesh, xyz, vertices, vpos);
+            VertexPositionGeometry geo(mesh, vpos);
 
-        std::vector<Vertex> seeds;
-        seeds.reserve(n_seeds);
+            std::vector<Vertex> seeds;
+            seeds.reserve(n_seeds);
+            std::vector<uint8_t> seen(vertices, 0);
+            for (size_t k = 0; k < n_seeds; k++) {
+                uint32_t vi = seed_vertices[k];
+                if (!seen[vi]) {
+                    seen[vi] = 1;
+                    seeds.push_back(mesh.vertex(vi));
+                }
+            }
+
+            HeatMethodDistanceSolver solver(geo, 1.0, false);
+            VertexData<double> dist = solver.computeDistance(seeds);
+            for (size_t i = 0; i < vertices; i++) {
+                double d = dist[mesh.vertex(i)];
+                if (!std::isfinite(d)) {
+                    copy_error("heat distance solve produced non-finite values", error, error_length);
+                    return 1;
+                }
+                out_distances[i] = std::max(0.0, d);
+            }
+            return 0;
+        }
+
+        // Solve each connected component independently so per-component diffusion timescales
+        // and zero-distance Poisson anchoring are exact for every component.
+        std::vector<std::vector<size_t>> comp_verts(n_comps);
+        std::vector<size_t> orig_to_local(vertices, 0);
+        for (size_t i = 0; i < vertices; i++) {
+            size_t c = comp[i];
+            orig_to_local[i] = comp_verts[c].size();
+            comp_verts[c].push_back(i);
+        }
+        std::vector<std::vector<std::vector<size_t>>> comp_polys(n_comps);
+        for (size_t f = 0; f < faces; f++) {
+            size_t a = triangles[3 * f];
+            size_t b = triangles[3 * f + 1];
+            size_t c_v = triangles[3 * f + 2];
+            size_t cid = comp[a];
+            comp_polys[cid].push_back({orig_to_local[a], orig_to_local[b], orig_to_local[c_v]});
+        }
+        std::vector<std::vector<size_t>> comp_seeds(n_comps);
         std::vector<uint8_t> seen(vertices, 0);
         for (size_t k = 0; k < n_seeds; k++) {
             uint32_t vi = seed_vertices[k];
             if (!seen[vi]) {
                 seen[vi] = 1;
-                seeds.push_back(mesh.vertex(vi));
+                comp_seeds[comp[vi]].push_back(orig_to_local[vi]);
             }
         }
 
-        HeatMethodDistanceSolver solver(geo, 1.0, false);
-        VertexData<double> dist = solver.computeDistance(seeds);
-        for (size_t i = 0; i < vertices; i++) {
-            double d = dist[mesh.vertex(i)];
-            if (!std::isfinite(d)) {
-                copy_error("heat distance solve produced non-finite values", error, error_length);
+        for (size_t c = 0; c < n_comps; c++) {
+            if (comp_polys[c].empty()) {
+                copy_error("surface has unreferenced vertices", error, error_length);
                 return 1;
             }
-            out_distances[i] = std::max(0.0, d);
+            ManifoldSurfaceMesh sub_mesh(comp_polys[c]);
+            if (sub_mesh.nVertices() != comp_verts[c].size()) {
+                copy_error("surface has unreferenced vertices", error, error_length);
+                return 1;
+            }
+            VertexData<Vector3> sub_vpos(sub_mesh);
+            for (size_t lv = 0; lv < comp_verts[c].size(); lv++) {
+                size_t ov = comp_verts[c][lv];
+                sub_vpos[sub_mesh.vertex(lv)] = Vector3{xyz[3 * ov], xyz[3 * ov + 1], xyz[3 * ov + 2]};
+            }
+            VertexPositionGeometry sub_geo(sub_mesh, sub_vpos);
+            std::vector<Vertex> sub_seed_verts;
+            sub_seed_verts.reserve(comp_seeds[c].size());
+            for (size_t lv : comp_seeds[c]) {
+                sub_seed_verts.push_back(sub_mesh.vertex(lv));
+            }
+            HeatMethodDistanceSolver solver(sub_geo, 1.0, false);
+            VertexData<double> dist = solver.computeDistance(sub_seed_verts);
+            for (size_t lv = 0; lv < comp_verts[c].size(); lv++) {
+                double d = dist[sub_mesh.vertex(lv)];
+                if (!std::isfinite(d)) {
+                    copy_error("heat distance solve produced non-finite values", error, error_length);
+                    return 1;
+                }
+                out_distances[comp_verts[c][lv]] = std::max(0.0, d);
+            }
         }
         return 0;
     } catch (const std::exception& e) {
@@ -662,12 +929,12 @@ KataPolylines* kata_stripe_polylines(const double* xyz, size_t vertices, const u
         }
         VertexData<Vector3> vpos;
         build_positions(mesh, xyz, vertices, vpos);
-        VertexPositionGeometry geo(mesh, vpos);
+        UnscaledBoundaryGeometry geo(mesh, vpos);
         geo.requireVertexTangentBasis();
 
-        // computeStripePattern produces isolines perpendicular to the 2-RoSy direction field (stored in power-2
-        // representation z^2). Rotate the requested flow tangent by 90 degrees and square it so stripes run ALONG
-        // tangent_field with spacing 1 / frequency.
+        // compute_stripe_pattern_deterministic produces isolines perpendicular to the 2-RoSy direction field
+        // (stored in power-2 representation z^2). Rotate the requested flow tangent by 90 degrees and square it
+        // so stripes run ALONG tangent_field with spacing 1 / frequency.
         VertexData<Vector2> dir_field(mesh);
         for (size_t i = 0; i < vertices; i++) {
             Vertex v = mesh.vertex(i);
@@ -685,9 +952,16 @@ KataPolylines* kata_stripe_polylines(const double* xyz, size_t vertices, const u
         }
 
         VertexData<double> freqs(mesh, frequency);
+        CornerData<double> stripe_values;
+        FaceData<int> stripe_indices;
+        FaceData<int> field_indices;
+        std::tie(stripe_values, stripe_indices, field_indices) =
+            compute_stripe_pattern_deterministic(geo, freqs, dir_field);
+
         std::vector<Vector3> raw_pts;
         std::vector<std::array<size_t, 2>> raw_edges;
-        std::tie(raw_pts, raw_edges) = computeStripePatternPolylines(geo, freqs, dir_field, true);
+        std::tie(raw_pts, raw_edges) =
+            extractPolylinesFromStripePattern(geo, stripe_values, stripe_indices, field_indices, dir_field, true);
 
         for (const Vector3& p : raw_pts) {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {

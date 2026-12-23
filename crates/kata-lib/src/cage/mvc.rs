@@ -43,13 +43,18 @@ fn mvc_point(point: DVec3, cage: &[DVec3], tris: &[[u32; 3]], out: &mut [f32]) {
         let idx = tri.map(|i| i as usize);
         let [u0, u1, u2] = idx.map(|i| unit_dirs[i]);
         let [d0, d1, d2] = idx.map(|i| dists[i]);
-        let chord = [(u1 - u2).length(), (u2 - u0).length(), (u0 - u1).length()];
-        let theta = chord.map(|len| 2.0 * (0.5 * len).clamp(0.0, 1.0).asin());
+        let m = [u1.cross(u2), u2.cross(u0), u0.cross(u1)];
+        let sin_t = [m[0].length(), m[1].length(), m[2].length()];
+        let theta = [
+            sin_t[0].atan2(u1.dot(u2)),
+            sin_t[1].atan2(u2.dot(u0)),
+            sin_t[2].atan2(u0.dot(u1)),
+        ];
         let half = 0.5 * (theta[0] + theta[1] + theta[2]);
         if (std::f64::consts::PI - half).abs() < VERTEX_EPS {
-            let b0 = theta[0].sin() * d1 * d2;
-            let b1 = theta[1].sin() * d2 * d0;
-            let b2 = theta[2].sin() * d0 * d1;
+            let b0 = sin_t[0] * d1 * d2;
+            let b1 = sin_t[1] * d2 * d0;
+            let b2 = sin_t[2] * d0 * d1;
             let sum = b0 + b1 + b2;
             if sum > DEGEN_EPS {
                 #[allow(clippy::cast_possible_truncation)]
@@ -62,28 +67,25 @@ fn mvc_point(point: DVec3, cage: &[DVec3], tris: &[[u32; 3]], out: &mut [f32]) {
             }
             continue;
         }
-        let sin_t = theta.map(f64::sin);
-        if sin_t.iter().any(|&val| val.abs() < VERTEX_EPS) {
+        if sin_t.iter().any(|&val| val < VERTEX_EPS) {
             continue;
         }
-        let sin_h = half.sin();
+        let det = u0.dot(m[0]);
+        if det.abs() < VERTEX_EPS {
+            continue;
+        }
         let cos_d = [
-            (2.0 * sin_h * (half - theta[0]).sin() / (sin_t[1] * sin_t[2]) - 1.0).clamp(-1.0, 1.0),
-            (2.0 * sin_h * (half - theta[1]).sin() / (sin_t[2] * sin_t[0]) - 1.0).clamp(-1.0, 1.0),
-            (2.0 * sin_h * (half - theta[2]).sin() / (sin_t[0] * sin_t[1]) - 1.0).clamp(-1.0, 1.0),
+            (-m[1].dot(m[2]) / (sin_t[1] * sin_t[2])).clamp(-1.0, 1.0),
+            (-m[2].dot(m[0]) / (sin_t[2] * sin_t[0])).clamp(-1.0, 1.0),
+            (-m[0].dot(m[1]) / (sin_t[0] * sin_t[1])).clamp(-1.0, 1.0),
         ];
-        let det = u0.dot(u1.cross(u2));
-        let sign = if det >= 0.0 { 1.0 } else { -1.0 };
-        let sin_d = cos_d.map(|ci| sign * ci.mul_add(-ci, 1.0).max(0.0).sqrt());
-        if sin_d.iter().any(|&si| si.abs() < VERTEX_EPS) {
-            continue;
-        }
+        let inv_2det = 0.5 / det;
         weights[idx[0]] +=
-            cos_d[1].mul_add(-theta[2], cos_d[2].mul_add(-theta[1], theta[0])) / (2.0 * d0 * sin_t[1] * sin_d[2]);
+            cos_d[1].mul_add(-theta[2], cos_d[2].mul_add(-theta[1], theta[0])) * sin_t[0] * inv_2det / d0;
         weights[idx[1]] +=
-            cos_d[2].mul_add(-theta[0], cos_d[0].mul_add(-theta[2], theta[1])) / (2.0 * d1 * sin_t[2] * sin_d[0]);
+            cos_d[2].mul_add(-theta[0], cos_d[0].mul_add(-theta[2], theta[1])) * sin_t[1] * inv_2det / d1;
         weights[idx[2]] +=
-            cos_d[0].mul_add(-theta[1], cos_d[1].mul_add(-theta[0], theta[2])) / (2.0 * d2 * sin_t[0] * sin_d[1]);
+            cos_d[0].mul_add(-theta[1], cos_d[1].mul_add(-theta[0], theta[2])) * sin_t[2] * inv_2det / d2;
     }
     let total: f64 = weights.iter().sum();
     if total.abs() > DEGEN_EPS {
@@ -108,9 +110,23 @@ pub fn bind_mvc(targets: &[[f64; 3]], cage_rest: &[[f64; 3]], cage_tris: &[[u32;
         .par_iter()
         .map(|&p| {
             let mut row = vec![0.0_f32; n_v];
-            mvc_point(p, &cage_pts, cage_tris, &mut row);
-            let (hit, _) = mesh.project_local_point_and_get_location(p, false);
+            let (hit, (face_id, location)) = mesh.project_local_point_and_get_location(p, false);
             let dist = p.distance(hit.point);
+            if dist <= ON_FACE_EPS {
+                let tri = cage_tris[face_id as usize];
+                let bary = location
+                    .barycentric_coordinates()
+                    .map_or([1.0 / 3.0; 3], |b| b.map(|v| v.clamp(0.0, 1.0)));
+                let sum: f64 = bary.iter().sum();
+                if sum > DEGEN_EPS {
+                    #[allow(clippy::cast_possible_truncation)]
+                    for k in 0..3 {
+                        row[tri[k] as usize] = (bary[k] / sum) as f32;
+                    }
+                    return (row, true, 0.0);
+                }
+            }
+            mvc_point(p, &cage_pts, cage_tris, &mut row);
             let is_inside = dist <= ON_FACE_EPS || winding_number(p, &cage_pts, cage_tris) >= 0.5;
             (row, is_inside, if is_inside { 0.0 } else { dist })
         })
@@ -158,4 +174,41 @@ pub fn eval_mvc(cage_curr: &[[f64; 3]], weights: &[f32], n_targets: usize) -> Re
             acc.to_array()
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mvc_tetrahedron_edge_singularity_reproduces_exact_barycentric_weights() {
+        let cage = vec![
+            [0.0, 0.0, 0.0],
+            [1.0 / 8.0, 0.0, 0.0],
+            [0.0, 5.0 / 8.0, 0.0],
+            [0.0, 0.0, 1.0 / 8.0],
+        ];
+        // Outward-oriented tetrahedron faces.
+        let tris = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        let target = vec![[5.0 / 256.0, 135.0 / 256.0, 0.0]];
+
+        let binding = bind_mvc(&target, &cage, &tris).expect("bind_mvc");
+        assert_eq!(binding.stats.inside, 1);
+        assert_eq!(binding.stats.exterior, 0);
+        let want = [0.0_f32, 0.15625, 0.84375, 0.0];
+        for (got, expected) in binding.weights.iter().zip(want) {
+            assert!(
+                (got - expected).abs() < 1e-6,
+                "got weights {:?}, expected {want:?}",
+                binding.weights
+            );
+        }
+        let evaluated = eval_mvc(&cage, &binding.weights, 1).expect("eval_mvc");
+        assert!(
+            DVec3::from(evaluated[0]).abs_diff_eq(DVec3::from(target[0]), 1e-6),
+            "got {:?} vs {:?}",
+            evaluated[0],
+            target[0]
+        );
+    }
 }
