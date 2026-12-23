@@ -562,3 +562,64 @@ def test_combine_faceless_curves_tags_edge_regions_for_layer_order() -> None:
     assert rep["converged"] is True
     assert rep["overlaps_after"] == 0
     assert len(resolved.edge["point"]) == 2 * (n - 1)
+
+
+def test_combine_mixed_shading_normals_tangents_outline_ao_and_skin_never_zero_fills() -> None:
+    from kata.algorithms import rig, skin  # noqa: PLC0415
+
+    part_a = _quad_tile(0.0, 0.0, id_base=10).replace(
+        point={
+            "outline_normal": np.tile([0.0, 0.0, 1.0], (4, 1)).astype(np.float32),
+            "ao": np.full(4, 0.5, dtype=np.float32),
+            "skin_joint": np.zeros((4, 2), dtype=np.uint16),
+            "skin_weight": np.tile([0.7, 0.3], (4, 1)).astype(np.float32),
+        },
+        corner={
+            "shading_normal": np.tile([0.0, 0.0, 1.0], (4, 1)).astype(np.float32),
+            "tangent": np.tile([1.0, 0.0, 0.0, 1.0], (4, 1)).astype(np.float32),
+        },
+        whole={"joints": ["root", "tip"]},
+    )
+    # Part B has UV + normal, but lacks shading_normal, tangent, outline_normal, ao, and skin weights.
+    part_b = _quad_tile(2.0, 0.0, id_base=20)
+    # Part C is bare (no UV, no normal, none of the mixed attributes).
+    part_c = kata.Geometry.polygons(
+        [[4.0, 0.0, 0.0], [5.0, 0.0, 0.0], [5.0, 1.0, 0.0], [4.0, 1.0, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[30, 31, 32, 33],
+        face_ids=[30],
+    )
+
+    merged, report = mesh.combine(order=["a", "b", "c"], a=part_a, b=part_b, c=part_c)
+
+    # shading_normal & outline_normal fall back to unit geometric normals, never [0, 0, 0].
+    np.testing.assert_allclose(np.linalg.norm(merged.corner["shading_normal"], axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(merged.corner["shading_normal"][4:], np.tile([0.0, 0.0, 1.0], (8, 1)), atol=1e-5)
+    np.testing.assert_allclose(np.linalg.norm(merged.point["outline_normal"], axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(merged.point["outline_normal"][4:], np.tile([0.0, 0.0, 1.0], (8, 1)), atol=1e-5)
+
+    # ao falls back to 1.0 (unoccluded), never 0.0.
+    np.testing.assert_allclose(merged.point["ao"][:4], 0.5, atol=1e-6)
+    np.testing.assert_allclose(merged.point["ao"][4:], 1.0, atol=1e-6)
+
+    # tangent synthesizes UV tangents for B and clean unit tangents for bare C, never [0, 0, 0, 0].
+    tan = merged.corner["tangent"]
+    assert tan.shape == (12, 4)
+    np.testing.assert_allclose(np.linalg.norm(tan[:, :3], axis=1), 1.0, atol=1e-5)
+    np.testing.assert_allclose(np.abs(tan[:, 3]), 1.0, atol=1e-6)
+    np.testing.assert_allclose(tan[4:8, :3], np.tile([1.0, 0.0, 0.0], (4, 1)), atol=1e-5)
+    np.testing.assert_allclose(tan[4:8, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(tan[8:, :3], np.tile([1.0, 0.0, 0.0], (4, 1)), atol=1e-5)
+    np.testing.assert_allclose(tan[8:, 3], 1.0, atol=1e-6)
+
+    # Unskinned parts bind to joint 0 with weight 1.0 so pose_skin never collapses them to the origin.
+    np.testing.assert_allclose(merged.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    np.testing.assert_array_equal(merged.point["skin_joint"][4:, 0], 0)
+    np.testing.assert_allclose(merged.point["skin_weight"][4:, 0], 1.0, atol=1e-6)
+    skel = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("tip", [0.0, 1.0, 0.0])]])
+    posed = skin.pose_skin(merged, skel)
+    np.testing.assert_allclose(posed.point["position"], merged.point["position"], atol=1e-5)
+
+    for token in ("shading_normal", "outline_normal", "point['ao']", "corner['tangent']", "no skin weights"):
+        assert any(token in w for w in report["warnings"]), (token, report["warnings"])

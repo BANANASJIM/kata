@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh.topology import TRIANGLE, ensure_unique_u64, same_rows
 
 if TYPE_CHECKING:
@@ -26,6 +27,11 @@ if TYPE_CHECKING:
 
 MIN_COMBINE_PARTS = 2
 _UV_DIM = 2
+_TANGENT4_DIM = 4
+_UNIT_NORM_EPS = 1e-8
+_DEFAULT_UP_AXIS = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+_FALLBACK_NORMAL = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+_FALLBACK_TANGENT3 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
 _DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "strand_index"})
 _DISCRETE_SENTINEL_COLS = _DISCRETE_ID_COLS | frozenset({"curve_braid_strand", "curve_bundle_role"})
 _UNSIGNED_INT32_MAX_ITEMSIZE = 4
@@ -237,9 +243,12 @@ def _combine_skin(
             rj, rw = _pad_skin_part(name, t, unified_tuple, max_width, ctx.remap_skin_joints)
         else:
             n_pts = len(t.point["position"])
-            ctx.warnings.append(f"part {name!r} has no skin weights; zero-filled")
+            joint_label = f"joint 0 ({unified_joints[0]!r})" if unified_joints else "joint 0"
+            ctx.warnings.append(f"part {name!r} has no skin weights; bound to {joint_label} with weight 1.0")
             rj = np.zeros((n_pts, max_width), dtype=np.uint16)
             rw = np.zeros((n_pts, max_width), dtype=np.float32)
+            if max_width > 0:
+                rw[:, 0] = 1.0
         j_chunks.append(rj)
         w_chunks.append(rw)
     return (
@@ -247,6 +256,104 @@ def _combine_skin(
         unified_joints,
         joint_remap,
     )
+
+
+def _unit_normals_f32(raw: NDArray[Any]) -> NDArray[np.float32]:
+    arr = np.asarray(raw, dtype=np.float32)
+    if len(arr) == 0:
+        return np.empty((0, TRIANGLE), dtype=np.float32)
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    ok = np.isfinite(norms[:, 0]) & (norms[:, 0] > _UNIT_NORM_EPS)
+    out = np.tile(_FALLBACK_NORMAL, (len(arr), 1))
+    if bool(ok.any()):
+        out[ok] = arr[ok] / norms[ok]
+    return out
+
+
+def _part_point_normals(ctx: CombineContext, idx: int) -> NDArray[np.float32]:
+    t = ctx.tables[idx]
+    n_pts = len(t.point["position"])
+    if n_pts == 0:
+        return np.empty((0, TRIANGLE), dtype=np.float32)
+    if "normal" in t.point:
+        return _unit_normals_f32(t.point["normal"])
+    if len(t.face.get("size", ())) > 0:
+        return _unit_normals_f32(ctx.synthesize_normals(idx))
+    return np.tile(_FALLBACK_NORMAL, (n_pts, 1))
+
+
+def _part_corner_normals(ctx: CombineContext, idx: int, c_count: int) -> NDArray[np.float32]:
+    if c_count == 0:
+        return np.empty((0, TRIANGLE), dtype=np.float32)
+    t = ctx.tables[idx]
+    if "normal" in t.corner:
+        return _unit_normals_f32(t.corner["normal"])
+    return _unit_normals_f32(ctx.synthesize_normals(idx)[t.corner["point"]])
+
+
+def _neutral_tangents(normals_f32: NDArray[np.float32], tail: tuple[int, ...]) -> NDArray[np.float32]:
+    n = len(normals_f32)
+    if n == 0:
+        return np.empty((0, *tail), dtype=np.float32)
+    tan3 = normals_kernel.orthogonalize_tangents(
+        np.broadcast_to(_FALLBACK_TANGENT3, (n, TRIANGLE)),
+        normals_f32.astype(np.float64),
+        _DEFAULT_UP_AXIS,
+    )
+    if tail == (_TANGENT4_DIM,):
+        return np.column_stack([tan3, np.ones(n, dtype=np.float64)]).astype(np.float32)
+    return tan3.astype(np.float32)
+
+
+def _combine_point_normals(ctx: CombineContext, col: str) -> NDArray[np.float32]:
+    chunks: list[NDArray[np.float32]] = []
+    for idx, (name, t) in enumerate(zip(ctx.names, ctx.tables, strict=True)):
+        if col in t.point:
+            chunks.append(np.asarray(t.point[col], dtype=np.float32))
+        else:
+            ctx.warnings.append(f"part {name!r} has no point[{col!r}]; filled from geometric normals")
+            chunks.append(_part_point_normals(ctx, idx))
+    return np.concatenate(chunks, axis=0)
+
+
+def _combine_ao(
+    ctx: CombineContext,
+    element: Literal["point", "corner"],
+    counts: Sequence[int],
+) -> NDArray[Any]:
+    sample = next(_table_of(t, element)["ao"] for t in ctx.tables if "ao" in _table_of(t, element))
+    tail = sample.shape[1:]
+    dtype = sample.dtype
+    chunks: list[NDArray[Any]] = []
+    for name, t, count in zip(ctx.names, ctx.tables, counts, strict=True):
+        table = _table_of(t, element)
+        if "ao" in table:
+            arr = table["ao"]
+            if arr.shape[1:] != tail:
+                message = f"{element} attribute 'ao' has mismatched shape {arr.shape[1:]} vs {tail}"
+                raise ValueError(message)
+            chunks.append(np.asarray(arr, dtype=dtype))
+        else:
+            ctx.warnings.append(f"part {name!r} has no {element}['ao']; filled with 1.0")
+            chunks.append(np.ones((count, *tail), dtype=dtype))
+    return np.concatenate(chunks, axis=0)
+
+
+def _combine_point_tangents(ctx: CombineContext) -> NDArray[np.float32]:
+    sample = next(t.point["tangent"] for t in ctx.tables if "tangent" in t.point)
+    tail = sample.shape[1:]
+    chunks: list[NDArray[np.float32]] = []
+    for idx, (name, t) in enumerate(zip(ctx.names, ctx.tables, strict=True)):
+        if "tangent" in t.point:
+            arr = t.point["tangent"]
+            if arr.shape[1:] != tail:
+                message = f"point attribute 'tangent' has mismatched shape {arr.shape[1:]} vs {tail}"
+                raise ValueError(message)
+            chunks.append(np.asarray(arr, dtype=np.float32))
+        else:
+            ctx.warnings.append(f"part {name!r} has no point['tangent']; filled neutral unit tangents")
+            chunks.append(_neutral_tangents(_part_point_normals(ctx, idx), tail))
+    return np.concatenate(chunks, axis=0)
 
 
 def _combine_rest_column(ctx: CombineContext) -> NDArray[Any]:
@@ -274,6 +381,13 @@ def combine_points(
     full_cols: dict[str, NDArray[Any]] = {}
     if any("rest" in t.point for t in ctx.tables):
         full_cols["rest"] = _combine_rest_column(ctx)
+    for norm_col in ("normal", "outline_normal"):
+        if any(norm_col in t.point for t in ctx.tables):
+            full_cols[norm_col] = _combine_point_normals(ctx, norm_col)
+    if any("ao" in t.point for t in ctx.tables):
+        full_cols["ao"] = _combine_ao(ctx, "point", pt_counts)
+    if any("tangent" in t.point for t in ctx.tables):
+        full_cols["tangent"] = _combine_point_tangents(ctx)
 
     morph_names = sorted({k for t in ctx.tables for k in t.point if k.startswith("morph/")})
     for m_name in morph_names:
@@ -282,7 +396,18 @@ def combine_points(
     skin_cols, unified_joints, joint_remap = _combine_skin(ctx)
     full_cols.update(skin_cols)
 
-    handled = {"id", "position", "rest", "skin_joint", "skin_weight", *morph_names}
+    handled = {
+        "id",
+        "position",
+        "rest",
+        "normal",
+        "outline_normal",
+        "ao",
+        "tangent",
+        "skin_joint",
+        "skin_weight",
+        *morph_names,
+    }
     for key in sorted({k for t in ctx.tables for k in t.point if k not in handled}):
         full_cols[key] = _concat_union_column(ctx.tables, "point", key, pt_counts, discrete_offsets=offsets)
 
@@ -325,6 +450,62 @@ def _combine_corner_uvs(ctx: CombineContext, corner_counts: Sequence[int]) -> ND
     return np.concatenate(chunks, axis=0)
 
 
+def _combine_corner_shading_normals(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
+    chunks: list[NDArray[np.float32]] = []
+    for idx, (name, t, c_count) in enumerate(zip(ctx.names, ctx.tables, corner_counts, strict=True)):
+        if "shading_normal" in t.corner:
+            chunks.append(np.asarray(t.corner["shading_normal"], dtype=np.float32))
+        elif c_count == 0:
+            chunks.append(np.empty((0, TRIANGLE), dtype=np.float32))
+        else:
+            ctx.warnings.append(f"part {name!r} has no corner['shading_normal']; filled from geometric normals")
+            chunks.append(_part_corner_normals(ctx, idx, c_count))
+    return np.concatenate(chunks, axis=0)
+
+
+def _synthesize_uv_corner_tangents(
+    t: MeshTables,
+    c_normals: NDArray[np.float32],
+    tail: tuple[int, ...],
+) -> NDArray[np.float32]:
+    e_u, e_v = normals_kernel.uv_corner_basis(
+        np.asarray(t.point["position"], dtype=np.float64),
+        np.asarray(t.corner["point"], dtype=np.intp),
+        np.asarray(t.face["size"], dtype=np.int64),
+        np.asarray(t.corner["uv"], dtype=np.float64),
+    )
+    n_f64 = c_normals.astype(np.float64)
+    tan3 = normals_kernel.orthogonalize_tangents(e_u, n_f64, _DEFAULT_UP_AXIS)
+    if tail == (_TANGENT4_DIM,):
+        sign = np.where(np.einsum("ij,ij->i", np.cross(n_f64, tan3), e_v) < 0.0, -1.0, 1.0)
+        return np.column_stack([tan3, sign]).astype(np.float32)
+    return tan3.astype(np.float32)
+
+
+def _combine_corner_tangents(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
+    sample = next(t.corner["tangent"] for t in ctx.tables if "tangent" in t.corner)
+    tail = sample.shape[1:]
+    chunks: list[NDArray[np.float32]] = []
+    for idx, (name, t, c_count) in enumerate(zip(ctx.names, ctx.tables, corner_counts, strict=True)):
+        if "tangent" in t.corner:
+            arr = t.corner["tangent"]
+            if arr.shape[1:] != tail:
+                message = f"corner attribute 'tangent' has mismatched shape {arr.shape[1:]} vs {tail}"
+                raise ValueError(message)
+            chunks.append(np.asarray(arr, dtype=np.float32))
+        elif c_count == 0:
+            chunks.append(np.empty((0, *tail), dtype=np.float32))
+        else:
+            c_normals = _part_corner_normals(ctx, idx, c_count)
+            if "uv" in t.corner and len(t.face.get("size", ())) > 0 and tail in {(TRIANGLE,), (_TANGENT4_DIM,)}:
+                ctx.warnings.append(f"part {name!r} has no corner['tangent']; synthesized UV tangents")
+                chunks.append(_synthesize_uv_corner_tangents(t, c_normals, tail))
+            else:
+                ctx.warnings.append(f"part {name!r} has no corner['tangent']; filled neutral unit tangents")
+                chunks.append(_neutral_tangents(c_normals, tail))
+    return np.concatenate(chunks, axis=0)
+
+
 def combine_corners(
     ctx: CombineContext,
     pt_offsets: Sequence[int],
@@ -341,9 +522,16 @@ def combine_corners(
     corner: dict[str, Any] = {"point": np.concatenate(remapped_pts, axis=0)}
     if any("normal" in t.corner for t in ctx.tables):
         corner["normal"] = _combine_corner_normals(ctx, corner_counts)
+    if any("shading_normal" in t.corner for t in ctx.tables):
+        corner["shading_normal"] = _combine_corner_shading_normals(ctx, corner_counts)
     if any("uv" in t.corner for t in ctx.tables):
         corner["uv"] = _combine_corner_uvs(ctx, corner_counts)
-    for key in sorted({k for t in ctx.tables for k in t.corner if k not in {"point", "normal", "uv"}}):
+    if any("tangent" in t.corner for t in ctx.tables):
+        corner["tangent"] = _combine_corner_tangents(ctx, corner_counts)
+    if any("ao" in t.corner for t in ctx.tables):
+        corner["ao"] = _combine_ao(ctx, "corner", corner_counts)
+    handled = {"point", "normal", "shading_normal", "uv", "tangent", "ao"}
+    for key in sorted({k for t in ctx.tables for k in t.corner if k not in handled}):
         corner[key] = _concat_union_column(ctx.tables, "corner", key, corner_counts)
     return corner
 

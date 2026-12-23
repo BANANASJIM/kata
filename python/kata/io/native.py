@@ -37,6 +37,8 @@ from kata.core.store import (
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import NDArray
 
 RECIPE = "recipe.json"
@@ -506,6 +508,12 @@ def _write_entries(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry]
         _write_one_entry(refs_dir, blobs_dir, entries, fingerprint)
 
 
+def filter_arrays(arrays: Mapping[str, NDArray[Any]], recipe: Recipe) -> dict[str, NDArray[Any]]:
+    """Restrict store arrays to digests referenced by `recipe`."""
+    wanted = set(_recipe_array_refs(recipe))
+    return {sha: array for sha, array in arrays.items() if sha in wanted}
+
+
 def _recipe_array_refs(recipe: Recipe) -> list[str]:
     targets: list[Any] = []
     for item in recipe.entries:
@@ -529,10 +537,11 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
     root = folder if store_dir is None else store_dir
     folder.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
-    if store.arrays:
+    live_arrays = filter_arrays(store.arrays, recipe)
+    if live_arrays:
         arrays_dir = root / ARRAYS
         arrays_dir.mkdir(exist_ok=True)
-        for sha, array in store.arrays.items():
+        for sha, array in live_arrays.items():
             _publish_array(arrays_dir, sha, array)
     blobs_dir = root / BLOBS
     _write_entries(root / KEPT, blobs_dir, store.kept)
@@ -699,10 +708,22 @@ class _StepGraph:
         return fps
 
 
-def _recipe_reachable_fingerprints(recipe: Recipe) -> set[str] | None:
-    if any(isinstance(item, Use) for item in recipe.entries):
-        return None
-    steps = tuple(item for item in recipe.entries if isinstance(item, Step))
+def _recipe_reachable_fingerprints(
+    recipe: Recipe,
+    *,
+    root: Path | None = None,
+    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
+) -> set[str] | None:
+    has_use = any(isinstance(item, Use) for item in recipe.entries)
+    if has_use and expand_recipe is None:
+        loc = f"gc root {root}" if root is not None else "recipe"
+        message = f"{loc} contains shared-recipe Use entries; pass library=... to expand them"
+        raise ValueError(message)
+    steps = (
+        expand_recipe(recipe)
+        if expand_recipe is not None
+        else tuple(item for item in recipe.entries if isinstance(item, Step))
+    )
     return _StepGraph(steps).reachable()
 
 
@@ -752,7 +773,11 @@ def _resolve_gc_roots(
     return None
 
 
-def _scan_gc_roots(root_paths: list[Path] | None) -> tuple[set[str] | None, set[str] | None]:
+def _scan_gc_roots(
+    root_paths: list[Path] | None,
+    *,
+    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
+) -> tuple[set[str] | None, set[str] | None]:
     if root_paths is None:
         return None, None
     live_arrays: set[str] = set()
@@ -761,7 +786,7 @@ def _scan_gc_roots(root_paths: list[Path] | None) -> tuple[set[str] | None, set[
         recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
         live_arrays.update(_recipe_array_refs(recipe))
         if live_fps is not None:
-            fps = _recipe_reachable_fingerprints(recipe)
+            fps = _recipe_reachable_fingerprints(recipe, root=root, expand_recipe=expand_recipe)
             if fps is None:
                 live_fps = None
             else:
@@ -919,13 +944,14 @@ def _prune_arrays(
             stats.removed_arrays += 1
 
 
-def gc(
+def gc(  # noqa: PLR0913
     store_or_folder: str | Path,
     *,
     roots: Iterable[str | Path] | None = None,
     min_age_seconds: float = _DEFAULT_GC_MIN_AGE,
     include_arrays: bool = False,
     include_kept: bool = False,
+    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
 ) -> dict[str, int]:
     """Collect unreferenced cache refs, expired build stamps, and orphaned blobs/arrays safely."""
     if isinstance(min_age_seconds, bool) or not isinstance(min_age_seconds, (int, float)):
@@ -936,7 +962,7 @@ def gc(
         raise ValueError(message)
     store_root = Path(store_or_folder)
     root_paths = _resolve_gc_roots(store_root, roots, require_roots=include_arrays or include_kept)
-    live_fps, live_arrays = _scan_gc_roots(root_paths)
+    live_fps, live_arrays = _scan_gc_roots(root_paths, expand_recipe=expand_recipe)
     cutoff = time.time() - min_age_seconds
     stats = _GcStats()
     _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)

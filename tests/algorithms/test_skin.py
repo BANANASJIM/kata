@@ -1380,3 +1380,108 @@ def test_bind_chains_isolate_groups_never_uses_inner_outer_or_silently_welds_to_
             if int(j) in g1_fb_joints
         )
         assert bleed == 0.0
+
+
+def test_bind_chains_isolate_groups_prefix_collision_and_unmapped_region_coverage() -> None:
+    base_skel = rig.append_chains(chains=[[("head", [0.0, 1.5, 0.0])]])
+    curves = Geometry(
+        point={
+            "id": np.arange(6, dtype=np.uint64),
+            "position": np.array(
+                [
+                    [-0.02, 1.5, 0.0],
+                    [-0.02, 1.3, 0.0],
+                    [-0.02, 1.1, 0.0],
+                    [0.02, 1.5, 0.0],
+                    [0.02, 1.3, 0.0],
+                    [0.02, 1.1, 0.0],
+                ],
+                dtype=np.float32,
+            ),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32),
+            "region/hair": np.array([True, True, False, False], dtype=bool),
+            "region/side": np.array([False, False, True, True], dtype=bool),
+        },
+    )
+    # Chain prefix "hair" collides with region name "hair": produces "hair_hair_00" and "hair_side_00".
+    skel, cl_rep = rig.cluster_chains(curves, base_skel, parent="head", count=2, joints_per_chain=3, prefix="hair")
+    assert set(cl_rep["chains"]) == {"hair_hair_00", "hair_side_00"}
+
+    pts = np.array(
+        [
+            [-0.03, 1.5, 0.0],
+            [-0.01, 1.5, 0.0],
+            [-0.01, 1.1, 0.0],
+            [-0.03, 1.1, 0.0],
+            [0.01, 1.5, 0.0],
+            [0.03, 1.5, 0.0],
+            [0.03, 1.1, 0.0],
+            [0.01, 1.1, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    mesh_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
+        face={
+            "region/hair": np.array([True, False], dtype=bool),
+            "region/side": np.array([False, True], dtype=bool),
+        },
+    )
+
+    bound, rep = skin.bind_chains(
+        mesh_geo,
+        skel,
+        chains=cl_rep["chains"],
+        root_joint="head",
+        falloff_m=0.05,
+        root_blend_m=0.0,
+        smooth_iters=2,
+        isolate_groups=True,
+    )
+    assert rep["warnings"] == []
+    hair_joints = {skel.names.index(j) for j in cl_rep["chains"]["hair_hair_00"][:-1]}
+    side_joints = {skel.names.index(j) for j in cl_rep["chains"]["hair_side_00"][:-1]}
+    j_arr, w_arr = bound.point["skin_joint"], bound.point["skin_weight"]
+    for v in range(4):
+        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in hair_joints) == pytest.approx(
+            1.0, abs=1e-5
+        )
+        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in side_joints) == 0.0
+    for v in range(4, 8):
+        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in side_joints) == pytest.approx(
+            1.0, abs=1e-5
+        )
+        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in hair_joints) == 0.0
+
+    # Unknown region token with colliding prefix ("hair_bangs_00") must NOT match prefix "hair".
+    with pytest.raises(ValueError, match="hair_bangs_00"):
+        skin.bind_chains(
+            mesh_geo,
+            skel,
+            chains={
+                "hair_hair_00": cl_rep["chains"]["hair_hair_00"],
+                "hair_bangs_00": cl_rep["chains"]["hair_side_00"],
+            },
+            root_joint="head",
+            isolate_groups=True,
+        )
+
+    # Unmapped region warns under auto isolate_groups and raises under explicit group_regions.
+    _, warn_rep = skin.bind_chains(
+        mesh_geo,
+        skel,
+        chains={"hair_hair_00": cl_rep["chains"]["hair_hair_00"]},
+        root_joint="head",
+        isolate_groups=True,
+    )
+    assert any("side" in w and "no matching chains" in w for w in warn_rep["warnings"])
+
+    with pytest.raises(ValueError, match="side"):
+        skin.bind_chains(
+            mesh_geo,
+            skel,
+            chains={"hair_hair_00": cl_rep["chains"]["hair_hair_00"]},
+            root_joint="head",
+            group_regions=["hair", "side"],
+        )

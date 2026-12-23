@@ -39,7 +39,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | --- | --- | --- |
 | `kata.save` | `save(character: 'Character', folder: 'str \| Path', *, cache: "Literal['reachable', 'all', 'none']" = 'reachable', store: 'str \| Path \| None' = None) -> 'None'` | Write a character atomically in the native format: its recipe and content-addressed store. |
 | `kata.open` | `open(folder: 'str \| Path', library: 'Library', *, store: 'str \| Path \| None' = None) -> 'Character'` | Read a character saved by `save` (from `store` when shared). Cached steps do not run again. |
-| `kata.gc` | `gc(store_or_folder: 'str \| Path', *, roots: 'Iterable[str \| Path] \| None' = None, min_age_seconds: 'float' = 3600.0, include_arrays: 'bool' = False, include_kept: 'bool' = False) -> 'dict[str, int]'` | Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store. |
+| `kata.gc` | `gc(store_or_folder: 'str \| Path', *, roots: 'Iterable[str \| Path] \| None' = None, library: 'Library \| None' = None, min_age_seconds: 'float' = 3600.0, include_arrays: 'bool' = False, include_kept: 'bool' = False) -> 'dict[str, int]'` | Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store. |
 | `kata.compare` | `compare(before: 'Character \| Mapping[str, Value]', after: 'Character \| Mapping[str, Value]') -> 'Receipt'` | Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences. |
 | `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
 | `kata.orbit_camera` | `orbit_camera(target: 'Sequence[float] \| NDArray[Any]', *, azimuth_deg: 'float' = 0.0, elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, lens_mm: 'float \| None' = None, roll_deg: 'float' = 0.0, aspect: 'float' = 1.0) -> 'dict[str, Any]'` | Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`. |
@@ -84,8 +84,9 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.remove` | `remove(id: 'str') -> 'Character'` | The character with the named entry deleted from its recipe. |
 | `Character.move` | `move(id: 'str', *, before: 'str \| None' = None) -> 'Character'` | The character with the named entry moved before another entry (or to the end). |
 | `Character.at` | `at(step: 'str') -> 'Character'` | The character as it was after `step`. |
+| `Character.changed` | `changed(changed: 'Recipe', *, op: 'str' = 'changed', **summary: 'Any') -> 'Character'` | The character with another recipe, and the receipt of the difference; raises if it cannot be built. |
 | `Character.report` | `report(step_id: 'str') -> 'dict[str, Any] \| None'` | The report dictionary produced by `step_id`, or None when that step returns no report. |
-| `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None step report in recipe order, keyed by step id (skipping pending steps). |
+| `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps). |
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
@@ -95,6 +96,12 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.share` | `share(id: 'str', recipe: 'Recipe \| None' = None, *, outer: 'Mapping[str, Mapping[str, Any]] \| None' = None, parameters: 'Mapping[str, Mapping[str, Any]] \| None' = None, **about: 'Any') -> 'asset.Asset'` | Store a recipe, this character's unless another is given, in the Library as a shared recipe. |
 | `Character.use` | `use(shared: 'asset.Asset', *, id: 'str \| None' = None, prefix: 'str' = '', outer: 'Mapping[str, str] \| None' = None, **parameters: 'Any') -> 'Character'` | Append a use of a shared recipe. |
 | `Character.writers` | `writers(slot: 'str') -> 'list[str]'` | The steps that write a slot, in order. |
+| `Character.attributes` | `attributes(slot: 'str') -> 'dict[str, dict[str, Any]]'` | The attributes of a slot's value: element, type and rows of each. |
+| `Character.steps` | `@property steps -> tuple[Step, ...]` | The recipe with every use expanded. |
+| `Character.values` | `@property values -> Mapping[str, value.Value]` | Every slot and its value. |
+| `Character.pending` | `@property pending -> list[str]` | The step IDs that cannot run yet because code or an asset is missing and no result is stored. |
+| `Character.parts` | `@property parts -> dict[str, list[dict[str, Any]]]` | Each slot that holds a Geometry, and the assets its steps name. |
+| `Character.connections` | `@property connections -> list[dict[str, Any]]` | Each step that reads another slot live: its id, what it writes, and what it reads. |
 
 ## Algorithms & Queries by Module
 

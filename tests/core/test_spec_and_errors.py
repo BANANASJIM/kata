@@ -477,3 +477,28 @@ def test_spec_character_reports_and_hybrid_input_parameter_types() -> None:
     roots_spec = kata.spec("surface.surface_trace_guides")["inputs"]["roots"]
     assert roots_spec["type"] == ["Geometry"]
     assert roots_spec["parameter_types"] == ["ArrayLike"]
+
+    # All public Character members appear in kata.spec("api") and individual lookup works cleanly.
+    expected_char_members = {
+        "Character.attributes",
+        "Character.changed",
+        "Character.connections",
+        "Character.parts",
+        "Character.pending",
+        "Character.steps",
+        "Character.values",
+    }
+    assert expected_char_members <= api_char_names
+    for member in sorted(expected_char_members):
+        entry = kata.spec(member)
+        assert entry["name"] == member
+        assert entry["summary"]
+        assert entry["doc"]
+
+    # Parameter annotations are cleanly formatted (never raw "<class '...'>").
+    bind_params = kata.spec("bind_chains")["parameters"]
+    assert bind_params["falloff_m"]["type"] == "float"
+    assert bind_params["smooth_iters"]["type"] == "int"
+    for step_id in kata.spec()["steps"]:
+        for param_name, param_meta in kata.spec(step_id)["parameters"].items():
+            assert "<class '" not in param_meta["type"], (step_id, param_name, param_meta["type"])

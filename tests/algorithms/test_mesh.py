@@ -965,13 +965,16 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     assert mirrored.corner["custom_tag"][16:19].tolist() == [16, 18, 17]
     np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 0], -outline_n[:, 0])
     np.testing.assert_array_equal(mirrored.point["outline_normal"][:, 1:], outline_n[:, 1:])
-    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 0], -tangent[[0, 3, 2, 1], 0])
-    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 1:], tangent[[0, 3, 2, 1], 1:])
+    # Under uv_mode="flip" (u' = 1 - u), T' = -M T keeps the mirrored axis and negates the other two.
+    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 0], tangent[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(mirrored.corner["tangent"][:4, 1:], -tangent[[0, 3, 2, 1], 1:])
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 0], -flow[[0, 3, 2, 1], 0])
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 1], flow[[0, 3, 2, 1], 1])
 
     no_flip = mesh.mirror(g, uv_mode="keep")
     np.testing.assert_array_equal(no_flip.corner["flow"][:4], flow[[0, 3, 2, 1]])
+    np.testing.assert_array_equal(no_flip.corner["tangent"][:4, 0], -tangent[[0, 3, 2, 1], 0])
+    np.testing.assert_array_equal(no_flip.corner["tangent"][:4, 1:], tangent[[0, 3, 2, 1], 1:])
 
     assert mirrored.whole["joints"] == (
         "clavicle",
@@ -1052,6 +1055,57 @@ def test_mirror_remaps_landmarks_across_triangles_quads_and_ngons() -> None:
         expected_pos = _landmark_world_pos(g, name)
         expected_pos[0] = -expected_pos[0]
         np.testing.assert_allclose(_landmark_world_pos(no_swap, name), expected_pos, atol=1e-5)
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+@pytest.mark.parametrize("uv_mode", ["flip", "offset_u", "keep"])
+def test_mirror_tangent_and_handedness_exact_across_uv_modes_and_axes(axis: str, uv_mode: str) -> None:
+    from kata.kernels import normals as normals_kernel  # noqa: PLC0415
+
+    # Build a tilted non-axis-aligned triangle with arbitrary non-trivial T, B, and N.
+    origin = np.array([0.4, -0.2, 0.7], dtype=np.float64)
+    u_vec = np.array([0.6, 0.5, -0.3], dtype=np.float64)
+    v_vec = np.array([-0.2, 0.4, 0.8], dtype=np.float64)
+    uvs = np.array([[0.15, 0.2], [0.85, 0.25], [0.25, 0.9]], dtype=np.float64)
+    pts = np.array([origin + u * u_vec + v * v_vec for u, v in uvs], dtype=np.float32)
+
+    def _analytic_tangent4(geom: kata.Geometry) -> np.ndarray:
+        p64 = geom.point["position"].astype(np.float64)
+        c_pts = geom.corner["point"].astype(np.intp)
+        sizes = geom.face["size"].astype(np.int64)
+        uv64 = geom.corner["uv"].astype(np.float64)
+        e_u, e_v = normals_kernel.uv_corner_basis(p64, c_pts, sizes, uv64)
+        tri = p64[c_pts]
+        n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+        n = n / np.linalg.norm(n)
+        n_rep = np.tile(n, (3, 1))
+        t_orth = e_u - n_rep * np.einsum("ij,ij->i", e_u, n_rep)[:, None]
+        t_orth = t_orth / np.linalg.norm(t_orth, axis=1, keepdims=True)
+        w = np.where(np.einsum("ij,ij->i", np.cross(n_rep, t_orth), e_v) < 0.0, -1.0, 1.0)
+        return np.column_stack([t_orth, w]).astype(np.float32)
+
+    base = kata.Geometry.polygons(pts, [[0, 1, 2]], 3).replace(corner={"uv": uvs.astype(np.float32)})
+    tan_true = _analytic_tangent4(base)
+    pt_tan = np.zeros((3, 4), dtype=np.float32)
+    pt_tan[base.corner["point"]] = tan_true
+    base = base.replace(point={"tangent": pt_tan}, corner={"tangent": tan_true})
+
+    mirrored = mesh.mirror(base, axis=axis, uv_mode=uv_mode)
+    expected = _analytic_tangent4(mirrored)
+    got_corner = mirrored.corner["tangent"]
+    dots = np.einsum("ij,ij->i", got_corner[:, :3].astype(np.float64), expected[:, :3].astype(np.float64))
+    assert float(dots.min()) > 0.999
+    np.testing.assert_array_equal(got_corner[:, 3], expected[:, 3])
+
+    got_point = mirrored.point["tangent"][mirrored.corner["point"]]
+    pt_dots = np.einsum("ij,ij->i", got_point[:, :3].astype(np.float64), expected[:, :3].astype(np.float64))
+    assert float(pt_dots.min()) > 0.999
+    np.testing.assert_array_equal(got_point[:, 3], expected[:, 3])
+
+    if uv_mode in {"flip", "keep"}:
+        twice = mesh.mirror(mirrored, axis=axis, uv_mode=uv_mode)
+        np.testing.assert_allclose(twice.corner["tangent"], base.corner["tangent"], atol=1e-6)
+        np.testing.assert_allclose(twice.point["tangent"], base.point["tangent"], atol=1e-6)
 
 
 def _open_quad_sleeve_rings(sides: int = 6, rings: int = 4, *, id_offset: int = 0) -> kata.Geometry:
@@ -1791,15 +1845,23 @@ def test_mirror_flips_tangent_handedness_and_combine_zeroes_unused_skin_and_reje
             "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
         }
     )
-    mirrored = mesh.mirror(tri, axis="x")
-    n_mir = mirrored.corner["normal"]
-    t_mir = mirrored.corner["tangent"]
+    mirrored_keep = mesh.mirror(tri, axis="x", uv_mode="keep")
+    n_mir = mirrored_keep.corner["normal"]
+    t_mir = mirrored_keep.corner["tangent"]
     np.testing.assert_allclose(n_mir, np.tile([[0.0, 0.0, 1.0]], (3, 1)), atol=1e-6)
     np.testing.assert_allclose(t_mir[:, :3], np.tile([[-1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
     np.testing.assert_allclose(t_mir[:, 3], -1.0, atol=1e-6)
     # Reflected bitangent of +Y across X=0 is still +Y, matching w * (N x T).
     bitangent = t_mir[:, 3:4] * np.cross(n_mir, t_mir[:, :3])
     np.testing.assert_allclose(bitangent, np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
+
+    # Under default uv_mode="flip" (u' = 1 - u), T' = -M T = +X and w' = +1, keeping bitangent +Y.
+    mirrored_flip = mesh.mirror(tri, axis="x", uv_mode="flip")
+    tf = mirrored_flip.corner["tangent"]
+    np.testing.assert_allclose(tf[:, :3], np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(tf[:, 3], 1.0, atol=1e-6)
+    bitangent_flip = tf[:, 3:4] * np.cross(mirrored_flip.corner["normal"], tf[:, :3])
+    np.testing.assert_allclose(bitangent_flip, np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
 
     # mesh.combine rejects bool weld_tolerance_m and zeroes zero-weight skin_joint slots on remap.
     a = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(

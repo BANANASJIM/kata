@@ -61,14 +61,28 @@ def swap_side_name(name: str) -> str:
     return _SIDE_TOKEN.sub(lambda match: _SIDE_SWAP[match.group(0)], name)
 
 
-def _mirror_points(point_table: Mapping[str, Any], col: int) -> dict[str, Any]:
+def _reflect_tangent(array: NDArray[Any], col: int, *, uv_mode: str) -> NDArray[Any]:
+    reflected = array.copy()
+    if uv_mode == "flip":
+        # u' = 1 - u negates du while dv is preserved, so T' = dP'/du' = -M T and handedness w' = +w.
+        for axis_idx in range(TRIANGLE):
+            if axis_idx != col:
+                reflected[:, axis_idx] = -reflected[:, axis_idx]
+    else:
+        reflected[:, col] = -reflected[:, col]
+        if reflected.ndim == _NDIM_2D and reflected.shape[1] == _TANGENT4_DIM:
+            reflected[:, 3] = -reflected[:, 3]
+    return reflected
+
+
+def _mirror_points(point_table: Mapping[str, Any], col: int, *, uv_mode: str) -> dict[str, Any]:
     point: dict[str, Any] = {}
     for name, array in point_table.items():
-        if name in _MIRROR_POINT_VECTORS or name.startswith("morph/"):
+        if name == "tangent":
+            point[name] = _reflect_tangent(array, col, uv_mode=uv_mode)
+        elif name in _MIRROR_POINT_VECTORS or name.startswith("morph/"):
             reflected = array.copy()
             reflected[:, col] = -reflected[:, col]
-            if name == "tangent" and reflected.ndim == _NDIM_2D and reflected.shape[1] == _TANGENT4_DIM:
-                reflected[:, 3] = -reflected[:, 3]
             point[name] = reflected
         elif name in _MIRROR_POINT_PSEUDOSCALARS:
             point[name] = -array
@@ -117,10 +131,10 @@ def _mirror_corners(
     corner: dict[str, Any] = {}
     for name, array in corner_table.items():
         reordered = array[order].copy()
-        if name in _MIRROR_CORNER_VECTORS:
+        if name == "tangent":
+            reordered = _reflect_tangent(reordered, col, uv_mode=uv_mode)
+        elif name in _MIRROR_CORNER_VECTORS:
             reordered[:, col] = -reordered[:, col]
-            if name == "tangent" and reordered.ndim == _NDIM_2D and reordered.shape[1] == _TANGENT4_DIM:
-                reordered[:, 3] = -reordered[:, 3]
         elif _is_uv_column(name) and reordered.ndim == _NDIM_2D and reordered.shape[1] >= 1:
             if uv_mode == "flip":
                 reordered[:, 0] = 1.0 - reordered[:, 0]
@@ -193,7 +207,7 @@ def mirror_tables(
         raise ValueError(message)
     col = AXES[axis]
     changes: dict[str, Mapping[str, Any]] = {}
-    point = _mirror_points(tables.point, col)
+    point = _mirror_points(tables.point, col, uv_mode=uv_mode)
     if point:
         changes["point"] = point
     corner = _mirror_corners(tables.corner, tables.face, col, uv_mode=uv_mode)
