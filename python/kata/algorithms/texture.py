@@ -1570,7 +1570,7 @@ def uv_inspect(
     )
 
 
-_BAKE_LEVELS = frozenset({"auto", "point", "corner"})
+_BAKE_LEVELS = ("auto", "point", "corner", "face")
 _BAKE_DTYPES: dict[str, np.dtype[Any]] = {
     "uint8": np.dtype(np.uint8),
     "uint16": np.dtype(np.uint16),
@@ -1578,7 +1578,16 @@ _BAKE_DTYPES: dict[str, np.dtype[Any]] = {
 }
 
 
+def _face_column_on_corners(geometry: Geometry, attribute: str) -> NDArray[np.float32]:
+    return np.repeat(np.asarray(geometry.face[attribute], dtype=np.float32), geometry.face["size"], axis=0)
+
+
 def _lookup_attribute_column(geometry: Geometry, attribute: str, level: str) -> NDArray[np.float32]:
+    if level == "face":
+        if attribute not in geometry.face:
+            message = f"no face attribute {attribute!r} in geometry; available: {sorted(geometry.face)}"
+            raise ValueError(message)
+        return _face_column_on_corners(geometry, attribute)
     if level == "corner" or (level == "auto" and attribute != "point" and attribute in geometry.corner):
         if attribute == "point" or attribute not in geometry.corner:
             available = sorted(k for k in geometry.corner if k != "point")
@@ -1589,10 +1598,14 @@ def _lookup_attribute_column(geometry: Geometry, attribute: str, level: str) -> 
         corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
         point_vals = np.asarray(geometry.point[attribute], dtype=np.float32)
         return np.asarray(point_vals[corner_pts], dtype=np.float32)
+    if level == "auto" and attribute in geometry.face:
+        return _face_column_on_corners(geometry, attribute)
     available = (
-        sorted(geometry.point) if level == "point" else sorted(set(geometry.point) | (set(geometry.corner) - {"point"}))
+        sorted(geometry.point)
+        if level == "point"
+        else sorted(set(geometry.point) | set(geometry.face) | (set(geometry.corner) - {"point"}))
     )
-    prefix = "point" if level == "point" else "point or corner"
+    prefix = "point" if level == "point" else "point, corner or face"
     message = f"no {prefix} attribute {attribute!r} in geometry; available: {available}"
     raise ValueError(message)
 
@@ -1603,7 +1616,7 @@ def _resolve_bake_attribute_values(
     level: str,
 ) -> NDArray[np.float32]:
     if level not in _BAKE_LEVELS:
-        message = f"unknown level {level!r}; expected 'auto', 'point', or 'corner'"
+        message = f"unknown level {level!r}; expected one of {list(_BAKE_LEVELS)}"
         raise ValueError(message)
     raw = _lookup_attribute_column(geometry, attribute, level)
     if raw.ndim == _NDIM_2D and raw.shape[1] == 1:
@@ -1652,7 +1665,7 @@ def bake_attribute(  # noqa: PLR0913
     width: int,
     height: int,
     uv: str = "uv",
-    level: Literal["auto", "point", "corner"] = "auto",
+    level: Literal["auto", "point", "corner", "face"] = "auto",
     region: str | None = None,
     bleed_radius: int = 8,
     background: float | Sequence[float] = 0.0,
@@ -1660,11 +1673,13 @@ def bake_attribute(  # noqa: PLR0913
     colorspace: str = "linear",
     dtype: Literal["float32", "uint8", "uint16"] = "uint8",
 ) -> Image:
-    """Rasterize a scalar or multi-channel point/corner attribute onto a UV-space `Image`.
+    """Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`.
 
     Interpolates `attribute` barycentrically across UV triangles (with optional Voronoi seam dilation via
-    `bleed_radius`). Useful for baking `point["ao"]` maps, VRM 1.0 `outlineWidthMultiplyTexture` from
-    `point["outline_width"]`, or vertex/corner color attributes on CPU.
+    `bleed_radius`). A face attribute such as `face["group"]` or `face["region/<name>"]` fills each face with its own
+    value. `level="auto"` takes the first of corner, point and face that has the name. Integer `dtype`s store
+    `[0, 1]`, so bake IDs as `"float32"` or with `value_range`. Useful for baking `point["ao"]` maps, VRM 1.0
+    `outlineWidthMultiplyTexture` from `point["outline_width"]`, or vertex/corner color attributes on CPU.
     See also: `shading.bake_ao`, `texture.uv_mask`, `texture.uv_bleed`.
 
     >>> import numpy as np

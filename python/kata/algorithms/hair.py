@@ -487,7 +487,9 @@ def hair_canopy(  # noqa: PLR0913
     Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting line) with optional `bank`
     (explicit 2-bank sequence, integer attribute name such as `"curve_group"`, or automatic geometric
     classification) and `seam_depth_m` to weld two opposing guide banks along a recessed curved parting
-    valley with smooth C1 crown-shoulder transition rings instead of a single-point radial apex. Set
+    valley with smooth C1 crown-shoulder transition rings instead of a single-point radial apex. Place the
+    bank roots to either side of `root_seam`, not on it: the shoulders need that width, and
+    `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
     `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`,
     zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
     `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).

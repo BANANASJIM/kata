@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels.mesh.seam_curve import boundary_sharpness, eval_stencils, eval_unit_stencils, limit_stencils
 from kata.kernels.mesh.topology import (
     EPS,
     MANIFOLD_EDGE_FACES,
@@ -26,12 +27,15 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    type SubdBoundaryFn = Callable[[], tuple[NDArray[Any], list[list[int]]]]
+    from kata.kernels.mesh.seam_curve import Stencil
+
+    type SubdBoundaryFn = Callable[[int], tuple[NDArray[Any], list[list[int]]]]
 
 _DEGREES_HALF_TURN = 180.0
 _EXPECTED_WELD_LOOP_DROP = 2
 _MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
+_SUBD_LEVEL = 1
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
 _CRACK_TOL_FACTOR = 4.0
@@ -60,6 +64,7 @@ class SeamMesh:
     point: Mapping[str, Any]
     corner: Mapping[str, Any]
     face: Mapping[str, Any]
+    edge: Mapping[str, Any]
     whole: Mapping[str, Any]
     triangles_fn: Callable[[], tuple[NDArray[Any], NDArray[np.intp]]]
 
@@ -196,8 +201,10 @@ def seam_normal_angle(
     rows_b: Sequence[int],
 ) -> tuple[float, str | None]:
     """Maximum angle in degrees between matched seam vertex normals."""
-    na = _boundary_vertex_normals(a, rows_a)
-    nb = _boundary_vertex_normals(b, rows_b)
+    return _normal_angle_check(_boundary_vertex_normals(a, rows_a), _boundary_vertex_normals(b, rows_b))
+
+
+def _normal_angle_check(na: NDArray[np.float64], nb: NDArray[np.float64]) -> tuple[float, str | None]:
     norm_a = np.asarray(np.linalg.norm(na, axis=1), dtype=np.float64)
     norm_b = np.asarray(np.linalg.norm(nb, axis=1), dtype=np.float64)
     if bool((norm_a <= EPS).any()) or bool((norm_b <= EPS).any()):
@@ -303,6 +310,15 @@ def seam_skin_check(
     names_b = tuple(str(name) for name in b.whole["joints"])
     maps_a = [_vertex_skin_map(a, row, names_a) for row in rows_a]
     maps_b = [_vertex_skin_map(b, row, names_b) for row in rows_b]
+    return _skin_report(maps_a, names_a, maps_b, names_b)
+
+
+def _skin_report(
+    maps_a: Sequence[Mapping[str, float]],
+    names_a: tuple[str, ...],
+    maps_b: Sequence[Mapping[str, float]],
+    names_b: tuple[str, ...],
+) -> tuple[dict[str, Any], str | None]:
     max_diff, missing = _seam_skin_diff(maps_a, names_a, maps_b, names_b)
     matched = max_diff <= _SKIN_WEIGHT_TOL and not missing
     issue: str | None = None
@@ -368,8 +384,8 @@ def seam_subd_check(
 ) -> tuple[float | None, str | None]:
     """Compare subdivided open boundary loops produced by `side_a` and `side_b`."""
     try:
-        subd_pos_a, loops_a = side_a.eval_boundary()
-        subd_pos_b, loops_b = side_b.eval_boundary()
+        subd_pos_a, loops_a = side_a.eval_boundary(_SUBD_LEVEL)
+        subd_pos_b, loops_b = side_b.eval_boundary(_SUBD_LEVEL)
     except ValueError as exc:
         return None, f"subd evaluation failed: {exc}"
     if not loops_a or not loops_b:
@@ -776,8 +792,8 @@ def _seam_subd_edge_check(
     tolerance_m: float,
 ) -> tuple[float | None, str | None]:
     try:
-        subd_pos_a, loops_a = eval_a()
-        subd_pos_b, loops_b = eval_b()
+        subd_pos_a, loops_a = eval_a(_SUBD_LEVEL)
+        subd_pos_b, loops_b = eval_b(_SUBD_LEVEL)
     except ValueError as exc:
         return None, f"subd evaluation failed: {exc}"
     if not loops_a or not loops_b:
@@ -828,20 +844,13 @@ def _has_shared_partial_chains(
     return _trace_partial_chains(dir_a, dir_b, matches) is not None
 
 
-def _partial_empty_report(n_ambig: int, n_iso: int, tolerance_m: float) -> dict[str, Any]:
-    issues = [f"no shared partial boundary chains found within tolerance {tolerance_m:.6g} m"]
-    if n_ambig:
-        issues.append(
-            f"ambiguous non-mutual boundary matches ({n_ambig} candidate(s) within tolerance {tolerance_m:.6g} m)"
-        )
-    if n_iso:
-        issues.append(f"isolated matched boundary vertices with no matched seam edge ({n_iso} pair(s))")
+def _unmatched_report(counts: list[int], issues: list[str], *, partial: bool = False) -> dict[str, Any]:
     return {
         "compatible": False,
-        "partial": True,
+        "partial": partial,
         "matched_edges": 0,
         "matched_chains": 0,
-        "counts": [0, 0],
+        "counts": counts,
         "matched_order": [[], []],
         "reversed_b": False,
         "position_gap_m": None,
@@ -854,6 +863,17 @@ def _partial_empty_report(n_ambig: int, n_iso: int, tolerance_m: float) -> dict[
         "subd_gap_m": None,
         "issues": issues,
     }
+
+
+def _partial_empty_report(n_ambig: int, n_iso: int, tolerance_m: float) -> dict[str, Any]:
+    issues = [f"no shared partial boundary chains found within tolerance {tolerance_m:.6g} m"]
+    if n_ambig:
+        issues.append(
+            f"ambiguous non-mutual boundary matches ({n_ambig} candidate(s) within tolerance {tolerance_m:.6g} m)"
+        )
+    if n_iso:
+        issues.append(f"isolated matched boundary vertices with no matched seam edge ({n_iso} pair(s))")
+    return _unmatched_report([0, 0], issues, partial=True)
 
 
 def _check_partial_seam(
@@ -934,25 +954,134 @@ def _check_partial_seam(
 
 
 def _seam_count_mismatch_report(counts: list[int], gap: float, *, hint: str = "") -> dict[str, Any]:
+    issue = f"vertex count mismatch: {counts[0]} vs {counts[1]}; match loop counts with topology.resample{hint}"
+    return {**_unmatched_report(counts, [issue]), "position_gap_m": gap}
+
+
+@dataclass(frozen=True, slots=True)
+class _ParitySide:
+    """One side of an integer-subdivision seam."""
+
+    mesh: SeamMesh
+    faces: list[list[int]]
+    rows: list[int]
+    eval_boundary: SubdBoundaryFn | None
+
+
+def _split_seam_edges(
+    faces: Sequence[Sequence[int]], loop: Sequence[int], ratio: int, first_new: int
+) -> tuple[list[list[int]], list[int]]:
+    """Insert `ratio - 1` new vertices into every seam edge, returning the faces and the refined loop."""
+    count = len(loop)
+    mids = {k: list(range(first_new + k * (ratio - 1), first_new + (k + 1) * (ratio - 1))) for k in range(count)}
+    inserts: dict[tuple[int, int], list[int]] = {}
+    for k, u in enumerate(loop):
+        v = loop[(k + 1) % count]
+        inserts[u, v] = mids[k]
+        inserts[v, u] = mids[k][::-1]
+    split = [
+        [row for u, v in zip(face, [*face[1:], face[0]], strict=True) for row in (u, *inserts.get((u, v), ()))]
+        for face in faces
+    ]
+    return split, [row for k, u in enumerate(loop) for row in (u, *mids[k])]
+
+
+def _parity_skin_check(
+    coarse: SeamMesh, stencils: Sequence[Stencil], fine: SeamMesh, fine_rows: Sequence[int]
+) -> tuple[dict[str, Any] | None, str | None]:
+    if not (_has_skin(coarse) and _has_skin(fine)):
+        return None, None
+    names_c = tuple(str(name) for name in coarse.whole["joints"])
+    names_f = tuple(str(name) for name in fine.whole["joints"])
+    maps_c: list[dict[str, float]] = []
+    for stencil in stencils:
+        merged: dict[str, float] = {}
+        for row, scale in stencil:
+            for name, weight in _vertex_skin_map(coarse, row, names_c).items():
+                merged[name] = merged.get(name, 0.0) + scale * weight
+        maps_c.append(merged)
+    return _skin_report(maps_c, names_c, [_vertex_skin_map(fine, row, names_f) for row in fine_rows], names_f)
+
+
+def _parity_subd_check(
+    coarse: _ParitySide, fine_pos: NDArray[np.float64], tolerance_m: float
+) -> tuple[float | None, str | None]:
+    """Compare the subdivided coarse surface with the aligned fine cage loop at every parameter both sample."""
+    if coarse.eval_boundary is None:
+        return None, None
+    ratio = len(fine_pos) // len(coarse.rows)
+    level = max(_SUBD_LEVEL, (ratio & -ratio).bit_length() - 1)
+    try:
+        subd_pos, loops = coarse.eval_boundary(level)
+    except ValueError as exc:
+        return None, f"subd evaluation failed: {exc}"
+    loop = _closest_loop_to_points(subd_pos, loops, coarse.mesh.point["position"][coarse.rows])
+    shared = math.gcd(2**level, ratio)
+    stride = 2**level // shared
+    samples = fine_pos[:: ratio // shared]
+    gap = min(match_loop_order(samples, range(len(samples)), subd_pos, loop[k::stride])[2] for k in range(stride))
+    issue = f"subd boundary gap {gap:.6g} m exceeds tolerance {tolerance_m:.6g} m" if gap > tolerance_m else None
+    return gap, issue
+
+
+def _check_parity_seam(
+    a: _ParitySide,
+    b: _ParitySide,
+    options: SeamOptions,
+    inferred_loops: int,
+    partial_hint: str,
+) -> dict[str, Any]:
+    """Compare a fine seam loop with the coarse loop's limit curve sampled at `len(fine) / len(coarse)` per edge."""
+    coarse, fine = (a, b) if len(a.rows) < len(b.rows) else (b, a)
+    count = len(fine.rows)
+    ratio = count // len(coarse.rows)
+    tol = options.tolerance_m
+    sharpness = boundary_sharpness(coarse.mesh.point, coarse.mesh.edge, coarse.rows)
+    stencils = limit_stencils(coarse.rows, sharpness, np.arange(count) / ratio)
+    curve = eval_stencils(np.asarray(coarse.mesh.point["position"], dtype=np.float64), stencils)
+    fine_all = np.asarray(fine.mesh.point["position"], dtype=np.float64)
+    fine_rows, is_reversed, position_gap = match_loop_order(curve, range(count), fine_all, fine.rows)
+
+    normal_rows = np.zeros_like(coarse.mesh.point["position"], dtype=np.float64)
+    normal_rows[coarse.rows] = _boundary_vertex_normals(coarse.mesh, coarse.rows)
+    normal_angle, normal_issue = _normal_angle_check(
+        eval_unit_stencils(normal_rows, stencils), _boundary_vertex_normals(fine.mesh, fine_rows)
+    )
+    skin, skin_issue = _parity_skin_check(coarse.mesh, stencils, fine.mesh, fine_rows)
+    subd_gap, subd_issue = _parity_subd_check(coarse, fine_all[fine_rows], tol)
+
+    n_coarse = len(coarse.mesh.point["position"])
+    split_faces, split_rows = _split_seam_edges(coarse.faces, coarse.rows, ratio, n_coarse)
+    welded_loops, _, weld_issues = seam_weld_check(
+        split_faces,
+        fine.faces,
+        n_coarse + count - len(coarse.rows),
+        (split_rows, fine_rows),
+        inferred_loops if options.expected_open_loops is None else None,
+    )
+    weld_issues.extend(_open_loop_issues(welded_loops, options.expected_open_loops, inferred_loops))
+    pos_issue = (
+        f"position gap {position_gap:.6g} m to the {len(coarse.rows)}-vertex limit curve "
+        f"exceeds tolerance {tol:.6g} m{partial_hint}"
+        if position_gap > tol
+        else None
+    )
+    issues = [*(msg for msg in (pos_issue, normal_issue, skin_issue, subd_issue) if msg), *weld_issues]
+    order = [
+        [int(side.mesh.point["id"][row]) for row in (fine_rows if side is fine else coarse.rows)] for side in (a, b)
+    ]
     return {
-        "compatible": False,
-        "partial": False,
-        "matched_edges": 0,
-        "matched_chains": 0,
-        "counts": counts,
-        "matched_order": [[], []],
-        "reversed_b": False,
-        "position_gap_m": gap,
-        "normal_angle_deg": None,
-        "uv_gap": None,
-        "uv_oriented": None,
-        "skin": None,
-        "welded_boundary_loops": None,
-        "seam_valences": None,
-        "subd_gap_m": None,
-        "issues": [
-            f"vertex count mismatch: {counts[0]} vs {counts[1]}; match loop counts with topology.resample{hint}"
-        ],
+        **_unmatched_report([len(a.rows), len(b.rows)], issues),
+        "compatible": not issues,
+        "matched_edges": len(coarse.rows),
+        "matched_chains": 1,
+        "matched_order": order,
+        "reversed_b": is_reversed,
+        "position_gap_m": position_gap,
+        "normal_angle_deg": normal_angle,
+        "skin": skin,
+        "welded_boundary_loops": welded_loops,
+        "subd_gap_m": subd_gap,
     }
 
 
@@ -984,6 +1113,10 @@ def check_seam(
     counts = [len(rows_a), len(raw_b)]
     if counts[0] != counts[1]:
         hint = _PARTIAL_HINT if auto_mode and _has_shared_partial_chains(a, b, (faces_a, faces_b), tol) else ""
+        if max(counts) % min(counts) == 0:
+            eval_a, eval_b = opts.subd_evaluators or (None, None)
+            sides = _ParitySide(a, faces_a, rows_a, eval_a), _ParitySide(b, faces_b, raw_b, eval_b)
+            return _check_parity_seam(*sides, opts, inferred_loops, hint)
         gap = loop_hausdorff(a.point["position"], rows_a, b.point["position"], raw_b)
         return _seam_count_mismatch_report(counts, gap, hint=hint)
     rows_b, reversed_b, position_gap = match_loop_order(a.point["position"], rows_a, b.point["position"], raw_b)

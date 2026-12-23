@@ -23,7 +23,6 @@ from kata.kernels.mesh import seam_sync as mesh_seam_sync
 from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
-_SUBD_LEVEL = 1
 
 
 def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
@@ -39,12 +38,13 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
         geometry.point,
         geometry.corner,
         geometry.face,
+        geometry.edge,
         geometry.whole,
         functools.partial(_triangles_and_faces, geometry),
     )
 
 
-def _eval_subd_boundary(geometry: Geometry) -> tuple[NDArray[Any], list[list[int]]]:
+def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], list[list[int]]]:
     edge = (
         {"point": geometry.edge["point"], "crease": geometry.edge["crease"]}
         if "point" in geometry.edge and "crease" in geometry.edge
@@ -57,7 +57,7 @@ def _eval_subd_boundary(geometry: Geometry) -> tuple[NDArray[Any], list[list[int
         face={"id": geometry.face["id"], "size": geometry.face["size"]},
         edge=edge,
     )
-    raw, _ = native.subd_evaluate(packing.from_geometry(cage), _SUBD_LEVEL, derivatives=False)
+    raw, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
     subd = packing.to_geometry(raw)
     return subd.point["position"], mesh_topology.polygon_boundary_loops(
         mesh_topology.polygon_faces(subd.corner, subd.face)
@@ -284,6 +284,12 @@ def seam_check(  # noqa: PLR0913
     mirrored half-mesh with an open rim). Checks positions, normals, UVs, joint-name skin weights, simulated
     weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary agreement.
 
+    Loops whose counts differ by an integer factor (such as `30v` and `120v`) are compared at subdivision parity, as
+    `seam_sync` aligns them: the fine loop's vertices against the coarse loop's Catmull-Clark limit curve, with
+    `corner_sharpness` and creases applied. `check_subd=True` then measures the subdivided coarse surface against the
+    fine cage, not against a further subdivided fine part. `uv_gap`, `uv_oriented` and `seam_valences` are `None` there.
+    Any other count mismatch is incompatible.
+
     >>> from kata.core.value import Geometry
     >>> a = Geometry.polygons(
     ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
@@ -337,8 +343,11 @@ def seam_sync(  # noqa: PLR0913
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
     loops (or uses explicit ordered stable point-ID loops `source_loop` / `target_loop`), supporting exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
-    Catmull-Clark / uniform cubic B-spline limit curve of `source`. Optionally blends boundary positions
-    (`position_blend`, updating `point["rest"]` consistently when present), pins seam `point["morph/*"]` deltas
+    Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
+    positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam `source`'s
+    `point["corner_sharpness"]`, reduced by one per subdivision level at a finer target and cleared where `source` has
+    none. A coarser target takes matching `source` vertices as its control points and keeps its own sharpness, so its
+    limit curve runs slightly inside `source`'s loop. Pins seam `point["morph/*"]` deltas
     (`pin_morphs=True`) with smooth transition-ring ramp-in, adopts `source`'s boundary normals into
     `corner["normal"]` (and `corner["shading_normal"]` when present on either mesh) and `point["outline_normal"]`
     with smooth `transition_rings` interior falloff, and synchronizes normalized `(skin_joint, skin_weight)` rows.
@@ -482,8 +491,10 @@ def _part_vertex_normals(geoms: Sequence[Geometry], index: int) -> NDArray[np.fl
     return native.vertex_normals(geom.point["position"], packing.triangles(geom))
 
 
-def _eval_named_subd_boundary(parts: Mapping[str, Geometry], name: str) -> tuple[NDArray[Any], list[list[int]]]:
-    return _eval_subd_boundary(parts[name])
+def _eval_named_subd_boundary(
+    parts: Mapping[str, Geometry], name: str, level: int
+) -> tuple[NDArray[Any], list[list[int]]]:
+    return _eval_subd_boundary(parts[name], level)
 
 
 @register(id="combine")
