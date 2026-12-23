@@ -702,6 +702,14 @@ def kernel_uv_bake_attribute(
     bleed_radius: int = 8,
     background: Sequence[float] | None = None,
 ) -> NDArray[np.float32]: ...
+def kernel_bake_threshold_map(
+    masks: ArrayLike,
+    thresholds: Sequence[float],
+    *,
+    monotonic: str = "first_shadow",
+    uv_mask: ArrayLike | None = None,
+    bleed_radius: int = 0,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_bake_ao(
     positions: ArrayLike,
     faces: ArrayLike,

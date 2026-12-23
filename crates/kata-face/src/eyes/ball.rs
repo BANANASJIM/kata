@@ -38,9 +38,9 @@ impl Eye<'_> {
     pub(super) fn optics(&self, role: &str, glint: Option<&Glint>) -> Patch {
         let (d, s) = (self.d, &self.t.disk);
         let [n, rings] = if matches!(role, "iris" | "cornea") {
-            s.iris
+            self.t.mesh.iris
         } else {
-            s.other
+            self.t.mesh.other
         };
         let (points, triangles) = disk(n, rings);
         let xyz = points
@@ -73,10 +73,11 @@ impl Eye<'_> {
 
     pub(super) fn moving_white(&self) -> Patch {
         let s = &self.t.socket;
-        let n = self.t.disk.iris[0];
+        let rows = self.t.mesh.socket_rows;
+        let n = self.t.mesh.iris[0];
         let mut xyz = Vec::new();
-        for row in 0..=s.rows {
-            let t = row as f64 / s.rows as f64;
+        for row in 0..=rows {
+            let t = row as f64 / rows as f64;
             let axes = self.axes().lerp(DVec2::from(s.floor) * self.d.sclera_flare, t);
             for i in 0..n {
                 let p = DVec2::from_angle(i as f64 * (std::f64::consts::TAU / n as f64)) * DVec2::new(self.o.sign, 1.);
@@ -92,7 +93,7 @@ impl Eye<'_> {
         let follow = Follow::Vertex(vec![None; xyz.len()]);
         let mut patch = Patch {
             xyz,
-            triangles: strip(s.rows + 1, n, true),
+            triangles: strip(rows + 1, n, true),
             uv,
             follow,
         };

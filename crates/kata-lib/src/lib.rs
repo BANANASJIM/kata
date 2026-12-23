@@ -25,6 +25,7 @@ pub mod signed_surface;
 pub mod strip;
 pub mod subd;
 pub mod svg;
+pub mod threshold_map;
 pub mod topology;
 pub mod uv_raster;
 pub mod vrm;

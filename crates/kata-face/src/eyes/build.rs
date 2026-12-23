@@ -90,7 +90,13 @@ pub fn rig(
             binds.insert(name.as_str(), super::binding::eye(&path, name, 1., &data));
         }
     }
-    for key in ["eye.half", "eye.smile"] {
+    for key in [
+        "eye.half",
+        "eye.smile",
+        "eye.look_up",
+        "eye.look_down",
+        "eye.lower_lift",
+    ] {
         let mix = super::binding::eye(&path, key, 1., &data);
         if mix.iter().all(|b| binds.contains_key(b.morph.as_str())) {
             binds.insert(key, mix);
@@ -106,6 +112,7 @@ pub struct Selection {
     overrides: Option<Value>,
     groups: Option<BTreeSet<String>>,
     roles: Option<BTreeSet<String>>,
+    tessellation: Option<Value>,
 }
 
 pub fn layers(
@@ -115,7 +122,9 @@ pub fn layers(
     selection: Selection,
 ) -> Result<(BTreeMap<String, Mesh>, Value), Error> {
     let tree = context.tree();
-    let data = data()?;
+    let mut data = data()?;
+    let tessellation = data.resolve_tessellation(selection.tessellation.as_ref())?;
+    data.mesh = tessellation;
     let shared = data.construct(Some(design))?;
     let (d, overrides) = local::resolve(&data, &shared, selection.overrides.as_ref())?;
     let groups = match (selection.groups, &selection.roles) {
@@ -173,7 +182,7 @@ pub fn layers(
             meshes.insert(role.clone(), mesh);
         }
     }
-    let mut report = json!({"empty":roles,"overrides":overrides,"design":d});
+    let mut report = json!({"empty":roles,"overrides":overrides,"design":d,"tessellation":tessellation});
     fit.annotate(&mut report);
     Ok((meshes, report))
 }
