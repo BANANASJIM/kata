@@ -2021,3 +2021,246 @@ def envelope_relief(  # noqa: PLR0913
             "warnings": [*list(report.get("warnings", ())), f"{len(missing_w)} weighted point(s) no longer exist"],
         }
     return packing.to_geometry(moved, geometry.whole), report
+
+
+_RBF_KERNELS = frozenset({"thin_plate", "biharmonic", "wendland"})
+
+
+def _align_same_topology(
+    source: Geometry,
+    target: Geometry,
+) -> tuple[NDArray[np.float32], NDArray[np.uint32], NDArray[np.intp] | None]:
+    src_pos = np.asarray(source.point["position"], dtype=np.float32)
+    dst_pos = np.asarray(target.point["position"], dtype=np.float32)
+    if len(src_pos) != len(dst_pos):
+        message = (
+            f"source has {len(src_pos)} points and target has {len(dst_pos)}; "
+            "transfer_morphs requires identical topology"
+        )
+        raise ValueError(message)
+    src_tris = np.asarray(packing.triangles(source), dtype=np.uint32)
+    dst_tris = np.asarray(packing.triangles(target), dtype=np.uint32)
+    if src_tris.shape != dst_tris.shape or len(dst_tris) == 0:
+        message = "source and target must have identical non-empty triangle topology"
+        raise ValueError(message)
+    if np.array_equal(src_tris, dst_tris):
+        return src_pos, dst_tris, None
+
+    src_ids = np.asarray(source.point["id"], dtype=np.uint64)
+    dst_ids = np.asarray(target.point["id"], dtype=np.uint64)
+    src_rows, found = selection.match_ids(src_ids, dst_ids)
+    if bool(found.all()) and len(np.unique(src_rows)) == len(dst_ids):
+        inv = np.empty(len(dst_ids), dtype=np.uint32)
+        inv[src_rows] = np.arange(len(dst_ids), dtype=np.uint32)
+        if np.array_equal(inv[src_tris], dst_tris):
+            return np.asarray(src_pos[src_rows], dtype=np.float32), dst_tris, src_rows
+    message = "source and target must have identical triangle topology"
+    raise ValueError(message)
+
+
+def _resolve_transfer_morph_names(source: Geometry, morphs: Sequence[str] | None) -> list[str]:
+    available = sorted(col.removeprefix(packing.MORPH) for col in source.point if col.startswith(packing.MORPH))
+    if morphs is None:
+        return available
+    if isinstance(morphs, str | bytes | bytearray) or not isinstance(morphs, Sequence):
+        message = f"morphs must be a sequence of morph names, got {type(morphs).__name__}"
+        raise TypeError(message)
+    known = set(available)
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for idx, raw in enumerate(morphs):
+        if not isinstance(raw, str):
+            message = f"morphs[{idx}] must be a str, got {type(raw).__name__}"
+            raise TypeError(message)
+        name = raw.removeprefix(packing.MORPH)
+        if name not in known:
+            message = f"no morph {raw!r} on source; available: {available}"
+            raise ValueError(message)
+        if name not in seen:
+            seen.add(name)
+            chosen.append(name)
+    return chosen
+
+
+def _resolve_contact_pair_rows(
+    target: Geometry,
+    contact_pairs: Sequence[Sequence[int]] | NDArray[Any] | None,
+) -> NDArray[np.uint64] | None:
+    if contact_pairs is None:
+        return None
+    id_pairs = _parse_feature_edge_ids(contact_pairs)
+    if len(id_pairs) == 0:
+        return None
+    rows, _ = selection.lookup_ids(
+        target.point["id"],
+        id_pairs.ravel(),
+        name="contact_pairs",
+        label="contact point",
+        allow_empty=True,
+    )
+    row_pairs = rows.reshape(-1, _EDGE_PAIR_COLS).astype(np.uint64)
+    for idx, (r_a, r_b) in enumerate(row_pairs.tolist()):
+        if r_a == r_b:
+            message = f"contact_pairs[{idx}] endpoints must be distinct"
+            raise ValueError(message)
+    return row_pairs
+
+
+@register(id="transfer_morphs")
+def transfer_morphs(  # noqa: PLR0913
+    source: Geometry,
+    target: Geometry,
+    *,
+    morphs: Sequence[str] | None = None,
+    anchor_ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    contact_pairs: Sequence[Sequence[int]] | NDArray[Any] | None = None,
+    regularization: float = 1e-6,
+    zero_threshold: float = 1e-7,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Transfer same-topology `morph/*` targets from `source` onto `target` via Poisson deformation transfer.
+
+    Computes frame-covariant per-triangle deformation gradients from each source morph and solves the
+    target Poisson normal equations `A^T W A x = A^T W b`, assembling the target SPD operator once across
+    all morphs. Preserves `target` rest positions, polygons, UVs, normals, skin weights and regions
+    untouched while writing transferred `morph/*` point columns. Pin vertices via stable `anchor_ids`
+    (omitting pins globally static vertices automatically per connected component) and preserve closing
+    gaps across paired point IDs with `contact_pairs`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Geometry
+    >>> src = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2], [0, 2, 3]])
+    >>> src = src.replace(point={"morph/lift": np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0.2], [0, 0, 0]], np.float32)})
+    >>> dst = src.replace(point={"position": src.point["position"] * 2.0, "morph/lift": None})
+    >>> out, report = transfer_morphs(src, dst)
+    >>> report["morph_count"], round(float(out.point["morph/lift"][2, 2]), 4)
+    (1, 0.4)
+    """
+    _require_geometry(source, "source")
+    _require_geometry(target, "target")
+    reg_val = _validate_nonnegative_float("regularization", regularization)
+    zero_val = _validate_nonnegative_float("zero_threshold", zero_threshold)
+    src_pos, dst_tris, src_perm = _align_same_topology(source, target)
+    morph_names = _resolve_transfer_morph_names(source, morphs)
+
+    anchor_rows: NDArray[np.uint64] | None = None
+    if anchor_ids is not None:
+        rows, _ = selection.lookup_ids(
+            target.point["id"],
+            anchor_ids,
+            name="anchor_ids",
+            label="anchor point",
+            allow_empty=True,
+            require_unique=True,
+        )
+        anchor_rows = rows.astype(np.uint64)
+    pair_rows = _resolve_contact_pair_rows(target, contact_pairs)
+
+    src_deltas: list[NDArray[np.float32]] = []
+    for name in morph_names:
+        raw = np.asarray(source.point[packing.MORPH + name], dtype=np.float32)
+        src_deltas.append(raw if src_perm is None else np.asarray(raw[src_perm], dtype=np.float32))
+
+    dst_pos = np.asarray(target.point["position"], dtype=np.float32)
+    transferred, report = native.transfer_morphs(
+        src_pos,
+        dst_pos,
+        dst_tris,
+        src_deltas,
+        anchor_rows=anchor_rows,
+        contact_pairs=pair_rows,
+        regularization=reg_val,
+        zero_threshold=zero_val,
+    )
+    report = {**report, "morphs": morph_names}
+    if not transferred:
+        return target, report
+    updated = {packing.MORPH + name: deltas for name, deltas in zip(morph_names, transferred, strict=True)}
+    return target.replace(point=updated), report
+
+
+def _parse_landmark_array(raw: ArrayLike, label: str) -> NDArray[np.float64]:
+    arr = _as_real_array(raw, label)
+    if arr.ndim != _CURVE_NDIM or arr.shape[1] != _COORD_COLS:
+        message = f"{label} must have shape (K, 3); got {arr.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(arr).all()):
+        message = f"{label} must be finite"
+        raise ValueError(message)
+    return arr
+
+
+@register(id="rbf_warp", parallel=True)
+def rbf_warp(  # noqa: PLR0913
+    geometry: Geometry | Skeleton,
+    source_points: ArrayLike,
+    target_points: ArrayLike,
+    *,
+    kernel: Literal["thin_plate", "biharmonic", "wendland"] = "thin_plate",
+    smoothing: float = 0.0,
+    support_radius: float | None = None,
+    carry_morphs: bool = True,
+    update_rest: bool = True,
+) -> tuple[Geometry | Skeleton, dict[str, Any]]:
+    """Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp.
+
+    Solves the saddle-point RBF + affine system mapping `source_points` `(K, 3)` to `target_points` `(K, 3)`
+    (`K >= 4` non-coplanar, distinct points). Supports `"thin_plate"` (`r^2 ln r`), `"biharmonic"` (`-r`),
+    and compactly supported `"wendland"` (`(1 - r/R)_+^4 (4r/R + 1)` with optional `support_radius`).
+    For `Geometry`, carries `morph/*` deltas via `F(p + delta) - F(p)` when `carry_morphs=True`, updates
+    `point["rest"]` when `update_rest=True`, and transforms normals via `J^{-T}` and tangents via `J`.
+    For `Skeleton`, warps joint world positions and recomputes local translations and inverse bind matrices.
+
+    >>> from kata.core.value import Geometry
+    >>> pts = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    >>> dst = [[0, 0, 0], [2, 0, 0], [0, 1, 0], [0, 0, 1]]
+    >>> g = Geometry.polygons([[0.5, 0, 0], [0.5, 0.5, 0], [0, 0.5, 0]], [0, 1, 2])
+    >>> out, report = rbf_warp(g, pts, dst)
+    >>> round(float(out.point["position"][0, 0]), 4), report["landmark_count"]
+    (1.0, 4)
+    """
+    if kernel not in _RBF_KERNELS:
+        message = f"unknown kernel {kernel!r}; expected 'thin_plate', 'biharmonic' or 'wendland'"
+        raise ValueError(message)
+    smooth_val = _validate_nonnegative_float("smoothing", smoothing)
+    radius_val = None if support_radius is None else _validate_positive_float("support_radius", support_radius)
+    if kernel != "wendland" and radius_val is not None:
+        message = f"support_radius is only valid for kernel='wendland', not {kernel!r}"
+        raise ValueError(message)
+    if not isinstance(carry_morphs, bool | np.bool_):
+        message = f"carry_morphs must be a bool, got {type(carry_morphs).__name__}"
+        raise TypeError(message)
+    if not isinstance(update_rest, bool | np.bool_):
+        message = f"update_rest must be a bool, got {type(update_rest).__name__}"
+        raise TypeError(message)
+
+    src = _parse_landmark_array(source_points, "source_points")
+    dst = _parse_landmark_array(target_points, "target_points")
+    if src.shape != dst.shape:
+        message = f"source_points {src.shape} and target_points {dst.shape} must have the same shape"
+        raise ValueError(message)
+
+    if isinstance(geometry, Geometry):
+        moved, report = native.rbf_warp_mesh(
+            packing.from_geometry(geometry),
+            src,
+            dst,
+            kernel=kernel,
+            smoothing=smooth_val,
+            support_radius=radius_val,
+            carry_morphs=bool(carry_morphs),
+            update_rest=bool(update_rest),
+        )
+        return packing.to_geometry(moved, geometry.whole), report
+    if isinstance(geometry, Skeleton):
+        rig, report = native.rbf_warp_skeleton(
+            packing.from_skeleton(geometry),
+            src,
+            dst,
+            kernel=kernel,
+            smoothing=smooth_val,
+            support_radius=radius_val,
+        )
+        updated = dict(geometry.joint) | {"translation": rig["translations"], "inverse_bind": rig["inverse_binds"]}
+        return Skeleton(geometry.names, updated), report
+    message = f"geometry must be a Geometry or Skeleton, got {type(geometry).__name__}"
+    raise TypeError(message)

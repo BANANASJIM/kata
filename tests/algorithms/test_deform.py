@@ -89,9 +89,11 @@ def test_only_modifying_and_field_ops_are_registered() -> None:
         "cage_bind",
         "cage_deform",
         "envelope_relief",
+        "rbf_warp",
         "resolve_clearance",
         "surface_conform",
         "surface_relax",
+        "transfer_morphs",
     } <= steps
     cage_input = kata.spec("cage_deform")["inputs"]["cage"]
     assert cage_input["type"] == ["Geometry", "Data"]
