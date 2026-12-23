@@ -106,6 +106,24 @@ def uv_bake_attribute(  # noqa: PLR0913
     )
 
 
+def bake_threshold_map(
+    masks: ArrayLike,
+    thresholds: Sequence[float],
+    *,
+    monotonic: str = "first_shadow",
+    uv_mask: ArrayLike | None = None,
+    bleed_radius: int = 0,
+) -> tuple[NDArray[np.float32], dict[str, Any]]:
+    """Bake a linear `[0, 1]` exact-EDT monotonic threshold map from `(N, H, W)` binary sweep masks."""
+    return _kata.kernel_bake_threshold_map(
+        masks,
+        list(thresholds),
+        monotonic=monotonic,
+        uv_mask=uv_mask,
+        bleed_radius=bleed_radius,
+    )
+
+
 def uv_unwrap(  # noqa: PLR0913
     positions: ArrayLike,
     face_sizes: ArrayLike,

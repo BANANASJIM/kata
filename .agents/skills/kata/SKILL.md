@@ -197,7 +197,7 @@ Head construction, eye fitting and facial measurements. Import via `from kata.al
 | --- | --- | --- |
 | `eye_fit` | query | Normalize inner-to-outer pixel traces and boxes by opening width. A prior produces a fitted design. |
 | `eye_gaze` | step | Turn the eyes by degrees or aim at a world point. Include available lid and yaw controls. |
-| `eye_layers` | step | Build groups or individual roles. Disabled roles keep their output keys and appear in empty. |
+| `eye_layers` | step | Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts. |
 | `eye_rig` | step | Fit lids and pivots. Preserve the named L or R rims and report expression binds separately. |
 | `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
 | `head_spec` | query | Read the structural head, skull and ear tables and available controls. |
@@ -404,6 +404,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | --- | --- | --- |
 | `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
 | `bake_attribute` | step | Rasterize a scalar or multi-channel point/corner attribute onto a UV-space `Image`. |
+| `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
 | `image_from_svg` | step | Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image. |
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |

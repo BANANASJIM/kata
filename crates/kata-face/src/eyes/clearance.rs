@@ -57,13 +57,13 @@ impl Eye<'_> {
                 turning.into_iter().map(|(p, _)| world(p) - pivot).collect(),
             );
         }
-        let disk = disk_points(self.t.disk.iris[0], self.t.motion.clearance_steps)
+        let disk = disk_points(self.t.mesh.iris[0], self.t.motion.clearance_steps)
             .map(|p| world(self.cornea(p)) - pivot)
             .collect();
         let white = self.sclera().xyz;
-        let stride = self.t.socket.rows.div_ceil(self.t.motion.clearance_steps);
+        let stride = self.t.mesh.socket_rows.div_ceil(self.t.motion.clearance_steps);
         let fixed = white[1..]
-            .rchunks_exact(self.t.disk.iris[0])
+            .rchunks_exact(self.t.mesh.iris[0])
             .step_by(stride)
             .flatten()
             .chain(&white[..1])
@@ -107,17 +107,21 @@ impl Eye<'_> {
         let motion = |key: &str| mesh.morphs.iter().find(|(n, _)| n == key).map(|(_, m)| m);
         let steps = self.t.motion.clearance_steps;
         let mut shut = Crossing::default();
+        let look_up = format!("eye.look_up.{}", self.o.side);
+        let lower_lift = format!("eye.lower_lift.{}", self.o.side);
+        let look_down = format!("eye.look_down.{}", self.o.side);
+        let arc = format!("eye.blink_arc.{}", self.o.side);
         for (pitch, points) in self.gazes() {
             let follow: &[&str] = if pitch > 0. {
-                &["eye.look_up", "eye.lower_lift"]
+                &[look_up.as_str(), lower_lift.as_str()]
             } else if pitch < 0. {
-                &["eye.look_down"]
+                &[look_down.as_str()]
             } else {
                 &[]
             };
             for step in 1..=steps {
                 let weight = step as f64 / steps as f64;
-                let mix = [("eye.blink", weight), ("eye.blink_arc", 4. * weight * (1. - weight))]
+                let mix = [("eye.blink", weight), (arc.as_str(), 4. * weight * (1. - weight))]
                     .into_iter()
                     .chain(follow.iter().map(|&name| (name, 1. - weight)));
                 let shapes: Vec<_> = mix.filter_map(|(name, w)| Some((motion(name)?, w))).collect();
@@ -143,11 +147,14 @@ impl Eye<'_> {
         let rest = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
         let motion = |key: &str| &mesh.morphs.iter().find(|(n, _)| n == key).expect("installed motion").1;
         let mut open = Crossing::default();
+        let look_up = format!("eye.look_up.{}", self.o.side);
+        let lower_lift = format!("eye.lower_lift.{}", self.o.side);
+        let look_down = format!("eye.look_down.{}", self.o.side);
         let gazes = self.gazes().map(|(pitch, points)| {
             let follow: &[&str] = if pitch > 0. {
-                &["eye.look_up", "eye.lower_lift"]
+                &[look_up.as_str(), lower_lift.as_str()]
             } else if pitch < 0. {
-                &["eye.look_down"]
+                &[look_down.as_str()]
             } else {
                 &[]
             };

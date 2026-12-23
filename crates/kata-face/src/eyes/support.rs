@@ -187,7 +187,7 @@ impl Eye<'_> {
         let forward = (self.iris(DVec2::ZERO) - pivot).normalize();
         let white = white_axes(self.t, self.d);
         let angle = self.t.motion.pitch;
-        let [samples, rings] = self.t.disk.iris;
+        let [samples, rings] = self.t.mesh.iris;
         let disk: Vec<_> = disk_points(samples, rings).map(|p| self.iris(p) - pivot).collect();
         let mut gap: f64 = 0.;
         for (yaw, pitch) in [(angle, 0.), (-angle, 0.), (0., angle), (0., -angle)] {
@@ -208,7 +208,7 @@ impl Eye<'_> {
         };
         let s = &self.t.socket;
         let axes = white_axes(self.t, self.d);
-        let (points, triangles) = disk(self.t.disk.iris[0], s.rows);
+        let (points, triangles) = disk(self.t.mesh.iris[0], self.t.mesh.socket_rows);
         let xy = points.iter().map(|&p| p * axes);
         let xyz = xy
             .clone()
@@ -391,7 +391,7 @@ impl Support {
         let pole = shared.surface(DVec2::ZERO) - DVec3::Z * (rig.iris_recess + rig.concavity);
         let forward = (pole - self.pivot).normalize();
         let axes = DVec2::new(rig.iris_width, rig.iris_height) / 2.;
-        let edge: Vec<_> = disk_points(t.disk.iris[0], 1)
+        let edge: Vec<_> = disk_points(t.mesh.iris[0], 1)
             .skip(1)
             .map(|p| shared.surface(p * axes) - self.pivot)
             .collect();
@@ -440,7 +440,7 @@ impl Support {
         };
         let required = |d: &Design| {
             let axes = white_axes(t, d);
-            disk_points(t.disk.iris[0], t.socket.rows)
+            disk_points(t.mesh.iris[0], t.mesh.socket_rows)
                 .map(|p| {
                     let xy = p * axes;
                     let z = cap.front(xy, d.sclera_depth) + d.lid_depth;

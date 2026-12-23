@@ -82,10 +82,11 @@ def eye_layers(  # noqa: PLR0913
     overrides: Mapping[str, Any] | None = None,
     groups: Sequence[str] | None = None,
     roles: Sequence[str] | None = None,
+    tessellation: str | Mapping[str, Any] | None = None,
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Build groups or individual roles. Disabled roles keep their output keys and appear in empty.
+    """Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts.
 
     >>> from kata.algorithms.face import head_surface, eye_rig
     >>> g, _ = head_surface(design={"version":"kata.head@2"})
@@ -95,7 +96,7 @@ def eye_layers(  # noqa: PLR0913
     >>> list(layers)
     ['iris']
     """
-    selection = {"groups": groups, "roles": roles, "overrides": overrides}
+    selection = {"groups": groups, "roles": roles, "overrides": overrides, "tessellation": tessellation}
     meshes, report = native.eye_layers(
         packing.marked_mesh(face), packing.from_skeleton(skeleton), design, selection, joints or {}, _parts(supports)
     )
@@ -153,22 +154,97 @@ def _angles(vector: NDArray[Any]) -> tuple[float, float]:
     return float(np.arctan2(x, z)), float(np.arctan2(y, np.hypot(x, z)))
 
 
+_EYE_PAIR = 2
+_SYMMETRY_TOL_DEG = 1e-6
+
+
+def _parse_blink(blink: float | Sequence[float]) -> tuple[float, float, bool]:
+    if isinstance(blink, (int, float)) and not isinstance(blink, bool):
+        value = float(blink)
+        if not (math.isfinite(value) and 0.0 <= value <= 1.0):
+            message = "blink must be in [0, 1]"
+            raise ValueError(message)
+        return value, value, True
+    if isinstance(blink, Sequence) and not isinstance(blink, (str, bytes)) and len(blink) == _EYE_PAIR:
+        left, right = blink
+        if isinstance(left, bool) or isinstance(right, bool):
+            message = "blink values must be numbers in [0, 1]"
+            raise ValueError(message)
+        left_f, right_f = float(left), float(right)
+        if not (math.isfinite(left_f) and math.isfinite(right_f) and 0.0 <= left_f <= 1.0 and 0.0 <= right_f <= 1.0):
+            message = "blink values must be in [0, 1]"
+            raise ValueError(message)
+        return left_f, right_f, False
+    message = "blink must be a float in [0, 1] or a (left, right) pair"
+    raise ValueError(message)
+
+
 def _validate_gaze_params(
     yaw: float,
     pitch: float,
-    blink: float,
+    blink: float | Sequence[float],
     target: Sequence[float] | None,
     pitch_scale_deg: float,
-) -> None:
+) -> tuple[float, float, bool]:
     if not (math.isfinite(yaw) and math.isfinite(pitch)):
         message = "yaw and pitch must be finite"
         raise ValueError(message)
     if target is not None and (yaw or pitch):
         message = "choose either target or yaw and pitch"
         raise ValueError(message)
-    if not (0 <= blink <= 1 and math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
-        message = "blink must be in [0, 1] and pitch_scale_deg must be finite and positive"
+    if not (math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
+        message = "pitch_scale_deg must be finite and positive"
         raise ValueError(message)
+    return _parse_blink(blink)
+
+
+def _set_paired_follow(weights: dict[str, float], available: Mapping[str, Any], key: str, value: float) -> None:
+    if key in available:
+        weights[key] = value
+    else:
+        weights[f"{key}.L"] = weights[f"{key}.R"] = value
+
+
+def _lid_follow_weights(  # noqa: PLR0913
+    weights: dict[str, float],
+    available: Mapping[str, Any],
+    vertical: Mapping[str, float],
+    blinks: Mapping[str, float],
+    *,
+    symmetric_blink: bool,
+    pitch_scale_deg: float,
+) -> None:
+    if symmetric_blink and abs(vertical["L"] - vertical["R"]) <= _SYMMETRY_TOL_DEG:
+        angle = 0.5 * (vertical["L"] + vertical["R"])
+        follow = (1.0 - blinks["L"]) * abs(angle) / pitch_scale_deg
+        if angle > 0:
+            _set_paired_follow(weights, available, "eye.look_up", follow)
+            _set_paired_follow(weights, available, "eye.lower_lift", follow)
+        else:
+            _set_paired_follow(weights, available, "eye.look_down", follow)
+        return
+    for side in ("L", "R"):
+        angle = vertical[side]
+        follow = (1.0 - blinks[side]) * abs(angle) / pitch_scale_deg
+        if angle > 0:
+            weights[f"eye.look_up.{side}"] = weights[f"eye.lower_lift.{side}"] = follow
+        else:
+            weights[f"eye.look_down.{side}"] = follow
+
+
+def _expand_gaze_morphs(
+    active_expressions: Mapping[str, float],
+    available: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    combined: dict[tuple[str, str], float] = {}
+    for name, weight in active_expressions.items():
+        entry = available.get(name)
+        if not isinstance(entry, Mapping):
+            continue
+        for bind in entry.get("morphs", ()):
+            key = (str(bind["slot"]), str(bind["morph"]))
+            combined[key] = combined.get(key, 0.0) + float(weight) * float(bind["weight"])
+    return [{"slot": slot, "morph": morph, "weight": weight} for (slot, morph), weight in combined.items() if weight]
 
 
 @register(id="eye_gaze")
@@ -178,7 +254,7 @@ def eye_gaze(  # noqa: PLR0913
     *,
     yaw: float = 0.0,
     pitch: float = 0.0,
-    blink: float = 0.0,
+    blink: float | Sequence[float] = 0.0,
     forward_axis: Sequence[float] = (0.0, 0.0, 1.0),
     target: Sequence[float] | None = None,
     joints: Mapping[str, str] | None = None,
@@ -191,11 +267,20 @@ def eye_gaze(  # noqa: PLR0913
     >>> sorted(eye_gaze(s,yaw=10).value["joints"])
     ['eye.L', 'eye.R']
     """
-    _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
+    blink_l, blink_r, symmetric_blink = _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
     world = native.world_matrices(packing.from_skeleton(skeleton))
     turns = {}
-    vertical = []
-    weights = {"eye.blink": blink, "eye.blink_arc": 4 * blink * (1 - blink)}
+    vertical: dict[str, float] = {}
+    blinks = {"L": blink_l, "R": blink_r}
+    weights: dict[str, float] = {
+        "eye.blink_arc.L": 4.0 * blink_l * (1.0 - blink_l),
+        "eye.blink_arc.R": 4.0 * blink_r * (1.0 - blink_r),
+    }
+    if symmetric_blink:
+        weights["eye.blink"] = blink_l
+    else:
+        weights["eye.blink.L"] = blink_l
+        weights["eye.blink.R"] = blink_r
     for side in ("L", "R"):
         key = f"eye.{side}"
         joint = (joints or {}).get(key, key)
@@ -206,12 +291,12 @@ def eye_gaze(  # noqa: PLR0913
             horizontal, tilt = np.radians([yaw, pitch])
             a, b = azimuth + horizontal, elevation + tilt
             aim = np.array([np.sin(a) * np.cos(b), np.sin(b), np.cos(a) * np.cos(b)])
-            vertical.append(pitch)
+            vertical[side] = pitch
         else:
             aim = _unit(np.asarray(target, float) - rest[:3, 3])
             a, b = _angles(aim)
             horizontal = a - azimuth
-            vertical.append(float(np.degrees(b - elevation)))
+            vertical[side] = float(np.degrees(b - elevation))
         weights[f"eye.yaw_sin.{side}"] = float(-np.sin(horizontal))
         weights[f"eye.yaw_arc.{side}"] = float(1 - np.cos(horizontal))
         axis = np.cross(forward, aim)
@@ -220,16 +305,18 @@ def eye_gaze(  # noqa: PLR0913
             if not np.any(axis):
                 axis = np.cross(forward, np.eye(3)[np.argmin(abs(forward))])
             turns[joint] = {"axis": _unit(axis).tolist(), "degrees": degrees}
-    angle = float(np.mean(vertical))
-    follow = (1 - blink) * abs(angle) / pitch_scale_deg
-    if angle > 0:
-        weights["eye.look_up"] = weights["eye.lower_lift"] = follow
-    else:
-        weights["eye.look_down"] = follow
     available = expressions.value if expressions else {}
-    return Data(
-        {"name": "gaze", "joints": turns, "expressions": {k: v for k, v in weights.items() if v and k in available}}
+    _lid_follow_weights(
+        weights,
+        available,
+        vertical,
+        blinks,
+        symmetric_blink=symmetric_blink,
+        pitch_scale_deg=pitch_scale_deg,
     )
+    active_expressions = {k: v for k, v in weights.items() if v and k in available}
+    morphs = _expand_gaze_morphs(active_expressions, available)
+    return Data({"name": "gaze", "joints": turns, "expressions": active_expressions, "morphs": morphs})
 
 
 def _rim_recess(profile: Mapping[str, Any], rim: Mapping[str, Any], contour: dict[str, Any]) -> dict[str, list[float]]:

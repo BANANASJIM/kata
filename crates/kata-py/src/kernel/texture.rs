@@ -4,7 +4,11 @@ use kata_connections::uv_unwrap::{
     PackAlign, PackRotation, RectifyAxis, RectifySpacing, UnwrapMethod, UvPackOptions, UvRectifyOptions,
     UvUnwrapOptions, uv_inspect, uv_pack, uv_rectify, uv_unwrap,
 };
-use kata_lib::{noise, svg, uv_raster};
+use kata_lib::{
+    noise, svg,
+    threshold_map::{self, MonotonicMode},
+    uv_raster,
+};
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::PyMapping;
@@ -217,6 +221,69 @@ pub(super) fn kernel_uv_wireframe<'py>(
     let rgba =
         py.detach(|| uv_raster::uv_wireframe(&uvs, &edges, width, height, line, bg, mask_vec.as_deref(), fill_color));
     owned(py, &rgba, &[height as usize, width as usize, 4])
+}
+
+#[pyfunction(signature=(masks, thresholds, *, monotonic="first_shadow", uv_mask=None, bleed_radius=0))]
+pub(super) fn kernel_bake_threshold_map<'py>(
+    py: Python<'py>,
+    masks: &Bound<'py, PyAny>,
+    thresholds: Vec<f64>,
+    monotonic: &str,
+    uv_mask: Option<&Bound<'py, PyAny>>,
+    bleed_radius: u32,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let mode = match monotonic {
+        "first_shadow" => MonotonicMode::FirstShadow,
+        "last_lit" => MonotonicMode::LastLit,
+        _ => {
+            return Err(input(format!(
+                "unknown monotonic mode {monotonic:?}; expected 'first_shadow' or 'last_lit'"
+            )));
+        }
+    };
+    let numpy = py.import("numpy")?;
+    let stacked = numpy.call_method1("asarray", (masks,))?;
+    let shape: Vec<usize> = stacked.getattr("shape")?.extract()?;
+    let (count, height, width) = match shape.as_slice() {
+        [n, h, w] if *n >= 2 && *h > 0 && *w > 0 => (*n, *h, *w),
+        _ => {
+            return Err(input(format!(
+                "masks needs shape (N, H, W) with N >= 2 and positive H, W; got {shape:?}"
+            )));
+        }
+    };
+    let nonzero = numpy.call_method1("not_equal", (&stacked, 0))?;
+    let contiguous = numpy.call_method1("ascontiguousarray", (nonzero, "uint8"))?;
+    let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
+    let flat = typed.as_slice()?.to_vec();
+    let width_u32 = u32::try_from(width).map_err(input)?;
+    let height_u32 = u32::try_from(height).map_err(input)?;
+    let island = uv_mask
+        .filter(|v| !v.is_none())
+        .map(|v| extract_mask(v, "uv_mask", height, width))
+        .transpose()?;
+    let frame_size = height
+        .checked_mul(width)
+        .ok_or_else(|| input("image dimensions overflow"))?;
+    let (baked, report) = py
+        .detach(|| {
+            let slices: Vec<&[u8]> = (0..count)
+                .map(|i| &flat[i * frame_size..(i + 1) * frame_size])
+                .collect();
+            threshold_map::bake_threshold_map(
+                &slices,
+                width_u32,
+                height_u32,
+                &thresholds,
+                mode,
+                island.as_deref(),
+                bleed_radius,
+            )
+        })
+        .map_err(input)?;
+    let image = owned(py, &baked, &[height, width])?;
+    let report_py = to_python(py, &report)?;
+    Ok((image, report_py))
 }
 
 #[pyfunction(signature=(uvs, values, triangles, width, height, *, bleed_radius=8, background=None))]

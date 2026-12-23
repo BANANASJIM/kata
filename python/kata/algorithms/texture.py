@@ -1716,3 +1716,130 @@ def bake_attribute(  # noqa: PLR0913
         else:
             baked = _linear_to_srgb(baked)
     return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), colorspace)
+
+
+_MIN_THRESHOLD_MASKS = 2
+_MAX_SWEEP_ANGLE_DEG = 180.0
+_LUMA_WEIGHTS = (0.2126, 0.7152, 0.0722)
+
+
+def _mask_scalar(image: Image, name: str) -> NDArray[np.float32]:
+    _check_colorspace(image.colorspace)
+    arr = _as_unit_float(image.pixels, name)
+    if arr.ndim == _NDIM_2D:
+        scalar = arr
+    elif arr.ndim == _NDIM_3D and arr.shape[2] == 1:
+        scalar = arr[..., 0]
+    elif arr.ndim == _NDIM_3D and arr.shape[2] in {_RGB_CHANNELS, _RGBA_CHANNELS}:
+        rgb = _srgb_to_linear(arr[..., :_RGB_CHANNELS]) if image.colorspace == "srgb" else arr[..., :_RGB_CHANNELS]
+        w_r, w_g, w_b = _LUMA_WEIGHTS
+        return np.asarray(w_r * rgb[..., 0] + w_g * rgb[..., 1] + w_b * rgb[..., 2], dtype=np.float32)
+    else:
+        message = f"{name} must have shape (H, W), (H, W, 1), (H, W, 3), or (H, W, 4); got {arr.shape}"
+        raise ValueError(message)
+    return _srgb_to_linear(scalar).astype(np.float32) if image.colorspace == "srgb" else scalar.astype(np.float32)
+
+
+def _resolve_sweep_thresholds(
+    count: int,
+    thresholds: Sequence[float] | None,
+    angles: Sequence[float] | None,
+) -> list[float]:
+    if thresholds is not None and angles is not None:
+        message = "choose either thresholds or angles, not both"
+        raise ValueError(message)
+    if angles is not None:
+        raw = [float(a) for a in angles]
+        if len(raw) != count:
+            message = f"angles length ({len(raw)}) must match masks length ({count})"
+            raise ValueError(message)
+        if any(not math.isfinite(a) or a < 0.0 or a > _MAX_SWEEP_ANGLE_DEG for a in raw):
+            message = "angles must be finite degrees within [0, 180]"
+            raise ValueError(message)
+        resolved = [a / _MAX_SWEEP_ANGLE_DEG for a in raw]
+    elif thresholds is not None:
+        resolved = [float(t) for t in thresholds]
+        if len(resolved) != count:
+            message = f"thresholds length ({len(resolved)}) must match masks length ({count})"
+            raise ValueError(message)
+        if any(not math.isfinite(t) or t < 0.0 or t > 1.0 for t in resolved):
+            message = "thresholds must be finite values within [0, 1]"
+            raise ValueError(message)
+    else:
+        resolved = [i / (count - 1) for i in range(count)]
+    for idx in range(1, count):
+        if resolved[idx] <= resolved[idx - 1]:
+            message = "sweep thresholds/angles must be strictly increasing"
+            raise ValueError(message)
+    return resolved
+
+
+@register(id="bake_threshold_map")
+def bake_threshold_map(  # noqa: PLR0913
+    masks: Sequence[Image],
+    *,
+    thresholds: Sequence[float] | None = None,
+    angles: Sequence[float] | None = None,
+    cutoff: float = 0.5,
+    monotonic: Literal["first_shadow", "last_lit"] = "first_shadow",
+    mask: Image | None = None,
+    bleed_radius: int = 0,
+    dtype: Literal["float32", "uint8", "uint16"] = "float32",
+) -> tuple[Image, dict[str, Any]]:
+    """Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks.
+
+    Computes the exact Felzenszwalb-Huttenlocher $O(HW)$ signed Euclidean distance transform across
+    an ordered lit-to-shadow sweep (`masks` with strictly increasing `thresholds` in `[0, 1]` or
+    `angles` in `[0, 180]` degrees), interpolates exact zero crossings between consecutive frames,
+    and returns `(Image, report)` with monotonicity diagnostics (`non_monotonic_pixels`,
+    `flip_count`, `max_flips_per_pixel`). When `mask` is provided, exterior gutter pixels are
+    excluded from distance seeds and statistics before optional Voronoi seam dilation via
+    `bleed_radius`. Compatible with `kata_toon.shadow_threshold`.
+    See also: `texture.bake_attribute`, `texture.uv_mask`, `texture.uv_bleed`.
+
+    >>> import numpy as np
+    >>> from kata.core.value import Image
+    >>> m0 = Image(np.ones((4, 4), dtype=np.float32), "linear")
+    >>> m1 = Image(np.array([[1, 1, 0, 0]] * 4, dtype=np.float32), "linear")
+    >>> m2 = Image(np.zeros((4, 4), dtype=np.float32), "linear")
+    >>> img, report = bake_threshold_map([m0, m1, m2], angles=[0, 90, 180])
+    >>> img.pixels.shape, img.colorspace, report["non_monotonic_pixels"]
+    ((4, 4), 'linear', 0)
+    """
+    frames = list(masks)
+    if len(frames) < _MIN_THRESHOLD_MASKS:
+        message = f"bake_threshold_map requires at least 2 masks, got {len(frames)}"
+        raise ValueError(message)
+    if isinstance(cutoff, bool) or not math.isfinite(cutoff) or not (0.0 <= cutoff <= 1.0):
+        message = f"cutoff must be a finite float in [0, 1], got {cutoff!r}"
+        raise ValueError(message)
+    if dtype not in _BAKE_DTYPES:
+        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
+        raise ValueError(message)
+    if isinstance(bleed_radius, bool) or bleed_radius < 0:
+        message = f"bleed_radius must be a nonnegative integer, got {bleed_radius!r}"
+        raise ValueError(message)
+
+    expected_size = frames[0].pixels.shape[:2]
+    height, width = int(expected_size[0]), int(expected_size[1])
+    _check_positive_size(width, height)
+
+    binary_stack = np.empty((len(frames), height, width), dtype=np.uint8)
+    for idx, frame in enumerate(frames):
+        if frame.pixels.shape[:2] != expected_size:
+            message = f"masks[{idx}] shape {frame.pixels.shape[:2]} does not match masks[0] shape {expected_size}"
+            raise ValueError(message)
+        scalar = _mask_scalar(frame, f"masks[{idx}]")
+        binary_stack[idx] = (scalar >= cutoff).astype(np.uint8)
+
+    resolved_thresholds = _resolve_sweep_thresholds(len(frames), thresholds, angles)
+    island = _mask_2d(mask, (height, width)) if mask is not None else None
+
+    baked, report = native.bake_threshold_map(
+        binary_stack,
+        resolved_thresholds,
+        monotonic=monotonic,
+        uv_mask=island,
+        bleed_radius=int(bleed_radius),
+    )
+    return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), "linear"), report

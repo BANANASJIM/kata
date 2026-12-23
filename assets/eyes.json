@@ -61,17 +61,46 @@
     "lash_reveal": 0.0
   },
   "positive": ["ball_depth", "ball_flatten", "iris_width", "iris_height", "pupil_width", "pupil_height", "lid_depth", "liner", "sclera_flare"],
+  "tessellation": {
+    "default": "standard",
+    "presets": {
+      "coarse": {
+        "iris": [16, 2],
+        "other": [12, 1],
+        "socket_rows": 3,
+        "ribbon_samples": 11,
+        "shadow_samples": 9,
+        "wing_steps": 2,
+        "brow_samples": 11
+      },
+      "standard": {
+        "iris": [36, 5],
+        "other": [24, 3],
+        "socket_rows": 8,
+        "ribbon_samples": 49,
+        "shadow_samples": 21,
+        "wing_steps": 3,
+        "brow_samples": 21
+      },
+      "fine": {
+        "iris": [96, 12],
+        "other": [48, 6],
+        "socket_rows": 18,
+        "ribbon_samples": 145,
+        "shadow_samples": 49,
+        "wing_steps": 5,
+        "brow_samples": 41
+      }
+    }
+  },
   "disk": {
-    "iris": [96, 12],
-    "other": [48, 6],
     "iris_uv": [0.48, -0.48],
     "other_uv": [0.495, -0.495],
     "lift": {"pupil": 0.006, "cornea": 0.009}
   },
-  "socket": {"rows": 18, "floor": [0.5, 0.54], "uv": [0.65, -0.8]},
-  "shadow": {"samples": 49, "margin": 0.01, "depth": 0.8},
+  "socket": {"floor": [0.5, 0.54], "uv": [0.65, -0.8]},
+  "shadow": {"margin": 0.01, "depth": 0.8},
   "ribbon": {
-    "samples": 145,
     "taper": {"power": 0.56, "floor": 0.01},
     "corner": 0.116,
     "reach": 0.74,
@@ -87,7 +116,6 @@
   "wing": {
     "upper": [[0.906, 0.094, 2.92, 0.52, -0.73], [0.786, 0.072, 1.77, 1.12, 0.98], [0.613, 0.078, 1.25, 1.15, 2.28]],
     "lower": [[0.75, 0.039, 1.0, -0.35, 0.65], [0.665, 0.031, 0.68, -0.4, 0.84], [0.59, 0.023, 0.49, -0.51, 1.13]],
-    "steps": 5,
     "curl": [0.22, 0.78],
     "taper": 1.2,
     "uv": {"pair": [[0.82, 0.36], [0.88, 0.61]], "tip": [0.97, 0.5], "lower_v": 0.5}
@@ -96,7 +124,7 @@
   "optic_shade": [1.0, 1.0, 1.0],
   "ink_shade": [0.94, 0.89, 0.92],
   "brows": {
-    "samples": 41, "clearance": 0.027, "taper": [0.45, 0.94],
+    "clearance": 0.027, "taper": [0.45, 0.94],
     "poses": {
       "brow.up": [0.135, 0.085, 0.01],
       "brow.down": [-0.125, -0.085, 0.0],

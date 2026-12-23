@@ -204,7 +204,10 @@ pub fn gaze(
     let angle = vertical / SIDES.len() as f64;
     let follow = (1. - blink) * angle.abs() / data.motion.pitch;
     apply("eye.blink", blink);
-    apply("eye.blink_arc", 4. * blink * (1. - blink));
+    let arc = 4. * blink * (1. - blink);
+    for (side, _) in SIDES {
+        apply(&format!("eye.blink_arc.{side}"), arc);
+    }
     if angle > 0. {
         apply("eye.look_up", follow);
         apply("eye.lower_lift", follow);

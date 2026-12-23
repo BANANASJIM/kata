@@ -8,7 +8,55 @@ use crate::{Error, bundled, input};
 const DATA: &str = include_str!("../../../../assets/eyes.json");
 
 pub fn data() -> Result<Data, Error> {
-    bundled("bundled eyes", DATA)
+    let mut loaded: Data = bundled("bundled eyes", DATA)?;
+    loaded.mesh = loaded.resolve_tessellation(None)?;
+    Ok(loaded)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tessellation {
+    pub iris: [usize; 2],
+    pub other: [usize; 2],
+    pub socket_rows: usize,
+    pub ribbon_samples: usize,
+    pub shadow_samples: usize,
+    pub wing_steps: usize,
+    pub brow_samples: usize,
+}
+
+impl Tessellation {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.iris[0] < 3 || self.iris[1] < 1 {
+            return Err(input("tessellation.iris requires [steps >= 3, rings >= 1]"));
+        }
+        if self.other[0] < 3 || self.other[1] < 1 {
+            return Err(input("tessellation.other requires [steps >= 3, rings >= 1]"));
+        }
+        if self.socket_rows < 1 {
+            return Err(input("tessellation.socket_rows must be at least 1"));
+        }
+        if self.ribbon_samples < 5 {
+            return Err(input("tessellation.ribbon_samples must be at least 5"));
+        }
+        if self.shadow_samples < 2 {
+            return Err(input("tessellation.shadow_samples must be at least 2"));
+        }
+        if self.wing_steps < 2 {
+            return Err(input("tessellation.wing_steps must be at least 2"));
+        }
+        if self.brow_samples < 2 {
+            return Err(input("tessellation.brow_samples must be at least 2"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TessellationTable {
+    pub default: String,
+    pub presets: BTreeMap<String, Tessellation>,
 }
 
 #[derive(Deserialize)]
@@ -23,6 +71,9 @@ pub struct Data {
     pub design: Value,
     pub positive: Vec<String>,
     pub motion: Motion,
+    pub tessellation: TessellationTable,
+    #[serde(skip)]
+    pub mesh: Tessellation,
     pub disk: Disk,
     pub socket: Socket,
     pub shadow: Shadow,
@@ -54,8 +105,6 @@ pub struct EnvelopeSampling {
 
 #[derive(Deserialize)]
 pub struct Disk {
-    pub iris: [usize; 2],
-    pub other: [usize; 2],
     pub iris_uv: [f64; 2],
     pub other_uv: [f64; 2],
     pub lift: BTreeMap<String, f64>,
@@ -63,14 +112,12 @@ pub struct Disk {
 
 #[derive(Deserialize)]
 pub struct Socket {
-    pub rows: usize,
     pub floor: [f64; 2],
     pub uv: [f64; 2],
 }
 
 #[derive(Deserialize)]
 pub struct Shadow {
-    pub samples: usize,
     pub margin: f64,
     pub depth: f64,
 }
@@ -109,7 +156,6 @@ pub struct Clearance {
 
 #[derive(Deserialize)]
 pub struct Ribbon {
-    pub samples: usize,
     pub taper: Taper,
     pub corner: f64,
     pub reach: f64,
@@ -134,7 +180,6 @@ pub struct WingUv {
 pub struct Wing {
     pub upper: Vec<[f64; 5]>,
     pub lower: Vec<[f64; 5]>,
-    pub steps: usize,
     pub curl: [f64; 2],
     pub taper: f64,
     pub uv: WingUv,
@@ -256,7 +301,6 @@ pub struct Brow {
 
 #[derive(Deserialize)]
 pub struct Brows {
-    pub samples: usize,
     pub clearance: f64,
     pub taper: [f64; 2],
     pub poses: BTreeMap<String, [f64; 3]>,
@@ -334,6 +378,42 @@ impl Design {
 }
 
 impl Data {
+    /// Resolve a tessellation preset name or override object against bundled presets.
+    pub fn resolve_tessellation(&self, spec: Option<&Value>) -> Result<Tessellation, Error> {
+        let preset = |name: &str| -> Result<Tessellation, Error> {
+            self.tessellation.presets.get(name).copied().ok_or_else(|| {
+                let names: Vec<_> = self.tessellation.presets.keys().map(String::as_str).collect();
+                input(format!(
+                    "unknown eye tessellation preset {name:?}; expected one of {}",
+                    names.join(", ")
+                ))
+            })
+        };
+        let resolved = match spec {
+            None | Some(Value::Null) => preset(&self.tessellation.default)?,
+            Some(Value::String(name)) => preset(name)?,
+            Some(Value::Object(map)) => {
+                let base_name = match map.get("preset") {
+                    None | Some(Value::Null) => self.tessellation.default.as_str(),
+                    Some(Value::String(name)) => name.as_str(),
+                    Some(_) => return Err(input("tessellation.preset must be a preset name string")),
+                };
+                let mut merged = serde_json::to_value(preset(base_name)?).expect("tessellation serializes");
+                let mut patch = map.clone();
+                patch.remove("preset");
+                kata_lib::json::merge(&mut merged, &Value::Object(patch));
+                crate::typed("tessellation", &merged)?
+            }
+            Some(_) => {
+                return Err(input(
+                    "tessellation must be a preset name or an object of resolution counts",
+                ));
+            }
+        };
+        resolved.validate()?;
+        Ok(resolved)
+    }
+
     /// A complete design replaces the rig's design rather than patching it.
     #[must_use]
     pub fn recorded(value: &Value) -> bool {

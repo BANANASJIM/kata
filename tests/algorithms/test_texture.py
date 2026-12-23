@@ -536,3 +536,86 @@ def test_concave_uv_polygon_ear_clipping_invariant_across_cyclic_permutations() 
             np.testing.assert_array_equal(mask.pixels, ref_mask)
             assert ref_bake is not None
             np.testing.assert_allclose(baked.pixels, ref_bake, atol=1e-6)
+
+
+def test_bake_threshold_map_analytical_sweep_monotonicity_and_bleed() -> None:
+    width, height = 64, 16
+    angles = [0.0, 45.0, 90.0, 135.0, 180.0]
+    splits = [64, 48, 32, 16, 0]
+    masks = []
+    for s in splits:
+        arr = np.zeros((height, width), dtype=np.float32)
+        if s > 0:
+            arr[:, :s] = 1.0
+        masks.append(Image(arr, "linear"))
+
+    baked, report = texture.bake_threshold_map(masks, angles=angles)
+    assert baked.colorspace == "linear"
+    assert baked.pixels.shape == (height, width)
+    assert baked.pixels.dtype == np.float32
+    assert report["non_monotonic_pixels"] == 0
+    assert report["flip_count"] == 0
+    assert report["frame_count"] == len(masks)
+    assert report["thresholds"] == pytest.approx([0.0, 0.25, 0.5, 0.75, 1.0])
+
+    # Interior exactness and strict left-to-right monotonic decrease.
+    row = baked.pixels[height // 2]
+    xs = np.arange(16, 48, dtype=np.float64)
+    np.testing.assert_allclose(row[16:48], (63.5 - xs) / 64.0, atol=1e-5)
+    assert np.all(np.diff(row) < 0.0)
+
+    # Non-monotonic input diagnostics + monotonic enforcement.
+    # At x=5 (< 16), masks is [1, 1, 1, 1, 0]; setting frame 1 to 0 creates 1 -> 0 -> 1 -> 1 -> 0.
+    bad_arrays = [m.pixels.copy() for m in masks]
+    bad_arrays[1][0, 5] = 0.0
+    bad_masks = [Image(arr, "linear") for arr in bad_arrays]
+    first_img, first_rep = texture.bake_threshold_map(bad_masks, thresholds=[0.0, 0.25, 0.5, 0.75, 1.0])
+    last_img, last_rep = texture.bake_threshold_map(
+        bad_masks, thresholds=[0.0, 0.25, 0.5, 0.75, 1.0], monotonic="last_lit"
+    )
+    assert first_rep["non_monotonic_pixels"] == 1
+    assert first_rep["flip_count"] == 1
+    assert first_rep["max_flips_per_pixel"] == 3
+    assert last_rep["non_monotonic_pixels"] == 1
+    assert float(first_img.pixels[0, 5]) < 0.25
+    assert 0.75 < float(last_img.pixels[0, 5]) < 1.0
+
+    # UV island mask restricts diagnostics and supports bleed dilation + uint16 quantization.
+    island = np.zeros((height, width), dtype=np.uint8)
+    island[4:12, 8:56] = 255
+    bled_u16, bled_rep = texture.bake_threshold_map(
+        bad_masks,
+        mask=Image(island, "linear"),
+        bleed_radius=4,
+        dtype="uint16",
+    )
+    assert bled_u16.pixels.dtype == np.uint16
+    assert bled_rep["non_monotonic_pixels"] == 0  # pixel (0, 5) lies outside the island
+    assert bled_u16.pixels[2, 20] == bled_u16.pixels[4, 20]
+
+    # Validation errors.
+    with pytest.raises(ValueError, match="at least 2"):
+        texture.bake_threshold_map([masks[0]])
+    with pytest.raises(ValueError, match="not both"):
+        texture.bake_threshold_map(masks, angles=angles, thresholds=[0.0, 0.25, 0.5, 0.75, 1.0])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        texture.bake_threshold_map(masks[:2], angles=[90.0, 90.0])
+
+
+def test_bake_threshold_map_uv_gutter_isolation() -> None:
+    # Exterior 0-valued UV gutters must not warp interior distances along island borders.
+    gutter_island = np.zeros((32, 32), dtype=np.uint8)
+    gutter_island[8:24, 8:24] = 255
+    g0 = gutter_island.astype(np.float32) / 255.0
+    g1 = np.zeros((32, 32), dtype=np.float32)
+    g1[8:24, 8:16] = 1.0
+    g2 = np.zeros((32, 32), dtype=np.float32)
+    gutter_img, gutter_rep = texture.bake_threshold_map(
+        [Image(g0, "linear"), Image(g1, "linear"), Image(g2, "linear")],
+        angles=[0.0, 90.0, 180.0],
+        mask=Image(gutter_island, "linear"),
+    )
+    assert gutter_rep["total_pixels"] == 16 * 16
+    assert gutter_rep["non_monotonic_pixels"] == 0
+    for y in range(8, 24):
+        np.testing.assert_array_equal(gutter_img.pixels[y, 8:24], gutter_img.pixels[16, 8:24])

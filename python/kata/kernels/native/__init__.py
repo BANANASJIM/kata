@@ -156,6 +156,7 @@ from kata.kernels.native.surface import (
     vector_heat_field,
 )
 from kata.kernels.native.texture import (
+    bake_threshold_map,
     noise_2d,
     svg_raster,
     uv_bake_attribute,
@@ -186,6 +187,7 @@ __all__ = [
     "annotate",
     "append_chains",
     "bake_ao",
+    "bake_threshold_map",
     "bind_chains",
     "body_proportion",
     "boundary_loops",

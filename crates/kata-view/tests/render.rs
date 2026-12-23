@@ -1395,3 +1395,209 @@ fn vertex_color_alpha_cutout_discards_outline_hull() {
         "masked color.a=0 outline hull must discard completely without leaving dark pixels"
     );
 }
+
+fn directional_threshold_fixture() -> (Mesh, std::collections::BTreeMap<String, TextureData>) {
+    let quad = Mesh {
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].into()),
+        indices: vec![[0, 1, 2], [0, 2, 3]].into(),
+        ..Mesh::default()
+    };
+    let size = 64_u8;
+    let mut threshold_rgba = Vec::with_capacity(usize::from(size) * usize::from(size) * 4);
+    let mut mask_rgba = Vec::with_capacity(usize::from(size) * usize::from(size) * 4);
+    for y in 0..size {
+        let mask_val = u8::try_from((u16::from(y) * 255 + 31) / 63).expect("u8");
+        for x in 0..size {
+            let t_val = u8::try_from((u16::from(x) * 255 + 31) / 63).expect("u8");
+            threshold_rgba.extend_from_slice(&[t_val, t_val, t_val, 255]);
+            mask_rgba.extend_from_slice(&[mask_val, mask_val, mask_val, 255]);
+        }
+    }
+    let images = std::collections::BTreeMap::from([
+        (
+            "image/sdf".to_owned(),
+            TextureData::Rgba8 {
+                size: [u32::from(size), u32::from(size)],
+                pixels: threshold_rgba,
+                color_space: ColorSpace::Linear,
+            },
+        ),
+        (
+            "image/mask".to_owned(),
+            TextureData::Rgba8 {
+                size: [u32::from(size), u32::from(size)],
+                pixels: mask_rgba,
+                color_space: ColorSpace::Linear,
+            },
+        ),
+    ]);
+    (quad, images)
+}
+
+#[test]
+fn hybrid_directional_threshold_uses_filtered_ramp_elevation_fallback_and_mask() {
+    let (quad, images) = directional_threshold_fixture();
+    let slots = ["material/face".to_owned()];
+    let assignments = [0usize; 2];
+
+    // 3-stop ramp with a bright green mid-tone terminator at at=0.0 so passing through filtered_ramp is unmistakable.
+    let materials = std::collections::BTreeMap::from([(
+        "material/face".to_owned(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "ramp": {
+                    "stops": [
+                        {"at": -0.1, "color": "shade"},
+                        {"at": 0.0, "color": [0.0, 1.0, 0.0]},
+                        {"at": 0.1, "color": "base"}
+                    ],
+                    "interpolation": "linear"
+                },
+                "shadow_threshold": {"image": "image/sdf"},
+                "shadow_threshold_mask": {"image": "image/mask"}
+            }
+        }),
+    )]);
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut opts: Options = serde_json::from_str(OPTIONS).expect("options");
+    opts.size = [64, 64];
+    let input = kata_view::SceneInput {
+        parts: vec![kata_view::PartInput {
+            name: "face",
+            mesh: &quad,
+            positions: &quad.positions,
+            normals: None,
+            slots: &slots,
+            assignments: &assignments,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+
+    let render_dir = |dir: [f32; 3]| {
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "msaa": false,
+            "lighting": {
+                "lights": [{"frame": "camera", "direction": dir, "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+                "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            }
+        }))
+        .expect("recipe");
+        kata_view::render_values(&input, &cam, &recipe, &opts, &Frames::new()).expect("render")
+    };
+    let px = |out: &Output, x: usize, y: usize| out.color[y * 64 + x];
+
+    // 1. Side light (+X, yaw=0.5): bottom row (mask=1) uses filtered_ramp; top row (mask=0) falls back to N.L=0.
+    let side = render_dir([1.0, 0.0, 0.0]);
+    let (bot_left, bot_mid, bot_right) = (px(&side, 8, 60), px(&side, 32, 60), px(&side, 56, 60));
+    assert!(
+        bot_left[2] > 180 && bot_left[0] < 40,
+        "expected blue shadow on left: {bot_left:?}"
+    );
+    assert!(
+        bot_mid[1] > 140,
+        "expected green mid-stop from filtered_ramp at SDF terminator: {bot_mid:?}"
+    );
+    assert!(
+        bot_right[0] > 180 && bot_right[2] < 40,
+        "expected red base on right: {bot_right:?}"
+    );
+    let (top_left, top_right) = (px(&side, 8, 2), px(&side, 56, 2));
+    assert!(
+        top_left[1] > 150 && top_right[1] > 150,
+        "mask=0 must fall back to N.L: {top_left:?}, {top_right:?}"
+    );
+
+    // 2. Overhead (+Y) and under-chin (-Y) light smoothly fall back to normal N.L without curtain flip or washout.
+    for dir in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let vert = render_dir(dir);
+        let (v_left, v_right) = (px(&vert, 8, 60), px(&vert, 56, 60));
+        assert!(
+            v_left[1] > 150 && v_right[1] > 150 && (i16::from(v_left[0]) - i16::from(v_right[0])).abs() <= 4,
+            "vertical light {dir:?} must smoothly fall back to normal N.L without curtain flip: {v_left:?}, {v_right:?}"
+        );
+    }
+
+    // 3. Angle-adaptive transition width: front-grazing yaw produces a wider transition band than pure side light.
+    let grazing = render_dir([0.342_020_14, 0.0, 0.939_692_6]);
+    let green_integral = |out: &Output| -> f32 { (0..64).map(|x| out.linear[63 * 64 + x][1]).sum() };
+    let (side_width, grazing_width) = (green_integral(&side), green_integral(&grazing));
+    assert!(
+        side_width > 0.5 && grazing_width > side_width * 1.4,
+        "expected smooth AA band at side ({side_width:.3}) and wider adaptive band near front ({grazing_width:.3})"
+    );
+}
+
+#[test]
+fn hybrid_directional_threshold_closeup_step_ramp_is_not_overblurred() {
+    let (quad, images) = directional_threshold_fixture();
+    let slots = ["material/face".to_owned()];
+    let assignments = [0usize; 2];
+    let step_materials = std::collections::BTreeMap::from([(
+        "material/face".to_owned(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "ramp": {
+                    "stops": [
+                        {"at": -0.1, "color": "shade"},
+                        {"at": 0.0, "color": [0.0, 1.0, 0.0]},
+                        {"at": 0.1, "color": "base"}
+                    ],
+                    "interpolation": "step"
+                },
+                "shadow_threshold": {"image": "image/sdf"},
+                "shadow_threshold_mask": 1.0
+            }
+        }),
+    )]);
+    let input = kata_view::SceneInput {
+        parts: vec![kata_view::PartInput {
+            name: "face",
+            mesh: &quad,
+            positions: &quad.positions,
+            normals: None,
+            slots: &slots,
+            assignments: &assignments,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &step_materials,
+        images: &images,
+    };
+    let mut opts: Options = serde_json::from_str(OPTIONS).expect("options");
+    opts.size = [64, 64];
+    let close_cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 0.25});
+    let step_recipe: Recipe = serde_json::from_value(json!({
+        "shading": "hybrid",
+        "msaa": false,
+        "lighting": {
+            "lights": [{"frame": "camera", "direction": [1.0, 0.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+            "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        }
+    }))
+    .expect("step recipe");
+    let close = kata_view::render_values(&input, &close_cam, &step_recipe, &opts, &Frames::new()).expect("close");
+    let pure_green_mid = (33..38).filter(|&x| close.linear[32 * 64 + x][1] > 0.9).count();
+    assert!(
+        pure_green_mid >= 3,
+        "close-up multi-stop step ramp must not be over-blurred by adaptive_width; pure green count={pure_green_mid}"
+    );
+}

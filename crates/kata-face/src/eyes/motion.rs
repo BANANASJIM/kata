@@ -121,9 +121,15 @@ impl Eye<'_> {
                 } else {
                     self.d.lower_blink_arc
                 };
-                add("eye.blink_arc", self.support.arc(p, close, arc * height));
+                add(
+                    &format!("eye.blink_arc.{}", self.o.side),
+                    self.support.arc(p, close, arc * height),
+                );
                 if !upper {
-                    add("eye.lower_lift", self.support.lift(p, self.d.lower_lift * height));
+                    add(
+                        &format!("eye.lower_lift.{}", self.o.side),
+                        self.support.lift(p, self.d.lower_lift * height),
+                    );
                 }
                 pitch.push((v, gain * motion.pitch.to_radians() * taper));
             }
@@ -216,7 +222,7 @@ pub fn fit(
                 delta[v] = eye.support.look(eye.xyz[v], sign * angle);
             }
             let out = morphs
-                .entry(name.into())
+                .entry(format!("{name}.{}", o.side))
                 .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
             eye.spread(field, &delta, out);
         }
@@ -289,13 +295,13 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
         let joints = mesh.joints.as_mut().expect("eye skin").iter_mut();
         let weights = mesh.weights.as_mut().expect("eye skin").iter_mut();
         for (i, (j, w)) in joints.zip(weights).enumerate() {
-            let row = (i % (n / 2)) / data.disk.iris[0];
+            let row = (i % (n / 2)) / data.mesh.iris[0];
             if row == 0 {
                 continue;
             }
-            let t = row as f32 / data.socket.rows as f32;
+            let t = row as f32 / data.mesh.socket_rows as f32;
             // Keep the eye weight in slot zero for turn(), padding unused joint indices with zero.
-            if row == data.socket.rows {
+            if row == data.mesh.socket_rows {
                 j[0] = 0;
             }
             j[1] = head;

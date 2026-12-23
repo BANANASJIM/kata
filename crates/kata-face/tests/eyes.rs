@@ -1,0 +1,152 @@
+use std::collections::BTreeMap;
+
+use glam::DVec3;
+use kata_face::{
+    eyes::{
+        build::{self, Context, Selection},
+        data, gaze,
+    },
+    head,
+};
+use kata_model::{Mapping, MorphBind, PartTree};
+use serde_json::json;
+
+fn default_head() -> kata_model::Mesh {
+    let spec = head::spec().expect("head spec");
+    let (mesh, _) = head::build(&json!({"version": spec["version"]}), false).expect("head mesh");
+    mesh
+}
+
+const fn empty_context(skeleton: Option<kata_model::Skeleton>) -> Context {
+    Context {
+        supports: BTreeMap::new(),
+        skeleton,
+        joints: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn blink_arc_splits_cleanly_into_independent_left_and_right_morphs() {
+    let face = default_head();
+    let design = json!({"anatomy": None::<()>, "blink_arc": 0.05});
+    let (rigged, skeleton, report) = build::rig(face, empty_context(None), &design, &[]).expect("eye rig");
+
+    let names: Vec<&str> = rigged.morphs.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(
+        !names.contains(&"eye.blink_arc"),
+        "bilateral eye.blink_arc must not exist"
+    );
+    assert!(names.contains(&"eye.blink_arc.L"));
+    assert!(names.contains(&"eye.blink_arc.R"));
+
+    let left = &rigged.morphs.iter().find(|(n, _)| n == "eye.blink_arc.L").expect("L").1;
+    let right = &rigged.morphs.iter().find(|(n, _)| n == "eye.blink_arc.R").expect("R").1;
+    let left_active: Vec<usize> = left
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.iter().any(|&v| v.abs() > 0.0))
+        .map(|(i, _)| i)
+        .collect();
+    let right_active: Vec<usize> = right
+        .positions
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.iter().any(|&v| v.abs() > 0.0))
+        .map(|(i, _)| i)
+        .collect();
+    assert_ne!(left_active.len(), 0);
+    assert_ne!(right_active.len(), 0);
+    // Left and right blink arcs must affect opposite sides of the face.
+    assert!(left_active.iter().all(|&i| rigged.positions[i][0] >= -1e-4));
+    assert!(right_active.iter().all(|&i| rigged.positions[i][0] <= 1e-4));
+
+    // eye.half binds eye.blink plus both unilateral blink_arc targets.
+    let half_binds: Vec<MorphBind> =
+        serde_json::from_value(report["expression_binds"]["eye.half"].clone()).expect("eye.half binds");
+    let half_morphs: Vec<&str> = half_binds.iter().map(|b| b.morph.as_str()).collect();
+    assert_eq!(half_morphs, vec!["eye.blink", "eye.blink_arc.L", "eye.blink_arc.R"]);
+
+    // gaze::gaze drives eye.blink plus both eye.blink_arc.L and eye.blink_arc.R.
+    let expressions: BTreeMap<String, Vec<MorphBind>> =
+        serde_json::from_value(report["expression_binds"].clone()).expect("expression binds");
+    let tree = PartTree {
+        skeleton: Some(skeleton),
+        mapping: Mapping {
+            expressions,
+            ..Mapping::default()
+        },
+        ..PartTree::default()
+    };
+    let eye_data = data::data().expect("eye data");
+    let pose = gaze::gaze(&tree, &eye_data, [0.0, 0.0], 0.5, None, DVec3::Z).expect("gaze");
+    assert_eq!(pose.expressions.get("eye.blink").copied(), Some(0.5));
+    assert_eq!(pose.expressions.get("eye.blink_arc.L").copied(), Some(1.0));
+    assert_eq!(pose.expressions.get("eye.blink_arc.R").copied(), Some(1.0));
+    assert!(!pose.expressions.contains_key("eye.blink_arc"));
+}
+
+#[test]
+fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
+    let face = default_head();
+    let design = json!({
+        "anatomy": None::<()>,
+        "brow": {"height": 0.5, "width": 1.0, "thickness": 0.06, "arch": 0.08, "tilt": 0.04}
+    });
+    let (rigged, skeleton, _) = build::rig(face, empty_context(None), &design, &[]).expect("eye rig");
+
+    let build_with = |tessellation: serde_json::Value| {
+        let selection: Selection = serde_json::from_value(json!({"tessellation": tessellation})).expect("selection");
+        build::layers(&rigged, empty_context(Some(skeleton.clone())), &design, selection)
+    };
+
+    let (_default_parts, default_report) = build_with(json!(null)).expect("default");
+    let (coarse_parts, _) = build_with(json!("coarse")).expect("coarse");
+    let (standard_parts, standard_report) = build_with(json!("standard")).expect("standard");
+    let (fine_parts, _) = build_with(json!("fine")).expect("fine");
+
+    assert_eq!(default_report["tessellation"], standard_report["tessellation"]);
+
+    let count_tris = |parts: &BTreeMap<String, kata_model::Mesh>, skip_lid: bool| -> usize {
+        parts
+            .iter()
+            .filter(|(role, _)| !skip_lid || role.as_str() != "lid")
+            .map(|(_, mesh)| mesh.indices.len())
+            .sum()
+    };
+
+    let coarse_non_lid = count_tris(&coarse_parts, true);
+    let coarse_optics_sclera = ["iris", "cornea", "pupil", "highlight", "sclera"]
+        .into_iter()
+        .map(|r| coarse_parts[r].indices.len())
+        .sum::<usize>();
+    let standard_total = count_tris(&standard_parts, false);
+    let fine_total = count_tris(&fine_parts, false);
+
+    assert!(
+        (400..=1200).contains(&coarse_non_lid),
+        "coarse preset non-lid eye roles should stay in ~500-1200 tri budget, got {coarse_non_lid}"
+    );
+    assert!(
+        coarse_optics_sclera <= 500,
+        "coarse preset optics+sclera should stay lightweight, got {coarse_optics_sclera}"
+    );
+    assert!(coarse_non_lid < standard_total && standard_total < fine_total);
+    assert!(
+        fine_total > 20_000,
+        "fine preset should preserve high-res detail, got {fine_total}"
+    );
+
+    // Custom override on top of a preset.
+    let (custom_parts, custom_report) =
+        build_with(json!({"preset": "coarse", "iris": [24, 3]})).expect("custom override");
+    assert_eq!(custom_report["tessellation"]["iris"], json!([24, 3]));
+    assert_eq!(custom_parts["iris"].indices.len(), 2 * 24 * (2 * 3 - 1));
+    assert_eq!(custom_parts["pupil"].indices.len(), coarse_parts["pupil"].indices.len());
+
+    // Invalid presets and out-of-range counts fail cleanly.
+    assert!(build_with(json!("ultra_bogus")).is_err());
+    assert!(build_with(json!({"iris": [2, 1]})).is_err());
+    assert!(build_with(json!({"ribbon_samples": 3})).is_err());
+    assert!(build_with(json!({"unknown_key": 8})).is_err());
+}

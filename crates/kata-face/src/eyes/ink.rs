@@ -68,7 +68,7 @@ impl Eye<'_> {
         let lower = edge == Edge::Lower;
         let ids = if lower { &self.o.lower } else { &self.o.upper };
         let points: Vec<DVec3> = ids.iter().map(|&v| self.xyz[v]).collect();
-        let spans = r.samples - 1;
+        let spans = self.t.mesh.ribbon_samples - 1;
         let samples: Vec<_> = (0..=spans).map(|i| i as f64 / spans as f64).collect();
         let mut basis = self.basis(ids, &samples);
         let mut arc: Vec<DVec3> = basis.iter().map(|row| combine(row, &points)).collect();
@@ -166,6 +166,7 @@ impl Eye<'_> {
     /// Anchor each pair of roots to the curved liner so the wing follows closure.
     fn wing(&self, ribbon: &Ribbon, lower: bool) -> Patch {
         let w = &self.t.wing;
+        let steps = self.t.mesh.wing_steps;
         let size = if lower { self.d.lower_wing } else { self.d.wing };
         let edge = ribbon.row(self.t.ribbon.rows.len() - 1);
         let Follow::Curve { ids, .. } = &ribbon.patch.follow else {
@@ -174,13 +175,13 @@ impl Eye<'_> {
         let blades = if lower { &w.lower } else { &w.upper };
         let (mut points, mut weights, mut triangles): (Vec<DVec3>, Vec<Vec<f64>>, Vec<[u32; 3]>) = Default::default();
         for &[at, span, length, height, reach] in blades {
-            let j = ribbon.t.partition_point(|&v| v < at + span).min(edge.len() - 1);
+            let j = ribbon.t.partition_point(|&v| v < at + span).min(edge.len() - 1).max(1);
             let i = ribbon.t.partition_point(|&v| v < at - span).min(j - 1);
             let roots = [edge[i], ribbon.row(self.t.ribbon.rows.len() / 2)[j]];
             let root = (roots[0] + roots[1]) / 2.;
             let count = points.len();
-            for k in 0..w.steps {
-                let f = k as f64 / (w.steps - 1) as f64;
+            for k in 0..steps {
+                let f = k as f64 / (steps - 1) as f64;
                 let xy = DVec2::new(length, height * w.curl[1].mul_add(f, w.curl[0])) * (size * f);
                 let taper = (1. - f).powf(w.taper);
                 let delta = xy.extend(xy.dot(self.slope) + size * reach * f);
@@ -204,7 +205,7 @@ impl Eye<'_> {
             weights.pop();
             triangles.pop();
         }
-        let pairs = (w.steps - 1) * 2;
+        let pairs = (steps - 1) * 2;
         let ring: Vec<DVec2> = (0..pairs)
             .map(|k| DVec2::from(w.uv.pair[k % 2]))
             .chain([DVec2::from(w.uv.tip)])
@@ -234,7 +235,7 @@ impl Eye<'_> {
     /// A translucent bridge between the lid chains at matching arc fractions.
     pub(super) fn shadow(&self) -> Patch {
         let s = &self.t.shadow;
-        let samples = s.samples;
+        let samples = self.t.mesh.shadow_samples;
         let u: Vec<f64> = (0..samples)
             .map(|i| s.margin + (1. - 2. * s.margin) * i as f64 / (samples - 1) as f64)
             .collect();
