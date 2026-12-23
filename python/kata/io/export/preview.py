@@ -60,6 +60,7 @@ def _tex_ref_to_binding(
     *,
     component: str | None = None,
     scale: float | None = None,
+    factor: Any = None,
 ) -> dict[str, Any]:
     binding: dict[str, Any] = {"image": f"{_IMAGE_PREFIX}{ref['image']}"}
     if "sampler" in ref:
@@ -70,15 +71,22 @@ def _tex_ref_to_binding(
         binding["component"] = component
     if scale is not None:
         binding["scale"] = float(scale)
+    if factor is not None:
+        binding["factor"] = factor
     return binding
 
 
 def _pbr_emissive_preview(mat: Mapping[str, Any], open_pbr: dict[str, Any]) -> None:
+    em_factor = mat.get("emissiveFactor")
     if "emissiveTexture" in mat:
-        open_pbr["emission_color"] = _tex_ref_to_binding(mat["emissiveTexture"])
-        open_pbr["emission_luminance"] = 1.0
-    elif "emissiveFactor" in mat:
-        em = [float(c) for c in mat["emissiveFactor"]]
+        em = [float(c) for c in em_factor] if em_factor is not None else [1.0, 1.0, 1.0]
+        peak = max(em)
+        tint = [c / peak for c in em] if peak > _EPS else None
+        factor = tint if tint is not None and any(abs(c - 1.0) > _EPS for c in tint) else None
+        open_pbr["emission_color"] = _tex_ref_to_binding(mat["emissiveTexture"], factor=factor)
+        open_pbr["emission_luminance"] = peak
+    elif em_factor is not None:
+        em = [float(c) for c in em_factor]
         peak = max(em)
         if peak > _EPS:
             open_pbr["emission_color"] = [c / peak for c in em]
@@ -94,11 +102,15 @@ def _pbr_mr_preview(
 ) -> None:
     mr = pbr.get("metallicRoughnessTexture")
     if mr is not None and has_rough_tex:
-        open_pbr["specular_roughness"] = _tex_ref_to_binding(mr, component="g")
+        rf = pbr.get("roughnessFactor")
+        factor = float(rf) if rf is not None and abs(float(rf) - 1.0) > _EPS else None
+        open_pbr["specular_roughness"] = _tex_ref_to_binding(mr, component="g", factor=factor)
     elif "roughnessFactor" in pbr:
         open_pbr["specular_roughness"] = float(pbr["roughnessFactor"])
     if mr is not None and has_metal_tex:
-        open_pbr["base_metalness"] = _tex_ref_to_binding(mr, component="b")
+        mf = pbr.get("metallicFactor")
+        factor = float(mf) if mf is not None and abs(float(mf) - 1.0) > _EPS else None
+        open_pbr["base_metalness"] = _tex_ref_to_binding(mr, component="b", factor=factor)
     elif "metallicFactor" in pbr:
         open_pbr["base_metalness"] = float(pbr["metallicFactor"])
 
@@ -111,13 +123,13 @@ def _pbr_to_open_pbr_preview(
 ) -> dict[str, Any]:
     pbr = mat.get("pbrMetallicRoughness") or {}
     base_factor = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
-    open_pbr: dict[str, Any] = {
-        "base_color": (
-            _tex_ref_to_binding(pbr["baseColorTexture"])
-            if "baseColorTexture" in pbr
-            else [float(base_factor[0]), float(base_factor[1]), float(base_factor[2])]
-        )
-    }
+    base_rgb = [float(base_factor[0]), float(base_factor[1]), float(base_factor[2])]
+    if "baseColorTexture" in pbr:
+        tint = base_rgb if any(abs(c - 1.0) > _EPS for c in base_rgb) else None
+        base_color: Any = _tex_ref_to_binding(pbr["baseColorTexture"], factor=tint)
+    else:
+        base_color = base_rgb
+    open_pbr: dict[str, Any] = {"base_color": base_color}
     if float(base_factor[3]) < 1.0 - _EPS:
         open_pbr["geometry_opacity"] = float(base_factor[3])
     _pbr_mr_preview(pbr, open_pbr, has_rough_tex=has_rough_tex, has_metal_tex=has_metal_tex)

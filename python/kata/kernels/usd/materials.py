@@ -22,6 +22,7 @@ _COMPONENT_CHANNEL = {"r": "r", "g": "g", "b": "b", "a": "a", "x": "r", "y": "g"
 _COLORSPACE_MTLX = {"srgb": "srgb_texture", "linear": "lin_rec709", "raw": "raw"}
 _DRAW_JSON_KEYS = frozenset({"stencil", "cast_shadow", "receive_shadow"})
 _VEC2_LEN = 2
+_RGB_LEN = 3
 _EPS = 1e-6
 _DEFAULT_ALPHA_CUTOFF = 0.5
 _DEFAULT_BASE_COLOR = (0.8, 0.8, 0.8)
@@ -167,6 +168,14 @@ def _wire_mtlx_image(
     return img_shader.CreateOutput("out", _sdf_type(pxr, img_type))
 
 
+def _is_identity_factor(inp_type: str, factor: Any) -> bool:
+    if inp_type == "float":
+        return _is_number(factor) and abs(float(factor) - 1.0) <= _EPS
+    if isinstance(factor, (list, tuple)):
+        return all(abs(float(c) - 1.0) <= _EPS for c in factor)
+    return False
+
+
 def _wire_mtlx_texture(ctx: _MaterialContext, shader: Any, key: str, binding: Mapping[str, Any]) -> None:
     pxr = ctx.pxr
     inp_type = str(ctx.resources.schema[key]["type"])
@@ -197,6 +206,14 @@ def _wire_mtlx_texture(ctx: _MaterialContext, shader: Any, key: str, binding: Ma
                 nm_shader.CreateInput("scale", pxr.sdf.ValueTypeNames.Float).Set(float(scale))
         nm_shader.CreateInput("in", pxr.sdf.ValueTypeNames.Vector3f).ConnectToSource(leaf_out)
         leaf_out = nm_shader.CreateOutput("out", pxr.sdf.ValueTypeNames.Vector3f)
+
+    factor = binding.get("factor")
+    if factor is not None and not is_normal and not _is_identity_factor(inp_type, factor):
+        mul_shader = pxr.usd_shade.Shader.Define(ctx.stage, f"{ctx.mat_path}/mtlx_mul_{safe_key}")
+        mul_shader.CreateIdAttr(f"ND_multiply_{inp_type}")
+        mul_shader.CreateInput("in1", _sdf_type(pxr, inp_type)).ConnectToSource(leaf_out)
+        _set_mtlx_scalar(pxr, mul_shader, "in2", inp_type, factor)
+        leaf_out = mul_shader.CreateOutput("out", _sdf_type(pxr, inp_type))
 
     shader.CreateInput(key, _sdf_type(pxr, inp_type)).ConnectToSource(leaf_out)
 
@@ -254,7 +271,14 @@ def _wire_preview_color(
 ) -> None:
     pxr = ctx.pxr
     if isinstance(value, Mapping):
-        scale = (multiplier, multiplier, multiplier, 1.0) if abs(multiplier - 1.0) > _EPS else None
+        raw_factor = value.get("factor")
+        rgb = (
+            (float(raw_factor[0]), float(raw_factor[1]), float(raw_factor[2]))
+            if isinstance(raw_factor, (list, tuple)) and len(raw_factor) >= _RGB_LEN
+            else (1.0, 1.0, 1.0)
+        )
+        scaled = (rgb[0] * multiplier, rgb[1] * multiplier, rgb[2] * multiplier)
+        scale = (*scaled, 1.0) if any(abs(c - 1.0) > _EPS for c in scaled) else None
         tex = _create_preview_texture(ctx, input_name, value, is_color=True, scale_vec4=scale)
         rgb_out = tex.CreateOutput("rgb", pxr.sdf.ValueTypeNames.Float3)
         preview.CreateInput(input_name, pxr.sdf.ValueTypeNames.Color3f).ConnectToSource(rgb_out)
@@ -267,7 +291,13 @@ def _wire_preview_color(
 def _wire_preview_scalar(ctx: _MaterialContext, preview: Any, input_name: str, value: Any) -> None:
     pxr = ctx.pxr
     if isinstance(value, Mapping):
-        tex = _create_preview_texture(ctx, input_name, value, is_color=False)
+        raw_factor = value.get("factor")
+        scale = (
+            (float(raw_factor), float(raw_factor), float(raw_factor), float(raw_factor))
+            if _is_number(raw_factor) and abs(float(raw_factor) - 1.0) > _EPS
+            else None
+        )
+        tex = _create_preview_texture(ctx, input_name, value, is_color=False, scale_vec4=scale)
         ch = _COMPONENT_CHANNEL.get(str(value.get("component") or "r").lower(), "r")
         ch_out = tex.CreateOutput(ch, pxr.sdf.ValueTypeNames.Float)
         preview.CreateInput(input_name, pxr.sdf.ValueTypeNames.Float).ConnectToSource(ch_out)

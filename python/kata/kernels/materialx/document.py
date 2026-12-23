@@ -9,7 +9,9 @@ from MaterialX import PyMaterialXGenShader
 from kata.kernels.materialx.graph import _GraphEvaluator, _TexVal
 from kata.kernels.materialx.schema import (
     _COMPONENTS,
+    _EPS,
     _NORMAL_INPUTS,
+    _VECTOR_WIDTHS,
     SAMPLER_INPUTS,
     _cached_open_pbr_schema,
     _encode,
@@ -57,6 +59,20 @@ def _find_surface_shader(doc: Any, material: str | None) -> tuple[str, Any]:
     raise ValueError(message)
 
 
+def _is_identity_factor(inp_type: str, factor: Any) -> bool:
+    if inp_type == "float":
+        return _is_number(factor) and abs(float(factor) - 1.0) <= _EPS
+    if inp_type in _VECTOR_WIDTHS and isinstance(factor, (list, tuple)):
+        return all(abs(float(c) - 1.0) <= _EPS for c in factor)
+    return False
+
+
+def _normalize_factor(inp_type: str, factor: Any) -> Any:
+    if inp_type in _VECTOR_WIDTHS and _is_number(factor):
+        return [float(factor)] * _VECTOR_WIDTHS[inp_type]
+    return factor
+
+
 def _read_shader_inputs(shader: Any, image_prefix: str) -> tuple[dict[str, Any], dict[str, str], list[str]]:
     evaluator = _GraphEvaluator(image_prefix=image_prefix)
     values: dict[str, Any] = {}
@@ -68,7 +84,13 @@ def _read_shader_inputs(shader: Any, image_prefix: str) -> tuple[dict[str, Any],
             ignored.append(inp.getName())
             continue
         if isinstance(evaluated, _TexVal):
-            values[inp.getName()] = evaluated.binding
+            entry = dict(evaluated.binding)
+            if evaluated.factor is not None:
+                inp_type = inp.getType()
+                factor = _normalize_factor(inp_type, evaluated.factor)
+                if not _is_identity_factor(inp_type, factor):
+                    entry["factor"] = factor
+            values[inp.getName()] = entry
         elif evaluated is not None:
             values[inp.getName()] = evaluated
     return values, evaluator.images_seen, ignored
@@ -146,6 +168,12 @@ def _wire_texture(
             else:
                 normal_node.setInputValue("scale", MaterialX.Vector2(float(scale[0]), float(scale[1])), "vector2")
         leaf = normal_node
+    factor = binding.get("factor")
+    if factor is not None and not is_normal and not _is_identity_factor(inp_type, factor):
+        mul_node = nodegraph.addNode("multiply", f"mul_{key}", inp_type)
+        mul_node.addInput("in1", inp_type).setConnectedNode(leaf)
+        mul_node.setInputValue("in2", _encode(inp_type, factor), inp_type)
+        leaf = mul_node
     output = nodegraph.addOutput(f"out_{key}", inp_type)
     output.setConnectedNode(leaf)
     shader.addInput(key, inp_type).setConnectedOutput(output)
