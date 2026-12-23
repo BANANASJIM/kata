@@ -3,6 +3,7 @@
 `from_geometry()` splits points at differing corner values such as UV seams and hard normals.
 Split rows share the original stable ID. Native fields carry standard columns, `morphs` carries
 `morph/<name>`, and `attributes` carries other columns with their element level and transfer rule.
+Columns of several elements can share a name: `column()` finds the one of an element.
 The caller retains whole attributes.
 
 `surface()` keeps unsplit point rows and packs regions, landmarks, morphs and skin for topology
@@ -16,6 +17,7 @@ from kata.core.packing.ids import EDGE_PAIR, id_rows, parse_uint64_ids, rows_by_
 from kata.core.packing.mesh import (
     FIELDS,
     MORPH,
+    column,
     from_geometry,
     marked_geometry,
     marked_mesh,
@@ -50,6 +52,7 @@ __all__ = [
     "OPTIONAL_JOINT_FIELDS",
     "anchor_rows",
     "appended_skeleton",
+    "column",
     "expression_poses",
     "fan",
     "flip_winding",

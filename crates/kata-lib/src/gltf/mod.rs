@@ -1,5 +1,6 @@
 mod material;
 mod morph;
+mod place;
 mod read;
 mod skin;
 mod write;

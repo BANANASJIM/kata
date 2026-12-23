@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 _EPS = 1e-6
 _RGBA_LEN = 4
+_ALPHA_TEXTURE_MODES = frozenset({"MASK", "BLEND"})
 _USD_EXTS = frozenset({".usd", ".usda", ".usdc", ".usdz"})
 
 
@@ -53,18 +54,25 @@ def _binding(tex: Mapping[str, Any], *, scale: bool = False, subject: str, losse
     return out
 
 
-def _mr_channel_binding(base_bind: Mapping[str, Any], component: str, raw_factor: Any) -> dict[str, Any]:
+def _channel_binding(base_bind: Mapping[str, Any], component: str, raw_factor: Any) -> dict[str, Any]:
     bind: dict[str, Any] = {**base_bind, "component": component}
     if raw_factor is not None and abs(float(raw_factor) - 1.0) > _EPS:
         bind["factor"] = float(raw_factor)
     return bind
 
 
-def _translate_pbr(pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: str, losses: list[str]) -> None:
+def _translate_base_color(
+    pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: str, losses: list[str], *, textured_alpha: bool
+) -> None:
     factor = pbr.get("baseColorFactor")
     base_tex = pbr.get("baseColorTexture")
+    alpha = float(factor[3]) if factor is not None and len(factor) >= _RGBA_LEN else 1.0
+    if alpha < 1.0 - _EPS:
+        open_pbr["geometry_opacity"] = alpha
     if base_tex is not None:
         base_bind = _binding(base_tex, subject=subject, losses=losses)
+        if textured_alpha:
+            open_pbr["geometry_opacity"] = _channel_binding(base_bind, "a", alpha)
         if factor is not None:
             rgb = [float(c) for c in factor[:3]]
             if any(abs(c - 1.0) > _EPS for c in rgb):
@@ -72,14 +80,19 @@ def _translate_pbr(pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: st
         open_pbr["base_color"] = base_bind
     elif factor is not None:
         open_pbr["base_color"] = [float(c) for c in factor[:3]]
-    if factor is not None and len(factor) >= _RGBA_LEN and float(factor[3]) < 1.0 - _EPS:
-        open_pbr["geometry_opacity"] = float(factor[3])
 
+
+def _translate_pbr(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], subject: str, losses: list[str]) -> None:
+    pbr = raw_mat.get("pbrMetallicRoughness")
+    if not isinstance(pbr, Mapping):
+        return
+    textured_alpha = raw_mat.get("alphaMode") in _ALPHA_TEXTURE_MODES
+    _translate_base_color(pbr, open_pbr, subject, losses, textured_alpha=textured_alpha)
     mr_tex = pbr.get("metallicRoughnessTexture")
     if mr_tex is not None:
         mr_bind = _binding(mr_tex, subject=subject, losses=losses)
-        open_pbr["specular_roughness"] = _mr_channel_binding(mr_bind, "g", pbr.get("roughnessFactor"))
-        open_pbr["base_metalness"] = _mr_channel_binding(mr_bind, "b", pbr.get("metallicFactor"))
+        open_pbr["specular_roughness"] = _channel_binding(mr_bind, "g", pbr.get("roughnessFactor"))
+        open_pbr["base_metalness"] = _channel_binding(mr_bind, "b", pbr.get("metallicFactor"))
     else:
         if pbr.get("roughnessFactor") is not None:
             open_pbr["specular_roughness"] = float(pbr["roughnessFactor"])
@@ -152,9 +165,7 @@ def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]
     kata_toon: dict[str, Any] = {}
     draw: dict[str, Any] = {}
 
-    pbr = raw_mat.get("pbrMetallicRoughness")
-    if isinstance(pbr, Mapping):
-        _translate_pbr(pbr, open_pbr, subject, losses)
+    _translate_pbr(raw_mat, open_pbr, subject, losses)
     if raw_mat.get("normalTexture") is not None:
         open_pbr["geometry_normal"] = _binding(raw_mat["normalTexture"], scale=True, subject=subject, losses=losses)
     if raw_mat.get("occlusionTexture") is not None:
@@ -230,7 +241,11 @@ def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
     point_ids = part["point_ids"] if part["point_ids"] is not None else np.arange(len(points), dtype=np.uint64)
     whole: dict[str, Any] = (
         ({"joints": list(part["joints"])} if part.get("joints") is not None else {})
-        | ({"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {})
+        | (
+            {"materials": [f"material/{name}" if name else "" for name in part["material_names"]]}
+            if part.get("material_names")
+            else {}
+        )
         | ({"deliver": bool(part["deliver"])} if part.get("deliver") is not None else {})
     )
     if part.get("kind") == "curves":

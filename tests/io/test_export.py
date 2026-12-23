@@ -1955,3 +1955,112 @@ def test_bake_shading_normal_reorthogonalizes_tangent_without_collapse(tmp_path:
     val = _validate_vrm(glb_path)
     assert val["issues"]["numErrors"] == 0
     assert val["issues"]["numWarnings"] == 0
+
+
+def test_material_split_binds_only_the_parts_a_morph_moves(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    blink = np.zeros((4, 3), dtype=np.float32)
+    blink[3, 1] = -0.01
+    values["part/head/face"] = face.replace(
+        point={"morph/blink": blink, "morph/still": np.zeros((4, 3), dtype=np.float32)},
+        face={"material": np.array([0, 1], dtype=np.uint16)},
+        whole={"materials": ("material/skin", "material/iris")},
+    )
+    values["material/iris"] = Data({"open_pbr": {"base_color": [0.1, 0.2, 0.6]}})
+    binds = {
+        "eye.blink": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}],
+        "happy": [{"part": "part/head/face", "morph": "still", "weight": 1.0}],
+    }
+    mapping = {"bones": BONES, "expressions": binds}
+    vrm, report = kata.export_vrm(values, meta=META, mapping=mapping)
+    root = _gltf_json(vrm)
+    presets = root["extensions"]["VRMC_vrm"]["expressions"]["preset"]
+    (bind,) = presets["blink"]["morphTargetBinds"]
+    assert root["nodes"][bind["node"]]["name"] == "head.face.iris"
+    assert "morphTargetBinds" not in presets["happy"]
+    assert any(loss.startswith("expression happy: morph still moves no point") for loss in report["losses"])
+    targets = {mesh["name"]: mesh.get("extras", {}).get("targetNames", []) for mesh in root["meshes"]}
+    assert targets == {"head.face.skin": [], "head.face.iris": ["blink"]}
+
+    file = tmp_path / "blink.vrm"
+    file.write_bytes(vrm)
+    _, read_report = kata.io.external.read(file)
+    assert not any("moves no part" in loss for loss in read_report["losses"])
+
+    # A name that no part has is still an error, not a silent omission.
+    unknown = {"bones": BONES, "expressions": {"happy": [{"part": "part/head/face", "morph": "typo", "weight": 1.0}]}}
+    with pytest.raises(ValueError, match="typo"):
+        kata.export_vrm(values, meta=META, mapping=unknown)
+
+
+def _with_eyes(values: dict[str, Value]) -> dict[str, Any]:
+    joints = {**JOINTS, "eye.L": ("Eye.L", "head", [0.03, 0.08, 0.1]), "eye.R": ("Eye.R", "head", [-0.03, 0.08, 0.1])}
+    skeleton = _make_skeleton(joints)
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    values["skeleton"] = skeleton
+    values["part/head/face"] = face.replace(whole={"joints": skeleton.names})
+    return {"bones": {**BONES, "eye.L": "Eye.L", "eye.R": "Eye.R"}}
+
+
+@pytest.mark.external
+def test_vrm_look_at_comes_from_eye_joints_or_gaze_expressions(tmp_path: Path) -> None:
+    look_up = {"eye.look_up": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}]}
+
+    values = _humanoid_values()
+    mapping = _with_eyes(values) | {"expressions": look_up}
+    vrm, report = kata.export_vrm(values, meta=META, mapping=mapping)
+    look_at = _gltf_json(vrm)["extensions"]["VRMC_vrm"]["lookAt"]
+    assert look_at["type"] == "bone"
+    assert look_at["offsetFromHeadBone"] == pytest.approx([0.0, 0.08, 0.1], abs=1e-6)
+    assert look_at["rangeMapVerticalUp"] == {"inputMaxValue": 90.0, "outputScale": 10.0}
+    assert not any("lookAt" in line for line in report["defaults"])
+    file = tmp_path / "bone.vrm"
+    file.write_bytes(vrm)
+    assert _validate_vrm(file)["issues"]["numErrors"] == 0
+
+    vrm, _ = kata.export_vrm(_humanoid_values(), meta=META, mapping={"bones": BONES, "expressions": look_up})
+    look_at = _gltf_json(vrm)["extensions"]["VRMC_vrm"]["lookAt"]
+    assert look_at["type"] == "expression"
+    assert look_at["rangeMapHorizontalInner"] == {"inputMaxValue": 90.0, "outputScale": 1.0}
+    file = tmp_path / "expression.vrm"
+    file.write_bytes(vrm)
+    assert _validate_vrm(file)["issues"]["numErrors"] == 0
+
+    vrm, report = kata.export_vrm(_humanoid_values(), meta=META)
+    assert "lookAt" not in _gltf_json(vrm)["extensions"]["VRMC_vrm"]
+    assert any("not written" in line and "lookAt" in line for line in report["defaults"])
+
+
+def test_vrm_rest_bake_names_the_unskinned_parts_it_leaves() -> None:
+    values = _apose_arm_values()
+    values["part/accessory/ring"] = Geometry.polygons([[0.6, 1.3, 0], [0.7, 1.3, 0], [0.6, 1.4, 0]], [0, 1, 2])
+
+    def left(values: dict[str, Value]) -> list[str]:
+        _, report = kata.export_vrm(values, meta=META)
+        return [e["note"] for e in report["manifest"] if e["kind"] == "suspect" and "unskinned" in e["note"]]
+
+    (note,) = left(values)
+    assert "accessory.ring" in note
+    assert "body.arm" not in note
+    assert left(_apose_arm_values()) == []
+    assert left({**_humanoid_values(), "part/accessory/ring": values["part/accessory/ring"]}) == []
+
+
+def test_vrm_keeps_pbr_shading_for_materials_without_kata_toon() -> None:
+    draw = {"alpha_mode": "blend", "depth_write": False, "render_queue": -1}
+    pbr = {"open_pbr": {"base_color": [0.9, 0.9, 1.0], "geometry_opacity": 0.3}, "draw": draw}
+    vrm, report = kata.export_vrm(_humanoid_values(material_data=pbr), meta=META)
+    root = _gltf_json(vrm)
+    assert "VRMC_materials_mtoon" not in root["materials"][0].get("extensions", {})
+    assert "VRMC_materials_mtoon" not in root["extensionsUsed"]
+    for key in ("depth_write", "render_queue"):
+        assert f"material skin: draw.{key} unsupported in VRM 1.0 without kata_toon" in report["losses"]
+
+    toon = {**pbr, "kata_toon": {"shading_toony": 0.9}}
+    vrm, _ = kata.export_vrm(_humanoid_values(material_data=toon), meta=META)
+    mtoon = _gltf_json(vrm)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon["transparentWithZWrite"] is False
+    assert mtoon["renderQueueOffsetNumber"] == -1

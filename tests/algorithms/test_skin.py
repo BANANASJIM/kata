@@ -1556,3 +1556,28 @@ def test_pose_skin_remaps_whole_joints_palette_and_mirror_roundtrip() -> None:
     moved_left = skin.pose_skin(mirrored, posed_left)
     np.testing.assert_allclose(moved_right.point["position"][:, 2], 1.5, atol=1e-5)
     np.testing.assert_allclose(moved_left.point["position"][:, 2], 0.0, atol=1e-5)
+
+
+@pytest.mark.gpu
+def test_pose_skin_turns_normals_and_tangents_with_position_morphs() -> None:
+    uv = [[0, 0], [1, 0], [0, 1], [0.5, 0], [1, 1], [0, 1]]
+    g = sheet().replace(
+        point={
+            "skin_joint": [[0]] * 4,
+            "skin_weight": [[1.0]] * 4,
+            "morph/tilt": np.outer(sheet().point["position"][:, 0], [0, 0, 1]),
+        },
+        corner={
+            "uv": uv,
+            "normal": [[0, 0, 1]] * 6,
+            "shading_normal": [[0, 0, 1]] * 6,
+            "tangent": [[1, 0, 0, -1]] * 6,
+        },
+    )
+    out = skin.pose_skin(g, skeleton(), morphs={"tilt": 1.0})
+    half = np.sqrt(0.5)
+    for name in ("normal", "shading_normal"):
+        np.testing.assert_allclose(out.corner[name], [[-half, 0, half]] * 6, atol=1e-6)
+    np.testing.assert_allclose(out.corner["tangent"], [[half, 0, half, -1]] * 6, atol=1e-6)
+    still = skin.pose_skin(g, skeleton(), morphs={"tilt": 0.0})
+    np.testing.assert_array_equal(still.corner["normal"], g.corner["normal"])

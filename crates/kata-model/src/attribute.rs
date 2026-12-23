@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Column, Mesh};
@@ -17,6 +19,46 @@ pub enum Level {
     Edge,
     /// The whole part: one row.
     Part,
+}
+
+impl Level {
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::Point => "@point",
+            Self::Corner => "@corner",
+            Self::Face => "@face",
+            Self::Edge => "@edge",
+            Self::Part => "@part",
+        }
+    }
+}
+
+/// The column name behind a key of `Mesh::attributes`. Columns of several levels can share a name; the last one packed
+/// has it as its key, and the others add their level, as in `color@point`.
+#[must_use]
+pub fn bare_name(key: &str, level: Level) -> &str {
+    key.strip_suffix(level.suffix()).unwrap_or(key)
+}
+
+/// Adds a column under its name, moving a column of another level that holds the name to its own key.
+pub fn insert_column(columns: &mut BTreeMap<String, Attribute>, name: &str, column: Attribute) {
+    if let Some(held) = columns.remove(name)
+        && held.level != column.level
+    {
+        columns.insert(format!("{name}{}", held.level.suffix()), held);
+    }
+    columns.insert(name.to_owned(), column);
+}
+
+impl Mesh {
+    /// The column of one level by its name.
+    #[must_use]
+    pub fn column(&self, level: Level, name: &str) -> Option<&Attribute> {
+        self.attributes
+            .get(name)
+            .filter(|column| column.level == level)
+            .or_else(|| self.attributes.get(&format!("{name}{}", level.suffix())))
+    }
 }
 
 /// How a topology change gives new elements their value.
@@ -202,4 +244,27 @@ pub struct Spec {
     /// Scale blended rows back to unit length.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unit: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_of_several_levels_share_a_name() {
+        let column = |level, value: f32| Attribute {
+            level,
+            ..Attribute::floats(1, [value])
+        };
+        let mut mesh = Mesh::default();
+        for (level, value) in [(Level::Point, 1.0), (Level::Corner, 2.0), (Level::Corner, 3.0)] {
+            insert_column(&mut mesh.attributes, "color", column(level, value));
+        }
+        assert_eq!(mesh.attributes.keys().collect::<Vec<_>>(), ["color", "color@point"]);
+        assert_eq!(mesh.column(Level::Point, "color"), Some(&column(Level::Point, 1.0)));
+        assert_eq!(mesh.column(Level::Corner, "color"), Some(&column(Level::Corner, 3.0)));
+        assert_eq!(mesh.column(Level::Face, "color"), None);
+        assert_eq!(bare_name("color@point", Level::Point), "color");
+        assert_eq!(bare_name("color@point", Level::Corner), "color@point");
+    }
 }

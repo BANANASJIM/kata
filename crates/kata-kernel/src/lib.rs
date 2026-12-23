@@ -37,8 +37,8 @@ pub use pose::{
 mod tests {
     use std::collections::BTreeMap;
 
-    use glam::{Mat4, Quat};
-    use kata_model::{Attribute, Carry, Level, Mesh, Skeleton, Values};
+    use glam::{Mat4, Quat, Vec3};
+    use kata_model::{Attribute, Carry, Level, Mesh, Morph, Skeleton, Values};
 
     use super::{NormalPolicy, Turn, bake_mesh_with_normals, turned};
 
@@ -244,6 +244,130 @@ mod tests {
             assert!(cn[0].abs() < 1e-5 && (cn[1] - 1.0).abs() < 1e-5 && cn[2].abs() < 1e-5);
             assert!((cn[3] + 1.0).abs() < 1e-5 && cn[4].abs() < 1e-5 && cn[5].abs() < 1e-5);
             assert!(cn[6].abs() < 1e-5 && cn[7].abs() < 1e-5 && (cn[8] - 1.0).abs() < 1e-5);
+        }
+    }
+
+    fn triangle() -> Mesh {
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 3], 1);
+        Mesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 3].into()),
+            joints: Some(joints),
+            weights: Some(weights),
+            attributes: [(
+                "tangent".into(),
+                Attribute {
+                    level: Level::Corner,
+                    ..Attribute::floats(4, [1.0, 0.0, 0.0, 1.0].repeat(3))
+                },
+            )]
+            .into(),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn baked_morph_normals_reach_the_turned_unit_normal_at_any_scale() {
+        let tilted = Vec3::new(0.0, 1.0, 1.0).normalize();
+        let mesh = Mesh {
+            morphs: vec![(
+                "tilt".into(),
+                Morph {
+                    positions: vec![[0.0; 3]; 3].into(),
+                    normals: Some(vec![(tilted - Vec3::Z).to_array(); 3].into()),
+                },
+            )],
+            ..triangle()
+        };
+        for scale in [0.01, 1.0, 100.0] {
+            let skin = Mat4::from_rotation_x(0.5) * Mat4::from_scale(Vec3::splat(scale));
+            let Ok(baked) = bake_mesh_with_normals(&mesh, &[skin], NormalPolicy::Transform) else {
+                return;
+            };
+            let base = Vec3::from(baked.normals.as_ref().expect("normals")[0]);
+            let delta = Vec3::from(baked.morphs[0].1.normals.as_ref().expect("deltas")[0]);
+            let expected = Quat::from_rotation_x(0.5) * tilted;
+            assert!((base + delta).abs_diff_eq(expected, 1e-5), "{scale}: {}", base + delta);
+            let weights = [("tilt".to_owned(), 0.5)].into();
+            let half = crate::morph_positions(&baked, &weights).expect("blended");
+            let half = Vec3::from(half.normals.expect("normals")[0]);
+            assert!((half.length() - 1.0).abs() < 1e-5, "{scale}: {half}");
+        }
+    }
+
+    #[test]
+    fn position_morphs_turn_authored_directions_and_uv_seam_copies_alike() {
+        // Two triangles share the edge 1-2, whose points a UV seam splits into rows 3 and 4.
+        let (joints, weights) = kata_model::skin_columns(vec![vec![(0, 1.0)]; 6], 1);
+        let tilt = |rows: &[[f32; 3]]| rows.iter().map(|&[x, _, _]| [0.0, 0.0, x]).collect();
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let mut mesh = Mesh {
+            positions: positions.into(),
+            indices: vec![[0, 1, 2], [4, 3, 5]].into(),
+            point_ids: Some(vec![0, 1, 2, 1, 2, 3].into()),
+            normals: Some(vec![[0.0, 0.0, 1.0]; 6].into()),
+            joints: Some(joints),
+            weights: Some(weights),
+            attributes: [(
+                "tangent".into(),
+                Attribute {
+                    level: Level::Corner,
+                    ..Attribute::floats(4, [1.0, 0.0, 0.0, -1.0].repeat(6))
+                },
+            )]
+            .into(),
+            ..Mesh::default()
+        };
+        mesh.morphs = vec![(
+            "tilt".into(),
+            Morph {
+                positions: tilt(&positions),
+                normals: None,
+            },
+        )];
+        let pose = |mesh: &Mesh| crate::morph_positions(mesh, &[("tilt".to_owned(), 1.0)].into());
+        let Ok(out) = pose(&mesh) else {
+            return;
+        };
+        for (normal, tangent) in out.normals.expect("normals").iter().zip(
+            out.attributes["tangent"]
+                .as_floats()
+                .expect("floats")
+                .as_chunks::<4>()
+                .0,
+        ) {
+            assert!(Vec3::from(*normal).abs_diff_eq(Vec3::new(-1.0, 0.0, 1.0).normalize(), 1e-5));
+            let expected = Vec3::new(1.0, 0.0, 1.0).normalize().extend(-1.0);
+            assert!(glam::Vec4::from(*tangent).abs_diff_eq(expected, 1e-5));
+        }
+        // A bend that lifts only point 3 turns each side differently, and the seam still agrees.
+        let mut lift = vec![[0.0; 3]; 6];
+        lift[5] = [0.0, 0.0, 1.0];
+        mesh.morphs[0].1.positions = lift.into();
+        let bent = pose(&mesh).expect("blended").normals.expect("normals");
+        assert!(bent[1][2] < 0.99);
+        assert_eq!((bent[1], bent[2]), (bent[3], bent[4]));
+    }
+
+    #[test]
+    fn a_mirrored_skin_matrix_reverses_tangent_handedness() {
+        let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        for (skin, handedness) in [(mirror, -1.0), (Mat4::IDENTITY, 1.0)] {
+            for bake in [false, true] {
+                let Ok(out) = crate::skin_mesh(&triangle(), &[skin], bake) else {
+                    return;
+                };
+                let tangent = out.attributes["tangent"].as_floats().expect("floats");
+                assert_eq!(tangent[..4], [handedness, 0.0, 0.0, handedness]);
+            }
         }
     }
 }

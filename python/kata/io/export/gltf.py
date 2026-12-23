@@ -158,6 +158,7 @@ def export_glb(
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
+        manifest,
     )
     resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
@@ -223,6 +224,7 @@ def export_vrm(  # noqa: PLR0913
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
+        manifest,
     )
     resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)

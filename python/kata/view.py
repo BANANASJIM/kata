@@ -412,7 +412,9 @@ def _assign_slot_attribute_color(
         mesh.setdefault("attributes", {})["color"] = rgba
         return
     packed = packing.from_geometry(geometry)
-    mesh.setdefault("attributes", {})["color"] = _map_attribute_rgba(packed["attributes"][attr_name]["values"], bounds)
+    mesh.setdefault("attributes", {})["color"] = _map_attribute_rgba(
+        packing.column(packed, "corner", attr_name)["values"], bounds
+    )
 
 
 def _apply_attribute_colors(

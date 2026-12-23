@@ -1789,3 +1789,37 @@ def test_usd_basis_curves_extent_padded_by_half_max_width(tmp_path: Path) -> Non
     extent = np.asarray(prim.GetExtentAttr().Get(), dtype=np.float32)
     np.testing.assert_allclose(extent[0], [-0.06, -0.06, -0.06], atol=1e-6)
     np.testing.assert_allclose(extent[1], [0.06, 1.06, 0.06], atol=1e-6)
+
+
+def test_usd_faces_outside_material_subsets_stay_unassigned_or_take_the_mesh_material(tmp_path: Path) -> None:
+    points = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]
+    geometry = Geometry.polygons(points, [0, 1, 2, 2, 1, 3]).replace(
+        face={"material": np.array([1, 0], dtype=np.uint16)},
+        whole={"materials": ("", "material/a")},
+    )
+    values: dict[str, Value] = {
+        "part/sheet": geometry,
+        "material/a": Data({"open_pbr": {"base_color": [1.0, 0.0, 0.0]}}),
+        "material/b": Data({"open_pbr": {"base_color": [0.0, 0.0, 1.0]}}),
+        "part/other": geometry.replace(
+            face={"material": np.zeros(2, dtype=np.uint16)}, whole={"materials": ("material/b",)}
+        ),
+    }
+    file = tmp_path / "partial.usda"
+    kata.export_usd(values, path=file)
+
+    def materials() -> list[str]:
+        back, _ = kata.io.external.read(file)
+        part = back["part/sheet"]
+        assert isinstance(part, Geometry)
+        return [part.whole["materials"][i] for i in part.face["material"]]
+
+    assert materials() == ["material/a", ""]
+
+    stage = Usd.Stage.Open(str(file))
+    prims = list(stage.Traverse())
+    (material_b,) = (prim for prim in prims if prim.IsA(UsdShade.Material) and prim.GetName() == "b")
+    (sheet,) = (prim for prim in prims if prim.IsA(UsdGeom.Mesh) and "sheet" in str(prim.GetPath()))
+    UsdShade.MaterialBindingAPI.Apply(sheet).Bind(UsdShade.Material(material_b))
+    stage.Save()
+    assert materials() == ["material/a", "material/b"]

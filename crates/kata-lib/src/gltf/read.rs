@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use glam::Mat4;
 use gltf::accessor::{Dimensions, Iter};
 use gltf::binary::Glb;
 use gltf::json::mesh::Semantic;
@@ -16,7 +17,7 @@ use crate::vrm;
 use super::material::{SPEC_GLOSS, read_library};
 use super::morph;
 use super::skin::{Skins, read_skins};
-use super::{Error, IDENTITY, MTOON, MeshExtras, core_attribute, label};
+use super::{Error, MTOON, MeshExtras, core_attribute, label, place};
 
 pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Error> {
     let Gltf { document, blob } = morph::parse(bytes)?;
@@ -50,24 +51,36 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     };
     vrm::constraint::read(&root, &parts.joints, &mut tree.drivers, &mut report);
     vrm::spring_bone::read(&root, &parts.joints, &mut tree.spring_bones, &mut report);
+    let nodes: Vec<Node> = document.nodes().collect();
+    let parents = place::parents(&document);
     for node in document.nodes() {
         if node.extras().is_some() {
             report.losses.push(format!("dropped extras of node {}", label(&node)));
         }
-        if joints.contains(&node.index()) {
-            continue;
-        }
         let Some(mesh) = node.mesh() else {
-            report.losses.push(format!(
-                "dropped node {} (only mesh and joint nodes are kept)",
-                label(&node)
-            ));
+            if !joints.contains(&node.index()) {
+                report.losses.push(format!(
+                    "dropped node {} (only mesh and joint nodes are kept)",
+                    label(&node)
+                ));
+            }
             continue;
         };
-        if node.skin().is_none() && node.transform().matrix() != IDENTITY {
-            report
-                .losses
-                .push(format!("dropped the transform of unskinned node {}", label(&node)));
+        // glTF ignores the node transform of a skinned mesh.
+        let line = if node.skin().is_none() {
+            place::lineage(&parents, node.index())?
+        } else {
+            Vec::new()
+        };
+        let world = line.iter().rev().fold(Mat4::IDENTITY, |world, &at| {
+            world * Mat4::from_cols_array_2d(&nodes[at].transform().matrix())
+        });
+        if let Some(joint) = line.iter().find_map(|&at| parts.joints.get(&(at as u64))) {
+            report.losses.push(format!(
+                "node {} moves with joint {joint}; Kata places its unskinned mesh at rest, so bind it to the joint to \
+                 pose it",
+                label(&node)
+            ));
         }
         let mesh_extras = target_names(mesh.extras(), &format!("mesh {:?}", mesh.name()), &mut report)?;
         let base = node_path(&node, &mesh, &mut report)?;
@@ -94,6 +107,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             let mut part = read_primitive(primitive, &path, names, data, &mut report)?;
             let remap = node.skin().map(|skin| remaps[skin.index()].as_slice());
             remap_skin(&mut part, remap, &path, &mut report)?;
+            place::place(&mut part, world);
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             tree.parts.insert(path, part);
         }

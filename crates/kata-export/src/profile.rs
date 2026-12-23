@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
 use crate::Error;
@@ -21,7 +21,26 @@ pub struct Profile {
     pub mtoon_ranges: BTreeMap<String, [Option<Number>; 2]>,
     pub meta: MetaRules,
     pub rest: Rest,
+    pub look_at: LookAt,
     pub not_written: Vec<String>,
+}
+
+/// The bones and expressions that can turn the gaze, and how far each kind goes at the largest input angle.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookAt {
+    pub head: String,
+    pub eyes: [String; 2],
+    pub expressions: Vec<String>,
+    pub bone: RangeMap,
+    pub expression: RangeMap,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RangeMap {
+    pub input_max_value: f32,
+    pub output_scale: f32,
 }
 
 #[derive(Debug, Deserialize)]

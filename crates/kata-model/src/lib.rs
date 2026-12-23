@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use attribute::{Attribute, Carry, Level, Spec, Values, VectorTransform};
+pub use attribute::{Attribute, Carry, Level, Spec, Values, VectorTransform, bare_name, insert_column};
 pub use ids::element_id;
 pub use material::{
     AlphaMode, ColorSpace, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap,

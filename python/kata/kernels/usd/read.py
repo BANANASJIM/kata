@@ -135,27 +135,23 @@ def _read_region_subsets(
     return regions
 
 
+def _bound_material_name(ctx: _StageContext, prim: Any) -> str | None:
+    bound_mat, _ = ctx.pxr.usd_shade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+    if not bound_mat or not bound_mat.GetPrim().IsValid():
+        return None
+    return ctx.mat_path_to_name.get(str(bound_mat.GetPrim().GetPath()))
+
+
 def _read_material_subsets(
     ctx: _StageContext, mesh: Any, topo: MeshTopo, old_to_new: dict[int, int] | None
 ) -> tuple[list[str], NDArray[np.uint16] | None]:
     pxr = ctx.pxr
     mat_subsets = pxr.usd_geom.Subset.GetGeomSubsets(mesh, pxr.usd_geom.Tokens.face, "materialBind")
-    if not mat_subsets:
-        bound_mat, _ = pxr.usd_shade.MaterialBindingAPI(mesh.GetPrim()).ComputeBoundMaterial()
-        if bound_mat and bound_mat.GetPrim().IsValid():
-            mat_name = ctx.mat_path_to_name.get(str(bound_mat.GetPrim().GetPath()))
-            if mat_name is not None:
-                return [mat_name], np.zeros(topo.n_faces, dtype=np.uint16)
-        return [], None
-
     mat_names: list[str] = []
     mat_to_idx: dict[str, int] = {}
     assigned = np.full(topo.n_faces, -1, dtype=np.int32)
     for subset in mat_subsets:
-        bound_mat, _ = pxr.usd_shade.MaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial()
-        if not bound_mat or not bound_mat.GetPrim().IsValid():
-            continue
-        mat_name = ctx.mat_path_to_name.get(str(bound_mat.GetPrim().GetPath()))
+        mat_name = _bound_material_name(ctx, subset.GetPrim())
         if mat_name is None:
             continue
         if mat_name not in mat_to_idx:
@@ -164,9 +160,18 @@ def _read_material_subsets(
         raw_idx = subset.GetIndicesAttr().Get()
         if raw_idx is not None and len(raw_idx) > 0:
             assigned[_map_subset_indices(raw_idx, topo.n_faces, old_to_new)] = mat_to_idx[mat_name]
+    # Faces outside every subset take the material of the whole mesh. "" marks none.
+    mesh_mat = _bound_material_name(ctx, mesh.GetPrim())
     if not mat_names:
-        return [], None
-    return mat_names, np.where(assigned < 0, 0, assigned).astype(np.uint16)
+        return ([], None) if mesh_mat is None else ([mesh_mat], np.zeros(topo.n_faces, dtype=np.uint16))
+    loose = assigned < 0
+    if loose.any():
+        rest = mesh_mat or ""
+        if rest not in mat_to_idx:
+            mat_to_idx[rest] = len(mat_names)
+            mat_names.append(rest)
+        assigned[loose] = mat_to_idx[rest]
+    return mat_names, assigned.astype(np.uint16)
 
 
 def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] | None:

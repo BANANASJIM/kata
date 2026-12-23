@@ -5,8 +5,8 @@ use crate::{
 };
 use glam::Vec3;
 use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, rest_to};
-use kata_model::PartTree;
 use kata_model::standard::standard;
+use kata_model::{PartTree, SemanticPath};
 use std::collections::BTreeMap;
 
 pub fn faces_backward(
@@ -122,6 +122,7 @@ pub fn rest(
         };
         entry(manifest, kind, "rest pose", notes.join("; "));
     }
+    left_note(&rested.left, profile, manifest);
     if !turned.is_empty() && normals == NormalPolicy::Recompute {
         let recomputed_parts = rested
             .tree
@@ -143,6 +144,25 @@ pub fn rest(
     }
     plane_notes(&rested.tree, profile, humanoid, backward, manifest);
     Ok(rested.tree)
+}
+
+fn left_note(left: &[SemanticPath], profile: &Profile, manifest: &mut Manifest) {
+    if left.is_empty() {
+        return;
+    }
+    let left: Vec<&str> = left.iter().map(SemanticPath::as_str).collect();
+    entry(
+        manifest,
+        Kind::Suspect,
+        "rest pose",
+        format!(
+            "unskinned parts stay in the authored pose while the skinned ones turn to the {} {}: {}; bind them to a \
+             joint to carry them",
+            profile.name,
+            profile.rest.name,
+            left.join(", ")
+        ),
+    );
 }
 
 const fn mirrored([x, y, z]: [f32; 3], backward: bool) -> [f32; 3] {

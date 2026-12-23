@@ -39,8 +39,15 @@ pub(super) fn transport(
     authored: &Rows,
     bases: Option<(&Rows, &Rows)>,
 ) -> Rows {
-    let old = area_sums_f64(faces, before);
-    let new = area_sums_f64(faces, after);
+    turned_rows(
+        &area_sums_f64(faces, before),
+        &area_sums_f64(faces, after),
+        authored,
+        bases,
+    )
+}
+
+fn turned_rows(old: &[DVec3], new: &[DVec3], authored: &Rows, bases: Option<(&Rows, &Rows)>) -> Rows {
     authored
         .iter()
         .enumerate()
@@ -125,7 +132,8 @@ fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
     sums
 }
 
-fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
+/// `frames` sums the area normals around each vertex at the given positions.
+fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh, frames: impl Fn(&[[f32; 3]]) -> Vec<DVec3>) {
     let std = core_standard();
     let has_vectors = out
         .attributes
@@ -156,8 +164,8 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
         }
         return;
     }
-    let old = area_sums_f64(&mesh.indices, &mesh.positions);
-    let new = area_sums_f64(&out.indices, &out.positions);
+    let old = frames(&mesh.positions);
+    let new = frames(&out.positions);
     for (name, attr) in &mut out.attributes {
         let Some(transform) = std.vector_transform(attr.level, name) else {
             continue;
@@ -186,6 +194,38 @@ fn transport_vector_attributes(mesh: &Mesh, out: &mut Mesh) {
             _ => {}
         }
     }
+}
+
+/// The mesh at new positions, its authored directions turned with the surface. UV seam copies turn as one.
+pub fn moved_to(mesh: &Mesh, positions: Rows) -> Mesh {
+    let mut first = std::collections::HashMap::new();
+    let twins: Vec<u32> = (0_u32..)
+        .zip(mesh.point_keys().iter())
+        .map(|(v, &point)| {
+            let normal = mesh.normals.as_ref().map(|n| n[v as usize].map(f32::to_bits));
+            *first.entry((point, normal)).or_insert(v)
+        })
+        .collect();
+    let welded: Vec<[u32; 3]> = mesh
+        .indices
+        .iter()
+        .map(|face| face.map(|v| twins[v as usize]))
+        .collect();
+    let frames = |at: &[[f32; 3]]| -> Vec<DVec3> {
+        let sums = area_sums_f64(&welded, at);
+        twins.iter().map(|&v| sums[v as usize]).collect()
+    };
+    let normals = mesh
+        .normals
+        .as_ref()
+        .map(|old| turned_rows(&frames(&mesh.positions), &frames(&positions), old, None));
+    let mut out = Mesh {
+        positions,
+        normals,
+        ..mesh.clone()
+    };
+    transport_vector_attributes(mesh, &mut out, frames);
+    out
 }
 
 #[must_use]
@@ -273,7 +313,7 @@ pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Opt
             ..mesh.clone()
         };
         if moved {
-            transport_vector_attributes(mesh, &mut out);
+            transport_vector_attributes(mesh, &mut out, |at| area_sums_f64(&mesh.indices, at));
         }
         out
     })

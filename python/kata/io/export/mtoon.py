@@ -7,6 +7,8 @@ from kata.io.export.common import _EPS, _MAX_SPAN_NL, _MM_PER_M, _TWO_STOPS, _is
 from kata.io.export.pbr import _color3
 from kata.io.export.textures import _ImageRegistry, _make_tex_ref
 
+_MTOON_DRAW = ("depth_write", "render_queue")
+
 
 def _fit_ramp(ramp: Mapping[str, Any], subject: str, manifest: list[dict[str, Any]]) -> tuple[float, float] | None:
     if ramp.get("rows"):
@@ -240,6 +242,14 @@ def _map_kata_toon_to_mtoon(
     images: _ImageRegistry,
 ) -> dict[str, Any] | None:
     subject = f"material {mat_name}"
+    if not kata_toon:
+        # Writing the extension for draw state alone would switch viewers from PBR to MToon shading.
+        for key in _MTOON_DRAW:
+            if key in draw:
+                _manifest_entry(
+                    images.manifest, "dropped", subject, f"draw.{key} unsupported in VRM 1.0 without kata_toon"
+                )
+        return None
     mtoon: dict[str, Any] = {}
     if "depth_write" in draw:
         mtoon["transparentWithZWrite"] = bool(draw["depth_write"])

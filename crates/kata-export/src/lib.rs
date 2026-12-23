@@ -1,12 +1,14 @@
 //! Lossy export of a character to a target format, with a manifest of what was lost.
 mod driver;
 mod humanoid;
+mod look_at;
 mod mtoon;
 mod profile;
 mod rest;
 mod spring_bone;
 
 use humanoid::{edge, humanoid};
+use look_at::look_at;
 use rest::{faces_backward, rest};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -451,18 +453,34 @@ pub fn export_mtoon(
             format!("{binds} morph binds written as expressions"),
         );
     }
-    if !profile.not_written.is_empty() {
+    let look_at = look_at(&target, profile, &humanoid, &expressions, &mut manifest);
+    let not_written: Vec<&str> = profile
+        .not_written
+        .iter()
+        .map(String::as_str)
+        .chain(look_at.is_none().then_some("lookAt"))
+        .collect();
+    if !not_written.is_empty() {
         entry(
             &mut manifest,
             Kind::Defaulted,
             "not written",
-            format!("{} (consumers use their defaults)", profile.not_written.join(", ")),
+            format!("{} (consumers use their defaults)", not_written.join(", ")),
         );
     }
     let human_bones: Map<String, Value> = humanoid
         .iter()
         .map(|(bone, &joint)| (bone.clone(), json!({"node": built.joint_nodes[joint]})))
         .collect();
+    let mut extension = json!({
+        "specVersion": profile.spec_version,
+        "meta": meta,
+        "humanoid": {"humanBones": human_bones},
+        "expressions": expressions,
+    });
+    if let Some(look_at) = look_at {
+        extension["lookAt"] = look_at;
+    }
     built
         .root
         .as_object_mut()
@@ -471,15 +489,7 @@ pub fn export_mtoon(
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .expect("extensions is an object")
-        .insert(
-            VRM.into(),
-            json!({
-                "specVersion": profile.spec_version,
-                "meta": meta,
-                "humanoid": {"humanBones": human_bones},
-                "expressions": expressions,
-            }),
-        );
+        .insert(VRM.into(), extension);
     spring_bone::write(&target, &mut built, &mut manifest)?;
     vrm_extensions(&mut built.root, &target, has_mtoon);
     Ok((built.to_glb()?, manifest))

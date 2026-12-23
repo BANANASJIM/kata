@@ -38,8 +38,15 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
         for bind in pose["morphs"]:
             morphs[bind["slot"], bind["morph"]] += weight * bind["weight"]
         for joint, turn in pose["joints"].items():
+            degrees = turn["degrees"] * weight
+            if degrees == 0:
+                continue
             axis = np.asarray(turn["axis"], dtype=float)
-            rotations[joint] += axis / np.linalg.norm(axis) * turn["degrees"] * weight
+            length = np.linalg.norm(axis)
+            if not (np.isfinite(length) and length > 0):
+                message = f"expression {name} turns joint {joint} about {turn['axis']}; give a finite nonzero axis"
+                raise ValueError(message)
+            rotations[joint] += axis / length * degrees
     joints = {}
     for joint, vector in rotations.items():
         degrees = float(np.linalg.norm(vector))

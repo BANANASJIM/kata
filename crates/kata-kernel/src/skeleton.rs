@@ -15,12 +15,13 @@ pub fn append_chains(
     let mut rotations = skeleton.rotations.to_vec();
     let mut scales = skeleton.scales.to_vec();
     let mut binds = skeleton.inverse_binds.to_vec();
-    let bind = match parent {
+    // Positions are in the current model space, which the inverse binds leave once the skeleton is posed.
+    let to_parent = match parent {
         Some(id) => {
-            let row = binds
+            let world = *crate::pose::worlds(skeleton)
                 .get(usize::from(id))
                 .ok_or_else(|| format!("no parent joint {id}"))?;
-            Affine3A::from_mat4(crate::matrix(row))
+            Affine3A::from_mat4(world).inverse()
         }
         None => Affine3A::IDENTITY,
     };
@@ -34,13 +35,13 @@ pub fn append_chains(
             if !taken.insert(joint) {
                 return Err(format!("joint {joint} already exists; choose a unique joint name"));
             }
-            let point = bind.transform_point3(Vec3::from(*position));
+            let point = to_parent.transform_point3(Vec3::from(*position));
             names.push(joint.clone());
             parents.push(previous.map_or(-1, i32::from));
             translations.push((point - last).to_array());
             rotations.push(Quat::IDENTITY.to_array());
             scales.push(Vec3::ONE.to_array());
-            binds.push(crate::rows(Mat4::from(Affine3A::from_translation(-point) * bind)));
+            binds.push(crate::rows(Mat4::from(Affine3A::from_translation(-point) * to_parent)));
             ids.push(id);
             previous = Some(id);
             last = point;
@@ -57,4 +58,32 @@ pub fn append_chains(
         inverse_binds: binds.into(),
     };
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_land_on_their_model_space_positions_under_a_posed_parent() {
+        let mut skeleton = Skeleton {
+            names: ["head".into()].into(),
+            parents: [-1].into(),
+            translations: [[0.0, 1.0, 0.0]].into(),
+            rotations: [Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array()].into(),
+            scales: [[2.0; 3]].into(),
+            bind_reference: None,
+            inverse_binds: [crate::rows(Mat4::from_translation(Vec3::NEG_Y))].into(),
+        };
+        let targets = [[0.0, 1.0, 0.5], [0.1, 0.8, 0.6]];
+        let chain = vec![("a".to_owned(), targets[0]), ("b".to_owned(), targets[1])];
+        append_chains(&mut skeleton, Some(0), &[chain]).expect("appended");
+        let worlds = crate::pose::worlds(&skeleton);
+        for (at, target) in [1, 2].into_iter().zip(targets) {
+            let placed = worlds[at].w_axis.truncate();
+            assert!(placed.abs_diff_eq(Vec3::from(target), 1e-6), "{placed} vs {target:?}");
+            let skinning = worlds[at] * crate::matrix(&skeleton.inverse_binds[at]);
+            assert!(skinning.abs_diff_eq(Mat4::IDENTITY, 1e-5), "{skinning}");
+        }
+    }
 }
