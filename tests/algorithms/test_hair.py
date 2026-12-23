@@ -1539,6 +1539,7 @@ def test_hair_canopy_parting_seam_crown_and_per_seam_longitudinal_flute_depth() 
         )
         _assert_shading_and_dual_uv(canopy)
         assert rep["parted"] is True
+        assert rep["warnings"] == []
         assert rep["wrap"] is wrap
         assert rep["strands"] == n_r + n_l
         assert _manifold_audit(canopy) == (0, 0, 0), f"parted ({n_r},{n_l},wrap={wrap},seam={seam_n}) not watertight"
@@ -1810,6 +1811,50 @@ def _outer_normal_splits_and_max_dihedral(mesh: Geometry) -> tuple[int, float]:
         default=0.0,
     )
     return splits, max_dih
+
+
+def test_hair_canopy_warns_when_bank_roots_sit_on_the_parting_seam() -> None:
+    seam_z = np.linspace(-0.045, 0.045, 7)
+    root_seam = hair.hair_guides(
+        guides={"part": {"points": [[0.0, 0.1, z] for z in seam_z], "normal": [0.0, 1.0, 0.0]}}
+    )
+
+    def parted(right_m: float, left_m: float, seam_depth_m: float | None, lift_m: float = 0.0) -> list[str]:
+        specs = {
+            f"{name}{idx}": {
+                "points": [
+                    [sign * offset, 0.1 + lift_m, z],
+                    [sign * (offset + 0.05), 0.085, z],
+                    [sign * (offset + 0.08), 0.0, z],
+                ],
+                "width": 0.026,
+                "thickness": 0.007,
+                "normal": [[0.0, 1.0, 0.0], [sign * 0.7, 0.7, 0.0], [sign, 0.0, 0.0]],
+            }
+            for name, sign, offset in (("a_right", 1.0, right_m), ("b_left", -1.0, left_m))
+            for idx, z in enumerate((-0.03, 0.0, 0.03))
+        }
+        _, report = hair.hair_canopy(
+            hair.hair_guides(guides=specs), root_seam=root_seam, bank=[0, 0, 0, 1, 1, 1], seam_depth_m=seam_depth_m
+        )
+        warnings = report["warnings"]
+        assert isinstance(warnings, list)
+        return warnings
+
+    (both,) = parted(0.0, 0.0, 0.004)
+    assert "strands [0, 1, 2, 3, 4, 5]" in both
+    assert "root_seam" in both
+    # Height above the seam is not sideways clearance.
+    assert len(parted(0.0, 0.0, 0.004, lift_m=0.003)) == 1
+    (one_bank,) = parted(0.014, 0.0005, 0.004)
+    assert "strands [3, 4, 5]" in one_bank
+    # The needed width grows with the seam depth, from a 1 mm floor.
+    assert parted(0.0015, 0.0015, 0.004) == []
+    assert len(parted(0.0015, 0.0015, 0.008)) == 1
+    assert parted(0.014, 0.014, 0.004) == []
+    # Without a recess there is no slot to collapse into.
+    assert parted(0.0, 0.0, 0.0) == []
+    assert parted(0.0, 0.0, None) == []
 
 
 def _radial_parted_crown_fixtures() -> tuple[Geometry, Geometry]:

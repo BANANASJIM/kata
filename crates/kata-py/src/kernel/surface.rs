@@ -190,6 +190,11 @@ fn cage(Geometry(mut mesh): Geometry) -> Mesh {
 }
 
 #[pyfunction]
+pub(super) fn kernel_subd_max_sharpness() -> u32 {
+    subd::crease::POLICY.max_sharpness
+}
+
+#[pyfunction]
 pub(super) fn kernel_subd_evaluate(
     py: Python<'_>,
     geometry: Geometry,

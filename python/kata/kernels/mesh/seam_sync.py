@@ -14,6 +14,15 @@ from kata.kernels.mesh.seam import (
     closest_loop_pair,
     match_loop_order,
 )
+from kata.kernels.mesh.seam_curve import (
+    CORNER_SHARPNESS,
+    boundary_sharpness,
+    eval_stencils,
+    eval_unit_stencils,
+    limit_stencils,
+    loop_corner_sharpness,
+    residual_sharpness,
+)
 from kata.kernels.mesh.topology import (
     EPS,
     polygon_boundary_loops,
@@ -25,7 +34,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    type Stencil = list[tuple[int, float]]
+    from kata.kernels.mesh.seam_curve import Stencil
 
 _MIN_SKIN_WEIGHT = 1e-12
 _VEC3_DIM = 3
@@ -113,67 +122,18 @@ def _select_loops(
     return faces_t, loop_s, loop_t
 
 
-def _cubic_bspline_stencil(loop_s: Sequence[int], seg_index: int, t: float) -> Stencil:
-    """Uniform cubic B-spline limit-curve stencil matching Catmull-Clark boundary evaluation."""
-    n_s = len(loop_s)
-    om = 1.0 - t
-    t2 = t * t
-    t3 = t2 * t
-    weights = (
-        (om * om * om) / 6.0,
-        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-        t3 / 6.0,
-    )
-    rows = (
-        loop_s[(seg_index - 1) % n_s],
-        loop_s[seg_index % n_s],
-        loop_s[(seg_index + 1) % n_s],
-        loop_s[(seg_index + 2) % n_s],
-    )
-    merged: dict[int, float] = {}
-    for row, w in zip(rows, weights, strict=True):
-        if w > EPS:
-            merged[row] = merged.get(row, 0.0) + w
-    return list(merged.items())
-
-
-def _eval_stencil_vectors(vectors: NDArray[np.float64], stencil: Stencil) -> NDArray[np.float64]:
-    out = np.zeros(_VEC3_DIM, dtype=np.float64)
-    for row, weight in stencil:
-        out += weight * vectors[row]
-    return out
-
-
 def _match_fine_target_to_coarse_source(
     pos_s: NDArray[np.float64],
     loop_s: Sequence[int],
+    sharp_s: NDArray[np.float64],
     pos_t: NDArray[np.float64],
     loop_t: Sequence[int],
 ) -> list[tuple[int, Stencil]]:
-    """Align a fine target loop onto the smooth closed Catmull-Clark/cubic B-spline limit curve of `loop_s`."""
-    n_s, n_t = len(loop_s), len(loop_t)
-    ratio = n_t // n_s
-    ref_pts = np.empty((n_t, _VEC3_DIM), dtype=np.float64)
-    stencils: list[Stencil] = []
-    for k in range(n_s):
-        for j in range(ratio):
-            stencil = _cubic_bspline_stencil(loop_s, k, j / ratio)
-            ref_pts[k * ratio + j] = _eval_stencil_vectors(pos_s, stencil)
-            stencils.append(stencil)
-    best_key = (math.inf, math.inf)
-    best_rows = list(loop_t)
-    for rev in (False, True):
-        cand = list(reversed(loop_t)) if rev else list(loop_t)
-        pt = pos_t[cand]
-        for shift in range(n_t):
-            rolled = np.roll(pt, -shift, axis=0)
-            gaps = np.asarray(np.linalg.norm(ref_pts - rolled, axis=1), dtype=np.float64)
-            key = (float(gaps.max()), float(gaps.mean()))
-            if key < best_key:
-                best_key = key
-                best_rows = cand[shift:] + cand[:shift]
-    return list(zip(best_rows, stencils, strict=True))
+    """Align a fine target loop onto the closed Catmull-Clark limit curve of `loop_s`."""
+    n_t = len(loop_t)
+    stencils = limit_stencils(loop_s, sharp_s, np.arange(n_t) / (n_t // len(loop_s)))
+    rows, _, _ = match_loop_order(eval_stencils(pos_s, stencils), range(n_t), pos_t, loop_t)
+    return list(zip(rows, stencils, strict=True))
 
 
 def _match_coarse_target_to_fine_source(
@@ -206,6 +166,7 @@ def _match_coarse_target_to_fine_source(
 def _match_general_polyline(
     pos_s: NDArray[np.float64],
     loop_s: Sequence[int],
+    sharp_s: NDArray[np.float64],
     pos_t: NDArray[np.float64],
     loop_t: Sequence[int],
 ) -> list[tuple[int, Stencil]]:
@@ -215,8 +176,8 @@ def _match_general_polyline(
     p0 = pos_s[u_rows]
     seg = pos_s[v_rows] - p0
     seg_len2 = np.asarray(np.einsum("ij,ij->i", seg, seg), dtype=np.float64)
-    out: list[tuple[int, Stencil]] = []
-    for row_t in loop_t:
+    params = np.empty(len(loop_t), dtype=np.float64)
+    for k, row_t in enumerate(loop_t):
         pt = pos_t[row_t]
         w = pt[None, :] - p0
         t_raw = np.where(seg_len2 > EPS * EPS, np.einsum("ij,ij->i", w, seg) / np.maximum(seg_len2, EPS * EPS), 0.0)
@@ -224,13 +185,14 @@ def _match_general_polyline(
         proj = p0 + t_clamped[:, None] * seg
         d2 = np.asarray(np.einsum("ij,ij->i", pt[None, :] - proj, pt[None, :] - proj), dtype=np.float64)
         best = int(np.argmin(d2))
-        out.append((row_t, _cubic_bspline_stencil(loop_s, best, float(t_clamped[best]))))
-    return out
+        params[k] = best + float(t_clamped[best])
+    return list(zip(loop_t, limit_stencils(loop_s, sharp_s, params), strict=True))
 
 
 def _match_boundary_correspondence(
     pos_s: NDArray[np.float64],
     loop_s: Sequence[int],
+    sharp_s: NDArray[np.float64],
     pos_t: NDArray[np.float64],
     loop_t: Sequence[int],
 ) -> list[tuple[int, Stencil]]:
@@ -239,10 +201,10 @@ def _match_boundary_correspondence(
         matched_t, _, _ = match_loop_order(pos_s, loop_s, pos_t, loop_t)
         return [(matched_t[k], [(loop_s[k], 1.0)]) for k in range(n_t)]
     if n_t % n_s == 0:
-        return _match_fine_target_to_coarse_source(pos_s, loop_s, pos_t, loop_t)
+        return _match_fine_target_to_coarse_source(pos_s, loop_s, sharp_s, pos_t, loop_t)
     if n_s % n_t == 0:
         return _match_coarse_target_to_fine_source(pos_s, loop_s, pos_t, loop_t)
-    return _match_general_polyline(pos_s, loop_s, pos_t, loop_t)
+    return _match_general_polyline(pos_s, loop_s, sharp_s, pos_t, loop_t)
 
 
 def _polygon_adjacency(faces: Sequence[Sequence[int]]) -> dict[int, set[int]]:
@@ -367,25 +329,6 @@ def _rotate_by_rotvec(vec: NDArray[np.float64], rotvec: NDArray[np.float64]) -> 
     rotated = vec * cos_t + np.cross(axis, vec) * sin_t + axis * (float(np.dot(axis, vec)) * (1.0 - cos_t))
     norm = float(np.linalg.norm(rotated))
     return rotated / norm if norm > EPS else vec
-
-
-def _interpolate_unit_vectors(
-    src_vectors: NDArray[np.float64],
-    correspondence: Sequence[tuple[int, Stencil]],
-) -> NDArray[np.float64]:
-    out = np.zeros((len(correspondence), _VEC3_DIM), dtype=np.float64)
-    for k, (_, stencil) in enumerate(correspondence):
-        vec = _eval_stencil_vectors(src_vectors, stencil)
-        length = float(np.linalg.norm(vec))
-        if length > EPS:
-            out[k] = vec / length
-        else:
-            for row, _ in stencil:
-                fb_len = float(np.linalg.norm(src_vectors[row]))
-                if fb_len > EPS:
-                    out[k] = src_vectors[row] / fb_len
-                    break
-    return out
 
 
 def _max_normal_angle_deg(
@@ -656,6 +599,31 @@ def _pin_seam_morphs(
     return updates, len(updates)
 
 
+def _sync_corner_sharpness(
+    sharp_s: NDArray[np.float64],
+    target: SeamMesh,
+    seam_rows: Sequence[int],
+) -> tuple[dict[str, NDArray[np.float32]], int]:
+    """Give the target seam what remains of `sharp_s` at its subdivision level, clearing any other value.
+
+    Each subdivision doubles the loop, so a target whose vertex count is not the source's times a power of two has no
+    matching level and keeps its own column.
+    """
+    ratio, remainder = divmod(len(seam_rows), len(sharp_s))
+    if remainder or ratio.bit_count() != 1:
+        return {}, 0
+    synced = np.zeros(len(seam_rows), dtype=np.float32)
+    synced[::ratio] = residual_sharpness(sharp_s, ratio.bit_length() - 1)
+    changed = int(np.count_nonzero(synced != loop_corner_sharpness(target.point, seam_rows)))
+    if not changed:
+        return {}, 0
+    column = np.zeros(len(target.point["position"]), dtype=np.float32)
+    if CORNER_SHARPNESS in target.point:
+        column[:] = target.point[CORNER_SHARPNESS]
+    column[list(seam_rows)] = synced
+    return {CORNER_SHARPNESS: column}, changed
+
+
 def _sync_positions(
     target: SeamMesh,
     pos_t: NDArray[np.float64],
@@ -702,11 +670,12 @@ def _sync_normals(
     source, target = meshes
     pos_s, new_pos = pos_pair
     pos_t = np.asarray(target.point["position"], dtype=np.float64)
+    stencils = [stencil for _, stencil in correspondence]
     src_tris, src_tf = source.triangles_fn()
     tgt_tris, tgt_tf = target.triangles_fn()
     src_geom_vn = _smooth_vertex_normals(pos_s, source.corner["point"], source.face["size"], src_tris, src_tf)
     src_vnorm = _mesh_vnorm(source, pos_s, src_geom_vn)
-    ref_normals = _interpolate_unit_vectors(src_vnorm, correspondence)
+    ref_normals = eval_unit_stencils(src_vnorm, stencils)
 
     tgt_geom_before = _smooth_vertex_normals(pos_t, target.corner["point"], target.face["size"], tgt_tris, tgt_tf)
     max_angle_before = _max_normal_angle_deg(ref_normals, _mesh_vnorm(target, pos_t, tgt_geom_before), band.seam_rows)
@@ -741,7 +710,7 @@ def _sync_normals(
                 base_shade,
                 target.corner["point"],
                 len(pos_t),
-                _interpolate_unit_vectors(src_shade, correspondence),
+                eval_unit_stencils(src_shade, stencils),
                 band,
             )
     else:
@@ -761,7 +730,7 @@ def _sync_normals(
             else tgt_geom_after
         )
         point_updates["outline_normal"] = _sync_point_normal_channel(
-            base_outline, _interpolate_unit_vectors(src_outline, correspondence), band
+            base_outline, eval_unit_stencils(src_outline, stencils), band
         )
     return point_updates, corner_updates, max_angle_before, max_angle_after
 
@@ -771,7 +740,7 @@ def sync_seam(
     target: SeamMesh,
     options: SeamSyncOptions | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    """Synchronize target open boundary loop positions, normals, outline normals, morphs, and skin weights to source."""
+    """Synchronize target open boundary loop positions, corner sharpness, normals, morphs, and skin to source."""
     opts = SeamSyncOptions() if options is None else options
     _validate_options(opts)
     resolve_s, resolve_t = opts.explicit_loops
@@ -779,10 +748,11 @@ def sync_seam(
 
     pos_s = np.asarray(source.point["position"], dtype=np.float64)
     pos_t = np.asarray(target.point["position"], dtype=np.float64)
-    correspondence = _match_boundary_correspondence(pos_s, loop_s, pos_t, loop_t)
+    sharp_s = boundary_sharpness(source.point, source.edge, loop_s)
+    correspondence = _match_boundary_correspondence(pos_s, loop_s, sharp_s, pos_t, loop_t)
     seam_rows = [row_t for row_t, _ in correspondence]
 
-    ref_pos = np.asarray([_eval_stencil_vectors(pos_s, stencil) for _, stencil in correspondence], dtype=np.float64)
+    ref_pos = eval_stencils(pos_s, [stencil for _, stencil in correspondence])
     gaps_before = np.asarray(np.linalg.norm(pos_t[seam_rows] - ref_pos, axis=1), dtype=np.float64)
     max_gap_before = float(gaps_before.max()) if len(gaps_before) else 0.0
     if max_gap_before > opts.max_distance_m:
@@ -795,9 +765,12 @@ def sync_seam(
     whole_updates: dict[str, Any] = {}
 
     new_pos = pos_t
+    corners_synced = 0
     if opts.sync_position and float(opts.position_blend) > 0.0:
         new_pos, pos_updates = _sync_positions(target, pos_t, ref_pos, band, float(opts.position_blend))
         point_updates.update(pos_updates)
+        corner_sharpness, corners_synced = _sync_corner_sharpness(sharp_s, target, seam_rows)
+        point_updates.update(corner_sharpness)
 
     pinned_morphs = 0
     if opts.pin_morphs:
@@ -839,6 +812,7 @@ def sync_seam(
         "max_gap_after_m": max_gap_after,
         "max_normal_angle_before_deg": max_angle_before,
         "max_normal_angle_after_deg": max_angle_after,
+        "corner_sharpness_synced": corners_synced,
         "skin_rows_synced": skin_rows_synced,
         "pinned_morphs": pinned_morphs,
         "transition_vertices": band.transition_count,

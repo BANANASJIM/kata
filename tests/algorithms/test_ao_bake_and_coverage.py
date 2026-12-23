@@ -107,10 +107,53 @@ def test_texture_bake_attribute_ao_outline_width_and_rgb() -> None:
     )
     assert float(bled.pixels[0, 5]) > 0.8
 
-    with pytest.raises(ValueError, match="no point or corner attribute"):
+    with pytest.raises(ValueError, match="no point, corner or face attribute"):
         texture.bake_attribute(quad, "missing_attr", width=4, height=4)
     with pytest.raises(TypeError, match="real numbers"):
         texture.bake_attribute(quad, "color", width=4, height=4, background=[True, False, True])
+
+
+def test_texture_bake_attribute_fills_each_face_with_its_own_value() -> None:
+    # A quad on the left half of UV space and a triangle on the lower-left of the right half.
+    positions = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0]], dtype=np.float32)
+    uv = np.array([[0, 0], [0.5, 0], [0.5, 1], [0, 1], [0.5, 0], [1, 0], [0.5, 1]], dtype=np.float32)
+    geometry = Geometry(
+        point={"id": np.arange(5, dtype=np.uint64), "position": positions},
+        corner={"point": np.array([0, 1, 2, 3, 1, 4, 2], dtype=np.uint32), "uv": uv},
+        face={
+            "id": np.array([10, 20], dtype=np.uint64),
+            "size": np.array([4, 3], dtype=np.uint32),
+            "region/sdf_front": np.array([True, False]),
+            "group": np.array([7, 23], dtype=np.int32),
+            "tint": np.array([[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], dtype=np.float32),
+        },
+    )
+
+    mask = texture.bake_attribute(geometry, "region/sdf_front", width=8, height=8, bleed_radius=0)
+    assert mask.pixels.dtype == np.uint8
+    assert (mask.pixels[:, :4] == 255).all()
+    assert (mask.pixels[:, 4:] == 0).all()
+
+    group = texture.bake_attribute(
+        geometry, "group", width=8, height=8, bleed_radius=0, background=-1.0, dtype="float32"
+    ).pixels
+    assert (group[:, :4] == 7.0).all()
+    assert group[0, 4] == 23.0
+    assert group[7, 7] == -1.0
+    assert set(np.unique(group).tolist()) == {-1.0, 7.0, 23.0}
+
+    tint = texture.bake_attribute(geometry, "tint", level="face", width=8, height=8, dtype="float32").pixels
+    np.testing.assert_array_equal(tint[0, 0], geometry.face["tint"][0])
+    np.testing.assert_array_equal(tint[0, 4], geometry.face["tint"][1])
+
+    # A corner or point column of the same name wins unless the face level is explicit.
+    shadowed = geometry.replace(point={"group": np.zeros(5, dtype=np.int32)})
+    auto = texture.bake_attribute(shadowed, "group", width=8, height=8, dtype="float32").pixels
+    explicit = texture.bake_attribute(shadowed, "group", level="face", width=8, height=8, dtype="float32").pixels
+    assert auto[0, 0] == 0.0
+    assert explicit[0, 0] == 7.0
+    with pytest.raises(ValueError, match="no face attribute 'missing'"):
+        texture.bake_attribute(geometry, "missing", level="face", width=8, height=8)
 
 
 def test_surface_coverage_raycast_full_partial_region_and_empty() -> None:

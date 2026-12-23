@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     from kata.kernels.mesh.seam import SeamMesh
 
-    type NamedSubdEvaluator = Callable[[str], tuple[NDArray[Any], list[list[int]]]]
+    type NamedSubdEvaluator = Callable[[str, int], tuple[NDArray[Any], list[list[int]]]]
 
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6

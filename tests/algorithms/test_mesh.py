@@ -12,6 +12,7 @@ import kata
 from kata.algorithms import mesh, shape
 from kata.core import packing
 from kata.kernels import native
+from kata.kernels.mesh import seam_curve
 
 
 def _dome(side: int = 5) -> tuple[np.ndarray, list[list[int]], list[int]]:
@@ -2563,6 +2564,284 @@ def test_seam_sync_subdivision_parity_30v_to_120v_matches_subd_limit_curve() -> 
     far = _open_ring_tube(30, [0.5, 0.6], [0.05, 0.05])
     with pytest.raises(ValueError, match="max_distance_m"):
         mesh.seam_sync(coarse, far, max_distance_m=0.02)
+
+
+def _with_corner_sharpness(geometry: kata.Geometry, values: dict[int, float]) -> kata.Geometry:
+    column = np.zeros(len(geometry.point["position"]), dtype=np.float32)
+    for row, value in values.items():
+        column[row] = value
+    return geometry.replace(point={"corner_sharpness": column})
+
+
+def _with_uniform_skin(geometry: kata.Geometry, weights: list[float]) -> kata.Geometry:
+    n_pts = len(geometry.point["position"])
+    return geometry.replace(
+        point={
+            "skin_joint": np.tile([0, 1], (n_pts, 1)).astype(np.uint16),
+            "skin_weight": np.tile(weights, (n_pts, 1)).astype(np.float32),
+        },
+        whole={"joints": ("neck", "head")},
+    )
+
+
+@pytest.mark.parametrize("ratio", [2, 3, 4, 6])
+def test_seam_check_accepts_seam_sync_at_integer_subdivision_parity(ratio: int) -> None:
+    coarse = _with_uniform_skin(_open_ring_tube(30, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), [0.7, 0.3])
+    fine = _with_uniform_skin(
+        _open_ring_tube(30 * ratio, [0.203, 0.25, 0.30], [0.052, 0.051, 0.05], phase_rad=0.17, point_id_base=5000),
+        [1.0, 0.0],
+    )
+    synced, _ = mesh.seam_sync(coarse, fine)
+
+    report = mesh.seam_check(coarse, synced, check_subd=True)
+    assert report["compatible"] is True, report["issues"]
+    assert report["counts"] == [30, 30 * ratio]
+    assert report["position_gap_m"] < 1e-5
+    assert report["subd_gap_m"] < 1e-5
+    assert report["normal_angle_deg"] < 1e-2
+    assert report["skin"]["max_weight_diff"] < 1e-6
+    assert report["welded_boundary_loops"] == 2
+    coarse_ids, fine_ids = report["matched_order"]
+    pos_c = dict(zip(coarse.point["id"].tolist(), coarse.point["position"], strict=True))
+    pos_f = dict(zip(synced.point["id"].tolist(), synced.point["position"], strict=True))
+    for cid, fid in zip(coarse_ids, fine_ids[::ratio], strict=True):
+        assert np.linalg.norm(pos_c[cid] - pos_f[fid]) < 5e-4
+
+    swapped = mesh.seam_check(synced, coarse, check_subd=True)
+    assert swapped["compatible"] is True, swapped["issues"]
+    assert swapped["counts"] == [30 * ratio, 30]
+    assert swapped["position_gap_m"] == report["position_gap_m"]
+
+
+def test_seam_check_at_subdivision_parity_reports_each_defect() -> None:
+    coarse = _with_uniform_skin(_open_ring_tube(30, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), [0.7, 0.3])
+    fine = _with_uniform_skin(_open_ring_tube(120, [0.203, 0.3], [0.05, 0.05], point_id_base=5000), [1.0, 0.0])
+    synced, _ = mesh.seam_sync(coarse, fine)
+
+    torn_pos = synced.point["position"].copy()
+    torn_pos[1, 1] += np.float32(0.001)
+    torn = mesh.seam_check(coarse, synced.replace(point={"position": torn_pos}), check_subd=True)
+    assert torn["compatible"] is False
+    assert torn["position_gap_m"] == pytest.approx(0.001, rel=1e-2)
+    assert torn["subd_gap_m"] == pytest.approx(0.001, rel=1e-2)
+
+    skin = mesh.seam_check(coarse, synced.replace(point={"skin_weight": fine.point["skin_weight"]}))
+    assert skin["compatible"] is False
+    assert skin["skin"]["max_weight_diff"] == pytest.approx(0.3, abs=1e-6)
+
+    normals = np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(synced.corner["point"]), 1))
+    tilted = mesh.seam_check(coarse, synced.replace(corner={"normal": normals}))
+    assert tilted["compatible"] is False
+    assert tilted["normal_angle_deg"] == pytest.approx(90.0, abs=1e-2)
+
+    inside_out = synced.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
+    flipped = mesh.seam_check(coarse, synced.replace(corner={"point": inside_out}))
+    assert any("reversed face winding" in issue for issue in flipped["issues"])
+
+    loops = mesh.seam_check(coarse, synced, expected_open_loops=1)
+    assert any("welded boundary loops mismatch" in issue for issue in loops["issues"])
+
+    uneven = mesh.seam_check(coarse, _open_ring_tube(47, [0.2, 0.3], [0.05, 0.05]), check_subd=True)
+    assert uneven["compatible"] is False
+    assert any("vertex count mismatch: 30 vs 47" in issue for issue in uneven["issues"])
+    assert uneven["subd_gap_m"] is None
+
+
+@pytest.mark.parametrize(("segs", "residual"), [(30, 3.0), (60, 2.0), (120, 1.0), (240, 0.0)])
+def test_seam_sync_carries_corner_sharpness_onto_the_seam(segs: int, residual: float) -> None:
+    sharp_row, stale_row, interior_row = 60, 5, segs + 3
+    source = _with_corner_sharpness(_open_ring_tube(30, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), {sharp_row: 3.0})
+    target = _with_corner_sharpness(
+        _open_ring_tube(segs, [0.203, 0.25, 0.30], [0.05, 0.05, 0.05], point_id_base=5000),
+        {stale_row: 2.0, interior_row: 1.5},
+    )
+    synced, report = mesh.seam_sync(source, target)
+
+    expected = np.zeros(len(target.point["position"]), dtype=np.float32)
+    expected[0] = residual
+    expected[interior_row] = 1.5
+    np.testing.assert_array_equal(synced.point["corner_sharpness"], expected)
+    assert report["corner_sharpness_synced"] == (2 if residual else 1)
+    check = mesh.seam_check(source, synced, check_subd=True)
+    assert check["compatible"] is True, check["issues"]
+    assert check["position_gap_m"] < 1e-5
+    assert check["subd_gap_m"] < 1e-5
+
+    # The sharp corner really bends the curve: the smooth curve misses it by more than the tolerance.
+    smooth = mesh.seam_check(_with_corner_sharpness(source, {}), synced, check_subd=True)
+    assert smooth["compatible"] is False
+    assert smooth["subd_gap_m"] > 1e-5
+
+
+def test_seam_sync_corner_sharpness_leaves_unsharpened_meshes_alone() -> None:
+    source = _open_ring_tube(30, [0.0, 0.1], [0.05, 0.05])
+    target = _open_ring_tube(30, [0.103, 0.2], [0.05, 0.05], point_id_base=5000)
+    synced, report = mesh.seam_sync(source, target)
+    assert "corner_sharpness" not in synced.point
+    assert report["corner_sharpness_synced"] == 0
+
+    sharp_target = _with_corner_sharpness(target, {5: 2.0})
+    cleared, report = mesh.seam_sync(source, sharp_target)
+    assert not cleared.point["corner_sharpness"].any()
+    assert report["corner_sharpness_synced"] == 1
+    kept, _ = mesh.seam_sync(source, sharp_target, sync_position=False)
+    np.testing.assert_array_equal(kept.point["corner_sharpness"], sharp_target.point["corner_sharpness"])
+
+
+@pytest.mark.parametrize("ratio", [2, 4, 8])
+def test_seam_limit_curve_matches_subdivision_with_fractional_corners_and_creases(ratio: int) -> None:
+    # Rows 24..35 are the top ring; the crease (13, 25) runs from the middle ring onto the seam.
+    source = _with_corner_sharpness(
+        _open_ring_tube(12, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), {24: 0.4, 27: 1.7, 28: 3.0, 32: 1.0}
+    ).replace(
+        edge={"point": np.array([[13, 25], [30, 31]], dtype=np.uint32), "crease": np.array([2.3, 3.0], np.float32)}
+    )
+    synced, _ = mesh.seam_sync(source, _open_ring_tube(12 * ratio, [0.203, 0.3], [0.05, 0.05], point_id_base=5000))
+    report = mesh.seam_check(source, synced, check_subd=True)
+    assert report["compatible"] is True, report["issues"]
+    assert report["subd_gap_m"] < 1e-7
+
+
+def _with_crease(geometry: kata.Geometry, rows: tuple[int, int], sharpness: float) -> kata.Geometry:
+    return geometry.replace(
+        edge={"point": np.array([rows], dtype=np.uint32), "crease": np.array([sharpness], dtype=np.float32)}
+    )
+
+
+@pytest.mark.parametrize("sharpness", [10.0, float("inf")])
+@pytest.mark.parametrize("ratio", [1, 2, 3, 4])
+def test_seam_curve_passes_through_a_hard_corner_that_never_decays(sharpness: float, ratio: int) -> None:
+    source = _with_corner_sharpness(_open_ring_tube(12, [0.0, 0.1], [0.05, 0.05]), {12: sharpness})
+    target = _open_ring_tube(12 * ratio, [0.103, 0.2], [0.05, 0.05], point_id_base=5000)
+    synced, _ = mesh.seam_sync(source, target)
+    np.testing.assert_array_equal(synced.point["position"][0], source.point["position"][12])
+    assert np.isfinite(synced.point["position"]).all()
+    # 3 is no power of two, so that target keeps its own (absent) sharpness.
+    assert synced.point.get("corner_sharpness", np.zeros(1))[0] == (0.0 if ratio == 3 else sharpness)
+    report = mesh.seam_check(source, synced)
+    assert report["compatible"] is True, report["issues"]
+
+    # The subdivision kernel has no hard corners, and says so instead of measuring another surface.
+    refused = mesh.seam_check(source, synced, check_subd=True)
+    assert refused["subd_gap_m"] is None
+    assert any("sharpness must be in 0..=3" in issue for issue in refused["issues"])
+
+
+def test_limit_stencils_of_hard_corners_match_endless_refinement() -> None:
+    count, depth = 7, 12
+    points = np.random.default_rng(3).normal(size=(count, 3))
+    hard = {0, 3, 4}
+    fine = points
+    for level in range(depth):
+        prev, following = np.roll(fine, 1, axis=0), np.roll(fine, -1, axis=0)
+        vertices = 0.75 * fine + 0.125 * (prev + following)
+        for k in hard:
+            vertices[k << level] = fine[k << level]
+        fine = np.stack([vertices, 0.5 * (fine + following)], axis=1).reshape(-1, 3)
+
+    params = np.arange(count * 8) / 8
+    sharpness = np.array([np.inf if k in hard else 0.0 for k in range(count)])
+    sharpness[4] = 10.0
+    stencils = seam_curve.limit_stencils(range(count), sharpness, params)
+    np.testing.assert_allclose(seam_curve.eval_stencils(points, stencils), fine[:: 2**depth // 8], atol=1e-6)
+    assert [stencils[8 * k] for k in sorted(hard)] == [[(k, 1.0)] for k in sorted(hard)]
+    for stencil in stencils:
+        assert sum(weight for _, weight in stencil) == pytest.approx(1.0, abs=1e-12)
+        assert all(weight > 0.0 for _, weight in stencil)
+
+    # Hard and semi-sharp corners mix: refining for the semi-sharp one keeps the hard one in place.
+    sharpness[1] = 2.5
+    mixed = seam_curve.limit_stencils(range(count), sharpness, params)
+    assert mixed[0] == [(0, 1.0)]
+
+
+@pytest.mark.parametrize("sharpness", [float("nan"), -2.0, float("-inf")])
+@pytest.mark.parametrize("segs", [12, 24])
+def test_seam_functions_refuse_invalid_sharpness(sharpness: float, segs: int) -> None:
+    smooth = _open_ring_tube(12, [0.0, 0.1], [0.05, 0.05])
+    target = _open_ring_tube(segs, [0.103, 0.2], [0.05, 0.05], point_id_base=5000)
+    corner = _with_corner_sharpness(smooth, {12: sharpness})
+    with pytest.raises(ValueError, match="corner_sharpness must be 0 or greater"):
+        mesh.seam_sync(corner, target)
+    # Row 1 to 13 ends on the seam.
+    with pytest.raises(ValueError, match="crease must be 0 or greater"):
+        mesh.seam_sync(_with_crease(smooth, (1, 13), sharpness), target)
+    with pytest.raises(ValueError, match="sharpness must be 0 or greater"):
+        seam_curve.limit_stencils(range(4), np.array([0.0, sharpness, 0.0, 0.0]), np.arange(4.0))
+    if segs != 12:
+        with pytest.raises(ValueError, match="corner_sharpness must be 0 or greater"):
+            mesh.seam_check(corner, target)
+
+
+@pytest.mark.parametrize(("segs", "residual"), [(12, 3.0), (24, 2.0)])
+def test_seam_sync_carries_a_crease_ending_on_the_seam_as_corner_sharpness(segs: int, residual: float) -> None:
+    source = _with_crease(_open_ring_tube(12, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), (13, 25), 3.0)
+    target = _open_ring_tube(segs, [0.203, 0.25, 0.30], [0.05, 0.05, 0.05], point_id_base=5000)
+    synced, report = mesh.seam_sync(source, target)
+    assert np.flatnonzero(synced.point["corner_sharpness"]).tolist() == [segs // 12]
+    assert synced.point["corner_sharpness"][segs // 12] == residual
+    assert report["corner_sharpness_synced"] == 1
+    check = mesh.seam_check(source, synced, check_subd=True)
+    assert check["compatible"] is True, check["issues"]
+    assert check["subd_gap_m"] < 1e-6
+
+
+def test_seam_sync_keeps_target_sharpness_without_a_matching_subdivision_level() -> None:
+    source = _with_corner_sharpness(_open_ring_tube(30, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05]), {60: 3.0})
+    target = _open_ring_tube(90, [0.203, 0.25, 0.30], [0.05, 0.05, 0.05], point_id_base=5000)
+    synced, report = mesh.seam_sync(source, target)
+    assert "corner_sharpness" not in synced.point
+    assert report["corner_sharpness_synced"] == 0
+    check = mesh.seam_check(source, synced, check_subd=True)
+    assert check["compatible"] is True, check["issues"]
+
+    own = _with_corner_sharpness(target, {5: 2.0})
+    kept, _ = mesh.seam_sync(source, own)
+    np.testing.assert_array_equal(kept.point["corner_sharpness"], own.point["corner_sharpness"])
+
+
+def test_seam_check_at_parity_reports_seam_loops_that_subdivision_cannot_follow() -> None:
+    fine = _open_ring_tube(24, [0.2, 0.3], [0.05, 0.05], point_id_base=5000)
+    tube = _open_ring_tube(12, [0.0, 0.1, 0.2], [0.05, 0.05, 0.05], point_id_base=0)
+
+    corners = np.concatenate([tube.corner["point"], np.arange(12), np.arange(24, 36)[::-1]])
+    closed = kata.Geometry.polygons(tube.point["position"], corners, [4] * 24 + [12, 12])
+    top = closed.point["id"][24:36].tolist()
+    report = mesh.seam_check(closed, fine, loop_a=top, check_subd=True)
+    assert report["compatible"] is False
+    assert report["subd_gap_m"] is None
+    assert "subd evaluated mesh has no open boundary loop" in report["issues"]
+
+    report = mesh.seam_check(tube, fine, loop_a=list(range(24, 36, 2)), check_subd=True)
+    assert report["compatible"] is False
+    assert report["counts"] == [6, 24]
+    assert report["subd_gap_m"] is None
+    assert any("subd boundary loop count mismatch: 48 at level 2, expected 24" in issue for issue in report["issues"])
+
+    report = mesh.seam_check(tube, fine, loop_a=list(range(12, 24)), check_subd=True)
+    assert report["compatible"] is False
+    assert report["subd_gap_m"] is None
+    assert "seam loop vertices are not on one subd boundary loop" in report["issues"]
+
+
+@pytest.mark.parametrize("segs", [6, 30])
+def test_seam_check_at_odd_parity_measures_cage_vertices_not_midpoints(segs: int) -> None:
+    coarse = _open_ring_tube(segs, [0.0, 0.1], [0.05, 0.05])
+    # Every third fine vertex sits 0.3 of an edge past its cage vertex, nearer to the edge midpoint.
+    params = (np.arange(segs)[:, None] + np.array([0.3, 1 / 3, 2 / 3])).ravel()
+    seam = coarse.point["position"][segs:].astype(np.float64)
+    curve = seam_curve.eval_stencils(seam, seam_curve.limit_stencils(range(segs), np.zeros(segs), params))
+    fine = _open_ring_tube(3 * segs, [0.1, 0.2], [0.05, 0.05], point_id_base=5000)
+    positions = fine.point["position"].copy()
+    positions[: 3 * segs] = curve
+    report = mesh.seam_check(coarse, fine.replace(point={"position": positions}), check_subd=True)
+
+    vertices = seam_curve.eval_stencils(
+        seam, seam_curve.limit_stencils(range(segs), np.zeros(segs), np.arange(segs, dtype=np.float64))
+    )
+    expected = np.linalg.norm(curve[::3] - vertices, axis=1).max()
+    assert report["subd_gap_m"] == pytest.approx(expected, rel=1e-4)
+    assert report["compatible"] is False
 
 
 def test_seam_sync_widens_skin_columns_and_ignores_nan_unused_slots() -> None:

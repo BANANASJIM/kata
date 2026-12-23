@@ -25,6 +25,9 @@ const CROTCH_V_GAP_FRAC: f64 = 0.025;
 const CROWN_CAP_V_FRAC: f64 = 0.04;
 const END_CAP_V_FRAC: f64 = 0.22;
 const END_CAP_V_GAP_FRAC: f64 = 0.06;
+/// Bank roots closer to `root_seam` than this share of `seam_depth_m` leave the crown shoulders no width to roll over.
+const ROOT_CLEARANCE_DEPTH_FRAC: f64 = 0.25;
+const MIN_ROOT_CLEARANCE_M: f64 = 1e-3;
 
 const fn default_split_u() -> f64 {
     0.30
@@ -132,6 +135,7 @@ pub struct CanopyReport {
     pub inner_faces: usize,
     pub min_uv_width_px_at_1k: f64,
     pub min_uv1_width_px_at_1k: f64,
+    pub warnings: Vec<String>,
 }
 
 struct SampledStation {
@@ -1033,6 +1037,43 @@ fn emit_monotone_strip(
     }
 }
 
+/// Reports bank roots so close to `root_seam` that both shoulder rings of the recessed parting fold into a slot.
+///
+/// Clearance ignores height along `seam_normal_at`, because a root straight above or below the seam still collapses.
+fn root_clearance_warning(
+    polyline: &PartingPolyline,
+    stations_0: &[SampledStation],
+    orig_strand_indices: &[i32],
+    seam_depth_m: f64,
+    seam_normal_at: impl Fn(f64) -> DVec3,
+) -> Option<String> {
+    if seam_depth_m <= 0.0 {
+        return None;
+    }
+    let required = (ROOT_CLEARANCE_DEPTH_FRAC * seam_depth_m).max(MIN_ROOT_CLEARANCE_M);
+    let mut strands = Vec::new();
+    let mut min_clearance = f64::INFINITY;
+    for (st, &strand) in stations_0.iter().zip(orig_strand_indices) {
+        let (tau, nearest, _) = polyline.project(st.pos);
+        let clearance = (st.pos - nearest).reject_from(seam_normal_at(tau)).length();
+        if clearance < required {
+            strands.push(strand);
+            min_clearance = min_clearance.min(clearance);
+        }
+    }
+    if strands.is_empty() {
+        return None;
+    }
+    strands.sort_unstable();
+    Some(format!(
+        "parted crown shoulders collapse into a vertical slot: bank guide roots of strands {strands:?} sit as close as \
+         {:.2} mm sideways to root_seam, below the {:.2} mm needed for seam_depth_m {seam_depth_m}; move those roots \
+         away from root_seam",
+        min_clearance * 1e3,
+        required * 1e3,
+    ))
+}
+
 /// Welds two opposing guide banks along a shared recessed `root_seam` curve with smooth crown shoulders.
 #[allow(
     clippy::too_many_arguments,
@@ -1058,7 +1099,7 @@ fn cap_parted_crown_seam(
     min_inner_y: f64,
     canopy_outer_group: u32,
     canopy_inner_group: u32,
-) {
+) -> Option<String> {
     let n_r = parting.n_right;
     let n_l = parting.n_left;
     let n_strands = n_r + n_l;
@@ -1208,6 +1249,11 @@ fn cap_parted_crown_seam(
         let hth_s = (seam_hths[hi] - seam_hths[lo]).mul_add(alpha, seam_hths[lo]);
         (p_o, p_i, n_s, hth_s)
     };
+    let clearance_warning = seam_depth_m.and_then(|depth_m| {
+        root_clearance_warning(&parting.polyline, stations_0, orig_strand_indices, depth_m, |tau| {
+            sample_seam_at_tau(tau).2
+        })
+    });
 
     // Pre-allocate two smooth C1 bank-shoulder rings (t = 0.28 valley fillet, t = 0.68 crown shoulder)
     // so both the parting trough and crown shoulder curve smoothly without sharp V-cleft creases.
@@ -1813,6 +1859,7 @@ fn cap_parted_crown_seam(
             stations_0[n_r - 1].r,
         );
     }
+    clearance_warning
 }
 
 /// Builds the strictly increasing canopy station grid covering `0.0`, curve stations, seam detach levels,
@@ -2396,6 +2443,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let right_x_extent = section.vertices[r_idx].x.abs().max(1e-4);
     let mut detached_handoffs: Vec<DetachedHandoff> = Vec::with_capacity(n_strands);
     let mut splits = 0_usize;
+    let mut warnings = Vec::new();
 
     for (ki, &u_k) in u_grid.iter().enumerate() {
         let cur_welded: Vec<bool> = seam_split_u.iter().map(|&su| u_k <= su + 1e-9).collect();
@@ -2653,7 +2701,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                 .map(|r| r.as_ref().expect("root ring").clone())
                 .collect();
             if let Some(pl) = &parting_layout {
-                cap_parted_crown_seam(
+                warnings.extend(cap_parted_crown_seam(
                     &mut builder,
                     &section,
                     pl,
@@ -2671,7 +2719,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     min_inner_y,
                     canopy_outer_group,
                     canopy_inner_group,
-                );
+                ));
             } else if spec.cap_roots && section.closed {
                 if spec.wrap {
                     cap_wrapped_crown_dome(
@@ -3113,6 +3161,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         } else {
             0.0
         },
+        warnings,
     };
     Ok((mesh, report))
 }
