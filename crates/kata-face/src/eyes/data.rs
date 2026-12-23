@@ -9,9 +9,19 @@ const DATA: &str = include_str!("../../../../assets/eyes.json");
 
 pub fn data() -> Result<Data, Error> {
     let mut loaded: Data = bundled("bundled eyes", DATA)?;
-    loaded.mesh = loaded.resolve_tessellation(None)?;
+    let default = loaded.resolve_tessellation(None)?;
+    loaded.probe = default;
+    loaded.mesh = default;
     Ok(loaded)
 }
+
+const MAX_DISK_STEPS: usize = 512;
+const MAX_DISK_RINGS: usize = 64;
+const MAX_SOCKET_ROWS: usize = 128;
+const MAX_RIBBON_SAMPLES: usize = 512;
+const MAX_SHADOW_SAMPLES: usize = 256;
+const MAX_WING_STEPS: usize = 64;
+const MAX_BROW_SAMPLES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,26 +37,40 @@ pub struct Tessellation {
 
 impl Tessellation {
     pub fn validate(&self) -> Result<(), Error> {
-        if self.iris[0] < 3 || self.iris[1] < 1 {
-            return Err(input("tessellation.iris requires [steps >= 3, rings >= 1]"));
+        if !(3..=MAX_DISK_STEPS).contains(&self.iris[0]) || !(1..=MAX_DISK_RINGS).contains(&self.iris[1]) {
+            return Err(input(format!(
+                "tessellation.iris requires [steps in 3..={MAX_DISK_STEPS}, rings in 1..={MAX_DISK_RINGS}]"
+            )));
         }
-        if self.other[0] < 3 || self.other[1] < 1 {
-            return Err(input("tessellation.other requires [steps >= 3, rings >= 1]"));
+        if !(3..=MAX_DISK_STEPS).contains(&self.other[0]) || !(1..=MAX_DISK_RINGS).contains(&self.other[1]) {
+            return Err(input(format!(
+                "tessellation.other requires [steps in 3..={MAX_DISK_STEPS}, rings in 1..={MAX_DISK_RINGS}]"
+            )));
         }
-        if self.socket_rows < 1 {
-            return Err(input("tessellation.socket_rows must be at least 1"));
+        if !(1..=MAX_SOCKET_ROWS).contains(&self.socket_rows) {
+            return Err(input(format!(
+                "tessellation.socket_rows must be in 1..={MAX_SOCKET_ROWS}"
+            )));
         }
-        if self.ribbon_samples < 5 {
-            return Err(input("tessellation.ribbon_samples must be at least 5"));
+        if !(5..=MAX_RIBBON_SAMPLES).contains(&self.ribbon_samples) {
+            return Err(input(format!(
+                "tessellation.ribbon_samples must be in 5..={MAX_RIBBON_SAMPLES}"
+            )));
         }
-        if self.shadow_samples < 2 {
-            return Err(input("tessellation.shadow_samples must be at least 2"));
+        if !(2..=MAX_SHADOW_SAMPLES).contains(&self.shadow_samples) {
+            return Err(input(format!(
+                "tessellation.shadow_samples must be in 2..={MAX_SHADOW_SAMPLES}"
+            )));
         }
-        if self.wing_steps < 2 {
-            return Err(input("tessellation.wing_steps must be at least 2"));
+        if !(2..=MAX_WING_STEPS).contains(&self.wing_steps) {
+            return Err(input(format!(
+                "tessellation.wing_steps must be in 2..={MAX_WING_STEPS}"
+            )));
         }
-        if self.brow_samples < 2 {
-            return Err(input("tessellation.brow_samples must be at least 2"));
+        if !(2..=MAX_BROW_SAMPLES).contains(&self.brow_samples) {
+            return Err(input(format!(
+                "tessellation.brow_samples must be in 2..={MAX_BROW_SAMPLES}"
+            )));
         }
         Ok(())
     }
@@ -72,6 +96,10 @@ pub struct Data {
     pub positive: Vec<String>,
     pub motion: Motion,
     pub tessellation: TessellationTable,
+    /// Fixed canonical sampling resolution for clearance/fit probing so pivot and setback stay invariant across presets.
+    #[serde(skip)]
+    pub probe: Tessellation,
+    /// Output mesh tessellation resolution for generated eye layer patches.
     #[serde(skip)]
     pub mesh: Tessellation,
     pub disk: Disk,

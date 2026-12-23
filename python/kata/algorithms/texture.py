@@ -254,6 +254,9 @@ def _mask_2d(mask: Image, expected_size: tuple[int, int]) -> NDArray[Any]:
     if mask_2d.shape != expected_size:
         message = f"mask size {mask_2d.shape} does not match image size {expected_size}"
         raise ValueError(message)
+    if np.issubdtype(mask_2d.dtype, np.floating) and not bool(np.all(np.isfinite(mask_2d))):
+        message = "mask contains non-finite values"
+        raise ValueError(message)
     return mask_2d
 
 
@@ -1810,27 +1813,38 @@ def bake_threshold_map(  # noqa: PLR0913
     if len(frames) < _MIN_THRESHOLD_MASKS:
         message = f"bake_threshold_map requires at least 2 masks, got {len(frames)}"
         raise ValueError(message)
-    if isinstance(cutoff, bool) or not math.isfinite(cutoff) or not (0.0 <= cutoff <= 1.0):
+    cutoff_f = (
+        float(cutoff)
+        if not isinstance(cutoff, bool | np.bool_) and isinstance(cutoff, int | float | np.integer | np.floating)
+        else float("nan")
+    )
+    if not math.isfinite(cutoff_f) or not (0.0 <= cutoff_f <= 1.0):
         message = f"cutoff must be a finite float in [0, 1], got {cutoff!r}"
         raise ValueError(message)
     if dtype not in _BAKE_DTYPES:
         message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
         raise ValueError(message)
-    if isinstance(bleed_radius, bool) or bleed_radius < 0:
+    if not _is_strict_int(bleed_radius) or int(bleed_radius) < 0:
         message = f"bleed_radius must be a nonnegative integer, got {bleed_radius!r}"
         raise ValueError(message)
 
+    if frames[0].pixels.ndim not in {_NDIM_2D, _NDIM_3D}:
+        message = f"masks[0] must be 2D or 3D image pixels; got shape {frames[0].pixels.shape}"
+        raise ValueError(message)
     expected_size = frames[0].pixels.shape[:2]
     height, width = int(expected_size[0]), int(expected_size[1])
     _check_positive_size(width, height)
 
     binary_stack = np.empty((len(frames), height, width), dtype=np.uint8)
     for idx, frame in enumerate(frames):
+        if frame.pixels.ndim not in {_NDIM_2D, _NDIM_3D}:
+            message = f"masks[{idx}] must be 2D or 3D image pixels; got shape {frame.pixels.shape}"
+            raise ValueError(message)
         if frame.pixels.shape[:2] != expected_size:
             message = f"masks[{idx}] shape {frame.pixels.shape[:2]} does not match masks[0] shape {expected_size}"
             raise ValueError(message)
         scalar = _mask_scalar(frame, f"masks[{idx}]")
-        binary_stack[idx] = (scalar >= cutoff).astype(np.uint8)
+        binary_stack[idx] = (scalar >= cutoff_f).astype(np.uint8)
 
     resolved_thresholds = _resolve_sweep_thresholds(len(frames), thresholds, angles)
     island = _mask_2d(mask, (height, width)) if mask is not None else None

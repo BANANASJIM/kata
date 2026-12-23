@@ -144,9 +144,54 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
     assert_eq!(custom_parts["iris"].indices.len(), 2 * 24 * (2 * 3 - 1));
     assert_eq!(custom_parts["pupil"].indices.len(), coarse_parts["pupil"].indices.len());
 
-    // Invalid presets and out-of-range counts fail cleanly.
+    // Invalid presets, out-of-range counts, and excessive upper-bound counts fail cleanly.
     assert!(build_with(json!("ultra_bogus")).is_err());
     assert!(build_with(json!({"iris": [2, 1]})).is_err());
+    assert!(build_with(json!({"iris": [1000, 12]})).is_err());
+    assert!(build_with(json!({"iris": [16, 100]})).is_err());
+    assert!(build_with(json!({"socket_rows": 500})).is_err());
     assert!(build_with(json!({"ribbon_samples": 3})).is_err());
+    assert!(build_with(json!({"ribbon_samples": 1000})).is_err());
+    assert!(build_with(json!({"wing_steps": 100})).is_err());
+    assert!(build_with(json!({"brow_samples": 500})).is_err());
     assert!(build_with(json!({"unknown_key": 8})).is_err());
+}
+
+#[test]
+fn eye_layers_clearance_and_iris_center_are_invariant_across_tessellation_presets() {
+    let face = default_head();
+    let design = json!({
+        "anatomy": {"lid_radius": 1.0, "iris_slope": [0.0, 0.0], "iris_flatten": 1.0},
+        "sclera_depth": 0.09,
+        "iris_depth": 0.07,
+        "lid_depth": 0.012
+    });
+    let (rigged, skeleton, _) = build::rig(face, empty_context(None), &design, &[]).expect("anatomy eye rig");
+
+    let build_iris = |preset: &str| {
+        let selection: Selection =
+            serde_json::from_value(json!({"roles": ["iris", "sclera"], "tessellation": preset})).expect("selection");
+        build::layers(&rigged, empty_context(Some(skeleton.clone())), &design, selection).expect("layers")
+    };
+
+    let (coarse, _) = build_iris("coarse");
+    let (standard, _) = build_iris("standard");
+    let (fine, _) = build_iris("fine");
+
+    // Disk center is vertex 0 for the left eye and vertex n/2 for the right eye.
+    for (label, parts) in [("coarse", &coarse), ("fine", &fine)] {
+        let std_iris = &standard["iris"].positions;
+        let cur_iris = &parts["iris"].positions;
+        for (a, b) in [
+            (std_iris[0], cur_iris[0]),
+            (std_iris[std_iris.len() / 2], cur_iris[cur_iris.len() / 2]),
+        ] {
+            for axis in 0..3 {
+                assert!(
+                    (a[axis] - b[axis]).abs() < 1e-6,
+                    "{label} iris center drifted on axis {axis}: std={a:?} vs {label}={b:?}"
+                );
+            }
+        }
+    }
 }

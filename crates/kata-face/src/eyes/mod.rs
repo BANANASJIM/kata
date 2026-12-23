@@ -91,7 +91,8 @@ impl FitReport {
     }
 
     pub fn iris(&mut self, eye: &frame::Eye<'_>) {
-        let [samples, rings] = eye.t.mesh.iris;
+        let samples = eye.t.probe.iris[0];
+        let rings = eye.t.mesh.iris[1];
         let Some((gap, rim)) = eye.support.iris_gap(eye.d, samples) else {
             return;
         };

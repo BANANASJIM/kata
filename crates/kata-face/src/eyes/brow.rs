@@ -80,6 +80,9 @@ pub fn poses(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
 }
 
 fn clearance_lift(clearance: f64, gap: f64, weight: f64) -> f64 {
+    if !weight.is_finite() || weight <= 0.0 {
+        return 0.0;
+    }
     (clearance - gap) / weight
 }
 
@@ -180,5 +183,8 @@ mod tests {
             );
         }
         assert!(clearance_lift(clearance, clearance + 0.000_1, weight) < 0.0);
+        for bad_weight in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(clearance_lift(clearance, 0.0, bad_weight), 0.0);
+        }
     }
 }

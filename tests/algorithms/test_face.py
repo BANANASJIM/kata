@@ -347,8 +347,21 @@ def test_unilateral_blink_arc_and_asymmetric_eye_gaze(head: Geometry) -> None:
     disp = np.linalg.norm(deformed.point["position"] - g.point["position"], axis=1)
     assert float(disp.max()) > 1e-4
 
+    # eye_gaze handles NumPy scalars/bools and bilateral-only / unilateral-only expression tables.
+    np_sym = face.eye_gaze(skeleton, expressions, blink=np.float32(0.5))
+    assert np_sym.value["expressions"]["eye.blink"] == pytest.approx(0.5)
+    unilateral_only = Data({"eye.blink.L": {}, "eye.blink.R": {}})
+    uni_blink = face.eye_gaze(skeleton, unilateral_only, blink=0.5)
+    assert uni_blink.value["expressions"] == {"eye.blink.L": 0.5, "eye.blink.R": 0.5}
+    bilateral_only = Data({"eye.blink.L": {}, "eye.look_up": {}})
+    bi_wink = face.eye_gaze(skeleton, bilateral_only, pitch=15.0, blink=(1.0, 0.0))
+    assert bi_wink.value["expressions"]["eye.blink.L"] == pytest.approx(1.0)
+    assert bi_wink.value["expressions"]["eye.look_up"] == pytest.approx(0.5)
+
     with pytest.raises(ValueError, match="blink"):
         face.eye_gaze(skeleton, blink=(0.5, 1.5))
+    with pytest.raises(ValueError, match="blink"):
+        face.eye_gaze(skeleton, blink=np.bool_(1))
 
 
 def test_eye_layers_tessellation_controls_budget_and_presets(head: Geometry) -> None:
@@ -374,8 +387,21 @@ def test_eye_layers_tessellation_controls_budget_and_presets(head: Geometry) -> 
     assert fine_report["tessellation"]["iris"] == [96, 12]
     assert custom_report["tessellation"]["iris"] == [24, 3]
     assert len(custom_layers["iris"].face["size"]) == 2 * 24 * (2 * 3 - 1)
+    # Clearance setback and iris center must remain invariant across tessellation presets.
+    np.testing.assert_allclose(
+        coarse_layers["iris"].point["position"][0],
+        default_layers["iris"].point["position"][0],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        fine_layers["iris"].point["position"][0],
+        default_layers["iris"].point["position"][0],
+        atol=1e-6,
+    )
 
     with pytest.raises(ValueError, match="tessellation"):
         face.eye_layers(**values, design=EYES, tessellation="nonexistent")
     with pytest.raises(ValueError, match="tessellation"):
         face.eye_layers(**values, design=EYES, tessellation={"iris": [2, 1]})
+    with pytest.raises(ValueError, match="tessellation"):
+        face.eye_layers(**values, design=EYES, tessellation={"iris": [1000, 12]})

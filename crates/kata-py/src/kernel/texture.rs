@@ -34,6 +34,20 @@ fn check_indices(name: &str, vertex_count: usize, indices: &[u32]) -> PyResult<(
         })
 }
 
+fn check_finite(numpy: &Bound<'_, PyModule>, array: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+    let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+    if kind == "f" {
+        let all_finite: bool = numpy
+            .call_method1("isfinite", (array,))?
+            .call_method0("all")?
+            .extract()?;
+        if !all_finite {
+            return Err(input(format!("{name} must contain only finite values")));
+        }
+    }
+    Ok(())
+}
+
 fn extract_mask(value: &Bound<'_, PyAny>, name: &str, height: usize, width: usize) -> PyResult<Vec<u8>> {
     let numpy = value.py().import("numpy")?;
     let given = numpy.call_method1("asarray", (value,))?;
@@ -46,6 +60,7 @@ fn extract_mask(value: &Bound<'_, PyAny>, name: &str, height: usize, width: usiz
             )));
         }
     }
+    check_finite(&numpy, &given, name)?;
     let nonzero = numpy.call_method1("not_equal", (&given, 0))?;
     let contiguous = numpy.call_method1("ascontiguousarray", (nonzero, "uint8"))?;
     let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
@@ -252,6 +267,7 @@ pub(super) fn kernel_bake_threshold_map<'py>(
             )));
         }
     };
+    check_finite(&numpy, &stacked, "masks")?;
     let nonzero = numpy.call_method1("not_equal", (&stacked, 0))?;
     let contiguous = numpy.call_method1("ascontiguousarray", (nonzero, "uint8"))?;
     let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;

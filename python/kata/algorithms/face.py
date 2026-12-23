@@ -156,18 +156,34 @@ def _angles(vector: NDArray[Any]) -> tuple[float, float]:
 
 _EYE_PAIR = 2
 _SYMMETRY_TOL_DEG = 1e-6
+_UNILATERAL_FOLLOW_KEYS = frozenset(
+    {
+        "eye.look_up.L",
+        "eye.look_up.R",
+        "eye.look_down.L",
+        "eye.look_down.R",
+        "eye.lower_lift.L",
+        "eye.lower_lift.R",
+    }
+)
 
 
-def _parse_blink(blink: float | Sequence[float]) -> tuple[float, float, bool]:
-    if isinstance(blink, (int, float)) and not isinstance(blink, bool):
+def _is_real_scalar(value: Any) -> bool:
+    return isinstance(value, int | float | np.integer | np.floating) and not isinstance(value, bool | np.bool_)
+
+
+def _parse_blink(blink: Any) -> tuple[float, float, bool]:
+    if _is_real_scalar(blink):
         value = float(blink)
         if not (math.isfinite(value) and 0.0 <= value <= 1.0):
             message = "blink must be in [0, 1]"
             raise ValueError(message)
         return value, value, True
-    if isinstance(blink, Sequence) and not isinstance(blink, (str, bytes)) and len(blink) == _EYE_PAIR:
-        left, right = blink
-        if isinstance(left, bool) or isinstance(right, bool):
+    if (isinstance(blink, Sequence) and not isinstance(blink, (str, bytes)) and len(blink) == _EYE_PAIR) or (
+        isinstance(blink, np.ndarray) and blink.ndim == 1 and len(blink) == _EYE_PAIR
+    ):
+        left, right = blink[0], blink[1]
+        if not (_is_real_scalar(left) and _is_real_scalar(right)):
             message = "blink values must be numbers in [0, 1]"
             raise ValueError(message)
         left_f, right_f = float(left), float(right)
@@ -182,17 +198,17 @@ def _parse_blink(blink: float | Sequence[float]) -> tuple[float, float, bool]:
 def _validate_gaze_params(
     yaw: float,
     pitch: float,
-    blink: float | Sequence[float],
+    blink: float | Sequence[float] | NDArray[Any],
     target: Sequence[float] | None,
     pitch_scale_deg: float,
 ) -> tuple[float, float, bool]:
-    if not (math.isfinite(yaw) and math.isfinite(pitch)):
+    if not (_is_real_scalar(yaw) and _is_real_scalar(pitch) and math.isfinite(yaw) and math.isfinite(pitch)):
         message = "yaw and pitch must be finite"
         raise ValueError(message)
     if target is not None and (yaw or pitch):
         message = "choose either target or yaw and pitch"
         raise ValueError(message)
-    if not (math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
+    if not (_is_real_scalar(pitch_scale_deg) and math.isfinite(pitch_scale_deg) and pitch_scale_deg > 0):
         message = "pitch_scale_deg must be finite and positive"
         raise ValueError(message)
     return _parse_blink(blink)
@@ -223,13 +239,24 @@ def _lid_follow_weights(  # noqa: PLR0913
         else:
             _set_paired_follow(weights, available, "eye.look_down", follow)
         return
-    for side in ("L", "R"):
-        angle = vertical[side]
-        follow = (1.0 - blinks[side]) * abs(angle) / pitch_scale_deg
-        if angle > 0:
-            weights[f"eye.look_up.{side}"] = weights[f"eye.lower_lift.{side}"] = follow
-        else:
-            weights[f"eye.look_down.{side}"] = follow
+    if _UNILATERAL_FOLLOW_KEYS & available.keys():
+        for side in ("L", "R"):
+            angle = vertical[side]
+            follow = (1.0 - blinks[side]) * abs(angle) / pitch_scale_deg
+            if angle > 0:
+                weights[f"eye.look_up.{side}"] = weights[f"eye.lower_lift.{side}"] = follow
+            else:
+                weights[f"eye.look_down.{side}"] = follow
+        return
+    # Fallback for bilateral-only expression tables that lack per-side lid-follow keys.
+    angle = 0.5 * (vertical["L"] + vertical["R"])
+    follow = (
+        0.5 * ((1.0 - blinks["L"]) * abs(vertical["L"]) + (1.0 - blinks["R"]) * abs(vertical["R"])) / pitch_scale_deg
+    )
+    if angle > 0:
+        weights["eye.look_up"] = weights["eye.lower_lift"] = follow
+    else:
+        weights["eye.look_down"] = follow
 
 
 def _expand_gaze_morphs(
@@ -269,6 +296,7 @@ def eye_gaze(  # noqa: PLR0913
     """
     blink_l, blink_r, symmetric_blink = _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
     world = native.world_matrices(packing.from_skeleton(skeleton))
+    available = expressions.value if expressions else {}
     turns = {}
     vertical: dict[str, float] = {}
     blinks = {"L": blink_l, "R": blink_r}
@@ -276,7 +304,7 @@ def eye_gaze(  # noqa: PLR0913
         "eye.blink_arc.L": 4.0 * blink_l * (1.0 - blink_l),
         "eye.blink_arc.R": 4.0 * blink_r * (1.0 - blink_r),
     }
-    if symmetric_blink:
+    if symmetric_blink and "eye.blink" in available:
         weights["eye.blink"] = blink_l
     else:
         weights["eye.blink.L"] = blink_l
@@ -305,7 +333,6 @@ def eye_gaze(  # noqa: PLR0913
             if not np.any(axis):
                 axis = np.cross(forward, np.eye(3)[np.argmin(abs(forward))])
             turns[joint] = {"axis": _unit(axis).tolist(), "degrees": degrees}
-    available = expressions.value if expressions else {}
     _lid_follow_weights(
         weights,
         available,

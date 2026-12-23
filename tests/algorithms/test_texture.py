@@ -619,3 +619,28 @@ def test_bake_threshold_map_uv_gutter_isolation() -> None:
     assert gutter_rep["non_monotonic_pixels"] == 0
     for y in range(8, 24):
         np.testing.assert_array_equal(gutter_img.pixels[y, 8:24], gutter_img.pixels[16, 8:24])
+
+
+def test_bake_threshold_map_rejects_nan_masks_float_bleed_and_1d_images() -> None:
+    from kata.kernels import native  # noqa: PLC0415
+
+    m0 = Image(np.ones((4, 4), dtype=np.float32), "linear")
+    m1 = Image(np.zeros((4, 4), dtype=np.float32), "linear")
+    nan_mask = Image(np.full((4, 4), np.nan, dtype=np.float32), "linear")
+    with pytest.raises(ValueError, match="non-finite"):
+        texture.bake_threshold_map([m0, m1], mask=nan_mask)
+    with pytest.raises(ValueError, match="finite"):
+        native.bake_threshold_map(np.full((2, 4, 4), np.nan, dtype=np.float32), [0.0, 1.0])
+    with pytest.raises(ValueError, match="finite"):
+        native.bake_threshold_map(
+            np.stack([m0.pixels, m1.pixels]),
+            [0.0, 1.0],
+            uv_mask=np.full((4, 4), np.nan, dtype=np.float32),
+        )
+    with pytest.raises(ValueError, match="bleed_radius"):
+        texture.bake_threshold_map([m0, m1], bleed_radius=1.5)
+    with pytest.raises(ValueError, match="bleed_radius"):
+        texture.bake_threshold_map([m0, m1], bleed_radius=True)
+    bad_1d = Image(np.ones((4,), dtype=np.float32), "linear")
+    with pytest.raises(ValueError, match="2D or 3D"):
+        texture.bake_threshold_map([bad_1d, bad_1d])
