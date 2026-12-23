@@ -1371,6 +1371,29 @@ def test_curve_clump_rebinds_when_equal_size_clump_guides_are_reordered() -> Non
     assert int(out.point["guide_index"][0]) == 1
     assert int(out.point["guide_index"][n]) == 0
 
+    # Partial swap (2 of 6 guides swapped) must also reject stale guide_index and never cross-bind.
+    xs_6 = [-0.25, -0.15, -0.05, 0.05, 0.15, 0.25]
+    strand_pts_6 = [p for x in xs_6 for p in _chain(x + 0.005, n)]
+    strand_edges_6 = [[i * n + k, i * n + k + 1] for i in range(6) for k in range(n - 1)]
+    guide_idx_6 = [i for i in range(6) for _ in range(n)]
+    strands_6 = Geometry.polygons(strand_pts_6, []).replace(
+        point={"guide_index": np.array(guide_idx_6, dtype=np.int32)},
+        edge={"point": np.array(strand_edges_6, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    swapped_xs_6 = [xs_6[1], xs_6[0], xs_6[2], xs_6[3], xs_6[4], xs_6[5]]
+    guide_pts_6 = [p for x in swapped_xs_6 for p in _chain(x, n)]
+    guides_6 = Geometry.polygons(guide_pts_6, []).replace(
+        edge={"point": np.array(strand_edges_6, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    out_6, rep_6 = curve.clump(strands_6, clump_guides=guides_6, preserve_length=True)
+    assert rep_6["used_guide_index"] is False
+    pos_6 = out_6.point["position"]
+    for i, target_x in enumerate(xs_6):
+        tip_x = float(pos_6[i * n + n - 1, 0])
+        assert abs(tip_x - target_x) < 0.02, f"strand {i} cross-bound under partial swap: tip_x={tip_x} vs {target_x}"
+
 
 def test_interpolate_guides_preserves_edge_regions_and_custom_point_edge_attrs() -> None:
     surf = Geometry.polygons([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]], [[0, 2, 1], [0, 3, 2]])

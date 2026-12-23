@@ -404,7 +404,7 @@ pub(super) fn kernel_surface_contact_review<'py>(
     to_python(py, &report)
 }
 
-#[pyfunction(signature = (surface, constraints, *, parting_edges = None, point_regions = None, triangle_regions = None))]
+#[pyfunction(signature = (surface, constraints, *, parting_edges = None, point_regions = None, triangle_regions = None, level = "vertex"))]
 pub(super) fn kernel_vector_heat_field<'py>(
     py: Python<'py>,
     surface: Geometry,
@@ -412,23 +412,37 @@ pub(super) fn kernel_vector_heat_field<'py>(
     parting_edges: Option<&Bound<'py, PyAny>>,
     point_regions: Option<Vec<i32>>,
     triangle_regions: Option<Vec<i32>>,
+    level: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let constraints: Vec<([f64; 3], [f64; 3])> = from_python(constraints, "constraints")?;
     let parting_edges: Option<Vec<[u64; 2]>> = from_python_opt(parting_edges, "parting_edges")?;
     if point_regions.is_some() && triangle_regions.is_some() {
         return Err(input("provide at most one of point_regions and triangle_regions"));
     }
-    let field = py
+    if !matches!(level, "vertex" | "corner") {
+        return Err(input(format!("level must be 'vertex' or 'corner', got {level:?}")));
+    }
+    let solved = py
         .detach(|| {
             let regions = match (point_regions.as_deref(), triangle_regions.as_deref()) {
                 (Some(p), None) => Some(surface_curves::HeatRegionLabels::Point(p)),
                 (None, Some(t)) => Some(surface_curves::HeatRegionLabels::Triangle(t)),
                 _ => None,
             };
-            surface_curves::vector_heat_field_with_barriers(&surface.0, &constraints, parting_edges.as_deref(), regions)
+            surface_curves::vector_heat_field_solved(&surface.0, &constraints, parting_edges.as_deref(), regions)
         })
         .map_err(input)?;
-    vectors(py, &field)
+    if level == "corner" {
+        let n_tris = solved.corner_field.len();
+        let mut flat = Vec::with_capacity(n_tris * 9);
+        for tri in solved.corner_field {
+            for corner in tri {
+                flat.extend_from_slice(&corner);
+            }
+        }
+        return super::owned(py, &flat, &[n_tris, 3, 3]);
+    }
+    vectors(py, &solved.point_field)
 }
 
 #[pyfunction]

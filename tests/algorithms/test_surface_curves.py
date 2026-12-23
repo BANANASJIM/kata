@@ -793,7 +793,7 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
         surface.surface_grid_curves(split_sheet, mode="grid", count=2, steps=3)
 
 
-def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier() -> None:
+def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier(tmp_path: Path) -> None:
     # Planar grid spanning x in [-0.15, +0.15], y in [0.0, 0.20] with parting column at x = 0.0 (col 3).
     nx, ny = 6, 4
     pts = [[-0.15 + 0.05 * i, 0.05 * j, 0.0] for j in range(ny + 1) for i in range(nx + 1)]
@@ -818,13 +818,20 @@ def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier
     ]
     roots = [[-0.01, 0.10, 0.0], [0.01, 0.10, 0.0]]
 
-    # 1. Two-step vector_heat_field(parting_edges) -> surface_trace_guides(field=...).
-    slit_field = surface.vector_heat_field(sheet, constraints, parting_edges=parting_edges)
-    traced_slit, _ = surface.surface_trace_guides(sheet, roots=roots, field=slit_field, length_m=0.10, step_m=0.01)
+    # 1. Pure-data level="corner" returns a plain np.ndarray of shape (N_tris, 3, 3) with zero hidden state.
+    slit_corner = surface.vector_heat_field(sheet, constraints, parting_edges=parting_edges, level="corner")
+    assert type(slit_corner) is np.ndarray
+    assert slit_corner.dtype == np.float32
+    assert slit_corner.shape == (len(tris), 3, 3)
+    traced_slit, _ = surface.surface_trace_guides(sheet, roots=roots, field=slit_corner, length_m=0.10, step_m=0.01)
 
-    # 2. Two-step vector_heat_field(region_attr) -> surface_trace_guides(field=...).
-    face_field = surface.vector_heat_field(face_sheet, constraints, region_attr="curve_group")
-    traced_face, _ = surface.surface_trace_guides(face_sheet, roots=roots, field=face_field, length_m=0.10, step_m=0.01)
+    # 2. Face-level region_attr with level="corner".
+    face_corner = surface.vector_heat_field(face_sheet, constraints, region_attr="curve_group", level="corner")
+    assert type(face_corner) is np.ndarray
+    assert face_corner.shape == (len(tris), 3, 3)
+    traced_face, _ = surface.surface_trace_guides(
+        face_sheet, roots=roots, field=face_corner, length_m=0.10, step_m=0.01
+    )
 
     # 3. Direct single-step surface_trace_guides(field_constraints=..., parting_edges=...).
     traced_direct_slit, _ = surface.surface_trace_guides(
@@ -836,11 +843,45 @@ def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier
         face_sheet, roots=roots, field_constraints=constraints, region_attr="curve_group", length_m=0.10, step_m=0.01
     )
 
+    # 5. Store.intern -> resolve roundtrip and Character.apply preserve corner field losslessly.
+    store = kata.core.store.Store()
+    restored_corner = store.resolve(store.intern(slit_corner))
+    assert type(restored_corner) is np.ndarray
+    np.testing.assert_array_equal(restored_corner, slit_corner)
+    traced_store, _ = surface.surface_trace_guides(
+        sheet, roots=roots, field=restored_corner, length_m=0.10, step_m=0.01
+    )
+
+    lib = kata.Library(tmp_path / "lib")
+    scalp_asset = lib.add("scalp", sheet, kind="geometry", source="test", author="test", license="MIT")
+    char = (
+        kata.Character(lib)
+        .apply(kata.algorithms.source.load, "scalp", value=scalp_asset)
+        .apply(
+            surface.surface_trace_guides,
+            "guides",
+            surface=kata.At("scalp"),
+            roots=roots,
+            field=slit_corner,
+            length_m=0.10,
+            step_m=0.01,
+        )
+    )
+    traced_char = char["guides"]
+    assert isinstance(traced_char, Geometry)
+
+    # Default level="vertex" still returns plain (N_verts, 3) np.ndarray.
+    slit_vertex = surface.vector_heat_field(sheet, constraints, parting_edges=parting_edges)
+    assert type(slit_vertex) is np.ndarray
+    assert slit_vertex.shape == (len(pts), 3)
+
     for label, curves in (
-        ("slit_field", traced_slit),
-        ("face_field", traced_face),
+        ("slit_corner", traced_slit),
+        ("face_corner", traced_face),
         ("direct_slit", traced_direct_slit),
         ("direct_face", traced_direct_face),
+        ("store_roundtrip", traced_store),
+        ("character_apply", traced_char),
     ):
         _assert_standard_curve_ir(curves)
         pos = curves.point["position"].astype(np.float64)
