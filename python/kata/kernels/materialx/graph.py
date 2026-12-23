@@ -311,6 +311,10 @@ class _GraphEvaluator:
             if isinstance(aniso, _TexVal):
                 note = f"textured anisotropy {aniso.binding['image']} over textured roughness {rough.binding['image']}"
                 return [rough, _TexVal(rough.binding, rough.factor, (*rough.notes, note))]
+            if abs(float(aniso)) > _EPS:
+                self.scalar_notes.append(
+                    f"scalar anisotropy {float(aniso):.4g} over textured roughness {rough.binding['image']}"
+                )
             return [rough, rough]
         if isinstance(aniso, _TexVal):
             roughness_sqr = min(max(float(rough) * float(rough), _EPS), 1.0)

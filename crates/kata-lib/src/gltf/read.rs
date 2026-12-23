@@ -262,7 +262,7 @@ fn read_primitive<'s>(
         match float_values(&accessor, data.clone()) {
             Some(values) => {
                 let width = accessor.dimensions().multiplicity();
-                let (key, level, carry) = canonical_gltf_attribute(&semantic);
+                let (key, level, carry) = canonical_gltf_attribute(&semantic, width);
                 let mut attr = Attribute::floats(width, values);
                 attr.level = level;
                 attr.carry = carry;
@@ -313,12 +313,22 @@ fn read_primitive<'s>(
     })
 }
 
-fn canonical_gltf_attribute(semantic: &Semantic) -> (String, Level, Carry) {
+fn canonical_gltf_attribute(semantic: &Semantic, width: usize) -> (String, Level, Carry) {
     match semantic {
         Semantic::Tangents => ("tangent".into(), Level::Corner, Carry::Linear),
         Semantic::TexCoords(n) => (format!("uv{n}"), Level::Corner, Carry::LinearInIsland),
         Semantic::Colors(0) => ("color".into(), Level::Corner, Carry::Linear),
-        _ => (semantic.to_string(), Level::Point, Carry::Linear),
+        _ => {
+            let raw = semantic.to_string();
+            match (raw.as_str(), width) {
+                ("_OUTLINE_NORMAL", 3) => ("outline_normal".into(), Level::Point, Carry::Linear),
+                ("_OUTLINE_WIDTH", 1) => ("outline_width".into(), Level::Point, Carry::Linear),
+                ("_OUTLINE_Z", 1) => ("outline_z".into(), Level::Point, Carry::Linear),
+                ("_FLOW", 2) => ("flow".into(), Level::Corner, Carry::LinearInIsland),
+                ("_SHADING_NORMAL", 3) => ("shading_normal".into(), Level::Corner, Carry::Linear),
+                _ => (raw, Level::Point, Carry::Linear),
+            }
+        }
     }
 }
 

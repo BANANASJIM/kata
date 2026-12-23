@@ -260,6 +260,18 @@ def test_translate_to_gltf_pbr_textured_opacity_coat_sheen_and_anisotropy() -> N
     assert gltf_aniso["anisotropy_strength"]["image"] == "image/aniso"
     assert any(loss["input"] == "translation" for loss in aniso_losses)
 
+    # Non-zero scalar anisotropy over textured roughness records an explicit translation loss.
+    gltf_scalar_aniso, scalar_aniso_losses = materialx.translate_to_gltf_pbr(
+        {
+            "open_pbr": {
+                "specular_roughness": {"image": "image/rough", "component": "g"},
+                "specular_roughness_anisotropy": 0.6,
+            }
+        }
+    )
+    assert gltf_scalar_aniso["roughness"]["image"] == "image/rough"
+    assert any(loss["input"] == "translation" and "anisotropy" in loss["reason"] for loss in scalar_aniso_losses)
+
 
 def test_texture_binding_factors_roundtrip_mtlx_and_translate_to_gltf_pbr() -> None:
     material = {

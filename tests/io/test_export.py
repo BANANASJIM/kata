@@ -331,7 +331,8 @@ def test_roughness_metallic_packing_srgb_decode_and_quantization(tmp_path: Path)
     assert int(packed.pixels[0, 0, 1]) == 128
     assert abs(int(packed.pixels[0, 0, 2]) - 55) <= 1
 
-    # Mismatched texture sizes drop metallicRoughnessTexture and record loss.
+    # Mismatched texture sizes drop metallicRoughnessTexture, record loss, and fall back to mean scalar factors
+    # so a dielectric (metal=0) is never exported with metallicFactor=1.0.
     small_metal = Image(np.zeros((2, 2, 4), dtype=np.uint8), "linear")
     glb2, report2 = kata.export_glb(
         {
@@ -343,7 +344,38 @@ def test_roughness_metallic_packing_srgb_decode_and_quantization(tmp_path: Path)
         }
     )
     assert any("incompatible roughness and metallic" in loss for loss in report2["losses"])
-    assert "metallicRoughnessTexture" not in _gltf_json(glb2)["materials"][0]["pbrMetallicRoughness"]
+    pbr2 = _gltf_json(glb2)["materials"][0]["pbrMetallicRoughness"]
+    assert "metallicRoughnessTexture" not in pbr2
+    assert pbr2["metallicFactor"] == pytest.approx(0.0)
+    assert pbr2["roughnessFactor"] == pytest.approx(32768.0 / 65535.0, abs=1e-4)
+
+    # Mismatched texcoords also preserve dielectric metalness safely.
+    mat_mismatch_tc = Data(
+        {
+            "open_pbr": {
+                "base_color": {"image": "image/albedo"},
+                "specular_roughness": {"image": "image/rough", "component": "r", "texcoord": 0, "factor": 0.8},
+                "base_metalness": {"image": "image/metal_zero", "component": "r", "texcoord": 1},
+            },
+            "kata_toon": {},
+            "draw": {},
+        }
+    )
+    zero_1x1 = Image(np.zeros((1, 1, 4), dtype=np.uint8), "linear")
+    glb3, report3 = kata.export_glb(
+        {
+            "part/tri": tri,
+            "material/metal": mat_mismatch_tc,
+            "image/albedo": albedo_f32,
+            "image/rough": rough_u16,
+            "image/metal_zero": zero_1x1,
+        }
+    )
+    assert any("incompatible roughness and metallic" in loss for loss in report3["losses"])
+    pbr3 = _gltf_json(glb3)["materials"][0]["pbrMetallicRoughness"]
+    assert "metallicRoughnessTexture" not in pbr3
+    assert pbr3["metallicFactor"] == pytest.approx(0.0)
+    assert pbr3["roughnessFactor"] == pytest.approx(0.8 * (32768.0 / 65535.0), abs=1e-4)
 
 
 def test_export_mtlx_outputs_zero_config_open_pbr_and_reports_losses_and_defaults() -> None:
@@ -1336,11 +1368,11 @@ def test_export_glb_and_vrm_native_flow_attribute(tmp_path: Path) -> None:
     reloaded, _ = kata.io.external.read(vrm_path)
     back = reloaded["part/head.face"]
     assert isinstance(back, Geometry)
-    assert "_FLOW" in back.point
-    assert back.point["_FLOW"].shape[1] == 2
-    assert np.isfinite(back.point["_FLOW"]).all()
-    # Every exported corner flow vector survives intact on its vertex.
-    exported_rows = {tuple(np.round(row, 4)) for row in back.point["_FLOW"].tolist()}
+    assert "flow" in back.corner
+    assert back.corner["flow"].shape[1] == 2
+    assert np.isfinite(back.corner["flow"]).all()
+    # Every exported corner flow vector survives intact on its canonical corner attribute.
+    exported_rows = {tuple(np.round(row, 4)) for row in back.corner["flow"].tolist()}
     expected_rows = {tuple(np.round(row, 4)) for row in flow.tolist()}
     assert expected_rows <= exported_rows
 
@@ -1447,3 +1479,90 @@ def test_export_vrm_spring_manifest_diagnostics_missing_center_and_tpose_penetra
     suspects = [e["note"] for e in vrm_rep["manifest"] if e["subject"] == "spring_bones" and e["kind"] == "suspect"]
     assert any("without a center reference joint" in note for note in suspects)
     assert any("rest-pose collider penetration" in note for note in suspects)
+
+
+def test_vrm_mtoon_textured_rim_emits_parametric_rim_color_factor() -> None:
+    rim_img = Image(np.full((2, 2, 4), [200, 150, 255, 255], dtype=np.uint8), "srgb")
+
+    # Case 1: rim.color is textured without explicit factor -> emits white [1, 1, 1] instead of black default.
+    vals_color_tex = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"color": {"image": "image/rim"}}},
+            "draw": {},
+        }
+    )
+    vals_color_tex["image/rim"] = rim_img
+    vrm1, _ = kata.export_vrm(vals_color_tex, meta=META)
+    mtoon1 = _gltf_json(vrm1)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "rimMultiplyTexture" in mtoon1
+    assert mtoon1["parametricRimColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
+
+    # Case 2: rim.texture without rim.color -> emits white [1, 1, 1].
+    vals_tex_only = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"texture": {"image": "image/rim"}}},
+            "draw": {},
+        }
+    )
+    vals_tex_only["image/rim"] = rim_img
+    vrm2, _ = kata.export_vrm(vals_tex_only, meta=META)
+    mtoon2 = _gltf_json(vrm2)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "rimMultiplyTexture" in mtoon2
+    assert mtoon2["parametricRimColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
+
+    # Case 3: rim.color is textured with explicit factor -> preserves exact factor.
+    vals_factor = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"color": {"image": "image/rim", "factor": [0.8, 0.4, 0.2]}}},
+            "draw": {},
+        }
+    )
+    vals_factor["image/rim"] = rim_img
+    vrm3, _ = kata.export_vrm(vals_factor, meta=META)
+    mtoon3 = _gltf_json(vrm3)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "rimMultiplyTexture" in mtoon3
+    assert mtoon3["parametricRimColorFactor"] == pytest.approx([0.8, 0.4, 0.2])
+
+
+def test_glb_and_vrm_roundtrip_preserves_canonical_shading_and_outline_attributes(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    n_pts = len(face.point["id"])
+    n_corners = len(face.corner["point"])
+    values["part/head/face"] = face.replace(
+        point={
+            "outline_normal": np.tile([[0.0, 0.0, 1.0]], (n_pts, 1)).astype(np.float32),
+            "outline_width": np.linspace(0.2, 1.0, n_pts, dtype=np.float32),
+            "outline_z": np.linspace(-0.002, 0.002, n_pts, dtype=np.float32),
+        },
+        corner={
+            "flow": np.tile([[0.6, 0.8]], (n_corners, 1)).astype(np.float32),
+            "shading_normal": np.tile([[0.0, 1.0, 0.0]], (n_corners, 1)).astype(np.float32),
+        },
+    )
+
+    glb_bytes, _ = kata.export_glb(values, shading_normals="keep")
+    vrm_bytes, _ = kata.export_vrm(values, meta=META, shading_normals="keep")
+
+    for name, raw in (("roundtrip.glb", glb_bytes), ("roundtrip.vrm", vrm_bytes)):
+        out_path = tmp_path / name
+        out_path.write_bytes(raw)
+        reloaded, _ = kata.io.external.read(out_path)
+        back = reloaded["part/head.face"]
+        assert isinstance(back, Geometry)
+        for pt_attr in ("outline_normal", "outline_width", "outline_z"):
+            assert pt_attr in back.point, (name, pt_attr)
+            assert f"_{pt_attr.upper()}" not in back.point
+        for c_attr in ("flow", "shading_normal"):
+            assert c_attr in back.corner, (name, c_attr)
+            assert f"_{c_attr.upper()}" not in back.point
+        np.testing.assert_allclose(back.corner["flow"], np.tile([[0.6, 0.8]], (n_corners, 1)), atol=1e-5)
+        np.testing.assert_allclose(back.corner["shading_normal"], np.tile([[0.0, 1.0, 0.0]], (n_corners, 1)), atol=1e-5)
+        assert float(back.point["outline_width"].min()) == pytest.approx(0.2, abs=1e-5)
+        assert float(back.point["outline_width"].max()) == pytest.approx(1.0, abs=1e-5)
+        assert float(back.point["outline_z"].min()) == pytest.approx(-0.002, abs=1e-5)
+        assert float(back.point["outline_z"].max()) == pytest.approx(0.002, abs=1e-5)

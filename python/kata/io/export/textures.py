@@ -245,13 +245,13 @@ def _pack_metallic_roughness(
     metal: Mapping[str, Any] | None,
     images: _ImageRegistry,
     manifest: list[dict[str, Any]],
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, tuple[float | None, float | None]]:
     primary = rough if rough is not None else metal
     if primary is None:
-        return None
+        return None, (None, None)
     subject = f"material {mat_name}"
     if rough is not None and metal is not None and _can_reuse_packed_mr(rough, metal, images.values, subject):
-        return _make_tex_ref(rough, images, "linear", subject, manifest)
+        return _make_tex_ref(rough, images, "linear", subject, manifest), (None, None)
     r_arr = _extract_linear_channel(images.values, rough) if rough is not None else None
     m_arr = _extract_linear_channel(images.values, metal) if metal is not None else None
     if r_arr is not None and m_arr is not None:
@@ -262,9 +262,10 @@ def _pack_metallic_roughness(
                 manifest,
                 "dropped",
                 subject,
-                "incompatible roughness and metallic texture sizes or texcoords; omitted metallicRoughnessTexture",
+                "incompatible roughness and metallic texture sizes or texcoords; "
+                "omitted metallicRoughnessTexture and fell back to mean scalar factors",
             )
-            return None
+            return None, (float(np.mean(r_arr)), float(np.mean(m_arr)))
     shape = r_arr.shape if r_arr is not None else (m_arr.shape if m_arr is not None else (1, 1))
     packed = np.full((shape[0], shape[1], _RGBA_CHANNELS), 255, dtype=np.uint8)
     if r_arr is not None:
@@ -285,7 +286,7 @@ def _pack_metallic_roughness(
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
-    return ref
+    return ref, (None, None)
 
 
 def _pack_base_with_alpha(

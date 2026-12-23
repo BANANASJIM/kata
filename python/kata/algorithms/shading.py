@@ -28,8 +28,14 @@ from kata.kernels import materialx, native
 from kata.kernels import normals as normals_kernel
 
 _MAX_CREASE_ANGLE_DEG = 180.0
+_VEC2_DIM = 2
 _VEC3_DIM = 3
+_VEC4_DIM = 4
 _NORM_EPS = 1e-12
+_TANGENT_EPS = 1e-4
+_ID_EXACT_POS_TOL = 1e-5
+_ID_MATCH_BBOX_RATIO = 0.25
+_ID_MATCH_MIN_NORMAL_DOT = 0.5
 
 
 def _parse_real_scalar(value: Any, name: str) -> float:
@@ -362,20 +368,34 @@ def _proxy_source_corner_tangents(
     proxy_vert_normals: NDArray[np.float64],
     flow_up_axis: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """Resolve proxy corner tangents: proxy tangent -> proxy UV flow derivative -> analytic meridian."""
+    """Resolve proxy corner tangents: proxy tangent (+ flow) -> proxy UV flow derivative -> analytic meridian."""
     proxy_pos = np.asarray(proxy.point["position"], dtype=np.float64)
     proxy_corners = np.asarray(proxy.corner["point"], dtype=np.intp)
     proxy_sizes = np.asarray(proxy.face["size"], dtype=np.int64)
     proxy_corner_n = proxy_vert_normals[proxy_corners]
     if "tangent" in proxy.corner:
-        raw_t = np.asarray(proxy.corner["tangent"], dtype=np.float64)[:, :3]
-        return normals_kernel.orthogonalize_tangents(raw_t, proxy_corner_n, flow_up_axis)
+        tan = np.asarray(proxy.corner["tangent"], dtype=np.float64)
+        t_unit = normals_kernel.orthogonalize_tangents(tan[:, :_VEC3_DIM], proxy_corner_n, flow_up_axis)
+        if "flow" in proxy.corner:
+            flow = np.asarray(proxy.corner["flow"], dtype=np.float64)
+            has_flow = np.linalg.norm(flow, axis=1) > _NORM_EPS
+            if bool(has_flow.any()):
+                if tan.ndim == _VEC2_DIM and tan.shape[1] >= _VEC4_DIM:
+                    hand = np.where(np.abs(tan[:, 3]) >= _TANGENT_EPS, np.sign(tan[:, 3]), 1.0)
+                else:
+                    hand = np.ones(len(tan), dtype=np.float64)
+                b_unit = np.cross(proxy_corner_n, t_unit) * hand[:, None]
+                flow_t = t_unit * flow[:, 0:1] + b_unit * flow[:, 1:2]
+                raw_t = np.where(has_flow[:, None], flow_t, t_unit)
+                return normals_kernel.orthogonalize_tangents(raw_t, proxy_corner_n, flow_up_axis)
+        return t_unit
     if "uv" in proxy.corner:
         uv = np.asarray(proxy.corner["uv"], dtype=np.float64)
         e_u, e_v = normals_kernel.uv_corner_basis(proxy_pos, proxy_corners, proxy_sizes, uv)
         if "flow" in proxy.corner:
             flow = np.asarray(proxy.corner["flow"], dtype=np.float64)
-            raw_t = e_u * flow[:, 0:1] + e_v * flow[:, 1:2]
+            # Match hybrid.wgsl: basis() uses (+dP/du, -dP/dv) for top-left glTF UVs.
+            raw_t = e_u * flow[:, 0:1] - e_v * flow[:, 1:2]
         else:
             ev_ok = np.linalg.norm(e_v, axis=1) > _NORM_EPS
             raw_t = np.where(ev_ok[:, None], e_v, e_u)
@@ -391,6 +411,25 @@ def _match_id_order(geom_ids: NDArray[np.uint64], proxy_ids: NDArray[np.uint64])
     if len(np.unique(proxy_ids)) == len(proxy_ids) and np.array_equal(np.sort(proxy_ids), np.sort(geom_ids)):
         return np.asarray(packing.id_rows(proxy_ids, geom_ids), dtype=np.intp)
     return None
+
+
+def _id_matched_proxy_fields(  # noqa: PLR0913
+    order: NDArray[np.intp],
+    distances: NDArray[np.float64],
+    *,
+    proxy_vert_normals: NDArray[np.float64],
+    proxy_corner_t: NDArray[np.float64] | None,
+    proxy_corners: NDArray[np.intp],
+    n_proxy_verts: int,
+    geom_corners: NDArray[np.intp],
+    opts: _TransferOptions,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64] | None]:
+    corner_t = None
+    if proxy_corner_t is not None:
+        fallback_t = normals_kernel.analytic_meridian_tangent(proxy_vert_normals, opts.flow_up_axis)
+        proxy_vert_t = normals_kernel.authored_vertex_normals(proxy_corner_t, proxy_corners, n_proxy_verts, fallback_t)
+        corner_t = np.asarray(proxy_vert_t[order][geom_corners], dtype=np.float64)
+    return np.asarray(proxy_vert_normals[order], dtype=np.float64), distances, corner_t
 
 
 def _external_proxy_fields(
@@ -431,16 +470,24 @@ def _external_proxy_fields(
         np.asarray(geometry.point["id"], dtype=np.uint64),
         np.asarray(proxy.point["id"], dtype=np.uint64),
     )
-    if order is not None:
-        distances = np.asarray(np.linalg.norm(geom_pos - proxy_pos[order], axis=1), dtype=np.float64)
-        corner_t = None
-        if proxy_corner_t is not None:
-            fallback_t = normals_kernel.analytic_meridian_tangent(proxy_vert_normals, opts.flow_up_axis)
-            proxy_vert_t = normals_kernel.authored_vertex_normals(
-                proxy_corner_t, proxy_corners, len(proxy_pos), fallback_t
-            )
-            corner_t = np.asarray(proxy_vert_t[order][geom_corners], dtype=np.float64)
-        return np.asarray(proxy_vert_normals[order], dtype=np.float64), distances, corner_t
+    id_dists = (
+        np.asarray(np.linalg.norm(geom_pos - proxy_pos[order], axis=1), dtype=np.float64) if order is not None else None
+    )
+    if (
+        order is not None
+        and id_dists is not None
+        and (len(id_dists) == 0 or float(id_dists.max()) <= _ID_EXACT_POS_TOL)
+    ):
+        return _id_matched_proxy_fields(
+            order,
+            id_dists,
+            proxy_vert_normals=proxy_vert_normals,
+            proxy_corner_t=proxy_corner_t,
+            proxy_corners=proxy_corners,
+            n_proxy_verts=len(proxy_pos),
+            geom_corners=geom_corners,
+            opts=opts,
+        )
 
     proxy_tris = np.ascontiguousarray(packing.triangles(proxy), dtype=np.uint32)
     proxy_mesh = {"positions": np.ascontiguousarray(proxy_pos_f32, dtype=np.float32), "indices": proxy_tris}
@@ -449,13 +496,39 @@ def _external_proxy_fields(
     tri_idx = np.asarray(hits["triangle"], dtype=np.intp)
     bary = np.asarray(hits["barycentric"], dtype=np.float64)
     distances = np.asarray(hits["distance"], dtype=np.float64)
+    interp_smooth = normals_kernel.interpolate_proxy_normals(proxy_pos, proxy_tris, proxy_smooth, tri_idx, bary)
     if authored_corners is not None:
         tri_corner_idx = packing.fan(np.arange(len(authored_corners), dtype=np.intp), proxy.face["size"])
         interp_n = normals_kernel.interpolate_proxy_corner_normals(
             proxy_pos, proxy_tris, authored_corners[tri_corner_idx], tri_idx, bary
         )
     else:
-        interp_n = normals_kernel.interpolate_proxy_normals(proxy_pos, proxy_tris, proxy_smooth, tri_idx, bary)
+        interp_n = interp_smooth
+
+    if order is not None and id_dists is not None:
+        # Guard against unrelated or rotated meshes sharing default 0..N-1 IDs while keeping smooth morphs on ID match.
+        closest_pos = np.einsum("ni,nij->nj", bary, proxy_pos[proxy_tris[tri_idx]])
+        offset_from_closest = np.linalg.norm(proxy_pos[order] - closest_pos, axis=1)
+        geom_diag = float(np.linalg.norm(geom_pos.max(axis=0) - geom_pos.min(axis=0)))
+        proxy_diag = float(np.linalg.norm(proxy_pos.max(axis=0) - proxy_pos.min(axis=0)))
+        scale = max(geom_diag, proxy_diag, _ID_EXACT_POS_TOL)
+        mean_geo_dot = float(np.mean(np.einsum("ij,ij->i", proxy_smooth[order], interp_smooth)))
+        mean_n_dot = float(np.mean(np.einsum("ij,ij->i", proxy_vert_normals[order], interp_n)))
+        if (
+            float(offset_from_closest.mean()) <= _ID_MATCH_BBOX_RATIO * scale
+            and mean_geo_dot >= _ID_MATCH_MIN_NORMAL_DOT
+            and mean_n_dot >= _ID_MATCH_MIN_NORMAL_DOT
+        ):
+            return _id_matched_proxy_fields(
+                order,
+                id_dists,
+                proxy_vert_normals=proxy_vert_normals,
+                proxy_corner_t=proxy_corner_t,
+                proxy_corners=proxy_corners,
+                n_proxy_verts=len(proxy_pos),
+                geom_corners=geom_corners,
+                opts=opts,
+            )
 
     corner_t = None
     if proxy_corner_t is not None:
@@ -916,11 +989,50 @@ def _apply_corner_modifiers(
     return eff_corner_w
 
 
-def _backfacing_ratio(shading_out: NDArray[np.float32], geo_corner_n: NDArray[np.float64]) -> float:
-    if len(shading_out) == 0:
+def _backfacing_ratio(
+    shading_out: NDArray[np.float32],
+    face_normals: NDArray[np.float64],
+    valid: NDArray[np.bool_],
+) -> float:
+    if len(shading_out) == 0 or not bool(valid.any()):
         return 0.0
-    dots = np.einsum("ij,ij->i", shading_out.astype(np.float64), geo_corner_n)
+    dots = np.einsum("ij,ij->i", shading_out[valid].astype(np.float64), face_normals[valid])
     return float(np.mean(dots < 0.0))
+
+
+def _final_tangent_frame(
+    geometry: Geometry,
+    shading_f64: NDArray[np.float64],
+    final_tangent: NDArray[np.float32] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    positions_f64 = np.asarray(geometry.point["position"], dtype=np.float64)
+    corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    uv = np.asarray(geometry.corner["uv"], dtype=np.float64)
+    e_u, e_v = normals_kernel.uv_corner_basis(positions_f64, corner_pts, sizes, uv)
+    # Match hybrid.wgsl: prefer valid corner["tangent"] TBN, falling back to (+dP/du, -dP/dv)
+    # projected (unnormalized) onto shading_f64 so shader projection reconstructs orth_t without foreshortening.
+    basis_t = e_u - shading_f64 * np.einsum("ij,ij->i", e_u, shading_f64)[:, None]
+    neg_ev = -e_v
+    basis_b = neg_ev - shading_f64 * np.einsum("ij,ij->i", neg_ev, shading_f64)[:, None]
+    if final_tangent is None or len(final_tangent) == 0:
+        return basis_t, basis_b
+    tan = np.asarray(final_tangent, dtype=np.float64)
+    t_xyz = tan[:, :_VEC3_DIM]
+    t_len = np.linalg.norm(t_xyz, axis=1)
+    proj = t_xyz - shading_f64 * np.einsum("ij,ij->i", t_xyz, shading_f64)[:, None]
+    proj_len = np.linalg.norm(proj, axis=1)
+    use_tan = (t_len >= _TANGENT_EPS) & (proj_len >= _TANGENT_EPS)
+    if bool(use_tan.any()):
+        t_unit = np.divide(proj, proj_len[:, None], out=np.zeros_like(proj), where=use_tan[:, None])
+        if tan.ndim == _VEC2_DIM and tan.shape[1] >= _VEC4_DIM:
+            hand = np.where(np.abs(tan[:, 3]) >= _TANGENT_EPS, np.sign(tan[:, 3]), 1.0)
+        else:
+            hand = np.ones(len(tan), dtype=np.float64)
+        b_unit = np.cross(shading_f64, t_unit) * hand[:, None]
+        basis_t = np.where(use_tan[:, None], t_unit, basis_t)
+        basis_b = np.where(use_tan[:, None], b_unit, basis_b)
+    return basis_t, basis_b
 
 
 def _build_tangent_updates(
@@ -935,20 +1047,21 @@ def _build_tangent_updates(
     updates: dict[str, Any] = {}
     shading_f64 = shading_out.astype(np.float64)
     orth_t = normals_kernel.orthogonalize_tangents(proxy_corner_t, shading_f64, opts.flow_up_axis)
-    if opts.transfer_flow:
-        positions_f64 = np.asarray(geometry.point["position"], dtype=np.float64)
-        corner_pts = np.asarray(geometry.corner["point"], dtype=np.intp)
-        sizes = np.asarray(geometry.face["size"], dtype=np.int64)
-        uv = np.asarray(geometry.corner["uv"], dtype=np.float64)
-        e_u, e_v = normals_kernel.uv_corner_basis(positions_f64, corner_pts, sizes, uv)
-        target_flow = normals_kernel.world_tangent_to_uv_flow(orth_t, e_u, e_v)
-        existing_flow = np.asarray(geometry.corner["flow"], dtype=np.float32) if "flow" in geometry.corner else None
-        updates["flow"] = normals_kernel.blend_flow_2d(existing_flow, target_flow, eff_corner_w)
     if opts.transfer_tangent:
         existing_t = np.asarray(geometry.corner["tangent"], dtype=np.float32) if "tangent" in geometry.corner else None
         updates["tangent"] = normals_kernel.blend_tangents_4d(
             existing_t, orth_t, shading_f64, opts.flow_up_axis, eff_corner_w
         )
+    if opts.transfer_flow:
+        final_tangent = (
+            updates["tangent"]
+            if opts.transfer_tangent
+            else (np.asarray(geometry.corner["tangent"], dtype=np.float32) if "tangent" in geometry.corner else None)
+        )
+        basis_t, basis_b = _final_tangent_frame(geometry, shading_f64, final_tangent)
+        target_flow = normals_kernel.world_tangent_to_uv_flow(orth_t, basis_t, basis_b)
+        existing_flow = np.asarray(geometry.corner["flow"], dtype=np.float32) if "flow" in geometry.corner else None
+        updates["flow"] = normals_kernel.blend_flow_2d(existing_flow, target_flow, eff_corner_w)
     return updates
 
 
@@ -1053,7 +1166,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     shading_out, updated_corners, mean_deg, max_deg = normals_kernel.blend_normals(
         base_corners, proxy_corner_n, eff_corner_w
     )
-    backfacing = _backfacing_ratio(shading_out, geo_corner_n)
+    backfacing = _backfacing_ratio(shading_out, data.face_normal, data.valid)
     corner_updates: dict[str, Any] = {"shading_normal": shading_out} | _build_tangent_updates(
         geometry, shading_out, proxy_corner_t, eff_corner_w, opts
     )

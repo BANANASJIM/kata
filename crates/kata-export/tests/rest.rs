@@ -362,12 +362,13 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
     // on vertices skinned to the rotated upper_arm.L, e.g. vertex 2).
     let baked_n = baked_part.normals.as_ref().expect("baked normals");
     let kept_geo_normals = kept_part.normals.as_ref().expect("kept normals");
-    let kept_shading_floats = kept_part
+    let kept_shading_attr = kept_part
         .attributes
-        .get("_SHADING_NORMAL")
-        .and_then(kata_model::Attribute::as_floats)
-        .expect("_SHADING_NORMAL present");
-    assert!(!baked_part.attributes.contains_key("_SHADING_NORMAL"));
+        .get("shading_normal")
+        .expect("shading_normal present");
+    assert_eq!(kept_shading_attr.level, kata_model::Level::Corner);
+    let kept_shading_floats = kept_shading_attr.as_floats().expect("shading_normal f32");
+    assert!(!baked_part.attributes.contains_key("shading_normal"));
 
     // Vertex 2 is 100% skinned to upper_arm.L, which rest_to() rotates ~40 deg upward into T-pose.
     let baked_v2 = Vec3::from(baked_n[2]);
@@ -386,22 +387,18 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
         "keep mode must preserve geometric NORMAL distinct from _SHADING_NORMAL"
     );
 
-    // _OUTLINE_NORMAL and _OUTLINE_WIDTH survive strip() in both modes.
+    // outline_normal and outline_width round-trip to canonical names in both modes.
     for part in [baked_part, kept_part] {
-        let on = part
-            .attributes
-            .get("_OUTLINE_NORMAL")
-            .and_then(kata_model::Attribute::as_floats)
-            .expect("_OUTLINE_NORMAL present");
-        let ow = part
-            .attributes
-            .get("_OUTLINE_WIDTH")
-            .and_then(kata_model::Attribute::as_floats)
-            .expect("_OUTLINE_WIDTH present");
-        assert_eq!(on.len(), n * 3);
-        assert_eq!(ow.len(), n);
-        assert!((ow[0] - 0.0).abs() < 1e-6);
-        assert!((ow[n - 1] - last_width).abs() < 1e-6);
+        let normal_attr = part.attributes.get("outline_normal").expect("outline_normal present");
+        let width_attr = part.attributes.get("outline_width").expect("outline_width present");
+        assert_eq!(
+            (normal_attr.level, width_attr.level),
+            (kata_model::Level::Point, kata_model::Level::Point)
+        );
+        let on = normal_attr.as_floats().expect("outline_normal f32");
+        let ow = width_attr.as_floats().expect("outline_width f32");
+        assert_eq!((on.len(), ow.len()), (n * 3, n));
+        assert!((ow[0] - 0.0).abs() < 1e-6 && (ow[n - 1] - last_width).abs() < 1e-6);
     }
 }
 
@@ -442,9 +439,10 @@ fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
     let part = back.parts.values().next().expect("part");
     let oz = part
         .attributes
-        .get("_OUTLINE_Z")
+        .get("outline_z")
         .and_then(kata_model::Attribute::as_floats)
-        .expect("_OUTLINE_Z present");
+        .expect("outline_z present");
+    assert_eq!(part.attributes["outline_z"].level, kata_model::Level::Point);
     assert_eq!(oz.len(), n);
     assert!((oz[0] - first_z).abs() < 1e-6);
     assert!((oz[1] - 0.0).abs() < 1e-6);
@@ -474,7 +472,7 @@ fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_a
     let (baked_bytes, _) = kata_export::core(&tree, ShadingNormalPolicy::BakeToNormal).expect("bake");
     let (baked_back, _) = gltf::read(&baked_bytes, None).expect("read baked");
     let baked_part = baked_back.parts.values().next().expect("part");
-    assert!(!baked_part.attributes.contains_key("_SHADING_NORMAL"));
+    assert!(!baked_part.attributes.contains_key("shading_normal"));
     let baked_n = baked_part.normals.as_ref().expect("baked NORMAL");
     assert!((Vec3::from(baked_n[0]) - Vec3::Y).length() < 1e-5);
 
@@ -487,7 +485,7 @@ fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_a
     let (kept_back, _) = gltf::read(&kept_bytes, None).expect("read kept");
     let kept_part = kept_back.parts.values().next().expect("part");
     assert!(kept_part.normals.is_none());
-    assert!(kept_part.attributes.contains_key("_SHADING_NORMAL"));
+    assert!(kept_part.attributes.contains_key("shading_normal"));
 }
 
 #[test]
@@ -545,9 +543,10 @@ fn export_maps_corner_flow_to_custom_gltf_vec2_attribute_and_sanitizes_nonfinite
     for bytes in [&glb_bytes, &vrm_bytes] {
         let (back, _) = gltf::read(bytes, None).expect("read back");
         let part = back.parts.values().next().expect("part");
-        let flow = part.attributes.get("_FLOW").expect("_FLOW present");
+        let flow = part.attributes.get("flow").expect("flow present");
+        assert_eq!(flow.level, kata_model::Level::Corner);
         assert_eq!(flow.width, 2);
-        let vals = flow.as_floats().expect("_FLOW f32");
+        let vals = flow.as_floats().expect("flow f32");
         assert_eq!(vals.len(), n * 2);
         assert!((vals[0] - 0.6).abs() < 1e-6);
         assert!((vals[1] - 0.8).abs() < 1e-6);

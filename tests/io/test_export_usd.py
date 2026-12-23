@@ -1656,3 +1656,116 @@ def test_usd_read_mtlx_multiply_commutative_broadcast_two_texture_and_normal_gua
     assert materialx.validate_open_pbr(open_pbr) == []
     assert any("emission_color" in loss and "ND_multiply_color3" in loss for loss in report["losses"])
     assert any("geometry_normal" in loss and "ND_multiply_vector3" in loss for loss in report["losses"])
+
+
+def test_usd_udim_row2_per_tile_v_flip_roundtrip(tmp_path: Path) -> None:
+    # Four quads across UDIM 1001 ([0,1]^2), 1011 ([0,1]x[1,2]), 1012 ([1,2]x[1,2] full-tile boundary),
+    # and 1021 ([0,1]x[2,3]). Per-tile V-flip keeps every USD st.y non-negative and round-trips exactly.
+    pts = np.array(
+        [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0],
+            [2, 0, 0],
+            [3, 0, 0],
+            [3, 1, 0],
+            [2, 1, 0],
+            [4, 0, 0],
+            [5, 0, 0],
+            [5, 1, 0],
+            [4, 1, 0],
+            [6, 0, 0],
+            [7, 0, 0],
+            [7, 1, 0],
+            [6, 1, 0],
+        ],
+        dtype=np.float32,
+    )
+    uv = np.array(
+        [
+            [0.1, 0.2],
+            [0.9, 0.2],
+            [0.9, 0.8],
+            [0.1, 0.8],
+            [0.1, 1.2],
+            [0.9, 1.2],
+            [0.9, 1.8],
+            [0.1, 1.8],
+            [1.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 2.0],
+            [1.0, 2.0],
+            [0.1, 2.25],
+            [0.9, 2.25],
+            [0.9, 2.75],
+            [0.1, 2.75],
+        ],
+        dtype=np.float32,
+    )
+    quads = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 14, 15]]
+    geom = Geometry.polygons(pts, quads, 4).replace(corner={"uv": uv})
+    usda_path = tmp_path / "udim_rows.usda"
+    kata.export_usd({"part/udim": geom}, path=usda_path, format="usda")
+
+    stage = Usd.Stage.Open(str(usda_path))
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/Character/Geometry/udim"))
+    st = np.asarray(UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st").Get(), dtype=np.float32)
+    assert float(st[:, 1].min()) >= 0.0
+    expected_v = np.array(
+        [
+            0.8,
+            0.8,
+            0.2,
+            0.2,
+            1.8,
+            1.8,
+            1.2,
+            1.2,
+            2.0,
+            2.0,
+            1.0,
+            1.0,
+            2.75,
+            2.75,
+            2.25,
+            2.25,
+        ],
+        dtype=np.float32,
+    )
+    np.testing.assert_allclose(st[:, 1], expected_v, atol=1e-6)
+
+    reloaded, _ = kata.io.external.read(usda_path)
+    back = reloaded["part/udim"]
+    assert isinstance(back, Geometry)
+    np.testing.assert_allclose(back.corner["uv"], uv, atol=1e-6)
+
+    # Negative-V single-tile faces (e.g. [-0.8, -0.2] and [-1.0, 0.0]) and boundary-straddling faces
+    # ([-0.2, 0.2]) also round-trip identically because flip_uv_v is an exact involution across all tiles.
+    neg_uv = np.array(
+        [
+            [0.1, -0.8],
+            [0.9, -0.8],
+            [0.9, -0.2],
+            [0.1, -0.2],
+            [0.1, -1.0],
+            [0.9, -1.0],
+            [0.9, 0.0],
+            [0.1, 0.0],
+            [0.1, -0.2],
+            [0.9, -0.2],
+            [0.9, 0.2],
+            [0.1, 0.2],
+            [0.1, 1.3],
+            [0.9, 1.3],
+            [0.9, 1.7],
+            [0.1, 1.7],
+        ],
+        dtype=np.float32,
+    )
+    neg_geom = Geometry.polygons(pts, quads, 4).replace(corner={"uv": neg_uv})
+    neg_path = tmp_path / "neg_v_roundtrip.usda"
+    kata.export_usd({"part/neg": neg_geom}, path=neg_path, format="usda")
+    neg_back = kata.io.external.read(neg_path)[0]["part/neg"]
+    assert isinstance(neg_back, Geometry)
+    np.testing.assert_allclose(neg_back.corner["uv"], neg_uv, atol=1e-6)

@@ -277,11 +277,18 @@ def _translate_pbr_material(
         if metal_binding is not None
         else (0.0 if metal is None else float(metal))
     )
-    pbr["roughnessFactor"] = _clamp_unit(raw_rough, "roughnessFactor", subject, manifest)
-    pbr["metallicFactor"] = _clamp_unit(raw_metal, "metallicFactor", subject, manifest)
-    mr_tex = _pack_metallic_roughness(mat_name, rough_binding, metal_binding, images, manifest)
+    mr_tex, (fallback_r, fallback_m) = _pack_metallic_roughness(
+        mat_name, rough_binding, metal_binding, images, manifest
+    )
     if mr_tex is not None:
         pbr["metallicRoughnessTexture"] = mr_tex
+    else:
+        if fallback_r is not None:
+            raw_rough *= fallback_r
+        if fallback_m is not None:
+            raw_metal *= fallback_m
+    pbr["roughnessFactor"] = _clamp_unit(raw_rough, "roughnessFactor", subject, manifest)
+    pbr["metallicFactor"] = _clamp_unit(raw_metal, "metallicFactor", subject, manifest)
 
     mat: dict[str, Any] = {"pbrMetallicRoughness": pbr}
     _apply_normal_and_occlusion(gltf_pbr, mat, images, subject, manifest)

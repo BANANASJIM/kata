@@ -724,3 +724,47 @@ def test_uv_inspect_udim_tile_1002_and_metric_accuracy() -> None:
     )
     with pytest.raises(ValueError, match="non-finite"):
         texture.uv_inspect(nan_uv_quad)
+
+
+def test_uv_inspect_out_of_unit_border_px_zero_area_flips_and_rectify_needs_pack() -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    # Negative out-of-unit UV (-0.05) must report min_border_px == 0.0 rather than wrapping to 0.95.
+    neg_quad = Geometry.polygons(pts, [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[-0.05, 0.1], [0.85, 0.1], [0.85, 0.9], [-0.05, 0.9]], dtype=np.float32)}
+    )
+    assert texture.uv_inspect(neg_quad, resolution=1024)["min_border_px"] == 0.0
+
+    # Tile-crossing UV ([0.1, 1.05]) also reports min_border_px == 0.0.
+    cross_quad = Geometry.polygons(pts, [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0.1, 0.1], [1.05, 0.1], [1.05, 0.9], [0.1, 0.9]], dtype=np.float32)}
+    )
+    assert texture.uv_inspect(cross_quad, resolution=1024)["min_border_px"] == 0.0
+
+    # Zero-area degenerate triangle alongside a valid triangle reports 0 flips in both uv_pack and uv_inspect.
+    tri_pts = np.array(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0], [0.5, 0, 0], [0, 0.5, 0]],
+        dtype=np.float32,
+    )
+    tri_uv = np.array(
+        [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.1], [0.5, 0.1], [0.5, 0.1]],
+        dtype=np.float32,
+    )
+    degen_mesh = Geometry.polygons(tri_pts, [[0, 1, 2], [3, 4, 5]], 3).replace(corner={"uv": tri_uv})
+    assert texture.uv_inspect(degen_mesh)["flipped_triangles"] == 0
+    packed_degen, pack_rep = texture.uv_pack(degen_mesh, rotation="none", align="keep")
+    assert pack_rep["flipped_triangles"] == 0
+    assert texture.uv_inspect(packed_degen)["flipped_triangles"] == 0
+
+    # Single-island full-mesh uv_rectify sets needs_pack=False; multi-island sets needs_pack=True + warning.
+    single_rect, single_rep = texture.uv_rectify(Geometry.polygons(pts, [0, 1, 2, 3], 4))
+    assert single_rep["needs_pack"] is False
+    assert single_rect.corner["uv"].shape == (4, 2)
+
+    two_pts = np.vstack([pts, pts + np.array([2.0, 0.0, 0.0], dtype=np.float32)])
+    _, multi_rep = texture.uv_rectify(Geometry.polygons(two_pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4))
+    assert multi_rep["rectified_islands"] == 2
+    assert multi_rep["needs_pack"] is True
+    assert any("uv_pack" in w for w in multi_rep["warnings"])

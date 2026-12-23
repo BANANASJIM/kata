@@ -12,14 +12,27 @@ fn transition(x: f32, width: f32) -> f32 {
     return smoothstep(-half_width, half_width, x);
 }
 
-// Reconstruct tangent basis from UV derivatives; degenerate UVs yield zero.
+// Reconstruct OpenGL/glTF tangent basis (T = +dP/du, B = -dP/dv for top-left UVs); degenerate UVs yield zero.
 fn basis(g: Geometry, uv: vec2<f32>) -> mat2x3<f32> {
     let a = dpdx(g.position);
     let b = dpdy(g.position);
     let x = dpdx(uv);
     let y = dpdy(uv);
     let hand = sign(x.x * y.y - x.y * y.x);
-    return mat2x3<f32>(hand * unit(y.y * a - x.y * b), hand * unit(x.x * b - y.x * a));
+    return mat2x3<f32>(hand * unit(y.y * a - x.y * b), hand * unit(y.x * a - x.x * b));
+}
+
+// Build an orthonormal tangent/bitangent pair from vertex MikkTSpace tangent when valid, else fallback.
+fn tangent_basis(g: Geometry, n: vec3<f32>, fallback: mat2x3<f32>) -> mat2x3<f32> {
+    if length(g.tangent.xyz) >= 1e-4 {
+        let projected = g.tangent.xyz - n * dot(g.tangent.xyz, n);
+        if length(projected) >= 1e-4 {
+            let handedness = select(1.0, sign(g.tangent.w), abs(g.tangent.w) >= 1e-4);
+            let t = unit(projected);
+            return mat2x3<f32>(t, cross(n, t) * handedness);
+        }
+    }
+    return fallback;
 }
 
 // Smith height-correlated visibility, Trowbridge-Reitz GGX distribution, Schlick Fresnel.
@@ -48,16 +61,9 @@ fn charlie_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
 // Generic shifted-tangent anisotropic specular band preferring the vertex tangent basis over UV derivatives.
 fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat2x3<f32>) -> vec3<f32> {
     let strength = read_spec_band_strength(uv_spec_band_strength(g));
-    var basis_t = tbn[0];
-    var basis_b = tbn[1];
-    if length(g.tangent.xyz) >= 1e-4 {
-        let projected = g.tangent.xyz - n * dot(g.tangent.xyz, n);
-        if length(projected) >= 1e-4 {
-            let handedness = select(1.0, sign(g.tangent.w), abs(g.tangent.w) >= 1e-4);
-            basis_t = unit(projected);
-            basis_b = cross(n, basis_t) * handedness;
-        }
-    }
+    let frame = tangent_basis(g, n, tbn);
+    let basis_t = frame[0];
+    let basis_b = frame[1];
     var raw_t = basis_t;
     if length(g.flow) > 1e-5 {
         let flow_t = basis_t * g.flow.x + basis_b * g.flow.y;
@@ -129,15 +135,20 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let base_rgba = select(s.base, read_base(base_uv), any(base_uv != g.base_uv)) * g.color;
     let base = base_rgba.rgb;
     let tbn = basis(g, base_uv);
-    let normal_tbn = basis(g, uv_normal_map(g));
+    let normal_uv = uv_normal_map(g);
+    let normal_tbn = basis(g, normal_uv);
     let geometric = unit(cross(dpdy(g.position), dpdx(g.position)));
     let v = ctx.view_dir;
 
     var n = s.normal;
     if textured_normal_map() {
-        let map = 2.0 * read_normal_map(uv_normal_map(g)) - 1.0;
+        let map = 2.0 * read_normal_map(normal_uv) - 1.0;
         let scaled = vec3<f32>(map.xy * normal_scale(), map.z);
-        n = unit(normal_tbn * scaled.xy + scaled.z * s.normal);
+        var frame = normal_tbn;
+        if coord_normal_map(vec2<f32>(0.0), vec2<f32>(1.0)).x < 0.5 {
+            frame = tangent_basis(g, s.normal, normal_tbn);
+        }
+        n = unit(frame * scaled.xy + scaled.z * s.normal);
     }
 
     let rough = select(s.roughness, read_roughness_map(uv_roughness_map(g)), textured_roughness_map());
