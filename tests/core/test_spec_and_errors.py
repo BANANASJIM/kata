@@ -337,14 +337,14 @@ def test_actionable_p1_error_hints(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"unknown joint 'nope'.*available joints: \['root', 'tip'\]"):
         skin.fit_bone_transforms(tri, skel, joints=["nope"], pose=sample)
 
-    # Palette mismatch points to skin.extend_joints and rig.retarget.
+    # Palette mismatch points to skin.extend_joints and rig.retarget; extend_joints names what it cannot map.
     stale = tri.replace(
         point={"skin_joint": [[0]] * 3, "skin_weight": [[1.0]] * 3},
         whole={"joints": ("stale",)},
     )
     with pytest.raises(ValueError, match=r"skin\.extend_joints\(geometry, skeleton\) or rig\.retarget"):
         skin.skin_paint(stale, skel, rows=[{"point": 0, "weights": {"root": 1.0}}])
-    with pytest.raises(ValueError, match=r"skin\.extend_joints\(geometry, skeleton\) or rig\.retarget"):
+    with pytest.raises(ValueError, match=r"\['stale'\] that are not in the skeleton.*rig\.retarget\(geometry, source"):
         skin.extend_joints(stale, skel)
 
     # Volume isolated vertices & self-intersection point to mesh/volume tools.

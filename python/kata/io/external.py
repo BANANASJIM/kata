@@ -14,6 +14,7 @@ import numpy as np
 
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image
+from kata.io._anisotropy import follows_tangent
 from kata.io._mtoon import mtoon_to_structured
 from kata.io.image import decode_image_bytes
 from kata.kernels import native, usd
@@ -25,9 +26,6 @@ if TYPE_CHECKING:
 
 _EPS = 1e-6
 _RGBA_LEN = 4
-# Where 8 bits hold a tangent-space direction component of zero, and the slope off +U that rounding there can give.
-_DIRECTION_ZERO = 127.5
-_DIRECTION_SLOPE = 0.01
 _ALPHA_TEXTURE_MODES = frozenset({"MASK", "BLEND"})
 _USD_EXTS = frozenset({".usd", ".usda", ".usdc", ".usdz"})
 
@@ -129,13 +127,6 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
         open_pbr["emission_color"] = [float(c) / lum for c in factor]
 
 
-def _follows_tangent(pixels: NDArray[np.uint8]) -> bool:
-    """Whether an anisotropy map stretches along the U tangent, OpenPBR's own direction, wherever it has strength."""
-    direction = pixels[pixels[:, :, 2] > 0][:, :2] - _DIRECTION_ZERO
-    along, across = np.abs(direction).T
-    return bool((across <= along * _DIRECTION_SLOPE).all())
-
-
 def _translate_anisotropy(
     raw_mat: Mapping[str, Any],
     images: Mapping[str, tuple[NDArray[np.uint8], str]],
@@ -152,12 +143,12 @@ def _translate_anisotropy(
         open_pbr["specular_roughness_anisotropy"] = _channel_binding(
             _binding(aniso_tex, subject=subject, losses=losses), "b", strength
         )
-        if strength > _EPS and not _follows_tangent(images[aniso_tex["image"]][0]):
+        if strength > _EPS and not follows_tangent(images[aniso_tex["image"]][0]):
             losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
     elif strength > _EPS:
         open_pbr["specular_roughness_anisotropy"] = strength
     raw_rot = aniso.get("anisotropyRotation")
-    if raw_rot is not None and abs(float(raw_rot)) > _EPS:
+    if strength > _EPS and raw_rot is not None and abs(float(raw_rot)) > _EPS:
         losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyRotation")
 
 

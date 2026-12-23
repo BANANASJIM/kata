@@ -64,8 +64,9 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
     )
 
 
-def _resolve_loop(geometry: Geometry, ids: Sequence[int], label: str) -> list[int]:
-    return mesh_seam.resolve_point_loop(packing.rows_by_id(geometry.point["id"]), ids, label)
+def _resolve_loop(geometry: Geometry, ids: ArrayLike, label: str) -> list[int]:
+    wanted = packing.parse_uint64_ids(ids, name=label).tolist()
+    return mesh_seam.resolve_point_loop(packing.rows_by_id(geometry.point["id"]), wanted, label)
 
 
 @register(id="weld")
@@ -147,9 +148,19 @@ def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
 
 
 @query(id="boundary_loops")
-def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint32]]:
-    """Closed loops of single-face edges after merging equal positions, so UV seams are not boundaries."""
-    return native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
+def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
+    """Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries.
+
+    Merges equal positions first and names each merged point by its first row. Loops pass directly to `seam_check`
+    and `seam_sync`; use `packing.id_rows(geometry.point["id"], loop)` to index point columns.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[70, 80, 90])
+    >>> [loop.tolist() for loop in boundary_loops(g)]
+    [[70, 80, 90]]
+    """
+    loops = native.boundary_loops(geometry.point["position"], packing.triangles(geometry))
+    return [geometry.point["id"][rows] for rows in loops]
 
 
 @query(id="intersecting_faces")
@@ -270,8 +281,8 @@ def seam_check(  # noqa: PLR0913
     a: Geometry,
     b: Geometry,
     *,
-    loop_a: Sequence[int] | None = None,
-    loop_b: Sequence[int] | None = None,
+    loop_a: ArrayLike | None = None,
+    loop_b: ArrayLike | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
     partial: bool = False,
@@ -281,8 +292,9 @@ def seam_check(  # noqa: PLR0913
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
-    mirrored half-mesh with an open rim). Checks positions, normals, UVs, joint-name skin weights, simulated
-    weld topology (including `expected_open_loops` when provided), and optional Catmull-Clark boundary agreement.
+    mirrored half-mesh with an open rim). Explicit loops are ordered stable point IDs, as `boundary_loops` returns.
+    Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
+    when provided), and optional Catmull-Clark boundary agreement.
 
     Loops whose counts differ by an integer factor (such as `30v` and `120v`) are compared at subdivision parity, as
     `seam_sync` aligns them: the fine loop's vertices against the coarse loop's Catmull-Clark limit curve, with
@@ -327,8 +339,8 @@ def seam_sync(  # noqa: PLR0913
     source: Geometry,
     target: Geometry,
     *,
-    source_loop: Sequence[int] | None = None,
-    target_loop: Sequence[int] | None = None,
+    source_loop: ArrayLike | None = None,
+    target_loop: ArrayLike | None = None,
     sync_position: bool = True,
     position_blend: float = 1.0,
     sync_normal: bool = True,

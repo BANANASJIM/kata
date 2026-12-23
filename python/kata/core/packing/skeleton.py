@@ -138,17 +138,19 @@ def remap_skin_joints(
     if local_names == names:
         return np.where(weighted, joints, np.uint16(0)).astype(np.uint16)
     index = {name: i for i, name in enumerate(names)}
+    missing = [local_names[i] for i in np.unique(joints[weighted]) if local_names[i] not in index]
+    if missing:
+        message = (
+            f"{subject} has skin weight on joint(s) {missing} that are not in the skeleton; "
+            "add them to the skeleton (rig.append_chains), or move their weight to joints it has: "
+            "rig.retarget(geometry, source, target), where source is the skeleton that still has them "
+            "(joints= maps renamed joints), or skin.skin_paint over every point"
+        )
+        raise ValueError(message)
     remapped = np.zeros_like(joints)
     for local_i, name in enumerate(local_names):
-        mask = (joints == local_i) & weighted
         if name in index:
-            remapped[mask] = index[name]
-        elif mask.any():
-            message = (
-                f"{subject} skin joint {name!r} is not in skeleton; "
-                "call skin.extend_joints(geometry, skeleton) or rig.retarget(...) first"
-            )
-            raise ValueError(message)
+            remapped[(joints == local_i) & weighted] = index[name]
     return remapped
 
 

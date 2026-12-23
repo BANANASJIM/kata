@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.core.value import Image
+from kata.io._anisotropy import follows_tangent
 from kata.io.export.common import (
     _ADDRESS_MODE,
     _COMPONENT_INDEX,
@@ -365,6 +366,20 @@ def _pack_base_with_alpha(
     return ref
 
 
+def _is_gltf_anisotropy_map(binding: Mapping[str, Any], values: Mapping[str, Value]) -> bool:
+    """Whether `binding` reads strength from an image already encoded as a `KHR_materials_anisotropy` texture."""
+    if "image" not in binding or binding.get("component") not in ("b", "z"):
+        return False
+    img = _lookup_image(values, str(binding["image"]))
+    return (
+        img.pixels.dtype == np.uint8
+        and img.colorspace == "linear"
+        and img.pixels.ndim == _IMAGE_3D_NDIM
+        and img.pixels.shape[2] >= _RGB_CHANNELS
+        and follows_tangent(img.pixels)
+    )
+
+
 def _pack_anisotropy_texture(
     mat_name: str,
     binding: Mapping[str, Any],
@@ -372,6 +387,8 @@ def _pack_anisotropy_texture(
     manifest: list[dict[str, Any]],
 ) -> dict[str, Any]:
     subject = f"material {mat_name}"
+    if _is_gltf_anisotropy_map(binding, images.values):
+        return _make_tex_ref(binding, images, "linear", subject, manifest)
     strength_ch = _extract_linear_channel(
         images.values,
         binding,

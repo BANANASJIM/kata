@@ -1897,6 +1897,93 @@ def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path:
     assert read_vrm_mat.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
 
 
+def _export_with_anisotropy_map(
+    texel: list[int], open_pbr: dict[str, Any], *, component: str = "b", tmp_path: Path
+) -> tuple[dict[str, Any], dict[str, Value]]:
+    """Export a triangle whose material reads anisotropy from an RGBA map; return the report and the read-back."""
+    tri = Geometry.polygons([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2]).replace(
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "uv": np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+        },
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"materials": ("material/hair",)},
+    )
+    pixels = np.array([[[128, 255, 0, 255], [*texel, 255]]], dtype=np.uint8)
+    binding = {"image": "image/aniso", "component": component, "factor": 0.64}
+    values: dict[str, Value] = {
+        "part/tri": tri,
+        "image/aniso": Image(pixels, "linear"),
+        "image/mr": Image(np.full((2, 2, 4), [0, 90, 30, 255], dtype=np.uint8), "linear"),
+        "material/hair": Data({"open_pbr": {"specular_roughness_anisotropy": binding} | open_pbr}),
+    }
+    data, report = kata.export_glb(values)
+    file = tmp_path / "aniso.glb"
+    file.write_bytes(data)
+    return report, kata.io.external.read(file)[0]
+
+
+_TEXTURED_MR: dict[str, Any] = {
+    "specular_roughness": {"image": "image/mr", "component": "g"},
+    "base_metalness": {"image": "image/mr", "component": "b"},
+}
+
+
+@pytest.mark.parametrize("roughness", [{"specular_roughness": 0.35}, _TEXTURED_MR])
+def test_gltf_anisotropy_map_round_trips_without_warnings(tmp_path: Path, roughness: dict[str, Any]) -> None:
+    texel = [255, 127, 90]
+    _, values = _export_with_anisotropy_map(texel, roughness, tmp_path=tmp_path)
+    for _ in range(2):
+        data, report = kata.export_glb(values)
+        assert [line for line in report["losses"] if not line.startswith("part tri: point_ids")] == []
+        assert report["warnings"] == []
+        extension = _gltf_json(data)["materials"][0]["extensions"]["KHR_materials_anisotropy"]
+        assert extension["anisotropyStrength"] == pytest.approx(0.64)
+        file = tmp_path / "again.glb"
+        file.write_bytes(data)
+        values, read_report = kata.io.external.read(file)
+        assert read_report == {"losses": [], "defaults": [], "warnings": []}
+        material = values["material/hair"]
+        assert isinstance(material, Data)
+        binding = material.value["open_pbr"]["specular_roughness_anisotropy"]
+        assert (binding["image"], binding["component"]) == ("image/aniso", "b")
+        image = values["image/aniso"]
+        assert isinstance(image, Image)
+        assert image.pixels.tolist() == [[[128, 255, 0, 255], [*texel, 255]]]
+
+
+@pytest.mark.parametrize(("texel", "component"), [([218, 218, 90], "b"), ([128, 255, 90], "b"), ([255, 128, 90], "r")])
+def test_export_still_warns_about_anisotropy_maps_that_gltf_cannot_carry(
+    tmp_path: Path, texel: list[int], component: str
+) -> None:
+    report, _ = _export_with_anisotropy_map(texel, {"specular_roughness": 0.35}, component=component, tmp_path=tmp_path)
+    assert any("approximated textured anisotropy image/aniso" in line for line in report["warnings"])
+    assert any("packed anisotropy_strength texture" in line for line in report["warnings"])
+
+
+def test_export_validates_a_gltf_anisotropy_map_binding(tmp_path: Path) -> None:
+    bad = {"image": "image/aniso", "component": "b", "nope": 1}
+    with pytest.raises(ValueError, match="nope"):
+        _export_with_anisotropy_map([255, 128, 90], {"specular_roughness_anisotropy": bad}, tmp_path=tmp_path)
+
+
+@pytest.mark.parametrize(("strength", "lost"), [(None, False), (0.0, False), (0.6, True)])
+def test_external_read_reports_anisotropy_rotation_only_with_strength(
+    tmp_path: Path, strength: float | None, *, lost: bool
+) -> None:
+    gltf = _anisotropy_gltf([255, 128, 90])
+    fields = {"anisotropyRotation": 0.5} | ({} if strength is None else {"anisotropyStrength": strength})
+    file = tmp_path / "aniso.gltf"
+    for extension in (fields, fields | {"anisotropyTexture": {"index": 0}}):
+        gltf["materials"][0]["extensions"]["KHR_materials_anisotropy"] = extension
+        file.write_text(json.dumps(gltf))
+        values, report = kata.io.external.read(file)
+        assert any("anisotropyRotation" in loss for loss in report["losses"]) is lost
+        if not lost:
+            exported = kata.export_glb(values)[1]
+            assert not any("anisotropy" in line for line in (*exported["losses"], *exported["warnings"]))
+
+
 def _anisotropy_gltf(texel: list[int], **fields: float) -> dict[str, Any]:
     def uri(kind: str, data: bytes) -> str:
         return f"data:{kind};base64,{base64.b64encode(data).decode()}"
