@@ -229,16 +229,26 @@ pub(crate) fn root_uv_lerp(root_uvs: Option<&[[f32; 2]]>, va: usize, vb: usize, 
     [(b[0] - a[0]).mul_add(t, a[0]), (b[1] - a[1]).mul_add(t, a[1])]
 }
 
-pub(crate) fn segment_regions(graph: &CurveGraph, seg: &Segment, region_idx: &BTreeMap<String, usize>) -> Vec<usize> {
+pub(crate) fn edge_regions(graph: &CurveGraph, edge_idx: usize, region_idx: &BTreeMap<String, usize>) -> Vec<usize> {
     let mut active = Vec::new();
     for (name, mask) in &graph.edge_regions {
-        if seg.edge_indices.iter().any(|&ei| mask[ei])
+        if mask[edge_idx]
             && let Some(&idx) = region_idx.get(name)
         {
             active.push(idx);
         }
     }
     active
+}
+
+pub(crate) fn segment_edge_at_u(graph_u_norm: &[f64], seg: &Segment, u_mid: f64) -> usize {
+    for (k, &ei) in seg.edge_indices.iter().enumerate() {
+        let ub = graph_u_norm[seg.vertices[k + 1]];
+        if u_mid <= ub + 1e-9 || k + 1 == seg.edge_indices.len() {
+            return ei;
+        }
+    }
+    seg.edge_indices[0]
 }
 
 pub(crate) fn alloc_strip_groups(builder: &mut CardBuilder, buckets: &[u32]) -> Vec<u32> {
@@ -1226,7 +1236,8 @@ pub(crate) fn sweep_segment(
     let children = &ctx.children_of_seg[seg_idx];
     let has_children = !children.is_empty();
     let n = seg.vertices.len();
-    let regions = segment_regions(ctx.graph, seg, ctx.region_idx);
+    let root_edge_regions = edge_regions(ctx.graph, seg.edge_indices[0], ctx.region_idx);
+    let end_edge_regions = edge_regions(ctx.graph, seg.edge_indices[seg.edge_indices.len() - 1], ctx.region_idx);
     builder.set_active_int_attrs(subset_discrete_ints(
         ctx.discrete_ints,
         &seg.vertices,
@@ -1245,6 +1256,7 @@ pub(crate) fn sweep_segment(
     let mut ring_v: Vec<f64> = Vec::with_capacity(n);
     let mut ring_s: Vec<DVec3> = Vec::with_capacity(n);
     let mut ring_t: Vec<DVec3> = Vec::with_capacity(n);
+    let mut span_edge_idx: Vec<usize> = Vec::with_capacity(n.saturating_sub(1));
 
     if let Some(pre) = state.start_ring.clone() {
         rings.push(pre);
@@ -1280,7 +1292,7 @@ pub(crate) fn sweep_segment(
                 s0,
                 t0,
                 true,
-                &regions,
+                &root_edge_regions,
                 state.strand_index,
             );
         }
@@ -1315,6 +1327,7 @@ pub(crate) fn sweep_segment(
         ring_v.push(ctx.u_norm[vi]);
         ring_s.push(si);
         ring_t.push(ti);
+        span_edge_idx.push(seg.edge_indices[i - 1]);
     }
 
     if has_children && rings.len() == 1 && n == 2 && state.start_ring.is_none() {
@@ -1334,9 +1347,11 @@ pub(crate) fn sweep_segment(
         ring_v.push(u_mid);
         ring_s.push(sa);
         ring_t.push(ta);
+        span_edge_idx.push(seg.edge_indices[0]);
     }
 
     for i in 0..(rings.len() - 1) {
+        let span_regions = edge_regions(ctx.graph, span_edge_idx[i], ctx.region_idx);
         builder.bridge_rings(
             ctx.section,
             &rings[i],
@@ -1350,7 +1365,7 @@ pub(crate) fn sweep_segment(
             (state.uv1_v_range, state.uv1_inner_v_range),
             ([ring_s[i], ring_s[i + 1]], [ring_t[i], ring_t[i + 1]]),
             &state.strip_groups,
-            &regions,
+            &span_regions,
             state.strand_index,
         );
     }
@@ -1367,7 +1382,7 @@ pub(crate) fn sweep_segment(
             frames[n - 1],
             state,
             children,
-            &regions,
+            &end_edge_regions,
         );
         for info in child_infos {
             let child_state = BranchState {
@@ -1412,7 +1427,7 @@ pub(crate) fn sweep_segment(
                     sl,
                     tl,
                     false,
-                    &regions,
+                    &end_edge_regions,
                     state.strand_index,
                 );
             }
@@ -1438,7 +1453,7 @@ pub(crate) fn sweep_segment(
                 (state.uv1_v_range, state.uv1_inner_v_range),
                 state.uv1_tip_cap_v,
                 &state.strip_groups,
-                &regions,
+                &end_edge_regions,
                 state.strand_index,
             );
         }

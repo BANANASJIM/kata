@@ -478,3 +478,61 @@ def test_apply_uv_id_and_topology_matching_preserves_upstream_attributes(tmp_pat
         texture.apply_uv(base, bad_tri)
     with pytest.raises(ValueError, match="no corner UV columns"):
         texture.apply_uv(base, Geometry.polygons(pts, corners, [4, 4]))
+
+
+def test_bake_attribute_srgb_transfer_encodes_rgb_and_keeps_linear_alpha() -> None:
+    quad = _unit_quad().replace(
+        point={
+            "rgba": np.full((4, 4), 0.5, dtype=np.float32),
+            "rgb": np.full((4, 3), 0.5, dtype=np.float32),
+        }
+    )
+    rgba_srgb = texture.bake_attribute(quad, "rgba", width=4, height=4, colorspace="srgb", dtype="uint8")
+    assert rgba_srgb.colorspace == "srgb"
+    assert rgba_srgb.pixels.dtype == np.uint8
+    assert rgba_srgb.pixels[2, 2].tolist() == [188, 188, 188, 128]
+
+    rgb_srgb = texture.bake_attribute(quad, "rgb", width=4, height=4, colorspace="srgb", dtype="uint8")
+    assert rgb_srgb.pixels[2, 2].tolist() == [188, 188, 188]
+
+    # Linear colorspace keeps direct linear quantization without sRGB transfer.
+    rgba_lin = texture.bake_attribute(quad, "rgba", width=4, height=4, colorspace="linear", dtype="uint8")
+    assert rgba_lin.pixels[2, 2].tolist() == [128, 128, 128, 128]
+
+
+def test_concave_uv_polygon_ear_clipping_invariant_across_cyclic_permutations() -> None:
+    # Concave L-shaped 6-gon occupying 3 of 4 quadrants of [0, 1]^2 (excluding top-right [0.5, 1] x [0, 0.5]).
+    # On a 4x4 grid, exact coverage is 12 pixels regardless of which corner starts the polygon!
+    l_uv = np.array(
+        [
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [0.5, 0.5],
+            [1.0, 0.5],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    l_pos = np.column_stack([l_uv[:, 0], 1.0 - l_uv[:, 1], np.zeros(6, dtype=np.float32)])
+    vals = np.full(6, 0.75, dtype=np.float32)
+
+    ref_mask: np.ndarray | None = None
+    ref_bake: np.ndarray | None = None
+    for shift in range(6):
+        order = np.roll(np.arange(6, dtype=np.uint32), -shift)
+        geom = Geometry.polygons(l_pos, order, 6).replace(
+            point={"val": vals},
+            corner={"uv": l_uv[order]},
+        )
+        mask = texture.uv_mask(geom, width=4, height=4)
+        baked = texture.bake_attribute(geom, "val", width=4, height=4, bleed_radius=0, background=0.0, dtype="float32")
+        assert int(np.count_nonzero(mask.pixels)) == 12
+        assert int(np.count_nonzero(baked.pixels > 0.5)) == 12
+        if ref_mask is None:
+            ref_mask = mask.pixels
+            ref_bake = baked.pixels
+        else:
+            np.testing.assert_array_equal(mask.pixels, ref_mask)
+            assert ref_bake is not None
+            np.testing.assert_allclose(baked.pixels, ref_bake, atol=1e-6)

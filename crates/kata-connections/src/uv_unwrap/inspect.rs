@@ -235,7 +235,8 @@ fn compute_upright_fraction(islands: &[super::IslandMesh]) -> f64 {
             }
             let area = 0.5 * two_area;
             vert_area += area;
-            if gv / grad_len >= UPRIGHT_COS_TOL {
+            // Canonical top-left V-down convention maps 3D +Y to decreasing V (-V).
+            if -gv / grad_len >= UPRIGHT_COS_TOL {
                 aligned_area += area;
             }
         }

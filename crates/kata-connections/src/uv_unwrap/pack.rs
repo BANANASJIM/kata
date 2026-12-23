@@ -449,7 +449,8 @@ fn rotate_uvs_in_place(uvs: &mut [[f64; 2]], angle: f64) {
     }
 }
 
-/// Rotates an island in UV space (preserving winding) so its area-weighted 3D `+Y` gradient points along `+V`.
+/// Rotates an island in UV space (preserving winding) so its area-weighted 3D `+Y` gradient points along `-V`
+/// (canonical top-left V-down UV orientation).
 pub(super) fn align_island_upright_y(isl: &mut IslandMesh) {
     let mut sum_u = 0.0_f64;
     let mut sum_v = 0.0_f64;
@@ -483,7 +484,7 @@ pub(super) fn align_island_upright_y(isl: &mut IslandMesh) {
         }
     }
     if sum_u.hypot(sum_v) > 1e-12 {
-        let angle = 0.5_f64.mul_add(PI, -sum_v.atan2(sum_u));
+        let angle = (-0.5_f64).mul_add(PI, -sum_v.atan2(sum_u));
         rotate_uvs_in_place(&mut isl.uvs, angle);
     }
 }

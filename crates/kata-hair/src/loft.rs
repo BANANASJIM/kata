@@ -292,9 +292,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let mut align_dot_sum = 0.0_f64;
         for i in 0..count {
             let span = r_pts[i] - l_pts[i];
-            let s_i = (span - tangents[i] * span.dot(tangents[i]))
-                .try_normalize()
-                .unwrap_or(rmf[i].binormal);
+            let s_i = span.try_normalize().unwrap_or(rmf[i].binormal);
             let r_i = tangents[i].cross(s_i).try_normalize().unwrap_or(rmf[i].normal);
             let target_n = if graph.has_normals {
                 let avg = l_nrm[i] + r_nrm[i];
@@ -369,7 +367,8 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 rmf[i].normal
             };
             let fallback_s = fallback_n.cross(t).try_normalize().unwrap_or(rmf[i].binormal);
-            let s_vec = (span - t * span.dot(t)).try_normalize().unwrap_or(fallback_s);
+            // Keep the actual left-to-right chord direction so staggered rails land on exact authored endpoints.
+            let s_vec = span.try_normalize().unwrap_or(fallback_s);
             let r_vec = t.cross(s_vec).try_normalize().unwrap_or(fallback_n);
             let hw = (width * 0.5).max(1e-4);
             let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
