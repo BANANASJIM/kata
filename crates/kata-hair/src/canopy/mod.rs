@@ -25,7 +25,7 @@ use crate::sheet::ring::LobeRing;
 use crate::spec::CanopySpec;
 use crate::station::{edge_regions, sample_segment};
 use crate::sweep::{BranchState, SweepContext, SweepRing, SweepTotals, sweep_segment};
-use crate::uv::bands::{CleftSlot, StrandCanopyUv, build_canopy_uv_bands};
+use crate::uv::bands::{CleftBand, CleftSlot, StrandCanopyUv, build_canopy_uv_bands};
 
 /// One root strand of the shell.
 struct Strand {
@@ -173,7 +173,13 @@ fn hand_off_locks(station: &Station, handed_off: &mut [bool], handoffs: &mut Vec
 }
 
 /// Sweeps every detached lock from its lock-start ring down to its tip (including any late-u Y-splits).
-fn sweep_locks(shell: &Shell<'_>, builder: &mut CardBuilder, handoffs: Vec<DetachedHandoff>, totals: &mut SweepTotals) {
+fn sweep_locks(
+    shell: &Shell<'_>,
+    builder: &mut CardBuilder,
+    handoffs: Vec<DetachedHandoff>,
+    clefts: &mut [CleftBand],
+    totals: &mut SweepTotals,
+) {
     let ctx = shell.ctx;
     let min_gap = shell
         .seams
@@ -197,7 +203,14 @@ fn sweep_locks(shell: &Shell<'_>, builder: &mut CardBuilder, handoffs: Vec<Detac
             start: Some(handoff.start),
             strip_groups: strand.lock_groups.clone(),
         };
-        sweep_segment(ctx, builder, strand.segment, &state, totals);
+        sweep_segment(
+            ctx,
+            builder,
+            strand.segment,
+            &state,
+            &mut clefts[handoff.strand],
+            totals,
+        );
     }
 }
 
@@ -303,15 +316,16 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         .map(|(&(l, r), (id, flute))| (id, ([root_segs[l], root_segs[r]], split_us[l].min(split_us[r]), flute)))
         .unzip();
     let (u_grid, schedules) = plan_shell(&ctx, &root_segs, seam_plans);
+    let mut cleft_bands = Vec::with_capacity(n_strands);
     let strands: Vec<Strand> = lock_groups
         .into_iter()
         .enumerate()
         .map(|(i, lock_groups)| {
             let seams = seams_of[i];
-            let walls = if closed { seams.iter().flatten().count() } else { 0 };
+            let seam_walls = if closed { seams.iter().flatten().count() } else { 0 };
             let (uv, mut band) = build_canopy_uv_bands(
                 &uv_slots[i],
-                walls,
+                seam_walls + ctx.fork_walls(root_segs[i]),
                 (spec.cap_roots || has_parting) && closed,
                 closed && ctx.tip_mode != TipMode::WeldedPoint,
                 has_crown_dome_cap,
@@ -320,6 +334,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                 seam.filter(|_| closed)
                     .map(|s| band.take([schedules[s].u_start, schedules[s].u_end], builder.alloc_group()))
             });
+            cleft_bands.push(band);
             Strand {
                 id: i32::try_from(order.strands[i]).unwrap_or(i32::MAX),
                 segment: root_segs[i],
@@ -406,7 +421,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     }
 
     let mut totals = SweepTotals::new();
-    sweep_locks(&shell, &mut builder, handoffs, &mut totals);
+    sweep_locks(&shell, &mut builder, handoffs, &mut cleft_bands, &mut totals);
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();

@@ -97,6 +97,7 @@ impl WallSpan<'_> {
     /// or both strips would draw the same diagonal.
     pub fn zip(&self, builder: &mut CardBuilder, top: &WallRow<'_>, bottom: &WallRow<'_>, pinned: [bool; 2]) {
         let (end_a, end_b) = (top.points.len() - 1, bottom.points.len() - 1);
+        let columns = self.section.wall_u(self.wall);
         let (mut a, mut b) = (0, 0);
         while a < end_a || b < end_b {
             let along_bottom = if a == end_a || b == end_b {
@@ -108,17 +109,21 @@ impl WallSpan<'_> {
             } else {
                 bottom.u_s[b + 1] <= top.u_s[a + 1]
             };
-            let strip = b.min(end_b - 1);
-            let (p, q) = (top.corner(a, strip), bottom.corner(b, strip));
-            let next = if along_bottom {
+            let (row, from) = if along_bottom { (bottom, b) } else { (top, a) };
+            let middle = f64::midpoint(row.u_s[from], row.u_s[from + 1]);
+            let strip = (1..columns.len() - 1).take_while(|&k| columns[k] <= middle).count();
+            let corners = [
+                top.corner(a, strip),
+                bottom.corner(b, strip),
+                row.corner(from + 1, strip),
+            ];
+            if along_bottom {
                 b += 1;
-                bottom.corner(b, strip)
             } else {
                 a += 1;
-                top.corner(a, strip)
-            };
+            }
             self.mark(builder, strip);
-            builder.push_tri([p, q, next], self.regions, self.is_outer(), self.strand);
+            builder.push_tri(corners, self.regions, self.is_outer(), self.strand);
         }
     }
 }

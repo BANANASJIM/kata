@@ -210,12 +210,7 @@ pub fn bridge_lobe(
     wall_u: &[Vec<f64>; 2],
     clefts: [Option<&CleftSlot>; 2],
 ) {
-    let walls: &[Wall] = if span.section.closed {
-        &[Wall::Outer, Wall::Inner]
-    } else {
-        &[Wall::Outer]
-    };
-    for &wall in walls {
+    for &wall in span.section.walls() {
         WallSpan { wall, ..*span }.bridge(builder, &a.row(wall, wall_u), &b.row(wall, wall_u));
     }
     for (side, slot) in clefts.into_iter().enumerate() {

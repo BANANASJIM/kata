@@ -49,19 +49,19 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f5",
         [
-            "bef1aec27b4ad8ec22fe8801d1e2f54d",
-            "e08b22d0d76a8a78a9d086e09334f7d4",
-            "3813dc18718527e2f10e506b575bb74d",
-            "2197ee4f95fbe6c24fcbf072dba507c2",
+            "99e9a10882ded4eff571daaff980682a",
+            "fcd937aaa07c5fd34403d6d85bbd86ea",
+            "757a06f3036e26a4c7393dfb1df3e6a8",
+            "457cbe214cff42ab8f79e625a96e7bfb",
         ],
     ),
     (
         "f6",
         [
-            "8de7eadaef950232dcbc3041d17a946e",
-            "702a3aa3c5b5e01cf6f6122c8dc6640c",
-            "173788eec3edb923a5c30e7e271920ab",
-            "ebc765a002e6afc07bbeefcbe9980303",
+            "c3168e8dd5589a7f65278279f6c97ebc",
+            "c223e08e59937a393bff076b7f85bbc3",
+            "eeb1de754428a55cf0c44cbd403dc2a9",
+            "53a80c7a1a1a8c5cc4c3675f3e7f9319",
         ],
     ),
     (

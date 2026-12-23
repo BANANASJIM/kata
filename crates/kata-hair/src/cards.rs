@@ -9,6 +9,7 @@ use crate::report::CardsReport;
 use crate::section::TipMode;
 use crate::spec::CardsSpec;
 use crate::sweep::{BranchState, SweepContext, SweepTotals, alloc_strip_groups, sweep_segment};
+use crate::uv::bands::CleftBand;
 
 /// Sweeps directed-tree edge-curve `Geometry` IR into anime hair cards.
 ///
@@ -38,11 +39,12 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             max_aspect_distortion = dist;
         }
 
-        let (uv1_inner_v_range, uv1_root_cap_v, uv1_tip_cap_v) = split_cap_v_ranges(
+        let (mut uv1_inner_v_range, uv1_root_cap_v, uv1_tip_cap_v) = split_cap_v_ranges(
             slot.uv1_v_range,
             ctx.section.closed && spec.cap_roots,
             ctx.section.closed && ctx.tip_mode != TipMode::WeldedPoint,
         );
+        let mut clefts = CleftBand::reserve(slot.uv1_inner_u, &mut uv1_inner_v_range, ctx.fork_walls(si));
         let state = BranchState {
             strand_index: i32::try_from(ri).unwrap_or(i32::MAX),
             u0_range: slot.u0_range,
@@ -57,7 +59,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             start_vertex_idx: 1,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
         };
-        sweep_segment(&ctx, &mut builder, si, &state, &mut totals);
+        sweep_segment(&ctx, &mut builder, si, &state, &mut clefts, &mut totals);
     }
 
     let outer_faces = builder.outer_face_count();

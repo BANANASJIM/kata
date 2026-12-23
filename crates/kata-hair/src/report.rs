@@ -74,11 +74,11 @@ pub struct ForkRecord {
     pub junction_u: f64,
     pub release_end_u: f64,
     pub release_len_m: f64,
-    /// A child much longer than its shortest sibling starts farther along its guide than `release_end_u`.
+    /// Whether the shortest child is too short for the full `release_aspect`.
     pub release_clamped: bool,
     pub stitch_span_m: f64,
     pub max_fold_deg: Extreme,
-    /// Largest change of cleft depth from a saddle to a neighboring child's rim, along the junction's outward normal.
+    /// Largest column step of the children across one release interval.
     pub max_normal_step_m: Extreme,
 }
 
