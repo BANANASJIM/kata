@@ -58,7 +58,7 @@ pub enum Error {
     #[error("size {0:?} must be at least one pixel each way")]
     Size([u32; 2]),
     #[error("{0}")]
-    Png(#[from] ::png::EncodingError),
+    Png(String),
     #[error("{0}")]
     Gpu(String),
     #[error("no shading program {name}; built-in: {known}; or give a program value")]

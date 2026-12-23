@@ -20,7 +20,7 @@ const MIN_WIDTH: f64 = 1e-4;
 pub const BUNDLE_ROLE_LEAD: i32 = 0;
 pub const BUNDLE_ROLE_FLANK: i32 = 1;
 pub const BUNDLE_ROLE_LINER: i32 = 2;
-pub const BUNDLE_ROLE_WISP: i32 = 3;
+pub const BUNDLE_ROLE_DETAIL: i32 = 3;
 
 const fn default_flank_count() -> usize {
     2
@@ -49,16 +49,16 @@ const fn default_liner_offset_m() -> f64 {
 const fn default_liner_width_scale() -> f64 {
     0.95
 }
-const fn default_wisp_count() -> usize {
+const fn default_detail_count() -> usize {
     1
 }
-const fn default_wisp_curl_amplitude_m() -> f64 {
+const fn default_detail_curl_amplitude_m() -> f64 {
     0.008
 }
-const fn default_wisp_curl_frequency() -> f32 {
+const fn default_detail_curl_frequency() -> f32 {
     6.0
 }
-const fn default_wisp_width_scale() -> f64 {
+const fn default_detail_width_scale() -> f64 {
     0.22
 }
 const fn default_asymmetry() -> f64 {
@@ -90,14 +90,14 @@ pub struct ClumpBundleSpec {
     pub liner_offset_m: f64,
     #[serde(default = "default_liner_width_scale")]
     pub liner_width_scale: f64,
-    #[serde(default = "default_wisp_count")]
-    pub wisp_count: usize,
-    #[serde(default = "default_wisp_curl_amplitude_m")]
-    pub wisp_curl_amplitude_m: f64,
-    #[serde(default = "default_wisp_curl_frequency")]
-    pub wisp_curl_frequency: f32,
-    #[serde(default = "default_wisp_width_scale")]
-    pub wisp_width_scale: f64,
+    #[serde(default = "default_detail_count")]
+    pub detail_count: usize,
+    #[serde(default = "default_detail_curl_amplitude_m")]
+    pub detail_curl_amplitude_m: f64,
+    #[serde(default = "default_detail_curl_frequency")]
+    pub detail_curl_frequency: f32,
+    #[serde(default = "default_detail_width_scale")]
+    pub detail_width_scale: f64,
     #[serde(default = "default_asymmetry")]
     pub asymmetry: f64,
     #[serde(default)]
@@ -112,17 +112,17 @@ pub struct BundleRoleCodes {
     pub lead: i32,
     pub flank: i32,
     pub liner: i32,
-    pub wisp: i32,
+    pub detail: i32,
 }
 
 /// Report returned by [`curve_clump_bundle`].
 #[derive(Clone, Debug, Serialize)]
 pub struct ClumpBundleReport {
     pub parent_paths: usize,
-    pub lead_strands: usize,
-    pub flank_strands: usize,
-    pub liner_strands: usize,
-    pub wisp_strands: usize,
+    pub lead_curves: usize,
+    pub flank_curves: usize,
+    pub liner_curves: usize,
+    pub detail_curves: usize,
     pub output_points: usize,
     pub output_edges: usize,
     pub role_codes: BundleRoleCodes,
@@ -392,8 +392,8 @@ impl BundleBuilder {
 }
 
 fn validate_spec(spec: &ClumpBundleSpec) -> Result<(), String> {
-    if !spec.include_lead && spec.flank_count == 0 && spec.liner_count == 0 && spec.wisp_count == 0 {
-        return Err("bundle must enable include_lead or at least one flank, liner, or wisp blade".into());
+    if !spec.include_lead && spec.flank_count == 0 && spec.liner_count == 0 && spec.detail_count == 0 {
+        return Err("bundle must enable include_lead or at least one flank, liner, or detail curve".into());
     }
     for (name, val, min_inclusive, strict_positive) in [
         ("flank_spread_scale", spec.flank_spread_scale, 0.0, false),
@@ -401,8 +401,8 @@ fn validate_spec(spec: &ClumpBundleSpec) -> Result<(), String> {
         ("flank_tip_splay", spec.flank_tip_splay, 0.0, false),
         ("liner_offset_m", spec.liner_offset_m, 0.0, false),
         ("liner_width_scale", spec.liner_width_scale, 0.0, true),
-        ("wisp_curl_amplitude_m", spec.wisp_curl_amplitude_m, 0.0, false),
-        ("wisp_width_scale", spec.wisp_width_scale, 0.0, true),
+        ("detail_curl_amplitude_m", spec.detail_curl_amplitude_m, 0.0, false),
+        ("detail_width_scale", spec.detail_width_scale, 0.0, true),
     ] {
         let valid = val.is_finite()
             && if strict_positive {
@@ -429,10 +429,10 @@ fn validate_spec(spec: &ClumpBundleSpec) -> Result<(), String> {
     if !spec.asymmetry.is_finite() || !(0.0..=1.0).contains(&spec.asymmetry) {
         return Err(format!("asymmetry must be in [0, 1], got {}", spec.asymmetry));
     }
-    if !spec.wisp_curl_frequency.is_finite() || spec.wisp_curl_frequency <= 0.0 {
+    if !spec.detail_curl_frequency.is_finite() || spec.detail_curl_frequency <= 0.0 {
         return Err(format!(
-            "wisp_curl_frequency must be finite and positive, got {}",
-            spec.wisp_curl_frequency
+            "detail_curl_frequency must be finite and positive, got {}",
+            spec.detail_curl_frequency
         ));
     }
     Ok(())
@@ -440,16 +440,16 @@ fn validate_spec(spec: &ClumpBundleSpec) -> Result<(), String> {
 
 /// Expands directed-tree curves into multi-blade bundles along continuous root-to-tip paths.
 ///
-/// Stores bundle roles in `point["curve_bundle_role"]` (`0=lead, 1=flank, 2=liner, 3=wisp`) instead of
+/// Stores bundle roles in `point["curve_bundle_role"]` (`0=lead, 1=flank, 2=liner, 3=detail`) instead of
 /// polluting `edge["region/*"]`, respects `curve_twist`, and smoothly tapers staggered flank/liner tips.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
 pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, ClumpBundleReport), String> {
     validate_spec(spec)?;
 
-    let curl = if spec.wisp_count > 0 && spec.wisp_curl_amplitude_m > 0.0 {
+    let curl = if spec.detail_count > 0 && spec.detail_curl_amplitude_m > 0.0 {
         Some(CurlNoise3D::new(
             spec.seed.wrapping_add(2027),
-            spec.wisp_curl_frequency,
+            spec.detail_curl_frequency,
             2,
             2.0,
             0.5,
@@ -464,16 +464,16 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
     let mut rng = SplitMix64::new(i64::from(spec.seed).cast_unsigned());
     let mut builder = BundleBuilder::new(&graph);
 
-    let lead_strands = if spec.include_lead {
+    let lead_curves = if spec.include_lead {
         builder.append_lead_graph(&graph);
         paths.len()
     } else {
         0
     };
 
-    let mut flank_strands = 0_usize;
-    let mut liner_strands = 0_usize;
-    let mut wisp_strands = 0_usize;
+    let mut flank_curves = 0_usize;
+    let mut liner_curves = 0_usize;
+    let mut detail_curves = 0_usize;
 
     for path in &paths {
         let Some(sampler) = PathSampler::new(&graph, path) else {
@@ -557,7 +557,7 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 &sampler,
                 BUNDLE_ROLE_FLANK,
             );
-            flank_strands += 1;
+            flank_curves += 1;
         }
 
         // 2. Recessed inner liner blades backing the lead along -normal with parent-matched tip taper.
@@ -614,11 +614,11 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 &sampler,
                 BUNDLE_ROLE_LINER,
             );
-            liner_strands += 1;
+            liner_curves += 1;
         }
 
-        // 3. Outer curl-noise wisps breaking the silhouette cleanly.
-        for k in 0..spec.wisp_count {
+        // 3. Outer curl-noise detail curves breaking the silhouette cleanly.
+        for k in 0..spec.detail_count {
             let side = if k % 2 == 0 { 1.0 } else { -1.0 };
             let lat_frac = side * rng.range(0.35, 0.85) * (0.4 * side).mul_add(seg_asym, 1.0);
             let end_u = rng.range(0.75, 1.0);
@@ -645,10 +645,10 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 if let Some(field) = &curl {
                     let q = st.pos + curl_shift;
                     let v = DVec3::from(field.sample(q.to_array()));
-                    pos += v * (spec.wisp_curl_amplitude_m * t * t);
+                    pos += v * (spec.detail_curl_amplitude_m * t * t);
                 }
                 let taper = 0.65f64.mul_add(-smoothstep(0.35, 1.0, t), 1.0);
-                let w = (taper_w.min(st.width) * spec.wisp_width_scale * taper).max(MIN_WIDTH);
+                let w = (taper_w.min(st.width) * spec.detail_width_scale * taper).max(MIN_WIDTH);
                 let th = (taper_th.min(st.thickness) * 0.45 * taper).max(MIN_WIDTH);
 
                 pts.push(pos);
@@ -669,9 +669,9 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
                 &us,
                 &src_interp,
                 &sampler,
-                BUNDLE_ROLE_WISP,
+                BUNDLE_ROLE_DETAIL,
             );
-            wisp_strands += 1;
+            detail_curves += 1;
         }
     }
 
@@ -708,17 +708,17 @@ pub fn curve_clump_bundle(mesh: &Mesh, spec: &ClumpBundleSpec) -> Result<(Mesh, 
     out_graph.copy_metadata_from(&graph);
     let report = ClumpBundleReport {
         parent_paths: paths.len(),
-        lead_strands,
-        flank_strands,
-        liner_strands,
-        wisp_strands,
+        lead_curves,
+        flank_curves,
+        liner_curves,
+        detail_curves,
         output_points: out_graph.positions.len(),
         output_edges: out_graph.edges.len(),
         role_codes: BundleRoleCodes {
             lead: BUNDLE_ROLE_LEAD,
             flank: BUNDLE_ROLE_FLANK,
             liner: BUNDLE_ROLE_LINER,
-            wisp: BUNDLE_ROLE_WISP,
+            detail: BUNDLE_ROLE_DETAIL,
         },
     };
     Ok((out_graph.to_mesh()?, report))

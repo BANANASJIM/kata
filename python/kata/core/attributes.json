@@ -15,7 +15,7 @@
       "curve_root_uv": {"type": "float32", "width": 2, "transfer": "linear"},
       "curve_group": {"type": "int32", "transfer": "majority"},
       "curve_structure": {"type": "int32", "transfer": "majority"},
-      "curve_braid_strand": {"type": "int32", "transfer": "majority"},
+      "curve_member": {"type": "int32", "transfer": "majority"},
       "curve_bundle_role": {"type": "int32", "transfer": "majority"},
       "guide_index": {"type": "int32", "transfer": "majority"},
       "guide_weight": {"type": "float32", "transfer": "linear"},
@@ -46,10 +46,10 @@
       "size": {"type": "uint32", "transfer": "topology"},
       "region/*": {"type": "bool", "transfer": "majority"},
       "material": {"type": "uint16", "transfer": "majority"},
-      "strand_index": {"type": "int32", "transfer": "majority"},
+      "curve_index": {"type": "int32", "transfer": "majority"},
       "curve_group": {"type": "int32", "transfer": "majority"},
       "curve_structure": {"type": "int32", "transfer": "majority"},
-      "curve_braid_strand": {"type": "int32", "transfer": "majority"},
+      "curve_member": {"type": "int32", "transfer": "majority"},
       "curve_bundle_role": {"type": "int32", "transfer": "majority"}
     },
     "edge": {
@@ -59,7 +59,7 @@
       "region/*": {"type": "bool", "transfer": "edge_split"},
       "curve_group": {"type": "int32", "transfer": "edge_split"},
       "curve_structure": {"type": "int32", "transfer": "edge_split"},
-      "curve_braid_strand": {"type": "int32", "transfer": "edge_split"},
+      "curve_member": {"type": "int32", "transfer": "edge_split"},
       "curve_bundle_role": {"type": "int32", "transfer": "edge_split"}
     },
     "whole": {

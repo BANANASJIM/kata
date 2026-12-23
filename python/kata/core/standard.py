@@ -6,14 +6,16 @@ stands for every column named `morph/<name>`.
 
 import json
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
-from kata.kernels import native
-
-_DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("attributes.json").read_text())
+_DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("attributes.json").read_text(encoding="utf-8"))
+_PROTOCOL: dict[str, Any] = json.loads(
+    (Path(__file__).resolve().parents[3] / "assets" / "protocol.json").read_text(encoding="utf-8")
+)
 
 ATTRIBUTES_VERSION: int = _DATA["version"]
-PROTOCOL_VERSION: int = native.protocol_version()
+PROTOCOL_VERSION: int = _PROTOCOL["version"]
 GEOMETRY: dict[str, dict[str, dict[str, Any]]] = _DATA["geometry"]
 ELEMENTS: tuple[str, ...] = ("point", "corner", "face", "edge")
 JOINT: dict[str, dict[str, Any]] = _DATA["skeleton"]["joint"]

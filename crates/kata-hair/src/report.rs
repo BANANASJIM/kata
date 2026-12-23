@@ -6,7 +6,7 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Extreme {
     pub value: f64,
-    /// Index as in `face["strand_index"]`, or -1 when nothing qualified.
+    /// Index as in `face["curve_index"]`, or -1 when nothing qualified.
     pub strand: i32,
     pub segment: u32,
     /// Ring index within the strand, counted from its root and including crown rows.

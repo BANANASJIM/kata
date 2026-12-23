@@ -32,7 +32,7 @@ class MeshSurvey:
         self.position = mesh.point["position"].astype(np.float64)
         self.u = mesh.point["curve_u"]
         self.outer = mesh.face["region/outer"].astype(bool)
-        self.strand = mesh.face["strand_index"]
+        self.strand = mesh.face["curve_index"]
         ends = np.cumsum(mesh.face["size"].astype(np.int64))
         self.corners = np.split(np.arange(ends[-1]), ends[:-1])
         self.points = [mesh.corner["point"][corners] for corners in self.corners]
@@ -237,7 +237,7 @@ def test_fixture_uvs_have_no_flips_and_no_overlap(name: str) -> None:
 def test_every_extreme_names_a_place_on_the_mesh(name: str) -> None:
     _, mesh, report = hair_fixtures.sweep(name)
     json.dumps(report, allow_nan=False)
-    strands = set(mesh.face["strand_index"].tolist())
+    strands = set(mesh.face["curve_index"].tolist())
     extremes = list(_extremes(report))
     assert extremes
     for extreme in extremes:

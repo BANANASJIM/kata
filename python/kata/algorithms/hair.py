@@ -437,8 +437,8 @@ def hair_cards(  # noqa: PLR0913
     supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` with `uv_density` `"area"` LPT
     area-proportional row packing or `"equal"` uniform rows + `uv1` highlight band / inner-outer wall
     split), `tangent`, `flow`, `point["curve_u"]`, `point["curve_root_uv"]` (when present on guides),
-    `face["strand_index"]`, `face["region/outer"]`, `face["region/inner"]`, propagated discrete curve
-    integer attributes (`curve_group`, `curve_structure`, `curve_bundle_role`, `curve_braid_strand`,
+    `face["curve_index"]`, `face["region/outer"]`, `face["region/inner"]`, propagated discrete curve
+    integer attributes (`curve_group`, `curve_structure`, `curve_bundle_role`, `curve_member`,
     etc.) onto `face[...]`, preserved `whole["materials"]`, and propagated `morph/*` targets. Bind
     secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
 
@@ -525,7 +525,7 @@ def hair_canopy(  # noqa: PLR0913
     `root_seam` reaches further. Place the bank roots to either side of `root_seam`, not on it: the shoulders need
     that width, and `report["warnings"]` names strands whose sideways clearance is too small for `seam_depth_m`. Set
     `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`, zero-overlap
-    `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`, `region/inner`, discrete
+    `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `curve_index`, `region/outer`, `region/inner`, discrete
     curve integer attributes, `morph/*`, and `whole["materials"]`).
 
     `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.

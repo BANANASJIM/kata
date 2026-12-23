@@ -482,7 +482,7 @@ def test_hair_sheet_reversed_rails_keep_positive_signed_volume() -> None:
     assert _signed_volume(sheet) > 0.0
 
 
-def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_and_morphs() -> None:
+def test_hair_cards_outer_inner_curve_u_curve_index_thickness_floor_uv_layouts_and_morphs() -> None:
     # Build 20 thin strands (length 0.25m, width 0.05m -> physical aspect 5:1) with a morph target.
     specs: dict[str, dict[str, object]] = {}
     for idx in range(20):
@@ -516,11 +516,11 @@ def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_
     assert int(inner.sum()) == rep_atlas["inner_faces"]
     assert bool(np.logical_xor(outer, inner).all())
 
-    # point["curve_u"] spans [0, 1] and face["strand_index"] covers all 20 strands.
+    # point["curve_u"] spans [0, 1] and face["curve_index"] covers all 20 strands.
     curve_u = atlas.point["curve_u"]
     assert float(curve_u.min()) == pytest.approx(0.0, abs=1e-6)
     assert float(curve_u.max()) == pytest.approx(1.0, abs=1e-6)
-    assert set(np.unique(atlas.face["strand_index"]).tolist()) == set(range(20))
+    assert set(np.unique(atlas.face["curve_index"]).tolist()) == set(range(20))
 
     # morph/* propagated cleanly onto all swept card vertices.
     assert "morph/wind" in atlas.point
@@ -542,7 +542,7 @@ def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_
     thick_z_span = float(np.ptp(thick_cards.point["position"][:, 2]))
     assert thin_z_span < thick_z_span - 0.001
 
-    # hair_sheet also emits region/outer, region/inner, curve_u, strand_index, and propagates morph/*.
+    # hair_sheet also emits region/outer, region/inner, curve_u, curve_index, and propagates morph/*.
     rails = hair.hair_guides(
         guides={
             "l": {"points": [[-0.03, 1.0, 0.0], [-0.02, 0.5, 0.0], [-0.01, 0.0, 0.0]], "thickness": 0.002},
@@ -555,7 +555,7 @@ def test_hair_cards_outer_inner_curve_u_strand_index_thickness_floor_uv_layouts_
     assert int(lofted.face["region/inner"].sum()) == loft_rep["inner_faces"]
     assert float(lofted.point["curve_u"].min()) == pytest.approx(0.0, abs=1e-6)
     assert float(lofted.point["curve_u"].max()) == pytest.approx(1.0, abs=1e-6)
-    assert set(np.unique(lofted.face["strand_index"]).tolist()) == {0}
+    assert set(np.unique(lofted.face["curve_index"]).tolist()) == {0}
     np.testing.assert_allclose(
         lofted.point["morph/wind"],
         np.broadcast_to([0.0, 0.03, 0.0], lofted.point["morph/wind"].shape),
@@ -595,7 +595,7 @@ def test_p0_a2_p1_a5_b2_b10_hair_cards_normals_attrs_materials_and_validation() 
             "curve_group": np.full(n, 4, dtype=np.int32),
             "curve_structure": np.full(n, 2, dtype=np.int32),
             "curve_bundle_role": np.full(n, 1, dtype=np.int32),
-            "curve_braid_strand": np.full(n, 3, dtype=np.int32),
+            "curve_member": np.full(n, 3, dtype=np.int32),
         },
         whole={"deliver": False, "materials": {"hair_mat": {"color": [0.1, 0.2, 0.3]}}},
     )
@@ -607,7 +607,7 @@ def test_p0_a2_p1_a5_b2_b10_hair_cards_normals_attrs_materials_and_validation() 
         ("curve_group", 4),
         ("curve_structure", 2),
         ("curve_bundle_role", 1),
-        ("curve_braid_strand", 3),
+        ("curve_member", 3),
     ):
         assert col in swept.face
         assert set(np.unique(swept.face[col]).tolist()) == {expected}
@@ -707,8 +707,8 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
         flank_count=2,
         liner_count=1,
         liner_offset_m=0.008,
-        wisp_count=1,
-        wisp_curl_amplitude_m=0.006,
+        detail_count=1,
+        detail_curl_amplitude_m=0.006,
         seed=11,
     )
     assert not any(k.startswith("region/bundle_") for k in bundled.edge)
@@ -745,7 +745,7 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     braided, braid_rep = curve.curve_braid(braid_spine, pattern="three_strand", crossings=5.0, samples=49)
     assert braid_rep["min_strand_clearance_m"] > 0.0
     assert set(np.unique(braided.point["curve_group"]).tolist()) == {9}
-    assert set(np.unique(braided.point["curve_braid_strand"]).tolist()) == {0, 1, 2}
+    assert set(np.unique(braided.point["curve_member"]).tolist()) == {0, 1, 2}
 
     gathered_braid, g_rep = curve.curve_gather(
         braided, center=[0.14, -0.22, 0.0], axis=[0.0, -1.0, 0.0], radius_m=0.008, gather_u=0.9, min_clearance_m=0.002
@@ -764,7 +764,7 @@ def test_endfield_playbook_chained_curve_bundle_overlap_braid_gather_wrap_cards(
     assert _manifold_audit(braid_cards) == (0, 0, 0)
     assert set(np.unique(braid_cards.face["curve_group"]).tolist()) == {9}
     assert set(np.unique(braid_cards.face["curve_structure"]).tolist()) == {2}
-    assert set(np.unique(braid_cards.face["curve_braid_strand"]).tolist()) == {0, 1, 2}
+    assert set(np.unique(braid_cards.face["curve_member"]).tolist()) == {0, 1, 2}
 
 
 def test_hair_cards_uv1_padded_atlas_rows_and_hair_sheet_layout_parity() -> None:
@@ -1119,7 +1119,7 @@ def test_hair_canopy_shared_seams_independent_locks_and_staggered_split() -> Non
     cres, _ = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, section="crescent")
     assert cres.whole.get("materials") == fan_guides.whole.get("materials")
     assert "deliver" not in cres.whole
-    assert set(np.unique(cres.face["strand_index"]).tolist()) == {0, 1, 2, 3, 4}
+    assert set(np.unique(cres.face["curve_index"]).tolist()) == {0, 1, 2, 3, 4}
     assert set(np.unique(cres.face["curve_group"]).tolist()) == {0, 1, 2, 3, 4}
     assert "curve_root_uv" in cres.point
     assert "morph/wind" in cres.point
@@ -1139,7 +1139,7 @@ def test_hair_canopy_shared_seams_independent_locks_and_staggered_split() -> Non
     c_u = cres.point["curve_u"][cres.corner["point"]]
     c_nrm = cres.corner["normal"]
     f_starts = np.cumsum(np.concatenate(([0], sizes[:-1])))
-    strand_ids = cres.face["strand_index"]
+    strand_ids = cres.face["curve_index"]
 
     def _strand_pids_in_u(si: int, u_lo: float, u_hi: float) -> set[int]:
         out: set[int] = set()

@@ -84,11 +84,12 @@ impl Output {
 }
 
 pub fn png_rgba([width, height]: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
+    use ::image::ImageEncoder;
+
     let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(pixels.as_flattened())?;
+    ::image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(pixels.as_flattened(), width, height, ::image::ExtendedColorType::Rgba8)
+        .map_err(|error| Error::Png(error.to_string()))?;
     Ok(out)
 }
 

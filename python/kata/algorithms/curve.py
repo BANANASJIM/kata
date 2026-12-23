@@ -299,7 +299,7 @@ def curve_braid(  # noqa: PLR0913
     centripetal Catmull-Rom spline, clamps weave amplitude against local spine curvature
     (`kappa * amplitude < 0.85`), sizes default weave depth for thickness-aware crossing clearance
     (reported as `min_strand_clearance_m`), decays amplitude to exact zero at `end_u`, writes per-strand
-    indices to `point["curve_braid_strand"]` without clobbering input `curve_group`, preserves or assigns
+    indices to `point["curve_member"]` without clobbering input `curve_group`, preserves or assigns
     non-colliding `curve_structure` tags without polluting `edge["region/*"]`, and rejects branched trees
     (`out_degree >= 2`) or cyclic topologies with `ValueError`.
 
@@ -442,10 +442,10 @@ def curve_clump_bundle(  # noqa: PLR0913
     liner_count: int = 1,
     liner_offset_m: float = 0.006,
     liner_width_scale: float = 0.95,
-    wisp_count: int = 1,
-    wisp_curl_amplitude_m: float = 0.008,
-    wisp_curl_frequency: float = 6.0,
-    wisp_width_scale: float = 0.22,
+    detail_count: int = 1,
+    detail_curl_amplitude_m: float = 0.008,
+    detail_curl_frequency: float = 6.0,
+    detail_width_scale: float = 0.22,
     asymmetry: float = 0.2,
     seed: int = 0,
     include_lead: bool = True,
@@ -454,7 +454,7 @@ def curve_clump_bundle(  # noqa: PLR0913
 
     Traces continuous root-to-tip paths across Y-junctions, honors `curve_twist`, tapers staggered flank
     and liner tips smoothly to match the parent tip taper, and records blade roles in
-    `point["curve_bundle_role"]` (`0=lead`, `1=flank`, `2=liner`, `3=wisp`, also reported in
+    `point["curve_bundle_role"]` (`0=lead`, `1=flank`, `2=liner`, `3=detail`, also reported in
     `report["role_codes"]`) without polluting `edge["region/*"]` while preserving parent `edge["region/*"]`
     masks per edge.
 
@@ -462,8 +462,8 @@ def curve_clump_bundle(  # noqa: PLR0913
     >>> pts = [[0.0, 1.0 - 0.2 * i, 0.0] for i in range(6)]
     >>> g = Geometry(point={"id": list(range(6)), "position": pts},
     ...              edge={"point": [[i, i + 1] for i in range(5)]}, whole={"deliver": False})
-    >>> out, report = curve_clump_bundle(g, flank_count=2, liner_count=1, wisp_count=1, seed=7)
-    >>> (report["lead_strands"], report["flank_strands"], report["liner_strands"], report["wisp_strands"])
+    >>> out, report = curve_clump_bundle(g, flank_count=2, liner_count=1, detail_count=1, seed=7)
+    >>> (report["lead_curves"], report["flank_curves"], report["liner_curves"], report["detail_curves"])
     (1, 2, 1, 1)
     """
     spec: dict[str, Any] = {
@@ -476,10 +476,10 @@ def curve_clump_bundle(  # noqa: PLR0913
         "liner_count": liner_count,
         "liner_offset_m": liner_offset_m,
         "liner_width_scale": liner_width_scale,
-        "wisp_count": wisp_count,
-        "wisp_curl_amplitude_m": wisp_curl_amplitude_m,
-        "wisp_curl_frequency": wisp_curl_frequency,
-        "wisp_width_scale": wisp_width_scale,
+        "detail_count": detail_count,
+        "detail_curl_amplitude_m": detail_curl_amplitude_m,
+        "detail_curl_frequency": detail_curl_frequency,
+        "detail_width_scale": detail_width_scale,
         "asymmetry": asymmetry,
         "seed": seed,
         "include_lead": include_lead,

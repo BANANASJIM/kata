@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import struct
-import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +28,7 @@ from kata.io.export.common import (
 from kata.io.export.geometry import _extract_skeleton, _geometry_material_slots, _remap_skin_joints
 from kata.io.export.pbr import _validate_material_data
 from kata.io.export.textures import _lookup_image, _tex_coord
-from kata.kernels import materialx, usd
+from kata.kernels import materialx, native, usd
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -41,12 +39,7 @@ if TYPE_CHECKING:
 _FORMAT_BY_EXT: dict[str, UsdFormat] = {"usd": "usd", "usda": "usda", "usdc": "usdc", "usdz": "usdz"}
 _ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
 _BLEND_MODES = frozenset({"alpha", "multiply", "add", "premultiplied"})
-_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_PNG_COLOR_TYPE = {1: 0, 2: 4, 3: 2, 4: 6}
-_PNG_BIT_DEPTH_8 = 8
-_PNG_BIT_DEPTH_16 = 16
-_PNG_CRC_MASK = 0xFFFFFFFF
-_PNG_ZLIB_LEVEL = 6
+_PNG_CHANNELS = frozenset({1, 2, 3, 4})
 _WEIGHT_NORM_TOL = 1e-4
 _HANDLED_POINT_COLS = frozenset(
     {
@@ -97,26 +90,18 @@ def _resolve_format(path: str | Path | None, fmt: UsdFormat | None) -> tuple[Pat
     return None, "usdz"
 
 
-def _png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
-    body = chunk_type + payload
-    crc = zlib.crc32(body) & _PNG_CRC_MASK
-    return struct.pack(">I", len(payload)) + body + struct.pack(">I", crc)
-
-
 def _encode_png(image: Image, slot: str, manifest: list[dict[str, Any]]) -> bytes:
     arr = np.asarray(image.pixels)
     if arr.ndim == _IMAGE_2D_NDIM:
         arr = arr[:, :, np.newaxis]
-    if arr.ndim != _IMAGE_3D_NDIM or arr.shape[0] == 0 or arr.shape[1] == 0 or arr.shape[2] not in _PNG_COLOR_TYPE:
+    if arr.ndim != _IMAGE_3D_NDIM or arr.shape[0] == 0 or arr.shape[1] == 0 or arr.shape[2] not in _PNG_CHANNELS:
         message = f"image {slot!r} must have shape (H, W) or (H, W, 1|2|3|4); got {image.pixels.shape}"
         raise ValueError(message)
 
     if arr.dtype == np.uint8:
-        bit_depth = _PNG_BIT_DEPTH_8
         raw = np.ascontiguousarray(arr, dtype=np.uint8)
     elif arr.dtype == np.uint16:
-        bit_depth = _PNG_BIT_DEPTH_16
-        raw = np.ascontiguousarray(arr, dtype=">u2")
+        raw = np.ascontiguousarray(arr, dtype=np.uint16)
     elif np.issubdtype(arr.dtype, np.floating):
         if not bool(np.isfinite(arr).all()):
             message = f"image {slot!r} contains non-finite pixel values"
@@ -124,18 +109,12 @@ def _encode_png(image: Image, slot: str, manifest: list[dict[str, Any]]) -> byte
         clamped = bool((arr < 0.0).any() or (arr > 1.0).any())
         suffix = " (clamped to [0, 1])" if clamped else ""
         _manifest_entry(manifest, "converted", f"image {slot}", f"quantized {arr.dtype} to 16-bit PNG{suffix}")
-        bit_depth = _PNG_BIT_DEPTH_16
-        raw = np.rint(np.clip(arr.astype(np.float64), 0.0, 1.0) * _MAX_U16).astype(">u2")
+        raw = np.rint(np.clip(arr.astype(np.float64), 0.0, 1.0) * _MAX_U16).astype(np.uint16)
     else:
         message = f"image {slot!r} has unsupported dtype {arr.dtype}; expected uint8, uint16, or float"
         raise ValueError(message)
 
-    height, width, channels = arr.shape
-    row_bytes = np.ascontiguousarray(raw).reshape(height, -1).view(np.uint8)
-    scanlines = np.concatenate([np.zeros((height, 1), dtype=np.uint8), row_bytes], axis=1)
-    ihdr = struct.pack(">IIBBBBB", width, height, bit_depth, _PNG_COLOR_TYPE[channels], 0, 0, 0)
-    idat = zlib.compress(scanlines.tobytes(), level=_PNG_ZLIB_LEVEL)
-    return _PNG_SIGNATURE + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
+    return native.encode_image(raw, "png")
 
 
 def _iter_image_bindings(node: Any) -> Iterator[Mapping[str, Any]]:

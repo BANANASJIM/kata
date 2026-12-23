@@ -111,7 +111,7 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
         let colour = Program::encoding(input).color_space == ColorSpace::Srgb;
         let pick = |swizzle: &str| format!("select(value{swizzle}, decoded{swizzle}, decode.x > 0.5)");
         let scalar = "select(value.x, decoded[u32(decode.w)], decode.x > 0.5)".to_owned();
-        let body = match input.ty {
+        let expr = match input.ty {
             ChannelType::Vec3 if colour => "value.rgb * sample.rgb".to_owned(),
             ChannelType::Vec4 if colour => "value * sample".to_owned(),
             ChannelType::F32 => scalar,
@@ -148,7 +148,7 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
                  let value = kata_inputs.values[{index}];\n\
                  let decode = kata_inputs.decode[{index}];\n\
                  let decoded = sample * decode.y + decode.z;\n\
-                 return {body};\n\
+                 return {expr};\n\
              }}",
             ty = wgsl(input.ty)
         )

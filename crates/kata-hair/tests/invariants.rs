@@ -55,7 +55,7 @@ impl Surface {
         let Values::F32(u) = &mesh.attributes["curve_u"].values else {
             panic!("curve_u must hold floats");
         };
-        let (is_outer, strand) = (ints(mesh, "region/outer"), ints(mesh, "strand_index"));
+        let (is_outer, strand) = (ints(mesh, "region/outer"), ints(mesh, "curve_index"));
         let mut surface = Self {
             position: BTreeMap::new(),
             u: BTreeMap::new(),
@@ -333,7 +333,7 @@ fn i12_every_new_face_and_point_keeps_the_attribute_contract() {
         assert!(surface.below.iter().all(|(a, b)| surface.u[a] <= surface.u[b]));
         let strands = i32::try_from(report["strands"].as_u64().expect("strands")).expect("strands");
         assert!(
-            ints(&mesh, "strand_index")
+            ints(&mesh, "curve_index")
                 .iter()
                 .all(|strand| (0..strands).contains(strand))
         );

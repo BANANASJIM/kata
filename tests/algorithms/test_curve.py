@@ -589,7 +589,7 @@ def test_curve_graph_attribute_carry_and_stable_point_ids() -> None:
         sub.point["morph/shift"], np.broadcast_to([0.01, -0.02, 0.03], sub.point["morph/shift"].shape), atol=1e-5
     )
 
-    bundled, _ = curve.curve_clump_bundle(g, flank_count=2, liner_count=1, wisp_count=1, seed=2)
+    bundled, _ = curve.curve_clump_bundle(g, flank_count=2, liner_count=1, detail_count=1, seed=2)
     assert "morph/shift" in bundled.point
     assert "edge_tag" in bundled.edge
     np.testing.assert_array_equal(
@@ -607,7 +607,7 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
     )
 
     # All patterns: zero residual amplitude at end_u, strictly in_degree <= 1, thickness-aware clearance,
-    # preserved input curve_group=7 & curve_structure=9, and distinct curve_braid_strand in 0..expected_strands-1.
+    # preserved input curve_group=7 & curve_structure=9, and distinct curve_member in 0..expected_strands-1.
     pattern_specs = [
         ("three_strand", 3, 3),
         ("dutch", 3, 3),
@@ -640,7 +640,7 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
         np.testing.assert_array_equal(
             braid.point["curve_group"], np.full(len(braid.point["position"]), 7, dtype=np.int32)
         )
-        assert set(np.unique(braid.point["curve_braid_strand"]).tolist()) == set(range(expected_strands))
+        assert set(np.unique(braid.point["curve_member"]).tolist()) == set(range(expected_strands))
 
         pos = braid.point["position"]
         strands = [pos[k * 49 : (k + 1) * 49] for k in range(core_count)]
@@ -663,8 +663,8 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
         pos = fed.point["position"]
         core_end = 3 * 49
         core_pts = pos[:core_end]
-        # Walk each feed-in strand (curve_braid_strand 3..8) and check its tip sits inside the braid envelope.
-        b_strands = fed.point["curve_braid_strand"]
+        # Walk each feed-in strand (curve_member 3..8) and check its tip sits inside the braid envelope.
+        b_strands = fed.point["curve_member"]
         for sid in range(3, 9):
             f_pts = pos[b_strands == sid]
             tip = f_pts[-1]
@@ -1010,8 +1010,8 @@ def test_curve_bundle_and_sub_strands_preserve_twist_once_and_rotating_normals()
         twisted_parent,
         flank_count=2,
         liner_count=1,
-        wisp_count=1,
-        wisp_curl_amplitude_m=0.0,
+        detail_count=1,
+        detail_curl_amplitude_m=0.0,
         flank_length_stagger=0.0,
         flank_phase_jitter=0.0,
         asymmetry=0.0,
@@ -1039,7 +1039,7 @@ def test_curve_bundle_and_sub_strands_preserve_twist_once_and_rotating_normals()
         rotating_parent,
         flank_count=2,
         liner_count=1,
-        wisp_count=0,
+        detail_count=0,
         flank_length_stagger=0.0,
         flank_phase_jitter=0.0,
         asymmetry=0.0,

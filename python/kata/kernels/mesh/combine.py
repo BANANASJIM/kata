@@ -32,8 +32,8 @@ _UNIT_NORM_EPS = 1e-8
 _DEFAULT_UP_AXIS = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 _FALLBACK_NORMAL = np.array([0.0, 1.0, 0.0], dtype=np.float32)
 _FALLBACK_TANGENT3 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-_DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "strand_index"})
-_DISCRETE_SENTINEL_COLS = _DISCRETE_ID_COLS | frozenset({"curve_braid_strand", "curve_bundle_role"})
+_DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "curve_index"})
+_DISCRETE_SENTINEL_COLS = _DISCRETE_ID_COLS | frozenset({"curve_member", "curve_bundle_role"})
 _UNSIGNED_INT32_MAX_ITEMSIZE = 4
 
 

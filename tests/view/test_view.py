@@ -1189,7 +1189,7 @@ def _polygroup_grid() -> kata.Geometry:
     faces = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
     return kata.Geometry.polygons(pts, faces, 4).replace(
         face={
-            "strand_index": np.array([-1, 0, 1, 25], dtype=np.int32),
+            "curve_index": np.array([-1, 0, 1, 25], dtype=np.int32),
             "high_id": np.array(
                 [0, 1, np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)],
                 dtype=np.uint64,
@@ -1208,8 +1208,8 @@ def test_polygroup_attribute_and_regions() -> None:
     samples = [(48, 16), (48, 48), (16, 16), (16, 48)]
 
     # 1. Integer attribute with negative unassigned (-1 -> neutral matte gray) and ID >= 24 hash fallback.
-    strand_pic = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_index"}, size=(64, 64))
-    assert strand_pic.look.value["attribute"] == "strand_index"
+    strand_pic = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "curve_index"}, size=(64, 64))
+    assert strand_pic.look.value["attribute"] == "curve_index"
     assert "group_by" not in strand_pic.look.value
     strand_px = [strand_pic.images["color"].pixels[y, x, :3].astype(np.int32) for y, x in samples]
     # Unassigned face (-1) renders neutral gray (low chroma spread r ~= g ~= b).
@@ -1311,7 +1311,7 @@ def test_polygroup_components_curves_and_errors() -> None:
 
     # Validation errors.
     with pytest.raises(ValueError, match="mutually exclusive"):
-        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_index", "group_by": "part"})
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "curve_index", "group_by": "part"})
     with pytest.raises(ValueError, match="unknown look\\['group_by'\\]"):
         kata.render({"g": grid}, cam, look={"shader": "polygroup", "group_by": "bogus"})
     with pytest.raises(ValueError, match="polygroup"):
@@ -1321,7 +1321,7 @@ def test_polygroup_components_curves_and_errors() -> None:
     with pytest.raises(ValueError, match="no boolean mask columns matching"):
         kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "region/missing*"})
     with pytest.raises(ValueError, match="non-boolean column"):
-        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_*"})
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "curve_*"})
     with pytest.raises(ValueError, match="matches no part"):
         kata.render({"g": grid}, cam, look={"shader": "polygroup", "only": ["nonexistent"]})
 

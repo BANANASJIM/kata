@@ -17,7 +17,7 @@ ALLOWED = {
     "record": {"core.events", "core.value", "core.packing", "kernels"},
     "core.error": set(),
     "core.material_schema": set(),
-    "core.standard": {"kernels"},
+    "core.standard": set(),
     "core.value": {"core.standard"},
     "core.packing": {"core.value", "core.standard"},
     "core.selection": {"core.value", "core.packing"},
@@ -113,21 +113,33 @@ def test_every_component_is_listed() -> None:
 def test_orchestration_names_no_algorithm_and_no_domain(component: str) -> None:
     for file in _files(component):
         source = file.read_text()
-        words = {node.id for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Name)}
-        words |= {node.attr for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Attribute)}
+        tree = ast.parse(source)
+        words = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        words |= {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        doc_nodes = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)
+        }
         strings = [
             node.value
-            for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_nodes
         ]
-        quoted = {
-            word.strip("'\"")
-            for text in strings
-            if not text.startswith(('"""', "The ", "A ", "One "))
-            for word in text.split()
-        }
+        quoted = {word.strip("'\"") for text in strings for word in text.split()}
         assert not (words | quoted) & ({name for name, _ in kata.algorithm.TABLE} | set(kata.algorithm.QUERIES)), file
-        assert not {word for word in words if any(part in DOMAIN_WORDS for part in word.lower().split("_"))}, file
+        domain_hits = {
+            word
+            for word in words | quoted
+            if any(
+                part in DOMAIN_WORDS for token in re.findall(r"[A-Za-z_]+", word.lower()) for part in token.split("_")
+            )
+        }
+        assert not domain_hits, (file, sorted(domain_hits))
 
 
 def test_the_shader_abi_names_no_domain() -> None:
@@ -139,6 +151,28 @@ def test_the_shader_abi_names_no_domain() -> None:
     for file in shaders:
         words = {part for word in re.findall(r"[A-Za-z_]+", file.read_text().lower()) for part in word.split("_")}
         assert not words & domain, file.name
+
+
+def test_view_config_and_sources_name_no_domain() -> None:
+    # Polygon face and camera eye are generic 3D geometry/view terms.
+    domain = set(DOMAIN_WORDS) - {"face", "eye"}
+    repo = Path(__file__).resolve().parents[2]
+    recipe_file = repo / "assets" / "recipe.json"
+    recipe_words = {
+        part
+        for word in re.findall(r"[A-Za-z_]+", recipe_file.read_text(encoding="utf-8").lower())
+        for part in word.split("_")
+    }
+    assert not recipe_words & set(DOMAIN_WORDS), (recipe_file.name, sorted(recipe_words & set(DOMAIN_WORDS)))
+
+    view_src = repo / "crates" / "kata-view" / "src"
+    rust_files = sorted(file for file in view_src.rglob("*.rs") if not file.name.endswith("_tests.rs"))
+    assert rust_files
+    for file in rust_files:
+        text = file.read_text(encoding="utf-8").split("#[cfg(test)]", 1)[0]
+        code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+        words = {part for word in re.findall(r"[A-Za-z_]+", code.lower()) for part in word.split("_")}
+        assert not words & domain, (file.relative_to(repo), sorted(words & domain))
 
 
 def test_every_built_in_algorithm_module_is_imported() -> None:

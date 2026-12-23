@@ -29,7 +29,7 @@ use crate::uv::bands::{CleftBand, CleftSlot, StrandCanopyUv, build_canopy_uv_ban
 
 /// One root strand of the shell.
 struct Strand {
-    /// Index of the strand in guide order, as written to `face["strand_index"]`.
+    /// Index of the strand in guide order, as written to `face["curve_index"]`.
     id: i32,
     segment: usize,
     uv: StrandCanopyUv,
