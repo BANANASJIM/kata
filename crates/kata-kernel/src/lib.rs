@@ -30,7 +30,7 @@ pub use kata_model::smooth_vertex_normals;
 use pose::worlds;
 pub use pose::{
     Aimed, NormalPolicy, Pose, PoseError, Rested, Turn, aim, evaluate, facing_sign, inverse_binds, joint_positions,
-    matrix, normal_matrices, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, world_matrices,
+    matrix, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, world_matrices,
 };
 
 #[cfg(test)]
@@ -40,7 +40,7 @@ mod tests {
     use glam::{Mat4, Quat};
     use kata_model::{Attribute, Carry, Level, Mesh, Skeleton, Values};
 
-    use super::{NormalPolicy, Turn, bake_mesh_with_normals, normal_matrices, turned};
+    use super::{NormalPolicy, Turn, bake_mesh_with_normals, turned};
 
     #[test]
     fn turned_handles_mirrored_and_zero_scale_parent_without_panicking() {
@@ -99,8 +99,7 @@ mod tests {
             },
         );
         let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turning = normal_matrices(&[rot]);
-        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], NormalPolicy::Transform) else {
             return; // skip GPU execution on headless builds without a wgpu adapter
         };
         let outline = baked.attributes["outline_normal"].as_floats().expect("floats");
@@ -131,8 +130,7 @@ mod tests {
             },
         );
         let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turning = normal_matrices(&[rot]);
-        let Ok(baked3) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+        let Ok(baked3) = bake_mesh_with_normals(&mesh, &[rot], NormalPolicy::Transform) else {
             return;
         };
         let tan3 = baked3.attributes["tangent"].as_floats().expect("floats");
@@ -148,7 +146,7 @@ mod tests {
                 edges: None,
             },
         );
-        let Ok(baked4) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform) else {
+        let Ok(baked4) = bake_mesh_with_normals(&mesh, &[rot], NormalPolicy::Transform) else {
             return;
         };
         let tan4 = baked4.attributes["tangent"].as_floats().expect("floats");
@@ -197,8 +195,7 @@ mod tests {
             },
         );
         let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turning = normal_matrices(&[rot]);
-        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Recompute) else {
+        let Ok(baked) = bake_mesh_with_normals(&mesh, &[rot], NormalPolicy::Recompute) else {
             return;
         };
         let base_normals = baked.normals.as_deref().expect("recomputed normals");
@@ -236,9 +233,8 @@ mod tests {
             },
         );
         let rot = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let turning = normal_matrices(&[rot]);
         for out in [
-            bake_mesh_with_normals(&mesh, &[rot], &turning, NormalPolicy::Transform),
+            bake_mesh_with_normals(&mesh, &[rot], NormalPolicy::Transform),
             crate::skin_mesh(&mesh, &[rot], false),
         ] {
             let Ok(out) = out else {

@@ -327,6 +327,15 @@ const fn eval_cubic(c: [f64; 4], alpha: f64) -> f64 {
     c[3].mul_add(alpha, c[2]).mul_add(alpha, c[1]).mul_add(alpha, c[0])
 }
 
+fn eval_cubic_err_bound(c: [f64; 4], alpha: f64) -> f64 {
+    let abs_poly = c[3]
+        .abs()
+        .mul_add(alpha, c[2].abs())
+        .mul_add(alpha, c[1].abs())
+        .mul_add(alpha, c[0].abs());
+    64.0 * f64::EPSILON * abs_poly
+}
+
 /// Finds the smallest `alpha` in `[0, 1]` where `det(dm + alpha * (ds - dm)) <= 0`,
 /// or `None` when the cell remains strictly positive on `(0, 1]`.
 fn first_cell_inversion_alpha(dm: DMat3, ds: DMat3) -> Option<f64> {
@@ -355,8 +364,8 @@ fn first_cell_inversion_alpha(dm: DMat3, ds: DMat3) -> Option<f64> {
     let mut breaks = [0.0_f64; 4];
     let mut n_breaks = 1_usize;
     let disc = d[2].mul_add(d[2], -3.0 * d[3] * d[1]);
-    if disc >= 0.0 {
-        let sqrt_disc = disc.sqrt();
+    if disc >= -1e-14 {
+        let sqrt_disc = disc.max(0.0).sqrt();
         let q = -(d[2] + sqrt_disc.copysign(d[2]));
         if q != 0.0 {
             if d[3] != 0.0 {
@@ -382,10 +391,12 @@ fn first_cell_inversion_alpha(dm: DMat3, ds: DMat3) -> Option<f64> {
     for pair in 0..(n_breaks - 1) {
         let t_lo = breaks[pair];
         let t_hi = breaks[pair + 1];
-        let p_hi = if pair + 2 == n_breaks {
+        let is_endpoint = pair + 2 == n_breaks;
+        let p_hi = if is_endpoint {
             eval_cubic(d, 1.0).min(det_ds_norm)
         } else {
-            eval_cubic(d, t_hi)
+            let det_crit = (dm + diff * t_hi).determinant() / scale;
+            eval_cubic(d, t_hi).min(det_crit)
         };
         if p_hi <= 0.0 {
             let mut lo = t_lo;
@@ -399,6 +410,10 @@ fn first_cell_inversion_alpha(dm: DMat3, ds: DMat3) -> Option<f64> {
                 }
             }
             return Some(lo);
+        }
+        // Catch even-multiplicity tangent roots where p(t_hi) == 0 rounds slightly positive.
+        if !is_endpoint && p_hi <= eval_cubic_err_bound(d, t_hi) {
+            return Some(t_hi);
         }
     }
     None
@@ -691,5 +706,22 @@ mod tests {
             diag_tiny.safe_fraction
         ));
         assert!(diag_tiny.recommended_continuation_steps.is_some());
+
+        // Double-root tangent collapse J(t) = (1 - 3t)^2 at t = 1/3: D_s = diag(-2, -2, 1).
+        let double_root = [[0.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, 1.0]];
+        let diag_dbl = tet_deformation_diagnostics(&rest, &double_root, &cells).expect("valid");
+        assert_eq!(diag_dbl.inverted_count, 0);
+        assert!(
+            (diag_dbl.safe_fraction - 0.3).abs() < 1e-9,
+            "got {}",
+            diag_dbl.safe_fraction
+        );
+        assert_eq!(diag_dbl.recommended_continuation_steps, Some(4));
+        assert!(all_cells_positive_at(
+            &rest,
+            &double_root,
+            &cells,
+            diag_dbl.safe_fraction
+        ));
     }
 }

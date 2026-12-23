@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::CurlNoise3D;
 
-use super::rmf::{compute_polyline_rmf, compute_vertex_rmf, resolve_graph_frames};
+use super::rmf::{compute_polyline_rmf, compute_vertex_rmf, orthogonalize_normal, resolve_graph_frames};
 use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, SplitMix64, rotated_section_axes, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
@@ -203,11 +203,6 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
         if total <= MIN_LEN {
             continue;
         }
-        let active_regions: Vec<(String, bool)> = graph
-            .edge_regions
-            .iter()
-            .map(|(name, mask)| (name.clone(), seg.edge_indices.iter().any(|&ei| mask[ei])))
-            .collect();
 
         let sub_samples = m.max(6);
         for c in 0..spec.count {
@@ -225,13 +220,14 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
             let mut sub_tw = Vec::with_capacity(sub_samples);
             let mut ref_n = Vec::with_capacity(sub_samples);
             let mut sub_src_interp = Vec::with_capacity(sub_samples);
-            let mut sub_src_edges = Vec::with_capacity(sub_samples);
+            let mut sub_arcs = Vec::with_capacity(sub_samples);
 
             let mut cur = 0_usize;
             for k in 0..sub_samples {
                 let t = k as f64 / (sub_samples - 1) as f64;
                 let parent_u = (end_u - start_u).mul_add(t, start_u);
                 let arc = parent_u * total;
+                sub_arcs.push(arc);
                 while cur + 1 < m - 1 && s[cur + 1] < arc {
                     cur += 1;
                 }
@@ -292,20 +288,13 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 // Keep untwisted parent curve_normal alongside copied curve_twist so twist is not doubled.
                 ref_n.push(f_n_raw);
                 sub_src_interp.push((va, vb, alpha));
-                sub_src_edges.push(seg.edge_indices[cur.min(seg.edge_indices.len() - 1)]);
             }
 
             let sub_frames = compute_polyline_rmf(&sub_pts, ref_n.first().copied());
             let base = out_pos.len();
             for k in 0..sub_samples {
                 let t = sub_frames[k].tangent;
-                let n_ref = ref_n[k];
-                let proj = n_ref - t * n_ref.dot(t);
-                let normal = if proj.length_squared() > 1e-8 {
-                    proj.normalize()
-                } else {
-                    sub_frames[k].normal
-                };
+                let normal = orthogonalize_normal(ref_n[k], t).unwrap_or(sub_frames[k].normal);
                 out_pos.push(sub_pts[k]);
                 out_w.push(sub_w[k]);
                 out_th.push(sub_th[k]);
@@ -314,12 +303,18 @@ pub fn curve_sub_strands(mesh: &Mesh, spec: &SubStrandsSpec) -> Result<(Mesh, Su
                 let (va, vb, alpha) = sub_src_interp[k];
                 point_carry.push_linear(&graph, va, vb, alpha);
             }
-            for (k, &src_eid) in sub_src_edges.iter().enumerate().take(sub_samples - 1) {
+            let mut edge_cur = 0_usize;
+            for k in 0..(sub_samples - 1) {
+                let mid_arc = f64::midpoint(sub_arcs[k], sub_arcs[k + 1]);
+                while edge_cur + 1 < seg.edge_indices.len() && s[edge_cur + 1] < mid_arc {
+                    edge_cur += 1;
+                }
+                let src_eid = seg.edge_indices[edge_cur.min(seg.edge_indices.len() - 1)];
                 out_edges.push([base + k, base + k + 1]);
                 edge_carry.push_copy(&graph, src_eid);
-                for (name, flag) in &active_regions {
-                    if let Some(mask) = out_regions.get_mut(name) {
-                        mask.push(*flag);
+                for (name, mask) in &graph.edge_regions {
+                    if let Some(dst) = out_regions.get_mut(name) {
+                        dst.push(mask[src_eid]);
                     }
                 }
             }

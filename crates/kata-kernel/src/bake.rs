@@ -6,8 +6,8 @@ use kata_model::{
     Column, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values, VectorTransform, smooth_vertex_normals,
 };
 
-use crate::lbs::{self, skinned};
-use crate::pose::{NormalPolicy, inverse_binds, normal_matrices, skinning};
+use crate::lbs::{self, skinned, skinned_normals};
+use crate::pose::{NormalPolicy, inverse_binds, skinning};
 
 fn unit_normals(values: &[[f32; 3]]) -> Column<[f32; 3]> {
     values
@@ -45,14 +45,9 @@ fn transformed<E>(
     })
 }
 
-fn transform_normal_attributes(
-    mesh: &Mesh,
-    out: &mut Mesh,
-    skinning: &[Mat4],
-    turning: &[Mat4],
-) -> Result<(), kata_gpu::Error> {
+fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, skinning: &[Mat4]) -> Result<(), kata_gpu::Error> {
     let std = core_standard();
-    let normal = |values: &[[f32; 3]]| skinned(mesh, values, turning, 0.).map(|n| unit_normals(&n));
+    let normal = |values: &[[f32; 3]]| skinned_normals(mesh, values, skinning).map(|n| unit_normals(&n));
     let tangent = |values: &[[f32; 3]]| skinned(mesh, values, skinning, 0.).map(|t| unit_normals(&t));
     for (name, attr) in &mut out.attributes {
         let Some(transform) = std.vector_transform(attr.level, name) else {
@@ -87,24 +82,19 @@ fn transform_normal_attributes(
     Ok(())
 }
 
-pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
-    bake_mesh_with_normals(mesh, skinning, turning, NormalPolicy::Transform)
+pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4]) -> Result<Mesh, kata_gpu::Error> {
+    bake_mesh_with_normals(mesh, skinning, NormalPolicy::Transform)
 }
 
-pub fn bake_mesh_with_normals(
-    mesh: &Mesh,
-    skinning: &[Mat4],
-    turning: &[Mat4],
-    normals: NormalPolicy,
-) -> Result<Mesh, kata_gpu::Error> {
+pub fn bake_mesh_with_normals(mesh: &Mesh, skinning: &[Mat4], normals: NormalPolicy) -> Result<Mesh, kata_gpu::Error> {
     if normals == NormalPolicy::Transform || mesh.indices.is_empty() {
         let mut out = transformed(
             mesh,
             skin_points(mesh, skinning)?,
             |values| skinned(mesh, values, skinning, 0.),
-            |values| skinned(mesh, values, turning, 0.),
+            |values| skinned_normals(mesh, values, skinning),
         )?;
-        transform_normal_attributes(mesh, &mut out, skinning, turning)?;
+        transform_normal_attributes(mesh, &mut out, skinning)?;
         return Ok(out);
     }
     let positions = skin_points(mesh, skinning)?;
@@ -152,7 +142,7 @@ pub fn bake_mesh_with_normals(
         morphs,
         ..mesh.clone()
     };
-    transform_normal_attributes(mesh, &mut out, skinning, turning)?;
+    transform_normal_attributes(mesh, &mut out, skinning)?;
     Ok(out)
 }
 
@@ -162,7 +152,6 @@ pub fn bake(tree: &PartTree) -> Result<PartTree, kata_gpu::Error> {
 
 pub fn bake_with_normals(tree: &PartTree, normals: NormalPolicy) -> Result<PartTree, kata_gpu::Error> {
     let skinning = skinning(tree);
-    let turning = normal_matrices(&skinning);
     let parts = tree
         .parts
         .iter()
@@ -170,10 +159,7 @@ pub fn bake_with_normals(tree: &PartTree, normals: NormalPolicy) -> Result<PartT
             if mesh.joints.is_none() || mesh.weights.is_none() {
                 return Ok((path.clone(), mesh.clone()));
             }
-            Ok((
-                path.clone(),
-                bake_mesh_with_normals(mesh, &skinning, &turning, normals)?,
-            ))
+            Ok((path.clone(), bake_mesh_with_normals(mesh, &skinning, normals)?))
         })
         .collect::<Result<_, kata_gpu::Error>>()?;
     Ok(PartTree {
@@ -237,16 +223,15 @@ pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Result<Column<[f32; 3]>, k
 }
 
 pub fn skin_mesh(mesh: &Mesh, matrices: &[Mat4], bake: bool) -> Result<Mesh, kata_gpu::Error> {
-    let turning = normal_matrices(matrices);
     if bake {
-        return bake_mesh(mesh, matrices, &turning);
+        return bake_mesh(mesh, matrices);
     }
-    let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.).map(|n| unit_normals(&n));
+    let normal = |values: &[[f32; 3]]| skinned_normals(mesh, values, matrices).map(|n| unit_normals(&n));
     let mut out = Mesh {
         positions: skin_points(mesh, matrices)?,
         normals: mesh.normals.as_deref().map(normal).transpose()?,
         ..mesh.clone()
     };
-    transform_normal_attributes(mesh, &mut out, matrices, &turning)?;
+    transform_normal_attributes(mesh, &mut out, matrices)?;
     Ok(out)
 }

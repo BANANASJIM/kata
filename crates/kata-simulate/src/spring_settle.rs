@@ -159,6 +159,32 @@ fn world_scale_max(mat: &DMat4) -> f64 {
     m3.x_axis.length().max(m3.y_axis.length()).max(m3.z_axis.length())
 }
 
+fn validate_isotropic_world(mat: &DMat4, context: &str) -> Result<(), String> {
+    let m3 = DMat3::from_mat4(*mat);
+    let sx = m3.x_axis.length();
+    let sy = m3.y_axis.length();
+    let sz = m3.z_axis.length();
+    let max_s = sx.max(sy).max(sz);
+    let min_s = sx.min(sy).min(sz);
+    if !max_s.is_finite() || min_s <= EPS || m3.determinant() <= 0.0 {
+        return Err(format!(
+            "{context}: degenerate or reflected world transform (axis scales [{sx:.4}, {sy:.4}, {sz:.4}])"
+        ));
+    }
+    let rel_aniso = (max_s - min_s) / max_s;
+    let ux = m3.x_axis / sx;
+    let uy = m3.y_axis / sy;
+    let uz = m3.z_axis / sz;
+    let max_shear = ux.dot(uy).abs().max(uy.dot(uz).abs()).max(uz.dot(ux).abs());
+    if rel_aniso > 1e-4 || max_shear > 1e-4 {
+        return Err(format!(
+            "{context}: non-uniform or sheared ancestor scale [{sx:.4}, {sy:.4}, {sz:.4}] \
+             cannot preserve world bone lengths under rigid joint rotation; bake or normalize ancestor scales first"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_spec(spec: &SpringSettleSpec) -> Result<(), String> {
     if !spec.dt.is_finite() || spec.dt <= 0.0 {
         return Err(format!("dt must be finite and > 0; got {}", spec.dt));
@@ -253,18 +279,27 @@ fn validate_spring_joint_params(sj: &kata_model::SpringJoint) -> Result<DVec3, S
         .ok_or_else(|| format!("joint {:?} gravity_dir must be non-zero", sj.joint))
 }
 
+struct ValidatedChain {
+    spring_index: usize,
+    root_depth: usize,
+    joint_indices: Vec<usize>,
+    gravity_dirs: Vec<DVec3>,
+    inter_rots: Vec<DQuat>,
+    center_idx: Option<usize>,
+}
+
 #[allow(clippy::too_many_lines)]
-fn prepare_chains(
+fn validate_chains(
     skeleton: &Skeleton,
     worlds: &[DMat4],
     spring_bones: &SpringBones,
     world_colliders: &BTreeMap<String, WorldCollider>,
-) -> Result<(Vec<PreparedChain>, Vec<String>), String> {
+) -> Result<(Vec<ValidatedChain>, Vec<String>), String> {
     if spring_bones.springs.is_empty() {
         return Err("spring_settle requires at least one spring chain".into());
     }
 
-    let mut prepared = Vec::with_capacity(spring_bones.springs.len());
+    let mut validated = Vec::with_capacity(spring_bones.springs.len());
     let mut warnings = Vec::new();
     let mut claimed = BTreeSet::new();
 
@@ -317,97 +352,157 @@ fn prepare_chains(
         }
 
         let root_idx = joint_indices[0];
-        let (center_to_world, world_to_center) = if let Some(center_name) = &spring.center {
-            let center_idx = skeleton
+        if let Ok(p) = usize::try_from(skeleton.parents[root_idx]) {
+            validate_isotropic_world(
+                &worlds[p],
+                &format!("spring[{si}] parent joint {:?}", skeleton.names[p]),
+            )?;
+        }
+        for &j_idx in &joint_indices {
+            validate_isotropic_world(
+                &worlds[j_idx],
+                &format!("spring[{si}] joint {:?}", skeleton.names[j_idx]),
+            )?;
+        }
+
+        let center_idx = if let Some(center_name) = &spring.center {
+            let cid = skeleton
                 .index(center_name)
                 .ok_or_else(|| format!("spring[{si}] center references unknown joint {center_name:?}"))?;
-            if center_idx == root_idx || skeleton.ancestors(center_idx).any(|ancestor| ancestor == root_idx) {
+            if cid == root_idx || skeleton.ancestors(cid).any(|ancestor| ancestor == root_idx) {
                 return Err(format!(
                     "spring[{si}]: center joint {center_name:?} cannot be the spring root {:?} or its descendant",
                     skeleton.names[root_idx]
                 ));
             }
-            let c_world = worlds[center_idx];
-            if c_world.determinant().abs() <= EPS {
+            if worlds[cid].determinant().abs() <= EPS {
                 return Err(format!(
                     "spring[{si}]: center joint {center_name:?} has a singular world transform"
                 ));
             }
-            (c_world, c_world.inverse())
+            Some(cid)
         } else {
-            (DMat4::IDENTITY, DMat4::IDENTITY)
+            None
         };
-        let parent_world_rot = usize::try_from(skeleton.parents[root_idx])
-            .ok()
-            .map_or(DQuat::IDENTITY, |p| world_rot_of(&worlds[p]));
-        let root_world_pos = worlds[root_idx].w_axis.truncate();
 
-        let mut segments = Vec::with_capacity(joint_indices.len() - 1);
-        let mut initial_tails = Vec::with_capacity(joint_indices.len() - 1);
-        for k in 0..(joint_indices.len() - 1) {
-            let j_idx = joint_indices[k];
-            let c_idx = joint_indices[k + 1];
-            let sj = &spring.joints[k];
-            let gravity_dir = gravity_dirs[k];
-
-            let pivot_w = worlds[j_idx].w_axis.truncate();
-            let tail_w = worlds[c_idx].w_axis.truncate();
-            let bone_vec_w = tail_w - pivot_w;
-            let bone_len = bone_vec_w.length();
-            if bone_len <= 1e-9 {
-                return Err(format!(
-                    "spring[{si}]: zero-length segment between {:?} and {:?}",
-                    skeleton.names[j_idx], skeleton.names[c_idx]
-                ));
-            }
-            let joint_world_rot = world_rot_of(&worlds[j_idx]);
-            let bone_axis_local = (joint_world_rot.conjugate() * (bone_vec_w / bone_len)).normalize();
-            let init_local_rot = local_quat(skeleton, j_idx);
-
-            segments.push(ChainSegment {
-                joint_idx: j_idx,
-                bone_len,
-                bone_axis_local,
-                init_local_rot,
-                inter_rot_to_child: inter_rots[k],
-                stiffness: f64::from(sj.stiffness),
-                drag_force: f64::from(sj.drag_force),
-                gravity_power: f64::from(sj.gravity_power),
-                gravity_dir,
-                hit_radius: f64::from(sj.hit_radius),
-            });
-            initial_tails.push(tail_w);
-        }
-
-        let mut active_colliders = Vec::new();
         for gname in &spring.collider_groups {
             let members = spring_bones
                 .collider_groups
                 .get(gname)
                 .ok_or_else(|| format!("spring[{si}] references unknown collider group {gname:?}"))?;
             for cname in members {
-                let wc = world_colliders
-                    .get(cname)
-                    .ok_or_else(|| format!("collider group {gname:?} references unknown collider {cname:?}"))?;
-                active_colliders.push(*wc);
+                if !world_colliders.contains_key(cname) {
+                    return Err(format!(
+                        "collider group {gname:?} references unknown collider {cname:?}"
+                    ));
+                }
             }
         }
 
-        prepared.push(PreparedChain {
-            parent_world_rot,
-            root_world_pos,
-            center_to_world,
-            world_to_center,
-            segments,
-            initial_tails,
-            colliders: active_colliders,
+        let root_depth = skeleton.ancestors(root_idx).count();
+        validated.push(ValidatedChain {
+            spring_index: si,
+            root_depth,
+            joint_indices,
+            gravity_dirs,
+            inter_rots,
+            center_idx,
         });
     }
 
-    if prepared.is_empty() {
+    if validated.is_empty() {
         return Err("no valid spring chains with at least 2 joints".into());
     }
-    Ok((prepared, warnings))
+    // Settle ancestor chains strictly before descendant chains so downstream chains solve in updated parent frames.
+    validated.sort_by_key(|c| (c.root_depth, c.spring_index));
+    Ok((validated, warnings))
+}
+
+fn prepare_single_chain(
+    skeleton: &Skeleton,
+    worlds: &[DMat4],
+    spring_bones: &SpringBones,
+    world_colliders: &BTreeMap<String, WorldCollider>,
+    chain: &ValidatedChain,
+) -> Result<PreparedChain, String> {
+    let si = chain.spring_index;
+    let spring = &spring_bones.springs[si];
+    let root_idx = chain.joint_indices[0];
+
+    let (center_to_world, world_to_center) = if let Some(cid) = chain.center_idx {
+        let c_world = worlds[cid];
+        if c_world.determinant().abs() <= EPS {
+            return Err(format!(
+                "spring[{si}]: center joint {:?} has a singular world transform",
+                skeleton.names[cid]
+            ));
+        }
+        (c_world, c_world.inverse())
+    } else {
+        (DMat4::IDENTITY, DMat4::IDENTITY)
+    };
+    let parent_world_rot = usize::try_from(skeleton.parents[root_idx])
+        .ok()
+        .map_or(DQuat::IDENTITY, |p| world_rot_of(&worlds[p]));
+    let root_world_pos = worlds[root_idx].w_axis.truncate();
+
+    let mut segments = Vec::with_capacity(chain.joint_indices.len() - 1);
+    let mut initial_tails = Vec::with_capacity(chain.joint_indices.len() - 1);
+    for k in 0..(chain.joint_indices.len() - 1) {
+        let j_idx = chain.joint_indices[k];
+        let c_idx = chain.joint_indices[k + 1];
+        let sj = &spring.joints[k];
+        let gravity_dir = chain.gravity_dirs[k];
+
+        let pivot_w = worlds[j_idx].w_axis.truncate();
+        let tail_w = worlds[c_idx].w_axis.truncate();
+        let bone_vec_w = tail_w - pivot_w;
+        let bone_len = bone_vec_w.length();
+        if bone_len <= 1e-9 {
+            return Err(format!(
+                "spring[{si}]: zero-length segment between {:?} and {:?}",
+                skeleton.names[j_idx], skeleton.names[c_idx]
+            ));
+        }
+        let joint_world_rot = world_rot_of(&worlds[j_idx]);
+        let bone_axis_local = (joint_world_rot.conjugate() * (bone_vec_w / bone_len)).normalize();
+        let init_local_rot = local_quat(skeleton, j_idx);
+
+        segments.push(ChainSegment {
+            joint_idx: j_idx,
+            bone_len,
+            bone_axis_local,
+            init_local_rot,
+            inter_rot_to_child: chain.inter_rots[k],
+            stiffness: f64::from(sj.stiffness),
+            drag_force: f64::from(sj.drag_force),
+            gravity_power: f64::from(sj.gravity_power),
+            gravity_dir,
+            hit_radius: f64::from(sj.hit_radius),
+        });
+        initial_tails.push(tail_w);
+    }
+
+    let mut active_colliders = Vec::new();
+    for gname in &spring.collider_groups {
+        if let Some(members) = spring_bones.collider_groups.get(gname) {
+            for cname in members {
+                if let Some(wc) = world_colliders.get(cname) {
+                    active_colliders.push(*wc);
+                }
+            }
+        }
+    }
+
+    Ok(PreparedChain {
+        parent_world_rot,
+        root_world_pos,
+        center_to_world,
+        world_to_center,
+        segments,
+        initial_tails,
+        colliders: active_colliders,
+    })
 }
 
 struct ChainResult {
@@ -418,7 +513,6 @@ struct ChainResult {
     final_step_delta_m: f64,
     final_contacts: usize,
     total_resolutions: usize,
-    max_bone_len_err: f64,
 }
 
 fn antiparallel_perturbation(seg: &ChainSegment, prev_dir: DVec3, external_disp: DVec3) -> DVec3 {
@@ -433,6 +527,35 @@ fn antiparallel_perturbation(seg: &ChainSegment, prev_dir: DVec3, external_disp:
     } else {
         DVec3::ZERO
     }
+}
+
+fn project_tail_with_colliders(
+    mut candidate: DVec3,
+    pivot: DVec3,
+    bone_len: f64,
+    world_rest_dir: DVec3,
+    hit_radius: f64,
+    colliders: &[WorldCollider],
+) -> (DVec3, DVec3, usize) {
+    let mut dir = (candidate - pivot).try_normalize().unwrap_or(world_rest_dir);
+    candidate = pivot + dir * bone_len;
+    let mut resolutions = 0_usize;
+    for _ in 0..COLLIDER_SUB_ITERS {
+        let mut pushed = false;
+        for &col in colliders {
+            if let Some(resolved) = col.resolve(candidate, hit_radius, pivot - candidate) {
+                candidate = resolved;
+                pushed = true;
+                resolutions += 1;
+            }
+        }
+        dir = (candidate - pivot).try_normalize().unwrap_or(world_rest_dir);
+        candidate = pivot + dir * bone_len;
+        if !pushed {
+            break;
+        }
+    }
+    (candidate, dir, resolutions)
 }
 
 fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainResult {
@@ -450,13 +573,12 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
     let mut final_step_delta_m = 0.0_f64;
     let mut final_contacts = 0_usize;
     let mut total_resolutions = 0_usize;
-    let mut max_bone_len_err = 0.0_f64;
 
     for step in 0..spec.max_steps {
         iterations = step + 1;
         let mut step_delta = 0.0_f64;
+        let mut step_residual = 0.0_f64;
         let mut step_contacts = 0_usize;
-        let mut step_len_err = 0.0_f64;
 
         let mut parent_rot = chain.parent_world_rot;
         let mut pivot = chain.root_world_pos;
@@ -473,35 +595,34 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             let stiffness_disp = world_rest_dir * (seg.stiffness * spec.dt);
             let gravity_disp = seg.gravity_dir * (seg.gravity_power * spec.dt);
             let external_disp = stiffness_disp + gravity_disp;
-            let mut next_tail =
+            let raw_next =
                 cur_tail_w + inertia + external_disp + antiparallel_perturbation(seg, prev_dir, external_disp);
 
-            let mut dir = (next_tail - pivot).try_normalize().unwrap_or(world_rest_dir);
-            next_tail = pivot + dir * seg.bone_len;
-
-            let mut hit_any = false;
-            for _ in 0..COLLIDER_SUB_ITERS {
-                let mut pushed = false;
-                for &col in &chain.colliders {
-                    if let Some(resolved) = col.resolve(next_tail, seg.hit_radius, pivot - next_tail) {
-                        next_tail = resolved;
-                        pushed = true;
-                        hit_any = true;
-                        total_resolutions += 1;
-                    }
-                }
-                dir = (next_tail - pivot).try_normalize().unwrap_or(world_rest_dir);
-                next_tail = pivot + dir * seg.bone_len;
-                if !pushed {
-                    break;
-                }
-            }
-            if hit_any {
+            let (next_tail, dir, res_count) = project_tail_with_colliders(
+                raw_next,
+                pivot,
+                seg.bone_len,
+                world_rest_dir,
+                seg.hit_radius,
+                &chain.colliders,
+            );
+            total_resolutions += res_count;
+            if res_count > 0 {
                 step_contacts += 1;
             }
 
-            let len_err = (next_tail.distance(pivot) - seg.bone_len).abs();
-            step_len_err = step_len_err.max(len_err);
+            // Evaluate zero-inertia projected-force residual so turning points of undamped
+            // oscillations (where inertia briefly cancels external forces) cannot falsely converge.
+            let probe_raw = next_tail + external_disp + antiparallel_perturbation(seg, dir, external_disp);
+            let (probe_tail, _, _) = project_tail_with_colliders(
+                probe_raw,
+                pivot,
+                seg.bone_len,
+                world_rest_dir,
+                seg.hit_radius,
+                &chain.colliders,
+            );
+            step_residual = step_residual.max(probe_tail.distance(next_tail));
 
             let disp = next_tail.distance(cur_tail_w);
             step_delta = step_delta.max(disp);
@@ -518,11 +639,13 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             pivot = next_tail;
         }
 
-        final_step_delta_m = step_delta;
+        final_step_delta_m = step_delta.max(step_residual);
         final_contacts = step_contacts;
-        max_bone_len_err = step_len_err;
 
-        if iterations >= MIN_SETTLE_STEPS.min(spec.max_steps) && step_delta <= spec.tolerance_m {
+        if iterations >= MIN_SETTLE_STEPS.min(spec.max_steps)
+            && step_delta <= spec.tolerance_m
+            && step_residual <= spec.tolerance_m
+        {
             converged = true;
             break;
         }
@@ -552,7 +675,6 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
         final_step_delta_m,
         final_contacts,
         total_resolutions,
-        max_bone_len_err,
     }
 }
 
@@ -568,34 +690,58 @@ pub fn settle_springs(
         return Err("skeleton must contain at least one joint".into());
     }
 
-    let worlds_f32 = world_matrices(skeleton);
-    let worlds: Vec<DMat4> = worlds_f32.iter().map(|m| matrix(m).as_dmat4()).collect();
-    let world_colliders = build_world_colliders(skeleton, &worlds, spring_bones)?;
-    let (chains, mut warnings) = prepare_chains(skeleton, &worlds, spring_bones, &world_colliders)?;
+    let mut working_skeleton = skeleton.clone();
+    let init_worlds_f32 = world_matrices(&working_skeleton);
+    let mut worlds: Vec<DMat4> = init_worlds_f32.iter().map(|m| matrix(m).as_dmat4()).collect();
+    let mut world_colliders = build_world_colliders(&working_skeleton, &worlds, spring_bones)?;
+    let (chains, mut warnings) = validate_chains(&working_skeleton, &worlds, spring_bones, &world_colliders)?;
 
-    let mut rotations: Vec<[f32; 4]> = skeleton.rotations.to_vec();
+    let mut segment_rest_lengths = Vec::new();
+    for chain in &chains {
+        for pair in chain.joint_indices.windows(2) {
+            let p_w = worlds[pair[0]].w_axis.truncate();
+            let c_w = worlds[pair[1]].w_axis.truncate();
+            segment_rest_lengths.push((pair[0], pair[1], c_w.distance(p_w)));
+        }
+    }
+
+    let mut rotations: Vec<[f32; 4]> = working_skeleton.rotations.to_vec();
     let mut all_converged = true;
     let mut max_iters = 0_usize;
     let mut max_disp = 0.0_f64;
     let mut max_final_delta = 0.0_f64;
     let mut collider_contacts = 0_usize;
     let mut total_contact_resolutions = 0_usize;
-    let mut max_bone_length_error_m = 0.0_f64;
     let mut joints_settled = 0_usize;
 
-    for chain in &chains {
-        let res = solve_single_chain(chain, spec);
+    for (order_idx, vchain) in chains.iter().enumerate() {
+        if order_idx > 0 {
+            working_skeleton.rotations = rotations.clone().into();
+            let refreshed = world_matrices(&working_skeleton);
+            worlds = refreshed.iter().map(|m| matrix(m).as_dmat4()).collect();
+            world_colliders = build_world_colliders(&working_skeleton, &worlds, spring_bones)?;
+        }
+        let prepared = prepare_single_chain(&working_skeleton, &worlds, spring_bones, &world_colliders, vchain)?;
+        let res = solve_single_chain(&prepared, spec);
         all_converged &= res.converged;
         max_iters = max_iters.max(res.iterations);
         max_disp = max_disp.max(res.max_displacement_m);
         max_final_delta = max_final_delta.max(res.final_step_delta_m);
         collider_contacts += res.final_contacts;
         total_contact_resolutions += res.total_resolutions;
-        max_bone_length_error_m = max_bone_length_error_m.max(res.max_bone_len_err);
         joints_settled += res.local_rotations.len();
         for (j_idx, q) in res.local_rotations {
             rotations[j_idx] = q;
         }
+    }
+
+    working_skeleton.rotations = rotations.into();
+    let final_worlds_f32 = world_matrices(&working_skeleton);
+    let mut max_bone_length_error_m = 0.0_f64;
+    for (j_idx, c_idx, init_len) in segment_rest_lengths {
+        let p_w = matrix(&final_worlds_f32[j_idx]).as_dmat4().w_axis.truncate();
+        let c_w = matrix(&final_worlds_f32[c_idx]).as_dmat4().w_axis.truncate();
+        max_bone_length_error_m = max_bone_length_error_m.max((c_w.distance(p_w) - init_len).abs());
     }
 
     if !all_converged {
@@ -605,11 +751,8 @@ pub fn settle_springs(
         ));
     }
 
-    let mut out_skeleton = skeleton.clone();
-    out_skeleton.rotations = rotations.into();
-
     Ok(SpringSettleOutput {
-        skeleton: out_skeleton,
+        skeleton: working_skeleton,
         report: SpringSettleReport {
             converged: all_converged,
             iterations: max_iters,
@@ -695,7 +838,7 @@ mod tests {
         let out_b = settle_springs(&skel, &sb, &spec).expect("settle B");
         assert!(out_a.report.converged);
         assert_eq!(out_a.skeleton.rotations, out_b.skeleton.rotations);
-        assert!(out_a.report.max_bone_length_error_m < 1e-12);
+        assert!(out_a.report.max_bone_length_error_m < 1e-6);
 
         let w = world_matrices(&out_a.skeleton);
         let tip = [w[4][0][3], w[4][1][3], w[4][2][3]];
@@ -768,7 +911,7 @@ mod tests {
         };
         let out = settle_springs(&skel, &sb, &SpringSettleSpec::default()).expect("settle with center");
         assert!(out.report.converged);
-        assert!(out.report.max_bone_length_error_m < 1e-12);
+        assert!(out.report.max_bone_length_error_m < 1e-6);
 
         // Reject center pointing to root of the spring chain or descendant.
         let mut bad = sb.clone();
@@ -843,7 +986,7 @@ mod tests {
         .expect("180 flip settle");
         assert!(out.report.converged);
         assert!(out.skeleton.rotations.iter().flatten().all(|v| v.is_finite()));
-        assert!(out.report.max_bone_length_error_m < 1e-12);
+        assert!(out.report.max_bone_length_error_m < 1e-6);
         assert!(
             out.report.max_displacement_m > 0.35,
             "expected upright chain to fall from +Y to -Y, got max_displacement_m={}",
@@ -876,5 +1019,130 @@ mod tests {
         let stiff_out = settle_springs(&skel, &stiff_sb, &SpringSettleSpec::default()).expect("stiff upright");
         assert!(stiff_out.report.converged);
         assert!(stiff_out.report.max_displacement_m < 1e-6);
+    }
+
+    #[test]
+    fn nested_chains_settle_vertically_without_double_rotation() {
+        let defs: &[(&str, i32, [f32; 3])] = &[
+            ("root", -1, [0.0, 1.0, 0.0]),
+            ("A", 0, [0.0, 0.0, 0.0]),
+            ("B", 1, [0.1, 0.0, 0.0]),
+            ("C", 2, [0.0, 0.0, 0.0]),
+            ("D", 3, [0.1, 0.0, 0.0]),
+        ];
+        let count = defs.len();
+        let mut skel = Skeleton {
+            names: defs.iter().map(|&(n, _, _)| n.to_owned()).collect(),
+            parents: defs.iter().map(|&(_, p, _)| p).collect(),
+            translations: defs.iter().map(|&(_, _, t)| t).collect(),
+            rotations: vec![[0.0, 0.0, 0.0, 1.0]; count].into(),
+            scales: vec![[1.0; 3]; count].into(),
+            inverse_binds: vec![
+                [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ];
+                count
+            ]
+            .into(),
+            bind_reference: None,
+        };
+        skel.inverse_binds = kata_kernel::inverse_binds(&skel);
+        let joint = |name: &str| SpringJoint {
+            joint: name.into(),
+            hit_radius: 0.01,
+            stiffness: 0.0,
+            gravity_power: 1.0,
+            gravity_dir: [0.0, -1.0, 0.0],
+            drag_force: 0.5,
+        };
+        // Deliberately pass child chain CD before parent chain AB to verify hierarchy ordering.
+        let sb = SpringBones {
+            springs: vec![
+                Spring {
+                    name: Some("child".into()),
+                    joints: vec![joint("C"), joint("D")],
+                    collider_groups: vec![],
+                    center: None,
+                },
+                Spring {
+                    name: Some("parent".into()),
+                    joints: vec![joint("A"), joint("B")],
+                    collider_groups: vec![],
+                    center: None,
+                },
+            ],
+            ..SpringBones::default()
+        };
+        let out = settle_springs(
+            &skel,
+            &sb,
+            &SpringSettleSpec {
+                max_steps: 400,
+                tolerance_m: 1e-6,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("nested settle");
+        assert!(out.report.converged);
+        let w = world_matrices(&out.skeleton);
+        let p_c = DVec3::new(f64::from(w[3][0][3]), f64::from(w[3][1][3]), f64::from(w[3][2][3]));
+        let p_d = DVec3::new(f64::from(w[4][0][3]), f64::from(w[4][1][3]), f64::from(w[4][2][3]));
+        let cd = p_d - p_c;
+        assert!(cd.x.abs() < 1e-3, "CD swung sideways: {cd:?}");
+        assert!(
+            (cd.y + 0.1).abs() < 1e-3,
+            "CD should hang vertically [0, -0.1, 0], got {cd:?}"
+        );
+        assert!(cd.z.abs() < 1e-3, "CD drifted in Z: {cd:?}");
+    }
+
+    #[test]
+    fn undamped_turning_point_does_not_falsely_converge_and_non_uniform_parent_scale_rejected() {
+        let skel = horizontal_chain_skeleton();
+        let undamped_joint = |name: &str| SpringJoint {
+            joint: name.into(),
+            hit_radius: 0.01,
+            stiffness: 0.0,
+            gravity_power: 1.0,
+            gravity_dir: [0.0, -1.0, 0.0],
+            drag_force: 0.0,
+        };
+        let undamped = SpringBones {
+            springs: vec![Spring {
+                name: Some("osc".into()),
+                joints: vec![undamped_joint("c0"), undamped_joint("c1")],
+                collider_groups: vec![],
+                center: None,
+            }],
+            ..SpringBones::default()
+        };
+        let out = settle_springs(
+            &skel,
+            &undamped,
+            &SpringSettleSpec {
+                max_steps: 60,
+                tolerance_m: 1e-4,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("undamped settle");
+        assert!(
+            !out.report.converged,
+            "undamped pendulum falsely converged at turning point: {:?}",
+            out.report
+        );
+
+        let mut scaled = skel;
+        let mut s = scaled.scales.to_vec();
+        s[0] = [1.0, 0.5, 1.0];
+        scaled.scales = s.into();
+        let sb = SpringBones {
+            springs: vec![make_spring(0.0, 1.0, vec![])],
+            ..SpringBones::default()
+        };
+        assert!(settle_springs(&scaled, &sb, &SpringSettleSpec::default()).is_err());
     }
 }

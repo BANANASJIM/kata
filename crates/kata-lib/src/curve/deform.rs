@@ -13,6 +13,7 @@ use super::{CurveGraph, cusp_scale, polyline_curvatures, smoothstep};
 
 const MIN_LEN: f64 = 1e-9;
 const MIN_HELIX_EDGES_PER_TURN: f64 = 6.0;
+const MAX_HELIX_EDGE_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_3 + 1e-6;
 
 const fn default_one() -> f64 {
     1.0
@@ -405,53 +406,50 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
     let minor_scale = spec.eccentricity.mul_add(-spec.eccentricity, 1.0).max(0.0).sqrt();
     let sign = if spec.handedness < 0.0 { -1.0 } else { 1.0 };
     let max_profile_r = spec.radius_m.iter().copied().fold(0.0_f64, f64::max);
+    let active_u_span = spec.end_u - spec.start_u;
+    let eval_cycles = |i: usize| -> f64 {
+        let local_u = ((u_norm[i] - spec.start_u) / active_u_span).clamp(0.0, 1.0);
+        spec.pitch_m.map_or(spec.turns * local_u, |pitch| {
+            // Use continuous tree arc length `s_root[i]` clamped to the active span so branches stay phase-continuous.
+            let span_len = root_max_s[vertex_root[i]];
+            let s_start = spec.start_u * span_len;
+            let s_end = spec.end_u * span_len;
+            let active_arc = (s_root[i] - s_start).clamp(0.0, (s_end - s_start).max(0.0));
+            active_arc / pitch
+        })
+    };
 
-    // Validate sampling density per turn on every segment with non-trivial radius so high-turn helices
-    // fail explicitly with actionable resampling guidance instead of silently aliasing.
+    // Validate per-edge unwrapped phase increment against pi/3 (6 edges/turn) on every active edge
+    // so non-uniform coarse edges cannot alias a full turn in one segment.
     if max_profile_r > 1e-12 {
-        let active_u_span = spec.end_u - spec.start_u;
         for (seg_idx, seg) in segments.iter().enumerate() {
-            let root = vertex_root[seg.vertices[0]];
-            let span_len = root_max_s[root];
-            let seg_u_lo = seg.vertices.iter().map(|&v| u_norm[v]).fold(f64::INFINITY, f64::min);
-            let seg_u_hi = seg
-                .vertices
-                .iter()
-                .map(|&v| u_norm[v])
-                .fold(f64::NEG_INFINITY, f64::max);
-            let overlap_lo = seg_u_lo.max(spec.start_u);
-            let overlap_hi = seg_u_hi.min(spec.end_u);
-            if overlap_hi <= overlap_lo + 1e-9 {
-                continue;
+            let mut worst_delta_rad = 0.0_f64;
+            for pair in seg.vertices.windows(2) {
+                let (va, vb) = (pair[0], pair[1]);
+                if u_norm[vb] <= spec.start_u + 1e-9 || u_norm[va] >= spec.end_u - 1e-9 {
+                    continue;
+                }
+                let delta_rad = TAU * (eval_cycles(vb) - eval_cycles(va)).abs();
+                if delta_rad > worst_delta_rad {
+                    worst_delta_rad = delta_rad;
+                }
             }
-            let effective_turns = spec.pitch_m.map_or_else(
-                || spec.turns.abs() * ((overlap_hi - overlap_lo) / active_u_span),
-                |pitch| ((overlap_hi - overlap_lo) * span_len) / pitch,
-            );
-            if effective_turns <= 0.25 {
-                continue;
-            }
-            let active_edges = seg
-                .vertices
-                .windows(2)
-                .filter(|pair| u_norm[pair[1]] > spec.start_u + 1e-9 && u_norm[pair[0]] < spec.end_u - 1e-9)
-                .count();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let min_active_edges = (effective_turns * MIN_HELIX_EDGES_PER_TURN).ceil() as usize;
-            if active_edges < min_active_edges {
-                let seg_span = (seg_u_hi - seg_u_lo).max(1e-6);
-                let active_frac = ((overlap_hi - overlap_lo) / seg_span).clamp(1e-3, 1.0);
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_precision_loss
-                )]
-                let recommended_points = ((min_active_edges as f64) / active_frac).ceil() as usize + 1;
+            if worst_delta_rad > MAX_HELIX_EDGE_PHASE_RAD {
+                let total_turns = seg
+                    .vertices
+                    .windows(2)
+                    .map(|p| (eval_cycles(p[1]) - eval_cycles(p[0])).abs())
+                    .sum::<f64>();
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let recommended_points = ((total_turns * MIN_HELIX_EDGES_PER_TURN).ceil() as usize).max(2) + 1;
                 return Err(format!(
-                    "curve_helix: segment {seg_idx} has only {active_edges} edge(s) across {effective_turns:.2} \
-                     turn(s) in u in [{:.2}, {:.2}] (need at least {min_active_edges} active edges, \
-                     {MIN_HELIX_EDGES_PER_TURN:.0} per turn); resample with curve_resample(count>={recommended_points}) first",
-                    spec.start_u, spec.end_u,
+                    "curve_helix: segment {seg_idx} has an active edge with phase jump {:.1} deg \
+                     (> 60.0 deg / pi/3 limit across {:.2} turn(s) in u in [{:.2}, {:.2}]); \
+                     resample with curve_resample(count>={recommended_points}) first",
+                    worst_delta_rad.to_degrees(),
+                    total_turns,
+                    spec.start_u,
+                    spec.end_u,
                 ));
             }
         }
@@ -492,14 +490,7 @@ pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport),
 
         let root_p = orig_positions[vertex_root[i]];
         let spatial_off = spec.spatial_phase * (root_p.x + root_p.y + root_p.z);
-        let angle_cycles = spec.pitch_m.map_or(spec.turns * local_u, |pitch| {
-            // Use continuous tree arc length `s_root[i]` clamped to the active span so branches stay phase-continuous.
-            let span_len = root_max_s[vertex_root[i]];
-            let s_start = spec.start_u * span_len;
-            let s_end = spec.end_u * span_len;
-            let active_arc = (s_root[i] - s_start).clamp(0.0, (s_end - s_start).max(0.0));
-            active_arc / pitch
-        });
+        let angle_cycles = eval_cycles(i);
         let theta = (sign * TAU).mul_add(angle_cycles, spec.phase_deg.to_radians()) + spatial_off;
         let (sin_t, cos_t) = theta.sin_cos();
 

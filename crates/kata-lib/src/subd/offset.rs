@@ -76,6 +76,26 @@ fn area_normal(points: &[[f32; 3]], tri: [u32; 3]) -> DVec3 {
     (b - a).cross(c - a)
 }
 
+fn polygon_area_normal(points: &[[f32; 3]], corners: &[u32]) -> DVec3 {
+    let n = corners.len();
+    if n < 3 {
+        return DVec3::ZERO;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let centroid = corners
+        .iter()
+        .map(|&i| DVec3::from(points[i as usize].map(f64::from)))
+        .sum::<DVec3>()
+        / (n as f64);
+    let mut sum = DVec3::ZERO;
+    for k in 0..n {
+        let a = DVec3::from(points[corners[k] as usize].map(f64::from)) - centroid;
+        let b = DVec3::from(points[corners[(k + 1) % n] as usize].map(f64::from)) - centroid;
+        sum += a.cross(b);
+    }
+    sum
+}
+
 pub fn displaced(mesh: &Mesh, distance: f64, scale: Option<&str>) -> Result<(Mesh, Vec<f64>), String> {
     if !distance.is_finite() {
         return Err("offset distance must be finite".into());
@@ -101,9 +121,9 @@ pub fn displaced(mesh: &Mesh, distance: f64, scale: Option<&str>) -> Result<(Mes
     }
     let ids = mesh.point_keys();
     let mut normals = BTreeMap::<u64, DVec3>::new();
-    for &tri in mesh.indices.iter() {
-        let n = area_normal(&mesh.positions, tri);
-        for v in tri {
+    for poly in mesh.polygons() {
+        let n = polygon_area_normal(&mesh.positions, &poly.corners);
+        for v in poly.corners {
             *normals.entry(ids[v as usize]).or_default() += n;
         }
     }
@@ -295,4 +315,49 @@ pub fn limit_thickness(mesh: &Mesh) -> Result<Value, String> {
         });
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad_corner_mesh(quad_a: [u32; 4], quad_b: [u32; 4]) -> Mesh {
+        // L-shaped hinge of two quads meeting at 90 degrees along edge (1, 2).
+        let positions = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, -1.0],
+            [1.0, 1.0, -1.0],
+        ];
+        let indices = vec![
+            [quad_a[0], quad_a[1], quad_a[2]],
+            [quad_a[0], quad_a[2], quad_a[3]],
+            [quad_b[0], quad_b[1], quad_b[2]],
+            [quad_b[0], quad_b[2], quad_b[3]],
+        ];
+        Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            polygon_sizes: Some(vec![4, 4].into()),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn displaced_is_invariant_to_cyclic_quad_vertex_order() {
+        let mesh_a = quad_corner_mesh([0, 1, 2, 3], [1, 4, 5, 2]);
+        // Cyclically shift quad_a by 1 vertex, flipping its fan triangulation diagonal.
+        let mesh_b = quad_corner_mesh([1, 2, 3, 0], [1, 4, 5, 2]);
+
+        let (out_a, _) = displaced(&mesh_a, 0.05, None).expect("offset a");
+        let (out_b, _) = displaced(&mesh_b, 0.05, None).expect("offset b");
+        for (i, (pa, pb)) in out_a.positions.iter().zip(out_b.positions.iter()).enumerate() {
+            assert!(
+                DVec3::from(pa.map(f64::from)).abs_diff_eq(DVec3::from(pb.map(f64::from)), 1e-6),
+                "vertex {i} differed under cyclic quad shift: {pa:?} vs {pb:?}"
+            );
+        }
+    }
 }

@@ -1434,3 +1434,58 @@ def test_interpolate_guides_preserves_edge_regions_and_custom_point_edge_attrs()
     np.testing.assert_allclose(out.point["curve_pin"], [0.0, 0.5, 1.0, 0.2, 0.6, 1.0], atol=1e-5)
     np.testing.assert_allclose(out.point["morph/shift"][:3, 0], 0.01, atol=1e-6)
     np.testing.assert_allclose(out.point["morph/shift"][3:, 0], -0.01, atol=1e-6)
+
+
+def test_braid_and_sub_strands_preserve_local_edge_regions_and_helix_rejects_coarse_edge() -> None:
+    # 1. Spine with tip-only edge region must NOT smear across all braid or truncated sub-strand edges.
+    n = 11
+    pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(n)]
+    edges = np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)
+    tip_mask = np.zeros(n - 1, dtype=bool)
+    tip_mask[-2:] = True  # Only u in [0.8, 1.0]
+    spine = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(n, 0.02, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.004, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": edges, "region/tip": tip_mask},
+        whole={"deliver": False},
+    )
+
+    braid, _ = curve.curve_braid(spine, pattern="three_strand", crossings=4.0, samples=31)
+    braid_tip = braid.edge["region/tip"]
+    assert 0 < int(braid_tip.sum()) < len(braid_tip) // 2, f"tip region smeared: {braid_tip.sum()}/{len(braid_tip)}"
+
+    subs, _ = curve.curve_sub_strands(
+        spine,
+        count=3,
+        start_u_range=(0.05, 0.10),
+        end_u_range=(0.45, 0.55),
+        include_parents=False,
+        seed=5,
+    )
+    assert "region/tip" not in subs.edge or int(subs.edge["region/tip"].sum()) == 0, (
+        "truncated sub-strand u<=0.55 must not inherit tip region u>=0.8"
+    )
+
+    # 2. Non-uniform spine with many tiny edges near root + one giant edge spanning 80% of length:
+    # average edge count passes >= 6, yet the single coarse edge jumps > pi/3 (must raise ValueError).
+    us = [0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20, 1.0]
+    nu_pts = [[0.0, 1.0 - u, 0.0] for u in us]
+    nu_edges = np.array([[i, i + 1] for i in range(len(us) - 1)], dtype=np.uint32)
+    nu_curve = Geometry.polygons(nu_pts, []).replace(
+        point={
+            "curve_width": np.full(len(us), 0.02, dtype=np.float32),
+            "curve_thickness": np.full(len(us), 0.005, dtype=np.float32),
+            "curve_twist": np.zeros(len(us), dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (len(us), 1)),
+        },
+        edge={"point": nu_edges},
+        whole={"deliver": False},
+    )
+    with pytest.raises(ValueError, match="phase jump"):
+        curve.curve_helix(nu_curve, radius_m=0.02, turns=1.0)
+    with pytest.raises(ValueError, match="phase jump"):
+        curve.curve_helix(nu_curve, radius_m=0.02, pitch_m=0.8)

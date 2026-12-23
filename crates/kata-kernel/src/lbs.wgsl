@@ -22,6 +22,33 @@ fn skin(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:ve
     output[i]=blend(i)*rows[i];
 }
 
+// Normals transform by the inverse transpose of the blended linear skin matrix A = sum(w_i * A_i).
+@compute @workgroup_size(LANES)
+fn skin_normal(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:vec3u){
+    let i=linear(id,size);
+    if(i>=arrayLength(&rows)){return;}
+    let m=blend(i);
+    let c0=m[0].xyz;
+    let c1=m[1].xyz;
+    let c2=m[2].xyz;
+    let scale=max(length(c0),max(length(c1),length(c2)));
+    let n=rows[i].xyz;
+    if(scale<=0.){output[i]=vec4f(0.);return;}
+    let inv_s=1./scale;
+    let u0=c0*inv_s;
+    let u1=c1*inv_s;
+    let u2=c2*inv_s;
+    let a=cross(u1,u2);
+    let det_s=dot(a,u0);
+    if(abs(det_s)<=EPSILON){
+        output[i]=vec4f(c0*n.x+c1*n.y+c2*n.z,0.);
+        return;
+    }
+    let b=cross(u2,u0);
+    let c=cross(u0,u1);
+    output[i]=vec4f((a*n.x+b*n.y+c*n.z)*(inv_s/det_s),0.);
+}
+
 // Displacements must be pulled through the inverse of the blended matrix.
 @compute @workgroup_size(LANES)
 fn pull(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:vec3u){
@@ -29,13 +56,22 @@ fn pull(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:ve
     if(i>=arrayLength(&rows)){return;}
     let m=blend(i);
     let d=(goals[i].xyz-(m*rows[i]).xyz)*goals[i].w;
-    let a=cross(m[1].xyz,m[2].xyz);
-    let determinant=dot(a,m[0].xyz);
     if(all(d==vec3f(0.))){output[i]=vec4f(0.);return;}
-    if(abs(determinant)<=EPSILON){output[i]=vec4f(0.,0.,0.,1.);return;}
-    let b=cross(m[2].xyz,m[0].xyz);
-    let c=cross(m[0].xyz,m[1].xyz);
-    output[i]=vec4f(vec3f(dot(a,d),dot(b,d),dot(c,d))/determinant,0.);
+    let c0=m[0].xyz;
+    let c1=m[1].xyz;
+    let c2=m[2].xyz;
+    let scale=max(length(c0),max(length(c1),length(c2)));
+    if(scale<=0.){output[i]=vec4f(0.,0.,0.,1.);return;}
+    let inv_s=1./scale;
+    let u0=c0*inv_s;
+    let u1=c1*inv_s;
+    let u2=c2*inv_s;
+    let a=cross(u1,u2);
+    let det_s=dot(a,u0);
+    if(abs(det_s)<=EPSILON){output[i]=vec4f(0.,0.,0.,1.);return;}
+    let b=cross(u2,u0);
+    let c=cross(u0,u1);
+    output[i]=vec4f((vec3f(dot(a,d),dot(b,d),dot(c,d))/det_s)*inv_s,0.);
 }
 
 @compute @workgroup_size(LANES)

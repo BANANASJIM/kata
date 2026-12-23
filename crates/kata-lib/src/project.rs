@@ -1,10 +1,17 @@
 pub(crate) mod gpu;
 pub const TRIANGLE_WGSL: &str = include_str!("project/triangle.wgsl");
+use std::collections::{BTreeMap, BTreeSet};
+
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::{PointQueryWithLocation, Ray, RayCast};
 use parry3d::shape::{TriMesh, TriMeshFlags};
 use serde::Serialize;
+
+use crate::mesh::position_remap;
+
+const OPEN_RIM_BARY_EPS: f32 = 1e-5;
+const OPEN_RIM_TANGENT_TOL: f32 = 1e-4;
 
 #[derive(Debug, Serialize)]
 pub struct Projection {
@@ -303,7 +310,44 @@ pub fn clearance_shifts(
             positions.len()
         ));
     }
-    let projector = Projector::new(target, region)?;
+    let (selected_tris, face_map) = selection(target, region)?;
+    let projector = Projector::from_triangles(&target.positions, selected_tris.clone(), face_map)?;
+    let open_rim = (!projector.is_closed()).then(|| {
+        let remap = position_remap(&target.positions);
+        let mut edge_counts: BTreeMap<[u32; 2], u32> = BTreeMap::new();
+        for face in &selected_tris {
+            let [v0, v1, v2] = face.map(|idx| remap[idx as usize]);
+            for [e0, e1] in [[v0, v1], [v1, v2], [v2, v0]] {
+                if e0 != e1 {
+                    *edge_counts.entry([e0.min(e1), e0.max(e1)]).or_insert(0) += 1;
+                }
+            }
+        }
+        let edges: BTreeSet<[u32; 2]> = edge_counts
+            .into_iter()
+            .filter_map(|(key, count)| (count == 1).then_some(key))
+            .collect();
+        let verts: BTreeSet<u32> = edges.iter().flat_map(|&[e0, e1]| [e0, e1]).collect();
+        (remap, edges, verts)
+    });
+    let hit_on_open_rim = |hit: &Projection| -> bool {
+        let Some((remap, boundary_edges, boundary_verts)) = &open_rim else {
+            return false;
+        };
+        let tri = target.indices[hit.anchor.face as usize];
+        let canon = tri.map(|idx| remap[idx as usize]);
+        let active = hit.anchor.barycentric.map(|b| b > OPEN_RIM_BARY_EPS);
+        match active {
+            [true, true, true] => false,
+            [true, true, false] => boundary_edges.contains(&[canon[0].min(canon[1]), canon[0].max(canon[1])]),
+            [false, true, true] => boundary_edges.contains(&[canon[1].min(canon[2]), canon[1].max(canon[2])]),
+            [true, false, true] => boundary_edges.contains(&[canon[2].min(canon[0]), canon[2].max(canon[0])]),
+            [true, false, false] => boundary_verts.contains(&canon[0]),
+            [false, true, false] => boundary_verts.contains(&canon[1]),
+            [false, false, true] => boundary_verts.contains(&canon[2]),
+            [false, false, false] => canon.iter().any(|v| boundary_verts.contains(v)),
+        }
+    };
     positions
         .iter()
         .zip(wanted)
@@ -322,7 +366,14 @@ pub fn clearance_shifts(
                 (signed, (point - foot) / signed)
             } else {
                 let normal = normal.ok_or_else(|| format!("degenerate face {}", hit.anchor.face))?;
-                ((point - foot).dot(normal), normal)
+                let diff = point - foot;
+                let normal_comp = diff.dot(normal);
+                let tang = (diff - normal * normal_comp).length();
+                if hit_on_open_rim(&hit) && tang > OPEN_RIM_TANGENT_TOL && hit.distance > 0.0 {
+                    (hit.distance, diff / hit.distance)
+                } else {
+                    (normal_comp, normal)
+                }
             };
             let push = (w - signed).max(0.0);
             Ok(if push > 0.0 { outward * push } else { glam::Vec3::ZERO })
@@ -473,5 +524,24 @@ mod tests {
             "got {:?}",
             outside_hit.signed_distance
         );
+    }
+
+    #[test]
+    fn clearance_shifts_does_not_move_points_laterally_far_from_open_triangle() {
+        let open_tri = Mesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            ..Mesh::default()
+        };
+        let queries = [
+            [2.0, 0.0, 0.0],   // 1 m laterally away from open triangle
+            [0.2, 0.2, 0.0],   // directly on triangle interior -> pushed +10 mm along +Z
+            [1.004, 0.0, 0.0], // 4 mm laterally outside rim -> pushed +6 mm along +X
+        ];
+        let wanted = [0.01_f32; 3];
+        let shifts = clearance_shifts(&queries, &open_tri, &wanted, None, None).expect("shifts");
+        assert_eq!(shifts[0], glam::Vec3::ZERO, "far lateral point moved: {:?}", shifts[0]);
+        assert!((shifts[1] - glam::Vec3::new(0.0, 0.0, 0.01)).length() < 1e-5);
+        assert!((shifts[2] - glam::Vec3::new(0.006, 0.0, 0.0)).length() < 1e-5);
     }
 }

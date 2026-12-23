@@ -52,7 +52,7 @@ fn validated_entries(
 }
 fn program() -> Result<&'static Program, String> {
     static CACHE: OnceLock<Program> = OnceLock::new();
-    Program::shared(&CACHE, source, &["skin", "pull", "morph"])
+    Program::shared(&CACHE, source, &["skin", "skin_normal", "pull", "morph"])
 }
 
 fn source() -> String {
@@ -69,6 +69,7 @@ fn transform(
     matrices: &[Mat4],
     w: f32,
     goals: Option<&[[f32; 4]]>,
+    normal: bool,
 ) -> Result<Column<[f32; 3]>, String> {
     if values.is_empty() {
         return Ok(Column::default());
@@ -96,6 +97,8 @@ fn transform(
         goal = ctx.upload(data)?;
         bindings.push((3, &goal));
         "pull"
+    } else if normal {
+        "skin_normal"
     } else {
         "skin"
     };
@@ -123,14 +126,25 @@ pub fn skinned(
     if mesh.joints.is_none() || mesh.weights.is_none() {
         return Ok(values.into());
     }
-    transform(mesh, values, matrices, w, None).map_err(kata_gpu::Error)
+    transform(mesh, values, matrices, w, None, false).map_err(kata_gpu::Error)
+}
+
+pub fn skinned_normals(
+    mesh: &Mesh,
+    values: &[[f32; 3]],
+    matrices: &[Mat4],
+) -> Result<Column<[f32; 3]>, kata_gpu::Error> {
+    if mesh.joints.is_none() || mesh.weights.is_none() {
+        return Ok(values.into());
+    }
+    transform(mesh, values, matrices, 0., None, true).map_err(kata_gpu::Error)
 }
 
 pub fn pull(mesh: &Mesh, matrices: &[Mat4], goals: &[[f32; 4]], relative: bool) -> Result<Column<[f32; 3]>, String> {
     if relative {
-        transform(mesh, &vec![[0.; 3]; goals.len()], matrices, 0., Some(goals))
+        transform(mesh, &vec![[0.; 3]; goals.len()], matrices, 0., Some(goals), false)
     } else {
-        transform(mesh, &mesh.positions, matrices, 1., Some(goals))
+        transform(mesh, &mesh.positions, matrices, 1., Some(goals), false)
     }
 }
 
@@ -197,5 +211,57 @@ mod tests {
         };
         assert!(super::skinned(&mesh, &mesh.positions, &[Mat4::IDENTITY; 2], 1.0).is_err());
         assert!(super::skinned(&mesh, &[[0.0; 3]], &[Mat4::IDENTITY; 10], 1.0).is_err());
+    }
+
+    #[test]
+    fn blended_skin_normals_stay_orthogonal_to_tangents_and_pull_is_scale_invariant() {
+        let joints = SkinRows {
+            values: vec![0_u16, 1].into(),
+            width: 2,
+        };
+        let weights = SkinRows {
+            values: vec![0.5_f32, 0.5].into(),
+            width: 2,
+        };
+        let mesh = Mesh {
+            positions: vec![[0.0, 0.0, 0.0]].into(),
+            normals: Some(vec![[1.0, -1.0, 0.0]].into()),
+            joints: Some(joints),
+            weights: Some(weights),
+            ..Mesh::default()
+        };
+        // Blended linear matrix A = 0.5 * diag(1, 1, 1) + 0.5 * diag(3, 1, 1) = diag(2, 1, 1).
+        let mats = [Mat4::IDENTITY, Mat4::from_scale(glam::Vec3::new(3.0, 1.0, 1.0))];
+        let Ok(tangents) = super::skinned(&mesh, &[[1.0, 1.0, 0.0]], &mats, 0.0) else {
+            return;
+        };
+        let normals = super::skinned_normals(&mesh, &[[1.0, -1.0, 0.0]], &mats).expect("skinned_normals");
+        let t = glam::Vec3::from(tangents[0]).normalize();
+        let n = glam::Vec3::from(normals[0]).normalize();
+        assert!(
+            t.dot(n).abs() < 1e-6,
+            "normal {n:?} not orthogonal to tangent {t:?} (dot={})",
+            t.dot(n)
+        );
+
+        // Uniform 0.001 * I has det = 1e-9 < f32::EPSILON, yet is perfectly well-conditioned.
+        let small_mesh = Mesh {
+            positions: vec![[1.0, 2.0, 3.0]].into(),
+            joints: Some(SkinRows {
+                values: vec![0_u16].into(),
+                width: 1,
+            }),
+            weights: Some(SkinRows {
+                values: vec![1.0_f32].into(),
+                width: 1,
+            }),
+            ..Mesh::default()
+        };
+        let small_mat = [Mat4::from_scale(glam::Vec3::splat(0.001))];
+        let pulled = super::pull(&small_mesh, &small_mat, &[[0.002, 0.004, 0.006, 1.0]], true)
+            .expect("uniform 0.001 scale must not be rejected as singular");
+        assert!((pulled[0][0] - 2.0).abs() < 1e-3, "pulled={:?}", pulled[0]);
+        assert!((pulled[0][1] - 4.0).abs() < 1e-3, "pulled={:?}", pulled[0]);
+        assert!((pulled[0][2] - 6.0).abs() < 1e-3, "pulled={:?}", pulled[0]);
     }
 }

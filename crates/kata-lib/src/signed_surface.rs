@@ -157,13 +157,131 @@ fn exact_mesh_match(
             && bytemuck::cast_slice::<[u32; 3], u8>(cached_idx) == bytemuck::cast_slice::<[u32; 3], u8>(indices))
 }
 
-fn closed_signed_volume(positions: &[[f32; 3]], indices: &[[u32; 3]], origin: DVec3) -> f64 {
-    indices.iter().fold(0.0_f64, |acc, &[a, b, c]| {
+fn solid_angle(v0: DVec3, v1: DVec3, v2: DVec3) -> f64 {
+    let r0 = v0.length();
+    let r1 = v1.length();
+    let r2 = v2.length();
+    let num = v0.dot(v1.cross(v2));
+    let den = (r0 * r1).mul_add(r2, v0.dot(v1).mul_add(r2, v1.dot(v2).mul_add(r0, v2.dot(v0) * r1)));
+    2.0 * num.atan2(den)
+}
+
+fn component_winding_number(p: DVec3, positions: &[[f32; 3]], indices: &[[u32; 3]], faces: &[usize]) -> f64 {
+    let total: f64 = faces
+        .iter()
+        .map(|&fi| {
+            let [a, b, c] = indices[fi];
+            solid_angle(
+                Vec3::from(positions[a as usize]).as_dvec3() - p,
+                Vec3::from(positions[b as usize]).as_dvec3() - p,
+                Vec3::from(positions[c as usize]).as_dvec3() - p,
+            )
+        })
+        .sum();
+    total / (4.0 * std::f64::consts::PI)
+}
+
+fn closed_signed_volume_subset(positions: &[[f32; 3]], indices: &[[u32; 3]], faces: &[usize], origin: DVec3) -> f64 {
+    faces.iter().fold(0.0_f64, |acc, &fi| {
+        let [a, b, c] = indices[fi];
         let pa = Vec3::from(positions[a as usize]).as_dvec3() - origin;
         let pb = Vec3::from(positions[b as usize]).as_dvec3() - origin;
         let pc = Vec3::from(positions[c as usize]).as_dvec3() - origin;
         acc + pa.dot(pb.cross(pc)) / 6.0
     })
+}
+
+/// Orients each welded closed connected component independently, flipping outer shells outward
+/// (positive volume) and odd-depth nested cavity shells inward (negative volume).
+fn orient_closed_components(positions: &[[f32; 3]], indices: &mut [[u32; 3]], remap: &[u32]) {
+    let n_faces = indices.len();
+    if n_faces == 0 {
+        return;
+    }
+    let mut edge_faces: HashMap<[u32; 2], Vec<usize>> = HashMap::with_capacity(n_faces * 2);
+    for (fi, tri) in indices.iter().enumerate() {
+        let [v0, v1, v2] = tri.map(|idx| remap[idx as usize]);
+        for [e0, e1] in [[v0, v1], [v1, v2], [v2, v0]] {
+            if e0 != e1 {
+                edge_faces.entry([e0.min(e1), e0.max(e1)]).or_default().push(fi);
+            }
+        }
+    }
+
+    let mut visited = vec![false; n_faces];
+    let mut closed_comps: Vec<(Vec<usize>, Aabb, DVec3, f64)> = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+
+    for start in 0..n_faces {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.push_back(start);
+        let mut comp = Vec::new();
+        let mut comp_edge_counts: HashMap<[u32; 2], u32> = HashMap::new();
+
+        while let Some(fi) = queue.pop_front() {
+            comp.push(fi);
+            let [v0, v1, v2] = indices[fi].map(|idx| remap[idx as usize]);
+            for [e0, e1] in [[v0, v1], [v1, v2], [v2, v0]] {
+                if e0 == e1 {
+                    continue;
+                }
+                let key = [e0.min(e1), e0.max(e1)];
+                *comp_edge_counts.entry(key).or_insert(0) += 1;
+                if let Some(adj) = edge_faces.get(&key) {
+                    for &nbr in adj {
+                        if !visited[nbr] {
+                            visited[nbr] = true;
+                            queue.push_back(nbr);
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_closed = !comp_edge_counts.is_empty() && comp_edge_counts.values().all(|&c| c == 2);
+        if !is_closed {
+            continue;
+        }
+        let aabb = Aabb::from_points(
+            comp.iter()
+                .flat_map(|&fi| indices[fi])
+                .map(|idx| Vec3::from(positions[idx as usize]).as_dvec3()),
+        );
+        let center = (aabb.min + aabb.max) * 0.5;
+        let vol = closed_signed_volume_subset(positions, indices, &comp, center);
+        let sample = Vec3::from(positions[indices[comp[0]][0] as usize]).as_dvec3();
+        closed_comps.push((comp, aabb, sample, vol));
+    }
+
+    for i in 0..closed_comps.len() {
+        let sample_i = closed_comps[i].2;
+        let mut nesting_depth = 0_usize;
+        for (j, (faces_j, aabb_j, _, _)) in closed_comps.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            if sample_i.x >= aabb_j.min.x
+                && sample_i.x <= aabb_j.max.x
+                && sample_i.y >= aabb_j.min.y
+                && sample_i.y <= aabb_j.max.y
+                && sample_i.z >= aabb_j.min.z
+                && sample_i.z <= aabb_j.max.z
+                && component_winding_number(sample_i, positions, indices, faces_j).abs() > 0.5
+            {
+                nesting_depth += 1;
+            }
+        }
+        let vol = closed_comps[i].3;
+        let want_positive = nesting_depth.is_multiple_of(2);
+        if (want_positive && vol < 0.0) || (!want_positive && vol > 0.0) {
+            for &fi in &closed_comps[i].0 {
+                indices[fi].swap(1, 2);
+            }
+        }
+    }
 }
 
 fn welded_smooth_normals(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> (Vec<u32>, Vec<DVec3>) {
@@ -242,14 +360,9 @@ impl SignedSurface {
                 .flatten()
                 .map(|&idx| Vec3::from(mesh.positions[idx as usize]).as_dvec3()),
         );
-        let center = (bounds.min + bounds.max) * 0.5;
-        let mut projector = Projector::from_triangles(&mesh.positions, indices.clone(), None)?;
-        if projector.is_closed() && closed_signed_volume(&mesh.positions, &indices, center) < 0.0 {
-            for tri in &mut indices {
-                tri.swap(1, 2);
-            }
-            projector = Projector::from_triangles(&mesh.positions, indices.clone(), None)?;
-        }
+        let initial_remap = position_remap(&mesh.positions);
+        orient_closed_components(&mesh.positions, &mut indices, &initial_remap);
+        let projector = Projector::from_triangles(&mesh.positions, indices.clone(), None)?;
 
         let (remap, smooth_normals) = welded_smooth_normals(&mesh.positions, &indices);
         let open_region = !projector.is_closed();
@@ -613,5 +726,77 @@ mod tests {
         assert!(cache.get(h0, &m0.positions, &m0.indices).is_some());
         assert!(cache.get(h3, &m3.positions, &m3.indices).is_some());
         assert!(cache.get(h4, &m4.positions, &m4.indices).is_some());
+    }
+
+    #[test]
+    fn orient_closed_components_fixes_disjoint_inward_shell_and_preserves_nested_cavity_parity() {
+        // Two disjoint boxes: big outward box [-2, -1]x[-1, 1]x[-1, 1] (vol +4) + small inward box [2, 2.2]^3 (vol -0.008).
+        let big = unit_box(-1.0);
+        let mut small = unit_box(2.0);
+        // Scale big by 3x around (-1, 0, 0) so total volume is dominated by big, and invert small.
+        let big_pos: Vec<[f32; 3]> = big
+            .positions
+            .iter()
+            .map(|&[x, y, z]| [(x + 1.0).mul_add(3.0, -1.0), y * 3.0, z * 3.0])
+            .collect();
+        let small_idx: Vec<[u32; 3]> = small.indices.iter().map(|&[a, b, c]| [a, c, b]).collect();
+        small.indices = small_idx.into();
+
+        let mut combined_pos = big_pos;
+        let offset = u32::try_from(combined_pos.len()).expect("u32");
+        combined_pos.extend_from_slice(&small.positions);
+        let mut combined_idx = big.indices.to_vec();
+        combined_idx.extend(
+            small
+                .indices
+                .iter()
+                .map(|&[a, b, c]| [a + offset, b + offset, c + offset]),
+        );
+        let disjoint = Mesh {
+            positions: combined_pos.into(),
+            indices: combined_idx.into(),
+            ..Mesh::default()
+        };
+        let (surf, _) = SignedSurface::build_obstacle(&disjoint)
+            .expect("build disjoint")
+            .expect("non-empty");
+        // Center of the small box (2.0, 0, 0) must be strictly INSIDE (negative signed distance),
+        // and a point just outside it (2.15, 0, 0) must be OUTSIDE (positive signed distance).
+        let (sd_in, _, _) = surf.signed_clearance(DVec3::new(2.0, 0.0, 0.0)).expect("inside small");
+        let (sd_out, _, _) = surf
+            .signed_clearance(DVec3::new(2.15, 0.0, 0.0))
+            .expect("outside small");
+        assert!(sd_in < -0.05, "small box interior should be negative, got {sd_in}");
+        assert!(sd_out > 0.04, "outside small box should be positive, got {sd_out}");
+
+        // Nested cavity: outer box [-0.3, 0.3]^3 + inner cavity [-0.1, 0.1]^3 (both initially outward).
+        let outer = unit_box(0.0);
+        let outer_pos: Vec<[f32; 3]> = outer
+            .positions
+            .iter()
+            .map(|&[x, y, z]| [x * 3.0, y * 3.0, z * 3.0])
+            .collect();
+        let inner = unit_box(0.0);
+        let mut nested_pos = outer_pos;
+        let off2 = u32::try_from(nested_pos.len()).expect("u32");
+        nested_pos.extend_from_slice(&inner.positions);
+        let mut nested_idx = outer.indices.to_vec();
+        nested_idx.extend(inner.indices.iter().map(|&[a, b, c]| [a + off2, b + off2, c + off2]));
+        let hollow = Mesh {
+            positions: nested_pos.into(),
+            indices: nested_idx.into(),
+            ..Mesh::default()
+        };
+        let (hollow_surf, _) = SignedSurface::build_obstacle(&hollow)
+            .expect("build hollow")
+            .expect("non-empty");
+        // Point inside the solid wall (0.2, 0, 0) is inside (< 0); point in inner air cavity (0, 0, 0) is outside (> 0).
+        let (sd_wall, _, _) = hollow_surf.signed_clearance(DVec3::new(0.2, 0.0, 0.0)).expect("wall");
+        let (sd_cavity, _, _) = hollow_surf.signed_clearance(DVec3::new(0.0, 0.0, 0.0)).expect("cavity");
+        assert!(sd_wall < -0.05, "wall should be inside (< 0), got {sd_wall}");
+        assert!(
+            sd_cavity > 0.05,
+            "inner cavity air should be outside (> 0), got {sd_cavity}"
+        );
     }
 }

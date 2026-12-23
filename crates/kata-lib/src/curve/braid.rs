@@ -7,7 +7,7 @@ use glam::DVec3;
 use kata_model::{Attribute, Carry, Level, Mesh, Values};
 use serde::{Deserialize, Serialize};
 
-use super::rmf::{compute_polyline_rmf, polyline_tangents, sample_catmull_rom_polyline};
+use super::rmf::{compute_polyline_rmf, orthogonalize_normal, polyline_tangents, sample_catmull_rom_polyline};
 use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, cusp_scale, polyline_curvatures, smoothstep, to_f32};
 
 const MIN_LEN: f64 = 1e-9;
@@ -146,7 +146,6 @@ fn sample_spine(
     let mut thicknesses = Vec::with_capacity(samples);
     let mut twists = Vec::with_capacity(samples);
     let mut src_interp = Vec::with_capacity(samples);
-    let mut src_edges = Vec::with_capacity(samples);
 
     for &(seg, alpha) in &span_interp {
         let va = verts[seg];
@@ -156,7 +155,25 @@ fn sample_spine(
         thicknesses.push((graph.thicknesses[vb] - graph.thicknesses[va]).mul_add(a_f, graph.thicknesses[va]));
         twists.push((graph.twists[vb] - graph.twists[va]).mul_add(a_f, graph.twists[va]));
         src_interp.push((va, vb, alpha));
-        src_edges.push(edge_indices[seg.min(edge_indices.len() - 1)]);
+    }
+
+    // Map each sampled output edge to the original spine edge spanning its longitudinal midpoint.
+    let mut orig_u = Vec::with_capacity(orig_pts.len());
+    orig_u.push(0.0_f64);
+    for pair in orig_pts.windows(2) {
+        orig_u.push(orig_u[orig_u.len() - 1] + pair[0].distance(pair[1]) / total);
+    }
+    if let Some(last) = orig_u.last_mut() {
+        *last = 1.0;
+    }
+    let mut src_edges = Vec::with_capacity(samples.saturating_sub(1));
+    let mut cursor = 0_usize;
+    for pair in u_vals.windows(2) {
+        let mid_u = f64::midpoint(pair[0], pair[1]);
+        while cursor + 1 < edge_indices.len() && orig_u[cursor + 1] < mid_u {
+            cursor += 1;
+        }
+        src_edges.push(edge_indices[cursor.min(edge_indices.len() - 1)]);
     }
 
     let init_n = if graph.has_normals && graph.normals[verts[0]].length_squared() > 1e-12 {
@@ -245,7 +262,6 @@ impl StrandBuilder {
         ref_normals: &[DVec3],
         src_interp: &[(usize, usize, f64)],
         src_edges: &[usize],
-        active_regions: &[(String, bool)],
         structure_id: i32,
     ) {
         if pts.len() < 2 {
@@ -263,7 +279,7 @@ impl StrandBuilder {
             self.twists.push(tw[i]);
             let t = tangents[i];
             let target = ref_normals.get(i).copied().unwrap_or(frames[i].normal);
-            let nrm = (target - t * target.dot(t)).try_normalize().unwrap_or(frames[i].normal);
+            let nrm = orthogonalize_normal(target, t).unwrap_or(frames[i].normal);
             self.normals.push(nrm);
             let (va, vb, alpha) = src_interp[i];
             self.point_carry.push_linear(graph, va, vb, alpha);
@@ -273,9 +289,9 @@ impl StrandBuilder {
         for (i, &src_eid) in src_edges.iter().enumerate().take(pts.len() - 1) {
             self.edges.push([base + i, base + i + 1]);
             self.edge_carry.push_copy(graph, src_eid);
-            for (name, flag) in active_regions {
-                if let Some(mask) = self.regions.get_mut(name) {
-                    mask.push(*flag);
+            for (name, mask) in &graph.edge_regions {
+                if let Some(dst) = self.regions.get_mut(name) {
+                    dst.push(mask[src_eid]);
                 }
             }
         }
@@ -294,23 +310,93 @@ const fn pattern_clearance_params(pattern: BraidPattern) -> (f64, f64, bool) {
     }
 }
 
-/// Measures minimum surface-to-surface clearance `|p_i - p_j| - 0.5 * (th_i + th_j)` across core strands
-/// inside the active braided interior `[start_u + ramp, end_u - ramp]`.
+/// Closest parameters `(u, v)` in `[0, 1]^2` and Euclidean distance between segments `(p0, p1)` and `(q0, q1)`.
+fn segment_segment_closest(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> (f64, f64, f64) {
+    let dir1 = p1 - p0;
+    let dir2 = q1 - q0;
+    let offset = p0 - q0;
+    let len1_sq = dir1.length_squared();
+    let len2_sq = dir2.length_squared();
+    let proj2 = dir2.dot(offset);
+    let (param1, param2) = if len1_sq <= MIN_LEN * MIN_LEN && len2_sq <= MIN_LEN * MIN_LEN {
+        (0.0, 0.0)
+    } else if len1_sq <= MIN_LEN * MIN_LEN {
+        (0.0, (proj2 / len2_sq).clamp(0.0, 1.0))
+    } else {
+        let proj1 = dir1.dot(offset);
+        if len2_sq <= MIN_LEN * MIN_LEN {
+            ((-proj1 / len1_sq).clamp(0.0, 1.0), 0.0)
+        } else {
+            let dot12 = dir1.dot(dir2);
+            let denom = len1_sq.mul_add(len2_sq, -(dot12 * dot12));
+            let mut s_val = if denom > 1e-18 {
+                dot12.mul_add(proj2, -(proj1 * len2_sq)) / denom
+            } else {
+                0.0
+            }
+            .clamp(0.0, 1.0);
+            let t_nom = dot12.mul_add(s_val, proj2);
+            let t_val = if t_nom < 0.0 {
+                s_val = (-proj1 / len1_sq).clamp(0.0, 1.0);
+                0.0
+            } else if t_nom > len2_sq {
+                s_val = ((dot12 - proj1) / len1_sq).clamp(0.0, 1.0);
+                1.0
+            } else {
+                t_nom / len2_sq
+            };
+            (s_val, t_val)
+        }
+    };
+    let ca = p0 + dir1 * param1;
+    let cb = q0 + dir2 * param2;
+    (param1, param2, ca.distance(cb))
+}
+
+/// Measures continuous minimum surface-to-surface clearance `|p_a(u) - p_b(v)| - 0.5 * (th_a(u) + th_b(v))`
+/// across all active segment pairs `(i, j)` of distinct core strands inside `[u_lo, u_hi]`.
 fn measure_core_clearance(core_pts: &[Vec<DVec3>], core_th: &[Vec<f32>], u_vals: &[f64], u_lo: f64, u_hi: f64) -> f64 {
     let k_count = core_pts.len();
-    if k_count < 2 {
+    if k_count < 2 || u_vals.len() < 2 {
         return 0.0;
     }
+    let active_segs: Vec<usize> = (0..(u_vals.len() - 1))
+        .filter(|&i| u_vals[i] >= u_lo && u_vals[i + 1] <= u_hi)
+        .collect();
+    if active_segs.is_empty() {
+        return f64::INFINITY;
+    }
+    let max_th = core_th.iter().flatten().copied().fold(0.0_f32, f32::max);
+    let max_th_f64 = f64::from(max_th);
+
     let mut min_clr = f64::INFINITY;
-    for (idx, &u) in u_vals.iter().enumerate() {
-        if u < u_lo || u > u_hi {
-            continue;
-        }
-        for a in 0..k_count {
-            for b in (a + 1)..k_count {
-                let d = core_pts[a][idx].distance(core_pts[b][idx]);
-                let half_sum = f64::midpoint(f64::from(core_th[a][idx]), f64::from(core_th[b][idx]));
-                min_clr = min_clr.min(d - half_sum);
+    for a in 0..k_count {
+        for b in (a + 1)..k_count {
+            for &i in &active_segs {
+                let p0 = core_pts[a][i];
+                let p1 = core_pts[a][i + 1];
+                let a_min = p0.min(p1);
+                let a_max = p0.max(p1);
+                let first_th0 = f64::from(core_th[a][i]);
+                let first_th1 = f64::from(core_th[a][i + 1]);
+                for &j in &active_segs {
+                    let q0 = core_pts[b][j];
+                    let q1 = core_pts[b][j + 1];
+                    if min_clr.is_finite() {
+                        let b_min = q0.min(q1);
+                        let b_max = q0.max(q1);
+                        let gap = (a_min - b_max).max(b_min - a_max).max(DVec3::ZERO);
+                        if gap.length() - max_th_f64 >= min_clr {
+                            continue;
+                        }
+                    }
+                    let (s, t, dist) = segment_segment_closest(p0, p1, q0, q1);
+                    let first_th = (first_th1 - first_th0).mul_add(s, first_th0);
+                    let other_th0 = f64::from(core_th[b][j]);
+                    let other_th1 = f64::from(core_th[b][j + 1]);
+                    let other_th = (other_th1 - other_th0).mul_add(t, other_th0);
+                    min_clr = min_clr.min(dist - f64::midpoint(first_th, other_th));
+                }
             }
         }
     }
@@ -388,11 +474,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
             .depth_m
             .unwrap_or_else(|| (amp_x * default_depth_ratio).max(min_sep_amp).max(0.002));
 
-        let active_regions: Vec<(String, bool)> = graph
-            .edge_regions
-            .iter()
-            .map(|(name, mask)| (name.clone(), chain.edge_indices.iter().any(|&ei| mask[ei])))
-            .collect();
         let structure_id = existing_structure_id(&graph, chain.vertices[0]).unwrap_or_else(|| {
             let id = next_fresh_struct_id;
             next_fresh_struct_id = next_fresh_struct_id.saturating_add(1);
@@ -476,7 +557,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         &ref_normals,
                         &spine.src_interp,
                         &spine.src_edges,
-                        &active_regions,
                         structure_id,
                     );
                     core_pts_chain.push(pts);
@@ -546,8 +626,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                                 &tws,
                                 &norms,
                                 &spine.src_interp[start_idx..=end_idx],
-                                &spine.src_edges[start_idx..=end_idx],
-                                &active_regions,
+                                &spine.src_edges[start_idx..end_idx],
                                 structure_id,
                             );
                         }
@@ -590,7 +669,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         &ref_normals,
                         &spine.src_interp,
                         &spine.src_edges,
-                        &active_regions,
                         structure_id,
                     );
                     core_pts_chain.push(pts);
@@ -634,7 +712,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         &ref_normals,
                         &spine.src_interp,
                         &spine.src_edges,
-                        &active_regions,
                         structure_id,
                     );
                     core_pts_chain.push(pts);
@@ -678,7 +755,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         &ref_normals,
                         &spine.src_interp,
                         &spine.src_edges,
-                        &active_regions,
                         structure_id,
                     );
                     core_pts_chain.push(pts);
@@ -730,7 +806,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                         &ref_normals,
                         &spine.src_interp,
                         &spine.src_edges,
-                        &active_regions,
                         structure_id,
                     );
                     core_pts_chain.push(pts);
@@ -806,4 +881,35 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
         },
     };
     Ok((out_graph.to_mesh()?, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measure_core_clearance_detects_cross_index_segment_intersection() {
+        // Two strands crossing at (0.5, 0.5, 0) at DIFFERENT longitudinal parameters:
+        // strand A runs (0, 0, 0) -> (1, 1, 0), strand B runs (0, 1, 0) -> (1, 0, 0) with staggered u.
+        // Matched indices are always >= 0.5 apart, yet the segments intersect with distance 0.0!
+        let strand_a = vec![
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(0.25, 0.25, 0.0),
+            DVec3::new(0.75, 0.75, 0.0),
+            DVec3::new(1.0, 1.0, 0.0),
+        ];
+        let strand_b = vec![
+            DVec3::new(0.0, 1.0, 0.0),
+            DVec3::new(0.75, 0.25, 0.0),
+            DVec3::new(0.25, 0.75, 0.0),
+            DVec3::new(1.0, 0.0, 0.0),
+        ];
+        let u_vals = vec![0.0, 0.25, 0.75, 1.0];
+        let th = vec![vec![0.01_f32; 4], vec![0.01_f32; 4]];
+        let clr = measure_core_clearance(&[strand_a, strand_b], &th, &u_vals, 0.0, 1.0);
+        assert!(
+            (clr - (-0.01)).abs() < 1e-6,
+            "expected -0.01 penetration from continuous segment intersection, got {clr}"
+        );
+    }
 }
