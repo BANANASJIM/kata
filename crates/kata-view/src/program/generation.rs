@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use kata_model::ColorSpace;
 use serde_json::Value;
 
-use super::{ABI_SOURCE, COLOR_PASS, HOST, Manifest, Program, VertexMode};
+use super::{ABI_SOURCE, COLOR_PASS, HOST, Manifest, PASS_OPACITY, Program, VertexMode};
 use crate::light::LIGHTS;
 use crate::material::{BlendMode, ChannelType};
 use crate::recipe::MAX_SHADOW_LAYERS;
@@ -19,7 +19,7 @@ pub(super) fn fragments(manifest: &Manifest) -> String {
     } else {
         ""
     };
-    std::iter::once(extrude.to_owned())
+    std::iter::once(format!("override {PASS_OPACITY}: f32 = 1.0;\n{extrude}"))
         .chain(manifest.passes.iter().enumerate().map(|(index, pass)| {
             COLOR_PASS
                 .replace("ENTRY", &pass.entry)
@@ -44,6 +44,14 @@ pub(super) fn fragments(manifest: &Manifest) -> String {
                 .replace(
                     "PASS_IS_MULTIPLY",
                     if pass.blend == Some(BlendMode::Multiply) {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                )
+                .replace(
+                    "PASS_IS_PREMULTIPLIED",
+                    if pass.blend == Some(BlendMode::Premultiplied) {
                         "true"
                     } else {
                         "false"

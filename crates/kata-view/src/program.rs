@@ -17,6 +17,8 @@ use validation::check;
 
 pub const ABI: &str = "kata.shading/1";
 pub const ABI_SOURCE: &str = include_str!("../../../assets/shading/abi.wgsl");
+/// The pipeline constant `color.wgsl` scales a pass by.
+pub const PASS_OPACITY: &str = "kata_pass_opacity";
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");

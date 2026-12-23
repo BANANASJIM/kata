@@ -158,6 +158,20 @@ fn open_pbr_key_read(key: &str, reads: &crate::Reads, read_paths: &BTreeSet<&str
     }
 }
 
+/// Pass opacities that no blending extra pass of the program can apply.
+fn unblended_opacities(material: &StructuredMaterial, program: &Program) -> Vec<String> {
+    let extra = &program.manifest.passes[1..];
+    let blends = |id: &str| extra.iter().any(|pass| pass.id == id && pass.blend.is_some());
+    material
+        .draw
+        .stencil
+        .iter()
+        .flat_map(|stencil| &stencil.passes)
+        .filter(|(id, cfg)| cfg.enabled && cfg.opacity < 1.0 && !blends(id))
+        .map(|(id, _)| format!("draw.stencil.passes.{id}.opacity"))
+        .collect()
+}
+
 /// Report unread material keys and manifest-defaulted inputs for a program.
 #[must_use]
 pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) -> Coverage {
@@ -217,6 +231,8 @@ pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) ->
             }
         }
     }
+
+    unread.extend(unblended_opacities(material, program));
 
     let mut defaults: Vec<Defaulted> = program
         .manifest

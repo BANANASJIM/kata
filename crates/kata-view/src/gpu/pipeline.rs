@@ -87,6 +87,10 @@ pub(super) fn pipeline(
         })
         .collect();
     let fragment_entry = key.fragment_entry();
+    let constants = match key {
+        PipelineKey::Shader(key) => vec![(program::PASS_OPACITY, f64::from(f32::from_bits(key.opacity)))],
+        PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. } => Vec::new(),
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&layout),
@@ -114,7 +118,10 @@ pub(super) fn pipeline(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(&fragment_entry),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
             targets: &targets,
         }),
         primitive: wgpu::PrimitiveState {

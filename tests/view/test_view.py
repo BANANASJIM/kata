@@ -751,6 +751,40 @@ def test_vertex_color_and_hybrid_overlay_render_from_python() -> None:
     assert int(rgb_ov[2]) > 120
 
 
+def test_stencil_pass_opacity_blends_the_overlay_over_a_masked_background() -> None:
+    # A wide red panel behind a narrow blue one, whose stencil mark lets the red show through.
+    front = _quad((0.0, 0.2), material="material/front")
+    back = _quad(material="material/back").replace(
+        point={"position": np.array([[-1.5, -0.5, 0], [1.5, -0.5, 0], [1.5, 0.5, 0], [-1.5, 0.5, 0]], dtype=np.float32)}
+    )
+    mark = {"stencil": {"ref": 1, "write_mask": 1, "pass_op": "replace"}}
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 2.0}
+
+    def picture(**settings: float) -> tuple[np.ndarray, np.ndarray]:
+        overlay = {"ref": 1, "read_mask": 1, "write_mask": 0, "compare": "equal", **settings}
+        values = {
+            "front": front,
+            "back": back,
+            "material/front": shading.material_set(open_pbr={"base_color": [0.0, 0.0, 0.5]}, draw=mark),
+            "material/back": shading.material_set(
+                open_pbr={"base_color": [0.5, 0.0, 0.0]}, draw={"stencil": {"passes": {"overlay": overlay}}}
+            ),
+        }
+        look = {"shader": "hybrid", "msaa": False}
+        shown = kata.render(values, cam, look=look, size=(64, 32)).images["color"].pixels[16, :, :3] / 255.0
+        linear = np.where(shown <= 0.04045, shown / 12.92, ((shown + 0.055) / 1.055) ** 2.4)
+        return linear[32], linear[4]
+
+    over_full, beside_full = picture()
+    over_none, beside_none = picture(opacity=0.0)
+    over_half, beside_half = picture(opacity=0.5)
+    assert over_full[0] > over_full[2] + 0.2
+    assert over_none[2] > over_none[0] + 0.2
+    np.testing.assert_allclose(over_half, (over_full + over_none) / 2, atol=5e-3)
+    np.testing.assert_array_equal(beside_half, beside_full)
+    np.testing.assert_array_equal(beside_none, beside_full)
+
+
 def _curve_polyline(
     *,
     with_width: bool = True,

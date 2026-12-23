@@ -100,6 +100,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
+    look_at_output_scale: float | None = None,
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
     return _kata.kernel_export_vrm(
@@ -115,4 +116,5 @@ def export_vrm(  # noqa: PLR0913
         profile=str(profile),
         normals=normals,
         shading_normals=shading_normals,
+        look_at_output_scale=look_at_output_scale,
     )

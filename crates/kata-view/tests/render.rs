@@ -476,6 +476,95 @@ fn generic_stencil_overlay_blends_only_behind_occluder() {
     );
 }
 
+/// Blue in front writes the stencil; red behind draws an opaque extra pass over it with `overlay`'s settings.
+fn over_occluder(blend: &str, overlay: &serde_json::Value) -> Result<Output, kata_view::Error> {
+    let mut front_mesh = rect(0.0, 1.0, 0.2);
+    front_mesh.material = Some("material/front".into());
+    let mut back_mesh = rect(0.0, 2.0, 0.0);
+    back_mesh.material = Some("material/back".into());
+    let mut fixture = scene(&[("front", front_mesh), ("back", back_mesh)]);
+    fixture.materials.insert(
+        "material/front".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.0, 1.0]},
+            "draw": {"stencil": {"ref": 1, "pass_op": "replace"}}
+        }),
+    );
+    let mut config = json!({"ref": 1, "write_mask": 0, "compare": "equal"});
+    for (key, value) in overlay.as_object().expect("settings") {
+        config[key] = value.clone();
+    }
+    fixture.materials.insert(
+        "material/back".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0]},
+            "draw": {"stencil": {"passes": {"over": config}}}
+        }),
+    );
+    let mut over = json!({
+        "id": "over", "entry": "shade", "phase": "overlay", "depth_compare": "always", "depth_write": false,
+        "require": "stencil_opt_in"
+    });
+    if blend != "none" {
+        over["blend"] = blend.into();
+    }
+    let shading = json!({
+        "manifest": {
+            "abi": "kata.shading/1",
+            "name": "opacity_probe",
+            "source": "opacity_probe.wgsl",
+            "passes": [{"id": "surface", "entry": "shade", "phase": "surface"}, over]
+        },
+        "source": "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult { return ShadeResult(s.base.rgb, s.base.a); }"
+    });
+    let recipe: Recipe = serde_json::from_value(json!({"shading": shading, "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    render(&fixture, &recipe, &options)
+}
+
+#[test]
+fn stencil_pass_opacity_scales_the_pass_and_leaves_the_surface() {
+    for (blend, full, half) in [
+        ("alpha", [1.0, 0.0, 0.0], [0.5, 0.0, 0.5]),
+        ("premultiplied", [1.0, 0.0, 0.0], [0.5, 0.0, 0.5]),
+        ("add", [1.0, 0.0, 1.0], [0.5, 0.0, 1.0]),
+        ("multiply", [0.0, 0.0, 0.0], [0.0, 0.0, 0.5]),
+    ] {
+        for (settings, want) in [
+            (json!({}), full),
+            (json!({"opacity": 1.0}), full),
+            (json!({"opacity": 0.5}), half),
+            (json!({"opacity": 0}), [0.0, 0.0, 1.0]),
+        ] {
+            let out = over_occluder(blend, &settings).expect("render");
+            for (pixel, want) in [(3 * 8 + 2, want), (3 * 8 + 5, [1.0, 0.0, 0.0])] {
+                let got = out.linear[pixel];
+                assert!(
+                    got[..3].iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01),
+                    "{blend} {settings} at {pixel}: got {got:?}, want {want:?}"
+                );
+            }
+            assert!(out.coverage.iter().all(|found| found.losses.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn stencil_pass_opacity_is_strict_and_reports_a_pass_that_cannot_blend() {
+    for bad in [json!(-0.1), json!(1.01), json!("half"), json!(null), json!(true)] {
+        let error = over_occluder("alpha", &json!({"opacity": bad})).expect_err("refused");
+        assert!(error.to_string().contains("material/back"), "{error}");
+    }
+    let out = over_occluder("none", &json!({"opacity": 0.5})).expect("render");
+    let lost: Vec<&str> = out
+        .coverage
+        .iter()
+        .flat_map(|found| &found.losses)
+        .map(|loss| loss.semantic.as_str())
+        .collect();
+    assert_eq!(lost, ["draw.stencil.passes.over.opacity"]);
+}
+
 #[test]
 fn generic_additive_coat_overlay_adds_only_on_visible_stenciled_fragments() {
     let mut blocker = rect(0.0, 1.0, 0.2);

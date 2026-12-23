@@ -159,6 +159,19 @@ def test_material_set_generic_draw_validation() -> None:
     with pytest.raises(ValueError, match="receive_shadow"):
         shading.material_set(draw={"receive_shadow": {"layer": 4}})
 
+    def overlay(opacity: object) -> dict[str, object]:
+        return {"stencil": {"passes": {"overlay": {"opacity": opacity}}}}
+
+    for bad in (-0.01, 1.01, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match=r"overlay\.opacity"):
+            shading.material_set(draw=overlay(bad))
+    for bad_type in (None, True, "0.5"):
+        with pytest.raises(TypeError, match=r"overlay\.opacity"):
+            shading.material_set(draw=overlay(bad_type))
+    with pytest.raises(ValueError, match="unknown keys"):
+        shading.material_set(draw={"stencil": {"opacity": 0.5}})
+    assert shading.material_set(draw=overlay(0.45)).value["draw"] == overlay(0.45)
+
     generic_draw = shading.material_set(
         draw={
             "alpha_mode": "blend",

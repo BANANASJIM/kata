@@ -172,7 +172,7 @@ fn parse_normal_policy(normals: &str) -> PyResult<NormalPolicy> {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal"))]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal", look_at_output_scale = None))]
 pub(super) fn kernel_export_vrm<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -187,6 +187,7 @@ pub(super) fn kernel_export_vrm<'py>(
     profile: &str,
     normals: &str,
     shading_normals: &str,
+    look_at_output_scale: Option<f32>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let parts = parse_parts(parts)?;
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
@@ -197,7 +198,12 @@ pub(super) fn kernel_export_vrm<'py>(
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
-    let loaded_profile = load_profile(profile)?;
+    let mut loaded_profile = load_profile(profile)?;
+    if let Some(degrees) = look_at_output_scale {
+        loaded_profile = loaded_profile
+            .with_look_at_output_scale(degrees)
+            .map_err(RunError::Export)?;
+    }
     let normal_policy = parse_normal_policy(normals)?;
     let shading_policy = parse_shading_normal_policy(shading_normals)?;
 

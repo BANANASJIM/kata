@@ -34,6 +34,8 @@ pub struct ShaderPipelineKey {
     pub depth_compare: CompareOp,
     pub stencil: StencilKey,
     pub alpha_to_coverage: bool,
+    /// Bits of the `f32` pass opacity, which a key can order and hash.
+    pub opacity: u32,
 }
 
 impl PipelineKey {
@@ -143,6 +145,7 @@ fn extra_pass_draw(
         depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
         stencil,
         alpha_to_coverage: false,
+        opacity: pass_stencil.map_or(1.0, |cfg| cfg.opacity).to_bits(),
     });
     Some(Draw {
         part,
@@ -224,6 +227,7 @@ pub fn schedule(
             depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
             stencil,
             alpha_to_coverage: blend.is_none() && mat.is_some_and(|m| m.draw.alpha_mode == AlphaMode::Mask),
+            opacity: 1.0_f32.to_bits(),
         });
         Draw {
             part,

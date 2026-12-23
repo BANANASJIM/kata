@@ -50,7 +50,8 @@ pub fn look_at(
                 manifest,
                 Kind::Defaulted,
                 "lookAt",
-                "gaze expressions turn the gaze; without both eye joints each viewer picks where it starts",
+                "gaze expressions turn the gaze; without both eye joints no eye turn range applies and each viewer \
+                 picks where the gaze starts",
             );
             ranges("expression", &rules.expression)
         })
@@ -74,30 +75,56 @@ mod tests {
 
     use super::*;
 
+    fn eyed(scale: f32) -> PartTree {
+        PartTree {
+            skeleton: Some(Skeleton {
+                names: ["head".into(), "eye.L".into(), "eye.R".into()].into(),
+                parents: [-1, 0, 0].into(),
+                translations: [[0.0, 1.0, 0.0], [0.25, 0.5, 0.0], [-0.25, 0.5, 0.0]].into(),
+                rotations: [[0.0, 0.0, 0.0, 1.0]; 3].into(),
+                scales: [[scale; 3], [1.0; 3], [1.0; 3]].into(),
+                bind_reference: None,
+                inverse_binds: [rows(Mat4::IDENTITY); 3].into(),
+            }),
+            ..PartTree::default()
+        }
+    }
+
+    fn eye_joints(profile: &Profile) -> BTreeMap<String, usize> {
+        let [left, right] = profile.look_at.eyes.clone();
+        BTreeMap::from([(profile.look_at.head.clone(), 0), (left, 1), (right, 2)])
+    }
+
+    #[test]
+    fn the_output_scale_reaches_every_range_and_defaults_to_the_profile() {
+        let vrm1 = || Profile::builtin("vrm1").expect("vrm1");
+        let wide = vrm1().with_look_at_output_scale(25.0).expect("in range");
+        for (profile, scale) in [(vrm1(), 10.0), (wide, 25.0)] {
+            let humanoid = eye_joints(&profile);
+            let written = look_at(&eyed(1.0), &profile, &humanoid, &json!({}), &mut Manifest::new()).expect("eyes");
+            for range in ["HorizontalInner", "HorizontalOuter", "VerticalDown", "VerticalUp"] {
+                let want = json!({"inputMaxValue": 90.0, "outputScale": scale});
+                assert_eq!(written[format!("rangeMap{range}")], want);
+            }
+        }
+        assert!(vrm1().with_look_at_output_scale(90.0).is_ok());
+        for bad in [0.0, -1.0, 90.1, f32::NAN, f32::INFINITY] {
+            let error = vrm1().with_look_at_output_scale(bad).expect_err("out of range");
+            assert!(error.to_string().contains("look_at_output_scale"), "{error}");
+        }
+    }
+
     #[test]
     fn a_head_without_an_inverse_gets_no_offset() {
         let profile = Profile::builtin("vrm1").expect("vrm1");
-        let [left, right] = profile.look_at.eyes.clone();
-        let humanoid = BTreeMap::from([(profile.look_at.head.clone(), 0), (left, 1), (right, 2)]);
+        let humanoid = eye_joints(&profile);
         for (scale, offset) in [
             (1.0, json!([0.0_f32, 0.5_f32, 0.0_f32])),
             (0.0, Value::Null),
             (f32::NAN, Value::Null),
         ] {
-            let tree = PartTree {
-                skeleton: Some(Skeleton {
-                    names: ["head".into(), "eye.L".into(), "eye.R".into()].into(),
-                    parents: [-1, 0, 0].into(),
-                    translations: [[0.0, 1.0, 0.0], [0.25, 0.5, 0.0], [-0.25, 0.5, 0.0]].into(),
-                    rotations: [[0.0, 0.0, 0.0, 1.0]; 3].into(),
-                    scales: [[scale; 3], [1.0; 3], [1.0; 3]].into(),
-                    bind_reference: None,
-                    inverse_binds: [rows(Mat4::IDENTITY); 3].into(),
-                }),
-                ..PartTree::default()
-            };
             let mut manifest = Manifest::new();
-            let written = look_at(&tree, &profile, &humanoid, &json!({}), &mut manifest).expect("eye joints");
+            let written = look_at(&eyed(scale), &profile, &humanoid, &json!({}), &mut manifest).expect("eye joints");
             assert_eq!(written["type"], "bone");
             assert_eq!(written.get("offsetFromHeadBone").is_some(), offset.is_array());
             assert_eq!(written["offsetFromHeadBone"], offset);

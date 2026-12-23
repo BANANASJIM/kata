@@ -19,10 +19,15 @@ from kata.io.image import decode_image_bytes
 from kata.kernels import native, usd
 
 if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
     from kata.core.value import Value
 
 _EPS = 1e-6
 _RGBA_LEN = 4
+# Where 8 bits hold a tangent-space direction component of zero, and the slope off +U that rounding there can give.
+_DIRECTION_ZERO = 127.5
+_DIRECTION_SLOPE = 0.01
 _ALPHA_TEXTURE_MODES = frozenset({"MASK", "BLEND"})
 _USD_EXTS = frozenset({".usd", ".usda", ".usdc", ".usdz"})
 
@@ -124,8 +129,16 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
         open_pbr["emission_color"] = [float(c) / lum for c in factor]
 
 
+def _follows_tangent(pixels: NDArray[np.uint8]) -> bool:
+    """Whether an anisotropy map stretches along the U tangent, OpenPBR's own direction, wherever it has strength."""
+    direction = pixels[pixels[:, :, 2] > 0][:, :2] - _DIRECTION_ZERO
+    along, across = np.abs(direction).T
+    return bool((across <= along * _DIRECTION_SLOPE).all())
+
+
 def _translate_anisotropy(
     raw_mat: Mapping[str, Any],
+    images: Mapping[str, tuple[NDArray[np.uint8], str]],
     open_pbr: dict[str, Any],
     subject: str,
     losses: list[str],
@@ -133,16 +146,14 @@ def _translate_anisotropy(
     aniso = raw_mat.get("anisotropy")
     if not isinstance(aniso, Mapping):
         return
-    raw_strength = aniso.get("anisotropyStrength")
-    strength = float(raw_strength) if raw_strength is not None else 0.0
+    strength = float(aniso.get("anisotropyStrength") or 0.0)
     aniso_tex = aniso.get("anisotropyTexture")
     if isinstance(aniso_tex, Mapping):
-        binding = _binding(aniso_tex, subject=subject, losses=losses)
-        binding["component"] = "b"
-        if raw_strength is not None and abs(strength - 1.0) > _EPS:
-            binding["factor"] = strength
-        open_pbr["specular_roughness_anisotropy"] = binding
-        losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
+        open_pbr["specular_roughness_anisotropy"] = _channel_binding(
+            _binding(aniso_tex, subject=subject, losses=losses), "b", strength
+        )
+        if not _follows_tangent(images[aniso_tex["image"]][0]):
+            losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
     elif strength > _EPS:
         open_pbr["specular_roughness_anisotropy"] = strength
     raw_rot = aniso.get("anisotropyRotation")
@@ -159,7 +170,9 @@ def _translate_draw(raw_mat: Mapping[str, Any], draw: dict[str, Any]) -> None:
         draw["double_sided"] = bool(raw_mat["doubleSided"])
 
 
-def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]) -> dict[str, Any]:
+def _translate_material(
+    name: str, raw_mat: Mapping[str, Any], images: Mapping[str, tuple[NDArray[np.uint8], str]], losses: list[str]
+) -> dict[str, Any]:
     subject = f"material/{name}"
     open_pbr: dict[str, Any] = {}
     kata_toon: dict[str, Any] = {}
@@ -171,7 +184,7 @@ def _translate_material(name: str, raw_mat: Mapping[str, Any], losses: list[str]
     if raw_mat.get("occlusionTexture") is not None:
         losses.append(f"{subject}: occlusionTexture")
     _translate_emission(raw_mat, open_pbr, subject, losses)
-    _translate_anisotropy(raw_mat, open_pbr, subject, losses)
+    _translate_anisotropy(raw_mat, images, open_pbr, subject, losses)
     _translate_draw(raw_mat, draw)
 
     mtoon = raw_mat.get("mtoon")
@@ -328,7 +341,7 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
         joints = list(skeleton.names)
     values |= {f"part/{name}": _geometry(mesh, mat, joints) for name, (mesh, mat) in raw["parts"].items()}
     values |= {
-        f"material/{name}": Data(_translate_material(name, material, report["losses"]))
+        f"material/{name}": Data(_translate_material(name, material, raw["images"], report["losses"]))
         for name, material in raw["materials"].items()
     }
     values |= {f"image/{name}": Image(pixels, space) for name, (pixels, space) in raw["images"].items()}

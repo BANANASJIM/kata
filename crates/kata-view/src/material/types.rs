@@ -168,9 +168,11 @@ impl Default for StencilKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StencilPassConfig {
     pub enabled: bool,
+    /// Scales what the pass blends in, and nothing the surface pass draws.
+    pub opacity: f32,
     pub reference: Option<u32>,
     pub compare: Option<CompareOp>,
     pub pass_op: Option<StencilOp>,
@@ -197,7 +199,7 @@ impl StencilPassConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StencilConfig {
     pub reference: u32,
     pub state: StencilKey,

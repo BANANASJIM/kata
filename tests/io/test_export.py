@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import struct
@@ -1853,9 +1854,23 @@ def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path:
     assert isinstance(read_mat_t, Data)
     aniso_read = read_mat_t.value["open_pbr"]["specular_roughness_anisotropy"]
     assert aniso_read["component"] == "b"
-    assert any(
-        "KHR_materials_anisotropy.anisotropyTexture RG tangent direction" in loss for loss in read_rep_t["losses"]
-    )
+    assert "factor" not in aniso_read
+    assert read_rep_t["losses"] == []
+    stored = back_t[aniso_read["image"]]
+    assert isinstance(stored, Image)
+    assert stored.colorspace == "linear"
+    np.testing.assert_array_equal(stored.pixels, np.full((2, 2, 4), [255, 128, 200, 255], dtype=np.uint8))
+
+    # What was read writes the same extension and texels again.
+    again_path = tmp_path / "aniso_tex_again.glb"
+    again_path.write_bytes(kata.export_glb(back_t)[0])
+    again, again_rep = kata.io.external.read(again_path)
+    assert again_rep["losses"] == []
+    read_again = again["material/hair"]
+    assert isinstance(read_again, Data)
+    stored_again = again[read_again.value["open_pbr"]["specular_roughness_anisotropy"]["image"]]
+    assert isinstance(stored_again, Image)
+    np.testing.assert_array_equal(stored_again.pixels, stored.pixels)
 
     # VRM export + external.read preserves HDR emissive strength and scalar anisotropy too.
     vrm_mat_data = {
@@ -1880,6 +1895,62 @@ def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path:
     assert read_vrm_mat.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
     assert read_vrm_mat.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
     assert read_vrm_mat.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
+
+
+def _anisotropy_gltf(texel: list[int], **fields: float) -> dict[str, Any]:
+    def uri(kind: str, data: bytes) -> str:
+        return f"data:{kind};base64,{base64.b64encode(data).decode()}"
+
+    # The first texel points across the tangent, but has no strength.
+    pixels = np.array([[[128, 255, 0, 255], [*texel, 255]]], dtype=np.uint8)
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4").tobytes()
+    return {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_anisotropy"],
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "tri"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}
+        ],
+        "bufferViews": [{"buffer": 0, "byteLength": len(vertices)}],
+        "buffers": [{"byteLength": len(vertices), "uri": uri("application/octet-stream", vertices)}],
+        "images": [{"name": "map", "uri": uri("image/png", native.encode_image(pixels, "png"))}],
+        "textures": [{"source": 0}],
+        "materials": [
+            {"name": "m", "extensions": {"KHR_materials_anisotropy": {"anisotropyTexture": {"index": 0}, **fields}}}
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("texel", "lossless"),
+    [([255, 127, 90], True), ([0, 128, 90], True), ([218, 218, 90], False), ([128, 255, 90], False)],
+)
+def test_external_read_reports_only_anisotropy_directions_off_the_tangent(
+    tmp_path: Path, texel: list[int], *, lossless: bool
+) -> None:
+    file = tmp_path / "aniso.gltf"
+    file.write_text(json.dumps(_anisotropy_gltf(texel, anisotropyStrength=0.6)))
+    values, report = kata.io.external.read(file)
+    material = values["material/m"]
+    assert isinstance(material, Data)
+    binding = material.value["open_pbr"]["specular_roughness_anisotropy"]
+    assert binding["component"] == "b"
+    assert binding["factor"] == pytest.approx(0.6)
+    image = values[binding["image"]]
+    assert isinstance(image, Image)
+    assert image.pixels[0, 1].tolist() == [*texel, 255]
+    assert any("RG tangent direction" in loss for loss in report["losses"]) is not lossless
+
+
+def test_external_read_takes_the_format_default_of_no_strength_for_an_anisotropy_map(tmp_path: Path) -> None:
+    file = tmp_path / "aniso.gltf"
+    file.write_text(json.dumps(_anisotropy_gltf([255, 128, 90])))
+    material = kata.io.external.read(file)[0]["material/m"]
+    assert isinstance(material, Data)
+    assert material.value["open_pbr"]["specular_roughness_anisotropy"]["factor"] == 0.0
 
 
 def test_vrm_mtoon_textured_outline_color_logs_loss_and_preserves_factor() -> None:
@@ -2032,6 +2103,56 @@ def test_vrm_look_at_comes_from_eye_joints_or_gaze_expressions(tmp_path: Path) -
     vrm, report = kata.export_vrm(_humanoid_values(), meta=META)
     assert "lookAt" not in _gltf_json(vrm)["extensions"]["VRMC_vrm"]
     assert any("not written" in line and "lookAt" in line for line in report["defaults"])
+
+
+@pytest.mark.external
+def test_vrm_look_at_output_scale_sets_the_eye_turn_range(tmp_path: Path) -> None:
+    values = _humanoid_values(material_data={"open_pbr": {"base_color": [0.8, 0.7, 0.6]}, "kata_toon": {}, "draw": {}})
+    mapping = _with_eyes(values)
+    vrm, _ = kata.export_vrm(values, meta=META, mapping=mapping, look_at_output_scale=25)
+    assert kata.export(values, "vrm1", meta=META, mapping=mapping, look_at_output_scale=25)[0] == vrm
+    look_at = _gltf_json(vrm)["extensions"]["VRMC_vrm"]["lookAt"]
+    for name in ("HorizontalInner", "HorizontalOuter", "VerticalDown", "VerticalUp"):
+        assert look_at[f"rangeMap{name}"] == {"inputMaxValue": 90.0, "outputScale": 25.0}
+    file = tmp_path / "gaze.vrm"
+    file.write_bytes(vrm)
+    issues = _validate_vrm(file)["issues"]
+    assert issues["numErrors"] == 0
+    assert issues["numWarnings"] == 0
+
+
+@pytest.mark.external
+def test_vrm_carries_twist_chains_through_the_rest_pose(tmp_path: Path) -> None:
+    values = _apose_arm_values()
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    values |= rig.twist_chain(skeleton, "LowerArm.L", "Hand.L")
+    file = tmp_path / "twist.vrm"
+    file.write_bytes(kata.export_vrm(values, meta=META)[0])
+    issues = _validate_vrm(file)["issues"]
+    assert issues["numErrors"] == 0
+    assert issues["numWarnings"] == 0
+
+    back = kata.io.external.read(file)[0]
+    rest, drivers = back["skeleton"], back["drivers"]
+    assert isinstance(rest, Skeleton)
+    assert isinstance(drivers, Data)
+    rows = [rest.names.index(name) for name in ("LowerArm.L", "Hand.L", *drivers.value)]
+    before = rig.world_matrices(rest)[rows]
+    line = before[1, :3, 3] - before[0, :3, 3]
+    turns = {"Hand.L": {"axis": line.tolist(), "degrees": 90}}
+    after = rig.world_matrices(rig.pose_skeleton(rest, turns=turns, drivers=drivers))[rows]
+    turned = after[2:, :3, :3] @ np.linalg.inv(before[2:, :3, :3])
+    degrees = np.degrees(np.arccos((np.trace(turned, axis1=1, axis2=2) - 1) / 2))
+    np.testing.assert_allclose(degrees, [30, 60], atol=1e-3)
+
+
+@pytest.mark.parametrize("scale", [0.0, -5.0, 90.5, float("nan"), float("inf")])
+def test_vrm_look_at_output_scale_is_strict(scale: float) -> None:
+    values = _humanoid_values()
+    mapping = _with_eyes(values)
+    with pytest.raises(ValueError, match="look_at_output_scale"):
+        kata.export_vrm(values, meta=META, mapping=mapping, look_at_output_scale=scale)
 
 
 def test_vrm_rest_bake_names_the_unskinned_parts_it_leaves() -> None:

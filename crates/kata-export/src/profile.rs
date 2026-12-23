@@ -107,6 +107,19 @@ impl Profile {
         serde_json::from_str(text).map_err(|error| Error::Input(format!("profile: {error}")))
     }
 
+    /// Turn the eye joints `degrees` at the largest gaze angle, and no further than that angle.
+    pub fn with_look_at_output_scale(mut self, degrees: f32) -> Result<Self, Error> {
+        let range = &mut self.look_at.bone;
+        if !(degrees > 0.0 && degrees <= range.input_max_value) {
+            return Err(Error::Input(format!(
+                "look_at_output_scale must be above 0 and at most {} degrees, got {degrees}",
+                range.input_max_value
+            )));
+        }
+        range.output_scale = degrees;
+        Ok(self)
+    }
+
     #[must_use]
     pub fn builtin(name: &str) -> Option<Self> {
         BUILTIN

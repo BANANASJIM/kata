@@ -54,5 +54,6 @@ STENCIL_OPS = frozenset(
     {"keep", "zero", "replace", "invert", "increment_clamp", "decrement_clamp", "increment_wrap", "decrement_wrap"}
 )
 STENCIL_STATE_KEYS = frozenset({"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op"})
+STENCIL_PASS_KEYS = STENCIL_STATE_KEYS | {"enabled", "opacity"}
 SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias"})
 MAX_SHADOW_LAYERS = 4
