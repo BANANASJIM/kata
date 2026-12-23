@@ -92,6 +92,14 @@ fn tri_to_polygon_map(mesh: &Mesh) -> Result<Vec<usize>, String> {
     Ok(map)
 }
 
+/// The face or point column by its name. Any other column with the name is returned for its level error.
+fn surface_column<'a>(mesh: &'a Mesh, name: &str) -> Option<&'a Attribute> {
+    [Level::Face, Level::Point]
+        .into_iter()
+        .find_map(|level| mesh.column(level, name))
+        .or_else(|| mesh.attributes.get(name))
+}
+
 enum DensitySource {
     Uniform,
     Point(Vec<f64>),
@@ -103,7 +111,7 @@ impl DensitySource {
         let Some(attr_name) = name else {
             return Ok(Self::Uniform);
         };
-        let Some(attr) = mesh.attributes.get(attr_name) else {
+        let Some(attr) = surface_column(mesh, attr_name) else {
             return Err(format!("density_attr {attr_name:?} not found on surface"));
         };
         if attr.width != 1 {
@@ -195,10 +203,7 @@ impl RegionSource {
         let Some(attr_name) = name else {
             return Ok(Self::ConstantZero);
         };
-        let lookup = mesh
-            .attributes
-            .get(attr_name)
-            .or_else(|| mesh.attributes.get(&format!("region/{attr_name}")));
+        let lookup = surface_column(mesh, attr_name).or_else(|| surface_column(mesh, &format!("region/{attr_name}")));
         let Some(attr) = lookup else {
             return Err(format!("region_attr {attr_name:?} not found on surface"));
         };

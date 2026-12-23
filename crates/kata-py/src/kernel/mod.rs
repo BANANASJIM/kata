@@ -209,6 +209,36 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_transfer_morphs,
         deform::kernel_rbf_warp_mesh,
         deform::kernel_rbf_warp_skeleton,
+        topology::kernel_quad_patch,
+        topology::kernel_topology_edit,
+        topology::kernel_subdivide_region,
+        topology::kernel_cage_topology,
+        topology::kernel_trace_loop,
+        topology::kernel_curve_bind_refine,
+        topology::kernel_curve_bind_fit,
+        texture::kernel_svg_raster,
+        texture::kernel_noise_2d,
+        texture::kernel_uv_mask,
+        texture::kernel_uv_bleed,
+        texture::kernel_uv_wireframe,
+        texture::kernel_uv_bake_attribute,
+        texture::kernel_bake_threshold_map,
+        texture::kernel_uv_unwrap,
+        texture::kernel_uv_pack,
+        texture::kernel_uv_rectify,
+        texture::kernel_uv_inspect,
+        volume::kernel_tet_audit,
+        volume::kernel_tet_boundary,
+        volume::kernel_tet_diagnostics,
+        volume::kernel_tet_moduli_from_pins,
+        volume::kernel_tet_update,
+    );
+    Ok(())
+}
+
+fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    attach!(
+        module,
         curve::kernel_curl_noise_3d,
         curve::kernel_curve_resample,
         curve::kernel_curve_field_deform,
@@ -252,34 +282,12 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_surface_trace_guides,
         surface::kernel_surface_grid_curves,
         surface::kernel_extract_strands,
-        topology::kernel_quad_patch,
-        topology::kernel_topology_edit,
-        topology::kernel_subdivide_region,
-        topology::kernel_cage_topology,
-        topology::kernel_trace_loop,
-        topology::kernel_curve_bind_refine,
-        topology::kernel_curve_bind_fit,
-        texture::kernel_svg_raster,
-        texture::kernel_noise_2d,
-        texture::kernel_uv_mask,
-        texture::kernel_uv_bleed,
-        texture::kernel_uv_wireframe,
-        texture::kernel_uv_bake_attribute,
-        texture::kernel_bake_threshold_map,
-        texture::kernel_uv_unwrap,
-        texture::kernel_uv_pack,
-        texture::kernel_uv_rectify,
-        texture::kernel_uv_inspect,
-        volume::kernel_tet_audit,
-        volume::kernel_tet_boundary,
-        volume::kernel_tet_diagnostics,
-        volume::kernel_tet_moduli_from_pins,
-        volume::kernel_tet_update,
     );
     Ok(())
 }
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     register_domain(module)?;
-    register_geometry(module)
+    register_geometry(module)?;
+    register_curves_and_surfaces(module)
 }

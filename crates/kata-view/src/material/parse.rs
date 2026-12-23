@@ -437,7 +437,9 @@ fn parse_core_surface(
         surface.base_color = fallback_base.map(|c| c * base_weight);
     }
 
-    if let Some(alpha) = open_pbr.get("geometry_opacity").and_then(read_json::<f32>) {
+    if let Some(binding) = textures.get("open_pbr.geometry_opacity") {
+        surface.opacity = binding.factor.as_ref().and_then(read_json::<f32>).unwrap_or(1.0);
+    } else if let Some(alpha) = open_pbr.get("geometry_opacity").and_then(read_json::<f32>) {
         surface.opacity = alpha;
     }
     if let Some(scale) = textures

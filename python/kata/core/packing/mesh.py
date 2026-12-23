@@ -233,6 +233,33 @@ def _pack_attribute(
     return spec
 
 
+def _add_column(columns: dict[str, dict[str, Any]], name: str, spec: dict[str, Any]) -> None:
+    """Add a column under its name, or `name@element` when a column of another element holds the name."""
+    level = spec["level"]
+    columns[name if columns.get(name, spec)["level"] == level else f"{name}@{level}"] = spec
+
+
+def _bare_name(key: str, level: str) -> str:
+    return key.removesuffix(f"@{level}")
+
+
+def column(mesh: Mapping[str, Any], element: str, name: str) -> dict[str, Any]:
+    """The attribute column of one element in a kernel mesh, whose key differs when elements share the name."""
+    columns: dict[str, dict[str, Any]] = mesh["attributes"]
+    held = columns.get(name)
+    return held if held is not None and held["level"] == element else columns[f"{name}@{element}"]
+
+
+def vertex_floats(mesh: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
+    """Float columns with one row per vertex: a corner one, whose seam copies may differ, before a point one."""
+    return {
+        _bare_name(key, element): spec["values"]
+        for element in ("point", "corner")
+        for key, spec in mesh["attributes"].items()
+        if spec["level"] == element and spec["values"].dtype.kind == "f" and spec["values"].ndim in (1, 2)
+    }
+
+
 def from_geometry(geometry: Geometry) -> dict[str, Any]:
     """The kernel mesh of a geometry: the fields `kata._kata.Part` takes, as arrays and plain data."""
     plan = _pack_plan(geometry)
@@ -253,7 +280,7 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
             else:
                 spec = _pack_attribute(geometry, element, name, values)
                 if spec is not None:
-                    mesh["attributes"][name] = spec
+                    _add_column(mesh["attributes"], name, spec)
     return mesh
 
 
@@ -299,8 +326,9 @@ def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None)
     for name, delta in mesh.get("morphs", {}).items():
         columns["point"][MORPH + name] = delta[first]
     edges: dict[str, Mapping[str, Any]] = {}
-    for name, spec in mesh.get("attributes", {}).items():
+    for key, spec in mesh.get("attributes", {}).items():
         level = spec["level"]
+        name = _bare_name(key, level)
         if level == "part":
             continue
         if level == "edge":

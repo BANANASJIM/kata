@@ -41,8 +41,15 @@ pub(super) fn transport(
     authored: &Rows,
     bases: Option<(&Rows, &Rows)>,
 ) -> Rows {
-    let old = area_sums_f64(faces, before);
-    let new = area_sums_f64(faces, after);
+    turned_rows(
+        &area_sums_f64(faces, before),
+        &area_sums_f64(faces, after),
+        authored,
+        bases,
+    )
+}
+
+fn turned_rows(old: &[DVec3], new: &[DVec3], authored: &Rows, bases: Option<(&Rows, &Rows)>) -> Rows {
     authored
         .iter()
         .enumerate()
@@ -100,7 +107,7 @@ fn curve_tangent_sums(mesh: &Mesh, positions: &[[f32; 3]]) -> Vec<DVec3> {
     let rows: std::collections::HashMap<_, _> = mesh.point_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     // Prefer the canonical directed edge["point"] table so extra undirected edge attributes
     // (stored sorted [min, max]) never cancel descending directed edges.
-    if let Some(edges) = mesh.attributes.get("point").and_then(|a| a.edges.as_deref()) {
+    if let Some(edges) = mesh.column(Level::Edge, "point").and_then(|a| a.edges.as_deref()) {
         for pair in edges {
             let [a, b] = pair.map(|id| rows[&id]);
             let pa = Vec3::from(positions[a]).as_dvec3();
@@ -224,10 +231,12 @@ fn transport_tangent4_column(vals: &mut [f32], old: &[DVec3], new: &[DVec3], use
     }
 }
 
+/// `frames` sums the area normals around each vertex at the given positions.
 fn transport_vector_attributes(
     mesh: &Mesh,
     out: &mut Mesh,
     used: &[bool],
+    frames: impl Fn(&[[f32; 3]]) -> Vec<DVec3>,
     jacobian: Option<&dyn Fn(usize, Vec3) -> DMat3>,
 ) {
     let std = core_standard();
@@ -269,8 +278,8 @@ fn transport_vector_attributes(
         }
         return;
     }
-    let old = area_sums_f64(&mesh.indices, &mesh.positions);
-    let new = area_sums_f64(&out.indices, &out.positions);
+    let old = frames(&mesh.positions);
+    let new = frames(&out.positions);
     for (name, attr) in &mut out.attributes {
         let Some(transform) = std.vector_transform(attr.level, name) else {
             continue;
@@ -297,6 +306,42 @@ fn transport_vector_attributes(
             _ => {}
         }
     }
+}
+
+/// The mesh at new positions, its authored directions turned with the surface. UV seam copies turn as one, also when
+/// their normals differ in the sign of a zero.
+pub fn moved_to(mesh: &Mesh, positions: Rows) -> Mesh {
+    let mut first = std::collections::HashMap::new();
+    let twins: Vec<u32> = (0_u32..)
+        .zip(mesh.point_keys().iter())
+        .map(|(v, &point)| {
+            let normal = mesh
+                .normals
+                .as_ref()
+                .map(|n| n[v as usize].map(|c| (c + 0.0).to_bits()));
+            *first.entry((point, normal)).or_insert(v)
+        })
+        .collect();
+    let welded: Vec<[u32; 3]> = mesh
+        .indices
+        .iter()
+        .map(|face| face.map(|v| twins[v as usize]))
+        .collect();
+    let frames = |at: &[[f32; 3]]| -> Vec<DVec3> {
+        let sums = area_sums_f64(&welded, at);
+        twins.iter().map(|&v| sums[v as usize]).collect()
+    };
+    let normals = mesh
+        .normals
+        .as_ref()
+        .map(|old| turned_rows(&frames(&mesh.positions), &frames(&positions), old, None));
+    let mut out = Mesh {
+        positions,
+        normals,
+        ..mesh.clone()
+    };
+    transport_vector_attributes(mesh, &mut out, &referenced(mesh), frames, None);
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -427,7 +472,8 @@ fn displace_mesh_inner(
             ..mesh.clone()
         };
         if moved {
-            transport_vector_attributes(mesh, &mut out, &used, jacobian);
+            let frames = |at: &[[f32; 3]]| area_sums_f64(&mesh.indices, at);
+            transport_vector_attributes(mesh, &mut out, &used, frames, jacobian);
         }
         out
     })

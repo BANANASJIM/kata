@@ -19,7 +19,7 @@ use kata_lib::{
         relief::{self, Ridge, RidgeSpec},
     },
 };
-use kata_model::{Mesh, Values};
+use kata_model::{Level, Mesh, Values, bare_name};
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -170,7 +170,11 @@ pub(super) fn kernel_surface_patch<'py>(py: Python<'py>, patch: &Bound<'py, PyAn
 // Keep the face masks for resampling. Subdivision uses triangle indices for region queries.
 fn cage(Geometry(mut mesh): Geometry) -> Mesh {
     for (key, attr) in &mesh.attributes {
-        if let (Some(name), Values::I32(mask)) = (key.strip_prefix("region/"), &attr.values) {
+        if let (Level::Face, Some(name), Values::I32(mask)) = (
+            attr.level,
+            bare_name(key, attr.level).strip_prefix("region/"),
+            &attr.values,
+        ) {
             let selected = mask.iter().enumerate().flat_map(|(face, flag)| {
                 let count = mesh.polygon_sizes.as_ref().map_or(1, |sizes| sizes[face] - 2);
                 std::iter::repeat_n(*flag != 0, count as usize)

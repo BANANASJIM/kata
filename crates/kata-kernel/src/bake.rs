@@ -6,8 +6,10 @@ use kata_model::{
     Column, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values, VectorTransform, smooth_vertex_normals,
 };
 
+use crate::field::moved_to;
 use crate::lbs::{self, skinned, skinned_normals};
 use crate::pose::{NormalPolicy, inverse_binds, skinning};
+use crate::surface::shifted;
 
 fn unit_normals(values: &[[f32; 3]]) -> Column<[f32; 3]> {
     values
@@ -22,24 +24,35 @@ fn transformed<E>(
     vector: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
     normal: impl Fn(&[[f32; 3]]) -> Result<Column<[f32; 3]>, E>,
 ) -> Result<Mesh, E> {
+    let unit = |rows: &[[f32; 3]]| normal(rows).map(|n| unit_normals(&n));
+    let normals = mesh.normals.as_deref().map(unit).transpose()?;
+    // A delta follows its base normal, whose unit length drops the scale of the skin matrix.
+    let normal_delta = |deltas: &Column<[f32; 3]>| {
+        let (Some(rest), Some(baked)) = (&mesh.normals, &normals) else {
+            return normal(deltas);
+        };
+        let morphed: Vec<_> = shifted(rest, deltas).map(|n| n.to_array()).collect();
+        let turned = unit(&morphed)?;
+        Ok(turned
+            .iter()
+            .zip(baked.iter())
+            .map(|(&to, &from)| (Vec3::from(to) - Vec3::from(from)).to_array())
+            .collect())
+    };
     let morphs = mesh
         .morphs
         .iter()
         .map(|(name, morph)| {
             let morph = Morph {
                 positions: vector(&morph.positions)?,
-                normals: morph.normals.as_deref().map(&normal).transpose()?,
+                normals: morph.normals.as_ref().map(normal_delta).transpose()?,
             };
             Ok((name.clone(), morph))
         })
         .collect::<Result<_, E>>()?;
     Ok(Mesh {
         positions,
-        normals: mesh
-            .normals
-            .as_deref()
-            .map(|v| normal(v).map(|n| unit_normals(&n)))
-            .transpose()?,
+        normals,
         morphs,
         ..mesh.clone()
     })
@@ -71,8 +84,9 @@ fn transform_normal_attributes(mesh: &Mesh, out: &mut Mesh, skinning: &[Mat4]) -
                 let turned = tangent(&xyz)?;
                 let combined: Vec<[f32; 4]> = turned
                     .iter()
-                    .zip(rows.iter())
-                    .map(|(&[x, y, z], &[_, _, _, w])| [x, y, z, w])
+                    .zip(rows)
+                    .zip(lbs::mirrored(mesh, skinning))
+                    .map(|((&[x, y, z], &[_, _, _, w]), mirrored)| [x, y, z, if mirrored { -w } else { w }])
                     .collect();
                 attr.values = Values::F32(combined.as_flattened().into());
             }
@@ -194,28 +208,36 @@ pub fn morph_positions(mesh: &Mesh, weights: &BTreeMap<String, f32>) -> Result<M
     blend_mesh(mesh, &active)
 }
 
-fn blend_mesh(mesh: &Mesh, active: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
+fn blend_mesh(mesh: &Mesh, binds: &[(f32, &Morph)]) -> Result<Mesh, kata_gpu::Error> {
+    type Delta = fn(&Morph) -> Option<&Column<[f32; 3]>>;
+    let active: Vec<_> = binds.iter().copied().filter(|(weight, _)| *weight != 0.0).collect();
     if active.is_empty() {
         return Ok(mesh.clone());
     }
-    let blend = |base: &[[f32; 3]], delta: fn(&kata_model::Morph) -> Option<&Column<[f32; 3]>>| {
-        lbs::morph(
-            base,
-            active
-                .iter()
-                .filter_map(|(weight, morph)| Some((*weight, delta(morph)?))),
-        )
-        .map_err(kata_gpu::Error)
+    let blend = |base: &[[f32; 3]], delta: Delta| {
+        let deltas = active
+            .iter()
+            .filter_map(|&(weight, morph)| Some((weight, delta(morph)?)));
+        lbs::morph(base, deltas).map_err(kata_gpu::Error)
     };
-    Ok(Mesh {
-        positions: blend(&mesh.positions, |morph| Some(&morph.positions))?,
-        normals: mesh
-            .normals
-            .as_ref()
-            .map(|normals| blend(normals, |morph| morph.normals.as_ref()))
-            .transpose()?,
-        ..mesh.clone()
-    })
+    let mut out = moved_to(mesh, blend(&mesh.positions, |morph| Some(&morph.positions))?);
+    let authored = active.iter().filter(|(_, morph)| morph.normals.is_some()).count();
+    if authored == 0 {
+        return Ok(out);
+    }
+    // Morphs with their own normal deltas add them to normals that only the other morphs turn.
+    let turned = if authored == active.len() {
+        mesh.normals.clone()
+    } else {
+        let positions = blend(&mesh.positions, |morph| {
+            morph.normals.is_none().then_some(&morph.positions)
+        })?;
+        moved_to(mesh, positions).normals
+    };
+    out.normals = turned
+        .map(|normals| blend(&normals, |morph| morph.normals.as_ref()).map(|n| unit_normals(&n)))
+        .transpose()?;
+    Ok(out)
 }
 
 pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Result<Column<[f32; 3]>, kata_gpu::Error> {

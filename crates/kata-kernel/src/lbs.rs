@@ -1,4 +1,4 @@
-use glam::Mat4;
+use glam::{Mat3, Mat4};
 use kata_gpu::compute::{self as gpu, Program};
 use kata_model::{Column, Mesh};
 use std::sync::OnceLock;
@@ -138,6 +138,28 @@ pub fn skinned_normals(
         return Ok(values.into());
     }
     transform(mesh, values, matrices, 0., None, true).map_err(kata_gpu::Error)
+}
+
+/// Whether each vertex's blended linear matrix mirrors, which reverses the handedness of its tangent frame.
+#[must_use]
+pub fn mirrored(mesh: &Mesh, matrices: &[Mat4]) -> Vec<bool> {
+    let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+        return vec![false; mesh.positions.len()];
+    };
+    joints
+        .iter()
+        .zip(weights.iter())
+        .map(|(joints, weights)| {
+            let blended = joints
+                .iter()
+                .zip(weights)
+                .filter(|&(_, &weight)| weight != 0.0)
+                .fold(Mat3::ZERO, |sum, (&joint, &weight)| {
+                    sum + Mat3::from_mat4(matrices[usize::from(joint)]) * weight
+                });
+            blended.determinant() < 0.0
+        })
+        .collect()
 }
 
 pub fn pull(mesh: &Mesh, matrices: &[Mat4], goals: &[[f32; 4]], relative: bool) -> Result<Column<[f32; 3]>, String> {

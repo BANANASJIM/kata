@@ -1,6 +1,7 @@
 """Expression controls, pose composition and recomputation."""
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -101,3 +102,31 @@ def test_reversed_polygon_reports_earliest_triangle_minimum_once() -> None:
 def test_bind_requires_morphs() -> None:
     with pytest.raises(KeyError, match="morphs"):
         expression_mix(binds={"up": {"joints": {}}})
+
+
+def test_mix_ignores_unturned_joints_and_rejects_turns_without_an_axis() -> None:
+    def mix(degrees: float, axis: list[float]) -> dict[str, Any]:
+        turn = {"morphs": [], "joints": {"head": {"axis": axis, "degrees": degrees}}}
+        poses, _ = expression_mix(binds={"turn": turn}, mixes={"soft": {"turn": 0.5}})
+        return dict(poses.value["soft"]["joints"])
+
+    assert mix(0.0, [0.0, 0.0, 0.0]) == {}
+    assert mix(20.0, [0.0, 2.0, 0.0])["head"]["degrees"] == pytest.approx(10.0)
+    for axis in ([0.0, 0.0, 0.0], [float("nan"), 0.0, 1.0]):
+        with pytest.raises(ValueError, match="turns joint head"):
+            mix(20.0, axis)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_mix_rejects_non_finite_weights_and_degrees(bad: float) -> None:
+    def turn(degrees: float) -> dict[str, Any]:
+        return {"morphs": [], "joints": {"head": {"axis": [0.0, 1.0, 0.0], "degrees": degrees}}}
+
+    with pytest.raises(ValueError, match="joint head degrees"):
+        expression_mix(binds={"turn": turn(bad)})
+    with pytest.raises(ValueError, match="joint head degrees"):
+        expression_mix(kata.Data({"turn": turn(bad)}), mixes={"soft": {"turn": 0.0}})
+    with pytest.raises(ValueError, match="mix weight"):
+        expression_mix(binds={"turn": turn(0.0)}, mixes={"soft": {"turn": bad}})
+    with pytest.raises(ValueError, match=r"morph expression\.up weight"):
+        expression_mix(binds={"up": {"morphs": [{**BIND, "weight": bad}]}})

@@ -191,14 +191,8 @@ def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str,
 
     packed = packing.from_geometry(geometry)
     mesh: dict[str, Any] = {key: packed[key] for key in _MESH_FIELDS if key in packed}
-    attributes = {
-        name: spec["values"]
-        for name, spec in packed["attributes"].items()
-        if name != "rest"
-        and spec["level"] in ("point", "corner")
-        and spec["values"].dtype.kind == "f"
-        and spec["values"].ndim in (1, 2)
-    }
+    attributes = packing.vertex_floats(packed)
+    attributes.pop("rest", None)
     if attributes:
         mesh["attributes"] = attributes
     if slot in assign:

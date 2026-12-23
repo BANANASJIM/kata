@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{Attribute, Image, Material, Mesh, MinFilter, Morph, PartTree, Sampler, SemanticPath, Skeleton, Wrap};
+use kata_model::{
+    Attribute, Carry, Image, Level, Material, Mesh, MinFilter, Morph, PartTree, Sampler, SemanticPath, Skeleton, Wrap,
+    insert_column,
+};
 use serde_json::json;
 
 fn path(text: &str) -> SemanticPath {
@@ -500,4 +503,51 @@ fn lowercase_kata_corner_attributes_map_to_gltf_semantics() {
         back_mesh.attributes["color"].as_floats().expect("floats"),
         &[0.5, 0.25, 1.0, 0.8].repeat(4)[..]
     );
+}
+
+#[test]
+fn columns_of_several_levels_write_one_vertex_attribute_under_the_bare_name() {
+    let column = |level, width, rows: usize, value: f32| Attribute {
+        level,
+        carry: Carry::Majority,
+        ..Attribute::floats(width, vec![value; width * rows])
+    };
+    let mut mesh = Mesh {
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2]].into(),
+        uvs: Some(vec![[0.0; 2]; 3].into()),
+        ..Mesh::default()
+    };
+    for (name, width) in [("color", 4), ("uv1", 2), ("_FOO", 1)] {
+        for (level, rows, value) in [(Level::Point, 3, 0.25), (Level::Corner, 3, 0.75), (Level::Face, 1, 0.5)] {
+            insert_column(&mut mesh.attributes, name, column(level, width, rows, value));
+        }
+    }
+    // Only a point column fits the attribute here.
+    insert_column(&mut mesh.attributes, "tangent", column(Level::Point, 3, 3, 1.0));
+    insert_column(&mut mesh.attributes, "tangent", column(Level::Corner, 1, 3, 1.0));
+    let tree = PartTree {
+        parts: [(path("sheet"), mesh)].into(),
+        ..PartTree::default()
+    };
+    let built = gltf::build(&tree).expect("built");
+    let written = built.root["meshes"][0]["primitives"][0]["attributes"]
+        .as_object()
+        .expect("attributes");
+    assert_eq!(
+        written.keys().collect::<std::collections::BTreeSet<_>>(),
+        ["COLOR_0", "POSITION", "TANGENT", "TEXCOORD_0", "TEXCOORD_1", "_FOO"]
+            .map(String::from)
+            .iter()
+            .collect()
+    );
+    let (read, _) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
+    let read = &read.parts[&path("sheet")];
+    for name in ["color", "uv1", "_FOO"] {
+        let values = read.vertex_column(name).expect(name).as_floats().expect("floats");
+        assert!(
+            values.iter().all(|&v| (v - 0.75).abs() < f32::EPSILON),
+            "{name}: {values:?}"
+        );
+    }
 }

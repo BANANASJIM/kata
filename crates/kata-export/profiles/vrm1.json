@@ -118,5 +118,12 @@
       {"name": "right palm (toward -Y)", "bones": ["rightHand", "rightIndexProximal", "rightLittleProximal"], "normal": [0, -1, 0]}
     ]
   },
-  "notWritten": ["lookAt", "firstPerson"]
+  "lookAt": {
+    "head": "head",
+    "eyes": ["leftEye", "rightEye"],
+    "expressions": ["lookUp", "lookDown", "lookLeft", "lookRight"],
+    "bone": {"inputMaxValue": 90, "outputScale": 10},
+    "expression": {"inputMaxValue": 90, "outputScale": 1}
+  },
+  "notWritten": ["firstPerson"]
 }

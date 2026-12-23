@@ -146,6 +146,7 @@ def pose_skin(  # noqa: PLR0913
     bake: bool = False,
 ) -> Geometry:
     """Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions.
+    Authored normals and tangents turn with the morphed surface.
 
     The `part` filter matches the `slot` key in pose morphs from `rig_pose` and `expression_mix`.
 

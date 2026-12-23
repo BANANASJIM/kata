@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::bake::{bake_with_normals, morphed, skin_points};
 use crate::{driver, field};
 
+const SINGULAR: f32 = 1e-12;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pose {
@@ -215,6 +217,13 @@ pub fn matrix(rows: &[[f32; 4]; 4]) -> Mat4 {
 #[must_use]
 pub fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
     matrix.transpose().to_cols_array_2d()
+}
+
+/// The inverse of a joint's world matrix, unless its scale flattens space or it is not finite.
+#[must_use]
+pub fn inverted(world: Mat4) -> Option<Affine3A> {
+    let inverse = Affine3A::from_mat4(world).inverse();
+    (world.determinant().abs() > SINGULAR && inverse.is_finite()).then_some(inverse)
 }
 
 pub fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {

@@ -1,5 +1,6 @@
 """Bake expression controls, compose named poses and audit surface motion."""
 
+import math
 from collections import defaultdict
 from collections.abc import Mapping
 from graphlib import TopologicalSorter
@@ -30,16 +31,38 @@ def expression_bind(geometry: Geometry, *, iterations: int, controls: Profile) -
     return geometry.replace(point=deltas), {"residual_m": residual}
 
 
+def _check_finite(expression: str, what: str, value: float) -> None:
+    if not math.isfinite(value):
+        message = f"expression {expression} has {what} {value}; give a finite number"
+        raise ValueError(message)
+
+
+def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
+    for bind in pose["morphs"]:
+        _check_finite(name, f"morph {bind['morph']} weight", bind["weight"])
+    for joint, turn in pose["joints"].items():
+        _check_finite(name, f"joint {joint} degrees", turn["degrees"])
+
+
 def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
     morphs: dict[tuple[str, str], float] = defaultdict(float)
     rotations: dict[str, Any] = defaultdict(lambda: np.zeros(3))
     for name, weight in weights.items():
         pose = poses[name]
+        _check_finite(name, "mix weight", weight)
+        _check_pose(name, pose)
         for bind in pose["morphs"]:
             morphs[bind["slot"], bind["morph"]] += weight * bind["weight"]
         for joint, turn in pose["joints"].items():
+            degrees = turn["degrees"] * weight
+            if degrees == 0:
+                continue
             axis = np.asarray(turn["axis"], dtype=float)
-            rotations[joint] += axis / np.linalg.norm(axis) * turn["degrees"] * weight
+            length = np.linalg.norm(axis)
+            if not (np.isfinite(length) and length > 0):
+                message = f"expression {name} turns joint {joint} about {turn['axis']}; give a finite nonzero axis"
+                raise ValueError(message)
+            rotations[joint] += axis / length * degrees
     joints = {}
     for joint, vector in rotations.items():
         degrees = float(np.linalg.norm(vector))
@@ -65,6 +88,7 @@ def expression_mix(
     poses = dict(previous)
     for name, pose in (binds or {}).items():
         poses[name] = {"morphs": pose["morphs"], "joints": pose.get("joints", {})}
+        _check_pose(name, poses[name])
     recipes = mixes or {}
     for name in TopologicalSorter(recipes).static_order():
         if name in recipes:

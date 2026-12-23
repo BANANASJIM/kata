@@ -995,3 +995,109 @@ def test_read_gltf_pbr_factors_render_effective_metalness_and_roughness(tmp_path
     np.testing.assert_allclose(rgb_unit, rgb_scalar_metal, atol=0.03)
     # Confirm dielectric (factor=0.0) and metallic (factor=1.0) renders are clearly distinct.
     assert float(np.linalg.norm(rgb_scaled - rgb_unit)) > 0.15
+
+
+@pytest.mark.parametrize("mode", ["mask", "blend", "opaque"])
+def test_textured_opacity_round_trips_only_where_the_alpha_mode_reads_it(tmp_path: Path, mode: str) -> None:
+    lash = {"image": "image/lash", "texcoord": 0}
+    values: dict[str, Any] = {
+        "part/lash": Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+            corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},
+            face={"material": np.zeros(1, dtype=np.uint16)},
+            whole={"materials": ("material/lash",)},
+        ),
+        "material/lash": Data(
+            {
+                "open_pbr": {
+                    "base_color": lash,
+                    "geometry_opacity": {**lash, "component": "a", "factor": 0.5},
+                },
+                "draw": {"alpha_mode": mode},
+            }
+        ),
+        "image/lash": Image(np.array([[[90, 40, 20, 64], [90, 40, 20, 255]]], dtype=np.uint8), "srgb"),
+    }
+    glb, _ = kata.export_glb(values)
+    file = tmp_path / "lash.glb"
+    file.write_bytes(glb)
+    back, _ = kata.io.external.read(file)
+    material = back["material/lash"]
+    assert isinstance(material, Data)
+    opacity = material.value["open_pbr"]["geometry_opacity"]
+    if mode == "opaque":
+        assert opacity == pytest.approx(0.5)
+        return
+    assert opacity == {"image": "image/lash", "component": "a", "factor": pytest.approx(0.5)}
+    texture = back["image/lash"]
+    assert isinstance(texture, Image)
+    assert texture.pixels[0, :, 3].tolist() == [64, 255]
+
+
+def test_unskinned_meshes_take_their_world_transform_and_joint_nodes_keep_theirs(tmp_path: Path) -> None:
+    doc = _skinned_gltf()
+    body = doc["meshes"][0]
+    attributes = {key: body["primitives"][0]["attributes"][key] for key in ("POSITION", "NORMAL", "TEXCOORD_0")}
+    rigid = {**body, "name": "rigid", "primitives": [{**body["primitives"][0], "attributes": attributes}]}
+    doc["meshes"].append(rigid)
+    hips, spine, _ = doc["nodes"]
+    hips["mesh"] = 1
+    spine["children"] = [3]
+    turn = [0, 0, float(np.sqrt(0.5)), float(np.sqrt(0.5))]
+    doc["nodes"] += [
+        {"name": "eye", "mesh": 1},
+        {"name": "prop_root", "rotation": turn, "translation": [5, 0, 0], "children": [5]},
+        {"name": "prop", "mesh": 1, "scale": [-2, 2, 2]},
+    ]
+    doc["scenes"][0]["nodes"].append(4)
+    file = tmp_path / "rigid.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+
+    source_points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    for slot, height in (("part/hips", 1.0), ("part/eye", 1.2)):
+        part = values[slot]
+        assert isinstance(part, Geometry)
+        np.testing.assert_allclose(part.point["position"], source_points + np.array([0, height, 0]), atol=1e-6)
+        assert "skin_joint" not in part.point
+    for node, joint in (("hips", "hips"), ("eye", "spine")):
+        assert any(f'node "{node}" moves with joint {joint}' in loss for loss in report["losses"])
+
+    # A mirrored node keeps outward faces: Rz(90) * diag(-2, 2, 2) sends x to -2y and y to -2x.
+    prop = values["part/prop"]
+    assert isinstance(prop, Geometry)
+    np.testing.assert_allclose(prop.point["position"], [[5, 0, 0], [5, -2, 0], [3, 0, 0]], atol=1e-6)
+    np.testing.assert_allclose(
+        prop.point["morph/smile"], [[-0.2, 0.0, 0.0], [-0.4, 0.0, 0.0], [0.0, 0.0, 0.0]], atol=1e-6
+    )
+    a, b, c = prop.point["position"][prop.corner["point"]]
+    face_normal = np.cross(b - a, c - a)
+    np.testing.assert_allclose(prop.corner["normal"], np.tile(face_normal / np.linalg.norm(face_normal), (3, 1)))
+    assert not any('"prop"' in loss for loss in report["losses"])
+
+
+@pytest.mark.gpu
+def test_textured_opacity_factor_scales_the_rendered_alpha() -> None:
+    square = [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]
+    quad = Geometry.polygons(square, [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)},
+        whole={"materials": ("material/blush",)},
+    )
+    wall = Geometry.polygons([[2 * x, 2 * y, -0.3] for x, y, _ in square], [0, 1, 2, 3], 4)
+    texture = {"image": "image/blush"}
+
+    def pixel(color: list[float] | dict[str, Any], opacity: float | dict[str, Any]) -> list[int]:
+        values = {
+            "part/quad": quad,
+            "part/wall": wall.replace(whole={"materials": ("material/wall",)}),
+            "material/wall": Data({"open_pbr": {"base_color": [0.0, 0.0, 1.0]}}),
+            "material/blush": Data(
+                {"open_pbr": {"base_color": color, "geometry_opacity": opacity}, "draw": {"alpha_mode": "blend"}}
+            ),
+            "image/blush": Image(np.full((2, 2, 4), [255, 0, 0, 128], dtype=np.uint8), "srgb"),
+        }
+        picture = kata.render(values, [0, 0], look={"shader": "flat"}, size=(32, 32))
+        rgba: list[int] = picture.images["color"].pixels[16, 16].tolist()
+        return rgba
+
+    textured = pixel(texture, {**texture, "component": "a", "factor": 0.5})
+    np.testing.assert_allclose(textured, pixel([1.0, 0.0, 0.0], 0.5 * 128 / 255), atol=1)

@@ -1,5 +1,5 @@
 use super::{Cage, Edge, Ring, Row, Surface, blend, edge_key};
-use kata_model::{Attribute, Carry, Level, Mesh, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, insert_column};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -39,7 +39,10 @@ impl Sharpness {
             (EDGE_KEY, Level::Edge, Carry::EdgeSplit),
             (CORNER_KEY, Level::Point, Carry::Majority),
         ] {
-            let Some(attr) = mesh.attributes.get(key) else { continue };
+            // A column that only another level has is an error below.
+            let Some(attr) = mesh.column(level, key).or_else(|| mesh.attributes.get(key)) else {
+                continue;
+            };
             let Some(values) = attr
                 .as_floats()
                 .filter(|_| attr.level == level && attr.width == 1 && attr.carry == carry)
@@ -162,10 +165,11 @@ pub fn set_crease(mesh: &Mesh, edges: &[[usize; 2]], points: &[usize], value: f3
             }
         }
         if sharp.is_empty() {
-            out.attributes.remove(EDGE_KEY);
+            out.remove_column(Level::Edge, EDGE_KEY);
         } else {
-            out.attributes.insert(
-                EDGE_KEY.into(),
+            insert_column(
+                &mut out.attributes,
+                EDGE_KEY,
                 Attribute {
                     level: Level::Edge,
                     carry: Carry::EdgeSplit,
@@ -186,10 +190,11 @@ pub fn set_crease(mesh: &Mesh, edges: &[[usize; 2]], points: &[usize], value: f3
             values[i] = value;
         }
         if values.iter().all(|&v| v == 0.) {
-            out.attributes.remove(CORNER_KEY);
+            out.remove_column(Level::Point, CORNER_KEY);
         } else {
-            out.attributes.insert(
-                CORNER_KEY.into(),
+            insert_column(
+                &mut out.attributes,
+                CORNER_KEY,
                 Attribute {
                     carry: Carry::Majority,
                     ..Attribute::floats(1, cage.column.iter().map(|&i| values[i]).collect::<Vec<_>>())

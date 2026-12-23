@@ -9,7 +9,7 @@ pub use profile::{Profile, Scale};
 
 use glam::DVec3;
 use kata_kernel::field::displace_mesh;
-use kata_model::{Mesh, Skeleton};
+use kata_model::{Level, Mesh, Skeleton};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -118,7 +118,7 @@ impl Solution {
             (t.apply(point) - point).as_vec3()
         };
         let mut out = displace_mesh(mesh, &displace).unwrap_or_else(|| mesh.clone());
-        if out.attributes.contains_key("rest") {
+        if out.column(Level::Point, "rest").is_some() {
             let used = kata_kernel::field::referenced(&out);
             kata_kernel::field::carry_rest_with(&mut out, &used, &displace);
         }

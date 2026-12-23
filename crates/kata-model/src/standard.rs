@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Carry, Level, Spec, VectorTransform};
+use crate::{Carry, Level, Spec, VectorTransform, bare_name};
 
 const ATTRIBUTES: &str = include_str!("../../../python/kata/core/attributes.json");
 
@@ -90,6 +90,7 @@ impl CoreStandard {
 
     #[must_use]
     pub fn attribute(&self, level: Level, name: &str) -> Option<&ColumnSpec> {
+        let name = bare_name(name, level);
         let table = self.table(level);
         if let Some(spec) = table.get(name) {
             return Some(spec);

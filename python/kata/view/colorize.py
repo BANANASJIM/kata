@@ -438,8 +438,8 @@ def apply_glob_mask_colors(
 
 
 def _packed_corner_values(geometry: Geometry, attr_name: str) -> NDArray[Any]:
-    packed_geom = geometry.replace(edge={attr_name: None}) if attr_name in geometry.edge else geometry
-    return np.asarray(packing.from_geometry(packed_geom)["attributes"][attr_name]["values"]).reshape(-1)
+    packed = packing.from_geometry(geometry)
+    return np.asarray(packing.column(packed, "corner", attr_name)["values"]).reshape(-1)
 
 
 def apply_attribute_colors(

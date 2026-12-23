@@ -16,7 +16,7 @@ pub mod wrap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use glam::{DQuat, DVec3, Vec3};
-use kata_model::{Attribute, Carry, Level, Mesh, Morph, SkinRows, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, Morph, SkinRows, Values, bare_name, insert_column};
 
 pub const DEFAULT_CURVE_WIDTH: f32 = 0.02;
 pub const DEFAULT_CURVE_THICKNESS: f32 = 0.005;
@@ -428,7 +428,7 @@ fn build_id_to_row(mesh: &Mesh) -> Option<HashMap<u64, usize>> {
 
 fn read_point_f32(mesh: &Mesh, name: &str, default: f32, nonnegative: bool) -> Result<Vec<f32>, String> {
     let n = mesh.positions.len();
-    let Some(attr) = mesh.attributes.get(name) else {
+    let Some(attr) = mesh.column(Level::Point, name) else {
         return Ok(vec![default; n]);
     };
     if attr.width != 1 {
@@ -451,7 +451,7 @@ fn read_point_f32(mesh: &Mesh, name: &str, default: f32, nonnegative: bool) -> R
 
 fn read_point_normals(mesh: &Mesh) -> Result<(Vec<DVec3>, bool), String> {
     let n = mesh.positions.len();
-    let Some(attr) = mesh.attributes.get("curve_normal") else {
+    let Some(attr) = mesh.column(Level::Point, "curve_normal") else {
         return Ok((vec![DVec3::ZERO; n], false));
     };
     if attr.width != 3 {
@@ -476,12 +476,9 @@ fn read_point_normals(mesh: &Mesh) -> Result<(Vec<DVec3>, bool), String> {
 
 fn read_directed_edges(mesh: &Mesh, id_to_row: Option<&HashMap<u64, usize>>) -> Result<Vec<[usize; 2]>, String> {
     let n = mesh.positions.len();
-    let Some(attr) = mesh.attributes.get("point") else {
+    let Some(attr) = mesh.column(Level::Edge, "point") else {
         return Err("curve geometry must contain edge['point'] directed edges".into());
     };
-    if attr.level != Level::Edge {
-        return Err("attributes['point'] must be edge-level".into());
-    }
     let mut edges = Vec::new();
     if let Some(edge_ids) = &attr.edges {
         edges.reserve(edge_ids.len());
@@ -568,7 +565,8 @@ fn read_edge_attrs(
     let mut regions = BTreeMap::new();
     let mut extra = BTreeMap::new();
 
-    for (name, attr) in &mesh.attributes {
+    for (key, attr) in &mesh.attributes {
+        let name = bare_name(key, attr.level);
         if attr.level != Level::Edge || name == "point" {
             continue;
         }
@@ -599,7 +597,7 @@ fn read_edge_attrs(
                 }
             }
             if mask.iter().any(|&b| b) {
-                regions.insert(name.clone(), mask);
+                regions.insert(name.to_owned(), mask);
             }
         } else {
             let width = attr.width;
@@ -612,7 +610,7 @@ fn read_edge_attrs(
                 ),
             };
             extra.insert(
-                name.clone(),
+                name.to_owned(),
                 EdgeAttr {
                     carry: attr.carry,
                     width,
@@ -652,18 +650,14 @@ impl CurveGraph {
 
         let mut extra_point_attrs = BTreeMap::new();
         let mut part_attrs = BTreeMap::new();
-        for (name, attr) in &mesh.attributes {
+        for (key, attr) in &mesh.attributes {
+            let name = bare_name(key, attr.level);
             match attr.level {
-                Level::Point
-                    if !matches!(
-                        name.as_str(),
-                        "curve_width" | "curve_thickness" | "curve_twist" | "curve_normal"
-                    ) =>
-                {
-                    extra_point_attrs.insert(name.clone(), attr.clone());
+                Level::Point if !matches!(name, "curve_width" | "curve_thickness" | "curve_twist" | "curve_normal") => {
+                    extra_point_attrs.insert(name.to_owned(), attr.clone());
                 }
                 Level::Part => {
-                    part_attrs.insert(name.clone(), attr.clone());
+                    part_attrs.insert(name.to_owned(), attr.clone());
                 }
                 _ => {}
             }
@@ -1069,11 +1063,12 @@ impl CurveGraph {
             }
         }
         for (name, attr) in &self.part_attrs {
-            attributes.insert(name.clone(), attr.clone());
+            insert_column(&mut attributes, name, attr.clone());
         }
 
-        attributes.insert(
-            "point".to_owned(),
+        insert_column(
+            &mut attributes,
+            "point",
             Attribute {
                 level: Level::Edge,
                 carry: Carry::Derive,
@@ -1137,8 +1132,9 @@ impl CurveGraph {
             for (name, mask) in &self.edge_regions {
                 if mask.len() == e && mask.iter().any(|&b| b) {
                     let vals: Vec<i32> = mask.iter().map(|&b| i32::from(b)).collect();
-                    attributes.insert(
-                        name.clone(),
+                    insert_column(
+                        &mut attributes,
+                        name,
                         Attribute {
                             level: Level::Edge,
                             carry: Carry::EdgeSplit,
@@ -1151,8 +1147,9 @@ impl CurveGraph {
             }
             for (name, attr) in &self.extra_edge_attrs {
                 if attr.values.len() == e * attr.width {
-                    attributes.insert(
-                        name.clone(),
+                    insert_column(
+                        &mut attributes,
+                        name,
                         Attribute {
                             level: Level::Edge,
                             carry: attr.carry,

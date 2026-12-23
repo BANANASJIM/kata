@@ -90,6 +90,7 @@ def _slice_geometry(geometry: Geometry, face_mask: NDArray[np.bool_]) -> Geometr
 def _pack_part(geometry: Geometry, mat_name: str | None) -> dict[str, Any]:
     clean = geometry.replace(face={"material": None}) if "material" in geometry.face else geometry
     mesh = packing.from_geometry(clean)
+    mesh["morphs"] = {name: deltas for name, deltas in mesh["morphs"].items() if np.any(deltas)}
     if (
         len(mesh["indices"]) > 0
         and "point" in mesh["attributes"]
@@ -122,6 +123,7 @@ class _CollectedParts:
         self.taken_paths: set[str] = set()
         self.slot_to_targets: dict[str, list[str]] = {}
         self.path_to_targets: dict[str, list[str]] = {}
+        self.still_morphs: dict[str, set[str]] = {}
 
 
 def _split_part_materials(
@@ -222,6 +224,14 @@ def _collect_parts(
                 collected.referenced_materials.add(mat_slot)
             collected.parts[path] = _pack_part(geo, _material_name(mat_slot) if mat_slot else None)
             targets = [path]
+        morphs = {key.removeprefix(packing.MORPH) for key in geo.point if key.startswith(packing.MORPH)}
+        for target in targets:
+            collected.still_morphs[target] = morphs - collected.parts[target]["morphs"].keys()
+        still = set.intersection(*(collected.still_morphs[target] for target in targets))
+        if still:
+            _manifest_entry(
+                manifest, "dropped", f"part {path}", f"morphs that move no point: {', '.join(sorted(still))}"
+            )
         collected.slot_to_targets[slot] = targets
         collected.path_to_targets[path] = targets
     return collected
@@ -258,17 +268,14 @@ def _remap_bind(bind: Any, collected: _CollectedParts) -> list[Any]:
     if targets is None:
         norm = _try_normalize_path(part_ref)
         targets = collected.path_to_targets.get(norm, [norm]) if norm is not None else [part_ref]
-    if len(targets) > 1:
-        morph = bind.get("morph")
-        matching = [t for t in targets if morph in collected.parts[t].get("morphs", {})]
-        chosen = matching or targets
-        return [{**bind, "part": target} for target in chosen]
-    return [{**bind, "part": targets[0]}]
+    morph = bind.get("morph")
+    return [{**bind, "part": t} for t in targets if morph not in collected.still_morphs.get(t, ())]
 
 
 def _remap_mapping(
     mapping: dict[str, Any] | None,
     collected: _CollectedParts,
+    manifest: list[dict[str, Any]],
 ) -> dict[str, Any] | None:
     if mapping is None:
         return None
@@ -280,7 +287,13 @@ def _remap_mapping(
         if not isinstance(binds, (list, tuple)):
             remapped_exprs[name] = binds
             continue
-        remapped_exprs[name] = [item for bind in binds for item in _remap_bind(bind, collected)]
+        remapped_exprs[name] = []
+        for bind in binds:
+            moving = _remap_bind(bind, collected)
+            remapped_exprs[name] += moving
+            if not moving:
+                note = f"morph {bind['morph']} moves no point of part {bind['part']}; omitted the bind"
+                _manifest_entry(manifest, "dropped", f"expression {name}", note)
     return {**mapping, "expressions": remapped_exprs}
 
 

@@ -178,9 +178,9 @@ fn read_root_groups(roots: &Mesh, group_attr: Option<&str>) -> Result<(Vec<i32>,
     let Some(name) = group_attr else {
         return Ok((vec![0; n], None));
     };
-    let (resolved_name, attr) = if let Some(a) = roots.attributes.get(name) {
+    let (resolved_name, attr) = if let Some(a) = roots.column(Level::Point, name) {
         (name.to_owned(), a)
-    } else if let Some(a) = roots.attributes.get("region") {
+    } else if let Some(a) = roots.column(Level::Point, "region") {
         ("region".to_owned(), a)
     } else {
         return Err(format!(
@@ -210,8 +210,7 @@ fn read_root_groups(roots: &Mesh, group_attr: Option<&str>) -> Result<(Vec<i32>,
 }
 
 fn read_root_normals(roots: &Mesh, signed: &SignedSurface) -> Vec<DVec3> {
-    if let Some(attr) = roots.attributes.get("normal")
-        && attr.level == Level::Point
+    if let Some(attr) = roots.column(Level::Point, "normal")
         && attr.width == 3
         && let Some(vals) = attr.as_floats()
         && vals.len() == roots.positions.len() * 3
@@ -236,8 +235,8 @@ fn read_root_normals(roots: &Mesh, signed: &SignedSurface) -> Vec<DVec3> {
 }
 
 fn read_root_uvs(roots: &Mesh) -> Option<Vec<[f32; 2]>> {
-    let attr = roots.attributes.get("curve_root_uv")?;
-    if attr.level != Level::Point || attr.width != 2 {
+    let attr = roots.column(Level::Point, "curve_root_uv")?;
+    if attr.width != 2 {
         return None;
     }
     let vals = attr.as_floats()?;

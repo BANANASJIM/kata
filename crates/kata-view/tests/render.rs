@@ -1601,3 +1601,26 @@ fn hybrid_directional_threshold_closeup_step_ramp_is_not_overblurred() {
         "close-up multi-stop step ramp must not be over-blurred by adaptive_width; pure green count={pure_green_mid}"
     );
 }
+
+#[test]
+fn a_corner_color_is_drawn_beside_point_and_face_columns_of_its_name() {
+    let column = |level, rows: usize, rgba: [f32; 4]| kata_model::Attribute {
+        level,
+        ..kata_model::Attribute::floats(4, rgba.repeat(rows))
+    };
+    let corner = (kata_model::Level::Corner, 4, [0.1, 0.8, 0.2, 1.0]);
+    let point = (kata_model::Level::Point, 4, [1.0, 0.0, 0.0, 1.0]);
+    let face = (kata_model::Level::Face, 2, [0.0, 0.0, 1.0, 1.0]);
+    let drawn = |columns: &[(kata_model::Level, usize, [f32; 4])]| {
+        let mut mesh = rect(-1.0, 1.0, 0.0);
+        for &(level, rows, rgba) in columns {
+            kata_model::insert_column(&mut mesh.attributes, "color", column(level, rows, rgba));
+        }
+        draw(&[("quad", mesh)], r#"{"shading": "hybrid", "msaa": false}"#, OPTIONS).linear
+    };
+    let expected = drawn(&[corner]);
+    assert_ne!(expected, drawn(&[point]));
+    assert_eq!(expected, drawn(&[corner, face]));
+    assert_eq!(expected, drawn(&[face, corner, point]));
+    assert_eq!(drawn(&[]), drawn(&[face]));
+}

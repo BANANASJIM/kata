@@ -6,7 +6,7 @@ use kata_model::{Report, Skeleton};
 
 use crate::import::Names;
 
-use super::{Error, IDENTITY, label};
+use super::{Error, IDENTITY, label, place};
 
 pub(super) struct Skins {
     pub(super) skeleton: Option<Skeleton>,
@@ -126,12 +126,7 @@ fn rest_pose(
     joints: &[Joint],
     report: &mut Report,
 ) -> Result<(Vec<Option<usize>>, Vec<Trs>), Error> {
-    let mut parent = vec![None; document.nodes().len()];
-    for node in document.nodes() {
-        for child in node.children() {
-            parent[child.index()] = Some(node.index());
-        }
-    }
+    let parent = place::parents(document);
     let original = |node: usize| {
         joints
             .iter()
@@ -146,19 +141,14 @@ fn rest_pose(
             trs.push(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]));
             continue;
         }
-        let mut between = Vec::new();
-        let mut above = parent[joint.node.index()];
-        while let Some(node) = above.filter(|&node| original(node).is_none()) {
-            if between.len() == nodes.len() {
-                return Err(Error::Unsupported(format!(
-                    "the nodes above joint {} form a cycle; glTF nodes form trees",
-                    label(&joint.node)
-                )));
-            }
-            between.push(&nodes[node]);
-            above = parent[node];
-        }
-        parents.push(above.and_then(original));
+        let line = place::lineage(&parent, joint.node.index())?;
+        let above = line[1..].iter().position(|&node| original(node).is_some());
+        let between: Vec<&Node> = line[1..]
+            .iter()
+            .take(above.unwrap_or(line.len()))
+            .map(|&node| &nodes[node])
+            .collect();
+        parents.push(above.and_then(|at| original(line[at + 1])));
         if matches!(joint.node.transform(), gltf::scene::Transform::Matrix { .. }) {
             report.losses.push(format!(
                 "joint {} matrix decomposed into translation, rotation, scale",
