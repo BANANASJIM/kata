@@ -21,6 +21,7 @@ from kata.kernels.mesh.seam_curve import (
     eval_unit_stencils,
     limit_stencils,
     loop_corner_sharpness,
+    residual_sharpness,
 )
 from kata.kernels.mesh.topology import (
     EPS,
@@ -599,20 +600,20 @@ def _pin_seam_morphs(
 
 
 def _sync_corner_sharpness(
-    source: SeamMesh,
+    sharp_s: NDArray[np.float64],
     target: SeamMesh,
-    loop_s: Sequence[int],
     seam_rows: Sequence[int],
 ) -> tuple[dict[str, NDArray[np.float32]], int]:
-    """Give the target seam the corner sharpness that remains at its subdivision level, clearing any other value.
+    """Give the target seam what remains of `sharp_s` at its subdivision level, clearing any other value.
 
-    A target coarser than, or not an integer multiple of, the source has no matching level and keeps its own column.
+    Each subdivision doubles the loop, so a target whose vertex count is not the source's times a power of two has no
+    matching level and keeps its own column.
     """
-    ratio, remainder = divmod(len(seam_rows), len(loop_s))
-    if remainder:
+    ratio, remainder = divmod(len(seam_rows), len(sharp_s))
+    if remainder or ratio.bit_count() != 1:
         return {}, 0
     synced = np.zeros(len(seam_rows), dtype=np.float32)
-    synced[::ratio] = np.maximum(loop_corner_sharpness(source.point, loop_s) - math.log2(ratio), 0.0)
+    synced[::ratio] = residual_sharpness(sharp_s, ratio.bit_length() - 1)
     changed = int(np.count_nonzero(synced != loop_corner_sharpness(target.point, seam_rows)))
     if not changed:
         return {}, 0
@@ -768,7 +769,7 @@ def sync_seam(
     if opts.sync_position and float(opts.position_blend) > 0.0:
         new_pos, pos_updates = _sync_positions(target, pos_t, ref_pos, band, float(opts.position_blend))
         point_updates.update(pos_updates)
-        corner_sharpness, corners_synced = _sync_corner_sharpness(source, target, loop_s, seam_rows)
+        corner_sharpness, corners_synced = _sync_corner_sharpness(sharp_s, target, seam_rows)
         point_updates.update(corner_sharpness)
 
     pinned_morphs = 0

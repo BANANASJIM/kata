@@ -263,6 +263,7 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_subd_cage,
         surface::kernel_surface_loft_grid,
         surface::kernel_surface_patch,
+        surface::kernel_subd_max_sharpness,
         surface::kernel_subd_evaluate,
         surface::kernel_subd_fit,
         surface::kernel_subd_measure,

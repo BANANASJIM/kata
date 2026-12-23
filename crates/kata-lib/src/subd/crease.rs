@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 #[derive(Deserialize)]
 pub struct Policy {
-    max_sharpness: u32,
+    pub max_sharpness: u32,
     pub fan_valence: usize,
 }
 

@@ -82,6 +82,11 @@ def surface_patch(patch: Mapping[str, Any]) -> tuple[Mesh, dict[str, Any]]:
     return _mesh(part), report
 
 
+def subd_max_sharpness() -> int:
+    """Largest crease or corner sharpness that subdivision accepts."""
+    return _kata.kernel_subd_max_sharpness()
+
+
 def subd_evaluate(cage: Mesh, level: int, *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
     part, report = _kata.kernel_subd_evaluate(_part(cage), level, derivatives)
     return {**_mesh(part), "landmarks": part.landmarks}, report

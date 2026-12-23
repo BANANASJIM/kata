@@ -1015,11 +1015,25 @@ def _parity_subd_check(
         subd_pos, loops = coarse.eval_boundary(level)
     except ValueError as exc:
         return None, f"subd evaluation failed: {exc}"
+    if not loops:
+        return None, "subd evaluated mesh has no open boundary loop"
     loop = _closest_loop_to_points(subd_pos, loops, coarse.mesh.point["position"][coarse.rows])
-    shared = math.gcd(2**level, ratio)
-    stride = 2**level // shared
+    split = 2**level
+    if len(loop) != len(coarse.rows) * split:
+        return None, (
+            f"subd boundary loop count mismatch: {len(loop)} at level {level}, expected {len(coarse.rows) * split} "
+            f"from the {len(coarse.rows)}-vertex seam loop"
+        )
+    # Subdivision keeps cage vertices at their control columns, so the phase is exact where midpoints lie nearer.
+    columns = _control_columns(coarse.mesh.point["id"])
+    cage = {columns[row] for row in coarse.rows}
+    phase = next((k for k in range(split) if set(loop[k::split]) == cage), None)
+    if phase is None:
+        return None, "seam loop vertices are not on one subd boundary loop"
+    shared = math.gcd(split, ratio)
+    stride = split // shared
     samples = fine_pos[:: ratio // shared]
-    gap = min(match_loop_order(samples, range(len(samples)), subd_pos, loop[k::stride])[2] for k in range(stride))
+    _, _, gap = match_loop_order(samples, range(len(samples)), subd_pos, loop[phase % stride :: stride])
     issue = f"subd boundary gap {gap:.6g} m exceeds tolerance {tolerance_m:.6g} m" if gap > tolerance_m else None
     return gap, issue
 

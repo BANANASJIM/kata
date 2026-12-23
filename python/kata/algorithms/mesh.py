@@ -344,10 +344,13 @@ def seam_sync(  # noqa: PLR0913
     loops (or uses explicit ordered stable point-ID loops `source_loop` / `target_loop`), supporting exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
     Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
-    positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam `source`'s
-    `point["corner_sharpness"]`, reduced by one per subdivision level at a finer target and cleared where `source` has
-    none. A coarser target takes matching `source` vertices as its control points and keeps its own sharpness, so its
-    limit curve runs slightly inside `source`'s loop. Pins seam `point["morph/*"]` deltas
+    positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam the
+    `point["corner_sharpness"]` that pins `source`'s boundary, including creases that end on it. That sharpness drops by
+    one per subdivision level at a finer target and is cleared where `source` has none. A target whose vertex count is
+    not `source`'s times a power of two (such as `30v -> 90v`) has no matching level and keeps its own sharpness. A
+    coarser target takes matching `source` vertices as its control points, so its limit curve runs slightly inside
+    `source`'s loop. Sharpness above the subdivision maximum is a hard corner that the curve passes through and that
+    never decays, but `subd_evaluate` and `check_subd` refuse it. Pins seam `point["morph/*"]` deltas
     (`pin_morphs=True`) with smooth transition-ring ramp-in, adopts `source`'s boundary normals into
     `corner["normal"]` (and `corner["shading_normal"]` when present on either mesh) and `point["outline_normal"]`
     with smooth `transition_rings` interior falloff, and synchronizes normalized `(skin_joint, skin_weight)` rows.
