@@ -171,7 +171,7 @@ impl Maps {
                 return Layer::empty();
             };
             let mask = spec.caster_mask.unwrap_or(1u32 << index);
-            let direction = spec.frame.map_or(key, |frame| {
+            let direction = spec.frame.as_deref().map_or(key, |frame| {
                 let forward = Vec3::from(light::frame_basis(view.frames, frame, view.camera)[2]);
                 forward
                     .lerp(key, spec.follow.clamp(0.0, 1.0))

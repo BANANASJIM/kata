@@ -6,7 +6,6 @@ struct KataHost {
     colors: array<vec4<f32>, LIGHTS>,
     ambient: vec4<f32>,
     rim: vec4<f32>,
-    head: array<vec4<f32>, 3>,
     params: vec4<f32>,
     clock: vec4<f32>,
     right: vec4<f32>,
@@ -29,6 +28,7 @@ struct KataMaterial {
     fuzz: vec4<f32>,
     subsurface: vec4<f32>,
     extras: vec4<f32>,
+    frame: array<vec4<f32>, 3>,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;

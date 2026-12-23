@@ -1,7 +1,7 @@
 mod common;
 use common::{Fixture, OPTIONS, RECIPE, front, quad, render, scene};
 use kata_model::{ColorSpace, Mesh};
-use kata_view::{Basis, Frame, Frames, Options, Output, Recipe, TextureData};
+use kata_view::{Basis, Frames, Options, Output, Recipe, TextureData};
 use serde_json::{Value, json};
 
 fn camera(fields: &str) -> Value {
@@ -315,25 +315,27 @@ fn a_blend_layer_composites_with_its_alpha_over_what_lies_behind_while_the_geome
 #[test]
 fn a_light_turns_with_its_frame_and_falls_back_to_the_camera() {
     let fixture = scene(&[("quad", quad(0.0))]);
-    let lighting = r#"{"lights": [{"frame": "head", "direction": {"yaw": 90, "pitch": 0}, "color": [1, 1, 1],
+    let lighting = r#"{"lights": [{"frame": "lamp", "direction": {"yaw": 90, "pitch": 0}, "color": [1, 1, 1],
         "intensity": 1.0}], "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0}"#;
     let recipe: Recipe = serde_json::from_str(&with(RECIPE, &format!(r#""lighting": {lighting}"#))).expect("recipe");
     let options: Options = serde_json::from_str(OPTIONS).expect("options");
     let lit = |frames: Frames| fixture.draw(&front(), &recipe, &options, &frames).expect("render");
     let turned: Basis = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
     let upright: Basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let head = lit(Frames::from([(Frame::Head, turned), (Frame::Body, upright)]));
-    assert_eq!(head.lit.lights[0].frame, Frame::Head);
-    assert!(close(head.lit.lights[0].direction, [0.0, 0.0, -1.0]), "{:?}", head.lit);
-    assert_eq!(head.defaults, Vec::<String>::new());
-    let body = lit(Frames::from([(Frame::Body, turned)]));
-    assert_eq!(body.lit.lights[0].frame, Frame::Body);
-    assert_eq!(
-        body.defaults,
-        ["lighting.lights[0].frame: \"body\", as the character has no \"head\" joint"]
+    let named = lit(Frames::from([("lamp".into(), turned), ("other".into(), upright)]));
+    assert_eq!(named.lit.lights[0].frame, "lamp");
+    assert!(
+        close(named.lit.lights[0].direction, [0.0, 0.0, -1.0]),
+        "{:?}",
+        named.lit
     );
-    let camera = lit(Frames::new());
-    assert_eq!(camera.lit.lights[0].frame, Frame::Camera);
+    assert_eq!(named.defaults, Vec::<String>::new());
+    let camera = lit(Frames::from([("other".into(), turned)]));
+    assert_eq!(camera.lit.lights[0].frame, "camera");
+    assert_eq!(
+        camera.defaults,
+        ["lighting.lights[0].frame: \"camera\", as frames has no \"lamp\""]
+    );
     assert!(
         close(camera.lit.lights[0].direction, [1.0, 0.0, 0.0]),
         "{:?}",
@@ -618,7 +620,7 @@ fn generic_selective_shadow_layers_isolate_caster_and_receiver_masks() {
             "resolution": 256,
             "layers": [
                 {"caster_mask": 1},
-                {"caster_mask": 2, "frame": "head", "follow": 0.8, "fit_casters": true}
+                {"caster_mask": 2, "frame": "caster", "follow": 0.8, "fit_casters": true}
             ]
         }
     }))
@@ -638,6 +640,10 @@ fn generic_selective_shadow_layers_isolate_caster_and_receiver_masks() {
     let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
     options.size = [64, 64];
     let out = render(&fixture, &recipe, &options).expect("render");
+    assert_eq!(
+        out.defaults,
+        ["shadows.layers[1].frame: \"camera\", as frames has no \"caster\""]
+    );
     let lit_layer0 = out.linear[38 * 64 + 20][0];
     let shadowed_layer1 = out.linear[38 * 64 + 44][0];
     assert!(
@@ -1538,6 +1544,174 @@ fn hybrid_directional_threshold_uses_filtered_ramp_elevation_fallback_and_mask()
         side_width > 0.5 && grazing_width > side_width * 1.4,
         "expected smooth AA band at side ({side_width:.3}) and wider adaptive band near front ({grazing_width:.3})"
     );
+}
+
+fn threshold_material(toon: &serde_json::Value) -> serde_json::Value {
+    let mut material = json!({
+        "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+        "kata_toon": {
+            "shade_color": [0.0, 0.0, 1.0],
+            "gi_equalization": 0.0,
+            "ramp": {
+                "stops": [
+                    {"at": -0.1, "color": "shade"},
+                    {"at": 0.0, "color": [0.0, 1.0, 0.0]},
+                    {"at": 0.1, "color": "base"}
+                ]
+            },
+            "shadow_threshold": {"image": "image/sdf"}
+        }
+    });
+    let fields = toon.as_object().expect("toon fields").clone();
+    material["kata_toon"].as_object_mut().expect("kata_toon").extend(fields);
+    material
+}
+
+/// Two threshold-mapped quads side by side, each with its own material.
+fn threshold_pair(left: &serde_json::Value, right: &serde_json::Value) -> Fixture {
+    let (quad, images) = directional_threshold_fixture();
+    let mut fixture = Fixture {
+        images,
+        ..Fixture::default()
+    };
+    for (name, x, toon) in [("left", -1.0, left), ("right", 1.0, right)] {
+        let mut part = quad.clone();
+        part.positions = quad.positions.iter().map(|&[px, py, pz]| [px + x, py, pz]).collect();
+        part.material = Some(format!("material/{name}"));
+        fixture.parts.insert(name.into(), part);
+        fixture
+            .materials
+            .insert(format!("material/{name}"), threshold_material(toon));
+    }
+    fixture
+}
+
+/// The middle row of each quad of a pair, lit from `direction` in the frame named `light`.
+fn threshold_rows(
+    fixture: &Fixture,
+    light: &str,
+    direction: [f32; 3],
+    frames: &Frames,
+) -> (Output, [Vec<[f32; 4]>; 2]) {
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": "hybrid",
+        "lighting": {
+            "lights": [{"frame": light, "direction": direction, "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        }
+    }))
+    .expect("recipe");
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [128, 64];
+    let camera = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2, "aspect": 2});
+    let out = fixture.draw(&camera, &recipe, &options, frames).expect("render");
+    let row = &out.linear[32 * 128..33 * 128];
+    let rows = [row[..64].to_vec(), row[64..].to_vec()];
+    (out, rows)
+}
+
+fn same_row<'a>(a: impl IntoIterator<Item = &'a [f32; 4]>, b: impl IntoIterator<Item = &'a [f32; 4]>) -> bool {
+    a.into_iter()
+        .zip(b)
+        .all(|(a, b)| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.02))
+}
+
+fn axes(turn: glam::Quat) -> Basis {
+    [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z].map(|axis| (turn * axis).to_array())
+}
+
+#[test]
+fn each_material_shades_by_the_frame_it_names() {
+    let fixture = threshold_pair(
+        &json!({"reference_frame": "crate"}),
+        &json!({"reference_frame": "lamp.B"}),
+    );
+    let upright = axes(glam::Quat::IDENTITY);
+    let about = axes(glam::Quat::from_rotation_y(std::f32::consts::PI));
+    let frames = |right| Frames::from([("crate".into(), upright), ("lamp.B".into(), right)]);
+
+    let (out, [left, right]) = threshold_rows(&fixture, "camera", [1.0, 0.0, 0.0], &frames(upright));
+    assert_eq!(out.defaults, Vec::<String>::new());
+    assert!(left[8][2] > 0.9 && left[56][0] > 0.9, "{left:?}");
+    assert!(same_row(&left, &right));
+
+    // Turned about, the second object has the light on its left, which reads the map mirrored about u = 0.5.
+    let (_, [still, turned]) = threshold_rows(&fixture, "camera", [1.0, 0.0, 0.0], &frames(about));
+    assert!(same_row(&left, &still), "one object's frame must not shade another");
+    assert!(same_row(&left, turned.iter().rev()), "{turned:?}");
+}
+
+#[test]
+fn a_threshold_map_depends_only_on_the_light_in_its_frame() {
+    let toon = json!({"reference_frame": "prop"});
+    let fixture = threshold_pair(&toon, &toon);
+    let posed = |turn| Frames::from([("prop".into(), axes(turn))]);
+    let direction = [0.6, 0.2, 0.7];
+    let (_, [rest, _]) = threshold_rows(&fixture, "prop", direction, &posed(glam::Quat::IDENTITY));
+    let turn = glam::Quat::from_euler(glam::EulerRot::YXZ, 2.1, 0.5, -0.8);
+    let (_, [posed_with_light, _]) = threshold_rows(&fixture, "prop", direction, &posed(turn));
+    assert!(same_row(&rest, &posed_with_light));
+    let (_, [posed_alone, _]) = threshold_rows(&fixture, "camera", direction, &posed(turn));
+    assert!(!same_row(&rest, &posed_alone));
+}
+
+#[test]
+fn a_material_frame_the_caller_lacks_follows_the_camera_and_is_reported() {
+    let fixture = threshold_pair(&json!({"reference_frame": "gone"}), &json!({}));
+    let (out, [named, unnamed]) = threshold_rows(&fixture, "camera", [1.0, 0.0, 0.0], &Frames::new());
+    assert!(same_row(&named, &unnamed));
+    assert_eq!(
+        out.defaults,
+        ["material/left: kata_toon.reference_frame: \"camera\", as frames has no \"gone\""]
+    );
+    let [left, right] = &out.coverage[..] else {
+        panic!("{:?}", out.coverage)
+    };
+    let defaulted = |coverage: &kata_view::Coverage| {
+        let mut found = coverage.defaults.iter();
+        found.any(|entry| entry.semantic == "kata_toon.reference_frame" && entry.value == "camera")
+    };
+    assert!(!defaulted(left) && defaulted(right));
+
+    // A program that never reads the frame leaves the name unread instead.
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "toon"})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let toon = render(&fixture, &recipe, &options).expect("render");
+    assert_eq!(toon.defaults, Vec::<String>::new());
+    let losses = &toon.losses;
+    assert!(
+        losses.iter().any(|loss| loss.contains("kata_toon.reference_frame")),
+        "{losses:?}"
+    );
+}
+
+#[test]
+fn a_reference_frame_must_be_a_name() {
+    let fixture = threshold_pair(&json!({"reference_frame": 3}), &json!({}));
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid"})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let error = render(&fixture, &recipe, &options).expect_err("a number names no frame");
+    assert!(
+        error
+            .to_string()
+            .contains("kata_toon.reference_frame must name a frame, got 3"),
+        "{error}"
+    );
+}
+
+#[test]
+fn shadow_transition_sets_the_edge_width_and_the_elevation_fade() {
+    let green = |row: &[[f32; 4]]| -> f32 { row.iter().map(|pixel| pixel[1]).sum() };
+    let fixture = threshold_pair(&json!({}), &json!({"shadow_transition": {"width": 0.15}}));
+    let (_, [narrow, wide]) = threshold_rows(&fixture, "camera", [1.0, 0.0, 0.0], &Frames::new());
+    assert!(green(&wide) > 2.0 * green(&narrow));
+
+    // At 60 degrees up the unit light direction is 0.5 long on the horizontal plane.
+    let fixture = threshold_pair(&json!({}), &json!({"shadow_transition": {"horizontal_end": 0.3}}));
+    let (_, [faded, full]) = threshold_rows(&fixture, "camera", [0.5, 0.866_025_4, 0.0], &Frames::new());
+    assert!(full[8][2] > 0.9 && faded[8][2] < 0.7, "{:?} {:?}", full[8], faded[8]);
 }
 
 #[test]

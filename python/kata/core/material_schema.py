@@ -6,6 +6,8 @@ MATERIAL_PREFIX = "material/"
 IMAGE_PREFIX = "image/"
 MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
 
+# `shadow_threshold` needs a UV chart mirror-symmetric about u = 0.5, UV1 by convention: `shadow_threshold_uv` in
+# `assets/protocol.json`.
 KATA_TOON_KEYS = frozenset(
     {
         "shade_color",
@@ -19,6 +21,8 @@ KATA_TOON_KEYS = frozenset(
         "ramp",
         "shadow_threshold",
         "shadow_threshold_mask",
+        "shadow_transition",
+        "reference_frame",
         "specular_band",
     }
 )

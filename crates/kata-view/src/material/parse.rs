@@ -526,6 +526,14 @@ fn parse_outline(value: &Value) -> Option<OutlineState> {
     })
 }
 
+fn parse_reference_frame(name: &str, value: &Value) -> Result<String, Error> {
+    value.as_str().map(str::to_owned).ok_or_else(|| {
+        Error::Material(format!(
+            "{name}: kata_toon.reference_frame must name a frame, got {value}"
+        ))
+    })
+}
+
 pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -> Result<Prepared, Error> {
     for name in input.materials.keys() {
         slot(name, "material/")?;
@@ -581,6 +589,11 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
         let outline = sections.kata_toon.get("outline").and_then(parse_outline);
         let ramp = parse_ramp(&sections.kata_toon);
         let has_toon = !sections.kata_toon.is_empty();
+        let reference_frame = sections
+            .kata_toon
+            .get("reference_frame")
+            .map(|value| parse_reference_frame(name, value))
+            .transpose()?;
         out.materials.insert(
             name.to_owned(),
             StructuredMaterial {
@@ -589,6 +602,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
                 outline,
                 ramp,
                 has_toon,
+                reference_frame,
                 raw_open_pbr: sections.open_pbr,
                 raw_kata_toon: sections.kata_toon,
                 raw_draw: sections.draw,

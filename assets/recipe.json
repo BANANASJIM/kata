@@ -28,7 +28,6 @@
         "time": 0,
         "seed": 0
       }
-    },
-    "frames": {"head": "head", "body": "pelvis"}
+    }
   }
 }

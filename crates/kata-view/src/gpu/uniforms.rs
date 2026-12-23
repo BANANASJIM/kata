@@ -5,7 +5,7 @@ use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::View;
 use crate::draw;
-use crate::light::LIGHTS;
+use crate::light::{CAMERA, LIGHTS, frame_basis};
 use crate::material::{
     BlendMode, CoreSurface, DrawState, StructuredMaterial, TextureBinding, base_factor, ramp_bounds,
 };
@@ -38,7 +38,6 @@ pub(super) struct KataHost {
     colors: [[f32; 4]; LIGHTS],
     ambient: [f32; 4],
     rim: [f32; 4],
-    head: [[f32; 4]; 3],
     params: [f32; 4],
     clock: [f32; 4],
     right: [f32; 4],
@@ -50,13 +49,7 @@ pub(super) struct KataHost {
 impl KataHost {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub(super) fn new(view: &View, matrix: Mat4) -> Self {
-        let View {
-            camera,
-            lit,
-            head,
-            size,
-            ..
-        } = *view;
+        let View { camera, lit, size, .. } = *view;
         let [right, up, forward] = camera.basis().map(|axis| axis.to_array());
         let light = |slot| lit.lights.get(slot);
         let (rim, power) = lit.rim.map_or(([0.0; 3], 1.0), |rim| {
@@ -70,7 +63,6 @@ impl KataHost {
             colors: std::array::from_fn(|slot| light(slot).map_or([0.0; 4], |l| xyz(l.color, 0.0))),
             ambient: xyz(lit.ambient.color.map(|channel| channel * lit.ambient.intensity), 0.0),
             rim: xyz(rim, power),
-            head: head.map(|axis| xyz(axis, 0.0)),
             params: [lit.lights.len() as f32, flag(camera.is_perspective()), 0.0, 0.0],
             clock: [lit.time, lit.seed as f32, lit.cool, flag(view.msaa)],
             right: xyz(right, camera.pixel(size, 1.0) as f32),
@@ -115,6 +107,7 @@ pub(super) struct KataMaterial {
     fuzz: [f32; 4],
     subsurface: [f32; 4],
     extras: [f32; 4],
+    frame: [[f32; 4]; 3],
 }
 
 impl KataMaterial {
@@ -134,6 +127,7 @@ impl KataMaterial {
         let has_toon = material.is_some_and(|m| m.has_toon);
         let texture = Transform::new(surface.base_color_texture.as_ref(), has_toon);
         let recv = draw_state.receive_shadow;
+        let frame = material.and_then(|m| m.reference_frame.as_deref()).unwrap_or(CAMERA);
         Self {
             base,
             pbr: [surface.metalness, surface.roughness, start, end],
@@ -162,6 +156,7 @@ impl KataMaterial {
             fuzz: xyz(surface.fuzz_color, surface.fuzz_weight),
             subsurface: xyz(surface.subsurface_color, surface.subsurface_weight),
             extras: [surface.fuzz_roughness, flag(smooth_grazing), 0.0, 0.0],
+            frame: frame_basis(view.frames, frame, view.camera).map(|axis| xyz(axis, 0.0)),
         }
     }
 }

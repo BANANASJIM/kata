@@ -30,7 +30,8 @@ fn kata_color(
     ctx.ambient = kata_host.ambient.rgb;
     ctx.rim_color = kata_host.rim.rgb;
     ctx.rim_power = kata_host.rim.w;
-    ctx.head = Frame(kata_host.head[0].xyz, kata_host.head[1].xyz, kata_host.head[2].xyz);
+    let frame = kata_material.frame;
+    ctx.reference_frame = Frame(frame[0].xyz, frame[1].xyz, frame[2].xyz);
     ctx.time = kata_host.clock.x;
     ctx.seed = u32(kata_host.clock.y);
     ctx.cool = kata_host.clock.z;

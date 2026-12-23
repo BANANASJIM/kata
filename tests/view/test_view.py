@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -1441,3 +1441,48 @@ def test_baked_threshold_map_renders_through_hybrid_filtered_ramp_and_mask() -> 
     # Top half (mask=0): N.L = 0 -> uniform green mid-stop across both left and right.
     assert int(rgb[10, 10, 1]) > 150
     assert int(rgb[10, 54, 1]) > 150
+
+
+@pytest.mark.gpu
+def test_hybrid_directional_threshold_follows_the_named_frame_of_each_material() -> None:
+    ramp = np.tile(np.linspace(0.0, 1.0, 64, dtype=np.float32), (64, 1))
+    values: dict[str, Any] = {"image/threshold": kata.Image(ramp, "linear")}
+    for name, x in (("left", -0.5), ("right", 0.5)):
+        values[name] = _quad((x, 0.0), material=f"material/{name}", with_uv=True)
+        values[f"material/{name}"] = shading.material_set(
+            open_pbr={"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            kata_toon={
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "shadow_threshold": {"image": "image/threshold"},
+                "reference_frame": f"{name}.prop",
+            },
+        )
+    lighting = {
+        "lights": [{"frame": "camera", "direction": [1.0, 0.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 2.0}
+    upright = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    turned = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]
+
+    def draw(frames: dict[str, Any]) -> kata.Picture:
+        look = {"shader": "hybrid", "lighting": lighting, "frames": frames}
+        return kata.render(values, cam, look=look, size=(128, 64))
+
+    pic = draw({"left.prop": upright, "right.prop": turned})
+    row = pic.images["color"].pixels[32, :, :3].astype(int)
+    assert row[8, 2] > 240
+    assert row[56, 0] > 240
+    # The light is on the turned object's left, so it reads the map mirrored about u = 0.5.
+    np.testing.assert_allclose(row[64:], row[:64][::-1], atol=8)
+    assert not pic.report.value["defaults"]
+    assert set(pic.look.value["frames"]) == {"left.prop", "right.prop"}
+
+    lacking = draw({"left.prop": upright})
+    np.testing.assert_allclose(lacking.images["color"].pixels[32, 64:, :3], row[:64], atol=8)
+    assert list(lacking.report.value["defaults"]) == [
+        'material/right: kata_toon.reference_frame: "camera", as frames has no "right.prop"'
+    ]

@@ -65,7 +65,8 @@ struct ShadingContext {
     // rim colour times intensity, and its Fresnel power; black without a rim
     rim_color: vec3<f32>,
     rim_power: f32,
-    head: Frame,
+    // The frame the material names in kata_toon.reference_frame, else the camera's, whose forward points at the viewer.
+    reference_frame: Frame,
     time: f32,
     seed: u32,
     cool: f32,

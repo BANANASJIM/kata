@@ -626,8 +626,16 @@ def material_set(
       "color", "lighting_mix", "recess"}`, `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`,
       `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b], "cool": ...}],
       "interpolation": "linear"|"smooth"|"step", "rows": {"<id>": {"stops": [...], "interpolation": ...}}}`
-      (indexed ramp rows and texture bindings under `image/<name>` paths), `shadow_threshold`, and
+      (indexed ramp rows and texture bindings under `image/<name>` paths), `shadow_threshold`,
+      `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width", "horizontal_start",
+      "horizontal_end"}`, `reference_frame`, and
       `specular_band: {"strength", "width", "shift", "color", "sharpness"}`.
+      `reference_frame` names the entry of the render look's `frames` that `shadow_threshold` measures the light in;
+      without it the map follows the camera. The map is painted for light from the frame's right, and light from its
+      left samples it at `(1 - u, v)`, so its UV chart (`texcoord` 1 by convention) must be mirror-symmetric about
+      `u = 0.5`. `shadow_transition` widens the shadow edge from `width` in side light to `grazing_width` near front,
+      back and steep light, and fades the map in as the horizontal length of the unit light direction goes from
+      `horizontal_start` to `horizontal_end`.
     - `draw`: `alpha_mode` (`"opaque"|"mask"|"blend"`), `alpha_cutoff`, `blend_mode`
       (`"alpha"|"multiply"|"add"|"premultiplied"`), `double_sided`, `render_queue`, `depth_write`,
       `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`,

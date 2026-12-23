@@ -1797,7 +1797,9 @@ def bake_threshold_map(  # noqa: PLR0913
     and returns `(Image, report)` with monotonicity diagnostics (`non_monotonic_pixels`,
     `flip_count`, `max_flips_per_pixel`). When `mask` is provided, exterior gutter pixels are
     excluded from distance seeds and statistics before optional Voronoi seam dilation via
-    `bleed_radius`. Compatible with `kata_toon.shadow_threshold`.
+    `bleed_radius`. Compatible with `kata_toon.shadow_threshold`, which expects the light to
+    sweep from the reference frame's front through its right to its back, on a UV chart mirror-symmetric about
+    `u = 0.5`.
     See also: `texture.bake_attribute`, `texture.uv_mask`, `texture.uv_bleed`.
 
     >>> import numpy as np

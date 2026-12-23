@@ -3,14 +3,17 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use serde::Serialize;
 
-use crate::recipe::{Aim, Frame, Glow, Lighting, LightingChoice, Options, Recipe, Rim};
+use crate::recipe::{Aim, Glow, Lighting, LightingChoice, Options, Recipe, Rim};
 use crate::{Camera, Error};
 
 /// World axes (right, up, forward) of a frame.
 pub type Basis = [[f32; 3]; 3];
 
-/// The bases of the frames a light can follow, filled by the caller from the posed skeleton.
-pub type Frames = BTreeMap<Frame, Basis>;
+/// The posed frames by name, given by the caller. Lights, shadow layers and materials refer to them.
+pub type Frames = BTreeMap<String, Basis>;
+
+/// The frame every picture has: the camera's axes, with forward toward the viewer.
+pub const CAMERA: &str = "camera";
 
 pub const LIGHTS: usize = 4;
 
@@ -26,33 +29,14 @@ pub struct Lit {
     pub seed: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LitLight {
-    pub asked: Frame,
-    pub frame: Frame,
+    pub asked: String,
+    pub frame: String,
     /// World direction toward the light.
     pub direction: [f32; 3],
     pub color: [f32; 3],
     pub intensity: f32,
-}
-
-impl Lit {
-    /// The lights that follow another frame than they ask for, and why.
-    #[must_use]
-    pub fn fallbacks(&self) -> Vec<String> {
-        self.lights
-            .iter()
-            .enumerate()
-            .filter(|(_, light)| light.frame != light.asked)
-            .map(|(index, light)| {
-                format!(
-                    "lighting.lights[{index}].frame: {}, as the character has no {} joint",
-                    serde_json::json!(light.frame),
-                    serde_json::json!(light.asked)
-                )
-            })
-            .collect()
-    }
 }
 
 pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Camera) -> Result<Lit, Error> {
@@ -74,15 +58,6 @@ pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Cam
         .lights
         .iter()
         .map(|light| {
-            let fallback: &[Frame] = match light.frame {
-                Frame::Head => &[Frame::Head, Frame::Body],
-                Frame::Body => &[Frame::Body],
-                Frame::Camera => &[],
-            };
-            let (frame, [right, up, forward]) = fallback
-                .iter()
-                .find_map(|frame| Some((*frame, *frames.get(frame)?)))
-                .unwrap_or_else(|| (Frame::Camera, facing(camera)));
             let [x, y, z] = match light.direction {
                 Aim::Vector(vector) => vector,
                 Aim::Angles { yaw, pitch } => {
@@ -90,10 +65,15 @@ pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Cam
                     [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()]
                 }
             };
-            let [right, up, forward] = [right, up, forward].map(Vec3::from);
+            let [right, up, forward] = frame_basis(frames, &light.frame, camera).map(Vec3::from);
+            let frame = if frames.contains_key(&light.frame) {
+                &light.frame
+            } else {
+                CAMERA
+            };
             LitLight {
-                asked: light.frame,
-                frame,
+                asked: light.frame.clone(),
+                frame: frame.to_owned(),
                 direction: (right * x + up * y + forward * z).normalize().to_array(),
                 color: light.color,
                 intensity: light.intensity,
@@ -118,22 +98,14 @@ fn named<'a>(options: &'a Options, name: &str) -> Result<&'a Lighting, Error> {
     })
 }
 
-/// Resolve a frame basis with the same fallback order as directional lights.
-pub fn frame_basis(frames: &Frames, frame: Frame, camera: &Camera) -> Basis {
-    let fallback: &[Frame] = match frame {
-        Frame::Head => &[Frame::Head, Frame::Body],
-        Frame::Body => &[Frame::Body],
-        Frame::Camera => &[],
-    };
-    fallback
-        .iter()
-        .find_map(|candidate| frames.get(candidate).copied())
-        .unwrap_or_else(|| facing(camera))
+/// The basis of a named frame, or the camera's axes where the caller gave none by that name.
+pub fn frame_basis(frames: &Frames, name: &str, camera: &Camera) -> Basis {
+    frames.get(name).copied().unwrap_or_else(|| facing(camera))
 }
 
-/// The head frame, else the body's, else the camera's, for programs that orient effects by the head.
-pub fn head(frames: &Frames, camera: &Camera) -> Basis {
-    frame_basis(frames, Frame::Head, camera)
+/// A note that what is at `path` follows the camera because `frames` lacks the name it asks for.
+pub fn fallback(frames: &Frames, path: &str, name: &str) -> Option<String> {
+    (name != CAMERA && !frames.contains_key(name)).then(|| format!("{path}: {CAMERA:?}, as frames has no {name:?}"))
 }
 
 /// The camera's axes as a frame whose forward points at the viewer.

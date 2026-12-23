@@ -13,8 +13,7 @@ pub const OPTIONS: &str = r#"{
     "lighting": {"key": {
         "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
         "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0
-    }},
-    "frames": {}
+    }}
 }"#;
 
 pub fn quad(z: f32) -> Mesh {
