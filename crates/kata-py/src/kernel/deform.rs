@@ -13,6 +13,8 @@ use kata_kernel::field::{
     follow_skeleton,
 };
 use kata_kernel::fold::Policy;
+use kata_kernel::rbf::{RbfKernel, RbfOptions, RbfWarp, warp_mesh, warp_skeleton};
+use kata_kernel::transfer::{TransferOptions, transfer_morphs as transfer_morphs_kernel};
 use kata_lib::cage::{ExteriorMode, bind_green, bind_mvc, bind_tet};
 use kata_model::Column;
 use pyo3::prelude::*;
@@ -79,6 +81,17 @@ fn parse_relax_mode(mode: &str) -> PyResult<RelaxMode> {
         "isotropic" => Ok(RelaxMode::Isotropic),
         other => Err(input(format!(
             "unknown mode {other}; expected 'laplacian', 'equalize' or 'isotropic'"
+        ))),
+    }
+}
+
+fn parse_rbf_kernel(kernel: &str) -> PyResult<RbfKernel> {
+    match kernel {
+        "thin_plate" => Ok(RbfKernel::ThinPlate),
+        "biharmonic" => Ok(RbfKernel::Biharmonic),
+        "wendland" => Ok(RbfKernel::Wendland),
+        other => Err(input(format!(
+            "unknown kernel {other}; expected 'thin_plate', 'biharmonic' or 'wendland'"
         ))),
     }
 }
@@ -640,4 +653,117 @@ pub(super) fn kernel_envelope_relief<'py>(
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(source_positions, target_positions, triangles, source_morphs, *, anchor_rows=None, contact_pairs=None, regularization=1e-6, zero_threshold=1e-7))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_transfer_morphs<'py>(
+    py: Python<'py>,
+    source_positions: &Bound<'py, PyAny>,
+    target_positions: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+    source_morphs: Vec<Bound<'py, PyAny>>,
+    anchor_rows: Option<&Bound<'py, PyAny>>,
+    contact_pairs: Option<&Bound<'py, PyAny>>,
+    regularization: f64,
+    zero_threshold: f64,
+) -> PyResult<(Vec<Bound<'py, PyAny>>, Bound<'py, PyAny>)> {
+    let src = column::<f32, 3>(source_positions, "source_positions", "float32")?;
+    let dst = column::<f32, 3>(target_positions, "target_positions", "float32")?;
+    let tris = column::<u32, 3>(triangles, "triangles", "uint32")?;
+    let mut morph_cols = Vec::with_capacity(source_morphs.len());
+    for (idx, item) in source_morphs.iter().enumerate() {
+        morph_cols.push(column::<f32, 3>(item, &format!("source_morphs[{idx}]"), "float32")?);
+    }
+    let anchors: Option<Vec<usize>> = anchor_rows
+        .filter(|v| !v.is_none())
+        .map(|v| {
+            array::<u64>(v, "anchor_rows", "uint64", &[])?
+                .into_iter()
+                .map(|row| usize::try_from(row).map_err(|_| input(format!("anchor index {row} out of range"))))
+                .collect::<PyResult<Vec<_>>>()
+        })
+        .transpose()?;
+    let contacts: Vec<[usize; 2]> = match contact_pairs.filter(|v| !v.is_none()) {
+        Some(v) => column::<u64, 2>(v, "contact_pairs", "uint64")?
+            .iter()
+            .map(|&[a, b]| {
+                let ia = usize::try_from(a).map_err(|_| input(format!("contact index {a} out of range")))?;
+                let ib = usize::try_from(b).map_err(|_| input(format!("contact index {b} out of range")))?;
+                Ok([ia, ib])
+            })
+            .collect::<PyResult<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    let opts = TransferOptions {
+        regularization,
+        zero_threshold,
+    };
+    let (transferred, report) = py
+        .detach(|| {
+            let morph_refs: Vec<&[[f32; 3]]> = morph_cols.iter().map(AsRef::as_ref).collect();
+            transfer_morphs_kernel(&src, &dst, &tris, &morph_refs, anchors.as_deref(), &contacts, opts)
+        })
+        .map_err(input)?;
+    let out_arrays = transferred
+        .iter()
+        .map(|deltas| vectors(py, deltas))
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok((out_arrays, to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(mesh, source_points, target_points, *, kernel="thin_plate", smoothing=0.0, support_radius=None, carry_morphs=true, update_rest=true))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_rbf_warp_mesh<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    source_points: &Bound<'py, PyAny>,
+    target_points: &Bound<'py, PyAny>,
+    kernel: &str,
+    smoothing: f64,
+    support_radius: Option<f64>,
+    carry_morphs: bool,
+    update_rest: bool,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let src = column::<f64, 3>(source_points, "source_points", "float64")?;
+    let dst = column::<f64, 3>(target_points, "target_points", "float64")?;
+    let opts = RbfOptions {
+        kernel: parse_rbf_kernel(kernel)?,
+        smoothing,
+        support_radius,
+    };
+    let (out, report) = py
+        .detach(|| {
+            let warp = RbfWarp::fit(&src, &dst, opts)?;
+            Ok::<_, String>(warp_mesh(&mesh.0, &warp, carry_morphs, update_rest))
+        })
+        .map_err(input)?;
+    Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(skeleton, source_points, target_points, *, kernel="thin_plate", smoothing=0.0, support_radius=None))]
+pub(super) fn kernel_rbf_warp_skeleton<'py>(
+    py: Python<'py>,
+    skeleton: &Skeleton,
+    source_points: &Bound<'py, PyAny>,
+    target_points: &Bound<'py, PyAny>,
+    kernel: &str,
+    smoothing: f64,
+    support_radius: Option<f64>,
+) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
+    let src = column::<f64, 3>(source_points, "source_points", "float64")?;
+    let dst = column::<f64, 3>(target_points, "target_points", "float64")?;
+    let opts = RbfOptions {
+        kernel: parse_rbf_kernel(kernel)?,
+        smoothing,
+        support_radius,
+    };
+    let rig = skeleton.inner.clone();
+    let (moved, report) = py
+        .detach(|| {
+            let warp = RbfWarp::fit(&src, &dst, opts)?;
+            Ok::<_, String>(warp_skeleton(&rig, &warp))
+        })
+        .map_err(input)?;
+    Ok((Skeleton::with_meta(moved, Some(skeleton)), to_python(py, &report)?))
 }

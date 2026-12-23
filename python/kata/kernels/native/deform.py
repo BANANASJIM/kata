@@ -296,3 +296,73 @@ def spring_settle(
     """Deterministic damped Verlet/PBD spring-chain settling with collider repulsion."""
     settled, report = _kata.kernel_spring_settle(_skeleton(rig), spring_bones, spec)
     return _rig(settled), report
+
+
+def transfer_morphs(  # noqa: PLR0913
+    source_positions: ArrayLike,
+    target_positions: ArrayLike,
+    triangles: ArrayLike,
+    source_morphs: Sequence[ArrayLike],
+    *,
+    anchor_rows: ArrayLike | None = None,
+    contact_pairs: ArrayLike | None = None,
+    regularization: float = 1e-6,
+    zero_threshold: float = 1e-7,
+) -> tuple[list[NDArray[np.float32]], dict[str, Any]]:
+    """Transfer same-topology morph deltas via triangle deformation gradients and Poisson solve."""
+    return _kata.kernel_transfer_morphs(
+        source_positions,
+        target_positions,
+        triangles,
+        list(source_morphs),
+        anchor_rows=anchor_rows,
+        contact_pairs=contact_pairs,
+        regularization=regularization,
+        zero_threshold=zero_threshold,
+    )
+
+
+def rbf_warp_mesh(  # noqa: PLR0913
+    mesh: Mesh,
+    source_points: ArrayLike,
+    target_points: ArrayLike,
+    *,
+    kernel: str = "thin_plate",
+    smoothing: float = 0.0,
+    support_radius: float | None = None,
+    carry_morphs: bool = True,
+    update_rest: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Warp a kernel mesh with a 3D RBF + affine spatial warp and analytical Jacobian transport."""
+    part, report = _kata.kernel_rbf_warp_mesh(
+        _part(mesh),
+        source_points,
+        target_points,
+        kernel=kernel,
+        smoothing=smoothing,
+        support_radius=support_radius,
+        carry_morphs=carry_morphs,
+        update_rest=update_rest,
+    )
+    return _mesh(part), report
+
+
+def rbf_warp_skeleton(  # noqa: PLR0913
+    rig: Mapping[str, Any],
+    source_points: ArrayLike,
+    target_points: ArrayLike,
+    *,
+    kernel: str = "thin_plate",
+    smoothing: float = 0.0,
+    support_radius: float | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Warp skeleton joint positions with a 3D RBF + affine warp and update inverse bind matrices."""
+    moved, report = _kata.kernel_rbf_warp_skeleton(
+        _skeleton(rig),
+        source_points,
+        target_points,
+        kernel=kernel,
+        smoothing=smoothing,
+        support_radius=support_radius,
+    )
+    return _rig(moved), report

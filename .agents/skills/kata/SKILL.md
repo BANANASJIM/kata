@@ -175,9 +175,11 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. |
 | `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
 | `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
+| `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
 | `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
 | `surface_relax` | step | Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes. |
+| `transfer_morphs` | step | Transfer same-topology `morph/*` targets from `source` onto `target` via Poisson deformation transfer. |
 
 ### `kata.algorithms.expression`
 
