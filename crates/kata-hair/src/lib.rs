@@ -1,6 +1,7 @@
-//! Anime hair card sweeping and paired-rail lofting from unified directed-tree edge-curve IR.
+//! Anime hair card sweeping, continuous canopy detachment, and paired-rail lofting from unified edge-curve IR.
 
 pub mod builder;
+pub mod canopy;
 pub mod loft;
 pub mod section;
 
@@ -44,6 +45,9 @@ const fn default_root_thickness_floor() -> f64 {
 fn default_uv_layout() -> String {
     "atlas_rows".to_owned()
 }
+fn default_uv_density() -> String {
+    "area".to_owned()
+}
 const fn default_uv_slots() -> usize {
     8
 }
@@ -70,6 +74,8 @@ pub struct CardsSpec {
     pub uv_pad: f64,
     #[serde(default = "default_uv_layout")]
     pub uv_layout: String,
+    #[serde(default = "default_uv_density")]
+    pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
     #[serde(default = "default_true")]
@@ -85,6 +91,7 @@ pub struct CardsReport {
     pub section: String,
     pub tip: String,
     pub uv_layout: String,
+    pub uv_density: String,
     pub polygons: usize,
     pub outer_faces: usize,
     pub inner_faces: usize,
@@ -111,40 +118,56 @@ pub(crate) fn parse_uv_layout(raw: &str) -> Result<UvLayout, String> {
     }
 }
 
-struct SweepContext<'a> {
-    graph: &'a CurveGraph,
-    root_uvs: Option<&'a [[f32; 2]]>,
-    segments: &'a [Segment],
-    seg_frames: &'a [Vec<RmfFrame>],
-    u_norm: &'a [f64],
-    children_of_seg: &'a [Vec<usize>],
-    section: &'a SectionProfile,
-    tip_mode: TipMode,
-    spec: &'a CardsSpec,
-    buckets: &'a [u32],
-    region_idx: &'a BTreeMap<String, usize>,
-    discrete_ints: &'a [(String, DiscreteIntSource<'a>)],
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UvDensity {
+    Area,
+    Equal,
 }
 
-struct BranchState {
-    strand_index: i32,
-    u0_range: [f64; 2],
-    v0_range: [f64; 2],
-    uv1_outer_u: [f64; 2],
-    uv1_inner_u: [f64; 2],
-    uv1_v_range: [f64; 2],
-    uv1_inner_v_range: [f64; 2],
-    uv1_root_cap_v: [f64; 2],
-    uv1_tip_cap_v: [f64; 2],
-    /// Pre-emitted start ring when this segment begins at a manifold Y-split junction.
-    start_ring: Option<Vec<u64>>,
-    start_v: Option<f64>,
-    start_s: Option<DVec3>,
-    start_t: Option<DVec3>,
-    strip_groups: Vec<u32>,
+pub(crate) fn parse_uv_density(raw: &str) -> Result<UvDensity, String> {
+    match raw {
+        "area" => Ok(UvDensity::Area),
+        "equal" => Ok(UvDensity::Equal),
+        other => Err(format!("unknown uv_density {other:?}; choose 'area' or 'equal'")),
+    }
 }
 
-fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
+pub(crate) struct SweepContext<'a> {
+    pub(crate) graph: &'a CurveGraph,
+    pub(crate) root_uvs: Option<&'a [[f32; 2]]>,
+    pub(crate) segments: &'a [Segment],
+    pub(crate) seg_frames: &'a [Vec<RmfFrame>],
+    pub(crate) u_norm: &'a [f64],
+    pub(crate) children_of_seg: &'a [Vec<usize>],
+    pub(crate) section: &'a SectionProfile,
+    pub(crate) tip_mode: TipMode,
+    pub(crate) spec: &'a CardsSpec,
+    pub(crate) buckets: &'a [u32],
+    pub(crate) region_idx: &'a BTreeMap<String, usize>,
+    pub(crate) discrete_ints: &'a [(String, DiscreteIntSource<'a>)],
+}
+
+pub(crate) struct BranchState {
+    pub(crate) strand_index: i32,
+    pub(crate) u0_range: [f64; 2],
+    pub(crate) v0_range: [f64; 2],
+    pub(crate) uv1_outer_u: [f64; 2],
+    pub(crate) uv1_inner_u: [f64; 2],
+    pub(crate) uv1_v_range: [f64; 2],
+    pub(crate) uv1_inner_v_range: [f64; 2],
+    pub(crate) uv1_root_cap_v: [f64; 2],
+    pub(crate) uv1_tip_cap_v: [f64; 2],
+    /// Pre-emitted start ring when this segment begins at a manifold Y-split or canopy detachment.
+    pub(crate) start_ring: Option<Vec<u64>>,
+    pub(crate) start_v: Option<f64>,
+    pub(crate) start_s: Option<DVec3>,
+    pub(crate) start_t: Option<DVec3>,
+    /// Index of the first segment vertex to emit after `start_ring` (1 for full segments).
+    pub(crate) start_vertex_idx: usize,
+    pub(crate) strip_groups: Vec<u32>,
+}
+
+pub(crate) fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
     let angle = f64::from(twist_deg).to_radians();
     if angle.abs() <= 1e-12 {
         return (frame.tangent, frame.normal, frame.binormal);
@@ -155,7 +178,13 @@ fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
     (frame.tangent, r, s)
 }
 
-fn station_dims(graph: &CurveGraph, v: usize, u_val: f64, section: &SectionProfile, spec: &CardsSpec) -> (f64, f64) {
+pub(crate) fn station_dims(
+    graph: &CurveGraph,
+    v: usize,
+    u_val: f64,
+    section: &SectionProfile,
+    spec: &CardsSpec,
+) -> (f64, f64) {
     let hw = (0.5 * f64::from(graph.widths[v]) * spec.width_scale).max(1e-4);
     let raw_hth = 0.5 * f64::from(graph.thicknesses[v]) * spec.thickness_scale;
     // Root thickness floor tapers linearly from full floor at root (u = 0) to 0 at tip (u = 1) so roots keep
@@ -169,11 +198,11 @@ fn station_dims(graph: &CurveGraph, v: usize, u_val: f64, section: &SectionProfi
     (hw, hth)
 }
 
-fn morph_at_vertex(graph: &CurveGraph, v: usize) -> Vec<[f32; 3]> {
+pub(crate) fn morph_at_vertex(graph: &CurveGraph, v: usize) -> Vec<[f32; 3]> {
     graph.morphs.iter().map(|(_, m)| m.positions[v]).collect()
 }
 
-fn morph_lerp(graph: &CurveGraph, va: usize, vb: usize, alpha: f64) -> Vec<[f32; 3]> {
+pub(crate) fn morph_lerp(graph: &CurveGraph, va: usize, vb: usize, alpha: f64) -> Vec<[f32; 3]> {
     let t = to_f32(alpha);
     graph
         .morphs
@@ -190,7 +219,7 @@ fn morph_lerp(graph: &CurveGraph, va: usize, vb: usize, alpha: f64) -> Vec<[f32;
         .collect()
 }
 
-fn root_uv_lerp(root_uvs: Option<&[[f32; 2]]>, va: usize, vb: usize, alpha: f64) -> [f32; 2] {
+pub(crate) fn root_uv_lerp(root_uvs: Option<&[[f32; 2]]>, va: usize, vb: usize, alpha: f64) -> [f32; 2] {
     let Some(uvs) = root_uvs else {
         return [0.0, 0.0];
     };
@@ -200,7 +229,7 @@ fn root_uv_lerp(root_uvs: Option<&[[f32; 2]]>, va: usize, vb: usize, alpha: f64)
     [(b[0] - a[0]).mul_add(t, a[0]), (b[1] - a[1]).mul_add(t, a[1])]
 }
 
-fn segment_regions(graph: &CurveGraph, seg: &Segment, region_idx: &BTreeMap<String, usize>) -> Vec<usize> {
+pub(crate) fn segment_regions(graph: &CurveGraph, seg: &Segment, region_idx: &BTreeMap<String, usize>) -> Vec<usize> {
     let mut active = Vec::new();
     for (name, mask) in &graph.edge_regions {
         if seg.edge_indices.iter().any(|&ei| mask[ei])
@@ -212,22 +241,23 @@ fn segment_regions(graph: &CurveGraph, seg: &Segment, region_idx: &BTreeMap<Stri
     active
 }
 
-fn alloc_strip_groups(builder: &mut CardBuilder, buckets: &[u32]) -> Vec<u32> {
+pub(crate) fn alloc_strip_groups(builder: &mut CardBuilder, buckets: &[u32]) -> Vec<u32> {
     let max_b = buckets.iter().copied().max().unwrap_or(0) as usize;
     let ids: Vec<u32> = (0..=max_b).map(|_| builder.alloc_group()).collect();
     buckets.iter().map(|&b| ids[b as usize]).collect()
 }
 
-/// Estimates `(total_arc_length, mean_width)` of the tree rooted at segment `root_seg`.
+/// Estimates `(max_arc_length, mean_width, surface_area)` of the tree rooted at segment `root_seg`.
 #[allow(clippy::cast_precision_loss)]
-fn strand_physical_dims(
+pub(crate) fn strand_physical_dims(
     graph: &CurveGraph,
     segments: &[Segment],
     children_of_seg: &[Vec<usize>],
     root_seg: usize,
     width_scale: f64,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     let mut max_len = 0.0_f64;
+    let mut area_sum = 0.0_f64;
     let mut w_sum = 0.0_f64;
     let mut w_cnt = 0_usize;
     let mut stack = vec![(root_seg, 0.0_f64)];
@@ -235,7 +265,10 @@ fn strand_physical_dims(
         let seg = &segments[si];
         let mut seg_len = prefix_len;
         for pair in seg.vertices.windows(2) {
-            seg_len += graph.positions[pair[0]].distance(graph.positions[pair[1]]);
+            let ds = graph.positions[pair[0]].distance(graph.positions[pair[1]]);
+            let avg_w = f64::midpoint(f64::from(graph.widths[pair[0]]), f64::from(graph.widths[pair[1]])) * width_scale;
+            seg_len += ds;
+            area_sum = ds.mul_add(avg_w.max(1e-4), area_sum);
         }
         for &v in &seg.vertices {
             w_sum = f64::from(graph.widths[v]).mul_add(width_scale, w_sum);
@@ -254,7 +287,8 @@ fn strand_physical_dims(
     } else {
         1e-2
     };
-    (max_len.max(1e-4), mean_w)
+    let len = max_len.max(1e-4);
+    (len, mean_w, area_sum.max(len * mean_w * 0.1).max(1e-8))
 }
 
 /// Ordered child split metadata computed from parent RMF transverse projection and child width ratios.
@@ -318,22 +352,45 @@ fn emit_manifold_split(
     let du0 = parent_state.u0_range[1] - parent_state.u0_range[0];
     let du1_out = parent_state.uv1_outer_u[1] - parent_state.uv1_outer_u[0];
     let du1_in = parent_state.uv1_inner_u[1] - parent_state.uv1_inner_u[0];
+    // Per-seam UV1 crotch padding clamped to at most 20% of the narrower adjacent child's width share
+    // so every child keeps >= 60% of its UV1 width (strictly u0 < u1, zero flips/overlap) even at 100:1 ratios.
+    let child_fracs: Vec<f64> = child_widths.iter().map(|&cw| cw / total_w).collect();
+    let seam_pad1_o: Vec<f64> = (0..(k_count - 1))
+        .map(|c| {
+            let min_f = child_fracs[c].min(child_fracs[c + 1]);
+            (du1_out * 0.025).min(du1_out * min_f * 0.20)
+        })
+        .collect();
+    let seam_pad1_i: Vec<f64> = (0..(k_count - 1))
+        .map(|c| {
+            let min_f = child_fracs[c].min(child_fracs[c + 1]);
+            (du1_in * 0.025).min(du1_in * min_f * 0.20)
+        })
+        .collect();
+
+    // Advance all children by a shared normalized-u step capped at 25% of the shortest child first edge
+    // so every child start ring sits on one horizontal UV line (l_v0 == r_v0) even under asymmetric step lengths.
+    let min_child_du = ordered
+        .iter()
+        .map(|&(cs, _)| (ctx.u_norm[ctx.segments[cs].vertices[1]] - junc_u).max(1e-6))
+        .fold(f64::INFINITY, f64::min);
+    let common_du = (0.25 * min_child_du).max(1e-6);
+    let common_v_start = (junc_u + common_du).min(1.0 - 1e-5);
 
     let mut children = Vec::with_capacity(k_count);
     let mut acc = 0.0_f64;
 
-    for (ci, (&(cs, _), &cw)) in ordered.iter().zip(&child_widths).enumerate() {
-        let frac = cw / total_w;
+    for (ci, (&(cs, _), &frac)) in ordered.iter().zip(&child_fracs).enumerate() {
         let a = acc;
         let b = if ci + 1 == k_count { 1.0 } else { acc + frac };
         acc = b;
 
         let c_seg = &ctx.segments[cs];
         let v1 = c_seg.vertices[1];
-        // Advance child start ring slightly past the junction along the child's first edge (25% of edge).
-        let advance_t = 0.25_f64;
+        let child_du = (ctx.u_norm[v1] - junc_u).max(1e-6);
+        let advance_t = (common_du / child_du).clamp(0.05, 0.25);
         let c_center_base = junc_pos.lerp(ctx.graph.positions[v1], advance_t);
-        let v_start = (ctx.u_norm[v1] - junc_u).mul_add(advance_t, junc_u);
+        let v_start = common_v_start;
         // Blend lateral placement from partitioned parent sub-slot toward child's actual edge position.
         let slot_mid = (a + b - 1.0) * p_hw;
         let c_center = c_center_base + s_p * (slot_mid * 0.65);
@@ -348,26 +405,24 @@ fn emit_manifold_split(
         let ring = builder.emit_ring(ctx.section, c_center, s_init, r_init, c_hw, c_hth, v_start, &c_morphs);
         let strip_groups = alloc_strip_groups(builder, ctx.buckets);
 
-        // Reserve a tiny symmetric crotch gap between adjacent child UV intervals so saddle triangles
-        // T2 / T5 have strictly positive 2D UV area and zero overlap on UV1 while UV0 stays < 1e-4 continuous.
-        let left_pad0 = if ci > 0 { (du0 * 0.002).min(2e-5) } else { 0.0 };
-        let right_pad0 = if ci + 1 < k_count { (du0 * 0.002).min(2e-5) } else { 0.0 };
-        let left_pad1_o = if ci > 0 { du1_out * 0.015 } else { 0.0 };
-        let right_pad1_o = if ci + 1 < k_count { du1_out * 0.015 } else { 0.0 };
-        let left_pad1_i = if ci + 1 < k_count { du1_in * 0.015 } else { 0.0 };
-        let right_pad1_i = if ci > 0 { du1_in * 0.015 } else { 0.0 };
+        // Keep child UV0 partitions contiguous (zero seam gap) while UV1 reserves a per-seam clamped crotch gap
+        // for zero-overlap baking; saddle triangles T2/T5 receive an isotropic local UV0 span matching 3D width.
+        let left_pad1_o = if ci > 0 { seam_pad1_o[ci - 1] } else { 0.0 };
+        let right_pad1_o = if ci + 1 < k_count { seam_pad1_o[ci] } else { 0.0 };
+        let left_pad1_i = if ci + 1 < k_count { seam_pad1_i[ci] } else { 0.0 };
+        let right_pad1_i = if ci > 0 { seam_pad1_i[ci - 1] } else { 0.0 };
         let in_a = 1.0 - b;
         let in_b = 1.0 - a;
 
         children.push(ChildSplitInfo {
             seg_idx: cs,
             u0_range: [
-                du0.mul_add(a, parent_state.u0_range[0]) + left_pad0,
-                du0.mul_add(b, parent_state.u0_range[0]) - right_pad0,
+                du0.mul_add(a, parent_state.u0_range[0]),
+                du0.mul_add(b, parent_state.u0_range[0]),
             ],
             u0_inner_range: [
-                du0.mul_add(in_a, parent_state.u0_range[0]) + right_pad0,
-                du0.mul_add(in_b, parent_state.u0_range[0]) - left_pad0,
+                du0.mul_add(in_a, parent_state.u0_range[0]),
+                du0.mul_add(in_b, parent_state.u0_range[0]),
             ],
             uv1_outer_u: [
                 du1_out.mul_add(a, parent_state.uv1_outer_u[0]) + left_pad1_o,
@@ -432,6 +487,30 @@ struct LoopNode {
     u1_in: f32,
     v0: f32,
     v1: f32,
+    is_saddle: bool,
+}
+
+/// Tightens `alpha_limit` so a fan triangle `[P(u_p, v_p), Q_a, Q_b]` with strictly increasing `u_a < u_b`
+/// stays strictly positive in 2D UV area whenever exactly one of `Q_a, Q_b` sits at the saddle `v_s`.
+fn tighten_saddle_alpha(alpha_limit: &mut f64, u_p: f64, u_a: f64, a_saddle: bool, u_b: f64, b_saddle: bool) {
+    let du = u_b - u_a;
+    if du <= 0.0 || a_saddle == b_saddle {
+        return;
+    }
+    if a_saddle && u_b > u_p {
+        *alpha_limit = (*alpha_limit).min(du / (u_b - u_p));
+    } else if b_saddle && u_p > u_a {
+        *alpha_limit = (*alpha_limit).min(du / (u_p - u_a));
+    }
+}
+
+/// Computes a safe normalized UV parameter `u_s_uv in (parent_v, v_child)` for split saddle vertices.
+fn resolve_saddle_uv_u(parent_v: f64, junc_u: f64, v_child: f64, alpha_limit: f64) -> f64 {
+    let span = (v_child - parent_v).max(1e-9);
+    let t_nat = ((v_child - junc_u) / span).clamp(1e-3, 0.99);
+    let cap = (0.65 * alpha_limit).clamp(1e-6, 0.99);
+    let alpha = t_nat.min(cap);
+    alpha.mul_add(-span, v_child)
 }
 
 /// Watertight 2-manifold closed-tube K-way bifurcation/trifurcation using 6-triangle crotch saddles
@@ -473,29 +552,162 @@ fn emit_closed_manifold_split(
     let mut s_in_ids = Vec::with_capacity(k_count - 1);
     let mut split_u_fracs = Vec::with_capacity(k_count - 1);
 
+    for child in &children[..(k_count - 1)] {
+        let u_frac = child.frac_end;
+        split_u_fracs.push(u_frac);
+        let lat_x = 2.0f64.mul_add(u_frac, -1.0) * p_hw;
+        let p_out = junc_pos + s_p * lat_x + r_p * (p_hth * 0.65);
+        let p_in = junc_pos + s_p * lat_x - r_p * (p_hth * 0.40);
+        s_out_ids.push(builder.alloc_point(p_out, junc_u, junc_morphs));
+        s_in_ids.push(builder.alloc_point(p_in, junc_u, junc_morphs));
+    }
+
+    // Build the single merged top loop of exact length K * M (K*R outer edges + K*(M-R) inner edges).
+    // Saddle v coordinates are resolved first so every crotch triangle (T1..T6) AND every parent stitch
+    // triangle is strictly positive in both uv0 and uv1 for arbitrary K >= 2 and unequal child widths/steps.
+    let mut merged: Vec<LoopNode> = Vec::with_capacity(k_count * m);
+    for (ci, child) in children.iter().enumerate() {
+        let start_j = usize::from(ci > 0);
+        let end_j = if ci + 1 == k_count { r_idx + 1 } else { r_idx };
+        let c_du0 = child.u0_range[1] - child.u0_range[0];
+        let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
+        let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
+        let cv0 = map_v0(v0_range, child.v_start);
+        let cv1 = map_v0(v1_out_range, child.v_start);
+        for j in start_j..end_j {
+            let us = sec.vertices[j].u_s;
+            let us_in = 1.0 - us;
+            merged.push(LoopNode {
+                pid: child.ring[j],
+                u0: to_f32(c_du0.mul_add(us, child.u0_range[0])),
+                u1_out: to_f32(c_du1_o.mul_add(us, child.uv1_outer_u[0])),
+                u1_in: to_f32(c_du1_i.mul_add(us_in, child.uv1_inner_u[0])),
+                v0: cv0,
+                v1: cv1,
+                is_saddle: false,
+            });
+        }
+        if ci + 1 < k_count {
+            let uf = split_u_fracs[ci];
+            merged.push(LoopNode {
+                pid: s_out_ids[ci],
+                u0: to_f32(du0.mul_add(uf, parent_state.u0_range[0])),
+                u1_out: to_f32(du1_out.mul_add(uf, parent_state.uv1_outer_u[0])),
+                u1_in: to_f32(du1_in.mul_add(1.0 - uf, parent_state.uv1_inner_u[0])),
+                v0: 0.0,
+                v1: 0.0,
+                is_saddle: true,
+            });
+        }
+    }
+    for ci in (0..k_count).rev() {
+        let child = &children[ci];
+        let c_du0_i = child.u0_inner_range[1] - child.u0_inner_range[0];
+        let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
+        let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
+        let cv0 = map_v0(v0_range, child.v_start);
+        let cv1 = map_v0(v1_in_range, child.v_start);
+        for j in (r_idx + 1)..m {
+            let us_in = 1.0 - sec.vertices[j].u_s;
+            merged.push(LoopNode {
+                pid: child.ring[j],
+                u0: to_f32(c_du0_i.mul_add(us_in, child.u0_inner_range[0])),
+                u1_out: to_f32(c_du1_o.mul_add(sec.vertices[j].u_s, child.uv1_outer_u[0])),
+                u1_in: to_f32(c_du1_i.mul_add(us_in, child.uv1_inner_u[0])),
+                v0: cv0,
+                v1: cv1,
+                is_saddle: false,
+            });
+        }
+        if ci > 0 {
+            let uf_in = 1.0 - split_u_fracs[ci - 1];
+            merged.push(LoopNode {
+                pid: s_in_ids[ci - 1],
+                u0: to_f32(du0.mul_add(uf_in, parent_state.u0_range[0])),
+                u1_out: to_f32(du1_out.mul_add(split_u_fracs[ci - 1], parent_state.uv1_outer_u[0])),
+                u1_in: to_f32(du1_in.mul_add(uf_in, parent_state.uv1_inner_u[0])),
+                v0: 0.0,
+                v1: 0.0,
+                is_saddle: true,
+            });
+        }
+    }
+    debug_assert_eq!(merged.len(), k_count * m);
+
+    let total_merged = merged.len();
+    let merged_uv_at = |idx: usize, is_outer: bool| -> (f64, f64, bool) {
+        let node = &merged[idx % total_merged];
+        if is_outer {
+            (f64::from(node.u0), f64::from(node.u1_out), node.is_saddle)
+        } else if idx.is_multiple_of(total_merged) {
+            (parent_state.u0_range[1], parent_state.uv1_inner_u[1], false)
+        } else if idx % total_merged == k_count * r_idx {
+            (parent_state.u0_range[0], parent_state.uv1_inner_u[0], false)
+        } else {
+            (f64::from(node.u0), f64::from(node.u1_in), node.is_saddle)
+        }
+    };
+    let mut alpha_limit = 1.0_f64;
+    for j in 0..m {
+        let j1 = (j + 1) % m;
+        let is_outer = sec.strip_is_outer(j);
+        let (us0, us1) = if is_outer {
+            (sec.vertices[j].u_s, sec.vertices[j1].u_s)
+        } else {
+            (1.0 - sec.vertices[j].u_s, 1.0 - sec.vertices[j1].u_s)
+        };
+        let u0_pa = du0.mul_add(us0, parent_state.u0_range[0]);
+        let u0_pb = du0.mul_add(us1, parent_state.u0_range[0]);
+        let u1_pa = if is_outer {
+            du1_out.mul_add(us0, parent_state.uv1_outer_u[0])
+        } else {
+            du1_in.mul_add(us0, parent_state.uv1_inner_u[0])
+        };
+        let u1_pb = if is_outer {
+            du1_out.mul_add(us1, parent_state.uv1_outer_u[0])
+        } else {
+            du1_in.mul_add(us1, parent_state.uv1_inner_u[0])
+        };
+        let base = j * k_count;
+        let mid = k_count / 2;
+        for step in 0..mid {
+            let (u0a, u1a, sa) = merged_uv_at(base + step, is_outer);
+            let (u0b, u1b, sb) = merged_uv_at(base + step + 1, is_outer);
+            tighten_saddle_alpha(&mut alpha_limit, u0_pa, u0a, sa, u0b, sb);
+            tighten_saddle_alpha(&mut alpha_limit, u1_pa, u1a, sa, u1b, sb);
+        }
+        for step in mid..k_count {
+            let (u0a, u1a, sa) = merged_uv_at(base + step, is_outer);
+            let (u0b, u1b, sb) = merged_uv_at(base + step + 1, is_outer);
+            tighten_saddle_alpha(&mut alpha_limit, u0_pb, u0a, sa, u0b, sb);
+            tighten_saddle_alpha(&mut alpha_limit, u1_pb, u1a, sa, u1b, sb);
+        }
+    }
+
+    let u_s_uv = resolve_saddle_uv_u(parent_v, junc_u, children[0].v_start, alpha_limit);
+    let v0_j = map_v0(v0_range, u_s_uv);
+    let v1_out_j = map_v0(v1_out_range, u_s_uv);
+    let v1_in_j = map_v0(v1_in_range, u_s_uv);
+    for (idx, node) in merged.iter_mut().enumerate() {
+        if node.is_saddle {
+            node.v0 = v0_j;
+            node.v1 = if idx < k_count * r_idx { v1_out_j } else { v1_in_j };
+        }
+    }
+
     // Emit the 6 saddle triangles T1..T6 between each adjacent pair of children (c, c + 1).
     for c in 0..(k_count - 1) {
         let left = &children[c];
         let right = &children[c + 1];
-        let u_frac = left.frac_end;
+        let u_frac = split_u_fracs[c];
         let u_in_frac = 1.0 - u_frac;
-        split_u_fracs.push(u_frac);
-        let lat_x = 2.0f64.mul_add(u_frac, -1.0) * p_hw;
-
-        let p_out = junc_pos + s_p * lat_x + r_p * (p_hth * 0.65);
-        let p_in = junc_pos + s_p * lat_x - r_p * (p_hth * 0.40);
-        let s_out = builder.alloc_point(p_out, junc_u, junc_morphs);
-        let s_in = builder.alloc_point(p_in, junc_u, junc_morphs);
-        s_out_ids.push(s_out);
-        s_in_ids.push(s_in);
+        let s_out = s_out_ids[c];
+        let s_in = s_in_ids[c];
 
         let u0_so = to_f32(du0.mul_add(u_frac, parent_state.u0_range[0]));
         let u0_si = to_f32(du0.mul_add(u_in_frac, parent_state.u0_range[0]));
         let u1_so = to_f32(du1_out.mul_add(u_frac, parent_state.uv1_outer_u[0]));
         let u1_si = to_f32(du1_in.mul_add(u_in_frac, parent_state.uv1_inner_u[0]));
-        let v0_j = map_v0(v0_range, junc_u);
-        let v1_out_j = map_v0(v1_out_range, junc_u);
-        let v1_in_j = map_v0(v1_in_range, junc_u);
 
         let l_v0 = map_v0(v0_range, left.v_start);
         let l_v1_o = map_v0(v1_out_range, left.v_start);
@@ -560,12 +772,17 @@ fn emit_closed_manifold_split(
             true,
             si,
         );
-        // T2 = [S_out, L_R, R_0]
+        // T2 = [S_out, L_R, R_0]: give the crotch triangle a local isotropic UV0 half-width matching
+        // the 3D gap between L_R and R_0 so stretch_l2 stays bounded without creating a gap on child UV0 spans.
+        let crotch_hw0_out = (du0 * 0.04).min(0.4 * l_du0).min(0.4 * r_du0);
+        let u0_so_f64 = du0.mul_add(u_frac, parent_state.u0_range[0]);
+        let u0_t2_l = to_f32((u0_so_f64 - crotch_hw0_out).max(parent_state.u0_range[0]));
+        let u0_t2_r = to_f32((u0_so_f64 + crotch_hw0_out).min(parent_state.u0_range[1]));
         builder.push_tri(
             [
                 mk_c(s_out, crotch_group, u0_so, v0_j, u1_so, v1_out_j, true),
-                mk_c(left.ring[r_idx], crotch_group, u0_lr_out, l_v0, u1_lr_out, l_v1_o, true),
-                mk_c(right.ring[0], crotch_group, u0_r0_out, r_v0, u1_r0_out, r_v1_o, true),
+                mk_c(left.ring[r_idx], crotch_group, u0_t2_l, l_v0, u1_lr_out, l_v1_o, true),
+                mk_c(right.ring[0], crotch_group, u0_t2_r, r_v0, u1_r0_out, r_v1_o, true),
             ],
             regions,
             true,
@@ -610,11 +827,15 @@ fn emit_closed_manifold_split(
             si,
         );
         // T5 = [S_in, R_0, L_R]
+        let crotch_hw0_in = (du0 * 0.04).min(0.4 * l_du0_i).min(0.4 * r_du0_i);
+        let u0_si_f64 = du0.mul_add(u_in_frac, parent_state.u0_range[0]);
+        let u0_t5_l = to_f32((u0_si_f64 - crotch_hw0_in).max(parent_state.u0_range[0]));
+        let u0_t5_r = to_f32((u0_si_f64 + crotch_hw0_in).min(parent_state.u0_range[1]));
         builder.push_tri(
             [
                 mk_c(s_in, crotch_group, u0_si, v0_j, u1_si, v1_in_j, false),
-                mk_c(right.ring[0], crotch_group, u0_r0_in, r_v0, u1_r0_in, r_v1_i, false),
-                mk_c(left.ring[r_idx], crotch_group, u0_lr_in, l_v0, u1_lr_in, l_v1_i, false),
+                mk_c(right.ring[0], crotch_group, u0_t5_l, r_v0, u1_r0_in, r_v1_i, false),
+                mk_c(left.ring[r_idx], crotch_group, u0_t5_r, l_v0, u1_lr_in, l_v1_i, false),
             ],
             regions,
             false,
@@ -641,79 +862,9 @@ fn emit_closed_manifold_split(
         );
     }
 
-    // Build the single merged top loop of exact length K * M (K*R outer edges + K*(M-R) inner edges).
-    let mut merged: Vec<LoopNode> = Vec::with_capacity(k_count * m);
-
-    for (ci, child) in children.iter().enumerate() {
-        let start_j = usize::from(ci > 0);
-        let end_j = if ci + 1 == k_count { r_idx + 1 } else { r_idx };
-        let c_du0 = child.u0_range[1] - child.u0_range[0];
-        let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
-        let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
-        let cv0 = map_v0(v0_range, child.v_start);
-        let cv1 = map_v0(v1_out_range, child.v_start);
-        for j in start_j..end_j {
-            let us = sec.vertices[j].u_s;
-            let us_in = 1.0 - us;
-            merged.push(LoopNode {
-                pid: child.ring[j],
-                u0: to_f32(c_du0.mul_add(us, child.u0_range[0])),
-                u1_out: to_f32(c_du1_o.mul_add(us, child.uv1_outer_u[0])),
-                u1_in: to_f32(c_du1_i.mul_add(us_in, child.uv1_inner_u[0])),
-                v0: cv0,
-                v1: cv1,
-            });
-        }
-        if ci + 1 < k_count {
-            let uf = split_u_fracs[ci];
-            merged.push(LoopNode {
-                pid: s_out_ids[ci],
-                u0: to_f32(du0.mul_add(uf, parent_state.u0_range[0])),
-                u1_out: to_f32(du1_out.mul_add(uf, parent_state.uv1_outer_u[0])),
-                u1_in: to_f32(du1_in.mul_add(1.0 - uf, parent_state.uv1_inner_u[0])),
-                v0: map_v0(v0_range, junc_u),
-                v1: map_v0(v1_out_range, junc_u),
-            });
-        }
-    }
-
-    for ci in (0..k_count).rev() {
-        let child = &children[ci];
-        let c_du0_i = child.u0_inner_range[1] - child.u0_inner_range[0];
-        let c_du1_o = child.uv1_outer_u[1] - child.uv1_outer_u[0];
-        let c_du1_i = child.uv1_inner_u[1] - child.uv1_inner_u[0];
-        let cv0 = map_v0(v0_range, child.v_start);
-        let cv1 = map_v0(v1_in_range, child.v_start);
-        for j in (r_idx + 1)..m {
-            let us_in = 1.0 - sec.vertices[j].u_s;
-            merged.push(LoopNode {
-                pid: child.ring[j],
-                u0: to_f32(c_du0_i.mul_add(us_in, child.u0_inner_range[0])),
-                u1_out: to_f32(c_du1_o.mul_add(sec.vertices[j].u_s, child.uv1_outer_u[0])),
-                u1_in: to_f32(c_du1_i.mul_add(us_in, child.uv1_inner_u[0])),
-                v0: cv0,
-                v1: cv1,
-            });
-        }
-        if ci > 0 {
-            let uf_in = 1.0 - split_u_fracs[ci - 1];
-            merged.push(LoopNode {
-                pid: s_in_ids[ci - 1],
-                u0: to_f32(du0.mul_add(uf_in, parent_state.u0_range[0])),
-                u1_out: to_f32(du1_out.mul_add(split_u_fracs[ci - 1], parent_state.uv1_outer_u[0])),
-                u1_in: to_f32(du1_in.mul_add(uf_in, parent_state.uv1_inner_u[0])),
-                v0: map_v0(v0_range, junc_u),
-                v1: map_v0(v1_in_range, junc_u),
-            });
-        }
-    }
-
-    debug_assert_eq!(merged.len(), k_count * m);
-
     let v0_p = map_v0(v0_range, parent_v);
     let v1_out_p = map_v0(v1_out_range, parent_v);
     let v1_in_p = map_v0(v1_in_range, parent_v);
-    let total_merged = merged.len();
     for j in 0..m {
         let j1 = (j + 1) % m;
         let is_outer = sec.strip_is_outer(j);
@@ -816,7 +967,7 @@ fn emit_closed_manifold_split(
 }
 
 /// Clean manifold open-ribbon K-way V-split for `flat` (`m == 2`) and general open (`m >= 3`) cross-sections.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines, clippy::similar_names)]
 fn emit_open_split(
     ctx: &SweepContext<'_>,
     builder: &mut CardBuilder,
@@ -843,8 +994,6 @@ fn emit_open_split(
     let si = parent_state.strand_index;
     let v0_p = map_v0(v0_range, parent_v);
     let v1_p = map_v0(v1_range, parent_v);
-    let v0_j = map_v0(v0_range, junc_u);
-    let v1_j = map_v0(v1_range, junc_u);
 
     let child_corner = |child: &ChildSplitInfo, j: usize| -> PolyCorner {
         let c_du0 = child.u0_range[1] - child.u0_range[0];
@@ -870,24 +1019,113 @@ fn emit_open_split(
         crotches.push(PolyCorner {
             point_id: s_id,
             smooth_group: sg,
-            uv0: [to_f32(du0.mul_add(uf, parent_state.u0_range[0])), v0_j],
-            uv1: [to_f32(du1.mul_add(uf, parent_state.uv1_outer_u[0])), v1_j],
+            uv0: [to_f32(du0.mul_add(uf, parent_state.u0_range[0])), 0.0],
+            uv1: [to_f32(du1.mul_add(uf, parent_state.uv1_outer_u[0])), 0.0],
             tangent_u: s_p,
             tangent_v: -t_p,
             flow: [0.0, -1.0],
         });
     }
 
+    let mut top_chain: Vec<(PolyCorner, bool)> = Vec::with_capacity(k_count * (m - 1) + 1);
+    if m == 2 {
+        top_chain.push((child_corner(&children[0], 0), false));
+        for &c in &crotches {
+            top_chain.push((c, true));
+        }
+        top_chain.push((child_corner(&children[k_count - 1], 1), false));
+    } else {
+        for (ci, child) in children.iter().enumerate() {
+            let start_j = usize::from(ci > 0);
+            let end_j = if ci + 1 == k_count { m } else { m - 1 };
+            for j in start_j..end_j {
+                top_chain.push((child_corner(child, j), false));
+            }
+            if ci + 1 < k_count {
+                top_chain.push((crotches[ci], true));
+            }
+        }
+    }
+    debug_assert_eq!(top_chain.len(), k_count * (m - 1) + 1);
+
+    let mut alpha_limit = 1.0_f64;
+    for j in 0..(m - 1) {
+        let us0 = sec.vertices[j].u_s;
+        let us1 = sec.vertices[j + 1].u_s;
+        let u0_pa = du0.mul_add(us0, parent_state.u0_range[0]);
+        let u0_pb = du0.mul_add(us1, parent_state.u0_range[0]);
+        let u1_pa = du1.mul_add(us0, parent_state.uv1_outer_u[0]);
+        let u1_pb = du1.mul_add(us1, parent_state.uv1_outer_u[0]);
+        let base = j * k_count;
+        let mid = k_count / 2;
+        for step in 0..mid {
+            let (ca, sa) = top_chain[base + step];
+            let (cb, sb) = top_chain[base + step + 1];
+            tighten_saddle_alpha(
+                &mut alpha_limit,
+                u0_pa,
+                f64::from(ca.uv0[0]),
+                sa,
+                f64::from(cb.uv0[0]),
+                sb,
+            );
+            tighten_saddle_alpha(
+                &mut alpha_limit,
+                u1_pa,
+                f64::from(ca.uv1[0]),
+                sa,
+                f64::from(cb.uv1[0]),
+                sb,
+            );
+        }
+        for step in mid..k_count {
+            let (ca, sa) = top_chain[base + step];
+            let (cb, sb) = top_chain[base + step + 1];
+            tighten_saddle_alpha(
+                &mut alpha_limit,
+                u0_pb,
+                f64::from(ca.uv0[0]),
+                sa,
+                f64::from(cb.uv0[0]),
+                sb,
+            );
+            tighten_saddle_alpha(
+                &mut alpha_limit,
+                u1_pb,
+                f64::from(ca.uv1[0]),
+                sa,
+                f64::from(cb.uv1[0]),
+                sb,
+            );
+        }
+    }
+    let u_s_uv = resolve_saddle_uv_u(parent_v, junc_u, children[0].v_start, alpha_limit);
+    let v0_j = map_v0(v0_range, u_s_uv);
+    let v1_j = map_v0(v1_range, u_s_uv);
+    for c in &mut crotches {
+        c.uv0[1] = v0_j;
+        c.uv1[1] = v1_j;
+    }
+    for (c, is_s) in &mut top_chain {
+        if *is_s {
+            c.uv0[1] = v0_j;
+            c.uv1[1] = v1_j;
+        }
+    }
+
     for ci in 0..(k_count - 1) {
         let s_c = crotches[ci];
         let left = &children[ci];
         let right = &children[ci + 1];
-        builder.push_tri(
-            [s_c, child_corner(left, m - 1), child_corner(right, 0)],
-            regions,
-            true,
-            si,
-        );
+        let l_du0 = left.u0_range[1] - left.u0_range[0];
+        let r_du0 = right.u0_range[1] - right.u0_range[0];
+        let crotch_hw0 = (du0 * 0.04).min(0.4 * l_du0).min(0.4 * r_du0);
+        let u0_mid = f64::from(s_c.uv0[0]);
+        let mut lc = child_corner(left, m - 1);
+        let mut rc = child_corner(right, 0);
+        lc.uv0[0] = to_f32((u0_mid - crotch_hw0).max(parent_state.u0_range[0]));
+        rc.uv0[0] = to_f32((u0_mid + crotch_hw0).min(parent_state.u0_range[1]));
+        builder.push_tri([s_c, lc, rc], regions, true, si);
         if m >= 3 {
             builder.push_tri(
                 [s_c, child_corner(left, m - 2), child_corner(left, m - 1)],
@@ -929,25 +1167,6 @@ fn emit_open_split(
         );
     }
 
-    let mut top_chain: Vec<PolyCorner> = Vec::with_capacity(k_count * (m - 1) + 1);
-    if m == 2 {
-        top_chain.push(child_corner(&children[0], 0));
-        top_chain.extend_from_slice(&crotches);
-        top_chain.push(child_corner(&children[k_count - 1], 1));
-    } else {
-        for (ci, child) in children.iter().enumerate() {
-            let start_j = usize::from(ci > 0);
-            let end_j = if ci + 1 == k_count { m } else { m - 1 };
-            for j in start_j..end_j {
-                top_chain.push(child_corner(child, j));
-            }
-            if ci + 1 < k_count {
-                top_chain.push(crotches[ci]);
-            }
-        }
-    }
-    debug_assert_eq!(top_chain.len(), k_count * (m - 1) + 1);
-
     for j in 0..(m - 1) {
         let us0 = sec.vertices[j].u_s;
         let us1 = sec.vertices[j + 1].u_s;
@@ -973,16 +1192,16 @@ fn emit_open_split(
         let mid = k_count / 2;
         for step in 0..mid {
             builder.push_tri(
-                [pa, top_chain[base + step], top_chain[base + step + 1]],
+                [pa, top_chain[base + step].0, top_chain[base + step + 1].0],
                 regions,
                 true,
                 si,
             );
         }
-        builder.push_tri([pa, top_chain[base + mid], pb], regions, true, si);
+        builder.push_tri([pa, top_chain[base + mid].0, pb], regions, true, si);
         for step in mid..k_count {
             builder.push_tri(
-                [pb, top_chain[base + step], top_chain[base + step + 1]],
+                [pb, top_chain[base + step].0, top_chain[base + step + 1].0],
                 regions,
                 true,
                 si,
@@ -993,7 +1212,7 @@ fn emit_open_split(
 
 /// Sweeps one segment and recursively sweeps any child branches at `out_degree >= 2` junctions.
 #[allow(clippy::too_many_lines, clippy::similar_names)]
-fn sweep_segment(
+pub(crate) fn sweep_segment(
     ctx: &SweepContext<'_>,
     builder: &mut CardBuilder,
     seg_idx: usize,
@@ -1073,8 +1292,9 @@ fn sweep_segment(
 
     let stop_before_end = has_children || ctx.tip_mode != TipMode::BluntCap;
     let body_end = if stop_before_end { n - 1 } else { n };
+    let first_idx = state.start_vertex_idx.max(1);
 
-    for i in 1..body_end {
+    for i in first_idx..body_end {
         let vi = seg.vertices[i];
         let (ti, ri, si) = rotated_frame(frames[i], ctx.graph.twists[vi]);
         let (hwi, hthi) = station_dims(ctx.graph, vi, ctx.u_norm[vi], ctx.section, ctx.spec);
@@ -1097,7 +1317,7 @@ fn sweep_segment(
         ring_t.push(ti);
     }
 
-    if has_children && rings.len() == 1 && n == 2 {
+    if has_children && rings.len() == 1 && n == 2 && state.start_ring.is_none() {
         let va = seg.vertices[0];
         let vb = seg.vertices[1];
         let alpha = 0.65_f64;
@@ -1164,6 +1384,7 @@ fn sweep_segment(
                 start_v: Some(info.v_start),
                 start_s: Some(info.s_start),
                 start_t: Some(info.t_start),
+                start_vertex_idx: 1,
                 strip_groups: info.strip_groups,
             };
             sweep_segment(
@@ -1232,6 +1453,112 @@ pub(crate) struct StrandUvSlot {
     pub(crate) uv1_v_range: [f64; 2],
 }
 
+const MIN_AREA_SLOT_RATIO: f64 = 0.08;
+
+/// Clamps raw 3D area weights so ultra-thin flyaways retain a readable minimum slot width while
+/// broad/long locks receive proportionally wider UV allocations.
+#[allow(clippy::cast_precision_loss)]
+fn clamped_area_weights(area_weights: &[f64]) -> Vec<f64> {
+    let n = area_weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mean_a = (area_weights.iter().sum::<f64>() / (n as f64)).max(MIN_LEN);
+    let floor = mean_a * MIN_AREA_SLOT_RATIO;
+    area_weights.iter().map(|&a| a.max(floor)).collect()
+}
+
+/// Packs strands into area-proportional atlas rows using greedy LPT row balancing and proportional row heights.
+///
+/// For any strand `i` in row `r`: `raw_u_span * raw_v_height = u_span * (w_i / row_sum_r) * (row_sum_r / total_w)`
+/// `= u_span * (w_i / total_w)`, yielding uniform texel density across every row regardless of row imbalance.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::similar_names
+)]
+fn pack_atlas_rows_area(
+    area_weights: &[f64],
+    phys_aspects: &[f64],
+    u_span: f64,
+    uv_pad: f64,
+    is_uv1: bool,
+) -> Vec<([f64; 2], [f64; 2])> {
+    let n = area_weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let clamped = clamped_area_weights(area_weights);
+    let total_w: f64 = clamped.iter().sum::<f64>().max(MIN_LEN);
+
+    // Choose row count balancing both area-weighted geometric aspect ratio and per-strand pixel budget.
+    let log_wa_mean: f64 = clamped
+        .iter()
+        .zip(phys_aspects)
+        .map(|(&w, &ar)| (w / total_w) * (w * ar.max(0.5)).ln())
+        .sum();
+    let rows_area = ((total_w / u_span) / log_wa_mean.exp()).max(1.0).sqrt();
+    let mean_ar = (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5);
+    let rows_count = ((n as f64) / (u_span * mean_ar)).max(1.0).sqrt();
+    let rows = (rows_area.max(rows_count).round() as usize).clamp(1, n);
+
+    // Greedy LPT (Longest Processing Time): assign largest-area strands first to the lightest row.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| clamped[b].total_cmp(&clamped[a]).then_with(|| a.cmp(&b)));
+    let mut row_bins: Vec<Vec<usize>> = vec![Vec::new(); rows];
+    let mut row_sums: Vec<f64> = vec![0.0; rows];
+    for idx in order {
+        let target = row_sums
+            .iter()
+            .enumerate()
+            .min_by(|&(ra, sa), &(rb, sb)| sa.total_cmp(sb).then_with(|| ra.cmp(&rb)))
+            .map_or(0, |(r, _)| r);
+        row_bins[target].push(idx);
+        row_sums[target] += clamped[idx];
+    }
+    for bin in &mut row_bins {
+        bin.sort_unstable();
+    }
+
+    let mut out = vec![([0.0, 0.0], [0.0, 0.0]); n];
+    let mut v_cursor = 0.0_f64;
+    for (r, bin) in row_bins.iter().enumerate() {
+        let row_sum = row_sums[r].max(MIN_LEN);
+        let row_h = if r + 1 == rows {
+            (1.0 - v_cursor).max(MIN_LEN)
+        } else {
+            row_sum / total_w
+        };
+        let raw_v0 = v_cursor;
+        let raw_v1 = if r + 1 == rows { 1.0 } else { v_cursor + row_h };
+        v_cursor = raw_v1;
+        let row_margin = if is_uv1 {
+            (0.5 * uv_pad).min(row_h * 0.15)
+        } else if rows > 1 {
+            (uv_pad * row_h).min(row_h * 0.1)
+        } else {
+            0.0
+        };
+        let v_range = [raw_v0 + row_margin, raw_v1 - row_margin];
+
+        let mut u_cursor = 0.0_f64;
+        for (pos, &si) in bin.iter().enumerate() {
+            let span = u_span * (clamped[si] / row_sum);
+            let raw_u0 = u_cursor;
+            let raw_u1 = if pos + 1 == bin.len() { u_span } else { u_cursor + span };
+            u_cursor = raw_u1;
+            let margin = if is_uv1 {
+                (0.5 * uv_pad).min(span * 0.2)
+            } else {
+                (uv_pad * span).min(span * 0.25)
+            };
+            out[si] = ([raw_u0 + margin, raw_u1 - margin], v_range);
+        }
+    }
+    out
+}
+
 /// Computes unique, padded `atlas_rows` UV1 slots separating outer `[0, 0.5]` and inner `[0.5, 1.0]` walls.
 #[allow(
     clippy::cast_precision_loss,
@@ -1240,12 +1567,21 @@ pub(crate) struct StrandUvSlot {
 )]
 fn compute_uv1_atlas_rows(
     root_weights: &[f64],
+    area_weights: &[f64],
     phys_aspects: &[f64],
+    density: UvDensity,
     uv_pad: f64,
 ) -> Vec<([f64; 2], [f64; 2], [f64; 2])> {
     let n = root_weights.len();
     if n == 0 {
         return Vec::new();
+    }
+    if density == UvDensity::Area {
+        let packed = pack_atlas_rows_area(area_weights, phys_aspects, 0.5, uv_pad, true);
+        return packed
+            .into_iter()
+            .map(|(outer_u, v1_range)| (outer_u, [outer_u[0] + 0.5, outer_u[1] + 0.5], v1_range))
+            .collect();
     }
     let mean_ar = (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5);
     // Each wall (outer/inner) occupies width 0.5, so effective width-to-height ratio doubles the row target.
@@ -1281,32 +1617,39 @@ fn compute_uv1_atlas_rows(
     out
 }
 
-/// Computes per-strand UV0/UV1 slots according to `layout`.
+/// Computes per-strand UV0/UV1 slots according to `layout` and `density`.
 ///
 /// UV1 always uses padded `atlas_rows` with outer `[0, 0.5]` and inner `[0.5, 1.0]` strictly separated
 /// for zero-overlap baking regardless of UV0 layout.
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    clippy::too_many_lines
 )]
 pub(crate) fn compute_uv_slots(
     root_weights: &[f64],
+    area_weights: &[f64],
     phys_aspects: &[f64],
     layout: UvLayout,
+    density: UvDensity,
     uv_pad: f64,
     uv_slots: usize,
 ) -> Vec<StrandUvSlot> {
     let n = root_weights.len();
-    let total_rw: f64 = root_weights.iter().sum::<f64>().max(MIN_LEN);
-    let uv1_ranges = compute_uv1_atlas_rows(root_weights, phys_aspects, uv_pad);
+    let uv1_ranges = compute_uv1_atlas_rows(root_weights, area_weights, phys_aspects, density, uv_pad);
 
     let mut out = Vec::with_capacity(n);
     match layout {
         UvLayout::SingleRow => {
+            let single_w = match density {
+                UvDensity::Area => clamped_area_weights(area_weights),
+                UvDensity::Equal => root_weights.to_vec(),
+            };
+            let total_w: f64 = single_w.iter().sum::<f64>().max(MIN_LEN);
             let mut row_u = 0.0_f64;
-            for (ri, &rw) in root_weights.iter().enumerate() {
-                let span = rw / total_rw;
+            for (ri, &w) in single_w.iter().enumerate() {
+                let span = w / total_w;
                 let raw_u0 = row_u;
                 let raw_u1 = if ri + 1 == n { 1.0 } else { row_u + span };
                 row_u = raw_u1;
@@ -1321,49 +1664,64 @@ pub(crate) fn compute_uv_slots(
                 });
             }
         }
-        UvLayout::AtlasRows => {
-            let mean_ar = if n > 0 {
-                (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5)
-            } else {
-                4.0
-            };
-            let rows = (((n as f64) / mean_ar).sqrt().round() as usize).clamp(1, n.max(1));
-            let base_per_row = n / rows;
-            let extra = n % rows;
-            let row_h = 1.0 / (rows as f64);
-            let row_margin = if rows > 1 {
-                (uv_pad * row_h).min(row_h * 0.1)
-            } else {
-                0.0
-            };
-            let mut idx = 0_usize;
-            for r in 0..rows {
-                let count = base_per_row + usize::from(r < extra);
-                let row_end = idx + count;
-                let row_w_sum: f64 = root_weights[idx..row_end].iter().sum::<f64>().max(MIN_LEN);
-                let v0_range = [
-                    (r as f64).mul_add(row_h, row_margin),
-                    ((r + 1) as f64).mul_add(row_h, -row_margin),
-                ];
-                let mut row_u = 0.0_f64;
-                for ri in idx..row_end {
-                    let span = root_weights[ri] / row_w_sum;
-                    let raw_u0 = row_u;
-                    let raw_u1 = if ri + 1 == row_end { 1.0 } else { row_u + span };
-                    row_u = raw_u1;
-                    let pad = (uv_pad * span).min(span * 0.25);
+        UvLayout::AtlasRows => match density {
+            UvDensity::Area => {
+                let packed = pack_atlas_rows_area(area_weights, phys_aspects, 1.0, uv_pad, false);
+                for (ri, (u0_range, v0_range)) in packed.into_iter().enumerate() {
                     let (uv1_outer_u, uv1_inner_u, uv1_v_range) = uv1_ranges[ri];
                     out.push(StrandUvSlot {
-                        u0_range: [raw_u0 + pad, raw_u1 - pad],
+                        u0_range,
                         v0_range,
                         uv1_outer_u,
                         uv1_inner_u,
                         uv1_v_range,
                     });
                 }
-                idx = row_end;
             }
-        }
+            UvDensity::Equal => {
+                let mean_ar = if n > 0 {
+                    (phys_aspects.iter().sum::<f64>() / (n as f64)).max(0.5)
+                } else {
+                    4.0
+                };
+                let rows = (((n as f64) / mean_ar).sqrt().round() as usize).clamp(1, n.max(1));
+                let base_per_row = n / rows;
+                let extra = n % rows;
+                let row_h = 1.0 / (rows as f64);
+                let row_margin = if rows > 1 {
+                    (uv_pad * row_h).min(row_h * 0.1)
+                } else {
+                    0.0
+                };
+                let mut idx = 0_usize;
+                for r in 0..rows {
+                    let count = base_per_row + usize::from(r < extra);
+                    let row_end = idx + count;
+                    let row_w_sum: f64 = root_weights[idx..row_end].iter().sum::<f64>().max(MIN_LEN);
+                    let v0_range = [
+                        (r as f64).mul_add(row_h, row_margin),
+                        ((r + 1) as f64).mul_add(row_h, -row_margin),
+                    ];
+                    let mut row_u = 0.0_f64;
+                    for ri in idx..row_end {
+                        let span = root_weights[ri] / row_w_sum;
+                        let raw_u0 = row_u;
+                        let raw_u1 = if ri + 1 == row_end { 1.0 } else { row_u + span };
+                        row_u = raw_u1;
+                        let pad = (uv_pad * span).min(span * 0.25);
+                        let (uv1_outer_u, uv1_inner_u, uv1_v_range) = uv1_ranges[ri];
+                        out.push(StrandUvSlot {
+                            u0_range: [raw_u0 + pad, raw_u1 - pad],
+                            v0_range,
+                            uv1_outer_u,
+                            uv1_inner_u,
+                            uv1_v_range,
+                        });
+                    }
+                    idx = row_end;
+                }
+            }
+        },
         UvLayout::SharedSlots => {
             let n_slots = uv_slots.min(n).max(1);
             let slot_w = 1.0 / (n_slots as f64);
@@ -1397,6 +1755,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
     let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
     let tip_mode = TipMode::parse(&spec.tip)?;
     let uv_layout = parse_uv_layout(&spec.uv_layout)?;
+    let uv_density = parse_uv_density(&spec.uv_density)?;
     if !spec.width_scale.is_finite() || spec.width_scale <= 0.0 {
         return Err("width_scale must be finite and positive".into());
     }
@@ -1432,14 +1791,22 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         .iter()
         .map(|&si| f64::from(graph.widths[segments[si].vertices[0]]).max(1e-4))
         .collect();
-    let phys_aspects: Vec<f64> = root_segs
-        .iter()
-        .map(|&si| {
-            let (len, mean_w) = strand_physical_dims(&graph, &segments, &children_of_seg, si, spec.width_scale);
-            (len / mean_w).max(0.5)
-        })
-        .collect();
-    let uv_slots = compute_uv_slots(&root_weights, &phys_aspects, uv_layout, spec.uv_pad, spec.uv_slots);
+    let mut area_weights = Vec::with_capacity(root_segs.len());
+    let mut phys_aspects = Vec::with_capacity(root_segs.len());
+    for &si in &root_segs {
+        let (len, mean_w, area) = strand_physical_dims(&graph, &segments, &children_of_seg, si, spec.width_scale);
+        area_weights.push(area);
+        phys_aspects.push((len / mean_w).max(0.5));
+    }
+    let uv_slots = compute_uv_slots(
+        &root_weights,
+        &area_weights,
+        &phys_aspects,
+        uv_layout,
+        uv_density,
+        spec.uv_pad,
+        spec.uv_slots,
+    );
 
     let region_names: Vec<String> = graph
         .edge_regions
@@ -1508,6 +1875,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             start_v: None,
             start_s: None,
             start_t: None,
+            start_vertex_idx: 1,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
         };
         sweep_segment(
@@ -1533,6 +1901,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         section: section.name,
         tip: spec.tip.clone(),
         uv_layout: spec.uv_layout.clone(),
+        uv_density: spec.uv_density.clone(),
         polygons,
         outer_faces,
         inner_faces,
@@ -1663,6 +2032,7 @@ mod tests {
                     root_thickness_floor: 0.01,
                     uv_pad: 0.005,
                     uv_layout: "atlas_rows".into(),
+                    uv_density: "area".into(),
                     uv_slots: 8,
                     cap_roots: true,
                 };
@@ -1698,6 +2068,7 @@ mod tests {
                     root_thickness_floor: 0.01,
                     uv_pad: 0.005,
                     uv_layout: "atlas_rows".into(),
+                    uv_density: "area".into(),
                     uv_slots: 8,
                     cap_roots: true,
                 };

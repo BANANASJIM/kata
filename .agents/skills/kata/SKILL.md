@@ -211,10 +211,11 @@ Pattern geometry, membrane preparation and garment inspection. Import via `from 
 
 ### `kata.algorithms.hair`
 
-Anime hair guide construction, closed-section card sweeping, and paired-rail sheet lofting. Import via `from kata.algorithms.hair import <fn>`.
+Anime hair guide construction, closed-section card sweeping, continuous canopy detachment, and rail lofting. Import via `from kata.algorithms.hair import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `hair_canopy` | step | Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`. |
 | `hair_cards` | step | Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV. |
 | `hair_guides` | step | Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks. |
 | `hair_sheet` | step | Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core. |

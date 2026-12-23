@@ -71,6 +71,65 @@ fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
     cross_2d(a, b, p) >= EPS && cross_2d(b, c, p) >= EPS && cross_2d(c, a, p) >= EPS
 }
 
+fn on_segment_2d(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-12;
+    p[0] >= a[0].min(b[0]) - EPS
+        && p[0] <= a[0].max(b[0]) + EPS
+        && p[1] >= a[1].min(b[1]) - EPS
+        && p[1] <= a[1].max(b[1]) + EPS
+}
+
+fn segments_intersect_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-12;
+    if a[0].max(b[0]) < c[0].min(d[0]) - EPS
+        || c[0].max(d[0]) < a[0].min(b[0]) - EPS
+        || a[1].max(b[1]) < c[1].min(d[1]) - EPS
+        || c[1].max(d[1]) < a[1].min(b[1]) - EPS
+    {
+        return false;
+    }
+    let o1 = cross_2d(a, b, c);
+    let o2 = cross_2d(a, b, d);
+    let o3 = cross_2d(c, d, a);
+    let o4 = cross_2d(c, d, b);
+    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS)) && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS)) {
+        return true;
+    }
+    (o1.abs() <= EPS && on_segment_2d(a, b, c))
+        || (o2.abs() <= EPS && on_segment_2d(a, b, d))
+        || (o3.abs() <= EPS && on_segment_2d(c, d, a))
+        || (o4.abs() <= EPS && on_segment_2d(c, d, b))
+}
+
+fn validate_custom_polygon(pts: &[[f64; 2]], closed: bool) -> Result<(), String> {
+    let count = pts.len();
+    let edge_count = if closed { count } else { count - 1 };
+    for i in 0..edge_count {
+        let p0 = pts[i];
+        let p1 = pts[(i + 1) % count];
+        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) <= 1e-9 {
+            return Err("custom section contains duplicate or zero-length adjacent vertices".into());
+        }
+    }
+    if closed {
+        for i in 0..count {
+            let p0 = pts[i];
+            let p1 = pts[(i + 1) % count];
+            for j in (i + 2)..count {
+                if i == 0 && j + 1 == count {
+                    continue;
+                }
+                let q0 = pts[j];
+                let q1 = pts[(j + 1) % count];
+                if segments_intersect_2d(p0, p1, q0, q1) {
+                    return Err("custom closed section must be a simple non-self-intersecting polygon".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Ear-clips the reversed (CCW) closed profile ring and merges adjacent strictly convex triangle pairs into quads.
 #[allow(clippy::many_single_char_names)]
 fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
@@ -253,24 +312,89 @@ impl SectionProfile {
         if pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
             return Err("custom section coordinates must be finite".into());
         }
-        let min_x = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-        let max_x = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
-        let span_x = (max_x - min_x).max(1e-6);
+
+        let mut ordered = pts.to_vec();
+        let n = ordered.len();
+        validate_custom_polygon(&ordered, closed)?;
         let right_edge = if closed {
-            pts.iter()
+            // Built-in closed profiles wind CW in 2D (x, y) (negative shoelace area) from leftmost vertex 0
+            // along the outer (+y) wall to rightmost vertex `right_edge`, then back along the inner (-y) wall.
+            let mut area2 = 0.0_f64;
+            for i in 0..n {
+                let a = ordered[i];
+                let b = ordered[(i + 1) % n];
+                area2 += a[0].mul_add(b[1], -(b[0] * a[1]));
+            }
+            if area2.abs() <= 1e-12 {
+                return Err("custom closed section must enclose a non-zero area".into());
+            }
+            if area2 > 0.0 {
+                ordered.reverse();
+            }
+            // Rotate so vertex 0 is leftmost (min x, tie-broken by lowest y).
+            let left_idx = ordered
+                .iter()
                 .enumerate()
-                .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]))
-                .map_or(pts.len() / 2, |(i, _)| i)
-                .clamp(2, pts.len() - 2)
+                .min_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .map_or(0, |(i, _)| i);
+            ordered.rotate_left(left_idx);
+            ordered
+                .iter()
+                .enumerate()
+                .skip(1)
+                .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .map_or(n / 2, |(i, _)| i)
+                .clamp(2, n - 2)
         } else {
-            pts.len() - 1
+            if ordered[0][0] > ordered[n - 1][0] {
+                ordered.reverse();
+            }
+            n - 1
         };
-        let mut vertices = Vec::with_capacity(pts.len());
-        for (i, &[x, y]) in pts.iter().enumerate() {
-            let u_s = ((x - min_x) / span_x).clamp(0.0, 1.0);
+
+        // Compute strictly monotonic arc-length u_s along the outer wall (0..=right_edge) and inner wall
+        // (right_edge..n -> 0) so vertical side edges never collapse to zero-width UV strips.
+        let mut u_vals = vec![0.0_f64; n];
+        let mut outer_arc = vec![0.0_f64; right_edge + 1];
+        for i in 0..right_edge {
+            let dx = ordered[i + 1][0] - ordered[i][0];
+            let dy = ordered[i + 1][1] - ordered[i][1];
+            outer_arc[i + 1] = outer_arc[i] + dx.hypot(dy);
+        }
+        let outer_total = outer_arc[right_edge];
+        #[allow(clippy::cast_precision_loss)]
+        for i in 0..=right_edge {
+            u_vals[i] = if outer_total > 1e-12 {
+                (outer_arc[i] / outer_total).clamp(0.0, 1.0)
+            } else {
+                (i as f64) / (right_edge as f64)
+            };
+        }
+        if closed {
+            let inner_steps = n - right_edge;
+            let mut inner_arc = vec![0.0_f64; inner_steps + 1];
+            for k in 0..inner_steps {
+                let a = ordered[(right_edge + k) % n];
+                let b = ordered[(right_edge + k + 1) % n];
+                inner_arc[k + 1] = inner_arc[k] + (b[0] - a[0]).hypot(b[1] - a[1]);
+            }
+            let inner_total = inner_arc[inner_steps];
+            #[allow(clippy::cast_precision_loss)]
+            for k in 1..inner_steps {
+                let t = if inner_total > 1e-12 {
+                    (inner_arc[k] / inner_total).clamp(0.0, 1.0)
+                } else {
+                    (k as f64) / (inner_steps as f64)
+                };
+                u_vals[right_edge + k] = 1.0 - t;
+            }
+        }
+
+        let mut vertices = Vec::with_capacity(n);
+        for (i, &[x, y]) in ordered.iter().enumerate() {
             let is_outer = !closed || i <= right_edge;
             let crease = i == 0 || i == right_edge;
-            vertices.push(pv(x, y, u_s, is_outer, crease));
+            vertices.push(pv(x, y, u_vals[i], is_outer, crease));
         }
         let cap_faces = if closed {
             ear_clip_cap_faces(&vertices)

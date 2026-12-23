@@ -14,6 +14,11 @@ def hair_cards(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], d
     return _mesh(part), report
 
 
+def hair_canopy(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_hair_canopy(_part(curves), spec)
+    return _mesh(part), report
+
+
 def hair_sheet(rails: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_hair_sheet(_part(rails), spec)
     return _mesh(part), report

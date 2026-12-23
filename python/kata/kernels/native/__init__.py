@@ -55,7 +55,7 @@ from kata.kernels.native.garment import (
     garment_seam_anchors,
     garment_shell,
 )
-from kata.kernels.native.hair import hair_cards, hair_sheet
+from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet
 from kata.kernels.native.io import decode_image, encode_image, export_glb, export_vrm, import_file, render
 from kata.kernels.native.mesh import (
     bake_ao,
@@ -238,6 +238,7 @@ __all__ = [
     "garment_prepare",
     "garment_seam_anchors",
     "garment_shell",
+    "hair_canopy",
     "hair_cards",
     "hair_sheet",
     "head_spec",
