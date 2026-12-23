@@ -649,7 +649,10 @@ fn build_canopy_u_grid(
             let s_b = if wrap { (seam_idx + 1) % n_strands } else { seam_idx + 1 };
             for si in [s_a, s_b] {
                 let seg = &segments[ordered_root_segs[si]];
-                if let Some(&v_next) = seg.vertices.iter().find(|&&v| graph_u_norm[v] > u_s + 1e-6) {
+                let u_end = graph_u_norm[*seg.vertices.last().unwrap_or(&seg.vertices[0])];
+                min_next_vert = min_next_vert.min(u_end);
+                // Skip intermediate curve vertices within 2e-3 of u_s so detachment never creates a micro-sliver.
+                if let Some(&v_next) = seg.vertices.iter().find(|&&v| graph_u_norm[v] > u_s + 2e-3) {
                     min_next_vert = min_next_vert.min(graph_u_norm[v_next]);
                 }
             }
@@ -892,6 +895,10 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec) -> Result<(Mesh, CanopyReport), 
         0.0
     };
     let y_seam_out = max_outer_y * (1.0 - spec.flute_depth);
+    let sec_x_min = section.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+    let sec_x_max = section.vertices.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+    let sec_x_mid = f64::midpoint(sec_x_min, sec_x_max);
+    let sec_x_half = (0.5 * (sec_x_max - sec_x_min)).max(1e-6);
 
     // Emit stations along `u_grid`, bridging welded canopy steps and manifoldly detaching seams.
     let mut prev_rings: Vec<Option<StrandStationRing>> = vec![None; n_strands];
@@ -969,10 +976,10 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec) -> Result<(Mesh, CanopyReport), 
             let (outer, inner) = if any_welded {
                 let l_base = left_seam_of(i)
                     .filter(|&s| cur_welded[s])
-                    .map_or(st.pos - st.s * st.hw, |s| seam_mid_pos[s]);
+                    .map_or(st.pos + st.s * (section.vertices[0].x * st.hw), |s| seam_mid_pos[s]);
                 let r_base = right_seam_of(i)
                     .filter(|&s| cur_welded[s])
-                    .map_or(st.pos + st.s * st.hw, |s| seam_mid_pos[s]);
+                    .map_or(st.pos + st.s * (section.vertices[r_idx].x * st.hw), |s| seam_mid_pos[s]);
 
                 let mut out_vec = Vec::with_capacity(r_idx + 1);
                 let left_free_pid = if l_welded {
@@ -996,10 +1003,11 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec) -> Result<(Mesh, CanopyReport), 
                     left_free_pid.expect("left free")
                 });
                 for pv in &section.vertices[1..r_idx] {
-                    let base = if pv.x < 0.0 {
-                        st.pos.lerp(l_base, -pv.x)
+                    let x_norm = ((pv.x - sec_x_mid) / sec_x_half).clamp(-1.0, 1.0);
+                    let base = if x_norm < 0.0 {
+                        st.pos.lerp(l_base, -x_norm)
                     } else {
-                        st.pos.lerp(r_base, pv.x)
+                        st.pos.lerp(r_base, x_norm)
                     };
                     let y_eff = (1.0 - spec.flute_depth).mul_add(max_outer_y - pv.y, pv.y);
                     out_vec.push(builder.alloc_point(base + st.r * (y_eff * st.hth), u_k, &st.morphs));
@@ -1018,10 +1026,11 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec) -> Result<(Mesh, CanopyReport), 
                         right_free_pid.expect("right free")
                     });
                     for pv in &section.vertices[(r_idx + 1)..m] {
-                        let base = if pv.x < 0.0 {
-                            st.pos.lerp(l_base, -pv.x)
+                        let x_norm = ((pv.x - sec_x_mid) / sec_x_half).clamp(-1.0, 1.0);
+                        let base = if x_norm < 0.0 {
+                            st.pos.lerp(l_base, -x_norm)
                         } else {
-                            st.pos.lerp(r_base, pv.x)
+                            st.pos.lerp(r_base, x_norm)
                         };
                         let y_eff = (1.0 - spec.flute_depth).mul_add(min_inner_y - pv.y, pv.y);
                         v.push(builder.alloc_point(base + st.r * (y_eff * st.hth), u_k, &st.morphs));
@@ -1407,7 +1416,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec) -> Result<(Mesh, CanopyReport), 
         let first_after = seg
             .vertices
             .iter()
-            .position(|&v| u_norm[v] > start_v + 1e-6)
+            .position(|&v| u_norm[v] > start_v + 2e-3)
             .unwrap_or_else(|| seg.vertices.len().saturating_sub(1))
             .max(1);
         let state = BranchState {

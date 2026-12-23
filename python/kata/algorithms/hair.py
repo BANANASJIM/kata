@@ -320,7 +320,10 @@ def hair_canopy(  # noqa: PLR0913
     >>> report["strands"], report["seams_welded"], {"uv", "uv1", "tangent", "flow"} <= canopy.corner.keys()
     (2, 1, True)
     """
-    if isinstance(split_u, (int, float)):
+    if isinstance(split_u, bool):
+        message = "split_u must be a float or sequence of floats, not bool"
+        raise TypeError(message)
+    if isinstance(split_u, (int, float, np.integer, np.floating)):
         split_scalar = float(split_u)
         split_per_strand: list[float] | None = None
     else:

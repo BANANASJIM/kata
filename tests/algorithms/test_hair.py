@@ -1324,3 +1324,64 @@ def test_unequal_width_fork_uv1_no_inversion_and_ccw_custom_section() -> None:
             assert math.isfinite(stats["stretch_l2"])
             if uv_set == "uv1":
                 assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_review_edge_cases_custom_section_validation_and_canopy_sliver_scaling_numpy() -> None:
+    guides = hair.hair_guides(
+        guides={"s": {"points": [[0.0, 1.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0]], "width": 0.04, "thickness": 0.012}}
+    )
+    # 1. Duplicate adjacent vertices and self-intersecting closed polygons must be rejected.
+    with pytest.raises(ValueError, match="duplicate or zero-length"):
+        hair.hair_cards(guides, custom_section=[[-1.0, 0.0], [-1.0, 0.0], [1.0, 0.0]], custom_closed=False)
+    with pytest.raises(ValueError, match="duplicate or zero-length"):
+        hair.hair_cards(
+            guides,
+            custom_section=[[-1.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [0.0, -0.5]],
+            custom_closed=True,
+        )
+    bowtie = [[-1.0, -1.0], [1.0, 2.0], [1.0, -0.5], [-1.0, 0.5]]
+    figure8 = [[-1.0, -0.5], [1.0, 0.8], [1.0, -0.5], [0.0, 0.2], [-1.0, 0.8]]
+    for bad_poly in (bowtie, figure8):
+        with pytest.raises(ValueError, match="self-intersecting"):
+            hair.hair_cards(guides, custom_section=bad_poly, custom_closed=True)
+
+    # 2. Curve vertex at u = split_u + 1.2e-6 must not create a micro-sliver or stretch_l2 explosion.
+    sliver_guides = hair.hair_guides(
+        guides={
+            f"g{i}": {
+                "points": [
+                    [(i - 1) * 0.04, 1.0, 0.0],
+                    [(i - 1) * 0.04, 1.0 - (0.30 + 1.2e-6), 0.0],
+                    [(i - 1) * 0.04, 0.5, 0.0],
+                    [(i - 1) * 0.04, 0.0, 0.0],
+                ],
+                "width": 0.03,
+                "thickness": 0.01,
+            }
+            for i in range(3)
+        }
+    )
+    canopy_sliver, _ = hair.hair_canopy(sliver_guides, split_u=0.30, section="crescent")
+    assert _manifold_audit(canopy_sliver) == (0, 0, 0)
+    _assert_clean_uvs(canopy_sliver, "canopy near-split vertex", max_stretch_l2=10.0)
+
+    # 3. custom_section with |x| > 1 (e.g. [-2, 2]) must normalize x in canopy without folding outer canopy faces.
+    wide_custom = [[-2.0, 0.0], [-0.9, 0.85], [0.9, 0.85], [2.0, 0.0], [0.8, -0.35], [-0.8, -0.35]]
+    wide_canopy, _ = hair.hair_canopy(_open_fan_guides(), split_u=0.32, custom_section=wide_custom, custom_closed=True)
+    assert _manifold_audit(wide_canopy) == (0, 0, 0)
+    assert _signed_volume(wide_canopy) > 0.0
+    _assert_clean_uvs(wide_canopy, "canopy wide custom_section", max_stretch_l2=15.0)
+    # Every welded canopy outer face (u <= split_u) on the front fan must point forward (+Z), confirming zero fold.
+    c_u = wide_canopy.point["curve_u"][wide_canopy.corner["point"]]
+    c_nrm = wide_canopy.corner["normal"]
+    c_outer = np.repeat(wide_canopy.face["region/outer"], wide_canopy.face["size"])
+    canopy_outer_nrms = c_nrm[c_outer & (c_u <= 0.321)]
+    assert len(canopy_outer_nrms) > 0
+    assert float(canopy_outer_nrms[:, 2].min()) > 0.5
+
+    # 4. NumPy scalar split_u works cleanly, while bool is explicitly rejected.
+    np_canopy, np_rep = hair.hair_canopy(_open_fan_guides(), split_u=np.float32(0.35), section="crescent")
+    assert np_rep["strands"] == 5
+    assert _manifold_audit(np_canopy) == (0, 0, 0)
+    with pytest.raises(TypeError, match="bool"):
+        hair.hair_canopy(_open_fan_guides(), split_u=True)

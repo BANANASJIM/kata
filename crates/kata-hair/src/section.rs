@@ -71,6 +71,65 @@ fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
     cross_2d(a, b, p) >= EPS && cross_2d(b, c, p) >= EPS && cross_2d(c, a, p) >= EPS
 }
 
+fn on_segment_2d(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-12;
+    p[0] >= a[0].min(b[0]) - EPS
+        && p[0] <= a[0].max(b[0]) + EPS
+        && p[1] >= a[1].min(b[1]) - EPS
+        && p[1] <= a[1].max(b[1]) + EPS
+}
+
+fn segments_intersect_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    const EPS: f64 = 1e-12;
+    if a[0].max(b[0]) < c[0].min(d[0]) - EPS
+        || c[0].max(d[0]) < a[0].min(b[0]) - EPS
+        || a[1].max(b[1]) < c[1].min(d[1]) - EPS
+        || c[1].max(d[1]) < a[1].min(b[1]) - EPS
+    {
+        return false;
+    }
+    let o1 = cross_2d(a, b, c);
+    let o2 = cross_2d(a, b, d);
+    let o3 = cross_2d(c, d, a);
+    let o4 = cross_2d(c, d, b);
+    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS)) && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS)) {
+        return true;
+    }
+    (o1.abs() <= EPS && on_segment_2d(a, b, c))
+        || (o2.abs() <= EPS && on_segment_2d(a, b, d))
+        || (o3.abs() <= EPS && on_segment_2d(c, d, a))
+        || (o4.abs() <= EPS && on_segment_2d(c, d, b))
+}
+
+fn validate_custom_polygon(pts: &[[f64; 2]], closed: bool) -> Result<(), String> {
+    let count = pts.len();
+    let edge_count = if closed { count } else { count - 1 };
+    for i in 0..edge_count {
+        let p0 = pts[i];
+        let p1 = pts[(i + 1) % count];
+        if (p1[0] - p0[0]).hypot(p1[1] - p0[1]) <= 1e-9 {
+            return Err("custom section contains duplicate or zero-length adjacent vertices".into());
+        }
+    }
+    if closed {
+        for i in 0..count {
+            let p0 = pts[i];
+            let p1 = pts[(i + 1) % count];
+            for j in (i + 2)..count {
+                if i == 0 && j + 1 == count {
+                    continue;
+                }
+                let q0 = pts[j];
+                let q1 = pts[(j + 1) % count];
+                if segments_intersect_2d(p0, p1, q0, q1) {
+                    return Err("custom closed section must be a simple non-self-intersecting polygon".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Ear-clips the reversed (CCW) closed profile ring and merges adjacent strictly convex triangle pairs into quads.
 #[allow(clippy::many_single_char_names)]
 fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
@@ -256,6 +315,7 @@ impl SectionProfile {
 
         let mut ordered = pts.to_vec();
         let n = ordered.len();
+        validate_custom_polygon(&ordered, closed)?;
         let right_edge = if closed {
             // Built-in closed profiles wind CW in 2D (x, y) (negative shoelace area) from leftmost vertex 0
             // along the outer (+y) wall to rightmost vertex `right_edge`, then back along the inner (-y) wall.
