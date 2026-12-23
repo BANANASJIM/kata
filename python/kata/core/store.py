@@ -260,9 +260,14 @@ class Store:
 
     def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:
         contiguous = np.ascontiguousarray(array)
+        owns_fresh = contiguous is not array and contiguous.base is None and contiguous.flags.owndata
+        if not owns_fresh and (
+            contiguous.base is not None
+            or not contiguous.flags.owndata
+            or (copy_if_writeable and contiguous.flags.writeable)
+        ):
+            contiguous = contiguous.copy()
         if contiguous.flags.writeable:
-            if copy_if_writeable:
-                contiguous = contiguous.copy()
             contiguous.flags.writeable = False
         sha = array_digest(contiguous)
         self.arrays[sha] = contiguous

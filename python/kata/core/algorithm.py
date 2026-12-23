@@ -447,7 +447,16 @@ def publish(
     The whole file is stored and loaded again by anyone who uses the asset, so give the algorithm a file of its own.
     `about` is the asset's source, author and license.
     """
-    code = Path(inspect.getsourcefile(function) or "").read_text()
+    try:
+        source_file = inspect.getsourcefile(function)
+    except TypeError:
+        source_file = None
+    path = Path(source_file) if source_file else None
+    if path is None or not path.is_file():
+        name = getattr(function, "__qualname__", getattr(function, "__name__", repr(function)))
+        message = f"cannot publish {name!r}: published algorithms must be defined in a real Python source file"
+        raise ValueError(message)
+    code = path.read_text(encoding="utf-8")
     extra = {"entry": function.__name__, "live": list(live)}
     return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
 

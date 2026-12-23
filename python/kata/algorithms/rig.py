@@ -504,16 +504,18 @@ def _subsets_from_voronoi(
     skeleton: Skeleton,
     target_names: list[str],
 ) -> dict[str, list[int]]:
-    if not target_names:
+    if not target_names or not skeleton.names:
         return {}
-    worlds = world_matrices(skeleton)[:, :3, 3].astype(np.float64)
-    pivots = worlds[[skeleton.names.index(name) for name in target_names]]
+    all_pivots = world_matrices(skeleton)[:, :3, 3].astype(np.float64)
     pts = np.asarray(geometry.point["position"], dtype=np.float64)
-    dists = np.linalg.norm(pts[:, None, :] - pivots[None, :, :], axis=2)
+    dists = np.linalg.norm(pts[:, None, :] - all_pivots[None, :, :], axis=2)
     nearest = np.argmin(dists, axis=1)
+    wanted = set(target_names)
     subsets: dict[str, list[int]] = {name: [] for name in target_names}
     for vi, col in enumerate(nearest.tolist()):
-        subsets[target_names[col]].append(vi)
+        jname = skeleton.names[col]
+        if jname in wanted:
+            subsets[jname].append(vi)
     return subsets
 
 
@@ -914,23 +916,27 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     if (
         "normal" in geometry.corner
         or "shading_normal" in geometry.corner
+        or "normal" in geometry.point
         or "outline_normal" in geometry.point
         or "curve_normal" in geometry.point
     ):
-        normal_matrix = np.linalg.inv(linear).T
+        normal_matrix = np.linalg.inv(linear.astype(np.float64)).T
         for columns, updates, key in (
             (geometry.corner, corner, "normal"),
             (geometry.corner, corner, "shading_normal"),
+            (geometry.point, point, "normal"),
             (geometry.point, point, "outline_normal"),
             (geometry.point, point, "curve_normal"),
         ):
             if key in columns:
-                rows = columns[key] @ normal_matrix.T
+                rows = columns[key].astype(np.float64) @ normal_matrix.T
                 lengths = np.linalg.norm(rows, axis=1, keepdims=True)
-                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
+                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
     det_linear = float(np.linalg.det(linear))
     if "tangent" in geometry.corner:
         corner["tangent"] = _transform_tangents(geometry.corner["tangent"], linear, det_linear)
+    if "tangent" in geometry.point:
+        point["tangent"] = _transform_tangents(geometry.point["tangent"], linear, det_linear)
     if det_linear < 0.0 and "curve_twist" in geometry.point:
         point["curve_twist"] = -geometry.point["curve_twist"]
     whole: dict[str, Any] = {}

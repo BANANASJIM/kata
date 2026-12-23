@@ -743,3 +743,61 @@ def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data()
     # Non-mapping Data passed to kata.export(..., format="usda") is rejected consistently.
     with pytest.raises(TypeError, match="spring_bones Data must wrap a mapping"):
         kata.export({"part/tri": tri}, format="usda", spring_bones=kata.Data([1, 2, 3]))
+
+
+def test_pose_rigid_updates_point_normal_and_point_tangent() -> None:
+    skel = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0])]])
+    posed = rig.pose_skeleton(skel, turns={"root": {"axis": [0, 1, 0], "degrees": 90}})
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        point={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "outline_normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, -1.0]], (3, 1)).astype(np.float32),
+        },
+        corner={
+            "normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
+        },
+    )
+    out = rig.pose_rigid(tri, posed, joint="root")
+    for col in (out.point["normal"], out.point["outline_normal"], out.corner["normal"], out.corner["shading_normal"]):
+        np.testing.assert_allclose(col, np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(out.corner["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(out.corner["tangent"][:, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(out.point["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(out.point["tangent"][:, 3], -1.0, atol=1e-6)
+
+
+def test_fit_colliders_unskinned_subset_matches_full_skeleton_voronoi() -> None:
+    skel = rig.append_chains(
+        chains=[[("hips", [0.0, 0.8, 0.0]), ("spine", [0.0, 1.2, 0.0]), ("head", [0.0, 1.6, 0.0])]]
+    )
+    # Three separated octahedra around hips (y=0.8), spine (y=1.2), and head (y=1.6), unskinned.
+    centers = [(0.0, 0.8, 0.0, 0.12), (0.0, 1.2, 0.0, 0.14), (0.0, 1.6, 0.0, 0.10)]
+    pts: list[list[float]] = []
+    tris: list[list[int]] = []
+    for cx, cy, cz, r in centers:
+        base = len(pts)
+        pts.extend(
+            [
+                [cx + r, cy, cz],
+                [cx - r, cy, cz],
+                [cx, cy + r, cz],
+                [cx, cy - r, cz],
+                [cx, cy, cz + r],
+                [cx, cy, cz - r],
+            ]
+        )
+        tris.extend([[base + 0, base + 2, base + 4], [base + 1, base + 3, base + 5]])
+    body = Geometry.polygons(pts, tris)
+
+    all_cols, _ = rig.fit_colliders(body, skel, kind="sphere", margin_m=0.005)
+    head_only, _ = rig.fit_colliders(body, skel, joints=["head"], kind="sphere", margin_m=0.005)
+
+    assert list(head_only.value["colliders"]) == ["head_col"]
+    head_all = all_cols.value["colliders"]["head_col"]["shape"]
+    head_sub = head_only.value["colliders"]["head_col"]["shape"]
+    assert float(head_sub["radius"]) == pytest.approx(float(head_all["radius"]), abs=1e-6)
+    assert float(head_sub["radius"]) == pytest.approx(0.105, abs=1e-3)
+    np.testing.assert_allclose(head_sub["offset"], head_all["offset"], atol=1e-6)

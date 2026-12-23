@@ -146,3 +146,31 @@ def test_library_add_stages_atomically_and_cleans_up_on_error(tmp_path: Path, mo
     with pytest.raises(PermissionError, match="permission denied"):
         lib.add("denied", toy.points(1, 2), kind="geometry", **toy.ABOUT)
     assert not list((tmp_path / "lib" / "denied").glob(".tmp.*"))
+
+
+def test_library_add_deduplicates_identical_content_and_metadata(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    tri = toy.points(0, 1, 2)
+
+    first = lib.add("tri", tri, kind="geometry", **toy.ABOUT)
+    second = lib.add("tri", tri, kind="geometry", **toy.ABOUT)
+    third = lib.add("tri", tri, kind="geometry", **toy.ABOUT)
+    assert first.version == 1
+    assert second == first
+    assert third == first
+    assert lib.versions("tri") == [1]
+
+    # Different content creates version 2.
+    other = lib.add("tri", toy.points(0, 1, 3), kind="geometry", **toy.ABOUT)
+    assert other.version == 2
+    assert lib.versions("tri") == [1, 2]
+
+    # Different metadata creates version 3 even with identical content.
+    tagged = lib.add("tri", tri, kind="geometry", extra={"tag": "alt"}, **toy.ABOUT)
+    assert tagged.version == 3
+    assert lib.versions("tri") == [1, 2, 3]
+
+    # Re-adding identical content + metadata matches the existing version instead of creating version 4.
+    again = lib.add("tri", tri, kind="geometry", **toy.ABOUT)
+    assert again == first
+    assert lib.versions("tri") == [1, 2, 3]

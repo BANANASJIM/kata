@@ -502,3 +502,17 @@ def test_spec_character_reports_and_hybrid_input_parameter_types() -> None:
     for step_id in kata.spec()["steps"]:
         for param_name, param_meta in kata.spec(step_id)["parameters"].items():
             assert "<class '" not in param_meta["type"], (step_id, param_name, param_meta["type"])
+
+
+def test_publish_without_source_file_raises_clear_value_error(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    ns: dict[str, object] = {}
+    exec("def dynamic_op(g):\n    return g\n", ns)  # noqa: S102
+    dynamic_fn = ns["dynamic_op"]
+    assert callable(dynamic_fn)
+
+    with pytest.raises(ValueError, match="real Python source file"):
+        kata.algorithm.publish(lib, dynamic_fn, id="agent/dynamic", source="test", author="test", license="MIT")
+
+    with pytest.raises(ValueError, match="real Python source file"):
+        kata.algorithm.publish(lib, len, id="agent/builtin", source="test", author="test", license="MIT")

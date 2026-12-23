@@ -139,6 +139,13 @@ def paint_weights(
     )
     for row in rows:
         _apply_paint_row(target, row)
+    zero_rows = np.flatnonzero(weights.sum(axis=1) <= 0.0)
+    if len(zero_rows) > 0:
+        message = (
+            f"skin_paint left {len(zero_rows)} of {n_points} point(s) with zero skin weight; "
+            "paint every point on an unskinned geometry or bind weights before partial painting"
+        )
+        raise ValueError(message)
     return joints, weights, bool(target.overwritten.all())
 
 

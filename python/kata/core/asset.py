@@ -162,6 +162,23 @@ class Library:
             else:
                 return published, folder
 
+    def _find_matching_version(self, template: Asset) -> Asset | None:
+        for version in reversed(self.versions(template.id)):
+            existing = self.get(template.id, version)
+            if (
+                existing.kind == template.kind
+                and existing.form == template.form
+                and existing.sha256 == template.sha256
+                and existing.source == template.source
+                and existing.author == template.author
+                and existing.license == template.license
+                and existing.public == template.public
+                and existing.uses == template.uses
+                and existing.extra == template.extra
+            ):
+                return existing
+        return None
+
     def add(  # noqa: PLR0913
         self,
         id: str,
@@ -177,11 +194,16 @@ class Library:
     ) -> Asset:
         """Store content as the next version of `id` (requires keyword-only `kind`, `source`, `author`, `license`).
 
+        If an existing version of `id` already matches the content digest and metadata, returns that existing
+        `Asset` without creating a duplicate version.
+
         `content` may be a Kata value (`Geometry`, `Skeleton`, `Image`, `Data`), a recipe `dict`, or algorithm
         source `str`. Metadata `kind`, `source`, `author`, and `license` are required keyword-only arguments;
         optional `public`, `uses`, and `extra` record provenance and dependencies.
         """
         form = _form(content)
+        normalized_extra: dict[str, Any] = json.loads(json.dumps(dict(extra or {}), allow_nan=False))
+        normalized_uses = tuple((str(ref_id), int(ref_ver)) for ref_id, ref_ver in uses)
         template = Asset(
             id,
             0,
@@ -192,10 +214,13 @@ class Library:
             author,
             license,
             public,
-            uses,
-            extra or {},
+            normalized_uses,
+            normalized_extra,
             content,
         )
+        existing = self._find_matching_version(template)
+        if existing is not None:
+            return existing
         id_dir = self.roots[0] / id
         id_dir.mkdir(parents=True, exist_ok=True)
         tmp_dir = id_dir / f".tmp.{os.getpid()}.{uuid.uuid4().hex}"

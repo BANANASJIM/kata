@@ -1226,3 +1226,82 @@ def test_transform_rotates_tangents_flips_handedness_and_rejects_bad_inputs() ->
         shape.transform(tri, matrix=np.eye(4, dtype=bool))
     with pytest.raises(TypeError, match="ids must"):
         shape.offset(tri, ids=[True], delta=[[0.0, 0.0, 0.1]])
+
+
+def test_transform_place_and_offset_update_all_registered_normals_and_tangents() -> None:
+    tri = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2],
+        3,
+        point_ids=[10, 20, 30],
+    )
+    pt_n = np.tile([[0.0, 0.0, 1.0]], (3, 1)).astype(np.float32)
+    pt_t = np.tile([[1.0, 0.0, 0.0, -1.0]], (3, 1)).astype(np.float32)
+    c_t = np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32)
+    full = tri.replace(
+        point={"normal": pt_n, "outline_normal": pt_n, "tangent": pt_t},
+        corner={"normal": pt_n, "shading_normal": pt_n, "tangent": c_t},
+    )
+
+    # 1. shape.transform: 90-deg Y rotation maps +Z -> +X and +X -> -Z; reflection flips tangent w.
+    rot_y = np.array([[0, 0, 1, 0], [0, 1, 0, 0], [-1, 0, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
+    tr = shape.transform(full, matrix=rot_y)
+    for col in (tr.point["normal"], tr.point["outline_normal"], tr.corner["normal"], tr.corner["shading_normal"]):
+        np.testing.assert_allclose(col, np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(tr.corner["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(tr.corner["tangent"][:, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(tr.point["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(tr.point["tangent"][:, 3], -1.0, atol=1e-6)
+
+    # 2. shape.place: 90-deg Z rotation maps +X -> +Y and preserves tangent w.
+    rot_z = kata.Data(arrays={"id": [10, 20, 30], "position": [[0, 0, 0], [0, 1, 0], [-1, 0, 0]]})
+    placed, _ = shape.place(full, rot_z)
+    np.testing.assert_allclose(placed.point["normal"], np.tile([[0.0, 0.0, 1.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(placed.corner["tangent"][:, :3], np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(placed.corner["tangent"][:, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(placed.point["tangent"][:, :3], np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
+    np.testing.assert_allclose(placed.point["tangent"][:, 3], -1.0, atol=1e-6)
+
+    # 3. shape.offset WITHOUT corner["normal"]: must still transport point["normal"], shading_normal,
+    #    outline_normal, corner["tangent"], and point["tangent"] when the triangle tilts 90 deg around Y.
+    no_corner_n = tri.replace(
+        point={"normal": pt_n, "outline_normal": pt_n, "tangent": pt_t},
+        corner={"shading_normal": pt_n, "tangent": c_t},
+    )
+    # Tilt vertex 1 (id=20) from [1, 0, 0] to [0, 0, -1] (90-deg rotation around Y: +Z -> +X, +X -> -Z).
+    tilted, _ = shape.offset(no_corner_n, ids=[20], delta=[[-1.0, 0.0, -1.0]], frame="world")
+    for col in (tilted.point["normal"], tilted.point["outline_normal"], tilted.corner["shading_normal"]):
+        np.testing.assert_allclose(col, np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-5)
+    np.testing.assert_allclose(tilted.corner["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-5)
+    np.testing.assert_allclose(tilted.corner["tangent"][:, 3], 1.0, atol=1e-6)
+    np.testing.assert_allclose(tilted.point["tangent"][:, :3], np.tile([[0.0, 0.0, -1.0]], (3, 1)), atol=1e-5)
+    np.testing.assert_allclose(tilted.point["tangent"][:, 3], -1.0, atol=1e-6)
+
+
+def test_capture_offset_surface_frame_handles_normal_parallel_lowest_id_edge() -> None:
+    from kata.kernels import geometry as geom_kernel  # noqa: PLC0415
+
+    # Vertex 0's area normal is parallel to edge 0 -> 1 ([1, 1, 0]); lowest-ID neighbor previously yielded a
+    # rank-deficient frame where capturing (0, 1, 0) replayed as (1, 1, 0).
+    v = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+        dtype=np.float32,
+    )
+    tris = np.array([[0, 1, 2], [0, 3, 4], [0, 2, 3], [0, 4, 1]], dtype=np.uint32)
+    base = kata.Geometry.polygons(v, tris, 3, point_ids=[0, 1, 2, 3, 4])
+
+    frames = geom_kernel.surface_frames(v, tris, base.point["id"])
+    for frame in frames:
+        np.testing.assert_allclose(frame.T @ frame, np.eye(3), atol=1e-12)
+        assert float(np.linalg.det(frame)) == pytest.approx(1.0, abs=1e-12)
+
+    moved_pos = v.copy()
+    moved_pos[0] = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+    after = base.replace(point={"position": moved_pos})
+    captured = shape.capture_offset(base, after)
+    replayed, rep = shape.offset(base, **captured)
+    assert rep["moved"] == 1
+    np.testing.assert_allclose(replayed.point["position"][0], [0.0, 1.0, 0.0], atol=1e-6)
+    # Also replay without world fallback to verify the surface-frame local coordinates themselves are exact.
+    replayed_local, _ = shape.offset(base, ids=captured["ids"], delta=captured["delta"], frame="surface")
+    np.testing.assert_allclose(replayed_local.point["position"][0], [0.0, 1.0, 0.0], atol=1e-6)

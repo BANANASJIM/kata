@@ -292,3 +292,73 @@ def test_store_sentinel_collision_round_trips_literal_store_dicts(tmp_path: Path
     reopened = kata.open(saved, lib)
     assert isinstance(reopened["out"], Data)
     assert reopened["out"].to_plain() == cfg
+
+
+def test_store_intern_isolates_readonly_numpy_views(tmp_path: Path) -> None:
+    import kata  # noqa: PLC0415
+    from kata.core.store import verify_array  # noqa: PLC0415
+    from tests.core import toy  # noqa: PLC0415
+
+    a = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float64)
+    v = a.view()
+    v.flags.writeable = False
+
+    store = Store()
+    ref = store.intern(v)
+    assert is_ref(ref)
+    sha = ref["store"]
+    stored = store.arrays[sha]
+    assert stored.base is None
+    assert stored.flags.owndata
+    assert stored.flags.c_contiguous
+    assert not stored.flags.writeable
+
+    # Mutating the backing array after interning a read-only view must NOT corrupt the store.
+    a[1, 0] = 0.25
+    verify_array(sha, store.arrays[sha])
+    np.testing.assert_array_equal(store.resolve(ref), [[1.0, 2.0], [3.0, 4.0]])
+
+    # End-to-end save/open round-trip stays uncorrupted after caller mutates backing array.
+    a2 = np.array([[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+    v2 = a2.view()
+    v2.flags.writeable = False
+    c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=v2[0, :2])
+    a2[0, 0] = 999.0
+    saved = tmp_path / "saved_view"
+    kata.save(c, saved, cache="none")
+    reopened = kata.open(saved, c.library)
+    assert toy.xs(reopened["M"]) == toy.xs(c["M"])
+
+
+def test_recipe_from_json_deep_copies_caller_owned_containers() -> None:
+    payload: dict[str, Any] = {
+        "standard": 1,
+        "entries": [
+            {
+                "id": "s1",
+                "algorithm": "custom.op",
+                "writes": {"out": "M"},
+                "parameters": {"nested": {"weights": [1.0, 2.0]}},
+                "sequences": {"items": [{"asset": {"asset": "a", "version": 1, "sha256": "1" * 64}}]},
+                "note": {"tags": ["initial"]},
+            },
+            {
+                "id": "u1",
+                "recipe": "shared/sub",
+                "parameters": {"cfg": {"values": [3, 4]}},
+                "changes": [{"revise": "inner", "parameters": {"delta": [0.1, 0.2]}}],
+            },
+        ],
+    }
+    recipe = Recipe.from_json(payload)
+    before = recipe.to_json()
+
+    # Mutate every nested caller-owned dict/list after from_json().
+    payload["entries"][0]["parameters"]["nested"]["weights"].append(99.0)
+    payload["entries"][0]["parameters"]["extra"] = True
+    payload["entries"][0]["sequences"]["items"][0]["asset"]["version"] = 999
+    payload["entries"][0]["note"]["tags"].append("mutated")
+    payload["entries"][1]["parameters"]["cfg"]["values"].append(99)
+    payload["entries"][1]["changes"][0]["parameters"]["delta"][0] = 99.0
+
+    assert recipe.to_json() == before

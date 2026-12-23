@@ -76,6 +76,63 @@ def _frame(
     return arrays["matrices"][joints], arrays["position"][order], imp
 
 
+_SKIN_NDIM = 2
+
+
+def _validate_pose_skin_weights(
+    geometry: Geometry, raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    joints = raw_joints[:, np.newaxis] if raw_joints.ndim == 1 else raw_joints
+    weights = raw_weights[:, np.newaxis] if raw_weights.ndim == 1 else raw_weights
+    if joints.ndim != _SKIN_NDIM or joints.shape != weights.shape:
+        message = f"skin_joint shape {raw_joints.shape} does not match skin_weight shape {raw_weights.shape}"
+        raise ValueError(message)
+    if len(weights) == 0:
+        return joints, weights
+    if not bool(np.isfinite(weights).all()) or bool((weights < 0.0).any()):
+        message = "skin_weight values must be finite and nonnegative"
+        raise ValueError(message)
+    zero_rows = np.flatnonzero(weights.astype(np.float64).sum(axis=1) <= 0.0)
+    if len(zero_rows) > 0:
+        sample_ids = geometry.point["id"][zero_rows[:8]].tolist()
+        message = (
+            f"pose_skin found {len(zero_rows)} vertex(es) with zero total skin_weight "
+            f"(sample point IDs: {sample_ids}); bind or paint all vertices before posing"
+        )
+        raise ValueError(message)
+    return joints, weights
+
+
+def _prepare_pose_skin(geometry: Geometry, skeleton: Skeleton) -> tuple[Geometry, Mapping[str, Any]]:
+    has_joint = "skin_joint" in geometry.point
+    has_weight = "skin_weight" in geometry.point
+    if not has_joint and not has_weight:
+        return geometry, geometry.whole
+    if has_joint != has_weight:
+        message = "geometry must carry both skin_joint and skin_weight, or neither"
+        raise ValueError(message)
+    raw_joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
+    raw_weights = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
+    joints, weights = _validate_pose_skin_weights(geometry, raw_joints, raw_weights)
+    if "joints" in geometry.whole:
+        local_names = tuple(geometry.whole["joints"])
+        skin_kernel.validate_unique_palette(local_names)
+        remapped = packing.remap_skin_joints(joints, weights, local_names, skeleton.names, "geometry")
+        out_joints = remapped[:, 0] if raw_joints.ndim == 1 else remapped
+        working = (
+            geometry if np.array_equal(out_joints, raw_joints) else geometry.replace(point={"skin_joint": out_joints})
+        )
+        out_whole = (
+            geometry.whole if local_names == skeleton.names else (dict(geometry.whole) | {"joints": skeleton.names})
+        )
+        return working, out_whole
+    cleaned = skin_kernel.clean_unpaletted_joints(joints, weights, len(skeleton.names))
+    if cleaned is None:
+        return geometry, geometry.whole
+    out_cleaned = cleaned[:, 0] if raw_joints.ndim == 1 else cleaned
+    return geometry.replace(point={"skin_joint": out_cleaned}), geometry.whole
+
+
 @register(id="pose_skin", live=("skeleton",), parallel=True)
 def pose_skin(  # noqa: PLR0913
     geometry: Geometry,
@@ -101,10 +158,11 @@ def pose_skin(  # noqa: PLR0913
     if pose is not None and morphs is not None:
         message = "Choose pose or morphs"
         raise ValueError(message)
+    working, out_whole = _prepare_pose_skin(geometry, skeleton)
     pose_morphs = None if pose is None else pose.value.get("morphs", ())
     active = skin_kernel.collect_active_morphs(morphs, pose_morphs, part)
-    mesh = native.pose_skin(packing.from_geometry(geometry), _matrices(skeleton, rest), active, bake=bake)
-    return packing.to_geometry(mesh, geometry.whole)
+    mesh = native.pose_skin(packing.from_geometry(working), _matrices(skeleton, rest), active, bake=bake)
+    return packing.to_geometry(mesh, out_whole)
 
 
 @query(id="closest_points")
