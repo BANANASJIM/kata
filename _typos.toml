@@ -3,7 +3,7 @@ extend-exclude = ["third_party/", "*.lock", "package-lock.json"]
 
 [default]
 # MaterialX NodeDef IDs (ND_open_pbr_surface_surfaceshader, ND_image_*, etc.).
-extend-ignore-re = ["\\bND_[a-z0-9_]+\\b"]
+extend-ignore-re = ["\\bND_[A-Za-z0-9_]+\\b"]
 
 [default.extend-words]
 # glTF and three.js material term.

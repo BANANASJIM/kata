@@ -34,10 +34,11 @@ def test_validate_open_pbr_checks_keys_scalars_and_port_typed_bindings() -> None
                     "texcoord": 0,
                     "colorspace": "srgb_texture",
                     "sampler": {"uaddressmode": "clamp"},
+                    "factor": [0.8, 0.6, 0.4],
                 },
-                "specular_roughness": {"image": "image/body_orm", "component": "g"},
+                "specular_roughness": {"image": "image/body_orm", "component": "g", "factor": 0.5},
                 "geometry_normal": {"image": "image/body_normal", "scale": 0.8},
-                "base_metalness": 0.1,
+                "base_metalness": {"image": "image/body_orm", "component": "b", "factor": 0.0},
                 "geometry_thin_walled": True,
             }
         )
@@ -47,9 +48,16 @@ def test_validate_open_pbr_checks_keys_scalars_and_port_typed_bindings() -> None
         {
             "unknown_param": 1.0,
             "base_metalness": "bad",
-            "base_color": {"image": "image/albedo", "component": "r", "texcoord": -1, "sampler": "linear"},
+            "base_color": {
+                "image": "image/albedo",
+                "component": "r",
+                "texcoord": -1,
+                "sampler": "linear",
+                "factor": 0.5,
+            },
+            "geometry_normal": {"image": "image/nrm", "factor": [1.0, 1.0, 1.0]},
             "geometry_thin_walled": {"image": "image/mask"},
-            "specular_roughness": {"image": "", "bogus": 3, "component": "q"},
+            "specular_roughness": {"image": "", "bogus": 3, "component": "q", "factor": "bad"},
         }
     )
     assert any("unknown_param" in err for err in errors)
@@ -57,7 +65,10 @@ def test_validate_open_pbr_checks_keys_scalars_and_port_typed_bindings() -> None
     assert any("only float inputs" in err for err in errors)
     assert any("non-negative integer" in err for err in errors)
     assert any("sampler: must be a mapping" in err for err in errors)
+    assert any("base_color.factor" in err for err in errors)
+    assert any("geometry_normal.factor" in err for err in errors)
     assert any("boolean input cannot bind a texture" in err for err in errors)
+    assert any("specular_roughness.factor" in err for err in errors)
     assert any("specular_roughness" in err for err in errors)
 
 
@@ -248,3 +259,56 @@ def test_translate_to_gltf_pbr_textured_opacity_coat_sheen_and_anisotropy() -> N
     assert gltf_aniso["roughness"] == pytest.approx(0.5)
     assert gltf_aniso["anisotropy_strength"]["image"] == "image/aniso"
     assert any(loss["input"] == "translation" for loss in aniso_losses)
+
+
+def test_texture_binding_factors_roundtrip_mtlx_and_translate_to_gltf_pbr() -> None:
+    material = {
+        "open_pbr": {
+            "base_color": {"image": "image/albedo", "colorspace": "srgb_texture", "factor": [0.6, 0.4, 0.2]},
+            "specular_roughness": {"image": "image/mr", "component": "g", "factor": 0.5},
+            "base_metalness": {"image": "image/mr", "component": "b", "factor": 0.0},
+            "emission_color": {"image": "image/emissive", "colorspace": "srgb_texture", "factor": [1.0, 0.5, 0.0]},
+            "emission_luminance": 0.5,
+        }
+    }
+    xml = materialx.to_mtlx("mat", material)
+    assert "<multiply" in xml
+    parsed, _ = materialx.from_mtlx(xml)
+    pbr = parsed["open_pbr"]
+    assert pbr["base_color"] == {
+        "image": "image/albedo",
+        "colorspace": "srgb_texture",
+        "factor": pytest.approx([0.6, 0.4, 0.2]),
+    }
+    assert pbr["specular_roughness"] == {"image": "image/mr", "component": "g", "factor": pytest.approx(0.5)}
+    assert pbr["base_metalness"] == pytest.approx(0.0)
+    assert pbr["emission_color"] == {
+        "image": "image/emissive",
+        "colorspace": "srgb_texture",
+        "factor": pytest.approx([1.0, 0.5, 0.0]),
+    }
+
+    gltf, losses = materialx.translate_to_gltf_pbr(material)
+    assert gltf["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+    assert gltf["roughness"]["factor"] == pytest.approx(0.5)
+    assert gltf["metallic"] == pytest.approx(0.0)
+    assert gltf["emissive"]["factor"] == pytest.approx([1.0, 0.5, 0.0])
+    assert gltf["emissive_strength"] == pytest.approx(0.5)
+    assert losses == []
+
+
+def test_validate_open_pbr_rejects_non_finite_scalars_colors_and_factors() -> None:
+    errors = materialx.validate_open_pbr(
+        {
+            "specular_roughness": float("nan"),
+            "base_metalness": {"image": "image/mr", "component": "b", "factor": float("inf")},
+            "base_color": [0.5, float("-inf"), 0.2],
+            "emission_color": {"image": "image/em", "factor": [1.0, float("nan"), 0.0]},
+            "geometry_normal": {"image": "image/nrm", "scale": float("nan")},
+        }
+    )
+    assert any("specular_roughness" in err for err in errors)
+    assert any("base_metalness.factor" in err for err in errors)
+    assert any("base_color" in err for err in errors)
+    assert any("emission_color.factor" in err for err in errors)
+    assert any("geometry_normal.scale" in err for err in errors)

@@ -16,6 +16,7 @@ from kata.algorithms.shading import material_set
 from kata.algorithms.source import load
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image, Skeleton
+from kata.kernels import materialx
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -506,13 +507,13 @@ def test_imported_gltf_translates_pbr_alpha_and_emissive_and_reports_losses(tmp_
     open_pbr = mat.value["open_pbr"]
     assert open_pbr["base_color"] == pytest.approx([0.5, 0.4, 0.3])
     assert open_pbr["geometry_opacity"] == pytest.approx(0.8)
-    assert open_pbr["specular_roughness"] == {"image": "image/mr", "component": "g"}
+    assert open_pbr["specular_roughness"] == {"image": "image/mr", "component": "g", "factor": pytest.approx(0.7)}
     assert open_pbr["base_metalness"] == {"image": "image/mr", "component": "b"}
     assert open_pbr["emission_luminance"] == pytest.approx(0.5)
     assert open_pbr["emission_color"] == pytest.approx([1.0, 0.5, 0.0])
     assert mat.value["draw"] == {"alpha_mode": "blend", "double_sided": True}
     assert any("occlusionTexture" in item for item in report["losses"])
-    assert any("roughnessFactor" in item for item in report["losses"])
+    assert not any("roughnessFactor" in item for item in report["losses"])
 
 
 def test_vrm_texture_channels_keep_sampler_and_scalar_width(tmp_path: Path) -> None:
@@ -767,3 +768,230 @@ def test_read_gltf_maps_tangent_texcoord1_and_color0_to_canonical_corner_attrs(t
     assert not any(
         "tangent" in loss.lower() or "uv1" in loss.lower() or "color" in loss.lower() for loss in usd_rep["losses"]
     )
+
+
+def _quad_gltf_with_pbr(
+    pbr: dict[str, Any],
+    images: list[tuple[str, bytes]],
+    *,
+    emissive: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    positions = np.array([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], dtype="<f4")
+    normals = np.tile([[0, 0, 1]], (4, 1)).astype("<f4")
+    uvs = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype="<f4")
+    indices = np.array([0, 1, 2, 0, 2, 3], dtype="<u4")
+    uri, views = _gltf_buffer([positions.tobytes(), normals.tobytes(), uvs.tobytes(), indices.tobytes()])
+    material: dict[str, Any] = {"name": "mat", "pbrMetallicRoughness": pbr, **(emissive or {})}
+    return {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5125, "count": 6, "type": "SCALAR"},
+        ],
+        "images": [{"name": name, "uri": f"data:image/png;base64,{b64encode(png).decode()}"} for name, png in images],
+        "textures": [{"source": i} for i in range(len(images))],
+        "materials": [material],
+        "meshes": [
+            {
+                "name": "quad",
+                "primitives": [
+                    {"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}
+                ],
+            }
+        ],
+        "nodes": [{"name": "quad", "mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }
+
+
+def _scaled_pbr_gltf_doc() -> dict[str, Any]:
+    white_png = _png_rgba(255, 255, 255, 255)
+    mr_png = _png_rgba(0, 128, 255, 255)
+    return _quad_gltf_with_pbr(
+        {
+            "baseColorFactor": [0.6, 0.4, 0.2, 1.0],
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 1},
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.5,
+        },
+        [("albedo", white_png), ("mr", mr_png), ("emissive", white_png)],
+        emissive={"emissiveTexture": {"index": 2}, "emissiveFactor": [0.5, 0.25, 0.0]},
+    )
+
+
+def test_read_gltf_pbr_factors_multiply_textures_and_omit_unit_factors(tmp_path: Path) -> None:
+    path = tmp_path / "mr_factors.gltf"
+    path.write_text(json.dumps(_scaled_pbr_gltf_doc()))
+    values, report = kata.io.external.read(path)
+    mat = values["material/mat"]
+    assert isinstance(mat, Data)
+    open_pbr = mat.value["open_pbr"]
+    assert open_pbr["base_color"] == {"image": "image/albedo", "factor": pytest.approx([0.6, 0.4, 0.2])}
+    assert open_pbr["specular_roughness"] == {"image": "image/mr", "component": "g", "factor": pytest.approx(0.5)}
+    assert open_pbr["base_metalness"] == {"image": "image/mr", "component": "b", "factor": pytest.approx(0.0)}
+    assert open_pbr["emission_color"] == {"image": "image/emissive", "factor": pytest.approx([1.0, 0.5, 0.0])}
+    assert open_pbr["emission_luminance"] == pytest.approx(0.5)
+    assert not any("Factor" in loss for loss in report["losses"])
+    assert materialx.validate_open_pbr(open_pbr) == []
+    assert material_set(mat).value["open_pbr"]["base_metalness"] == open_pbr["base_metalness"]
+
+    # Unit factors (1.0) omit redundant factor keys and preserve raw texture channels.
+    white_png = _png_rgba(255, 255, 255, 255)
+    mr_png = _png_rgba(0, 128, 255, 255)
+    unit_doc = _quad_gltf_with_pbr(
+        {
+            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 1},
+            "metallicFactor": 1.0,
+            "roughnessFactor": 1.0,
+        },
+        [("albedo", white_png), ("mr", mr_png)],
+    )
+    unit_path = tmp_path / "mr_unit.gltf"
+    unit_path.write_text(json.dumps(unit_doc))
+    unit_values, _ = kata.io.external.read(unit_path)
+    unit_mat = unit_values["material/mat"]
+    assert isinstance(unit_mat, Data)
+    assert unit_mat.value["open_pbr"]["base_color"] == {"image": "image/albedo"}
+    assert unit_mat.value["open_pbr"]["specular_roughness"] == {"image": "image/mr", "component": "g"}
+    assert unit_mat.value["open_pbr"]["base_metalness"] == {"image": "image/mr", "component": "b"}
+
+
+def test_read_gltf_pbr_factors_roundtrip_across_mtlx_glb_preview_and_usd(tmp_path: Path) -> None:
+    path = tmp_path / "mr_factors.gltf"
+    path.write_text(json.dumps(_scaled_pbr_gltf_doc()))
+    values, _ = kata.io.external.read(path)
+    mat = values["material/mat"]
+    assert isinstance(mat, Data)
+
+    mtlx_docs, _ = kata.export_mtlx(values)
+    parsed_mtlx, _ = materialx.from_mtlx(mtlx_docs["mat"])
+    assert parsed_mtlx["open_pbr"]["base_metalness"] == pytest.approx(0.0)
+    assert parsed_mtlx["open_pbr"]["specular_roughness"] == {
+        "image": "image/mr",
+        "component": "g",
+        "factor": pytest.approx(0.5),
+    }
+    assert parsed_mtlx["open_pbr"]["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+
+    gltf_pbr, _ = materialx.translate_to_gltf_pbr(mat.value)
+    assert gltf_pbr["metallic"] == pytest.approx(0.0)
+    assert gltf_pbr["roughness"]["factor"] == pytest.approx(0.5)
+    assert gltf_pbr["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+
+    mapped, _ = kata.map_for_export(values, "gltf")
+    mapped_mat = mapped["material/mat"]
+    assert isinstance(mapped_mat, Data)
+    assert mapped_mat.value["open_pbr"]["base_metalness"] == pytest.approx(0.0)
+    assert mapped_mat.value["open_pbr"]["specular_roughness"]["factor"] == pytest.approx(0.5)
+    assert mapped_mat.value["open_pbr"]["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+
+    glb_bytes, _ = kata.export_glb(values)
+    glb_path = tmp_path / "roundtrip.glb"
+    glb_path.write_bytes(glb_bytes)
+    rt_values, _ = kata.io.external.read(glb_path)
+    rt_mat = rt_values["material/mat"]
+    assert isinstance(rt_mat, Data)
+    assert rt_mat.value["open_pbr"]["base_metalness"]["factor"] == pytest.approx(0.0)
+    assert rt_mat.value["open_pbr"]["specular_roughness"]["factor"] == pytest.approx(0.5)
+    assert rt_mat.value["open_pbr"]["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+    assert rt_mat.value["open_pbr"]["emission_color"]["factor"] == pytest.approx([1.0, 0.5, 0.0])
+    assert rt_mat.value["open_pbr"]["emission_luminance"] == pytest.approx(0.5)
+
+    usd_path = tmp_path / "roundtrip.usdz"
+    kata.export_usd(values, path=usd_path)
+    usd_values, _ = kata.io.external.read(usd_path)
+    usd_mat = usd_values["material/mat"]
+    assert isinstance(usd_mat, Data)
+    assert usd_mat.value["open_pbr"]["base_metalness"]["factor"] == pytest.approx(0.0)
+    assert usd_mat.value["open_pbr"]["specular_roughness"]["factor"] == pytest.approx(0.5)
+    assert usd_mat.value["open_pbr"]["base_color"]["factor"] == pytest.approx([0.6, 0.4, 0.2])
+
+
+@pytest.mark.gpu
+def test_read_gltf_pbr_factors_render_effective_metalness_and_roughness(tmp_path: Path) -> None:
+    mr_png = _png_rgba(0, 128, 255, 255)
+    albedo_png = _png_rgba(255, 255, 255, 255)
+    lighting = {
+        "lights": [{"frame": "camera", "direction": [0.8, 0.4, 0.4], "color": [1.0, 1.0, 1.0], "intensity": 1.4}],
+        "ambient": {"color": [1.0, 1.0, 1.0], "intensity": 0.35},
+        "time": 0.0,
+        "seed": 0,
+    }
+    look = {"shader": "pbr", "lighting": lighting, "msaa": False}
+
+    def render_center(values: dict[str, Any]) -> np.ndarray:
+        pic = kata.render(values, [0, 0], look=look, size=(32, 32))
+        return pic.images["color"].pixels[16, 16, :3].astype(np.float32) / 255.0
+
+    # metallicFactor=0.0 over B=255 and roughnessFactor=0.5 over G=128 -> dielectric (metal=0, rough~0.251).
+    scaled_doc = _quad_gltf_with_pbr(
+        {
+            "baseColorFactor": [0.8, 0.4, 0.2, 1.0],
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 1},
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.5,
+        },
+        [("albedo", albedo_png), ("mr", mr_png)],
+    )
+    scaled_path = tmp_path / "scaled.gltf"
+    scaled_path.write_text(json.dumps(scaled_doc))
+    scaled_vals, _ = kata.io.external.read(scaled_path)
+
+    expected_rough = (128.0 / 255.0) * 0.5
+    scalar_dielectric = {
+        "part/quad": scaled_vals["part/quad"],
+        "material/mat": Data(
+            {
+                "open_pbr": {
+                    "base_color": [0.8, 0.4, 0.2],
+                    "specular_roughness": expected_rough,
+                    "base_metalness": 0.0,
+                }
+            }
+        ),
+    }
+    rgb_scaled = render_center(scaled_vals)
+    rgb_scalar_dielectric = render_center(scalar_dielectric)
+    np.testing.assert_allclose(rgb_scaled, rgb_scalar_dielectric, atol=0.03)
+
+    # metallicFactor=1.0, roughnessFactor=1.0 over the same G=128, B=255 texture -> full metal, rough~0.502.
+    unit_doc = _quad_gltf_with_pbr(
+        {
+            "baseColorFactor": [0.8, 0.4, 0.2, 1.0],
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 1},
+            "metallicFactor": 1.0,
+            "roughnessFactor": 1.0,
+        },
+        [("albedo", albedo_png), ("mr", mr_png)],
+    )
+    unit_path = tmp_path / "unit.gltf"
+    unit_path.write_text(json.dumps(unit_doc))
+    unit_vals, _ = kata.io.external.read(unit_path)
+
+    scalar_metal = {
+        "part/quad": unit_vals["part/quad"],
+        "material/mat": Data(
+            {
+                "open_pbr": {
+                    "base_color": [0.8, 0.4, 0.2],
+                    "specular_roughness": 128.0 / 255.0,
+                    "base_metalness": 1.0,
+                }
+            }
+        ),
+    }
+    rgb_unit = render_center(unit_vals)
+    rgb_scalar_metal = render_center(scalar_metal)
+    np.testing.assert_allclose(rgb_unit, rgb_scalar_metal, atol=0.03)
+    # Confirm dielectric (factor=0.0) and metallic (factor=1.0) renders are clearly distinct.
+    assert float(np.linalg.norm(rgb_scaled - rgb_unit)) > 0.15

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import MaterialX
 
 _NORMAL_INPUTS = frozenset({"geometry_normal", "geometry_coat_normal"})
-_BINDING_KEYS = frozenset({"image", "texcoord", "colorspace", "sampler", "scale", "component"})
+_BINDING_KEYS = frozenset({"image", "texcoord", "colorspace", "sampler", "scale", "component", "factor"})
 _COMPONENTS = {"r": 0, "g": 1, "b": 2, "a": 3, "x": 0, "y": 1, "z": 2, "w": 3}
 
 _VECTOR_WIDTHS = {"vector2": 2, "color3": 3, "vector3": 3, "color4": 4, "vector4": 4}
@@ -49,7 +50,7 @@ def _encode(type_name: str, value: Any) -> Any:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _zero_for_type(type_name: str) -> Any:
@@ -87,6 +88,12 @@ def _valid_scale(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and len(value) == 2 and all(_is_number(item) for item in value)  # noqa: PLR2004
 
 
+def _validate_binding_factor(key: str, inp_type: str, factor: Any) -> list[str]:
+    if key in _NORMAL_INPUTS:
+        return [f"open_pbr.{key}.factor: normal inputs use 'scale', not 'factor'"]
+    return _validate_scalar(f"{key}.factor", inp_type, factor)
+
+
 def _validate_binding_options(key: str, inp_type: str, binding: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
     if "texcoord" in binding:
@@ -104,6 +111,8 @@ def _validate_binding_options(key: str, inp_type: str, binding: Mapping[str, Any
             errors.append(f"open_pbr.{key}.component: must be one of {sorted(_COMPONENTS)}")
     if "scale" in binding and not _valid_scale(binding["scale"]):
         errors.append(f"open_pbr.{key}.scale: must be a number or 2-number sequence")
+    if "factor" in binding:
+        errors.extend(_validate_binding_factor(key, inp_type, binding["factor"]))
     return errors
 
 

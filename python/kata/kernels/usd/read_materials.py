@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 _SAMPLER_INPUTS = ("uaddressmode", "vaddressmode", "filtertype")
 _PREVIEW_WRAP_TO_MTLX = {"repeat": "periodic", "clamp": "clamp", "mirror": "mirror", "black": "constant"}
 _INDEX_TO_COMPONENT = {0: "r", 1: "g", 2: "b", 3: "a"}
+_COMPONENT_TO_INDEX = {"r": 0, "g": 1, "b": 2, "a": 3}
+_NORMAL_INPUTS = frozenset({"geometry_normal", "geometry_coat_normal"})
+_MTLX_VEC_WIDTHS = {"vector2": 2, "color3": 3, "vector3": 3, "color4": 4, "vector4": 4}
 _COLORSPACE_LINEAR = frozenset({"lin_rec709", "raw", "linear", "lin_srgb", "acescg"})
 _COLORSPACE_SRGB = frozenset({"srgb_texture", "srgb"})
 _DRAW_TYPED_KEYS = ("alpha_mode", "alpha_cutoff", "blend_mode", "double_sided", "render_queue", "depth_write")
@@ -173,38 +176,81 @@ def _read_mtlx_texcoord(pxr: PxrModules, img_shader: Any) -> int | None:
     return int(val) if val is not None else None
 
 
+def _step_mtlx_input(pxr: PxrModules, shader: Any, input_name: str) -> tuple[Any | None, str]:
+    nxt = _connected_shader(pxr, shader.GetInput(input_name))
+    if nxt is None:
+        return None, str(shader.GetIdAttr().Get() or "")
+    return nxt[0], str(nxt[0].GetIdAttr().Get() or "")
+
+
+def _normalize_mtlx_factor(shader_id: str, raw_factor: Any) -> Any:
+    base_type = shader_id.removeprefix("ND_multiply_").removesuffix("FA")
+    width = _MTLX_VEC_WIDTHS.get(base_type)
+    if width is not None:
+        if isinstance(raw_factor, (int, float)) and not isinstance(raw_factor, bool):
+            factor: Any = [float(raw_factor)] * width
+        else:
+            factor = raw_factor
+        if isinstance(factor, list) and all(abs(c - 1.0) <= _EPS for c in factor):
+            return None
+        return factor
+    is_scalar = isinstance(raw_factor, (int, float)) and not isinstance(raw_factor, bool)
+    if is_scalar and abs(float(raw_factor) - 1.0) <= _EPS:
+        return None
+    return raw_factor
+
+
+def _unwrap_mtlx_multiply(pxr: PxrModules, shader: Any, shader_id: str) -> tuple[Any, str, Any] | None:
+    in1 = shader.GetInput("in1")
+    in2 = shader.GetInput("in2")
+    conn1 = _connected_shader(pxr, in1)
+    conn2 = _connected_shader(pxr, in2)
+    if (conn1 is None) == (conn2 is None):
+        return None
+    conn_shader, const_inp = (conn1[0], in2) if conn1 is not None else (conn2[0], in1)  # type: ignore[index]
+    if not const_inp or not const_inp.GetAttr().HasAuthoredValue():
+        return None
+    factor = _normalize_mtlx_factor(shader_id, _to_plain_value(const_inp.Get()))
+    return conn_shader, str(conn_shader.GetIdAttr().Get() or ""), factor
+
+
 def _unwrap_mtlx_chain(
     pxr: PxrModules,
     inp: Any,
-) -> tuple[Any | None, str, float | list[float] | None, str | None]:
+    *,
+    key: str,
+) -> tuple[Any | None, str, float | list[float] | None, str | None, Any]:
     conn = _connected_shader(pxr, inp)
     if conn is None:
-        return None, "", None, None
+        return None, "", None, None, None
     shader, _ = conn
     shader_id = str(shader.GetIdAttr().Get() or "")
     scale: float | list[float] | None = None
     component: str | None = None
+    factor: Any = None
+
+    if shader_id.startswith("ND_multiply_") and key not in _NORMAL_INPUTS:
+        unwrapped = _unwrap_mtlx_multiply(pxr, shader, shader_id)
+        if unwrapped is None:
+            return None, shader_id, scale, component, factor
+        shader, shader_id, factor = unwrapped
 
     if shader_id in ("ND_normalmap", "ND_normalmap_vector2"):
         scale_inp = shader.GetInput("scale")
         if scale_inp and scale_inp.GetAttr().HasAuthoredValue():
             raw_scale = scale_inp.Get()
             scale = [float(raw_scale[0]), float(raw_scale[1])] if hasattr(raw_scale, "__len__") else float(raw_scale)
-        nxt = _connected_shader(pxr, shader.GetInput("in"))
-        if nxt is None:
-            return None, shader_id, scale, component
-        shader, shader_id = nxt[0], str(nxt[0].GetIdAttr().Get() or "")
+        shader, shader_id = _step_mtlx_input(pxr, shader, "in")
+        if shader is None:
+            return None, shader_id, scale, component, factor
 
     if shader_id == "ND_extract_color4":
         idx_inp = shader.GetInput("index")
         if idx_inp and idx_inp.GetAttr().HasAuthoredValue():
             component = _INDEX_TO_COMPONENT.get(int(idx_inp.Get()))
-        nxt = _connected_shader(pxr, shader.GetInput("in"))
-        if nxt is None:
-            return None, shader_id, scale, component
-        shader, shader_id = nxt[0], str(nxt[0].GetIdAttr().Get() or "")
+        shader, shader_id = _step_mtlx_input(pxr, shader, "in")
 
-    return shader, shader_id, scale, component
+    return shader, shader_id, scale, component, factor
 
 
 def _read_mtlx_sampler(shader: Any) -> dict[str, str]:
@@ -217,7 +263,7 @@ def _read_mtlx_sampler(shader: Any) -> dict[str, str]:
 
 
 def _read_mtlx_texture(ctx: _MatReadCtx, inp: Any, key: str) -> dict[str, Any] | None:
-    shader, shader_id, scale, component = _unwrap_mtlx_chain(ctx.pxr, inp)
+    shader, shader_id, scale, component, factor = _unwrap_mtlx_chain(ctx.pxr, inp, key=key)
     if shader is None or not shader_id.startswith("ND_image"):
         label = shader_id or "unknown"
         ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unsupported MaterialX node {label!r}")
@@ -237,6 +283,8 @@ def _read_mtlx_texture(ctx: _MatReadCtx, inp: Any, key: str) -> dict[str, Any] |
         binding["component"] = component
     if scale is not None:
         binding["scale"] = scale
+    if factor is not None:
+        binding["factor"] = factor
     texcoord = _read_mtlx_texcoord(ctx.pxr, shader)
     if texcoord is not None and texcoord != 0:
         binding["texcoord"] = texcoord
@@ -295,13 +343,14 @@ def _read_preview_sampler(tex_shader: Any) -> dict[str, str]:
     return sampler
 
 
-def _read_preview_scale(tex_shader: Any) -> tuple[float, float, float] | None:
+def _read_preview_scale(tex_shader: Any) -> tuple[float, float, float, float] | None:
     scale_inp = tex_shader.GetInput("scale")
     if not scale_inp or not scale_inp.GetAttr().HasAuthoredValue():
         return None
     raw_s = scale_inp.Get()
     if hasattr(raw_s, "__len__") and len(raw_s) >= _RGB_LEN:
-        return (float(raw_s[0]), float(raw_s[1]), float(raw_s[2]))
+        alpha = float(raw_s[3]) if len(raw_s) > _RGB_LEN else 1.0
+        return (float(raw_s[0]), float(raw_s[1]), float(raw_s[2]), alpha)
     return None
 
 
@@ -312,7 +361,7 @@ def _read_preview_texture(
     *,
     is_color: bool,
     want_component: bool,
-) -> tuple[dict[str, Any], tuple[float, float, float] | None] | None:
+) -> tuple[dict[str, Any], tuple[float, float, float, float] | None] | None:
     conn = _connected_shader(ctx.pxr, inp)
     if conn is None:
         ctx.report["losses"].append(f"{ctx.subject}.{key}: dropped unresolved shader connection")
@@ -360,7 +409,13 @@ def _read_preview_scalars(ctx: _MatReadCtx, shader: Any, open_pbr: dict[str, Any
         if inp.HasConnectedSource():
             tex_res = _read_preview_texture(ctx, inp, dst, is_color=False, want_component=True)
             if tex_res is not None:
-                open_pbr[dst] = tex_res[0]
+                binding, scale_vec = tex_res
+                if scale_vec is not None:
+                    ch_idx = _COMPONENT_TO_INDEX.get(str(binding.get("component") or "r"), 0)
+                    ch_scale = scale_vec[ch_idx]
+                    if abs(ch_scale - 1.0) > _EPS:
+                        binding["factor"] = ch_scale
+                open_pbr[dst] = binding
         elif inp.GetAttr().HasAuthoredValue():
             open_pbr[dst] = float(inp.Get())
     ior = shader.GetInput("ior")
@@ -376,8 +431,14 @@ def _read_preview_emissive(ctx: _MatReadCtx, shader: Any, open_pbr: dict[str, An
         tex_res = _read_preview_texture(ctx, emissive, "emission_color", is_color=True, want_component=False)
         if tex_res is not None:
             binding, scale_vec = tex_res
+            rgb_scale = scale_vec[:3] if scale_vec is not None else (1.0, 1.0, 1.0)
+            lum = float(max(rgb_scale))
+            if scale_vec is not None and lum > _EPS:
+                tint = [c / lum for c in rgb_scale]
+                if any(abs(c - 1.0) > _EPS for c in tint):
+                    binding["factor"] = tint
             open_pbr["emission_color"] = binding
-            open_pbr["emission_luminance"] = float(max(scale_vec) if scale_vec is not None else 1.0)
+            open_pbr["emission_luminance"] = lum
     elif emissive.GetAttr().HasAuthoredValue():
         vec = _to_plain_value(emissive.Get())
         lum = float(max(vec)) if vec else 0.0
@@ -410,7 +471,10 @@ def _read_preview_surface(ctx: _MatReadCtx, mat: Any) -> tuple[dict[str, Any], d
     if diff and diff.HasConnectedSource():
         tex_res = _read_preview_texture(ctx, diff, "base_color", is_color=True, want_component=False)
         if tex_res is not None:
-            open_pbr["base_color"] = tex_res[0]
+            binding, scale_vec = tex_res
+            if scale_vec is not None and any(abs(c - 1.0) > _EPS for c in scale_vec[:3]):
+                binding["factor"] = list(scale_vec[:3])
+            open_pbr["base_color"] = binding
     elif diff and diff.GetAttr().HasAuthoredValue():
         open_pbr["base_color"] = _to_plain_value(diff.Get())
 

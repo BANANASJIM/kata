@@ -53,13 +53,23 @@ def _binding(tex: Mapping[str, Any], *, scale: bool = False, subject: str, losse
     return out
 
 
+def _mr_channel_binding(base_bind: Mapping[str, Any], component: str, raw_factor: Any) -> dict[str, Any]:
+    bind: dict[str, Any] = {**base_bind, "component": component}
+    if raw_factor is not None and abs(float(raw_factor) - 1.0) > _EPS:
+        bind["factor"] = float(raw_factor)
+    return bind
+
+
 def _translate_pbr(pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: str, losses: list[str]) -> None:
     factor = pbr.get("baseColorFactor")
     base_tex = pbr.get("baseColorTexture")
     if base_tex is not None:
-        open_pbr["base_color"] = _binding(base_tex, subject=subject, losses=losses)
-        if factor is not None and any(abs(float(c) - 1.0) > _EPS for c in factor[:3]):
-            losses.append(f"{subject}: baseColorFactor tint ignored when baseColorTexture is set")
+        base_bind = _binding(base_tex, subject=subject, losses=losses)
+        if factor is not None:
+            rgb = [float(c) for c in factor[:3]]
+            if any(abs(c - 1.0) > _EPS for c in rgb):
+                base_bind["factor"] = rgb
+        open_pbr["base_color"] = base_bind
     elif factor is not None:
         open_pbr["base_color"] = [float(c) for c in factor[:3]]
     if factor is not None and len(factor) >= _RGBA_LEN and float(factor[3]) < 1.0 - _EPS:
@@ -67,13 +77,9 @@ def _translate_pbr(pbr: Mapping[str, Any], open_pbr: dict[str, Any], subject: st
 
     mr_tex = pbr.get("metallicRoughnessTexture")
     if mr_tex is not None:
-        base_bind = _binding(mr_tex, subject=subject, losses=losses)
-        open_pbr["specular_roughness"] = {**base_bind, "component": "g"}
-        open_pbr["base_metalness"] = {**base_bind, "component": "b"}
-        if pbr.get("roughnessFactor") is not None and abs(float(pbr["roughnessFactor"]) - 1.0) > _EPS:
-            losses.append(f"{subject}: roughnessFactor ignored when metallicRoughnessTexture is set")
-        if pbr.get("metallicFactor") is not None and abs(float(pbr["metallicFactor"]) - 1.0) > _EPS:
-            losses.append(f"{subject}: metallicFactor ignored when metallicRoughnessTexture is set")
+        mr_bind = _binding(mr_tex, subject=subject, losses=losses)
+        open_pbr["specular_roughness"] = _mr_channel_binding(mr_bind, "g", pbr.get("roughnessFactor"))
+        open_pbr["base_metalness"] = _mr_channel_binding(mr_bind, "b", pbr.get("metallicFactor"))
     else:
         if pbr.get("roughnessFactor") is not None:
             open_pbr["specular_roughness"] = float(pbr["roughnessFactor"])
@@ -85,11 +91,14 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
     emissive_tex = raw_mat.get("emissiveTexture")
     factor = raw_mat.get("emissiveFactor")
     if emissive_tex is not None:
-        open_pbr["emission_color"] = _binding(emissive_tex, subject=subject, losses=losses)
+        binding = _binding(emissive_tex, subject=subject, losses=losses)
         lum = float(max(factor)) if factor else 1.0
+        if factor and lum > _EPS:
+            tint = [float(c) / lum for c in factor[:3]]
+            if any(abs(c - 1.0) > _EPS for c in tint):
+                binding["factor"] = tint
+        open_pbr["emission_color"] = binding
         open_pbr["emission_luminance"] = lum
-        if factor and lum > 0.0 and any(abs(float(c) - lum) > _EPS for c in factor):
-            losses.append(f"{subject}: emissiveFactor tint ignored when emissiveTexture is set")
     elif factor is not None and max(factor) > 0.0:
         lum = float(max(factor))
         open_pbr["emission_luminance"] = lum
