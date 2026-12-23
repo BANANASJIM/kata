@@ -73,7 +73,7 @@ def assemble_combined(
     face, unified_mats, mat_remap, face_id_remaps = mesh_combine.combine_faces(
         ctx, derived_face_ids, tag_parts=options.tag_parts, discrete_offsets=discrete_offsets
     )
-    edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, discrete_offsets=discrete_offsets)
+    edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
     whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats))
 
     seams: list[dict[str, Any]] = []

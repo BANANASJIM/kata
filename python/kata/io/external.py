@@ -186,8 +186,10 @@ def _usd_mesh_edges(part: Mapping[str, Any]) -> dict[str, Any]:
 def _usd_geometry(part: Mapping[str, Any]) -> Geometry:
     points = part["points"]
     point_ids = part["point_ids"] if part["point_ids"] is not None else np.arange(len(points), dtype=np.uint64)
-    whole: dict[str, Any] = ({"joints": list(part["joints"])} if part.get("joints") is not None else {}) | (
-        {"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {}
+    whole: dict[str, Any] = (
+        ({"joints": list(part["joints"])} if part.get("joints") is not None else {})
+        | ({"materials": [f"material/{name}" for name in part["material_names"]]} if part.get("material_names") else {})
+        | ({"deliver": bool(part["deliver"])} if part.get("deliver") is not None else {})
     )
     if part.get("kind") == "curves":
         point_cols: dict[str, Any] = (

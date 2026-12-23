@@ -776,7 +776,7 @@ def scatter_points(  # noqa: PLR0913
     scalar) weights sampling density and optional `region_attr` (discrete point or face label) populates
     the output `region` column. Returns a faceless point-cloud `Geometry` (`whole["deliver"] == False`)
     carrying `position`, `normal`, `face_id` (0-based triangle index), `barycentric`, `region`, and
-    `root_uv` (barycentrically interpolated from `surface.corner["uv"]` when present), directly consumable
+    `curve_root_uv` (barycentrically interpolated from `surface.corner["uv"]` when present), directly consumable
     as `roots` by `surface.surface_trace_guides` and `curve.interpolate_guides`.
 
     >>> from kata import Geometry
@@ -831,6 +831,41 @@ def tufted_fiedler(surface: Geometry) -> NDArray[np.float64]:
     return native.tufted_fiedler(packing.surface(surface))
 
 
+def _curve_point_owners(n_points: int, edge_points: NDArray[Any]) -> NDArray[np.intp]:
+    owner = np.full(n_points, -1, dtype=np.intp)
+    in_deg = np.zeros(n_points, dtype=np.intp)
+    nxt = np.full(n_points, -1, dtype=np.intp)
+    for u_raw, v_raw in np.asarray(edge_points, dtype=np.intp).reshape(-1, 2):
+        u, v = int(u_raw), int(v_raw)
+        nxt[u] = v
+        in_deg[v] += 1
+    chain_idx = 0
+    for pt in range(n_points):
+        if in_deg[pt] == 0:
+            cur = pt
+            while cur != -1 and owner[cur] == -1:
+                owner[cur] = chain_idx
+                cur = int(nxt[cur])
+            chain_idx += 1
+    return owner
+
+
+def _carry_root_attributes(traced: Geometry, roots: Geometry) -> Geometry:
+    carried_keys = [col for col in roots.point if col in ("region", "curve_root_uv") or col.startswith("region/")]
+    if not carried_keys:
+        return traced
+    n_roots = len(roots.point["position"])
+    n_pts = len(traced.point["position"])
+    edge_pts = traced.edge.get("point")
+    if n_roots == 0 or n_pts == 0 or edge_pts is None or len(edge_pts) == 0:
+        return traced
+    owners = _curve_point_owners(n_pts, edge_pts)
+    if bool((owners < 0).any()) or int(owners.max()) >= n_roots:
+        return traced
+    extra_point = {col: np.asarray(roots.point[col])[owners] for col in carried_keys}
+    return traced.replace(point=extra_point)
+
+
 @register(id="surface_trace_guides")
 def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
@@ -851,11 +886,12 @@ def surface_trace_guides(  # noqa: PLR0913
     """Trace directed surface-hugging guide curves with lift profile, obstacle clearance and arc preservation.
 
     Accepts `roots` either as an `(M, 3)` array or as a faceless point-cloud `Geometry` (such as the output
-    of `surface.scatter_points`). Rejects non-manifold `surface` meshes explicitly. Pins each root on
-    `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1` away from the root, enforces
-    `surface` lift clearance separately, and runs iterative root-to-tip arc-length preservation. Outputs a
-    directed edge-curve `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`,
-    `curve_twist` and `curve_normal`.
+    of `surface.scatter_points`). When `roots` is a `Geometry`, carries per-root `region`, `curve_root_uv`,
+    and `region/*` columns onto every point of each traced guide curve. Rejects non-manifold `surface` meshes
+    explicitly. Pins each root on `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1`
+    away from the root, enforces `surface` lift clearance separately, and runs iterative root-to-tip
+    arc-length preservation. Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`) with
+    `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -893,7 +929,10 @@ def surface_trace_guides(  # noqa: PLR0913
     }
     obs_meshes = [packing.surface(obs) for obs in obstacles] if obstacles else None
     mesh, report = native.surface_trace_guides(packing.surface(surface), spec, obstacles=obs_meshes)
-    return packing.to_geometry(mesh, {"deliver": False}), report
+    traced = packing.to_geometry(mesh, {"deliver": False})
+    if isinstance(roots, Geometry):
+        traced = _carry_root_attributes(traced, roots)
+    return traced, report
 
 
 @register(id="surface_grid_curves")

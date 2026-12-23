@@ -443,6 +443,10 @@ def build_mesh(ctx: MeshBuildContext, mesh_path: str, part: Mapping[str, Any]) -
     _author_extent(pxr, mesh, part["points"])
     if part.get("double_sided") is not None:
         mesh.CreateDoubleSidedAttr().Set(bool(part["double_sided"]))
+    if part.get("deliver") is not None:
+        mesh.GetPrim().CreateAttribute("kata:deliver", pxr.sdf.ValueTypeNames.Bool, custom=True).Set(
+            bool(part["deliver"])
+        )
 
     _author_primvars(pxr, mesh, part)
     _author_creases_and_corners(pxr, mesh, part)
@@ -517,6 +521,8 @@ def build_curves(ctx: MeshBuildContext, prim_path: str, part: Mapping[str, Any])
     curves.CreateCurveVertexCountsAttr().Set(_int_array(pxr, part["curve_counts"]))
     curves.CreatePointsAttr().Set(_vec3f_array(pxr, part["points"]))
     _author_extent(pxr, curves, part["points"])
+    if part.get("deliver") is not None:
+        curves.GetPrim().CreateAttribute("kata:deliver", sdf.Bool, custom=True).Set(bool(part["deliver"]))
 
     widths = part.get("widths")
     if widths is not None:

@@ -591,20 +591,17 @@ pub(super) fn compute_hv_aligned_fraction(
         }
         let start = face_starts[f];
         let sz = sz_u32 as usize;
-        for k in 1..(sz - 1) {
-            let tri = [start, start + k, start + k + 1];
-            for e in 0..3 {
-                let a = corner_uvs[tri[e]];
-                let b = corner_uvs[tri[(e + 1) % 3]];
-                let du = (f64::from(b[0]) - f64::from(a[0])).abs();
-                let dv = (f64::from(b[1]) - f64::from(a[1])).abs();
-                if du.hypot(dv) <= 1e-12 {
-                    continue;
-                }
-                total_edges += 1;
-                if du.min(dv).atan2(du.max(dv)) <= max_rad {
-                    aligned_edges += 1;
-                }
+        for e in 0..sz {
+            let a = corner_uvs[start + e];
+            let b = corner_uvs[start + (e + 1) % sz];
+            let du = (f64::from(b[0]) - f64::from(a[0])).abs();
+            let dv = (f64::from(b[1]) - f64::from(a[1])).abs();
+            if du.hypot(dv) <= 1e-12 {
+                continue;
+            }
+            total_edges += 1;
+            if du.min(dv).atan2(du.max(dv)) <= max_rad {
+                aligned_edges += 1;
             }
         }
     }

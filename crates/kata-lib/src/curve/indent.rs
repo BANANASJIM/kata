@@ -89,11 +89,8 @@ fn validate_spec(spec: &IndentSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn backing_clearance(backing: &SignedSurface, p: DVec3) -> (f64, DVec3, DVec3) {
-    let (sd, foot, n_smooth) = backing.signed_clearance(p).unwrap_or_else(|| {
-        let (foot, nrm) = backing.project_target(p.as_vec3().to_array(), 0.0);
-        ((p - foot).dot(nrm), foot, nrm)
-    });
+fn backing_clearance(backing: &SignedSurface, p: DVec3) -> Option<(f64, DVec3, DVec3)> {
+    let (sd, foot, n_smooth) = backing.signed_clearance(p)?;
     // Use the exact closest-point normal `(p - foot) / |p - foot|` away from the surface so untouched vertices
     // satisfy `foot + out_n * sd == p` identically and normal-line rays pass straight through `p`.
     let out_n = if sd > 1e-6 {
@@ -103,7 +100,7 @@ fn backing_clearance(backing: &SignedSurface, p: DVec3) -> (f64, DVec3, DVec3) {
     } else {
         n_smooth
     };
-    (sd, foot, out_n)
+    Some((sd, foot, out_n))
 }
 
 /// Evaluates the live presser underside height cap at a displaced candidate position `p`, preventing
@@ -115,7 +112,9 @@ fn live_presser_cap(
     presser_data: &[(std::sync::Arc<SignedSurface>, Rays<'_>)],
     spec: &IndentSpec,
 ) -> Result<Option<f64>, String> {
-    let (sd_p, foot, out_n) = backing_clearance(backing, p);
+    let Some((sd_p, foot, out_n)) = backing_clearance(backing, p) else {
+        return Ok(None);
+    };
     let reach = sd_p + spec.presser_clearance_m + half_th;
     let mut min_cap: Option<f64> = None;
 
@@ -157,7 +156,9 @@ fn constrain_edge_height(
     h_min: f64,
     h_max: Option<f64>,
 ) -> DVec3 {
-    let (sd_q, foot_q, n_q) = backing_clearance(backing, cand);
+    let Some((sd_q, foot_q, n_q)) = backing_clearance(backing, cand) else {
+        return cand;
+    };
     let below = sd_q < h_min;
     let above = h_max.is_some_and(|cap| sd_q > cap);
     if !below && !above {
@@ -229,19 +230,20 @@ pub fn curve_indent_by_collider(
         graph.has_normals = true;
     }
 
-    // Batch backing queries and normal-line raycasts for all curve vertices.
-    let mut h_orig = Vec::with_capacity(n);
-    let mut feet = Vec::with_capacity(n);
-    let mut surf_nrms = Vec::with_capacity(n);
+    // Batch backing queries and normal-line raycasts for all in-domain curve vertices.
+    // Off-domain vertices past an open backing rim (`signed_clearance == None`) are left untouched.
+    let mut backing_hits: Vec<Option<(f64, DVec3, DVec3)>> = Vec::with_capacity(n);
+    let mut ray_to_vert: Vec<usize> = Vec::with_capacity(n);
     let mut ray_origins = Vec::with_capacity(n);
     let mut ray_dirs = Vec::with_capacity(n);
-    for &p in &orig_positions {
-        let (sd, foot, nrm) = backing_clearance(&backing, p);
-        h_orig.push(sd);
-        feet.push(foot);
-        surf_nrms.push(nrm);
-        ray_origins.push(foot.as_vec3().to_array());
-        ray_dirs.push(nrm.as_vec3().to_array());
+    for (i, &p) in orig_positions.iter().enumerate() {
+        let hit = backing_clearance(&backing, p);
+        if let Some((_, foot, nrm)) = hit {
+            ray_to_vert.push(i);
+            ray_origins.push(foot.as_vec3().to_array());
+            ray_dirs.push(nrm.as_vec3().to_array());
+        }
+        backing_hits.push(hit);
     }
 
     // Collect the nearest inner underside hit height along each vertex's backing normal across all pressers.
@@ -251,15 +253,20 @@ pub fn curve_indent_by_collider(
     let mut foot_inside_presser = vec![false; n];
 
     for (p_surf, p_rays) in &presser_data {
-        let hits = p_rays.cast(&ray_origins, &ray_dirs, true)?;
-        for hit in hits {
-            let vi = hit.ray as usize;
-            let d = f64::from(hit.distance);
-            if min_hit_h[vi].is_none_or(|cur| d < cur) {
-                min_hit_h[vi] = Some(d);
+        if !ray_origins.is_empty() {
+            let hits = p_rays.cast(&ray_origins, &ray_dirs, true)?;
+            for hit in hits {
+                let vi = ray_to_vert[hit.ray as usize];
+                let d = f64::from(hit.distance);
+                if min_hit_h[vi].is_none_or(|cur| d < cur) {
+                    min_hit_h[vi] = Some(d);
+                }
             }
         }
         for i in 0..n {
+            let Some((_, foot, _)) = backing_hits[i] else {
+                continue;
+            };
             if let Some((sd_p, _, _)) = p_surf.signed_clearance(orig_positions[i]) {
                 if sd_p <= 0.0 {
                     inside_presser[i] = true;
@@ -269,7 +276,7 @@ pub fn curve_indent_by_collider(
                 }
             }
             if p_surf.is_closed()
-                && let Some((sd_foot, _, _)) = p_surf.signed_clearance(feet[i])
+                && let Some((sd_foot, _, _)) = p_surf.signed_clearance(foot)
                 && sd_foot <= 0.0
             {
                 foot_inside_presser[i] = true;
@@ -287,9 +294,12 @@ pub fn curve_indent_by_collider(
         if spec.pin_root && graph.in_deg[i] == 0 {
             continue;
         }
+        let Some((h_i, foot_i, surf_nrm_i)) = backing_hits[i] else {
+            continue;
+        };
         let orig_th = f64::from(orig_thicknesses[i]);
         let compressed_th = orig_th * (1.0 - spec.thickness_compress);
-        let reach = 0.5_f64.mul_add(orig_th, h_orig[i] + spec.presser_clearance_m);
+        let reach = 0.5_f64.mul_add(orig_th, h_i + spec.presser_clearance_m);
 
         let inner_h = if foot_inside_presser[i] {
             Some(0.0)
@@ -304,12 +314,12 @@ pub fn curve_indent_by_collider(
                 .mul_add(-compressed_th, h_in - spec.presser_clearance_m)
                 .max(spec.min_surface_clearance_m);
             h_cap[i] = Some(cap);
-            if h_orig[i] > cap {
+            if h_i > cap {
                 indented_vertices += 1;
-                max_indent_m = max_indent_m.max(h_orig[i] - cap);
+                max_indent_m = max_indent_m.max(h_i - cap);
                 (cap, 1.0)
             } else {
-                (h_orig[i].max(spec.min_surface_clearance_m), 1.0)
+                (h_i.max(spec.min_surface_clearance_m), 1.0)
             }
         } else {
             let d = min_presser_dist[i];
@@ -321,10 +331,10 @@ pub fn curve_indent_by_collider(
                 0.0
             };
             max_bulge_m = max_bulge_m.max(bulge);
-            ((h_orig[i] + bulge).max(spec.min_surface_clearance_m), cw)
+            ((h_i + bulge).max(spec.min_surface_clearance_m), cw)
         };
 
-        graph.positions[i] = feet[i] + surf_nrms[i] * target_h;
+        graph.positions[i] = foot_i + surf_nrm_i * target_h;
         let ratio = spec.thickness_compress.mul_add(-contact_w, 1.0).clamp(0.0, 1.0);
         if orig_th > 0.0 {
             let new_th = (orig_th * ratio).max(MIN_THICKNESS.min(orig_th));
@@ -386,8 +396,9 @@ pub fn curve_indent_by_collider(
         if spec.pin_root && graph.in_deg[i] == 0 {
             continue;
         }
-        let (sd, _, _) = backing_clearance(&backing, p);
-        min_surf_clr = min_surf_clr.min(sd);
+        if let Some((sd, _, _)) = backing_clearance(&backing, p) {
+            min_surf_clr = min_surf_clr.min(sd);
+        }
     }
     if !min_surf_clr.is_finite() {
         min_surf_clr = 0.0;

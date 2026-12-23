@@ -120,10 +120,10 @@ def test_scatter_points_deterministic_blue_noise_uv_density_and_trace_interop() 
     assert rep_a["regions"] == 2
     assert pts_a.whole["deliver"] is False
     assert np.array_equal(pts_a.point["position"], pts_b.point["position"])
-    for col in ("position", "normal", "root_uv", "face_id", "barycentric", "region"):
+    for col in ("position", "normal", "curve_root_uv", "face_id", "barycentric", "region"):
         assert col in pts_a.point
-    assert np.allclose(pts_a.point["root_uv"][:, 0], pts_a.point["position"][:, 0] / 4.0, atol=1e-4)
-    assert np.allclose(pts_a.point["root_uv"][:, 1], pts_a.point["position"][:, 1] / 4.0, atol=1e-4)
+    assert np.allclose(pts_a.point["curve_root_uv"][:, 0], pts_a.point["position"][:, 0] / 4.0, atol=1e-4)
+    assert np.allclose(pts_a.point["curve_root_uv"][:, 1], pts_a.point["position"][:, 1] / 4.0, atol=1e-4)
     assert np.allclose(pts_a.point["barycentric"].sum(axis=1), 1.0, atol=1e-5)
 
     # Strict min_spacing_m + density_attr filtering.
@@ -374,3 +374,104 @@ def test_clump_max_displacement_matches_post_preserve_length_geometry() -> None:
     )
     assert abs(rep["max_displacement_m"] - actual_max) < 1e-5
     assert actual_max < 0.02
+
+
+def test_scatter_trace_interpolate_and_sweep_carry_region_and_curve_root_uv(tmp_path: Path) -> None:
+    # P1-3 + P2-1: scatter_points -> surface_trace_guides(roots=At(...)) -> interpolate_guides(group_attr="region")
+    # -> hair_cards / hair_sheet must carry region, region/*, and unified curve_root_uv end-to-end.
+    sheet = _grid_sheet(4, 4, with_uv=True)
+    xs = sheet.point["position"][:, 0]
+    sheet = sheet.replace(point={"parting_side": np.where(xs >= 2.0, 1, 0).astype(np.int32)})
+
+    lib = kata.Library(tmp_path / "lib")
+    scalp_asset = lib.add("scalp", sheet, kind="geometry", source="test", author="test", license="MIT")
+    char = kata.Character(lib).apply(kata.algorithms.source.load, "scalp", value=scalp_asset)
+    char = char.apply(
+        surface.scatter_points,
+        "guide_roots",
+        surface="scalp",
+        count=12,
+        region_attr="parting_side",
+        seed=5,
+    )
+    char = char.apply(
+        surface.surface_trace_guides,
+        "traced_guides",
+        surface="scalp",
+        roots=kata.At("guide_roots"),
+        field_constraints=[([2.0, 2.0, 0.0], [0.0, -1.0, 0.0])],
+        length_m=0.4,
+        step_m=0.1,
+    )
+    char = char.apply(
+        surface.scatter_points,
+        "dense_roots",
+        surface="scalp",
+        count=20,
+        region_attr="parting_side",
+        seed=11,
+    )
+    char = char.apply(
+        curve.interpolate_guides,
+        "dense_curves",
+        guides=kata.At("traced_guides"),
+        roots=kata.At("dense_roots"),
+        surface="scalp",
+        group_attr="region",
+        k=2,
+        seed=11,
+    )
+    char = char.apply(kata.algorithms.hair.hair_cards, "cards", guides=kata.At("dense_curves"))
+
+    traced = char["traced_guides"]
+    dense = char["dense_curves"]
+    cards = char["cards"]
+    assert isinstance(traced, Geometry)
+    assert isinstance(dense, Geometry)
+    assert isinstance(cards, Geometry)
+    assert "region" in traced.point
+    assert "curve_root_uv" in traced.point
+    assert "root_uv" not in traced.point
+    assert set(traced.point["region"].tolist()) == {0, 1}
+    assert "curve_root_uv" in dense.point
+    assert "root_uv" not in dense.point
+    assert "curve_root_uv" in cards.point
+    assert cards.point["curve_root_uv"].shape == (len(cards.point["position"]), 2)
+    assert bool(np.all(np.isfinite(cards.point["curve_root_uv"])))
+    assert float(cards.point["curve_root_uv"].min()) >= -1e-5
+    assert float(cards.point["curve_root_uv"].max()) <= 1.0 + 1e-5
+
+    # Also verify region/* columns on roots propagate through surface_trace_guides and curve_root_uv through hair_sheet.
+    roots_with_mask = char["guide_roots"]
+    assert isinstance(roots_with_mask, Geometry)
+    tagged_roots = roots_with_mask.replace(point={"region/right": roots_with_mask.point["region"] == 1})
+    traced_mask, _ = surface.surface_trace_guides(
+        sheet,
+        roots=tagged_roots,
+        field_constraints=[([2.0, 2.0, 0.0], [0.0, -1.0, 0.0])],
+        length_m=0.3,
+        step_m=0.1,
+    )
+    assert "region/right" in traced_mask.point
+    assert traced_mask.point["region/right"].dtype == np.bool_
+    assert bool(traced_mask.point["region/right"].any())
+    assert bool((~traced_mask.point["region/right"]).any())
+
+    rails = kata.algorithms.hair.hair_guides(
+        guides={
+            "left": {"points": [[-0.03, 1.0, 0.0], [-0.02, 0.5, 0.0], [-0.01, 0.0, 0.0]]},
+            "right": {"points": [[0.03, 1.0, 0.0], [0.02, 0.5, 0.0], [0.01, 0.0, 0.0]]},
+        }
+    ).replace(
+        point={
+            "curve_root_uv": np.array(
+                [[0.2, 0.8], [0.2, 0.8], [0.2, 0.8], [0.6, 0.4], [0.6, 0.4], [0.6, 0.4]],
+                dtype=np.float32,
+            )
+        }
+    )
+    lofted, _ = kata.algorithms.hair.hair_sheet(rails, section="crescent", tip="welded_point")
+    assert "curve_root_uv" in lofted.point
+    assert lofted.point["curve_root_uv"].shape == (len(lofted.point["position"]), 2)
+    assert float(lofted.point["curve_root_uv"][:, 0].min()) >= 0.2 - 1e-5
+    assert float(lofted.point["curve_root_uv"][:, 0].max()) <= 0.6 + 1e-5

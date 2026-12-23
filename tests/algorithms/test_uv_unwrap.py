@@ -649,3 +649,78 @@ def test_uv_rectify_extraordinary_five_valent_pole_splits_without_overlap() -> N
     stats = texture.uv_inspect(packed)
     assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
     assert stats["mean_stack_depth"] == pytest.approx(1.0, abs=1e-2)
+
+
+def test_uv_inspect_udim_tile_1002_and_metric_accuracy() -> None:
+    # P1-1: Overlapping quads in UDIM tile 1002 ([1.1..1.9] x [0.1..0.9]) must report overlap, utilization, and depth.
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ],
+        dtype=np.float32,
+    )
+    tile_1002_uv = np.tile(np.array([[1.1, 0.1], [1.9, 0.1], [1.9, 0.9], [1.1, 0.9]], dtype=np.float32), (2, 1))
+    overlap_1002 = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(corner={"uv": tile_1002_uv})
+    rep_1002 = texture.uv_inspect(overlap_1002)
+    assert rep_1002["overlap_fraction"] > 0.95
+    assert rep_1002["utilization"] == pytest.approx(0.64, abs=0.05)
+    assert rep_1002["mean_stack_depth"] == pytest.approx(2.0, abs=0.05)
+
+    # P1-2: Outward-facing cylinder with cylindrical projection must have +Y -> +V and 0 flipped triangles.
+    segs, rows = 16, 4
+    cyl_pts = [
+        [0.4 * math.cos(2.0 * math.pi * s / segs), r / rows, 0.4 * math.sin(2.0 * math.pi * s / segs)]
+        for r in range(rows + 1)
+        for s in range(segs)
+    ]
+    # Outward winding: (d - a) x (b - a) -> (+Y) x (+theta) = +radial.
+    cyl_corners: list[int] = []
+    for r in range(rows):
+        for s in range(segs):
+            sn = (s + 1) % segs
+            a = r * segs + s
+            b = r * segs + sn
+            c = (r + 1) * segs + sn
+            d = (r + 1) * segs + s
+            cyl_corners.extend([a, d, c, b])
+    outward_cyl = Geometry.polygons(np.asarray(cyl_pts, dtype=np.float32), cyl_corners, 4)
+    p0, p1, p2 = outward_cyl.point["position"][outward_cyl.corner["point"][:3]]
+    assert float(np.dot(np.cross(p1 - p0, p2 - p0), p0[[0, 1, 2]] * np.array([1.0, 0.0, 1.0]))) > 0.0
+    cyl_proj, _ = texture.uv_project(outward_cyl, mode="cylindrical", uv_set="uv")
+    cyl_stats = texture.uv_inspect(cyl_proj)
+    assert cyl_stats["flipped_triangles"] == 0
+    assert cyl_stats["upright_fraction"] > 0.99
+
+    # P2-2: Signed upright_fraction scores 180-deg upside-down non-flipped quad as 0.0 (vs 1.0 upright).
+    upright_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], dtype=np.float32)}
+    )
+    inverted_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0.9, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]], dtype=np.float32)}
+    )
+    up_stats = texture.uv_inspect(upright_quad)
+    inv_stats = texture.uv_inspect(inverted_quad)
+    assert up_stats["upright_fraction"] == pytest.approx(1.0)
+    assert inv_stats["flipped_triangles"] == 0
+    assert inv_stats["upright_fraction"] == pytest.approx(0.0)
+
+    # P2-2: Pure axis-aligned quad grid scores hv_aligned_fraction == 1.0 (not 0.6667 from fan diagonals).
+    assert up_stats["hv_aligned_fraction"] == pytest.approx(1.0)
+
+    # P2-2: Degenerate zero-area (0, 0) UVs are not counted as flipped; non-finite UVs raise ValueError.
+    zero_uv_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.zeros((4, 2), dtype=np.float32)}
+    )
+    assert texture.uv_inspect(zero_uv_quad)["flipped_triangles"] == 0
+    nan_uv_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[float("nan"), 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)}
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        texture.uv_inspect(nan_uv_quad)

@@ -692,7 +692,7 @@ fn measure_min_spacing(samples: &[SurfaceSample], hint_spacing: f64) -> f64 {
 /// Scatters deterministic blue-noise / Poisson-disk points over a manifold triangle mesh.
 ///
 /// Returns a faceless point-cloud `Mesh` carrying `position`, `normal`, `face_id`, `barycentric`, `region`,
-/// and (when `surface.uvs` is present) `root_uv`.
+/// and (when `surface.uvs` is present) `curve_root_uv`.
 #[allow(clippy::too_many_lines)]
 pub fn scatter_points(surface: &Mesh, spec: &ScatterSpec) -> Result<(Mesh, ScatterReport), String> {
     if spec.count.is_none() && spec.min_spacing_m.is_none() {
@@ -763,7 +763,7 @@ pub fn scatter_points(surface: &Mesh, spec: &ScatterSpec) -> Result<(Mesh, Scatt
     );
     if has_root_uv {
         attributes.insert(
-            "root_uv".to_owned(),
+            "curve_root_uv".to_owned(),
             Attribute {
                 level: Level::Point,
                 carry: Carry::Linear,
@@ -913,7 +913,7 @@ mod tests {
             "min_spacing = {}",
             rep_a.min_spacing_achieved_m
         );
-        let uvs = a.attributes["root_uv"].as_floats().expect("root_uv floats");
+        let uvs = a.attributes["curve_root_uv"].as_floats().expect("curve_root_uv floats");
         for (i, pos) in a.positions.iter().enumerate() {
             assert!((uvs[2 * i] - pos[0]).abs() < 1e-4);
             assert!((uvs[2 * i + 1] - pos[1]).abs() < 1e-4);

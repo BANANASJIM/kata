@@ -809,3 +809,86 @@ def test_hair_cards_uv1_padded_atlas_rows_and_hair_sheet_layout_parity() -> None
         sh_uv1 = texture.uv_inspect(sh, uv_set="uv1", resolution=1024)
         assert sh_uv1["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
         assert sh_uv1["min_border_px"] > 1.0
+
+
+def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
+    # P0 UV regression: both outer and inner walls, Y-splits, and root/tip caps must have strictly
+    # positive 2D UV winding (0 flipped triangles), 0 zero-area UV triangles (finite stretch_l2 < 100),
+    # and zero UV1 overlap across both hair_cards and hair_sheet.
+    specs: dict[str, dict[str, object]] = {
+        "trunk": {
+            "points": [[0.0, 0.5, 0.0], [0.0, 0.35, 0.01], [0.0, 0.25, 0.01]],
+            "width": 0.05,
+            "thickness": 0.014,
+        },
+        "branch_l": {
+            "parent": "trunk",
+            "branch_at": 2,
+            "points": [[-0.025, 0.12, 0.02], [-0.04, 0.0, 0.02]],
+            "width": 0.025,
+            "thickness": 0.008,
+        },
+        "branch_r": {
+            "parent": "trunk",
+            "branch_at": 2,
+            "points": [[0.025, 0.12, 0.02], [0.04, 0.0, 0.02]],
+            "width": 0.025,
+            "thickness": 0.008,
+        },
+        "solo": {
+            "points": [[0.12, 0.5, 0.0], [0.12, 0.25, 0.01], [0.12, 0.0, 0.0]],
+            "width": 0.04,
+            "thickness": 0.012,
+        },
+    }
+    guides = hair.hair_guides(guides=specs)
+
+    for sec in ("flat", "crescent", "diamond", "m_ridge", "fluted_canopy"):
+        for tip in ("welded_point", "quad_chisel", "blunt_cap"):
+            cards, _ = hair.hair_cards(
+                guides,
+                section=sec,
+                tip=tip,
+                cap_roots=True,
+                uv_layout="atlas_rows",
+            )
+            for uv_set in ("uv", "uv1"):
+                stats = texture.uv_inspect(cards, uv_set=uv_set, resolution=1024)
+                assert stats["flipped_triangles"] == 0, f"{sec}/{tip}/{uv_set}: {stats}"
+                assert math.isfinite(stats["stretch_l2"]), f"{sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
+                assert stats["stretch_l2"] < 100.0, f"{sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
+                assert math.isfinite(stats["stretch_linf"]), (
+                    f"{sec}/{tip}/{uv_set}: stretch_linf={stats['stretch_linf']}"
+                )
+                assert stats["stretch_linf"] < 1e4, f"{sec}/{tip}/{uv_set}: stretch_linf={stats['stretch_linf']}"
+                if uv_set == "uv1":
+                    assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3), (
+                        f"{sec}/{tip}/uv1 overlap={stats['overlap_fraction']}"
+                    )
+
+    rails = hair.hair_guides(
+        guides={
+            "l0": {"points": [[-0.03, 0.4, 0.0], [-0.02, 0.2, 0.01], [-0.01, 0.0, 0.0]], "thickness": 0.012},
+            "r0": {"points": [[0.03, 0.4, 0.0], [0.02, 0.2, 0.01], [0.01, 0.0, 0.0]], "thickness": 0.012},
+            "l1": {"points": [[0.07, 0.4, 0.0], [0.08, 0.2, 0.01], [0.09, 0.0, 0.0]], "thickness": 0.012},
+            "r1": {"points": [[0.13, 0.4, 0.0], [0.12, 0.2, 0.01], [0.11, 0.0, 0.0]], "thickness": 0.012},
+        }
+    )
+    for sec in ("flat", "crescent", "diamond"):
+        for tip in ("welded_point", "quad_chisel", "blunt_cap"):
+            sheet, _ = hair.hair_sheet(rails, section=sec, tip=tip, uv_layout="atlas_rows")
+            for uv_set in ("uv", "uv1"):
+                stats = texture.uv_inspect(sheet, uv_set=uv_set, resolution=1024)
+                assert stats["flipped_triangles"] == 0, f"sheet {sec}/{tip}/{uv_set}: {stats}"
+                assert math.isfinite(stats["stretch_l2"]), (
+                    f"sheet {sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
+                )
+                assert stats["stretch_l2"] < 100.0, f"sheet {sec}/{tip}/{uv_set}: stretch_l2={stats['stretch_l2']}"
+                assert math.isfinite(stats["stretch_linf"]), (
+                    f"sheet {sec}/{tip}/{uv_set}: stretch_linf={stats['stretch_linf']}"
+                )
+                assert stats["stretch_linf"] < 1e4, f"sheet {sec}/{tip}/{uv_set}: stretch_linf={stats['stretch_linf']}"
+                if uv_set == "uv1":
+                    assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3), (
+                        f"sheet {sec}/{tip}/uv1 overlap={stats['overlap_fraction']}"
+                    )

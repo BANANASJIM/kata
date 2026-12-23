@@ -53,6 +53,22 @@ def _sequence_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(found)
 
 
+def _parameter_branches(hint: Any) -> tuple[str, ...]:
+    branches = (
+        typing.get_args(hint)
+        if isinstance(hint, types.UnionType) or typing.get_origin(hint) is typing.Union
+        else (hint,)
+    )
+    found: list[str] = []
+    for branch in branches:
+        if branch is types.NoneType or branch in VALUES or _sequence_value_types(branch):
+            continue
+        label = format_annotation(branch)
+        if label and label not in found:
+            found.append(label)
+    return tuple(found)
+
+
 def _direct_value_types(hint: Any) -> tuple[type, ...]:
     return tuple(dict.fromkeys(kind for kind in _flatten_hint(hint) if kind in VALUES))
 
@@ -140,8 +156,8 @@ def _collect_value_types(hint: Any) -> tuple[type, ...]:
     return ()
 
 
-def doc_summary(function: Callable[..., Any]) -> str:
-    """First non-empty line of a callable's docstring, or an empty string."""
+def doc_summary(function: object) -> str:
+    """First non-empty line of an object's docstring, or an empty string."""
     doc = inspect.getdoc(function) or ""
     for line in doc.splitlines():
         stripped = line.strip()
@@ -381,6 +397,11 @@ class Algorithm:
             "inputs": {
                 name: {"type": [kind.__name__ for kind in kinds], "read": "live" if name in self.live else "at"}
                 | ({"sequence": True} if name in self.sequence_inputs else {})
+                | (
+                    {"parameter_types": list(param_types)}
+                    if (param_types := _parameter_branches(self._type_hints.get(name)))
+                    else {}
+                )
                 | (
                     {}
                     if signature.parameters[name].default is inspect.Parameter.empty

@@ -849,6 +849,25 @@ def test_faceless_edge_curve_ribbon_preview_pick_and_invariance() -> None:
     with pytest.raises(ValueError, match="part/empty"):
         kata.render({"part/empty": kata.Geometry()}, size=(32, 32))
 
+    # P2-5: Empty point-cloud slots excluded by `only` or `hide` must not emit skipped-slot warnings.
+    pt_cloud = kata.Geometry(
+        point={"id": np.array([1, 2], dtype=np.uint64), "position": np.array([[0, 0, 0], [0, 1, 0]], dtype=np.float32)}
+    )
+    only_pic = kata.render(
+        {"part/back": _quad((0.0, -0.2), ids=(10, 100)), "part/roots": pt_cloud},
+        cam,
+        look={"shader": "clay", "only": ["part/back"]},
+        size=(48, 48),
+    )
+    assert not any("part/roots" in w for w in only_pic.report.value.get("warnings", ()))
+    hide_pic = kata.render(
+        {"part/back": _quad((0.0, -0.2), ids=(10, 100)), "part/roots": pt_cloud},
+        cam,
+        look={"shader": "clay", "hide": ["part/roots"]},
+        size=(48, 48),
+    )
+    assert not any("part/roots" in w for w in hide_pic.report.value.get("warnings", ()))
+
 
 def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors() -> None:
     quad = _quad(ids=(10, 100)).replace(

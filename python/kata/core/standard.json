@@ -20,7 +20,6 @@
       "guide_index": {"type": "int32", "transfer": "majority"},
       "guide_weight": {"type": "float32", "transfer": "linear"},
       "normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
-      "root_uv": {"type": "float32", "width": 2, "transfer": "linear"},
       "face_id": {"type": "int32", "transfer": "majority"},
       "barycentric": {"type": "float32", "width": 3, "transfer": "linear"},
       "region": {"type": "int32", "transfer": "majority"},

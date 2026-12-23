@@ -42,6 +42,79 @@ fn edge_inside(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> bool {
     if top_left { val >= 0.0 } else { val > 0.0 }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn rasterize_tri_in_tile(
+    tiles: &mut BTreeMap<(i32, i32), Vec<u32>>,
+    tile_u: i32,
+    tile_v: i32,
+    tri: [(f64, f64); 3],
+    raster_res: usize,
+    res_f: f64,
+) {
+    let base_u = f64::from(tile_u);
+    let base_v = f64::from(tile_v);
+    let (ax, ay) = ((tri[0].0 - base_u) * res_f, (tri[0].1 - base_v) * res_f);
+    let (bx, by) = ((tri[1].0 - base_u) * res_f, (tri[1].1 - base_v) * res_f);
+    let (cx, cy) = ((tri[2].0 - base_u) * res_f, (tri[2].1 - base_v) * res_f);
+    let min_x = ax.min(bx).min(cx).floor().max(0.0);
+    let max_x = ax.max(bx).max(cx).ceil().min(res_f);
+    let min_y = ay.min(by).min(cy).floor().max(0.0);
+    let max_y = ay.max(by).max(cy).ceil().min(res_f);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let depth = tiles
+        .entry((tile_u, tile_v))
+        .or_insert_with(|| vec![0_u32; raster_res * raster_res]);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x0, x1, y0, y1) = (min_x as usize, max_x as usize, min_y as usize, max_y as usize);
+    for py in y0..y1 {
+        #[allow(clippy::cast_precision_loss)]
+        let y = (py as f64) + 0.5;
+        let row_off = py * raster_res;
+        for px in x0..x1 {
+            #[allow(clippy::cast_precision_loss)]
+            let x = (px as f64) + 0.5;
+            if edge_inside(ax, ay, bx, by, x, y)
+                && edge_inside(bx, by, cx, cy, x, y)
+                && edge_inside(cx, cy, ax, ay, x, y)
+            {
+                depth[row_off + px] = depth[row_off + px].saturating_add(1);
+            }
+        }
+    }
+}
+
+fn tile_span_for_tri(tri: [(f64, f64); 3]) -> (std::ops::RangeInclusive<i32>, std::ops::RangeInclusive<i32>) {
+    const MAX_TRI_TILES: i64 = 100;
+    const TILE_UPPER_EPS: f64 = 1e-9;
+
+    let min_u = tri[0].0.min(tri[1].0).min(tri[2].0);
+    let max_u = tri[0].0.max(tri[1].0).max(tri[2].0);
+    let min_v = tri[0].1.min(tri[1].1).min(tri[2].1);
+    let max_v = tri[0].1.max(tri[1].1).max(tri[2].1);
+    #[allow(clippy::cast_possible_truncation)]
+    let u_lo = min_u.floor() as i32;
+    #[allow(clippy::cast_possible_truncation)]
+    let u_hi = ((max_u - TILE_UPPER_EPS).floor() as i32).max(u_lo);
+    #[allow(clippy::cast_possible_truncation)]
+    let v_lo = min_v.floor() as i32;
+    #[allow(clippy::cast_possible_truncation)]
+    let v_hi = ((max_v - TILE_UPPER_EPS).floor() as i32).max(v_lo);
+
+    let count_u = i64::from(u_hi) - i64::from(u_lo) + 1;
+    let count_v = i64::from(v_hi) - i64::from(v_lo) + 1;
+    if count_u.saturating_mul(count_v) > MAX_TRI_TILES {
+        #[allow(clippy::cast_possible_truncation)]
+        let cu = ((tri[0].0 + tri[1].0 + tri[2].0) / 3.0).floor() as i32;
+        #[allow(clippy::cast_possible_truncation)]
+        let cv = ((tri[0].1 + tri[1].1 + tri[2].1) / 3.0).floor() as i32;
+        (cu..=cu, cv..=cv)
+    } else {
+        (u_lo..=u_hi, v_lo..=v_hi)
+    }
+}
+
 fn rasterize_coverage(
     corner_uvs: &[[f32; 2]],
     face_starts: &[usize],
@@ -51,7 +124,7 @@ fn rasterize_coverage(
 ) -> (f64, f64, f64) {
     #[allow(clippy::cast_precision_loss)]
     let res_f = raster_res as f64;
-    let mut depth = vec![0_u32; raster_res * raster_res];
+    let mut tiles: BTreeMap<(i32, i32), Vec<u32>> = BTreeMap::new();
 
     for (f, &sz_u32) in face_sizes.iter().enumerate() {
         if face_mask.is_some_and(|m| !m[f]) {
@@ -63,48 +136,22 @@ fn rasterize_coverage(
             let p0 = corner_uvs[start];
             let p1 = corner_uvs[start + k];
             let p2 = corner_uvs[start + k + 1];
-            let (ax, ay) = (f64::from(p0[0]) * res_f, f64::from(p0[1]) * res_f);
-            let (mut bx, mut by) = (f64::from(p1[0]) * res_f, f64::from(p1[1]) * res_f);
-            let (mut cx, mut cy) = (f64::from(p2[0]) * res_f, f64::from(p2[1]) * res_f);
-            if !(ax.is_finite()
-                && ay.is_finite()
-                && bx.is_finite()
-                && by.is_finite()
-                && cx.is_finite()
-                && cy.is_finite())
-            {
-                continue;
-            }
-            let area = edge_fn(ax, ay, bx, by, cx, cy);
-            if area.abs() <= 1e-12 {
+            let (u0, v0) = (f64::from(p0[0]), f64::from(p0[1]));
+            let (mut u1, mut v1) = (f64::from(p1[0]), f64::from(p1[1]));
+            let (mut u2, mut v2) = (f64::from(p2[0]), f64::from(p2[1]));
+            let area = edge_fn(u0, v0, u1, v1, u2, v2);
+            if !area.is_finite() || area.abs() <= 1e-12 {
                 continue;
             }
             if area < 0.0 {
-                std::mem::swap(&mut bx, &mut cx);
-                std::mem::swap(&mut by, &mut cy);
+                std::mem::swap(&mut u1, &mut u2);
+                std::mem::swap(&mut v1, &mut v2);
             }
-            let min_x = ax.min(bx).min(cx).floor().max(0.0);
-            let max_x = ax.max(bx).max(cx).ceil().min(res_f);
-            let min_y = ay.min(by).min(cy).floor().max(0.0);
-            let max_y = ay.max(by).max(cy).ceil().min(res_f);
-            if min_x >= max_x || min_y >= max_y {
-                continue;
-            }
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let (x0, x1, y0, y1) = (min_x as usize, max_x as usize, min_y as usize, max_y as usize);
-            for py in y0..y1 {
-                #[allow(clippy::cast_precision_loss)]
-                let y = (py as f64) + 0.5;
-                let row_off = py * raster_res;
-                for px in x0..x1 {
-                    #[allow(clippy::cast_precision_loss)]
-                    let x = (px as f64) + 0.5;
-                    if edge_inside(ax, ay, bx, by, x, y)
-                        && edge_inside(bx, by, cx, cy, x, y)
-                        && edge_inside(cx, cy, ax, ay, x, y)
-                    {
-                        depth[row_off + px] = depth[row_off + px].saturating_add(1);
-                    }
+            let tri = [(u0, v0), (u1, v1), (u2, v2)];
+            let (u_range, v_range) = tile_span_for_tri(tri);
+            for tile_v in v_range {
+                for tile_u in u_range.clone() {
+                    rasterize_tri_in_tile(&mut tiles, tile_u, tile_v, tri, raster_res, res_f);
                 }
             }
         }
@@ -113,17 +160,25 @@ fn rasterize_coverage(
     let mut covered = 0_u64;
     let mut overlapped = 0_u64;
     let mut total_hits = 0_u64;
-    for &d in &depth {
-        if d > 0 {
-            covered += 1;
-            total_hits += u64::from(d);
-            if d > 1 {
-                overlapped += 1;
+    let mut occupied_tiles = 0_usize;
+    for depth in tiles.values() {
+        let mut tile_covered = 0_u64;
+        for &d in depth {
+            if d > 0 {
+                tile_covered += 1;
+                total_hits += u64::from(d);
+                if d > 1 {
+                    overlapped += 1;
+                }
             }
+        }
+        if tile_covered > 0 {
+            occupied_tiles += 1;
+            covered += tile_covered;
         }
     }
     #[allow(clippy::cast_precision_loss)]
-    let total_px = (raster_res * raster_res) as f64;
+    let total_px = (occupied_tiles.max(1) * raster_res * raster_res) as f64;
     #[allow(clippy::cast_precision_loss)]
     let utilization = (covered as f64) / total_px;
     #[allow(clippy::cast_precision_loss)]
@@ -180,7 +235,7 @@ fn compute_upright_fraction(islands: &[super::IslandMesh]) -> f64 {
             }
             let area = 0.5 * two_area;
             vert_area += area;
-            if gv.abs() / grad_len >= UPRIGHT_COS_TOL {
+            if gv / grad_len >= UPRIGHT_COS_TOL {
                 aligned_area += area;
             }
         }
@@ -201,7 +256,7 @@ fn compute_stretch_and_flips(islands: &[super::IslandMesh]) -> (usize, f64, f64)
             let a3 = tri_area_3d(&isl.positions, tri);
             let a2 = tri_signed_area_2d(&isl.uvs, tri);
             total_3d += a3;
-            if !a2.is_finite() || a2 <= 0.0 {
+            if a2 < -1e-12 {
                 flipped_triangles += 1;
             }
             if a2.is_finite() {
@@ -299,6 +354,20 @@ pub fn uv_inspect(
             mask.len(),
             face_sizes.len()
         ));
+    }
+    for (f, &sz_u32) in face_sizes.iter().enumerate() {
+        if face_mask.is_some_and(|m| !m[f]) {
+            continue;
+        }
+        let start = face_starts[f];
+        let sz = sz_u32 as usize;
+        for k in 0..sz {
+            let c_idx = start + k;
+            let [u, v] = corner_uvs[c_idx];
+            if !u.is_finite() || !v.is_finite() {
+                return Err(format!("corner UV {c_idx} is non-finite"));
+            }
+        }
     }
 
     let poly = PolyMesh {

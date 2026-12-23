@@ -461,6 +461,7 @@ _CURVE_KNOWN_PRIMVARS = frozenset(
         "skel:geomBindTransform",
     }
 )
+_CURVE_EXTRA_POINT_PRIMVARS = frozenset({"guide_index", "guide_weight"})
 _MIN_CURVE_VERTS = 2
 
 
@@ -645,7 +646,7 @@ def _read_curve_primvars(
         pv_name = pv.GetPrimvarName()
         if not pv.HasAuthoredValue() or pv_name in _CURVE_KNOWN_PRIMVARS:
             continue
-        if not pv_name.startswith("curve_"):
+        if not (pv_name.startswith("curve_") or pv_name in _CURVE_EXTRA_POINT_PRIMVARS):
             report["losses"].append(f"{subject}: dropped unsupported primvar {pv_name!r}")
             continue
         if pv_name in mirrored_edge and str(pv.GetInterpolation()) == "uniform":
