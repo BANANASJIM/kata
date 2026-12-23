@@ -59,6 +59,10 @@ def anatomy_extract(
     return _kata.kernel_anatomy_extract(_parts(parts), standard, target, expressions, hints)
 
 
+def protocol_version() -> int:
+    return _kata.kernel_protocol_version()
+
+
 def annotate(
     parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, source: str | None, *, rest: bool
 ) -> dict[str, Any]:

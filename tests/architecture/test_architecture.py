@@ -16,7 +16,7 @@ ALLOWED = {
     "record": {"core.events", "core.value", "core.packing", "kernels"},
     "core.error": set(),
     "core.material_schema": set(),
-    "core.standard": set(),
+    "core.standard": {"kernels"},
     "core.value": {"core.standard"},
     "core.packing": {"core.value", "core.standard"},
     "core.selection": {"core.value", "core.packing"},

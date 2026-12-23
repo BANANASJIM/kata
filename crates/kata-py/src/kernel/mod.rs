@@ -113,6 +113,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         record::kernel_record_note,
         anatomy::kernel_anatomy_extract,
         anatomy::kernel_annotate,
+        anatomy::kernel_protocol_version,
         face::kernel_head_spec,
         face::kernel_head_surface,
         face::kernel_eye_rig,

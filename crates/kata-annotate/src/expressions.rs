@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kata_model::standard::Standard;
+use kata_model::protocol::Protocol;
 use kata_model::{MorphBind, PartTree, SemanticPath};
 
 use crate::names::Matcher;
@@ -12,7 +12,7 @@ pub fn infer(
     tree: &PartTree,
     authored: &Expressions,
     matcher: &Matcher,
-    standard: &Standard,
+    protocol: &Protocol,
 ) -> (Expressions, Vec<Item>) {
     let mut morphs: Vec<(String, SemanticPath, String)> = Vec::new();
     for (path, mesh) in &tree.parts {
@@ -39,7 +39,7 @@ pub fn infer(
         })
         .collect();
     for (name, aliases) in matcher.expressions() {
-        if expressions.contains_key(name) || !standard.is_expression(name) {
+        if expressions.contains_key(name) || !protocol.is_expression(name) {
             continue;
         }
         let hit = aliases.iter().find_map(|alias| {
@@ -69,13 +69,13 @@ pub fn infer(
             expressions.insert(name.clone(), binds);
         }
     }
-    compose(&mut expressions, &mut items, standard);
-    let known = standard
+    compose(&mut expressions, &mut items, protocol);
+    let known = protocol
         .expressions
         .controls
         .values()
         .flatten()
-        .chain(standard.expressions.compounds.keys());
+        .chain(protocol.expressions.compounds.keys());
     for name in known {
         if !expressions.contains_key(name) {
             items.push(Item::new(name, Status::Missing, 0.0, "no morph matches its names"));
@@ -84,8 +84,8 @@ pub fn infer(
     (expressions, items)
 }
 
-fn compose(expressions: &mut Expressions, items: &mut Vec<Item>, standard: &Standard) {
-    for (name, recipe) in &standard.expressions.compounds {
+fn compose(expressions: &mut Expressions, items: &mut Vec<Item>, protocol: &Protocol) {
+    for (name, recipe) in &protocol.expressions.compounds {
         if expressions.contains_key(name) {
             continue;
         }

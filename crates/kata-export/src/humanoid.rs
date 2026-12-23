@@ -1,6 +1,6 @@
 use crate::{Error, Kind, Manifest, Profile, entry, invalid, profile::Bone};
+use kata_model::protocol::protocol;
 use kata_model::source::{SourceMap, source, sources};
-use kata_model::standard::standard;
 use kata_model::{Mapping, PartTree};
 use std::collections::BTreeMap;
 
@@ -36,12 +36,12 @@ pub fn humanoid(
     let skeleton = tree.skeleton.as_ref();
     let joints: Vec<&str> =
         skeleton.map_or_else(Vec::new, |skeleton| skeleton.names.iter().map(String::as_str).collect());
-    let standard = standard();
+    let protocol = protocol();
     let unknown: Vec<&str> = mapping
         .bones
         .keys()
         .map(String::as_str)
-        .filter(|name| standard.joint(name).is_none() && standard.namespace(name).is_none())
+        .filter(|name| protocol.joint(name).is_none() && protocol.namespace(name).is_none())
         .collect();
     if !unknown.is_empty() {
         entry(

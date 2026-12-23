@@ -238,7 +238,7 @@ class Character:
     """
 
     library: asset.Library
-    recipe: Recipe = field(default_factory=lambda: Recipe(standard.VERSION))
+    recipe: Recipe = field(default_factory=lambda: Recipe(standard.ATTRIBUTES_VERSION, standard.PROTOCOL_VERSION))
     store: Store = field(default_factory=Store)
     receipt: receipts.Receipt = field(default_factory=receipts.Receipt)
     upto: str | None = None

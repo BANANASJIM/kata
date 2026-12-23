@@ -1,4 +1,4 @@
-"""Kata's protocol data: the attribute table and its version.
+"""The attribute table, and the versions a recipe records: the table's own and the delivery protocol's.
 
 A column's entry gives its type, its width (the shape of one row, none for any) and its transfer rule. `morph/*`
 stands for every column named `morph/<name>`.
@@ -8,9 +8,12 @@ import json
 from importlib import resources
 from typing import Any
 
-_DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("standard.json").read_text())
+from kata.kernels import native
 
-VERSION: int = _DATA["version"]
+_DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("attributes.json").read_text())
+
+ATTRIBUTES_VERSION: int = _DATA["version"]
+PROTOCOL_VERSION: int = native.protocol_version()
 GEOMETRY: dict[str, dict[str, dict[str, Any]]] = _DATA["geometry"]
 ELEMENTS: tuple[str, ...] = ("point", "corner", "face", "edge")
 JOINT: dict[str, dict[str, Any]] = _DATA["skeleton"]["joint"]

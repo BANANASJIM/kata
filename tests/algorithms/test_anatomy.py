@@ -7,7 +7,7 @@ from kata.algorithms import anatomy, face
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry
 
-STANDARD = json.loads((Path(__file__).parents[2] / "assets/standard.json").read_text())["anatomy"]
+STANDARD = json.loads((Path(__file__).parents[2] / "assets/reference_heuristics.json").read_text())["anatomy"]
 
 
 def test_extract_uses_stable_polygon_ids() -> None:

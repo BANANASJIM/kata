@@ -94,13 +94,13 @@ def test_library_caches_assets_and_invalidates_on_disk_mutation(
     assert loads == 1
 
     # Recipe dict content matches JSON disk representation (tuples -> lists) and is isolated from caller mutations.
-    recipe_data: dict[str, object] = {"standard": 1, "entries": ()}
+    recipe_data: dict[str, object] = {"attributes": 1, "protocol": 1, "entries": ()}
     fresh.add("rec", recipe_data, kind="recipe", **toy.ABOUT)
     recipe_data["entries"] = ["mutated"]
     loaded_rec = fresh.get("rec", 1)
-    assert loaded_rec.content == {"standard": 1, "entries": []}
+    assert loaded_rec.content == {"attributes": 1, "protocol": 1, "entries": []}
     loaded_rec.content["entries"].append("tampered")
-    assert fresh.get("rec", 1).content == {"standard": 1, "entries": []}
+    assert fresh.get("rec", 1).content == {"attributes": 1, "protocol": 1, "entries": []}
 
     # On-disk content tampering invalidates the cache and raises Refused.
     content_file = tmp_path / "a" / "mesh" / "1" / "content.npz"

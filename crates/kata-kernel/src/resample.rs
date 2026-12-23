@@ -69,7 +69,7 @@ type Sources = [(u32, f32)];
 /// A new part whose every row, polygon and edge comes from the old part by `stencil`.
 ///
 /// A row that copies one old row with weight 1 is copied exactly; other rows follow the carry of each column, from
-/// `python/kata/core/standard.json` for built-in columns and from the attribute itself otherwise. New rows with the same
+/// `python/kata/core/attributes.json` for built-in columns and from the attribute itself otherwise. New rows with the same
 /// weights over the same points are one point. A point or polygon that copies one parent keeps its ID; others derive
 /// theirs from the step and their parents. A triangle keeps its parent's regions. A landmark keeps its barycentric
 /// when a child of its triangle has the same corner positions, and otherwise moves to the closest point on the

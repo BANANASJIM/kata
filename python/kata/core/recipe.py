@@ -174,9 +174,13 @@ def format_json(data: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class Recipe:
-    """The ordered sequence of steps and shared-recipe uses that defines a character build."""
+    """The ordered sequence of steps and shared-recipe uses that defines a character build.
 
-    standard: int
+    `attributes` and `protocol` are the versions of the attribute table and the delivery protocol it was written for.
+    """
+
+    attributes: int
+    protocol: int
     entries: tuple[Entry, ...] = ()
 
     def _index(self, id: str) -> int:
@@ -235,7 +239,7 @@ class Recipe:
             if isinstance(item, Step) and item.sha256:
                 seen.setdefault(f"{item.algorithm}@{item.version}", item.sha256)
         algorithms = dict(sorted(seen.items()))
-        out: dict[str, Any] = {"standard": self.standard}
+        out: dict[str, Any] = {"attributes": self.attributes, "protocol": self.protocol}
         if algorithms:
             out["algorithms"] = algorithms
         out["entries"] = [_entry_to_json(item, algorithms) for item in self.entries]
@@ -244,4 +248,5 @@ class Recipe:
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Recipe:
         algorithms = data.get("algorithms")
-        return cls(data["standard"], tuple(entry(item, algorithms=algorithms) for item in data["entries"]))
+        entries = tuple(entry(item, algorithms=algorithms) for item in data["entries"])
+        return cls(data["attributes"], data["protocol"], entries)

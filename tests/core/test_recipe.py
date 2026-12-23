@@ -55,10 +55,10 @@ def test_recipe_to_json_hoists_algorithms_and_omits_defaults() -> None:
         outer={"host": "B"},
         changes=({"remove": "old"},),
     )
-    recipe = Recipe(standard=1, entries=(s1, s2, s3, u1, u2))
+    recipe = Recipe(attributes=1, protocol=1, entries=(s1, s2, s3, u1, u2))
     payload = recipe.to_json()
 
-    assert payload["standard"] == 1
+    assert (payload["attributes"], payload["protocol"]) == (1, 1)
     assert list(payload["algorithms"].items()) == [
         ("custom.op@2", "b" * 64),
         ("source.load@1", "a" * 64),
@@ -99,7 +99,7 @@ def test_recipe_to_json_preserves_conflicting_step_sha256_override() -> None:
     s2 = Step(id="second", algorithm="op", version=1, sha256="2" * 64, writes={"value": "B"})
     s3 = Step(id="third", algorithm="op", version=1, sha256="", writes={"value": "C"})
     s4 = Step(id="fourth", algorithm="op", version=1, sha256="1" * 64, writes={"value": "D"})
-    recipe = Recipe(standard=1, entries=(s1, s2, s3, s4))
+    recipe = Recipe(attributes=1, protocol=1, entries=(s1, s2, s3, s4))
 
     payload = recipe.to_json()
     assert payload["algorithms"] == {"op@1": "1" * 64}
@@ -112,13 +112,14 @@ def test_recipe_to_json_preserves_conflicting_step_sha256_override() -> None:
 
 
 def test_recipe_format_json_one_line_per_entry() -> None:
-    empty = Recipe(standard=1)
+    empty = Recipe(attributes=1, protocol=1)
     empty_text = format_json(empty.to_json())
-    assert empty_text == '{"standard":1,"entries":[]}\n'
+    assert empty_text == '{"attributes":1,"protocol":1,"entries":[]}\n'
     assert Recipe.from_json(json.loads(empty_text)) == empty
 
     recipe = Recipe(
-        standard=1,
+        attributes=1,
+        protocol=1,
         entries=(
             Step(id="s1", algorithm="a", sha256="1" * 64, writes={"value": "A"}, note="line1\nline2"),
             Step(id="s2", algorithm="b", sha256="2" * 64, writes={"value": "B"}, previous={"x": "A"}),
@@ -128,7 +129,9 @@ def test_recipe_format_json_one_line_per_entry() -> None:
     assert text.endswith("\n")
     lines = text.splitlines()
     assert len(lines) == 4
-    assert lines[0] == f'{{"standard":1,"algorithms":{{"a@1":"{"1" * 64}","b@1":"{"2" * 64}"}},"entries":['
+    assert (
+        lines[0] == f'{{"attributes":1,"protocol":1,"algorithms":{{"a@1":"{"1" * 64}","b@1":"{"2" * 64}"}},"entries":['
+    )
     assert lines[1].startswith('{"id":"s1"')
     assert lines[1].endswith("},")
     assert lines[2].startswith('{"id":"s2"')
@@ -332,7 +335,8 @@ def test_store_intern_isolates_readonly_numpy_views(tmp_path: Path) -> None:
 
 def test_recipe_from_json_deep_copies_caller_owned_containers() -> None:
     payload: dict[str, Any] = {
-        "standard": 1,
+        "attributes": 1,
+        "protocol": 1,
         "entries": [
             {
                 "id": "s1",

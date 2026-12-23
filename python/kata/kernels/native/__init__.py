@@ -45,6 +45,7 @@ from kata.kernels.native.face import (
     face_measure,
     head_spec,
     head_surface,
+    protocol_version,
 )
 from kata.kernels.native.garment import (
     garment_align,
@@ -269,6 +270,7 @@ __all__ = [
     "pose_skin",
     "position_remap",
     "profile_mtoon_ranges",
+    "protocol_version",
     "prune",
     "quad_patch",
     "ray_hits",

@@ -2,8 +2,8 @@ pub mod constraint;
 pub mod spring_bone;
 use std::collections::{BTreeMap, BTreeSet};
 
+use kata_model::protocol::protocol;
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};
-use kata_model::standard::standard;
 use kata_model::{
     AlphaMode, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report, SemanticPath, TextureRef,
 };
@@ -196,7 +196,7 @@ impl<'a> Edge<'a> {
                 ));
             }
             // A declared rest expression has no morph binds by design.
-            let recipes = &standard().expressions.compounds;
+            let recipes = &protocol().expressions.compounds;
             let rest = value.get(key).is_none() && recipes.get(&kata).is_some_and(BTreeMap::is_empty);
             if !binds.is_empty() || rest {
                 expressions.entry(kata).or_insert(binds);
@@ -209,13 +209,13 @@ impl<'a> Edge<'a> {
         if let Some(kata) = preset.and_then(|preset| self.map.presets.get(preset)) {
             return kata.clone();
         }
-        let standard = standard();
+        let protocol = protocol();
         let lower = name.to_lowercase();
-        let known = standard
+        let known = protocol
             .expressions
             .compounds
             .keys()
-            .chain(standard.expressions.controls.values().flatten())
+            .chain(protocol.expressions.controls.values().flatten())
             .find(|known| known.to_lowercase() == lower);
         known.cloned().unwrap_or_else(|| {
             let leaf = SemanticPath::from_name(name).map_or_else(|_| "unnamed".to_owned(), String::from);

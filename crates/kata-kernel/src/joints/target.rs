@@ -27,7 +27,7 @@ fn perpendicular(axis: DVec3, hint: DVec3) -> DVec3 {
 // Mirrored hinges can fold in opposite directions about their local axes.
 fn hinge_side(axis: DVec3, second: DVec3, mid: &str, warnings: &mut Vec<String>) -> DVec3 {
     let angle = axis.angle_between(second).to_degrees();
-    if angle <= kata_model::standard::standard().skeleton.straight_tolerance_deg {
+    if angle <= kata_model::protocol::protocol().skeleton.straight_tolerance_deg {
         warnings.push(format!(
             "{mid} is nearly straight ({angle:.2} degrees). Kept the input bend. Give normal to specify the hinge direction."
         ));
