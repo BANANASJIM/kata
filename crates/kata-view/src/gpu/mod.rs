@@ -85,7 +85,7 @@ fn draw_with(
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials)?;
-    let clay = program.manifest.name == "clay";
+    let clay = matches!(program.manifest.name.as_str(), "clay" | "polygroup");
     let surface = clay.then(|| vec![None; materials.len()]);
     let appearance = surface.as_ref().unwrap_or(&materials);
     let commands = schedule(scene, camera, appearance, program);

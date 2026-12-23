@@ -1082,3 +1082,292 @@ def test_hybrid_double_sided_backface_anisotropy_and_transfer_flow_tangent() -> 
     for geom in (both, flow_only, tan_only):
         assert render_aniso(geom, cam_front, [1.0, 0.0, 0.2]) > 180.0
         assert render_aniso(geom, cam_front, [0.0, 1.0, 0.2]) < 40.0
+
+
+def test_polygroup_parts_lighting_material_independence_and_roundtrip() -> None:
+    left = _quad(offset=(-0.6, 0.0), ids=(10, 100), material="material/masked")
+    right = _quad(offset=(0.6, 0.0), ids=(20, 200), material="material/masked")
+    mat = kata.Data(
+        {
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.2},
+            "draw": {"double_sided": False, "alpha_mode": "mask", "alpha_cutoff": 0.9},
+        }
+    )
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.6}
+    values = {"part/a": left, "part/b": right, "material/masked": mat}
+
+    clay = kata.render(values, cam, look={"shader": "clay"}, size=(64, 48))
+    poly = kata.render(values, cam, look={"shader": "polygroup"}, size=(64, 48))
+    assert poly.look.value["shader"] == "polygroup"
+    assert poly.look.value["group_by"] == "part"
+    for channel in ("id", "depth", "normal", "position"):
+        assert np.array_equal(clay.images[channel].pixels, poly.images[channel].pixels, equal_nan=True), channel
+
+    # Round-trip look produces identical pixels.
+    again = kata.render(values, poly.camera, look=poly.look, size=(64, 48))
+    assert np.array_equal(again.images["color"].pixels, poly.images["color"].pixels)
+
+    # Distinct pastel matte clay colors for the two parts, never clipped or dark muddy.
+    px_left = poly.images["color"].pixels[24, 18, :3].astype(np.int32)
+    px_right = poly.images["color"].pixels[24, 46, :3].astype(np.int32)
+    assert np.linalg.norm(px_left - px_right) > 40.0
+    for px in (px_left, px_right):
+        assert int(px.min()) > 90
+        assert int(px.max()) < 245
+
+    # Hiding part/b preserves part/a's exact color.
+    only_a = kata.render(values, cam, look={"shader": "polygroup", "hide": ["part/b"]}, size=(64, 48))
+    assert np.array_equal(only_a.images["color"].pixels[24, 18, :3], poly.images["color"].pixels[24, 18, :3])
+
+    # Backside view ignores material culling and alpha cutout just like clay.
+    back_poly = kata.render(values, [180, 0], look={"shader": "polygroup"}, size=(48, 48))
+    back_clay = kata.render(values, [180, 0], look={"shader": "clay"}, size=(48, 48))
+    assert np.array_equal(back_poly.images["id"].pixels, back_clay.images["id"].pixels)
+    assert bool(np.any(back_poly.images["color"].pixels != back_poly.images["color"].pixels[0, 0]))
+
+    # Studio clay shading responds to surface normal orientation on curved geometry.
+    sphere = _uv_sphere()
+    s_poly = kata.render({"ball": sphere}, [0, 0], look={"shader": "polygroup"}, size=(64, 64))
+    hit = s_poly.images["id"].pixels[:, :, 0] >= 0
+    luma = s_poly.images["color"].pixels[hit, :3].mean(axis=1)
+    assert float(luma.max() - luma.min()) > 45.0
+
+
+def _polygroup_grid() -> kata.Geometry:
+    pts = [
+        [-1.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ]
+    faces = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]]
+    return kata.Geometry.polygons(pts, faces, 4).replace(
+        face={
+            "strand_index": np.array([-1, 0, 1, 25], dtype=np.int32),
+            "high_id": np.array(
+                [0, 1, np.uint64((1 << 63) + 1), np.uint64((1 << 63) + 2)],
+                dtype=np.uint64,
+            ),
+            "region/a": np.array([False, True, True, False], dtype=bool),
+            "region/b": np.array([False, False, True, True], dtype=bool),
+        },
+        point={"ao": np.linspace(0.0, 1.0, len(pts), dtype=np.float32)},
+    )
+
+
+def test_polygroup_attribute_and_regions() -> None:
+    grid = _polygroup_grid()
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 2.2}
+    # Sample centres of the 4 quadrants: bottom-left (f0), bottom-right (f1), top-left (f2), top-right (f3).
+    samples = [(48, 16), (48, 48), (16, 16), (16, 48)]
+
+    # 1. Integer attribute with negative unassigned (-1 -> neutral matte gray) and ID >= 24 hash fallback.
+    strand_pic = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_index"}, size=(64, 64))
+    assert strand_pic.look.value["attribute"] == "strand_index"
+    assert "group_by" not in strand_pic.look.value
+    strand_px = [strand_pic.images["color"].pixels[y, x, :3].astype(np.int32) for y, x in samples]
+    # Unassigned face (-1) renders neutral gray (low chroma spread r ~= g ~= b).
+    assert int(strand_px[0].max() - strand_px[0].min()) <= 6
+    # All four faces have distinct colors, and IDs 0, 1, 25 are low-saturation pastels (not neon, not dark).
+    for i in range(4):
+        for j in range(i + 1, 4):
+            assert np.linalg.norm(strand_px[i] - strand_px[j]) > 20.0
+    for px in strand_px[1:]:
+        assert int(px.max() - px.min()) > 15
+        assert int(px.min()) > 85
+
+    # High-bit uint64 IDs retain full hue separation in polygroup hash fallback.
+    high_pic = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "high_id"}, size=(64, 64))
+    high_a = high_pic.images["color"].pixels[16, 16, :3].astype(np.int32)
+    high_b = high_pic.images["color"].pixels[16, 48, :3].astype(np.int32)
+    assert np.linalg.norm(high_a - high_b) > 25.0
+
+    # Round-trip with attribute look works without mutual-exclusion error.
+    strand_again = kata.render({"g": grid}, strand_pic.camera, look=strand_pic.look, size=(64, 64))
+    assert np.array_equal(strand_again.images["color"].pixels, strand_pic.images["color"].pixels)
+
+    # 2. region/* boolean masks via group_by="regions" and attribute="region/*" produce identical images.
+    reg_group = kata.render({"g": grid}, cam, look={"shader": "polygroup", "group_by": "regions"}, size=(64, 64))
+    reg_glob = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "region/*"}, size=(64, 64))
+    assert np.array_equal(reg_group.images["color"].pixels, reg_glob.images["color"].pixels)
+    reg_px = [reg_group.images["color"].pixels[y, x, :3].astype(np.int32) for y, x in samples]
+    # Face 0 (no region) is neutral gray; faces 1 ({a}), 2 ({a, b}), 3 ({b}) are three distinct pastel hues.
+    assert int(reg_px[0].max() - reg_px[0].min()) <= 6
+    for i in range(4):
+        for j in range(i + 1, 4):
+            assert np.linalg.norm(reg_px[i] - reg_px[j]) > 20.0
+
+    # Unlit attribute shader also supports region/* globs.
+    unlit_reg = kata.render({"g": grid}, cam, look={"shader": "attribute", "attribute": "region/*"}, size=(64, 64))
+    assert not np.array_equal(unlit_reg.images["color"].pixels, reg_group.images["color"].pixels)
+    assert not np.array_equal(
+        unlit_reg.images["color"].pixels[48, 48, :3], unlit_reg.images["color"].pixels[16, 16, :3]
+    )
+
+    # Shared region name across two parts receives the exact same color; missing region slot gets neutral gray + warn.
+    other = _quad(offset=(2.0, 0.0), ids=(40, 400)).replace(face={"region/a": np.array([True], dtype=bool)})
+    plain = _quad(offset=(-2.0, 0.0), ids=(50, 500))
+    wide_cam = {"position": [0.0, 0.0, 6.0], "look_at": [0.0, 0.0, 0.0], "height": 4.0}
+    multi_reg = kata.render(
+        {"g": grid, "other": other, "plain": plain},
+        wide_cam,
+        look={"shader": "polygroup", "group_by": "regions"},
+        size=(96, 48),
+    )
+    assert any("plain" in w for w in multi_reg.report.value["warnings"])
+    # Continuous float column works with shaded polygroup too.
+    ao_poly = kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "ao"}, size=(48, 48))
+    assert not np.array_equal(ao_poly.images["color"].pixels[40, 8, :3], ao_poly.images["color"].pixels[8, 40, :3])
+
+
+def test_polygroup_components_curves_and_errors() -> None:
+    grid = _polygroup_grid()
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 2.2}
+
+    # Connected components split topological islands without splitting across UV seams.
+    islands = kata.Geometry.polygons(
+        [
+            [-0.9, -0.4, 0.0],
+            [-0.1, -0.4, 0.0],
+            [-0.1, 0.4, 0.0],
+            [-0.9, 0.4, 0.0],
+            [0.1, -0.4, 0.0],
+            [0.9, -0.4, 0.0],
+            [0.9, 0.4, 0.0],
+            [0.1, 0.4, 0.0],
+        ],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+    ).replace(corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0], [1, 0], [1, 1], [0, 1]], np.float32)})
+    comp_pic = kata.render({"m": islands}, cam, look={"shader": "polygroup", "group_by": "component"}, size=(64, 48))
+    assert any("2 component(s)" in d for d in comp_pic.report.value["defaults"])
+    assert not np.array_equal(comp_pic.images["color"].pixels[24, 16, :3], comp_pic.images["color"].pixels[24, 48, :3])
+
+    # Faceless curves support polygroup by component and edge["region/*"].
+    two_curves = kata.Geometry(
+        point={
+            "id": np.array([1, 2, 3, 4], dtype=np.uint64),
+            "position": np.array(
+                [[-0.4, -0.4, 0.0], [-0.4, 0.4, 0.0], [0.4, -0.4, 0.0], [0.4, 0.4, 0.0]], dtype=np.float32
+            ),
+            "curve_width": np.full(4, 0.18, dtype=np.float32),
+        },
+        edge={
+            "point": np.array([[0, 1], [2, 3]], dtype=np.uint32),
+            "region/left": np.array([True, False], dtype=bool),
+            "region/right": np.array([False, True], dtype=bool),
+        },
+    )
+    c_comp = kata.render({"c": two_curves}, cam, look={"shader": "polygroup", "group_by": "component"}, size=(64, 48))
+    c_reg = kata.render({"c": two_curves}, cam, look={"shader": "polygroup", "group_by": "regions"}, size=(64, 48))
+    for pic in (c_comp, c_reg):
+        assert not np.array_equal(pic.images["color"].pixels[24, 24, :3], pic.images["color"].pixels[24, 40, :3])
+
+    # Validation errors.
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_index", "group_by": "part"})
+    with pytest.raises(ValueError, match="unknown look\\['group_by'\\]"):
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "group_by": "bogus"})
+    with pytest.raises(ValueError, match="polygroup"):
+        kata.render({"g": grid}, cam, look={"shader": "clay", "group_by": "part"})
+    with pytest.raises(ValueError, match="polygroup"):
+        kata.render({"g": grid}, cam, look={"shader": "attribute", "attribute": "ao", "group_by": "part"})
+    with pytest.raises(ValueError, match="no boolean mask columns matching"):
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "region/missing*"})
+    with pytest.raises(ValueError, match="non-boolean column"):
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "attribute": "strand_*"})
+    with pytest.raises(ValueError, match="matches no part"):
+        kata.render({"g": grid}, cam, look={"shader": "polygroup", "only": ["nonexistent"]})
+
+
+def test_polygroup_preserves_vertex_alpha_zero_normals_and_edge_cases() -> None:
+    from kata.view.colorize import _discrete_rgba  # noqa: PLC0415
+
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.2}
+
+    # 1. Vertex alpha < alpha_cutoff stays discarded in geometry picking across all polygroup/attribute modes.
+    masked_mat = kata.Data({"draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5, "double_sided": True}})
+    masked_quad = _quad(material="material/m").replace(
+        point={
+            "color": np.tile([[0.8, 0.8, 0.8, 0.1]], (4, 1)).astype(np.float32),
+            "pt_group": np.array([0, 0, 1, 1], dtype=np.int32),
+        },
+        face={"group": np.array([2], dtype=np.int32), "region/a": np.array([True], dtype=bool)},
+    )
+    vals = {"panel": masked_quad, "material/m": masked_mat}
+    clay = kata.render(vals, cam, look={"shader": "clay"}, size=(32, 32))
+    assert int(clay.images["id"].pixels[16, 16, 0]) == -1
+    for look in (
+        {"shader": "polygroup"},
+        {"shader": "polygroup", "group_by": "regions"},
+        {"shader": "polygroup", "group_by": "component"},
+        {"shader": "polygroup", "attribute": "group"},
+        {"shader": "polygroup", "attribute": "pt_group"},
+        {"shader": "attribute", "attribute": "group"},
+    ):
+        pic = kata.render(vals, cam, look=look, size=(32, 32))
+        _same_measurements(clay, pic)
+
+    # Faceless curves also preserve vertex alpha in geometry picking under edge_colors overrides.
+    masked_curve = _curve_polyline(with_width=True, width=0.2).replace(
+        point={"color": np.tile([[1.0, 1.0, 1.0, 0.1]], (3, 1)).astype(np.float32)},
+        edge={"region/a": np.array([True, False], dtype=bool)},
+        whole={"materials": ["material/m"]},
+    )
+    c_vals = {"c": masked_curve, "material/m": masked_mat}
+    c_clay = kata.render(c_vals, cam, look={"shader": "clay"}, size=(32, 32))
+    for look in (
+        {"shader": "polygroup"},
+        {"shader": "polygroup", "group_by": "component"},
+        {"shader": "polygroup", "group_by": "regions"},
+    ):
+        _same_measurements(c_clay, kata.render(c_vals, cam, look=look, size=(32, 32)))
+
+    # 2. Zero/degenerate normals remain finite and non-black in polygroup (never NaN).
+    zero_norm_quad = _quad().replace(corner={"normal": np.zeros((4, 3), dtype=np.float32)})
+    z_clay = kata.render({"q": zero_norm_quad}, cam, look={"shader": "clay"}, size=(32, 32))
+    z_poly = kata.render({"q": zero_norm_quad}, cam, look={"shader": "polygroup"}, size=(32, 32))
+    assert int(z_clay.images["color"].pixels[16, 16, :3].max()) > 90
+    assert int(z_poly.images["color"].pixels[16, 16, :3].max()) > 90
+
+    # 3. Empty discrete array returns empty (0, 4) float32 without crashing.
+    for poly in (False, True):
+        empty = _discrete_rgba(np.empty(0, dtype=np.int32), polygroup=poly)
+        assert empty.shape == (0, 4)
+        assert empty.dtype == np.float32
+
+
+def test_polygroup_corner_2d_scalar_edge_collision_and_mixed_bool_int() -> None:
+    cam = {"position": [0.0, 0.0, 2.5], "look_at": [0.0, 0.0, 0.0], "height": 1.6}
+
+    # (C, 1) corner float/int/bool columns and same-name corner + edge collision read corner values cleanly.
+    quad = _quad().replace(
+        corner={
+            "c_float": np.array([[0.0], [1.0], [1.0], [0.0]], dtype=np.float32),
+            "c_int": np.array([[0], [1], [1], [0]], dtype=np.int32),
+            "c_bool": np.array([[False], [True], [True], [False]], dtype=bool),
+            "shared": np.array([[0], [2], [2], [0]], dtype=np.int32),
+        },
+        edge={
+            "point": np.array([[0, 1]], dtype=np.uint32),
+            "shared": np.array([99], dtype=np.int32),
+        },
+    )
+    for col in ("c_float", "c_int", "c_bool", "shared"):
+        for shader in ("polygroup", "attribute"):
+            pic = kata.render({"q": quad}, cam, look={"shader": shader, "attribute": col}, size=(48, 48))
+            assert not np.array_equal(pic.images["color"].pixels[24, 14, :3], pic.images["color"].pixels[24, 34, :3])
+
+    # Mixed bool and int columns across visible slots map False==0 and True==1 consistently.
+    left = _quad(offset=(-0.6, 0.0), ids=(10, 100)).replace(face={"flag": np.array([True], dtype=bool)})
+    right = _quad(offset=(0.6, 0.0), ids=(20, 200)).replace(face={"flag": np.array([1], dtype=np.int32)})
+    for shader in ("polygroup", "attribute"):
+        pic = kata.render({"a": left, "b": right}, cam, look={"shader": shader, "attribute": "flag"}, size=(64, 48))
+        px_a = pic.images["color"].pixels[24, 16, :3]
+        px_b = pic.images["color"].pixels[24, 48, :3]
+        assert np.array_equal(px_a, px_b), (shader, px_a, px_b)
