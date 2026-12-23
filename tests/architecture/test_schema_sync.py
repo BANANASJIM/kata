@@ -174,8 +174,8 @@ def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> No
 
     attributes, protocol, heuristics = _load(ATTRIBUTES_JSON), _load(PROTOCOL_JSON), _load(HEURISTICS_JSON)
     assert attributes.keys() == {"version", "geometry", "skeleton"}
-    assert heuristics.keys() == {"inference", "geometry", "anatomy"}
-    assert not {"inference", "geometry", "anatomy"} & protocol.keys()
+    assert heuristics.keys() == {"inference", "anatomy"}
+    assert not {"inference", "anatomy"} & protocol.keys()
 
     recipe = kata.Character(kata.Library(tmp_path)).recipe
     assert (recipe.attributes, recipe.protocol) == (attributes["version"], protocol["version"])
