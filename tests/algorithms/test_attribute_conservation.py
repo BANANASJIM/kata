@@ -294,16 +294,26 @@ def test_shape_transform_rotation_and_mirror_conserve_and_orient_attributes() ->
 def test_mesh_mirror_combine_and_extract_faces_conserve_attributes() -> None:
     base = _rich_quad_mesh()
 
-    # mesh.mirror must reflect shading_normal, outline_normal, normal, tangent.xyz and flip tangent.w.
+    # mesh.mirror reflects shading_normal, outline_normal, normal, and transforms tangent per uv_mode.
     mirrored = mesh.mirror(base, axis="x")
     _assert_canonical_invariants(mirrored, label="mesh.mirror")
     assert mirrored.corner["shading_normal"][0, 0] == pytest.approx(-base.corner["shading_normal"][0, 0])
     assert mirrored.corner["shading_normal"][0, 1] == pytest.approx(base.corner["shading_normal"][0, 1])
     assert mirrored.corner["shading_normal"][0, 2] == pytest.approx(base.corner["shading_normal"][0, 2])
     assert mirrored.point["outline_normal"][0, 0] == pytest.approx(-base.point["outline_normal"][0, 0])
-    assert mirrored.corner["tangent"][0, 3] == -base.corner["tangent"][0, 3]
-    np.testing.assert_allclose(mirrored.corner["tangent"][0, :3], base.corner["tangent"][0, :3] * [-1, 1, 1], atol=1e-5)
+    # Under default uv_mode="flip" (u' = 1 - u), T' = -M T and handedness w' = +w.
+    assert mirrored.corner["tangent"][0, 3] == base.corner["tangent"][0, 3]
+    np.testing.assert_allclose(
+        mirrored.corner["tangent"][0, :3], base.corner["tangent"][0, :3] * [1, -1, -1], atol=1e-5
+    )
     assert mirrored.whole["joints"] == ("root", "upper.R", "upper.L")
+
+    # Under uv_mode="keep" (u' = u), T' = +M T and handedness w' = -w.
+    mirrored_keep = mesh.mirror(base, axis="x", uv_mode="keep")
+    assert mirrored_keep.corner["tangent"][0, 3] == -base.corner["tangent"][0, 3]
+    np.testing.assert_allclose(
+        mirrored_keep.corner["tangent"][0, :3], base.corner["tangent"][0, :3] * [-1, 1, 1], atol=1e-5
+    )
 
     # mesh.combine preserves all canonical attributes across parts and scrubs zero-weight joints.
     other = _rich_quad_mesh(x_shift=0.5, id_offset=200)

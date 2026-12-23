@@ -706,10 +706,11 @@ def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data()
     assert sb_rep["colliders"] == 1
     spring = sb_data.value["springs"][0]
     assert spring["center"] == "root"
-    assert [j["stiffness"] for j in spring["joints"]] == pytest.approx([1.5, 1.0, 0.5])
-    assert [j["drag_force"] for j in spring["joints"]] == pytest.approx([0.3, 0.45, 0.6])
-    assert [j["gravity_power"] for j in spring["joints"]] == pytest.approx([0.2, 0.5, 0.8])
-    assert [j["hit_radius"] for j in spring["joints"]] == pytest.approx([0.03, 0.02, 0.01])
+    # 3-joint chain has 2 active joints (c0, c1) + 1 inactive terminal leaf (c2); (root, tip) spans active joints.
+    assert [j["stiffness"] for j in spring["joints"]] == pytest.approx([1.5, 0.5, 0.5])
+    assert [j["drag_force"] for j in spring["joints"]] == pytest.approx([0.3, 0.6, 0.6])
+    assert [j["gravity_power"] for j in spring["joints"]] == pytest.approx([0.2, 0.8, 0.8])
+    assert [j["hit_radius"] for j in spring["joints"]] == pytest.approx([0.03, 0.01, 0.01])
 
     # spring_settle with rig.spring_bones Data matches inline chain parameters bit-for-bit.
     settled_via_data, rep_a = simulate.spring_settle(skel, spring_bones=sb_data)

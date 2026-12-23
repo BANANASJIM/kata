@@ -23,8 +23,12 @@ if TYPE_CHECKING:
 MARK = "store"
 AS = "as"
 AS_LIST = "list"
+ESCAPE = "$literal"
 _REF_KEYS = frozenset({MARK})
 _LIST_REF_KEYS = frozenset({MARK, AS})
+_ESCAPE_KEYS = frozenset({ESCAPE})
+_SHA256_LEN = 64
+_HEX_CHARS = frozenset("0123456789abcdef")
 LIST_OFFLOAD_MIN = 64
 DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _INT64_MIN = -(1 << 63)
@@ -121,9 +125,19 @@ def verify_array(expected: str, array: NDArray[Any]) -> None:
         raise ValueError(message)
 
 
+def _is_sha256(text: str) -> bool:
+    return len(text) == _SHA256_LEN and all(ch in _HEX_CHARS for ch in text)
+
+
+def _is_escaped(item: Any) -> bool:
+    return isinstance(item, Mapping) and item.keys() == _ESCAPE_KEYS and isinstance(item[ESCAPE], Mapping)
+
+
 def is_ref(item: Any) -> bool:
     """A check for whether `item` is a store array reference produced by `Store.intern`."""
     if not isinstance(item, Mapping) or MARK not in item or not isinstance(item[MARK], str):
+        return False
+    if not _is_sha256(item[MARK]):
         return False
     keys = item.keys()
     return keys == _REF_KEYS or (keys == _LIST_REF_KEYS and item[AS] == AS_LIST)
@@ -133,6 +147,9 @@ def refs(parameter: Any) -> list[str]:
     """The store array digests nested inside a parameter, deduplicated in encounter order."""
     if is_ref(parameter):
         return [str(parameter[MARK])]
+    if _is_escaped(parameter):
+        inner = parameter[ESCAPE]
+        return list(dict.fromkeys(sha for item in inner.values() for sha in refs(item)))
     items = (
         parameter.values()
         if isinstance(parameter, Mapping)
@@ -267,6 +284,8 @@ class Store:
                     message = f"parameter mapping keys must be str, got {type(key).__name__} ({key!r})"
                     raise TypeError(message)
                 out[key] = self.intern(item)
+            if is_ref(out) or _is_escaped(out):
+                return {ESCAPE: out}
             return out
         if isinstance(parameter, (list, tuple)):
             array = _numeric_array(parameter)
@@ -284,6 +303,8 @@ class Store:
 
     def resolve(self, parameter: Any, *, extra: Mapping[str, NDArray[Any]] | None = None) -> Any:
         if isinstance(parameter, Mapping):
+            if _is_escaped(parameter):
+                return {key: self.resolve(item, extra=extra) for key, item in parameter[ESCAPE].items()}
             if is_ref(parameter):
                 sha = parameter[MARK]
                 if sha in self.arrays:

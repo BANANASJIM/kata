@@ -421,6 +421,20 @@ struct ChainResult {
     max_bone_len_err: f64,
 }
 
+fn antiparallel_perturbation(seg: &ChainSegment, prev_dir: DVec3, external_disp: DVec3) -> DVec3 {
+    // Break unstable 180-degree anti-parallel equilibrium deterministically once when external
+    // forces pull opposite to the segment direction; stable stiff chains stay untouched.
+    if seg.gravity_power > EPS && prev_dir.dot(seg.gravity_dir) < -1.0 + 1e-6 && external_disp.dot(prev_dir) < -EPS {
+        let perp = DVec3::Z
+            .cross(seg.gravity_dir)
+            .try_normalize()
+            .unwrap_or_else(|| DVec3::X.cross(seg.gravity_dir).normalize());
+        perp * (2e-3 * seg.bone_len)
+    } else {
+        DVec3::ZERO
+    }
+}
+
 fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainResult {
     let n_seg = chain.segments.len();
     let mut cur_tails_center: Vec<DVec3> = chain
@@ -458,7 +472,9 @@ fn solve_single_chain(chain: &PreparedChain, spec: &SpringSettleSpec) -> ChainRe
             let inertia = (cur_tail_w - prev_tail_w) * (1.0 - seg.drag_force);
             let stiffness_disp = world_rest_dir * (seg.stiffness * spec.dt);
             let gravity_disp = seg.gravity_dir * (seg.gravity_power * spec.dt);
-            let mut next_tail = cur_tail_w + inertia + stiffness_disp + gravity_disp;
+            let external_disp = stiffness_disp + gravity_disp;
+            let mut next_tail =
+                cur_tail_w + inertia + external_disp + antiparallel_perturbation(seg, prev_dir, external_disp);
 
             let mut dir = (next_tail - pivot).try_normalize().unwrap_or(world_rest_dir);
             next_tail = pivot + dir * seg.bone_len;
@@ -825,7 +841,40 @@ mod tests {
             },
         )
         .expect("180 flip settle");
+        assert!(out.report.converged);
         assert!(out.skeleton.rotations.iter().flatten().all(|v| v.is_finite()));
         assert!(out.report.max_bone_length_error_m < 1e-12);
+        assert!(
+            out.report.max_displacement_m > 0.35,
+            "expected upright chain to fall from +Y to -Y, got max_displacement_m={}",
+            out.report.max_displacement_m
+        );
+        let w = world_matrices(&out.skeleton);
+        let tip = [w[3][0][3], w[3][1][3], w[3][2][3]];
+        assert!(tip[0].abs() < 1e-3, "tip={tip:?}");
+        assert!((tip[1] - 0.8).abs() < 1e-3, "tip={tip:?}");
+        assert!(tip[2].abs() < 1e-3, "tip={tip:?}");
+
+        // A stiff upright chain (stiffness >= gravity_power) remains at its stable upright equilibrium.
+        let stiff_joint = |name: &str| SpringJoint {
+            joint: name.into(),
+            hit_radius: 0.01,
+            stiffness: 2.0,
+            gravity_power: 0.5,
+            gravity_dir: [0.0, -1.0, 0.0],
+            drag_force: 0.5,
+        };
+        let stiff_sb = SpringBones {
+            springs: vec![Spring {
+                name: Some("stiff_up".into()),
+                joints: vec![stiff_joint("c0"), stiff_joint("c1"), stiff_joint("c_leaf")],
+                collider_groups: vec![],
+                center: Some("root".into()),
+            }],
+            ..SpringBones::default()
+        };
+        let stiff_out = settle_springs(&skel, &stiff_sb, &SpringSettleSpec::default()).expect("stiff upright");
+        assert!(stiff_out.report.converged);
+        assert!(stiff_out.report.max_displacement_m < 1e-6);
     }
 }

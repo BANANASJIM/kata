@@ -7,6 +7,7 @@ algorithms; each is also a plain function.
 
 from __future__ import annotations
 
+import functools as _functools
 import inspect as _inspect
 from collections.abc import Mapping as _Mapping
 from dataclasses import replace
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kata import algorithms, io, record
-from kata.core import algorithm, events, receipt
+from kata.core import algorithm, evaluate, events, receipt
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
@@ -107,6 +108,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "remove",
     "move",
     "at",
+    "changed",
     "report",
     "reports",
     "trace",
@@ -118,22 +120,37 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "share",
     "use",
     "writers",
+    "attributes",
+    "steps",
+    "values",
+    "pending",
+    "parts",
+    "connections",
 )
 
 
-def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = False) -> dict[str, Any]:
+def _api_doc_target(obj: Any) -> Any:
     if isinstance(obj, property):
-        fget = obj.fget
-        sig = _inspect.signature(fget) if fget is not None else _inspect.Signature()
+        return obj.fget if obj.fget is not None else obj
+    if isinstance(obj, _functools.cached_property):
+        return obj.func
+    return obj
+
+
+def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = False) -> dict[str, Any]:
+    if isinstance(obj, (property, _functools.cached_property)):
+        getter = obj.fget if isinstance(obj, property) else obj.func
+        sig = _inspect.signature(getter) if getter is not None else _inspect.Signature()
         ret = algorithm.format_annotation(sig.return_annotation)
-        prop_name = fget.__name__ if fget is not None else name.rsplit(".", 1)[-1]
+        prop_name = getter.__name__ if getter is not None else name.rsplit(".", 1)[-1]
+        doc_target = _api_doc_target(obj)
         entry: dict[str, Any] = {
             "name": name,
             "signature": f"@property {prop_name} -> {ret}" if ret else f"@property {prop_name}",
-            "summary": algorithm.doc_summary(obj),
+            "summary": algorithm.doc_summary(doc_target),
         }
         if full:
-            entry["doc"] = _inspect.getdoc(obj)
+            entry["doc"] = _inspect.getdoc(doc_target)
             entry["returns"] = ret
         return entry
     sig = _inspect.signature(obj)
@@ -295,7 +312,7 @@ def _known_modules(*, include_api: bool) -> tuple[set[str], list[str]]:
             short_alg_mods.add(short)
     if include_api:
         for _, obj, _ in _all_api_targets():
-            mod = getattr(obj, "__module__", "")
+            mod = getattr(_api_doc_target(obj), "__module__", "")
             if mod:
                 full_mods.add(mod)
                 full_mods.add(mod.rsplit(".", 1)[-1])
@@ -375,13 +392,14 @@ def _search_api_entries(
         return []
     ranked: list[tuple[int, str, dict[str, Any]]] = []
     for name, obj, drop_self in _all_api_targets():
-        if not _module_matches(getattr(obj, "__module__", ""), module):
+        doc_target = _api_doc_target(obj)
+        if not _module_matches(getattr(doc_target, "__module__", ""), module):
             continue
         name_lower = name.lower()
         bare_lower = name_lower.removeprefix("kata.")
         leaf_lower = name_lower.rsplit(".", 1)[-1]
-        summary_lower = algorithm.doc_summary(obj).lower()
-        doc_lower = (_inspect.getdoc(obj) or "").lower()
+        summary_lower = algorithm.doc_summary(doc_target).lower()
+        doc_lower = (_inspect.getdoc(doc_target) or "").lower()
         rank = _search_rank(
             needle,
             exact_keys=(name_lower, bare_lower, leaf_lower),
@@ -634,7 +652,8 @@ def save(
         scoped_cache = {}
     else:
         scoped_cache = native.filter_cache(character.store.cache, reachable)
-    store_obj = replace(character.store, kept=scoped_kept, cache=scoped_cache)
+    scoped_arrays = native.filter_arrays(character.store.arrays, character.recipe)
+    store_obj = replace(character.store, arrays=scoped_arrays, kept=scoped_kept, cache=scoped_cache)
     native.write(Path(folder), character.recipe, store_obj, store_dir=None if store is None else Path(store))
     if events.has_listeners():
         events.emit("native.saved", {"folder": Path(folder).name, "character": character})
@@ -657,10 +676,11 @@ def open(
     return character
 
 
-def gc(
+def gc(  # noqa: PLR0913
     store_or_folder: str | Path,
     *,
     roots: Iterable[str | Path] | None = None,
+    library: Library | None = None,
     min_age_seconds: float = 3600.0,
     include_arrays: bool = False,
     include_kept: bool = False,
@@ -671,14 +691,29 @@ def gc(
     while respecting the `min_age_seconds` grace window on file mtimes so concurrent writers never race with GC.
     Pass `include_arrays=True` or `include_kept=True` with `roots` covering every character folder sharing the
     store (optional for a self-contained character folder containing `recipe.json`) to prune unreferenced arrays
-    or kept entries as well.
+    or kept entries as well. Pass `library` when any root recipe contains shared-recipe `Use` entries so their
+    reachable step fingerprints can be expanded.
     """
+    expand_recipe = None
+    if library is not None:
+        lib = library
+
+        def expand_recipe(recipe: Recipe) -> tuple[Step, ...]:
+            steps = evaluate.expand(recipe, lib)
+            return tuple(
+                replace(step, sha256=found.sha256)
+                if (found := algorithm.find(step.algorithm, step.version, lib)) is not None
+                else step
+                for step in steps
+            )
+
     return native.gc(
         store_or_folder,
         roots=roots,
         min_age_seconds=min_age_seconds,
         include_arrays=include_arrays,
         include_kept=include_kept,
+        expand_recipe=expand_recipe,
     )
 
 

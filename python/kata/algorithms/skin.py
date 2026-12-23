@@ -1,5 +1,6 @@
 """Skin weights, posed samples and surface errors."""
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -15,6 +16,7 @@ from kata.kernels import skin as skin_kernel
 _MIN_CHAIN_JOINTS = 2
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 _SURFACE_SIDE_REGIONS = frozenset({"inner", "outer"})
+_CLUSTER_SUFFIX_RE = re.compile(r"(?:_[LRC])?_\d+$")
 
 
 def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
@@ -198,14 +200,22 @@ def _validate_bind_scalars(
 
 
 def _match_region_token(chain_name: str, candidates: Sequence[str]) -> str | None:
-    for region_name in sorted(candidates, key=lambda s: (-len(s), s)):
-        if (
-            chain_name == region_name
-            or chain_name.startswith(f"{region_name}_")
-            or chain_name.endswith(f"_{region_name}")
-            or f"_{region_name}_" in chain_name
-        ):
+    ordered = sorted(candidates, key=lambda s: (-len(s), s))
+    stripped = _CLUSTER_SUFFIX_RE.sub("", chain_name)
+    has_cluster_suffix = stripped != chain_name
+    for region_name in ordered:
+        if region_name in (stripped, chain_name):
             return region_name
+    for region_name in ordered:
+        if stripped.endswith(f"_{region_name}") or chain_name.endswith(f"_{region_name}"):
+            return region_name
+    for region_name in ordered:
+        if f"_{region_name}_" in stripped:
+            return region_name
+    if not has_cluster_suffix:
+        for region_name in ordered:
+            if chain_name.startswith(f"{region_name}_"):
+                return region_name
     return None
 
 
@@ -410,6 +420,55 @@ def _assign_point_regions(
     return point_groups, label_to_id
 
 
+def _check_group_coverage(  # noqa: PLR0913
+    *,
+    active_groups: NDArray[np.int32],
+    valid_gids: set[int],
+    label_to_id: Mapping[str, int],
+    chain_labels: Sequence[str | None],
+    group_source: str,
+    explicit_group_regions: bool,
+    root_joint: str,
+) -> list[str]:
+    if int(np.isin(active_groups, list(valid_gids)).sum()) == 0:
+        message = (
+            f"group isolation ({group_source}) matched 0 active vertices to any chain group "
+            f"(chain groups: {sorted({lbl for lbl in chain_labels if lbl is not None})}, "
+            f"available geometry groups: {sorted(label_to_id)}); "
+            "refusing to silently weld 100% of vertices to root_joint"
+        )
+        raise ValueError(message)
+
+    unmapped: dict[str, int] = {}
+    empty_chain_groups: list[str] = []
+    for label, gid in sorted(label_to_id.items()):
+        count = int((active_groups == gid).sum())
+        if gid in valid_gids:
+            if count == 0:
+                empty_chain_groups.append(label)
+        elif count > 0:
+            unmapped[label] = count
+
+    warnings: list[str] = []
+    if unmapped:
+        if explicit_group_regions:
+            message = (
+                f"group isolation ({group_source}): requested group_regions {sorted(unmapped)} "
+                f"have active vertices ({unmapped}) with no matching chains; "
+                "refusing to silently weld them 100% to root_joint"
+            )
+            raise ValueError(message)
+        warnings.append(
+            f"group isolation ({group_source}): geometry group(s) {unmapped} have no matching chains "
+            f"and will be bound 100% to root_joint {root_joint!r}"
+        )
+    if empty_chain_groups:
+        warnings.append(
+            f"group isolation ({group_source}): chain group(s) {empty_chain_groups} matched 0 active vertices"
+        )
+    return warnings
+
+
 def _validate_resolved_bind_groups(  # noqa: PLR0913
     *,
     n_pts: int,
@@ -419,8 +478,10 @@ def _validate_resolved_bind_groups(  # noqa: PLR0913
     chain_names: Sequence[str],
     chain_labels: Sequence[str | None],
     explicit_chain_groups: bool,
+    explicit_group_regions: bool,
+    root_joint: str,
     point_groups: NDArray[np.int32],
-) -> NDArray[np.int32]:
+) -> tuple[NDArray[np.int32], list[str]]:
     if explicit_chain_groups:
         unknown_labels = sorted({label for label in chain_labels if label is not None and label not in label_to_id})
         if unknown_labels:
@@ -440,19 +501,21 @@ def _validate_resolved_bind_groups(  # noqa: PLR0913
         )
         raise ValueError(message)
 
-    if n_pts > 0:
-        active = np.ones(n_pts, dtype=bool) if mask_weights is None else (mask_weights > 0.0)
-        if bool(active.any()):
-            valid_gids = list(set(resolved_chain_groups.tolist()))
-            if int(np.isin(point_groups[active], valid_gids).sum()) == 0:
-                message = (
-                    f"group isolation ({group_source}) matched 0 active vertices to any chain group "
-                    f"(chain groups: {sorted({lbl for lbl in chain_labels if lbl is not None})}, "
-                    f"available geometry groups: {sorted(label_to_id)}); "
-                    "refusing to silently weld 100% of vertices to root_joint"
-                )
-                raise ValueError(message)
-    return resolved_chain_groups
+    if n_pts == 0:
+        return resolved_chain_groups, []
+    active = np.ones(n_pts, dtype=bool) if mask_weights is None else (mask_weights > 0.0)
+    if not bool(active.any()):
+        return resolved_chain_groups, []
+    warnings = _check_group_coverage(
+        active_groups=point_groups[active],
+        valid_gids=set(resolved_chain_groups.tolist()),
+        label_to_id=label_to_id,
+        chain_labels=chain_labels,
+        group_source=group_source,
+        explicit_group_regions=explicit_group_regions,
+        root_joint=root_joint,
+    )
+    return resolved_chain_groups, warnings
 
 
 def _resolve_bind_groups(  # noqa: PLR0913
@@ -460,13 +523,14 @@ def _resolve_bind_groups(  # noqa: PLR0913
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]],
     *,
     mask_weights: NDArray[np.float64] | None,
+    root_joint: str,
     isolate_groups: bool,
     group_attr: str | None,
     group_regions: Sequence[str] | None,
     chain_groups: Mapping[str, str | int] | Sequence[str | int] | None,
-) -> tuple[NDArray[np.int32] | None, NDArray[np.int32] | None, str]:
+) -> tuple[NDArray[np.int32] | None, NDArray[np.int32] | None, str, list[str]]:
     if not isolate_groups and group_attr is None and group_regions is None and chain_groups is None:
-        return None, None, "none"
+        return None, None, "none", []
     if group_attr is not None and group_regions is not None:
         message = "pass either group_attr or group_regions, not both"
         raise ValueError(message)
@@ -508,20 +572,15 @@ def _resolve_bind_groups(  # noqa: PLR0913
         region_names = [col.removeprefix(selection.REGION_PREFIX) for col in region_cols]
         chain_names, chain_labels = _resolve_chain_group_labels(chains, len(chains), chain_groups, region_names)
         matched_names = {label for label in chain_labels if label is not None}
-        active_cols = (
-            region_cols
-            if group_regions is not None
-            else [col for col in region_cols if col.removeprefix(selection.REGION_PREFIX) in matched_names]
-        )
         point_groups, label_to_id = _assign_point_regions(
             geometry,
-            active_cols or region_cols,
+            region_cols,
             matched_names,
             has_faces=has_faces,
             explicit_priority=group_regions is not None,
         )
 
-    resolved_chain_groups = _validate_resolved_bind_groups(
+    resolved_chain_groups, group_warnings = _validate_resolved_bind_groups(
         n_pts=len(geometry.point["position"]),
         mask_weights=mask_weights,
         group_source=group_source,
@@ -529,9 +588,11 @@ def _resolve_bind_groups(  # noqa: PLR0913
         chain_names=chain_names,
         chain_labels=chain_labels,
         explicit_chain_groups=chain_groups is not None,
+        explicit_group_regions=group_regions is not None,
+        root_joint=root_joint,
         point_groups=point_groups,
     )
-    return point_groups, resolved_chain_groups, group_source
+    return point_groups, resolved_chain_groups, group_source, group_warnings
 
 
 @register(id="bind_chains")
@@ -585,10 +646,11 @@ def bind_chains(  # noqa: PLR0913
     mask_weights, _ = selection.resolve_point_weights(
         geometry, ids=ids, region=region, weights=weights, default_all=False
     )
-    point_groups, resolved_chain_groups, group_source = _resolve_bind_groups(
+    point_groups, resolved_chain_groups, group_source, group_warnings = _resolve_bind_groups(
         geometry,
         chains,
         mask_weights=mask_weights,
+        root_joint=root_joint,
         isolate_groups=isolate_groups,
         group_attr=group_attr,
         group_regions=group_regions,
@@ -621,6 +683,7 @@ def bind_chains(  # noqa: PLR0913
         chain_groups=resolved_chain_groups,
     )
     report["group_source"] = group_source
+    report["warnings"] = group_warnings
     return _with_skin(geometry, skeleton, out_joints, out_weights), report
 
 

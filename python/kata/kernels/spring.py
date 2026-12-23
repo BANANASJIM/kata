@@ -42,7 +42,13 @@ def resolve_joint_profile(value: float | Sequence[float], count: int, name: str)
         root_v, tip_v = items
         if count <= 1:
             return [root_v] * count
-        return [root_v + (tip_v - root_v) * (idx / (count - 1)) for idx in range(count)]
+        active = count - 1
+        if active == 1:
+            return [root_v, tip_v]
+        # Interpolate (root, tip) across the active non-leaf joints and repeat tip on the terminal leaf.
+        ramp = [root_v + (tip_v - root_v) * (idx / (active - 1)) for idx in range(active)]
+        ramp.append(tip_v)
+        return ramp
     msg = f"{name} profile must be a scalar, a (root, tip) pair, or match chain length {count}; got length {len(items)}"
     raise ValueError(msg)
 
@@ -120,6 +126,23 @@ def normalize_chains_to_springs(  # noqa: PLR0913
     return springs
 
 
+def _validate_collider_groups(
+    active_groups: Sequence[str] | Mapping[str, Sequence[str]],
+    available: Mapping[str, Any],
+) -> None:
+    if isinstance(active_groups, Mapping):
+        referenced = {str(g) for gs in active_groups.values() for g in gs}
+    else:
+        if isinstance(active_groups, str | bytes | bytearray):
+            msg = "collider_groups must be a sequence of group names or a per-chain mapping"
+            raise TypeError(msg)
+        referenced = {str(g) for g in active_groups}
+    unknown_groups = sorted(referenced - set(available))
+    if unknown_groups:
+        msg = f"unknown collider_groups {unknown_groups}; available collider_groups: {sorted(available)}"
+        raise ValueError(msg)
+
+
 def merge_spring_bones(  # noqa: PLR0913
     *,
     chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
@@ -140,33 +163,28 @@ def merge_spring_bones(  # noqa: PLR0913
         sb["collider_groups"].update(
             {str(k): [str(c) for c in v] for k, v in base_spring_bones.get("collider_groups", {}).items()}
         )
-        sb["springs"].extend(list(base_spring_bones.get("springs", ())))
+        sb["springs"].extend(
+            {**spring, "collider_groups": [str(g) for g in spring.get("collider_groups", ())]}
+            for spring in base_spring_bones.get("springs", ())
+        )
 
+    added_groups: list[str] = []
     if colliders is not None:
         col_defs = dict(colliders.get("colliders", {}))
         col_groups = {str(k): [str(c) for c in v] for k, v in colliders.get("collider_groups", {}).items()}
         if col_defs and not col_groups:
             col_groups = {"default": sorted(col_defs)}
         sb["colliders"].update(col_defs)
-        sb["collider_groups"].update(col_groups)
+        for gname, members in col_groups.items():
+            existing = sb["collider_groups"].get(gname, [])
+            sb["collider_groups"][gname] = list(dict.fromkeys([*existing, *members]))
+        added_groups = sorted(col_groups)
 
     if chains is not None:
         active_groups: Sequence[str] | Mapping[str, Sequence[str]] = (
             sorted(sb["collider_groups"]) if collider_groups is None else collider_groups
         )
-        if isinstance(active_groups, Mapping):
-            referenced = {str(g) for gs in active_groups.values() for g in gs}
-        else:
-            if isinstance(active_groups, str | bytes | bytearray):
-                msg = "collider_groups must be a sequence of group names or a per-chain mapping"
-                raise TypeError(msg)
-            referenced = {str(g) for g in active_groups}
-        unknown_groups = sorted(referenced - set(sb["collider_groups"]))
-        if unknown_groups:
-            msg = (
-                f"unknown collider_groups {unknown_groups}; available collider_groups: {sorted(sb['collider_groups'])}"
-            )
-            raise ValueError(msg)
+        _validate_collider_groups(active_groups, sb["collider_groups"])
         sb["springs"].extend(
             normalize_chains_to_springs(
                 chains,
@@ -179,4 +197,14 @@ def merge_spring_bones(  # noqa: PLR0913
                 center=center,
             )
         )
+    elif base_spring_bones is not None and (added_groups or collider_groups is not None):
+        extra_groups: Sequence[str] | Mapping[str, Sequence[str]] = (
+            added_groups if collider_groups is None else collider_groups
+        )
+        _validate_collider_groups(extra_groups, sb["collider_groups"])
+        for spring in sb["springs"]:
+            sname = str(spring.get("name") or "")
+            to_attach = _chain_collider_groups(sname, extra_groups)
+            if to_attach:
+                spring["collider_groups"] = list(dict.fromkeys([*spring["collider_groups"], *to_attach]))
     return sb

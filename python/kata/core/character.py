@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -202,6 +203,16 @@ def _record_input(
     _record_direct_input(found, fields, name, given, default_live=default_live)
 
 
+def _validate_note(note: Any) -> None:
+    if note is None:
+        return
+    try:
+        json.dumps(note, allow_nan=False)
+    except (TypeError, ValueError) as err:
+        message = f"The note must be JSON-serializable with finite numbers: {err}"
+        raise Refused(message) from err
+
+
 def _prepare_parameter(given: Any) -> Any:
     if isinstance(given, asset.Asset):
         return given.ref
@@ -259,6 +270,7 @@ class Character:
 
     @property
     def pending(self) -> list[str]:
+        """The step IDs that cannot run yet because code or an asset is missing and no result is stored."""
         return list(self._evaluation.pending())
 
     def _require_editable(self, op: str) -> None:
@@ -404,6 +416,7 @@ class Character:
                 "pass the imported Algorithm object (inspect via kata.spec(search=...))"
             )
             raise Refused(message)
+        _validate_note(note)
         mapped = {"value": writes} if isinstance(writes, str) else dict(writes)
         return Step(
             self._id(id or found.id, taken=taken),
@@ -621,6 +634,8 @@ class Character:
                     found is not None
                     and found.takes(name) is not None
                     and not (isinstance(given, asset.Asset) or asset.is_ref(given))
+                    and not _is_hybrid_parameter(found, name, given)
+                    and not (given is None and found.allows_none(name))
                 ):
                     message = (
                         f"step {id!r} input {name!r} is a data input; "
@@ -698,14 +713,18 @@ class Character:
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
-        """Every non-None step report in recipe order, keyed by step id (skipping pending steps)."""
+        """Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps)."""
         _ = self.values
+        evaluation = self._evaluation
+        reachable = evaluation.reachable_fingerprints()
         out: dict[str, dict[str, Any]] = {}
         for step in self.steps:
-            mark = self._evaluation.mark(step.id)
+            mark = evaluation.mark(step.id)
             if mark.pending or (step.freeze and mark.fingerprint not in self.store.kept):
                 continue
-            found = self._evaluation.entry(step.id).report
+            if mark.fingerprint not in reachable:
+                continue
+            found = evaluation.entry(step.id).report
             if found is not None:
                 out[step.id] = dict(found)
         return out

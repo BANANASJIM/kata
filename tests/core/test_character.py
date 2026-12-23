@@ -593,3 +593,80 @@ def test_character_reports_skips_pending_steps(tmp_path: Path) -> None:
     reports = c_pending.reports
     assert "disp" in reports
     assert "ghost" not in reports
+
+
+def test_revise_accepts_hybrid_plain_parameters(tmp_path: Path) -> None:
+    from kata.algorithms import rig  # noqa: PLC0415
+
+    lib = Library(tmp_path / "lib")
+    c = Character(lib).apply(
+        rig.append_chains,
+        "skel",
+        id="rig",
+        chains=[[("root", [0.0, 1.0, 0.0]), ("c0", [0.0, 0.9, 0.0]), ("c1", [0.0, 0.7, 0.0])]],
+    )
+    col_a = {
+        "colliders": {"head": {"joint": "root", "shape": {"kind": "sphere", "offset": [0, 0, 0], "radius": 0.05}}},
+        "collider_groups": {"body": ["head"]},
+    }
+    col_b = {
+        "colliders": {"head": {"joint": "root", "shape": {"kind": "sphere", "offset": [0, 0, 0], "radius": 0.09}}},
+        "collider_groups": {"body": ["head"]},
+    }
+    c = c.apply(rig.spring_bones, "sb", id="sb_step", skeleton="skel", chains={"strand": ["c0", "c1"]}, colliders=col_a)
+    sb_a = c["sb"]
+    assert isinstance(sb_a, Data)
+    assert sb_a.value["colliders"]["head"]["shape"]["radius"] == pytest.approx(0.05)
+
+    revised = c.revise("sb_step", colliders=col_b)
+    sb_b = revised["sb"]
+    assert isinstance(sb_b, Data)
+    assert sb_b.value["colliders"]["head"]["shape"]["radius"] == pytest.approx(0.09)
+
+    cleared = revised.revise("sb_step", colliders=None)
+    sb_none = cleared["sb"]
+    assert isinstance(sb_none, Data)
+    assert sb_none.value["colliders"] == {}
+
+    with pytest.raises(Refused, match="data input"):
+        c.revise("sb_step", colliders="skel")
+    with pytest.raises(Refused, match="data input"):
+        c.revise("sb_step", colliders=Data(col_b))
+
+
+def test_apply_and_step_reject_non_finite_note(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    c = Character(lib)
+
+    for bad_note in (float("nan"), float("inf"), float("-inf"), {"nested": [float("nan")]}):
+        with pytest.raises(Refused, match="finite"):
+            c.step(load, "M", value=part, note=bad_note)
+        with pytest.raises(Refused, match="finite"):
+            c.apply(load, "M", value=part, note=bad_note)
+
+    good = c.apply(load, "M", value=part, note={"tag": "v1", "score": 0.5})
+    kata.save(good, tmp_path / "saved_note")
+    assert kata.open(tmp_path / "saved_note", lib).recipe == good.recipe
+
+
+def test_reports_skips_dead_overwritten_steps_on_cold_open(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part_a = lib.add("a", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    part_b = lib.add("b", toy.points(5, 6), kind="geometry", **toy.ABOUT)
+
+    # `dead_step` writes slot "M", then `overwrite` replaces "M" independently without reading `dead_step`.
+    c = (
+        Character(lib)
+        .apply(load, "M", id="load_a", value=part_a)
+        .apply(toy.bind, "M", id="dead_step", driven="M", support="M")
+        .apply(load, "M", id="overwrite", value=part_b)
+    )
+    folder = tmp_path / "saved_dead"
+    kata.save(c, folder, cache="reachable")
+
+    toy.CALLS.clear()
+    reopened = kata.open(folder, lib)
+    reports = reopened.reports
+    assert toy.CALLS == []
+    assert "dead_step" not in reports

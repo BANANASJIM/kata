@@ -437,11 +437,33 @@ fn inverse_joint_frame(world: [[f32; 4]; 4], joint: &str) -> Result<(DMat4, f64)
     let sx = linear.x_axis.length();
     let sy = linear.y_axis.length();
     let sz = linear.z_axis.length();
-    let scale = (sx + sy + sz) / 3.0;
+    // VRM 1.0 VRMC_springBone and spring_settle scale collider radii by max(sx, sy, sz).
+    let scale = sx.max(sy).max(sz);
     if !scale.is_finite() || scale <= 1e-12 {
         return Err(Error(format!("joint {joint:?} has degenerate world scale")));
     }
     Ok((inv, scale))
+}
+
+fn world_shape_to_local(shape: &ColliderShape, inv_w: DMat4, scale: f64) -> ColliderShape {
+    match *shape {
+        ColliderShape::Sphere { offset, radius } => {
+            let center_w = DVec3::new(f64::from(offset[0]), f64::from(offset[1]), f64::from(offset[2]));
+            ColliderShape::Sphere {
+                offset: to_f32_3(inv_w.transform_point3(center_w)),
+                radius: to_f32(f64::from(radius) / scale),
+            }
+        }
+        ColliderShape::Capsule { offset, radius, tail } => {
+            let a_w = DVec3::new(f64::from(offset[0]), f64::from(offset[1]), f64::from(offset[2]));
+            let b_w = DVec3::new(f64::from(tail[0]), f64::from(tail[1]), f64::from(tail[2]));
+            ColliderShape::Capsule {
+                offset: to_f32_3(inv_w.transform_point3(a_w)),
+                radius: to_f32(f64::from(radius) / scale),
+                tail: to_f32_3(inv_w.transform_point3(b_w)),
+            }
+        }
+    }
 }
 
 /// Fit tight VRM-1.0-compatible sphere and/or capsule colliders in joint-local coordinates
@@ -495,12 +517,11 @@ pub fn fit_colliders(
             continue;
         }
         let (inv_w, scale) = inverse_joint_frame(worlds[j_idx], joint_name)?;
-        let margin_local = margin_m / scale;
 
         let mut unique_indices = indices.clone();
         unique_indices.sort_unstable();
         unique_indices.dedup();
-        let mut local_pts = Vec::with_capacity(unique_indices.len());
+        let mut world_pts = Vec::with_capacity(unique_indices.len());
         for &idx in &unique_indices {
             if idx >= positions.len() {
                 return Err(Error(format!(
@@ -508,23 +529,25 @@ pub fn fit_colliders(
                     positions.len()
                 )));
             }
-            let pw = DVec3::new(
+            world_pts.push(DVec3::new(
                 f64::from(positions[idx][0]),
                 f64::from(positions[idx][1]),
                 f64::from(positions[idx][2]),
-            );
-            local_pts.push(inv_w.transform_point3(pw));
+            ));
         }
 
-        let fitted = fit_joint_colliders(&local_pts, kind, margin_local, max_colliders_per_joint, capsule_aspect);
+        // Fit in undistorted world space, then express offsets via inv_w and radius via 1 / max(sx, sy, sz)
+        // so VRM 1.0 and spring_settle reconstruct the exact world-space collider under non-uniform scale.
+        let fitted = fit_joint_colliders(&world_pts, kind, margin_m, max_colliders_per_joint, capsule_aspect);
         let multi = fitted.len() > 1;
         let mut names_for_joint = Vec::with_capacity(fitted.len());
-        for (ci, (shape, pt_count, len_local, slack_local)) in fitted.into_iter().enumerate() {
+        for (ci, (world_shape, pt_count, len_world, slack_world)) in fitted.into_iter().enumerate() {
             let cname = if multi {
                 format!("{joint_name}_col_{ci:02}")
             } else {
                 format!("{joint_name}_col")
             };
+            let shape = world_shape_to_local(&world_shape, inv_w, scale);
             let (kind_str, r_local) = match shape {
                 ColliderShape::Sphere { radius, .. } => {
                     sphere_count += 1;
@@ -549,8 +572,8 @@ pub fn fit_colliders(
                     kind: kind_str.to_owned(),
                     points: pt_count,
                     radius_m: r_local * scale,
-                    length_m: len_local * scale,
-                    max_slack_m: slack_local * scale,
+                    length_m: len_world,
+                    max_slack_m: slack_world,
                 },
             );
             names_for_joint.push(cname);
@@ -713,6 +736,64 @@ mod tests {
         for &idx in &cap_ids {
             let p = DVec3::new(f64::from(pts[idx][0]), f64::from(pts[idx][1]), f64::from(pts[idx][2]));
             assert!(dist_to_segment(p, a_w, b_w) <= f64::from(radius) + 1e-5);
+        }
+    }
+
+    #[test]
+    fn non_uniform_joint_scale_matches_vrm_max_axis_radius_convention() {
+        let mut skel = test_skeleton();
+        skel.scales = vec![[2.0, 1.0, 1.0], [1.0, 0.5, 3.0]].into();
+        skel.inverse_binds = kata_kernel::inverse_binds(&skel);
+
+        let center_w = DVec3::new(0.1, 1.05, -0.05);
+        let r_sph = 0.08;
+        let margin = 0.005;
+        let mut pts = Vec::new();
+        for dx in [-1.0, 0.0, 1.0] {
+            for dy in [-1.0, 0.0, 1.0] {
+                for dz in [-1.0, 0.0, 1.0] {
+                    let v = DVec3::new(dx, dy, dz);
+                    if let Some(u) = v.try_normalize() {
+                        pts.push(to_f32_3(center_w + u * r_sph));
+                    }
+                }
+            }
+        }
+        let ids: Vec<usize> = (0..pts.len()).collect();
+        let mut subsets = BTreeMap::new();
+        subsets.insert("root".into(), ids.clone());
+
+        let out =
+            fit_colliders(&pts, &skel, &subsets, FitKind::Auto, margin, 1, 1.35, None).expect("fit non-uniform sphere");
+        assert_eq!(out.sphere_count, 1);
+        assert_eq!(out.capsule_count, 0);
+
+        let col = &out.spring_bones.colliders["root_col"];
+        let ColliderShape::Sphere { offset, radius } = col.shape else {
+            panic!("expected sphere under non-uniform scale");
+        };
+        let worlds = world_matrices(&skel);
+        let w_root = matrix(&worlds[0]).as_dmat4();
+        let c_world = w_root.transform_point3(DVec3::new(
+            f64::from(offset[0]),
+            f64::from(offset[1]),
+            f64::from(offset[2]),
+        ));
+        let s_max = 2.0_f64;
+        let r_world = f64::from(radius) * s_max;
+        assert!(c_world.distance(center_w) < 1e-3, "c_world={c_world:?}");
+        assert!(
+            (r_world - (r_sph + margin)).abs() < 1e-3,
+            "world radius={r_world}, expected={}",
+            r_sph + margin
+        );
+        assert!(
+            (out.per_collider["root_col"].radius_m - r_world).abs() < 1e-6,
+            "stats radius_m mismatch"
+        );
+        for &idx in &ids {
+            let p = DVec3::new(f64::from(pts[idx][0]), f64::from(pts[idx][1]), f64::from(pts[idx][2]));
+            assert!(p.distance(c_world) <= r_world + 1e-5);
         }
     }
 }

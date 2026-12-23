@@ -668,10 +668,10 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
     per_joint, rep_pj = simulate.spring_settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
-        stiffness_force=[3.0, 2.033333333333333, 1.0666666666666667, 0.1],
-        drag_force=[0.6, 0.5, 0.4, 0.3],
+        stiffness_force=[3.0, 1.55, 0.1, 0.1],
+        drag_force=[0.6, 0.45, 0.3, 0.3],
         gravity_power=[1.0, 1.0, 1.0, 1.0],
-        hit_radius=[0.03, 0.023333333333333334, 0.016666666666666666, 0.01],
+        hit_radius=[0.03, 0.02, 0.01, 0.01],
         center="root",
         max_steps=400,
         tolerance_m=1e-6,
@@ -694,3 +694,151 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
         simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
     with pytest.raises(ValueError, match="center"):
         simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")
+
+
+def test_spring_settle_merges_explicit_colliders_with_spring_bones() -> None:
+    skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("c0", [0.0, 1.0, 0.0]),
+                ("c1", [0.1, 1.0, 0.0]),
+                ("c2", [0.2, 1.0, 0.0]),
+                ("c_leaf", [0.3, 1.0, 0.0]),
+            ]
+        ]
+    )
+    sb_no_cols, _ = rig.spring_bones(
+        skel,
+        chains={"strand": ["c0", "c1", "c2", "c_leaf"]},
+        stiffness_force=0.2,
+        drag_force=0.5,
+        gravity_power=1.0,
+        hit_radius=0.02,
+    )
+    assert sb_no_cols.value["springs"][0]["collider_groups"] == ()
+
+    blocker = _sphere_mesh((0.05, 0.85, 0.0), 0.11)
+    cols_data, _ = rig.fit_colliders(blocker, skel, joints=["root"], kind="sphere", margin_m=0.005)
+    settled, rep = simulate.spring_settle(
+        skel,
+        spring_bones=sb_no_cols,
+        colliders=cols_data,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep["converged"] is True
+    assert rep["collider_contacts"] > 0
+    assert rep["total_contact_resolutions"] > 0
+    # Caller's original spring_bones Data was not mutated.
+    assert sb_no_cols.value["springs"][0]["collider_groups"] == ()
+
+    worlds = rig.world_matrices(settled)[:, :3, 3].astype(np.float64)
+    col_shape = cols_data.value["colliders"]["root_col"]["shape"]
+    col_center = worlds[settled.names.index("root")] + np.array(col_shape["offset"], dtype=np.float64)
+    min_allowed = float(col_shape["radius"]) + 0.02
+    for jname in ("c1", "c2", "c_leaf"):
+        p = worlds[settled.names.index(jname)]
+        assert float(np.linalg.norm(p - col_center)) >= min_allowed - 5e-4
+
+
+def test_spring_settle_breaks_unstable_180_vertical_equilibrium() -> None:
+    skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("c0", [0.0, 1.0, 0.0]),
+                ("c1", [0.0, 1.1, 0.0]),
+                ("c_leaf", [0.0, 1.2, 0.0]),
+            ]
+        ]
+    )
+    settled_a, rep_a = simulate.spring_settle(
+        skel,
+        chains={"ahoge": ["c0", "c1", "c_leaf"]},
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    settled_b, _ = simulate.spring_settle(
+        skel,
+        chains={"ahoge": ["c0", "c1", "c_leaf"]},
+        stiffness_force=0.0,
+        drag_force=0.5,
+        gravity_power=1.0,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert rep_a["converged"] is True
+    assert rep_a["max_displacement_m"] > 0.35
+    assert np.isfinite(settled_a.joint["rotation"]).all()
+    np.testing.assert_array_equal(settled_a.joint["rotation"], settled_b.joint["rotation"])
+    tip = rig.world_matrices(settled_a)[settled_a.names.index("c_leaf"), :3, 3]
+    np.testing.assert_allclose(tip, [0.0, 0.8, 0.0], atol=2e-3)
+
+
+def test_fit_colliders_non_uniform_scale_matches_spring_settle_radius() -> None:
+    skel = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("c0", [0.0, 1.0, 0.0]),
+                ("c1", [0.1, 1.0, 0.0]),
+                ("c2", [0.2, 1.0, 0.0]),
+                ("c_leaf", [0.3, 1.0, 0.0]),
+            ]
+        ]
+    )
+    scales = skel.joint["scale"].copy()
+    scales[0] = np.array([2.0, 1.0, 1.0], dtype=np.float32)
+    non_uniform_skel = Skeleton(skel.names, dict(skel.joint) | {"scale": scales})
+
+    r_sph = 0.08
+    margin = 0.005
+    blocker = _sphere_mesh((0.05, 0.85, 0.0), r_sph)
+    cols_data, rep = rig.fit_colliders(blocker, non_uniform_skel, joints=["root"], kind="auto", margin_m=margin)
+    col_shape = cols_data.value["colliders"]["root_col"]["shape"]
+    assert col_shape["kind"] == "sphere"
+    # VRM 1.0 & spring_settle scale local radius by max(sx, sy, sz) == 2.0.
+    expected_world_r = r_sph + margin
+    assert float(col_shape["radius"]) * 2.0 == pytest.approx(expected_world_r, abs=0.002)
+    assert rep["per_collider"]["root_col"]["radius_m"] == pytest.approx(expected_world_r, abs=0.002)
+
+    # Settle against the fitted collider on a separate unscaled chain parented to world root.
+    skel_with_chain = rig.append_chains(
+        Skeleton(
+            ("scaled_body", "world"),
+            {
+                "parent": np.array([-1, -1], dtype=np.int32),
+                "translation": np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]], dtype=np.float32),
+                "rotation": np.tile([0.0, 0.0, 0.0, 1.0], (2, 1)).astype(np.float32),
+                "scale": np.array([[2.0, 1.0, 1.0], [1.0, 1.0, 1.0]], dtype=np.float32),
+                "inverse_bind": np.tile(np.eye(4, dtype=np.float32), (2, 1, 1)),
+                "inherit_scale": np.ones(2, dtype=bool),
+                "follow": np.full(2, -1, dtype=np.int32),
+            },
+        ),
+        parent="world",
+        chains=[[("c0", [0.0, 1.0, 0.0]), ("c1", [0.1, 1.0, 0.0]), ("c_leaf", [0.2, 1.0, 0.0])]],
+    )
+    cols2, _ = rig.fit_colliders(blocker, skel_with_chain, joints=["scaled_body"], kind="sphere", margin_m=margin)
+    settled, settle_rep = simulate.spring_settle(
+        skel_with_chain,
+        chains=[["c0", "c1", "c_leaf"]],
+        colliders=cols2,
+        stiffness_force=0.0,
+        gravity_power=1.0,
+        hit_radius=0.02,
+        max_steps=400,
+        tolerance_m=1e-6,
+    )
+    assert settle_rep["converged"] is True
+    assert settle_rep["total_contact_resolutions"] > 0
+    worlds = rig.world_matrices(settled)[:, :3, 3].astype(np.float64)
+    center = np.array([0.05, 0.85, 0.0], dtype=np.float64)
+    d_c1 = float(np.linalg.norm(worlds[settled.names.index("c1")] - center))
+    # Must rest tightly on the true 0.085 + 0.02 = 0.105 m surface, NOT a 2x-inflated 0.19 m barrier!
+    assert d_c1 >= expected_world_r + 0.02 - 2e-3
+    assert d_c1 < expected_world_r + 0.02 + 0.025

@@ -926,3 +926,55 @@ def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
     for idx, entry_val in enumerate((e1, e2, e3)):
         assert f"dirty_{idx}" in lazy2
         assert lazy2[f"dirty_{idx}"] is entry_val
+
+
+def test_save_scopes_store_arrays_to_live_recipe_refs(tmp_path: Path) -> None:
+    c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
+    for idx in range(1, 5):
+        c = c.revise("push", delta=np.array([float(idx + 1), float(idx + 2)]))
+    # In-memory store retains all 5 arrays so earlier Character branches stay intact.
+    assert len(c.store.arrays) == 5
+
+    folder = tmp_path / "saved_live_only"
+    kata.save(c, folder)
+    saved_npys = list((folder / "arrays").glob("*.npy"))
+    assert len(saved_npys) == 1
+
+    # Dropping cache and reopening rebuilds cleanly from that single live array.
+    shutil.rmtree(folder / "cache")
+    reopened = kata.open(folder, c.library)
+    assert toy.xs(reopened["M"]) == toy.xs(c["M"])
+
+
+def test_gc_prunes_dead_entries_when_recipe_contains_use(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1, 11), kind="geometry", **toy.ABOUT)
+    inner = kata.Character(lib).apply(source.load, "S", id="src", value=part).apply(toy.shift, "S", id="nudge", delta=1)
+    shared = inner.share(
+        "sub",
+        parameters={"amount": {"default": 1, "targets": [["nudge", "delta"]]}},
+        **toy.ABOUT,
+    )
+
+    c1 = kata.Character(lib).use(shared, id="u", prefix="p", amount=2)
+    c2 = c1.revise("u", amount=5)
+    folder = tmp_path / "saved_use"
+    kata.save(c2, folder, cache="all")
+    before_refs = len(list(_stamp_cache_dir(folder).glob("*.ref")))
+    assert before_refs == 3  # shared load + old shift(2) + live shift(5)
+
+    # Without library, gc refuses to silently skip a recipe containing Use entries.
+    with pytest.raises(ValueError, match="pass library="):
+        kata.gc(folder, min_age_seconds=0.0)
+
+    # With library, gc expands Use entries and prunes the dead shift(2) ref & blob while keeping live refs intact.
+    report = kata.gc(folder, library=lib, min_age_seconds=0.0)
+    assert report["removed_cache_refs"] == 1
+    assert report["removed_blobs"] == 1
+    assert len(list(_stamp_cache_dir(folder).glob("*.ref"))) == 2
+
+    toy.CALLS.clear()
+    reopened = kata.open(folder, lib)
+    assert reopened.plan(reopened.recipe) == []
+    assert toy.xs(reopened["p/S"]) == [6.0, 16.0]
+    assert toy.CALLS == []

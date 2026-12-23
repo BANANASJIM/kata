@@ -134,7 +134,7 @@ def _parameter_specs(
         if name in excluded:
             continue
         hint = hints.get(name, parameter.annotation)
-        entry: dict[str, Any] = {"type": str(parameter.annotation)}
+        entry: dict[str, Any] = {"type": format_annotation(parameter.annotation)}
         if parameter.default is not parameter.empty:
             entry["default"] = parameter.default
         lit = _literal_spec(hint)

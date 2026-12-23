@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -11,6 +11,9 @@ import pytest
 from kata.core.recipe import Recipe, Step, Use, format_json
 from kata.core.store import Store, is_ref, refs
 from kata.core.value import Data
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_recipe_to_json_hoists_algorithms_and_omits_defaults() -> None:
@@ -231,3 +234,61 @@ def test_store_skips_small_bool_ragged_nonfinite_and_bigint_lists(value: list[An
     assert refs(interned) == []
     assert isinstance(interned, list)
     assert len(interned) == len(value)
+
+
+def test_store_sentinel_collision_round_trips_literal_store_dicts(tmp_path: Path) -> None:
+    import importlib.util  # noqa: PLC0415
+
+    import kata  # noqa: PLC0415
+    from tests.core import toy  # noqa: PLC0415
+
+    store = Store()
+    arr = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    fake_sha = "a" * 64
+    payload = {
+        "shop": {"store": "my_shop_name"},
+        "sha_like": {"store": fake_sha},
+        "sha_list_like": {"store": fake_sha, "as": "list"},
+        "literal_key": {"$literal": {"arr": arr, "store": "keep"}},
+        "real_arr": arr,
+    }
+    interned = store.intern(payload)
+    assert not is_ref(interned["shop"])
+    assert not is_ref(interned["sha_like"])
+    assert not is_ref(interned["sha_list_like"])
+    assert is_ref(interned["real_arr"])
+    # Only the single real ndarray digest appears in refs; none of the literal dicts collide.
+    assert len(refs(interned)) == 1
+    assert store.missing(interned) == []
+
+    resolved = store.resolve(interned)
+    assert resolved["shop"] == {"store": "my_shop_name"}
+    assert resolved["sha_like"] == {"store": fake_sha}
+    assert resolved["sha_list_like"] == {"store": fake_sha, "as": "list"}
+    assert resolved["literal_key"]["$literal"]["store"] == "keep"
+    np.testing.assert_array_equal(resolved["literal_key"]["$literal"]["arr"], arr)
+    np.testing.assert_array_equal(resolved["real_arr"], arr)
+
+    # Full Character + save/open round-trip with literal {"store": ...} parameter dict.
+    lib = toy.library(tmp_path)
+    mod_file = tmp_path / "echo_dict.py"
+    mod_file.write_text(
+        "from kata.core.value import Data\ndef echo_dict(*, cfg) -> Data:\n    return Data(value=cfg)\n"
+    )
+    spec = importlib.util.spec_from_file_location("echo_dict", mod_file)
+    assert spec
+    assert spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    echo = kata.algorithm.publish(lib, mod.echo_dict, id="agent/echo_dict", **toy.ABOUT)
+
+    cfg = {"shop": {"store": "my_shop_name"}, "hex": {"store": fake_sha}}
+    c = kata.Character(lib).apply(echo, "out", id="run", cfg=cfg)
+    assert isinstance(c["out"], Data)
+    assert c["out"].to_plain() == cfg
+
+    saved = tmp_path / "saved_sentinel"
+    kata.save(c, saved, cache="none")
+    reopened = kata.open(saved, lib)
+    assert isinstance(reopened["out"], Data)
+    assert reopened["out"].to_plain() == cfg

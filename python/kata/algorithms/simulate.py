@@ -1212,7 +1212,8 @@ def spring_settle(  # noqa: PLR0913
     """Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders.
 
     Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
-    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping (e.g. from `rig.spring_bones`). When using
+    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping (e.g. from `rig.spring_bones`, with optional
+    extra `colliders` merged and attached to its springs). When using
     `chains`, each of `stiffness_force`, `drag_force`, `gravity_power`, and `hit_radius` accepts a scalar, a
     `(root, tip)` linear gradient pair, or a per-joint sequence matching chain length, and optional `center`
     names the `VRMC_springBone` reference-frame joint. Solves damped Verlet/PBD equilibrium with exact bone-length
