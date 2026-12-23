@@ -10,6 +10,15 @@ pub fn smoothstep01(t: f64) -> f64 {
     c * c * 2.0f64.mul_add(-c, 3.0)
 }
 
+/// How far `at` has come from `from` to `to`, in `[0, 1]`; a step where the interval has no length.
+pub fn interval_share(from: f64, to: f64, at: f64) -> f64 {
+    if to > from {
+        ((at - from) / (to - from)).clamp(0.0, 1.0)
+    } else {
+        f64::from(at >= from)
+    }
+}
+
 #[inline]
 pub fn cosine_flute_weight(x_norm: f64) -> f64 {
     f64::midpoint(1.0, (std::f64::consts::PI * x_norm.clamp(-1.0, 1.0)).cos())

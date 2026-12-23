@@ -8,6 +8,9 @@ use crate::sweep::SweepContext;
 const LEVEL_TOLERANCE: f64 = 1e-3;
 /// Largest share of the guide below a seam that its release may take.
 const MAX_RELEASE_SHARE: f64 = 0.9;
+/// Largest share it may take to end on another ring. More than [`MAX_RELEASE_SHARE`], so that a ring out of reach
+/// never lies almost at the release's own end.
+const MAX_SNAP_SHARE: f64 = 0.95;
 
 /// Snaps every seam to the first of the levels it nearly shares.
 fn snap_levels(seam_split_u: &[f64]) -> Vec<f64> {
@@ -23,27 +26,35 @@ fn snap_levels(seam_split_u: &[f64]) -> Vec<f64> {
     seam_split_u.iter().map(|&u| level_of(u)).collect()
 }
 
-/// Opening of the seam between two root segments: as long as their centers are apart, times `release_aspect`.
-fn seam_schedule(ctx: &SweepContext<'_>, segments: [usize; 2], u_start: f64, flute: Vec<f64>) -> SeamSchedule {
-    let [left, right] = segments.map(|segment| sample_segment(ctx, segment, u_start).pos);
+/// Opening of the seam between two root segments: as long as their centers are apart, times `release_aspect`. Also
+/// returns the latest parameter it may be moved to, which lies before both segments end.
+///
+/// Centers that coincide give no distance; the rims still have to part by half a strand's width.
+fn seam_schedule(ctx: &SweepContext<'_>, segments: [usize; 2], u_start: f64, flute: Vec<f64>) -> (SeamSchedule, f64) {
+    let [left, right] = segments.map(|segment| sample_segment(ctx, segment, u_start));
+    let mut distance = left.pos.distance(right.pos);
+    if distance == 0.0 {
+        distance = f64::midpoint(left.hw, right.hw);
+    }
     let u_limit = segments
         .map(|segment| ctx.segment_end_u(segment))
         .into_iter()
         .fold(f64::INFINITY, f64::min);
     let [m_left, m_right] = segments.map(|segment| ctx.metres_per_u(segment));
-    SeamSchedule::new(
+    let schedule = SeamSchedule::new(
         u_start,
-        ctx.spec.release_aspect * left.distance(right),
+        ctx.spec.release_aspect * distance,
         f64::midpoint(m_left, m_right),
         MAX_RELEASE_SHARE * (u_limit - u_start),
         flute,
-    )
+    );
+    (schedule, MAX_SNAP_SHARE.mul_add(u_limit - u_start, u_start))
 }
 
 /// The ring parameters of the shell in increasing order, with the schedule of every seam.
 ///
 /// `seams` lists the two root segments, the authored `split_u` and the flute profile of each one. A release that
-/// ends almost on another ring ends exactly there, so that no row of slivers appears.
+/// ends almost on another ring ends exactly there, so that no row of slivers appears, unless its guides end first.
 pub fn plan_shell(
     ctx: &SweepContext<'_>,
     root_segs: &[usize],
@@ -51,11 +62,11 @@ pub fn plan_shell(
 ) -> (Vec<f64>, Vec<SeamSchedule>) {
     let rings = ctx.spec.release_rings;
     let levels = snap_levels(&seams.iter().map(|&(_, split_u, _)| split_u).collect::<Vec<f64>>());
-    let mut schedules: Vec<SeamSchedule> = seams
+    let (mut schedules, u_max): (Vec<SeamSchedule>, Vec<f64>) = seams
         .into_iter()
         .zip(&levels)
         .map(|((segments, _, flute), &level)| seam_schedule(ctx, segments, level, flute))
-        .collect();
+        .unzip();
     if schedules.is_empty() {
         // Two unwelded strands: a second ring gives the crown the direction of the locks.
         let first_vertex = root_segs.iter().map(|&s| ctx.u_norm[ctx.segments[s].vertices[1]]);
@@ -75,8 +86,9 @@ pub fn plan_shell(
         let nearest = grid
             .iter()
             .copied()
+            .filter(|&u| u > schedules[i].u_start && u <= u_max[i])
             .min_by(|a, b| (a - end).abs().total_cmp(&(b - end).abs()));
-        match nearest.filter(|&u| (u - end).abs() < min_gap && u > schedules[i].u_start) {
+        match nearest.filter(|&u| (u - end).abs() < min_gap) {
             Some(u) => schedules[i].u_end = u,
             None => grid.push(end),
         }

@@ -95,10 +95,11 @@ impl PartingCurve {
         let lo = (at as usize).min(last - 1);
         let alpha = at - lo as f64;
         let mix = |column: &[DVec3]| column[lo].lerp(column[lo + 1], alpha);
+        let mix_unit = |column: &[DVec3]| mix(column).try_normalize().unwrap_or(column[lo]);
         SeamPoint {
             pos: mix(&self.points),
-            tangent: mix(&self.tangents).try_normalize().unwrap_or(self.tangents[lo]),
-            normal: self.normals.as_ref().map(|normals| mix(normals)),
+            tangent: mix_unit(&self.tangents),
+            normal: self.normals.as_ref().map(|normals| mix_unit(normals)),
         }
     }
 
@@ -115,5 +116,21 @@ impl PartingCurve {
             }
         }
         best.1 / (self.points.len() - 1) as f64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normals_between_samples_have_unit_length() {
+        let points = vec![DVec3::ZERO, DVec3::Z, 2.0 * DVec3::Z];
+        // The second pair cancels out halfway.
+        let curve = PartingCurve::new(points, Some(vec![DVec3::X, DVec3::Y, -DVec3::Y]), 2);
+        for i in 0..=8 {
+            let normal = curve.sample(f64::from(i) / 8.0).normal.expect("normal");
+            assert!((normal.length() - 1.0).abs() < 1e-12, "{i}: {normal}");
+        }
     }
 }

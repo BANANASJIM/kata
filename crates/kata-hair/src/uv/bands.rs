@@ -3,6 +3,7 @@
 use kata_lib::curve::to_f32;
 
 use super::slots::StrandUvSlot;
+use crate::blend::interval_share;
 use crate::builder::split_cap_v_ranges;
 
 const CROTCH_V_FRAC: f64 = 0.05;
@@ -27,7 +28,7 @@ impl CleftSlot {
     }
 
     pub fn v_at(&self, at: f64) -> f32 {
-        let share = ((at - self.span[0]) / (self.span[1] - self.span[0])).clamp(0.0, 1.0);
+        let share = interval_share(self.span[0], self.span[1], at);
         to_f32((self.v[1] - self.v[0]).mul_add(share, self.v[0]))
     }
 }
@@ -122,4 +123,17 @@ pub fn build_canopy_uv_bands(
         uv1_tip_cap_v,
     };
     (uv, clefts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_without_length_maps_to_the_ends_of_its_slot() {
+        let mut body_v = [0.0, 1.0];
+        let slot = CleftBand::reserve([0.0, 1.0], &mut body_v, 1).take([0.5, 0.5], 0);
+        let ends = slot.v.map(|v| to_f32(v).to_bits());
+        assert_eq!([0.4, 0.5].map(|at| slot.v_at(at).to_bits()), ends);
+    }
 }

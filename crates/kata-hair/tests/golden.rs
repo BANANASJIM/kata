@@ -31,10 +31,10 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f3",
         [
-            "e910c6a4c18ea6cc78cf3e0efad491ac",
-            "12cd8b66971945e1b16c632bb5c9d8a3",
-            "8939fac2244809aeb1c6cb00e090dd33",
-            "881ade979bfb5bca34c3b2c94cdeb6bb",
+            "a86c77ea1d9a9ac33dd46f97683e8798",
+            "c9a69d76a13ea417382258cb7852a76e",
+            "9e564dd1d274d0c8c2700c54fd2a3a7a",
+            "d20ae32ca1bf86fc7c20cc7a6219e4ab",
         ],
     ),
     (

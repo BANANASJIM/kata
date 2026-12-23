@@ -158,6 +158,15 @@ def _extremes(value: object) -> Iterator[Report]:
             yield from _extremes(item)
 
 
+def _uv1_overlap(mesh: Geometry) -> float:
+    """Check both UV sets for flips and return the overlapping share of UV1."""
+    for uv_set in ("uv", "uv1"):
+        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
+        assert stats["flipped_triangles"] == 0, uv_set
+        assert np.isfinite(stats["stretch_l2"]), uv_set
+    return float(stats["overlap_fraction"])
+
+
 @pytest.mark.parametrize("name", hair_fixtures.NAMES)
 def test_zone_folds_and_boundaries_match_an_independent_measurement(name: str) -> None:
     guides, mesh, report = hair_fixtures.sweep(name)
@@ -221,11 +230,7 @@ def test_former_defects_are_gone() -> None:
 @pytest.mark.parametrize("name", hair_fixtures.NAMES)
 def test_fixture_uvs_have_no_flips_and_no_overlap(name: str) -> None:
     _, mesh, _ = hair_fixtures.sweep(name)
-    for uv_set in ("uv", "uv1"):
-        stats = texture.uv_inspect(mesh, uv_set=uv_set, resolution=1024)
-        assert stats["flipped_triangles"] == 0, uv_set
-        assert np.isfinite(stats["stretch_l2"]), uv_set
-    assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    assert _uv1_overlap(mesh) == pytest.approx(0.0, abs=1e-3)
 
 
 @pytest.mark.parametrize("name", hair_fixtures.NAMES)
@@ -286,3 +291,27 @@ def test_a_larger_release_aspect_opens_more_slowly() -> None:
     ]
     assert lengths[1] == pytest.approx(2.0 * lengths[0])
     assert lengths[2] == pytest.approx(2.0 * lengths[1])
+
+
+def test_a_release_never_snaps_past_a_junction() -> None:
+    """Put the split of two neighbors just below a junction, near the end of the release that junction bounds."""
+    specs: dict[str, Any] = {
+        name: {"points": [[x, y, 0.0] for y in (1.0, 0.75, 0.5, 0.25, 0.0)], "normal": [0.0, 0.0, 1.0], "width": 0.05}
+        for name, x in (("s1", 0.06), ("s2", 0.12))
+    }
+    trunk = {"points": [[0.0, y, 0.0] for y in (1.0, 0.75, 0.5)], "normal": [0.0, 0.0, 1.0], "width": 0.05}
+    children = {
+        f"child{index}": {
+            "parent": "s0",
+            "branch_at": 2,
+            "points": [[x, 0.25, 0.0], [1.5 * x, 0.0, 0.0]],
+            "normal": [0.0, 0.0, 1.0],
+            "width": 0.025,
+        }
+        for index, x in enumerate((-0.02, 0.02))
+    }
+    guides = hair.hair_guides(guides={"s0": trunk, **specs, **children})
+    mesh, report = hair.hair_canopy(guides, split_u=[0.35, 0.51, 0.51], release_aspect=5.0, release_rings=2)
+    assert report["forks"][0]["junction_u"] == pytest.approx(0.5, abs=1e-3)
+    assert report["seams"][0]["release_end_u"] < report["forks"][0]["junction_u"]
+    assert _uv1_overlap(mesh) == 0.0

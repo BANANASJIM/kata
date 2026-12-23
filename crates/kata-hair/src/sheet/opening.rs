@@ -1,9 +1,11 @@
 //! When and how fast a seam opens along the curve parameter.
 
-use crate::blend::{sample_profile, smoothstep01};
+use crate::blend::{interval_share, sample_profile, smoothstep01};
 
 /// Share of the welded run after which the groove takes on the section's own profile.
 const NATIVE_ONSET: f64 = 0.55;
+/// Shortest release where the guides leave room for it: its rings stay apart in the single-precision `curve_u`.
+const MIN_RELEASE_DU: f64 = 1e-3;
 
 /// Opening curve of one seam.
 #[derive(Clone, Debug)]
@@ -24,7 +26,7 @@ impl SeamSchedule {
         let wanted = length_m / m_per_u;
         Self {
             u_start,
-            u_end: u_start + wanted.min(u_room),
+            u_end: u_start + wanted.max(MIN_RELEASE_DU).min(u_room),
             clamped: wanted > u_room,
             flute,
         }
@@ -32,7 +34,7 @@ impl SeamSchedule {
 
     /// `omega`: 0 while welded, 1 once free, with zero slope at both ends.
     pub fn opening(&self, u: f64) -> f64 {
-        smoothstep01((u - self.u_start) / (self.u_end - self.u_start))
+        smoothstep01(interval_share(self.u_start, self.u_end, u))
     }
 
     /// How far the groove has turned from a cosine flute into the section's own profile.
@@ -91,5 +93,23 @@ mod tests {
         let seam = SeamSchedule::new(0.5, 0.4, 0.4, 0.45, Vec::new());
         assert!(seam.clamped);
         assert!((seam.u_end - 0.95).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_release_without_length_still_takes_some_guide() {
+        for length in [0.0, 1e-200] {
+            let seam = SeamSchedule::new(0.5, length, 0.4, 0.45, Vec::new());
+            assert!((seam.u_end - seam.u_start - MIN_RELEASE_DU).abs() < 1e-12);
+            assert!(!seam.clamped);
+        }
+    }
+
+    #[test]
+    fn a_release_without_room_opens_in_one_step() {
+        let seam = SeamSchedule::new(0.5, 0.1, 0.4, 0.0, Vec::new());
+        assert_eq!(
+            [0.4, 0.5, 0.6].map(|u| seam.opening(u).to_bits()),
+            [0.0, 1.0, 1.0].map(f64::to_bits)
+        );
     }
 }

@@ -181,14 +181,14 @@ fn sweep_locks(
     totals: &mut SweepTotals,
 ) {
     let ctx = shell.ctx;
-    let min_gap = shell
-        .seams
-        .iter()
-        .map(|seam| seam.schedule.min_ring_gap(ctx.spec.release_rings))
-        .fold(0.0, f64::max);
     for handoff in handoffs {
         let strand = &shell.strands[handoff.strand];
         let uv = &strand.uv;
+        let own_seams = strand.seams.iter().flatten().map(|&s| &shell.seams[s].schedule);
+        let min_gap = own_seams
+            .map(|schedule| schedule.min_ring_gap(ctx.spec.release_rings))
+            .reduce(f64::min)
+            .unwrap_or(0.0);
         let state = BranchState {
             strand_index: strand.id,
             u0_range: uv.u0_range,
