@@ -64,6 +64,7 @@ _HANDLED_POINT_COLS = frozenset(
 _HANDLED_CORNER_COLS = frozenset({"point", "normal", "shading_normal", "uv", "tangent", "flow", "color"})
 _HANDLED_FACE_COLS = frozenset({"id", "size", "material"})
 _HANDLED_EDGE_COLS = frozenset({"point", "crease", "seam"})
+_CURVE_EXTRA_POINT_COLS = frozenset({"guide_index", "guide_weight"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,10 +363,11 @@ def _record_dropped_geometry_data(
     if geo.whole.get("soft"):
         _manifest_entry(manifest, "dropped", subject, "whole.soft simulation metadata omitted from USD")
 
+    point_known = _HANDLED_POINT_COLS | _CURVE_EXTRA_POINT_COLS if is_curves else _HANDLED_POINT_COLS
     point_prefixes = ("morph/", "curve_") if is_curves else ("morph/",)
     edge_prefixes = ("region/", "curve_") if is_curves else ()
     tables = (
-        ("point", geo.point, _HANDLED_POINT_COLS, point_prefixes),
+        ("point", geo.point, point_known, point_prefixes),
         ("corner", geo.corner, _HANDLED_CORNER_COLS | handled_uvs, ()),
         ("face", geo.face, _HANDLED_FACE_COLS, ("region/",)),
         ("edge", geo.edge, _HANDLED_EDGE_COLS, edge_prefixes),
@@ -494,7 +496,7 @@ def _pack_curves_for_usd(
     subject = f"part {raw_name}"
     curve_attrs: dict[str, Any] = {}
     for col, raw in sorted(geo.point.items()):
-        if not col.startswith("curve_") or col in ("curve_width", "curve_normal"):
+        if not (col.startswith("curve_") or col in _CURVE_EXTRA_POINT_COLS) or col in ("curve_width", "curve_normal"):
             continue
         arr = np.asarray(raw)
         if _is_supported_curve_attr(arr):
@@ -547,6 +549,7 @@ def _pack_curves_for_usd(
         },
         "fallback_color": fallback_color,
         "fallback_opacity": fallback_opacity,
+        "deliver": bool(geo.whole["deliver"]) if "deliver" in geo.whole else None,
     }
 
 
@@ -609,6 +612,7 @@ def _pack_part_for_usd(
         "double_sided": double_sided,
         "fallback_color": fallback_color,
         "fallback_opacity": fallback_opacity,
+        "deliver": bool(geo.whole["deliver"]) if "deliver" in geo.whole else None,
     }
 
 

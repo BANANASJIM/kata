@@ -45,6 +45,7 @@ class CombineContext:
 @dataclass(slots=True)
 class _EdgeTable:
     attr_meta: dict[str, tuple[tuple[int, ...], np.dtype[Any]]]
+    part_tags: tuple[str, ...]
     edge_index: dict[tuple[int, int], int]
     edge_pairs: list[tuple[int, int]]
     attr_rows: dict[str, list[Any]]
@@ -492,7 +493,7 @@ def _merge_duplicate_edge(
 ) -> None:
     for key, nxt in vals.items():
         cur = attr_rows[key][slot]
-        if key == "seam":
+        if key == "seam" or key.startswith("region/"):
             attr_rows[key][slot] = bool(cur) or bool(nxt)
         elif key == "crease":
             attr_rows[key][slot] = max(float(cur), float(nxt))
@@ -525,18 +526,51 @@ def _edge_attr_value(
     return arr if shape else arr.item()
 
 
+def _build_edge_attr_meta(
+    ctx: CombineContext,
+    *,
+    tag_parts: bool,
+) -> tuple[list[str], tuple[str, ...], dict[str, tuple[tuple[int, ...], np.dtype[Any]]]]:
+    attr_keys = sorted({k for t in ctx.tables for k in t.edge if k != "point"})
+    tag_edge_parts = tag_parts and all(len(t.face.get("size", ())) == 0 for t in ctx.tables)
+    part_tags: list[str] = []
+    if tag_edge_parts:
+        for name in ctx.names:
+            tag = f"region/{name}"
+            if tag in attr_keys:
+                message = f"edge[{tag!r}] already exists on an input part; set tag_parts=False or rename it"
+                raise ValueError(message)
+            part_tags.append(tag)
+        attr_keys = sorted({*attr_keys, *part_tags})
+    tag_set = set(part_tags)
+    attr_meta: dict[str, tuple[tuple[int, ...], np.dtype[Any]]] = {}
+    for key in attr_keys:
+        if key in tag_set:
+            attr_meta[key] = ((), np.dtype(bool))
+            continue
+        sample = next(t.edge[key] for t in ctx.tables if key in t.edge)
+        dtype = (
+            _signed_id_dtype(sample.dtype)
+            if key in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
+            else sample.dtype
+        )
+        attr_meta[key] = (sample.shape[1:], dtype)
+    return attr_keys, tuple(part_tags), attr_meta
+
+
 def _append_part_edges(
     table: _EdgeTable,
     tables: MeshTables,
-    offset: int,
-    remap: NDArray[np.uint32],
-    *,
+    remap_slice: tuple[int, NDArray[np.uint32]],
     part_shifts: Mapping[str, int],
+    part_tag: str | None = None,
 ) -> None:
     raw_pts = tables.edge.get("point")
     if raw_pts is None or len(raw_pts) == 0:
         return
+    offset, remap = remap_slice
     remapped = remap[raw_pts.astype(np.intp) + offset].tolist()
+    tag_set = set(table.part_tags)
     for row_idx, (u, v) in enumerate(remapped):
         if u == v:
             continue
@@ -544,7 +578,10 @@ def _append_part_edges(
         vals = {
             key: _edge_attr_value(tables, key, row_idx, meta, shift=part_shifts.get(key, 0))
             for key, meta in table.attr_meta.items()
+            if key not in tag_set
         }
+        for tag in table.part_tags:
+            vals[tag] = tag == part_tag
         if ekey not in table.edge_index:
             table.edge_index[ekey] = len(table.edge_pairs)
             # Preserve directed edge orientation (u, v); use undirected ekey only for deduplication lookup.
@@ -561,27 +598,23 @@ def combine_edges(
     remap: NDArray[np.uint32],
     differing: dict[str, int],
     *,
-    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
+    tag_parts: bool = False,
 ) -> dict[str, Any]:
     """Deduplicate and merge edge tables across combined parts."""
     if not any("point" in t.edge and len(t.edge["point"]) > 0 for t in ctx.tables):
         return {}
-    offsets = compute_discrete_id_offsets(ctx.tables) if discrete_offsets is None else discrete_offsets
-    attr_keys = sorted({k for t in ctx.tables for k in t.edge if k != "point"})
-    attr_meta = {
-        key: (
-            sample.shape[1:],
-            _signed_id_dtype(sample.dtype)
-            if key in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
-            else sample.dtype,
-        )
-        for key in attr_keys
-        for sample in (next(t.edge[key] for t in ctx.tables if key in t.edge),)
-    }
-    table = _EdgeTable(attr_meta, {}, [], {key: [] for key in attr_keys}, {})
-    for part_idx, (t, offset) in enumerate(zip(ctx.tables, pt_offsets, strict=True)):
+    offsets = compute_discrete_id_offsets(ctx.tables)
+    attr_keys, part_tags, attr_meta = _build_edge_attr_meta(ctx, tag_parts=tag_parts)
+    table = _EdgeTable(attr_meta, part_tags, {}, [], {key: [] for key in attr_keys}, {})
+    for part_idx, (name, t, offset) in enumerate(zip(ctx.names, ctx.tables, pt_offsets, strict=True)):
         part_shifts = {col: shifts[part_idx] for col, shifts in offsets.items()}
-        _append_part_edges(table, t, offset, remap, part_shifts=part_shifts)
+        _append_part_edges(
+            table,
+            t,
+            (offset, remap),
+            part_shifts,
+            f"region/{name}" if part_tags else None,
+        )
     for key, count in table.edge_diffs.items():
         differing[f"edge/{key}"] = count
         ctx.warnings.append(f"deduplicated edges had {count} differing value(s) in edge[{key!r}]")

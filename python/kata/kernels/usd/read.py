@@ -248,6 +248,9 @@ def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] 
     if mesh.GetPointsAttr().GetNumTimeSamples() > 1:
         ctx.report["losses"].append(f"{subject}: dropped point animation time samples (kept default/first sample)")
 
+    deliver_attr = prim.GetAttribute("kata:deliver")
+    deliver = bool(deliver_attr.Get()) if deliver_attr and deliver_attr.HasAuthoredValue() else None
+
     return {
         "points": points,
         "face_counts": face_counts,
@@ -264,6 +267,7 @@ def _read_mesh(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any] 
         "skin_weights": skin_weights,
         "morphs": morphs,
         "joints": ctx.skel_joint_names if skin_joints is not None else None,
+        "deliver": deliver,
     }
 
 
@@ -337,6 +341,9 @@ def _read_curves(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any
         if mat_name is not None:
             mat_names = [mat_name]
 
+    deliver_attr = prim.GetAttribute("kata:deliver")
+    deliver = bool(deliver_attr.Get()) if deliver_attr and deliver_attr.HasAuthoredValue() else None
+
     return {
         **curve_data,
         "material_names": mat_names,
@@ -346,6 +353,7 @@ def _read_curves(ctx: _StageContext, prim: Any, part_name: str) -> dict[str, Any
         "skin_weights": skin_weights,
         "morphs": morphs,
         "joints": ctx.skel_joint_names if skin_joints is not None else None,
+        "deliver": deliver,
     }
 
 

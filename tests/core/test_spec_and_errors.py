@@ -92,7 +92,7 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
     } <= set(char_names)
     for group in ("functions", "types", "character"):
         for entry in api[group]:
-            assert "(" in entry["signature"]
+            assert "(" in entry["signature"] or entry["signature"].startswith("@property ")
             assert entry["summary"]
 
     with pytest.raises(kata.Refused, match="not versioned"):
@@ -462,3 +462,18 @@ def test_build_time_literal_validation_catches_enum_typos(tmp_path: Path) -> Non
 
     with pytest.raises(kata.Refused, match=r"parameter 'on_inversion' of 'tet_update' must be one of .* got 'ignore'"):
         char.apply(volume.tet_update, "vol", volume="mesh", geometry="mesh", on_inversion="ignore")
+
+
+def test_spec_character_reports_and_hybrid_input_parameter_types() -> None:
+    # P2-5: Character.reports is exposed in kata.spec("api") and kata.spec("Character.reports").
+    rep_spec = kata.spec("Character.reports")
+    assert rep_spec["name"] == "Character.reports"
+    assert "reports" in rep_spec["signature"]
+    assert rep_spec["summary"]
+    api_char_names = {entry["name"] for entry in kata.spec("api")["character"]}
+    assert "Character.reports" in api_char_names
+
+    # P2-5: surface.surface_trace_guides exposes ArrayLike alternative on hybrid roots input.
+    roots_spec = kata.spec("surface.surface_trace_guides")["inputs"]["roots"]
+    assert roots_spec["type"] == ["Geometry"]
+    assert roots_spec["parameter_types"] == ["ArrayLike"]

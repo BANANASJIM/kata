@@ -248,7 +248,8 @@ def hair_cards(  # noqa: PLR0913
     `"quad_chisel"`, `"blunt_cap"`), root-to-tip tapered `root_thickness_floor`
     (`(1 - u) * half_width * root_thickness_floor` on closed sections), dual UV (`uv` strand atlas
     supporting `"single_row"`, `"atlas_rows"`, or `"shared_slots"` + `uv1` highlight band / inner-outer wall
-    split), `tangent`, `flow`, `point["curve_u"]`, `face["strand_index"]`, `face["region/outer"]`,
+    split), `tangent`, `flow`, `point["curve_u"]`, `point["curve_root_uv"]` (when present on guides),
+    `face["strand_index"]`, `face["region/outer"]`,
     `face["region/inner"]`, propagated discrete curve integer attributes (`curve_group`, `curve_structure`,
     `curve_bundle_role`, `curve_braid_strand`, etc.) onto `face[...]`, preserved `whole["materials"]`, and
     propagated `morph/*` targets. Bind secondary chains generically with `rig.cluster_chains` and
@@ -299,7 +300,8 @@ def hair_sheet(  # noqa: PLR0913
     `uv_layout` (`"single_row"`, `"atlas_rows"`, or `"shared_slots"`) and `uv_slots` with `hair_cards`,
     emits padded multi-row `uv1` (outer `[0, 0.5]`, inner `[0.5, 1.0]`, zero overlap), uses per-point rail
     `curve_normal` for sheet orientation, tapers `root_thickness_floor` from root (`u = 0`) to zero at tip
-    (`u = 1`), propagates discrete integer curve attributes onto `face[...]`, and preserves
+    (`u = 1`), propagates `point["curve_root_uv"]` (when present on rails) and discrete integer curve
+    attributes onto `face[...]`, and preserves
     `whole["materials"]`.
 
     >>> from kata.algorithms.hair import hair_guides

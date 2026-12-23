@@ -85,6 +85,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.move` | `move(id: 'str', *, before: 'str \| None' = None) -> 'Character'` | The character with the named entry moved before another entry (or to the end). |
 | `Character.at` | `at(step: 'str') -> 'Character'` | The character as it was after `step`. |
 | `Character.report` | `report(step_id: 'str') -> 'dict[str, Any] \| None'` | The report dictionary produced by `step_id`, or None when that step returns no report. |
+| `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None step report in recipe order, keyed by step id (skipping pending steps). |
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |

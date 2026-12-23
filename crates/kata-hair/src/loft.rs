@@ -8,7 +8,9 @@ use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use crate::builder::{CardBuilder, collect_discrete_int_columns, subset_discrete_ints};
+use crate::builder::{
+    CardBuilder, collect_discrete_int_columns, read_curve_root_uv, split_cap_v_ranges, subset_discrete_ints,
+};
 use crate::section::{SectionProfile, TipMode};
 use crate::{compute_uv_slots, parse_uv_layout};
 
@@ -82,9 +84,10 @@ pub struct SheetReport {
 #[allow(clippy::cast_precision_loss, clippy::type_complexity)]
 fn sample_rail(
     graph: &CurveGraph,
+    root_uvs: Option<&[[f32; 2]]>,
     verts: &[usize],
     samples: usize,
-) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>, Vec<Vec<[f32; 3]>>) {
+) -> (Vec<DVec3>, Vec<f64>, Vec<DVec3>, Vec<Vec<[f32; 3]>>, Vec<[f32; 2]>) {
     let orig: Vec<DVec3> = verts.iter().map(|&v| graph.positions[v]).collect();
     let mut s = Vec::with_capacity(orig.len());
     s.push(0.0_f64);
@@ -96,6 +99,7 @@ fn sample_rail(
     let mut thick_vals = Vec::with_capacity(samples);
     let mut nrms = Vec::with_capacity(samples);
     let mut morph_vals = Vec::with_capacity(samples);
+    let mut uv_vals = Vec::with_capacity(if root_uvs.is_some() { samples } else { 0 });
     let mut cur = 0_usize;
     let denom = (samples - 1).max(1) as f64;
     for k in 0..samples {
@@ -125,6 +129,11 @@ fn sample_rail(
             .unwrap_or(graph.normals[va]);
         nrms.push(n);
         let a_f = to_f32(alpha);
+        if let Some(uvs) = root_uvs {
+            let ua = uvs[va];
+            let ub = uvs[vb];
+            uv_vals.push([(ub[0] - ua[0]).mul_add(a_f, ua[0]), (ub[1] - ua[1]).mul_add(a_f, ua[1])]);
+        }
         let m_row: Vec<[f32; 3]> = graph
             .morphs
             .iter()
@@ -140,7 +149,7 @@ fn sample_rail(
             .collect();
         morph_vals.push(m_row);
     }
-    (pts, thick_vals, nrms, morph_vals)
+    (pts, thick_vals, nrms, morph_vals, uv_vals)
 }
 
 /// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
@@ -204,7 +213,11 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     let morph_names: Vec<String> = graph.morphs.iter().map(|(name, _)| name.clone()).collect();
     let discrete_ints = collect_discrete_int_columns(&graph);
     let face_int_names: Vec<String> = discrete_ints.iter().map(|(name, _)| name.clone()).collect();
+    let root_uvs = read_curve_root_uv(&graph);
     let mut builder = CardBuilder::new(region_names, morph_names, face_int_names);
+    if root_uvs.is_some() {
+        builder.enable_root_uv();
+    }
     builder.copy_metadata_from(&graph);
     let buckets = section.strip_smooth_buckets();
     let n_pairs = pairs.len();
@@ -217,8 +230,8 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (l_pts, _, _, _) = sample_rail(&graph, &left_chain.vertices, count);
-        let (r_pts, _, _, _) = sample_rail(&graph, &right_chain.vertices, count);
+        let (l_pts, _, _, _, _) = sample_rail(&graph, None, &left_chain.vertices, count);
+        let (r_pts, _, _, _, _) = sample_rail(&graph, None, &right_chain.vertices, count);
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let total_arc: f64 = centers
             .windows(2)
@@ -240,8 +253,10 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         let count = spec
             .samples
             .unwrap_or_else(|| left_chain.vertices.len().max(right_chain.vertices.len()).max(2));
-        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs) = sample_rail(&graph, &left_chain.vertices, count);
-        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs) = sample_rail(&graph, &right_chain.vertices, count);
+        let (mut l_pts, mut l_th, mut l_nrm, mut l_morphs, mut l_uvs) =
+            sample_rail(&graph, root_uvs.as_deref(), &left_chain.vertices, count);
+        let (mut r_pts, mut r_th, mut r_nrm, mut r_morphs, mut r_uvs) =
+            sample_rail(&graph, root_uvs.as_deref(), &right_chain.vertices, count);
 
         let centers: Vec<DVec3> = l_pts.iter().zip(&r_pts).map(|(a, b)| (*a + *b) * 0.5).collect();
         let tangents = polyline_tangents(&centers);
@@ -271,6 +286,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             std::mem::swap(&mut l_th, &mut r_th);
             std::mem::swap(&mut l_nrm, &mut r_nrm);
             std::mem::swap(&mut l_morphs, &mut r_morphs);
+            std::mem::swap(&mut l_uvs, &mut r_uvs);
         }
 
         let mut pair_verts = Vec::with_capacity(left_chain.vertices.len() + right_chain.vertices.len());
@@ -353,6 +369,11 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         };
         let mut rings = Vec::with_capacity(body_end);
         for i in 0..body_end {
+            let uv_pair = if root_uvs.is_some() {
+                Some((l_uvs[i], r_uvs[i]))
+            } else {
+                None
+            };
             rings.push(builder.emit_ring_blended(
                 &section,
                 centers[i],
@@ -363,18 +384,24 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 s_arc[i] / total_arc,
                 &l_morphs[i],
                 &r_morphs[i],
+                uv_pair,
             ));
         }
+
+        let (uv1_inner_v_range, uv1_root_cap_v, uv1_tip_cap_v) = split_cap_v_ranges(
+            uv1_v_range,
+            section.closed,
+            section.closed && tip_mode != TipMode::WeldedPoint,
+        );
 
         if section.closed {
             builder.cap_closed_ring(
                 &section,
                 &rings[0],
-                0.0,
                 u0_range,
                 v0_range,
                 uv1_inner_u,
-                uv1_v_range,
+                uv1_root_cap_v,
                 station_s[0],
                 tangents[0],
                 true,
@@ -394,7 +421,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
-                uv1_v_range,
+                (uv1_v_range, uv1_inner_v_range),
                 ([station_s[i], station_s[i + 1]], [tangents[i], tangents[i + 1]]),
                 &strip_groups,
                 &active_regions,
@@ -408,11 +435,10 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 builder.cap_closed_ring(
                     &section,
                     &rings[last],
-                    1.0,
                     u0_range,
                     v0_range,
                     uv1_inner_u,
-                    uv1_v_range,
+                    uv1_tip_cap_v,
                     station_s[last],
                     tangents[last],
                     false,
@@ -433,6 +459,12 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                     ]
                 })
                 .collect();
+            if root_uvs.is_some() {
+                builder.set_active_root_uv([
+                    f32::midpoint(l_uvs[last][0], r_uvs[last][0]),
+                    f32::midpoint(l_uvs[last][1], r_uvs[last][1]),
+                ]);
+            }
             builder.finish_tip(
                 &section,
                 tip_mode,
@@ -446,7 +478,8 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
                 v0_range,
                 uv1_outer_u,
                 uv1_inner_u,
-                uv1_v_range,
+                (uv1_v_range, uv1_inner_v_range),
+                uv1_tip_cap_v,
                 &strip_groups,
                 &active_regions,
                 strand_index,

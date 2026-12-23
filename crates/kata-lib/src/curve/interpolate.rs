@@ -216,7 +216,7 @@ fn read_root_normals(roots: &Mesh, signed: &SignedSurface) -> Vec<DVec3> {
 }
 
 fn read_root_uvs(roots: &Mesh) -> Option<Vec<[f32; 2]>> {
-    let attr = roots.attributes.get("root_uv")?;
+    let attr = roots.attributes.get("curve_root_uv")?;
     if attr.level != Level::Point || attr.width != 2 {
         return None;
     }
@@ -236,7 +236,7 @@ fn surface_normal_rotation(from_n: DVec3, to_n: DVec3) -> DQuat {
 /// Interpolates guide curves onto `roots` using group-isolated kNN in local surface tangent frames.
 ///
 /// Never bridges across different `group_attr` partitions. Writes `point["guide_index"]` (`int32`),
-/// `point["guide_weight"]` (`float32`), `point["curve_u"]` (`float32`), and carries `group_attr` / `root_uv`.
+/// `point["guide_weight"]` (`float32`), `point["curve_u"]` (`float32`), and carries `group_attr` / `curve_root_uv`.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 pub fn curve_interpolate_guides(
     guides: &Mesh,
@@ -508,7 +508,7 @@ pub fn curve_interpolate_guides(
     }
     if root_uvs.is_some() {
         out_graph.extra_point_attrs.insert(
-            "root_uv".to_owned(),
+            "curve_root_uv".to_owned(),
             Attribute {
                 level: Level::Point,
                 carry: Carry::Linear,

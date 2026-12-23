@@ -108,6 +108,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "move",
     "at",
     "report",
+    "reports",
     "trace",
     "to_dot",
     "plan",
@@ -121,10 +122,24 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
 
 
 def _api_entry(name: str, obj: Any, *, drop_self: bool = False, full: bool = False) -> dict[str, Any]:
+    if isinstance(obj, property):
+        fget = obj.fget
+        sig = _inspect.signature(fget) if fget is not None else _inspect.Signature()
+        ret = algorithm.format_annotation(sig.return_annotation)
+        prop_name = fget.__name__ if fget is not None else name.rsplit(".", 1)[-1]
+        entry: dict[str, Any] = {
+            "name": name,
+            "signature": f"@property {prop_name} -> {ret}" if ret else f"@property {prop_name}",
+            "summary": algorithm.doc_summary(obj),
+        }
+        if full:
+            entry["doc"] = _inspect.getdoc(obj)
+            entry["returns"] = ret
+        return entry
     sig = _inspect.signature(obj)
     if drop_self and "self" in sig.parameters:
         sig = sig.replace(parameters=[param for key, param in sig.parameters.items() if key != "self"])
-    entry: dict[str, Any] = {
+    entry = {
         "name": name,
         "signature": f"{obj.__name__}{sig}",
         "summary": algorithm.doc_summary(obj),

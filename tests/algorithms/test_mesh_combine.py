@@ -434,7 +434,7 @@ def test_combine_preserves_directed_curve_trees_and_attributes() -> None:
         whole={"deliver": False},
     )
 
-    combined, _ = mesh.combine(order=["a", "b"], a=tree_a, b=tree_b)
+    combined, _ = mesh.combine(order=["a", "b"], tag_parts=False, a=tree_a, b=tree_b)
     expected_edges = np.array([[4, 2], [2, 1], [2, 0], [1, 3], [7, 6], [6, 5]], dtype=np.uint32)
     np.testing.assert_array_equal(combined.edge["point"], expected_edges)
     assert combined.edge["region/front"].tolist() == [True, True, True, True, False, False]
@@ -524,3 +524,41 @@ def test_combine_offsets_colliding_discrete_group_ids_and_preserves_minus_one_se
     assert two_braids.point["curve_bundle_role"].tolist() == [0, 1, 2, 1, 0, 1, 2, 1]
     assert two_braids.edge["curve_braid_strand"].tolist() == [0, 1, 0, 1]
     assert two_braids.edge["curve_bundle_role"].tolist() == [0, 2, 0, 2]
+
+
+def test_combine_faceless_curves_tags_edge_regions_for_layer_order() -> None:
+    # P2-3: mesh.combine(..., tag_parts=True) on faceless edge curves writes edge["region/<part>"]
+    # so combined curve tiers feed directly into curve_resolve_overlap(layer_order=[...]).
+    from kata.algorithms import curve  # noqa: PLC0415
+
+    n = 5
+    ys = np.linspace(0.4, 0.0, n, dtype=np.float32)
+
+    def _tier(z: float) -> kata.Geometry:
+        pts = np.column_stack([np.zeros(n, dtype=np.float32), ys, np.full(n, z, dtype=np.float32)])
+        return kata.Geometry.polygons(pts, []).replace(
+            point={
+                "curve_width": np.full(n, 0.02, dtype=np.float32),
+                "curve_thickness": np.full(n, 0.006, dtype=np.float32),
+                "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+            },
+            edge={"point": np.asarray([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+            whole={"deliver": False},
+        )
+
+    combined, _ = mesh.combine(outer=_tier(0.01), inner=_tier(0.009), tag_parts=True)
+    assert "region/outer" in combined.edge
+    assert "region/inner" in combined.edge
+    assert int(combined.edge["region/outer"].sum()) == n - 1
+    assert int(combined.edge["region/inner"].sum()) == n - 1
+    assert not bool((combined.edge["region/outer"] & combined.edge["region/inner"]).any())
+
+    resolved, rep = curve.curve_resolve_overlap(
+        combined,
+        layer_order=["outer", "inner"],
+        min_clearance_m=0.002,
+        pin_root=False,
+    )
+    assert rep["converged"] is True
+    assert rep["overlaps_after"] == 0
+    assert len(resolved.edge["point"]) == 2 * (n - 1)

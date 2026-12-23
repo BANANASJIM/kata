@@ -509,7 +509,7 @@ def curve_resolve_overlap(  # noqa: PLR0913
     curves never self-collide, true rotated anisotropic ribbon separation accounting for `curve_width`,
     `curve_thickness`, and `curve_twist` (`radius_mode="anisotropic"`), optional backing `surface`
     clearance (`min_surface_clearance_m`) enforced inside the PBD loop, and optional `root_fade_u` for
-    tight crown root nesting with zero exposed mid/tip piercings. Respects `layer_order` over edge regions
+    tight root nesting with zero exposed mid/tip piercings. Respects `layer_order` over edge regions
     (or integer `layer_attr` such as `"curve_bundle_role"`), raising `ValueError` on unknown names, and
     transports `curve_normal` incrementally (`transport="rmf"` or `"none"`).
 
@@ -746,7 +746,7 @@ def interpolate_guides(  # noqa: PLR0913
 
     Never bridges across different `group_attr` partitions. Writes `point["guide_index"]` (`int32`),
     `point["guide_weight"]` (`float32`), `point["curve_u"]` (`float32`), and propagates `group_attr`
-    and `root_uv` so downstream `curve.clump` consumes them directly.
+    and `curve_root_uv` so downstream `curve.clump` consumes them directly.
 
     >>> from kata import Geometry
     >>> surf = Geometry.polygons([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]], [[0, 2, 1], [0, 3, 2]])

@@ -102,20 +102,63 @@ struct VertexKey {
     uv1: [u32; 2],
 }
 
-/// Maps normalized longitudinal coordinate `v_norm in [0, 1]` into a 2D atlas row `v0_range`.
+/// Maps normalized root-to-tip coordinate `v_norm in [0, 1]` into an upright UV V interval
+/// (`v_norm = 0` root -> `v_range[1]` top, `v_norm = 1` tip -> `v_range[0]` bottom).
 #[inline]
 #[must_use]
 pub fn map_v0(v0_range: [f64; 2], v_norm: f64) -> f32 {
-    to_f32((v0_range[1] - v0_range[0]).mul_add(v_norm, v0_range[0]))
+    to_f32((v0_range[0] - v0_range[1]).mul_add(v_norm, v0_range[1]))
+}
+
+const CAP_V_FRAC: f64 = 0.04;
+const CAP_V_GAP_FRAC: f64 = 0.025;
+
+/// Partitions a UV V interval into `(inner_body_v, root_cap_v, tip_cap_v)` with explicit padding
+/// so closed-section root and tip caps occupy positive-area, zero-overlap sub-bands.
+#[must_use]
+pub fn split_cap_v_ranges(v_range: [f64; 2], has_root_cap: bool, has_tip_cap: bool) -> ([f64; 2], [f64; 2], [f64; 2]) {
+    let dv = (v_range[1] - v_range[0]).max(0.0);
+    let cap_h = dv * CAP_V_FRAC;
+    let gap = dv * CAP_V_GAP_FRAC;
+    let root_cap_v = [v_range[1] - cap_h, v_range[1]];
+    let tip_cap_v = [v_range[0], v_range[0] + cap_h];
+    let body_hi = if has_root_cap {
+        v_range[1] - cap_h - gap
+    } else {
+        v_range[1]
+    };
+    let body_lo = if has_tip_cap {
+        v_range[0] + cap_h + gap
+    } else {
+        v_range[0]
+    };
+    ([body_lo, body_hi], root_cap_v, tip_cap_v)
+}
+
+/// Extracts per-point `curve_root_uv` (`[f32; 2]`) from `graph` when present and valid.
+#[must_use]
+pub fn read_curve_root_uv(graph: &CurveGraph) -> Option<Vec<[f32; 2]>> {
+    let attr = graph.extra_point_attrs.get("curve_root_uv")?;
+    if attr.width != 2 {
+        return None;
+    }
+    let vals = attr.as_floats()?;
+    if vals.len() != graph.positions.len() * 2 {
+        return None;
+    }
+    Some(vals.as_chunks::<2>().0.to_vec())
 }
 
 /// Accumulates topological points and polygon faces into a validated hair-card `Mesh`.
 ///
 /// Computes crease-split smooth normals, orthogonal glTF-compatible 4D tangents, 2D flow vectors,
-/// `curve_u`, `strand_index`, `region/outer`, `region/inner`, and propagated `morph/*` targets.
+/// `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`, `region/inner`, and propagated `morph/*` targets.
 pub struct CardBuilder {
     points: Vec<DVec3>,
     point_u: Vec<f32>,
+    has_root_uv: bool,
+    active_root_uv: [f32; 2],
+    point_root_uv: Vec<[f32; 2]>,
     morph_names: Vec<String>,
     morph_deltas: Vec<Vec<[f32; 3]>>,
     faces: Vec<PolyFace>,
@@ -143,6 +186,9 @@ impl CardBuilder {
         Self {
             points: Vec::new(),
             point_u: Vec::new(),
+            has_root_uv: false,
+            active_root_uv: [0.0, 0.0],
+            point_root_uv: Vec::new(),
             morph_names,
             morph_deltas,
             faces: Vec::new(),
@@ -157,6 +203,16 @@ impl CardBuilder {
             outer_faces: 0,
             inner_faces: 0,
         }
+    }
+
+    /// Enables propagation of `point["curve_root_uv"]` onto emitted mesh vertices.
+    pub const fn enable_root_uv(&mut self) {
+        self.has_root_uv = true;
+    }
+
+    /// Sets the active `curve_root_uv` stamped onto subsequently allocated points.
+    pub const fn set_active_root_uv(&mut self, uv: [f32; 2]) {
+        self.active_root_uv = uv;
     }
 
     /// Sets the active per-face discrete integer attributes stamped onto subsequently emitted faces.
@@ -176,6 +232,9 @@ impl CardBuilder {
         let id = self.points.len() as u64;
         self.points.push(pos);
         self.point_u.push(to_f32(curve_u.clamp(0.0, 1.0)));
+        if self.has_root_uv {
+            self.point_root_uv.push(self.active_root_uv);
+        }
         for (m, dst) in self.morph_deltas.iter_mut().enumerate() {
             dst.push(morphs.get(m).copied().unwrap_or([0.0; 3]));
         }
@@ -255,7 +314,7 @@ impl CardBuilder {
         ids
     }
 
-    /// Emits one ring interpolating morph deltas across left/right rails according to profile `u_s`.
+    /// Emits one ring interpolating morph deltas and optional `curve_root_uv` across left/right rails.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_ring_blended(
         &mut self,
@@ -268,12 +327,19 @@ impl CardBuilder {
         curve_u: f64,
         left_morphs: &[[f32; 3]],
         right_morphs: &[[f32; 3]],
+        root_uv_pair: Option<([f32; 2], [f32; 2])>,
     ) -> Vec<u64> {
         let mut ids = Vec::with_capacity(section.vertices.len());
         let mut blended = vec![[0.0_f32; 3]; self.morph_names.len()];
         for pv in &section.vertices {
             let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
             let t = to_f32(pv.u_s);
+            if let Some((l_uv, r_uv)) = root_uv_pair {
+                self.active_root_uv = [
+                    (r_uv[0] - l_uv[0]).mul_add(t, l_uv[0]),
+                    (r_uv[1] - l_uv[1]).mul_add(t, l_uv[1]),
+                ];
+            }
             for (m, slot) in blended.iter_mut().enumerate() {
                 let l = left_morphs.get(m).copied().unwrap_or([0.0; 3]);
                 let r = right_morphs.get(m).copied().unwrap_or([0.0; 3]);
@@ -301,7 +367,7 @@ impl CardBuilder {
         v0_range: [f64; 2],
         uv1_outer_u: [f64; 2],
         uv1_inner_u: [f64; 2],
-        uv1_v_range: [f64; 2],
+        uv1_v_ranges: ([f64; 2], [f64; 2]), // (outer_v, inner_v)
         tangents: ([DVec3; 2], [DVec3; 2]), // ([s_a, s_b], [t_a, t_b])
         strip_groups: &[u32],
         regions: &[usize],
@@ -310,14 +376,17 @@ impl CardBuilder {
         let m = section.vertices.len();
         let face_count = section.face_count();
         let ([s_a, s_b], [t_a, t_b]) = tangents;
+        let (uv1_outer_v, uv1_inner_v) = uv1_v_ranges;
         let du0 = u0_range[1] - u0_range[0];
         let du1_out = uv1_outer_u[1] - uv1_outer_u[0];
         let du1_in = uv1_inner_u[1] - uv1_inner_u[0];
 
         let v0_a = map_v0(v0_range, va);
         let v0_b = map_v0(v0_range, vb);
-        let v1_a = map_v0(uv1_v_range, va);
-        let v1_b = map_v0(uv1_v_range, vb);
+        let v1_out_a = map_v0(uv1_outer_v, va);
+        let v1_out_b = map_v0(uv1_outer_v, vb);
+        let v1_in_a = map_v0(uv1_inner_v, va);
+        let v1_in_b = map_v0(uv1_inner_v, vb);
 
         for j in 0..face_count {
             let j1 = (j + 1) % m;
@@ -325,56 +394,66 @@ impl CardBuilder {
             let sg = strip_groups[j];
             let pv0 = section.vertices[j];
             let pv1 = section.vertices[j1];
-            let u0_0 = to_f32(du0.mul_add(pv0.u_s, u0_range[0]));
-            let u0_1 = to_f32(du0.mul_add(pv1.u_s, u0_range[0]));
-            let (u1_0, u1_1) = if is_outer {
+            // Outer wall walks left-to-right (+s) with u_s in [0, 1]; inner wall walks right-to-left (-s)
+            // with (1 - u_s) in [0, 1] so both walls have positive 2D UV winding under upright +Y -> +V.
+            let (us0, us1, tu_a, tu_b) = if is_outer {
+                (pv0.u_s, pv1.u_s, s_a, s_b)
+            } else {
+                (1.0 - pv0.u_s, 1.0 - pv1.u_s, -s_a, -s_b)
+            };
+            let u0_0 = to_f32(du0.mul_add(us0, u0_range[0]));
+            let u0_1 = to_f32(du0.mul_add(us1, u0_range[0]));
+            let (u1_0, u1_1, v1_a, v1_b) = if is_outer {
                 (
-                    to_f32(du1_out.mul_add(pv0.u_s, uv1_outer_u[0])),
-                    to_f32(du1_out.mul_add(pv1.u_s, uv1_outer_u[0])),
+                    to_f32(du1_out.mul_add(us0, uv1_outer_u[0])),
+                    to_f32(du1_out.mul_add(us1, uv1_outer_u[0])),
+                    v1_out_a,
+                    v1_out_b,
                 )
             } else {
                 (
-                    to_f32(du1_in.mul_add(pv0.u_s, uv1_inner_u[0])),
-                    to_f32(du1_in.mul_add(pv1.u_s, uv1_inner_u[0])),
+                    to_f32(du1_in.mul_add(us0, uv1_inner_u[0])),
+                    to_f32(du1_in.mul_add(us1, uv1_inner_u[0])),
+                    v1_in_a,
+                    v1_in_b,
                 )
             };
 
-            // Both outer and inner walls have +dP/du aligned with +s because x and u_s reverse together on the inner wall.
             let c00 = PolyCorner {
                 point_id: ring_a[j],
                 smooth_group: sg,
                 uv0: [u0_0, v0_a],
                 uv1: [u1_0, v1_a],
-                tangent_u: s_a,
-                tangent_v: t_a,
-                flow: [0.0, 1.0],
+                tangent_u: tu_a,
+                tangent_v: -t_a,
+                flow: [0.0, -1.0],
             };
             let c10 = PolyCorner {
                 point_id: ring_b[j],
                 smooth_group: sg,
                 uv0: [u0_0, v0_b],
                 uv1: [u1_0, v1_b],
-                tangent_u: s_b,
-                tangent_v: t_b,
-                flow: [0.0, 1.0],
+                tangent_u: tu_b,
+                tangent_v: -t_b,
+                flow: [0.0, -1.0],
             };
             let c11 = PolyCorner {
                 point_id: ring_b[j1],
                 smooth_group: sg,
                 uv0: [u0_1, v0_b],
                 uv1: [u1_1, v1_b],
-                tangent_u: s_b,
-                tangent_v: t_b,
-                flow: [0.0, 1.0],
+                tangent_u: tu_b,
+                tangent_v: -t_b,
+                flow: [0.0, -1.0],
             };
             let c01 = PolyCorner {
                 point_id: ring_a[j1],
                 smooth_group: sg,
                 uv0: [u0_1, v0_a],
                 uv1: [u1_1, v1_a],
-                tangent_u: s_a,
-                tangent_v: t_a,
-                flow: [0.0, 1.0],
+                tangent_u: tu_a,
+                tangent_v: -t_a,
+                flow: [0.0, -1.0],
             };
             // Quad winding [ring_a[j], ring_b[j], ring_b[j1], ring_a[j1]] -> normal = (+t) x (+s) = +r (outward).
             self.push_quad([c00, c10, c11, c01], regions, is_outer, strand_index);
@@ -382,17 +461,16 @@ impl CardBuilder {
     }
 
     /// Caps a closed ring with outward normal `-tangent` (root cap) or `+tangent` (tip cap) using the
-    /// section's precomputed strictly convex cap decomposition.
+    /// section's precomputed strictly convex cap decomposition and positive-area planar UVs.
     #[allow(clippy::too_many_arguments, clippy::similar_names)]
     pub fn cap_closed_ring(
         &mut self,
         section: &SectionProfile,
         ring: &[u64],
-        v_coord: f64,
         u0_range: [f64; 2],
         v0_range: [f64; 2],
         uv1_inner_u: [f64; 2],
-        uv1_v_range: [f64; 2],
+        uv1_cap_v: [f64; 2],
         binormal: DVec3,
         tangent: DVec3,
         is_root: bool,
@@ -403,20 +481,51 @@ impl CardBuilder {
             return;
         }
         let cap_group = self.alloc_group();
+        let x_min = section.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        let x_max = section.vertices.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        let y_min = section.vertices.iter().map(|v| v.y).fold(f64::INFINITY, f64::min);
+        let y_max = section.vertices.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max);
+        let span_x = (x_max - x_min).max(1e-6);
+        let span_y = (y_max - y_min).max(1e-6);
+
+        let dv0 = (v0_range[1] - v0_range[0]).max(0.0);
+        let cap_h0 = dv0 * CAP_V_FRAC;
+        let v0_cap = if is_root {
+            [v0_range[1] - cap_h0, v0_range[1]]
+        } else {
+            [v0_range[0], v0_range[0] + cap_h0]
+        };
         let du0 = u0_range[1] - u0_range[0];
+        let dv0_cap = v0_cap[1] - v0_cap[0];
         let du1 = uv1_inner_u[1] - uv1_inner_u[0];
-        let v0_f = map_v0(v0_range, v_coord);
-        let v1_f = map_v0(uv1_v_range, v_coord);
+        let dv1_cap = uv1_cap_v[1] - uv1_cap_v[0];
+
+        let cap_tu = if is_root { -binormal } else { binormal };
+        let cap_tv = tangent.cross(binormal);
+
         let mk_corner = |idx: usize| -> PolyCorner {
             let pv = section.vertices[idx];
+            // Tip caps are CCW in (+x, +y); root caps reverse winding so reflecting x -> (x_max - x) keeps UV CCW.
+            let u_norm = if is_root {
+                (x_max - pv.x) / span_x
+            } else {
+                (pv.x - x_min) / span_x
+            };
+            let v_norm = (pv.y - y_min) / span_y;
             PolyCorner {
                 point_id: ring[idx],
                 smooth_group: cap_group,
-                uv0: [to_f32(du0.mul_add(pv.u_s, u0_range[0])), v0_f],
-                uv1: [to_f32(du1.mul_add(pv.u_s, uv1_inner_u[0])), v1_f],
-                tangent_u: binormal,
-                tangent_v: tangent,
-                flow: [0.0, 1.0],
+                uv0: [
+                    to_f32(du0.mul_add(u_norm, u0_range[0])),
+                    to_f32(dv0_cap.mul_add(v_norm, v0_cap[0])),
+                ],
+                uv1: [
+                    to_f32(du1.mul_add(u_norm, uv1_inner_u[0])),
+                    to_f32(dv1_cap.mul_add(v_norm, uv1_cap_v[0])),
+                ],
+                tangent_u: cap_tu,
+                tangent_v: cap_tv,
+                flow: [0.0, -1.0],
             }
         };
 
@@ -467,13 +576,15 @@ impl CardBuilder {
         v0_range: [f64; 2],
         uv1_outer_u: [f64; 2],
         uv1_inner_u: [f64; 2],
-        uv1_v_range: [f64; 2],
+        uv1_v_ranges: ([f64; 2], [f64; 2]), // (outer_v, inner_v)
+        uv1_tip_cap_v: [f64; 2],
         strip_groups: &[u32],
         regions: &[usize],
         strand_index: i32,
     ) {
         let (t_tip, r_tip, s_tip) = tip_frame;
         let (hw, hth) = tip_dims;
+        let (uv1_outer_v, uv1_inner_v) = uv1_v_ranges;
         let v_tip = 1.0;
 
         match tip_mode {
@@ -486,8 +597,10 @@ impl CardBuilder {
                 let du1_in = uv1_inner_u[1] - uv1_inner_u[0];
                 let v0_p = map_v0(v0_range, v_prev);
                 let v0_t = map_v0(v0_range, v_tip);
-                let v1_p = map_v0(uv1_v_range, v_prev);
-                let v1_t = map_v0(uv1_v_range, v_tip);
+                let v1_out_p = map_v0(uv1_outer_v, v_prev);
+                let v1_out_t = map_v0(uv1_outer_v, v_tip);
+                let v1_in_p = map_v0(uv1_inner_v, v_prev);
+                let v1_in_t = map_v0(uv1_inner_v, v_tip);
                 let u0_mid = to_f32(f64::midpoint(u0_range[0], u0_range[1]));
 
                 for j in 0..face_count {
@@ -496,19 +609,28 @@ impl CardBuilder {
                     let sg = strip_groups[j];
                     let pv0 = section.vertices[j];
                     let pv1 = section.vertices[j1];
-                    let u0_0 = to_f32(du0.mul_add(pv0.u_s, u0_range[0]));
-                    let u0_1 = to_f32(du0.mul_add(pv1.u_s, u0_range[0]));
-                    let (u1_0, u1_1, u1_mid) = if is_outer {
+                    let (us0, us1, tu) = if is_outer {
+                        (pv0.u_s, pv1.u_s, s_tip)
+                    } else {
+                        (1.0 - pv0.u_s, 1.0 - pv1.u_s, -s_tip)
+                    };
+                    let u0_0 = to_f32(du0.mul_add(us0, u0_range[0]));
+                    let u0_1 = to_f32(du0.mul_add(us1, u0_range[0]));
+                    let (u1_0, u1_1, u1_mid, v1_p, v1_t) = if is_outer {
                         (
-                            to_f32(du1_out.mul_add(pv0.u_s, uv1_outer_u[0])),
-                            to_f32(du1_out.mul_add(pv1.u_s, uv1_outer_u[0])),
+                            to_f32(du1_out.mul_add(us0, uv1_outer_u[0])),
+                            to_f32(du1_out.mul_add(us1, uv1_outer_u[0])),
                             to_f32(f64::midpoint(uv1_outer_u[0], uv1_outer_u[1])),
+                            v1_out_p,
+                            v1_out_t,
                         )
                     } else {
                         (
-                            to_f32(du1_in.mul_add(pv0.u_s, uv1_inner_u[0])),
-                            to_f32(du1_in.mul_add(pv1.u_s, uv1_inner_u[0])),
+                            to_f32(du1_in.mul_add(us0, uv1_inner_u[0])),
+                            to_f32(du1_in.mul_add(us1, uv1_inner_u[0])),
                             to_f32(f64::midpoint(uv1_inner_u[0], uv1_inner_u[1])),
+                            v1_in_p,
+                            v1_in_t,
                         )
                     };
                     let c0 = PolyCorner {
@@ -516,27 +638,27 @@ impl CardBuilder {
                         smooth_group: sg,
                         uv0: [u0_0, v0_p],
                         uv1: [u1_0, v1_p],
-                        tangent_u: s_tip,
-                        tangent_v: t_tip,
-                        flow: [0.0, 1.0],
+                        tangent_u: tu,
+                        tangent_v: -t_tip,
+                        flow: [0.0, -1.0],
                     };
                     let c_apex = PolyCorner {
                         point_id: apex_id,
                         smooth_group: sg,
                         uv0: [u0_mid, v0_t],
                         uv1: [u1_mid, v1_t],
-                        tangent_u: s_tip,
-                        tangent_v: t_tip,
-                        flow: [0.0, 1.0],
+                        tangent_u: tu,
+                        tangent_v: -t_tip,
+                        flow: [0.0, -1.0],
                     };
                     let c1 = PolyCorner {
                         point_id: prev_ring[j1],
                         smooth_group: sg,
                         uv0: [u0_1, v0_p],
                         uv1: [u1_1, v1_p],
-                        tangent_u: s_tip,
-                        tangent_v: t_tip,
-                        flow: [0.0, 1.0],
+                        tangent_u: tu,
+                        tangent_v: -t_tip,
+                        flow: [0.0, -1.0],
                     };
                     // Winding [prev_ring[j], apex, prev_ring[j1]] matches previous ring's bottom edge opposite.
                     self.push_tri([c0, c_apex, c1], regions, is_outer, strand_index);
@@ -559,7 +681,7 @@ impl CardBuilder {
                     v0_range,
                     uv1_outer_u,
                     uv1_inner_u,
-                    uv1_v_range,
+                    uv1_v_ranges,
                     ([s_tip, s_tip], [t_tip, t_tip]),
                     strip_groups,
                     regions,
@@ -569,11 +691,10 @@ impl CardBuilder {
                     self.cap_closed_ring(
                         section,
                         &tip_ring,
-                        v_tip,
                         u0_range,
                         v0_range,
                         uv1_inner_u,
-                        uv1_v_range,
+                        uv1_tip_cap_v,
                         s_tip,
                         t_tip,
                         false,
@@ -603,7 +724,7 @@ impl CardBuilder {
                     v0_range,
                     uv1_outer_u,
                     uv1_inner_u,
-                    uv1_v_range,
+                    uv1_v_ranges,
                     ([s_tip, s_tip], [t_tip, t_tip]),
                     strip_groups,
                     regions,
@@ -613,11 +734,10 @@ impl CardBuilder {
                     self.cap_closed_ring(
                         section,
                         &tip_ring,
-                        v_tip,
                         u0_range,
                         v0_range,
                         uv1_inner_u,
-                        uv1_v_range,
+                        uv1_tip_cap_v,
                         s_tip,
                         t_tip,
                         false,
@@ -663,6 +783,7 @@ impl CardBuilder {
         let mut positions: Vec<[f32; 3]> = Vec::new();
         let mut point_ids: Vec<u64> = Vec::new();
         let mut curve_us: Vec<f32> = Vec::new();
+        let mut out_root_uvs: Vec<f32> = Vec::new();
         let mut out_morphs: Vec<Vec<[f32; 3]>> = vec![Vec::new(); self.morph_names.len()];
         let mut normals: Vec<[f32; 3]> = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
@@ -711,6 +832,9 @@ impl CardBuilder {
                     positions.push(pos.as_vec3().to_array());
                     point_ids.push(c.point_id);
                     curve_us.push(self.point_u[pid_usize]);
+                    if self.has_root_uv {
+                        out_root_uvs.extend_from_slice(&self.point_root_uv[pid_usize]);
+                    }
                     for (m, dst) in out_morphs.iter_mut().enumerate() {
                         dst.push(self.morph_deltas[m][pid_usize]);
                     }
@@ -755,6 +879,18 @@ impl CardBuilder {
                 edges: None,
             },
         );
+        if self.has_root_uv {
+            attributes.insert(
+                "curve_root_uv".to_owned(),
+                Attribute {
+                    level: Level::Point,
+                    carry: Carry::Linear,
+                    width: 2,
+                    values: Values::F32(out_root_uvs.into()),
+                    edges: None,
+                },
+            );
+        }
         attributes.insert(
             "uv1".to_owned(),
             Attribute {

@@ -1346,7 +1346,7 @@ def uv_project(
     Modes:
     - `"frontal_ortho"`: seam-free orthographic front projection (`corr(X, U) = +1`, `corr(Y, V) = -1`), optionally
       sharing global bounding box from `bounds_from`.
-    - `"cylindrical"`: cylindrical projection around `+Y` with seam-aware polygon wrap correction.
+    - `"cylindrical"`: cylindrical projection around `+Y` (`+Y -> +V`) with seam-aware polygon wrap correction.
     - `"surface_root"`: for edge-curve or point geometry + `source_surface`, sample the nearest surface triangle's
       `corner["uv"]` at each curve root and write `point["curve_root_uv"]`.
 
@@ -1389,7 +1389,7 @@ def uv_project(
     cz = 0.5 * float(lo[2] + hi[2])
     span_y = float(max(hi[1] - lo[1], 1e-8))
     u = 0.5 + np.arctan2(pos[:, 0] - cx, pos[:, 2] - cz) / (2.0 * math.pi)
-    v = (float(hi[1]) - pos[:, 1]) / span_y
+    v = (pos[:, 1] - float(lo[1])) / span_y
     corner_uv = _unwrap_cylindrical_seam(
         np.column_stack([u, v])[corner_pts].astype(np.float32),
         geometry.face["size"],

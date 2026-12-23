@@ -1053,3 +1053,137 @@ def test_curve_bundle_and_sub_strands_preserve_twist_once_and_rotating_normals()
         rotating_parent, count=2, jitter_amplitude_m=0.0, start_u_range=(0.0, 0.0), end_u_range=(1.0, 1.0)
     )
     assert float(rot_sub.point["curve_normal"][n - 1, 2]) < -0.85
+
+
+def _open_hemisphere_dome(rings: int = 8, sectors: int = 24, radius: float = 0.10) -> Geometry:
+    dome_pts: list[list[float]] = [[0.0, radius, 0.0]]
+    for r in range(1, rings + 1):
+        phi = (math.pi * 0.5) * (r / rings)
+        y = radius * math.cos(phi)
+        rad = radius * math.sin(phi)
+        dome_pts.extend(
+            [rad * math.cos(2.0 * math.pi * s / sectors), y, rad * math.sin(2.0 * math.pi * s / sectors)]
+            for s in range(sectors)
+        )
+    dome_tris: list[list[int]] = [[0, 1 + (s + 1) % sectors, 1 + s] for s in range(sectors)]
+    for r in range(1, rings):
+        row0 = 1 + (r - 1) * sectors
+        row1 = 1 + r * sectors
+        for s in range(sectors):
+            s1 = (s + 1) % sectors
+            dome_tris.extend([[row0 + s, row0 + s1, row1 + s1], [row0 + s, row1 + s1, row1 + s]])
+    return Geometry.polygons(dome_pts, dome_tris)
+
+
+def test_curve_indent_by_collider_respects_open_rim_without_hairpin_folds() -> None:
+    # P1-4: Smooth strands draping below an open hemisphere dome under a headband presser must not
+    # snap hanging tips onto the open rim or produce hairpin folds.
+    radius = 0.10
+    open_dome = _open_hemisphere_dome(rings=8, sectors=24, radius=radius)
+
+    # Headband presser box pressing gently (~5 mm) into the front-upper dome band (y in [0.02, 0.05]).
+    presser = _box_mesh((-0.14, 0.02, 0.106), (0.14, 0.05, 0.13))
+
+    # Build 8 smooth strands starting on the upper dome and hanging well below the y = 0 open rim down to y = -0.18.
+    n_pts = 24
+    pts_list: list[list[float]] = []
+    nrm_list: list[list[float]] = []
+    edges_list: list[list[int]] = []
+    for k in range(8):
+        theta = -0.6 + 1.2 * k / 7.0
+        base = len(pts_list)
+        for i in range(n_pts):
+            t = i / (n_pts - 1)
+            if t <= 0.45:
+                phi = 0.25 + (t / 0.45) * (math.pi * 0.5 - 0.25)
+                r_off = radius + 0.014
+                px = r_off * math.sin(phi) * math.sin(theta)
+                py = r_off * math.cos(phi)
+                pz = r_off * math.sin(phi) * math.cos(theta)
+                nx, ny, nz = math.sin(phi) * math.sin(theta), math.cos(phi), math.sin(phi) * math.cos(theta)
+            else:
+                hang = (t - 0.45) / 0.55
+                r_off = radius + 0.014
+                px = r_off * math.sin(theta)
+                py = -0.18 * hang
+                pz = r_off * math.cos(theta)
+                nx, ny, nz = math.sin(theta), 0.0, math.cos(theta)
+            pts_list.append([px, py, pz])
+            nrm_list.append([nx, ny, nz])
+        edges_list.extend([base + i, base + i + 1] for i in range(n_pts - 1))
+
+    strands = Geometry.polygons(pts_list, []).replace(
+        point={
+            "curve_width": np.full(len(pts_list), 0.018, dtype=np.float32),
+            "curve_thickness": np.full(len(pts_list), 0.006, dtype=np.float32),
+            "curve_twist": np.zeros(len(pts_list), dtype=np.float32),
+            "curve_normal": np.asarray(nrm_list, dtype=np.float32),
+        },
+        edge={"point": np.asarray(edges_list, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    indented, rep = curve.curve_indent_by_collider(
+        strands,
+        surface=open_dome,
+        pressers=presser,
+        min_surface_clearance_m=0.0015,
+        presser_clearance_m=0.0005,
+        thickness_compress=0.45,
+        preserve_length=True,
+    )
+    assert rep["indented_vertices"] > 0
+    assert rep["min_surface_clearance_m"] >= 0.0015 - 1e-4
+    curv = curve.curve_curvature(indented)
+    assert curv["worst_kink_deg"] < 45.0, f"open-rim hairpin fold detected: {curv['worst_kink_deg']:.1f} deg"
+    # Hanging tips well below the open rim (y < -0.12) must remain hanging below y = -0.10, never teleported to rim.
+    orig_pos = strands.point["position"]
+    new_pos = indented.point["position"]
+    deep_hanging = orig_pos[:, 1] < -0.12
+    assert bool((new_pos[deep_hanging, 1] < -0.10).all())
+    assert float(np.linalg.norm(new_pos[deep_hanging] - orig_pos[deep_hanging], axis=1).max()) < 0.03
+
+
+def test_curve_resolve_overlap_pinched_rigid_layer_yields_without_deadlock() -> None:
+    # P2-4: Outer layer placed too close to backing surface to fit inner + outer + clearance below it.
+    # Inner is pinned against backing surface, so outer must yield outward cleanly instead of deadlocking.
+    backing = _box_mesh((-0.5, -0.5, -0.1), (0.5, 0.5, 0.0))
+    n = 11
+    ys = np.linspace(0.25, -0.25, n, dtype=np.float32)
+    # Backing top is z=0. Thickness=0.006 (r=0.003), min_surface_clearance=0.002 -> inner floor z >= 0.005.
+    # Outer sits at z=0.006 (leaving only 0.001m < r_in + r_out + clearance = 0.008m).
+    in_pts = np.column_stack([np.zeros(n, dtype=np.float32), ys, np.full(n, 0.005, dtype=np.float32)])
+    out_pts = np.column_stack([np.zeros(n, dtype=np.float32), ys, np.full(n, 0.006, dtype=np.float32)])
+    pts = np.vstack([in_pts, out_pts])
+    edges = np.asarray(
+        [[i, i + 1] for i in range(n - 1)] + [[n + i, n + i + 1] for i in range(n - 1)],
+        dtype=np.uint32,
+    )
+    e_inner = np.asarray([True] * (n - 1) + [False] * (n - 1), dtype=bool)
+    curves = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(2 * n, 0.02, dtype=np.float32),
+            "curve_thickness": np.full(2 * n, 0.006, dtype=np.float32),
+            "curve_twist": np.zeros(2 * n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (2 * n, 1)),
+        },
+        edge={"point": edges, "region/inner": e_inner, "region/outer": ~e_inner},
+        whole={"deliver": False},
+    )
+    resolved, rep = curve.curve_resolve_overlap(
+        curves,
+        surface=backing,
+        layer_order=["outer", "inner"],
+        min_clearance_m=0.002,
+        min_surface_clearance_m=0.002,
+        radius_mode="anisotropic",
+        iterations=40,
+        pin_root=False,
+    )
+    assert rep["converged"] is True
+    assert rep["overlaps_after"] == 0
+    assert rep["min_surface_clearance_m"] >= 0.002 - 1e-4
+    assert curve.curve_curvature(resolved)["worst_kink_deg"] < 45.0
+    # Outer strand must have yielded outward (+Z) above inner strand.
+    out_z = resolved.point["position"][n:, 2]
+    in_z = resolved.point["position"][:n, 2]
+    assert float(out_z.min()) > float(in_z.max()) + 0.007

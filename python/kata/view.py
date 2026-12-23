@@ -120,6 +120,41 @@ def _pattern_list(raw: Any) -> list[str] | None:
     return list(raw)
 
 
+def _filter_hidden_empty(
+    look_dict: Mapping[str, Any],
+    meshes: Mapping[str, Any],
+    skipped_empty: Sequence[str],
+) -> dict[str, Any]:
+    native_look = dict(look_dict)
+    raw_hide = _pattern_list(native_look.get("hide"))
+    if raw_hide is None or not skipped_empty:
+        return native_look
+    filtered_hide = [
+        pat
+        for pat in raw_hide
+        if any(_matches_part_pattern(pat, slot) for slot in meshes)
+        or not any(_matches_part_pattern(pat, slot) for slot in skipped_empty)
+    ]
+    if filtered_hide:
+        native_look["hide"] = filtered_hide
+    else:
+        native_look.pop("hide", None)
+    return native_look
+
+
+def _is_slot_excluded(slot: str, look_dict: Mapping[str, Any]) -> bool:
+    hide = _pattern_list(look_dict.get("hide")) or []
+    if any(_matches_part_pattern(pat, slot) for pat in hide):
+        return True
+    raw_only = look_dict.get("only")
+    if raw_only is None:
+        return False
+    only = _pattern_list(raw_only)
+    if only is None:
+        return False
+    return not any(_matches_part_pattern(pat, slot) for pat in only)
+
+
 def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] | None:
     hide = _pattern_list(look_dict.get("hide"))
     raw_only = look_dict.get("only")
@@ -580,10 +615,12 @@ def render(
         else:
             skipped_empty.append(slot)
 
-    extra_warnings = [f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in skipped_empty]
+    warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, parsed.look_dict)]
+    extra_warnings = [f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty]
     extra_defaults: list[str] = []
+    native_look = _filter_hidden_empty(parsed.look_dict, meshes, skipped_empty)
     if parsed.attribute is not None:
-        visible = _visible_slots(list(meshes), parsed.look_dict)
+        visible = _visible_slots(list(meshes), native_look)
         if visible:
             attr_warnings, attr_defaults = _apply_attribute_colors(parsed.attribute, geometries, meshes, visible)
             extra_warnings.extend(attr_warnings)
@@ -593,12 +630,12 @@ def render(
         drawn = native.render(
             {"meshes": meshes, "materials": materials, "images": images},
             camera_data,
-            look=parsed.look_dict or None,
+            look=native_look or None,
             size=size,
         )
     except ValueError as err:
-        if skipped_empty and "no geometry to frame" in str(err):
-            detail = ", ".join(skipped_empty)
+        if warned_empty and "no geometry to frame" in str(err):
+            detail = ", ".join(warned_empty)
             message = f"{err}; skipped empty geometry slot(s): {detail} (no faces or edges)"
             raise ValueError(message) from err
         raise

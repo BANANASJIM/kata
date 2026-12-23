@@ -597,8 +597,10 @@ struct SolverContext<'a> {
     parent: &'a [Option<usize>],
     depth: &'a [usize],
     shingle_signs: &'a BTreeMap<(usize, usize), f64>,
+    backing: Option<&'a SignedSurface>,
     mode: RadiusMode,
     min_clearance_m: f64,
+    min_surface_clearance_m: f64,
     root_fade_u: f64,
     convergence_tol_m: f64,
 }
@@ -647,7 +649,7 @@ impl SolverContext<'_> {
         if self.root_fade_u > 1e-12 {
             let u_a = (self.u_norm[va] - self.u_norm[ua]).mul_add(s, self.u_norm[ua]);
             let u_b = (self.u_norm[vb] - self.u_norm[ub]).mul_add(t, self.u_norm[ub]);
-            // Only fade when BOTH endpoints sit buried inside the crown canopy; any exposed mid/tip stays at 1.0.
+            // Only fade when BOTH endpoints sit buried inside the top canopy; any exposed mid/tip stays at 1.0.
             let u_max = u_a.max(u_b);
             if u_max < self.root_fade_u {
                 clearance_scale *= smoothstep(0.0, self.root_fade_u, u_max);
@@ -751,9 +753,57 @@ impl SolverContext<'_> {
         }
 
         // Layer priority split: outer (smaller rank) pushes inner cleanly; equal rank splits 50/50.
+        // When a backing surface pins `inner` at `min_surface_clearance_m`, let `outer` yield outward
+        // for the unabsorbable portion of the inward push so tight 2-tier pinches never deadlock.
         let (share_a, share_b) = match ra_rank.cmp(&rb_rank) {
-            Ordering::Less => (0.0, 1.0),
-            Ordering::Greater => (1.0, 0.0),
+            Ordering::Less => {
+                let mut s_out = 0.0_f64;
+                let mut s_in = 1.0_f64;
+                if let Some(surf) = self.backing
+                    && mob_a > 1e-9
+                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, cb)
+                {
+                    let surf_r_in = match self.mode {
+                        RadiusMode::Thickness => 0.5 * th_b,
+                        RadiusMode::Width => 0.5 * w_b,
+                        RadiusMode::Anisotropic => section_support_radius(0.5 * w_b, 0.5 * th_b, tb, nb, tw_b, n_s),
+                    };
+                    let headroom = sd_in - (self.min_surface_clearance_m + surf_r_in);
+                    let inward_comp = (-dir).dot(n_s);
+                    if inward_comp > 1e-3 && pen > 1e-12 {
+                        let absorbable = headroom.max(0.0) / inward_comp;
+                        if absorbable < pen {
+                            s_in = (absorbable / pen).clamp(0.0, 1.0);
+                            s_out = 1.0 - s_in;
+                        }
+                    }
+                }
+                (s_out, s_in)
+            }
+            Ordering::Greater => {
+                let mut s_in = 1.0_f64;
+                let mut s_out = 0.0_f64;
+                if let Some(surf) = self.backing
+                    && mob_b > 1e-9
+                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, ca)
+                {
+                    let surf_r_in = match self.mode {
+                        RadiusMode::Thickness => 0.5 * th_a,
+                        RadiusMode::Width => 0.5 * w_a,
+                        RadiusMode::Anisotropic => section_support_radius(0.5 * w_a, 0.5 * th_a, ta, na, tw_a, n_s),
+                    };
+                    let headroom = sd_in - (self.min_surface_clearance_m + surf_r_in);
+                    let inward_comp = dir.dot(n_s);
+                    if inward_comp > 1e-3 && pen > 1e-12 {
+                        let absorbable = headroom.max(0.0) / inward_comp;
+                        if absorbable < pen {
+                            s_in = (absorbable / pen).clamp(0.0, 1.0);
+                            s_out = 1.0 - s_in;
+                        }
+                    }
+                }
+                (s_in, s_out)
+            }
             Ordering::Equal => {
                 let sum = mob_a + mob_b;
                 (mob_a / sum, mob_b / sum)
@@ -1051,8 +1101,10 @@ pub fn curve_resolve_overlap(
         parent: &parent,
         depth: &depth,
         shingle_signs: &empty_signs,
+        backing: backing.as_deref(),
         mode,
         min_clearance_m: spec.min_clearance_m,
+        min_surface_clearance_m: spec.min_surface_clearance_m,
         root_fade_u: spec.root_fade_u,
         convergence_tol_m: spec.convergence_tol_m,
     };

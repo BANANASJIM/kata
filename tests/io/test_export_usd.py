@@ -1529,3 +1529,42 @@ def test_usd_edge_seam_lossless_roundtrip_with_and_without_creases(tmp_path: Pat
     assert by_edge[(1, 2)][1] is True
     assert by_edge[(2, 5)][0] == pytest.approx(0.0)
     assert by_edge[(2, 5)][1] is True
+
+
+def test_usd_curves_guide_attrs_and_deliver_flag_roundtrip(tmp_path: Path) -> None:
+    # P2-1 & P2-5: BasisCurves round-trips curve_root_uv, guide_index, guide_weight, and whole["deliver"]=False.
+    pts = np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    root_uv = np.array([[0.25, 0.75], [0.25, 0.75], [0.25, 0.75]], dtype=np.float32)
+    guide_index = np.array([3, 3, 3], dtype=np.int32)
+    guide_weight = np.array([0.85, 0.85, 0.85], dtype=np.float32)
+    curves = Geometry(
+        point={
+            "id": np.array([10, 11, 12], dtype=np.uint64),
+            "position": pts,
+            "curve_root_uv": root_uv,
+            "guide_index": guide_index,
+            "guide_weight": guide_weight,
+        },
+        edge={"point": np.array([[0, 1], [1, 2]], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    helper_mesh = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]]).replace(whole={"deliver": False})
+    usda = tmp_path / "guides_deliver.usda"
+    _, exp_rep = kata.export_usd(
+        {"part/guides": curves, "part/cage": helper_mesh},
+        path=usda,
+        include_non_deliver=True,
+    )
+    assert not exp_rep["losses"], exp_rep["losses"]
+
+    reloaded, read_rep = kata.io.external.read(usda)
+    assert not read_rep["losses"], read_rep["losses"]
+    back_curves = reloaded["part/guides"]
+    back_mesh = reloaded["part/cage"]
+    assert isinstance(back_curves, Geometry)
+    assert isinstance(back_mesh, Geometry)
+    np.testing.assert_allclose(back_curves.point["curve_root_uv"], root_uv, atol=1e-6)
+    np.testing.assert_array_equal(back_curves.point["guide_index"], guide_index)
+    np.testing.assert_allclose(back_curves.point["guide_weight"], guide_weight, atol=1e-6)
+    assert back_curves.whole.get("deliver") is False
+    assert back_mesh.whole.get("deliver") is False
