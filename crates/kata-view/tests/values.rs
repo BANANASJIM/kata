@@ -350,3 +350,121 @@ fn attribute_shader_uses_vertex_and_triangle_colors_without_altering_measurement
     assert!(px_t0[0] > 240 && px_t0[2] < 15, "{px_t0:?}");
     assert!(px_t1[2] > 240 && px_t1[0] < 15, "{px_t1:?}");
 }
+
+#[test]
+fn polygroup_shader_shades_triangle_colors_with_lighting_and_preserves_measurements() {
+    let mesh = quad();
+    let tri_colors = [[0.75f32, 0.38, 0.36, 1.0], [0.35, 0.56, 0.72, 1.0]];
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [32, 32];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0});
+    let input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: None,
+            edges: &[],
+            triangle_colors: &tri_colors,
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let clay = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("clay".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("clay render");
+    let lit = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("polygroup".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("polygroup render");
+    let dark_light = serde_json::from_value(json!({
+        "lights": [{"frame": "camera", "direction": [0.0, 0.0, -1.0], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+        "ambient": {"color": [1.0, 1.0, 1.0], "intensity": 0.25},
+        "time": 0.0,
+        "seed": 0
+    }))
+    .expect("lighting");
+    let dim = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("polygroup".to_owned())),
+            lighting: Some(dark_light),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("dim polygroup render");
+
+    assert_eq!(clay.id, lit.id);
+    assert_eq!(clay.depth, lit.depth);
+    assert_eq!(clay.normal, lit.normal);
+    // Warm rose triangle vs cool blue triangle remain distinct and respond to lighting.
+    let px_t0 = lit.color[24 * 32 + 24];
+    let px_t1 = lit.color[8 * 32 + 8];
+    assert!(px_t0[0] > px_t0[2] + 30, "{px_t0:?}");
+    assert!(px_t1[2] > px_t1[0] + 30, "{px_t1:?}");
+    let dim_t0 = dim.color[24 * 32 + 24];
+    assert!(px_t0[0] > dim_t0[0] + 40, "lit={px_t0:?} dim={dim_t0:?}");
+}
+
+#[test]
+fn polygroup_shader_handles_zero_normals_without_nan() {
+    let mesh = quad();
+    let tri_colors = [[0.75f32, 0.38, 0.36, 1.0], [0.35, 0.56, 0.72, 1.0]];
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [32, 32];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0});
+    let zero_normals = kata_model::Column::from(vec![[0.0f32; 3]; mesh.positions.len()]);
+    let zero_input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: Some(zero_normals),
+            edges: &[],
+            triangle_colors: &tri_colors,
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let zero_poly = render_values(
+        &zero_input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("polygroup".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("zero-normal polygroup render");
+    let z_px = zero_poly.color[24 * 32 + 24];
+    assert!(z_px[0] > 90 && z_px[0] > z_px[2] + 15, "zero-normal={z_px:?}");
+}

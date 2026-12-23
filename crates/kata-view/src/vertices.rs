@@ -49,7 +49,9 @@ fn pack_vertex(
     let [fu, fv] = attr(mesh, "flow", idx).unwrap_or_default();
     let [tx, ty, tz, tw] = tangent_attr(mesh, idx);
     let [u1, v1] = attr(mesh, "uv1", idx).unwrap_or([u0, v0]);
-    let [cr, cg, cb, ca] = color_override.unwrap_or_else(|| color_attr(mesh, idx));
+    let base_color = color_attr(mesh, idx);
+    let [cr, cg, cb, ca] =
+        color_override.map_or(base_color, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_color[3]]);
     [
         x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1, cr, cg, cb,
         ca,
@@ -165,8 +167,10 @@ pub fn append_ribbon(out: &mut Vec<Vertex>, indices: &mut Vec<u32>, part: &Shown
         let v_u = attr::<1>(mesh, "curve_u", u).map_or(0.0, |[x]| x);
         let v_v = attr::<1>(mesh, "curve_u", v).map_or(1.0, |[x]| x);
         let edge_color = part.edge_colors.get(edge_idx).copied();
-        let col_u = edge_color.unwrap_or_else(|| color_attr(mesh, u));
-        let col_v = edge_color.unwrap_or_else(|| color_attr(mesh, v));
+        let base_u = color_attr(mesh, u);
+        let base_v = color_attr(mesh, v);
+        let col_u = edge_color.map_or(base_u, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_u[3]]);
+        let col_v = edge_color.map_or(base_v, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_v[3]]);
         let p_u = part.points[u];
         let p_v = part.points[v];
         let make = |p: [f32; 3], t: [f32; 3], uv: [f32; 2], art: [f32; 3], signed_hw: f32, c: [f32; 4]| -> Vertex {
