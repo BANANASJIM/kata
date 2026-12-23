@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -237,6 +237,21 @@ def test_twist_chain_refuses_what_it_cannot_share_out() -> None:
     for weights in ([0.5], [0.5, 1.5], [-0.1, 0.5], [0.5, float("nan")]):
         with pytest.raises(ValueError, match="weights"):
             rig.twist_chain(s, "a", "b", weights=weights)
+    mistyped: list[Any] = [
+        [True, 0.5],
+        [0.5, np.False_],
+        np.array([True, False]),
+        ["0.25", "0.5"],
+        ["low", 0.5],
+        "01",
+    ]
+    for weights in mistyped:
+        with pytest.raises(TypeError, match="weights"):
+            rig.twist_chain(s, "a", "b", weights=weights)
+    bad_axes: list[Any] = ["", "XY", "YZ", "XYZ", "x"]
+    for axis in bad_axes:
+        with pytest.raises(ValueError, match="axis"):
+            rig.twist_chain(s, "a", "b", axis=axis)
     with pytest.raises(ValueError, match="already exists"):
         rig.twist_chain(rig.twist_chain(s, "a", "b")["skeleton"], "a", "b")
 
@@ -353,8 +368,14 @@ def test_pose_skeleton_from_sample_preserves_scale_and_bakes() -> None:
         rig.pose_skeleton(scaled, sample=sample, turns=TURN)
     with pytest.raises(ValueError, match="Choose"):
         rig.pose_skeleton(scaled, sample=sample, pose=Data({}))
-    with pytest.raises(ValueError, match="drivers"):
-        rig.pose_skeleton(scaled, sample=sample, drivers={"mid": {"source": "root", "weight": 0.5}})
+    drive = {"mid": {"source": "root", "weight": 0.5}}
+    for drivers in (drive, Data(drive)):
+        with pytest.raises(ValueError, match="drivers"):
+            rig.pose_skeleton(scaled, sample=sample, drivers=drivers)
+    empty: tuple[dict[str, Any] | Data, ...] = ({}, Data({}))
+    for undriven in empty:
+        same = rig.pose_skeleton(scaled, sample=sample, drivers=undriven)
+        np.testing.assert_array_equal(rig.world_matrices(same), rig.world_matrices(reconstructed))
     bad_sample = Data({"names": list(scaled.names)}, {"matrices": np.zeros((1, 4, 4), dtype=np.float32)})
     with pytest.raises(ValueError, match="shape"):
         rig.pose_skeleton(scaled, sample=bad_sample)

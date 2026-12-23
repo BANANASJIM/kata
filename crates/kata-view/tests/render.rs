@@ -555,14 +555,21 @@ fn stencil_pass_opacity_is_strict_and_reports_a_pass_that_cannot_blend() {
         let error = over_occluder("alpha", &json!({"opacity": bad})).expect_err("refused");
         assert!(error.to_string().contains("material/back"), "{error}");
     }
-    let out = over_occluder("none", &json!({"opacity": 0.5})).expect("render");
-    let lost: Vec<&str> = out
-        .coverage
-        .iter()
-        .flat_map(|found| &found.losses)
-        .map(|loss| loss.semantic.as_str())
-        .collect();
-    assert_eq!(lost, ["draw.stencil.passes.over.opacity"]);
+    let solid = over_occluder("none", &json!({})).expect("render");
+    assert_eq!(solid.color[3 * 8 + 2], [255, 0, 0, 255]);
+    for opacity in [0.5, 0.0, -0.0] {
+        let out = over_occluder("none", &json!({"opacity": opacity})).expect("render");
+        let lost: Vec<(&str, &str)> = out
+            .coverage
+            .iter()
+            .flat_map(|found| &found.losses)
+            .map(|loss| (loss.semantic.as_str(), loss.reason))
+            .collect();
+        assert_eq!(lost, [("draw.stencil.passes.over.opacity", "unread")]);
+        // Only the composited color shows a lost alpha: `linear` comes back opaque.
+        assert_eq!(out.color, solid.color, "opacity {opacity}");
+        assert_eq!(out.linear, solid.linear, "opacity {opacity}");
+    }
 }
 
 #[test]

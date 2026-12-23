@@ -4,7 +4,7 @@ use kata_kernel::{inverted, joint_positions, matrix, world_matrices};
 use kata_model::PartTree;
 use serde_json::{Value, json};
 
-use crate::{Kind, Manifest, Profile, entry, profile::RangeMap};
+use crate::{Error, Kind, Manifest, Profile, entry, profile::RangeMap};
 
 /// `VRMC_vrm.lookAt` from the eye joints, or from the gaze expressions when an eye joint is missing.
 pub fn look_at(
@@ -13,7 +13,7 @@ pub fn look_at(
     humanoid: &BTreeMap<String, usize>,
     expressions: &Value,
     manifest: &mut Manifest,
-) -> Option<Value> {
+) -> Result<Option<Value>, Error> {
     let rules = &profile.look_at;
     let joint = |bone: &String| humanoid.get(bone).copied();
     let [left, right] = &rules.eyes;
@@ -39,9 +39,14 @@ pub fn look_at(
             );
         }
         entry(manifest, kind, "lookAt", note);
-        return Some(written);
+        return Ok(Some(written));
     }
-    rules
+    if rules.bone_override {
+        return Err(Error::Input(
+            "look_at_output_scale requires both eye joints in mapping".into(),
+        ));
+    }
+    Ok(rules
         .expressions
         .iter()
         .any(|name| expressions["preset"][name]["morphTargetBinds"].is_array())
@@ -54,7 +59,7 @@ pub fn look_at(
                  picks where the gaze starts",
             );
             ranges("expression", &rules.expression)
-        })
+        }))
 }
 
 fn ranges(kind: &str, range: &RangeMap) -> Value {
@@ -101,7 +106,9 @@ mod tests {
         let wide = vrm1().with_look_at_output_scale(25.0).expect("in range");
         for (profile, scale) in [(vrm1(), 10.0), (wide, 25.0)] {
             let humanoid = eye_joints(&profile);
-            let written = look_at(&eyed(1.0), &profile, &humanoid, &json!({}), &mut Manifest::new()).expect("eyes");
+            let written = look_at(&eyed(1.0), &profile, &humanoid, &json!({}), &mut Manifest::new())
+                .expect("valid")
+                .expect("eyes");
             for range in ["HorizontalInner", "HorizontalOuter", "VerticalDown", "VerticalUp"] {
                 let want = json!({"inputMaxValue": 90.0, "outputScale": scale});
                 assert_eq!(written[format!("rangeMap{range}")], want);
@@ -115,6 +122,30 @@ mod tests {
     }
 
     #[test]
+    fn a_set_output_scale_needs_both_eye_joints() {
+        let vrm1 = || Profile::builtin("vrm1").expect("vrm1");
+        let set = vrm1().with_look_at_output_scale(25.0).expect("in range");
+        let both = eye_joints(&set);
+        let gaze = json!({"preset": {"lookUp": {"morphTargetBinds": []}}});
+        for missing in [&set.look_at.eyes[..], &set.look_at.eyes[..1], &set.look_at.eyes[1..]] {
+            let mut humanoid = both.clone();
+            humanoid.retain(|bone, _| !missing.contains(bone));
+            for (expressions, kind) in [(&json!({}), None), (&gaze, Some("expression"))] {
+                let write = |profile| look_at(&eyed(1.0), profile, &humanoid, expressions, &mut Manifest::new());
+                let error = write(&set).expect_err("no eye joints");
+                assert!(matches!(&error, Error::Input(_)), "{error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("look_at_output_scale requires both eye joints")
+                );
+                let written = write(&vrm1()).expect("the profile's own scale");
+                assert_eq!(written.as_ref().map(|found| found["type"].as_str()), kind.map(Some));
+            }
+        }
+    }
+
+    #[test]
     fn a_head_without_an_inverse_gets_no_offset() {
         let profile = Profile::builtin("vrm1").expect("vrm1");
         let humanoid = eye_joints(&profile);
@@ -124,7 +155,9 @@ mod tests {
             (f32::NAN, Value::Null),
         ] {
             let mut manifest = Manifest::new();
-            let written = look_at(&eyed(scale), &profile, &humanoid, &json!({}), &mut manifest).expect("eye joints");
+            let written = look_at(&eyed(scale), &profile, &humanoid, &json!({}), &mut manifest)
+                .expect("valid")
+                .expect("eye joints");
             assert_eq!(written["type"], "bone");
             assert_eq!(written.get("offsetFromHeadBone").is_some(), offset.is_array());
             assert_eq!(written["offsetFromHeadBone"], offset);

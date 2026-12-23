@@ -17,7 +17,7 @@ type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
 _MAT_SIZE = 4
 _MIN_CHAIN_JOINTS = 2
-_ROLL_AXES = "XYZ"
+_ROLL_AXES = ("X", "Y", "Z")
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 
 
@@ -546,11 +546,7 @@ def _twist_shares(count: int, weights: Sequence[float] | None) -> NDArray[np.flo
         raise ValueError(message)
     if weights is None:
         return np.arange(1, count + 1) / (count + 1)
-    shares = np.asarray(weights, dtype=np.float64)
-    if shares.shape != (count,) or not ((shares >= 0.0) & (shares <= 1.0)).all():
-        message = f"weights must hold {count} numbers in [0, 1], one per twist joint; got {weights!r}"
-        raise ValueError(message)
-    return shares
+    return selection.parse_unit_weights(weights, count)
 
 
 @register(id="twist_chain")
@@ -594,7 +590,13 @@ def twist_chain(  # noqa: PLR0913
         message = f"{parent!r} and {child!r} share a pivot, so there is no line to twist about"
         raise ValueError(message)
     line = offset / length
-    along = int(np.argmax(np.abs(line))) if axis is None else _ROLL_AXES.index(axis)
+    if axis is None:
+        along = int(np.argmax(np.abs(line)))
+    elif axis in _ROLL_AXES:
+        along = _ROLL_AXES.index(axis)
+    else:
+        message = f"axis must be one of {_ROLL_AXES} or None, got {axis!r}"
+        raise ValueError(message)
     # Roll about an axis and about its opposite is the same turn, so the nearer end of the axis goes on the line.
     near = np.copysign(np.eye(3)[along], line[along])
     arc = np.append(np.cross(near, line), 1.0 + near @ line)
@@ -944,8 +946,9 @@ def pose_skeleton(  # noqa: PLR0913
     if sum(sources) > 1:
         message = "Choose one of pose, sample, turns or transforms and targets"
         raise ValueError(message)
+    driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
     if sample is not None:
-        if drivers:
+        if driven:
             message = "pose_skeleton does not support drivers with sample"
             raise ValueError(message)
         return _pose_from_sample(skeleton, sample, bake=bake)
@@ -953,7 +956,6 @@ def pose_skeleton(  # noqa: PLR0913
         message = "pose_skeleton does not support scale transforms"
         raise ValueError(message)
     resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
-    driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
     return _updated(
         skeleton,
         native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake),

@@ -34,6 +34,9 @@ pub struct LookAt {
     pub expressions: Vec<String>,
     pub bone: RangeMap,
     pub expression: RangeMap,
+    /// Whether the caller set the bone range, which then has to reach the file.
+    #[serde(skip)]
+    pub bone_override: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -117,6 +120,7 @@ impl Profile {
             )));
         }
         range.output_scale = degrees;
+        self.look_at.bone_override = true;
         Ok(self)
     }
 

@@ -152,7 +152,7 @@ def _translate_anisotropy(
         open_pbr["specular_roughness_anisotropy"] = _channel_binding(
             _binding(aniso_tex, subject=subject, losses=losses), "b", strength
         )
-        if not _follows_tangent(images[aniso_tex["image"]][0]):
+        if strength > _EPS and not _follows_tangent(images[aniso_tex["image"]][0]):
             losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
     elif strength > _EPS:
         open_pbr["specular_roughness_anisotropy"] = strength

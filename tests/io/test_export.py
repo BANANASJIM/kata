@@ -1945,12 +1945,17 @@ def test_external_read_reports_only_anisotropy_directions_off_the_tangent(
     assert any("RG tangent direction" in loss for loss in report["losses"]) is not lossless
 
 
-def test_external_read_takes_the_format_default_of_no_strength_for_an_anisotropy_map(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fields", [{}, {"anisotropyStrength": 0.0}])
+def test_external_read_loses_no_direction_from_an_anisotropy_map_without_strength(
+    tmp_path: Path, fields: dict[str, float]
+) -> None:
     file = tmp_path / "aniso.gltf"
-    file.write_text(json.dumps(_anisotropy_gltf([255, 128, 90])))
-    material = kata.io.external.read(file)[0]["material/m"]
+    file.write_text(json.dumps(_anisotropy_gltf([128, 255, 90], **fields)))
+    values, report = kata.io.external.read(file)
+    material = values["material/m"]
     assert isinstance(material, Data)
     assert material.value["open_pbr"]["specular_roughness_anisotropy"]["factor"] == 0.0
+    assert not any("anisotropy" in loss for loss in report["losses"])
 
 
 def test_vrm_mtoon_textured_outline_color_logs_loss_and_preserves_factor() -> None:
@@ -2153,6 +2158,30 @@ def test_vrm_look_at_output_scale_is_strict(scale: float) -> None:
     mapping = _with_eyes(values)
     with pytest.raises(ValueError, match="look_at_output_scale"):
         kata.export_vrm(values, meta=META, mapping=mapping, look_at_output_scale=scale)
+
+
+@pytest.mark.parametrize("scale", [True, False, np.True_])
+def test_vrm_look_at_output_scale_is_not_a_switch(*, scale: bool) -> None:
+    values = _humanoid_values()
+    mapping = _with_eyes(values)
+    with pytest.raises(TypeError, match="look_at_output_scale"):
+        kata.export_vrm(values, meta=META, mapping=mapping, look_at_output_scale=scale)
+
+
+@pytest.mark.parametrize("eyes", [(), ("eye.L",), ("eye.R",)])
+@pytest.mark.parametrize("gaze", [False, True])
+def test_vrm_look_at_output_scale_needs_both_eye_joints(eyes: tuple[str, ...], *, gaze: bool) -> None:
+    values = _humanoid_values()
+    bones = _with_eyes(values)["bones"]
+    mapping: dict[str, Any] = {"bones": BONES | {eye: bones[eye] for eye in eyes}}
+    if gaze:
+        mapping["expressions"] = {"eye.look_up": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}]}
+    with pytest.raises(ValueError, match="look_at_output_scale requires both eye joints in mapping"):
+        kata.export_vrm(values, meta=META, mapping=mapping, look_at_output_scale=25.0)
+
+    vrm, _ = kata.export_vrm(values, meta=META, mapping=mapping)
+    look_at = _gltf_json(vrm)["extensions"]["VRMC_vrm"].get("lookAt")
+    assert (look_at["type"] if look_at else None) == ("expression" if gaze else None)
 
 
 def test_vrm_rest_bake_names_the_unskinned_parts_it_leaves() -> None:

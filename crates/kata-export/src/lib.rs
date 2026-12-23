@@ -450,7 +450,7 @@ pub fn export_mtoon(
             format!("{binds} morph binds written as expressions"),
         );
     }
-    let look_at = look_at(&target, profile, &humanoid, &expressions, &mut manifest);
+    let look_at = look_at(&target, profile, &humanoid, &expressions, &mut manifest)?;
     let not_written: Vec<&str> = profile
         .not_written
         .iter()

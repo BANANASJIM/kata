@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
+
 from kata.core import packing
 from kata.core.value import Data, Geometry
 from kata.io.export.common import (
@@ -219,6 +221,9 @@ def export_vrm(  # noqa: PLR0913
     if shading_normals not in ("bake_to_normal", "keep"):
         message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
+    if isinstance(look_at_output_scale, bool | np.bool_):
+        message = f"look_at_output_scale must be a number of degrees, got {look_at_output_scale!r}"
+        raise TypeError(message)
     manifest: list[dict[str, Any]] = []
     skeleton = _extract_skeleton(values)
     export_values = _filter_faceless_geometries(values, manifest)
