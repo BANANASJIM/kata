@@ -2112,7 +2112,7 @@ def test_export_keeps_corner_columns_beside_face_columns_of_their_names(tmp_path
         },
         whole={"materials": ("material/sheet",)},
     )
-    values = {"part/sheet": sheet, "material/sheet": Data(base), "image/base": texture}
+    values: dict[str, Value] = {"part/sheet": sheet, "material/sheet": Data(base), "image/base": texture}
     glb, report = kata.export_glb(values)
     written = _gltf_json(glb)["meshes"][0]["primitives"][0]["attributes"]
     assert written.keys() == {"POSITION", "NORMAL", "TEXCOORD_0", "TEXCOORD_1", "COLOR_0"}

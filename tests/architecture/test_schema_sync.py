@@ -198,7 +198,7 @@ def test_built_in_morphs_are_registered() -> None:
     parts.append(layer.layer_transfer(triangle, triangle, responses={"lift": lift}))
 
     emitted = {name.removeprefix(packing.MORPH) for g in parts for name in g.point if name.startswith(packing.MORPH)}
-    assert {"eye.blink_arc", "eye.lower_lift", "eye.yaw_sin.L", "retract.L"} <= emitted
+    assert {"eye.blink_arc.L", "eye.lower_lift.L", "eye.yaw_sin.L", "retract.L"} <= emitted
     assert {"expression.lift", "response.lift"} <= emitted
     unregistered = {name for name in emitted if name not in names and not name.startswith(prefixes)}
     assert not unregistered, "register these in assets/protocol.json as controls or internal_morphs"
