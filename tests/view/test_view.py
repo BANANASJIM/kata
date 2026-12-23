@@ -965,3 +965,120 @@ def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors(
             look={"shader": "attribute", "attribute": "ao", "only": "panel"},
             size=(32, 32),
         )
+
+
+def test_hybrid_normal_map_opengl_green_up_and_vertex_tangent_tbn() -> None:
+    # OpenGL/glTF +G normal map ([128, 220, 220]) tilts normals toward +Y (up): must be bright under top light
+    # and dark under bottom light for both derivative TBN (no vertex tangent) and MikkTSpace vertex tangent.
+    nrm_img = kata.Image(np.full((8, 8, 4), [128, 220, 220, 255], dtype=np.uint8), "linear")
+    mat = kata.Data(
+        {
+            "open_pbr": {
+                "base_color": [1.0, 1.0, 1.0],
+                "specular_roughness": 1.0,
+                "geometry_normal": {"image": "image/nrm", "scale": 1.0},
+            }
+        }
+    )
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    top_light = {
+        "lights": [{"frame": "camera", "direction": [0.0, 1.0, 0.1], "color": [1.0, 1.0, 1.0], "intensity": 2.5}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    bot_light = {
+        "lights": [{"frame": "camera", "direction": [0.0, -1.0, 0.1], "color": [1.0, 1.0, 1.0], "intensity": 2.5}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+
+    quad_no_tan = _quad(material="material/nrm", with_uv=True)
+    quad_with_tan = quad_no_tan.replace(corner={"tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (4, 1)).astype(np.float32)})
+
+    top_lums: list[float] = []
+    for geom in (quad_no_tan, quad_with_tan):
+        vals = {"panel": geom, "material/nrm": mat, "image/nrm": nrm_img}
+        pic_top = kata.render(vals, cam, look={"shader": "pbr", "lighting": top_light}, size=(32, 32))
+        pic_bot = kata.render(vals, cam, look={"shader": "pbr", "lighting": bot_light}, size=(32, 32))
+        top_lum = float(pic_top.images["color"].pixels[16, 16, :3].mean())
+        bot_lum = float(pic_bot.images["color"].pixels[16, 16, :3].mean())
+        assert top_lum > 100.0
+        assert top_lum > bot_lum * 3.0
+        top_lums.append(top_lum)
+    assert abs(top_lums[0] - top_lums[1]) <= 2.0
+
+
+def test_hybrid_double_sided_backface_anisotropy_and_transfer_flow_tangent() -> None:
+    inv_s2 = float(1.0 / np.sqrt(2.0))
+    mat = kata.Data(
+        {
+            "open_pbr": {"base_color": [1.0, 1.0, 1.0]},
+            "kata_toon": {
+                "specular_band": {
+                    "strength": 1.0,
+                    "width": 0.1,
+                    "shift": 0.0,
+                    "color": [1.0, 1.0, 1.0],
+                    "sharpness": 0.9,
+                }
+            },
+            "draw": {"double_sided": True},
+        }
+    )
+    quad = _quad(material="material/hair", with_uv=True).replace(
+        corner={
+            "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+            "flow": np.tile([[inv_s2, inv_s2]], (4, 1)).astype(np.float32),
+        }
+    )
+
+    # Diagonal 45-deg world tangent T = (+X + +Y)/sqrt(2).
+    # Front camera (+Z): camera (right, up, forward) = (+X, +Y, +Z), so cam dir [-1, 1, 0.5] -> world (-1, +1, +0.5)
+    # (H perp to T -> bright) and [1, 1, 0.5] -> world (+1, +1, +0.5) (H aligned with T -> dark).
+    # Back camera (-Z): camera (right, up, forward) = (-X, +Y, -Z), so cam dir [+1, 1, 0.5] -> world (-1, +1, -0.5)
+    # (H perp to T -> bright) and [-1, 1, 0.5] -> world (+1, +1, -0.5) (H aligned with T -> dark).
+    cam_front = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    cam_back = {"position": [0.0, 0.0, -2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+
+    def render_aniso(geom: kata.Geometry, cam: dict[str, object], light_dir: list[float]) -> float:
+        lighting = {
+            "lights": [{"frame": "camera", "direction": light_dir, "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+            "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+            "time": 0.0,
+            "seed": 0,
+        }
+        pic = kata.render(
+            {"panel": geom, "material/hair": mat},
+            cam,
+            look={"shader": "debug.anisotropy", "lighting": lighting},
+            size=(32, 32),
+        )
+        return float(pic.images["color"].pixels[16, 16, :3].mean())
+
+    front_perp = render_aniso(quad, cam_front, [-1.0, 1.0, 0.2])
+    front_par = render_aniso(quad, cam_front, [1.0, 1.0, 0.2])
+    back_perp = render_aniso(quad, cam_back, [1.0, 1.0, 0.2])
+    back_par = render_aniso(quad, cam_back, [-1.0, 1.0, 0.2])
+    assert front_perp > 180.0
+    assert front_par < 40.0
+    assert back_perp > 180.0
+    assert back_par < 40.0
+
+    # transfer_proxy_normals with transfer_flow=True AND transfer_tangent=True must not double-rotate flow.
+    base_quad = _quad(material="material/hair", with_uv=True)
+    proxy = base_quad.replace(
+        corner={
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+            "tangent": np.tile([[0.0, 1.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+        }
+    )
+    both, _ = shading.transfer_proxy_normals(base_quad, proxy, transfer_flow=True, transfer_tangent=True)
+    flow_only, _ = shading.transfer_proxy_normals(base_quad, proxy, transfer_flow=True, transfer_tangent=False)
+    tan_only, _ = shading.transfer_proxy_normals(base_quad, proxy, transfer_flow=False, transfer_tangent=True)
+
+    # Tangent is +Y: light along (+1, 0, 0.2) has H perpendicular to +Y (bright); (0, +1, 0.2) is aligned (dark).
+    for geom in (both, flow_only, tan_only):
+        assert render_aniso(geom, cam_front, [1.0, 0.0, 0.2]) > 180.0
+        assert render_aniso(geom, cam_front, [0.0, 1.0, 0.2]) < 40.0

@@ -2,7 +2,7 @@
 
 use super::{
     AREA_EPS, IslandMesh, MAX_MARGIN, PolyMesh, compute_min_border_px, compute_region_texel_density,
-    extract_uv_islands, tri_signed_area_2d, validate_poly_mesh,
+    extract_uv_islands, is_flipped_area, tri_signed_area_2d, validate_poly_mesh,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -1103,7 +1103,7 @@ pub fn uv_pack(
         }
         for &tri in &isl.triangles {
             let a2 = tri_signed_area_2d(&isl.uvs, tri);
-            if !a2.is_finite() || a2 <= 0.0 {
+            if is_flipped_area(a2) {
                 flipped_triangles += 1;
             }
             if a2.is_finite() {
@@ -1126,7 +1126,14 @@ pub fn uv_pack(
     #[allow(clippy::cast_precision_loss)]
     let utilization = total_area / (udim_tiles as f64);
     let texel_density_by_region = compute_region_texel_density(&poly, &out_uvs, regions, None);
-    let min_border_px = compute_min_border_px(&out_uvs, &face_starts, face_sizes, None, MIN_BORDER_REF_RES);
+    let min_border_px = compute_min_border_px(
+        &out_uvs,
+        &face_starts,
+        face_sizes,
+        None,
+        MIN_BORDER_REF_RES,
+        options.udim,
+    );
 
     Ok(UvPackOutput {
         corner_uvs: out_uvs,

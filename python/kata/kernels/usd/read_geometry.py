@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels.usd.geometry import flip_uv_v
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -154,7 +156,7 @@ def _read_uv_array(pv: Any, topo: MeshTopo) -> NDArray[np.float32] | None:
     )
     if expanded is None:
         return None
-    return np.column_stack([expanded[:, 0], np.float32(1.0) - expanded[:, 1]]).astype(np.float32)
+    return flip_uv_v(expanded, topo.face_counts)
 
 
 def _uv_column_for_primvar(name: str, type_name: str) -> str | None:

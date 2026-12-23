@@ -2,7 +2,7 @@
 
 use super::{
     AREA_EPS, PolyMesh, compute_hv_aligned_fraction, compute_min_border_px, compute_region_texel_density,
-    extract_uv_islands, tri_area_3d, tri_signed_area_2d, triangle_stretch, validate_poly_mesh,
+    extract_uv_islands, is_flipped_area, tri_area_3d, tri_signed_area_2d, triangle_stretch, validate_poly_mesh,
 };
 use glam::DVec3;
 use serde::Serialize;
@@ -256,7 +256,7 @@ fn compute_stretch_and_flips(islands: &[super::IslandMesh]) -> (usize, f64, f64)
             let a3 = tri_area_3d(&isl.positions, tri);
             let a2 = tri_signed_area_2d(&isl.uvs, tri);
             total_3d += a3;
-            if a2 < -1e-12 {
+            if is_flipped_area(a2) {
                 flipped_triangles += 1;
             }
             if a2.is_finite() {
@@ -387,7 +387,7 @@ pub fn uv_inspect(
     let upright_fraction = compute_upright_fraction(&islands);
     let texel_density_by_region = compute_region_texel_density(&poly, corner_uvs, regions, face_mask);
     let out_of_unit_fraction = compute_out_of_unit_fraction(corner_uvs, &face_starts, face_sizes, face_mask);
-    let min_border_px = compute_min_border_px(corner_uvs, &face_starts, face_sizes, face_mask, resolution);
+    let min_border_px = compute_min_border_px(corner_uvs, &face_starts, face_sizes, face_mask, resolution, true);
 
     Ok(UvInspectReport {
         islands: islands.len(),

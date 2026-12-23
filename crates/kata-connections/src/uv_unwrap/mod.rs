@@ -22,8 +22,15 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 const AREA_EPS: f64 = 1e-18;
+pub(super) const FLIP_AREA_EPS: f64 = 1e-12;
 const MAX_MARGIN: f32 = 0.25;
 const UV_WELD_EPS: f64 = 1e-5;
+const UDIM_MAX_COLUMNS: f64 = 10.0;
+const TILE_UPPER_EPS: f64 = 1e-9;
+
+pub(super) fn is_flipped_area(area_2d: f64) -> bool {
+    !area_2d.is_finite() || area_2d < -FLIP_AREA_EPS
+}
 
 /// Configuration for [`uv_unwrap`].
 #[derive(Clone, Copy, Debug)]
@@ -546,6 +553,7 @@ pub(super) fn compute_min_border_px(
     face_sizes: &[u32],
     face_mask: Option<&[bool]>,
     resolution: u32,
+    allow_udim: bool,
 ) -> f64 {
     let mut min_dist = f64::INFINITY;
     for (f, &sz_u32) in face_sizes.iter().enumerate() {
@@ -554,6 +562,9 @@ pub(super) fn compute_min_border_px(
         }
         let start = face_starts[f];
         let sz = sz_u32 as usize;
+        let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut has_finite = false;
         for k in 0..sz {
             let [u, v] = corner_uvs[start + k];
             let uf = f64::from(u);
@@ -561,12 +572,34 @@ pub(super) fn compute_min_border_px(
             if !uf.is_finite() || !vf.is_finite() {
                 continue;
             }
-            let frac_u = uf - uf.floor();
-            let frac_v = vf - vf.floor();
-            let du = frac_u.min(1.0 - frac_u);
-            let dv = frac_v.min(1.0 - frac_v);
-            min_dist = min_dist.min(du).min(dv);
+            has_finite = true;
+            min_u = min_u.min(uf);
+            max_u = max_u.max(uf);
+            min_v = min_v.min(vf);
+            max_v = max_v.max(vf);
         }
+        if !has_finite {
+            continue;
+        }
+        if min_u < 0.0 || min_v < 0.0 {
+            return 0.0;
+        }
+        if !allow_udim && (max_u > 1.0 || max_v > 1.0) {
+            return 0.0;
+        }
+        if allow_udim && max_u > UDIM_MAX_COLUMNS {
+            return 0.0;
+        }
+        let col_lo = min_u.floor();
+        let row_lo = min_v.floor();
+        let col_hi = (max_u - TILE_UPPER_EPS).floor().max(col_lo);
+        let row_hi = (max_v - TILE_UPPER_EPS).floor().max(row_lo);
+        if (col_hi - col_lo).abs() > 0.5 || (row_hi - row_lo).abs() > 0.5 {
+            return 0.0;
+        }
+        let du = (min_u - col_lo).min((col_lo + 1.0) - max_u).max(0.0);
+        let dv = (min_v - row_lo).min((row_lo + 1.0) - max_v).max(0.0);
+        min_dist = min_dist.min(du).min(dv);
     }
     if min_dist.is_finite() {
         min_dist * f64::from(resolution)
@@ -621,9 +654,9 @@ fn compute_metrics(islands: &[IslandMesh]) -> (usize, f64, f64, f64, f64) {
         total_3d += isl.area_3d;
         for &tri in &isl.triangles {
             let a2 = tri_signed_area_2d(&isl.uvs, tri);
-            if !a2.is_finite() || a2 <= 0.0 {
+            if is_flipped_area(a2) {
                 flipped += 1;
-            } else {
+            } else if a2 > 0.0 {
                 total_2d += a2;
             }
         }

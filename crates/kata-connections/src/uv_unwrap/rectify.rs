@@ -1,6 +1,6 @@
 //! Deterministic BFS quad-strip and quad-grid arc-length UV rectification.
 
-use super::{AREA_EPS, PolyMesh, compute_hv_aligned_fraction, tri_signed_area_2d, validate_poly_mesh};
+use super::{PolyMesh, compute_hv_aligned_fraction, is_flipped_area, tri_signed_area_2d, validate_poly_mesh};
 use glam::DVec3;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -53,6 +53,7 @@ pub struct UvRectifyReport {
     pub skipped_faces: usize,
     pub flipped_triangles: usize,
     pub hv_aligned_fraction: f64,
+    pub needs_pack: bool,
     pub warnings: Vec<String>,
 }
 
@@ -551,7 +552,7 @@ fn count_rectified_flips(
         for k in 1..(sz - 1) {
             #[allow(clippy::cast_possible_truncation)]
             let a2 = tri_signed_area_2d(&poly_uvs, [0, k as u32, (k + 1) as u32]);
-            if !a2.is_finite() || a2 <= AREA_EPS {
+            if is_flipped_area(a2) {
                 flipped += 1;
             }
         }
@@ -692,6 +693,19 @@ pub fn uv_rectify(
         ));
     }
 
+    let has_unselected = selected.iter().any(|&s| !s);
+    let needs_pack = rectified_islands > 1 || (has_unselected && existing_uvs.is_some());
+    if rectified_islands > 1 {
+        warnings.push(format!(
+            "{rectified_islands} rectified islands were each normalized to [0, 1]^2 and overlap; follow with uv_pack"
+        ));
+    } else if has_unselected && existing_uvs.is_some() {
+        warnings.push(
+            "rectified region was normalized to [0, 1]^2 and may overlap unselected islands; follow with uv_pack"
+                .into(),
+        );
+    }
+
     let flipped_triangles = count_rectified_flips(&out_uvs, &face_starts, face_sizes, &rectified_face);
     let hv_aligned_fraction =
         compute_hv_aligned_fraction(&out_uvs, &face_starts, face_sizes, Some(&rectified_face), HV_REPORT_DEG);
@@ -705,6 +719,7 @@ pub fn uv_rectify(
             skipped_faces,
             flipped_triangles,
             hv_aligned_fraction,
+            needs_pack,
             warnings,
         },
     })

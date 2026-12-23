@@ -17,6 +17,7 @@ fn kata_color(
     // Keep the tangent component continuous and Surface.normal in the view hemisphere.
     let smooth_normal = oriented - 2.0 * max(dot(oriented, view), 0.0) * view;
     let facing = select(oriented, smooth_normal, kata_material.extras.y > 0.5);
+    let tangent = vec4<f32>(in.tangent.xyz, select(-in.tangent.w, in.tangent.w, front_facing));
     var ctx: ShadingContext;
     ctx.eye = kata_host.eye.xyz;
     ctx.view_dir = -view;
@@ -63,7 +64,7 @@ fn kata_color(
             face,
             in.uv1,
             in.flow,
-            in.tangent,
+            tangent,
             kata_base_uv(in),
             in.color,
         ),

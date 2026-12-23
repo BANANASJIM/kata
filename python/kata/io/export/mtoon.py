@@ -76,6 +76,9 @@ def _map_mtoon_rim(
             mtoon[scalar_map[key]] = float(val)
         else:
             _manifest_entry(manifest, "dropped", subject, f"kata_toon.rim.{key} unsupported in VRM 1.0 MToon")
+    if "rimMultiplyTexture" in mtoon and "parametricRimColorFactor" not in mtoon:
+        # VRM 1.0 defaults parametricRimColorFactor to [0, 0, 0], which would silence a textured rim.
+        mtoon["parametricRimColorFactor"] = [1.0, 1.0, 1.0]
 
 
 def _outline_mode(mode: str, unit: str, subject: str, manifest: list[dict[str, Any]]) -> str | None:

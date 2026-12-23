@@ -816,7 +816,7 @@ def test_transfer_proxy_normals_masks_zero_weight_bit_exact_and_outline() -> Non
         "updated_corners": 0,
         "mean_angle_deg": 0.0,
         "max_angle_deg": 0.0,
-        "backfacing_ratio": 0.25,
+        "backfacing_ratio": 0.5,
         "wrote_outline": False,
     }
     np.testing.assert_array_equal(out_zero.corner["shading_normal"], base_sn)
@@ -1192,10 +1192,11 @@ def test_transfer_proxy_normals_zero_weight_flow_tangent_and_canceling_proxy_tan
     )
 
     # Partial point weights mask out unselected corners when flow/tangent are uninitialized.
+    # Because transfer_tangent=True writes orth_t into corner["tangent"], flow in that new frame is [1, 0].
     part_out, _ = shading.transfer_proxy_normals(
         quad, proxy, weights=[1.0, 0.0, 0.0, 1.0], transfer_flow=True, transfer_tangent=True
     )
-    np.testing.assert_allclose(part_out.corner["flow"][[0, 3]], [[0.0, 1.0], [0.0, 1.0]], atol=1e-5)
+    np.testing.assert_allclose(part_out.corner["flow"][[0, 3]], [[1.0, 0.0], [1.0, 0.0]], atol=1e-5)
     np.testing.assert_array_equal(part_out.corner["flow"][[1, 2]], np.zeros((2, 2), dtype=np.float32))
     np.testing.assert_allclose(part_out.corner["tangent"][[0, 3], :3], [[0.0, 1.0, 0.0]] * 2, atol=1e-5)
     np.testing.assert_array_equal(part_out.corner["tangent"][[1, 2]], [[0.0, 0.0, 0.0, 1.0]] * 2)
@@ -1218,6 +1219,65 @@ def test_transfer_proxy_normals_zero_weight_flow_tangent_and_canceling_proxy_tan
     # Vertex 0 lies at the exact midpoint [0.5, 0, 0] of edge (0, 1) where (+X + -X) = 0; meridian fallback gives +Y.
     np.testing.assert_allclose(cancel_out.corner["tangent"][0, :3], [0.0, 1.0, 0.0], atol=1e-5)
     assert abs(float(np.dot(cancel_out.corner["tangent"][0, :3], cancel_out.corner["shading_normal"][0]))) < 1e-5
+
+
+def test_transfer_proxy_normals_id_collision_double_rotation_and_geometric_backfacing() -> None:
+    # 1. Accidental default 0..N-1 ID collision with a 180-deg rotated proxy must fall back to closest_points.
+    oct_pts = np.array(
+        [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]],
+        dtype=np.float32,
+    )
+    oct_tris = np.array(
+        [
+            [0, 2, 4],
+            [2, 1, 4],
+            [1, 3, 4],
+            [3, 0, 4],
+            [2, 0, 5],
+            [1, 2, 5],
+            [3, 1, 5],
+            [0, 3, 5],
+        ],
+        dtype=np.uint32,
+    )
+    mesh = Geometry.polygons(oct_pts, oct_tris)
+    rotated_proxy = Geometry.polygons(-oct_pts, oct_tris[:, [0, 2, 1]])
+    # Both share identical default IDs 0..5, yet rotated_proxy is negated in space.
+    np.testing.assert_array_equal(mesh.point["id"], rotated_proxy.point["id"])
+    transferred, rep = shading.transfer_proxy_normals(mesh, rotated_proxy, blend=1.0)
+    corner_pos = oct_pts[mesh.corner["point"]]
+    # Outward normals align with radial position (positive dot), never inverted by accidental ID match.
+    dots = np.einsum("ij,ij->i", transferred.corner["shading_normal"], corner_pos)
+    assert float(dots.min()) > 0.5
+    assert rep["backfacing_ratio"] == 0.0
+
+    # 2. transfer_flow=True AND transfer_tangent=True keeps basis_t * flow.x + basis_b * flow.y == orth_t.
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2, 3], 4
+    ).replace(corner={"uv": np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)})
+    target_t = np.array([0.6, 0.8, 0.0], dtype=np.float32)
+    proxy_t = quad.replace(
+        corner={
+            "shading_normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32),
+            "tangent": np.tile([[*target_t.tolist(), 1.0]], (4, 1)).astype(np.float32),
+        }
+    )
+    both, _ = shading.transfer_proxy_normals(quad, proxy_t, transfer_flow=True, transfer_tangent=True)
+    sn = both.corner["shading_normal"]
+    tan = both.corner["tangent"]
+    flow = both.corner["flow"]
+    bitan = np.cross(sn, tan[:, :3]) * tan[:, 3:4]
+    reconstructed = tan[:, :3] * flow[:, 0:1] + bitan * flow[:, 1:2]
+    np.testing.assert_allclose(reconstructed, np.tile(target_t, (4, 1)), atol=1e-5)
+
+    # 3. backfacing_ratio checks true geometric face normals even when pre-authored corner["normal"] is inverted.
+    inverted_authored = quad.replace(corner={"normal": np.tile([[0.0, 0.0, -1.0]], (4, 1)).astype(np.float32)})
+    pos_proxy = quad.replace(corner={"shading_normal": np.tile([[0.0, 0.0, 1.0]], (4, 1)).astype(np.float32)})
+    neg_proxy = quad.replace(corner={"shading_normal": np.tile([[0.0, 0.0, -1.0]], (4, 1)).astype(np.float32)})
+    _, rep_front = shading.transfer_proxy_normals(inverted_authored, pos_proxy, blend=1.0)
+    _, rep_back = shading.transfer_proxy_normals(inverted_authored, neg_proxy, blend=1.0)
+    assert rep_front["backfacing_ratio"] == 0.0
+    assert rep_back["backfacing_ratio"] == 1.0
 
 
 def test_transfer_proxy_normals_authored_crease_preservation_and_outline_mapping_validation() -> None:

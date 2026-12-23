@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -210,6 +211,30 @@ def _author_extra_primvars(pxr: PxrModules, primvars: Any, part: Mapping[str, An
             primvars.CreatePrimvar(name, value_type, interp).Set(pack_fn(pxr, val))
 
 
+_UDIM_EPS = 1e-5
+
+
+def flip_uv_v(raw_uv: np.ndarray[Any, Any], face_counts: Any) -> np.ndarray[Any, Any]:
+    """Flip UV V between top-left and bottom-left conventions, per tile for UDIM row >= 2."""
+    arr = np.asarray(raw_uv, dtype=np.float32)
+    if len(arr) == 0:
+        return arr
+    v = arr[:, 1].astype(np.float64)
+    flipped_v = 1.0 - v
+    counts = np.asarray(face_counts, dtype=np.int64)
+    if len(counts) > 0 and int(counts.sum()) == len(v):
+        starts = np.cumsum(counts) - counts
+        for start, count in zip(starts.tolist(), counts.tolist(), strict=True):
+            if count <= 0:
+                continue
+            seg = v[start : start + count]
+            tile_lo = math.floor(float(seg.min()) + _UDIM_EPS)
+            tile_hi = math.floor(float(seg.max()) - _UDIM_EPS)
+            if tile_lo == tile_hi and tile_lo >= 1:
+                flipped_v[start : start + count] = (2.0 * tile_lo + 1.0) - seg
+    return np.column_stack([arr[:, 0], flipped_v.astype(np.float32)]).astype(np.float32)
+
+
 def _author_primvars(pxr: PxrModules, mesh: Any, part: Mapping[str, Any]) -> None:
     primvars = pxr.usd_geom.PrimvarsAPI(mesh)
     tokens = pxr.usd_geom.Tokens
@@ -222,7 +247,7 @@ def _author_primvars(pxr: PxrModules, mesh: Any, part: Mapping[str, Any]) -> Non
     uvs: Mapping[str, Any] = part.get("uvs") or {}
     for st_name in sorted(uvs):
         raw_uv = np.asarray(uvs[st_name], dtype=np.float32)
-        flipped = np.column_stack([raw_uv[:, 0], np.float32(1.0) - raw_uv[:, 1]]) if len(raw_uv) else raw_uv
+        flipped = flip_uv_v(raw_uv, part["face_counts"]) if len(raw_uv) else raw_uv
         primvars.CreatePrimvar(st_name, sdf.TexCoord2fArray, tokens.faceVarying).Set(_vec2f_array(pxr, flipped))
 
     _author_display_color(pxr, primvars, part)
