@@ -184,14 +184,15 @@ def _assert_canonical_invariants(
         assert np.isfinite(geom.corner[name]).all(), f"{label}: non-finite corner[{name!r}]"
 
     # Tangents: finite unit xyz and valid +/-1 w.
-    tangent = np.asarray(geom.corner["tangent"], dtype=np.float64)
-    assert tangent.ndim == 2, f"{label}: tangent ndim {tangent.ndim}"
-    assert tangent.shape[1] == 4, f"{label}: tangent shape {tangent.shape}"
-    t_norms = np.linalg.norm(tangent[:, :3], axis=1)
-    np.testing.assert_allclose(t_norms, 1.0, atol=_UNIT_TOL, err_msg=f"{label}: tangent.xyz not unit")
-    assert set(np.unique(np.round(tangent[:, 3], 6)).tolist()) <= {-1.0, 1.0}, (
-        f"{label}: invalid tangent.w values {np.unique(tangent[:, 3])}"
-    )
+    if "tangent" in geom.corner:
+        tangent = np.asarray(geom.corner["tangent"], dtype=np.float64)
+        assert tangent.ndim == 2, f"{label}: tangent ndim {tangent.ndim}"
+        assert tangent.shape[1] == 4, f"{label}: tangent shape {tangent.shape}"
+        t_norms = np.linalg.norm(tangent[:, :3], axis=1)
+        np.testing.assert_allclose(t_norms, 1.0, atol=_UNIT_TOL, err_msg=f"{label}: tangent.xyz not unit")
+        assert set(np.unique(np.round(tangent[:, 3], 6)).tolist()) <= {-1.0, 1.0}, (
+            f"{label}: invalid tangent.w values {np.unique(tangent[:, 3])}"
+        )
 
     # Normals: finite unit vectors.
     for elem, col in (("corner", "normal"), ("corner", "shading_normal"), ("point", "outline_normal")):
@@ -495,7 +496,12 @@ def test_rig_and_shading_operators_conserve_and_rotate_attributes() -> None:
 
     unwrapped, unwrap_rep = texture.uv_unwrap(base, method="slim", rotation="cardinal")
     assert unwrap_rep["flipped_triangles"] == 0
-    _assert_canonical_invariants(unwrapped, label="texture.uv_unwrap")
+    _assert_canonical_invariants(
+        unwrapped,
+        label="texture.uv_unwrap",
+        required_corner=REQUIRED_CORNER_ATTRS - {"tangent"},
+    )
+    assert "tangent" not in unwrapped.corner
     np.testing.assert_array_equal(unwrapped.point["position"], base.point["position"])
     np.testing.assert_array_equal(unwrapped.point["id"], base.point["id"])
     np.testing.assert_array_equal(unwrapped.face["id"], base.face["id"])
@@ -508,7 +514,6 @@ def test_rig_and_shading_operators_conserve_and_rotate_attributes() -> None:
     np.testing.assert_array_equal(unwrapped.corner["shading_normal"], base.corner["shading_normal"])
     np.testing.assert_array_equal(unwrapped.corner["uv1"], base.corner["uv1"])
     np.testing.assert_array_equal(unwrapped.corner["color"], base.corner["color"])
-    np.testing.assert_array_equal(unwrapped.corner["tangent"], base.corner["tangent"])
 
 
 def test_glb_and_usd_roundtrip_conserve_canonical_attributes(tmp_path: Path) -> None:

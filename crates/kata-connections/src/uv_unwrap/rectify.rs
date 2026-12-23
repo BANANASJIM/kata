@@ -529,7 +529,8 @@ fn normalize_component_uvs(local_uvs: &mut HashMap<usize, [f64; 2]>, preserve_as
     };
     for uv in local_uvs.values_mut() {
         uv[0] = ((uv[0] - min_u) * scale_u).clamp(0.0, 1.0);
-        uv[1] = ((uv[1] - min_v) * scale_v).clamp(0.0, 1.0);
+        // Flip V into canonical top-left V-down (`+Y -> -V`, `det(u, v) < 0`).
+        uv[1] = ((max_v - uv[1]) * scale_v).clamp(0.0, 1.0);
     }
 }
 

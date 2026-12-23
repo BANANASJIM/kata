@@ -102,35 +102,36 @@ struct VertexKey {
     uv1: [u32; 2],
 }
 
-/// Maps normalized root-to-tip coordinate `v_norm in [0, 1]` into an upright UV V interval
-/// (`v_norm = 0` root -> `v_range[1]` top, `v_norm = 1` tip -> `v_range[0]` bottom).
+/// Maps normalized root-to-tip coordinate `v_norm in [0, 1]` into a canonical top-left V-down UV V interval
+/// (`v_norm = 0` root -> `v_range[0]` top, `v_norm = 1` tip -> `v_range[1]` bottom).
 #[inline]
 #[must_use]
 pub fn map_v0(v0_range: [f64; 2], v_norm: f64) -> f32 {
-    to_f32((v0_range[0] - v0_range[1]).mul_add(v_norm, v0_range[1]))
+    to_f32((v0_range[1] - v0_range[0]).mul_add(v_norm, v0_range[0]))
 }
 
 const CAP_V_FRAC: f64 = 0.04;
 const CAP_V_GAP_FRAC: f64 = 0.025;
 
-/// Partitions a UV V interval into `(inner_body_v, root_cap_v, tip_cap_v)` with explicit padding
-/// so closed-section root and tip caps occupy positive-area, zero-overlap sub-bands.
+/// Partitions a top-left V-down UV V interval into `(inner_body_v, root_cap_v, tip_cap_v)`.
+///
+/// Leaves explicit padding so closed-section root (top) and tip (bottom) caps occupy positive-area, zero-overlap sub-bands.
 #[must_use]
 pub fn split_cap_v_ranges(v_range: [f64; 2], has_root_cap: bool, has_tip_cap: bool) -> ([f64; 2], [f64; 2], [f64; 2]) {
     let dv = (v_range[1] - v_range[0]).max(0.0);
     let cap_h = dv * CAP_V_FRAC;
     let gap = dv * CAP_V_GAP_FRAC;
-    let root_cap_v = [v_range[1] - cap_h, v_range[1]];
-    let tip_cap_v = [v_range[0], v_range[0] + cap_h];
-    let body_hi = if has_root_cap {
-        v_range[1] - cap_h - gap
-    } else {
-        v_range[1]
-    };
-    let body_lo = if has_tip_cap {
+    let root_cap_v = [v_range[0], v_range[0] + cap_h];
+    let tip_cap_v = [v_range[1] - cap_h, v_range[1]];
+    let body_lo = if has_root_cap {
         v_range[0] + cap_h + gap
     } else {
         v_range[0]
+    };
+    let body_hi = if has_tip_cap {
+        v_range[1] - cap_h - gap
+    } else {
+        v_range[1]
     };
     ([body_lo, body_hi], root_cap_v, tip_cap_v)
 }
@@ -395,7 +396,7 @@ impl CardBuilder {
             let pv0 = section.vertices[j];
             let pv1 = section.vertices[j1];
             // Outer wall walks left-to-right (+s) with u_s in [0, 1]; inner wall walks right-to-left (-s)
-            // with (1 - u_s) in [0, 1] so both walls have positive 2D UV winding under upright +Y -> +V.
+            // with (1 - u_s) in [0, 1] so both walls have positive image-space UV area (det(u, v) < 0) under V-down.
             let (us0, us1, tu_a, tu_b) = if is_outer {
                 (pv0.u_s, pv1.u_s, s_a, s_b)
             } else {
@@ -425,8 +426,8 @@ impl CardBuilder {
                 uv0: [u0_0, v0_a],
                 uv1: [u1_0, v1_a],
                 tangent_u: tu_a,
-                tangent_v: -t_a,
-                flow: [0.0, -1.0],
+                tangent_v: t_a,
+                flow: [0.0, 1.0],
             };
             let c10 = PolyCorner {
                 point_id: ring_b[j],
@@ -434,8 +435,8 @@ impl CardBuilder {
                 uv0: [u0_0, v0_b],
                 uv1: [u1_0, v1_b],
                 tangent_u: tu_b,
-                tangent_v: -t_b,
-                flow: [0.0, -1.0],
+                tangent_v: t_b,
+                flow: [0.0, 1.0],
             };
             let c11 = PolyCorner {
                 point_id: ring_b[j1],
@@ -443,8 +444,8 @@ impl CardBuilder {
                 uv0: [u0_1, v0_b],
                 uv1: [u1_1, v1_b],
                 tangent_u: tu_b,
-                tangent_v: -t_b,
-                flow: [0.0, -1.0],
+                tangent_v: t_b,
+                flow: [0.0, 1.0],
             };
             let c01 = PolyCorner {
                 point_id: ring_a[j1],
@@ -452,8 +453,8 @@ impl CardBuilder {
                 uv0: [u0_1, v0_a],
                 uv1: [u1_1, v1_a],
                 tangent_u: tu_a,
-                tangent_v: -t_a,
-                flow: [0.0, -1.0],
+                tangent_v: t_a,
+                flow: [0.0, 1.0],
             };
             // Quad winding [ring_a[j], ring_b[j], ring_b[j1], ring_a[j1]] -> normal = (+t) x (+s) = +r (outward).
             self.push_quad([c00, c10, c11, c01], regions, is_outer, strand_index);
@@ -491,9 +492,9 @@ impl CardBuilder {
         let dv0 = (v0_range[1] - v0_range[0]).max(0.0);
         let cap_h0 = dv0 * CAP_V_FRAC;
         let v0_cap = if is_root {
-            [v0_range[1] - cap_h0, v0_range[1]]
-        } else {
             [v0_range[0], v0_range[0] + cap_h0]
+        } else {
+            [v0_range[1] - cap_h0, v0_range[1]]
         };
         let du0 = u0_range[1] - u0_range[0];
         let dv0_cap = v0_cap[1] - v0_cap[0];
@@ -501,17 +502,18 @@ impl CardBuilder {
         let dv1_cap = uv1_cap_v[1] - uv1_cap_v[0];
 
         let cap_tu = if is_root { -binormal } else { binormal };
-        let cap_tv = tangent.cross(binormal);
+        let cap_tv = binormal.cross(tangent);
 
         let mk_corner = |idx: usize| -> PolyCorner {
             let pv = section.vertices[idx];
-            // Tip caps are CCW in (+x, +y); root caps reverse winding so reflecting x -> (x_max - x) keeps UV CCW.
+            // Tip caps are CCW in (+x, +y); reflecting y -> (y_max - y) maps to canonical V-down (det(u, v) < 0).
+            // Root caps reverse winding, so reflecting both x and y keeps image-space V-down area positive.
             let u_norm = if is_root {
                 (x_max - pv.x) / span_x
             } else {
                 (pv.x - x_min) / span_x
             };
-            let v_norm = (pv.y - y_min) / span_y;
+            let v_norm = (y_max - pv.y) / span_y;
             PolyCorner {
                 point_id: ring[idx],
                 smooth_group: cap_group,
@@ -525,7 +527,7 @@ impl CardBuilder {
                 ],
                 tangent_u: cap_tu,
                 tangent_v: cap_tv,
-                flow: [0.0, -1.0],
+                flow: [0.0, 1.0],
             }
         };
 
@@ -639,8 +641,8 @@ impl CardBuilder {
                         uv0: [u0_0, v0_p],
                         uv1: [u1_0, v1_p],
                         tangent_u: tu,
-                        tangent_v: -t_tip,
-                        flow: [0.0, -1.0],
+                        tangent_v: t_tip,
+                        flow: [0.0, 1.0],
                     };
                     let c_apex = PolyCorner {
                         point_id: apex_id,
@@ -648,8 +650,8 @@ impl CardBuilder {
                         uv0: [u0_mid, v0_t],
                         uv1: [u1_mid, v1_t],
                         tangent_u: tu,
-                        tangent_v: -t_tip,
-                        flow: [0.0, -1.0],
+                        tangent_v: t_tip,
+                        flow: [0.0, 1.0],
                     };
                     let c1 = PolyCorner {
                         point_id: prev_ring[j1],
@@ -657,8 +659,8 @@ impl CardBuilder {
                         uv0: [u0_1, v0_p],
                         uv1: [u1_1, v1_p],
                         tangent_u: tu,
-                        tangent_v: -t_tip,
-                        flow: [0.0, -1.0],
+                        tangent_v: t_tip,
+                        flow: [0.0, 1.0],
                     };
                     // Winding [prev_ring[j], apex, prev_ring[j1]] matches previous ring's bottom edge opposite.
                     self.push_tri([c0, c_apex, c1], regions, is_outer, strand_index);

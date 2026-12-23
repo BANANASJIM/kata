@@ -128,11 +128,13 @@ pub(super) fn tri_area_3d(positions: &[[f64; 3]], tri: [u32; 3]) -> f64 {
     0.5 * (p1 - p0).cross(p2 - p0).length()
 }
 
+/// Returns the signed 2D triangle area under Kata's canonical top-left V-down UV convention
+/// (`+U` right, `+V` down; unflipped image-space CCW has Cartesian `det(u, v) < 0` -> positive area).
 pub(super) fn tri_signed_area_2d(uvs: &[[f64; 2]], tri: [u32; 3]) -> f64 {
     let a = uvs[tri[0] as usize];
     let b = uvs[tri[1] as usize];
     let c = uvs[tri[2] as usize];
-    0.5 * (b[0] - a[0]).mul_add(c[1] - a[1], -(b[1] - a[1]) * (c[0] - a[0]))
+    0.5 * (b[1] - a[1]).mul_add(c[0] - a[0], -(b[0] - a[0]) * (c[1] - a[1]))
 }
 
 pub(super) fn validate_poly_mesh(
@@ -731,8 +733,8 @@ pub fn uv_unwrap(
     };
     let (mut islands, corner_map) = extract_islands(&poly, seam_edges);
 
-    // When rotation is locked (`None`) with default `MinBbox`, orient upright along 3D `+Y -> +V`
-    // instead of forcing horizontal minimum-area bounding-box rotation.
+    // When rotation is locked (`None`) with default `MinBbox`, orient upright along 3D `+Y -> -V`
+    // (top-left V-down) instead of forcing horizontal minimum-area bounding-box rotation.
     let effective_align = match (options.rotation, options.align) {
         (PackRotation::None, PackAlign::MinBbox) => PackAlign::UprightY,
         (_, align) => align,
@@ -746,7 +748,8 @@ pub fn uv_unwrap(
         if unwrapped.used_tutte_fallback {
             tutte_fallbacks += 1;
         }
-        isl.uvs = unwrapped.uvs;
+        // Convert V-up parameterization from `kata-geodesic` to canonical top-left V-down (`det(u, v) < 0`).
+        isl.uvs = unwrapped.uvs.into_iter().map(|[u, v]| [u, -v]).collect();
         apply_alignment(isl, effective_align);
         let area_2d: f64 = isl.triangles.iter().map(|&t| tri_signed_area_2d(&isl.uvs, t)).sum();
         if area_2d <= AREA_EPS {
@@ -858,7 +861,7 @@ mod tests {
     #[test]
     fn upright_panel_stays_vertical_when_rotation_none() {
         // Tall vertical quad (width 0.3, height 1.5 along +Y): min_bbox would rotate it sideways,
-        // whereas rotation=None must keep 3D +Y aligned with UV +V!
+        // whereas rotation=None must keep 3D +Y aligned with UV -V (top-left V-down)!
         let pts = [[0.0, 0.0, 0.0], [0.3, 0.0, 0.0], [0.3, 1.5, 0.0], [0.0, 1.5, 0.0]];
         let sizes = [4_u32];
         let corners = [0, 1, 2, 3];
@@ -883,7 +886,7 @@ mod tests {
             span_v > span_u * 3.0,
             "expected vertical island, got span_u={span_u}, span_v={span_v}"
         );
-        assert!(uv3[1] > uv0[1] && uv2[1] > uv1[1], "expected +Y along +V");
+        assert!(uv3[1] < uv0[1] && uv2[1] < uv1[1], "expected +Y along -V");
 
         let insp = uv_inspect(&pts, &sizes, &corners, &out.corner_uvs, &BTreeMap::new(), None, 2048).expect("inspect");
         assert!(insp.upright_fraction > 0.99);
@@ -910,18 +913,18 @@ mod tests {
         let sizes = [4_u32; 3];
         let corners = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
         let uvs = [
-            [0.0, 0.0],
-            [1.0, 0.0],
-            [1.0, 1.0],
             [0.0, 1.0],
-            [0.0, 0.0],
-            [1.0, 0.0],
             [1.0, 1.0],
-            [0.0, 1.0],
-            [0.0, 0.0],
             [1.0, 0.0],
-            [1.0, 1.0],
+            [0.0, 0.0],
             [0.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 0.0],
+            [0.0, 0.0],
         ];
         let regions = BTreeMap::from([
             ("a".to_owned(), vec![true, false, false]),
@@ -1023,9 +1026,9 @@ mod tests {
         let sq_tris = quad_tris(3);
         for q in 0..3 {
             for t_l in quad_tris(q) {
-                assert!(orient2d(t_l[0], t_l[1], t_l[2]) > 0.0);
+                assert!(orient2d(t_l[0], t_l[1], t_l[2]) < 0.0);
                 for t_s in sq_tris {
-                    assert!(orient2d(t_s[0], t_s[1], t_s[2]) > 0.0);
+                    assert!(orient2d(t_s[0], t_s[1], t_s[2]) < 0.0);
                     assert!(!tris_strictly_overlap_2d(t_l, t_s), "concave islands overlapped");
                 }
             }
@@ -1150,9 +1153,9 @@ mod tests {
             let c3 = out.corner_uvs[4 * q + 3];
             for [a, b, c] in [[c0, c1, c2], [c0, c2, c3]] {
                 let area = 0.5
-                    * (f64::from(b[0]) - f64::from(a[0])).mul_add(
-                        f64::from(c[1]) - f64::from(a[1]),
-                        -(f64::from(b[1]) - f64::from(a[1])) * (f64::from(c[0]) - f64::from(a[0])),
+                    * (f64::from(b[1]) - f64::from(a[1])).mul_add(
+                        f64::from(c[0]) - f64::from(a[0]),
+                        -(f64::from(b[0]) - f64::from(a[0])) * (f64::from(c[1]) - f64::from(a[1])),
                     );
                 assert!(area > 0.0);
                 f32_area += area;

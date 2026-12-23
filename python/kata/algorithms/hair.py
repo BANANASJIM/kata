@@ -1,5 +1,6 @@
 """Anime hair guide construction, closed-section card sweeping, continuous canopy detachment, and rail lofting."""
 
+import hashlib
 import itertools
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -34,6 +35,156 @@ def _validate_guide_spec_keys(name: str, spec: Mapping[str, Any]) -> None:
         allowed = sorted(_GUIDE_SPEC_KEYS)
         message = f"{name}: unknown guide spec key(s) {unknown}; allowed keys: {allowed}"
         raise ValueError(message)
+
+
+def _stable_guide_point_id(name: str, sample_index: int) -> int:
+    digest = hashlib.blake2b(f"hair_guide:{name}\0{sample_index}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "little", signed=False)
+
+
+def _to_float_list(raw: Any, label: str) -> list[float]:
+    if isinstance(raw, (bool, np.bool_)):
+        message = f"{label} must be numeric, not bool"
+        raise TypeError(message)
+    if isinstance(raw, (int, float, np.integer, np.floating)):
+        return [float(raw)]
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        out: list[float] = []
+        for item in raw:
+            if isinstance(item, (bool, np.bool_)) or not isinstance(item, (int, float, np.integer, np.floating)):
+                message = f"{label} entries must be real numbers, got {type(item).__name__}"
+                raise TypeError(message)
+            out.append(float(item))
+        if not out:
+            message = f"{label} must not be empty"
+            raise ValueError(message)
+        return out
+    message = f"{label} must be a float or sequence of floats, got {type(raw).__name__}"
+    raise TypeError(message)
+
+
+def _parse_seam_index_key(key: Any) -> int:
+    if isinstance(key, (bool, np.bool_)):
+        message = "flute_depth seam index keys must be non-negative integers, not bool"
+        raise TypeError(message)
+    if isinstance(key, (int, np.integer)) or (isinstance(key, str) and key.isdigit()):
+        seam_idx = int(key)
+    else:
+        message = f"unknown flute_depth mapping key {key!r}; use integer seam indices, 'default', or 'root'/'split'"
+        raise ValueError(message)
+    if seam_idx < 0:
+        message = f"flute_depth seam index must be non-negative, got {seam_idx}"
+        raise ValueError(message)
+    return seam_idx
+
+
+def _parse_flute_depth_mapping(raw: Mapping[Any, Any]) -> dict[str, Any]:
+    if not raw:
+        message = "flute_depth mapping must not be empty"
+        raise ValueError(message)
+    keys = set(raw.keys())
+    if keys <= {"root", "mid", "split"}:
+        if "root" not in raw or "split" not in raw:
+            message = "flute_depth profile mapping requires both 'root' and 'split' keys"
+            raise ValueError(message)
+        prof = [float(raw["root"])]
+        if "mid" in raw:
+            prof.append(float(raw["mid"]))
+        prof.append(float(raw["split"]))
+        return {
+            "flute_depth": prof[0],
+            "flute_depth_values": None,
+            "flute_depth_profile": prof,
+            "flute_depth_per_seam": None,
+            "flute_depth_overrides": None,
+        }
+    if keys == {"profile"}:
+        prof = _to_float_list(raw["profile"], "flute_depth['profile']")
+        return {
+            "flute_depth": prof[0],
+            "flute_depth_values": None,
+            "flute_depth_profile": prof,
+            "flute_depth_per_seam": None,
+            "flute_depth_overrides": None,
+        }
+    default_prof: list[float] | None = None
+    overrides: dict[int, list[float]] = {}
+    for key, val in raw.items():
+        if key == "default":
+            default_prof = _to_float_list(val, "flute_depth['default']")
+            continue
+        seam_idx = _parse_seam_index_key(key)
+        overrides[seam_idx] = _to_float_list(val, f"flute_depth[{seam_idx}]")
+    return {
+        "flute_depth": 0.25 if default_prof is None else default_prof[0],
+        "flute_depth_values": None,
+        "flute_depth_profile": default_prof,
+        "flute_depth_per_seam": None,
+        "flute_depth_overrides": overrides,
+    }
+
+
+def _parse_flute_depth(
+    flute_depth: float | Sequence[float] | Sequence[Sequence[float]] | Mapping[Any, Any],
+) -> dict[str, Any]:
+    if isinstance(flute_depth, (bool, np.bool_)):
+        message = "flute_depth must be a float, sequence, or mapping, not bool"
+        raise TypeError(message)
+    if isinstance(flute_depth, (int, float, np.integer, np.floating)):
+        return {
+            "flute_depth": float(flute_depth),
+            "flute_depth_values": None,
+            "flute_depth_profile": None,
+            "flute_depth_per_seam": None,
+            "flute_depth_overrides": None,
+        }
+    if isinstance(flute_depth, Mapping):
+        return _parse_flute_depth_mapping(flute_depth)
+    if isinstance(flute_depth, Sequence) and not isinstance(flute_depth, (str, bytes)):
+        items = list(flute_depth)
+        if not items:
+            message = "flute_depth sequence must not be empty"
+            raise ValueError(message)
+        has_nested = any(isinstance(it, Sequence) and not isinstance(it, (str, bytes)) for it in items)
+        if has_nested:
+            per_seam = [_to_float_list(it, f"flute_depth[{idx}]") for idx, it in enumerate(items)]
+            return {
+                "flute_depth": 0.25,
+                "flute_depth_values": None,
+                "flute_depth_profile": None,
+                "flute_depth_per_seam": per_seam,
+                "flute_depth_overrides": None,
+            }
+        vals = _to_float_list(items, "flute_depth")
+        return {
+            "flute_depth": vals[0],
+            "flute_depth_values": vals,
+            "flute_depth_profile": None,
+            "flute_depth_per_seam": None,
+            "flute_depth_overrides": None,
+        }
+    message = f"flute_depth must be a float, sequence, or mapping, got {type(flute_depth).__name__}"
+    raise TypeError(message)
+
+
+def _parse_bank(bank: Sequence[int] | str | None) -> tuple[list[int] | None, str | None]:
+    if bank is None:
+        return None, None
+    if isinstance(bank, str):
+        if not bank:
+            message = "bank attribute name must be non-empty"
+            raise ValueError(message)
+        return None, bank
+    if isinstance(bank, (bool, np.bool_)):
+        message = "bank must be a sequence of ints or attribute name, not bool"
+        raise TypeError(message)
+    out: list[int] = []
+    for item in bank:
+        if isinstance(item, (bool, np.bool_)) or not isinstance(item, (int, np.integer)):
+            message = f"bank sequence entries must be integers, got {type(item).__name__}"
+            raise TypeError(message)
+        out.append(int(item))
+    return out, None
 
 
 def _surface_whole(curves: Geometry) -> dict[str, Any]:
@@ -159,6 +310,7 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         _validate_guide_spec_keys(name, spec)
 
     positions: list[NDArray[np.float32]] = []
+    point_ids: list[int] = []
     widths: list[NDArray[np.float32]] = []
     thicknesses: list[NDArray[np.float32]] = []
     twists: list[NDArray[np.float32]] = []
@@ -174,6 +326,7 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         pts = _validated_guide_points(name, spec, min_count=_MIN_POINTS if is_root else 1)
         new_ids = list(range(offset, offset + len(pts)))
         positions.append(pts)
+        point_ids.extend(_stable_guide_point_id(name, sample_idx) for sample_idx in range(len(pts)))
         widths.append(_broadcast_scalar_column(spec.get("width", _DEFAULT_WIDTH_M), len(pts), f"{name}.width"))
         thicknesses.append(
             _broadcast_scalar_column(spec.get("thickness", _DEFAULT_THICKNESS_M), len(pts), f"{name}.thickness")
@@ -202,7 +355,9 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     for name in sorted(guides.keys()):
         edge_table[f"region/{name}"] = np.asarray([owner == name for owner in edge_owners], dtype=bool)
 
-    return Geometry.polygons(np.concatenate(positions, axis=0), []).replace(
+    return Geometry.polygons(
+        np.concatenate(positions, axis=0), [], point_ids=np.asarray(point_ids, dtype=np.uint64)
+    ).replace(
         point={
             "curve_width": np.concatenate(widths),
             "curve_thickness": np.concatenate(thicknesses),
@@ -286,7 +441,10 @@ def hair_canopy(  # noqa: PLR0913
     *,
     split_u: float | Sequence[float] = 0.30,
     wrap: bool = False,
-    flute_depth: float = 0.25,
+    flute_depth: float | Sequence[float] | Sequence[Sequence[float]] | Mapping[Any, Any] = 0.25,
+    root_seam: Geometry | None = None,
+    bank: Sequence[int] | str | None = None,
+    seam_depth_m: float | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
     width_scale: float = 1.0,
@@ -303,13 +461,17 @@ def hair_canopy(  # noqa: PLR0913
     """Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`.
 
     For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices with smooth
-    normals and shallow `flute_depth` sculpting (eliminating dark canyon seams and broken angel-ring
-    highlights). At `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly
-    detaches into independent closed volumetric locks (`u in [split_u, 1.0]`) supporting all `hair_cards`
-    cross-sections, tips, and downstream `out_degree >= 2` Y-splits below `split_u`. Set `wrap=True` to
-    close a 360-degree crown ring with a continuous apex dome cap. Emits the full `hair_cards` attribute
-    contract (`uv`, zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`,
-    `region/outer`, `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
+    normals and sculpted `flute_depth` (scalar float, per-seam weights, global longitudinal profile,
+    per-seam `(root, mid, split)` tuples, or sparse `{seam_index: depth_or_profile}` mapping). At
+    `u == split_u` (uniform scalar or per-strand sequence), each seam manifoldly detaches into independent
+    closed volumetric locks (`u in [split_u, 1.0]`) supporting all `hair_cards` cross-sections, tips, and
+    downstream `out_degree >= 2` Y-splits below `split_u`. Pass `root_seam` (an open edge-curve parting
+    line) with optional `bank` (explicit 2-bank sequence, integer attribute name such as `"curve_group"`,
+    or automatic geometric classification) and `seam_depth_m` to weld two opposing guide banks along a
+    recessed curved parting valley with smooth shoulders instead of a single-point radial apex. Set
+    `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`,
+    zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
+    `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
 
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={
@@ -329,11 +491,23 @@ def hair_canopy(  # noqa: PLR0913
     else:
         split_scalar = 0.30
         split_per_strand = [float(v) for v in split_u]
+    if root_seam is not None and not isinstance(root_seam, Geometry):
+        message = f"root_seam must be a Geometry or None, got {type(root_seam).__name__}"
+        raise TypeError(message)
+    if seam_depth_m is not None and isinstance(seam_depth_m, (bool, np.bool_)):
+        message = "seam_depth_m must be a nonnegative float or None, not bool"
+        raise TypeError(message)
+
+    flute_spec = _parse_flute_depth(flute_depth)
+    bank_per_strand, bank_attr = _parse_bank(bank)
     spec: dict[str, Any] = {
         "split_u": split_scalar,
         "split_u_per_strand": split_per_strand,
         "wrap": wrap,
-        "flute_depth": flute_depth,
+        **flute_spec,
+        "bank_per_strand": bank_per_strand,
+        "bank_attr": bank_attr,
+        "seam_depth_m": None if seam_depth_m is None else float(seam_depth_m),
         "section": section,
         "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
         "custom_closed": custom_closed,
@@ -347,7 +521,8 @@ def hair_canopy(  # noqa: PLR0913
         "uv_slots": uv_slots,
         "cap_roots": cap_roots,
     }
-    mesh, report = native.hair_canopy(_pack_curves(guides), spec)
+    packed_seam = None if root_seam is None else _pack_curves(root_seam)
+    mesh, report = native.hair_canopy(_pack_curves(guides), spec, root_seam=packed_seam)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 

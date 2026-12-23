@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import source, texture
+from kata.algorithms import hair, shading, source, texture
 from kata.core import packing
 from kata.core.value import Geometry
 from tests.core import toy
@@ -379,7 +379,7 @@ def test_uv_unwrap_validation_errors() -> None:
 
 def test_uv_unwrap_upright_orientation_when_rotation_none() -> None:
     # Tall upright panel (width 0.3, height 1.5 along +Y): min_bbox rotates sideways,
-    # whereas rotation="none" with default align must keep +Y aligned along +V.
+    # whereas rotation="none" with default align must keep +Y aligned along -V (top-left V-down).
     panel = Geometry.polygons(
         [[0.0, 0.0, 0.0], [0.3, 0.0, 0.0], [0.3, 1.5, 0.0], [0.0, 1.5, 0.0]],
         [0, 1, 2, 3],
@@ -391,8 +391,8 @@ def test_uv_unwrap_upright_orientation_when_rotation_none() -> None:
     span_u = abs(float(uv[1, 0] - uv[0, 0]))
     span_v = abs(float(uv[3, 1] - uv[0, 1]))
     assert span_v > span_u * 3.0
-    assert float(uv[3, 1]) > float(uv[0, 1])
-    assert float(uv[2, 1]) > float(uv[1, 1])
+    assert float(uv[3, 1]) < float(uv[0, 1])
+    assert float(uv[2, 1]) < float(uv[1, 1])
     stats = texture.uv_inspect(out)
     assert stats["upright_fraction"] > 0.99
 
@@ -416,7 +416,7 @@ def test_uv_pack_region_weights_udim_and_inspect() -> None:
         ],
         dtype=np.float32,
     )
-    uv_in = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32), (3, 1))
+    uv_in = np.tile(np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32), (3, 1))
     geom = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], 4).replace(
         corner={"uv": uv_in},
         face={
@@ -599,7 +599,7 @@ def test_uv_pack_udim_without_target_density_on_unit_and_rectified_islands() -> 
         ],
         dtype=np.float32,
     )
-    uv_in = np.tile(np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32), (2, 1))
+    uv_in = np.tile(np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32), (2, 1))
     two_quads = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(corner={"uv": uv_in})
     packed_q, rep_q = texture.uv_pack(two_quads, udim=True)
     assert rep_q["islands"] == 2
@@ -666,14 +666,14 @@ def test_uv_inspect_udim_tile_1002_and_metric_accuracy() -> None:
         ],
         dtype=np.float32,
     )
-    tile_1002_uv = np.tile(np.array([[1.1, 0.1], [1.9, 0.1], [1.9, 0.9], [1.1, 0.9]], dtype=np.float32), (2, 1))
+    tile_1002_uv = np.tile(np.array([[1.1, 0.9], [1.9, 0.9], [1.9, 0.1], [1.1, 0.1]], dtype=np.float32), (2, 1))
     overlap_1002 = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(corner={"uv": tile_1002_uv})
     rep_1002 = texture.uv_inspect(overlap_1002)
     assert rep_1002["overlap_fraction"] > 0.95
     assert rep_1002["utilization"] == pytest.approx(0.64, abs=0.05)
     assert rep_1002["mean_stack_depth"] == pytest.approx(2.0, abs=0.05)
 
-    # P1-2: Outward-facing cylinder with cylindrical projection must have +Y -> +V and 0 flipped triangles.
+    # P1-2: Outward-facing cylinder with cylindrical projection must have +Y -> -V and 0 flipped triangles.
     segs, rows = 16, 4
     cyl_pts = [
         [0.4 * math.cos(2.0 * math.pi * s / segs), r / rows, 0.4 * math.sin(2.0 * math.pi * s / segs)]
@@ -700,10 +700,10 @@ def test_uv_inspect_udim_tile_1002_and_metric_accuracy() -> None:
 
     # P2-2: Signed upright_fraction scores 180-deg upside-down non-flipped quad as 0.0 (vs 1.0 upright).
     upright_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
-        corner={"uv": np.array([[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], dtype=np.float32)}
+        corner={"uv": np.array([[0.1, 0.9], [0.9, 0.9], [0.9, 0.1], [0.1, 0.1]], dtype=np.float32)}
     )
     inverted_quad = Geometry.polygons(pts[:4], [0, 1, 2, 3], 4).replace(
-        corner={"uv": np.array([[0.9, 0.9], [0.1, 0.9], [0.1, 0.1], [0.9, 0.1]], dtype=np.float32)}
+        corner={"uv": np.array([[0.9, 0.1], [0.1, 0.1], [0.1, 0.9], [0.9, 0.9]], dtype=np.float32)}
     )
     up_stats = texture.uv_inspect(upright_quad)
     inv_stats = texture.uv_inspect(inverted_quad)
@@ -749,7 +749,7 @@ def test_uv_inspect_out_of_unit_border_px_zero_area_flips_and_rectify_needs_pack
         dtype=np.float32,
     )
     tri_uv = np.array(
-        [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.1, 0.1], [0.5, 0.1], [0.5, 0.1]],
+        [[0.1, 0.9], [0.9, 0.9], [0.1, 0.1], [0.1, 0.9], [0.5, 0.9], [0.5, 0.9]],
         dtype=np.float32,
     )
     degen_mesh = Geometry.polygons(tri_pts, [[0, 1, 2], [3, 4, 5]], 3).replace(corner={"uv": tri_uv})
@@ -768,3 +768,130 @@ def test_uv_inspect_out_of_unit_border_px_zero_area_flips_and_rectify_needs_pack
     assert multi_rep["rectified_islands"] == 2
     assert multi_rep["needs_pack"] is True
     assert any("uv_pack" in w for w in multi_rep["warnings"])
+
+
+def test_uv_replacement_invalidates_stale_tangent_on_primary_uv_only() -> None:
+    quad = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(
+        corner={
+            "uv": np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32),
+            "tangent": np.tile([1.0, 0.0, 0.0, 1.0], (4, 1)).astype(np.float32),
+        }
+    )
+
+    # Replacing primary "uv" drops stale corner["tangent"] across every UV authoring step.
+    assert "tangent" not in texture.uv_unwrap(quad, uv_set="uv")[0].corner
+    assert "tangent" not in texture.uv_pack(quad, uv_set="uv")[0].corner
+    assert "tangent" not in texture.uv_rectify(quad, uv_set="uv")[0].corner
+    assert "tangent" not in texture.uv_project(quad, mode="frontal_ortho", uv_set="uv")[0].corner
+    assert "tangent" not in texture.uv_project(quad, mode="cylindrical", uv_set="uv")[0].corner
+    assert "tangent" not in texture.apply_uv(quad, quad)[0].corner
+
+    # Writing secondary UV channels ("uv1" / "uv2") preserves existing primary-UV corner["tangent"].
+    quad_with_uv1 = texture.uv_unwrap(quad, uv_set="uv1")[0]
+    assert "tangent" in quad_with_uv1.corner
+    assert "tangent" in texture.uv_pack(quad_with_uv1, uv_set="uv1")[0].corner
+    assert "tangent" in texture.uv_rectify(quad, uv_set="uv1")[0].corner
+    assert "tangent" in texture.uv_project(quad, mode="frontal_ortho", uv_set="uv2")[0].corner
+    uv1_only = Geometry.polygons(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(corner={"uv1": np.array([[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], dtype=np.float32)})
+    assert "tangent" in texture.apply_uv(quad, uv1_only)[0].corner
+
+
+@pytest.mark.gpu
+def test_canonical_top_left_v_down_upright_render_bake_and_inspect(tmp_path: Path) -> None:
+    # Top-half RED (v in [0, 0.5]), bottom-half BLUE (v in [0.5, 1.0]) in canonical top-left V-down space.
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        '<rect x="0" y="0" width="16" height="8" fill="#ff0000"/>'
+        '<rect x="0" y="8" width="16" height="8" fill="#0000ff"/>'
+        "</svg>"
+    )
+    red_top_blue_bot = texture.image_from_svg(svg=svg, width=32, height=32)
+
+    panel = Geometry.polygons(
+        [[-0.4, -0.5, 0.0], [0.4, -0.5, 0.0], [0.4, 0.5, 0.0], [-0.4, 0.5, 0.0]],
+        [0, 1, 2, 3],
+        4,
+    ).replace(point={"height_val": np.array([0.0, 0.0, 1.0, 1.0], dtype=np.float32)})
+
+    unwrapped_panel, _ = texture.uv_unwrap(panel, rotation="none", align="upright_y", margin=0.0)
+    frontal_panel, _ = texture.uv_project(panel, mode="frontal_ortho", uv_set="uv")
+    cyl_panel, _ = texture.uv_project(
+        panel.replace(point={"position": panel.point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32)}),
+        mode="cylindrical",
+        uv_set="uv",
+    )
+
+    guides = hair.hair_guides(
+        guides={
+            "g0": {
+                "points": [[-0.04, 0.5, 0.0], [-0.04, 0.0, 0.0], [-0.04, -0.5, 0.0]],
+                "width": 0.06,
+                "thickness": 0.01,
+            },
+            "g1": {"points": [[0.04, 0.5, 0.0], [0.04, 0.0, 0.0], [0.04, -0.5, 0.0]], "width": 0.06, "thickness": 0.01},
+        }
+    )
+    cards, _ = hair.hair_cards(guides, section="flat", tip="blunt_cap", uv_layout="single_row")
+    sheet, _ = hair.hair_sheet(guides, section="flat", tip="blunt_cap", uv_layout="single_row")
+    canopy, _ = hair.hair_canopy(guides, split_u=0.35, section="flat", tip="blunt_cap", uv_layout="single_row")
+
+    lib = kata.Library(tmp_path / "lib")
+    tex_asset = lib.add("red_blue", red_top_blue_bot, kind="image", **toy.ABOUT)
+
+    for label, geom in (
+        ("uv_unwrap_upright", unwrapped_panel),
+        ("uv_project_frontal_ortho", frontal_panel),
+        ("uv_project_cylindrical", cyl_panel),
+        ("hair_cards", cards),
+        ("hair_sheet", sheet),
+        ("hair_canopy", canopy),
+    ):
+        stats = texture.uv_inspect(geom, uv_set="uv", resolution=1024)
+        assert stats["flipped_triangles"] == 0, f"{label}: {stats}"
+        assert stats["upright_fraction"] == pytest.approx(1.0, abs=1e-2), f"{label}: {stats}"
+
+        # Bake +Y height attribute: top of geometry (+Y) must bake to image row 0 (top), bottom to row H-1.
+        y_pos = geom.point["position"][:, 1]
+        y_norm = ((y_pos - float(y_pos.min())) / max(float(y_pos.max() - y_pos.min()), 1e-6)).astype(np.float32)
+        baked = texture.bake_attribute(
+            geom.replace(point={"y_norm": y_norm}),
+            "y_norm",
+            width=32,
+            height=32,
+            bleed_radius=0,
+            background=-1.0,
+            dtype="float32",
+        )
+        top_vals = baked.pixels[:10][baked.pixels[:10] >= 0.0]
+        bot_vals = baked.pixels[-10:][baked.pixels[-10:] >= 0.0]
+        assert len(top_vals) > 0, f"{label}: empty top bake band"
+        assert len(bot_vals) > 0, f"{label}: empty bottom bake band"
+        assert float(top_vals.mean()) > float(bot_vals.mean()) + 0.4, f"{label}: bake inverted"
+
+        # GPU render with top-RED / bottom-BLUE texture: top of rendered surface must be RED, bottom must be BLUE!
+        part_asset = lib.add(f"part_{label}", geom, kind="geometry", **toy.ABOUT)
+        c = (
+            kata.Character(lib)
+            .apply(source.load, "part", id=f"load_{label}", value=part_asset)
+            .apply(source.load, "image/tex", id=f"tex_{label}", value=tex_asset)
+            .apply(shading.assign_material, "part", id=f"assign_{label}", material="material/m")
+            .apply(
+                shading.material_set, "material/m", id=f"mat_{label}", open_pbr={"base_color": {"image": "image/tex"}}
+            )
+        )
+        pic = kata.render(c, [0, 0], look={"shader": "flat"}, size=(48, 48))
+        rgba = pic.images["color"].pixels
+        # Inspect covered (non-background) pixels in upper and lower halves of the rendered frame.
+        alpha = rgba[:, :, 3] if rgba.shape[2] == 4 else np.full((48, 48), 255, dtype=np.uint8)
+        top_mask = (alpha[:22, :] > 128) & ((rgba[:22, :, 0].astype(int) - rgba[:22, :, 2].astype(int)) > 150)
+        bot_mask = (alpha[26:, :] > 128) & ((rgba[26:, :, 2].astype(int) - rgba[26:, :, 0].astype(int)) > 150)
+        assert int(top_mask.sum()) > 10, f"{label}: top half did not render RED"
+        assert int(bot_mask.sum()) > 10, f"{label}: bottom half did not render BLUE"

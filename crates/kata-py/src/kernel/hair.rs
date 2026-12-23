@@ -18,13 +18,16 @@ pub(super) fn kernel_hair_cards<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (curves, spec, *, root_seam = None))]
 pub(super) fn kernel_hair_canopy<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
+    root_seam: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: CanopySpec = from_python(spec, "spec")?;
-    let (mesh, report) = py.detach(|| canopy(&curves.0, &spec)).map_err(input)?;
+    let seam_mesh = root_seam.map(|part| &part.0);
+    let (mesh, report) = py.detach(|| canopy(&curves.0, &spec, seam_mesh)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
