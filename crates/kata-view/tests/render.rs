@@ -1687,18 +1687,228 @@ fn a_material_frame_the_caller_lacks_follows_the_camera_and_is_reported() {
     );
 }
 
+/// Why a hybrid picture of `fixture` is refused, with `fields` added to its recipe.
+fn refusal(fixture: &Fixture, fields: Value, frames: &Frames) -> String {
+    let mut recipe = json!({"shading": "hybrid"});
+    let Value::Object(fields) = fields else {
+        panic!("fields")
+    };
+    recipe.as_object_mut().expect("recipe").extend(fields);
+    let recipe: Recipe = serde_json::from_value(recipe).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let drawn = fixture.draw(&front(), &recipe, &options, frames);
+    drawn.expect_err("must be refused").to_string()
+}
+
+fn key_light(frame: &str, direction: &Value) -> Value {
+    json!({
+        "lights": [{"frame": frame, "direction": direction, "color": [1, 1, 1], "intensity": 1.0}],
+        "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+        "time": 0,
+        "seed": 0
+    })
+}
+
 #[test]
 fn a_reference_frame_must_be_a_name() {
-    let fixture = threshold_pair(&json!({"reference_frame": 3}), &json!({}));
-    let recipe: Recipe = serde_json::from_value(json!({"shading": "hybrid"})).expect("recipe");
+    for (value, shown) in [(json!(3), "3"), (json!(""), "\"\""), (json!(" \t"), "\" \\t\"")] {
+        let fixture = threshold_pair(&json!({"reference_frame": value}), &json!({}));
+        let error = refusal(&fixture, json!({}), &Frames::new());
+        let expected = format!("kata_toon.reference_frame must name a frame, got {shown}");
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+#[test]
+fn a_given_frame_must_be_right_handed_and_orthonormal() {
+    let fixture = scene(&[("quad", quad(0.0))]);
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let refused: [(&str, Basis, &str); 8] = [
+        ("zero", [[0.0; 3]; 3], "unit length"),
+        ("scaled", [x, [0.0, 2.0, 0.0], z], "unit length"),
+        ("nearly unit", [x, y, [0.0, 0.0, 1.002]], "unit length"),
+        ("collinear", [x, x, z], "perpendicular"),
+        ("skewed", [x, [0.6, 0.8, 0.0], z], "perpendicular"),
+        ("left-handed", [x, y, [0.0, 0.0, -1.0]], "left-handed"),
+        ("nan", [x, y, [0.0, 0.0, f32::NAN]], "not finite"),
+        ("infinite", [[f32::INFINITY, 0.0, 0.0], y, z], "not finite"),
+    ];
+    for (name, basis, why) in refused {
+        let error = refusal(&fixture, json!({}), &Frames::from([(name.into(), basis)]));
+        assert!(
+            error.contains(&format!("frames[{name:?}]")) && error.contains(why),
+            "{error}"
+        );
+    }
+
+    // Rounding in a posed skeleton stays within the tolerance.
+    let recipe: Recipe = serde_json::from_str(RECIPE).expect("recipe");
     let options: Options = serde_json::from_str(OPTIONS).expect("options");
-    let error = render(&fixture, &recipe, &options).expect_err("a number names no frame");
-    assert!(
-        error
-            .to_string()
-            .contains("kata_toon.reference_frame must name a frame, got 3"),
-        "{error}"
+    let rounded = Frames::from([("prop".into(), [x, y, [0.0, 5e-4, 1.0005]])]);
+    fixture.draw(&front(), &recipe, &options, &rounded).expect("render");
+}
+
+#[test]
+fn the_camera_frame_is_reserved_and_every_frame_needs_a_name() {
+    let fixture = scene(&[("quad", quad(0.0))]);
+    let upright = axes(glam::Quat::IDENTITY);
+    let error = refusal(&fixture, json!({}), &Frames::from([("camera".into(), upright)]));
+    assert!(error.contains("\"camera\" is always the camera's own frame"), "{error}");
+    for name in ["", "  "] {
+        let none = Frames::new();
+        let light = json!({"lighting": key_light(name, &json!([0, 0, 1]))});
+        for (path, error) in [
+            (
+                "frames",
+                refusal(&fixture, json!({}), &Frames::from([(name.into(), upright)])),
+            ),
+            ("lighting.lights[0].frame", refusal(&fixture, light, &none)),
+            (
+                "shadows.layers[0].frame",
+                refusal(&fixture, json!({"shadows": {"layers": [{"frame": name}]}}), &none),
+            ),
+        ] {
+            assert_eq!(error, format!("{path}: a frame needs a name, got {name:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_light_needs_a_direction() {
+    let fixture = scene(&[("quad", quad(0.0))]);
+    for direction in [json!([0, 0, 0]), json!([1e40, 0, 0]), json!({"yaw": 1e40, "pitch": 0})] {
+        let error = refusal(
+            &fixture,
+            json!({"lighting": key_light("camera", &direction)}),
+            &Frames::new(),
+        );
+        assert!(
+            error.contains("lighting.lights[0].direction must be finite and nonzero"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_shadow_layer_halfway_between_opposite_directions_keeps_its_frame() {
+    let fixture = scene(&[("quad", quad(0.0)), ("caster", quad(0.5))]);
+    let draw = |follow: f32| {
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "lighting": key_light("camera", &json!([0, 0, 1])),
+            "shadows": {"resolution": 64, "layers": [{"caster_mask": 1, "frame": "back", "follow": follow}]}
+        }))
+        .expect("recipe");
+        let options: Options = serde_json::from_str(OPTIONS).expect("options");
+        let back = Frames::from([("back".into(), axes(glam::Quat::from_rotation_y(std::f32::consts::PI)))]);
+        fixture.draw(&front(), &recipe, &options, &back).expect("render")
+    };
+    let halfway = draw(0.5);
+    assert!(halfway.linear.iter().flatten().all(|channel| channel.is_finite()));
+    assert!(same_row(&halfway.linear, &draw(0.0).linear));
+}
+
+#[test]
+fn a_shadow_layer_that_is_not_drawn_reports_no_frame() {
+    let fixture = scene(&[("quad", quad(0.0))]);
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let defaults = |shading: &str, resolution: u16, lights: bool| {
+        let mut lighting = key_light("camera", &json!([0, 0, 1]));
+        if !lights {
+            lighting["lights"] = json!([]);
+        }
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": shading,
+            "lighting": lighting,
+            "shadows": {"resolution": resolution, "layers": [{"frame": "gone"}]}
+        }))
+        .expect("recipe");
+        render(&fixture, &recipe, &options).expect("render").defaults
+    };
+    assert_eq!(
+        defaults("hybrid", 64, true),
+        ["shadows.layers[0].frame: \"camera\", as frames has no \"gone\""]
     );
+    for (shading, resolution, lights) in [("hybrid", 0, true), ("flat", 64, true), ("hybrid", 64, false)] {
+        assert_eq!(defaults(shading, resolution, lights), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn shadow_transition_values_are_checked() {
+    let number = "must be a finite number";
+    let order = "needs 0 <= horizontal_start < horizontal_end <= 1";
+    let sdf = json!({"image": "image/sdf"});
+    for (value, why) in [
+        (json!(0.1), "must be an object"),
+        (json!({"width": "0.1"}), number),
+        (json!({"width": true}), number),
+        (json!({"width": null}), number),
+        (json!({"width": {"factor": 0.1}}), number),
+        (json!({"width": 1e40}), number),
+        (json!({"horizontal_end": 1e40}), number),
+        (json!({"width": 0.0}), ".width must be positive"),
+        (json!({"width": 1e-60}), ".width must be positive"),
+        (json!({"grazing_width": -0.1}), ".grazing_width must be positive"),
+        (json!({"horizontal_start": -0.1}), order),
+        (json!({"horizontal_end": 1.1}), order),
+        (json!({"horizontal_start": 0.6, "horizontal_end": 0.4}), order),
+        (json!({"horizontal_start": 0.5, "horizontal_end": 0.5}), order),
+        // The end left out keeps its default, 0.85.
+        (json!({"horizontal_start": 0.9}), order),
+        (json!({"horizontal_start": 1.0, "horizontal_end": sdf}), order),
+    ] {
+        let fixture = threshold_pair(&json!({"shadow_transition": value}), &json!({}));
+        let error = refusal(&fixture, json!({}), &Frames::new());
+        assert!(
+            error.contains("material/left: kata_toon.shadow_transition") && error.contains(why),
+            "{value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_textured_shadow_transition_reads_its_own_uv_set_and_keeps_the_fade_in_order() {
+    let transition =
+        |start: Value, end: Value| json!({"shadow_transition": {"horizontal_start": start, "horizontal_end": end}});
+    let textured =
+        |texcoord: u32| json!({"image": "image/split", "texcoord": texcoord, "sampler": {"magFilter": "nearest"}});
+    let draw = |left: &Value, right: &Value, direction| {
+        let mut fixture = threshold_pair(left, right);
+        fixture.images.insert(
+            "image/split".into(),
+            TextureData::Rgba8 {
+                size: [2, 1],
+                pixels: vec![0, 0, 0, 255, 255, 255, 255, 255],
+                color_space: ColorSpace::Linear,
+            },
+        );
+        for part in fixture.parts.values_mut() {
+            part.attributes
+                .insert("uv1".into(), kata_model::Attribute::floats(2, [0.25, 0.5].repeat(4)));
+        }
+        threshold_rows(&fixture, "camera", direction, &Frames::new()).1
+    };
+
+    // UV1 pins the start to the black texel, so it must match the scalar 0, whatever the threshold map's UV0 does.
+    let raised = [0.5, 0.866_025_4, 0.0];
+    let [own, scalar] = draw(
+        &transition(textured(1), json!(0.85)),
+        &transition(json!(0.0), json!(0.85)),
+        raised,
+    );
+    assert!(same_row(&own, &scalar), "{own:?} {scalar:?}");
+    let [first, _] = draw(&transition(textured(0), json!(0.85)), &json!({}), raised);
+    assert!(!same_row(&first, &scalar));
+
+    // Over the right half the start, 1, is above the end, 0. There the fade is a step the light does not reach.
+    let [crossed, step] = draw(
+        &transition(textured(0), textured(1)),
+        &transition(json!(0.0), json!(0.01)),
+        raised,
+    );
+    assert!(same_row(&crossed[..28], &step[..28]), "{crossed:?}");
+    assert!(crossed[56][1] > 0.9, "{:?}", crossed[56]);
 }
 
 #[test]

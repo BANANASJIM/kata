@@ -110,6 +110,45 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
         shading.material_set(draw={"alpha_mode": "invalid"})
 
 
+@pytest.mark.parametrize(
+    ("value", "error", "match"),
+    [
+        (0.1, TypeError, "must be a mapping"),
+        ({"softness": 0.1}, ValueError, "unknown keys"),
+        ({"width": "0.1"}, TypeError, "real number"),
+        ({"width": True}, TypeError, "real number"),
+        ({"width": None}, TypeError, "real number"),
+        ({"width": math.nan}, ValueError, "finite"),
+        ({"grazing_width": math.inf}, ValueError, "finite"),
+        ({"width": 1e40}, ValueError, "finite in float32"),
+        ({"horizontal_end": 1e40}, ValueError, "finite in float32"),
+        ({"width": 0.0}, ValueError, "width must be positive"),
+        ({"width": 1e-60}, ValueError, "width must be positive"),
+        ({"grazing_width": -0.1}, ValueError, "grazing_width must be positive"),
+        ({"horizontal_start": -0.1}, ValueError, "horizontal_start < horizontal_end"),
+        ({"horizontal_end": 1.1}, ValueError, "horizontal_start < horizontal_end"),
+        ({"horizontal_start": 0.6, "horizontal_end": 0.4}, ValueError, "horizontal_start < horizontal_end"),
+        ({"horizontal_start": 0.9}, ValueError, "horizontal_start < horizontal_end"),
+        ({"horizontal_start": 1.0, "horizontal_end": {"image": "image/a"}}, ValueError, "got 1 and 1"),
+    ],
+)
+def test_material_set_shadow_transition_validation(value: object, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        shading.material_set(kata_toon={"shadow_transition": value})
+
+
+def test_material_set_accepts_shadow_transition_numbers_and_textures() -> None:
+    given = {"width": np.float32(0.1), "horizontal_start": 0, "horizontal_end": {"image": "image/fade"}}
+    material = shading.material_set(kata_toon={"shadow_transition": given, "reference_frame": "prop"})
+    assert set(material.value["kata_toon"]["shadow_transition"]) == set(given)
+
+
+@pytest.mark.parametrize("name", ["", "  ", 3])
+def test_material_set_reference_frame_must_be_a_name(name: object) -> None:
+    with pytest.raises(ValueError, match="reference_frame must name a frame"):
+        shading.material_set(kata_toon={"reference_frame": name})
+
+
 def test_material_set_generic_draw_validation() -> None:
     with pytest.raises(ValueError, match="blend_mode"):
         shading.material_set(draw={"blend_mode": "screen"})

@@ -26,6 +26,13 @@ KATA_TOON_KEYS = frozenset(
         "specular_band",
     }
 )
+# The keys of `kata_toon.shadow_transition` and the defaults `assets/shading/hybrid.json` gives them.
+SHADOW_TRANSITION_DEFAULTS = {
+    "width": 0.015,
+    "grazing_width": 0.055,
+    "horizontal_start": 0.15,
+    "horizontal_end": 0.85,
+}
 DRAW_KEYS = frozenset(
     {
         "alpha_mode",

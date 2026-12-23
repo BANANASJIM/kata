@@ -116,8 +116,8 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
     // Widen transition near front/back mirroring and high elevation, and keep at least one screen-space pixel via fwidth.
     let grazing = 1.0 - abs(side) / max(horiz_len, 1e-5);
     let adaptive_width = mix(
-        read_shadow_transition_width(uv),
-        read_shadow_transition_grazing_width(uv),
+        read_shadow_transition_width(uv_shadow_transition_width(g)),
+        read_shadow_transition_grazing_width(uv_shadow_transition_grazing_width(g)),
         saturate(grazing * 0.6 + abs(up) * 0.4),
     );
     let fw = fwidth(diff);
@@ -134,8 +134,12 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
     );
 
     // Blend smoothly back to normal shading at extreme vertical elevation and across the mask channel.
-    let fade_start = read_shadow_transition_horizontal_start(uv);
-    let fade_end = max(read_shadow_transition_horizontal_end(uv), fade_start + 1e-5);
+    // A texture may give either end, and smoothstep is undefined unless they are in order.
+    let fade_start = saturate(read_shadow_transition_horizontal_start(uv_shadow_transition_horizontal_start(g)));
+    let fade_end = max(
+        saturate(read_shadow_transition_horizontal_end(uv_shadow_transition_horizontal_end(g))),
+        fade_start + 1e-5,
+    );
     let elevation_weight = smoothstep(fade_start, fade_end, horiz_len);
     let mask = saturate(read_shadow_threshold_mask(uv_shadow_threshold_mask(g)));
     return DirectionalThreshold(coord, footprint, diff, half_width, mask * elevation_weight);

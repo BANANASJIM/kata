@@ -20,6 +20,7 @@ from kata.core.material_schema import (
     MATERIAL_PREFIX,
     MAX_SHADOW_LAYERS,
     SHADOW_RECEIVE_KEYS,
+    SHADOW_TRANSITION_DEFAULTS,
     STENCIL_OPS,
     STENCIL_STATE_KEYS,
 )
@@ -225,6 +226,45 @@ def _check_kata_toon_image_slots(node: Any, prefix: str = "kata_toon") -> None:
     elif isinstance(node, (list, tuple)):
         for index, item in enumerate(node):
             _check_kata_toon_image_slots(item, f"{prefix}[{index}]")
+
+
+def _transition_number(fields: Mapping[str, Any], key: str) -> float | None:
+    """Give the number as the shader holds it, in float32, or None where a texture gives it."""
+    value = fields.get(key, SHADOW_TRANSITION_DEFAULTS[key])
+    if isinstance(value, Mapping) and "image" in value:
+        return None
+    label = f"kata_toon.shadow_transition.{key}"
+    with np.errstate(over="ignore"):
+        number = float(np.float32(_parse_real_scalar(value, label)))
+    if not math.isfinite(number):
+        message = f"{label} must be finite in float32, got {value!r}"
+        raise ValueError(message)
+    return number
+
+
+def _check_shadow_transition(fields: Any) -> None:
+    label = "kata_toon.shadow_transition"
+    if not isinstance(fields, Mapping):
+        message = f"{label} must be a mapping, got {type(fields).__name__}"
+        raise TypeError(message)
+    _check_keys(label, fields, frozenset(SHADOW_TRANSITION_DEFAULTS))
+    for key in ("width", "grazing_width"):
+        width = _transition_number(fields, key)
+        if width is not None and width <= 0.0:
+            message = f"{label}.{key} must be positive, got {width:g}"
+            raise ValueError(message)
+    # A textured end can hold anything in 0..1, so the other end only has to leave it room.
+    start, end = _transition_number(fields, "horizontal_start"), _transition_number(fields, "horizontal_end")
+    start, end = 0.0 if start is None else start, 1.0 if end is None else end
+    if not 0.0 <= start < end <= 1.0:
+        message = f"{label} needs 0 <= horizontal_start < horizontal_end <= 1, got {start:g} and {end:g}"
+        raise ValueError(message)
+
+
+def _check_reference_frame(name: Any) -> None:
+    if not isinstance(name, str) or not name.strip():
+        message = f"kata_toon.reference_frame must name a frame, got {name!r}"
+        raise ValueError(message)
 
 
 def _check_stencil_state(label: str, state: Mapping[str, Any], *, extra_keys: frozenset[str] = frozenset()) -> None:
@@ -635,7 +675,8 @@ def material_set(
       left samples it at `(1 - u, v)`, so its UV chart (`texcoord` 1 by convention) must be mirror-symmetric about
       `u = 0.5`. `shadow_transition` widens the shadow edge from `width` in side light to `grazing_width` near front,
       back and steep light, and fades the map in as the horizontal length of the unit light direction goes from
-      `horizontal_start` to `horizontal_end`.
+      `horizontal_start` to `horizontal_end`. Both widths must be positive, and
+      `0 <= horizontal_start < horizontal_end <= 1`, counting the default of the one left out (0.15 and 0.85).
     - `draw`: `alpha_mode` (`"opaque"|"mask"|"blend"`), `alpha_cutoff`, `blend_mode`
       (`"alpha"|"multiply"|"add"|"premultiplied"`), `double_sided`, `render_queue`, `depth_write`,
       `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`,
@@ -661,6 +702,10 @@ def material_set(
     _check_open_pbr_image_slots(merged_pbr)
     _check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
     _check_kata_toon_image_slots(merged_toon)
+    if "shadow_transition" in merged_toon:
+        _check_shadow_transition(merged_toon["shadow_transition"])
+    if "reference_frame" in merged_toon:
+        _check_reference_frame(merged_toon["reference_frame"])
     _check_draw(merged_draw)
     return Data({"open_pbr": merged_pbr, "kata_toon": merged_toon, "draw": merged_draw})
 

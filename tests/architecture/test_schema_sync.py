@@ -103,6 +103,13 @@ def test_material_schema_matches_rust_view_parser() -> None:
     hybrid_toon_keys = {
         entry["path"].split(".")[1] for entry in hybrid["inputs"].values() if entry["path"].startswith("kata_toon.")
     }
+    prefix = "kata_toon.shadow_transition."
+    transition = {
+        entry["path"].removeprefix(prefix): entry["default"]
+        for entry in hybrid["inputs"].values()
+        if entry["path"].startswith(prefix)
+    }
+    assert transition == material_schema.SHADOW_TRANSITION_DEFAULTS
     ramp_rs = (VIEW_MATERIAL_DIR / "ramp.rs").read_text(encoding="utf-8")
     ramp_toon_keys = set(re.findall(r'kata_toon\.get\("([a-z_]+)"\)', ramp_rs))
     parse_toon_keys = set(re.findall(r'kata_toon\s*\.get\("([a-z_]+)"\)', parse_rs))

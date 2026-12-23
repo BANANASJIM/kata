@@ -1486,3 +1486,39 @@ def test_hybrid_directional_threshold_follows_the_named_frame_of_each_material()
     assert list(lacking.report.value["defaults"]) == [
         'material/right: kata_toon.reference_frame: "camera", as frames has no "right.prop"'
     ]
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("frames", "match"),
+    [
+        ({"prop": [[0, 0, 0], [0, 0, 0], [0, 0, 0]]}, "unit length"),
+        ({"prop": [[2, 0, 0], [0, 2, 0], [0, 0, 2]]}, "unit length"),
+        ({"prop": [[1, 0, 0], [1, 0, 0], [0, 0, 1]]}, "perpendicular"),
+        ({"prop": [[1, 0, 0], [0.6, 0.8, 0], [0, 0, 1]]}, "perpendicular"),
+        ({"prop": [[1, 0, 0], [0, 1, 0], [0, 0, -1]]}, "left-handed"),
+        ({"prop": [[1, 0, 0], [0, 1, 0], [0, 0, float("nan")]]}, "not JSON compliant: nan"),
+        ({"prop": [[1e40, 0, 0], [0, 1, 0], [0, 0, 1]]}, r"look\.frames\.prop.*out of range"),
+        ({"camera": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, "camera's own frame"),
+        ({"": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}, "needs a name"),
+    ],
+)
+def test_render_refuses_an_unusable_frame(frames: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        kata.render({"panel": _quad()}, look={"frames": frames}, size=(8, 8))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("toon", "match"),
+    [
+        ({"reference_frame": ""}, "reference_frame must name a frame"),
+        ({"shadow_transition": {"width": 1e40}}, "width must be a finite number"),
+        ({"shadow_transition": {"width": float("nan")}}, "not JSON compliant: nan"),
+        ({"shadow_transition": {"horizontal_start": 0.9}}, "horizontal_start < horizontal_end"),
+    ],
+)
+def test_render_refuses_a_material_written_without_material_set(toon: dict[str, Any], match: str) -> None:
+    values = {"panel": _quad(material="material/m"), "material/m": kata.Data({"kata_toon": toon})}
+    with pytest.raises(ValueError, match=match):
+        kata.render(values, size=(8, 8))
