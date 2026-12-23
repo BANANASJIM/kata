@@ -427,11 +427,21 @@ def hair_cards(  # noqa: PLR0913
     etc.) onto `face[...]`, preserved `whole["materials"]`, and propagated `morph/*` targets. Bind
     secondary chains generically with `rig.cluster_chains` and `skin.bind_chains`.
 
+    `report["diagnostics"]` measures the swept mesh without judging it: `max_segment_turn_deg` of the guides,
+    `max_normal_step_m` and `max_lateral_step_m` of one section column across one station interval, `zones`
+    (`"body"`, `"crown"`, `"fork_stitch"`, `"release"`, `"root_cap"`, `"tip"`) with `max_fold_deg`,
+    `min_ring_dihedral_deg`, `inverted_faces` and `first_inverted`, and `open_boundary_loops`,
+    `open_boundary_edges` and `nonmanifold_edges`. Every extreme holds its `value` and its place: `strand` (-1 when
+    nothing qualified), `segment`, `station`, `curve_u` and `column`. `report["forks"]` has one record per Y-split
+    with `release_len_m`, `stitch_span_m`, `max_fold_deg` and `max_normal_step_m`.
+
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
     >>> cards, report = hair_cards(g, section="crescent", tip="welded_point")
     >>> report["strands"], {"uv", "uv1", "tangent", "flow"} <= cards.corner.keys()
     (1, True)
+    >>> [zone["zone"] for zone in report["diagnostics"]["zones"]], report["diagnostics"]["open_boundary_edges"]
+    (['body', 'root_cap', 'tip'], 0)
     """
     spec: dict[str, Any] = {
         "section": section,
@@ -494,6 +504,13 @@ def hair_canopy(  # noqa: PLR0913
     zero-overlap `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `strand_index`, `region/outer`,
     `region/inner`, discrete curve integer attributes, `morph/*`, and `whole["materials"]`).
 
+    `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
+    `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
+    `release_end_u`, `gap_at_release_end_m` (negative where the free rims overlap), `max_fold_deg`,
+    `max_normal_step_m` and `max_lateral_step_m`. With `root_seam`, `report["parting"]` measures the crown:
+    `pole_strands` rooted beyond the front and back seam ends, `min_owned_seam_len_m`, `max_ridge_step_m`,
+    `valley_depth_m`, `min_root_clearance_m` and `depth_clamped`; otherwise it is `None`.
+
     >>> from kata.algorithms.hair import hair_guides
     >>> g = hair_guides(guides={
     ...     "a": {"points": [[-0.03, 1, 0], [-0.03, 0.5, 0.01], [-0.03, 0, 0]], "width": 0.03},
@@ -502,6 +519,8 @@ def hair_canopy(  # noqa: PLR0913
     >>> canopy, report = hair_canopy(g, split_u=0.35, flute_depth=0.25)
     >>> report["strands"], report["seams_welded"], {"uv", "uv1", "tangent", "flow"} <= canopy.corner.keys()
     (2, 1, True)
+    >>> report["seams"][0]["strands"], report["seams"][0]["gap_at_release_end_m"] > 0, report["parting"]
+    ([0, 1], True, None)
     """
     if isinstance(split_u, bool):
         message = "split_u must be a float or sequence of floats, not bool"

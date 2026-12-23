@@ -33,6 +33,7 @@ kata-view = { path = "crates/kata-view" }
 kata-record = { path = "crates/kata-record" }
 kata-rig = { path = "crates/kata-rig" }
 kata-annotate = { path = "crates/kata-annotate" }
+blake2 = "0.11.0"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 glam = "0.33.12"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

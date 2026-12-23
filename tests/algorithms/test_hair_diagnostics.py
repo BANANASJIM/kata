@@ -1,0 +1,238 @@
+"""Hair sweep diagnostics agree with an independent measurement of the output mesh and catch known defects."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import pytest
+
+from kata.algorithms import hair
+from tests.algorithms import hair_fixtures
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from kata.core.value import Geometry
+
+# An edge between two zones counts for the later one.
+ZONES = ["body", "crown", "fork_stitch", "release", "root_cap", "tip"]
+MIN_AREA_SQ = 1e-20
+
+Report = dict[str, Any]
+
+
+class MeshSurvey:
+    """Faces, edges and zones of a swept mesh, read from its public columns only."""
+
+    def __init__(self, guides: Geometry, mesh: Geometry, report: Report) -> None:
+        self.guides, self.mesh, self.report = guides, mesh, report
+        self.position = mesh.point["position"].astype(np.float64)
+        self.u = mesh.point["curve_u"]
+        self.outer = mesh.face["region/outer"].astype(bool)
+        self.strand = mesh.face["strand_index"]
+        ends = np.cumsum(mesh.face["size"].astype(np.int64))
+        self.corners = np.split(np.arange(ends[-1]), ends[:-1])
+        self.points = [mesh.corner["point"][corners] for corners in self.corners]
+        area = [self._area_vector(points) for points in self.points]
+        self.normals = [a / np.linalg.norm(a) if a @ a > MIN_AREA_SQ else None for a in area]
+        self.edges: dict[tuple[int, int], list[tuple[int, int, int]]] = defaultdict(list)
+        for face, (corners, points) in enumerate(zip(self.corners, self.points, strict=True)):
+            for i in range(len(corners)):
+                k = (i + 1) % len(corners)
+                a, b = (i, k) if points[i] < points[k] else (k, i)
+                self.edges[int(points[a]), int(points[b])].append((face, int(corners[a]), int(corners[b])))
+        self.outer_points = {int(p) for face in np.flatnonzero(self.outer) for p in self.points[face]}
+        self.zones = [self._zone(face) for face in range(len(self.points))]
+
+    def _area_vector(self, points: np.ndarray) -> np.ndarray:
+        spokes = self.position[points[1:]] - self.position[points[0]]
+        return np.asarray(np.cross(spokes[:-1], spokes[1:]).sum(axis=0))
+
+    def _zone(self, face: int) -> str:
+        low, high = self.u[self.points[face]].min(), self.u[self.points[face]].max()
+        if high == 0.0:
+            # Only an end cap joins outer ridge and shoulder points on an inner face.
+            capped = not self.outer[face] and sum(int(p) in self.outer_points for p in self.points[face]) > 2
+            return "crown" if self.report.get("parted") and not capped else "root_cap"
+        if high == 1.0:
+            return "tip"
+        for fork in self.report["forks"]:
+            junction = np.float32(fork["junction_u"])
+            if low < junction <= high:
+                return "fork_stitch"
+            if low == junction:
+                return "release"
+        opens = (
+            low == np.float32(seam["split_u"]) and self.strand[face] in seam["strands"]
+            for seam in self.report.get("seams", [])
+        )
+        return "release" if any(opens) else "body"
+
+    def max_folds(self) -> dict[str, float]:
+        """Largest fold per zone across edges whose two ends shade smoothly."""
+        shading = self.mesh.corner["normal"]
+        folds: dict[str, float] = {}
+        for sides in self.edges.values():
+            if len(sides) != 2:
+                continue
+            (face_a, *corners_a), (face_b, *corners_b) = sides
+            normal_a, normal_b = self.normals[face_a], self.normals[face_b]
+            # Corners in one smooth group share one averaged normal, bit for bit.
+            if normal_a is None or normal_b is None or not np.array_equal(shading[corners_a], shading[corners_b]):
+                continue
+            angle = np.degrees(np.arctan2(np.linalg.norm(np.cross(normal_a, normal_b)), normal_a @ normal_b))
+            zone = max(self.zones[face_a], self.zones[face_b], key=ZONES.index)
+            folds[zone] = max(folds.get(zone, 0.0), float(angle))
+        return folds
+
+    def inverted_faces(self) -> dict[str, int]:
+        """Outer faces per zone that look against the guide's outward direction nearest to them."""
+        roots, outward = _guide_outward(self.guides)
+        guide_points = self.guides.point["position"]
+        counts = dict.fromkeys(self.zones, 0)
+        for face in np.flatnonzero(self.outer):
+            normal = self.normals[face]
+            if normal is None:
+                continue
+            own = np.flatnonzero(roots == self.strand[face])
+            center = self.position[self.points[face]].mean(axis=0)
+            nearest = own[np.argmin(np.linalg.norm(guide_points[own] - center, axis=1))]
+            counts[self.zones[face]] += int(normal @ outward[nearest] < 0.0)
+        return counts
+
+    def open_edges(self) -> list[tuple[int, int]]:
+        return [edge for edge, sides in self.edges.items() if len(sides) == 1]
+
+
+def _guide_outward(guides: Geometry) -> tuple[np.ndarray, np.ndarray]:
+    """Return every guide point's strand index and its twisted outward normal."""
+    position = guides.point["position"].astype(np.float64)
+    edges = guides.edge["point"].astype(np.int64)
+    parent = np.full(len(position), -1)
+    parent[edges[:, 1]] = edges[:, 0]
+    strand = np.zeros(len(position), dtype=np.int64)
+    strand[parent < 0] = np.arange(int((parent < 0).sum()))
+    tangent = np.zeros_like(position)
+    for a, b in edges:
+        strand[b] = strand[a]
+        step = position[b] - position[a]
+        tangent[[a, b]] += step / np.linalg.norm(step)
+    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
+    normal = guides.point["curve_normal"].astype(np.float64)
+    normal -= tangent * (normal * tangent).sum(axis=1, keepdims=True)
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    twist = np.radians(guides.point["curve_twist"].astype(np.float64))[:, None]
+    return strand, normal * np.cos(twist) + np.cross(tangent, normal) * np.sin(twist)
+
+
+def _loops(edges: list[tuple[int, int]]) -> int:
+    neighbors: dict[int, set[int]] = defaultdict(set)
+    for a, b in edges:
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+    loops = 0
+    while neighbors:
+        loops += 1
+        frontier = [next(iter(neighbors))]
+        while frontier:
+            frontier.extend(neighbors.pop(frontier.pop(), ()))
+    return loops
+
+
+def _zone(report: Report, name: str) -> Report:
+    return next(zone for zone in report["diagnostics"]["zones"] if zone["zone"] == name)
+
+
+def _extremes(value: object) -> Iterator[Report]:
+    if isinstance(value, dict):
+        if "curve_u" in value:
+            yield value
+        for item in value.values():
+            yield from _extremes(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _extremes(item)
+
+
+@pytest.mark.parametrize("name", hair_fixtures.NAMES)
+def test_zone_folds_and_boundaries_match_an_independent_measurement(name: str) -> None:
+    guides, mesh, report = hair_fixtures.sweep(name)
+    survey = MeshSurvey(guides, mesh, report)
+    zones = {zone["zone"]: zone for zone in report["diagnostics"]["zones"]}
+    assert set(zones) == set(survey.zones)
+
+    folds = survey.max_folds()
+    for zone, reported in zones.items():
+        assert reported["max_fold_deg"]["value"] == pytest.approx(folds.get(zone, 0.0), abs=0.01), zone
+    assert {zone: reported["inverted_faces"] for zone, reported in zones.items()} == survey.inverted_faces()
+    for reported in zones.values():
+        assert (reported["first_inverted"] is None) == (reported["inverted_faces"] == 0)
+
+    assert report["diagnostics"]["open_boundary_edges"] == len(survey.open_edges())
+    assert report["diagnostics"]["nonmanifold_edges"] == sum(len(sides) > 2 for sides in survey.edges.values())
+
+
+@pytest.mark.parametrize("settings", [{"section": "flat"}, {"cap_roots": False}])
+def test_open_boundaries_are_counted(settings: dict[str, Any]) -> None:
+    guides = hair_fixtures.fork((-0.04, 0.04), 0.0, 0.0)
+    mesh, report = hair.hair_cards(guides, **settings)
+    edges = MeshSurvey(guides, mesh, report).open_edges()
+    assert edges
+    assert report["diagnostics"]["open_boundary_edges"] == len(edges)
+    assert report["diagnostics"]["open_boundary_loops"] == _loops(edges)
+
+
+def test_diagnostics_catch_the_known_defects() -> None:
+    """Hold the thresholds that show each metric reacts to a real defect of this geometry."""
+    _, _, parted = hair_fixtures.sweep("f1")
+    assert _zone(parted, "crown")["max_fold_deg"]["value"] >= 150.0
+    assert _zone(parted, "crown")["inverted_faces"] >= 1
+    assert max(seam["max_lateral_step_m"]["value"] for seam in parted["seams"]) >= 3e-3
+
+    _, _, short_seam = hair_fixtures.sweep("f2")
+    assert short_seam["parting"]["min_owned_seam_len_m"]["value"] < 1e-5
+    assert all(short_seam["parting"]["pole_strands"])
+
+    _, _, forked = hair_fixtures.sweep("f5")
+    assert forked["forks"][0]["max_fold_deg"]["value"] >= 40.0
+    assert forked["forks"][0]["stitch_span_m"] >= 0.05
+
+    _, _, uneven = hair_fixtures.sweep("f7")
+    assert parted["parting"]["max_ridge_step_m"]["value"] == pytest.approx(0.0, abs=1e-9)
+    # Doubling one of two 6 mm half thicknesses lifts their mean, and with it the ridge, by 3 mm.
+    assert uneven["parting"]["max_ridge_step_m"]["value"] == pytest.approx(3e-3, abs=1e-6)
+
+
+@pytest.mark.parametrize("name", hair_fixtures.NAMES)
+def test_every_extreme_names_a_place_on_the_mesh(name: str) -> None:
+    _, mesh, report = hair_fixtures.sweep(name)
+    json.dumps(report, allow_nan=False)
+    strands = set(mesh.face["strand_index"].tolist())
+    extremes = list(_extremes(report))
+    assert extremes
+    for extreme in extremes:
+        # A zone without a smooth edge has no extreme; it reports a flat surface at strand -1.
+        assert extreme["strand"] in strands or (extreme["strand"] == -1 and extreme["value"] in {0.0, 180.0})
+        assert 0.0 <= extreme["curve_u"] <= 1.0
+    assert len(report.get("seams", [])) == report.get("seams_welded", 0)
+    assert len(report["forks"]) == report["splits"]
+
+
+def test_steps_and_turns_of_a_known_guide() -> None:
+    """Measure a taper from 40 to 20 mm width and a right-angle bend, whose steps follow by hand."""
+    points = [[0.0, 1.0, 0.0], [0.0, 0.9, 0.0], [0.0, 0.8, 0.0]]
+    taper = {"points": points, "normal": [0.0, 0.0, 1.0], "width": [0.04, 0.02, 0.02], "thickness": 0.01}
+    _, report = hair.hair_cards(hair.hair_guides(guides={"taper": taper}))
+    step = report["diagnostics"]["max_lateral_step_m"]
+    assert step["value"] == pytest.approx(0.01, abs=1e-7)
+    assert (step["strand"], step["station"], step["curve_u"]) == (0, 0, 0.0)
+    assert report["diagnostics"]["max_normal_step_m"]["value"] == pytest.approx(0.0, abs=1e-7)
+
+    bend = {"points": [[0.0, 1.0, 0.0], [0.0, 0.9, 0.0], [0.1, 0.9, 0.0]], "normal": [0.0, 0.0, 1.0]}
+    _, report = hair.hair_cards(hair.hair_guides(guides={"bend": bend}))
+    turn = report["diagnostics"]["max_segment_turn_deg"]
+    assert turn["value"] == pytest.approx(90.0, abs=1e-4)
+    assert (turn["station"], turn["curve_u"]) == (1, pytest.approx(0.5))
